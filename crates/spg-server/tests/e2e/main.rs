@@ -538,6 +538,7 @@ mod e2e_mysqlwire_binary_rows;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_caching_sha2;
+mod e2e_mysqlwire_clock_parts_920;
 mod e2e_mysqlwire_column_meta_920;
 mod e2e_mysqlwire_column_origins_920;
 mod e2e_mysqlwire_database_names_920;

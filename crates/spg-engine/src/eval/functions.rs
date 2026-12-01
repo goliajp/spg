@@ -15,6 +15,7 @@ mod function_privilege_fns;
 mod function_text;
 pub(crate) mod ids;
 mod literal_args;
+mod mysql_clock;
 mod numeric_math;
 mod object_privilege_fns;
 mod operator_call;
@@ -747,9 +748,8 @@ fn date_int_coerce_positions(name: &str) -> Option<&'static [usize]> {
         // Single-date-arg fns: position 0.
         "date" | "date_add" | "date_sub" | "adddate" | "subdate" | "year" | "month" | "day"
         | "dayofmonth" | "dayofyear" | "dayofweek" | "weekday" | "dayname" | "monthname"
-        | "quarter" | "week" | "weekofyear" | "yearweek" | "hour" | "minute" | "second"
-        | "microsecond" | "date_format" | "time_format" | "timestamp" | "last_day" | "to_days"
-        | "to_seconds" | "addtime" | "subtime" => &[0],
+        | "quarter" | "week" | "weekofyear" | "yearweek" | "date_format" | "time_format"
+        | "timestamp" | "last_day" | "to_days" | "to_seconds" | "addtime" | "subtime" => &[0],
         // Two-date-arg fns: positions 0 and 1.
         "datediff" | "timediff" => &[0, 1],
         // TIMESTAMPDIFF / TIMESTAMPADD: unit at position 0; position 2 is
@@ -6540,52 +6540,21 @@ fn apply_builtin_arms(
                 _ => unreachable!(),
             }
         }
-        // MySQL bare time-component accessors — hour / minute / second on time text or timestamps.
-        ids::hour | ids::minute | ids::second => {
+        // MySQL's time accessors, of a TIME, DATETIME, DATE, or text or number read as one
+        ids::hour | ids::minute | ids::second | ids::microsecond => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
-            let us: i64 = match &args[0] {
-                Value::Null => return Ok(Value::Null),
-                Value::Timestamp(t) => t.rem_euclid(86_400_000_000),
-                Value::Text(s) => {
-                    // '[-]H:MM:SS[.ffffff]' — reuse the simple split;
-                    // hour may exceed 24 for MySQL TIME values.
-                    let body = s.trim().trim_start_matches('-');
-                    let mut parts = body.split(':');
-                    let h: i64 = parts
-                        .next()
-                        .and_then(|p| p.parse().ok())
-                        .ok_or_else(|| EvalError::TypeMismatch {
-                            detail: alloc::format!(
-                                "{name}(): invalid time {s:?}"
-                            ),
-                        })?;
-                    let m: i64 =
-                        parts.next().unwrap_or("0").parse().unwrap_or(0);
-                    let sec_part = parts.next().unwrap_or("0");
-                    let sec: i64 = sec_part
-                        .split_once('.')
-                        .map_or(sec_part, |(w, _)| w)
-                        .parse()
-                        .unwrap_or(0);
-                    h * 3_600_000_000 + m * 60_000_000 + sec * 1_000_000
-                }
-                other => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "{name}() needs time, got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
+            let Some(us) = mysql_clock::time_us(&args[0]) else {
+                return Ok(Value::Null);
             };
-            match name {
-                "hour" => Ok(Value::Int((us / 3_600_000_000) as i32)),
-                "minute" => Ok(Value::Int(((us / 60_000_000) % 60) as i32)),
-                "second" => Ok(Value::Int(((us / 1_000_000) % 60) as i32)),
-                _ => unreachable!(),
-            }
+            let part = match name {
+                "hour" => us / 3_600_000_000,
+                "minute" => us / 60_000_000 % 60,
+                "second" => us / 1_000_000 % 60,
+                _ => us % 1_000_000,
+            };
+            Ok(Value::Int(i32::try_from(part).unwrap_or(i32::MAX)))
         }
         // MySQL period_add(P, N) / period_diff(P1, P2) — YYYYMM period arithmetic.
         ids::period_add | ids::period_diff => {
@@ -6678,7 +6647,7 @@ fn apply_builtin_arms(
             Ok(Value::text(format_datetime_us(base + offset)))
         }
         ids::time_to_sec | ids::sec_to_time | ids::maketime | ids::addtime | ids::subtime
-        | ids::timediff | ids::microsecond => {
+        | ids::timediff => {
             fn parse_time_us(s: &str) -> Option<i64> {
                 let s = s.trim();
                 let (neg, body) = match s.strip_prefix('-') {
@@ -6867,19 +6836,6 @@ fn apply_builtin_arms(
                         _ => unreachable!(),
                     };
                     Ok(Value::text(format_time_us(result)))
-                }
-                "microsecond" => {
-                    // v7.39 (round 636) — `SELECT microsecond()` indexed
-                    // args[0] with no arity check and panicked, taking the
-                    // whole server down, not just the connection. Same class
-                    // as round 626's to_char crash: a user-reachable index out of bounds.
-                    if args.len() != 1 {
-                        return Err(EvalError::WrongArity { name: alloc::string::String::from("microsecond"), types: arg_type_list(args) });
-                    }
-                    let Some(us) = time_arg(&args[0], "microsecond()")? else {
-                        return Ok(Value::Null);
-                    };
-                    Ok(Value::Int((us.rem_euclid(1_000_000)) as i32))
                 }
                 _ => unreachable!(),
             }
