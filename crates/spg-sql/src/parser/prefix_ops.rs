@@ -5,7 +5,7 @@ use alloc::string::String;
 
 use super::user_ops::OP_RUNG;
 use super::{ParseError, Parser};
-use crate::ast::{CallSyntax, CastTarget, Expr, UnOp};
+use crate::ast::{CallSyntax, CastTarget, Expr, Literal, UnOp};
 use crate::lexer::Token;
 
 /// What a prefix operator lowers onto.
@@ -68,6 +68,26 @@ impl Prefix {
     }
 }
 
+/// The label MySQL gives a number written inside parentheses or after unary
+/// pluses: the number as written (`+1.50` is `1.50`, `( 2 )` is `2`); `src`
+/// itself for any other item, a negative or hexadecimal one included.
+pub(super) fn label_without_plus<'a>(expr: &Expr, src: &'a str) -> &'a str {
+    let number = matches!(
+        expr,
+        Expr::Literal(
+            Literal::Integer(_)
+                | Literal::Numeric { .. }
+                | Literal::Float(_)
+                | Literal::NumericBig(_)
+        )
+    );
+    let bare = src
+        .trim_start_matches(|c: char| c == '+' || c == '(' || c.is_whitespace())
+        .trim_end_matches(|c: char| c == ')' || c.is_whitespace());
+    let plain = bare.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+    if number && plain { bare } else { src }
+}
+
 impl Parser {
     /// A bare built-in prefix operator and its operand.
     ///
@@ -82,6 +102,10 @@ impl Parser {
         };
         self.advance();
         let e = self.parse_expr(rung)?;
+        // MySQL drops a unary plus as it parses: `+ti` is the column `ti`
+        if self.mysql_dialect && matches!(shape, Prefix::Unary(UnOp::Plus)) {
+            return Ok(e);
+        }
         Ok(shape.build(e))
     }
 

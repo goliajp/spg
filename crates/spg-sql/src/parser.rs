@@ -8811,11 +8811,10 @@ impl Parser {
             // answers `unrecognized configuration parameter`. SPG applies nothing either way —
             // there is no postgresql.auto.conf — but it now says so about a name it does not know.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("system") => {
-                // NOTE: the scrutinee is `self.advance()`, so SYSTEM is
-                // already consumed here. An extra advance eats the SET and
-                // the parameter name is never seen — which is exactly the
-                // bug a panic in this branch disproved: the branch WAS on
-                // the path, the reading of it was wrong.
+                // NOTE: the scrutinee is `self.advance()`, so SYSTEM is already consumed here. An
+                // extra advance eats the SET and the parameter name is never seen — which is
+                // exactly the bug a panic in this branch disproved: the branch WAS on the path, the
+                // reading of it was wrong.
                 let mut parameter = None;
                 // SET <name> … | RESET <name> | RESET ALL
                 if matches!(self.peek(), Token::Ident(k)
@@ -16704,7 +16703,8 @@ impl Parser {
                     .and_then(|n| v.get(..n))
                     .map_or_else(|| v.clone(), String::from),
             ),
-            _ => self.source_span(start_tok, end_tok).map(str::to_string),
+            _ => (self.source_span(start_tok, end_tok))
+                .map(|src| prefix_ops::label_without_plus(expr, src).to_string()),
         }
     }
 
