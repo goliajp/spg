@@ -109,6 +109,7 @@ pub(crate) fn computed_column(
     crate::mysql_origins::keep_int_type(c, crate::mysql_origins::kept(expr, &items, cx).as_ref());
     crate::mysql_int_type::apply(expr, c, &int_column);
     crate::mysql_dec_type::apply(expr, c, &num_column);
+    crate::mysql_window_type::apply(expr, c, &int_column, &num_column);
     // a grouped query reads MAX and MIN of a column back from a temporary
     // table, whose column keeps the source's NO_DEFAULT_VALUE
     let no_default = crate::mysql_origins::NO_DEFAULT_VALUE;

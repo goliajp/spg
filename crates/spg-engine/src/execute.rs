@@ -449,6 +449,9 @@ impl Engine {
     pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) -> bool {
         let by_functions = self.resolve_attribute_calls(stmt);
         self.cast_zone_free_operands(stmt);
+        if self.sess().speaks_mysql {
+            crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());
+        }
         // the constant parts of every predicate are evaluated once, here: a cast on
         // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)
         crate::row_stars::expand(self.active_catalog(), stmt);
@@ -2812,19 +2815,17 @@ impl Engine {
                 r
             }
             Statement::SetParameter { name, value, local } => {
-                // v7.39 (round 501) — a name PG18 does not know, or one a
-                // session cannot change, is an error there and was
-                // silently accepted here (round 500).
+                // v7.39 (round 501) — a name PG18 does not know, or one a session cannot change, is
+                // an error there and was silently accepted here (round 500).
                 self.warn_local_outside_block(local);
                 self.check_parameter_change(&name, crate::parameter_acls::Via::Set)?;
                 if let Some(msg) = Self::null_set_rejection(&name, &value) {
                     return Err(EngineError::Unsupported(msg));
                 }
-                // v7.38 (read01) — SPG serves the wire as UTF8, so a
-                // non-UTF8 client_encoding can't be honoured (the bytes
-                // stay UTF8). Reject it rather than silently store a value
-                // that would mislabel the stream; an unusable name is
-                // rejected the way PG rejects an invalid one.
+                // v7.38 (read01) — SPG serves the wire as UTF8, so a non-UTF8 client_encoding can't
+                // be honoured (the bytes stay UTF8). Reject it rather than silently store a value
+                // that would mislabel the stream; an unusable name is rejected the way PG rejects
+                // an invalid one.
                 if name.eq_ignore_ascii_case("client_encoding") {
                     let v: &str = match &value {
                         spg_sql::ast::SetValue::String(s)
@@ -2833,9 +2834,8 @@ impl Engine {
                         spg_sql::ast::SetValue::Default => "UTF8",
                         spg_sql::ast::SetValue::Null => "NULL",
                     };
-                    // PostgreSQL's encoding-name cleaning: alphanumerics
-                    // only, any case (asyncpg sends `'utf-8'` quotes and
-                    // all); other startup values are taken as written
+                    // PostgreSQL's encoding-name cleaning: alphanumerics only, any case (asyncpg
+                    // sends `'utf-8'` quotes and all); other startup values are taken as written
                     let norm: alloc::string::String = v
                         .trim()
                         .chars()

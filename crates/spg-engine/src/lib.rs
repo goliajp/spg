@@ -224,6 +224,7 @@ pub mod memoize;
 mod meta_table_fns;
 mod mirror_fns;
 mod missing_names;
+mod mysql_collate_casts;
 mod mysql_databases;
 mod mysql_dec_type;
 mod mysql_derived;
@@ -242,6 +243,7 @@ mod mysql_origins;
 mod mysql_truncation;
 mod mysql_tx_modes;
 mod mysql_vars;
+mod mysql_window_type;
 mod nested_joins;
 mod notify;
 mod numeric;
@@ -1677,22 +1679,19 @@ pub struct ActivityRow {
     pub database: String,
     pub started_at_us: i64,
     pub current_sql: String,
-    /// v7.37.14 (B6.3) — PG-style wait-event categorisation
-    /// ("Lock", "LWLock", "IPC", "IO", "Timeout", "Client",
-    /// "BufferPin", "Extension", ""). Empty string means idle.
-    /// Pair with `wait_event` to identify "what specifically is
-    /// the backend waiting on" the same way PG does.
+    /// v7.37.14 (B6.3) — PG-style wait-event categorisation ("Lock", "LWLock", "IPC", "IO",
+    /// "Timeout", "Client", "BufferPin", "Extension", ""). Empty string means idle. Pair with
+    /// `wait_event` to identify "what specifically is the backend waiting on" the same way PG does.
     pub wait_event_type: String,
     pub wait_event: String,
     pub elapsed_us: i64,
     /// 9.0.4 — the connection's transaction slot, so the engine can
     /// answer `state` and `xact_start` from the transaction ITSELF.
     ///
-    /// `in_transaction` below is a flag the host keeps, and on the
-    /// PostgreSQL wire nothing ever wrote it: every connection read
-    /// `idle` however long it had been sitting in an open transaction,
-    /// and `xact_start` was NULL for all of them. `idle in transaction`
-    /// is the state an operator goes looking for.
+    /// `in_transaction` below is a flag the host keeps, and on the PostgreSQL wire nothing ever
+    /// wrote it: every connection read `idle` however long it had been sitting in an open
+    /// transaction, and `xact_start` was NULL for all of them. `idle in transaction` is the state
+    /// an operator goes looking for.
     ///
     /// `None` for a background process, which has no slot.
     pub tx_id: Option<TxId>,

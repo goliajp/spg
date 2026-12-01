@@ -50,6 +50,18 @@ impl Int {
     pub(crate) const fn digits(self) -> u32 {
         self.digits
     }
+
+    /// The type MySQL holds a value of this one in when it passes it through
+    /// a temporary table (a window function's): one width up, TINYINT to INT
+    /// and INT to BIGINT, as long as before.
+    pub(crate) fn promoted(self) -> Self {
+        let width = match self.width {
+            Some(W::Tiny | W::Small | W::Medium) => Some(W::Int),
+            Some(W::Int) => Some(W::Big),
+            w => w,
+        };
+        Self { width, ..self }
+    }
 }
 
 fn rank(w: Option<W>) -> u8 {

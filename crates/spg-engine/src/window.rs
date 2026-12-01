@@ -547,6 +547,10 @@ pub(crate) fn compute_window_partition(
                     }
                     _ => unreachable!(),
                 };
+                let mysql = ctx.mysql_dialect;
+                let value = crate::aggregate::result_type::mysql_window_avg(
+                    &lower, value, num_scale, mysql,
+                );
                 let (_, _, idx) = &slice[i];
                 out_vals[*idx] = value;
             }
@@ -591,9 +595,8 @@ pub(crate) fn compute_window_partition(
             for (i, (_, _, idx)) in slice.iter().enumerate() {
                 let signed_offset = if lower == "lag" { -offset } else { offset };
                 let v = if ignore_nulls {
-                    // v6.4.2 — IGNORE NULLS: walk in the offset direction
-                    // skipping NULL values; the `offset`-th non-NULL
-                    // encountered is the result.
+                    // v6.4.2 — IGNORE NULLS: walk in the offset direction skipping NULL values; the
+                    // `offset`-th non-NULL encountered is the result.
                     let step: i64 = if signed_offset >= 0 { 1 } else { -1 };
                     let needed: i64 = signed_offset.abs();
                     if needed == 0 {
@@ -754,8 +757,7 @@ pub(crate) fn compute_window_partition(
             #[allow(clippy::cast_sign_loss)]
             let buckets = bucket_count as usize;
             let n = slice.len();
-            // Each bucket gets `base` rows; the first `extras` buckets
-            // get one extra. PG semantics.
+            // Each bucket gets `base` rows; the first `extras` buckets get one extra. PG semantics.
             let base = n / buckets;
             let extras = n % buckets;
             let mut bucket: usize = 1;
@@ -782,8 +784,7 @@ pub(crate) fn compute_window_partition(
             Ok(())
         }
         "percent_rank" => {
-            // (rank - 1) / (n - 1) where rank is the standard RANK().
-            // Single-row partitions get 0.
+            // (rank - 1) / (n - 1) where rank is the standard RANK(). Single-row partitions get 0.
             let n = slice.len();
             let mut prev_key: Option<&[(Value, bool, Option<bool>)]> = None;
             let mut current_rank: i64 = 1;
@@ -840,9 +841,8 @@ pub(crate) fn compute_window_partition(
     }
 }
 
-/// The frame as `(kind, start, end)`: by default RANGE to the current row when
-/// ordered, the whole partition when not; a single bound ends at CURRENT ROW.
-/// The frame's EXCLUDE mode.
+/// The frame as `(kind, start, end)`: by default RANGE to the current row when ordered, the whole
+/// partition when not; a single bound ends at CURRENT ROW. The frame's EXCLUDE mode.
 fn frame_exclusion(frame: Option<&WindowFrame>) -> Result<FrameExclusion, EngineError> {
     Ok(frame.map_or(FrameExclusion::NoOthers, |f| f.exclude))
 }

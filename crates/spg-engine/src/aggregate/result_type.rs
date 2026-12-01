@@ -1,7 +1,7 @@
 //! The type an aggregate's result column is described with before any row is
 //! read, from the argument's own.
 
-use spg_storage::{ColumnSchema, DataType};
+use spg_storage::{ColumnSchema, DataType, Value};
 
 use super::AggSpec;
 
@@ -176,4 +176,25 @@ fn mysql_sum_avg(name: &str, arg: Option<DataType>) -> Option<DataType> {
         precision: 0,
         scale: scale.saturating_add(more),
     })
+}
+
+/// MySQL's AVG over a window, at four decimals more than its argument as
+/// over a group (`avg(i) over ()` is 2.0000).
+pub(crate) fn mysql_window_avg(
+    name: &str,
+    v: Value<'static>,
+    arg_scale: u16,
+    mysql: bool,
+) -> Value<'static> {
+    match v {
+        Value::Numeric {
+            scaled,
+            scale,
+            kind: spg_storage::NumericKind::Finite,
+        } if mysql && name == "avg" => {
+            let to = i16::try_from(arg_scale.saturating_add(4)).unwrap_or(i16::MAX);
+            crate::numeric::numeric_rescale(scaled, scale, 0, to, "").unwrap_or(v)
+        }
+        v => v,
+    }
 }
