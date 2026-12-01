@@ -1,6 +1,6 @@
 //! A result column's MySQL type, character set, flags and length.
 
-use spg_storage::{ColumnSchema, DataType, ResultKind};
+use spg_storage::{ColumnSchema, DataType, ResultKind, Value};
 
 /// The type a column is sent as: MySQL's BIGINT for an integer or truth
 /// value an expression computes (`1`, `coalesce(i, 0)`, `i > 0`), the
@@ -24,6 +24,9 @@ pub(super) fn mysql_column_type(c: &ColumnSchema) -> u8 {
     if let Some(b) = c.mysql_binary {
         return if b.fixed { 0xfe } else { 0xfd };
     }
+    if let Some((ty, ..)) = mysql_int(c) {
+        return ty;
+    }
     match wire_type(c) {
         DataType::Timestamp | DataType::Timestamptz if !c.mysql_declared_timestamp => 0x0c,
         DataType::Time => 0x0b,
@@ -45,6 +48,9 @@ pub(super) fn mysql_column_length(c: &ColumnSchema) -> u32 {
     }
     if let Some(b) = c.mysql_binary {
         return b.len;
+    }
+    if let Some((_, len, _)) = mysql_int(c) {
+        return len;
     }
     match c.ty {
         DataType::Timestamp | DataType::Timestamptz => 19 + fraction,
@@ -123,5 +129,60 @@ pub(super) fn column_length_for(ty: DataType) -> u32 {
         // Large pad for text-shaped — most clients only use this
         // as an upper bound for column display width.
         _ => 16_777_215,
+    }
+}
+
+/// A column read from a MySQL integer or YEAR column: its MySQL type, length and
+/// binary-protocol width in bytes, which the widened storage type (TINYINT in an
+/// i16, INT UNSIGNED in an i64, BIGINT UNSIGNED in a numeric) does not give.
+pub(super) fn mysql_int(c: &ColumnSchema) -> Option<(u8, u32, usize)> {
+    use spg_storage::MysqlIntWidth as W;
+    if c.result_kind.widens() {
+        return None;
+    }
+    let u = c.is_unsigned;
+    Some(match (c.mysql_int_width, c.ty) {
+        (Some(W::Tiny), _) => (0x01, if u { 3 } else { 4 }, 1),
+        (Some(W::Small), _) | (None, DataType::SmallInt) => (0x02, if u { 5 } else { 6 }, 2),
+        (Some(W::Medium), _) => (0x09, if u { 8 } else { 9 }, 4),
+        (Some(W::Int), _) => (0x03, 10, 4),
+        (Some(W::Big), _) => (0x08, 20, 8),
+        (None, DataType::Year) => (0x0d, 4, 2),
+        _ => return None,
+    })
+}
+
+/// Writes integer `v` in `width` little-endian bytes; false when `v` is no integer.
+pub(super) fn encode_int_width(out: &mut Vec<u8>, v: &Value, width: usize) -> bool {
+    let n: i128 = match v {
+        Value::SmallInt(n) => (*n).into(),
+        Value::Int(n) => (*n).into(),
+        Value::BigInt(n) => (*n).into(),
+        Value::Year(n) => (*n).into(),
+        Value::Numeric {
+            scaled, scale: 0, ..
+        } => *scaled,
+        _ => return false,
+    };
+    out.extend_from_slice(&n.to_le_bytes()[..width]);
+    true
+}
+
+/// Writes an integer as wide as its declared type, else its own.
+pub(super) fn encode_binary_int(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>) {
+    let n = match v {
+        Value::SmallInt(n) => i64::from(*n),
+        Value::Int(n) => i64::from(*n),
+        Value::BigInt(n) => *n,
+        _ => return,
+    };
+    match (declared, v) {
+        (Some(DataType::BigInt), _) | (_, Value::BigInt(_)) => {
+            out.extend_from_slice(&n.to_le_bytes())
+        }
+        (Some(DataType::Int), _) | (_, Value::Int(_)) => {
+            out.extend_from_slice(&i32::try_from(n).unwrap_or_default().to_le_bytes());
+        }
+        _ => out.extend_from_slice(&i16::try_from(n).unwrap_or_default().to_le_bytes()),
     }
 }

@@ -25,12 +25,25 @@ fn column_type(def: &[u8]) -> u8 {
 
 /// The prepared statement's row, each value decoded at its declared width.
 fn executed(sql: &str) -> Vec<(u8, i64)> {
-    let (_guard, addr) = spawn();
-    let mut s = auth_open(&addr);
-    for q in [
+    let setup = [
         "CREATE TABLE m (i int, j int)",
         "INSERT INTO m VALUES (2147483647, -2147483648)",
-    ] {
+    ];
+    raw_row(&setup, sql)
+        .into_iter()
+        .map(|(ty, b)| match ty {
+            LONGLONG => (ty, i64::from_le_bytes(b.try_into().unwrap())),
+            LONG => (ty, i64::from(i32::from_le_bytes(b.try_into().unwrap()))),
+            other => panic!("type {other:#x}"),
+        })
+        .collect()
+}
+
+/// Each column's type and the bytes of its value in the prepared statement's row.
+fn raw_row(setup: &[&str], sql: &str) -> Vec<(u8, Vec<u8>)> {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open(&addr);
+    for q in setup {
         send_query(&mut s, q);
         let _ = read_packet(&mut s);
     }
@@ -57,13 +70,15 @@ fn executed(sql: &str) -> Vec<(u8, i64)> {
     types
         .into_iter()
         .map(|ty| {
-            let v = match ty {
-                LONGLONG => i64::from_le_bytes(row[at..at + 8].try_into().unwrap()),
-                LONG => i64::from(i32::from_le_bytes(row[at..at + 4].try_into().unwrap())),
+            let width = match ty {
+                0x01 => 1,
+                0x02 | 0x0d => 2,
+                0x03 | 0x09 => 4,
+                LONGLONG => 8,
                 other => panic!("type {other:#x}"),
             };
-            at += if ty == LONGLONG { 8 } else { 4 };
-            (ty, v)
+            at += width;
+            (ty, row[at - width..at].to_vec())
         })
         .collect()
 }
@@ -90,5 +105,40 @@ fn an_integer_is_as_wide_as_its_column_says() {
     assert_eq!(
         executed("SELECT i FROM m WHERE -j > 0"),
         [(LONG, 2_147_483_647)]
+    );
+}
+
+/// MySQL sends a column of each integer type, and YEAR, as that type at its own
+/// width: TINYINT 1 byte, SMALLINT and YEAR 2, MEDIUMINT and INT 4, BIGINT 8,
+/// UNSIGNED or not. SPG sent them as its widened storage type (TINYINT a
+/// SMALLINT, INT UNSIGNED a BIGINT, BIGINT UNSIGNED a DECIMAL as text, YEAR a
+/// string), so a client reading the binary protocol misread them.
+#[test]
+fn each_integer_type_is_sent_at_its_own_width() {
+    let setup = [
+        "CREATE TABLE w (a tinyint, au tinyint unsigned, bu smallint unsigned, \
+         c mediumint, cu mediumint unsigned, du int unsigned, eu bigint unsigned, y year, i int)",
+        "INSERT INTO w VALUES (-1, 255, 65535, -8388608, 16777215, 4294967295, \
+         18446744073709551615, 2020, 7)",
+    ];
+    let ff = |n: usize| vec![0xff; n];
+    assert_eq!(
+        raw_row(
+            &setup,
+            "SELECT a, au, bu, c, cu, du, eu, y, i, max(du), (SELECT a FROM w) FROM w GROUP BY a, au, bu, c, cu, du, eu, y, i"
+        ),
+        [
+            (0x01, ff(1)),
+            (0x01, ff(1)),
+            (0x02, ff(2)),
+            (0x09, (-8_388_608_i32).to_le_bytes().to_vec()),
+            (0x09, 16_777_215_i32.to_le_bytes().to_vec()),
+            (LONG, ff(4)),
+            (LONGLONG, ff(8)),
+            (0x0d, 2020_u16.to_le_bytes().to_vec()),
+            (LONG, 7_i32.to_le_bytes().to_vec()),
+            (LONG, ff(4)),
+            (0x01, ff(1)),
+        ]
     );
 }

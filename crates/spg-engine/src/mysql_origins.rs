@@ -49,6 +49,7 @@ pub(crate) fn fill(
         return;
     }
     for (c, (_, o)) in columns.iter_mut().zip(origins) {
+        keep_int_type(c, o.as_ref());
         c.mysql_origin = o.map(Box::new);
     }
     // a computed column is NOT NULL when MySQL finds it cannot be NULL
@@ -66,6 +67,7 @@ pub(crate) fn fill(
             SelectItem::Expr { expr, .. } => {
                 columns[at].nullable = !crate::mysql_not_null::not_null(expr, &read);
                 crate::mysql_not_null::unsigned(expr, &mut columns[at], &unsigned_column);
+                keep_int_type(&mut columns[at], kept(expr, &items, &cx).as_ref());
                 1
             }
             SelectItem::Wildcard => (items.iter())
@@ -78,6 +80,30 @@ pub(crate) fn fill(
                     .map_or(0, |c| c.len())
             }
         };
+    }
+}
+
+/// MySQL's integer type of a column read from an integer column: its width and UNSIGNED.
+fn keep_int_type(c: &mut ColumnSchema, o: Option<&MysqlOrigin>) {
+    if let Some(o) = o.filter(|o| o.int_width.is_some()) {
+        c.mysql_int_width = o.int_width;
+        c.is_unsigned |= o.flags & UNSIGNED != 0;
+    }
+}
+
+/// The source column whose integer type `MAX`, `MIN` and a scalar subquery keep.
+fn kept(e: &Expr, items: &[&TableRef], cx: &Ctx<'_>) -> Option<MysqlOrigin> {
+    match e {
+        Expr::FunctionCall { name, args, .. }
+            if name.eq_ignore_ascii_case("max") || name.eq_ignore_ascii_case("min") =>
+        {
+            match args.first()? {
+                Expr::Column(c) => column(c, items, cx, 0),
+                _ => None,
+            }
+        }
+        Expr::ScalarSubquery(s) => of_select(s, cx, 1)?.into_iter().next()?.1,
+        _ => None,
     }
 }
 
@@ -184,6 +210,7 @@ fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Named>> {
                         org_table: org_table.clone(),
                         org_name: col.name.clone(),
                         flags: key_flags(table, pos, col),
+                        int_width: col.mysql_int_width,
                     };
                     (col.name.clone(), Some(origin))
                 })
@@ -211,7 +238,8 @@ fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Named>> {
                     table: String::from(shown(t)),
                     org_table: name.clone(),
                     org_name: col.name.clone(),
-                    flags: o.map_or(0, |o| o.flags),
+                    flags: o.as_ref().map_or(0, |o| o.flags),
+                    int_width: o.and_then(|o| o.int_width),
                 };
                 (col.name, Some(origin))
             })

@@ -2231,28 +2231,12 @@ fn encode_binary_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
             out[bitmap_start + bit_idx / 8] |= 1 << (bit_idx % 8);
             continue;
         }
-        let ty = columns.get(i).map(wire_type);
-        encode_binary_value(&mut out, v, ty);
+        let width = columns.get(i).and_then(column_meta::mysql_int).map(|m| m.2);
+        if !width.is_some_and(|w| column_meta::encode_int_width(&mut out, v, w)) {
+            encode_binary_value(&mut out, v, columns.get(i).map(wire_type));
+        }
     }
     out
-}
-
-fn encode_binary_int(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>) {
-    let n = match v {
-        Value::SmallInt(n) => i64::from(*n),
-        Value::Int(n) => i64::from(*n),
-        Value::BigInt(n) => *n,
-        _ => return,
-    };
-    match (declared, v) {
-        (Some(DataType::BigInt), _) | (_, Value::BigInt(_)) => {
-            out.extend_from_slice(&n.to_le_bytes())
-        }
-        (Some(DataType::Int), _) | (_, Value::Int(_)) => {
-            out.extend_from_slice(&i32::try_from(n).unwrap_or_default().to_le_bytes());
-        }
-        _ => out.extend_from_slice(&i16::try_from(n).unwrap_or_default().to_le_bytes()),
-    }
 }
 
 fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>) {
@@ -2264,7 +2248,7 @@ fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>)
         Value::Bool(b) => out.push(u8::from(*b)),
         // an integer is as wide as its column says, which is never narrower
         Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_) => {
-            encode_binary_int(out, v, declared)
+            column_meta::encode_binary_int(out, v, declared)
         }
         Value::Float(f) => out.extend_from_slice(&f.to_le_bytes()),
         // v7.39 — REAL is a MySQL FLOAT (4-byte little-endian).
@@ -2672,6 +2656,8 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     let flags: u16 = u16::from(!c.nullable)
         | origin.map_or(0, |o| o.flags)
         | if c.is_unsigned { 0x20 } else { 0 }
+        // YEAR is UNSIGNED ZEROFILL
+        | if c.ty == DataType::Year { 0x60 } else { 0 }
         | if matches!(c.ty, DataType::Bytes) {
             // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB
             if c.mysql_binary.is_some() {
@@ -2682,7 +2668,9 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
         } else {
             0
         }
-        | if temporal_column(c.ty) || (binary && c.result_kind.binary_number()) {
+        | if (temporal_column(c.ty) && c.ty != DataType::Year)
+            || (binary && c.result_kind.binary_number())
+        {
             0x80
         } else {
             0

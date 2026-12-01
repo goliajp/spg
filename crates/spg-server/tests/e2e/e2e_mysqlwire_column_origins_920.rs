@@ -224,3 +224,38 @@ fn a_cast_to_signed_is_a_bigint_and_unsigned_carries() {
         assert_eq!(types(&mut s, sql), want, "{sql}");
     }
 }
+
+/// An integer column's length is MySQL's for its type, UNSIGNED one digit
+/// shorter, and YEAR is UNSIGNED ZEROFILL and not BINARY, read directly or
+/// through MAX, a subquery and a view. SPG gave each its widened storage type's.
+#[test]
+fn an_integer_column_is_as_long_as_its_type() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "iw");
+    exec_ok(
+        &mut s,
+        "create table t (a tinyint, au tinyint unsigned, cu mediumint unsigned, du int unsigned, y year)",
+    );
+    let shown: Vec<(u32, u16)> = crate::e2e_mysqlwire_column_meta_920::defs(
+        &mut s,
+        "select a, au, cu, du, y, max(du), (select a from t) from t group by a, au, cu, du, y",
+    )
+    .into_iter()
+    .map(|(_, _, len, _, flags, _)| (len, flags & 0xe0))
+    .collect();
+    exec_ok(&mut s, "create view v as select du from t");
+    let view = crate::e2e_mysqlwire_column_meta_920::defs(&mut s, "select du from v");
+    assert_eq!((view[0].2, view[0].3), (10, 0x03));
+    assert_eq!(
+        shown,
+        [
+            (4, 0),
+            (3, 0x20),
+            (8, 0x20),
+            (10, 0x20),
+            (4, 0x60),
+            (10, 0x20),
+            (4, 0x80)
+        ]
+    );
+}
