@@ -586,6 +586,7 @@ mod e2e_mysqlwire_text_math_920;
 mod e2e_mysqlwire_truncation_920;
 mod e2e_mysqlwire_unary_plus_920;
 mod e2e_mysqlwire_union_types_920;
+mod e2e_mysqlwire_view_database_920;
 mod e2e_mysqlwire_window_types_920;
 mod e2e_name_arrays_920;
 mod e2e_native_error_text_920;

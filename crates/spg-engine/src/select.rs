@@ -3756,12 +3756,11 @@ impl Engine {
         }
         // v7.38 (read01) — DISTINCT over a synthetic source was dropped here.
         if stmt.distinct {
-            // v7.38.14 — `FoldSpec::of`, not `::dialect`. The dialect-only
-            // spec folds EVERY text position, so a column declared
-            // `COLLATE utf8mb4_bin` had its values merged here exactly the
-            // way 3b494b6e fixed on the main scan path. The projection is
-            // already in scope at each of these sites, so the mask needs no
-            // new plumbing -- it was simply never asked for.
+            // v7.38.14 — `FoldSpec::of`, not `::dialect`. The dialect-only spec folds EVERY text
+            // position, so a column declared `COLLATE utf8mb4_bin` had its values merged here
+            // exactly the way 3b494b6e fixed on the main scan path. The projection is already in
+            // scope at each of these sites, so the mask needs no new plumbing -- it was simply
+            // never asked for.
             projected_rows = dedup_rows(
                 projected_rows,
                 FoldSpec::of_masks(
@@ -3785,12 +3784,10 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 Phase 3.10 — `FROM generate_series(start, stop [,
-    /// step])` set-returning source. Mirrors `exec_select_unnest`'s
-    /// shape: evaluate the arg list once against an empty row,
-    /// materialise the row stream by stepping start → stop, then
-    /// route through the standard WHERE / projection / ORDER BY /
-    /// LIMIT pipeline. Two arg-type combos in v7.17:
+    /// v7.17.0 Phase 3.10 — `FROM generate_series(start, stop [, step])` set-returning source.
+    /// Mirrors `exec_select_unnest`'s shape: evaluate the arg list once against an empty row,
+    /// materialise the row stream by stepping start → stop, then route through the standard WHERE /
+    /// projection / ORDER BY / LIMIT pipeline. Two arg-type combos in v7.17:
     ///   * integer / integer [/ integer] — SmallInt, Int, BigInt
     ///     (widened to BigInt internally; step defaults to 1)
     ///   * timestamp / timestamp / interval — date-range
@@ -12275,6 +12272,9 @@ impl Engine {
             let mut parsed = spg_sql::parser::parse_statement(&view.body).map_err(|e| {
                 EngineError::Unsupported(alloc::format!("view {name:?} body re-parse failed: {e}"))
             })?;
+            if let Statement::Select(body) = &mut parsed {
+                crate::view_database::qualify(body, name, cat, self.sess().speaks_mysql);
+            }
             // a view body gets every pass a statement gets: the clock fold
             // runs per reading statement, so `now()` is that statement's own
             self.preprocess(&mut parsed);

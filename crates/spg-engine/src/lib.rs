@@ -164,6 +164,7 @@ mod user_type_arrays;
 mod view_acl;
 mod view_column_acl;
 mod view_columns;
+mod view_database;
 mod view_options;
 mod violations;
 mod volatile_order;
@@ -1703,11 +1704,10 @@ pub struct ActivityRow {
     /// v7.39 (round 474) — PG's `backend_type`: `client backend` for a
     /// connection, or the worker's own name for a background process.
     ///
-    /// pg_stat_activity used to hardcode `client backend`, so SPG's own
-    /// background workers — the ones that hold the engine write lock and
-    /// are exactly what an operator is looking for when a statement
-    /// stalls — did not appear at all. PG18 lists eight of them beside
-    /// the single client backend on an idle server.
+    /// pg_stat_activity used to hardcode `client backend`, so SPG's own background workers — the
+    /// ones that hold the engine write lock and are exactly what an operator is looking for when a
+    /// statement stalls — did not appear at all. PG18 lists eight of them beside the single client
+    /// backend on an idle server.
     pub backend_type: String,
 }
 
