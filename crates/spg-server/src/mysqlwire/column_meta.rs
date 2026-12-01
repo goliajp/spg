@@ -58,6 +58,12 @@ pub(super) fn mysql_column_length(c: &ColumnSchema) -> u32 {
     match c.ty {
         DataType::Timestamp | DataType::Timestamptz => 19 + fraction,
         DataType::Time => 10 + fraction,
+        // its digits, a point and a sign
+        DataType::Numeric { precision, scale } if precision > 0 => {
+            let origin = c.mysql_origin.as_deref();
+            let unsigned = c.is_unsigned || origin.is_some_and(|o| o.flags & 0x20 != 0);
+            u32::from(precision) + u32::from(scale > 0) + u32::from(!unsigned)
+        }
         _ => column_length_for(wire_type(c)),
     }
 }
@@ -188,4 +194,27 @@ pub(super) fn encode_binary_int(out: &mut Vec<u8>, v: &Value, declared: Option<D
         }
         _ => out.extend_from_slice(&i16::try_from(n).unwrap_or_default().to_le_bytes()),
     }
+}
+
+/// A value of a DECIMAL MySQL computed, padded to the scale it prints it at:
+/// `coalesce(i, d)` of a DECIMAL(5,2) is 3.00.
+pub(super) fn padded(v: &Value<'_>, c: &ColumnSchema) -> Option<Value<'static>> {
+    let want = c.mysql_pad_scale?;
+    let (scaled, have) = match v {
+        Value::SmallInt(n) => (i128::from(*n), 0),
+        Value::Int(n) => (i128::from(*n), 0),
+        Value::BigInt(n) => (i128::from(*n), 0),
+        Value::Numeric {
+            scaled,
+            scale,
+            kind: spg_storage::NumericKind::Finite,
+        } => (*scaled, *scale),
+        _ => return None,
+    };
+    let pad = 10_i128.checked_pow(u32::from(want.checked_sub(have)?))?;
+    Some(Value::Numeric {
+        scaled: scaled.checked_mul(pad)?,
+        scale: want,
+        kind: spg_storage::NumericKind::Finite,
+    })
 }

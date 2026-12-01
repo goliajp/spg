@@ -16,12 +16,17 @@ const TABLE: &str = "create table t (ti tinyint not null, tu tinyint unsigned no
      bu bigint unsigned not null, d date not null, s varchar(10) not null)";
 const ROW: &str = "insert into t values (-1, 255, -8388608, 7, 7, 7, 7, '2020-01-01', 'a')";
 
-/// Each column's type and length, `U` marking UNSIGNED, `Z` ZEROFILL and `.n` decimals.
 fn shown(sql: &str) -> Vec<String> {
+    shown_in(&[TABLE, ROW], sql)
+}
+
+/// Each column's type and length, `U` marking UNSIGNED, `Z` ZEROFILL and `.n` decimals.
+pub(crate) fn shown_in(setup: &[&str], sql: &str) -> Vec<String> {
     let (_guard, addr) = spawn();
     let mut s = auth_open_mode_with_db(&addr, "il");
-    exec_ok(&mut s, TABLE);
-    exec_ok(&mut s, ROW);
+    for q in setup {
+        exec_ok(&mut s, q);
+    }
     defs(&mut s, sql)
         .into_iter()
         .map(|(_, _, len, ty, flags, decimals)| {

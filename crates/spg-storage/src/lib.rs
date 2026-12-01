@@ -1039,10 +1039,9 @@ pub enum Value<'arena> {
     /// v7.39 (round 512) — PG `xid` and `cid`, the transaction and command
     /// ids the `xmin` / `xmax` / `cmin` / `cmax` system columns carry.
     ///
-    /// Their own types rather than integers, because PG deliberately gives
-    /// them almost no operators: measured on PG18, `xmin + 1` is "operator
-    /// does not exist: xid + integer", `xmin > 0` likewise, `xmin::bigint`
-    /// is "cannot cast type xid to bigint", and there is no `max(xid)`.
+    /// Their own types rather than integers, because PG deliberately gives them almost no
+    /// operators: measured on PG18, `xmin + 1` is "operator does not exist: xid + integer", `xmin >
+    /// 0` likewise, `xmin::bigint` is "cannot cast type xid to bigint", and there is no `max(xid)`.
     /// Carrying them as BigInt would quietly allow all four.
     ///
     /// Eval-only (no column storage).
@@ -1051,12 +1050,11 @@ pub enum Value<'arena> {
     /// v7.39 (round 511) — PG `tid`, the physical row identity `ctid`
     /// carries: a block number and a one-based offset inside it, rendered `(block,offset)`.
     ///
-    /// It is a real type rather than a two-field record because the idiom
-    /// that makes `ctid` worth having — `DELETE … WHERE ctid NOT IN (SELECT
-    /// min(ctid) … GROUP BY key)` — needs `min()` over it, and PG has no
-    /// `min(record)`. Ordering is by block then offset, so `(0,2) < (0,9) <
-    /// (0,10)`; a text form would order those `(0,10) < (0,2) < (0,9)` and
-    /// the dedup would keep the wrong row.
+    /// It is a real type rather than a two-field record because the idiom that makes `ctid` worth
+    /// having — `DELETE … WHERE ctid NOT IN (SELECT min(ctid) … GROUP BY key)` — needs `min()` over
+    /// it, and PG has no `min(record)`. Ordering is by block then offset, so `(0,2) < (0,9) <
+    /// (0,10)`; a text form would order those `(0,10) < (0,2) < (0,9)` and the dedup would keep the
+    /// wrong row.
     ///
     /// Eval-only (no column storage).
     Tid(u32, u32),
@@ -1072,10 +1070,9 @@ pub enum Value<'arena> {
     Xml(Cow<'arena, str>),
     /// v7.37.5 ζ-A — PG `"char"` (internal single-byte type, distinct from CHAR(n)).
     Char1(u8),
-    /// v7.38 (read01, T11) — PG `bpchar` / CHAR(n): blank-padded fixed-length
-    /// string. Stored space-padded to the declared width (as PG does + for wire
-    /// display); length / comparison / ::text / concat all ignore the trailing
-    /// blanks (handled at those sites).
+    /// v7.38 (read01, T11) — PG `bpchar` / CHAR(n): blank-padded fixed-length string. Stored
+    /// space-padded to the declared width (as PG does + for wire display); length / comparison /
+    /// ::text / concat all ignore the trailing blanks (handled at those sites).
     BpChar(Cow<'arena, str>),
     /// v7.37.5 ζ-A — PG `money[]`.
     MoneyArray(Vec<Option<i64>>),
@@ -1766,6 +1763,8 @@ pub struct ColumnSchema {
     pub mysql_int_width: Option<MysqlIntWidth>,
     /// MySQL's length of a computed column (`i + 1` one digit longer than `i`). Runtime only.
     pub mysql_len: Option<u32>,
+    /// The scale MySQL prints every value of a computed DECIMAL at (COALESCE pads, CASE not).
+    pub mysql_pad_scale: Option<u16>,
     /// A MySQL temporal column's fractional-seconds precision: `DATETIME(3)` is `Some(3)`, a bare
     /// one `Some(0)`; `None` for every PG column. A written value is truncated toward zero and
     /// rendered with exactly this many digits. FILE_VERSION 82+ appendix.
@@ -8969,6 +8968,7 @@ impl ColumnSchema {
             mysql_origin: None,
             mysql_int_width: None,
             mysql_len: None,
+            mysql_pad_scale: None,
             mysql_fsp: None,
             time_precision: None,
             interval_fields: None,

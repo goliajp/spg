@@ -514,6 +514,7 @@ fn describe_select_items(
                     mysql_origin: None,
                     mysql_int_width: None,
                     mysql_len: None,
+                    mysql_pad_scale: None,
                     mysql_fsp: None,
                     time_precision: sibling_type::time_precision(expr, schema_cols),
                     interval_fields: sibling_type::interval_fields(expr, schema_cols),
@@ -646,8 +647,7 @@ fn literal_type(lit: &spg_sql::ast::Literal) -> Option<(DataType, bool)> {
         L::Timestamp { .. } => (DataType::Timestamp, false),
         L::Date { .. } => (DataType::Date, false),
         L::TimestampTz { .. } => (DataType::Timestamptz, false),
-        // an integer literal is integer, a wider one bigint, as PG
-        // types `pg_typeof(1)` and `pg_typeof(2147483648)`
+        // an integer literal is integer, a wider one bigint, as PG types `pg_typeof(2147483648)`
         L::Integer(n) => {
             if i32::try_from(*n).is_ok() {
                 (DataType::Int, false)

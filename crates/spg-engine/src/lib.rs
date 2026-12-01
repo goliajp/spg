@@ -225,6 +225,7 @@ mod meta_table_fns;
 mod mirror_fns;
 mod missing_names;
 mod mysql_databases;
+mod mysql_dec_type;
 mod mysql_div_zero;
 mod mysql_expr_text;
 mod mysql_fk_text;
@@ -1650,9 +1651,8 @@ pub struct Engine {
     last_redo: Vec<RowChange>,
 }
 
-/// v7.12.7 — hard cap on nested trigger-emitted embedded SQL
-/// fires. 16 deep is well past anything a normal trigger graph
-/// uses while still preventing infinite-loop wedging.
+/// v7.12.7 — hard cap on nested trigger-emitted embedded SQL fires. 16 deep is well past anything a
+/// normal trigger graph uses while still preventing infinite-loop wedging.
 const MAX_TRIGGER_RECURSION: u32 = 16;
 
 /// v6.5.6 — callback signature for slow-query log emission. Called

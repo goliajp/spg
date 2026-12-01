@@ -35,7 +35,7 @@ impl Int {
         }
     }
 
-    const fn big(digits: u32, unsigned: bool) -> Self {
+    pub(crate) const fn big(digits: u32, unsigned: bool) -> Self {
         Self {
             width: Some(W::Big),
             digits,
@@ -45,6 +45,10 @@ impl Int {
 
     fn len(self) -> u32 {
         self.digits + u32::from(!self.unsigned)
+    }
+
+    pub(crate) const fn digits(self) -> u32 {
+        self.digits
     }
 }
 
@@ -192,9 +196,13 @@ pub(crate) fn apply(e: &Expr, c: &mut ColumnSchema, col: &dyn Fn(&ColumnName) ->
         c.ty = DataType::Year;
         return;
     }
-    let Some(int) = of(e, col) else {
-        return;
-    };
+    if let Some(int) = of(e, col) {
+        set(c, int);
+    }
+}
+
+/// Gives column `c` MySQL integer type `int`.
+pub(crate) fn set(c: &mut ColumnSchema, int: Int) {
     c.mysql_int_width = int.width;
     c.is_unsigned = int.unsigned;
     c.mysql_len = Some(int.len());

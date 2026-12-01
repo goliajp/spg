@@ -2232,6 +2232,8 @@ fn encode_binary_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
             continue;
         }
         let width = columns.get(i).and_then(column_meta::mysql_int).map(|m| m.2);
+        let p = columns.get(i).and_then(|c| column_meta::padded(v, c));
+        let v = p.as_ref().unwrap_or(v);
         if !width.is_some_and(|w| column_meta::encode_int_width(&mut out, v, w)) {
             encode_binary_value(&mut out, v, columns.get(i).map(wire_type));
         }
@@ -2709,6 +2711,8 @@ fn encode_text_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
             // rendering it through a String would re-encode any byte above 0x7f as two UTF-8 bytes.
             Value::Bytes(b) => encode_lenenc_string(&mut buf, b),
             other => {
+                let p = columns.get(i).and_then(|c| column_meta::padded(other, c));
+                let other = p.as_ref().unwrap_or(other);
                 // v7.39 (round 425) — a temporal column with a DECLARED fractional-seconds
                 // precision prints exactly that many digits, zero-padded (`DATETIME(3)` -> `.250`,
                 // `.000`). `None` (every PG column, and any expression that reads no MySQL temporal
@@ -3174,22 +3178,17 @@ impl<'a> Cursor<'a> {
 // ---- scramble / version helpers -----------------------------
 
 fn server_version_string() -> String {
-    // v7.39 — one constant, shared with `@@version`, `SHOW VARIABLES`
-    // and `version()`. This used to advertise `8.0.0-spg-v…` while
-    // `@@version` said `8.0.35-spg` and `version()` said
-    // `PostgreSQL 18.6 (spg)`: three answers on one wire. The 8.0 note
-    // that used to sit here said the lineage was chosen so caching_sha2
-    // clients would not downgrade -- 9.7.2 is a later 8.0+ lineage and
-    // keeps that property while naming the release SPG is actually
-    // measured against.
+    // v7.39 — one constant, shared with `@@version`, `SHOW VARIABLES` and `version()`. This used to
+    // advertise `8.0.0-spg-v…` while `@@version` said `8.0.35-spg` and `version()` said `PostgreSQL
+    // 18.6 (spg)`: three answers on one wire. The 8.0 note that used to sit here said the lineage
+    // was chosen so caching_sha2 clients would not downgrade -- 9.7.2 is a later 8.0+ lineage and
+    // keeps that property while naming the release SPG is actually measured against.
     String::from(spg_engine::MYSQL_SERVER_VERSION)
 }
 
-/// Generate a deterministic 20-byte scramble from a seed. xorshift64*
-/// is enough randomness for the pre-auth nonce (the auth proof
-/// itself binds the password); this avoids pulling `rand` and
-/// keeps replays reproducible inside one process for the e2e
-/// tests.
+/// Generate a deterministic 20-byte scramble from a seed. xorshift64* is enough randomness for the
+/// pre-auth nonce (the auth proof itself binds the password); this avoids pulling `rand` and keeps
+/// replays reproducible inside one process for the e2e tests.
 pub(crate) fn generate_scramble(seed: u32) -> Vec<u8> {
     let mut state: u64 = u64::from(seed)
         .wrapping_mul(2862933555777941757)

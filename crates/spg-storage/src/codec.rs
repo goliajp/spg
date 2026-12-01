@@ -71,6 +71,7 @@ pub(crate) fn deserialize_table(
             mysql_origin: None,
             mysql_int_width: None,
             mysql_len: None,
+            mysql_pad_scale: None,
             mysql_fsp: None,
             time_precision: None,
             interval_fields: None,
@@ -782,9 +783,8 @@ fn deserialize_rows(
     _n_cols: usize,
 ) -> Result<(), StorageError> {
     let row_count = cur.read_u32()? as usize;
-    // v4.39: PV has no `reserve` (the BVT doesn't preallocate a
-    // contiguous buffer); we just push directly and let the trie
-    // grow. v5.1: row decode reuses `decode_row_body_dense` so the
+    // v4.39: PV has no `reserve` (the BVT doesn't preallocate a contiguous buffer); we just push
+    // directly and let the trie grow. v5.1: row decode reuses `decode_row_body_dense` so the
     // catalog and cold-tier segments share one row codec.
     let mut hot_bytes: u64 = 0;
     for _ in 0..row_count {

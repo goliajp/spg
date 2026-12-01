@@ -55,12 +55,14 @@ pub(crate) fn fill(
     // a computed column is NOT NULL when MySQL finds it cannot be NULL
     let items = from_items(&s);
     let read = |c: &ColumnName| crate::mysql_not_null::column_not_null(c, &s, &cx, 0);
-    let int_column = |c: &ColumnName| {
+    let num_column = |c: &ColumnName| {
         let o = column(c, &items, &cx, 0)?;
-        Some(crate::mysql_int_type::Int::column(
-            o.int_width?,
-            o.flags & UNSIGNED != 0,
-        ))
+        let unsigned = o.flags & UNSIGNED != 0;
+        crate::mysql_dec_type::Num::column(o.int_width, o.decimal, unsigned)
+    };
+    let int_column = |c: &ColumnName| match num_column(c)? {
+        crate::mysql_dec_type::Num::Int(i) => Some(i),
+        crate::mysql_dec_type::Num::Dec { .. } => None,
     };
     let mut at = 0;
     for item in &s.items {
@@ -73,6 +75,7 @@ pub(crate) fn fill(
                 columns[at].nullable = !crate::mysql_not_null::not_null(expr, &read);
                 keep_int_type(&mut columns[at], kept(expr, &items, &cx).as_ref());
                 crate::mysql_int_type::apply(expr, &mut columns[at], &int_column);
+                crate::mysql_dec_type::apply(expr, &mut columns[at], &num_column);
                 1
             }
             SelectItem::Wildcard => (items.iter())
@@ -221,6 +224,12 @@ fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Named>> {
                             DataType::BigInt => Some(MysqlIntWidth::Big),
                             _ => None,
                         }),
+                        decimal: match col.ty {
+                            DataType::Numeric { precision, scale } if precision > 0 => {
+                                Some((precision, u16::try_from(scale).unwrap_or(0)))
+                            }
+                            _ => None,
+                        },
                     };
                     (col.name.clone(), Some(origin))
                 })
@@ -249,7 +258,8 @@ fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Named>> {
                     org_table: name.clone(),
                     org_name: col.name.clone(),
                     flags: o.as_ref().map_or(0, |o| o.flags),
-                    int_width: o.and_then(|o| o.int_width),
+                    int_width: o.as_ref().and_then(|o| o.int_width),
+                    decimal: o.and_then(|o| o.decimal),
                 };
                 (col.name, Some(origin))
             })

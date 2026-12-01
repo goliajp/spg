@@ -16,4 +16,6 @@ pub struct MysqlOrigin {
     pub org_name: String,
     pub flags: u16,
     pub int_width: Option<crate::MysqlIntWidth>,
+    /// A DECIMAL column's precision and scale.
+    pub decimal: Option<(u16, u16)>,
 }
