@@ -4,9 +4,10 @@
 //! of 12, NOT NULL as `i` is), as it gives the expression written outside.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 
 use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, Statement, TableRef};
-use spg_storage::ColumnSchema;
+use spg_storage::{ColumnSchema, MysqlOrigin};
 
 use crate::mysql_origins::{Ctx, DEPTH, from_items, shown};
 
@@ -108,4 +109,27 @@ pub(crate) fn computed_column(
     crate::mysql_origins::keep_int_type(c, crate::mysql_origins::kept(expr, &items, cx).as_ref());
     crate::mysql_int_type::apply(expr, c, &int_column);
     crate::mysql_dec_type::apply(expr, c, &num_column);
+    // a grouped query reads MAX and MIN of a column back from a temporary
+    // table, whose column keeps the source's NO_DEFAULT_VALUE
+    let no_default = crate::mysql_origins::NO_DEFAULT_VALUE;
+    if grouped(s)
+        && matches!(expr, Expr::FunctionCall { .. })
+        && let Some(o) = crate::mysql_origins::kept(expr, &items, cx)
+        && o.flags & no_default != 0
+    {
+        c.mysql_origin = Some(Box::new(MysqlOrigin {
+            db: String::new(),
+            table: String::new(),
+            org_table: String::new(),
+            org_name: c.name.clone(),
+            flags: no_default,
+            int_width: None,
+            decimal: None,
+        }));
+    }
+}
+
+/// Whether `s` groups its rows.
+pub(crate) fn grouped(s: &SelectStatement) -> bool {
+    s.group_by.as_ref().is_some_and(|g| !g.is_empty())
 }

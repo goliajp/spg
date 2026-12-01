@@ -554,6 +554,7 @@ mod e2e_mysqlwire_deprecate_eof_round504;
 mod e2e_mysqlwire_derived_meta_920;
 mod e2e_mysqlwire_errno_round429;
 mod e2e_mysqlwire_fk_errors_920;
+mod e2e_mysqlwire_grouped_flags_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

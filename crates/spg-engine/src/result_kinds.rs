@@ -27,8 +27,13 @@ pub(crate) enum Fix {
 /// fixes none, and an empty list for every column of a DISTINCT or UNION
 /// result that expands a wildcard.
 pub(crate) fn of_items(stmt: &SelectStatement) -> Option<Vec<Option<Fix>>> {
-    let whole = stmt.distinct || !stmt.unions.is_empty();
     let keys = stmt.group_by.as_deref().filter(|g| !g.is_empty());
+    // a DISTINCT of aggregates over no groups is one row, which MySQL reads directly
+    let one_row = keys.is_none()
+        && (stmt.items.iter()).any(|i| {
+            matches!(i, SelectItem::Expr { expr, .. } if crate::aggregate::contains_aggregate(expr))
+        });
+    let whole = (stmt.distinct && !one_row) || !stmt.unions.is_empty();
     if whole
         && stmt
             .items
@@ -47,16 +52,18 @@ pub(crate) fn of_items(stmt: &SelectStatement) -> Option<Vec<Option<Fix>>> {
                 matches!(key, Expr::Column(c) if c.qualifier.is_none()
                     && alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&c.name)))
             };
+            let aggregate = crate::aggregate::outer_aggregates::is_aggregate_call(expr);
             let regrouped = !matches!(expr, Expr::Literal(_))
                 && (whole
                     || keys.is_some_and(|k| {
                         k.contains(expr)
                             || k.iter().any(named)
-                            || crate::aggregate::outer_aggregates::is_aggregate_call(expr)
+                            || (aggregate && !averages(expr))
+                            || over_keys(expr, k)
                     }));
             if regrouped {
                 Some(Fix::Regrouped)
-            } else if crate::aggregate::outer_aggregates::is_aggregate_call(expr) {
+            } else if aggregate {
                 Some(Fix::Aggregate(ResultKind::of(expr)))
             } else {
                 matches!(expr, Expr::ScalarSubquery(_)).then(|| Fix::Set(ResultKind::of(expr)))
@@ -98,6 +105,31 @@ pub(crate) fn computed(
     let mut c = spg_storage::ColumnSchema::new(name, ty, false);
     c.result_kind = ResultKind::Computed;
     c
+}
+
+/// AVG, which MySQL computes as it reads its groups back, so it is not a column of them.
+fn averages(e: &Expr) -> bool {
+    matches!(e, Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("avg"))
+}
+
+/// An expression over the GROUP BY keys alone (`g + 1` by `g`), which MySQL
+/// computes into the temporary table with them; a constant is not one.
+fn over_keys(e: &Expr, keys: &[Expr]) -> bool {
+    if crate::aggregate::contains_aggregate(e) {
+        return false;
+    }
+    let (mut columns, mut keyed) = (0, true);
+    crate::expr_analysis::visit_expr_columns_and_subqueries(
+        e,
+        &mut |c| {
+            columns += 1;
+            keyed &= keys
+                .iter()
+                .any(|k| matches!(k, Expr::Column(kc) if kc == c));
+        },
+        &mut |_| {},
+    );
+    columns > 0 && keyed
 }
 
 fn regrouped(kind: ResultKind) -> ResultKind {

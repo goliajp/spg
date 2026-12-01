@@ -16,7 +16,7 @@ const UNIQUE_KEY: u16 = 0x0004;
 const MULTIPLE_KEY: u16 = 0x0008;
 pub(crate) const UNSIGNED: u16 = 0x0020;
 const AUTO_INCREMENT: u16 = 0x0200;
-const NO_DEFAULT_VALUE: u16 = 0x1000;
+pub(crate) const NO_DEFAULT_VALUE: u16 = 0x1000;
 const PART_KEY: u16 = 0x4000;
 
 /// Views and derived tables nest at most this deep before giving up.
@@ -63,6 +63,9 @@ pub(crate) fn fill(
                 // what a derived table or a view computes keeps its MySQL type outside
                 if let Some((e, inner)) = crate::mysql_derived::computed(c, &s, &cx, 0) {
                     crate::mysql_derived::computed_column(&e, &inner, &cx, &mut columns[at]);
+                } else if crate::mysql_derived::grouped(&s) {
+                    // a grouped query reads its keys back, as NOT NULL as their columns
+                    columns[at].nullable = !crate::mysql_not_null::column_not_null(c, &s, &cx, 0);
                 }
                 1
             }
