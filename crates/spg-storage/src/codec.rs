@@ -70,6 +70,7 @@ pub(crate) fn deserialize_table(
             result_kind: crate::ResultKind::Column,
             mysql_origin: None,
             mysql_int_width: None,
+            mysql_len: None,
             mysql_fsp: None,
             time_precision: None,
             interval_fields: None,
@@ -755,10 +756,9 @@ fn read_mvcc_header_appendix(cur: &mut Cursor<'_>, t: &mut Table) -> Result<(), 
     t.headers = headers;
     t.rowids = rowids;
     t.set_dead_rows_on_load(dead);
-    // Keep `next_rowid` strictly above every loaded id so a future alloc
-    // can never collide with a restored row. Trust the persisted cursor,
-    // but clamp up defensively: a corrupt image that under-states it must
-    // not hand out a colliding id.
+    // Keep `next_rowid` strictly above every loaded id so a future alloc can never collide with a
+    // restored row. Trust the persisted cursor, but clamp up defensively: a corrupt image that
+    // under-states it must not hand out a colliding id.
     t.next_rowid.store(
         persisted_next_rowid.max(max_id + 1),
         core::sync::atomic::Ordering::Relaxed,

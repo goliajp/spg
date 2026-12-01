@@ -513,6 +513,7 @@ fn describe_select_items(
                     result_kind: spg_storage::ResultKind::of(expr),
                     mysql_origin: None,
                     mysql_int_width: None,
+                    mysql_len: None,
                     mysql_fsp: None,
                     time_precision: sibling_type::time_precision(expr, schema_cols),
                     interval_fields: sibling_type::interval_fields(expr, schema_cols),
@@ -881,8 +882,7 @@ pub(crate) fn describe_expr_in(
                     DataType::Float
                 }
             } else {
-                // percentile_disc / mode return a value FROM the ordered
-                // column, so they carry its type.
+                // percentile_disc / mode return a value of the ordered column, so its type
                 order_by
                     .first()
                     .and_then(|o| describe_expr_type(&o.expr, schema_cols))?

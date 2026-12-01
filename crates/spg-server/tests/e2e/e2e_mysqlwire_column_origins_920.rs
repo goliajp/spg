@@ -148,8 +148,8 @@ fn a_computed_column_is_not_null_as_mysql_marks_it() {
             "N-N-N",
         ),
         (
-            "select abs(id), length(s), upper(s), concat(s, 'x'), cast(id as signed) from t",
-            "NN--N",
+            "select abs(id), length(s), upper(s), concat(s, 'x'), cast(id as signed), ord(s), truncate(id, 0) from t",
+            "NN--NNN",
         ),
         (
             "select case when id > 0 then 1 else 2 end, case id when 1 then 'a' end from t",

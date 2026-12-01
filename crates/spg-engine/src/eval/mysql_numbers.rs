@@ -21,6 +21,33 @@ pub(crate) fn mysql_number_of(s: &str) -> Value<'static> {
     }
 }
 
+/// MySQL's ROUND and TRUNCATE of an exact number keep at most its own decimals: `round(7, 1)` is
+/// 7 and `round(1.50, 3)` 1.50, where PostgreSQL pads to the scale asked for (7.0, 1.500).
+#[inline(never)]
+pub(crate) fn exact_rounding(name: &str, args: &[Value<'_>], v: Value<'static>) -> Value<'static> {
+    let own = match args.first() {
+        Some(Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_)) => 0,
+        Some(Value::Numeric { scale, .. }) => *scale,
+        _ => return v,
+    };
+    match v {
+        Value::Numeric {
+            scaled,
+            scale,
+            kind,
+        } if scale > own && matches!(name, "round" | "truncate") => {
+            // the digits dropped are the zeros the scale padded with
+            let pad = 10_i128.pow(u32::from(scale - own));
+            Value::Numeric {
+                scaled: scaled / pad,
+                scale: own,
+                kind,
+            }
+        }
+        v => v,
+    }
+}
+
 /// The leading numeric prefix of a string, MySQL-style: `'1abc'` is 1, `'abc'` and `''` are 0.
 #[inline(never)]
 pub(crate) fn mysql_leading_number(s: &str) -> f64 {

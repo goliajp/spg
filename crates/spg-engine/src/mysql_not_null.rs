@@ -27,6 +27,8 @@ const STRICT: &[&str] = &[
     "greatest",
     "least",
     "ascii",
+    "ord",
+    "truncate",
     "bit_count",
     "unix_timestamp",
     "field",
@@ -116,50 +118,6 @@ pub(crate) fn not_null(e: &Expr, column: &dyn Fn(&ColumnName) -> bool) -> bool {
                 n if STRICT.contains(&n) => args.iter().all(nn),
                 _ => false,
             }
-        }
-        _ => false,
-    }
-}
-
-/// MySQL's BIGINT results, `CAST(x AS SIGNED)`, `CAST(x AS UNSIGNED)` and `~x`, the last two
-/// UNSIGNED; and arithmetic (`+ - * DIV`), `ABS`, `MAX` and `MIN` over an UNSIGNED operand, which
-/// stay UNSIGNED, a column being UNSIGNED when `column` says so.
-pub(crate) fn unsigned(
-    e: &Expr,
-    column: &mut spg_storage::ColumnSchema,
-    unsigned_column: &dyn Fn(&ColumnName) -> bool,
-) {
-    let unsigned = match e {
-        Expr::Cast {
-            target: CastTarget::Named(n),
-            ..
-        } if n == "signed" || n == "unsigned" => n == "unsigned",
-        Expr::Unary {
-            op: UnOp::BitNot, ..
-        } => true,
-        _ => return column.is_unsigned |= inherits_unsigned(e, unsigned_column),
-    };
-    column.ty = spg_storage::DataType::BigInt;
-    column.is_unsigned = unsigned;
-}
-
-fn inherits_unsigned(e: &Expr, column: &dyn Fn(&ColumnName) -> bool) -> bool {
-    let un = |e: &Expr| match e {
-        Expr::Column(c) => column(c),
-        e => inherits_unsigned(e, column),
-    };
-    match e {
-        Expr::Binary {
-            lhs,
-            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::IntDiv,
-            rhs,
-        } => un(lhs) || un(rhs),
-        Expr::FunctionCall { name, args, .. }
-            if ["abs", "max", "min"]
-                .iter()
-                .any(|n| name.eq_ignore_ascii_case(n)) =>
-        {
-            args.first().is_some_and(un)
         }
         _ => false,
     }

@@ -40,7 +40,7 @@ fn executed(sql: &str) -> Vec<(u8, i64)> {
 }
 
 /// Each column's type and the bytes of its value in the prepared statement's row.
-fn raw_row(setup: &[&str], sql: &str) -> Vec<(u8, Vec<u8>)> {
+pub(crate) fn raw_row(setup: &[&str], sql: &str) -> Vec<(u8, Vec<u8>)> {
     let (_guard, addr) = spawn();
     let mut s = auth_open(&addr);
     for q in setup {

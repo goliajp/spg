@@ -2656,8 +2656,12 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     let flags: u16 = u16::from(!c.nullable)
         | origin.map_or(0, |o| o.flags)
         | if c.is_unsigned { 0x20 } else { 0 }
-        // YEAR is UNSIGNED ZEROFILL
-        | if c.ty == DataType::Year { 0x60 } else { 0 }
+        // a YEAR column is UNSIGNED ZEROFILL, `year(d)` only UNSIGNED
+        | match c.ty {
+            DataType::Year if c.result_kind.widens() => 0x20,
+            DataType::Year => 0x60,
+            _ => 0,
+        }
         | if matches!(c.ty, DataType::Bytes) {
             // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB
             if c.mysql_binary.is_some() {
@@ -2895,10 +2899,9 @@ pub(crate) fn encode_eof_packet(status: u16) -> Vec<u8> {
 /// v7.39 (round 504) — the terminator that CLIENT_DEPRECATE_EOF substitutes
 /// for the trailing EOF: an OK packet whose header is **0xfe**, not 0x00.
 ///
-/// The header matters. In the position where this lands a 0x00-headed packet
-/// is a perfectly good ROW whose first column is the empty string, so a
-/// client that took the capability reads the terminator as data and then
-/// runs off the end of the result set. Measured off MariaDB 11 with the
+/// The header matters. In the position where this lands a 0x00-headed packet is a perfectly good
+/// ROW whose first column is the empty string, so a client that took the capability reads the
+/// terminator as data and then runs off the end of the result set. Measured off MariaDB 11 with the
 /// capability taken: `fe 00 00 02 00 00 00`.
 pub(crate) fn encode_ok_eof_packet(status: u16) -> Vec<u8> {
     let mut out = encode_ok_packet(status);
@@ -2921,8 +2924,7 @@ pub(crate) struct HandshakeV10Greeting {
     pub(crate) protocol_version: u8,
     pub(crate) server_version: String,
     pub(crate) connection_id: u32,
-    /// 20-byte scramble (auth-plugin-data parts 1 + 2 combined
-    /// without the trailing null byte).
+    /// 20-byte scramble (auth-plugin-data parts 1 + 2 combined without the trailing null byte).
     pub(crate) scramble: Vec<u8>,
     pub(crate) capability_flags: u32,
     pub(crate) character_set: u8,
@@ -2956,9 +2958,8 @@ pub(crate) fn encode_handshake_v10(g: &HandshakeV10Greeting) -> Vec<u8> {
     out.push(21);
     // 10 reserved bytes (all zero) per spec.
     out.extend_from_slice(&[0u8; 10]);
-    // auth-plugin-data-part-2: 12 bytes + 1 null terminator =
-    // 13 bytes per the v10 spec ("length_of_auth_plugin_data" is
-    // max(13, real_len) — we send the real 12 plus null).
+    // auth-plugin-data-part-2: 12 bytes + 1 null terminator = 13 bytes per the v10 spec
+    // ("length_of_auth_plugin_data" is max(13, real_len) — we send the real 12 plus null).
     out.extend_from_slice(&g.scramble[8..20]);
     out.push(0);
     // null-terminated auth plugin name (CLIENT_PLUGIN_AUTH).
@@ -3064,10 +3065,8 @@ pub(crate) fn write_packet(
     payload: &[u8],
 ) -> std::io::Result<()> {
     if payload.len() > 0x00ff_ffff {
-        // Multi-segment packets land in P0-73 (COM_QUERY can
-        // send very large LOAD DATA). For P0-70 the surface is
-        // tiny — ERR / handshake — so a hard error here is the
-        // safe choice.
+        // Multi-segment packets land in P0-73 (COM_QUERY can send very large LOAD DATA). For P0-70
+        // the surface is tiny — ERR / handshake — so a hard error here is the safe choice.
         return Err(std::io::Error::other(format!(
             "mysqlwire: refusing to send {} bytes — multi-segment send is P0-73",
             payload.len()

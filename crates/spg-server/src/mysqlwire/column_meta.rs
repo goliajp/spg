@@ -49,6 +49,9 @@ pub(super) fn mysql_column_length(c: &ColumnSchema) -> u32 {
     if let Some(b) = c.mysql_binary {
         return b.len;
     }
+    if let Some(len) = c.mysql_len {
+        return len;
+    }
     if let Some((_, len, _)) = mysql_int(c) {
         return len;
     }
@@ -132,20 +135,18 @@ pub(super) fn column_length_for(ty: DataType) -> u32 {
     }
 }
 
-/// A column read from a MySQL integer or YEAR column: its MySQL type, length and
+/// A MySQL integer or YEAR column, or a value MySQL types so: its MySQL type, length and
 /// binary-protocol width in bytes, which the widened storage type (TINYINT in an
 /// i16, INT UNSIGNED in an i64, BIGINT UNSIGNED in a numeric) does not give.
 pub(super) fn mysql_int(c: &ColumnSchema) -> Option<(u8, u32, usize)> {
     use spg_storage::MysqlIntWidth as W;
-    if c.result_kind.widens() {
-        return None;
-    }
     let u = c.is_unsigned;
     Some(match (c.mysql_int_width, c.ty) {
         (Some(W::Tiny), _) => (0x01, if u { 3 } else { 4 }, 1),
-        (Some(W::Small), _) | (None, DataType::SmallInt) => (0x02, if u { 5 } else { 6 }, 2),
+        (Some(W::Small), _) => (0x02, if u { 5 } else { 6 }, 2),
+        (None, DataType::SmallInt) => (0x02, 6, 2),
         (Some(W::Medium), _) => (0x09, if u { 8 } else { 9 }, 4),
-        (Some(W::Int), _) => (0x03, 10, 4),
+        (Some(W::Int), _) => (0x03, if u { 10 } else { 11 }, 4),
         (Some(W::Big), _) => (0x08, 20, 8),
         (None, DataType::Year) => (0x0d, 4, 2),
         _ => return None,
@@ -159,6 +160,8 @@ pub(super) fn encode_int_width(out: &mut Vec<u8>, v: &Value, width: usize) -> bo
         Value::Int(n) => (*n).into(),
         Value::BigInt(n) => (*n).into(),
         Value::Year(n) => (*n).into(),
+        // `sign(i)` and `floor(i)`, computed as a double
+        Value::Float(f) if f.fract() == 0.0 => *f as i128,
         Value::Numeric {
             scaled, scale: 0, ..
         } => *scaled,

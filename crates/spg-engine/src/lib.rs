@@ -232,6 +232,7 @@ mod mysql_having;
 mod mysql_ignore;
 mod mysql_info_collations;
 mod mysql_info_databases;
+mod mysql_int_type;
 mod mysql_labels;
 mod mysql_names;
 mod mysql_not_null;
@@ -1610,12 +1611,11 @@ pub struct Engine {
     /// `crates/spg-engine/src/testkit/injection.rs`.
     #[cfg(feature = "injection-points")]
     injection_store: alloc::sync::Arc<crate::testkit::injection::InjectionStore>,
-    /// v7.34 (crash-recovery P0 #2) — row-level redo capture. When the
-    /// embedding layer turns this on (persistence enabled), each mutating
-    /// `execute` records the physical [`RowChange`]s it applied; the
-    /// engine drains them into `last_redo` on success, and the embedded
-    /// layer reads them via [`Engine::take_redo`] to write the WAL in
-    /// place of the SQL text. Off (default) = zero capture overhead.
+    /// v7.34 (crash-recovery P0 #2) — row-level redo capture. When the embedding layer turns this
+    /// on (persistence enabled), each mutating `execute` records the physical [`RowChange`]s it
+    /// applied; the engine drains them into `last_redo` on success, and the embedded layer reads
+    /// them via [`Engine::take_redo`] to write the WAL in place of the SQL text. Off (default) =
+    /// zero capture overhead.
     redo_capture: bool,
     /// 9.2.0 (S1) — what the last COMMIT of a row-redo transaction
     /// committed, for the host to log (`take_committed_row_changes`).

@@ -18,6 +18,9 @@ pub(crate) enum Fix {
     Set(ResultKind),
     /// Read back from the temporary table.
     Regrouped,
+    /// An aggregate's kind, which a shortcut that counts without
+    /// aggregating (`count(*)` from the row count) leaves unset.
+    Aggregate(ResultKind),
 }
 
 /// Per result column, how the statement fixes its kind; `None` when it
@@ -53,6 +56,8 @@ pub(crate) fn of_items(stmt: &SelectStatement) -> Option<Vec<Option<Fix>>> {
                     }));
             if regrouped {
                 Some(Fix::Regrouped)
+            } else if crate::aggregate::outer_aggregates::is_aggregate_call(expr) {
+                Some(Fix::Aggregate(ResultKind::of(expr)))
             } else {
                 matches!(expr, Expr::ScalarSubquery(_)).then(|| Fix::Set(ResultKind::of(expr)))
             }
@@ -75,11 +80,24 @@ pub(crate) fn apply(mut result: QueryResult, fixes: Option<Vec<Option<Fix>>>) ->
             // a subquery may answer no row, so its column is nullable
             Some(Fix::Set(kind)) => (column.result_kind, column.nullable) = (kind, true),
             Some(Fix::Regrouped) => column.result_kind = regrouped(column.result_kind),
+            Some(Fix::Aggregate(kind)) if column.result_kind == ResultKind::Column => {
+                column.result_kind = kind;
+            }
             None if every => column.result_kind = regrouped(column.result_kind),
-            None => {}
+            _ => {}
         }
     }
     result
+}
+
+/// A column an expression computes, for a shortcut that answers without the executor.
+pub(crate) fn computed(
+    name: alloc::string::String,
+    ty: spg_storage::DataType,
+) -> spg_storage::ColumnSchema {
+    let mut c = spg_storage::ColumnSchema::new(name, ty, false);
+    c.result_kind = ResultKind::Computed;
+    c
 }
 
 fn regrouped(kind: ResultKind) -> ResultKind {

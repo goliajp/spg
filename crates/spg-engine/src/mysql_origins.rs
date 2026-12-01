@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, Statement, TableRef};
-use spg_storage::{Catalog, ColumnSchema, MysqlOrigin};
+use spg_storage::{Catalog, ColumnSchema, DataType, MysqlIntWidth, MysqlOrigin};
 
 /// MySQL's column definition flags.
 const PRI_KEY: u16 = 0x0002;
@@ -55,8 +55,13 @@ pub(crate) fn fill(
     // a computed column is NOT NULL when MySQL finds it cannot be NULL
     let items = from_items(&s);
     let read = |c: &ColumnName| crate::mysql_not_null::column_not_null(c, &s, &cx, 0);
-    let unsigned_column =
-        |c: &ColumnName| column(c, &items, &cx, 0).is_some_and(|o| o.flags & UNSIGNED != 0);
+    let int_column = |c: &ColumnName| {
+        let o = column(c, &items, &cx, 0)?;
+        Some(crate::mysql_int_type::Int::column(
+            o.int_width?,
+            o.flags & UNSIGNED != 0,
+        ))
+    };
     let mut at = 0;
     for item in &s.items {
         at += match item {
@@ -66,8 +71,8 @@ pub(crate) fn fill(
             } => 1,
             SelectItem::Expr { expr, .. } => {
                 columns[at].nullable = !crate::mysql_not_null::not_null(expr, &read);
-                crate::mysql_not_null::unsigned(expr, &mut columns[at], &unsigned_column);
                 keep_int_type(&mut columns[at], kept(expr, &items, &cx).as_ref());
+                crate::mysql_int_type::apply(expr, &mut columns[at], &int_column);
                 1
             }
             SelectItem::Wildcard => (items.iter())
@@ -210,7 +215,12 @@ fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Named>> {
                         org_table: org_table.clone(),
                         org_name: col.name.clone(),
                         flags: key_flags(table, pos, col),
-                        int_width: col.mysql_int_width,
+                        int_width: col.mysql_int_width.or(match col.ty {
+                            DataType::SmallInt => Some(MysqlIntWidth::Small),
+                            DataType::Int => Some(MysqlIntWidth::Int),
+                            DataType::BigInt => Some(MysqlIntWidth::Big),
+                            _ => None,
+                        }),
                     };
                     (col.name.clone(), Some(origin))
                 })

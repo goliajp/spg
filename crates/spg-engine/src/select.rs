@@ -2469,7 +2469,7 @@ impl Engine {
         let n = table.count_visible(&self.current_snapshot());
         let col = alias.clone().unwrap_or_else(|| String::from("count"));
         Ok(Some(QueryResult::Rows {
-            columns: alloc::vec![ColumnSchema::new(col, DataType::BigInt, false)],
+            columns: alloc::vec![crate::result_kinds::computed(col, DataType::BigInt)],
             rows: alloc::vec![Row::new(alloc::vec![Value::BigInt(
                 i64::try_from(n).unwrap_or(i64::MAX)
             )])],

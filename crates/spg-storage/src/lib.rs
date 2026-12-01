@@ -1017,21 +1017,18 @@ pub enum Value<'arena> {
     /// the relation name. SPG carries BOTH (the synthetic oid for catalog joins, the name for
     /// display) so `conrelid = 't'::regclass` and `'t'::regclass::text` agree.
     RegClass(i64, alloc::boxed::Box<str>),
-    /// v7.39 (round 342, V65) — PG `regproc`: an OID-typed FUNCTION
-    /// reference that renders as the function name. Same dual shape
-    /// [`Value::RegClass`] carries, and for the same reason: without the
-    /// oid half, `pg_proc.oid = 'f'::regproc` cannot join, and a callee
-    /// cannot tell `pg_get_functiondef('f'::regproc)` — which PG answers
-    /// — from `pg_get_functiondef('f')` — which PG rejects.
+    /// v7.39 (round 342, V65) — PG `regproc`: an OID-typed FUNCTION reference that renders as the
+    /// function name. Same dual shape [`Value::RegClass`] carries, and for the same reason: without
+    /// the oid half, `pg_proc.oid = 'f'::regproc` cannot join, and a callee cannot tell
+    /// `pg_get_functiondef('f'::regproc)` — which PG answers — from `pg_get_functiondef('f')` —
+    /// which PG rejects.
     RegProc(i64, alloc::boxed::Box<str>),
-    /// v7.39 (round 648) — PG `regtype`: an OID-typed TYPE reference
-    /// that renders as the type name. The third of the shape
-    /// [`Value::RegClass`] and [`Value::RegProc`] carry, and the one
-    /// that was missing it: `::regtype` produced a plain `Value::Text`
-    /// holding the canonical name, so `'text'::regtype::oid` tried to
-    /// parse the NAME as a number and answered `invalid input syntax
-    /// for type oid: "text"` where PG answers 25. `pg_typeof` on one
-    /// said `text` rather than `regtype` for the same reason.
+    /// v7.39 (round 648) — PG `regtype`: an OID-typed TYPE reference that renders as the type name.
+    /// The third of the shape [`Value::RegClass`] and [`Value::RegProc`] carry, and the one that
+    /// was missing it: `::regtype` produced a plain `Value::Text` holding the canonical name, so
+    /// `'text'::regtype::oid` tried to parse the NAME as a number and answered `invalid input
+    /// syntax for type oid: "text"` where PG answers 25. `pg_typeof` on one said `text` rather than
+    /// `regtype` for the same reason.
     RegType(i64, alloc::boxed::Box<str>),
     /// The other reg* types: the oid and the name it renders as.
     Reg(RegKind, i64, alloc::boxed::Box<str>),
@@ -1767,6 +1764,8 @@ pub struct ColumnSchema {
     /// The declared MySQL narrow integer width (TINYINT / MEDIUMINT) whose range the storage `ty`
     /// is too wide to enforce, checked on write. FILE_VERSION 81+ appendix.
     pub mysql_int_width: Option<MysqlIntWidth>,
+    /// MySQL's length of a computed column (`i + 1` one digit longer than `i`). Runtime only.
+    pub mysql_len: Option<u32>,
     /// A MySQL temporal column's fractional-seconds precision: `DATETIME(3)` is `Some(3)`, a bare
     /// one `Some(0)`; `None` for every PG column. A written value is truncated toward zero and
     /// rendered with exactly this many digits. FILE_VERSION 82+ appendix.
@@ -8969,6 +8968,7 @@ impl ColumnSchema {
             result_kind: ResultKind::Column,
             mysql_origin: None,
             mysql_int_width: None,
+            mysql_len: None,
             mysql_fsp: None,
             time_precision: None,
             interval_fields: None,

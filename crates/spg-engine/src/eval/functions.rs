@@ -986,7 +986,10 @@ pub(super) fn apply_builtin(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    let v = apply_builtin_arms(id, name, args, ctx)?;
+    let mut v = apply_builtin_arms(id, name, args, ctx)?;
+    if ctx.mysql_dialect {
+        v = super::mysql_numbers::exact_rounding(name, args, v);
+    }
     Ok(super::zoned_constants::shown(id, v, ctx))
 }
 
@@ -2793,16 +2796,13 @@ fn apply_builtin_arms(
             }
             Ok(crate::eval::binop::bignum_to_value(acc))
         }
-        // v7.37.17 (17.6 siblings) — width_bucket(operand, low,
-        // high, count) returns the bucket number that a value would
-        // fall in given a histogram of `count` equal-width buckets
-        // over [low, high]. Values < low return 0; values >= high
-        // return count+1 (matches PG semantics).
+        // v7.37.17 (17.6 siblings) — width_bucket(operand, low, high, count) returns the bucket
+        // number that a value would fall in given a histogram of `count` equal-width buckets over
+        // [low, high]. Values < low return 0; values >= high return count+1 (matches PG semantics).
         ids::width_bucket => {
-            // v7.38 (read01) — the array form
-            // `width_bucket(operand, thresholds[])` returns the number of
-            // (ascending-sorted) thresholds ≤ operand, i.e. the bucket the
-            // operand falls into. NULL element thresholds are skipped.
+            // v7.38 (read01) — the array form `width_bucket(operand, thresholds[])` returns the
+            // number of (ascending-sorted) thresholds ≤ operand, i.e. the bucket the operand falls
+            // into. NULL element thresholds are skipped.
             if args.len() == 2 {
                 if args.iter().any(|v| matches!(v, Value::Null)) {
                     return Ok(Value::Null);
