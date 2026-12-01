@@ -66,6 +66,93 @@ pub(crate) fn mysql_leading_number(s: &str) -> f64 {
 
 /// [`mysql_leading_number`], and whether anything but spaces followed it.
 fn mysql_number_prefix(s: &str) -> (f64, bool) {
+    let (text, truncated) = leading_number_text(s);
+    (text.parse::<f64>().unwrap_or(0.0), truncated)
+}
+
+/// A string MySQL casts to DOUBLE (`decimal` false) or DECIMAL: its leading
+/// number, as a double or as the text a DECIMAL reads, noting under the
+/// type's name what was dropped. An empty string is a DECIMAL's truncation.
+#[inline(never)]
+pub(crate) fn mysql_cast_text(s: &str, decimal: bool) -> Value<'static> {
+    let (text, truncated) = leading_number_text(s);
+    if decimal {
+        if truncated || text.is_empty() {
+            crate::mysql_truncation::note_message(alloc::format!(
+                "Truncated incorrect DECIMAL value: '{s}'"
+            ));
+        }
+        return Value::text(if text.is_empty() { "0" } else { text });
+    }
+    if truncated {
+        crate::mysql_truncation::note(s);
+    }
+    Value::Float(text.parse::<f64>().unwrap_or(0.0))
+}
+
+/// A string MySQL casts to SIGNED or UNSIGNED: its leading integer, with no
+/// point or exponent (`'2.7'` is 2, `'1e3'` 1), noting what was dropped.
+#[inline(never)]
+pub(crate) fn mysql_cast_integer_text(s: &str, unsigned: bool) -> Result<i128, EvalError> {
+    let t = s.trim_start();
+    let sign = usize::from(t.starts_with(['-', '+']));
+    let digits = t[sign..].len()
+        - t[sign..]
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .len();
+    if digits == 0 || !t[sign + digits..].trim_end().is_empty() {
+        crate::mysql_truncation::note_message(alloc::format!(
+            "Truncated incorrect INTEGER value: '{s}'"
+        ));
+    }
+    let n: i128 = t[sign..sign + digits]
+        .get(..digits.min(20))
+        .unwrap_or("")
+        .parse()
+        .unwrap_or(0);
+    crate::mysql_truncation::check()?;
+    if !t.starts_with('-') {
+        return Ok(n);
+    }
+    if unsigned && n != 0 {
+        let to = "Cast to unsigned converted negative integer to its positive complement";
+        crate::mysql_truncation::note_warning(1105, to);
+    }
+    Ok(-n)
+}
+
+/// A string MySQL casts to `target` when that is DOUBLE or DECIMAL: what
+/// the cast reads in its place.
+#[inline(never)]
+pub(crate) fn mysql_number_cast(
+    s: &str,
+    target: &spg_sql::ast::CastTarget,
+) -> Result<Option<Value<'static>>, EvalError> {
+    use spg_sql::ast::CastTarget;
+    let decimal = match target {
+        CastTarget::Float => false,
+        CastTarget::Named(n) => match n
+            .split('(')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "real" | "float8" | "float4" => false,
+            "decimal" | "numeric" | "dec" | "fixed" => true,
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let v = mysql_cast_text(s, decimal);
+    crate::mysql_truncation::check()?;
+    Ok(Some(v))
+}
+
+/// The leading number of a string as written, `""` when it has none, and
+/// whether anything but spaces followed it.
+fn leading_number_text(s: &str) -> (&str, bool) {
     let t = s.trim_start();
     let whole = t.trim_end();
     let mut end = 0usize;
@@ -89,14 +176,14 @@ fn mysql_number_prefix(s: &str) -> (f64, bool) {
         end = i + c.len_utf8();
     }
     if !seen_digit {
-        return (0.0, !whole.is_empty());
+        return ("", !whole.is_empty());
     }
     // Trim an exponent that never got its digits.
     let mut text = &t[..end];
     while !text.is_empty() && text.parse::<f64>().is_err() {
         text = &text[..text.len() - 1];
     }
-    (text.parse::<f64>().unwrap_or(0.0), text.len() < whole.len())
+    (text, text.len() < whole.len())
 }
 
 /// `-'5'` in the MySQL dialect. Out-of-line for the same frame reason.

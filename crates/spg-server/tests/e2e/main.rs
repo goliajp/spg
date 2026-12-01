@@ -576,6 +576,7 @@ mod e2e_mysqlwire_server_defaults_v7411;
 mod e2e_mysqlwire_sleep_920;
 mod e2e_mysqlwire_ssl;
 mod e2e_mysqlwire_stmt;
+mod e2e_mysqlwire_string_casts_920;
 mod e2e_mysqlwire_sum_type_920;
 mod e2e_mysqlwire_text_math_920;
 mod e2e_mysqlwire_truncation_920;

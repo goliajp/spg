@@ -23,7 +23,7 @@ std::thread_local! {
     /// 0: no MySQL statement; 1: warn; 2: raise.
     static MODE: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
     static PENDING: core::cell::RefCell<Option<String>> = const { core::cell::RefCell::new(None) };
-    static WARNED: core::cell::RefCell<Vec<String>> = const { core::cell::RefCell::new(Vec::new()) };
+    static WARNED: core::cell::RefCell<Vec<(u16, String)>> = const { core::cell::RefCell::new(Vec::new()) };
 }
 
 /// While it lives, a truncated string answers as the statement makes it.
@@ -80,12 +80,22 @@ pub(crate) fn note_message(message: String) {
             p.borrow_mut().get_or_insert(message);
         }),
         1 if !crate::mysql_div_zero::is_quiet() => {
-            WARNED.with(|w| w.borrow_mut().push(message));
+            WARNED.with(|w| w.borrow_mut().push((1292, message)));
         }
         _ => {}
     }
     #[cfg(not(feature = "std"))]
     let _ = message;
+}
+
+/// A warning of `code` a MySQL statement gives whatever its `sql_mode`.
+pub(crate) fn note_warning(code: u16, message: &str) {
+    #[cfg(feature = "std")]
+    if MODE.with(core::cell::Cell::get) != 0 && !crate::mysql_div_zero::is_quiet() {
+        WARNED.with(|w| w.borrow_mut().push((code, String::from(message))));
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = (code, message);
 }
 
 /// The error for a truncation this statement noted, when it raises.
@@ -103,13 +113,13 @@ pub(crate) fn check() -> Result<(), EvalError> {
 /// The statement's truncation warnings, into its diagnostics.
 pub(crate) fn publish(engine: &mut crate::Engine) {
     #[cfg(feature = "std")]
-    for message in WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())) {
+    for (code, message) in WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())) {
         engine
             .sess_mut()
             .mysql_stmt_warnings
             .push(crate::MysqlWarning {
                 level: "Warning",
-                code: 1292,
+                code,
                 message,
             });
     }

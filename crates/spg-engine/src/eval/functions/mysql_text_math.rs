@@ -42,9 +42,13 @@ fn reads_double(id: u16, at: usize) -> bool {
 
 /// In MySQL, the arguments with each string it reads as a double read so;
 /// `None` when there is none.
-pub(super) fn coerced<'a>(mysql: bool, id: u16, args: &[Value<'a>]) -> Option<Vec<Value<'a>>> {
+pub(super) fn coerced<'a>(
+    mysql: bool,
+    id: u16,
+    args: &[Value<'a>],
+) -> Result<Option<Vec<Value<'a>>>, super::EvalError> {
     if !mysql {
-        return None;
+        return Ok(None);
     }
     let mut new_args: Option<Vec<Value<'a>>> = None;
     for (i, arg) in args.iter().enumerate() {
@@ -58,7 +62,9 @@ pub(super) fn coerced<'a>(mysql: bool, id: u16, args: &[Value<'a>]) -> Option<Ve
         };
         new_args.get_or_insert_with(|| args.to_vec())[i] = v;
     }
-    new_args
+    // under a strict sql_mode a write fails on what it dropped
+    crate::mysql_truncation::check()?;
+    Ok(new_args)
 }
 
 /// The digits ROUND or TRUNCATE keep, written as a string: read as an integer.

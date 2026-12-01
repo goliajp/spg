@@ -1,0 +1,150 @@
+//! 9.2.0 — MySQL's CAST of a string to a number, as MySQL 9.7 answers it.
+//! DOUBLE and FLOAT read its leading number, exponent included (`'1e3x'` is
+//! 1000); DECIMAL reads the same and rounds it to the scale; SIGNED and
+//! UNSIGNED read the leading digits only (`'2.7'` is 2, `'1e3x'` 1). What
+//! each drops is a 1292 warning naming the type, and a negative string cast
+//! UNSIGNED a 1105. In a write under a strict `sql_mode` the warning is the
+//! statement's error. SPG refused a DOUBLE or DECIMAL cast of a string that
+//! was no number ("invalid input syntax"), read SIGNED by rounding (`'2.7'`
+//! 3, `'.5'` 1, `'1e3x'` 1000) without a warning, refused `abs('2x')` and
+//! every CAST in an INSERT's VALUES, and warned twice for a cast constant.
+
+use crate::e2e_mysqlwire_query::{auth_open_mode_with_db, err_of, exec_ok, query_rows, spawn};
+
+fn cells(s: &mut std::net::TcpStream, sql: &str) -> Vec<String> {
+    (query_rows(s, sql).into_iter())
+        .map(|r| {
+            let r: Vec<String> = r
+                .into_iter()
+                .map(|c| c.unwrap_or_else(|| "NULL".into()))
+                .collect();
+            r.join(" ")
+        })
+        .collect()
+}
+
+fn warnings(s: &mut std::net::TcpStream) -> Vec<String> {
+    (query_rows(s, "show warnings").into_iter())
+        .map(|r| {
+            format!(
+                "{} {}",
+                r[1].clone().unwrap_or_default(),
+                r[2].clone().unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_string_casts_to_its_leading_number() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "sc");
+    let cast = |v: &str| {
+        format!(
+            "select cast({v} as double), cast({v} as decimal(6,2)), cast({v} as signed), \
+             cast({v} as float), cast({v} as unsigned)"
+        )
+    };
+    for (v, want, warned) in [
+        ("' 2 '", "2 2.00 2 2 2", &[][..]),
+        (
+            "'2.555x'",
+            "2.555 2.56 2 2.555 2",
+            &[
+                "1292 Truncated incorrect DOUBLE value: '2.555x'",
+                "1292 Truncated incorrect DECIMAL value: '2.555x'",
+                "1292 Truncated incorrect INTEGER value: '2.555x'",
+                "1292 Truncated incorrect DOUBLE value: '2.555x'",
+                "1292 Truncated incorrect INTEGER value: '2.555x'",
+            ][..],
+        ),
+        (
+            "'1e3x'",
+            "1000 1000.00 1 1000 1",
+            &[
+                "1292 Truncated incorrect DOUBLE value: '1e3x'",
+                "1292 Truncated incorrect DECIMAL value: '1e3x'",
+                "1292 Truncated incorrect INTEGER value: '1e3x'",
+                "1292 Truncated incorrect DOUBLE value: '1e3x'",
+                "1292 Truncated incorrect INTEGER value: '1e3x'",
+            ][..],
+        ),
+        (
+            "'.5'",
+            "0.5 0.50 0 0.5 0",
+            &[
+                "1292 Truncated incorrect INTEGER value: '.5'",
+                "1292 Truncated incorrect INTEGER value: '.5'",
+            ][..],
+        ),
+        (
+            "''",
+            "0 0.00 0 0 0",
+            &[
+                "1292 Truncated incorrect DECIMAL value: ''",
+                "1292 Truncated incorrect INTEGER value: ''",
+                "1292 Truncated incorrect INTEGER value: ''",
+            ][..],
+        ),
+        (
+            "'-2.5'",
+            "-2.5 -2.50 -2 -2.5 18446744073709551614",
+            &[
+                "1292 Truncated incorrect INTEGER value: '-2.5'",
+                "1292 Truncated incorrect INTEGER value: '-2.5'",
+                "1105 Cast to unsigned converted negative integer to its positive complement",
+            ][..],
+        ),
+    ] {
+        assert_eq!(cells(&mut s, &cast(v)), [want], "{v}");
+        assert_eq!(warnings(&mut s), warned, "{v}");
+    }
+    assert_eq!(
+        cells(
+            &mut s,
+            "select cast('2.5x' as real), cast('2.5x' as float8), cast('2.5x' as float4)"
+        ),
+        ["2.5 2.5 2.5"]
+    );
+    assert_eq!(
+        warnings(&mut s),
+        ["1292 Truncated incorrect DOUBLE value: '2.5x'"; 3]
+    );
+    exec_ok(&mut s, "create table t (v varchar(9))");
+    exec_ok(&mut s, "insert into t values ('2.7x'), ('-1')");
+    assert_eq!(
+        cells(
+            &mut s,
+            "select cast(v as double), cast(v as signed), cast(v as unsigned) from t"
+        ),
+        ["2.7 2 2", "-1 -1 18446744073709551615"]
+    );
+}
+
+#[test]
+fn a_write_reads_a_cast_string_as_mysql_does() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "sw");
+    exec_ok(&mut s, "create table n (d double)");
+    for (e, warned) in [
+        ("abs('2x')", "1292 Truncated incorrect DOUBLE value: '2x'"),
+        (
+            "cast('2x' as double)",
+            "1292 Truncated incorrect DOUBLE value: '2x'",
+        ),
+        (
+            "cast('2.7x' as signed)",
+            "1292 Truncated incorrect INTEGER value: '2.7x'",
+        ),
+    ] {
+        exec_ok(&mut s, &format!("insert ignore into n values ({e})"));
+        assert_eq!(warnings(&mut s), [warned], "{e}");
+        let (code, _, msg) = err_of(&mut s, &format!("insert into n values ({e})"));
+        assert_eq!(
+            (code, format!("1292 {msg}")),
+            (1292, warned.to_string()),
+            "{e}"
+        );
+    }
+    assert_eq!(cells(&mut s, "select d from n order by d"), ["2", "2", "2"]);
+}

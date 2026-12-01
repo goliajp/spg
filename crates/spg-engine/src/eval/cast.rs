@@ -1,11 +1,10 @@
 //! `expr::TYPE` CAST evaluation (cut 29 — extracted from `eval.rs`).
 //!
-//! Implements PG-style runtime coercion: the giant `cast_value`
-//! dispatcher plus its per-target helpers (numeric / bool / array /
-//! date / timestamp / interval / vector). Date and timestamp casts
-//! defer to the calendar parsers (`parse_date_literal` /
-//! `parse_timestamp_literal`) that stay in `eval.rs`; tsvector /
-//! tsquery casts defer to the FTS codecs re-exported from `eval::textsearch`.
+//! Implements PG-style runtime coercion: the giant `cast_value` dispatcher plus its per-target
+//! helpers (numeric / bool / array / date / timestamp / interval / vector). Date and timestamp
+//! casts defer to the calendar parsers (`parse_date_literal` / `parse_timestamp_literal`) that stay
+//! in `eval.rs`; tsvector / tsquery casts defer to the FTS codecs re-exported from
+//! `eval::textsearch`.
 
 mod aclitem;
 pub(crate) mod catalog_columns;
@@ -144,6 +143,7 @@ fn cast_mysql_integer(v: Value<'static>, unsigned: bool) -> Result<Value<'static
             scale: 0,
             kind: spg_storage::NumericKind::Finite,
         } => Some(*scaled),
+        Value::Text(t) => Some(super::mysql_cast_integer_text(t, unsigned)?),
         _ => None,
     };
     let rounded: i128 = match exact {
@@ -157,7 +157,6 @@ fn cast_mysql_integer(v: Value<'static>, unsigned: bool) -> Result<Value<'static
                 Value::Numeric { scaled, scale, .. } => {
                     *scaled as f64 / 10_f64.powi(i32::from(*scale))
                 }
-                Value::Text(t) | Value::BpChar(t) => crate::eval::mysql_leading_number(t),
                 other => {
                     return Err(EvalError::TypeMismatch {
                         detail: alloc::format!(
@@ -206,10 +205,9 @@ fn cast_mysql_integer(v: Value<'static>, unsigned: bool) -> Result<Value<'static
     ))
 }
 
-/// v7.39 (round 544) — the integer a bytea's bytes spell: big-endian,
-/// right-aligned into `width` bytes, sign-extended from the leading
-/// byte when the value already fills the width. Measured on PG18:
-/// `'\x05'::bytea::int8` is 5, `'\x'::bytea::int4` is 0, `'\xffffffff'::bytea::int4` is -1.
+/// v7.39 (round 544) — the integer a bytea's bytes spell: big-endian, right-aligned into `width`
+/// bytes, sign-extended from the leading byte when the value already fills the width. Measured on
+/// PG18: `'\x05'::bytea::int8` is 5, `'\x'::bytea::int4` is 0, `'\xffffffff'::bytea::int4` is -1.
 #[inline(never)]
 fn bytea_to_integer(v: &Value<'static>, width: usize) -> Result<Value<'static>, EvalError> {
     let Value::Bytes(b) = v else {
@@ -304,6 +302,10 @@ pub fn cast_value_ref_in(
         }
         _ => v,
     };
+    let v = match &v {
+        Value::Text(s) if mysql => super::mysql_number_cast(s, target)?.unwrap_or(v),
+        _ => v,
+    };
     if let CastTarget::Named(n) = target {
         if n.eq_ignore_ascii_case("regclass") {
             return cast_value_ref_in(v, &CastTarget::RegClass, mysql);
@@ -354,9 +356,8 @@ pub fn cast_value_ref_in(
             // now (`reg_names`) — and so is every other text it becomes.
             _ => value_to_text(&v),
         })),
-        // the integer targets refuse a NUMERIC special (`cannot convert NaN
-        // to integer`); an OID-typed reference casts to an integer as PG's
-        // do (`'t'::regclass::bigint`)
+        // the integer targets refuse a NUMERIC special (`cannot convert NaN to integer`); an
+        // OID-typed reference casts to an integer as PG's do (`'t'::regclass::bigint`)
         CastTarget::BigInt | CastTarget::Int
             if matches!(
                 v,
@@ -542,9 +543,8 @@ pub fn cast_value_ref_in(
                 {
                     Ok(Value::RegType(n, name.into_boxed_str()))
                 } else if matches!(target, CastTarget::RegClass) {
-                    // an oid that names nothing is still a reg value shown
-                    // as its number; the catalog-aware path one layer up
-                    // resolves the ones that name something
+                    // an oid that names nothing is still a reg value shown as its number; the
+                    // catalog-aware path one layer up resolves the ones that name something
                     Ok(Value::RegClass(n, alloc::format!("{n}").into_boxed_str()))
                 } else {
                     Ok(Value::RegType(n, alloc::format!("{n}").into_boxed_str()))

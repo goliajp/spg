@@ -3142,11 +3142,10 @@ impl Engine {
         // ORDER BY at the top of a UNION applies to the combined result.
         // Eval against the projected schema (NOT the source table).
         if !stmt.order_by.is_empty() {
-            // v7.39 (read01 round 54) — the combined-result ctx must carry the
-            // catalog, and the projected columns must keep their enum identity
-            // (`user_enum_type`), or `ORDER BY <enum col>` over a UNION sorts
-            // by TEXT instead of member order — silently wrong rows, not an
-            // error. (Same shape as the enum-order knife's GROUP BY fix.)
+            // v7.39 (read01 round 54) — the combined-result ctx must carry the catalog, and the
+            // projected columns must keep their enum identity (`user_enum_type`), or `ORDER BY
+            // <enum col>` over a UNION sorts by TEXT instead of member order — silently wrong rows,
+            // not an error. (Same shape as the enum-order knife's GROUP BY fix.)
             let synth_ctx = EvalContext::new(&columns, None).with_catalog(self.active_catalog());
             // v7.37.17 (17.6 siblings) — positional keys (ORDER BY 1)
             // survive to here when the head projects a Wildcard (the
@@ -13231,11 +13230,12 @@ impl crate::Engine {
             literal_coercions::collect_literal_coercions(e, &cols, &mut pairs, &mut casts);
         }
         // a cast constant is evaluated as a row would evaluate it; the notices
-        // it raises are the run's to raise
+        // and MySQL warnings it raises are the run's to raise
         let ctx = self.ev_ctx(&[], None);
         let raised = self.eval_notices.lock().len();
+        let row = spg_storage::Row::new(Vec::new());
         for c in &casts {
-            crate::eval::eval_expr(c, &spg_storage::Row::new(Vec::new()), &ctx)?;
+            crate::mysql_div_zero::quietly(|| crate::eval::eval_expr(c, &row, &ctx))?;
         }
         self.eval_notices.lock().truncate(raised);
         // MySQL reads such a literal by its leading number, with a warning

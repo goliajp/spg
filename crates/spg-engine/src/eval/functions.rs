@@ -1076,7 +1076,7 @@ fn apply_builtin_arms(
     if let Some(result) = crate::numeric::special_math(name, args) {
         return result;
     }
-    let mysql_args = mysql_text_math::coerced(ctx.mysql_dialect, id, args);
+    let mysql_args = mysql_text_math::coerced(ctx.mysql_dialect, id, args)?;
     if let Some(new_args) = mysql_args.or_else(|| literal_args::coerced(id, args)) {
         return apply_function_lower(name, &new_args, ctx);
     }

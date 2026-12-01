@@ -18,7 +18,7 @@ pub(crate) mod hstore_untyped;
 mod json_oid;
 mod mysql_numbers;
 mod mysql_operands;
-use mysql_numbers::mysql_negate_text;
+use mysql_numbers::{mysql_cast_integer_text, mysql_negate_text, mysql_number_cast};
 pub(crate) use mysql_numbers::{mysql_double_of, mysql_leading_number, mysql_number_of};
 mod named_row;
 mod no_such_function;
