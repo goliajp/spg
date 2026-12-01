@@ -14,7 +14,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType, MysqlIntWidth, MysqlOrigin};
 const PRI_KEY: u16 = 0x0002;
 const UNIQUE_KEY: u16 = 0x0004;
 const MULTIPLE_KEY: u16 = 0x0008;
-const UNSIGNED: u16 = 0x0020;
+pub(crate) const UNSIGNED: u16 = 0x0020;
 const AUTO_INCREMENT: u16 = 0x0200;
 const NO_DEFAULT_VALUE: u16 = 0x1000;
 const PART_KEY: u16 = 0x4000;
@@ -52,30 +52,22 @@ pub(crate) fn fill(
         keep_int_type(c, o.as_ref());
         c.mysql_origin = o.map(Box::new);
     }
-    // a computed column is NOT NULL when MySQL finds it cannot be NULL
     let items = from_items(&s);
-    let read = |c: &ColumnName| crate::mysql_not_null::column_not_null(c, &s, &cx, 0);
-    let num_column = |c: &ColumnName| {
-        let o = column(c, &items, &cx, 0)?;
-        let unsigned = o.flags & UNSIGNED != 0;
-        crate::mysql_dec_type::Num::column(o.int_width, o.decimal, unsigned)
-    };
-    let int_column = |c: &ColumnName| match num_column(c)? {
-        crate::mysql_dec_type::Num::Int(i) => Some(i),
-        crate::mysql_dec_type::Num::Dec { .. } => None,
-    };
     let mut at = 0;
     for item in &s.items {
         at += match item {
             SelectItem::Expr {
-                expr: Expr::Column(_),
+                expr: Expr::Column(c),
                 ..
-            } => 1,
+            } => {
+                // what a derived table or a view computes keeps its MySQL type outside
+                if let Some((e, inner)) = crate::mysql_derived::computed(c, &s, &cx, 0) {
+                    crate::mysql_derived::computed_column(&e, &inner, &cx, &mut columns[at]);
+                }
+                1
+            }
             SelectItem::Expr { expr, .. } => {
-                columns[at].nullable = !crate::mysql_not_null::not_null(expr, &read);
-                keep_int_type(&mut columns[at], kept(expr, &items, &cx).as_ref());
-                crate::mysql_int_type::apply(expr, &mut columns[at], &int_column);
-                crate::mysql_dec_type::apply(expr, &mut columns[at], &num_column);
+                crate::mysql_derived::computed_column(expr, &s, &cx, &mut columns[at]);
                 1
             }
             SelectItem::Wildcard => (items.iter())
@@ -92,7 +84,7 @@ pub(crate) fn fill(
 }
 
 /// MySQL's integer type of a column read from an integer column: its width and UNSIGNED.
-fn keep_int_type(c: &mut ColumnSchema, o: Option<&MysqlOrigin>) {
+pub(crate) fn keep_int_type(c: &mut ColumnSchema, o: Option<&MysqlOrigin>) {
     if let Some(o) = o.filter(|o| o.int_width.is_some()) {
         c.mysql_int_width = o.int_width;
         c.is_unsigned |= o.flags & UNSIGNED != 0;
@@ -100,7 +92,7 @@ fn keep_int_type(c: &mut ColumnSchema, o: Option<&MysqlOrigin>) {
 }
 
 /// The source column whose integer type `MAX`, `MIN` and a scalar subquery keep.
-fn kept(e: &Expr, items: &[&TableRef], cx: &Ctx<'_>) -> Option<MysqlOrigin> {
+pub(crate) fn kept(e: &Expr, items: &[&TableRef], cx: &Ctx<'_>) -> Option<MysqlOrigin> {
     match e {
         Expr::FunctionCall { name, args, .. }
             if name.eq_ignore_ascii_case("max") || name.eq_ignore_ascii_case("min") =>
@@ -165,7 +157,12 @@ pub(crate) fn shown(t: &TableRef) -> &str {
 }
 
 /// The origin of a column reference among `items`.
-fn column(c: &ColumnName, items: &[&TableRef], cx: &Ctx<'_>, depth: usize) -> Option<MysqlOrigin> {
+pub(crate) fn column(
+    c: &ColumnName,
+    items: &[&TableRef],
+    cx: &Ctx<'_>,
+    depth: usize,
+) -> Option<MysqlOrigin> {
     let candidates = items.iter().filter(|t| {
         c.qualifier
             .as_deref()
@@ -181,7 +178,7 @@ fn column(c: &ColumnName, items: &[&TableRef], cx: &Ctx<'_>, depth: usize) -> Op
 }
 
 /// Each column a FROM item gives, by name, with its origin.
-fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Named>> {
+pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Named>> {
     let (cat, db) = (cx.cat, cx.db);
     if let Some(sub) = &t.lateral_subquery {
         // a derived table names itself, its columns' sources stay theirs

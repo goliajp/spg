@@ -226,6 +226,7 @@ mod mirror_fns;
 mod missing_names;
 mod mysql_databases;
 mod mysql_dec_type;
+mod mysql_derived;
 mod mysql_div_zero;
 mod mysql_expr_text;
 mod mysql_fk_text;
@@ -1671,9 +1672,8 @@ pub struct ActivityRow {
     /// v7.39 (round 319, V52) — the peer's port. PG reports **-1**, not
     /// NULL, for a connection with no TCP port; measured on PG 18.4.
     pub client_port: i32,
-    /// v7.39 (round 319, V52) — the database this connection named. Empty
-    /// when it named none; both `pg_stat_activity.datname` and
-    /// `SHOW PROCESSLIST.db` report that as NULL.
+    /// v7.39 (round 319, V52) — the database this connection named. Empty when it named none; both
+    /// `pg_stat_activity.datname` and `SHOW PROCESSLIST.db` report that as NULL.
     pub database: String,
     pub started_at_us: i64,
     pub current_sql: String,

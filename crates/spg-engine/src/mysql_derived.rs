@@ -1,0 +1,111 @@
+//! A column a MySQL result reads from a derived table or a view that
+//! computes it: MySQL gives it the type, length and NOT NULL of the
+//! expression it reads (`select x from (select i + 0 x from t) d` is a BIGINT
+//! of 12, NOT NULL as `i` is), as it gives the expression written outside.
+
+use alloc::boxed::Box;
+
+use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, Statement, TableRef};
+use spg_storage::ColumnSchema;
+
+use crate::mysql_origins::{Ctx, DEPTH, from_items, shown};
+
+/// The expression `c` reads, with the SELECT that computes it, when a
+/// derived table or a view among the FROM items of `s` computes it, through
+/// any that only pass a column on.
+pub(crate) fn computed(
+    c: &ColumnName,
+    s: &SelectStatement,
+    cx: &Ctx<'_>,
+    depth: usize,
+) -> Option<(Expr, SelectStatement)> {
+    if depth > DEPTH {
+        return None;
+    }
+    let items = from_items(s);
+    let candidates = items
+        .iter()
+        .filter(|t| (c.qualifier.as_deref()).is_none_or(|q| shown(t).eq_ignore_ascii_case(q)));
+    // the first FROM item with a column of the name is the one read
+    for t in candidates {
+        if let Read::Present(found) = held(c, t, cx, depth) {
+            return *found;
+        }
+    }
+    None
+}
+
+/// Whether a derived table or a view has a column of a name, and if so the
+/// expression that computes it, when one does.
+enum Read {
+    Absent,
+    Present(Box<Option<(Expr, SelectStatement)>>),
+}
+
+/// What `t` reads of column `c`, as [`computed`] answers it.
+fn held(c: &ColumnName, t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Read {
+    let body = match &t.lateral_subquery {
+        Some(sub) => (**sub).clone(),
+        None => match view_body(&t.name, cx) {
+            Some(body) => body,
+            None => return Read::Absent,
+        },
+    };
+    let found = body.items.iter().find_map(|item| match item {
+        SelectItem::Expr { expr, alias } => {
+            let name = alias.as_deref().or(match expr {
+                Expr::Column(col) => Some(col.name.as_str()),
+                _ => None,
+            });
+            name.is_some_and(|n| n.eq_ignore_ascii_case(&c.name))
+                .then_some(expr)
+        }
+        _ => None,
+    });
+    Read::Present(Box::new(match found {
+        Some(Expr::Column(inner)) => computed(inner, &body, cx, depth + 1),
+        Some(e) => Some((e.clone(), body.clone())),
+        // a `*` passes the columns of its FROM items on
+        None if (body.items.iter()).any(|i| !matches!(i, SelectItem::Expr { .. })) => {
+            let mut bare = c.clone();
+            bare.qualifier = None;
+            computed(&bare, &body, cx, depth + 1)
+        }
+        None => return Read::Absent,
+    }))
+}
+
+/// The body of the view `name`, as a SELECT.
+fn view_body(name: &str, cx: &Ctx<'_>) -> Option<SelectStatement> {
+    let bare = spg_sql::namespace::bare_of(name);
+    let view = cx.cat.view(name).or_else(|| cx.cat.view(bare))?;
+    match spg_sql::parser::parse_statement_with(&view.body, cx.dialect).ok()? {
+        Statement::Select(body) => Some(body),
+        _ => None,
+    }
+}
+
+/// The MySQL type, length and NOT NULL of `expr`, computed in `s`, given to `c`.
+pub(crate) fn computed_column(
+    expr: &Expr,
+    s: &SelectStatement,
+    cx: &Ctx<'_>,
+    c: &mut ColumnSchema,
+) {
+    let items = from_items(s);
+    let read = |n: &ColumnName| crate::mysql_not_null::column_not_null(n, s, cx, 0);
+    let num_column = |n: &ColumnName| {
+        let o = crate::mysql_origins::column(n, &items, cx, 0)?;
+        let unsigned = o.flags & crate::mysql_origins::UNSIGNED != 0;
+        crate::mysql_dec_type::Num::column(o.int_width, o.decimal, unsigned)
+    };
+    let int_column = |n: &ColumnName| match num_column(n)? {
+        crate::mysql_dec_type::Num::Int(i) => Some(i),
+        crate::mysql_dec_type::Num::Dec { .. } => None,
+    };
+    // a computed column is NOT NULL when MySQL finds it cannot be NULL
+    c.nullable = !crate::mysql_not_null::not_null(expr, &read);
+    crate::mysql_origins::keep_int_type(c, crate::mysql_origins::kept(expr, &items, cx).as_ref());
+    crate::mysql_int_type::apply(expr, c, &int_column);
+    crate::mysql_dec_type::apply(expr, c, &num_column);
+}

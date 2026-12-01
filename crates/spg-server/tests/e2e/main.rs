@@ -551,6 +551,7 @@ mod e2e_mysqlwire_deferred_key_920;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_deprecate_eof_round504;
+mod e2e_mysqlwire_derived_meta_920;
 mod e2e_mysqlwire_errno_round429;
 mod e2e_mysqlwire_fk_errors_920;
 #[allow(
