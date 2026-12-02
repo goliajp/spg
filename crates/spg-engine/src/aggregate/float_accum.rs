@@ -36,6 +36,22 @@ pub(super) fn step(n: i64, sx: f64, sxx: f64, x: f64) -> Result<(f64, f64), Eval
     Ok((new_sx, new_sxx))
 }
 
+/// As [`step`], in MySQL: `n` inputs' mean and the sum of squared deviations from it, Welford's
+/// recurrence, whose last digit is MySQL 9.7's (`variance` of 1, 2, 4 is 1.5555555555555554).
+#[allow(clippy::cast_precision_loss)]
+pub(super) fn mysql_step(n: i64, mean: f64, dev: f64, x: f64) -> Result<(f64, f64), EvalError> {
+    if n == 1 {
+        return Ok((x, 0.0));
+    }
+    let off = x - mean;
+    let new_mean = mean + off / n as f64;
+    let new_dev = dev + off * (x - new_mean);
+    if !new_dev.is_finite() {
+        return Err(overflow());
+    }
+    Ok((new_mean, new_dev))
+}
+
 /// Fold the `n`th pair `(x, y)` into `[Σx, Σy, Sxx, Syy, Sxy]`.
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn pair_step(n: i64, sums: [f64; 5], x: f64, y: f64) -> Result<[f64; 5], EvalError> {

@@ -839,11 +839,10 @@ pub(crate) fn run(
     // the strict rule follows sql_mode (ONLY_FULL_GROUP_BY), not the dialect;
     // the file's other dialect checks ask different questions
     if group_keys_all_resolve && !engine.is_some_and(crate::Engine::group_by_is_loose) {
-        // v7.39.2 — WHERE the offender was found, and at which 1-based
-        // position. PostgreSQL's sentence needs neither; MySQL's names
-        // both ("Expression #2 of SELECT list", "Expression #1 of ORDER
-        // BY clause"), so the search has to keep what it used to throw
-        // away the moment it found a column.
+        // v7.39.2 — WHERE the offender was found, and at which 1-based position. PostgreSQL's
+        // sentence needs neither; MySQL's names both ("Expression #2 of SELECT list", "Expression
+        // #1 of ORDER BY clause"), so the search has to keep what it used to throw away the moment
+        // it found a column.
         let rows = &read_whole;
         let inputs = whole_rows::as_inputs(schema_cols, rows);
         let outside =
@@ -1085,10 +1084,9 @@ pub(crate) fn run(
         && !cat.enum_types().is_empty()
     {
         for spec in &mut agg_specs {
-            // v7.39 (round 258) — min/max have always needed the argument's
-            // enum labels; a DISTINCT aggregate now does too, because its
-            // dedup sort must follow MEMBER order (round 257 added the sort
-            // and, deriving labels only here, sorted enum columns by text).
+            // v7.39 (round 258) — min/max have always needed the argument's enum labels; a DISTINCT
+            // aggregate now does too, because its dedup sort must follow MEMBER order (round 257
+            // added the sort and, deriving labels only here, sorted enum columns by text).
             if (matches!(spec.kind, AggKind::Min | AggKind::Max) || spec.distinct)
                 && let Some(arg) = &spec.arg
             {
@@ -1143,11 +1141,10 @@ pub(crate) fn run(
         runner,
     )?;
 
-    // Under ORDER BY + LIMIT the SELECT list is projected after the sort
-    // truncates the groups, not for every group: HAVING has already
-    // filtered them into `kept_synth` and reads the synthetic group
-    // schema, never a projected item. A set-returning item cannot defer:
-    // the deferred completion evaluates items scalarly.
+    // Under ORDER BY + LIMIT the SELECT list is projected after the sort truncates the groups, not
+    // for every group: HAVING has already filtered them into `kept_synth` and reads the synthetic
+    // group schema, never a projected item. A set-returning item cannot defer: the deferred
+    // completion evaluates items scalarly.
     let any_srf_item = stmt.items.iter().any(|i| match i {
         SelectItem::Expr { expr, .. } => crate::select::top_level_srf_kind(expr).is_some(),
         _ => false,
@@ -1185,17 +1182,14 @@ pub(crate) fn run(
 
     // (4) ORDER BY on the aggregated output (the caller applies LIMIT).
     //
-    // v7.37.3 (mailrs prod /api/contacts 3.21× regression — and the
-    // general inbox-listing-shape SPG-vs-PG gap) — top-K sink for
-    // `ORDER BY <agg> [DESC] LIMIT k`. Pre-7.37.3 this stage ran a
-    // full O(N log N) sort over every surviving group, then the
-    // caller truncated to `k`. With high-cardinality GROUP BY (a
-    // sender column with hundreds-thousands of distinct values) the
-    // truncated set is a tiny fraction of `N` — keep an O(k) top-K
-    // sink and never sort the discarded majority. Matches PG /
-    // MySQL / MariaDB's standard "LIMIT k under ORDER BY agg"
-    // optimisation; SPG previously implemented it only on the
-    // streamed inner-join path (`try_streamed_inner_join_topn`) and not on the aggregate output.
+    // v7.37.3 (mailrs prod /api/contacts 3.21× regression — and the general inbox-listing-shape
+    // SPG-vs-PG gap) — top-K sink for `ORDER BY <agg> [DESC] LIMIT k`. Pre-7.37.3 this stage ran a
+    // full O(N log N) sort over every surviving group, then the caller truncated to `k`. With
+    // high-cardinality GROUP BY (a sender column with hundreds-thousands of distinct values) the
+    // truncated set is a tiny fraction of `N` — keep an O(k) top-K sink and never sort the
+    // discarded majority. Matches PG / MySQL / MariaDB's standard "LIMIT k under ORDER BY agg"
+    // optimisation; SPG previously implemented it only on the streamed inner-join path
+    // (`try_streamed_inner_join_topn`) and not on the aggregate output.
     //
     // Gate: needs a literal LIMIT (placeholder LIMIT we can't bound
     // statically here), no DISTINCT (would need post-dedup, can't
@@ -5656,7 +5650,7 @@ pub(crate) fn update_state(
             }
             // v7.38 (read01) — keep an exact NUMERIC Σx / Σx² alongside the f64
             // pair for as long as every input is exact; a float input abandons it.
-            if !st.stddev_saw_float {
+            if !st.stddev_saw_float && !mysql {
                 // v7.39 (round 615) — an integer input stays in i128, which is
                 // exact and allocates nothing. Anything else, or an overflow,
                 // spends the fast accumulator into the BigNumeric pair and
@@ -5715,7 +5709,12 @@ pub(crate) fn update_state(
             };
             // Youngs-Cramer: Σx and the sum of squared deviations, as PG's float8 aggregates keep
             st.num.count += 1;
-            let (sx, sxx) = float_accum::step(st.num.count, st.num.sum_float, st.sum_sq, x)?;
+            let (n, sum, sq) = (st.num.count, st.num.sum_float, st.sum_sq);
+            let (sx, sxx) = if mysql {
+                float_accum::mysql_step(n, sum, sq, x)?
+            } else {
+                float_accum::step(n, sum, sq, x)?
+            };
             st.num.sum_float = sx;
             st.sum_sq = sxx;
         }
