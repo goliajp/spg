@@ -553,6 +553,7 @@ mod e2e_mysqlwire_deferred_key_920;
 )]
 mod e2e_mysqlwire_deprecate_eof_round504;
 mod e2e_mysqlwire_derived_meta_920;
+mod e2e_mysqlwire_deviation_type_920;
 mod e2e_mysqlwire_errno_round429;
 mod e2e_mysqlwire_exponent_literal_920;
 mod e2e_mysqlwire_fk_errors_920;

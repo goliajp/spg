@@ -159,6 +159,13 @@ pub(crate) fn pg_unmodified_if(aggregate: bool, ty: DataType) -> DataType {
 /// decimals is a DECIMAL of the argument's scale, an average one of four
 /// more digits, and either over a float a DOUBLE.
 fn mysql_sum_avg(name: &str, arg: Option<DataType>) -> Option<DataType> {
+    // MySQL computes a deviation or a variance in DOUBLE, whatever it reads
+    if matches!(
+        name,
+        "std" | "stddev" | "stddev_pop" | "stddev_samp" | "variance" | "var_pop" | "var_samp"
+    ) {
+        return Some(DataType::Float);
+    }
     let scale = match arg? {
         DataType::SmallInt | DataType::Int | DataType::BigInt => 0,
         DataType::Numeric { scale, .. } => scale,

@@ -3,7 +3,7 @@
 //! one integer width up, as long as its column; `sum` and `avg` over a window
 //! are DECIMALs as they are over a group; the counting and ranking functions
 //! are NOT NULL BIGINTs, the ranks UNSIGNED; `percent_rank` and `cume_dist`
-//! NOT NULL DOUBLEs.
+//! NOT NULL DOUBLEs; a deviation or a variance a DOUBLE.
 
 use spg_sql::ast::{CallSyntax, ColumnName, Expr};
 use spg_storage::ColumnSchema;
@@ -47,6 +47,10 @@ pub(crate) fn apply(
             c.nullable = false;
         }
         "percent_rank" | "cume_dist" => c.nullable = false,
+        "std" | "stddev" | "stddev_pop" | "stddev_samp" | "variance" | "var_pop" | "var_samp" => {
+            c.ty = spg_storage::DataType::Float;
+            c.mysql_len = Some(23);
+        }
         _ => {}
     }
 }
