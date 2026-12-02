@@ -171,6 +171,7 @@ mod volatile_order;
 mod wildcard_positions;
 mod wire_types;
 mod writing_calls;
+mod written_stars;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
 #[cfg(feature = "std")]
@@ -240,8 +241,8 @@ mod mysql_int_type;
 mod mysql_labels;
 mod mysql_names;
 mod mysql_not_null;
+mod mysql_number_reads;
 mod mysql_origins;
-mod mysql_text_aggregates;
 mod mysql_time;
 mod mysql_time_fns;
 mod mysql_truncation;
@@ -2048,12 +2049,11 @@ impl Engine {
         crate::eval::XactView::new(None, &self.shared.tx_versions).status(v)
     }
 
-    /// v7.37.15 (Phase C.4) — acquire a tuple lock on a stable
-    /// `(RelId, RowId)` for writer `version`. The in-place write path
-    /// (C.3) calls this before stamping xmax; `SELECT ... FOR UPDATE`
-    /// wires here via the parser's lock-strength clause (C.4). Returns
-    /// the [`LockOutcome`](crate::locks::LockOutcome) the caller acts on
-    /// (grant / park / skip / fail / deadlock-abort).
+    /// v7.37.15 (Phase C.4) — acquire a tuple lock on a stable `(RelId, RowId)` for writer
+    /// `version`. The in-place write path (C.3) calls this before stamping xmax; `SELECT ... FOR
+    /// UPDATE` wires here via the parser's lock-strength clause (C.4). Returns the
+    /// [`LockOutcome`](crate::locks::LockOutcome) the caller acts on (grant / park / skip / fail /
+    /// deadlock-abort).
     pub fn acquire_row_lock(
         &mut self,
         rel: spg_storage::row_header::RelId,

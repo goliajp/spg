@@ -134,6 +134,7 @@ pub(crate) fn refuse_from(
         return Ok(());
     }
     let cols = crate::select::from_columns(cat, stmt);
+    let cols = crate::describe::columns::copied(stmt, &cols, cat);
     match calls
         .iter()
         .find_map(|(name, args)| refuse(name, args, &cols, mysql))

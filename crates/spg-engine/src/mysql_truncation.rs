@@ -74,7 +74,8 @@ pub(crate) fn note_datetime(s: &str) {
 }
 
 pub(crate) fn note_message(message: String) {
-    note_coded(1292, "22007", message);
+    // a BINARY column's padding, as MySQL prints it
+    note_coded(1292, "22007", message.replace('\0', "\\x00"));
 }
 
 /// What a MySQL statement reads past, as warning `code` or, in a write

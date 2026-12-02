@@ -6,23 +6,18 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, SelectItem, SelectStatement};
+use spg_sql::ast::{ColumnName, SelectItem, SelectStatement, TableRef};
 use spg_sql::namespace::bare_of;
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
 /// `ns`, the FROM items' columns in order (`widths` each), followed by a
 /// `q.c` copy of each, `q` the item's alias or bare name. They go before
 /// any outer columns, so an inner item shadows an outer one of the same
-/// name. A `*` lists every column of the namespace, so it gets none.
-pub(super) fn qualify(ns: &mut Vec<ColumnSchema>, s: &SelectStatement, widths: &[usize]) {
-    let star =
-        |i: &SelectItem| matches!(i, SelectItem::Wildcard | SelectItem::QualifiedWildcard(_));
+/// name.
+fn qualify(ns: &mut Vec<ColumnSchema>, s: &SelectStatement, widths: &[usize]) {
     let Some(from) = &s.from else {
         return;
     };
-    if s.items.iter().any(star) {
-        return;
-    }
     let tables = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
     let mut copies = Vec::new();
     let mut at = 0;
@@ -37,8 +32,50 @@ pub(super) fn qualify(ns: &mut Vec<ColumnSchema>, s: &SelectStatement, widths: &
     ns.extend(copies);
 }
 
+/// [`qualify`], unless `s` has a `*`, which lists every column of `ns`.
+pub(super) fn qualify_unstarred(ns: &mut Vec<ColumnSchema>, s: &SelectStatement, widths: &[usize]) {
+    if s.items.iter().all(|i| matches!(i, SelectItem::Expr { .. })) {
+        qualify(ns, s, widths);
+    }
+}
+
+/// The columns an expression of `s` reads: a lone table's own, else those
+/// `item` gives each FROM item, a `q.c` copy of each, and then `outer`.
+pub(crate) fn in_scope<'a>(
+    s: &SelectStatement,
+    cat: &'a Catalog,
+    outer: &'a [ColumnSchema],
+    item: &dyn Fn(&TableRef) -> Vec<ColumnSchema>,
+) -> Cow<'a, [ColumnSchema]> {
+    let Some(from) = &s.from else {
+        return Cow::Borrowed(outer);
+    };
+    let lone = from.joins.is_empty() && outer.is_empty() && from.primary.lateral_subquery.is_none();
+    if let Some(t) = lone
+        .then(|| cat.get_written(&from.primary.name, from.primary.qualified))
+        .flatten()
+    {
+        return Cow::Borrowed(t.schema().columns.as_slice());
+    }
+    let (mut cols, mut copies) = (Vec::new(), Vec::new());
+    for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
+        let q = t.alias.as_deref().unwrap_or(bare_of(&t.name));
+        for c in item(t) {
+            copies.push(ColumnSchema {
+                name: alloc::format!("{q}.{}", c.name),
+                ..c.clone()
+            });
+            cols.push(c);
+        }
+    }
+    cols.extend(copies);
+    cols.extend_from_slice(outer);
+    Cow::Owned(cols)
+}
+
 /// `cols`, a statement's own FROM columns as `from_columns` lists them,
-/// with their `q.c` copies when a name in the statement is qualified.
+/// with their `q.c` copies when a name in the statement is qualified, or
+/// stands in a node the walk does not enter, which it reports nameless.
 pub(crate) fn with_copies<'a>(
     s: &SelectStatement,
     cols: &'a [ColumnSchema],
@@ -48,12 +85,25 @@ pub(crate) fn with_copies<'a>(
     for e in crate::uncorrelated::own_exprs(s) {
         crate::expr_analysis::visit_expr_columns_and_subqueries(
             e,
-            &mut |c| qualified |= c.qualifier.is_some(),
+            &mut |c| qualified |= c.qualifier.is_some() || c.name.is_empty(),
             &mut |_| {},
         );
     }
-    let Some(from) = s.from.as_ref().filter(|_| qualified) else {
+    if !qualified {
         return Cow::Borrowed(cols);
+    }
+    Cow::Owned(copied(s, cols, cat))
+}
+
+/// `cols`, a statement's own FROM columns, with their `q.c` copies.
+pub(crate) fn copied(
+    s: &SelectStatement,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+) -> Vec<ColumnSchema> {
+    let mut ns = cols.to_vec();
+    let Some(from) = &s.from else {
+        return ns;
     };
     let tables = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
     let widths: Vec<usize> = tables
@@ -62,9 +112,22 @@ pub(crate) fn with_copies<'a>(
                 .map_or(0, |t| t.schema().columns.len())
         })
         .collect();
-    let mut ns = cols.to_vec();
     qualify(&mut ns, s, &widths);
-    Cow::Owned(ns)
+    ns
+}
+
+/// `from_columns`, where a qualified name reads its own FROM item's
+/// column rather than the first of that name.
+pub(crate) fn named<'a>(cat: &'a Catalog, stmt: &SelectStatement) -> Cow<'a, [ColumnSchema]> {
+    let cols = crate::select::from_columns(cat, stmt);
+    if stmt.from.as_ref().is_none_or(|f| f.joins.is_empty()) {
+        return cols;
+    }
+    let copied = match with_copies(stmt, &cols, cat) {
+        Cow::Owned(c) => Some(c),
+        Cow::Borrowed(_) => None,
+    };
+    copied.map_or(cols, Cow::Owned)
 }
 
 /// The column `c` reads. A qualified name reads its item's copy; one with
@@ -90,14 +153,15 @@ pub(crate) fn column<'a>(cols: &'a [ColumnSchema], c: &ColumnName) -> Option<&'a
     named(&cols[outer..], &c.name)
 }
 
-/// The type and nullability of the column `c` reads, else of the one
-/// column ending `.name`, else of a system column.
+/// The type and nullability of the column `c` reads, else, for a bare
+/// name, of the one column ending `.name`, else of a system column.
 pub(super) fn find(cols: &[ColumnSchema], c: &ColumnName) -> Option<(DataType, bool)> {
     if let Some(col) = column(cols, c) {
         return Some((col.ty, col.nullable));
     }
     let suffix = alloc::format!(".{}", c.name);
-    let mut matches = cols.iter().filter(|s| s.name.ends_with(&suffix));
+    let bare = c.qualifier.is_none();
+    let mut matches = (cols.iter()).filter(|s| bare && s.name.ends_with(&suffix));
     let Some(first) = matches.next() else {
         // a system column is on every table and in no schema; a user
         // column of the same name was found above and wins

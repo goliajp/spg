@@ -3807,9 +3807,8 @@ impl Engine {
             .alias
             .clone()
             .unwrap_or_else(|| "generate_series".to_string());
-        // `AS t(n)` — the first column-alias entry renames the
-        // series column (PG semantics); bare alias keeps the
-        // pre-existing behaviour of naming the column after it.
+        // `AS t(n)` — the first column-alias entry renames the series column (PG semantics); bare
+        // alias keeps the pre-existing behaviour of naming the column after it.
         let col_name = primary
             .unnest_column_aliases
             .first()
@@ -3858,15 +3857,12 @@ impl Engine {
             }
             _ => rows,
         };
-        // v7.17.0 Phase 3.P0-48 — aggregate dispatch for set-
-        // returning sources. When the SELECT projection contains
-        // aggregate functions (COUNT/SUM/MIN/MAX/AVG/string_agg/
-        // …) we route the filtered row stream through the same
-        // aggregate executor the relational scan path uses, so
-        // `SELECT COUNT(*) FROM generate_series(1, 100)` returns
-        // a single 100 row instead of erroring at projection
-        // time. GROUP BY / HAVING / ORDER BY over the aggregate
-        // output all ride through `aggregate::run`.
+        // v7.17.0 Phase 3.P0-48 — aggregate dispatch for set- returning sources. When the SELECT
+        // projection contains aggregate functions (COUNT/SUM/MIN/MAX/AVG/string_agg/ …) we route
+        // the filtered row stream through the same aggregate executor the relational scan path
+        // uses, so `SELECT COUNT(*) FROM generate_series(1, 100)` returns a single 100 row instead
+        // of erroring at projection time. GROUP BY / HAVING / ORDER BY over the aggregate output
+        // all ride through `aggregate::run`.
         if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             // v7.29 — a per-query memo so correlated scalar
             // subqueries batch-evaluate once (group map) instead of executing per group.
@@ -4492,6 +4488,9 @@ impl Engine {
         // flags, so this re-entrant call is a no-op on the second pass.
         if let Some(rewritten) = self.desugar_using_natural(stmt)? {
             return self.exec_bare_select_cancel(&rewritten, cancel);
+        }
+        if let Some(pinned) = crate::written_stars::pinned(stmt, self.active_catalog()) {
+            return self.exec_bare_select_cancel(&pinned, cancel);
         }
         // v7.38.13 — a GROUP BY with no aggregate, whose select list is
         // exactly the group keys, IS a DISTINCT and was paying for the
@@ -9279,6 +9278,8 @@ impl Engine {
         F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
     {
         crate::row_typeof::note_from(stmt);
+        let pinned = crate::written_stars::pinned(stmt, self.active_catalog());
+        let stmt = pinned.as_ref().unwrap_or(stmt);
         // Shape gates — keep the streamable surface narrow on
         // purpose. The fall-back path still handles everything else.
         let Some(from) = &stmt.from else {
@@ -12937,7 +12938,7 @@ impl crate::Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
-        let cols = from_columns(self.active_catalog(), stmt);
+        let cols = crate::describe::columns::named(self.active_catalog(), stmt);
         let mut found: Option<(spg_storage::DataType, spg_storage::DataType, &'static str)> = None;
         let mut visit = |e: &Expr| {
             if found.is_some() {
@@ -13034,7 +13035,7 @@ impl crate::Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
-        let cols = from_columns(self.active_catalog(), stmt);
+        let cols = crate::describe::columns::named(self.active_catalog(), stmt);
         let certain = |e: &Expr| -> Option<spg_storage::DataType> {
             match e {
                 Expr::Column(_) | Expr::Cast { .. } | Expr::Literal(_) => {
@@ -13090,7 +13091,7 @@ impl crate::Engine {
         // The columns a name in this statement could resolve to. Only
         // plain base tables; anything else and the types are not
         // statically knowable, so nothing is refused early.
-        let cols = from_columns(self.active_catalog(), stmt);
+        let cols = crate::describe::columns::named(self.active_catalog(), stmt);
         for (name, args) in calls {
             let Ok(i) = crate::eval::arity::REFUSED_ARITIES
                 .binary_search_by(|(n, _)| (*n).cmp(name.as_str()))
@@ -13174,7 +13175,7 @@ impl crate::Engine {
         for sub in subs {
             self.validate_function_names_over(sub, &rows)?;
         }
-        let cols = from_columns(cat, stmt);
+        let cols = crate::describe::columns::named(cat, stmt);
         for (name, args) in calls {
             // a `(x).*` left unexpanded is of no record type
             if name == "__record_expand" {
@@ -13207,7 +13208,7 @@ impl crate::Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
-        let cols = from_columns(self.active_catalog(), stmt);
+        let cols = crate::describe::columns::named(self.active_catalog(), stmt);
         let (mut pairs, mut casts) = (Vec::new(), Vec::new());
         let items = stmt.items.iter().filter_map(|it| match it {
             spg_sql::ast::SelectItem::Expr { expr, .. } => Some(expr),
@@ -13553,9 +13554,7 @@ impl crate::Engine {
 pub(crate) fn static_arg_type(e: &Expr, cols: &[ColumnSchema]) -> Option<alloc::string::String> {
     use spg_sql::ast::Literal as L;
     match e {
-        Expr::Column(c) => cols
-            .iter()
-            .find(|s| s.name.eq_ignore_ascii_case(&c.name))
+        Expr::Column(c) => crate::describe::columns::column(cols, c)
             .map(|s| crate::conversions::pg_type_name_for_error(s.ty)),
         // A bare literal has no type yet on PostgreSQL — it names it
         // `unknown` in this very sentence — except where the lexeme

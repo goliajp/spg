@@ -955,7 +955,7 @@ fn needs_owned_compare(
 }
 
 /// Does this type take part in MySQL's numeric coercion?
-fn is_numeric_type(t: spg_storage::DataType) -> bool {
+pub(crate) fn is_numeric_type(t: spg_storage::DataType) -> bool {
     use spg_storage::DataType as D;
     matches!(
         t,
@@ -1161,10 +1161,7 @@ pub(crate) fn expr_set_variants<'e>(
     columns: &'e [ColumnSchema],
 ) -> Option<&'e [String]> {
     match e {
-        Expr::Column(c) => columns
-            .iter()
-            .find(|col| col.name == c.name)
-            .and_then(|col| col.inline_set_variants.as_deref()),
+        Expr::Column(c) => row_column(columns, c)?.inline_set_variants.as_deref(),
         _ => None,
     }
 }
@@ -1176,10 +1173,7 @@ pub(crate) fn expr_inline_enum_variants<'e>(
     columns: &'e [ColumnSchema],
 ) -> Option<&'e [String]> {
     match e {
-        Expr::Column(c) => columns
-            .iter()
-            .find(|col| col.name == c.name)
-            .and_then(|col| col.inline_enum_variants.as_deref()),
+        Expr::Column(c) => row_column(columns, c)?.inline_enum_variants.as_deref(),
         _ => None,
     }
 }
@@ -1916,24 +1910,7 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
             target: CastTarget::Named(n),
             ..
         } => Some(n.as_str()),
-        // a joined row names its columns `table.column`
-        Expr::Column(c) => c
-            .qualifier
-            .as_deref()
-            .and_then(|q| {
-                columns
-                    .iter()
-                    .find(|col| composite_eq(&col.name, q, &c.name))
-            })
-            .or_else(|| columns.iter().find(|col| col.name == c.name))
-            .or_else(|| {
-                let mut joined = columns.iter().filter(|col| {
-                    col.name
-                        .strip_suffix(c.name.as_str())
-                        .is_some_and(|q| q.ends_with('.'))
-                });
-                joined.next().filter(|_| joined.next().is_none())
-            })
+        Expr::Column(c) => row_column(columns, c)
             // a domain column carries its name in a field of its own; either
             // is the user type the column is declared as
             .and_then(|col| {
@@ -1943,6 +1920,19 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
             }),
         _ => None,
     }
+}
+
+/// The column of a row `c` reads; a joined row names its `table.column`.
+fn row_column<'e>(columns: &'e [ColumnSchema], c: &ColumnName) -> Option<&'e ColumnSchema> {
+    (c.qualifier.as_deref())
+        .and_then(|q| (columns.iter()).find(|col| composite_eq(&col.name, q, &c.name)))
+        .or_else(|| columns.iter().find(|col| col.name == c.name))
+        .or_else(|| {
+            let mut joined = columns.iter().filter(|col| {
+                (col.name.strip_suffix(c.name.as_str())).is_some_and(|q| q.ends_with('.'))
+            });
+            joined.next().filter(|_| joined.next().is_none())
+        })
 }
 
 /// v7.39 (enum order knife) — the member-label list for an enum-typed

@@ -436,6 +436,7 @@ mod e2e_inverse_trig_920;
 mod e2e_isolation_leak_round553;
 mod e2e_join_collation_920;
 mod e2e_join_filters_920;
+mod e2e_join_same_names_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_json;
 mod e2e_json_arg_types_920;
@@ -570,6 +571,7 @@ mod e2e_mysqlwire_int_lengths_920;
 mod e2e_mysqlwire_isolation_920;
 mod e2e_mysqlwire_math_domain_920;
 mod e2e_mysqlwire_messages_v7400;
+mod e2e_mysqlwire_number_reads_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

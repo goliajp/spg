@@ -10982,17 +10982,7 @@ fn apply_builtin_arms(
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("if"), types: arg_type_list(args) });
             }
-            let truthy = match &args[0] {
-                Value::Null => false,
-                Value::Bool(b) => *b,
-                Value::SmallInt(n) => *n != 0,
-                Value::Int(n) => *n != 0,
-                Value::BigInt(n) => *n != 0,
-                Value::Float(x) => *x != 0.0,
-                Value::Text(s) => !s.is_empty() && s != "0",
-                _ => true,
-            };
-            if truthy {
+            if crate::eval::predicate_is_true(&args[0], "IF", true)? {
                 Ok(args[1].clone().into_owned())
             } else {
                 Ok(args[2].clone().into_owned())

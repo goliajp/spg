@@ -4,11 +4,9 @@
 
 //! v6.2.3 — JOIN reorder planner pass.
 //!
-//! Runs after parse + clock rewrite + ORDER BY position
-//! resolution. For SelectStatements with multiple INNER-joined
-//! tables, picks an ordering that minimises the cumulative
-//! nested-loop work — leveraging v6.2.0's `Statistics` for
-//! per-edge selectivity estimates.
+//! Runs after parse + clock rewrite + ORDER BY position resolution. For SelectStatements with
+//! multiple INNER-joined tables, picks an ordering that minimises the cumulative nested-loop work —
+//! leveraging v6.2.0's `Statistics` for per-edge selectivity estimates.
 //!
 //! Algorithm:
 //!
@@ -36,9 +34,8 @@
 //!     edges — they re-attach to whichever join introduces both
 //!     endpoint tables.
 //!
-//! All of v6.2.3 ships pure-AST rewriting. The executor at
-//! `exec_joined_select` doesn't change shape — it consumes the
-//! newly-ordered FROM clause unchanged.
+//! All of v6.2.3 ships pure-AST rewriting. The executor at `exec_joined_select` doesn't change
+//! shape — it consumes the newly-ordered FROM clause unchanged.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -259,7 +256,10 @@ pub fn reorder_joins_with(
     // permutes the chain (TRIED above counts entries, FIRED counts
     // mutations).
     REORDER_INNER_RUN_FIRED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    rewrite_from_with_trailing(from, &tables, &edges, &order, split);
+    crate::written_stars::pin(stmt, catalog);
+    if let Some(from) = stmt.from.as_mut() {
+        rewrite_from_with_trailing(from, &tables, &edges, &order, split);
+    }
 }
 
 /// v7.37.9 Phase 0 diagnostic counters. These are read-only

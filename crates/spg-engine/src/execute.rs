@@ -451,7 +451,7 @@ impl Engine {
         self.cast_zone_free_operands(stmt);
         if self.sess().speaks_mysql {
             crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());
-            crate::mysql_text_aggregates::rewrite(stmt, self.active_catalog());
+            crate::mysql_number_reads::rewrite(stmt, self.active_catalog());
         }
         // the constant parts of every predicate are evaluated once, here: a cast on
         // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)

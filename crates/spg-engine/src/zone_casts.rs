@@ -115,17 +115,10 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], scope: Scope<'_>) {
 fn select(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &Catalog, outer_ctes: &[Cte]) {
     let ctes: Vec<Cte> = s.ctes.iter().chain(outer_ctes).cloned().collect();
     let refs: Vec<&Cte> = ctes.iter().collect();
-    let mut cols: Vec<ColumnSchema> = s
-        .from
-        .iter()
-        .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
-        .filter_map(|t| {
-            let typing = crate::describe_sample::Typing::Static;
-            crate::describe::relation_columns(t, cat, typing, &refs, 0)
-        })
-        .flatten()
-        .collect();
-    cols.extend(outer.iter().cloned());
+    let typing = crate::describe_sample::Typing::Static;
+    let cols = crate::describe::columns::in_scope(s, cat, outer, &|t| {
+        crate::describe::relation_columns(t, cat, typing, &refs, 0).unwrap_or_default()
+    });
     for c in &mut s.ctes {
         if let CteBody::Select(body) = &mut c.body {
             select(body, outer, cat, outer_ctes);

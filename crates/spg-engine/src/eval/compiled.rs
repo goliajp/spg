@@ -160,12 +160,10 @@ pub(crate) enum Step {
     Cast {
         target: spg_sql::ast::CastTarget,
     },
-    /// v7.39 (round 722) — a NAMED cast whose name resolved at COMPILE
-    /// time (`::NUMERIC`, `::REAL`, `numeric(10,2)` — the
-    /// `plain_named_target` table). The blanket Named -> Subtree rule
-    /// sent these to the interpreter — worse, it made the whole
-    /// aggregate argument non-compilable, so `count(id::NUMERIC)` fell
-    /// off the round-716 fused parallel lane entirely. The name rides
+    /// v7.39 (round 722) — a NAMED cast whose name resolved at COMPILE time (`::NUMERIC`, `::REAL`,
+    /// `numeric(10,2)` — the `plain_named_target` table). The blanket Named -> Subtree rule sent
+    /// these to the interpreter — worse, it made the whole aggregate argument non-compilable, so
+    /// `count(id::NUMERIC)` fell off the round-716 fused parallel lane entirely. The name rides
     /// along for error wording only.
     CastPlain {
         dt: spg_storage::DataType,
@@ -181,23 +179,19 @@ pub(crate) enum Step {
     Case {
         /// v7.38.14 — may the simple-form operand match fold text?
         ///
-        /// Decided at COMPILE time, where the operand's and the WHEN
-        /// arms' expressions are still in hand, and never in the row
-        /// loop. The runtime arm below used `apply_binary_by_ref(Eq)`,
-        /// which is dialect-blind, so `CASE s WHEN 'A'` compared bytes
-        /// while the interpreter's `Expr::Case` folded — one semantic
-        /// with two implementations, disagreeing.
+        /// Decided at COMPILE time, where the operand's and the WHEN arms' expressions are still in
+        /// hand, and never in the row loop. The runtime arm below used `apply_binary_by_ref(Eq)`,
+        /// which is dialect-blind, so `CASE s WHEN 'A'` compared bytes while the interpreter's
+        /// `Expr::Case` folded — one semantic with two implementations, disagreeing.
         fold_operand: bool,
         operand: Option<CompiledExpr>,
         branches: alloc::vec::Vec<(CompiledExpr, CompiledExpr)>,
         else_branch: Option<CompiledExpr>,
     },
-    /// v7.38 (read01) — widen the top-of-stack value to a statically
-    /// resolved PG common type (e.g. a `CASE` whose branches mix integer and
-    /// numeric resolves to numeric). Resolved once at compile time from the
-    /// branch expressions' types, so the per-row cost is a single
-    /// scale-preserving coercion, not a describe. See
-    /// [`crate::eval::widen_value_to`].
+    /// v7.38 (read01) — widen the top-of-stack value to a statically resolved PG common type (e.g.
+    /// a `CASE` whose branches mix integer and numeric resolves to numeric). Resolved once at
+    /// compile time from the branch expressions' types, so the per-row cost is a single
+    /// scale-preserving coercion, not a describe. See [`crate::eval::widen_value_to`].
     CoerceCommon(spg_storage::DataType),
     /// Fallback: interpret this subtree with eval_expr.
     Subtree(Expr),
@@ -210,8 +204,7 @@ pub(crate) struct CompiledExpr {
     pred_shape: PredShape,
 }
 
-/// v7.39 (round 486) — the shape of a compiled predicate, decided at
-/// compile time.
+/// v7.39 (round 486) — the shape of a compiled predicate, decided at compile time.
 ///
 /// Round 482 added a `<column> <cmp> <literal>` fast path and this round
 /// added `<column> [NOT] IN (<literals>)`. Both were slice pattern-matches
@@ -1122,9 +1115,16 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 && let Some(dt) = super::cast::plain_named_target(n)
             {
                 compile_into(expr, ctx, steps);
-                steps.push(Step::CastPlain {
-                    dt,
-                    name: n.clone(),
+                // MySQL reads a string's leading number, as `Step::Cast` does
+                steps.push(if ctx.mysql_dialect {
+                    Step::Cast {
+                        target: target.clone(),
+                    }
+                } else {
+                    Step::CastPlain {
+                        dt,
+                        name: n.clone(),
+                    }
                 });
                 return;
             }

@@ -138,6 +138,9 @@ pub(crate) fn mysql_number_cast(
     target: &spg_sql::ast::CastTarget,
 ) -> Result<Option<Value<'static>>, EvalError> {
     use spg_sql::ast::CastTarget;
+    if matches!(target, CastTarget::Named(n) if n == crate::mysql_number_reads::QUIET_DOUBLE) {
+        return Ok(Some(Value::Float(mysql_leading_number(s))));
+    }
     let decimal = match target {
         CastTarget::Float => false,
         CastTarget::Named(n) => match n

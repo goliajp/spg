@@ -186,7 +186,7 @@ fn describe_select_columns_over(
     let Some((mut ns, widths)) = from_namespace(s, catalog, typing, &ctes, depth) else {
         return Vec::new();
     };
-    columns::qualify(&mut ns, s, &widths);
+    columns::qualify_unstarred(&mut ns, s, &widths);
     outer_scope::widen(&mut ns, s, outer);
     let star = |i: &SelectItem| matches!(i, SelectItem::QualifiedWildcard(_));
     let out = match s.from.as_ref().filter(|f| !f.joins.is_empty()) {

@@ -39,7 +39,7 @@ impl Engine {
             super::call_names::collect_function_calls(e, &mut calls);
         }
         let cat = self.active_catalog();
-        let cols = super::from_columns(cat, stmt);
+        let cols = crate::describe::columns::named(cat, stmt);
         let refused = calls.iter().find_map(|(n, a)| refused(cat, n, a, &cols));
         refused.map_or(Ok(()), Err)
     }
