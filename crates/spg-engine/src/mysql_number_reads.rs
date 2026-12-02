@@ -15,10 +15,15 @@ use alloc::vec::Vec;
 use spg_sql::ast::{BinOp, CastTarget, Cte, CteBody, Expr, SelectItem, SelectStatement, UnOp};
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
+pub(crate) mod bytes;
 mod kind;
+mod literals;
+mod picks;
 mod statements;
+mod truths;
+pub(crate) mod years;
 
-pub(crate) use kind::QUIET_DOUBLE;
+pub(crate) use kind::{BYTES_SHOWN, QUIET_DOUBLE};
 pub(crate) use statements::rewrite;
 
 use kind::{Kind, as_double, wrap};
@@ -28,6 +33,16 @@ struct Scope<'a> {
     cat: &'a Catalog,
     cols: &'a [ColumnSchema],
     ctes: &'a [Cte],
+}
+
+impl<'a> Scope<'a> {
+    /// The columns of the FROM of `s`, then this scope's.
+    fn columns_of(&self, s: &SelectStatement, ctes: &[Cte]) -> Cow<'a, [ColumnSchema]> {
+        let refs: Vec<&Cte> = ctes.iter().collect();
+        crate::describe::columns::in_scope(s, self.cat, self.cols, &|t| {
+            statements::item_columns(self.cat, t, &refs)
+        })
+    }
 }
 
 impl Scope<'_> {
@@ -45,8 +60,16 @@ impl Scope<'_> {
                 _ => None,
             };
         }
+        if bytes::made(e) {
+            return Some(Kind::Binary);
+        }
+        if let Some(k) = self.joined(e) {
+            return Some(k);
+        }
         match crate::describe::describe_expr_type(e, self.cols)? {
             DataType::Text | DataType::Varchar(_) | DataType::Char(_) => Some(Kind::Plain),
+            // a literal (`x'31'`) is the number its bytes are
+            DataType::Bytes if !bytes::is_literal(e) => Some(Kind::Binary),
             _ => None,
         }
     }
@@ -58,6 +81,7 @@ impl Scope<'_> {
 
     /// `e`, a column evaluation would not read as MySQL does, as a DOUBLE.
     fn read_column(&self, e: &mut Expr) {
+        self.year(e);
         if let Some(k) = self.kind(e).filter(|k| *k != Kind::Plain) {
             as_double(e, k);
         }
@@ -77,6 +101,8 @@ impl Scope<'_> {
     }
 
     fn binary(&self, lhs: &mut Expr, op: BinOp, rhs: &mut Expr) {
+        self.read_dates(lhs, rhs);
+        self.years(lhs, op, rhs);
         // arithmetic reads an ENUM or SET column itself
         let read = |e: &mut Expr| {
             if !crate::eval::is_mysql_numeric_binop(op) || self.kind(e) != Some(Kind::Ordinal) {
@@ -96,26 +122,21 @@ impl Scope<'_> {
                 read(lhs);
                 read(rhs);
             }
-            BinOp::Eq
-            | BinOp::NotEq
-            | BinOp::Lt
-            | BinOp::LtEq
-            | BinOp::Gt
-            | BinOp::GtEq
-            | BinOp::BitAnd
-            | BinOp::BitOr
-            | BinOp::BitXor => {
-                if self.is_number(rhs) {
-                    read(lhs);
-                } else if self.is_number(lhs) {
-                    read(rhs);
-                }
-            }
             BinOp::IsDistinctFrom | BinOp::IsNotDistinctFrom => {
                 if self.is_number(rhs) {
                     self.read_string(lhs);
                 } else if self.is_number(lhs) {
                     self.read_string(rhs);
+                }
+            }
+            op if years::compares(op)
+                || matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor) =>
+            {
+                // a YEAR compares with a number as it is
+                if self.is_number(rhs) && !self.is_year(lhs) {
+                    read(lhs);
+                } else if self.is_number(lhs) && !self.is_year(rhs) {
+                    read(rhs);
                 }
             }
             _ => {}
@@ -124,6 +145,8 @@ impl Scope<'_> {
 
     fn rewrite(&self, e: &mut Expr) {
         crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
+            self.nullif(n);
+            self.truths(n);
             match n {
                 Expr::Binary { lhs, op, rhs } => self.binary(lhs, *op, rhs),
                 Expr::Unary {
@@ -135,7 +158,12 @@ impl Scope<'_> {
                 Expr::Unary {
                     op: UnOp::BitNot,
                     expr,
-                } if self.kind(expr) == Some(Kind::Text) => as_double(expr, Kind::Text),
+                } => {
+                    self.year(expr);
+                    if self.kind(expr) == Some(Kind::Text) {
+                        as_double(expr, Kind::Text);
+                    }
+                }
                 Expr::Case {
                     operand: None,
                     branches,
@@ -145,6 +173,7 @@ impl Scope<'_> {
                     self.read_string(expr);
                 }
                 Expr::Cast { expr, target } => self.cast(expr, target),
+                Expr::Extract { source, .. } => self.characters(source),
                 Expr::FunctionCall { name, args, .. } | Expr::WindowFunction { name, args, .. } => {
                     self.call(&name.to_ascii_lowercase(), args);
                 }
@@ -165,6 +194,7 @@ impl Scope<'_> {
     }
 
     fn call(&self, name: &str, args: &mut [Expr]) {
+        self.year_arguments(name, args);
         match name {
             "sum" | "avg" | "std" | "stddev" | "stddev_pop" | "stddev_samp" | "variance"
             | "var_pop" | "var_samp" => {
@@ -203,7 +233,7 @@ impl Scope<'_> {
             return;
         };
         match kind {
-            Kind::Blob | Kind::Binary => wrap(e, CastTarget::Text),
+            Kind::Blob | Kind::Binary => wrap(e, CastTarget::Named(BYTES_SHOWN.into())),
             Kind::Ordinal => as_double(e, kind),
             Kind::Plain | Kind::Text => {}
         }
@@ -222,6 +252,7 @@ impl Scope<'_> {
         for (_, u) in &mut s.unions {
             self.select(u);
         }
+        self.union_truths(s);
         let ctes: Cow<'_, [Cte]> = if s.ctes.is_empty() {
             Cow::Borrowed(self.ctes)
         } else {
@@ -237,10 +268,7 @@ impl Scope<'_> {
                 .filter_map(|t| t.lateral_subquery.as_deref_mut())
                 .for_each(|q| outer.select(q));
         }
-        let refs: Vec<&Cte> = ctes.iter().collect();
-        let cols = crate::describe::columns::in_scope(s, self.cat, self.cols, &|t| {
-            statements::item_columns(self.cat, t, &refs)
-        });
+        let cols = self.columns_of(s, &ctes);
         let here = Scope {
             cat: self.cat,
             cols: &cols,

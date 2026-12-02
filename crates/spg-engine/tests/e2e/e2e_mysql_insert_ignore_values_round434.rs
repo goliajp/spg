@@ -137,15 +137,16 @@ fn round434_without_ignore_the_same_values_still_raise() {
 
 #[test]
 fn round434_shapes_spg_cannot_represent_stay_loud() {
-    // MariaDB stores '0000-00-00' / the ENUM error-member here. SPG has
-    // neither, so it must keep raising rather than store something else.
+    // MySQL stores '0000-00-00' here. SPG has no such date, so it must
+    // keep raising rather than store something else.
     let mut e = mysql();
     e.execute("CREATE TABLE t(d DATE, en ENUM('a','b'))")
         .unwrap();
     e.execute("INSERT IGNORE INTO t(d) VALUES ('2020-02-30')")
         .expect_err("no zero-date representation");
     e.execute("INSERT IGNORE INTO t(en) VALUES ('zzz')")
-        .expect_err("no ENUM error-member representation");
+        .unwrap();
+    assert_eq!(cells(&mut e, "SELECT en, length(en) FROM t"), "|0");
 }
 
 #[test]

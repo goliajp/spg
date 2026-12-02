@@ -255,7 +255,7 @@ ids! {
     timestamptz_smaller timetz_larger timetz_smaller timezone to_ascii to_base64 to_bin to_char
     to_date to_days to_hex to_json to_jsonb to_number to_oct to_regclass to_regcollation
     to_regnamespace to_regoper to_regoperator to_regproc to_regprocedure to_regrole to_regtype
-    to_regtypemod to_timestamp to_tsquery to_tsvector translate trim trim_array trim_scale trunc
+    to_regtypemod to_seconds to_timestamp to_tsquery to_tsvector translate trim trim_array trim_scale trunc
     truncate ts_delete ts_filter ts_headline ts_lexize ts_rank ts_rank_cd ts_rewrite
     tsmultirange tsquery_and tsquery_not tsquery_or tsquery_phrase tsrange tstzmultirange
     tstzrange tsvector_length tsvector_to_array tsvector_update_trigger

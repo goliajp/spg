@@ -7,6 +7,7 @@ use spg_sql::ast::{Cte, Expr, OnConflictAction, SelectItem, Statement, TableRef}
 use spg_storage::{Catalog, ColumnSchema, DataType, MysqlBinary};
 
 use super::Scope;
+use super::kind::Kind;
 
 /// One FROM item's columns. A query's output that is no column of its own
 /// FROM is an expression, which is never read quietly.
@@ -20,18 +21,32 @@ pub(super) fn item_columns(cat: &Catalog, t: &TableRef, ctes: &[&Cte]) -> Vec<Co
     let Some(body) = body.filter(|b| b.items.len() == cols.len()) else {
         return cols;
     };
+    let owned: Vec<Cte> = ctes.iter().map(|c| (*c).clone()).collect();
+    let outside = Scope {
+        cat,
+        cols: &[],
+        ctes: &owned,
+    };
+    let inside = outside.columns_of(body, &owned);
+    let here = Scope {
+        cols: &inside,
+        ..outside
+    };
     for (c, i) in cols.iter_mut().zip(&body.items) {
-        let computed =
-            matches!(i, SelectItem::Expr { expr, .. } if !matches!(expr, Expr::Column(_)));
-        match c.ty {
-            DataType::Text if computed => c.ty = DataType::Varchar(0),
-            DataType::Bytes if computed => {
-                c.mysql_binary = Some(MysqlBinary {
-                    len: 0,
-                    fixed: false,
-                });
-            }
-            _ => {}
+        let SelectItem::Expr { expr, .. } = i else {
+            continue;
+        };
+        if matches!(expr, Expr::Column(_)) {
+            continue;
+        }
+        if here.kind(expr) == Some(Kind::Binary) || c.ty == DataType::Bytes {
+            c.ty = DataType::Bytes;
+            c.mysql_binary = Some(MysqlBinary {
+                len: 0,
+                fixed: false,
+            });
+        } else if c.ty == DataType::Text {
+            c.ty = DataType::Varchar(0);
         }
     }
     cols
@@ -56,7 +71,17 @@ pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog) {
         Statement::Explain(x) => rewrite(&mut x.inner, cat),
         Statement::CreateMaterializedView(m) if m.as_plain_table => none.select(&mut m.body),
         Statement::Insert(i) => {
-            i.rows.iter_mut().flatten().for_each(|e| none.rewrite(e));
+            let target = of(&i.table, i.table_qualified);
+            for row in &mut i.rows {
+                for (n, e) in row.iter_mut().enumerate() {
+                    let col = match &i.columns {
+                        None => target.cols.get(n),
+                        Some(names) => names.get(n).and_then(|c| target.named(c)),
+                    };
+                    none.given(e, col);
+                    none.rewrite(e);
+                }
+            }
             if let Some(q) = &mut i.select_source {
                 none.select(q);
             }
@@ -69,9 +94,10 @@ pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog) {
         }
         Statement::Update(u) => {
             let target = of(&u.table, u.table_qualified);
-            u.assignments
-                .iter_mut()
-                .for_each(|(_, e)| target.rewrite(e));
+            for (c, e) in &mut u.assignments {
+                target.given(e, target.named(c));
+                target.rewrite(e);
+            }
             u.where_.iter_mut().for_each(|e| target.truth(e));
         }
         Statement::Delete(d) => {

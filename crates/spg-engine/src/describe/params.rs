@@ -227,7 +227,7 @@ fn same_type_both_sides(op: &BinOp) -> bool {
 fn oid_of(e: &Expr, ns: &[ColumnSchema], cat: &Catalog) -> Option<u32> {
     match e {
         Expr::Placeholder(_) => None,
-        Expr::Literal(lit) => super::literal_wire_oid(lit),
+        Expr::Literal(lit) => super::wire_names::literal_wire_oid(lit),
         Expr::Column(c) => {
             let qualified = c
                 .qualifier

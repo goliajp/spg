@@ -82,7 +82,12 @@ fn a_binary_string_in_a_where_clause_finds_the_row() {
     e.execute("CREATE TABLE b (s VARCHAR(4))").expect("create");
     e.execute("INSERT INTO b VALUES ('A'),('a')")
         .expect("insert");
-    assert_eq!(one(&mut e, "SELECT COUNT(*) FROM b WHERE s = X'41'"), "1");
+    // beside a column a hexadecimal literal is read in the column's
+    // character set, so it folds; a BINARY string is not (MySQL 9.7.2)
+    for (rhs, want) in [("X'41'", "2"), ("BINARY 'A'", "1")] {
+        let sql = format!("SELECT COUNT(*) FROM b WHERE s = {rhs}");
+        assert_eq!(one(&mut e, &sql), want, "{sql}");
+    }
 }
 
 #[test]

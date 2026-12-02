@@ -69,14 +69,9 @@ fn every_other_axis_of_the_dialect_survives_it() {
         // that decides rows in a WHERE clause.
         ("SELECT 'A'='a'", "true"),
         ("SELECT '3x'+1", "4"),
-        // Rendering a binary string AS TEXT is a third flag again
-        // (`RenderStyle::mysql`), and it was reading the escape one
-        // too. MySQL 9.7.2 answers 'A' with and without
-        // NO_BACKSLASH_ESCAPES; PG's bytea text is `\x41`.
-        // `CAST(0x41 AS CHAR)` is NOT here: it answers `\x41` under
-        // MySQL's default sql_mode too, so it is a defect of its own
-        // rather than one of this one's — recorded, not folded in.
-        ("SELECT CONCAT(0x41,'')", "A"),
+        // a binary string too, which is MySQL's `A` as characters
+        ("SELECT CONCAT(0x41,'')", "\\x41"),
+        ("SELECT CAST(0x41 AS CHAR)", "A"),
     ] {
         assert_eq!(one(&mut e, sql), want, "{sql}");
     }

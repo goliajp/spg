@@ -1,0 +1,43 @@
+> create table a (i int default 'x')
+! 1067 Invalid default value for 'i'
+> ~ create table a (i int default '5', t time default 1, y year default 70, e enum('a','b') default 'B', b boolean default true, d date default 20200102, dt datetime default '2020-01-01 10:00:00.6', n decimal(3,1) default 1.25, s varchar(5) default 5)
+> insert into a(s) values (5)
+> select * from a
+5 | 00:00:01 | 1970 | b | 1 | 2020-01-02 | 2020-01-01 10:00:01 | 1.3 | 5
+> create table b (i tinyint default 300)
+! 1067 Invalid default value for 'i'
+> create table b (e enum('a','b') default 'c')
+! 1067 Invalid default value for 'e'
+> create table b (e enum('a','b') default 1)
+! 1067 Invalid default value for 'e'
+> create table b (d date default 'abc')
+! 1067 Invalid default value for 'd'
+> create table b (s varchar(2) default 'abc')
+! 1067 Invalid default value for 's'
+> create table b (n decimal(2,1) default 100)
+! 1067 Invalid default value for 'n'
+> create table b (y year default 3000)
+! 1067 Invalid default value for 'y'
+> create table b (b boolean default 'q')
+! 1067 Invalid default value for 'b'
+> create table g (x int, p boolean as (x>0) stored, s varchar(9) as (x+1) stored, i int as (x*2) stored, d date as (20200101+x) stored, t tinyint as (x*100) stored)
+> insert into g(x) values (1)
+> insert into g(x) values (2)
+! 1264 Out of range value for column 't' at row 1
+> insert into g(x) values (0)
+> select * from g
+1 | 1 | 2 | 2 | 2020-01-02 | 100
+0 | 0 | 1 | 0 | 2020-01-01 | 0
+> update g set x=5
+! 1264 Out of range value for column 't' at row 1
+> select x,p from g
+1 | 1
+0 | 0
+> ~ alter table a alter column i set default '7', alter column n set default 2.25, alter column b set default false
+> insert into a(s) values ('z')
+> select i,n,b,s,e,d,dt,t,y from a
+5 | 1.3 | 1 | 5 | b | 2020-01-02 | 2020-01-01 10:00:01 | 00:00:01 | 1970
+7 | 2.3 | 0 | z | b | 2020-01-02 | 2020-01-01 10:00:01 | 00:00:01 | 1970
+> alter table a alter column i set default 'q'
+! 1067 Invalid default value for 'i'
+> ~ alter table a modify n decimal(4,2) default 1.255

@@ -1,0 +1,2121 @@
+> ~ drop table if exists ma, mb
+> create table ma (id int primary key, i int, b bigint unsigned, dc decimal(6,2), f double, r float, d date, dt datetime, t time, y year, j json, w varbinary(30), z blob, s varchar(30), e enum('a','b'), st set('a','b'), bl boolean)
+> insert into ma values (1,12,18446744073709551615,3.50,2.5,0.1,'2020-01-02','2020-01-02 03:04:05','03:04:05',2020,'[1]','12','ab','7','b','a,b',1)
+> create table mb (id int primary key, vs varchar(30), vc char(30), vx text, vw varbinary(30), vz blob, vi int, vb bigint, vn decimal(20,2), vf double, vd date, vdt datetime, vt time, vy year, vj json, ve enum('12','7','b'), vbl boolean)
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select i from ma) where id = 1
+> select vs from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select i from ma) where id = 1
+> select vc from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select i from ma) where id = 1
+> select vx from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select i from ma) where id = 1
+> select vw from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select i from ma) where id = 1
+> select vz from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vi = (select i from ma) where id = 1
+> select vi from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vb = (select i from ma) where id = 1
+> select vb from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vn = (select i from ma) where id = 1
+> select vn from mb
+12.00
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select i from ma) where id = 1
+> select vf from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select i from ma) where id = 1
+> select vt from mb
+00:00:12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vy = (select i from ma) where id = 1
+> select vy from mb
+2012
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vbl = (select i from ma) where id = 1
+> select vbl from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select b from ma) where id = 1
+> select vs from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select b from ma) where id = 1
+> select vc from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select b from ma) where id = 1
+> select vx from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select b from ma) where id = 1
+> select vw from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select b from ma) where id = 1
+> select vz from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id) values (1)
+> select vi from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vb from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vn from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select b from ma) where id = 1
+> select vf from mb
+1.8446744073709552e19
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vy from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select dc from ma) where id = 1
+> select vs from mb
+3.50
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select dc from ma) where id = 1
+> select vc from mb
+3.50
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select dc from ma) where id = 1
+> select vx from mb
+3.50
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select dc from ma) where id = 1
+> select vw from mb
+3.50
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select dc from ma) where id = 1
+> select vz from mb
+3.50
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vi = (select dc from ma) where id = 1
+> select vi from mb
+4
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vb = (select dc from ma) where id = 1
+> select vb from mb
+4
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vn = (select dc from ma) where id = 1
+> select vn from mb
+3.50
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select dc from ma) where id = 1
+> select vf from mb
+3.5
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select dc from ma) where id = 1
+> select vt from mb
+00:00:04
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vy = (select dc from ma) where id = 1
+> select vy from mb
+2004
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set ve = (select dc from ma) where id = 1
+> select ve from mb
+b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vbl = (select dc from ma) where id = 1
+> select vbl from mb
+4
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select f from ma) where id = 1
+> select vs from mb
+2.5
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select f from ma) where id = 1
+> select vc from mb
+2.5
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select f from ma) where id = 1
+> select vx from mb
+2.5
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select f from ma) where id = 1
+> select vw from mb
+2.5
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select f from ma) where id = 1
+> select vz from mb
+2.5
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vi = (select f from ma) where id = 1
+> select vi from mb
+2
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vb = (select f from ma) where id = 1
+> select vb from mb
+2
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vn = (select f from ma) where id = 1
+> select vn from mb
+2.50
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select f from ma) where id = 1
+> select vf from mb
+2.5
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select f from ma) where id = 1
+> select vt from mb
+00:00:03
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vy = (select f from ma) where id = 1
+> select vy from mb
+2002
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set ve = (select f from ma) where id = 1
+> select ve from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vbl = (select f from ma) where id = 1
+> select vbl from mb
+2
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select r from ma) where id = 1
+> select vs from mb
+0.10000000149011612
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select r from ma) where id = 1
+> select vc from mb
+0.10000000149011612
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select r from ma) where id = 1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select r from ma) where id = 1
+> select vw from mb
+0.10000000149011612
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select r from ma) where id = 1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vi = (select r from ma) where id = 1
+> select vi from mb
+0
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vb = (select r from ma) where id = 1
+> select vb from mb
+0
+> delete from mb
+> insert into mb(id) values (1)
+> ~ update mb set vn = (select r from ma) where id = 1
+> select vn from mb
+0.10
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select r from ma) where id = 1
+> select vf from mb
+0.10000000149011612
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select r from ma) where id = 1
+> select vt from mb
+00:00:00
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vy = (select r from ma) where id = 1
+> select vy from mb
+0000
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vbl = (select r from ma) where id = 1
+> select vbl from mb
+0
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select d from ma) where id = 1
+> select vs from mb
+2020-01-02
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select d from ma) where id = 1
+> select vc from mb
+2020-01-02
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select d from ma) where id = 1
+> select vx from mb
+2020-01-02
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select d from ma) where id = 1
+> select vw from mb
+2020-01-02
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select d from ma) where id = 1
+> select vz from mb
+2020-01-02
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vd = (select d from ma) where id = 1
+> select vd from mb
+2020-01-02
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vdt = (select d from ma) where id = 1
+> select vdt from mb
+2020-01-02 00:00:00
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select dt from ma) where id = 1
+> select vs from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select dt from ma) where id = 1
+> select vc from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select dt from ma) where id = 1
+> select vx from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select dt from ma) where id = 1
+> select vw from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select dt from ma) where id = 1
+> select vz from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> select vi from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> ~ update mb set vd = (select dt from ma) where id = 1
+> select vd from mb
+2020-01-02
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vdt = (select dt from ma) where id = 1
+> select vdt from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> ~ update mb set vt = (select dt from ma) where id = 1
+> select vt from mb
+03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> select vy from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select t from ma) where id = 1
+> select vs from mb
+03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select t from ma) where id = 1
+> select vc from mb
+03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select t from ma) where id = 1
+> select vx from mb
+03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select t from ma) where id = 1
+> select vw from mb
+03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select t from ma) where id = 1
+> select vz from mb
+03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> delete from mb
+> insert into mb(id) values (1)
+> ~ update mb set vd = (select t from ma) where id = 1
+> delete from mb
+> insert into mb(id) values (1)
+> ~ update mb set vdt = (select t from ma) where id = 1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select t from ma) where id = 1
+> select vt from mb
+03:04:05
+> delete from mb
+> insert into mb(id) values (1)
+> select vy from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select y from ma) where id = 1
+> select vs from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select y from ma) where id = 1
+> select vc from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select y from ma) where id = 1
+> select vx from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select y from ma) where id = 1
+> select vw from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select y from ma) where id = 1
+> select vz from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vi = (select y from ma) where id = 1
+> select vi from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vb = (select y from ma) where id = 1
+> select vb from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vn = (select y from ma) where id = 1
+> select vn from mb
+2020.00
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select y from ma) where id = 1
+> select vf from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select y from ma) where id = 1
+> select vt from mb
+00:20:20
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vy = (select y from ma) where id = 1
+> select vy from mb
+2020
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select j from ma) where id = 1
+> select vs from mb
+[1]
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select j from ma) where id = 1
+> select vc from mb
+[1]
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select j from ma) where id = 1
+> select vx from mb
+[1]
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select j from ma) where id = 1
+> select vw from mb
+[1]
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select j from ma) where id = 1
+> select vz from mb
+[1]
+> delete from mb
+> insert into mb(id) values (1)
+> select vi from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vb from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vn from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vf from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vy from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vj = (select j from ma) where id = 1
+> select vj from mb
+[1]
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select w from ma) where id = 1
+> select vs from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select w from ma) where id = 1
+> select vc from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select w from ma) where id = 1
+> select vx from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select w from ma) where id = 1
+> select vw from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select w from ma) where id = 1
+> select vz from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vi = (select w from ma) where id = 1
+> select vi from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vb = (select w from ma) where id = 1
+> select vb from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vn = (select w from ma) where id = 1
+> select vn from mb
+12.00
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select w from ma) where id = 1
+> select vf from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select w from ma) where id = 1
+> select vt from mb
+00:00:12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vy = (select w from ma) where id = 1
+> select vy from mb
+2012
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set ve = (select w from ma) where id = 1
+> select ve from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vbl = (select w from ma) where id = 1
+> select vbl from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select z from ma) where id = 1
+> select vs from mb
+ab
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select z from ma) where id = 1
+> select vc from mb
+ab
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select z from ma) where id = 1
+> select vx from mb
+ab
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select z from ma) where id = 1
+> select vw from mb
+ab
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select z from ma) where id = 1
+> select vz from mb
+ab
+> delete from mb
+> insert into mb(id) values (1)
+> select vi from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vb from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vn from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vf from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vy from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select s from ma) where id = 1
+> select vs from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select s from ma) where id = 1
+> select vc from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select s from ma) where id = 1
+> select vx from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select s from ma) where id = 1
+> select vw from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select s from ma) where id = 1
+> select vz from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vi = (select s from ma) where id = 1
+> select vi from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vb = (select s from ma) where id = 1
+> select vb from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vn = (select s from ma) where id = 1
+> select vn from mb
+7.00
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select s from ma) where id = 1
+> select vf from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select s from ma) where id = 1
+> select vt from mb
+00:00:07
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vy = (select s from ma) where id = 1
+> select vy from mb
+2007
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vj = (select s from ma) where id = 1
+> select vj from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set ve = (select s from ma) where id = 1
+> select ve from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vbl = (select s from ma) where id = 1
+> select vbl from mb
+7
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select e from ma) where id = 1
+> select vs from mb
+b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select e from ma) where id = 1
+> select vc from mb
+b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select e from ma) where id = 1
+> select vx from mb
+b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select e from ma) where id = 1
+> select vw from mb
+b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select e from ma) where id = 1
+> select vz from mb
+b
+> delete from mb
+> insert into mb(id) values (1)
+> select vi from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vb from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vn from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vf from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vy from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set ve = (select e from ma) where id = 1
+> select ve from mb
+b
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select st from ma) where id = 1
+> select vs from mb
+a,b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select st from ma) where id = 1
+> select vc from mb
+a,b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select st from ma) where id = 1
+> select vx from mb
+a,b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select st from ma) where id = 1
+> select vw from mb
+a,b
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select st from ma) where id = 1
+> select vz from mb
+a,b
+> delete from mb
+> insert into mb(id) values (1)
+> select vi from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vb from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vn from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vf from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vy from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select ve from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vbl from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vs = (select bl from ma) where id = 1
+> select vs from mb
+1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vc = (select bl from ma) where id = 1
+> select vc from mb
+1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vx = (select bl from ma) where id = 1
+> select vx from mb
+1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vw = (select bl from ma) where id = 1
+> select vw from mb
+1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vz = (select bl from ma) where id = 1
+> select vz from mb
+1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vi = (select bl from ma) where id = 1
+> select vi from mb
+1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vb = (select bl from ma) where id = 1
+> select vb from mb
+1
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vn = (select bl from ma) where id = 1
+> select vn from mb
+1.00
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vf = (select bl from ma) where id = 1
+> select vf from mb
+1
+> delete from mb
+> insert into mb(id) values (1)
+> select vd from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> select vdt from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vt = (select bl from ma) where id = 1
+> select vt from mb
+00:00:01
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vy = (select bl from ma) where id = 1
+> select vy from mb
+2001
+> delete from mb
+> insert into mb(id) values (1)
+> select vj from mb
+NULL
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set ve = (select bl from ma) where id = 1
+> select ve from mb
+12
+> delete from mb
+> insert into mb(id) values (1)
+> update mb set vbl = (select bl from ma) where id = 1
+> select vbl from mb
+1
+> delete from mb
+> insert into mb(id,vs) select 1, i from ma
+> select vs from mb
+12
+> delete from mb
+> insert into mb(id,vc) select 1, i from ma
+> select vc from mb
+12
+> delete from mb
+> insert into mb(id,vx) select 1, i from ma
+> select vx from mb
+12
+> delete from mb
+> insert into mb(id,vw) select 1, i from ma
+> select vw from mb
+12
+> delete from mb
+> insert into mb(id,vz) select 1, i from ma
+> select vz from mb
+12
+> delete from mb
+> insert into mb(id,vi) select 1, i from ma
+> select vi from mb
+12
+> delete from mb
+> insert into mb(id,vb) select 1, i from ma
+> select vb from mb
+12
+> delete from mb
+> insert into mb(id,vn) select 1, i from ma
+> select vn from mb
+12.00
+> delete from mb
+> insert into mb(id,vf) select 1, i from ma
+> select vf from mb
+12
+> delete from mb
+> insert into mb(id,vd) select 1, i from ma
+! 1292 Incorrect date value: '12' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, i from ma
+! 1292 Incorrect datetime value: '12' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, i from ma
+> select vt from mb
+00:00:12
+> delete from mb
+> insert into mb(id,vy) select 1, i from ma
+> select vy from mb
+2012
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, i from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, i from ma
+> select vbl from mb
+12
+> delete from mb
+> insert into mb(id,vs) select 1, b from ma
+> select vs from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id,vc) select 1, b from ma
+> select vc from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id,vx) select 1, b from ma
+> select vx from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id,vw) select 1, b from ma
+> select vw from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id,vz) select 1, b from ma
+> select vz from mb
+18446744073709551615
+> delete from mb
+> insert into mb(id,vi) select 1, b from ma
+! 1264 Out of range value for column 'vi' at row 1
+> select vi from mb
+> delete from mb
+> insert into mb(id,vb) select 1, b from ma
+! 1264 Out of range value for column 'vb' at row 1
+> select vb from mb
+> delete from mb
+> insert into mb(id,vn) select 1, b from ma
+! 1264 Out of range value for column 'vn' at row 1
+> select vn from mb
+> delete from mb
+> insert into mb(id,vf) select 1, b from ma
+> select vf from mb
+1.8446744073709552e19
+> delete from mb
+> insert into mb(id,vd) select 1, b from ma
+! 1292 Incorrect date value: '18446744073709551615' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, b from ma
+! 1292 Incorrect datetime value: '18446744073709551615' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, b from ma
+! 1292 Incorrect time value: '18446744073709551615' for column 'vt' at row 1
+> select vt from mb
+> delete from mb
+> insert into mb(id,vy) select 1, b from ma
+! 1264 Out of range value for column 'vy' at row 1
+> select vy from mb
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, b from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, b from ma
+! 1264 Out of range value for column 'vbl' at row 1
+> select vbl from mb
+> delete from mb
+> insert into mb(id,vs) select 1, dc from ma
+> select vs from mb
+3.50
+> delete from mb
+> insert into mb(id,vc) select 1, dc from ma
+> select vc from mb
+3.50
+> delete from mb
+> insert into mb(id,vx) select 1, dc from ma
+> select vx from mb
+3.50
+> delete from mb
+> insert into mb(id,vw) select 1, dc from ma
+> select vw from mb
+3.50
+> delete from mb
+> insert into mb(id,vz) select 1, dc from ma
+> select vz from mb
+3.50
+> delete from mb
+> insert into mb(id,vi) select 1, dc from ma
+> select vi from mb
+4
+> delete from mb
+> insert into mb(id,vb) select 1, dc from ma
+> select vb from mb
+4
+> delete from mb
+> insert into mb(id,vn) select 1, dc from ma
+> select vn from mb
+3.50
+> delete from mb
+> insert into mb(id,vf) select 1, dc from ma
+> select vf from mb
+3.5
+> delete from mb
+> insert into mb(id,vd) select 1, dc from ma
+! 1292 Incorrect date value: '3.50' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, dc from ma
+! 1292 Incorrect datetime value: '3.50' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, dc from ma
+> select vt from mb
+00:00:04
+> delete from mb
+> insert into mb(id,vy) select 1, dc from ma
+> select vy from mb
+2004
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, dc from ma
+> select ve from mb
+b
+> delete from mb
+> insert into mb(id,vbl) select 1, dc from ma
+> select vbl from mb
+4
+> delete from mb
+> insert into mb(id,vs) select 1, f from ma
+> select vs from mb
+2.5
+> delete from mb
+> insert into mb(id,vc) select 1, f from ma
+> select vc from mb
+2.5
+> delete from mb
+> insert into mb(id,vx) select 1, f from ma
+> select vx from mb
+2.5
+> delete from mb
+> insert into mb(id,vw) select 1, f from ma
+> select vw from mb
+2.5
+> delete from mb
+> insert into mb(id,vz) select 1, f from ma
+> select vz from mb
+2.5
+> delete from mb
+> insert into mb(id,vi) select 1, f from ma
+> select vi from mb
+2
+> delete from mb
+> insert into mb(id,vb) select 1, f from ma
+> select vb from mb
+2
+> delete from mb
+> insert into mb(id,vn) select 1, f from ma
+> select vn from mb
+2.50
+> delete from mb
+> insert into mb(id,vf) select 1, f from ma
+> select vf from mb
+2.5
+> delete from mb
+> insert into mb(id,vd) select 1, f from ma
+! 1292 Incorrect date value: '2.5' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, f from ma
+! 1292 Incorrect datetime value: '2.5' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, f from ma
+> select vt from mb
+00:00:03
+> delete from mb
+> insert into mb(id,vy) select 1, f from ma
+> select vy from mb
+2002
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, f from ma
+> select ve from mb
+7
+> delete from mb
+> insert into mb(id,vbl) select 1, f from ma
+> select vbl from mb
+2
+> delete from mb
+> insert into mb(id,vs) select 1, r from ma
+> select vs from mb
+0.10000000149011612
+> delete from mb
+> insert into mb(id,vc) select 1, r from ma
+> select vc from mb
+0.10000000149011612
+> delete from mb
+> insert into mb(id,vx) select 1, r from ma
+> select vx from mb
+0.1
+> delete from mb
+> insert into mb(id,vw) select 1, r from ma
+> select vw from mb
+0.10000000149011612
+> delete from mb
+> insert into mb(id,vz) select 1, r from ma
+> select vz from mb
+0.1
+> delete from mb
+> insert into mb(id,vi) select 1, r from ma
+> select vi from mb
+0
+> delete from mb
+> insert into mb(id,vb) select 1, r from ma
+> select vb from mb
+0
+> delete from mb
+> ~ insert into mb(id,vn) select 1, r from ma
+> select vn from mb
+0.10
+> delete from mb
+> insert into mb(id,vf) select 1, r from ma
+> select vf from mb
+0.10000000149011612
+> delete from mb
+> insert into mb(id,vd) select 1, r from ma
+! 1292 Incorrect date value: '0.10000000149011612' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, r from ma
+! 1292 Incorrect datetime value: '0.10000000149011612' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, r from ma
+> select vt from mb
+00:00:00
+> delete from mb
+> insert into mb(id,vy) select 1, r from ma
+> select vy from mb
+0000
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, r from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, r from ma
+> select vbl from mb
+0
+> delete from mb
+> insert into mb(id,vs) select 1, d from ma
+> select vs from mb
+2020-01-02
+> delete from mb
+> insert into mb(id,vc) select 1, d from ma
+> select vc from mb
+2020-01-02
+> delete from mb
+> insert into mb(id,vx) select 1, d from ma
+> select vx from mb
+2020-01-02
+> delete from mb
+> insert into mb(id,vw) select 1, d from ma
+> select vw from mb
+2020-01-02
+> delete from mb
+> insert into mb(id,vz) select 1, d from ma
+> select vz from mb
+2020-01-02
+> delete from mb
+> insert into mb(id,vi) select 1, d from ma
+> select vi from mb
+20200102
+> delete from mb
+> insert into mb(id,vb) select 1, d from ma
+> select vb from mb
+20200102
+> delete from mb
+> insert into mb(id,vn) select 1, d from ma
+> select vn from mb
+20200102.00
+> delete from mb
+> insert into mb(id,vf) select 1, d from ma
+> select vf from mb
+20200102
+> delete from mb
+> insert into mb(id,vd) select 1, d from ma
+> select vd from mb
+2020-01-02
+> delete from mb
+> insert into mb(id,vdt) select 1, d from ma
+> select vdt from mb
+2020-01-02 00:00:00
+> delete from mb
+> insert into mb(id,vt) select 1, d from ma
+> select vt from mb
+00:00:00
+> delete from mb
+> insert into mb(id,vy) select 1, d from ma
+> select vy from mb
+2020
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, d from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, d from ma
+! 1264 Out of range value for column 'vbl' at row 1
+> select vbl from mb
+> delete from mb
+> insert into mb(id,vs) select 1, dt from ma
+> select vs from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id,vc) select 1, dt from ma
+> select vc from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id,vx) select 1, dt from ma
+> select vx from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id,vw) select 1, dt from ma
+> select vw from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id,vz) select 1, dt from ma
+> select vz from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id,vi) select 1, dt from ma
+! 1264 Out of range value for column 'vi' at row 1
+> select vi from mb
+> delete from mb
+> insert into mb(id,vb) select 1, dt from ma
+> select vb from mb
+20200102030405
+> delete from mb
+> insert into mb(id,vn) select 1, dt from ma
+> select vn from mb
+20200102030405.00
+> delete from mb
+> insert into mb(id,vf) select 1, dt from ma
+> select vf from mb
+20200102030405
+> delete from mb
+> ~ insert into mb(id,vd) select 1, dt from ma
+> select vd from mb
+2020-01-02
+> delete from mb
+> insert into mb(id,vdt) select 1, dt from ma
+> select vdt from mb
+2020-01-02 03:04:05
+> delete from mb
+> insert into mb(id,vt) select 1, dt from ma
+> select vt from mb
+03:04:05
+> delete from mb
+> insert into mb(id,vy) select 1, dt from ma
+! 1264 Out of range value for column 'vy' at row 1
+> select vy from mb
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, dt from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, dt from ma
+! 1264 Out of range value for column 'vbl' at row 1
+> select vbl from mb
+> delete from mb
+> insert into mb(id,vs) select 1, t from ma
+> select vs from mb
+03:04:05
+> delete from mb
+> insert into mb(id,vc) select 1, t from ma
+> select vc from mb
+03:04:05
+> delete from mb
+> insert into mb(id,vx) select 1, t from ma
+> select vx from mb
+03:04:05
+> delete from mb
+> insert into mb(id,vw) select 1, t from ma
+> select vw from mb
+03:04:05
+> delete from mb
+> insert into mb(id,vz) select 1, t from ma
+> select vz from mb
+03:04:05
+> delete from mb
+> insert into mb(id,vi) select 1, t from ma
+> select vi from mb
+30405
+> delete from mb
+> insert into mb(id,vb) select 1, t from ma
+> select vb from mb
+30405
+> delete from mb
+> insert into mb(id,vn) select 1, t from ma
+> select vn from mb
+30405.00
+> delete from mb
+> insert into mb(id,vf) select 1, t from ma
+> select vf from mb
+30405
+> delete from mb
+> ~ insert into mb(id,vd) select 1, t from ma
+> delete from mb
+> insert into mb(id,vdt) select 1, t from ma
+> delete from mb
+> insert into mb(id,vt) select 1, t from ma
+> select vt from mb
+03:04:05
+> delete from mb
+> insert into mb(id,vy) select 1, t from ma
+! 1264 Out of range value for column 'vy' at row 1
+> select vy from mb
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, t from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, t from ma
+! 1264 Out of range value for column 'vbl' at row 1
+> select vbl from mb
+> delete from mb
+> insert into mb(id,vs) select 1, y from ma
+> select vs from mb
+2020
+> delete from mb
+> insert into mb(id,vc) select 1, y from ma
+> select vc from mb
+2020
+> delete from mb
+> insert into mb(id,vx) select 1, y from ma
+> select vx from mb
+2020
+> delete from mb
+> insert into mb(id,vw) select 1, y from ma
+> select vw from mb
+2020
+> delete from mb
+> insert into mb(id,vz) select 1, y from ma
+> select vz from mb
+2020
+> delete from mb
+> insert into mb(id,vi) select 1, y from ma
+> select vi from mb
+2020
+> delete from mb
+> insert into mb(id,vb) select 1, y from ma
+> select vb from mb
+2020
+> delete from mb
+> insert into mb(id,vn) select 1, y from ma
+> select vn from mb
+2020.00
+> delete from mb
+> insert into mb(id,vf) select 1, y from ma
+> select vf from mb
+2020
+> delete from mb
+> insert into mb(id,vd) select 1, y from ma
+! 1292 Incorrect date value: '2020' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, y from ma
+! 1292 Incorrect datetime value: '2020' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, y from ma
+> select vt from mb
+00:20:20
+> delete from mb
+> insert into mb(id,vy) select 1, y from ma
+> select vy from mb
+2020
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, y from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, y from ma
+! 1264 Out of range value for column 'vbl' at row 1
+> select vbl from mb
+> delete from mb
+> insert into mb(id,vs) select 1, j from ma
+> select vs from mb
+[1]
+> delete from mb
+> insert into mb(id,vc) select 1, j from ma
+> select vc from mb
+[1]
+> delete from mb
+> insert into mb(id,vx) select 1, j from ma
+> select vx from mb
+[1]
+> delete from mb
+> insert into mb(id,vw) select 1, j from ma
+> select vw from mb
+[1]
+> delete from mb
+> insert into mb(id,vz) select 1, j from ma
+> select vz from mb
+[1]
+> delete from mb
+> select vi from mb
+> delete from mb
+> select vb from mb
+> delete from mb
+> select vn from mb
+> delete from mb
+> select vf from mb
+> delete from mb
+> select vd from mb
+> delete from mb
+> select vdt from mb
+> delete from mb
+> select vt from mb
+> delete from mb
+> select vy from mb
+> delete from mb
+> insert into mb(id,vj) select 1, j from ma
+> select vj from mb
+[1]
+> delete from mb
+> insert into mb(id,ve) select 1, j from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> select vbl from mb
+> delete from mb
+> insert into mb(id,vs) select 1, w from ma
+> select vs from mb
+12
+> delete from mb
+> insert into mb(id,vc) select 1, w from ma
+> select vc from mb
+12
+> delete from mb
+> insert into mb(id,vx) select 1, w from ma
+> select vx from mb
+12
+> delete from mb
+> insert into mb(id,vw) select 1, w from ma
+> select vw from mb
+12
+> delete from mb
+> insert into mb(id,vz) select 1, w from ma
+> select vz from mb
+12
+> delete from mb
+> insert into mb(id,vi) select 1, w from ma
+> select vi from mb
+12
+> delete from mb
+> insert into mb(id,vb) select 1, w from ma
+> select vb from mb
+12
+> delete from mb
+> insert into mb(id,vn) select 1, w from ma
+> select vn from mb
+12.00
+> delete from mb
+> insert into mb(id,vf) select 1, w from ma
+> select vf from mb
+12
+> delete from mb
+> insert into mb(id,vd) select 1, w from ma
+! 1292 Incorrect date value: '12' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, w from ma
+! 1292 Incorrect datetime value: '12' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, w from ma
+> select vt from mb
+00:00:12
+> delete from mb
+> insert into mb(id,vy) select 1, w from ma
+> select vy from mb
+2012
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, w from ma
+> select ve from mb
+12
+> delete from mb
+> insert into mb(id,vbl) select 1, w from ma
+> select vbl from mb
+12
+> delete from mb
+> insert into mb(id,vs) select 1, z from ma
+> select vs from mb
+ab
+> delete from mb
+> insert into mb(id,vc) select 1, z from ma
+> select vc from mb
+ab
+> delete from mb
+> insert into mb(id,vx) select 1, z from ma
+> select vx from mb
+ab
+> delete from mb
+> insert into mb(id,vw) select 1, z from ma
+> select vw from mb
+ab
+> delete from mb
+> insert into mb(id,vz) select 1, z from ma
+> select vz from mb
+ab
+> delete from mb
+> insert into mb(id,vi) select 1, z from ma
+! 1366 Incorrect integer value: 'ab' for column 'vi' at row 1
+> select vi from mb
+> delete from mb
+> insert into mb(id,vb) select 1, z from ma
+! 1366 Incorrect integer value: 'ab' for column 'vb' at row 1
+> select vb from mb
+> delete from mb
+> insert into mb(id,vn) select 1, z from ma
+! 1366 Incorrect decimal value: 'ab' for column 'vn' at row 1
+> select vn from mb
+> delete from mb
+> insert into mb(id,vf) select 1, z from ma
+! 1366 Incorrect DOUBLE value: 'ab' for column 'vf' at row 1
+> select vf from mb
+> delete from mb
+> insert into mb(id,vd) select 1, z from ma
+! 1292 Incorrect date value: 'ab' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, z from ma
+! 1292 Incorrect datetime value: 'ab' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, z from ma
+! 1292 Incorrect time value: 'ab' for column 'vt' at row 1
+> select vt from mb
+> delete from mb
+> insert into mb(id,vy) select 1, z from ma
+! 1366 Incorrect integer value: 'ab' for column 'vy' at row 1
+> select vy from mb
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, z from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, z from ma
+! 1366 Incorrect integer value: 'ab' for column 'vbl' at row 1
+> select vbl from mb
+> delete from mb
+> insert into mb(id,vs) select 1, s from ma
+> select vs from mb
+7
+> delete from mb
+> insert into mb(id,vc) select 1, s from ma
+> select vc from mb
+7
+> delete from mb
+> insert into mb(id,vx) select 1, s from ma
+> select vx from mb
+7
+> delete from mb
+> insert into mb(id,vw) select 1, s from ma
+> select vw from mb
+7
+> delete from mb
+> insert into mb(id,vz) select 1, s from ma
+> select vz from mb
+7
+> delete from mb
+> insert into mb(id,vi) select 1, s from ma
+> select vi from mb
+7
+> delete from mb
+> insert into mb(id,vb) select 1, s from ma
+> select vb from mb
+7
+> delete from mb
+> insert into mb(id,vn) select 1, s from ma
+> select vn from mb
+7.00
+> delete from mb
+> insert into mb(id,vf) select 1, s from ma
+> select vf from mb
+7
+> delete from mb
+> insert into mb(id,vd) select 1, s from ma
+! 1292 Incorrect date value: '7' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, s from ma
+! 1292 Incorrect datetime value: '7' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, s from ma
+> select vt from mb
+00:00:07
+> delete from mb
+> insert into mb(id,vy) select 1, s from ma
+> select vy from mb
+2007
+> delete from mb
+> insert into mb(id,vj) select 1, s from ma
+> select vj from mb
+7
+> delete from mb
+> insert into mb(id,ve) select 1, s from ma
+> select ve from mb
+7
+> delete from mb
+> insert into mb(id,vbl) select 1, s from ma
+> select vbl from mb
+7
+> delete from mb
+> insert into mb(id,vs) select 1, e from ma
+> select vs from mb
+b
+> delete from mb
+> insert into mb(id,vc) select 1, e from ma
+> select vc from mb
+b
+> delete from mb
+> insert into mb(id,vx) select 1, e from ma
+> select vx from mb
+b
+> delete from mb
+> insert into mb(id,vw) select 1, e from ma
+> select vw from mb
+b
+> delete from mb
+> insert into mb(id,vz) select 1, e from ma
+> select vz from mb
+b
+> delete from mb
+> insert into mb(id,vi) select 1, e from ma
+> select vi from mb
+2
+> delete from mb
+> insert into mb(id,vb) select 1, e from ma
+> select vb from mb
+2
+> delete from mb
+> insert into mb(id,vn) select 1, e from ma
+> select vn from mb
+2.00
+> delete from mb
+> insert into mb(id,vf) select 1, e from ma
+> select vf from mb
+2
+> delete from mb
+> insert into mb(id,vd) select 1, e from ma
+! 1292 Incorrect date value: 'b' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, e from ma
+! 1292 Incorrect datetime value: 'b' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, e from ma
+! 1292 Incorrect time value: 'b' for column 'vt' at row 1
+> select vt from mb
+> delete from mb
+> insert into mb(id,vy) select 1, e from ma
+> select vy from mb
+2002
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, e from ma
+> select ve from mb
+b
+> delete from mb
+> insert into mb(id,vbl) select 1, e from ma
+> select vbl from mb
+2
+> delete from mb
+> insert into mb(id,vs) select 1, st from ma
+> select vs from mb
+a,b
+> delete from mb
+> insert into mb(id,vc) select 1, st from ma
+> select vc from mb
+a,b
+> delete from mb
+> insert into mb(id,vx) select 1, st from ma
+> select vx from mb
+a,b
+> delete from mb
+> insert into mb(id,vw) select 1, st from ma
+> select vw from mb
+a,b
+> delete from mb
+> insert into mb(id,vz) select 1, st from ma
+> select vz from mb
+a,b
+> delete from mb
+> insert into mb(id,vi) select 1, st from ma
+> select vi from mb
+3
+> delete from mb
+> insert into mb(id,vb) select 1, st from ma
+> select vb from mb
+3
+> delete from mb
+> insert into mb(id,vn) select 1, st from ma
+> select vn from mb
+3.00
+> delete from mb
+> insert into mb(id,vf) select 1, st from ma
+> select vf from mb
+3
+> delete from mb
+> insert into mb(id,vd) select 1, st from ma
+! 1292 Incorrect date value: 'a,b' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, st from ma
+! 1292 Incorrect datetime value: 'a,b' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, st from ma
+! 1292 Incorrect time value: 'a,b' for column 'vt' at row 1
+> select vt from mb
+> delete from mb
+> insert into mb(id,vy) select 1, st from ma
+> select vy from mb
+2003
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, st from ma
+! 1265 Data truncated for column 've' at row 1
+> select ve from mb
+> delete from mb
+> insert into mb(id,vbl) select 1, st from ma
+> select vbl from mb
+3
+> delete from mb
+> insert into mb(id,vs) select 1, bl from ma
+> select vs from mb
+1
+> delete from mb
+> insert into mb(id,vc) select 1, bl from ma
+> select vc from mb
+1
+> delete from mb
+> insert into mb(id,vx) select 1, bl from ma
+> select vx from mb
+1
+> delete from mb
+> insert into mb(id,vw) select 1, bl from ma
+> select vw from mb
+1
+> delete from mb
+> insert into mb(id,vz) select 1, bl from ma
+> select vz from mb
+1
+> delete from mb
+> insert into mb(id,vi) select 1, bl from ma
+> select vi from mb
+1
+> delete from mb
+> insert into mb(id,vb) select 1, bl from ma
+> select vb from mb
+1
+> delete from mb
+> insert into mb(id,vn) select 1, bl from ma
+> select vn from mb
+1.00
+> delete from mb
+> insert into mb(id,vf) select 1, bl from ma
+> select vf from mb
+1
+> delete from mb
+> insert into mb(id,vd) select 1, bl from ma
+! 1292 Incorrect date value: '1' for column 'vd' at row 1
+> select vd from mb
+> delete from mb
+> insert into mb(id,vdt) select 1, bl from ma
+! 1292 Incorrect datetime value: '1' for column 'vdt' at row 1
+> select vdt from mb
+> delete from mb
+> insert into mb(id,vt) select 1, bl from ma
+> select vt from mb
+00:00:01
+> delete from mb
+> insert into mb(id,vy) select 1, bl from ma
+> select vy from mb
+2001
+> delete from mb
+> select vj from mb
+> delete from mb
+> insert into mb(id,ve) select 1, bl from ma
+> select ve from mb
+12
+> delete from mb
+> insert into mb(id,vbl) select 1, bl from ma
+> select vbl from mb
+1

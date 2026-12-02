@@ -170,8 +170,11 @@ impl crate::Engine {
         }
         c.default = fitted;
         let mut col = crate::ddl::column_def_to_schema_in(c, mysql, Some(self.active_catalog()))?;
-        // the catalog shows the default as written
-        if let Some(e) = written.filter(|_| col.default_text.is_some()) {
+        // the catalog shows the default as written, MySQL's as it is stored
+        let shown = |_: &spg_sql::ast::Expr| {
+            col.default_text.is_some() && !(mysql && col.default.is_some())
+        };
+        if let Some(e) = written.filter(shown) {
             col.default_text = crate::default_text::deparse_default(&e, col.ty);
             crate::default_text::domain_casts::retype(&mut col, self.active_catalog());
         }

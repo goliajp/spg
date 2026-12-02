@@ -30,6 +30,7 @@ fn text(e: &mut Engine, sql: &str) -> String {
             .map(Value::into_owned)
         {
             Some(Value::Text(s)) => s.into_owned(),
+            Some(Value::Bytes(b)) => String::from_utf8(b.into_owned()).unwrap(),
             other => panic!("`{sql}` was not text: {other:?}"),
         },
         other => panic!("`{sql}` did not return rows: {other:?}"),

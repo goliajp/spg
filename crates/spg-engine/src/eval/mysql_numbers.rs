@@ -212,3 +212,16 @@ pub(super) fn mysql_negate_text(
         _ => None,
     }
 }
+
+/// A numeric zero: `x % 0` and `MOD(x, 0)` are NULL in MySQL.
+pub(crate) fn value_is_zero(v: &Value<'_>) -> bool {
+    match v {
+        Value::SmallInt(n) => *n == 0,
+        Value::Int(n) => *n == 0,
+        Value::BigInt(n) => *n == 0,
+        Value::Float(x) => *x == 0.0,
+        Value::Real(x) => *x == 0.0,
+        Value::Numeric { scaled, .. } => *scaled == 0,
+        _ => false,
+    }
+}

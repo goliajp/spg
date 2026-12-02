@@ -551,6 +551,8 @@ pub(crate) fn deserialize_table(
                 3 => MysqlIntWidth::Int,
                 // v7.39 (round 471, epic P4b) — BIGINT UNSIGNED.
                 4 => MysqlIntWidth::Big,
+                // BOOLEAN
+                5 => MysqlIntWidth::Tiny,
                 other => {
                     return Err(StorageError::Corrupt(format!(
                         "unknown mysql_int_width tag {other}"
@@ -559,6 +561,7 @@ pub(crate) fn deserialize_table(
             };
             if let Some(col) = t.schema_mut().columns.get_mut(pos) {
                 col.mysql_int_width = Some(width);
+                col.mysql_len = (tag == 5).then_some(1);
             }
         }
     }
@@ -1588,8 +1591,7 @@ impl Cursor<'_> {
             // we only carry the type tag so the wire layer can emit PG OID 3802 instead of 114.
             16 => Ok(DataType::Jsonb),
             // v7.9.2: tag 17 for `TIMESTAMPTZ`. Storage shape ==
-            // Timestamp (i64 microseconds UTC); only the wire OID
-            // (1184) differs.
+            // Timestamp (i64 microseconds UTC); only the wire OID (1184) differs.
             17 => Ok(DataType::Timestamptz),
             // v7.10.4: tag 18 for `BYTEA`. Catalog FILE_VERSION 17+.
             18 => Ok(DataType::Bytes),
@@ -1726,8 +1728,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         Value::Bool(_) => 1,
         // Text/Varchar/Char/Json share the [u16 len][utf-8] layout;
         // v7.23 — texts >= 64 KiB take the 6-byte escape header
-        // (these sizes feed the freezer's hot-bytes budget, so the
-        // estimate must not undercount).
+        // (these sizes feed the freezer's hot-bytes budget, so the estimate must not undercount).
         Value::Text(s) | Value::Json(s) => {
             if s.len() >= STR_LEN_ESCAPE as usize {
                 6 + s.len()
@@ -1912,8 +1913,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
                     .unwrap_or(0)
         }
         // v7.17.0 Phase 3.P0-39: hstore dense body — `[u32 count]
-        // then per pair [u32 klen][k bytes][u8 has_val][if has_val:
-        // u32 vlen][v bytes]`.
+        // then per pair [u32 klen][k bytes][u8 has_val][if has_val: u32 vlen][v bytes]`.
         Value::Hstore(pairs) => {
             let mut n = 4;
             for (k, v) in pairs {

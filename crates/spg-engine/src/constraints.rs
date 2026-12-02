@@ -1163,7 +1163,7 @@ pub(crate) fn apply_on_conflict_assignments(
         let v = eval::eval_expr(&sub, &existing, &ctx)?;
         let col = &schema_cols[target_idx];
         let coerced = crate::eval::cast::interval::coerce_for_column(v, col, target_idx)?;
-        let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
+        let coerced = crate::conversions::round_to_column_fsp(coerced, col);
         let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
         check_unsigned_range(&coerced, col, target_idx)?;
         new_values[target_idx] = coerced;

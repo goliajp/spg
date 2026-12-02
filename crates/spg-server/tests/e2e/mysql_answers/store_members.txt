@@ -1,0 +1,54 @@
+> create table a (id int, e enum('x','y'), s set('p','q'), w varbinary(9), z blob, r float)
+> insert into a values (1,'y','p,q','12','7',0.1),(2,null,'','3','4',2.5),(3,'x','q',null,null,null)
+> create table b (i int, n decimal(5,2), f double, y year, v varchar(30), t text, vb varbinary(30), bl blob)
+> insert into b(i,n) select e, s from a
+> insert into b(i) select * from (select e from a) d
+> insert into b(i,v) select e,e from (select * from a) d
+> create view v as select e, s, w from a
+> insert into b(i,n) select e,s from v
+> insert into b(i,n,y) select w,w,e from v where w is not null
+> insert into b(i) select e from a union all select s from a
+! 1366 Incorrect integer value: 'y' for column 'i' at row 1
+> insert into b(i) select max(e) from a
+! 1366 Incorrect integer value: 'y' for column 'i' at row 1
+> insert into b(i) select concat(e,'') from a where id=9
+> insert into b select * from (select 1 i,2 n,3 f,4 y,5 v,6 t,7 vb,8 bl) q
+> insert into b(v,t,vb,bl) select r,r,r,r from a
+> insert into b(i,f,n) values ((select w from a where id=1),(select z from a where id=1),(select w from a where id=2))
+> select * from b
+2 | 3.00 | NULL | NULL | NULL | NULL | NULL | NULL
+NULL | 0.00 | NULL | NULL | NULL | NULL | NULL | NULL
+1 | 2.00 | NULL | NULL | NULL | NULL | NULL | NULL
+2 | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+1 | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+2 | NULL | NULL | NULL | y | NULL | NULL | NULL
+NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+1 | NULL | NULL | NULL | x | NULL | NULL | NULL
+2 | 3.00 | NULL | NULL | NULL | NULL | NULL | NULL
+NULL | 0.00 | NULL | NULL | NULL | NULL | NULL | NULL
+1 | 2.00 | NULL | NULL | NULL | NULL | NULL | NULL
+12 | 12.00 | NULL | 2002 | NULL | NULL | NULL | NULL
+3 | 3.00 | NULL | NULL | NULL | NULL | NULL | NULL
+1 | 2.00 | 3 | 2004 | 5 | 6 | 7 | 8
+NULL | NULL | NULL | NULL | 0.10000000149011612 | 0.1 | 0.10000000149011612 | 0.1
+NULL | NULL | NULL | NULL | 2.5 | 2.5 | 2.5 | 2.5
+NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+12 | 3.00 | 7 | NULL | NULL | NULL | NULL | NULL
+> delete from b
+> insert into b(i) values (1)
+> select i,n from b
+1 | NULL
+> insert into b(y) select w+2000 from a
+> insert into b(i) select e from a
+> insert into b(i) values ('abc'),(1)
+! 1366 Incorrect integer value: 'abc' for column 'i' at row 1
+> insert ignore into b(i,n,f) values ('abc','1.999x','zz')
+! Warning 1366 Incorrect integer value: 'abc' for column 'i' at row 1
+! Note 1265 Data truncated for column 'n' at row 1
+! Note 1265 Data truncated for column 'n' at row 1
+! Warning 1366 Incorrect DOUBLE value: 'zz' for column 'f' at row 1
+> insert into b(n) values (1.999)
+! Note 1265 Data truncated for column 'n' at row 1
+> update b set n='1.239' limit 1
+! Note 1265 Data truncated for column 'n' at row 1

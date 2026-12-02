@@ -540,16 +540,8 @@ impl Engine {
                     let default = if c.auto_increment || c.generated_stored_expr.is_some() {
                         Value::Null
                     } else {
-                        match &c.default_text {
-                            Some(d)
-                                if d.eq_ignore_ascii_case("current_timestamp")
-                                    || d.eq_ignore_ascii_case("now()") =>
-                            {
-                                Value::text("CURRENT_TIMESTAMP")
-                            }
-                            Some(d) => Value::text(d.clone()),
-                            None => Value::Null,
-                        }
+                        (c.default_text.as_deref())
+                            .map_or(Value::Null, |d| Value::text(mysql_default_value(d)))
                     };
                     let extra = if c.auto_increment {
                         "auto_increment"
@@ -678,10 +670,11 @@ pub(crate) fn render_mysql_type(col: &ColumnSchema) -> String {
         // does not claim to be, and a reflection reading the width back
         // recovered a length MySQL never reports.
         //
-        // `tinyint(1)` is NOT this case: it survives in MySQL because it
-        // is how BOOLEAN is spelled, and it is rendered from
-        // `DataType::Bool` below rather than through the width table.
+        // `tinyint(1)` survives, being how BOOLEAN is spelled.
         let mut s = alloc::string::String::from(base);
+        if col.is_mysql_boolean() {
+            s.push_str("(1)");
+        }
         if col.is_unsigned {
             s.push_str(" unsigned");
         }
@@ -728,6 +721,13 @@ pub(crate) fn render_mysql_type(col: &ColumnSchema) -> String {
         // Anything without a MySQL spelling keeps SPG's own, lower-cased.
         other => render_data_type(other).to_ascii_lowercase(),
     }
+}
+
+/// [`mysql_default_text`] as SHOW COLUMNS has it, without its quotes.
+pub(crate) fn mysql_default_value(d: &str) -> String {
+    let text = mysql_default_text(d);
+    let inner = (text.strip_prefix('\'')).and_then(|t| t.strip_suffix('\''));
+    inner.map_or(text.clone(), |t| t.replace("''", "'"))
 }
 
 /// MariaDB prints `current_timestamp()` for the clock default and an

@@ -8,19 +8,23 @@ use spg_sql::ast::{BinOp, CastTarget, Expr, Literal};
 /// a spelling no parsed cast has, as a type's name is folded.
 pub(crate) const QUIET_DOUBLE: &str = "Float8";
 
-/// How a string is read as a number.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The cast target that reads a binary string as a number's text: its
+/// characters, and a byte past ASCII as `\xC8`, as the warnings show it.
+pub(crate) const BYTES_SHOWN: &str = "Varchar";
+
+/// How a string is read as a number; of several, the last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Kind {
+    /// An ENUM or SET column, which arithmetic reads as its number.
+    Ordinal,
     /// A VARCHAR, a CHAR or an expression, which evaluation reads in place.
     Plain,
+    /// A BINARY or VARBINARY column.
+    Binary,
     /// A TEXT column.
     Text,
     /// A BLOB column.
     Blob,
-    /// A BINARY or VARBINARY column.
-    Binary,
-    /// An ENUM or SET column, which arithmetic reads as its number.
-    Ordinal,
 }
 
 pub(super) fn wrap(e: &mut Expr, target: CastTarget) {
@@ -41,7 +45,7 @@ pub(super) fn as_double(e: &mut Expr, kind: Kind) {
         };
     }
     if matches!(kind, Kind::Blob | Kind::Binary) {
-        wrap(e, CastTarget::Text);
+        wrap(e, CastTarget::Named(BYTES_SHOWN.into()));
     }
     let quiet = matches!(kind, Kind::Text | Kind::Blob);
     wrap(

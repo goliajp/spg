@@ -1069,9 +1069,7 @@ fn mysql_error_parts_inner(
     match e {
         // v7.39.3 — a parse error gets MySQL's own sentence, not
         // PostgreSQL's with a MySQL errno stapled on.
-        spg_engine::EngineError::Parse(p) => {
-            (1064, "42000", mysql_syntax_error_text(sql, p.token_pos))
-        }
+        spg_engine::EngineError::Parse(p) => errno::of_parse_error(sql, p),
         spg_engine::EngineError::UnknownThreadId(_) => (1094, "HY000", e.to_string()),
         spg_engine::EngineError::ConnectionKilled => (1927, "70100", e.to_string()),
         // Measured: a MariaDB statement stopped by `KILL QUERY` reports `ERROR 1317 (70100) Query
@@ -3235,8 +3233,7 @@ mod tests {
             auth_plugin_name: AUTH_PLUGIN_NATIVE.to_string(),
         };
         let bytes = encode_handshake_v10(&g);
-        // Re-parse the byte string to make sure each field is
-        // where the spec says it should be.
+        // Re-parse the byte string to make sure each field is where the spec says it should be.
         let mut p = Cursor::new(&bytes);
         assert_eq!(p.u8().unwrap(), 10);
         assert_eq!(p.null_string().unwrap(), "9.7.2-spg-vtest");
@@ -3261,9 +3258,8 @@ mod tests {
 
     #[test]
     fn handshake_response_41_parses_minimal_payload() {
-        // Build the smallest valid HandshakeResponse41 by hand:
-        // CLIENT_PROTOCOL_41 + CLIENT_SECURE_CONNECTION +
-        // CLIENT_PLUGIN_AUTH, no DB / no connect-attrs.
+        // Build the smallest valid HandshakeResponse41 by hand: CLIENT_PROTOCOL_41 +
+        // CLIENT_SECURE_CONNECTION + CLIENT_PLUGIN_AUTH, no DB / no connect-attrs.
         let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
         let mut payload = Vec::new();
         payload.extend_from_slice(&caps.to_le_bytes());

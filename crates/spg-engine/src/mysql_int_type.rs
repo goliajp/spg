@@ -110,9 +110,43 @@ fn merged<'a>(
     out
 }
 
+/// A comparison or another truth value: the number 1 or 0.
+pub(crate) const fn is_truth(e: &Expr) -> bool {
+    match e {
+        Expr::Binary { op, .. } => matches!(
+            op,
+            BinOp::Eq
+                | BinOp::NotEq
+                | BinOp::Lt
+                | BinOp::LtEq
+                | BinOp::Gt
+                | BinOp::GtEq
+                | BinOp::IsDistinctFrom
+                | BinOp::IsNotDistinctFrom
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::LogicalXor
+        ),
+        Expr::Literal(Literal::Bool(_))
+        | Expr::Unary { op: UnOp::Not, .. }
+        | Expr::IsNull { .. }
+        | Expr::BoolTest { .. }
+        | Expr::Like { .. }
+        | Expr::InList { .. }
+        | Expr::Exists { .. }
+        | Expr::InSubquery { .. }
+        | Expr::RowInSubquery { .. }
+        | Expr::RowCmpSubquery { .. } => true,
+        _ => false,
+    }
+}
+
 /// `e`'s MySQL integer type, given each column's; `None` when it is no integer.
 pub(crate) fn of(e: &Expr, col: &dyn Fn(&ColumnName) -> Option<Int>) -> Option<Int> {
     let int = |e: &Expr| of(e, col);
+    if is_truth(e) {
+        return Some(Int::big(1, false));
+    }
     match e {
         Expr::Column(c) => col(c),
         Expr::Literal(Literal::Integer(n)) => Some(Int::big(digits(n.unsigned_abs()), false)),
@@ -138,6 +172,11 @@ pub(crate) fn of(e: &Expr, col: &dyn Fn(&ColumnName) -> Option<Int>) -> Option<I
                 _ => None,
             }
         }
+        // a truth value read as a number
+        Expr::Cast {
+            target: CastTarget::Int,
+            ..
+        } => Some(Int::big(1, true)),
         Expr::Cast {
             target: CastTarget::Named(n),
             ..
@@ -188,6 +227,7 @@ fn function(name: &str, args: &[Expr], col: &dyn Fn(&ColumnName) -> Option<Int>)
         "year" => Some(Int::big(4, true)),
         "datediff" => fixed(8),
         "to_days" => fixed(7),
+        "to_seconds" => fixed(12),
         "ascii" => fixed(3),
         "month" | "day" | "dayofmonth" | "week" => fixed(2),
         "dayofweek" | "quarter" => fixed(1),
@@ -208,7 +248,9 @@ pub(crate) fn apply(e: &Expr, c: &mut ColumnSchema, col: &dyn Fn(&ColumnName) ->
         c.ty = DataType::Year;
         return;
     }
-    if let Some(int) = of(e, col) {
+    if !is_truth(e)
+        && let Some(int) = of(e, col)
+    {
         set(c, int);
     }
 }

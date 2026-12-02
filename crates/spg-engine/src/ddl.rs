@@ -38,6 +38,7 @@ pub(crate) mod inherited_columns;
 mod key_columns;
 mod key_names;
 mod mysql_check_names;
+mod mysql_widths;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
 mod partition_key;
@@ -675,6 +676,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         self.check_table_expr(tbl, &default_expr, crate::expr_names::Place::Default)?;
         let written = self.fit_set_default(tbl, &column, &mut default_expr)?;
+        let mysql = self.sess().speaks_mysql;
         // volatile defaults run per row; literal ones freeze into `default`
         let display = alloc::format!("{}", default_expr);
         let is_runtime = matches!(default_expr, spg_sql::ast::Expr::FunctionCall { .. });
@@ -700,7 +702,16 @@ impl Engine {
         // `default_text` is what `information_schema.columns`, `pg_attrdef`
         // and the dump read, so it follows the default.
         let ty = table.schema().columns[pos].ty;
-        let text = crate::default_text::deparse_default(&written, ty);
+        let mut text = crate::default_text::deparse_default(&written, ty);
+        let literal_value = match literal_value {
+            Some(v) if mysql => {
+                let (v, stored) =
+                    crate::dml::mysql_assign::default(v, &table.schema().columns[pos])?;
+                text = stored;
+                Some(v)
+            }
+            v => v,
+        };
         let col = &mut table.schema_mut().columns[pos];
         col.default_text = text;
         // numbered from the sequence the default names, as CREATE TABLE does
@@ -6172,7 +6183,9 @@ pub(crate) fn enforce_enum_label(
         match value {
             Value::Null => Ok(()),
             Value::Text(s) => {
-                if labels.iter().any(|l| l == s) {
+                // a non-strict MySQL session stores what is no member as ''
+                let bent = s.is_empty() && col.inline_enum_variants.is_some();
+                if bent || labels.iter().any(|l| l == s) {
                     Ok(())
                 } else if let (None, Some(e)) = (&col.inline_enum_variants, &col.user_enum_type) {
                     // PostgreSQL 18.6's sentence (22P02).
@@ -6247,15 +6260,7 @@ pub(crate) fn column_def_to_schema_in(
             spg_sql::ast::Collation::CaseInsensitive => spg_storage::Collation::CaseInsensitive,
         }
     };
-    // MySQL's UNSIGNED and declared TINYINT / MEDIUMINT width, range-checked on write
-    schema.is_unsigned = c.is_unsigned;
-    schema.mysql_int_width = c.mysql_int_width.map(|w| match w {
-        spg_sql::ast::MysqlIntWidth::Tiny => spg_storage::MysqlIntWidth::Tiny,
-        spg_sql::ast::MysqlIntWidth::Medium => spg_storage::MysqlIntWidth::Medium,
-        spg_sql::ast::MysqlIntWidth::Small => spg_storage::MysqlIntWidth::Small,
-        spg_sql::ast::MysqlIntWidth::Int => spg_storage::MysqlIntWidth::Int,
-        spg_sql::ast::MysqlIntWidth::Big => spg_storage::MysqlIntWidth::Big,
-    });
+    mysql_widths::apply(c.mysql_int_width, c.is_unsigned, &mut schema);
     // MySQL's fractional-seconds precision, PG's time precision and interval fields, a BINARY's length
     schema.mysql_fsp = c.mysql_fsp;
     schema.time_precision = c.time_precision;
@@ -6266,37 +6271,6 @@ pub(crate) fn column_def_to_schema_in(
         .map(|(len, fixed)| spg_storage::MysqlBinary { len, fixed });
     schema.mysql_declared_timestamp = c.mysql_declared_timestamp;
     schema.mysql_float_md = c.mysql_float_md;
-    // v7.39 (round 389, type-fidelity epic P4a) — a "real" SMALLINT / INT UNSIGNED holds a range
-    // its signed storage tag cannot (65535 / 4294967295), so widen the storage one step and record
-    // the declared width for the range check + dump rendering. The `is_none()` guard skips TINYINT
-    // UNSIGNED (i16 already holds 0..255) and MEDIUMINT UNSIGNED (i32 already holds 0..16777215) —
-    // they keep their tag.
-    if schema.is_unsigned && schema.mysql_int_width.is_none() {
-        match schema.ty {
-            spg_storage::DataType::SmallInt => {
-                schema.ty = spg_storage::DataType::Int;
-                schema.mysql_int_width = Some(spg_storage::MysqlIntWidth::Small);
-            }
-            spg_storage::DataType::Int => {
-                schema.ty = spg_storage::DataType::BigInt;
-                schema.mysql_int_width = Some(spg_storage::MysqlIntWidth::Int);
-            }
-            // v7.39 (round 471, epic P4b) — BIGINT UNSIGNED reaches 18446744073709551615, which i64
-            // cannot hold at all: SPG used to REFUSE anything past 2^63-1 with `expected BIGINT,
-            // got NUMERIC(0)`, so a MariaDB table with a real u64 in it could not be loaded.
-            // Numeric is i128-backed with scale 0 and already compares, orders, indexes and renders
-            // as an exact integer; the width marker keeps the declared type for SHOW CREATE and
-            // information_schema.
-            spg_storage::DataType::BigInt => {
-                schema.ty = spg_storage::DataType::Numeric {
-                    precision: 20,
-                    scale: 0,
-                };
-                schema.mysql_int_width = Some(spg_storage::MysqlIntWidth::Big);
-            }
-            _ => {}
-        }
-    }
     // v7.17.0 Phase 3.P0-36 — MySQL inline ENUM variant list. INSERT validation lives in
     // coerce_value (Text → Text path with the column's variant list as the accept-set).
     schema.inline_enum_variants = c.inline_enum_variants;
@@ -6336,11 +6310,15 @@ pub(crate) fn column_def_to_schema_in(
                 }
                 other => other,
             };
-            let raw = crate::conversions::literal_expr_to_value_in(default_expr, catalog)?;
+            let raw = crate::dml::mysql_assign::constant(default_expr, mysql, catalog)?;
             // a user-typed column is still the parser's Text placeholder
             // here; its default is coerced once the type is bound
             let coerced = if schema.user_enum_type.is_some() {
                 raw
+            } else if mysql {
+                let (v, text) = crate::dml::mysql_assign::default(raw, &schema)?;
+                schema.default_text = text;
+                v
             } else {
                 coerce_value(raw, ty, &c.name, 0)?
             };

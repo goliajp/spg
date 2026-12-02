@@ -226,6 +226,7 @@ pub mod memoize;
 mod meta_table_fns;
 mod mirror_fns;
 mod missing_names;
+mod mysql_bad_string;
 mod mysql_collate_casts;
 mod mysql_databases;
 mod mysql_dec_type;
@@ -243,6 +244,7 @@ mod mysql_names;
 mod mysql_not_null;
 mod mysql_number_reads;
 mod mysql_origins;
+mod mysql_store;
 mod mysql_time;
 mod mysql_time_fns;
 mod mysql_truncation;
@@ -2079,10 +2081,9 @@ impl Engine {
         outcome
     }
 
-    /// v7.37.15 (Phase C.4) — release every lock + wait held by
-    /// `version` at transaction end, and (9.2.0) the unique keys it
-    /// claimed. Called from `exec_commit` /
-    /// `exec_rollback` alongside the writer-version bookkeeping.
+    /// v7.37.15 (Phase C.4) — release every lock + wait held by `version` at transaction end, and
+    /// (9.2.0) the unique keys it claimed. Called from `exec_commit` / `exec_rollback` alongside
+    /// the writer-version bookkeeping.
     pub fn release_tx_locks(&mut self, version: u64) {
         self.shared.locks.lock().release_all(version);
         self.shared.unique_claims.lock().release(version);
@@ -2189,8 +2190,7 @@ impl Engine {
     }
 
     /// Inject whether the calling connection has been asked to cancel, so
-    /// what runs without the statement's cancel token (a PL/pgSQL loop)
-    /// stops when asked.
+    /// what runs without the statement's cancel token (a PL/pgSQL loop) stops when asked.
     pub fn set_cancel_requested_fn(&mut self, f: fn() -> bool) {
         crate::host::set_cancel_requested(f);
     }

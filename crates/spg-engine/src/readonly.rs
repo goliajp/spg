@@ -91,7 +91,7 @@ impl Engine {
         substitute_placeholders(&mut stmt, params)?;
         // 9.2.0 — fold what the parameters made constant; see
         // `Engine::execute_prepared_in_as`.
-        crate::constfold::fold_statement(&mut stmt);
+        crate::constfold::fold_statement(&mut stmt, false);
         let transient = Engine {
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: snapshot.catalog.clone(),

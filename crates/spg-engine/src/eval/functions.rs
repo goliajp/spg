@@ -15,6 +15,7 @@ mod function_privilege_fns;
 mod function_text;
 pub(crate) mod ids;
 mod literal_args;
+pub(crate) mod mysql_binary_strings;
 mod mysql_clock;
 mod mysql_math;
 mod mysql_text_math;
@@ -739,29 +740,6 @@ fn mysql_time_operand_us(v: &Value<'_>) -> Option<i64> {
     }
 }
 
-/// v7.39 (round 414) — for each date-family function, the argument positions where MySQL reads a
-/// plain integer as a DATE / TIMESTAMP (per its YYYYMMDD / YYMMDD / YYYYMMDDHHMMSS / YYMMDDHHMMSS
-/// shape). Anything absent from this table keeps its int semantics: WEEK's 2nd arg is a MODE,
-/// TIMESTAMPADD's 3rd arg is a COUNT, FROM_UNIXTIME's arg is UNIX SECONDS — never dates.
-/// UNIX_TIMESTAMP is intentionally omitted (its int arg is ambiguous — MariaDB itself doesn't fully
-/// commit either way).
-fn date_int_coerce_positions(name: &str) -> Option<&'static [usize]> {
-    Some(match name {
-        // Single-date-arg fns: position 0.
-        "date" | "date_add" | "date_sub" | "adddate" | "subdate" | "year" | "month" | "day"
-        | "dayofmonth" | "dayofyear" | "dayofweek" | "weekday" | "dayname" | "monthname"
-        | "quarter" | "week" | "weekofyear" | "yearweek" | "date_format" | "time_format"
-        | "timestamp" | "last_day" | "to_days" | "to_seconds" | "addtime" | "subtime" => &[0],
-        // Two-date-arg fns: positions 0 and 1.
-        "datediff" | "timediff" => &[0, 1],
-        // TIMESTAMPDIFF / TIMESTAMPADD: unit at position 0; position 2 is
-        // the date (COUNT at position 1 is an integer, don't touch it).
-        "timestampdiff" => &[1, 2],
-        "timestampadd" => &[2],
-        _ => return None,
-    })
-}
-
 /// v7.39 (round 517) — PG's packed type modifier for a type name, as `to_regtypemod` reports it: a
 /// length becomes `len + 4`, a numeric's precision and scale become `(p << 16) | s` and then `+ 4`,
 /// a type with no modifier is -1, and a name that is not a type is NULL.
@@ -988,6 +966,20 @@ pub(super) fn apply_builtin(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if ctx.mysql_dialect && mysql_binary_strings::folds_nothing(name, args) {
+        return Ok(args[0].clone().into_owned());
+    }
+    if ctx.mysql_dialect
+        && let Some(args) = mysql_binary_strings::arguments(name, args)
+    {
+        return apply_builtin_arms(id, name, &args, ctx).map(mysql_binary_strings::answer);
+    }
+    if ctx.mysql_dialect
+        && name == "regexp_like"
+        && args.iter().any(|a| matches!(a, Value::Bytes(_)))
+    {
+        return super::regexp::regexp_like(&mysql_binary_strings::regexp_arguments(args)?);
+    }
     let mut v = apply_builtin_arms(id, name, args, ctx)?;
     if ctx.mysql_dialect {
         v = super::mysql_numbers::exact_rounding(name, args, v);
@@ -1007,10 +999,24 @@ fn apply_builtin_arms(
     {
         return Err(EvalError::TypeMismatch { detail });
     }
+    if ctx.mysql_dialect
+        && let Some(args) = mysql_binary_strings::date_arguments(name, args)
+    {
+        return apply_function_lower(name, &args, ctx);
+    }
+    if ctx.mysql_dialect
+        && let Some(positions) = super::mysql_dates::positions(name, args.len())
+        && let Some(read) = super::mysql_dates::arguments(name, args, positions)?
+    {
+        return match read {
+            super::mysql_dates::Arguments::Read(args) => apply_function_lower(name, &args, ctx),
+            super::mysql_dates::Arguments::Answer(v) => Ok(v),
+        };
+    }
     // MySQL reads a plain integer (YYYYMMDD …) as a date where a date
     // function sees one, an unrecognised shape as NULL
     if ctx.mysql_dialect
-        && let Some(date_positions) = date_int_coerce_positions(name)
+        && let Some(date_positions) = super::mysql_dates::positions(name, args.len())
     {
         // ADDTIME, SUBTIME and TIMEDIFF read an integer below eight digits as a TIME
         let time = |a: &Value<'_>| {
@@ -2905,41 +2911,7 @@ fn apply_builtin_arms(
             };
             Ok(Value::Int(bucket as i32))
         }
-        // v7.39 (round 396) — MySQL `CHAR(n1, n2, …)`: each integer's big-endian minimal bytes
-        // (≥1), concatenated into a binary string; NULL args are skipped and a float / decimal arg
-        // rounds. `CHAR(72, 73)` is 'HI', `CHAR(256)` is 0x0100. A binary string renders latin1
-        // under the dialect. PG has no `char()` function.
-        ids::char if ctx.mysql_dialect => {
-            let mut out: Vec<u8> = Vec::new();
-            for a in args {
-                #[allow(clippy::cast_possible_truncation)]
-                let n: i64 = match a {
-                    Value::Null => continue,
-                    Value::SmallInt(x) => i64::from(*x),
-                    Value::Int(x) => i64::from(*x),
-                    Value::BigInt(x) => *x,
-                    Value::Float(x) => x.round() as i64,
-                    Value::Real(x) => f64::from(*x).round() as i64,
-                    #[allow(clippy::cast_precision_loss)]
-                    Value::Numeric { scaled, scale, .. } => {
-                        (*scaled as f64 / 10f64.powi(i32::from(*scale))).round() as i64
-                    }
-                    other => {
-                        return Err(EvalError::TypeMismatch {
-                            detail: alloc::format!(
-                                "char() needs integer args, got {}",
-                                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                            ),
-                        });
-                    }
-                };
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let be = (n as u32).to_be_bytes();
-                let start = be.iter().position(|&b| b != 0).unwrap_or(3);
-                out.extend_from_slice(&be[start..]);
-            }
-            Ok(Value::bytes(out))
-        }
+        ids::char if ctx.mysql_dialect => mysql_binary_strings::char(args),
         // v7.37.17 (17.6 siblings) — chr(int) / ascii(text) /
         // initcap(text). PG-standard string builders.
         ids::chr => {
@@ -6535,6 +6507,12 @@ fn apply_builtin_arms(
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
             let Some(us) = mysql_clock::time_us(&args[0]) else {
+                if let Value::Text(s) = &args[0] {
+                    crate::mysql_truncation::note_message(alloc::format!(
+                        "Truncated incorrect time value: '{s}'"
+                    ));
+                    crate::mysql_truncation::check()?;
+                }
                 return Ok(Value::Null);
             };
             let part = match name {
@@ -6637,33 +6615,6 @@ fn apply_builtin_arms(
         }
         ids::time_to_sec | ids::sec_to_time | ids::maketime | ids::addtime | ids::subtime
         | ids::timediff => {
-            fn parse_time_us(s: &str) -> Option<i64> {
-                let s = s.trim();
-                let (neg, body) = match s.strip_prefix('-') {
-                    Some(rest) => (true, rest),
-                    None => (false, s),
-                };
-                let mut parts = body.split(':');
-                let h: i64 = parts.next()?.parse().ok()?;
-                let m: i64 = parts.next().unwrap_or("0").parse().ok()?;
-                let sec_part = parts.next().unwrap_or("0");
-                let (sec_s, frac_s) =
-                    sec_part.split_once('.').unwrap_or((sec_part, ""));
-                let sec: i64 = sec_s.parse().ok()?;
-                let mut frac_padded = alloc::string::String::from(frac_s);
-                while frac_padded.len() < 6 {
-                    frac_padded.push('0');
-                }
-                frac_padded.truncate(6);
-                let micros: i64 = if frac_padded.is_empty() {
-                    0
-                } else {
-                    frac_padded.parse().ok()?
-                };
-                let total =
-                    h * 3_600_000_000 + m * 60_000_000 + sec * 1_000_000 + micros;
-                Some(if neg { -total } else { total })
-            }
             fn format_time_us(us: i64) -> alloc::string::String {
                 let neg = us < 0;
                 let abs = us.unsigned_abs();
@@ -6678,38 +6629,6 @@ fn apply_builtin_arms(
                     alloc::format!("{sign}{h:02}:{m:02}:{s:02}.{frac:06}")
                 }
             }
-            let time_arg = |v: &Value<'_>,
-                            what: &str|
-             -> Result<Option<i64>, EvalError> {
-                match v {
-                    Value::Null => Ok(None),
-                    Value::Text(s) => {
-                        parse_time_us(s).map(Some).ok_or_else(|| {
-                            EvalError::TypeMismatch {
-                                detail: alloc::format!(
-                                    "{what}: invalid time {s:?}"
-                                ),
-                            }
-                        })
-                    }
-                    Value::Timestamp(us) => {
-                        Ok(Some(us.rem_euclid(86_400_000_000)))
-                    }
-                    // v7.39 (round 636) — an actual TIME value. Text and
-                    // timestamp were accepted and `Value::Time` was not, so
-                    // `microsecond(TIME '01:02:03.456789')` answered
-                    // "needs time, got time without time zone" — a sentence
-                    // that argues with itself. Found by pinning the four crashes this round fixed.
-                    Value::Time(us) => Ok(Some(*us)),
-                    Value::TimeTz { us, .. } => Ok(Some(*us)),
-                    other => Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "{what}: needs time, got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    }),
-                }
-            };
             match name {
                 "time_to_sec" => {
                     // v7.39 (round 636) — see `microsecond`: indexing args[0]
@@ -6717,7 +6636,7 @@ fn apply_builtin_arms(
                     let Some(first) = args.first() else {
                         return Err(EvalError::WrongArity { name: alloc::string::String::from("time_to_sec"), types: arg_type_list(args) });
                     };
-                    let Some(us) = time_arg(first, "time_to_sec()")? else {
+                    let Some(us) = crate::mysql_time_fns::argument(first, false, "time_to_sec()")? else {
                         return Ok(Value::Null);
                     };
                     Ok(Value::BigInt(us.div_euclid(1_000_000)))
@@ -6879,6 +6798,9 @@ fn apply_builtin_arms(
                 }
                 _ => unreachable!(),
             }
+        }
+        ids::to_seconds if ctx.mysql_dialect && args.len() == 1 => {
+            Ok(super::mysql_dates::to_seconds(&args[0]))
         }
         // MySQL from_days(n) — inverse of to_days.
         ids::from_days => {

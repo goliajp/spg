@@ -7,7 +7,7 @@ use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
 /// non-boolean `x` is PostgreSQL's type error, which must still be raised).
 /// A comparison of two literals that are not strings, which reads no
 /// collation, folds to its answer first.
-pub(super) fn simplify(e: &Expr) -> Option<Expr> {
+pub(super) fn simplify(e: &Expr, mysql: bool) -> Option<Expr> {
     let truth = |x: &Expr| match x {
         Expr::Literal(Literal::Bool(b)) => Some(*b),
         _ => None,
@@ -26,7 +26,7 @@ pub(super) fn simplify(e: &Expr) -> Option<Expr> {
                 constant(b)
             }
             _ if is_comparison(*op) && plain_literal(lhs) && plain_literal(rhs) => {
-                super::evaluate(e)
+                super::evaluate(e, mysql)
             }
             _ => None,
         },

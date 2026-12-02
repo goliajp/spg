@@ -101,32 +101,19 @@ fn cast_mysql_binary(v: Value<'static>, name: &str) -> Result<Value<'static>, Ev
     let limit: Option<usize> = name
         .split_once('(')
         .and_then(|(_, rest)| rest.trim_end_matches(')').trim().parse().ok());
-    // a binary source stays binary (MySQL: `CAST(0x41 AS BINARY)` is the
-    // byte 'A'); `(n)` truncates to n bytes
-    if let Value::Bytes(b) = &v {
-        let bytes = match limit {
-            Some(n) if b.len() > n => b[..n].to_vec(),
-            _ => b.clone().into_owned(),
-        };
-        return Ok(Value::bytes(bytes));
-    }
-    let text = match &v {
+    let mut bytes = match v {
         Value::Null => return Ok(Value::Null),
-        Value::Text(t) => t.to_string(),
-        Value::BpChar(t) => t.to_string(),
-        other => crate::eval::values::value_to_text(other),
+        Value::Bytes(b) => b.into_owned(),
+        other => crate::eval::values::value_to_text(&other).into_bytes(),
     };
-    Ok(Value::text(match limit {
-        // Byte-wise, which is the point of the type.
-        Some(n) if text.len() > n => {
-            let mut cut = n;
-            while cut > 0 && !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            text[..cut].to_string()
+    if let Some(n) = limit {
+        if bytes.len() > n {
+            crate::mysql_bad_string::note_cut("BINARY", n, &String::from_utf8_lossy(&bytes))?;
         }
-        _ => text,
-    }))
+        // a shorter one is padded with zero bytes
+        bytes.resize(n, 0);
+    }
+    Ok(Value::bytes(bytes))
 }
 
 /// v7.39 (round 352, M8) — `CAST(x AS SIGNED)` / `CAST(x AS UNSIGNED)`.
@@ -265,7 +252,7 @@ pub fn cast_value_in(
 ///
 /// `BINARY` and `BINARY(n)` are deliberately absent: MySQL keeps those
 /// binary, and the bytes go out as bytes.
-fn cast_reads_bytes_as_characters(target: &CastTarget) -> bool {
+pub(crate) fn cast_reads_bytes_as_characters(target: &CastTarget) -> bool {
     match target {
         CastTarget::Text => true,
         CastTarget::Named(n) => {
@@ -285,22 +272,25 @@ pub fn cast_value_ref_in(
     target: &CastTarget,
     mysql: bool,
 ) -> Result<Value<'static>, EvalError> {
+    if let Some(v) = crate::mysql_number_reads::years::constant(&v, target) {
+        return Ok(v);
+    }
     // the quoted spelling (`::"regclass"`) arrives as Named; fold it into
     // the variant. MySQL casts a binary string to text by its bytes.
     //
     // `CAST(x AS CHAR)` lowers onto `Text` in the MySQL dialect (it is
     // UNBOUNDED there, round 352); `CHAR(n)` / `VARCHAR(n)` arrive named.
     let v = match &v {
-        Value::Bytes(b) if mysql && cast_reads_bytes_as_characters(target) => Value::text(
-            b.iter()
-                .map(|&x| x as char)
-                .collect::<alloc::string::String>(),
-        ),
+        Value::Bytes(b) if mysql => match crate::mysql_bad_string::cast(b, target) {
+            Some(Value::Null) => return Ok(Value::Null),
+            Some(t) => t,
+            None => v,
+        },
         // a char(n) value converts to any other type through its text form
         Value::BpChar(s) if !cast_reads_bytes_as_characters(target) => {
             Value::text(String::from(s.trim_end_matches(' ')))
         }
-        _ => v,
+        _ => crate::mysql_number_reads::years::cast(&v, target).unwrap_or(v),
     };
     let v = match crate::mysql_time::cast(&v, target, mysql) {
         Some(Value::Null) => return Ok(Value::Null),
@@ -309,6 +299,10 @@ pub fn cast_value_ref_in(
     };
     let v = match &v {
         Value::Text(s) if mysql => super::mysql_number_cast(s, target)?.unwrap_or(v),
+        _ => v,
+    };
+    let v = match target {
+        CastTarget::Named(n) if mysql => crate::mysql_bad_string::cut(v, n)?,
         _ => v,
     };
     if let CastTarget::Named(n) = target {

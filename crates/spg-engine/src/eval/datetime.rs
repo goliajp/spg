@@ -1,11 +1,9 @@
-//! Date / time SQL functions split out of `eval.rs` (cut 32):
-//! `EXTRACT` (extract_field + the civil_components wrapper),
-//! `date_part`, `age`, MySQL `DATE_FORMAT` (date_format_mysql),
-//! `UNIX_TIMESTAMP` (unix_timestamp_of), `FROM_UNIXTIME`
-//! (from_unixtime), and `date_trunc`. The calendar primitives these
-//! lean on stay in `eval.rs`: `civil_from_days` (and its
-//! `MONTH_FULL` / `MONTH_ABBR` companions, shared with `eval::strings`)
-//! and `days_from_civil` (re-exported there from `eval::format`).
+//! Date / time SQL functions split out of `eval.rs` (cut 32): `EXTRACT` (extract_field + the
+//! civil_components wrapper), `date_part`, `age`, MySQL `DATE_FORMAT` (date_format_mysql),
+//! `UNIX_TIMESTAMP` (unix_timestamp_of), `FROM_UNIXTIME` (from_unixtime), and `date_trunc`. The
+//! calendar primitives these lean on stay in `eval.rs`: `civil_from_days` (and its `MONTH_FULL` /
+//! `MONTH_ABBR` companions, shared with `eval::strings`) and `days_from_civil` (re-exported there
+//! from `eval::format`).
 
 use alloc::format;
 use alloc::string::String;
@@ -14,19 +12,17 @@ use spg_storage::Value;
 
 use super::{EvalError, MONTH_ABBR, MONTH_FULL, civil_from_days, days_from_civil};
 
-/// v7.39 (round 418) — MySQL's COMPOUND `EXTRACT` units, which PG has no
-/// spelling for: `EXTRACT(DAY_SECOND FROM ts)` packs several components into
-/// ONE integer by decimal concatenation (day·10^6 + hour·10^4 + min·10^2 +
-/// sec = 5103045 for 2020-03-05 10:30:45). Returns `None` when `name` is not
-/// one of them, so the caller keeps PG's "unit not recognized" error.
+/// v7.39 (round 418) — MySQL's COMPOUND `EXTRACT` units, which PG has no spelling for:
+/// `EXTRACT(DAY_SECOND FROM ts)` packs several components into ONE integer by decimal concatenation
+/// (day·10^6 + hour·10^4 + min·10^2 + sec = 5103045 for 2020-03-05 10:30:45). Returns `None` when
+/// `name` is not one of them, so the caller keeps PG's "unit not recognized" error.
 ///
 /// Out-of-line: the caller (`eval_extract_arm`) sits on `eval_expr`'s
 /// recursive frame chain, so the component locals live here instead.
 #[inline(never)]
 pub(super) fn mysql_compound_extract(name: &str, v: &Value) -> Option<Value<'static>> {
-    // Decompose to civil components. DATE has a zero time-of-day, which is
-    // exactly what MariaDB reports (`EXTRACT(DAY_SECOND FROM '2020-03-05')`
-    // is 5000000).
+    // Decompose to civil components. DATE has a zero time-of-day, which is exactly what MariaDB
+    // reports (`EXTRACT(DAY_SECOND FROM '2020-03-05')` is 5000000).
     let (days, tod_us): (i32, i64) = match v {
         Value::Date(d) => (*d, 0),
         Value::Timestamp(us) => (
@@ -65,9 +61,8 @@ pub(super) fn mysql_compound_extract(name: &str, v: &Value) -> Option<Value<'sta
     })
 }
 
-/// Pull an integer component (year / month / ... / microsecond) out
-/// of a `DATE` or `TIMESTAMP`. Returns NULL on a NULL source, errors
-/// when the source isn't a calendar type.
+/// Pull an integer component (year / month / ... / microsecond) out of a `DATE` or `TIMESTAMP`.
+/// Returns NULL on a NULL source, errors when the source isn't a calendar type.
 pub(super) fn extract_field(
     field: &spg_sql::ast::ExtractField,
     v: &Value,
@@ -91,9 +86,8 @@ pub(super) fn extract_field(
         scale: 0,
         kind: spg_storage::NumericKind::Finite,
     };
-    // v7.39 (round 253) — EXTRACT from TIMETZ (probed live): the
-    // time-of-day fields read the LOCAL clock, epoch subtracts the
-    // offset, and the timezone fields report the signed offset parts.
+    // v7.39 (round 253) — EXTRACT from TIMETZ (probed live): the time-of-day fields read the LOCAL
+    // clock, epoch subtracts the offset, and the timezone fields report the signed offset parts.
     if let Value::TimeTz { us, offset_secs } = *v {
         let secs = us / 1_000_000;
         let frac = us % 1_000_000;
@@ -168,22 +162,18 @@ pub(super) fn extract_field(
         let result = match field {
             F::Year => i64::from(years),
             F::Month => i64::from(mons),
-            // v7.37.5 β — `days` is its own dimension now. PG semantics:
-            // `extract(day from INTERVAL '24 hours')` = 0 (the micros
-            // dimension never bleeds into the day count).
+            // v7.37.5 β — `days` is its own dimension now. PG semantics: `extract(day from INTERVAL
+            // '24 hours')` = 0 (the micros dimension never bleeds into the day count).
             F::Day => i64::from(days),
-            // PG does NOT roll interval hours into days: the `days`
-            // dimension is independent, so `extract(hour from INTERVAL
-            // '25 hours')` = 25 (not 1). Only MINUTE / SECOND wrap,
-            // because the HH:MM:SS time component keeps MM / SS < 60
-            // while HH is unbounded.
+            // PG does NOT roll interval hours into days: the `days` dimension is independent, so
+            // `extract(hour from INTERVAL '25 hours')` = 25 (not 1). Only MINUTE / SECOND wrap,
+            // because the HH:MM:SS time component keeps MM / SS < 60 while HH is unbounded.
             F::Hour => secs_total / 3600,
             F::Minute => (secs_total / 60) % 60,
             F::Second => secs_total % 60,
             F::Microsecond => (secs_total % 60) * 1_000_000 + frac,
-            // total seconds in the interval (months count as 30 days,
-            // days count their own 86_400, PG's justify_interval
-            // convention).
+            // total seconds in the interval (months count as 30 days, days count their own 86_400,
+            // PG's justify_interval convention).
             F::Epoch => i64::from(months) * 30 * 86_400 + i64::from(days) * 86_400 + secs_total,
             F::Quarter => i64::from(mons) / 3 + 1,
             F::Decade => i64::from(years) / 10,
@@ -289,10 +279,9 @@ pub(super) fn extract_field(
     match field {
         F::Epoch => {
             let total_secs = i64::from(days) * 86_400 + secs;
-            // v7.39 (read01 round 104) — epoch from a DATE is a whole-second
-            // integer (PG scale 0: `1704067200`); a TIMESTAMP carries the
-            // microsecond scale 6 (`1704067200.000000`). SPG used scale 6 for
-            // both.
+            // v7.39 (read01 round 104) — epoch from a DATE is a whole-second integer (PG scale 0:
+            // `1704067200`); a TIMESTAMP carries the microsecond scale 6 (`1704067200.000000`). SPG
+            // used scale 6 for both.
             if matches!(*v, Value::Date(_)) {
                 return Ok(Value::Numeric {
                     scaled: i128::from(total_secs),
@@ -1789,6 +1778,17 @@ pub(super) fn timestampadd_mysql(args: &[Value<'_>]) -> Result<Value<'static>, E
             }
         }
     };
+    // whole days keep a DATE one
+    if matches!(args[2], Value::Date(_))
+        && matches!(
+            unit_lc.as_str(),
+            "day" | "week" | "month" | "quarter" | "year"
+        )
+    {
+        return Ok(Value::Date(
+            i32::try_from(out.div_euclid(86_400_000_000)).unwrap_or(i32::MAX),
+        ));
+    }
     Ok(Value::Timestamp(out))
 }
 

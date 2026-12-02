@@ -74,7 +74,7 @@ mod relations;
 mod result_kind;
 pub use result_kind::ResultKind;
 mod mysql_origin;
-pub use mysql_origin::MysqlOrigin;
+pub use mysql_origin::{MysqlMembers, MysqlOrigin};
 mod replica_identity;
 mod role_names;
 mod role_revoke;
@@ -4468,8 +4468,7 @@ const REDO_META_VERSION: u8 = 1;
 static UNRESOLVED_TOMBSTONES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// v7.39 (flip crash-replay P0) — observability read for the replay
-/// tombstones that could not be resolved to a row (each one is a
-/// resurrected delete).
+/// tombstones that could not be resolved to a row (each one is a resurrected delete).
 #[must_use]
 pub fn unresolved_tombstones() -> u64 {
     UNRESOLVED_TOMBSTONES.load(core::sync::atomic::Ordering::Relaxed)
@@ -4733,8 +4732,7 @@ pub fn decode_redo_log(bytes: &[u8]) -> Result<Vec<RowChange>, StorageError> {
 
 /// v7.39 (pg_stat knife B) — per-table scan counters, bumped from
 /// `&self` read paths. Clone (tx shadow catalogs clone tables) copies
-/// the current values; the counters are volatile like PG's cumulative
-/// stats.
+/// the current values; the counters are volatile like PG's cumulative stats.
 #[derive(Debug, Default)]
 pub struct ScanStats {
     pub seq_scan: core::sync::atomic::AtomicU64,
@@ -10291,6 +10289,7 @@ impl Catalog {
                 .filter_map(|(i, c)| {
                     c.mysql_int_width.map(|w| {
                         let tag = match w {
+                            MysqlIntWidth::Tiny if c.is_mysql_boolean() => 5u8,
                             MysqlIntWidth::Tiny => 0u8,
                             MysqlIntWidth::Medium => 1u8,
                             MysqlIntWidth::Small => 2u8,

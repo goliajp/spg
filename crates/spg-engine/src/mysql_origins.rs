@@ -25,7 +25,7 @@ pub(crate) const DEPTH: usize = 8;
 /// the dialect a view's body is read in.
 pub(crate) struct Ctx<'a> {
     pub(crate) cat: &'a Catalog,
-    db: &'a str,
+    pub(crate) db: &'a str,
     pub(crate) dialect: spg_sql::lexer::Dialect,
     /// The statement's WITH queries, which name FROM items before tables do.
     pub(crate) ctes: &'a [spg_sql::ast::Cte],
@@ -191,6 +191,7 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
                 flags: 0,
                 int_width: None,
                 decimal: None,
+                members: None,
             },
         };
         return Some(
@@ -230,6 +231,7 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
                             }
                             _ => None,
                         },
+                        members: col.mysql_members(),
                     };
                     (col.name.clone(), Some(origin))
                 })
@@ -259,7 +261,8 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
                     org_name: col.name.clone(),
                     flags: o.as_ref().map_or(0, |o| o.flags),
                     int_width: o.as_ref().and_then(|o| o.int_width),
-                    decimal: o.and_then(|o| o.decimal),
+                    decimal: o.as_ref().and_then(|o| o.decimal),
+                    members: o.and_then(|o| o.members),
                 };
                 (col.name, Some(origin))
             })

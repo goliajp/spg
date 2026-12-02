@@ -1,9 +1,8 @@
-//! Type conversions — Value/literal <-> text/bytes/special-format. The
-//! coercion entry point (`coerce_value`) plus every parser/formatter it
-//! leans on: bytea, text/2-D arrays, hstore, ranges, money, time, year,
-//! and literal->Value. Split out of `lib.rs` (v7.32 engine
-//! modularisation); a self-contained cluster (its members call each
-//! other), depending only on spg_storage/spg_sql, `eval`, and `numeric`.
+//! Type conversions — Value/literal <-> text/bytes/special-format. The coercion entry point
+//! (`coerce_value`) plus every parser/formatter it leans on: bytea, text/2-D arrays, hstore,
+//! ranges, money, time, year, and literal->Value. Split out of `lib.rs` (v7.32 engine
+//! modularisation); a self-contained cluster (its members call each other), depending only on
+//! spg_storage/spg_sql, `eval`, and `numeric`.
 
 mod array_literal_errors;
 mod array_text;
@@ -61,9 +60,8 @@ const PSEUDO_TYPES: &[(i64, &str)] = &[
     (2278, "void"),
 ];
 
-/// A BYTEA literal: `\x` hex, the escape form, or raw bytes. Errors are
-/// PostgreSQL's (`invalid hexadecimal digit: "Z"`, `invalid hexadecimal
-/// data: odd number of digits`).
+/// A BYTEA literal: `\x` hex, the escape form, or raw bytes. Errors are PostgreSQL's (`invalid
+/// hexadecimal digit: "Z"`, `invalid hexadecimal data: odd number of digits`).
 pub(crate) fn decode_bytea_literal(s: &str) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix("\\x").or_else(|| s.strip_prefix("\\X")) {
@@ -132,9 +130,8 @@ fn bad_hex_digit(b: u8) -> alloc::string::String {
     alloc::format!("invalid hexadecimal digit: \"{}\"", b as char)
 }
 
-/// v7.37.5 γ — uniform array-of-scalar shape detector. Returns
-/// `Some(kind)` only when every non-NULL element fits the same
-/// new-array element type; `None` falls back to the legacy
+/// v7.37.5 γ — uniform array-of-scalar shape detector. Returns `Some(kind)` only when every
+/// non-NULL element fits the same new-array element type; `None` falls back to the legacy
 /// `array_literal_widen` Int/BigInt/Text path.
 #[derive(Clone, Copy)]
 enum UniformArrayKind {
@@ -296,9 +293,8 @@ fn discriminant_eq(a: UniformArrayKind, b: UniformArrayKind) -> bool {
     )
 }
 
-/// The array type for `ARRAY[lit, …]` from its element values: all NULL or
-/// text is `text[]`, all int `int[]`, any bigint without text `bigint[]`,
-/// anything with text `text[]`.
+/// The array type for `ARRAY[lit, …]` from its element values: all NULL or text is `text[]`, all
+/// int `int[]`, any bigint without text `bigint[]`, anything with text `text[]`.
 pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Value<'static> {
     // Elements of one scalar shape build that typed array directly; rows
     // that are themselves arrays build a 2-D array.
@@ -406,9 +402,8 @@ pub(crate) fn encode_text_array(items: &[Option<alloc::string::String>]) -> allo
     out
 }
 
-/// v7.10.4 — encode BYTEA bytes in PG hex output format
-/// (`\x` prefix, lowercase hex pairs). Used by Text-side
-/// round-trip + the wire layer's text-mode encoder.
+/// v7.10.4 — encode BYTEA bytes in PG hex output format (`\x` prefix, lowercase hex pairs). Used by
+/// Text-side round-trip + the wire layer's text-mode encoder.
 pub(crate) fn encode_bytea_hex(b: &[u8]) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(2 + 2 * b.len());
     out.push_str("\\x");
@@ -719,11 +714,10 @@ pub(crate) enum RangeParseError {
     /// with the DETAIL PostgreSQL gives
     Malformed(&'static str),
     Misordered,
-    /// v7.39 (round 256) — the bracket/comma STRUCTURE parsed, but a
-    /// bound is not a value of the element type. PG reports the
-    /// element's own input error here (`invalid input syntax for type
-    /// integer: "a"`), reserving "malformed range literal" for a
-    /// structural problem — probed live on both shapes.
+    /// v7.39 (round 256) — the bracket/comma STRUCTURE parsed, but a bound is not a value of the
+    /// element type. PG reports the element's own input error here (`invalid input syntax for type
+    /// integer: "a"`), reserving "malformed range literal" for a structural problem — probed live
+    /// on both shapes.
     BadElement(alloc::string::String),
 }
 
@@ -803,9 +797,8 @@ pub(crate) fn parse_range_str(
     })
 }
 
-/// v7.17.0 Phase 3.P0-38 — parse a single range bound text into
-/// the matching element Value for the RangeKind.
-/// "+HH[:MM]" tail (without the sign, caller split on '+') → seconds east.
+/// v7.17.0 Phase 3.P0-38 — parse a single range bound text into the matching element Value for the
+/// RangeKind. "+HH[:MM]" tail (without the sign, caller split on '+') → seconds east.
 fn parse_hhmm_offset_secs(off: &str) -> Option<i32> {
     let (h, m) = match off.split_once(':') {
         Some((h, m)) => (h, m),
@@ -999,12 +992,10 @@ pub(crate) fn format_range_str(v: &Value) -> alloc::string::String {
     out
 }
 
-/// PG's `range_out` double-quotes a bound whose text is empty or
-/// contains a range-syntax metacharacter (`"` `\` `(` `)` `[` `]` `,`)
-/// or whitespace — so a timestamp bound `2020-01-01 10:00:00` prints
-/// as `"2020-01-01 10:00:00"` inside the range. `"` and `\` are
-/// backslash-escaped within the quotes. Numeric / date bounds (no
-/// spaces) pass through unquoted, matching PG.
+/// PG's `range_out` double-quotes a bound whose text is empty or contains a range-syntax
+/// metacharacter (`"` `\` `(` `)` `[` `]` `,`) or whitespace — so a timestamp bound `2020-01-01
+/// 10:00:00` prints as `"2020-01-01 10:00:00"` inside the range. `"` and `\` are backslash-escaped
+/// within the quotes. Numeric / date bounds (no spaces) pass through unquoted, matching PG.
 fn quote_range_bound(s: &str) -> alloc::string::String {
     let needs_quote = s.is_empty()
         || s.chars()
@@ -1035,10 +1026,9 @@ pub fn format_lseg(p1: spg_storage::Point2D, p2: spg_storage::Point2D) -> alloc:
     alloc::format!("[({},{}),({},{})]", p1.x, p1.y, p2.x, p2.y)
 }
 
-/// v7.37.5 ε — render a Box as PG canonical `(ux,uy),(lx,ly)`.
-/// PG normalises the corner order on input; we trust the engine's
-/// constructor has already normalised so the field order here is
-/// the canonical upper-right + lower-left.
+/// v7.37.5 ε — render a Box as PG canonical `(ux,uy),(lx,ly)`. PG normalises the corner order on
+/// input; we trust the engine's constructor has already normalised so the field order here is the
+/// canonical upper-right + lower-left.
 pub fn format_pg_box(ur: spg_storage::Point2D, ll: spg_storage::Point2D) -> alloc::string::String {
     alloc::format!("({},{}),({},{})", ur.x, ur.y, ll.x, ll.y)
 }
@@ -1297,11 +1287,10 @@ pub fn parse_polygon_text(s: &str) -> Option<Vec<spg_storage::Point2D>> {
     parse_point_list(s)
 }
 
-/// v7.37.5 ζ-A — render an INET/CIDR address as canonical PG text:
-/// IPv4: `a.b.c.d/bits`; IPv6: `xxxx:xxxx:.../bits`. The mask is
-/// elided when it equals the family default (32 for IPv4, 128 for IPv6), per PG convention.
-/// v7.38 (read01) — inet text with the mask ALWAYS shown (`192.168.1.0/32`),
-/// as PG's `inet::text` / `::varchar` cast renders it (the default display and
+/// v7.37.5 ζ-A — render an INET/CIDR address as canonical PG text: IPv4: `a.b.c.d/bits`; IPv6:
+/// `xxxx:xxxx:.../bits`. The mask is elided when it equals the family default (32 for IPv4, 128 for
+/// IPv6), per PG convention. v7.38 (read01) — inet text with the mask ALWAYS shown
+/// (`192.168.1.0/32`), as PG's `inet::text` / `::varchar` cast renders it (the default display and
 /// concat omit `/32` and `/128`; this is the cast-path form).
 pub fn format_inet_full(family: u8, bits: u8, addr: &[u8; 16]) -> alloc::string::String {
     let max = if family == 4 { 32 } else { 128 };
@@ -2574,9 +2563,9 @@ pub(crate) fn int_value_for(n: i64) -> Value<'static> {
 }
 
 /// A temporal column's declared precision (and an interval's fields) applied to a value on its way
-/// in, at each INSERT / UPDATE site. MariaDB TRUNCATES toward zero to the declared digits
-/// (`DATETIME(1)` stores `.256789` as `.2`, a bare `DATETIME` drops the fraction); PG rounds.
-pub(crate) fn truncate_to_column_fsp(v: Value<'static>, schema: &ColumnSchema) -> Value<'static> {
+/// in, at each INSERT / UPDATE site. MySQL rounds half away from zero to the declared digits, a bare
+/// `DATETIME` to the second; PG rounds too.
+pub(crate) fn round_to_column_fsp(v: Value<'static>, schema: &ColumnSchema) -> Value<'static> {
     if let Some(t) = crate::eval::cast::interval::column_typmod(schema) {
         return crate::eval::cast::interval::adjust(v, t);
     }
@@ -2591,11 +2580,11 @@ pub(crate) fn truncate_to_column_fsp(v: Value<'static>, schema: &ColumnSchema) -
         return v;
     }
     let scale = 10i64.pow(u32::from(6 - fsp));
-    // Toward zero, so a negative TIME loses the same digits.
-    let cut = |micros: i64| (micros / scale) * scale;
+    // a time rounds away from zero, an instant to the later
+    let round = |micros: i64| (micros + scale / 2).div_euclid(scale) * scale;
     match v {
-        Value::Timestamp(m) => Value::Timestamp(cut(m)),
-        Value::Time(m) => Value::Time(cut(m)),
+        Value::Timestamp(m) => Value::Timestamp(round(m)),
+        Value::Time(m) => Value::Time(round(m.abs()) * m.signum()),
         other => other,
     }
 }
@@ -2649,7 +2638,7 @@ pub(crate) fn round_to_column_float_md(
 /// declared MySQL width when one is annotated (TINYINT / MEDIUMINT store in a
 /// wider tag), otherwise the storage type's own range. Shared by the strict
 /// range check below and the `INSERT IGNORE` clamp.
-fn column_int_bounds(schema: &ColumnSchema) -> Option<(i128, i128)> {
+pub(crate) fn column_int_bounds(schema: &ColumnSchema) -> Option<(i128, i128)> {
     if let Some(width) = schema.mysql_int_width {
         return Some(match (width, schema.is_unsigned) {
             (spg_storage::MysqlIntWidth::Tiny, false) => (-128, 127),
@@ -2735,6 +2724,13 @@ pub(crate) fn mysql_fit_warning(
             level: "Warning",
             code: 1364,
             message: alloc::format!("Field '{col}' doesn't have a default value"),
+        });
+    }
+    if let Some(message) = crate::mysql_bad_string::message(before, schema, row) {
+        return Some(crate::MysqlWarning {
+            level: "Warning",
+            code: 1366,
+            message,
         });
     }
     // a DECIMAL that does not fit is 1264 `Out of range value`, not 1265
@@ -2823,6 +2819,9 @@ pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Valu
             DataType::Text | DataType::Varchar(_) | DataType::Char(_) => Value::text(""),
             _ => v,
         };
+    }
+    if let Some(s) = crate::mysql_bad_string::kept(&v, schema) {
+        return mysql_ignore_fit(s, schema);
     }
     // A string bound for an integer column: MySQL reads the leading numeric
     // prefix and calls the rest a truncation warning.
@@ -3939,53 +3938,6 @@ fn try_coerce_json_scalar(
             }
         })(),
     )
-}
-
-/// v7.39 (round 367, M20 P2) — in the MySQL dialect a binary-string
-/// literal (`0x…` / `X'…'` / `b'…'`, backed by `Value::Bytes`) coerces to
-/// the target column like MariaDB does: into a BINARY / BLOB column it
-/// stays bytes (handled by `coerce_value` itself); into a NUMERIC column
-/// it is the bytes' big-endian integer (`INSERT … VALUES (0x10)` stores
-/// 16); into a CHAR / VARCHAR / TEXT column it is the bytes read as a
-/// latin-1 string (`0x4546` → 'EF'). A PostgreSQL session never produces
-/// a `Value::Bytes` from these literals, so this only fires under the
-/// dialect and leaves every other value untouched.
-pub(crate) fn mysql_bytes_for_column(
-    v: Value<'static>,
-    expected: DataType,
-    mysql: bool,
-) -> Value<'static> {
-    if !mysql {
-        return v;
-    }
-    let Value::Bytes(ref b) = v else {
-        return v;
-    };
-    match expected {
-        DataType::SmallInt
-        | DataType::Int
-        | DataType::BigInt
-        | DataType::Float
-        | DataType::Real
-        | DataType::Numeric { .. } => {
-            let start = b.len().saturating_sub(16);
-            let acc = b[start..]
-                .iter()
-                .fold(0u128, |a, &x| (a << 8) | u128::from(x));
-            if acc <= i64::MAX as u128 {
-                #[allow(clippy::cast_possible_truncation)]
-                Value::BigInt(acc as i64)
-            } else {
-                big_literal_to_value(&alloc::format!("{acc}"))
-            }
-        }
-        DataType::Text | DataType::Varchar(_) | DataType::Char(_) => Value::text(
-            b.iter()
-                .map(|&x| x as char)
-                .collect::<alloc::string::String>(),
-        ),
-        _ => v,
-    }
 }
 
 /// `timetz → time` (the zone dropped) and `interval → time` (modulo 24

@@ -7,7 +7,7 @@
 //! it survives a catalog snapshot round-trip (FILE_VERSION 81). No behavior
 //! change yet — the write-path range check is P2. `SMALLINT` / `INT` /
 //! `BIGINT` need no marker (their storage type is faithful), `TINYINT(1)`
-//! is Bool, and a PostgreSQL session records nothing.
+//! is a TINYINT shown with its 1, and a PostgreSQL session records nothing.
 
 use spg_engine::Engine;
 use spg_storage::MysqlIntWidth;
@@ -41,12 +41,23 @@ fn narrow_widths_are_recorded() {
     assert_eq!(width_of(&e, "t", "e"), None);
 }
 
-/// TINYINT(1) is Bool — not a narrow integer.
+/// TINYINT(1) and BOOLEAN are TINYINTs that show their 1, after a restart too.
 #[test]
-fn tinyint_one_is_not_a_narrow_int() {
+fn tinyint_one_is_a_tinyint() {
     let mut e = mysql();
-    e.execute("CREATE TABLE t(flag TINYINT(1))").unwrap();
-    assert_eq!(width_of(&e, "t", "flag"), None);
+    e.execute("CREATE TABLE t(flag TINYINT(1), b BOOLEAN, u TINYINT(1) UNSIGNED, n TINYINT)")
+        .unwrap();
+    let reloaded = spg_storage::Catalog::deserialize(&e.catalog().serialize()).expect("roundtrip");
+    for e in [&e, &Engine::restore(reloaded)] {
+        let columns = &e.catalog().get("t").expect("table").schema().columns;
+        let shown: Vec<bool> = columns.iter().map(|c| c.is_mysql_boolean()).collect();
+        assert_eq!(shown, [true, true, false, false]);
+        assert!(
+            columns
+                .iter()
+                .all(|c| c.mysql_int_width == Some(MysqlIntWidth::Tiny))
+        );
+    }
 }
 
 /// A PostgreSQL session records nothing (the width is a MySQL concept).

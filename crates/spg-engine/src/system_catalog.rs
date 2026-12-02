@@ -667,7 +667,7 @@ fn mysql_info_column_row(
     {
         Value::Null
     } else if let Some(txt) = &col.default_text {
-        Value::text(txt.clone())
+        Value::text(crate::show::mysql_default_value(txt))
     } else {
         Value::Null
     };

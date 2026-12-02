@@ -790,6 +790,10 @@ pub(crate) fn describe_expr_in(
                         name.trim_matches('"'),
                     )?)
                 }
+                // MySQL's `BINARY x`
+                CastTarget::Named(name) if name == "binary" || name.starts_with("binary(") => {
+                    DataType::Bytes
+                }
                 CastTarget::Named(name) => crate::eval::cast::vector::named_target(name)
                     .or_else(|| crate::conversions::type_name_to_data_type(name))?,
             };
@@ -1595,43 +1599,6 @@ pub(crate) fn conflicting_parameter_deductions(
     })
 }
 
-/// v7.38.4 — the wire OID a bare literal gives a placeholder it is
-/// compared against. PG types an undecorated integer literal `integer`,
-/// which is the whole of the "integer versus bigint" conflict; anything
-/// whose type is not obvious from the literal alone contributes nothing rather than a guess.
-fn literal_wire_oid(lit: &spg_sql::ast::Literal) -> Option<u32> {
-    use spg_sql::ast::Literal as L;
-    match lit {
-        L::Integer(_) => Some(23),
-        L::Float(_) => Some(701),
-        L::Bool(_) => Some(16),
-        _ => None,
-    }
-}
-
-/// v7.39 — PG type OID for a column DataType, for ParameterDescription.
-/// Only the families drivers actually bind; anything else keeps the TEXT fallback upstream.
-fn wire_oid_for(ty: DataType) -> u32 {
-    match ty {
-        DataType::Bool => 16,
-        DataType::SmallInt => 21,
-        DataType::Int => 23,
-        DataType::BigInt => 20,
-        DataType::Real => 700,
-        DataType::Float => 701,
-        DataType::Numeric { .. } => 1700,
-        DataType::Date => 1082,
-        DataType::Time => 1083,
-        DataType::Timestamp => 1114,
-        DataType::Timestamptz => 1184,
-        DataType::Uuid => 2950,
-        DataType::Bytes => 17,
-        DataType::Json => 114,
-        DataType::Jsonb => 3802,
-        _ => 25,
-    }
-}
-
 /// v7.39 — best-effort placeholder typing from column context.
 /// v7.38.4 — one walk over every context that gives a placeholder a type,
 /// handing each (parameter number, deduced OID) to the visitor. Inference
@@ -1645,7 +1612,7 @@ fn walk_placeholder_type_contexts(
         schema
             .iter()
             .find(|c| c.name.eq_ignore_ascii_case(&name.name))
-            .map(|c| wire_oid_for(c.ty))
+            .map(|c| wire_names::wire_oid_for(c.ty))
     };
     let mut mark = |n: u16, oid: Option<u32>| {
         if let Some(oid) = oid {
@@ -1700,7 +1667,7 @@ fn walk_placeholder_type_contexts(
                         && let Some(&pos) = order.get(i)
                         && let Some(c) = schema.get(pos)
                     {
-                        mark(*n, Some(wire_oid_for(c.ty)));
+                        mark(*n, Some(wire_names::wire_oid_for(c.ty)));
                     }
                     // v7.38.4 (sentori 6a) — a placeholder can also take its type from a comparison
                     // INSIDE a value expression: `CASE WHEN $4 > 0 THEN now() END` types `$4` from
@@ -1711,7 +1678,7 @@ fn walk_placeholder_type_contexts(
                             match (lhs.as_ref(), rhs.as_ref()) {
                                 (Expr::Placeholder(n), Expr::Literal(lit))
                                 | (Expr::Literal(lit), Expr::Placeholder(n)) => {
-                                    mark(*n, literal_wire_oid(lit));
+                                    mark(*n, wire_names::literal_wire_oid(lit));
                                 }
                                 _ => {}
                             }
@@ -1729,7 +1696,7 @@ fn walk_placeholder_type_contexts(
                 if let Expr::Placeholder(n) = e
                     && let Some(c) = schema.iter().find(|c| c.name.eq_ignore_ascii_case(col))
                 {
-                    mark(*n, Some(wire_oid_for(c.ty)));
+                    mark(*n, Some(wire_names::wire_oid_for(c.ty)));
                 }
             }
             if let Some(w) = &u.where_ {

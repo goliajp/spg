@@ -721,6 +721,7 @@ mod alter_other;
 mod alter_relation;
 mod array_names;
 mod cast;
+mod charset_using;
 mod collation;
 mod column_constraints;
 mod column_def;
@@ -14936,21 +14937,12 @@ impl Parser {
                 self.consume_optional_paren_size();
                 ColumnTypeName::SmallInt
             }
-            // v7.17.0 Phase 4.3 — MySQL `TINYINT(1)` is the
-            // canonical encoding for BOOLEAN. Every MySQL driver
-            // (JDBC `tinyInt1isBit=true`, PHP `mysql_field_type`,
-            // .NET `MySqlConnection`, sqlx) maps it to bit. Pre-
-            // 4.3 SPG classified TINYINT(1) as SmallInt, which
-            // gave the customer i16-shaped values where the app
-            // expected bool — a Tier-A silent type drift on
-            // mysqldump restores. Now: `TINYINT(1)` → Bool;
-            // `TINYINT` (no width) and `TINYINT(N)` for N ≠ 1
-            // stay SmallInt (the legacy width-agnostic path).
+            // `TINYINT(1)` is MySQL's BOOLEAN, which drivers map to a bit
             "tinyint" => {
                 let width = self.peek_optional_paren_size_value();
                 self.consume_optional_paren_size();
                 if width == Some(1) {
-                    ColumnTypeName::Bool
+                    self.mysql_boolean(&mut mysql_int_width)
                 } else {
                     // v7.39 (round 386, epic P1) — TINYINT is i8; record the
                     // lost width so the write path can enforce -128..127.
@@ -15082,7 +15074,7 @@ impl Parser {
                 ColumnTypeName::Reg(reg_type_names::reg_type_name(&ty_ident))
             }
             "xid8" => ColumnTypeName::Xid8,
-            "bool" | "boolean" => ColumnTypeName::Bool,
+            "bool" | "boolean" => self.mysql_boolean(&mut mysql_int_width),
             // v7.39 (round 620) — an unbounded `varchar` is the unbounded
             // `character varying` below; it demanded a length
             "varchar" => {
@@ -15728,6 +15720,15 @@ impl Parser {
         }
         self.advance();
         Ok((precision, scale))
+    }
+
+    /// A BOOLEAN column: in MySQL a TINYINT, which holds any number one does.
+    fn mysql_boolean(&self, width: &mut Option<MysqlIntWidth>) -> ColumnTypeName {
+        if !self.mysql_dialect {
+            return ColumnTypeName::Bool;
+        }
+        *width = Some(MysqlIntWidth::Boolean);
+        ColumnTypeName::SmallInt
     }
 
     /// Parse `(N)` where `N` is a positive integer literal — used by the
@@ -23012,39 +23013,8 @@ impl Parser {
             {
                 let save = self.pos;
                 let inner = self.parse_expr(0)?;
-                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("using")) {
-                    self.advance();
-                    let cs = match self.peek().clone() {
-                        Token::Ident(n) | Token::QuotedIdent(n) => {
-                            self.advance();
-                            n
-                        }
-                        other => {
-                            return Err(self.err(alloc::format!(
-                                "expected a charset after USING, got {other:?}"
-                            )));
-                        }
-                    };
-                    let lc = cs.to_ascii_lowercase();
-                    if lc != "binary" && crate::charset::charset_default_collation(&lc).is_none() {
-                        return Err(self.err(alloc::format!("unknown character set: '{cs}'")));
-                    }
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(alloc::format!(
-                            "expected ')' after CONVERT … USING, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    let target = if lc == "binary" {
-                        CastTarget::Named("binary".to_string())
-                    } else {
-                        CastTarget::Text
-                    };
-                    return self.finish_postfix_casts(Expr::Cast {
-                        expr: alloc::boxed::Box::new(inner),
-                        target,
-                    });
+                if let Some(read) = self.parse_using_charset(&inner)? {
+                    return Ok(read);
                 }
                 if matches!(self.peek(), Token::Comma) {
                     self.advance();
@@ -23062,6 +23032,12 @@ impl Parser {
                     }
                 }
                 self.pos = save;
+            }
+            if self.mysql_dialect
+                && first.eq_ignore_ascii_case("char")
+                && let Some(read) = self.parse_char_using()?
+            {
+                return Ok(read);
             }
             if let Some(call) = self.parse_sql_syntax_head(&first, &mut args)? {
                 return Ok(call);

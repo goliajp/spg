@@ -206,13 +206,12 @@ pub(crate) struct CompiledExpr {
 
 /// v7.39 (round 486) — the shape of a compiled predicate, decided at compile time.
 ///
-/// Round 482 added a `<column> <cmp> <literal>` fast path and this round
-/// added `<column> [NOT] IN (<literals>)`. Both were slice pattern-matches
-/// run PER ROW, so a program that is neither paid for every probe in the
-/// list: adding the second one cost `like_filter` — a shape with no `IN`
-/// anywhere in it — 4.5 %, measured against the previous commit on the same
-/// machine minutes apart. A program's shape does not change between its
-/// rows, so it is settled once and the row loop reads one discriminant.
+/// Round 482 added a `<column> <cmp> <literal>` fast path and this round added `<column> [NOT] IN
+/// (<literals>)`. Both were slice pattern-matches run PER ROW, so a program that is neither paid
+/// for every probe in the list: adding the second one cost `like_filter` — a shape with no `IN`
+/// anywhere in it — 4.5 %, measured against the previous commit on the same machine minutes apart.
+/// A program's shape does not change between its rows, so it is settled once and the row loop reads
+/// one discriminant.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PredShape {
     Other,
@@ -385,8 +384,7 @@ impl CompiledExpr {
     /// it (three steps, a `Binary`), so it runs the general VM: a `Value`
     /// built from the cell, popped, and a `Value::Bool` built and popped
     /// again. Its profile put `drop_glue<Value>` at 20 % and the VM loop at
-    /// 27 %. The set lookup itself wants nothing but a reference to the
-    /// cell.
+    /// 27 %. The set lookup itself wants nothing but a reference to the cell.
     pub(crate) fn as_column_in_set(
         &self,
     ) -> Option<(usize, &crate::memoize::InListSet, bool, bool)> {
@@ -411,8 +409,7 @@ impl CompiledExpr {
     ///
     /// `like_filter` is the read panel's worst shape. Rounds 482 and 486
     /// covered its two siblings; this one still ran the general VM, which
-    /// pushes the cell as a `Value` and pops it again for a matcher that
-    /// only ever wanted a `&str`.
+    /// pushes the cell as a `Value` and pops it again for a matcher that only ever wanted a `&str`.
     pub(crate) fn as_column_like(&self) -> Option<(usize, &Step)> {
         let [
             Step::Column(pos),
@@ -438,8 +435,7 @@ impl CompiledExpr {
 /// Column-position resolution at compile time. Mirrors the happy
 /// layers of `resolve_column`; ANY case that would reach an error
 /// path, an ambiguity, or a miss returns None so the node falls
-/// back to the interpreter (identical runtime error / NULL
-/// semantics).
+/// back to the interpreter (identical runtime error / NULL semantics).
 ///
 /// v7.37.16 — pub(crate): the aggregate bind-once fast path
 /// (aggregate.rs `col_pos`) uses this as its resolver so bare-name
@@ -638,8 +634,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // v7.39 (round 407) — MySQL's logical `XOR` reads both sides as
             // truth values, which the VM's dialect-blind apply_binary (no
             // LogicalXor arm) cannot do. Route to the interpreter, whose
-            // eval_expr arm handles the connective (eval.rs
-            // `eval_mysql_connective`).
+            // eval_expr arm handles the connective (eval.rs `eval_mysql_connective`).
             if ctx.mysql_dialect && matches!(op, BinOp::LogicalXor) {
                 steps.push(Step::Subtree(e.clone()));
                 return;
@@ -668,8 +663,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // carry PG's analysis-time half (a non-boolean literal is refused
             // even when the short circuit would not reach it, and an unknown
             // string literal is resolved), which is decided there and is not
-            // worth a second implementation for how rare they are in a
-            // compiled predicate.
+            // worth a second implementation for how rare they are in a compiled predicate.
             if matches!(op, BinOp::And | BinOp::Or) {
                 if matches!(rhs.as_ref(), Expr::Literal(_)) {
                     steps.push(Step::Subtree(e.clone()));
@@ -680,8 +674,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 // BETWEEN 10 AND 20` is `g >= 10 AND g <= 20`, the commonest
                 // conjunctive predicate there is, and paying a nested program
                 // per row for it measured +42% to +60% on the panel — a real
-                // regression, reproduced, for a short circuit that can never
-                // change an answer.
+                // regression, reproduced, for a short circuit that can never change an answer.
                 if !can_raise_at_run_time(rhs) {
                     compile_into(lhs, ctx, steps);
                     compile_into(rhs, ctx, steps);
@@ -704,8 +697,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // v7.39 (enum order knife) — an enum-witnessed comparison must
             // order by catalog member order; the VM's value-level compare
             // cannot. Fall back to the tree evaluator for this subtree
-            // (compile-time check, zero cost when the catalog has no
-            // enum types).
+            // (compile-time check, zero cost when the catalog has no enum types).
             if cmp
                 && ctx.catalog.is_some_and(|cat| !cat.enum_types().is_empty())
                 && (crate::eval::expr_enum_labels(lhs, ctx.columns, ctx.catalog).is_some()
@@ -716,8 +708,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             }
             // v7.39 (round 693) — and the same move for a declared
             // collation, which is the shape F36 had left: `loc BETWEEN 'a'
-            // AND 'd'` returns a different ROW SET under en_US.utf8 than
-            // under byte order.
+            // AND 'd'` returns a different ROW SET under en_US.utf8 than under byte order.
             //
             // Compile-time, like its enum neighbour, and for the better of
             // the two reasons. `binop::compare` is the dominant cost of a
@@ -779,8 +770,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // PostgreSQL's locale collations are deterministic, so equal
             // strings are byte-identical and folding each side per row (26x
             // the byte path on `WHERE kind = 'click'`) changes nothing. A
-            // non-deterministic collation sets `fold_case` and takes the
-            // branch above.
+            // non-deterministic collation sets `fold_case` and takes the branch above.
             let orders = tc.order.is_some();
             let ordering_op = matches!(op, BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq);
             let needs_fold = tc.fold_case || tc.pads || (orders && ordering_op);
@@ -898,7 +888,8 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             }
         }
         Expr::FunctionCall { name, args, syntax }
-            if crate::catalog_named::interpreted(name, *syntax, args, ctx) =>
+            if crate::catalog_named::interpreted(name, *syntax, args, ctx)
+                || super::mysql_collated::is_one(name, ctx) =>
         {
             steps.push(Step::Subtree(e.clone()));
         }
@@ -1004,8 +995,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
         // step, so this is only about the shapes built OUT of literals.
         //
         // An error stays where it was: if the fold does not evaluate, the
-        // expression compiles as before and raises per row, in the
-        // interpreter's own wording.
+        // expression compiles as before and raises per row, in the interpreter's own wording.
         e if !matches!(e, Expr::Literal(_)) && constant_expr(e) => {
             match eval_expr(e, &Row::new(alloc::vec::Vec::new()), ctx) {
                 Ok(v) => steps.push(Step::Lit(v)),
@@ -1098,7 +1088,13 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // and those between timestamptz and a zone-free type, which read
             // the session zone, run in the interpreter; the varchar/char
             // family is catalog-free and stays compiled
-            if zone_dependent_cast(expr, target, ctx.columns) {
+            // and MySQL's cast to JSON, which `eval/mysql_json_cast.rs` reads
+            let json = ctx.mysql_dialect
+                && matches!(
+                    target,
+                    spg_sql::ast::CastTarget::Json | spg_sql::ast::CastTarget::Jsonb
+                );
+            if json || zone_dependent_cast(expr, target, ctx.columns) {
                 steps.push(Step::Subtree(e.clone()));
                 return;
             }
@@ -1618,7 +1614,10 @@ pub(crate) fn compile_expr(e: &Expr, ctx: &EvalContext<'_>) -> CompiledExpr {
         PredShape::ColumnLike
     } else if c.as_cmp_pair().is_some() {
         PredShape::CmpPair
-    } else if c.is_int_arith_pred() {
+    } else if c.is_int_arith_pred()
+        // MySQL's `/` is no integer
+        && !(ctx.mysql_dialect && c.steps.iter().any(|s| matches!(s, Step::Binary(BinOp::Div))))
+    {
         PredShape::IntArith
     } else {
         PredShape::Other
@@ -2181,10 +2180,10 @@ where
                     stack.push(super::functions::apply_function(fname, &[l, r], ctx)?);
                     continue;
                 }
-                // MySQL's integer `+ - *` widen to BIGINT (`apply_binary_in`)
-                let mysql_wide =
-                    ctx.mysql_dialect && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
-                if n >= 2 && !mysql_wide {
+                // MySQL's integer `+ - *` widen to BIGINT, its `/` is a
+                // DECIMAL and NULL over 0 (`apply_binary_in`)
+                let mysql_own = ctx.mysql_dialect && is_int_arithmetic(*op);
+                if n >= 2 && !mysql_own {
                     if let Some(result) =
                         super::apply_binary_by_ref(*op, &stack[n - 2], &stack[n - 1])?
                     {

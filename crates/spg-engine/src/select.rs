@@ -3042,7 +3042,10 @@ impl Engine {
                 // MySQL reads a number, a date or a boolean beside a string as a string
                 let col = &mut columns[i];
                 if mysql && crate::mysql_union::to_text(col, &mut rows, &mut peer_rows, i, ht, pt) {
-                    head_unknown[i] = false;
+                    // a star's columns have no literal to ask about
+                    if let Some(u) = head_unknown.get_mut(i) {
+                        *u = false;
+                    }
                     continue;
                 }
                 match (hu, pu) {
@@ -5156,8 +5159,7 @@ impl Engine {
             // sorted by BYTES while the same rows from a table sorted
             // by the database's collation: on `en_US.UTF-8`,
             // `SELECT x FROM (VALUES ('tj'),('t_pkey')) v(x) ORDER BY x`
-            // answered `t_pkey tj` where PostgreSQL 18.6 answers
-            // `tj t_pkey`.
+            // answered `t_pkey tj` where PostgreSQL 18.6 answers `tj t_pkey`.
             let order_colls = crate::orderby::order_by_collations(&stmt.order_by, &scan_ctx)?;
             indexed.sort_by(|a, b| {
                 for (idx, (ka, kb)) in a.1.iter().zip(b.1.iter()).enumerate() {
@@ -5303,8 +5305,7 @@ impl Engine {
         let scan_ctx = self.ev_ctx(&schema_cols, Some(alias));
         // a correlated subquery reads these rows: evaluate through the correlated path
         let corr_memo = core::cell::RefCell::new(memoize::MemoizeCache::default());
-        // WHERE.
-        // without grouping or a set-returning item the WHERE runs row by row
+        // WHERE. without grouping or a set-returning item the WHERE runs row by row
         // with the projection, as PG interleaves them
         let fused = fuses_where(self, stmt);
         let mut filtered: alloc::vec::Vec<Row<'static>> = match &stmt.where_ {
@@ -5368,8 +5369,7 @@ impl Engine {
         // v7.39 (round 621) — a target-list SRF expands here too. This tail
         // serves VALUES, a derived table and `ROWS FROM (…)`, and knew nothing
         // about them: `SELECT unnest(ARRAY[1,2]), x FROM (VALUES (3),(4)) v(x)`
-        // answered `function unnest(integer[]) does not exist` for a query PG
-        // answers.
+        // answered `function unnest(integer[]) does not exist` for a query PG answers.
         let srf_idxs = self.srf_target_idxs(&projection);
         let mut src_of_row: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
         let mut projected_rows: alloc::vec::Vec<Row<'static>>;
@@ -5391,8 +5391,7 @@ impl Engine {
             // `ORDER BY <enum col>` silently sorts by the label's TEXT.
             .map(|p| p.to_column_schema())
             .collect();
-        // ORDER BY over the source rows (same shape as the other
-        // synthetic-table executors).
+        // ORDER BY over the source rows (same shape as the other synthetic-table executors).
         // v7.39 (read01 round 80) — a positional key (`ORDER BY 1`) means the Nth
         // OUTPUT column. Evaluated as an expression, as it was here, the literal
         // `1` is just the constant 1: the same sort key for every row, so the
@@ -5446,8 +5445,7 @@ impl Engine {
             // sorted by BYTES while the same rows from a table sorted
             // by the database's collation: on `en_US.UTF-8`,
             // `SELECT x FROM (VALUES ('tj'),('t_pkey')) v(x) ORDER BY x`
-            // answered `t_pkey tj` where PostgreSQL 18.6 answers
-            // `tj t_pkey`.
+            // answered `t_pkey tj` where PostgreSQL 18.6 answers `tj t_pkey`.
             let order_colls = crate::orderby::order_by_collations(&stmt.order_by, &scan_ctx)?;
             indexed.sort_by(|a, b| {
                 for (idx, (ka, kb)) in a.1.iter().zip(b.1.iter()).enumerate() {
@@ -6254,6 +6252,7 @@ impl Engine {
                 let n_shards = (n / crate::PARALLEL_MIN_ROWS).clamp(2, 8);
                 let chunk = n.div_ceil(n_shards);
                 type ShardOut = Result<alloc::vec::Vec<usize>, EngineError>;
+                let mysql = self.sess().speaks_mysql;
                 let cw = &compiled_where;
                 let snap_ref = &scan_snapshot;
                 let results = crate::session_scope::run_shards(r, n_shards, &|s| {
@@ -6267,7 +6266,8 @@ impl Engine {
                     // session state the engine-built ctx would add
                     // (TABLESAMPLE's __tsm_fract is not whitelisted, so
                     // sampled scans never take this branch).
-                    let shard_ctx = EvalContext::new(schema_cols, Some(alias));
+                    let mut shard_ctx = EvalContext::new(schema_cols, Some(alias));
+                    shard_ctx.mysql_dialect = mysql;
                     let mut stack: Vec<Value<'static>> = Vec::new();
                     let out: ShardOut = (|| {
                         for i in lo..hi {

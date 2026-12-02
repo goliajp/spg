@@ -36,31 +36,32 @@ mod connective;
 /// WHERE and JOIN ON only: that is where a folded constant changes what
 /// the executor DOES (an index seek instead of a scan) rather than only
 /// what it costs, and a narrow pass is one whose effects can be stated.
-pub(crate) fn fold_statement(stmt: &mut Statement) {
+/// A `mysql` session's constants are MySQL's: `3 / 2` is 1.5000.
+pub(crate) fn fold_statement(stmt: &mut Statement, mysql: bool) {
     match stmt {
-        Statement::Select(s) => fold_select(s),
+        Statement::Select(s) => fold_select(s, mysql),
         Statement::Update(u) => {
             if let Some(w) = u.where_.as_mut() {
-                fold_where(w);
+                fold_where(w, mysql);
             }
         }
         Statement::Delete(d) => {
             if let Some(w) = d.where_.as_mut() {
-                fold_where(w);
+                fold_where(w, mysql);
             }
         }
         // EXPLAIN wraps the statement it explains. Folding through it
         // is not cosmetic: the plan a reader is shown has to be the plan
         // that runs, and without this arm `EXPLAIN` printed `Seq Scan`
         // for a query that seeks.
-        Statement::Explain(x) => fold_statement(&mut x.inner),
+        Statement::Explain(x) => fold_statement(&mut x.inner, mysql),
         _ => {}
     }
 }
 
-fn fold_select(s: &mut SelectStatement) {
+fn fold_select(s: &mut SelectStatement, mysql: bool) {
     if let Some(w) = s.where_.as_mut() {
-        fold_where(w);
+        fold_where(w, mysql);
     }
     // a select item a constant decides, under the name it had (an unnamed
     // AND or OR is `?column?`)
@@ -75,7 +76,7 @@ fn fold_select(s: &mut SelectStatement) {
             )
         {
             let mut folded = expr.clone();
-            fold_expr(&mut folded);
+            fold_expr(&mut folded, mysql);
             if let Expr::Literal(Literal::Bool(_)) = folded {
                 *expr = folded;
                 alias.get_or_insert_with(|| alloc::string::String::from("?column?"));
@@ -85,7 +86,7 @@ fn fold_select(s: &mut SelectStatement) {
     if let Some(from) = s.from.as_mut() {
         for j in &mut from.joins {
             if let Some(on) = j.on.as_mut() {
-                fold_expr(on);
+                fold_expr(on, mysql);
             }
         }
     }
@@ -94,8 +95,8 @@ fn fold_select(s: &mut SelectStatement) {
 /// A WHERE clause folded, and false whole when a conjunct is a constant
 /// false or NULL: PostgreSQL then reads no row and evaluates nothing else,
 /// so `WHERE a / b > 0 AND false` does not divide by zero.
-fn fold_where(w: &mut Expr) {
-    fold_expr(w);
+fn fold_where(w: &mut Expr, mysql: bool) {
+    fold_expr(w, mysql);
     let mut conjuncts = alloc::vec![&*w];
     let (mut never, mut others_absorbable) = (false, true);
     while let Some(c) = conjuncts.pop() {
@@ -118,17 +119,17 @@ fn fold_where(w: &mut Expr) {
 ///
 /// Top-down: a node that folds whole is replaced and not descended into,
 /// so `(1 + 2)::text` becomes one literal rather than a cast over one.
-fn fold_expr(e: &mut Expr) {
+fn fold_expr(e: &mut Expr, mysql: bool) {
     if is_foldable(e) && !matches!(e, Expr::Literal(_)) {
-        if let Some(folded) = evaluate(e) {
+        if let Some(folded) = evaluate(e, mysql) {
             *e = folded;
         }
         return;
     }
     for child in children_mut(e) {
-        fold_expr(child);
+        fold_expr(child, mysql);
     }
-    if let Some(simpler) = connective::simplify(e) {
+    if let Some(simpler) = connective::simplify(e, mysql) {
         *e = simpler;
     }
 }
@@ -137,9 +138,10 @@ fn fold_expr(e: &mut Expr) {
 ///
 /// `None` leaves the node alone, so an expression that errors keeps
 /// erroring from wherever it did before this pass existed.
-pub(super) fn evaluate(e: &Expr) -> Option<Expr> {
+pub(super) fn evaluate(e: &Expr, mysql: bool) -> Option<Expr> {
     let cols = [];
-    let ctx = EvalContext::new(&cols, None);
+    let mut ctx = EvalContext::new(&cols, None);
+    ctx.mysql_dialect = mysql;
     let row = Row::new(alloc::vec::Vec::new());
     let v = eval::eval_expr(e, &row, &ctx).ok()?;
     // a NULL literal carries no type: `NULL::int` stays the cast it is, so

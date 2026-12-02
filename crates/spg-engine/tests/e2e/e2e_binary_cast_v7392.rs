@@ -60,7 +60,7 @@ fn a_cast_to_binary_keeps_the_bytes() {
         ("SELECT LENGTH(CAST(0x4142 AS BINARY))", "2"),
         // `(n)` truncates to n BYTES.
         ("SELECT HEX(CAST(0x4142 AS BINARY(1)))", "41"),
-        ("SELECT CAST('abc' AS BINARY(2))", "ab"),
+        ("SELECT HEX(CAST('abc' AS BINARY(2)))", "6162"),
         ("SELECT CAST(0x41 AS BINARY)='A'", "true"),
         ("SELECT CAST(0x41 AS BINARY)='a'", "false"),
     ] {

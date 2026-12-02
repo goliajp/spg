@@ -1231,10 +1231,7 @@ pub(crate) fn run(
         items_compiled,
     }) = deferred_project
     {
-        let mut synth_ctx = EvalContext::new(&synth_schema, None);
-        if let Some(cat) = catalog {
-            synth_ctx = synth_ctx.with_catalog(cat);
-        }
+        let synth_ctx = with_catalog(EvalContext::new(&synth_schema, None), catalog, engine);
         let mut stack: Vec<Value<'static>> = Vec::new();
         for (idx, srow) in kept_synth.iter().enumerate() {
             let mut values: Vec<Value<'static>> = Vec::with_capacity(columns.len());
@@ -1902,6 +1899,7 @@ fn render_string_agg_item(v: &Value<'_>) -> Option<Value<'static>> {
         Value::Int(n) => Some(Value::text(n.to_string())),
         Value::BigInt(n) => Some(Value::text(n.to_string())),
         Value::SmallInt(n) => Some(Value::text(n.to_string())),
+        Value::Year(_) => Some(Value::text(crate::eval::value_to_text(v))),
         Value::Float(f) => Some(Value::text(f.to_string())),
         Value::Bool(b) => Some(Value::text(if *b { "1" } else { "0" })),
         // v7.39.2 — PG18 answers `string_agg(bytea, ',')` with a BYTEA

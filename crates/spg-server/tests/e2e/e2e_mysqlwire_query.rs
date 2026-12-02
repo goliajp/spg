@@ -80,9 +80,8 @@ pub(crate) fn auth_open_mode(addr: &str) -> TcpStream {
     s
 }
 
-/// v7.39.2 — a handshake that NAMES a database, which is the door the
-/// name arrives through for an ordinary client and which
-/// `build_handshake_response` could not open: it never set
+/// v7.39.2 — a handshake that NAMES a database, which is the door the name arrives through for an
+/// ordinary client and which `build_handshake_response` could not open: it never set
 /// CLIENT_CONNECT_WITH_DB (0x0008), so every test connected with none.
 fn build_handshake_response_with_db(username: &str, db: &str) -> Vec<u8> {
     let caps: u32 = 0x0000_0200 | 0x0000_8000 | 0x0008_0000 | 0x0000_0008;
@@ -158,18 +157,15 @@ pub(crate) fn read_lenenc_string(buf: &[u8], pos: usize) -> (Vec<u8>, usize) {
     (s, consumed + n as usize)
 }
 
-/// v7.39 (round 504) — consume the marker that closes a result set's column
-/// definitions.
+/// v7.39 (round 504) — consume the marker that closes a result set's column definitions.
 ///
-/// This harness does not take CLIENT_DEPRECATE_EOF (see
-/// `build_handshake_response`), and neither does MariaDB's own client
-/// library, so the server must send one. Measured off MariaDB 11 answering
-/// `SELECT 1` on such a connection: `fe 00 00 02 00`.
+/// This harness does not take CLIENT_DEPRECATE_EOF (see `build_handshake_response`), and neither
+/// does MariaDB's own client library, so the server must send one. Measured off MariaDB 11
+/// answering `SELECT 1` on such a connection: `fe 00 00 02 00`.
 ///
-/// Before round 504 SPG left it out for every client, because it framed
-/// result sets against the capabilities it ADVERTISED rather than the ones
-/// the client took — and these tests asserted that, so the suite was green
-/// while a real `mariadb` CLI could not read `SELECT 1` at all.
+/// Before round 504 SPG left it out for every client, because it framed result sets against the
+/// capabilities it ADVERTISED rather than the ones the client took — and these tests asserted that,
+/// so the suite was green while a real `mariadb` CLI could not read `SELECT 1` at all.
 pub(crate) fn read_columns_eof(s: &mut TcpStream) {
     let (_seq, pkt) = read_packet(s);
     assert_eq!(pkt[0], 0xfe, "EOF closes the column definitions");
@@ -349,8 +345,7 @@ fn parse_error_returns_err_packet() {
 fn com_quit_closes_connection_cleanly() {
     let (_guard, addr) = spawn();
     let mut s = auth_open_mode(&addr);
-    // COM_QUIT (0x01) — server closes the connection without
-    // replying.
+    // COM_QUIT (0x01) — server closes the connection without replying.
     write_packet(&mut s, 0, &[0x01]);
     // Reading should return EOF (0 bytes).
     let mut buf = [0u8; 4];
@@ -712,7 +707,12 @@ fn auth_open_mode_with_id(addr: &str) -> (TcpStream, u32) {
 pub(crate) fn query_rows(s: &mut TcpStream, sql: &str) -> Vec<Vec<Option<String>>> {
     send_query(s, sql);
     let (_seq, cc) = read_packet(s);
-    let (col_count, _) = read_lenenc(&cc, 0);
+    read_rows(s, &cc)
+}
+
+/// The rows of a result set whose first packet, `cc`, has been read.
+pub(crate) fn read_rows(s: &mut TcpStream, cc: &[u8]) -> Vec<Vec<Option<String>>> {
+    let (col_count, _) = read_lenenc(cc, 0);
     for _ in 0..col_count {
         let _ = read_packet(s);
     }
@@ -846,7 +846,7 @@ fn a_closed_connection_drops_out_of_the_processlist() {
 }
 
 /// Read an ERR packet: `0xff`, errno (2, LE), `#`, 5-byte SQLSTATE, message.
-fn err_parts(pkt: &[u8]) -> (u16, String, String) {
+pub(crate) fn err_parts(pkt: &[u8]) -> (u16, String, String) {
     assert_eq!(pkt[0], 0xff, "expected an ERR packet, got {:#x}", pkt[0]);
     let errno = u16::from_le_bytes([pkt[1], pkt[2]]);
     assert_eq!(pkt[3], b'#', "SQLSTATE marker");

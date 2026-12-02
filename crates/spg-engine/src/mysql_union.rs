@@ -22,7 +22,7 @@ fn string(ty: DataType) -> bool {
 }
 
 /// Column `i` of both branches as text when one is a string and the other
-/// is not; whether it was.
+/// is not, or as bytes when that is a binary string; whether it was.
 pub(crate) fn to_text(
     col: &mut ColumnSchema,
     rows: &mut [Row<'static>],
@@ -31,22 +31,31 @@ pub(crate) fn to_text(
     head: DataType,
     other: DataType,
 ) -> bool {
-    if string(head) == string(other) {
+    let binary = head == DataType::Bytes || other == DataType::Bytes;
+    if string(head) == string(other) && (!binary || head == other) {
         return false;
     }
     for row in rows.iter_mut().chain(peer.iter_mut()) {
         if let Some(v) = row.values.get_mut(i)
-            && !v.is_null()
+            && !matches!(v, Value::Null | Value::Bytes(_))
         {
             // MySQL's TRUE is the number 1
             let text = match &*v {
                 Value::Bool(b) => alloc::string::String::from(if *b { "1" } else { "0" }),
                 other => crate::eval::value_to_text(other),
             };
-            *v = Value::text(text);
+            *v = if binary {
+                Value::bytes(text.into_bytes())
+            } else {
+                Value::text(text)
+            };
         }
     }
-    col.ty = DataType::Text;
+    col.ty = if binary {
+        DataType::Bytes
+    } else {
+        DataType::Text
+    };
     true
 }
 

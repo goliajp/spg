@@ -1,0 +1,55 @@
+> ~ drop table if exists be
+> create table be (x int, s varchar(5), f double)
+> insert into be values (1,'a',1.5),(2,'b',0),(null,null,null)
+> select sum(x=1), avg(x=1), count(x=1), max(x=1), min(x>5) from be
+1 | 0.5000 | 2 | 1 | 0
+> select (x=1)+1, -(x=1), (x=1)*2.5, (x=1)/2, (x=1) div 1, (x=1)%2, (x=1)+(x=2) from be
+2 | -1 | 2.5 | 0.5000 | 1 | 1 | 1
+1 | 0 | 0.0 | 0.0000 | 0 | 0 | 1
+NULL | NULL | NULL | NULL | NULL | NULL | NULL
+> select true+1, true=1, false=0, true='1', -true, true in (1), sum(true), true&1, ~true, true|2, true<<1 from be
+2 | 1 | 1 | 1 | -1 | 1 | 3 | 1 | 18446744073709551614 | 3 | 2
+> select coalesce(x=1,5), ifnull(x=1,0.5), if(x=1,x=1,7), case when x=1 then x=1 else 9 end, nullif(x=1,1), greatest(x=1,3), least(x=1,0) from be
+1 | 1.0 | 1 | 1 | NULL | 3 | 0
+0 | 0.0 | 7 | 9 | 0 | 3 | 0
+5 | 0.5 | 7 | 9 | NULL | NULL | NULL
+> select concat(x=1,'z'), length(x=1), abs(x=1), round(x=1), sign(x=1), mod(x=1,2), power(x=1,2), hex(x=1), bin(x=1) from be
+1z | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1
+0z | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0
+NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+> select x from be where (x=1)=1
+1
+> select x from be where (s='a')=x
+1
+> select x from be order by x=2 desc, x
+2
+1
+NULL
+> select (x=1), count(*) from be group by (x=1) order by 1
+NULL | 1
+0 | 1
+1 | 1
+> select sum(s is null), sum(s like 'a%'), sum(x in (1,2)), sum(x between 1 and 2), sum(not x), sum(x and 1), sum(exists(select 1)) from be
+1 | 1 | 2 | 2 | 0 | 2 | 3
+> select x from be where x = true
+1
+> select x from be where f = false
+2
+> select x=true, f=true, f<>false from be
+1 | 0 | 1
+0 | 0 | 0
+NULL | NULL | NULL
+> select sum(x=1)/count(*), round(100*sum(x=1)/count(*),2), sum(case when x=1 then 1 else 0 end), sum(if(x=1,1,0)), bit_or(x=1), std(x=1) from be
+0.3333 | 33.33 | 1 | 1 | 1 | 0.5
+> select cast(x as json) from be
+1
+2
+NULL
+> select cast(1 as json), cast(1.5 as json), cast('[1]' as json), cast(null as json)
+1 | 1.5 | [1] | NULL
+> select cast(1.5e0 as json)
+1.5
+> select cast(true as json)
+true
+> select json_type(cast(true as json)), json_type(cast(x=1 as json)), json_type(cast(1 as json)) from be limit 1
+BOOLEAN | BOOLEAN | INTEGER

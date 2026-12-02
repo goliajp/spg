@@ -517,6 +517,7 @@ mod e2e_mysql_variable_surfaces_v7411;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_admin;
+mod e2e_mysqlwire_answers_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -532,6 +533,7 @@ mod e2e_mysqlwire_binary_int_920;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_binary_rows;
+mod e2e_mysqlwire_binary_strings_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -586,6 +588,7 @@ mod e2e_mysqlwire_sleep_920;
 mod e2e_mysqlwire_ssl;
 mod e2e_mysqlwire_stmt;
 mod e2e_mysqlwire_string_casts_920;
+mod e2e_mysqlwire_string_reads_920;
 mod e2e_mysqlwire_sum_type_920;
 mod e2e_mysqlwire_text_aggregates_920;
 mod e2e_mysqlwire_text_math_920;

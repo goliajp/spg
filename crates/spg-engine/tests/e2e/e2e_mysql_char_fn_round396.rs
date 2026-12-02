@@ -26,6 +26,7 @@ fn text(e: &mut Engine, sql: &str) -> String {
     match e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}")) {
         QueryResult::Rows { rows, .. } => match &rows[0].values[0] {
             Value::Text(s) => s.to_string(),
+            Value::Bytes(b) => String::from_utf8(b.to_vec()).unwrap(),
             other => panic!("`{sql}` not text: {other:?}"),
         },
         other => panic!("`{sql}`: {other:?}"),

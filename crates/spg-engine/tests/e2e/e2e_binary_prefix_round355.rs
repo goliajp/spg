@@ -1,9 +1,8 @@
 //! read01 round 355 (MySQL differential, M13) — the BINARY coercion.
 //!
 //! `BINARY 'a'` did not parse and `CAST(x AS BINARY)` was an unsupported
-//! target. It is a COLLATION coercion, not a type change: MariaDB 11
-//! renders `BINARY 'abc'` as `abc` and `HEX()` of it as `616263`, so the
-//! value passes through unchanged. What it buys is byte-wise comparison
+//! target. It makes a binary string of the value's bytes (MySQL 9.7 sends
+//! `BINARY 'abc'` as a VARBINARY). What it buys is byte-wise comparison
 //! and LIKE — `'a' = 'A'` is 1 under MariaDB's default collation and
 //! `BINARY 'a' = 'A'` is 0 — and `BINARY(n)` truncates to n bytes.
 //!
@@ -34,11 +33,11 @@ fn one(e: &mut Engine, sql: &str) -> Value<'static> {
     }
 }
 
-/// The value passes through — it is a collation, not a conversion.
+/// The value's bytes, as a binary string.
 #[test]
 fn binary_keeps_the_value() {
     let mut e = mysql();
-    assert_eq!(one(&mut e, "SELECT BINARY 'abc'"), Value::text("abc"));
+    assert_eq!(one(&mut e, "SELECT BINARY 'abc'"), Value::bytes(*b"abc"));
     assert_eq!(
         one(&mut e, "SELECT HEX(BINARY 'abc')"),
         Value::text("616263")
@@ -51,20 +50,20 @@ fn binary_keeps_the_value() {
 #[test]
 fn it_binds_like_a_unary_operator() {
     let mut e = mysql();
-    assert_eq!(one(&mut e, "SELECT BINARY 1 + 1"), Value::BigInt(2));
+    assert_eq!(one(&mut e, "SELECT BINARY 1 + 1"), Value::Float(2.0));
 }
 
-/// `BINARY(n)` truncates to n bytes.
+/// `BINARY(n)` is n bytes, cut or filled with zeros.
 #[test]
 fn a_length_truncates() {
     let mut e = mysql();
     assert_eq!(
         one(&mut e, "SELECT CAST('abc' AS BINARY(2))"),
-        Value::text("ab")
+        Value::bytes(*b"ab")
     );
     assert_eq!(
         one(&mut e, "SELECT CAST('abc' AS BINARY(9))"),
-        Value::text("abc")
+        Value::bytes(*b"abc\0\0\0\0\0\0")
     );
 }
 

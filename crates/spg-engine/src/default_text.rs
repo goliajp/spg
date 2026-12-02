@@ -69,8 +69,7 @@ pub(crate) fn deparse_default(expr: &Expr, col_ty: DataType) -> Option<String> {
 /// A string constant of type `ty` as PostgreSQL prints the value it was
 /// converted to, before any length or scale of the column applies: a
 /// non-negative integer, a number with a decimal point and a boolean
-/// bare, anything else quoted and typed. Text the type refuses stays as
-/// written.
+/// bare, anything else quoted and typed. Text the type refuses stays as written.
 pub(super) fn constant(s: &str, ty: DataType) -> String {
     let shown = shown(s, ty);
     let digits = !shown.is_empty() && shown.bytes().all(|b| b.is_ascii_digit() || b == b'.');
@@ -144,13 +143,11 @@ fn sized_type(target: &CastTarget, ty: DataType) -> Option<String> {
 }
 
 /// A cast in a default: a string constant folds into the type cast to,
-/// with a length or precision applied after it; anything else converts at
-/// run time, `(5)::bigint`.
+/// with a length or precision applied after it; anything else converts at run time, `(5)::bigint`.
 fn cast(e: &Expr, inner: &Expr, target: &CastTarget) -> String {
     let Some(ty) = crate::describe::describe_expr_type(e, &[]) else {
         return match inner {
-            // a written `public` is shown bare, as the default search path
-            // finds it
+            // a written `public` is shown bare, as the default search path finds it
             Expr::Literal(Literal::String(s)) => match target {
                 CastTarget::Named(n) if spg_sql::namespace::schema_of(n) == "public" => {
                     alloc::format!("{}::{}", quoted(s), spg_sql::namespace::bare_of(n))

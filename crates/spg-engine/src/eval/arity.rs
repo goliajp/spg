@@ -1,13 +1,11 @@
 // CODEGEN: cargo test -p spg-engine --lib -- --ignored print_arity_table print_known_names_table
 //! v7.39.2 — the argument counts each built-in REFUSES, as data.
 //!
-//! v7.39.3 — regenerated with a name scraper that reads one-line arms too.
-//! A name outside this table is never refused before the scan, so a bare
-//! literal reaches row time as `text` (`host(text, text)` where PG says
-//! `host(unknown, unknown)`). The rule for each count is what the probe
-//! is evidence of: a count any filling runs is accepted, a count no
-//! filling runs and some filling calls `WrongArity` is refused, anything
-//! else says nothing.
+//! v7.39.3 — regenerated with a name scraper that reads one-line arms too. A name outside this
+//! table is never refused before the scan, so a bare literal reaches row time as `text`
+//! (`host(text, text)` where PG says `host(unknown, unknown)`). The rule for each count is what the
+//! probe is evidence of: a count any filling runs is accepted, a count no filling runs and some
+//! filling calls `WrongArity` is refused, anything else says nothing.
 //!
 //! The wrong-arity check lives inside the row-time dispatch, so a query
 //! over an EMPTY table never reaches it: `SELECT lower(t, n) FROM t`
@@ -1245,7 +1243,7 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("acos", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("acosd", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("acosh", &[0, 2, 3, 4, 5, 6, 7, 8]),
-    ("adddate", &[0]),
+    ("adddate", &[0, 1, 4, 5, 6, 7, 8]),
     ("addtime", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("age", &[0, 3, 4, 5, 6, 7, 8]),
     ("akeys", &[0, 2, 3, 4, 5, 6, 7, 8]),
@@ -1322,22 +1320,22 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("crypt", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("current_setting", &[0, 3, 4, 5, 6, 7, 8]),
     ("currval", &[0, 2, 3, 4, 5, 6, 7, 8]),
-    ("date_add", &[0]),
+    ("date_add", &[0, 1, 4, 5, 6, 7, 8]),
     ("date_bin", &[0, 1, 2, 4, 5, 6, 7, 8]),
-    ("date_format", &[0]),
+    ("date_format", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("date_larger", &[0]),
     ("date_part", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("date_smaller", &[0]),
-    ("date_sub", &[0]),
+    ("date_sub", &[0, 1, 4, 5, 6, 7, 8]),
     ("date_subtract", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("date_trunc", &[0, 1, 4, 5, 6, 7, 8]),
-    ("datediff", &[0]),
+    ("datediff", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("daterange", &[0, 4, 5, 6, 7, 8]),
-    ("day", &[0]),
-    ("dayname", &[0]),
-    ("dayofmonth", &[0]),
-    ("dayofweek", &[0]),
-    ("dayofyear", &[0]),
+    ("day", &[0, 3, 4, 5, 6, 7, 8]),
+    ("dayname", &[0, 2, 3, 4, 5, 6, 7, 8]),
+    ("dayofmonth", &[0, 3, 4, 5, 6, 7, 8]),
+    ("dayofweek", &[0, 2, 3, 4, 5, 6, 7, 8]),
+    ("dayofyear", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("dearmor", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("decode", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("defined", &[0, 1, 3, 4, 5, 6, 7, 8]),
@@ -1513,7 +1511,7 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("justify_days", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("justify_hours", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("justify_interval", &[0, 2, 3, 4, 5, 6, 7, 8]),
-    ("last_day", &[0]),
+    ("last_day", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("lcase", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("lcm", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("least", &[0]),
@@ -1549,8 +1547,8 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("min_scale", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("minute", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("mod", &[0, 1, 3, 4, 5, 6, 7, 8]),
-    ("month", &[0]),
-    ("monthname", &[0]),
+    ("month", &[0, 3, 4, 5, 6, 7, 8]),
+    ("monthname", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("name_const", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("netmask", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("network", &[0, 2, 3, 4, 5, 6, 7, 8]),
@@ -1598,7 +1596,7 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("position", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("pow", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("power", &[0, 1, 3, 4, 5, 6, 7, 8]),
-    ("quarter", &[0]),
+    ("quarter", &[0, 3, 4, 5, 6, 7, 8]),
     ("querytree", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("quote", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("radians", &[0, 2, 3, 4, 5, 6, 7, 8]),
@@ -1684,7 +1682,7 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("string_to_array", &[0, 1, 4, 5, 6, 7, 8]),
     ("strip", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("strpos", &[0, 1, 3, 4, 5, 6, 7, 8]),
-    ("subdate", &[0]),
+    ("subdate", &[0, 1, 4, 5, 6, 7, 8]),
     ("substr", &[0, 1, 4, 5, 6, 7, 8]),
     ("substring", &[0, 1, 4, 5, 6, 7, 8]),
     ("substring_index", &[0, 1, 2, 4, 5, 6, 7, 8]),
@@ -1706,7 +1704,7 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("textne", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("tidlarger", &[0]),
     ("tidsmaller", &[0]),
-    ("time_format", &[0]),
+    ("time_format", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("time_larger", &[0]),
     ("time_smaller", &[0]),
     ("time_to_sec", &[0]),
@@ -1714,8 +1712,8 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("timeofday", &[1, 2, 3, 4, 5, 6, 7, 8]),
     ("timestamp_larger", &[0]),
     ("timestamp_smaller", &[0]),
-    ("timestampadd", &[0, 1, 2]),
-    ("timestampdiff", &[0, 1]),
+    ("timestampadd", &[0, 1, 2, 4, 5, 6, 7, 8]),
+    ("timestampdiff", &[0, 1, 2, 4, 5, 6, 7, 8]),
     ("timestamptz_larger", &[0]),
     ("timestamptz_smaller", &[0]),
     ("timetz_larger", &[0]),
@@ -1726,7 +1724,7 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("to_bin", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("to_char", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("to_date", &[0, 1, 3, 4, 5, 6, 7, 8]),
-    ("to_days", &[0]),
+    ("to_days", &[0, 3, 4, 5, 6, 7, 8]),
     ("to_hex", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("to_json", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("to_jsonb", &[0, 2, 3, 4, 5, 6, 7, 8]),
@@ -1773,9 +1771,9 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("vector_send", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("verify_heapam", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("websearch_to_tsquery", &[0, 3, 4, 5, 6, 7, 8]),
-    ("week", &[0]),
-    ("weekday", &[0]),
-    ("weekofyear", &[0]),
+    ("week", &[0, 3, 4, 5, 6, 7, 8]),
+    ("weekday", &[0, 3, 4, 5, 6, 7, 8]),
+    ("weekofyear", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("width_bucket", &[0, 1, 3, 5, 6, 7, 8]),
     ("word_similarity", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("word_similarity_commutator_op", &[0, 1, 3, 4, 5, 6, 7, 8]),
@@ -1795,6 +1793,6 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("xmltext", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("xpath", &[0]),
     ("xpath_exists", &[0]),
-    ("year", &[0]),
-    ("yearweek", &[0]),
+    ("year", &[0, 3, 4, 5, 6, 7, 8]),
+    ("yearweek", &[0, 3, 4, 5, 6, 7, 8]),
 ];

@@ -3,13 +3,13 @@
 //!
 //! MySQL aggregates a mixed int / string CASE or COALESCE to a common type
 //! (a string) rather than refusing it: `CASE WHEN 1 THEN 1 ELSE 'x' END` is
-//! '1', `CASE WHEN 0 THEN 1 ELSE 'x' END` is 'x', `COALESCE(1, 'x')` is 1.
+//! '1', `CASE WHEN 0 THEN 1 ELSE 'x' END` is 'x', `COALESCE(1, 'x')` is '1'.
 //! SPG required the untyped string literals to coerce to the resolved
 //! numeric type (PG's rule) and raised "invalid input syntax for type
 //! integer: 'x'", so those queries failed. A PostgreSQL session keeps the
 //! strict rule; a same-type CASE is unchanged.
 //!
-//! Every expectation is copied from a MariaDB 11 run.
+//! Every expectation is copied from a MySQL 9.7 run.
 
 use spg_engine::{Engine, QueryResult};
 use spg_storage::Value;
@@ -31,10 +31,10 @@ fn one(e: &mut Engine, sql: &str) -> Value<'static> {
 #[test]
 fn case_mixed_branches() {
     let mut e = mysql();
-    // WHEN 1 true -> THEN 1 (value 1, MariaDB renders '1')
+    // WHEN 1 true -> THEN 1, the string '1'
     assert_eq!(
         one(&mut e, "SELECT CASE WHEN 1 THEN 1 ELSE 'x' END"),
-        Value::Int(1)
+        Value::text("1")
     );
     // WHEN 0 false -> ELSE 'x'
     assert_eq!(
@@ -52,7 +52,7 @@ fn case_mixed_branches() {
 #[test]
 fn coalesce_mixed() {
     let mut e = mysql();
-    assert_eq!(one(&mut e, "SELECT COALESCE(1, 'x')"), Value::Int(1));
+    assert_eq!(one(&mut e, "SELECT COALESCE(1, 'x')"), Value::text("1"));
     assert_eq!(one(&mut e, "SELECT COALESCE(NULL, 'x')"), Value::text("x"));
 }
 

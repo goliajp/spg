@@ -1,0 +1,179 @@
+> create table f (t time, t2 time(2), d datetime, d1 datetime(1), ts timestamp(3) null)
+> insert into f values ('10:00:00.5','10:00:00.255','2020-01-01 23:59:59.5','2020-01-01 10:00:00.256789','2020-01-01 10:00:00.0004999')
+> insert into f(t,t2) values ('-10:00:00.5','-10:00:00.255'),(1.5,2.255),('838:59:59.9',0)
+! 1292 Incorrect time value: '838:59:59.9' for column 't' at row 3
+> insert into f(d) values (20200101101010.6),('2020-01-01')
+> select * from f
+10:00:01 | 10:00:00.26 | 2020-01-02 00:00:00 | 2020-01-01 10:00:00.3 | 2020-01-01 10:00:00.001
+NULL | NULL | 2020-01-01 10:10:11 | NULL | NULL
+NULL | NULL | 2020-01-01 00:00:00 | NULL | NULL
+> insert into f(d) values (cast('2020-01-01 10:00:00.7' as datetime(6)))
+> update f set d=cast('2020-01-01 10:00:00.2' as datetime(3))
+> select d from f
+2020-01-01 10:00:00
+2020-01-01 10:00:00
+2020-01-01 10:00:00
+2020-01-01 10:00:00
+> create table y (y year)
+> insert into y values (0)
+> insert into y values ('0'),('00'),('0000'),(1),(69),(70),(99),('70'),('99'),('7'),(2155),(1901),(1.5),('1.5'),(2020.4),(true)
+> insert into y values (100)
+! 1264 Out of range value for column 'y' at row 1
+> insert into y values (2156)
+! 1264 Out of range value for column 'y' at row 1
+> insert into y values ('abc')
+! 1366 Incorrect integer value: 'abc' for column 'y' at row 1
+> insert into y values ('12a')
+! 1265 Data truncated for column 'y' at row 1
+> insert into y values ('')
+! 1366 Incorrect integer value: '' for column 'y' at row 1
+> insert into y values (-1)
+! 1264 Out of range value for column 'y' at row 1
+> insert into y values ('2020-01-01')
+! 1265 Data truncated for column 'y' at row 1
+> insert into y values (date'2020-01-01')
+> insert into y values ('100')
+! 1264 Out of range value for column 'y' at row 1
+> insert into y values (null)
+> select * from y
+0000
+2000
+2000
+0000
+2001
+2069
+1970
+1999
+1970
+1999
+2007
+2155
+1901
+2002
+2002
+2020
+2001
+2020
+NULL
+> create table e (e enum('a','b','1'), s set('x','y','z'))
+> insert into e values (1,1)
+> insert into e values ('2',3)
+> insert into e values ('1','x,z')
+> insert into e values (2.6,7)
+> insert into e(e) values (0)
+! 1265 Data truncated for column 'e' at row 1
+> insert into e(e) values (4)
+! 1265 Data truncated for column 'e' at row 1
+> insert into e(e) values ('zz')
+! 1265 Data truncated for column 'e' at row 1
+> insert into e(e) values ('5')
+! 1265 Data truncated for column 'e' at row 1
+> insert into e(s) values (8)
+! 1265 Data truncated for column 's' at row 1
+> insert into e(s) values ('x,q')
+! 1265 Data truncated for column 's' at row 1
+> insert into e(s) values (0)
+> insert into e(s) values ('')
+> insert into e(e) values ('')
+! 1265 Data truncated for column 'e' at row 1
+> insert into e(s) values ('3')
+> insert into e(e) values ('B ')
+> insert into e(e) values (-1)
+! 1265 Data truncated for column 'e' at row 1
+> insert into e(e) values (true)
+> select e,e+0,s,s+0 from e
+a | 1 | x | 1
+b | 2 | x,y | 3
+1 | 3 | x,z | 5
+b | 2 | x,y,z | 7
+NULL | NULL |  | 0
+NULL | NULL |  | 0
+NULL | NULL | x,y | 3
+b | 2 | NULL | NULL
+a | 1 | NULL | NULL
+> update e set e=2
+> update e set e=s limit 1
+! 1265 Data truncated for column 'e' at row 1
+> update e set s=e+0
+> select * from e
+b | y
+b | y
+b | y
+b | y
+b | y
+b | y
+b | y
+b | y
+b | y
+> update e set e = 9
+! 1265 Data truncated for column 'e' at row 1
+> create table d (d date, dt datetime)
+> insert into d values (20200102, 20200102)
+> insert into d values ('20200102',20200102030405)
+> insert into d values (200102,200102030405)
+> insert into d values (1.0,null)
+! 1292 Incorrect date value: '1.0' for column 'd' at row 1
+> insert into d values (null,'2020-13-01')
+! 1292 Incorrect datetime value: '2020-13-01' for column 'dt' at row 1
+> insert into d values ('2020-02-30',null)
+! 1292 Incorrect date value: '2020-02-30' for column 'd' at row 1
+> insert into d values ('abc',null)
+! 1292 Incorrect date value: 'abc' for column 'd' at row 1
+> insert into d values ('',null)
+! 1292 Incorrect date value: '' for column 'd' at row 1
+> insert into d values (0,null)
+! 1292 Incorrect date value: '0' for column 'd' at row 1
+> insert into d values (null,0)
+! 1292 Incorrect datetime value: '0' for column 'dt' at row 1
+> ~ insert into d values ('2020-01-02 10:00:00',null)
+> insert into d values ('2020-01-02x',null)
+! 1292 Incorrect date value: '2020-01-02x' for column 'd' at row 1
+> insert into d values (null,'2020-01-02 10:00x')
+! 1292 Incorrect datetime value: '2020-01-02 10:00x' for column 'dt' at row 1
+> ~ insert into d values ('2020-1-2','2020/1/2 3:4:5')
+> insert into d values (101,101)
+> insert into d values (20200230,null)
+! 1292 Incorrect date value: '20200230' for column 'd' at row 1
+> select * from d
+2020-01-02 | 2020-01-02 00:00:00
+2020-01-02 | 2020-01-02 03:04:05
+2020-01-02 | 2020-01-02 03:04:05
+2020-01-02 | NULL
+2020-01-02 | 2020-01-02 03:04:05
+2000-01-01 | 2000-01-01 00:00:00
+> set sql_mode=''
+> insert into y values (100),('abc'),('12a'),(2156),(-1)
+! Warning 1264 Out of range value for column 'y' at row 1
+! Warning 1366 Incorrect integer value: 'abc' for column 'y' at row 2
+! Warning 1265 Data truncated for column 'y' at row 3
+! Warning 1264 Out of range value for column 'y' at row 4
+! Warning 1264 Out of range value for column 'y' at row 5
+> select * from y order by 1 limit 3
+NULL
+0000
+0000
+> insert into e(e) values ('zz'),(9),('5')
+! Warning 1265 Data truncated for column 'e' at row 1
+! Warning 1265 Data truncated for column 'e' at row 2
+! Warning 1265 Data truncated for column 'e' at row 3
+> insert into e(s) values ('x,q'),(8),(15)
+! Warning 1265 Data truncated for column 's' at row 1
+! Warning 1265 Data truncated for column 's' at row 2
+! Warning 1265 Data truncated for column 's' at row 3
+> select e,e+0,s from e
+b | 2 | y
+b | 2 | y
+b | 2 | y
+b | 2 | y
+b | 2 | y
+b | 2 | y
+b | 2 | y
+b | 2 | y
+b | 2 | y
+ | 0 | NULL
+ | 0 | NULL
+ | 0 | NULL
+NULL | NULL | x
+NULL | NULL | 
+NULL | NULL | x,y,z
+> insert into f(t) values ('10:00:00.5')

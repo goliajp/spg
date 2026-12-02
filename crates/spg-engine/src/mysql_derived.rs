@@ -150,6 +150,7 @@ pub(crate) fn computed_column(
             flags: no_default,
             int_width: None,
             decimal: None,
+            members: None,
         }));
     }
 }

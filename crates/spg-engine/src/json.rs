@@ -20,8 +20,7 @@
 //! arrays, strings (with `\"` / `\\` / `\/` / `\b` / `\f` / `\n`
 //! / `\r` / `\t` / `\uXXXX` escapes), numbers, true / false /
 //! null. The parser returns a tree we walk by key (object) or
-//! integer index (array); accesses that miss return `Value::Null`
-//! per PG semantics.
+//! integer index (array); accesses that miss return `Value::Null` per PG semantics.
 //!
 //! `path_get(doc, key, as_text)` is the public entry. When
 //! `as_text` is true (`->>` operator), JSON strings unwrap to
@@ -1908,6 +1907,7 @@ fn encode_value_into(v: &Value, out: &mut String) {
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
         Value::SmallInt(n) => out.push_str(&alloc::format!("{n}")),
+        Value::Year(n) => out.push_str(&alloc::format!("{n}")),
         Value::Int(n) => out.push_str(&alloc::format!("{n}")),
         Value::BigInt(n) => out.push_str(&alloc::format!("{n}")),
         // v7.39 (read01 json.c) — non-finite floats are not legal JSON

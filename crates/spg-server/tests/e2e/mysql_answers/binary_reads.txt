@@ -1,0 +1,183 @@
+> create table b (id int primary key, w varbinary(30), z blob, c varchar(30), t time, d date, y year, dt datetime)
+> insert into b values (1,'12','7','9','01:02:03','2020-01-02',2020,'2020-01-02 03:04:05'),(2,'01:02:03','2020-01-02','x','01:02:03','2020-01-02',1999,'2020-01-02 03:04:05'),(3,x'30C8',x'C82041','y',null,null,null,null)
+> insert into b(id,c) values (4,x'41C820422043')
+! 1366 Incorrect string value: '\xC8 B C' for column 'c' at row 1
+> insert into b(id,c) values (4,x'C820C821422043444546')
+! 1366 Incorrect string value: '\xC8 \xC8!B ...' for column 'c' at row 1
+> insert into b(id,c) values (4,x'C87E7F1F')
+! 1366 Incorrect string value: '\xC8~\x1F' for column 'c' at row 1
+> select concat(w,'1')+0 from b order by id
+121
+1
+0
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:031'
+! Warning 1292 Truncated incorrect DOUBLE value: '0\xC81'
+> select sum(concat(w,c)), sum(concat(z,'0')) from b where id<3
+130 | 2090
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03x'
+! Warning 1292 Truncated incorrect DOUBLE value: '2020-01-020'
+> select concat(w,'x')=12, concat(w)=12, concat(z,'')>1 from b where id<3 order by id
+1 | 1 | 1
+0 | 0 | 1
+! Warning 1292 Truncated incorrect DOUBLE value: '12x'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03x'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '2020-01-02'
+> select abs(concat(w,'')), if(concat(w,''),1,0), concat(z)*2 from b where id<3 order by id
+12 | 1 | 14
+1 | 1 | 4040
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '2020-01-02'
+> select sum(upper(w)), sum(reverse(w)), sum(left(w,1)), sum(substring(z,1,2)) from b where id<3
+13 | 51 | 1 | 27
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '30:20:10'
+> select lower(w)+0, trim(w)+1, repeat(w,2)+0, replace(w,'1','2')+0 from b where id=1
+12 | 13 | 1212 | 22
+> select cast(w as time) from b order by id
+00:00:12
+01:02:03
+00:00:00
+! Warning 1292 Truncated incorrect time value: '0\xC8'
+> select convert(z, date), convert(w, time) from b where id=2
+2020-01-02 | 01:02:03
+> drop table b
+> create table b (id int primary key, w varbinary(30), z blob, c varchar(30), t time, d date, y year, dt datetime)
+> insert into b values (1,'12','7','9','01:02:03','2020-01-02',2020,'2020-01-02 03:04:05'),(2,'01:02:03','2020-01-02','01:02:03','01:02:03','2020-01-02',1999,'2020-01-02 03:04:05')
+> select w=y from b order by id
+0
+0
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select c=y from b order by id
+0
+0
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select sum(upper(w)) from b
+13
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select sum(reverse(w)) from b
+51
+! Warning 1292 Truncated incorrect DOUBLE value: '30:20:10'
+> select sum(left(w,1)) from b
+1
+> select sum(right(w,1)) from b
+5
+> select sum(substring(z,1,2)), sum(mid(z,1,2)), sum(substr(z,1,2)) from b
+27 | 27 | 27
+> select sum(lower(w)), sum(ucase(w)), sum(lcase(w)) from b
+13 | 13 | 13
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select upper(w)+0, lower(z)+0 from b order by id
+12 | 7
+1 | 2020
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '2020-01-02'
+> select sum(lpad(w,3,'0')), sum(rpad(w,3,'0')), sum(insert(w,1,1,'9')), sum(elt(1,w,c)), sum(coalesce(w,c)), sum(nullif(w,'x')), sum(greatest(w,w)) from b
+13 | 121 | 183 | 13 | 13 | 13 | 13
+! Warning 1292 Truncated incorrect DOUBLE value: '01:'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:'
+! Warning 1292 Truncated incorrect DOUBLE value: '91:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select sum(substring_index(w,':',1)), sum(ltrim(w)), sum(rtrim(w)) from b
+13 | 13 | 13
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select sum(max_w) from (select max(w) max_w from b) q
+12
+> select sum(case when id=1 then w else z end), sum(if(id=1,w,z)), sum(ifnull(w,z)) from b
+2032 | 2032 | 13
+> select sum(coalesce(z,w)), sum(greatest(z,z)), sum(nullif(z,w)) from b group by id order by id
+7 | 7 | 7
+2020 | 2020 | 2020
+> select any_value(z)+0 from b group by id order by id
+7
+2020
+> select sum(concat(z,'')), sum(if(id=1,w,w)), sum(case id when 1 then c else w end), sum(coalesce(c,z)) from b
+2027 | 13 | 10 | 10
+! Warning 1292 Truncated incorrect DOUBLE value: '2020-01-02'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> drop table b
+> create table b (id int primary key, w varbinary(30), c varchar(30))
+> insert into b values (2,'01:02:03','01:02:03')
+> select sum(elt(1,w,c)) from b
+1
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select sum(coalesce(w,c)) from b
+1
+> select sum(nullif(w,'x')) from b
+1
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select sum(greatest(w,w)) from b
+1
+> select sum(least(w,c)) from b
+1
+> select sum(max_w) from (select max(w) max_w from b) q
+1
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select max(w)+0 from b
+1
+> select sum(if(1,w,c)) from b
+1
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select sum(if(1,c,c)), sum(coalesce(c,c)), sum(greatest(c,c)), sum(nullif(c,'x')) from b
+1 | 1 | 1 | 1
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> delete from b
+> insert into b values (1,'7y','8y'),(2,'01:02:03','01:02:03'),(3,null,'5')
+> select coalesce(c,5)+1, if(id=1,c,5)+1, ifnull(w,c)*2, greatest(c,w)+0, least(c,'9z')+0, nullif(c,'q')+0 from b order by id
+9 | 9 | 14 | 8 | 8 | 8
+2 | 6 | 2 | 1 | 1 | 1
+6 | 6 | 10 | NULL | 5 | 5
+! Warning 1292 Truncated incorrect DOUBLE value: '8y'
+! Warning 1292 Truncated incorrect DOUBLE value: '8y'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select sum(if(id=1,c,5)), avg(nullif(c,'q')), sum(coalesce(c,5)), sum(case when id=1 then c end) from b
+18 | 4.666666666666667 | 14 | 8
+! Warning 1292 Truncated incorrect DOUBLE value: '8y'
+! Warning 1292 Truncated incorrect DOUBLE value: '8y'
+! Warning 1292 Truncated incorrect DOUBLE value: '8y'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select max(c)+0, min(c)*2, max(c) > 5, max(w)=7 from b
+8 | 2 | 1 | 1
+> select abs(coalesce(c,'1')), round(if(1,c,c)), coalesce(c,w)=8, if(1,c,c)=8, if(c,1,0), if(coalesce(c,'0'),1,0) from b order by id
+8 | 8 | 1 | 1 | 1 | 1
+1 | 1 | 0 | 0 | 1 | 1
+5 | 5 | 0 | 0 | 1 | 1
+! Warning 1292 Truncated incorrect DOUBLE value: '8y'
+! Warning 1292 Truncated incorrect DOUBLE value: '8y'
+! Warning 1292 Truncated incorrect DOUBLE value: '8y'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+! Warning 1292 Truncated incorrect DOUBLE value: '01:02:03'
+> select group_concat(c order by coalesce(c,0)+0) from b
+01:02:03,5,8y
+> create table b (id int, w varbinary(9), c varchar(9), bl blob)
+! 1050 Table 'b' already exists
+> insert into b values (1,'Abc','Abc','Abc'),(2,'abc','abc','abc')
+! 1136 Column count doesn't match value count at row 1
+> select id from b where w like 'A%' order by id
+> select id from b where w like 'a%' order by id
+> select id from b where c like x'4125' order by id
+> select id from b where c like w order by id
+2
+> select id from b where 'ABC' like w order by id
+> select x'616263' like 'A%', x'616263' like 'a%'
+0 | 1
+> select id from b where cast(c as binary) like 'A%' order by id
+> select id from b where concat(w,'') like 'a%' order by id
+> select id from b where concat(c,'') like x'4125' order by id
+> select id from b where x'616263' like c order by id
+> select id from b where x'616263' like w order by id
+> select id from b where c = x'616263' order by id
+> select id from b where concat(c,'') = x'616263' order by id
+> select id from b where w = 'abc' order by id
+> select id from b where c = cast('abc' as binary) order by id
+> select id from b where c like cast('A%' as binary) order by id
+> select id from b where c in (x'616263') order by id
+> select id from b where c between x'61' and x'7A' order by id

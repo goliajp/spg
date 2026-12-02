@@ -16,10 +16,14 @@ pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
 mod json_oid;
+mod mysql_collated;
+pub(crate) mod mysql_dates;
+mod mysql_json_cast;
 pub(crate) mod mysql_numbers;
-mod mysql_operands;
-use mysql_numbers::{mysql_cast_integer_text, mysql_negate_text, mysql_number_cast};
+pub(crate) mod mysql_operands;
+pub(crate) use mysql_numbers::{mysql_cast_integer_text, value_is_zero};
 pub(crate) use mysql_numbers::{mysql_double_of, mysql_leading_number, mysql_number_of};
+use mysql_numbers::{mysql_negate_text, mysql_number_cast};
 mod named_row;
 mod no_such_function;
 mod record_cast;
@@ -977,24 +981,6 @@ fn mysql_collation_key(v: Value<'static>, mysql: bool, pads: bool) -> Value<'sta
     }
 }
 
-/// A MySQL binary string (a `0x…` / `X'…'` / `b'…'` literal, backed by `Value::Bytes`) reads as its
-/// bytes' BIG-ENDIAN unsigned integer in a numeric context: `0x4142 + 0` is 16706, `0x10 = 16` is
-/// true (measured on MariaDB 11). Only the low 16 bytes participate — a hex literal used in
-/// arithmetic is at most an 8-byte BIGINT in practice — and a value past `i64::MAX` becomes a
-/// NUMERIC so nothing wraps negative.
-fn mysql_bytes_as_number(b: &[u8]) -> Value<'static> {
-    let start = b.len().saturating_sub(16);
-    let acc = b[start..]
-        .iter()
-        .fold(0u128, |a, &x| (a << 8) | u128::from(x));
-    if acc <= i64::MAX as u128 {
-        #[allow(clippy::cast_possible_truncation)]
-        Value::BigInt(acc as i64)
-    } else {
-        crate::conversions::big_literal_to_value(&alloc::format!("{acc}"))
-    }
-}
-
 /// MySQL's `/`: a real division, and NULL on a zero divisor. `None`
 /// when this pairing is not the integer/integer case PG and MySQL disagree about.
 #[inline(never)]
@@ -1108,7 +1094,7 @@ fn mysql_bit_u64(v: &Value<'_>) -> Option<u64> {
             };
             Some(rounded as u64)
         }
-        Value::Bytes(b) => mysql_bit_u64(&mysql_bytes_as_number(b)),
+        Value::Bytes(b) => mysql_bit_u64(&mysql_operands::mysql_bytes_as_number(b)),
         Value::Text(s) => mysql_bit_u64(&mysql_number_of(s)),
         _ => None,
     }
@@ -1223,20 +1209,6 @@ pub(crate) const fn is_mysql_numeric_binop(op: BinOp) -> bool {
     )
 }
 
-/// v7.39 (round 372) — is `v` a numeric zero (any width / kind)? Used to
-/// route `x % 0` / `MOD(x, 0)` to NULL under the MySQL dialect.
-pub(crate) fn value_is_zero(v: &Value<'_>) -> bool {
-    match v {
-        Value::SmallInt(n) => *n == 0,
-        Value::Int(n) => *n == 0,
-        Value::BigInt(n) => *n == 0,
-        Value::Float(x) => *x == 0.0,
-        Value::Real(x) => *x == 0.0,
-        Value::Numeric { scaled, .. } => *scaled == 0,
-        _ => false,
-    }
-}
-
 /// The MySQL reading of a unary operator, or None to let `apply_unary` (the
 /// PG path) run. Kept out of `eval_expr`'s recursive frame — see the
 /// round-383 frame cliff. Covers `NOT` on any truth value (round 346),
@@ -1259,15 +1231,6 @@ fn mysql_unary_arm(
         UnOp::BitNot if !matches!(v, Value::Null) => mysql_bit_not(v).map(Ok),
         _ => None,
     }
-}
-
-/// A date / timestamp string as its temporal value, or `None` when it is
-/// not one (in which case the operand is left exactly as it was).
-#[inline(never)]
-fn text_as_temporal(t: &str) -> Option<Value<'static>> {
-    parse_timestamp_literal(t)
-        .map(Value::Timestamp)
-        .or_else(|| parse_date_literal(t).map(Value::Date))
 }
 
 /// v7.39 (round 620) — an unadorned string literal, which is what PG calls `unknown`: a value whose
@@ -2305,6 +2268,9 @@ fn eval_cast_arm(
     if let Some(v) = datetime_array::cast(&v, target, ctx) {
         return Ok(v);
     }
+    if let Some(v) = mysql_json_cast::cast(&v, target, ctx)? {
+        return Ok(v);
+    }
     if !ctx.mysql_dialect && !matches!(v, Value::Null) {
         cast_exists::refuse_missing(expr, target, &v, ctx.columns)?;
     }
@@ -3165,6 +3131,11 @@ fn timestamptz_text(
     crate::describe::describe_expr(expr, ctx.columns)
         .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
         .then(|| {
+            // MySQL has no offset to show
+            if ctx.mysql_dialect {
+                let off = ctx.session_tz_offset_at(*t);
+                return Value::text(value_to_text(&Value::Timestamp(*t + off)));
+            }
             let abbr = ctx.session_tz_abbrev_at(*t);
             let off = ctx.session_tz_offset_at(*t);
             Value::text(format::format_timestamptz_tz(
@@ -3718,6 +3689,11 @@ fn eval_function_call_positional(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if mysql_collated::is_one(name, ctx)
+        && let Some(v) = mysql_collated::call(name, args, row, ctx)?
+    {
+        return Ok(v);
+    }
     // COALESCE / GREATEST / LEAST unify their arguments' declared types
     // (not values: an argument may have side effects)
     if matches!(args.len(), 2..) {
@@ -4481,8 +4457,11 @@ fn eval_like_arm(
 ) -> Result<Value<'static>, EvalError> {
     let what = if case_insensitive { "ILIKE" } else { "LIKE" };
     collation_use::check(what, [expr, pattern], ctx)?;
-    let v = mysql_operands::like_operand(eval_expr(expr, row, ctx)?, ctx);
-    let p = mysql_operands::like_operand(eval_expr(pattern, row, ctx)?, ctx);
+    let v = eval_expr(expr, row, ctx)?;
+    let p = eval_expr(pattern, row, ctx)?;
+    let bytes = ctx.mysql_dialect && mysql_operands::like_bytes(&v, &p);
+    let v = mysql_operands::like_operand(v, bytes, ctx);
+    let p = mysql_operands::like_operand(p, bytes, ctx);
     // NULL on either side propagates to NULL — same as PG. v7.39 (bpchar epic) — LIKE matches
     // bpchar on its PADDED stored form, per PG's bpchar pattern operators.
     let (text, pat) = match (v, p) {
@@ -4500,6 +4479,7 @@ fn eval_like_arm(
     // ILIKE folds both operands, and so does LIKE in a MySQL session, whose default collation
     // ignores case and accents, unless the column or either side is `utf8mb4_bin` / `BINARY`
     let mysql = ctx.mysql_dialect
+        && !bytes
         && !resolve::operand_is_binary_column(expr, ctx)
         && !resolve::operand_is_binary_column(pattern, ctx)
         && !resolve::is_binary_coerced(expr)
@@ -4551,9 +4531,19 @@ pub(crate) fn extract_from_value(
     // value for EXTRACT (`EXTRACT(YEAR FROM '2020-05-15')` is 2020, and the
     // time fields read a `'... HH:MM:SS'` string); PG needs a typed source.
     let v = match &v {
-        Value::Text(s) if ctx.mysql_dialect => text_as_temporal(s).unwrap_or(v),
+        Value::Text(s) if ctx.mysql_dialect => mysql_dates::extracted(s, field)?,
         _ => v,
     };
+    if let Value::Time(us) = v
+        && ctx.mysql_dialect
+        && let Some(n) = mysql_dates::time_part(us, field)
+    {
+        return Ok(Value::numeric(n.into(), 0));
+    }
+    // WEEK is MySQL's week of mode 0, not the ISO one
+    if ctx.mysql_dialect && *field == spg_sql::ast::ExtractField::Week {
+        return apply_function("week", &[v], ctx);
+    }
     // v7.39 (tz epic) — timezone[_hour|_minute] of a timestamptz reports the SESSION offset at that
     // instant (PG: 32400 for Tokyo; -14400 for New York in July).
     if matches!(
@@ -5477,7 +5467,7 @@ const MONTH_ABBR: [&str; 12] = [
 /// functions here and with `eval::strings`); the inverse `days_from_civil` lives in `eval::format`.
 /// Both keep the engine off `std` time facilities.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn civil_from_days(days: i32) -> (i32, u32, u32) {
+pub(crate) fn civil_from_days(days: i32) -> (i32, u32, u32) {
     let z = i64::from(days) + 719_468;
     let era = z.div_euclid(146_097);
     // doe ∈ [0, 146_097); fits in u32 with room to spare. Same for every other quantity below — `as
@@ -6138,6 +6128,8 @@ pub(crate) fn unify_branch_types_static<'e>(
                     resolved = Some(ty);
                 }
             }
+            // a binary string beside a character one is MySQL's binary string
+            Some(prev) if ctx.mysql_dialect && mysql_operands::mysql_strings(prev, ty) => {}
             Some(prev) => {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!(

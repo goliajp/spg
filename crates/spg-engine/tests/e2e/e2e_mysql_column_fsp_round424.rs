@@ -2,9 +2,9 @@
 //! fractional-seconds precision.
 //!
 //! `DATETIME(3)` / `TIME(2)` / `TIMESTAMP(6)` declare how many fractional
-//! digits the column holds; MySQL TRUNCATES toward zero to that many on
-//! write, and a BARE `DATETIME` / `TIME` / `TIMESTAMP` has precision ZERO —
-//! it drops the fraction entirely. SPG parsed the `(N)` and threw it away,
+//! digits the column holds; MySQL 9.7 ROUNDS to that many on write (MariaDB
+//! truncates), and a BARE `DATETIME` / `TIME` / `TIMESTAMP` has precision
+//! ZERO: it holds the nearest second. SPG parsed the `(N)` and threw it away,
 //! so every temporal column kept full microseconds: a MySQL client that
 //! stored `00:00:00.256789` into a `DATETIME` read back a DIFFERENT INSTANT
 //! than MariaDB would give it.
@@ -12,7 +12,7 @@
 //! `ColumnSchema.mysql_fsp` now carries the precision (FILE_VERSION 82
 //! sparse appendix, the shape round 386 used for mysql_int_width; catalogs
 //! at 81 and below deserialise as None and keep PG behaviour). The DDL
-//! copies it from the parsed ColumnDef, and the write path truncates next
+//! copies it from the parsed ColumnDef, and the write path rounds next
 //! to the existing range check.
 //!
 //! SCOPE — the RENDER half is not done: MariaDB pads a `DATETIME(3)` to
@@ -22,7 +22,7 @@
 //! reach each wire renderer, which is a round of its own; today's behaviour
 //! is pinned in `render_padding_is_not_yet_modelled`.
 //!
-//! Every expectation is copied from a MariaDB 11 run.
+//! Every expectation is copied from a MySQL 9.7 run.
 
 use spg_engine::{Engine, QueryResult};
 use spg_storage::Value;
@@ -58,23 +58,21 @@ fn seeded() -> Engine {
     e
 }
 
-/// A bare DATETIME / TIME column has precision 0 and drops the fraction.
+/// A bare DATETIME / TIME column has precision 0.
 #[test]
-fn bare_temporal_column_drops_fraction() {
+fn bare_temporal_column_holds_the_second() {
     let mut e = seeded();
     assert_eq!(one(&mut e, "SELECT d0 FROM c"), "2020-01-01 00:00:00");
-    assert_eq!(one(&mut e, "SELECT t0 FROM c"), "10:00:00");
+    assert_eq!(one(&mut e, "SELECT t0 FROM c"), "10:00:01");
 }
 
-/// A declared precision truncates toward zero — it does not round.
+/// A declared precision rounds.
 #[test]
-fn declared_precision_truncates() {
+fn declared_precision_rounds() {
     let mut e = seeded();
-    // .256789 -> .2 (rounding would give .3).
-    assert_eq!(one(&mut e, "SELECT d1 FROM c"), "2020-01-01 00:00:00.2");
-    assert_eq!(one(&mut e, "SELECT d3 FROM c"), "2020-01-01 00:00:00.256");
-    // .756 -> .75 at TIME(2).
-    assert_eq!(one(&mut e, "SELECT t2 FROM c"), "10:00:00.75");
+    assert_eq!(one(&mut e, "SELECT d1 FROM c"), "2020-01-01 00:00:00.3");
+    assert_eq!(one(&mut e, "SELECT d3 FROM c"), "2020-01-01 00:00:00.257");
+    assert_eq!(one(&mut e, "SELECT t2 FROM c"), "10:00:00.76");
 }
 
 /// Full precision keeps every digit.
@@ -87,20 +85,20 @@ fn full_precision_keeps_microseconds() {
     );
 }
 
-/// UPDATE goes through the same truncation as INSERT.
+/// UPDATE goes through the same rounding as INSERT.
 #[test]
-fn update_truncates_too() {
+fn update_rounds_too() {
     let mut e = mysql();
     e.execute("CREATE TABLE u(d1 DATETIME(1))").unwrap();
     e.execute("INSERT INTO u VALUES('2020-01-01 00:00:00')")
         .unwrap();
     e.execute("UPDATE u SET d1 = '2020-01-01 00:00:00.256789'")
         .unwrap();
-    assert_eq!(one(&mut e, "SELECT d1 FROM u"), "2020-01-01 00:00:00.2");
+    assert_eq!(one(&mut e, "SELECT d1 FROM u"), "2020-01-01 00:00:00.3");
 }
 
-/// The truncated value survives a catalog round-trip (FILE_VERSION 82
-/// appendix), and a later write into the same column truncates again.
+/// The precision survives a catalog round-trip (FILE_VERSION 82
+/// appendix), and a later write into the same column rounds to it.
 #[test]
 fn precision_survives_and_keeps_applying() {
     let mut e = seeded();
@@ -108,7 +106,7 @@ fn precision_survives_and_keeps_applying() {
         .unwrap();
     assert_eq!(
         one(&mut e, "SELECT d1 FROM c WHERE d1 > '2020-02-01'"),
-        "2020-06-01 12:00:00.9"
+        "2020-06-01 12:00:01"
     );
 }
 
@@ -135,7 +133,7 @@ fn stored_instant_is_exact_regardless_of_renderer() {
 }
 
 /// A PostgreSQL session's temporal columns keep full microseconds unless
-/// they declare a precision, which rounds rather than truncates.
+/// they declare a precision, which rounds too.
 #[test]
 fn postgres_columns_keep_microseconds() {
     let mut e = Engine::new();

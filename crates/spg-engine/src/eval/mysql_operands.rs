@@ -1,10 +1,12 @@
 //! MySQL's reading of the operands of an arithmetic or comparison operator.
 
+use alloc::string::String;
+
 use spg_sql::ast::BinOp;
-use spg_storage::Value;
+use spg_storage::{DataType, Value};
 
 use super::{
-    is_numeric_type, mysql_arith, mysql_bytes_as_number, mysql_number_of, text_as_temporal,
+    is_numeric_type, mysql_arith, mysql_number_of, parse_date_literal, parse_timestamp_literal,
 };
 
 /// v7.39 (round 350/351, M7 + M11) — how MySQL reads a TEXT operand of an
@@ -76,7 +78,7 @@ pub(super) fn mysql_operand_reading_pair(
 /// MySQL computes with a date, datetime or time as the number its digits
 /// spell: `DATE '2020-01-02' + 0` is 20200102, `TIME '-1:00:00.25' + 0` is
 /// -10000.25, `TIME '10:00:00' - TIME '01:00:00'` is 90000.
-fn temporal_number(v: Value<'static>) -> Value<'static> {
+pub(crate) fn temporal_number(v: Value<'static>) -> Value<'static> {
     let shown = match &v {
         Value::Date(d) => super::format_date(*d),
         Value::Timestamp(us) => super::format_timestamp(*us),
@@ -156,14 +158,28 @@ pub(super) fn mysql_wide_integers(
     }
 }
 
+pub(super) fn like_bytes(v: &Value<'_>, pattern: &Value<'_>) -> bool {
+    matches!(v, Value::Bytes(_)) || matches!(pattern, Value::Bytes(_))
+}
+
 /// MySQL compares a number or a date with LIKE by its text, as it would
 /// print it: `id LIKE '1%'` matches 1 and 10. PostgreSQL has no LIKE for
 /// them and refuses it.
 ///
 /// `v` as LIKE reads it in a MySQL session: its text unless it is text or NULL.
-pub(super) fn like_operand<'a>(v: Value<'a>, ctx: &super::EvalContext<'_>) -> Value<'a> {
+///
+/// Beside a binary string LIKE compares `bytes`, a character for each.
+pub(super) fn like_operand<'a>(
+    v: Value<'a>,
+    bytes: bool,
+    ctx: &super::EvalContext<'_>,
+) -> Value<'a> {
+    let chars = |b: &[u8]| Value::text(b.iter().map(|b| char::from(*b)).collect::<String>());
     match v {
-        Value::Text(_) | Value::BpChar(_) | Value::Null => v,
+        Value::Bytes(b) if bytes => chars(&b),
+        Value::Null => v,
+        v if bytes => chars(super::value_to_text(&v).as_bytes()),
+        Value::Text(_) | Value::BpChar(_) => v,
         v if ctx.mysql_dialect => Value::text(super::value_to_text(&v)),
         v => v,
     }
@@ -188,8 +204,14 @@ fn interval_operand(op: BinOp, l: &mut Value<'static>, r: &mut Value<'static>) -
         Value::SmallInt(n) => (Some(i64::from(*n)), alloc::format!("{n}")),
         Value::Int(n) => (Some(i64::from(*n)), alloc::format!("{n}")),
         Value::BigInt(n) => (Some(*n), alloc::format!("{n}")),
-        Value::Text(s) if !s.trim().is_empty() && s.trim().bytes().all(|b| b.is_ascii_digit()) => {
-            (s.trim().parse().ok(), alloc::string::String::from(s.trim()))
+        Value::Text(s) => {
+            let v = super::mysql_dates::value(s);
+            let none = v.is_none();
+            if none {
+                crate::mysql_truncation::note_datetime(s);
+            }
+            *operand = v.unwrap_or(Value::Null);
+            return none;
         }
         Value::Numeric { .. } | Value::Real(_) | Value::Float(_) => {
             let shown = super::value_to_text(operand);
@@ -231,4 +253,41 @@ pub(super) fn interval_apply(
         return Ok(Value::Null);
     }
     super::apply_binary_mysql_unsigned(op, lhs, rhs, l, r, ctx)
+}
+
+/// A MySQL binary string (a `0x…` / `X'…'` / `b'…'` literal, backed by `Value::Bytes`) reads as its
+/// bytes' BIG-ENDIAN unsigned integer in a numeric context: `0x4142 + 0` is 16706, `0x10 = 16` is
+/// true (measured on MariaDB 11). Only the low 16 bytes participate — a hex literal used in
+/// arithmetic is at most an 8-byte BIGINT in practice — and a value past `i64::MAX` becomes a
+/// NUMERIC so nothing wraps negative.
+pub(crate) fn mysql_bytes_as_number(b: &[u8]) -> Value<'static> {
+    let start = b.len().saturating_sub(16);
+    let acc = b[start..]
+        .iter()
+        .fold(0u128, |a, &x| (a << 8) | u128::from(x));
+    if acc <= i64::MAX as u128 {
+        #[allow(clippy::cast_possible_truncation)]
+        Value::BigInt(acc as i64)
+    } else {
+        crate::conversions::big_literal_to_value(&alloc::format!("{acc}"))
+    }
+}
+
+/// A date / timestamp string as its temporal value, or `None` when it is
+/// not one (in which case the operand is left exactly as it was).
+pub(super) fn text_as_temporal(t: &str) -> Option<Value<'static>> {
+    parse_timestamp_literal(t)
+        .map(Value::Timestamp)
+        .or_else(|| parse_date_literal(t).map(Value::Date))
+}
+
+/// Whether both are strings, character or binary.
+pub(super) fn mysql_strings(a: DataType, b: DataType) -> bool {
+    let string = |t| {
+        matches!(
+            t,
+            DataType::Text | DataType::Varchar(_) | DataType::Char(_) | DataType::Bytes
+        )
+    };
+    string(a) && string(b)
 }

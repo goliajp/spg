@@ -17,7 +17,7 @@ mod instant_source;
 pub(crate) mod merge_hierarchy;
 pub(crate) mod merge_returning;
 pub(crate) mod misplaced_calls;
-mod mysql_assign;
+pub(crate) mod mysql_assign;
 mod mysql_auto;
 mod partition_move;
 pub(crate) mod returning;
@@ -1353,10 +1353,15 @@ impl Engine {
         // a MySQL session's assignments, checked as an INSERT's are
         let (mut matched, mysql, mut bent) = (0usize, self.sess().speaks_mysql, Vec::new());
         let non_strict = mysql && !self.sess().mysql_strict;
+        // `LIMIT n` with no order: a row past it is not read at all
+        let first = mysql_assign::rows_read(stmt, mysql);
         for (loop_n, &i) in candidate_positions.iter().enumerate() {
             // cancel checkpoint every 256 rows, for the query-timeout watchdog
             if loop_n.is_multiple_of(256) {
                 cancel.check()?;
+            }
+            if planned.len() >= first {
+                break;
             }
             if !table.is_row_visible(i, &scan_snapshot) {
                 continue;
@@ -1435,7 +1440,8 @@ impl Engine {
                 let col = &schema_cols[*pos];
                 let v = crate::eval::session_read_temporal_text(v, col.ty, sc.as_ref());
                 let v = if mysql {
-                    mysql_assign::assign(v, col, matched, non_strict, &mut bent)?
+                    let v = crate::mysql_store::read(v, expr, ctx.columns, col);
+                    mysql_assign::assign(v, col, matched, non_strict, sc.as_ref(), &mut bent)?
                 } else {
                     v
                 };
@@ -1449,7 +1455,7 @@ impl Engine {
                     );
                 let coerced = localize_assignment_to_tstz(coerced, col, src_instant, sc.as_ref());
                 let coerced = naive_assignment_from_tstz(coerced, col, src_instant, sc.as_ref());
-                let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
+                let coerced = crate::conversions::round_to_column_fsp(coerced, col);
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
                 let coerced = crate::user_type_arrays::conform(Some(&cat_for_ctx), col, coerced)?;
                 check_unsigned_range(&coerced, col, *pos)?;
@@ -2021,9 +2027,8 @@ impl Engine {
                     "MERGE USING subquery did not return rows"
                 )));
             };
-            // v7.39 (round 768, F31-D5) — `s(id, v)` renames the source
-            // columns positionally (PG's rule; the VALUES lowering names
-            // them column1..columnN otherwise).
+            // v7.39 (round 768, F31-D5) — `s(id, v)` renames the source columns positionally (PG's
+            // rule; the VALUES lowering names them column1..columnN otherwise).
             for (i, new_name) in stmt.source_column_aliases.iter().enumerate() {
                 if let Some(c) = columns.get_mut(i) {
                     c.name = new_name.clone();
@@ -2036,11 +2041,10 @@ impl Engine {
                     name: stmt.source.clone(),
                 })
             })?;
-            // v7.36 — also fold cold-tier source rows into the merge
-            // input. Source rows are read-only inputs (we never
-            // mutate the source) so this is the same shape as
-            // `materialise_table_ref`'s v7.35.1 cold-aware lift.
-            // v7.37.15 Phase B — visibility-gated source scan.
+            // v7.36 — also fold cold-tier source rows into the merge input. Source rows are
+            // read-only inputs (we never mutate the source) so this is the same shape as
+            // `materialise_table_ref`'s v7.35.1 cold-aware lift. v7.37.15 Phase B —
+            // visibility-gated source scan.
             let snap = self.current_snapshot();
             let mut rows: Vec<Row<'static>> =
                 s.scan_visible(&snap).map(|(_, r)| r.clone()).collect();
@@ -2097,12 +2101,10 @@ impl Engine {
         let mut deleted_old_rows: Vec<(usize, Row)> = Vec::new();
         let mut updates: Vec<(usize, Vec<Value<'static>>)> = Vec::new();
         // 9.0.3 — an INSERT action carries the columns it WROTE, because
-        // it is applied as an INSERT: the ones it leaves out take their
-        // defaults, as they do in PostgreSQL, and every check an INSERT
-        // makes is made here too. Writing the row straight to storage
-        // skipped all of it — a table with a `serial` id could not be
-        // MERGE-inserted at all (`null value in column "id"`), and a
-        // UNIQUE column took a duplicate without a word.
+        // it is applied as an INSERT: the ones it leaves out take their defaults, as they do in
+        // PostgreSQL, and every check an INSERT makes is made here too. Writing the row straight to
+        // storage skipped all of it — a table with a `serial` id could not be MERGE-inserted at all
+        // (`null value in column "id"`), and a UNIQUE column took a duplicate without a word.
         // `(written positions, the row so far, index into ret_records)`.
         let mut inserts: Vec<(Vec<usize>, Vec<Value<'static>>, Option<usize>)> = Vec::new();
         // the actions in source-row order, for the AFTER triggers
@@ -2138,11 +2140,9 @@ impl Engine {
             }
             let is_matched = !matched_targets.is_empty();
             ever_matched.extend(matched_targets.iter().copied());
-            // Pick the first WHEN clause whose kind agrees with
-            // `is_matched` and whose AND condition (if any) holds.
-            // AND condition for MATCHED: evaluated against the
-            // first matched target row × source. For NOT MATCHED:
-            // evaluated with target side NULL-padded.
+            // Pick the first WHEN clause whose kind agrees with `is_matched` and whose AND
+            // condition (if any) holds. AND condition for MATCHED: evaluated against the first
+            // matched target row × source. For NOT MATCHED: evaluated with target side NULL-padded.
             let fired_clause = stmt.clauses.iter().find(|c| {
                 let kind_ok = match c.matched {
                     spg_sql::ast::MergeMatched::Matched => is_matched,
@@ -4265,9 +4265,14 @@ impl Engine {
                 }
             };
             let mut materialised: Vec<Vec<Expr>> = Vec::with_capacity(rows.len());
+            let mysql_targets = self.mysql_insert_targets(&stmt);
             for row in rows {
                 let mut tuple: Vec<Expr> = Vec::with_capacity(row.values.len());
                 for (vi, v) in row.values.into_iter().enumerate() {
+                    if let Some((col, members)) = mysql_targets.get(vi) {
+                        tuple.push(crate::mysql_store::selected(v, members.as_ref(), col)?);
+                        continue;
+                    }
                     // v7.39.13 — with the type the value came out of. See
                     // `value_to_literal_expr_permissive_typed`: without it
                     // an instant copied between two timestamptz columns
@@ -6033,7 +6038,7 @@ pub(crate) fn apply_generated_stored_columns(
     if parsed.iter().all(Option::is_none) {
         return Ok(());
     }
-    for row_values in rows.iter_mut() {
+    for (row_no, row_values) in rows.iter_mut().enumerate() {
         let row = spg_storage::Row::new(row_values.clone());
         for (idx, slot) in parsed.iter().enumerate() {
             let Some(pe) = slot else {
@@ -6045,8 +6050,11 @@ pub(crate) fn apply_generated_stored_columns(
                 .with_engine_session(engine);
             ctx.mysql_dialect = mysql_dialect;
             let value = crate::eval::eval_expr(&pe.expr, &row, &ctx).map_err(EngineError::Eval)?;
-            let coerced = crate::coerce_value(value, pe.ty, &pe.col_name, idx)?;
-            row_values[idx] = coerced;
+            row_values[idx] = if mysql_dialect {
+                mysql_assign::generated(value, &pe.expr, &column_meta[idx], row_no + 1, &ctx)?
+            } else {
+                crate::coerce_value(value, pe.ty, &pe.col_name, idx)?
+            };
         }
     }
     Ok(())
@@ -6301,8 +6309,7 @@ fn parse_insert_rows(
         // v7.38 (read01 sweep) — with no explicit column list, PG lets a row
         // supply FEWER values than the table has columns; the trailing columns
         // take their DEFAULT (or NULL). A row is still rejected for supplying
-        // MORE values than columns, and an explicit column list must match its
-        // value count exactly.
+        // MORE values than columns, and an explicit column list must match its value count exactly.
         let too_many = tuple.len() > expected_tuple_len;
         let list_mismatch = tuple_pos.is_some() && tuple.len() != expected_tuple_len;
         if too_many || list_mismatch {
@@ -6310,8 +6317,7 @@ fn parse_insert_rows(
             // two directions. Before, both came out as SPG's generic
             // "row arity mismatch: expected N columns, got M", which no client
             // matches. (More values → "more expressions than target columns";
-            // a column list with fewer values → "more target columns than
-            // expressions".)
+            // a column list with fewer values → "more target columns than expressions".)
             let msg = if too_many {
                 "INSERT has more expressions than target columns"
             } else {
@@ -6417,9 +6423,8 @@ fn parse_insert_rows(
                     col,
                     catalog,
                 )?;
-                let raw = crate::conversions::mysql_bytes_for_column(raw, col.ty, mysql);
-                let bend = (mysql, non_strict || ignore);
-                let raw = crate::mysql_time::for_column(raw, col, row_no, bend, warnings_out)?;
+                let at = (row_no, non_strict || ignore);
+                let raw = mysql_assign::inserted(raw, col, mysql, at, session_zone, warnings_out)?;
                 // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
                 // that would raise. A strict session refuses an OMITTED NOT
                 // NULL column as `doesn't have a default value` (1364, not
@@ -6432,8 +6437,7 @@ fn parse_insert_rows(
                 }
                 // v7.39 (round 470) — non-strict bends a SUPPLIED value that
                 // would not fit, and fills an OMITTED column; it does not
-                // bend an explicit NULL, which MariaDB still rejects with
-                // 1048 whatever the mode.
+                // bend an explicit NULL, which MariaDB still rejects with 1048 whatever the mode.
                 // a strict MySQL session refuses in MySQL's words, classified
                 // once in `mysql_fit_error` (too long warns 1265, refuses 1406)
                 mysql_strict_refuse(
@@ -6472,7 +6476,7 @@ fn parse_insert_rows(
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
                 let coerced = crate::user_type_arrays::conform(catalog, col, coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
-                let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
+                let coerced = crate::conversions::round_to_column_fsp(coerced, col);
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
                 check_unsigned_range(&coerced, col, i)?;
                 out.push(coerced);
@@ -6551,9 +6555,8 @@ fn parse_insert_rows(
                     }
                 }
                 let raw = crate::conversions::normalize_composite_for_column(raw, col, catalog)?;
-                let raw = crate::conversions::mysql_bytes_for_column(raw, col.ty, mysql);
-                let bend = (mysql, non_strict || ignore);
-                let raw = crate::mysql_time::for_column(raw, col, row_no, bend, warnings_out)?;
+                let at = (row_no, non_strict || ignore);
+                let raw = mysql_assign::inserted(raw, col, mysql, at, session_zone, warnings_out)?;
                 // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
                 // that would raise, as the named path below does; a position
                 // names every column, so an explicit NULL stays one
@@ -6589,7 +6592,7 @@ fn parse_insert_rows(
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
                 let coerced = crate::user_type_arrays::conform(catalog, col, coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
-                let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
+                let coerced = crate::conversions::round_to_column_fsp(coerced, col);
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
                 check_unsigned_range(&coerced, col, i)?;
                 out.push(coerced);
@@ -6744,8 +6747,7 @@ pub(crate) enum MysqlUpsertCount {
 // v7.37.15 Phase C — the `xmin` parameter below carries the writer
 // version every row in this batch stamps on its `xmin`. The caller
 // pre-fetches it via `Engine::writer_version_for_current_stmt` so
-// all rows in the same statement share xmin (atomic commit at the
-// tx boundary).
+// all rows in the same statement share xmin (atomic commit at the tx boundary).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn insert_parsed_rows(
     table: &mut spg_storage::Table,
@@ -6789,8 +6791,7 @@ fn insert_parsed_rows(
     let mut ret_xmax: Vec<i64> = Vec::new();
     let mut ret_versions = Vec::new();
     // v7.12.7 — collect embedded SQL emitted by any trigger
-    // fire across the row loop; engine drains the queue after
-    // the table mut borrow drops.
+    // fire across the row loop; engine drains the queue after the table mut borrow drops.
     let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
     for values in all_values {
         let row = Row::new(values);
@@ -6884,8 +6885,7 @@ fn insert_parsed_rows(
 }
 
 /// v7.39 (SQLSTATE fidelity) — PG's full 23502 message needs the
-/// relation name the storage error can't carry; DML entry points
-/// wrap their results through this.
+/// relation name the storage error can't carry; DML entry points wrap their results through this.
 fn enrich_not_null(e: EngineError, table: &str) -> EngineError {
     match e {
         EngineError::Storage(spg_storage::StorageError::NullInNotNull { column }) => {
@@ -6903,8 +6903,7 @@ fn enrich_not_null(e: EngineError, table: &str) -> EngineError {
 /// v7.39 (round 150) — relation reads of a CTE body, for the
 /// no-RETURNING-reference guard. Modifying bodies reuse the deep
 /// SELECT walker via a synthetic SELECT carrying their expression
-/// slots (the acl privilege pass uses the same trick), so subquery
-/// references are seen too.
+/// slots (the acl privilege pass uses the same trick), so subquery references are seen too.
 pub(crate) fn collect_cte_body_reads(
     body: &spg_sql::ast::CteBody,
     into: &mut alloc::collections::BTreeSet<String>,
@@ -7307,8 +7306,7 @@ fn mysql_datetime_column_error(
 /// another transaction has since committed a change to it; PostgreSQL
 /// fails the statement, and so does this — stamping over it would have
 /// kept the first deleter's stamp and added a new version beside it, a
-/// lost update. The statement's own version is not a conflict (it can meet
-/// a row twice).
+/// lost update. The statement's own version is not a conflict (it can meet a row twice).
 fn not_updated_concurrently(
     table: &spg_storage::Table,
     pos: usize,
@@ -7332,8 +7330,7 @@ pub(crate) enum Stamped {
 }
 
 /// Before a statement writes any of `positions`: is each still unstamped by
-/// another writer? Checked before the first write, so a statement run
-/// again has written nothing.
+/// another writer? Checked before the first write, so a statement run again has written nothing.
 ///
 /// A READ COMMITTED UPDATE answered 40001 here: its snapshot was taken
 /// while another transaction held the row, which then committed and let

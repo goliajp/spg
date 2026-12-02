@@ -1,0 +1,43 @@
+> create table b (id int primary key, c varchar(30), d date, t datetime, n decimal(5,2), x int)
+> insert into b values (1,'a','2020-01-02','2020-01-02 03:04:05',1.5,7),(2,null,null,null,null,null)
+> select coalesce(c,5) from b order by id
+a
+5
+> select ifnull(c,0), ifnull(x,'none'), ifnull(d,'-'), ifnull(d,0), ifnull(t,d), ifnull(n,'') from b order by id
+a | 7 | 2020-01-02 | 2020-01-02 | 2020-01-02 03:04:05 | 1.50
+0 | none | - | 0 | NULL | 
+> select coalesce(x,'none') from b order by id
+7
+none
+> select coalesce(d,'none') from b order by id
+2020-01-02
+none
+> select coalesce(d,0) from b order by id
+2020-01-02
+0
+> select coalesce(n,x,c) from b order by id
+1.50
+NULL
+> select coalesce(d,t) from b order by id
+2020-01-02 00:00:00
+NULL
+> select if(x,c,0), if(x,d,'n'), if(x,d,0), if(x,n,c) from b order by id
+a | 2020-01-02 | 2020-01-02 | 1.50
+0 | n | 0 | NULL
+> select case when x then c else 0 end, case when x then d else '' end, case when x then d else 1 end from b order by id
+a | 2020-01-02 | 2020-01-02
+0 |  | 1
+> select greatest(c,5), greatest(x,'3'), least(x,n), greatest(d,'2021-01-01'), greatest(d,t) from b order by id
+a | 7 | 1.50 | 2021-01-01 | 2020-01-02 03:04:05
+NULL | NULL | NULL | NULL | NULL
+> select coalesce(c,5)+1, coalesce(x,'z')+1 from b order by id
+1 | 8
+6 | 1
+> select x from b order by coalesce(x,'a')
+7
+NULL
+> select max(coalesce(c,0)), min(ifnull(x,'a')) from b
+a | 7
+> select coalesce(x>1,'no'), ifnull(x>1,5), if(1,x>1,'a') from b order by id
+1 | 1 | 1
+no | 5 | NULL

@@ -197,6 +197,9 @@ fn no_postgres_hint_line_reaches_the_mysql_wire() {
     ok_query(&mut s, "CREATE TABLE dt (made DATETIME)");
     let (errno, state, msg) = err_of(&mut s, "INSERT INTO dt VALUES ('2020-99-99')");
     assert_eq!((errno, state.as_str()), (1292, "22007"));
-    assert_eq!(msg, "Incorrect datetime value: '2020-99-99'");
+    assert_eq!(
+        msg,
+        "Incorrect datetime value: '2020-99-99' for column 'made' at row 1"
+    );
     assert!(!msg.contains("HINT"), "a HINT reached the wire: {msg:?}");
 }

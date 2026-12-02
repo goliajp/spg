@@ -179,6 +179,7 @@ fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> 
 
 pub(crate) mod array_literal;
 mod correlation_key;
+mod empty_answer;
 mod no_outer_row;
 mod pk_probe;
 mod row_quantified;
@@ -1512,10 +1513,8 @@ impl Engine {
             }
         }
         let map = best.into_iter().map(|(k, (_, v))| (k, v)).collect();
-        // v7.37.x (docker-fair SCALARSQ attack) — empty-default per
-        // PG scalar-subquery aggregate semantics. Captured here so the
-        // splice path doesn't have to re-introspect a possibly-hollowed inner template.
-        let empty_default = scalar_subquery_empty_default(inner);
+        // captured here, as the splice path may find the template hollowed
+        let empty_default = self.answer_over_no_rows(inner, cancel)?;
         // 8.0.2 — the declared type of the value this map holds, asked
         // of the ORIGINAL inner SELECT rather than threaded through the
         // four branches that can produce `rows`. The map is built once
@@ -3964,39 +3963,6 @@ impl Engine {
 
 pub static SCALARSQ_PK_PROBE_FIRED: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
-
-/// v7.37.x (docker-fair SCALARSQ attack) — return the SQL empty-set
-/// default for a scalar subquery's output expression. PG semantics
-/// distinguish `COUNT(*)` (0 over an empty set) from other aggregates
-/// (NULL). Called by the batched ScalarSubquery resolver when a
-/// per-outer-row probe finds no matching inner partition.
-fn scalar_subquery_empty_default(inner: &SelectStatement) -> Value<'static> {
-    use spg_sql::ast::SelectItem;
-    if inner.items.len() != 1 {
-        return Value::Null;
-    }
-    let SelectItem::Expr { expr, .. } = &inner.items[0] else {
-        return Value::Null;
-    };
-    fn is_count(e: &Expr) -> bool {
-        match e {
-            // COUNT(*) parses as `count_star`; COUNT(col) as `count`.
-            // Both have BIGINT-shaped empty-set default of 0.
-            Expr::FunctionCall { name, .. } => {
-                name.eq_ignore_ascii_case("count") || name.eq_ignore_ascii_case("count_star")
-            }
-            Expr::AggregateOrdered { call, .. } => is_count(call),
-            _ => false,
-        }
-    }
-    if is_count(expr) {
-        // v7.39 (round 189) — count is BIGINT; the Int(0) default
-        // leaked an integer-typed zero on the empty-set path.
-        Value::BigInt(0)
-    } else {
-        Value::Null
-    }
-}
 
 /// v7.39 (round 545) — does this qualifier name that relation?
 ///

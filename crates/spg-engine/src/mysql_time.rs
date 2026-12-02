@@ -59,7 +59,8 @@ fn hms(h: u64, m: u64, s: u64, frac: i64) -> Option<i64> {
         return None;
     }
     let h = i64::try_from(h).ok()?;
-    Some(h.saturating_mul(HOUR) + i64::try_from(m * 60 + s).ok()? * SECOND + frac)
+    let rest = i64::try_from(m * 60 + s).ok()? * SECOND + frac;
+    Some(h.saturating_mul(HOUR).saturating_add(rest))
 }
 
 fn read_text(s: &str) -> Read {

@@ -1,0 +1,3231 @@
+> ~ create table t (i int,u int unsigned,t tinyint,b bigint,bu bigint unsigned,n decimal(6,2),f double,r float,fu double unsigned,nu decimal(6,2) unsigned)
+> delete from t
+> insert into t(i) values ('1.5')
+> select concat('i',' ','1.5',' ') w, i from t
+i 1.5  | 2
+> delete from t
+> insert into t(u) values ('1.5')
+> select concat('u',' ','1.5',' ') w, u from t
+u 1.5  | 2
+> delete from t
+> insert into t(t) values ('1.5')
+> select concat('t',' ','1.5',' ') w, t from t
+t 1.5  | 2
+> delete from t
+> insert into t(b) values ('1.5')
+> select concat('b',' ','1.5',' ') w, b from t
+b 1.5  | 2
+> delete from t
+> insert into t(bu) values ('1.5')
+> select concat('bu',' ','1.5',' ') w, bu from t
+bu 1.5  | 2
+> delete from t
+> insert into t(n) values ('1.5')
+> select concat('n',' ','1.5',' ') w, n from t
+n 1.5  | 1.50
+> delete from t
+> insert into t(f) values ('1.5')
+> select concat('f',' ','1.5',' ') w, f from t
+f 1.5  | 1.5
+> delete from t
+> insert into t(r) values ('1.5')
+> select concat('r',' ','1.5',' ') w, r from t
+r 1.5  | 1.5
+> delete from t
+> insert into t(fu) values ('1.5')
+> select concat('fu',' ','1.5',' ') w, fu from t
+fu 1.5  | 1.5
+> delete from t
+> insert into t(nu) values ('1.5')
+> select concat('nu',' ','1.5',' ') w, nu from t
+nu 1.5  | 1.50
+> delete from t
+> insert into t(i) values ('2.5')
+> select concat('i',' ','2.5',' ') w, i from t
+i 2.5  | 3
+> delete from t
+> insert into t(u) values ('2.5')
+> select concat('u',' ','2.5',' ') w, u from t
+u 2.5  | 3
+> delete from t
+> insert into t(t) values ('2.5')
+> select concat('t',' ','2.5',' ') w, t from t
+t 2.5  | 3
+> delete from t
+> insert into t(b) values ('2.5')
+> select concat('b',' ','2.5',' ') w, b from t
+b 2.5  | 3
+> delete from t
+> insert into t(bu) values ('2.5')
+> select concat('bu',' ','2.5',' ') w, bu from t
+bu 2.5  | 3
+> delete from t
+> insert into t(n) values ('2.5')
+> select concat('n',' ','2.5',' ') w, n from t
+n 2.5  | 2.50
+> delete from t
+> insert into t(f) values ('2.5')
+> select concat('f',' ','2.5',' ') w, f from t
+f 2.5  | 2.5
+> delete from t
+> insert into t(r) values ('2.5')
+> select concat('r',' ','2.5',' ') w, r from t
+r 2.5  | 2.5
+> delete from t
+> insert into t(fu) values ('2.5')
+> select concat('fu',' ','2.5',' ') w, fu from t
+fu 2.5  | 2.5
+> delete from t
+> insert into t(nu) values ('2.5')
+> select concat('nu',' ','2.5',' ') w, nu from t
+nu 2.5  | 2.50
+> delete from t
+> insert into t(i) values ('-1.5')
+> select concat('i',' ','-1.5',' ') w, i from t
+i -1.5  | -2
+> delete from t
+> insert into t(u) values ('-1.5')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','-1.5',' ') w, u from t
+> delete from t
+> insert into t(t) values ('-1.5')
+> select concat('t',' ','-1.5',' ') w, t from t
+t -1.5  | -2
+> delete from t
+> insert into t(b) values ('-1.5')
+> select concat('b',' ','-1.5',' ') w, b from t
+b -1.5  | -2
+> delete from t
+> insert into t(bu) values ('-1.5')
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','-1.5',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('-1.5')
+> select concat('n',' ','-1.5',' ') w, n from t
+n -1.5  | -1.50
+> delete from t
+> insert into t(f) values ('-1.5')
+> select concat('f',' ','-1.5',' ') w, f from t
+f -1.5  | -1.5
+> delete from t
+> insert into t(r) values ('-1.5')
+> select concat('r',' ','-1.5',' ') w, r from t
+r -1.5  | -1.5
+> delete from t
+> insert into t(fu) values ('-1.5')
+! 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ','-1.5',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('-1.5')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','-1.5',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('1e2')
+> select concat('i',' ','1e2',' ') w, i from t
+i 1e2  | 100
+> delete from t
+> insert into t(u) values ('1e2')
+> select concat('u',' ','1e2',' ') w, u from t
+u 1e2  | 100
+> delete from t
+> insert into t(t) values ('1e2')
+> select concat('t',' ','1e2',' ') w, t from t
+t 1e2  | 100
+> delete from t
+> insert into t(b) values ('1e2')
+> select concat('b',' ','1e2',' ') w, b from t
+b 1e2  | 100
+> delete from t
+> insert into t(bu) values ('1e2')
+> select concat('bu',' ','1e2',' ') w, bu from t
+bu 1e2  | 100
+> delete from t
+> insert into t(n) values ('1e2')
+> select concat('n',' ','1e2',' ') w, n from t
+n 1e2  | 100.00
+> delete from t
+> insert into t(f) values ('1e2')
+> select concat('f',' ','1e2',' ') w, f from t
+f 1e2  | 100
+> delete from t
+> insert into t(r) values ('1e2')
+> select concat('r',' ','1e2',' ') w, r from t
+r 1e2  | 100
+> delete from t
+> insert into t(fu) values ('1e2')
+> select concat('fu',' ','1e2',' ') w, fu from t
+fu 1e2  | 100
+> delete from t
+> insert into t(nu) values ('1e2')
+> select concat('nu',' ','1e2',' ') w, nu from t
+nu 1e2  | 100.00
+> delete from t
+> insert into t(i) values ('1e-1')
+> select concat('i',' ','1e-1',' ') w, i from t
+i 1e-1  | 0
+> delete from t
+> insert into t(u) values ('1e-1')
+> select concat('u',' ','1e-1',' ') w, u from t
+u 1e-1  | 0
+> delete from t
+> insert into t(t) values ('1e-1')
+> select concat('t',' ','1e-1',' ') w, t from t
+t 1e-1  | 0
+> delete from t
+> insert into t(b) values ('1e-1')
+> select concat('b',' ','1e-1',' ') w, b from t
+b 1e-1  | 0
+> delete from t
+> insert into t(bu) values ('1e-1')
+> select concat('bu',' ','1e-1',' ') w, bu from t
+bu 1e-1  | 0
+> delete from t
+> insert into t(n) values ('1e-1')
+> select concat('n',' ','1e-1',' ') w, n from t
+n 1e-1  | 0.10
+> delete from t
+> insert into t(f) values ('1e-1')
+> select concat('f',' ','1e-1',' ') w, f from t
+f 1e-1  | 0.1
+> delete from t
+> insert into t(r) values ('1e-1')
+> select concat('r',' ','1e-1',' ') w, r from t
+r 1e-1  | 0.1
+> delete from t
+> insert into t(fu) values ('1e-1')
+> select concat('fu',' ','1e-1',' ') w, fu from t
+fu 1e-1  | 0.1
+> delete from t
+> insert into t(nu) values ('1e-1')
+> select concat('nu',' ','1e-1',' ') w, nu from t
+nu 1e-1  | 0.10
+> delete from t
+> insert into t(i) values ('.5')
+> select concat('i',' ','.5',' ') w, i from t
+i .5  | 1
+> delete from t
+> insert into t(u) values ('.5')
+> select concat('u',' ','.5',' ') w, u from t
+u .5  | 1
+> delete from t
+> insert into t(t) values ('.5')
+> select concat('t',' ','.5',' ') w, t from t
+t .5  | 1
+> delete from t
+> insert into t(b) values ('.5')
+> select concat('b',' ','.5',' ') w, b from t
+b .5  | 1
+> delete from t
+> insert into t(bu) values ('.5')
+> select concat('bu',' ','.5',' ') w, bu from t
+bu .5  | 1
+> delete from t
+> insert into t(n) values ('.5')
+> select concat('n',' ','.5',' ') w, n from t
+n .5  | 0.50
+> delete from t
+> insert into t(f) values ('.5')
+> select concat('f',' ','.5',' ') w, f from t
+f .5  | 0.5
+> delete from t
+> insert into t(r) values ('.5')
+> select concat('r',' ','.5',' ') w, r from t
+r .5  | 0.5
+> delete from t
+> insert into t(fu) values ('.5')
+> select concat('fu',' ','.5',' ') w, fu from t
+fu .5  | 0.5
+> delete from t
+> insert into t(nu) values ('.5')
+> select concat('nu',' ','.5',' ') w, nu from t
+nu .5  | 0.50
+> delete from t
+> insert into t(i) values ('5.')
+> select concat('i',' ','5.',' ') w, i from t
+i 5.  | 5
+> delete from t
+> insert into t(u) values ('5.')
+> select concat('u',' ','5.',' ') w, u from t
+u 5.  | 5
+> delete from t
+> insert into t(t) values ('5.')
+> select concat('t',' ','5.',' ') w, t from t
+t 5.  | 5
+> delete from t
+> insert into t(b) values ('5.')
+> select concat('b',' ','5.',' ') w, b from t
+b 5.  | 5
+> delete from t
+> insert into t(bu) values ('5.')
+> select concat('bu',' ','5.',' ') w, bu from t
+bu 5.  | 5
+> delete from t
+> insert into t(n) values ('5.')
+> select concat('n',' ','5.',' ') w, n from t
+n 5.  | 5.00
+> delete from t
+> insert into t(f) values ('5.')
+> select concat('f',' ','5.',' ') w, f from t
+f 5.  | 5
+> delete from t
+> insert into t(r) values ('5.')
+> select concat('r',' ','5.',' ') w, r from t
+r 5.  | 5
+> delete from t
+> insert into t(fu) values ('5.')
+> select concat('fu',' ','5.',' ') w, fu from t
+fu 5.  | 5
+> delete from t
+> insert into t(nu) values ('5.')
+> select concat('nu',' ','5.',' ') w, nu from t
+nu 5.  | 5.00
+> delete from t
+> insert into t(i) values (' 7')
+> select concat('i',' ',' 7',' ') w, i from t
+i  7  | 7
+> delete from t
+> insert into t(u) values (' 7')
+> select concat('u',' ',' 7',' ') w, u from t
+u  7  | 7
+> delete from t
+> insert into t(t) values (' 7')
+> select concat('t',' ',' 7',' ') w, t from t
+t  7  | 7
+> delete from t
+> insert into t(b) values (' 7')
+> select concat('b',' ',' 7',' ') w, b from t
+b  7  | 7
+> delete from t
+> insert into t(bu) values (' 7')
+> select concat('bu',' ',' 7',' ') w, bu from t
+bu  7  | 7
+> delete from t
+> insert into t(n) values (' 7')
+> select concat('n',' ',' 7',' ') w, n from t
+n  7  | 7.00
+> delete from t
+> insert into t(f) values (' 7')
+> select concat('f',' ',' 7',' ') w, f from t
+f  7  | 7
+> delete from t
+> insert into t(r) values (' 7')
+> select concat('r',' ',' 7',' ') w, r from t
+r  7  | 7
+> delete from t
+> insert into t(fu) values (' 7')
+> select concat('fu',' ',' 7',' ') w, fu from t
+fu  7  | 7
+> delete from t
+> insert into t(nu) values (' 7')
+> select concat('nu',' ',' 7',' ') w, nu from t
+nu  7  | 7.00
+> delete from t
+> insert into t(i) values ('7 ')
+> select concat('i',' ','7 ',' ') w, i from t
+i 7   | 7
+> delete from t
+> insert into t(u) values ('7 ')
+> select concat('u',' ','7 ',' ') w, u from t
+u 7   | 7
+> delete from t
+> insert into t(t) values ('7 ')
+> select concat('t',' ','7 ',' ') w, t from t
+t 7   | 7
+> delete from t
+> insert into t(b) values ('7 ')
+> select concat('b',' ','7 ',' ') w, b from t
+b 7   | 7
+> delete from t
+> insert into t(bu) values ('7 ')
+> select concat('bu',' ','7 ',' ') w, bu from t
+bu 7   | 7
+> delete from t
+> insert into t(n) values ('7 ')
+> select concat('n',' ','7 ',' ') w, n from t
+n 7   | 7.00
+> delete from t
+> insert into t(f) values ('7 ')
+> select concat('f',' ','7 ',' ') w, f from t
+f 7   | 7
+> delete from t
+> insert into t(r) values ('7 ')
+> select concat('r',' ','7 ',' ') w, r from t
+r 7   | 7
+> delete from t
+> insert into t(fu) values ('7 ')
+> select concat('fu',' ','7 ',' ') w, fu from t
+fu 7   | 7
+> delete from t
+> insert into t(nu) values ('7 ')
+> select concat('nu',' ','7 ',' ') w, nu from t
+nu 7   | 7.00
+> delete from t
+> insert into t(i) values ('7x')
+! 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','7x',' ') w, i from t
+> delete from t
+> insert into t(u) values ('7x')
+! 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','7x',' ') w, u from t
+> delete from t
+> insert into t(t) values ('7x')
+! 1265 Data truncated for column 't' at row 1
+> select concat('t',' ','7x',' ') w, t from t
+> delete from t
+> insert into t(b) values ('7x')
+! 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','7x',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('7x')
+! 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','7x',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('7x')
+! 1366 Incorrect decimal value: '7x' for column 'n' at row 1
+> select concat('n',' ','7x',' ') w, n from t
+> delete from t
+> insert into t(f) values ('7x')
+! 1366 Incorrect DOUBLE value: '7x' for column 'f' at row 1
+> select concat('f',' ','7x',' ') w, f from t
+> delete from t
+> insert into t(r) values ('7x')
+! 1366 Incorrect FLOAT value: '7x' for column 'r' at row 1
+> select concat('r',' ','7x',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('7x')
+! 1366 Incorrect DOUBLE value: '7x' for column 'fu' at row 1
+> select concat('fu',' ','7x',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('7x')
+! 1366 Incorrect decimal value: '7x' for column 'nu' at row 1
+> select concat('nu',' ','7x',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('x')
+! 1366 Incorrect integer value: 'x' for column 'i' at row 1
+> select concat('i',' ','x',' ') w, i from t
+> delete from t
+> insert into t(u) values ('x')
+! 1366 Incorrect integer value: 'x' for column 'u' at row 1
+> select concat('u',' ','x',' ') w, u from t
+> delete from t
+> insert into t(t) values ('x')
+! 1366 Incorrect integer value: 'x' for column 't' at row 1
+> select concat('t',' ','x',' ') w, t from t
+> delete from t
+> insert into t(b) values ('x')
+! 1366 Incorrect integer value: 'x' for column 'b' at row 1
+> select concat('b',' ','x',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('x')
+! 1366 Incorrect integer value: 'x' for column 'bu' at row 1
+> select concat('bu',' ','x',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('x')
+! 1366 Incorrect decimal value: 'x' for column 'n' at row 1
+> select concat('n',' ','x',' ') w, n from t
+> delete from t
+> insert into t(f) values ('x')
+! 1366 Incorrect DOUBLE value: 'x' for column 'f' at row 1
+> select concat('f',' ','x',' ') w, f from t
+> delete from t
+> insert into t(r) values ('x')
+! 1366 Incorrect FLOAT value: 'x' for column 'r' at row 1
+> select concat('r',' ','x',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('x')
+! 1366 Incorrect DOUBLE value: 'x' for column 'fu' at row 1
+> select concat('fu',' ','x',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('x')
+! 1366 Incorrect decimal value: 'x' for column 'nu' at row 1
+> select concat('nu',' ','x',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('')
+! 1366 Incorrect integer value: '' for column 'i' at row 1
+> select concat('i',' ','',' ') w, i from t
+> delete from t
+> insert into t(u) values ('')
+! 1366 Incorrect integer value: '' for column 'u' at row 1
+> select concat('u',' ','',' ') w, u from t
+> delete from t
+> insert into t(t) values ('')
+! 1366 Incorrect integer value: '' for column 't' at row 1
+> select concat('t',' ','',' ') w, t from t
+> delete from t
+> insert into t(b) values ('')
+! 1366 Incorrect integer value: '' for column 'b' at row 1
+> select concat('b',' ','',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('')
+! 1366 Incorrect integer value: '' for column 'bu' at row 1
+> select concat('bu',' ','',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('')
+! 1366 Incorrect decimal value: '' for column 'n' at row 1
+> select concat('n',' ','',' ') w, n from t
+> delete from t
+> insert into t(f) values ('')
+! 1366 Incorrect DOUBLE value: '' for column 'f' at row 1
+> select concat('f',' ','',' ') w, f from t
+> delete from t
+> insert into t(r) values ('')
+! 1366 Incorrect FLOAT value: '' for column 'r' at row 1
+> select concat('r',' ','',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('')
+! 1366 Incorrect DOUBLE value: '' for column 'fu' at row 1
+> select concat('fu',' ','',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('')
+! 1366 Incorrect decimal value: '' for column 'nu' at row 1
+> select concat('nu',' ','',' ') w, nu from t
+> delete from t
+> insert into t(i) values (' ')
+! 1366 Incorrect integer value: ' ' for column 'i' at row 1
+> select concat('i',' ',' ',' ') w, i from t
+> delete from t
+> insert into t(u) values (' ')
+! 1366 Incorrect integer value: ' ' for column 'u' at row 1
+> select concat('u',' ',' ',' ') w, u from t
+> delete from t
+> insert into t(t) values (' ')
+! 1366 Incorrect integer value: ' ' for column 't' at row 1
+> select concat('t',' ',' ',' ') w, t from t
+> delete from t
+> insert into t(b) values (' ')
+! 1366 Incorrect integer value: ' ' for column 'b' at row 1
+> select concat('b',' ',' ',' ') w, b from t
+> delete from t
+> insert into t(bu) values (' ')
+! 1366 Incorrect integer value: ' ' for column 'bu' at row 1
+> select concat('bu',' ',' ',' ') w, bu from t
+> delete from t
+> insert into t(n) values (' ')
+! 1366 Incorrect decimal value: ' ' for column 'n' at row 1
+> select concat('n',' ',' ',' ') w, n from t
+> delete from t
+> insert into t(f) values (' ')
+! 1366 Incorrect DOUBLE value: ' ' for column 'f' at row 1
+> select concat('f',' ',' ',' ') w, f from t
+> delete from t
+> insert into t(r) values (' ')
+! 1366 Incorrect FLOAT value: ' ' for column 'r' at row 1
+> select concat('r',' ',' ',' ') w, r from t
+> delete from t
+> insert into t(fu) values (' ')
+! 1366 Incorrect DOUBLE value: ' ' for column 'fu' at row 1
+> select concat('fu',' ',' ',' ') w, fu from t
+> delete from t
+> insert into t(nu) values (' ')
+! 1366 Incorrect decimal value: ' ' for column 'nu' at row 1
+> select concat('nu',' ',' ',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('-5')
+> select concat('i',' ','-5',' ') w, i from t
+i -5  | -5
+> delete from t
+> insert into t(u) values ('-5')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','-5',' ') w, u from t
+> delete from t
+> insert into t(t) values ('-5')
+> select concat('t',' ','-5',' ') w, t from t
+t -5  | -5
+> delete from t
+> insert into t(b) values ('-5')
+> select concat('b',' ','-5',' ') w, b from t
+b -5  | -5
+> delete from t
+> insert into t(bu) values ('-5')
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','-5',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('-5')
+> select concat('n',' ','-5',' ') w, n from t
+n -5  | -5.00
+> delete from t
+> insert into t(f) values ('-5')
+> select concat('f',' ','-5',' ') w, f from t
+f -5  | -5
+> delete from t
+> insert into t(r) values ('-5')
+> select concat('r',' ','-5',' ') w, r from t
+r -5  | -5
+> delete from t
+> insert into t(fu) values ('-5')
+! 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ','-5',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('-5')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','-5',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('+5')
+> select concat('i',' ','+5',' ') w, i from t
+i +5  | 5
+> delete from t
+> insert into t(u) values ('+5')
+> select concat('u',' ','+5',' ') w, u from t
+u +5  | 5
+> delete from t
+> insert into t(t) values ('+5')
+> select concat('t',' ','+5',' ') w, t from t
+t +5  | 5
+> delete from t
+> insert into t(b) values ('+5')
+> select concat('b',' ','+5',' ') w, b from t
+b +5  | 5
+> delete from t
+> insert into t(bu) values ('+5')
+> select concat('bu',' ','+5',' ') w, bu from t
+bu +5  | 5
+> delete from t
+> insert into t(n) values ('+5')
+> select concat('n',' ','+5',' ') w, n from t
+n +5  | 5.00
+> delete from t
+> insert into t(f) values ('+5')
+> select concat('f',' ','+5',' ') w, f from t
+f +5  | 5
+> delete from t
+> insert into t(r) values ('+5')
+> select concat('r',' ','+5',' ') w, r from t
+r +5  | 5
+> delete from t
+> insert into t(fu) values ('+5')
+> select concat('fu',' ','+5',' ') w, fu from t
+fu +5  | 5
+> delete from t
+> insert into t(nu) values ('+5')
+> select concat('nu',' ','+5',' ') w, nu from t
+nu +5  | 5.00
+> delete from t
+> insert into t(i) values ('1.255')
+> select concat('i',' ','1.255',' ') w, i from t
+i 1.255  | 1
+> delete from t
+> insert into t(u) values ('1.255')
+> select concat('u',' ','1.255',' ') w, u from t
+u 1.255  | 1
+> delete from t
+> insert into t(t) values ('1.255')
+> select concat('t',' ','1.255',' ') w, t from t
+t 1.255  | 1
+> delete from t
+> insert into t(b) values ('1.255')
+> select concat('b',' ','1.255',' ') w, b from t
+b 1.255  | 1
+> delete from t
+> insert into t(bu) values ('1.255')
+> select concat('bu',' ','1.255',' ') w, bu from t
+bu 1.255  | 1
+> delete from t
+> insert into t(n) values ('1.255')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1.255',' ') w, n from t
+n 1.255  | 1.26
+> delete from t
+> insert into t(f) values ('1.255')
+> select concat('f',' ','1.255',' ') w, f from t
+f 1.255  | 1.255
+> delete from t
+> insert into t(r) values ('1.255')
+> select concat('r',' ','1.255',' ') w, r from t
+r 1.255  | 1.255
+> delete from t
+> insert into t(fu) values ('1.255')
+> select concat('fu',' ','1.255',' ') w, fu from t
+fu 1.255  | 1.255
+> delete from t
+> insert into t(nu) values ('1.255')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1.255',' ') w, nu from t
+nu 1.255  | 1.26
+> delete from t
+> insert into t(i) values ('1.2x')
+! 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','1.2x',' ') w, i from t
+> delete from t
+> insert into t(u) values ('1.2x')
+! 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','1.2x',' ') w, u from t
+> delete from t
+> insert into t(t) values ('1.2x')
+! 1265 Data truncated for column 't' at row 1
+> select concat('t',' ','1.2x',' ') w, t from t
+> delete from t
+> insert into t(b) values ('1.2x')
+! 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','1.2x',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('1.2x')
+! 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','1.2x',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('1.2x')
+! 1366 Incorrect decimal value: '1.2x' for column 'n' at row 1
+> select concat('n',' ','1.2x',' ') w, n from t
+> delete from t
+> insert into t(f) values ('1.2x')
+! 1366 Incorrect DOUBLE value: '1.2x' for column 'f' at row 1
+> select concat('f',' ','1.2x',' ') w, f from t
+> delete from t
+> insert into t(r) values ('1.2x')
+! 1366 Incorrect FLOAT value: '1.2x' for column 'r' at row 1
+> select concat('r',' ','1.2x',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('1.2x')
+! 1366 Incorrect DOUBLE value: '1.2x' for column 'fu' at row 1
+> select concat('fu',' ','1.2x',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('1.2x')
+! 1366 Incorrect decimal value: '1.2x' for column 'nu' at row 1
+> select concat('nu',' ','1.2x',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('12345.678')
+> select concat('i',' ','12345.678',' ') w, i from t
+i 12345.678  | 12346
+> delete from t
+> insert into t(u) values ('12345.678')
+> select concat('u',' ','12345.678',' ') w, u from t
+u 12345.678  | 12346
+> delete from t
+> insert into t(t) values ('12345.678')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','12345.678',' ') w, t from t
+> delete from t
+> insert into t(b) values ('12345.678')
+> select concat('b',' ','12345.678',' ') w, b from t
+b 12345.678  | 12346
+> delete from t
+> insert into t(bu) values ('12345.678')
+> select concat('bu',' ','12345.678',' ') w, bu from t
+bu 12345.678  | 12346
+> delete from t
+> insert into t(n) values ('12345.678')
+! 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','12345.678',' ') w, n from t
+> delete from t
+> insert into t(f) values ('12345.678')
+> select concat('f',' ','12345.678',' ') w, f from t
+f 12345.678  | 12345.678
+> delete from t
+> insert into t(r) values ('12345.678')
+> select concat('r',' ','12345.678',' ') w, r from t
+r 12345.678  | 12345.7
+> delete from t
+> insert into t(fu) values ('12345.678')
+> select concat('fu',' ','12345.678',' ') w, fu from t
+fu 12345.678  | 12345.678
+> delete from t
+> insert into t(nu) values ('12345.678')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','12345.678',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('99999999999')
+! 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','99999999999',' ') w, i from t
+> delete from t
+> insert into t(u) values ('99999999999')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','99999999999',' ') w, u from t
+> delete from t
+> insert into t(t) values ('99999999999')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','99999999999',' ') w, t from t
+> delete from t
+> insert into t(b) values ('99999999999')
+> select concat('b',' ','99999999999',' ') w, b from t
+b 99999999999  | 99999999999
+> delete from t
+> insert into t(bu) values ('99999999999')
+> select concat('bu',' ','99999999999',' ') w, bu from t
+bu 99999999999  | 99999999999
+> delete from t
+> insert into t(n) values ('99999999999')
+! 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','99999999999',' ') w, n from t
+> delete from t
+> insert into t(f) values ('99999999999')
+> select concat('f',' ','99999999999',' ') w, f from t
+f 99999999999  | 99999999999
+> delete from t
+> insert into t(r) values ('99999999999')
+> select concat('r',' ','99999999999',' ') w, r from t
+r 99999999999  | 100000000000
+> delete from t
+> insert into t(fu) values ('99999999999')
+> select concat('fu',' ','99999999999',' ') w, fu from t
+fu 99999999999  | 99999999999
+> delete from t
+> insert into t(nu) values ('99999999999')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','99999999999',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('-99999999999')
+! 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','-99999999999',' ') w, i from t
+> delete from t
+> insert into t(u) values ('-99999999999')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','-99999999999',' ') w, u from t
+> delete from t
+> insert into t(t) values ('-99999999999')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','-99999999999',' ') w, t from t
+> delete from t
+> insert into t(b) values ('-99999999999')
+> select concat('b',' ','-99999999999',' ') w, b from t
+b -99999999999  | -99999999999
+> delete from t
+> insert into t(bu) values ('-99999999999')
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','-99999999999',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('-99999999999')
+! 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','-99999999999',' ') w, n from t
+> delete from t
+> insert into t(f) values ('-99999999999')
+> select concat('f',' ','-99999999999',' ') w, f from t
+f -99999999999  | -99999999999
+> delete from t
+> insert into t(r) values ('-99999999999')
+> select concat('r',' ','-99999999999',' ') w, r from t
+r -99999999999  | -100000000000
+> delete from t
+> insert into t(fu) values ('-99999999999')
+! 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ','-99999999999',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('-99999999999')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','-99999999999',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('1e400')
+! 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','1e400',' ') w, i from t
+> delete from t
+> insert into t(u) values ('1e400')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','1e400',' ') w, u from t
+> delete from t
+> insert into t(t) values ('1e400')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','1e400',' ') w, t from t
+> delete from t
+> insert into t(b) values ('1e400')
+! 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ','1e400',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('1e400')
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','1e400',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('1e400')
+! 1366 Incorrect decimal value: '1e400' for column 'n' at row 1
+> select concat('n',' ','1e400',' ') w, n from t
+> delete from t
+> insert into t(f) values ('1e400')
+! 1264 Out of range value for column 'f' at row 1
+> select concat('f',' ','1e400',' ') w, f from t
+> delete from t
+> insert into t(r) values ('1e400')
+! 1264 Out of range value for column 'r' at row 1
+> select concat('r',' ','1e400',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('1e400')
+! 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ','1e400',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('1e400')
+! 1366 Incorrect decimal value: '1e400' for column 'nu' at row 1
+> select concat('nu',' ','1e400',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('1e40')
+! 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','1e40',' ') w, i from t
+> delete from t
+> insert into t(u) values ('1e40')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','1e40',' ') w, u from t
+> delete from t
+> insert into t(t) values ('1e40')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','1e40',' ') w, t from t
+> delete from t
+> insert into t(b) values ('1e40')
+! 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ','1e40',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('1e40')
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','1e40',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('1e40')
+! 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','1e40',' ') w, n from t
+> delete from t
+> insert into t(f) values ('1e40')
+> select concat('f',' ','1e40',' ') w, f from t
+f 1e40  | 1e40
+> delete from t
+> insert into t(r) values ('1e40')
+! 1264 Out of range value for column 'r' at row 1
+> select concat('r',' ','1e40',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('1e40')
+> select concat('fu',' ','1e40',' ') w, fu from t
+fu 1e40  | 1e40
+> delete from t
+> insert into t(nu) values ('1e40')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','1e40',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('0x10')
+! 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','0x10',' ') w, i from t
+> delete from t
+> insert into t(u) values ('0x10')
+! 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','0x10',' ') w, u from t
+> delete from t
+> insert into t(t) values ('0x10')
+! 1265 Data truncated for column 't' at row 1
+> select concat('t',' ','0x10',' ') w, t from t
+> delete from t
+> insert into t(b) values ('0x10')
+! 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','0x10',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('0x10')
+! 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','0x10',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('0x10')
+! 1366 Incorrect decimal value: '0x10' for column 'n' at row 1
+> select concat('n',' ','0x10',' ') w, n from t
+> delete from t
+> insert into t(f) values ('0x10')
+! 1366 Incorrect DOUBLE value: '0x10' for column 'f' at row 1
+> select concat('f',' ','0x10',' ') w, f from t
+> delete from t
+> insert into t(r) values ('0x10')
+! 1366 Incorrect FLOAT value: '0x10' for column 'r' at row 1
+> select concat('r',' ','0x10',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('0x10')
+! 1366 Incorrect DOUBLE value: '0x10' for column 'fu' at row 1
+> select concat('fu',' ','0x10',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('0x10')
+! 1366 Incorrect decimal value: '0x10' for column 'nu' at row 1
+> select concat('nu',' ','0x10',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('true')
+! 1366 Incorrect integer value: 'true' for column 'i' at row 1
+> select concat('i',' ','true',' ') w, i from t
+> delete from t
+> insert into t(u) values ('true')
+! 1366 Incorrect integer value: 'true' for column 'u' at row 1
+> select concat('u',' ','true',' ') w, u from t
+> delete from t
+> insert into t(t) values ('true')
+! 1366 Incorrect integer value: 'true' for column 't' at row 1
+> select concat('t',' ','true',' ') w, t from t
+> delete from t
+> insert into t(b) values ('true')
+! 1366 Incorrect integer value: 'true' for column 'b' at row 1
+> select concat('b',' ','true',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('true')
+! 1366 Incorrect integer value: 'true' for column 'bu' at row 1
+> select concat('bu',' ','true',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('true')
+! 1366 Incorrect decimal value: 'true' for column 'n' at row 1
+> select concat('n',' ','true',' ') w, n from t
+> delete from t
+> insert into t(f) values ('true')
+! 1366 Incorrect DOUBLE value: 'true' for column 'f' at row 1
+> select concat('f',' ','true',' ') w, f from t
+> delete from t
+> insert into t(r) values ('true')
+! 1366 Incorrect FLOAT value: 'true' for column 'r' at row 1
+> select concat('r',' ','true',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('true')
+! 1366 Incorrect DOUBLE value: 'true' for column 'fu' at row 1
+> select concat('fu',' ','true',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('true')
+! 1366 Incorrect decimal value: 'true' for column 'nu' at row 1
+> select concat('nu',' ','true',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('9223372036854775807.4')
+! 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','9223372036854775807.4',' ') w, i from t
+> delete from t
+> insert into t(u) values ('9223372036854775807.4')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','9223372036854775807.4',' ') w, u from t
+> delete from t
+> insert into t(t) values ('9223372036854775807.4')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','9223372036854775807.4',' ') w, t from t
+> delete from t
+> insert into t(b) values ('9223372036854775807.4')
+> select concat('b',' ','9223372036854775807.4',' ') w, b from t
+b 9223372036854775807.4  | 9223372036854775807
+> delete from t
+> insert into t(bu) values ('9223372036854775807.4')
+> select concat('bu',' ','9223372036854775807.4',' ') w, bu from t
+bu 9223372036854775807.4  | 9223372036854775807
+> delete from t
+> insert into t(n) values ('9223372036854775807.4')
+! 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','9223372036854775807.4',' ') w, n from t
+> delete from t
+> insert into t(f) values ('9223372036854775807.4')
+> select concat('f',' ','9223372036854775807.4',' ') w, f from t
+f 9223372036854775807.4  | 9.223372036854776e18
+> delete from t
+> insert into t(r) values ('9223372036854775807.4')
+> select concat('r',' ','9223372036854775807.4',' ') w, r from t
+r 9223372036854775807.4  | 9.22337e18
+> delete from t
+> insert into t(fu) values ('9223372036854775807.4')
+> select concat('fu',' ','9223372036854775807.4',' ') w, fu from t
+fu 9223372036854775807.4  | 9.223372036854776e18
+> delete from t
+> insert into t(nu) values ('9223372036854775807.4')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','9223372036854775807.4',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('18446744073709551615')
+! 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','18446744073709551615',' ') w, i from t
+> delete from t
+> insert into t(u) values ('18446744073709551615')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','18446744073709551615',' ') w, u from t
+> delete from t
+> insert into t(t) values ('18446744073709551615')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','18446744073709551615',' ') w, t from t
+> delete from t
+> insert into t(b) values ('18446744073709551615')
+! 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ','18446744073709551615',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('18446744073709551615')
+> select concat('bu',' ','18446744073709551615',' ') w, bu from t
+bu 18446744073709551615  | 18446744073709551615
+> delete from t
+> insert into t(n) values ('18446744073709551615')
+! 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','18446744073709551615',' ') w, n from t
+> delete from t
+> insert into t(f) values ('18446744073709551615')
+> select concat('f',' ','18446744073709551615',' ') w, f from t
+f 18446744073709551615  | 1.8446744073709552e19
+> delete from t
+> insert into t(r) values ('18446744073709551615')
+> select concat('r',' ','18446744073709551615',' ') w, r from t
+r 18446744073709551615  | 1.84467e19
+> delete from t
+> insert into t(fu) values ('18446744073709551615')
+> select concat('fu',' ','18446744073709551615',' ') w, fu from t
+fu 18446744073709551615  | 1.8446744073709552e19
+> delete from t
+> insert into t(nu) values ('18446744073709551615')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','18446744073709551615',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('18446744073709551616')
+! 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','18446744073709551616',' ') w, i from t
+> delete from t
+> insert into t(u) values ('18446744073709551616')
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','18446744073709551616',' ') w, u from t
+> delete from t
+> insert into t(t) values ('18446744073709551616')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','18446744073709551616',' ') w, t from t
+> delete from t
+> insert into t(b) values ('18446744073709551616')
+! 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ','18446744073709551616',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('18446744073709551616')
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','18446744073709551616',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('18446744073709551616')
+! 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','18446744073709551616',' ') w, n from t
+> delete from t
+> insert into t(f) values ('18446744073709551616')
+> select concat('f',' ','18446744073709551616',' ') w, f from t
+f 18446744073709551616  | 1.8446744073709552e19
+> delete from t
+> insert into t(r) values ('18446744073709551616')
+> select concat('r',' ','18446744073709551616',' ') w, r from t
+r 18446744073709551616  | 1.84467e19
+> delete from t
+> insert into t(fu) values ('18446744073709551616')
+> select concat('fu',' ','18446744073709551616',' ') w, fu from t
+fu 18446744073709551616  | 1.8446744073709552e19
+> delete from t
+> insert into t(nu) values ('18446744073709551616')
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','18446744073709551616',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('1e3x')
+! 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','1e3x',' ') w, i from t
+> delete from t
+> insert into t(u) values ('1e3x')
+! 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','1e3x',' ') w, u from t
+> delete from t
+> insert into t(t) values ('1e3x')
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','1e3x',' ') w, t from t
+> delete from t
+> insert into t(b) values ('1e3x')
+! 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','1e3x',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('1e3x')
+! 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','1e3x',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('1e3x')
+! 1366 Incorrect decimal value: '1e3x' for column 'n' at row 1
+> select concat('n',' ','1e3x',' ') w, n from t
+> delete from t
+> insert into t(f) values ('1e3x')
+! 1366 Incorrect DOUBLE value: '1e3x' for column 'f' at row 1
+> select concat('f',' ','1e3x',' ') w, f from t
+> delete from t
+> insert into t(r) values ('1e3x')
+! 1366 Incorrect FLOAT value: '1e3x' for column 'r' at row 1
+> select concat('r',' ','1e3x',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('1e3x')
+! 1366 Incorrect DOUBLE value: '1e3x' for column 'fu' at row 1
+> select concat('fu',' ','1e3x',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('1e3x')
+! 1366 Incorrect decimal value: '1e3x' for column 'nu' at row 1
+> select concat('nu',' ','1e3x',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('- 5')
+! 1366 Incorrect integer value: '- 5' for column 'i' at row 1
+> select concat('i',' ','- 5',' ') w, i from t
+> delete from t
+> insert into t(u) values ('- 5')
+! 1366 Incorrect integer value: '- 5' for column 'u' at row 1
+> select concat('u',' ','- 5',' ') w, u from t
+> delete from t
+> insert into t(t) values ('- 5')
+! 1366 Incorrect integer value: '- 5' for column 't' at row 1
+> select concat('t',' ','- 5',' ') w, t from t
+> delete from t
+> insert into t(b) values ('- 5')
+! 1366 Incorrect integer value: '- 5' for column 'b' at row 1
+> select concat('b',' ','- 5',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('- 5')
+! 1366 Incorrect integer value: '- 5' for column 'bu' at row 1
+> select concat('bu',' ','- 5',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('- 5')
+! 1366 Incorrect decimal value: '- 5' for column 'n' at row 1
+> select concat('n',' ','- 5',' ') w, n from t
+> delete from t
+> insert into t(f) values ('- 5')
+! 1366 Incorrect DOUBLE value: '- 5' for column 'f' at row 1
+> select concat('f',' ','- 5',' ') w, f from t
+> delete from t
+> insert into t(r) values ('- 5')
+! 1366 Incorrect FLOAT value: '- 5' for column 'r' at row 1
+> select concat('r',' ','- 5',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('- 5')
+! 1366 Incorrect DOUBLE value: '- 5' for column 'fu' at row 1
+> select concat('fu',' ','- 5',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('- 5')
+! 1366 Incorrect decimal value: '- 5' for column 'nu' at row 1
+> select concat('nu',' ','- 5',' ') w, nu from t
+> delete from t
+> insert into t(i) values ('1,5')
+! 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','1,5',' ') w, i from t
+> delete from t
+> insert into t(u) values ('1,5')
+! 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','1,5',' ') w, u from t
+> delete from t
+> insert into t(t) values ('1,5')
+! 1265 Data truncated for column 't' at row 1
+> select concat('t',' ','1,5',' ') w, t from t
+> delete from t
+> insert into t(b) values ('1,5')
+! 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','1,5',' ') w, b from t
+> delete from t
+> insert into t(bu) values ('1,5')
+! 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','1,5',' ') w, bu from t
+> delete from t
+> insert into t(n) values ('1,5')
+! 1366 Incorrect decimal value: '1,5' for column 'n' at row 1
+> select concat('n',' ','1,5',' ') w, n from t
+> delete from t
+> insert into t(f) values ('1,5')
+! 1366 Incorrect DOUBLE value: '1,5' for column 'f' at row 1
+> select concat('f',' ','1,5',' ') w, f from t
+> delete from t
+> insert into t(r) values ('1,5')
+! 1366 Incorrect FLOAT value: '1,5' for column 'r' at row 1
+> select concat('r',' ','1,5',' ') w, r from t
+> delete from t
+> insert into t(fu) values ('1,5')
+! 1366 Incorrect DOUBLE value: '1,5' for column 'fu' at row 1
+> select concat('fu',' ','1,5',' ') w, fu from t
+> delete from t
+> insert into t(nu) values ('1,5')
+! 1366 Incorrect decimal value: '1,5' for column 'nu' at row 1
+> select concat('nu',' ','1,5',' ') w, nu from t
+> delete from t
+> insert into t(i) values (1e40)
+! 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ',1e40,' ') w, i from t
+> delete from t
+> insert into t(u) values (1e40)
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ',1e40,' ') w, u from t
+> delete from t
+> insert into t(t) values (1e40)
+! 1264 Out of range value for column 't' at row 1
+> select concat('t',' ',1e40,' ') w, t from t
+> delete from t
+> insert into t(b) values (1e40)
+! 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ',1e40,' ') w, b from t
+> delete from t
+> insert into t(bu) values (1e40)
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ',1e40,' ') w, bu from t
+> delete from t
+> insert into t(n) values (1e40)
+! 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ',1e40,' ') w, n from t
+> delete from t
+> insert into t(f) values (1e40)
+> select concat('f',' ',1e40,' ') w, f from t
+f 1e40  | 1e40
+> delete from t
+> insert into t(r) values (1e40)
+! 1264 Out of range value for column 'r' at row 1
+> select concat('r',' ',1e40,' ') w, r from t
+> delete from t
+> insert into t(fu) values (1e40)
+> select concat('fu',' ',1e40,' ') w, fu from t
+fu 1e40  | 1e40
+> delete from t
+> insert into t(nu) values (1e40)
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ',1e40,' ') w, nu from t
+> delete from t
+> insert into t(i) values (-1.5)
+> select concat('i',' ',-1.5,' ') w, i from t
+i -1.5  | -2
+> delete from t
+> insert into t(u) values (-1.5)
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ',-1.5,' ') w, u from t
+> delete from t
+> insert into t(t) values (-1.5)
+> select concat('t',' ',-1.5,' ') w, t from t
+t -1.5  | -2
+> delete from t
+> insert into t(b) values (-1.5)
+> select concat('b',' ',-1.5,' ') w, b from t
+b -1.5  | -2
+> delete from t
+> insert into t(bu) values (-1.5)
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ',-1.5,' ') w, bu from t
+> delete from t
+> insert into t(n) values (-1.5)
+> select concat('n',' ',-1.5,' ') w, n from t
+n -1.5  | -1.50
+> delete from t
+> insert into t(f) values (-1.5)
+> select concat('f',' ',-1.5,' ') w, f from t
+f -1.5  | -1.5
+> delete from t
+> insert into t(r) values (-1.5)
+> select concat('r',' ',-1.5,' ') w, r from t
+r -1.5  | -1.5
+> delete from t
+> insert into t(fu) values (-1.5)
+! 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ',-1.5,' ') w, fu from t
+> delete from t
+> insert into t(nu) values (-1.5)
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ',-1.5,' ') w, nu from t
+> delete from t
+> insert into t(i) values (2.5e0)
+> select concat('i',' ',2.5e0,' ') w, i from t
+i 2.5  | 2
+> delete from t
+> insert into t(u) values (2.5e0)
+> select concat('u',' ',2.5e0,' ') w, u from t
+u 2.5  | 2
+> delete from t
+> insert into t(t) values (2.5e0)
+> select concat('t',' ',2.5e0,' ') w, t from t
+t 2.5  | 2
+> delete from t
+> insert into t(b) values (2.5e0)
+> select concat('b',' ',2.5e0,' ') w, b from t
+b 2.5  | 2
+> delete from t
+> insert into t(bu) values (2.5e0)
+> select concat('bu',' ',2.5e0,' ') w, bu from t
+bu 2.5  | 2
+> delete from t
+> insert into t(n) values (2.5e0)
+> select concat('n',' ',2.5e0,' ') w, n from t
+n 2.5  | 2.50
+> delete from t
+> insert into t(f) values (2.5e0)
+> select concat('f',' ',2.5e0,' ') w, f from t
+f 2.5  | 2.5
+> delete from t
+> insert into t(r) values (2.5e0)
+> select concat('r',' ',2.5e0,' ') w, r from t
+r 2.5  | 2.5
+> delete from t
+> insert into t(fu) values (2.5e0)
+> select concat('fu',' ',2.5e0,' ') w, fu from t
+fu 2.5  | 2.5
+> delete from t
+> insert into t(nu) values (2.5e0)
+> select concat('nu',' ',2.5e0,' ') w, nu from t
+nu 2.5  | 2.50
+> delete from t
+> insert into t(i) values (3.5e0)
+> select concat('i',' ',3.5e0,' ') w, i from t
+i 3.5  | 4
+> delete from t
+> insert into t(u) values (3.5e0)
+> select concat('u',' ',3.5e0,' ') w, u from t
+u 3.5  | 4
+> delete from t
+> insert into t(t) values (3.5e0)
+> select concat('t',' ',3.5e0,' ') w, t from t
+t 3.5  | 4
+> delete from t
+> insert into t(b) values (3.5e0)
+> select concat('b',' ',3.5e0,' ') w, b from t
+b 3.5  | 4
+> delete from t
+> insert into t(bu) values (3.5e0)
+> select concat('bu',' ',3.5e0,' ') w, bu from t
+bu 3.5  | 4
+> delete from t
+> insert into t(n) values (3.5e0)
+> select concat('n',' ',3.5e0,' ') w, n from t
+n 3.5  | 3.50
+> delete from t
+> insert into t(f) values (3.5e0)
+> select concat('f',' ',3.5e0,' ') w, f from t
+f 3.5  | 3.5
+> delete from t
+> insert into t(r) values (3.5e0)
+> select concat('r',' ',3.5e0,' ') w, r from t
+r 3.5  | 3.5
+> delete from t
+> insert into t(fu) values (3.5e0)
+> select concat('fu',' ',3.5e0,' ') w, fu from t
+fu 3.5  | 3.5
+> delete from t
+> insert into t(nu) values (3.5e0)
+> select concat('nu',' ',3.5e0,' ') w, nu from t
+nu 3.5  | 3.50
+> delete from t
+> insert into t(i) values (-0.4)
+> select concat('i',' ',-0.4,' ') w, i from t
+i -0.4  | 0
+> delete from t
+> insert into t(u) values (-0.4)
+! 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ',-0.4,' ') w, u from t
+> delete from t
+> insert into t(t) values (-0.4)
+> select concat('t',' ',-0.4,' ') w, t from t
+t -0.4  | 0
+> delete from t
+> insert into t(b) values (-0.4)
+> select concat('b',' ',-0.4,' ') w, b from t
+b -0.4  | 0
+> delete from t
+> insert into t(bu) values (-0.4)
+! 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ',-0.4,' ') w, bu from t
+> delete from t
+> insert into t(n) values (-0.4)
+> select concat('n',' ',-0.4,' ') w, n from t
+n -0.4  | -0.40
+> delete from t
+> insert into t(f) values (-0.4)
+> select concat('f',' ',-0.4,' ') w, f from t
+f -0.4  | -0.4
+> delete from t
+> insert into t(r) values (-0.4)
+> select concat('r',' ',-0.4,' ') w, r from t
+r -0.4  | -0.4
+> delete from t
+> insert into t(fu) values (-0.4)
+! 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ',-0.4,' ') w, fu from t
+> delete from t
+> insert into t(nu) values (-0.4)
+! 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ',-0.4,' ') w, nu from t
+> delete from t
+> insert into t(i) values (1.005)
+> select concat('i',' ',1.005,' ') w, i from t
+i 1.005  | 1
+> delete from t
+> insert into t(u) values (1.005)
+> select concat('u',' ',1.005,' ') w, u from t
+u 1.005  | 1
+> delete from t
+> insert into t(t) values (1.005)
+> select concat('t',' ',1.005,' ') w, t from t
+t 1.005  | 1
+> delete from t
+> insert into t(b) values (1.005)
+> select concat('b',' ',1.005,' ') w, b from t
+b 1.005  | 1
+> delete from t
+> insert into t(bu) values (1.005)
+> select concat('bu',' ',1.005,' ') w, bu from t
+bu 1.005  | 1
+> delete from t
+> insert into t(n) values (1.005)
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ',1.005,' ') w, n from t
+n 1.005  | 1.01
+> delete from t
+> insert into t(f) values (1.005)
+> select concat('f',' ',1.005,' ') w, f from t
+f 1.005  | 1.005
+> delete from t
+> insert into t(r) values (1.005)
+> select concat('r',' ',1.005,' ') w, r from t
+r 1.005  | 1.005
+> delete from t
+> insert into t(fu) values (1.005)
+> select concat('fu',' ',1.005,' ') w, fu from t
+fu 1.005  | 1.005
+> delete from t
+> insert into t(nu) values (1.005)
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ',1.005,' ') w, nu from t
+nu 1.005  | 1.01
+> delete from t
+> insert into t(i) values ('1.005')
+> select concat('i',' ','1.005',' ') w, i from t
+i 1.005  | 1
+> delete from t
+> insert into t(u) values ('1.005')
+> select concat('u',' ','1.005',' ') w, u from t
+u 1.005  | 1
+> delete from t
+> insert into t(t) values ('1.005')
+> select concat('t',' ','1.005',' ') w, t from t
+t 1.005  | 1
+> delete from t
+> insert into t(b) values ('1.005')
+> select concat('b',' ','1.005',' ') w, b from t
+b 1.005  | 1
+> delete from t
+> insert into t(bu) values ('1.005')
+> select concat('bu',' ','1.005',' ') w, bu from t
+bu 1.005  | 1
+> delete from t
+> insert into t(n) values ('1.005')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1.005',' ') w, n from t
+n 1.005  | 1.01
+> delete from t
+> insert into t(f) values ('1.005')
+> select concat('f',' ','1.005',' ') w, f from t
+f 1.005  | 1.005
+> delete from t
+> insert into t(r) values ('1.005')
+> select concat('r',' ','1.005',' ') w, r from t
+r 1.005  | 1.005
+> delete from t
+> insert into t(fu) values ('1.005')
+> select concat('fu',' ','1.005',' ') w, fu from t
+fu 1.005  | 1.005
+> delete from t
+> insert into t(nu) values ('1.005')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1.005',' ') w, nu from t
+nu 1.005  | 1.01
+> delete from t
+> insert into t(i) values ('1.0051')
+> select concat('i',' ','1.0051',' ') w, i from t
+i 1.0051  | 1
+> delete from t
+> insert into t(u) values ('1.0051')
+> select concat('u',' ','1.0051',' ') w, u from t
+u 1.0051  | 1
+> delete from t
+> insert into t(t) values ('1.0051')
+> select concat('t',' ','1.0051',' ') w, t from t
+t 1.0051  | 1
+> delete from t
+> insert into t(b) values ('1.0051')
+> select concat('b',' ','1.0051',' ') w, b from t
+b 1.0051  | 1
+> delete from t
+> insert into t(bu) values ('1.0051')
+> select concat('bu',' ','1.0051',' ') w, bu from t
+bu 1.0051  | 1
+> delete from t
+> insert into t(n) values ('1.0051')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1.0051',' ') w, n from t
+n 1.0051  | 1.01
+> delete from t
+> insert into t(f) values ('1.0051')
+> select concat('f',' ','1.0051',' ') w, f from t
+f 1.0051  | 1.0051
+> delete from t
+> insert into t(r) values ('1.0051')
+> select concat('r',' ','1.0051',' ') w, r from t
+r 1.0051  | 1.0051
+> delete from t
+> insert into t(fu) values ('1.0051')
+> select concat('fu',' ','1.0051',' ') w, fu from t
+fu 1.0051  | 1.0051
+> delete from t
+> insert into t(nu) values ('1.0051')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1.0051',' ') w, nu from t
+nu 1.0051  | 1.01
+> set sql_mode=''
+> delete from t
+> insert into t(i) values ('1.5')
+> select concat('i',' ','1.5',' ') w, i from t
+i 1.5  | 2
+> delete from t
+> insert into t(u) values ('1.5')
+> select concat('u',' ','1.5',' ') w, u from t
+u 1.5  | 2
+> delete from t
+> insert into t(t) values ('1.5')
+> select concat('t',' ','1.5',' ') w, t from t
+t 1.5  | 2
+> delete from t
+> insert into t(b) values ('1.5')
+> select concat('b',' ','1.5',' ') w, b from t
+b 1.5  | 2
+> delete from t
+> insert into t(bu) values ('1.5')
+> select concat('bu',' ','1.5',' ') w, bu from t
+bu 1.5  | 2
+> delete from t
+> insert into t(n) values ('1.5')
+> select concat('n',' ','1.5',' ') w, n from t
+n 1.5  | 1.50
+> delete from t
+> insert into t(f) values ('1.5')
+> select concat('f',' ','1.5',' ') w, f from t
+f 1.5  | 1.5
+> delete from t
+> insert into t(r) values ('1.5')
+> select concat('r',' ','1.5',' ') w, r from t
+r 1.5  | 1.5
+> delete from t
+> insert into t(fu) values ('1.5')
+> select concat('fu',' ','1.5',' ') w, fu from t
+fu 1.5  | 1.5
+> delete from t
+> insert into t(nu) values ('1.5')
+> select concat('nu',' ','1.5',' ') w, nu from t
+nu 1.5  | 1.50
+> delete from t
+> insert into t(i) values ('2.5')
+> select concat('i',' ','2.5',' ') w, i from t
+i 2.5  | 3
+> delete from t
+> insert into t(u) values ('2.5')
+> select concat('u',' ','2.5',' ') w, u from t
+u 2.5  | 3
+> delete from t
+> insert into t(t) values ('2.5')
+> select concat('t',' ','2.5',' ') w, t from t
+t 2.5  | 3
+> delete from t
+> insert into t(b) values ('2.5')
+> select concat('b',' ','2.5',' ') w, b from t
+b 2.5  | 3
+> delete from t
+> insert into t(bu) values ('2.5')
+> select concat('bu',' ','2.5',' ') w, bu from t
+bu 2.5  | 3
+> delete from t
+> insert into t(n) values ('2.5')
+> select concat('n',' ','2.5',' ') w, n from t
+n 2.5  | 2.50
+> delete from t
+> insert into t(f) values ('2.5')
+> select concat('f',' ','2.5',' ') w, f from t
+f 2.5  | 2.5
+> delete from t
+> insert into t(r) values ('2.5')
+> select concat('r',' ','2.5',' ') w, r from t
+r 2.5  | 2.5
+> delete from t
+> insert into t(fu) values ('2.5')
+> select concat('fu',' ','2.5',' ') w, fu from t
+fu 2.5  | 2.5
+> delete from t
+> insert into t(nu) values ('2.5')
+> select concat('nu',' ','2.5',' ') w, nu from t
+nu 2.5  | 2.50
+> delete from t
+> insert into t(i) values ('-1.5')
+> select concat('i',' ','-1.5',' ') w, i from t
+i -1.5  | -2
+> delete from t
+> insert into t(u) values ('-1.5')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','-1.5',' ') w, u from t
+u -1.5  | 0
+> delete from t
+> insert into t(t) values ('-1.5')
+> select concat('t',' ','-1.5',' ') w, t from t
+t -1.5  | -2
+> delete from t
+> insert into t(b) values ('-1.5')
+> select concat('b',' ','-1.5',' ') w, b from t
+b -1.5  | -2
+> delete from t
+> insert into t(bu) values ('-1.5')
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','-1.5',' ') w, bu from t
+bu -1.5  | 0
+> delete from t
+> insert into t(n) values ('-1.5')
+> select concat('n',' ','-1.5',' ') w, n from t
+n -1.5  | -1.50
+> delete from t
+> insert into t(f) values ('-1.5')
+> select concat('f',' ','-1.5',' ') w, f from t
+f -1.5  | -1.5
+> delete from t
+> insert into t(r) values ('-1.5')
+> select concat('r',' ','-1.5',' ') w, r from t
+r -1.5  | -1.5
+> delete from t
+> insert into t(fu) values ('-1.5')
+! Warning 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ','-1.5',' ') w, fu from t
+fu -1.5  | 0
+> delete from t
+> insert into t(nu) values ('-1.5')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','-1.5',' ') w, nu from t
+nu -1.5  | 0.00
+> delete from t
+> insert into t(i) values ('1e2')
+> select concat('i',' ','1e2',' ') w, i from t
+i 1e2  | 100
+> delete from t
+> insert into t(u) values ('1e2')
+> select concat('u',' ','1e2',' ') w, u from t
+u 1e2  | 100
+> delete from t
+> insert into t(t) values ('1e2')
+> select concat('t',' ','1e2',' ') w, t from t
+t 1e2  | 100
+> delete from t
+> insert into t(b) values ('1e2')
+> select concat('b',' ','1e2',' ') w, b from t
+b 1e2  | 100
+> delete from t
+> insert into t(bu) values ('1e2')
+> select concat('bu',' ','1e2',' ') w, bu from t
+bu 1e2  | 100
+> delete from t
+> insert into t(n) values ('1e2')
+> select concat('n',' ','1e2',' ') w, n from t
+n 1e2  | 100.00
+> delete from t
+> insert into t(f) values ('1e2')
+> select concat('f',' ','1e2',' ') w, f from t
+f 1e2  | 100
+> delete from t
+> insert into t(r) values ('1e2')
+> select concat('r',' ','1e2',' ') w, r from t
+r 1e2  | 100
+> delete from t
+> insert into t(fu) values ('1e2')
+> select concat('fu',' ','1e2',' ') w, fu from t
+fu 1e2  | 100
+> delete from t
+> insert into t(nu) values ('1e2')
+> select concat('nu',' ','1e2',' ') w, nu from t
+nu 1e2  | 100.00
+> delete from t
+> insert into t(i) values ('1e-1')
+> select concat('i',' ','1e-1',' ') w, i from t
+i 1e-1  | 0
+> delete from t
+> insert into t(u) values ('1e-1')
+> select concat('u',' ','1e-1',' ') w, u from t
+u 1e-1  | 0
+> delete from t
+> insert into t(t) values ('1e-1')
+> select concat('t',' ','1e-1',' ') w, t from t
+t 1e-1  | 0
+> delete from t
+> insert into t(b) values ('1e-1')
+> select concat('b',' ','1e-1',' ') w, b from t
+b 1e-1  | 0
+> delete from t
+> insert into t(bu) values ('1e-1')
+> select concat('bu',' ','1e-1',' ') w, bu from t
+bu 1e-1  | 0
+> delete from t
+> insert into t(n) values ('1e-1')
+> select concat('n',' ','1e-1',' ') w, n from t
+n 1e-1  | 0.10
+> delete from t
+> insert into t(f) values ('1e-1')
+> select concat('f',' ','1e-1',' ') w, f from t
+f 1e-1  | 0.1
+> delete from t
+> insert into t(r) values ('1e-1')
+> select concat('r',' ','1e-1',' ') w, r from t
+r 1e-1  | 0.1
+> delete from t
+> insert into t(fu) values ('1e-1')
+> select concat('fu',' ','1e-1',' ') w, fu from t
+fu 1e-1  | 0.1
+> delete from t
+> insert into t(nu) values ('1e-1')
+> select concat('nu',' ','1e-1',' ') w, nu from t
+nu 1e-1  | 0.10
+> delete from t
+> insert into t(i) values ('.5')
+> select concat('i',' ','.5',' ') w, i from t
+i .5  | 1
+> delete from t
+> insert into t(u) values ('.5')
+> select concat('u',' ','.5',' ') w, u from t
+u .5  | 1
+> delete from t
+> insert into t(t) values ('.5')
+> select concat('t',' ','.5',' ') w, t from t
+t .5  | 1
+> delete from t
+> insert into t(b) values ('.5')
+> select concat('b',' ','.5',' ') w, b from t
+b .5  | 1
+> delete from t
+> insert into t(bu) values ('.5')
+> select concat('bu',' ','.5',' ') w, bu from t
+bu .5  | 1
+> delete from t
+> insert into t(n) values ('.5')
+> select concat('n',' ','.5',' ') w, n from t
+n .5  | 0.50
+> delete from t
+> insert into t(f) values ('.5')
+> select concat('f',' ','.5',' ') w, f from t
+f .5  | 0.5
+> delete from t
+> insert into t(r) values ('.5')
+> select concat('r',' ','.5',' ') w, r from t
+r .5  | 0.5
+> delete from t
+> insert into t(fu) values ('.5')
+> select concat('fu',' ','.5',' ') w, fu from t
+fu .5  | 0.5
+> delete from t
+> insert into t(nu) values ('.5')
+> select concat('nu',' ','.5',' ') w, nu from t
+nu .5  | 0.50
+> delete from t
+> insert into t(i) values ('5.')
+> select concat('i',' ','5.',' ') w, i from t
+i 5.  | 5
+> delete from t
+> insert into t(u) values ('5.')
+> select concat('u',' ','5.',' ') w, u from t
+u 5.  | 5
+> delete from t
+> insert into t(t) values ('5.')
+> select concat('t',' ','5.',' ') w, t from t
+t 5.  | 5
+> delete from t
+> insert into t(b) values ('5.')
+> select concat('b',' ','5.',' ') w, b from t
+b 5.  | 5
+> delete from t
+> insert into t(bu) values ('5.')
+> select concat('bu',' ','5.',' ') w, bu from t
+bu 5.  | 5
+> delete from t
+> insert into t(n) values ('5.')
+> select concat('n',' ','5.',' ') w, n from t
+n 5.  | 5.00
+> delete from t
+> insert into t(f) values ('5.')
+> select concat('f',' ','5.',' ') w, f from t
+f 5.  | 5
+> delete from t
+> insert into t(r) values ('5.')
+> select concat('r',' ','5.',' ') w, r from t
+r 5.  | 5
+> delete from t
+> insert into t(fu) values ('5.')
+> select concat('fu',' ','5.',' ') w, fu from t
+fu 5.  | 5
+> delete from t
+> insert into t(nu) values ('5.')
+> select concat('nu',' ','5.',' ') w, nu from t
+nu 5.  | 5.00
+> delete from t
+> insert into t(i) values (' 7')
+> select concat('i',' ',' 7',' ') w, i from t
+i  7  | 7
+> delete from t
+> insert into t(u) values (' 7')
+> select concat('u',' ',' 7',' ') w, u from t
+u  7  | 7
+> delete from t
+> insert into t(t) values (' 7')
+> select concat('t',' ',' 7',' ') w, t from t
+t  7  | 7
+> delete from t
+> insert into t(b) values (' 7')
+> select concat('b',' ',' 7',' ') w, b from t
+b  7  | 7
+> delete from t
+> insert into t(bu) values (' 7')
+> select concat('bu',' ',' 7',' ') w, bu from t
+bu  7  | 7
+> delete from t
+> insert into t(n) values (' 7')
+> select concat('n',' ',' 7',' ') w, n from t
+n  7  | 7.00
+> delete from t
+> insert into t(f) values (' 7')
+> select concat('f',' ',' 7',' ') w, f from t
+f  7  | 7
+> delete from t
+> insert into t(r) values (' 7')
+> select concat('r',' ',' 7',' ') w, r from t
+r  7  | 7
+> delete from t
+> insert into t(fu) values (' 7')
+> select concat('fu',' ',' 7',' ') w, fu from t
+fu  7  | 7
+> delete from t
+> insert into t(nu) values (' 7')
+> select concat('nu',' ',' 7',' ') w, nu from t
+nu  7  | 7.00
+> delete from t
+> insert into t(i) values ('7 ')
+> select concat('i',' ','7 ',' ') w, i from t
+i 7   | 7
+> delete from t
+> insert into t(u) values ('7 ')
+> select concat('u',' ','7 ',' ') w, u from t
+u 7   | 7
+> delete from t
+> insert into t(t) values ('7 ')
+> select concat('t',' ','7 ',' ') w, t from t
+t 7   | 7
+> delete from t
+> insert into t(b) values ('7 ')
+> select concat('b',' ','7 ',' ') w, b from t
+b 7   | 7
+> delete from t
+> insert into t(bu) values ('7 ')
+> select concat('bu',' ','7 ',' ') w, bu from t
+bu 7   | 7
+> delete from t
+> insert into t(n) values ('7 ')
+> select concat('n',' ','7 ',' ') w, n from t
+n 7   | 7.00
+> delete from t
+> insert into t(f) values ('7 ')
+> select concat('f',' ','7 ',' ') w, f from t
+f 7   | 7
+> delete from t
+> insert into t(r) values ('7 ')
+> select concat('r',' ','7 ',' ') w, r from t
+r 7   | 7
+> delete from t
+> insert into t(fu) values ('7 ')
+> select concat('fu',' ','7 ',' ') w, fu from t
+fu 7   | 7
+> delete from t
+> insert into t(nu) values ('7 ')
+> select concat('nu',' ','7 ',' ') w, nu from t
+nu 7   | 7.00
+> delete from t
+> insert into t(i) values ('7x')
+! Warning 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','7x',' ') w, i from t
+i 7x  | 7
+> delete from t
+> insert into t(u) values ('7x')
+! Warning 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','7x',' ') w, u from t
+u 7x  | 7
+> delete from t
+> insert into t(t) values ('7x')
+! Warning 1265 Data truncated for column 't' at row 1
+> select concat('t',' ','7x',' ') w, t from t
+t 7x  | 7
+> delete from t
+> insert into t(b) values ('7x')
+! Warning 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','7x',' ') w, b from t
+b 7x  | 7
+> delete from t
+> insert into t(bu) values ('7x')
+! Warning 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','7x',' ') w, bu from t
+bu 7x  | 7
+> delete from t
+> insert into t(n) values ('7x')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','7x',' ') w, n from t
+n 7x  | 7.00
+> delete from t
+> insert into t(f) values ('7x')
+! Warning 1366 Incorrect DOUBLE value: '7x' for column 'f' at row 1
+> select concat('f',' ','7x',' ') w, f from t
+f 7x  | 7
+> delete from t
+> insert into t(r) values ('7x')
+! Warning 1366 Incorrect FLOAT value: '7x' for column 'r' at row 1
+> select concat('r',' ','7x',' ') w, r from t
+r 7x  | 7
+> delete from t
+> insert into t(fu) values ('7x')
+! Warning 1366 Incorrect DOUBLE value: '7x' for column 'fu' at row 1
+> select concat('fu',' ','7x',' ') w, fu from t
+fu 7x  | 7
+> delete from t
+> insert into t(nu) values ('7x')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','7x',' ') w, nu from t
+nu 7x  | 7.00
+> delete from t
+> insert into t(i) values ('x')
+! Warning 1366 Incorrect integer value: 'x' for column 'i' at row 1
+> select concat('i',' ','x',' ') w, i from t
+i x  | 0
+> delete from t
+> insert into t(u) values ('x')
+! Warning 1366 Incorrect integer value: 'x' for column 'u' at row 1
+> select concat('u',' ','x',' ') w, u from t
+u x  | 0
+> delete from t
+> insert into t(t) values ('x')
+! Warning 1366 Incorrect integer value: 'x' for column 't' at row 1
+> select concat('t',' ','x',' ') w, t from t
+t x  | 0
+> delete from t
+> insert into t(b) values ('x')
+! Warning 1366 Incorrect integer value: 'x' for column 'b' at row 1
+> select concat('b',' ','x',' ') w, b from t
+b x  | 0
+> delete from t
+> insert into t(bu) values ('x')
+! Warning 1366 Incorrect integer value: 'x' for column 'bu' at row 1
+> select concat('bu',' ','x',' ') w, bu from t
+bu x  | 0
+> delete from t
+> insert into t(n) values ('x')
+! Warning 1366 Incorrect decimal value: 'x' for column 'n' at row 1
+> select concat('n',' ','x',' ') w, n from t
+n x  | 0.00
+> delete from t
+> insert into t(f) values ('x')
+! Warning 1366 Incorrect DOUBLE value: 'x' for column 'f' at row 1
+> select concat('f',' ','x',' ') w, f from t
+f x  | 0
+> delete from t
+> insert into t(r) values ('x')
+! Warning 1366 Incorrect FLOAT value: 'x' for column 'r' at row 1
+> select concat('r',' ','x',' ') w, r from t
+r x  | 0
+> delete from t
+> insert into t(fu) values ('x')
+! Warning 1366 Incorrect DOUBLE value: 'x' for column 'fu' at row 1
+> select concat('fu',' ','x',' ') w, fu from t
+fu x  | 0
+> delete from t
+> insert into t(nu) values ('x')
+! Warning 1366 Incorrect decimal value: 'x' for column 'nu' at row 1
+> select concat('nu',' ','x',' ') w, nu from t
+nu x  | 0.00
+> delete from t
+> insert into t(i) values ('')
+! Warning 1366 Incorrect integer value: '' for column 'i' at row 1
+> select concat('i',' ','',' ') w, i from t
+i   | 0
+> delete from t
+> insert into t(u) values ('')
+! Warning 1366 Incorrect integer value: '' for column 'u' at row 1
+> select concat('u',' ','',' ') w, u from t
+u   | 0
+> delete from t
+> insert into t(t) values ('')
+! Warning 1366 Incorrect integer value: '' for column 't' at row 1
+> select concat('t',' ','',' ') w, t from t
+t   | 0
+> delete from t
+> insert into t(b) values ('')
+! Warning 1366 Incorrect integer value: '' for column 'b' at row 1
+> select concat('b',' ','',' ') w, b from t
+b   | 0
+> delete from t
+> insert into t(bu) values ('')
+! Warning 1366 Incorrect integer value: '' for column 'bu' at row 1
+> select concat('bu',' ','',' ') w, bu from t
+bu   | 0
+> delete from t
+> insert into t(n) values ('')
+! Warning 1366 Incorrect decimal value: '' for column 'n' at row 1
+> select concat('n',' ','',' ') w, n from t
+n   | 0.00
+> delete from t
+> insert into t(f) values ('')
+! Warning 1366 Incorrect DOUBLE value: '' for column 'f' at row 1
+> select concat('f',' ','',' ') w, f from t
+f   | 0
+> delete from t
+> insert into t(r) values ('')
+! Warning 1366 Incorrect FLOAT value: '' for column 'r' at row 1
+> select concat('r',' ','',' ') w, r from t
+r   | 0
+> delete from t
+> insert into t(fu) values ('')
+! Warning 1366 Incorrect DOUBLE value: '' for column 'fu' at row 1
+> select concat('fu',' ','',' ') w, fu from t
+fu   | 0
+> delete from t
+> insert into t(nu) values ('')
+! Warning 1366 Incorrect decimal value: '' for column 'nu' at row 1
+> select concat('nu',' ','',' ') w, nu from t
+nu   | 0.00
+> delete from t
+> insert into t(i) values (' ')
+! Warning 1366 Incorrect integer value: ' ' for column 'i' at row 1
+> select concat('i',' ',' ',' ') w, i from t
+i    | 0
+> delete from t
+> insert into t(u) values (' ')
+! Warning 1366 Incorrect integer value: ' ' for column 'u' at row 1
+> select concat('u',' ',' ',' ') w, u from t
+u    | 0
+> delete from t
+> insert into t(t) values (' ')
+! Warning 1366 Incorrect integer value: ' ' for column 't' at row 1
+> select concat('t',' ',' ',' ') w, t from t
+t    | 0
+> delete from t
+> insert into t(b) values (' ')
+! Warning 1366 Incorrect integer value: ' ' for column 'b' at row 1
+> select concat('b',' ',' ',' ') w, b from t
+b    | 0
+> delete from t
+> insert into t(bu) values (' ')
+! Warning 1366 Incorrect integer value: ' ' for column 'bu' at row 1
+> select concat('bu',' ',' ',' ') w, bu from t
+bu    | 0
+> delete from t
+> insert into t(n) values (' ')
+! Warning 1366 Incorrect decimal value: ' ' for column 'n' at row 1
+> select concat('n',' ',' ',' ') w, n from t
+n    | 0.00
+> delete from t
+> insert into t(f) values (' ')
+! Warning 1366 Incorrect DOUBLE value: ' ' for column 'f' at row 1
+> select concat('f',' ',' ',' ') w, f from t
+f    | 0
+> delete from t
+> insert into t(r) values (' ')
+! Warning 1366 Incorrect FLOAT value: ' ' for column 'r' at row 1
+> select concat('r',' ',' ',' ') w, r from t
+r    | 0
+> delete from t
+> insert into t(fu) values (' ')
+! Warning 1366 Incorrect DOUBLE value: ' ' for column 'fu' at row 1
+> select concat('fu',' ',' ',' ') w, fu from t
+fu    | 0
+> delete from t
+> insert into t(nu) values (' ')
+! Warning 1366 Incorrect decimal value: ' ' for column 'nu' at row 1
+> select concat('nu',' ',' ',' ') w, nu from t
+nu    | 0.00
+> delete from t
+> insert into t(i) values ('-5')
+> select concat('i',' ','-5',' ') w, i from t
+i -5  | -5
+> delete from t
+> insert into t(u) values ('-5')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','-5',' ') w, u from t
+u -5  | 0
+> delete from t
+> insert into t(t) values ('-5')
+> select concat('t',' ','-5',' ') w, t from t
+t -5  | -5
+> delete from t
+> insert into t(b) values ('-5')
+> select concat('b',' ','-5',' ') w, b from t
+b -5  | -5
+> delete from t
+> insert into t(bu) values ('-5')
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','-5',' ') w, bu from t
+bu -5  | 0
+> delete from t
+> insert into t(n) values ('-5')
+> select concat('n',' ','-5',' ') w, n from t
+n -5  | -5.00
+> delete from t
+> insert into t(f) values ('-5')
+> select concat('f',' ','-5',' ') w, f from t
+f -5  | -5
+> delete from t
+> insert into t(r) values ('-5')
+> select concat('r',' ','-5',' ') w, r from t
+r -5  | -5
+> delete from t
+> insert into t(fu) values ('-5')
+! Warning 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ','-5',' ') w, fu from t
+fu -5  | 0
+> delete from t
+> insert into t(nu) values ('-5')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','-5',' ') w, nu from t
+nu -5  | 0.00
+> delete from t
+> insert into t(i) values ('+5')
+> select concat('i',' ','+5',' ') w, i from t
+i +5  | 5
+> delete from t
+> insert into t(u) values ('+5')
+> select concat('u',' ','+5',' ') w, u from t
+u +5  | 5
+> delete from t
+> insert into t(t) values ('+5')
+> select concat('t',' ','+5',' ') w, t from t
+t +5  | 5
+> delete from t
+> insert into t(b) values ('+5')
+> select concat('b',' ','+5',' ') w, b from t
+b +5  | 5
+> delete from t
+> insert into t(bu) values ('+5')
+> select concat('bu',' ','+5',' ') w, bu from t
+bu +5  | 5
+> delete from t
+> insert into t(n) values ('+5')
+> select concat('n',' ','+5',' ') w, n from t
+n +5  | 5.00
+> delete from t
+> insert into t(f) values ('+5')
+> select concat('f',' ','+5',' ') w, f from t
+f +5  | 5
+> delete from t
+> insert into t(r) values ('+5')
+> select concat('r',' ','+5',' ') w, r from t
+r +5  | 5
+> delete from t
+> insert into t(fu) values ('+5')
+> select concat('fu',' ','+5',' ') w, fu from t
+fu +5  | 5
+> delete from t
+> insert into t(nu) values ('+5')
+> select concat('nu',' ','+5',' ') w, nu from t
+nu +5  | 5.00
+> delete from t
+> insert into t(i) values ('1.255')
+> select concat('i',' ','1.255',' ') w, i from t
+i 1.255  | 1
+> delete from t
+> insert into t(u) values ('1.255')
+> select concat('u',' ','1.255',' ') w, u from t
+u 1.255  | 1
+> delete from t
+> insert into t(t) values ('1.255')
+> select concat('t',' ','1.255',' ') w, t from t
+t 1.255  | 1
+> delete from t
+> insert into t(b) values ('1.255')
+> select concat('b',' ','1.255',' ') w, b from t
+b 1.255  | 1
+> delete from t
+> insert into t(bu) values ('1.255')
+> select concat('bu',' ','1.255',' ') w, bu from t
+bu 1.255  | 1
+> delete from t
+> insert into t(n) values ('1.255')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1.255',' ') w, n from t
+n 1.255  | 1.26
+> delete from t
+> insert into t(f) values ('1.255')
+> select concat('f',' ','1.255',' ') w, f from t
+f 1.255  | 1.255
+> delete from t
+> insert into t(r) values ('1.255')
+> select concat('r',' ','1.255',' ') w, r from t
+r 1.255  | 1.255
+> delete from t
+> insert into t(fu) values ('1.255')
+> select concat('fu',' ','1.255',' ') w, fu from t
+fu 1.255  | 1.255
+> delete from t
+> insert into t(nu) values ('1.255')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1.255',' ') w, nu from t
+nu 1.255  | 1.26
+> delete from t
+> insert into t(i) values ('1.2x')
+! Warning 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','1.2x',' ') w, i from t
+i 1.2x  | 1
+> delete from t
+> insert into t(u) values ('1.2x')
+! Warning 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','1.2x',' ') w, u from t
+u 1.2x  | 1
+> delete from t
+> insert into t(t) values ('1.2x')
+! Warning 1265 Data truncated for column 't' at row 1
+> select concat('t',' ','1.2x',' ') w, t from t
+t 1.2x  | 1
+> delete from t
+> insert into t(b) values ('1.2x')
+! Warning 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','1.2x',' ') w, b from t
+b 1.2x  | 1
+> delete from t
+> insert into t(bu) values ('1.2x')
+! Warning 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','1.2x',' ') w, bu from t
+bu 1.2x  | 1
+> delete from t
+> insert into t(n) values ('1.2x')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1.2x',' ') w, n from t
+n 1.2x  | 1.20
+> delete from t
+> insert into t(f) values ('1.2x')
+! Warning 1366 Incorrect DOUBLE value: '1.2x' for column 'f' at row 1
+> select concat('f',' ','1.2x',' ') w, f from t
+f 1.2x  | 1.2
+> delete from t
+> insert into t(r) values ('1.2x')
+! Warning 1366 Incorrect FLOAT value: '1.2x' for column 'r' at row 1
+> select concat('r',' ','1.2x',' ') w, r from t
+r 1.2x  | 1.2
+> delete from t
+> insert into t(fu) values ('1.2x')
+! Warning 1366 Incorrect DOUBLE value: '1.2x' for column 'fu' at row 1
+> select concat('fu',' ','1.2x',' ') w, fu from t
+fu 1.2x  | 1.2
+> delete from t
+> insert into t(nu) values ('1.2x')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1.2x',' ') w, nu from t
+nu 1.2x  | 1.20
+> delete from t
+> insert into t(i) values ('12345.678')
+> select concat('i',' ','12345.678',' ') w, i from t
+i 12345.678  | 12346
+> delete from t
+> insert into t(u) values ('12345.678')
+> select concat('u',' ','12345.678',' ') w, u from t
+u 12345.678  | 12346
+> delete from t
+> insert into t(t) values ('12345.678')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','12345.678',' ') w, t from t
+t 12345.678  | 127
+> delete from t
+> insert into t(b) values ('12345.678')
+> select concat('b',' ','12345.678',' ') w, b from t
+b 12345.678  | 12346
+> delete from t
+> insert into t(bu) values ('12345.678')
+> select concat('bu',' ','12345.678',' ') w, bu from t
+bu 12345.678  | 12346
+> delete from t
+> insert into t(n) values ('12345.678')
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','12345.678',' ') w, n from t
+n 12345.678  | 9999.99
+> delete from t
+> insert into t(f) values ('12345.678')
+> select concat('f',' ','12345.678',' ') w, f from t
+f 12345.678  | 12345.678
+> delete from t
+> insert into t(r) values ('12345.678')
+> select concat('r',' ','12345.678',' ') w, r from t
+r 12345.678  | 12345.7
+> delete from t
+> insert into t(fu) values ('12345.678')
+> select concat('fu',' ','12345.678',' ') w, fu from t
+fu 12345.678  | 12345.678
+> delete from t
+> insert into t(nu) values ('12345.678')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','12345.678',' ') w, nu from t
+nu 12345.678  | 9999.99
+> delete from t
+> insert into t(i) values ('99999999999')
+! Warning 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','99999999999',' ') w, i from t
+i 99999999999  | 2147483647
+> delete from t
+> insert into t(u) values ('99999999999')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','99999999999',' ') w, u from t
+u 99999999999  | 4294967295
+> delete from t
+> insert into t(t) values ('99999999999')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','99999999999',' ') w, t from t
+t 99999999999  | 127
+> delete from t
+> insert into t(b) values ('99999999999')
+> select concat('b',' ','99999999999',' ') w, b from t
+b 99999999999  | 99999999999
+> delete from t
+> insert into t(bu) values ('99999999999')
+> select concat('bu',' ','99999999999',' ') w, bu from t
+bu 99999999999  | 99999999999
+> delete from t
+> insert into t(n) values ('99999999999')
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','99999999999',' ') w, n from t
+n 99999999999  | 9999.99
+> delete from t
+> insert into t(f) values ('99999999999')
+> select concat('f',' ','99999999999',' ') w, f from t
+f 99999999999  | 99999999999
+> delete from t
+> insert into t(r) values ('99999999999')
+> select concat('r',' ','99999999999',' ') w, r from t
+r 99999999999  | 100000000000
+> delete from t
+> insert into t(fu) values ('99999999999')
+> select concat('fu',' ','99999999999',' ') w, fu from t
+fu 99999999999  | 99999999999
+> delete from t
+> insert into t(nu) values ('99999999999')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','99999999999',' ') w, nu from t
+nu 99999999999  | 9999.99
+> delete from t
+> insert into t(i) values ('-99999999999')
+! Warning 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','-99999999999',' ') w, i from t
+i -99999999999  | -2147483648
+> delete from t
+> insert into t(u) values ('-99999999999')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','-99999999999',' ') w, u from t
+u -99999999999  | 0
+> delete from t
+> insert into t(t) values ('-99999999999')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','-99999999999',' ') w, t from t
+t -99999999999  | -128
+> delete from t
+> insert into t(b) values ('-99999999999')
+> select concat('b',' ','-99999999999',' ') w, b from t
+b -99999999999  | -99999999999
+> delete from t
+> insert into t(bu) values ('-99999999999')
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','-99999999999',' ') w, bu from t
+bu -99999999999  | 0
+> delete from t
+> insert into t(n) values ('-99999999999')
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','-99999999999',' ') w, n from t
+n -99999999999  | -9999.99
+> delete from t
+> insert into t(f) values ('-99999999999')
+> select concat('f',' ','-99999999999',' ') w, f from t
+f -99999999999  | -99999999999
+> delete from t
+> insert into t(r) values ('-99999999999')
+> select concat('r',' ','-99999999999',' ') w, r from t
+r -99999999999  | -100000000000
+> delete from t
+> insert into t(fu) values ('-99999999999')
+! Warning 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ','-99999999999',' ') w, fu from t
+fu -99999999999  | 0
+> delete from t
+> insert into t(nu) values ('-99999999999')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','-99999999999',' ') w, nu from t
+nu -99999999999  | 0.00
+> delete from t
+> insert into t(i) values ('1e400')
+! Warning 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','1e400',' ') w, i from t
+i 1e400  | 2147483647
+> delete from t
+> insert into t(u) values ('1e400')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','1e400',' ') w, u from t
+u 1e400  | 4294967295
+> delete from t
+> insert into t(t) values ('1e400')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','1e400',' ') w, t from t
+t 1e400  | 127
+> delete from t
+> insert into t(b) values ('1e400')
+! Warning 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ','1e400',' ') w, b from t
+b 1e400  | 9223372036854775807
+> delete from t
+> insert into t(bu) values ('1e400')
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','1e400',' ') w, bu from t
+bu 1e400  | 18446744073709551615
+> delete from t
+> insert into t(n) values ('1e400')
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','1e400',' ') w, n from t
+n 1e400  | 9999.99
+> delete from t
+> insert into t(f) values ('1e400')
+! Warning 1264 Out of range value for column 'f' at row 1
+> select concat('f',' ','1e400',' ') w, f from t
+f 1e400  | 1.7976931348623157e308
+> delete from t
+> ~ insert into t(r) values ('1e400')
+> select concat('r',' ','1e400',' ') w, r from t
+r 1e400  | 3.40282e38
+> delete from t
+> insert into t(fu) values ('1e400')
+! Warning 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ','1e400',' ') w, fu from t
+fu 1e400  | 1.7976931348623157e308
+> delete from t
+> insert into t(nu) values ('1e400')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','1e400',' ') w, nu from t
+nu 1e400  | 9999.99
+> delete from t
+> insert into t(i) values ('1e40')
+! Warning 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','1e40',' ') w, i from t
+i 1e40  | 2147483647
+> delete from t
+> insert into t(u) values ('1e40')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','1e40',' ') w, u from t
+u 1e40  | 4294967295
+> delete from t
+> insert into t(t) values ('1e40')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','1e40',' ') w, t from t
+t 1e40  | 127
+> delete from t
+> insert into t(b) values ('1e40')
+! Warning 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ','1e40',' ') w, b from t
+b 1e40  | 9223372036854775807
+> delete from t
+> insert into t(bu) values ('1e40')
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','1e40',' ') w, bu from t
+bu 1e40  | 18446744073709551615
+> delete from t
+> insert into t(n) values ('1e40')
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','1e40',' ') w, n from t
+n 1e40  | 9999.99
+> delete from t
+> insert into t(f) values ('1e40')
+> select concat('f',' ','1e40',' ') w, f from t
+f 1e40  | 1e40
+> delete from t
+> insert into t(r) values ('1e40')
+! Warning 1264 Out of range value for column 'r' at row 1
+> select concat('r',' ','1e40',' ') w, r from t
+r 1e40  | 3.40282e38
+> delete from t
+> insert into t(fu) values ('1e40')
+> select concat('fu',' ','1e40',' ') w, fu from t
+fu 1e40  | 1e40
+> delete from t
+> insert into t(nu) values ('1e40')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','1e40',' ') w, nu from t
+nu 1e40  | 9999.99
+> delete from t
+> insert into t(i) values ('0x10')
+! Warning 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','0x10',' ') w, i from t
+i 0x10  | 0
+> delete from t
+> insert into t(u) values ('0x10')
+! Warning 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','0x10',' ') w, u from t
+u 0x10  | 0
+> delete from t
+> insert into t(t) values ('0x10')
+! Warning 1265 Data truncated for column 't' at row 1
+> select concat('t',' ','0x10',' ') w, t from t
+t 0x10  | 0
+> delete from t
+> insert into t(b) values ('0x10')
+! Warning 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','0x10',' ') w, b from t
+b 0x10  | 0
+> delete from t
+> insert into t(bu) values ('0x10')
+! Warning 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','0x10',' ') w, bu from t
+bu 0x10  | 0
+> delete from t
+> insert into t(n) values ('0x10')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','0x10',' ') w, n from t
+n 0x10  | 0.00
+> delete from t
+> insert into t(f) values ('0x10')
+! Warning 1366 Incorrect DOUBLE value: '0x10' for column 'f' at row 1
+> select concat('f',' ','0x10',' ') w, f from t
+f 0x10  | 0
+> delete from t
+> insert into t(r) values ('0x10')
+! Warning 1366 Incorrect FLOAT value: '0x10' for column 'r' at row 1
+> select concat('r',' ','0x10',' ') w, r from t
+r 0x10  | 0
+> delete from t
+> insert into t(fu) values ('0x10')
+! Warning 1366 Incorrect DOUBLE value: '0x10' for column 'fu' at row 1
+> select concat('fu',' ','0x10',' ') w, fu from t
+fu 0x10  | 0
+> delete from t
+> insert into t(nu) values ('0x10')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','0x10',' ') w, nu from t
+nu 0x10  | 0.00
+> delete from t
+> insert into t(i) values ('true')
+! Warning 1366 Incorrect integer value: 'true' for column 'i' at row 1
+> select concat('i',' ','true',' ') w, i from t
+i true  | 0
+> delete from t
+> insert into t(u) values ('true')
+! Warning 1366 Incorrect integer value: 'true' for column 'u' at row 1
+> select concat('u',' ','true',' ') w, u from t
+u true  | 0
+> delete from t
+> insert into t(t) values ('true')
+! Warning 1366 Incorrect integer value: 'true' for column 't' at row 1
+> select concat('t',' ','true',' ') w, t from t
+t true  | 0
+> delete from t
+> insert into t(b) values ('true')
+! Warning 1366 Incorrect integer value: 'true' for column 'b' at row 1
+> select concat('b',' ','true',' ') w, b from t
+b true  | 0
+> delete from t
+> insert into t(bu) values ('true')
+! Warning 1366 Incorrect integer value: 'true' for column 'bu' at row 1
+> select concat('bu',' ','true',' ') w, bu from t
+bu true  | 0
+> delete from t
+> insert into t(n) values ('true')
+! Warning 1366 Incorrect decimal value: 'true' for column 'n' at row 1
+> select concat('n',' ','true',' ') w, n from t
+n true  | 0.00
+> delete from t
+> insert into t(f) values ('true')
+! Warning 1366 Incorrect DOUBLE value: 'true' for column 'f' at row 1
+> select concat('f',' ','true',' ') w, f from t
+f true  | 0
+> delete from t
+> insert into t(r) values ('true')
+! Warning 1366 Incorrect FLOAT value: 'true' for column 'r' at row 1
+> select concat('r',' ','true',' ') w, r from t
+r true  | 0
+> delete from t
+> insert into t(fu) values ('true')
+! Warning 1366 Incorrect DOUBLE value: 'true' for column 'fu' at row 1
+> select concat('fu',' ','true',' ') w, fu from t
+fu true  | 0
+> delete from t
+> insert into t(nu) values ('true')
+! Warning 1366 Incorrect decimal value: 'true' for column 'nu' at row 1
+> select concat('nu',' ','true',' ') w, nu from t
+nu true  | 0.00
+> delete from t
+> insert into t(i) values ('9223372036854775807.4')
+! Warning 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','9223372036854775807.4',' ') w, i from t
+i 9223372036854775807.4  | 2147483647
+> delete from t
+> insert into t(u) values ('9223372036854775807.4')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','9223372036854775807.4',' ') w, u from t
+u 9223372036854775807.4  | 4294967295
+> delete from t
+> insert into t(t) values ('9223372036854775807.4')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','9223372036854775807.4',' ') w, t from t
+t 9223372036854775807.4  | 127
+> delete from t
+> insert into t(b) values ('9223372036854775807.4')
+> select concat('b',' ','9223372036854775807.4',' ') w, b from t
+b 9223372036854775807.4  | 9223372036854775807
+> delete from t
+> insert into t(bu) values ('9223372036854775807.4')
+> select concat('bu',' ','9223372036854775807.4',' ') w, bu from t
+bu 9223372036854775807.4  | 9223372036854775807
+> delete from t
+> insert into t(n) values ('9223372036854775807.4')
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','9223372036854775807.4',' ') w, n from t
+n 9223372036854775807.4  | 9999.99
+> delete from t
+> insert into t(f) values ('9223372036854775807.4')
+> select concat('f',' ','9223372036854775807.4',' ') w, f from t
+f 9223372036854775807.4  | 9.223372036854776e18
+> delete from t
+> insert into t(r) values ('9223372036854775807.4')
+> select concat('r',' ','9223372036854775807.4',' ') w, r from t
+r 9223372036854775807.4  | 9.22337e18
+> delete from t
+> insert into t(fu) values ('9223372036854775807.4')
+> select concat('fu',' ','9223372036854775807.4',' ') w, fu from t
+fu 9223372036854775807.4  | 9.223372036854776e18
+> delete from t
+> insert into t(nu) values ('9223372036854775807.4')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','9223372036854775807.4',' ') w, nu from t
+nu 9223372036854775807.4  | 9999.99
+> delete from t
+> insert into t(i) values ('18446744073709551615')
+! Warning 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','18446744073709551615',' ') w, i from t
+i 18446744073709551615  | 2147483647
+> delete from t
+> insert into t(u) values ('18446744073709551615')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','18446744073709551615',' ') w, u from t
+u 18446744073709551615  | 4294967295
+> delete from t
+> insert into t(t) values ('18446744073709551615')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','18446744073709551615',' ') w, t from t
+t 18446744073709551615  | 127
+> delete from t
+> insert into t(b) values ('18446744073709551615')
+! Warning 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ','18446744073709551615',' ') w, b from t
+b 18446744073709551615  | 9223372036854775807
+> delete from t
+> insert into t(bu) values ('18446744073709551615')
+> select concat('bu',' ','18446744073709551615',' ') w, bu from t
+bu 18446744073709551615  | 18446744073709551615
+> delete from t
+> insert into t(n) values ('18446744073709551615')
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','18446744073709551615',' ') w, n from t
+n 18446744073709551615  | 9999.99
+> delete from t
+> insert into t(f) values ('18446744073709551615')
+> select concat('f',' ','18446744073709551615',' ') w, f from t
+f 18446744073709551615  | 1.8446744073709552e19
+> delete from t
+> insert into t(r) values ('18446744073709551615')
+> select concat('r',' ','18446744073709551615',' ') w, r from t
+r 18446744073709551615  | 1.84467e19
+> delete from t
+> insert into t(fu) values ('18446744073709551615')
+> select concat('fu',' ','18446744073709551615',' ') w, fu from t
+fu 18446744073709551615  | 1.8446744073709552e19
+> delete from t
+> insert into t(nu) values ('18446744073709551615')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','18446744073709551615',' ') w, nu from t
+nu 18446744073709551615  | 9999.99
+> delete from t
+> insert into t(i) values ('18446744073709551616')
+! Warning 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ','18446744073709551616',' ') w, i from t
+i 18446744073709551616  | 2147483647
+> delete from t
+> insert into t(u) values ('18446744073709551616')
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ','18446744073709551616',' ') w, u from t
+u 18446744073709551616  | 4294967295
+> delete from t
+> insert into t(t) values ('18446744073709551616')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','18446744073709551616',' ') w, t from t
+t 18446744073709551616  | 127
+> delete from t
+> insert into t(b) values ('18446744073709551616')
+! Warning 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ','18446744073709551616',' ') w, b from t
+b 18446744073709551616  | 9223372036854775807
+> delete from t
+> insert into t(bu) values ('18446744073709551616')
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ','18446744073709551616',' ') w, bu from t
+bu 18446744073709551616  | 18446744073709551615
+> delete from t
+> insert into t(n) values ('18446744073709551616')
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ','18446744073709551616',' ') w, n from t
+n 18446744073709551616  | 9999.99
+> delete from t
+> insert into t(f) values ('18446744073709551616')
+> select concat('f',' ','18446744073709551616',' ') w, f from t
+f 18446744073709551616  | 1.8446744073709552e19
+> delete from t
+> insert into t(r) values ('18446744073709551616')
+> select concat('r',' ','18446744073709551616',' ') w, r from t
+r 18446744073709551616  | 1.84467e19
+> delete from t
+> insert into t(fu) values ('18446744073709551616')
+> select concat('fu',' ','18446744073709551616',' ') w, fu from t
+fu 18446744073709551616  | 1.8446744073709552e19
+> delete from t
+> insert into t(nu) values ('18446744073709551616')
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ','18446744073709551616',' ') w, nu from t
+nu 18446744073709551616  | 9999.99
+> delete from t
+> insert into t(i) values ('1e3x')
+! Warning 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','1e3x',' ') w, i from t
+i 1e3x  | 1000
+> delete from t
+> insert into t(u) values ('1e3x')
+! Warning 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','1e3x',' ') w, u from t
+u 1e3x  | 1000
+> delete from t
+> insert into t(t) values ('1e3x')
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ','1e3x',' ') w, t from t
+t 1e3x  | 127
+> delete from t
+> insert into t(b) values ('1e3x')
+! Warning 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','1e3x',' ') w, b from t
+b 1e3x  | 1000
+> delete from t
+> insert into t(bu) values ('1e3x')
+! Warning 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','1e3x',' ') w, bu from t
+bu 1e3x  | 1000
+> delete from t
+> insert into t(n) values ('1e3x')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1e3x',' ') w, n from t
+n 1e3x  | 1000.00
+> delete from t
+> insert into t(f) values ('1e3x')
+! Warning 1366 Incorrect DOUBLE value: '1e3x' for column 'f' at row 1
+> select concat('f',' ','1e3x',' ') w, f from t
+f 1e3x  | 1000
+> delete from t
+> insert into t(r) values ('1e3x')
+! Warning 1366 Incorrect FLOAT value: '1e3x' for column 'r' at row 1
+> select concat('r',' ','1e3x',' ') w, r from t
+r 1e3x  | 1000
+> delete from t
+> insert into t(fu) values ('1e3x')
+! Warning 1366 Incorrect DOUBLE value: '1e3x' for column 'fu' at row 1
+> select concat('fu',' ','1e3x',' ') w, fu from t
+fu 1e3x  | 1000
+> delete from t
+> insert into t(nu) values ('1e3x')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1e3x',' ') w, nu from t
+nu 1e3x  | 1000.00
+> delete from t
+> insert into t(i) values ('- 5')
+! Warning 1366 Incorrect integer value: '- 5' for column 'i' at row 1
+> select concat('i',' ','- 5',' ') w, i from t
+i - 5  | 0
+> delete from t
+> insert into t(u) values ('- 5')
+! Warning 1366 Incorrect integer value: '- 5' for column 'u' at row 1
+> select concat('u',' ','- 5',' ') w, u from t
+u - 5  | 0
+> delete from t
+> insert into t(t) values ('- 5')
+! Warning 1366 Incorrect integer value: '- 5' for column 't' at row 1
+> select concat('t',' ','- 5',' ') w, t from t
+t - 5  | 0
+> delete from t
+> insert into t(b) values ('- 5')
+! Warning 1366 Incorrect integer value: '- 5' for column 'b' at row 1
+> select concat('b',' ','- 5',' ') w, b from t
+b - 5  | 0
+> delete from t
+> insert into t(bu) values ('- 5')
+! Warning 1366 Incorrect integer value: '- 5' for column 'bu' at row 1
+> select concat('bu',' ','- 5',' ') w, bu from t
+bu - 5  | 0
+> delete from t
+> insert into t(n) values ('- 5')
+! Warning 1366 Incorrect decimal value: '- 5' for column 'n' at row 1
+> select concat('n',' ','- 5',' ') w, n from t
+n - 5  | 0.00
+> delete from t
+> insert into t(f) values ('- 5')
+! Warning 1366 Incorrect DOUBLE value: '- 5' for column 'f' at row 1
+> select concat('f',' ','- 5',' ') w, f from t
+f - 5  | 0
+> delete from t
+> insert into t(r) values ('- 5')
+! Warning 1366 Incorrect FLOAT value: '- 5' for column 'r' at row 1
+> select concat('r',' ','- 5',' ') w, r from t
+r - 5  | 0
+> delete from t
+> insert into t(fu) values ('- 5')
+! Warning 1366 Incorrect DOUBLE value: '- 5' for column 'fu' at row 1
+> select concat('fu',' ','- 5',' ') w, fu from t
+fu - 5  | 0
+> delete from t
+> insert into t(nu) values ('- 5')
+! Warning 1366 Incorrect decimal value: '- 5' for column 'nu' at row 1
+> select concat('nu',' ','- 5',' ') w, nu from t
+nu - 5  | 0.00
+> delete from t
+> insert into t(i) values ('1,5')
+! Warning 1265 Data truncated for column 'i' at row 1
+> select concat('i',' ','1,5',' ') w, i from t
+i 1,5  | 1
+> delete from t
+> insert into t(u) values ('1,5')
+! Warning 1265 Data truncated for column 'u' at row 1
+> select concat('u',' ','1,5',' ') w, u from t
+u 1,5  | 1
+> delete from t
+> insert into t(t) values ('1,5')
+! Warning 1265 Data truncated for column 't' at row 1
+> select concat('t',' ','1,5',' ') w, t from t
+t 1,5  | 1
+> delete from t
+> insert into t(b) values ('1,5')
+! Warning 1265 Data truncated for column 'b' at row 1
+> select concat('b',' ','1,5',' ') w, b from t
+b 1,5  | 1
+> delete from t
+> insert into t(bu) values ('1,5')
+! Warning 1265 Data truncated for column 'bu' at row 1
+> select concat('bu',' ','1,5',' ') w, bu from t
+bu 1,5  | 1
+> delete from t
+> insert into t(n) values ('1,5')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1,5',' ') w, n from t
+n 1,5  | 1.00
+> delete from t
+> insert into t(f) values ('1,5')
+! Warning 1366 Incorrect DOUBLE value: '1,5' for column 'f' at row 1
+> select concat('f',' ','1,5',' ') w, f from t
+f 1,5  | 1
+> delete from t
+> insert into t(r) values ('1,5')
+! Warning 1366 Incorrect FLOAT value: '1,5' for column 'r' at row 1
+> select concat('r',' ','1,5',' ') w, r from t
+r 1,5  | 1
+> delete from t
+> insert into t(fu) values ('1,5')
+! Warning 1366 Incorrect DOUBLE value: '1,5' for column 'fu' at row 1
+> select concat('fu',' ','1,5',' ') w, fu from t
+fu 1,5  | 1
+> delete from t
+> insert into t(nu) values ('1,5')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1,5',' ') w, nu from t
+nu 1,5  | 1.00
+> delete from t
+> insert into t(i) values (1e40)
+! Warning 1264 Out of range value for column 'i' at row 1
+> select concat('i',' ',1e40,' ') w, i from t
+i 1e40  | 2147483647
+> delete from t
+> ~ insert into t(u) values (1e40)
+> select concat('u',' ',1e40,' ') w, u from t
+u 1e40  | 4294967295
+> delete from t
+> insert into t(t) values (1e40)
+! Warning 1264 Out of range value for column 't' at row 1
+> select concat('t',' ',1e40,' ') w, t from t
+t 1e40  | 127
+> delete from t
+> insert into t(b) values (1e40)
+! Warning 1264 Out of range value for column 'b' at row 1
+> select concat('b',' ',1e40,' ') w, b from t
+b 1e40  | 9223372036854775807
+> delete from t
+> insert into t(bu) values (1e40)
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ',1e40,' ') w, bu from t
+bu 1e40  | 18446744073709551615
+> delete from t
+> insert into t(n) values (1e40)
+! Warning 1264 Out of range value for column 'n' at row 1
+> select concat('n',' ',1e40,' ') w, n from t
+n 1e40  | 9999.99
+> delete from t
+> insert into t(f) values (1e40)
+> select concat('f',' ',1e40,' ') w, f from t
+f 1e40  | 1e40
+> delete from t
+> insert into t(r) values (1e40)
+! Warning 1264 Out of range value for column 'r' at row 1
+> select concat('r',' ',1e40,' ') w, r from t
+r 1e40  | 3.40282e38
+> delete from t
+> insert into t(fu) values (1e40)
+> select concat('fu',' ',1e40,' ') w, fu from t
+fu 1e40  | 1e40
+> delete from t
+> insert into t(nu) values (1e40)
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ',1e40,' ') w, nu from t
+nu 1e40  | 9999.99
+> delete from t
+> insert into t(i) values (-1.5)
+> select concat('i',' ',-1.5,' ') w, i from t
+i -1.5  | -2
+> delete from t
+> insert into t(u) values (-1.5)
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ',-1.5,' ') w, u from t
+u -1.5  | 0
+> delete from t
+> insert into t(t) values (-1.5)
+> select concat('t',' ',-1.5,' ') w, t from t
+t -1.5  | -2
+> delete from t
+> insert into t(b) values (-1.5)
+> select concat('b',' ',-1.5,' ') w, b from t
+b -1.5  | -2
+> delete from t
+> insert into t(bu) values (-1.5)
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ',-1.5,' ') w, bu from t
+bu -1.5  | 0
+> delete from t
+> insert into t(n) values (-1.5)
+> select concat('n',' ',-1.5,' ') w, n from t
+n -1.5  | -1.50
+> delete from t
+> insert into t(f) values (-1.5)
+> select concat('f',' ',-1.5,' ') w, f from t
+f -1.5  | -1.5
+> delete from t
+> insert into t(r) values (-1.5)
+> select concat('r',' ',-1.5,' ') w, r from t
+r -1.5  | -1.5
+> delete from t
+> insert into t(fu) values (-1.5)
+! Warning 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ',-1.5,' ') w, fu from t
+fu -1.5  | 0
+> delete from t
+> insert into t(nu) values (-1.5)
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ',-1.5,' ') w, nu from t
+nu -1.5  | 0.00
+> delete from t
+> insert into t(i) values (2.5e0)
+> select concat('i',' ',2.5e0,' ') w, i from t
+i 2.5  | 2
+> delete from t
+> insert into t(u) values (2.5e0)
+> select concat('u',' ',2.5e0,' ') w, u from t
+u 2.5  | 2
+> delete from t
+> insert into t(t) values (2.5e0)
+> select concat('t',' ',2.5e0,' ') w, t from t
+t 2.5  | 2
+> delete from t
+> insert into t(b) values (2.5e0)
+> select concat('b',' ',2.5e0,' ') w, b from t
+b 2.5  | 2
+> delete from t
+> insert into t(bu) values (2.5e0)
+> select concat('bu',' ',2.5e0,' ') w, bu from t
+bu 2.5  | 2
+> delete from t
+> insert into t(n) values (2.5e0)
+> select concat('n',' ',2.5e0,' ') w, n from t
+n 2.5  | 2.50
+> delete from t
+> insert into t(f) values (2.5e0)
+> select concat('f',' ',2.5e0,' ') w, f from t
+f 2.5  | 2.5
+> delete from t
+> insert into t(r) values (2.5e0)
+> select concat('r',' ',2.5e0,' ') w, r from t
+r 2.5  | 2.5
+> delete from t
+> insert into t(fu) values (2.5e0)
+> select concat('fu',' ',2.5e0,' ') w, fu from t
+fu 2.5  | 2.5
+> delete from t
+> insert into t(nu) values (2.5e0)
+> select concat('nu',' ',2.5e0,' ') w, nu from t
+nu 2.5  | 2.50
+> delete from t
+> insert into t(i) values (3.5e0)
+> select concat('i',' ',3.5e0,' ') w, i from t
+i 3.5  | 4
+> delete from t
+> insert into t(u) values (3.5e0)
+> select concat('u',' ',3.5e0,' ') w, u from t
+u 3.5  | 4
+> delete from t
+> insert into t(t) values (3.5e0)
+> select concat('t',' ',3.5e0,' ') w, t from t
+t 3.5  | 4
+> delete from t
+> insert into t(b) values (3.5e0)
+> select concat('b',' ',3.5e0,' ') w, b from t
+b 3.5  | 4
+> delete from t
+> insert into t(bu) values (3.5e0)
+> select concat('bu',' ',3.5e0,' ') w, bu from t
+bu 3.5  | 4
+> delete from t
+> insert into t(n) values (3.5e0)
+> select concat('n',' ',3.5e0,' ') w, n from t
+n 3.5  | 3.50
+> delete from t
+> insert into t(f) values (3.5e0)
+> select concat('f',' ',3.5e0,' ') w, f from t
+f 3.5  | 3.5
+> delete from t
+> insert into t(r) values (3.5e0)
+> select concat('r',' ',3.5e0,' ') w, r from t
+r 3.5  | 3.5
+> delete from t
+> insert into t(fu) values (3.5e0)
+> select concat('fu',' ',3.5e0,' ') w, fu from t
+fu 3.5  | 3.5
+> delete from t
+> insert into t(nu) values (3.5e0)
+> select concat('nu',' ',3.5e0,' ') w, nu from t
+nu 3.5  | 3.50
+> delete from t
+> insert into t(i) values (-0.4)
+> select concat('i',' ',-0.4,' ') w, i from t
+i -0.4  | 0
+> delete from t
+> insert into t(u) values (-0.4)
+! Warning 1264 Out of range value for column 'u' at row 1
+> select concat('u',' ',-0.4,' ') w, u from t
+u -0.4  | 0
+> delete from t
+> insert into t(t) values (-0.4)
+> select concat('t',' ',-0.4,' ') w, t from t
+t -0.4  | 0
+> delete from t
+> insert into t(b) values (-0.4)
+> select concat('b',' ',-0.4,' ') w, b from t
+b -0.4  | 0
+> delete from t
+> insert into t(bu) values (-0.4)
+! Warning 1264 Out of range value for column 'bu' at row 1
+> select concat('bu',' ',-0.4,' ') w, bu from t
+bu -0.4  | 0
+> delete from t
+> insert into t(n) values (-0.4)
+> select concat('n',' ',-0.4,' ') w, n from t
+n -0.4  | -0.40
+> delete from t
+> insert into t(f) values (-0.4)
+> select concat('f',' ',-0.4,' ') w, f from t
+f -0.4  | -0.4
+> delete from t
+> insert into t(r) values (-0.4)
+> select concat('r',' ',-0.4,' ') w, r from t
+r -0.4  | -0.4
+> delete from t
+> insert into t(fu) values (-0.4)
+! Warning 1264 Out of range value for column 'fu' at row 1
+> select concat('fu',' ',-0.4,' ') w, fu from t
+fu -0.4  | 0
+> delete from t
+> insert into t(nu) values (-0.4)
+! Warning 1264 Out of range value for column 'nu' at row 1
+> select concat('nu',' ',-0.4,' ') w, nu from t
+nu -0.4  | 0.00
+> delete from t
+> insert into t(i) values (1.005)
+> select concat('i',' ',1.005,' ') w, i from t
+i 1.005  | 1
+> delete from t
+> insert into t(u) values (1.005)
+> select concat('u',' ',1.005,' ') w, u from t
+u 1.005  | 1
+> delete from t
+> insert into t(t) values (1.005)
+> select concat('t',' ',1.005,' ') w, t from t
+t 1.005  | 1
+> delete from t
+> insert into t(b) values (1.005)
+> select concat('b',' ',1.005,' ') w, b from t
+b 1.005  | 1
+> delete from t
+> insert into t(bu) values (1.005)
+> select concat('bu',' ',1.005,' ') w, bu from t
+bu 1.005  | 1
+> delete from t
+> insert into t(n) values (1.005)
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ',1.005,' ') w, n from t
+n 1.005  | 1.01
+> delete from t
+> insert into t(f) values (1.005)
+> select concat('f',' ',1.005,' ') w, f from t
+f 1.005  | 1.005
+> delete from t
+> insert into t(r) values (1.005)
+> select concat('r',' ',1.005,' ') w, r from t
+r 1.005  | 1.005
+> delete from t
+> insert into t(fu) values (1.005)
+> select concat('fu',' ',1.005,' ') w, fu from t
+fu 1.005  | 1.005
+> delete from t
+> insert into t(nu) values (1.005)
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ',1.005,' ') w, nu from t
+nu 1.005  | 1.01
+> delete from t
+> insert into t(i) values ('1.005')
+> select concat('i',' ','1.005',' ') w, i from t
+i 1.005  | 1
+> delete from t
+> insert into t(u) values ('1.005')
+> select concat('u',' ','1.005',' ') w, u from t
+u 1.005  | 1
+> delete from t
+> insert into t(t) values ('1.005')
+> select concat('t',' ','1.005',' ') w, t from t
+t 1.005  | 1
+> delete from t
+> insert into t(b) values ('1.005')
+> select concat('b',' ','1.005',' ') w, b from t
+b 1.005  | 1
+> delete from t
+> insert into t(bu) values ('1.005')
+> select concat('bu',' ','1.005',' ') w, bu from t
+bu 1.005  | 1
+> delete from t
+> insert into t(n) values ('1.005')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1.005',' ') w, n from t
+n 1.005  | 1.01
+> delete from t
+> insert into t(f) values ('1.005')
+> select concat('f',' ','1.005',' ') w, f from t
+f 1.005  | 1.005
+> delete from t
+> insert into t(r) values ('1.005')
+> select concat('r',' ','1.005',' ') w, r from t
+r 1.005  | 1.005
+> delete from t
+> insert into t(fu) values ('1.005')
+> select concat('fu',' ','1.005',' ') w, fu from t
+fu 1.005  | 1.005
+> delete from t
+> insert into t(nu) values ('1.005')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1.005',' ') w, nu from t
+nu 1.005  | 1.01
+> delete from t
+> insert into t(i) values ('1.0051')
+> select concat('i',' ','1.0051',' ') w, i from t
+i 1.0051  | 1
+> delete from t
+> insert into t(u) values ('1.0051')
+> select concat('u',' ','1.0051',' ') w, u from t
+u 1.0051  | 1
+> delete from t
+> insert into t(t) values ('1.0051')
+> select concat('t',' ','1.0051',' ') w, t from t
+t 1.0051  | 1
+> delete from t
+> insert into t(b) values ('1.0051')
+> select concat('b',' ','1.0051',' ') w, b from t
+b 1.0051  | 1
+> delete from t
+> insert into t(bu) values ('1.0051')
+> select concat('bu',' ','1.0051',' ') w, bu from t
+bu 1.0051  | 1
+> delete from t
+> insert into t(n) values ('1.0051')
+! Note 1265 Data truncated for column 'n' at row 1
+> select concat('n',' ','1.0051',' ') w, n from t
+n 1.0051  | 1.01
+> delete from t
+> insert into t(f) values ('1.0051')
+> select concat('f',' ','1.0051',' ') w, f from t
+f 1.0051  | 1.0051
+> delete from t
+> insert into t(r) values ('1.0051')
+> select concat('r',' ','1.0051',' ') w, r from t
+r 1.0051  | 1.0051
+> delete from t
+> insert into t(fu) values ('1.0051')
+> select concat('fu',' ','1.0051',' ') w, fu from t
+fu 1.0051  | 1.0051
+> delete from t
+> insert into t(nu) values ('1.0051')
+! Note 1265 Data truncated for column 'nu' at row 1
+> select concat('nu',' ','1.0051',' ') w, nu from t
+nu 1.0051  | 1.01

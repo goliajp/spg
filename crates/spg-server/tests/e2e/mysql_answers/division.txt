@@ -1,0 +1,163 @@
+> create table t (x int)
+> insert into t values (1),(2),(4)
+> create table u (x int, y int)
+> insert into u values (1,3),(1,5),(2,7)
+> select count(*)/2 from t
+1.5000
+> select 1/3, count(*) from t
+0.3333 | 3
+> select count(*)/count(x) from t
+1.0000
+> select max(x)/3 from t
+1.3333
+> select x, count(*)/3 from t group by x order by x
+1 | 0.3333
+2 | 0.3333
+4 | 0.3333
+> select count(*)/2 x from t having count(*)/2 > 1
+1.5000
+> select count(*) from t having count(*)/2 = 1.5
+3
+> select x from t group by x having x/2 > 0.4 order by x/3
+1
+2
+4
+> select x, count(*)/3 from t group by x order by count(*) desc, x limit 2
+1 | 0.3333
+2 | 0.3333
+> select t.x, count(*)/2 from t join u on t.x=u.x group by t.x order by t.x
+1 | 1.0000
+2 | 0.5000
+> select t.x/3 from t join u on t.x=u.x order by y
+0.3333
+0.3333
+0.6667
+> select t.x from t join u on t.x/2 = u.x/2 order by y
+1
+1
+2
+> select t.x from t left join u on t.x/2 = u.y/10 order by t.x
+1
+2
+4
+> select sum(t.x/2) from t join u on t.x=u.x
+2.0000
+> select distinct x/3 from t order by 1
+0.3333
+0.6667
+1.3333
+> select x/3 from t union select 1/3 order by 1
+0.3333
+0.6667
+1.3333
+> select (select x/2) from t
+0.5000
+1.0000
+2.0000
+> select (select count(*)/2 from u where u.x=t.x) from t
+1.0000
+0.5000
+0.0000
+> select x from t where x/2 in (select y/2 from u union select 1)
+2
+> with c as (select x/2 h from t) select h/2 from c
+0.25000000
+0.50000000
+1.00000000
+> select x/3, row_number() over (order by x)/2 from t
+0.3333 | 0.5000
+0.6667 | 1.0000
+1.3333 | 1.5000
+> select max(x)/min(x) from t
+4.0000
+> select count(*)/2 from t where x > 100
+0.0000
+> select if(count(*)/2>1,'a','b'), count(*) div 2, count(*)%2 from t
+a | 1 | 1
+> select count(*)/(select 2) from t
+1.5000
+> select x from t order by x/3 desc limit 1
+4
+> select count(*)/0 from t
+NULL
+! Warning 1365 Division by 0
+> select 7/2 from t limit 1
+3.5000
+> create table g (a int, h decimal(10,4) as (a/2) stored, v decimal(10,4) as (a/4) virtual, check (a/2 <> 0.5))
+> insert into g(a) values (3)
+> select * from g
+3 | 1.5000 | 0.7500
+> insert into g(a) values (1)
+! 3819 Check constraint 'g_chk_1' is violated.
+> update g set a = 5
+> select * from g
+5 | 2.5000 | 1.2500
+> insert into g(a) values (7) on duplicate key update a = 7
+> create view w as select count(*)/2 c from t
+> select * from w
+1.5000
+> select c/2 from w
+0.75000000
+> delete from t where x/2 = 0.5
+> select * from t
+2
+4
+> update t set x = x/2*2
+> select * from t
+2
+4
+> create table h (p int, d decimal(8,4) default (1/3))
+> insert into h(p) values (1)
+> select * from h
+1 | 0.3333
+> create index ix on h ((p/2))
+> select * from h where p/2 = 0.5
+1 | 0.3333
+> ~ drop table if exists big
+> create table big (a int, b int)
+> insert into big values (3,2),(1,2),(5,0),(null,1),(4,2)
+> select a from big where a/2 > 1
+3
+5
+4
+> select a from big where a/b > 1
+3
+4
+! Warning 1365 Division by 0
+> select a from big where a % b = 1
+3
+1
+! Warning 1365 Division by 0
+> select a from big where a/2 = 1.5
+3
+> select a from big where a/2 < 2 and a/2 > 1
+3
+> select count(*) from big where a/2 > 1
+3
+> select a, a/b from big where a/b is null
+5 | NULL
+NULL | NULL
+! Warning 1365 Division by 0
+! Warning 1365 Division by 0
+> select sum(a/b), max(a/b) from big
+4.0000 | 2.0000
+! Warning 1365 Division by 0
+! Warning 1365 Division by 0
+> select a from big group by a having a/2 > 1 order by a
+3
+4
+5
+> select a from big order by a/2 desc, a
+5
+4
+3
+1
+NULL
+> select x.a from big x join big y on x.a/2 > y.a order by 1
+3
+4
+5
+> select a div 2, a/2 from big where a div 2 = 1
+1 | 1.5000
+> update big set b = 9 where a/2 > 2
+> delete from big where a/2 = 2

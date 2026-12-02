@@ -120,8 +120,7 @@ pub(crate) fn value_to_literal_expr_typed(
                 return Ok(Expr::Literal(Literal::Null));
             };
             // An array is named `<element>[]` and its cast target is
-            // `<element>_array`, which is the spelling the parser widens
-            // `::integer[]` to.
+            // `<element>_array`, which is the spelling the parser widens `::integer[]` to.
             let cast_name = name.strip_suffix("[]").map_or_else(
                 || alloc::string::String::from(name),
                 |base| alloc::format!("{base}_array"),
@@ -185,6 +184,8 @@ pub(crate) fn value_to_literal_expr_typed(
             });
         }
         Value::Bool(b) => Literal::Bool(b),
+        // MySQL's YEAR, a number beside one and its digits beside text
+        Value::Year(y) => Literal::Integer(i64::from(y)),
         // an oid that reads as a name comes back as the oid cast to its type
         ref reg @ (Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::Reg(_, oid, _)) => {
             return Ok(reg_cast(oid, reg.data_type()));
@@ -313,8 +314,7 @@ pub(crate) fn value_to_literal_expr_typed(
 }
 
 /// A reg* value as its oid cast back to its type `ty`, so the outer query
-/// reads the same name; a bare integer answered `1259` for `(SELECT
-/// 'pg_class'::regclass)`.
+/// reads the same name; a bare integer answered `1259` for `(SELECT 'pg_class'::regclass)`.
 fn reg_cast(oid: i64, ty: Option<spg_storage::DataType>) -> Expr {
     use spg_sql::ast::CastTarget;
     // `regclass` has a target of its own, the one that looks its name up
@@ -426,6 +426,8 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
             });
         }
         Value::Bool(b) => Literal::Bool(b),
+        // MySQL's YEAR, a number beside one and its digits beside text
+        Value::Year(y) => Literal::Integer(i64::from(y)),
         // an oid that reads as a name comes back as the oid cast to its type
         ref reg @ (Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::Reg(_, oid, _)) => {
             return Ok(reg_cast(oid, reg.data_type()));
@@ -468,8 +470,7 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
         } => Literal::String(crate::eval::format_numeric_kind(kind, scaled, scale)),
         // a uuid through its 8-4-4-4-12 text, which a uuid column parses back
         Value::Uuid(bytes) => Literal::String(spg_storage::format_uuid(&bytes)),
-        // a row as its constructor; the type it is cast or returned to names
-        // the fields
+        // a row as its constructor; the type it is cast or returned to names the fields
         Value::Composite(fields) => {
             return crate::record_compare::rebuilt(fields);
         }
@@ -554,8 +555,7 @@ pub(crate) fn format_numeric(scaled: i128, scale: u16) -> String {
 /// identifier matching `old` to `new` in a stored SQL source
 /// string. Used by `ALTER TABLE … RENAME COLUMN` to patch
 /// CHECK predicate sources, partial-index predicate sources,
-/// and runtime DEFAULT expression sources before they get
-/// re-parsed on the next INSERT/UPDATE.
+/// and runtime DEFAULT expression sources before they get re-parsed on the next INSERT/UPDATE.
 ///
 /// Round-trips through the parser, so the rewritten output is
 /// the canonical Display form (matches what the engine stores
@@ -801,8 +801,7 @@ fn substitute_params(stmt: &mut Statement, params: Params<'_>) -> Result<(), Eng
         // v7.39 (round 149) — prepared MERGE: `$N` may appear in the ON
         // condition, WHEN filters, action exprs, and RETURNING.
         Statement::Merge(m) => walk_merge_exprs_mut(m, &mut |e| substitute_expr(e, params))?,
-        // Other statements (CREATE / BEGIN / SHOW / …) have no
-        // expression slots; no walk needed.
+        // Other statements (CREATE / BEGIN / SHOW / …) have no expression slots; no walk needed.
         _ => {}
     }
     Ok(())

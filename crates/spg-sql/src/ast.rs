@@ -2885,6 +2885,8 @@ pub enum Collation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MysqlIntWidth {
     Tiny,
+    /// `BOOLEAN` and `TINYINT(1)`: a TINYINT shown with its display width.
+    Boolean,
     Small,
     Medium,
     Int,
@@ -3333,10 +3335,9 @@ pub struct MergeStatement {
     /// is empty; the alias (required by PG for a subquery source) is in
     /// `source_alias`. `None` = plain `USING <table>` (source names a table).
     pub source_select: Option<Box<SelectStatement>>,
-    /// v7.39 (round 768, F31-D5) — `USING (VALUES …) s(id, v)`: the
-    /// positional column-alias list after the source alias. Empty when
-    /// the statement carries none; the engine renames the materialised
-    /// source columns positionally (PG's rule).
+    /// v7.39 (round 768, F31-D5) — `USING (VALUES …) s(id, v)`: the positional column-alias list
+    /// after the source alias. Empty when the statement carries none; the engine renames the
+    /// materialised source columns positionally (PG's rule).
     pub source_column_aliases: Vec<String>,
     pub on: Expr,
     pub clauses: Vec<MergeWhenClause>,
@@ -3361,9 +3362,8 @@ pub enum MergeMatched {
     /// `WHEN NOT MATCHED [BY TARGET]` — a source row with no matching
     /// target row (the classic insert branch).
     NotMatched,
-    /// v7.39 (round 146, PG17) — `WHEN NOT MATCHED BY SOURCE`: a TARGET
-    /// row no source row matches. Actions are UPDATE / DELETE / DO
-    /// NOTHING only (INSERT is a syntax error, as in PG).
+    /// v7.39 (round 146, PG17) — `WHEN NOT MATCHED BY SOURCE`: a TARGET row no source row matches.
+    /// Actions are UPDATE / DELETE / DO NOTHING only (INSERT is a syntax error, as in PG).
     NotMatchedBySource,
 }
 
@@ -5185,8 +5185,7 @@ pub enum Literal {
         micros: i64,
         text: String,
     },
-    /// Days since the epoch `Value::Date` counts from. See
-    /// [`Literal::Timestamp`].
+    /// Days since the epoch `Value::Date` counts from. See [`Literal::Timestamp`].
     Date {
         days: i32,
         text: String,
