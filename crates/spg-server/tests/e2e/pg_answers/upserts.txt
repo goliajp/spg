@@ -1,0 +1,547 @@
+> create type cq as (x int, y text)
+= CREATE TYPE
+> create type en as enum ('a','b')
+= CREATE TYPE
+> create table ex (a int primary key, rg int4range, mr int4multirange, tv tsvector, tq tsquery, iv interval, nt inet, cd cidr, mc macaddr, pt point, bx box, pl polygon, ci circle, ls lsn_dummy)
+! ERROR 42704@182 type "lsn_dummy" does not exist
+> create table ex (a int primary key, rg int4range, mr int4multirange, tv tsvector, tq tsquery, iv interval, nt inet, cd cidr, mc macaddr, pt point, bx box, pl polygon, ci circle, ls pg_lsn, bt bit(4), vb varbit, by bytea, ju jsonb, js json, uu uuid, tt timetz, ts timestamptz, nu numeric(10,3), ra int[], ta text[], td date[], r cq, ea en[], e en, rr cq[], mo money, xm xml, ch char(4), tr tsrange, nr numrange, r4 real, f8 float8, ti time(3), jp jsonpath, o oid, hs "char", nm name, ta2 int[][])
+= CREATE TABLE
+> insert into ex (a) values (1)
+= INSERT 0 1
+> insert into ex values (1,'[1,5)','{[1,3),[5,8)}','a:1 b:2','a & b','1 mon 2 days','10.0.0.1/8','10.0.0.0/8','08:00:2b:01:02:03','(1,2)','(1,2),(3,4)','((1,1),(2,2),(3,1))','<(1,1),2>','0/16B','1010','101','\xdead','{"a":1}','{"a": 1}','a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11','10:00+02','2020-01-01 00:00+03',1.5,'{1,2}','{a,"b c"}','{2020-01-01}','(1,k)','{a,b}','b','{"(1,q)"}','12.34','<a/>','ab','[2020-01-01,2020-01-02)','[1.5,2.5]',1.25,0.1,'10:00:00.123','$.a',7,'x','nnn','{{1,2},{3,4}}') on conflict (a) do update set rg=excluded.rg, mr=excluded.mr, tv=excluded.tv, tq=excluded.tq, iv=excluded.iv, nt=excluded.nt, cd=excluded.cd, mc=excluded.mc, pt=excluded.pt, bx=excluded.bx, pl=excluded.pl, ci=excluded.ci, ls=excluded.ls, bt=excluded.bt, vb=excluded.vb, by=excluded.by, ju=excluded.ju, js=excluded.js, uu=excluded.uu, tt=excluded.tt, ts=excluded.ts, nu=excluded.nu, ra=excluded.ra, ta=excluded.ta, td=excluded.td, r=excluded.r, ea=excluded.ea, e=excluded.e, rr=excluded.rr, mo=excluded.mo, xm=excluded.xm, ch=excluded.ch, tr=excluded.tr, nr=excluded.nr, r4=excluded.r4, f8=excluded.f8, ti=excluded.ti, jp=excluded.jp, o=excluded.o, hs=excluded.hs, nm=excluded.nm, ta2=excluded.ta2
+= INSERT 0 1
+> select * from ex
+1 | [1,5) | {[1,3),[5,8)} | 'a':1 'b':2 | 'a' & 'b' | 1 mon 2 days | 10.0.0.1/8 | 10.0.0.0/8 | 08:00:2b:01:02:03 | (1,2) | (3,4),(1,2) | ((1,1),(2,2),(3,1)) | <(1,1),2> | 0/16B | 1010 | 101 | \xdead | {"a": 1} | {"a": 1} | a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 | 10:00:00+02 | 2019-12-31 21:00:00+00 | 1.500 | {1,2} | {a,"b c"} | {2020-01-01} | (1,k) | {a,b} | b | {"(1,q)"} | $12.34 | <a/> | ab   | ["2020-01-01 00:00:00","2020-01-02 00:00:00") | [1.5,2.5] | 1.25 | 0.1 | 10:00:00.123 | $."a" | 7 | x | nnn | {{1,2},{3,4}}
+= SELECT 1
+> create table e2 (a int primary key, b int, c text, d jsonb, r cq, t timestamptz)
+= CREATE TABLE
+> create table ot (k int, v int)
+= CREATE TABLE
+> insert into ot values (1,100),(2,200)
+= INSERT 0 2
+> insert into e2 values (1,1,'x','{}','(1,a)','2020-01-01 00:00+00')
+= INSERT 0 1
+> insert into e2 values (1,5,'y','{"q":2}','(2,b)','2021-01-01 00:00+00') on conflict (a) do update set b = (select v from ot where k = excluded.a), c = array_to_string(array[e2.c, excluded.c],'-') returning a,b,c
+1 | 100 | x-y
+= INSERT 0 1
+> insert into e2 values (1,5,'y') on conflict (a) do update set b = coalesce((select sum(v) from ot where k <= excluded.b and v > e2.b), -1) returning a,b,c
+1 | 200 | x-y
+= INSERT 0 1
+> insert into e2 values (1,5,'y') on conflict (a) do update set b = e2.b + excluded.b where exists (select 1 from ot where k = excluded.a) returning a,b,c
+1 | 205 | x-y
+= INSERT 0 1
+> insert into e2 values (1,5,'y') on conflict (a) do update set b = 0 where exists (select 1 from ot where k = excluded.b) returning a,b,c
+= INSERT 0 0
+> insert into e2 values (1,5,'y','{"q":2}','(2,b)','2021-01-01 00:00+00') on conflict (a) do update set d = excluded.d || jsonb_build_object('k', excluded.b), r.y = (excluded.r).y, c = case when excluded.c in ('y','z') then excluded.d->>'q' end, t = greatest(e2.t, excluded.t) returning *
+1 | 205 | 2 | {"k": 5, "q": 2} | (1,b) | 2021-01-01 00:00:00+00
+= INSERT 0 1
+> insert into e2 values (1,5,'y','{"q":[1,2]}') on conflict (a) do update set c = (excluded.d->'q'->>1) || extract(year from excluded.t), b = (array[excluded.b, 9])[1] returning *
+1 | 5 | NULL | {"k": 5, "q": 2} | (1,b) | 2021-01-01 00:00:00+00
+= INSERT 0 1
+> insert into e2 values (1,5,'y','{"q":[1,2]}') on conflict (a) do update set c = excluded::text, d = to_jsonb(excluded) returning *
+1 | 5 | (1,5,y,"{""q"": [1, 2]}",,) | {"a": 1, "b": 5, "c": "y", "d": {"q": [1, 2]}, "r": null, "t": null} | (1,b) | 2021-01-01 00:00:00+00
+= INSERT 0 1
+> insert into e2 values (1,5,'y','{"q":[1,2]}') on conflict (a) do update set c = pg_typeof(excluded.d)::text || pg_typeof(excluded.t) || pg_typeof(excluded.r) || pg_typeof(excluded.b) returning c
+jsonbtimestamp with time zonecqinteger
+= INSERT 0 1
+> insert into e2 values (1,5,'y') on conflict (a) do update set b = excluded.nope
+! ERROR 42703@67 column excluded.nope does not exist
+> insert into e2 values (1,5,'y') on conflict (a) do update set b = excluded.b is distinct from 5
+! ERROR 42804@67 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> insert into e2 values (1,5,'y') on conflict (a) do update set (b,c) = (select k, v::text || excluded.c from ot where k = excluded.a) returning a,b,c
+1 | 1 | 100y
+= INSERT 0 1
+> insert into e2 select k, v, 'm' from ot on conflict (a) do update set b = excluded.b, c = excluded.c || e2.c returning a,b,c
+1 | 100 | m100y
+2 | 200 | m
+= INSERT 0 2
+> drop table ex, e2, ot
+= DROP TABLE
+> drop type cq cascade
+= DROP TYPE
+> drop type en
+= DROP TYPE
+> create table od (a int primary key, b text)
+= CREATE TABLE
+> insert into od values (1,'x'),(3,'y')
+= INSERT 0 2
+> insert into od values (2,'n2'),(1,'u1'),(4,'n4'),(3,'u3'),(5,'n5') on conflict (a) do update set b = excluded.b || od.b returning a, b, old.b, xmax = 0 as fresh
+2 | n2 | NULL | t
+1 | u1x | x | f
+4 | n4 | NULL | t
+3 | u3y | y | f
+5 | n5 | NULL | t
+= INSERT 0 5
+> select * from od
+2 | n2
+1 | u1x
+4 | n4
+3 | u3y
+5 | n5
+= SELECT 5
+> create table lg (n serial, t text)
+= CREATE TABLE
+> create function tf() returns trigger language plpgsql as $$ begin raise notice '% % %', tg_op, tg_when, new.a; insert into lg(t) values (tg_op||tg_when||new.a||coalesce(old.b,'-')); return new; end $$
+= CREATE FUNCTION
+> create trigger z1 after insert or update on od for each row execute function tf()
+= CREATE TRIGGER
+> ~ insert into od values (6,'n6'),(1,'u1'),(7,'n7'),(3,'u3') on conflict (a) do update set b = excluded.b || 'k' where od.a < 3 returning a, b
+> select t from lg order by n
+INSERTAFTER6-
+UPDATEAFTER1u1x
+INSERTAFTER7-
+= SELECT 3
+> select * from od
+2 | n2
+4 | n4
+3 | u3y
+5 | n5
+6 | n6
+1 | u1k
+7 | n7
+= SELECT 7
+> drop trigger z1 on od
+= DROP TRIGGER
+> create trigger z2 after update of b on od for each row execute function tf()
+= CREATE TRIGGER
+> truncate lg
+= TRUNCATE TABLE
+> ~ insert into od values (8,'n8'),(1,'u1') on conflict (a) do update set b = 'q'
+> select t from lg order by n
+UPDATEAFTER1u1k
+= SELECT 1
+> create function sk() returns trigger language plpgsql as $$ begin if old.a = 1 then return null; end if; return new; end $$
+= CREATE FUNCTION
+> create trigger z3 before update on od for each row execute function sk()
+= CREATE TRIGGER
+> ~ insert into od values (9,'n9'),(1,'u1'),(10,'n10'),(3,'u3') on conflict (a) do update set b = 'q' returning *
+> select t from lg order by n
+UPDATEAFTER1u1k
+UPDATEAFTER3u3y
+= SELECT 2
+> begin
+= BEGIN
+> ~ insert into od values (11,'n'),(3,'in tx') on conflict (a) do update set b = excluded.b returning *
+> rollback
+= ROLLBACK
+> select * from od
+2 | n2
+4 | n4
+5 | n5
+6 | n6
+7 | n7
+8 | n8
+1 | q
+9 | n9
+10 | n10
+3 | q
+= SELECT 10
+> drop table od, lg
+= DROP TABLE
+> drop function tf, sk
+= DROP FUNCTION
+> create table ty (a int primary key, b int, c text, d date)
+= CREATE TABLE
+> insert into ty values (1,1)
+= INSERT 0 1
+> update ty set b = a is distinct from 5
+! ERROR 42804@19 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update ty set b = (a = 5)
+! ERROR 42804@20 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update ty set b = not true
+! ERROR 42804@19 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update ty set b = a in (1,2)
+! ERROR 42804@19 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update ty set b = c
+! ERROR 42804@19 column "b" is of type integer but expression is of type text HINT: You will need to rewrite or cast the expression.
+> update ty set d = b
+! ERROR 42804@19 column "d" is of type date but expression is of type integer HINT: You will need to rewrite or cast the expression.
+> update ty set b = ty.nope
+! ERROR 42703@19 column ty.nope does not exist
+> insert into ty values (1) on conflict (a) do update set b = excluded.b is distinct from 5
+! ERROR 42804@61 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> insert into ty values (1) on conflict (a) do update set b = (excluded.b = 5)
+! ERROR 42804@62 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> insert into ty values (1) on conflict (a) do update set b = excluded.c
+! ERROR 42804@61 column "b" is of type integer but expression is of type text HINT: You will need to rewrite or cast the expression.
+> insert into ty values (1) on conflict (a) do update set d = excluded.b
+! ERROR 42804@61 column "d" is of type date but expression is of type integer HINT: You will need to rewrite or cast the expression.
+> insert into ty values (1) on conflict (a) do update set b = excluded.nope
+! ERROR 42703@61 column excluded.nope does not exist
+> insert into ty values (1) on conflict (a) do update set b = ty.nope
+! ERROR 42703@61 column ty.nope does not exist
+> insert into ty values (1) on conflict (a) do update set b = 2 where excluded.nope = 1
+! ERROR 42703@69 column excluded.nope does not exist
+> insert into ty as z values (1) on conflict (a) do update set b = ty.b
+! ERROR 42P01@66 invalid reference to FROM-clause entry for table "ty" HINT: Perhaps you meant to reference the table alias "z".
+> insert into ty as z values (1) on conflict (a) do update set b = z.b, c = (select z.a||'s'||excluded.a) returning *
+1 | 1 | 1s1 | NULL
+= INSERT 0 1
+> insert into ty values (1) on conflict (a) do update set b = excluded.ctid
+! ERROR 42703@61 column excluded.ctid does not exist
+> insert into ty values (1) on conflict (a) do update set c = ty.xmin::text is not null returning *
+1 | 1 | true | NULL
+= INSERT 0 1
+> insert into ty values (1) on conflict (a) do update set b = sum(excluded.b)
+! ERROR 42803@61 aggregate functions are not allowed in UPDATE
+> insert into ty values (1) on conflict (a) do update set b = 2 where excluded.a
+! ERROR 42804@69 argument of WHERE must be type boolean, not type integer
+> insert into ty values (1) on conflict (a) do update set c = ty::text || excluded::text returning *
+1 | 1 | (1,1,true,)(1,,,) | NULL
+= INSERT 0 1
+> insert into ty values (1) on conflict (a) do update set c = (select string_agg(t.c,',') from ty t where t.a = excluded.a) returning *
+1 | 1 | (1,1,true,)(1,,,) | NULL
+= INSERT 0 1
+> insert into ty values (1) on conflict (a) do update set c = (with w as (select excluded.a as k) select k::text from w) returning *
+1 | 1 | 1 | NULL
+= INSERT 0 1
+> drop table ty
+= DROP TABLE
+> create table w1(a int, b text)
+= CREATE TABLE
+> create table w2(k int, v text)
+= CREATE TABLE
+> insert into w1 values (1,'x')
+= INSERT 0 1
+> insert into w2 values (1,'q')
+= INSERT 0 1
+> update w1 set b = w1::text || w2::text from w2 where a = k returning *
+1 | (1,x)(1,q) | 1 | q
+= UPDATE 1
+> delete from w1 using w2 where a = k returning w1::text, w2::text
+(1,"(1,x)(1,q)") | (1,q)
+= DELETE 1
+> drop table w1, w2
+= DROP TABLE
+> create schema sq
+= CREATE SCHEMA
+> create table sq.t (a int primary key, b int)
+= CREATE TABLE
+> set search_path = sq
+= SET
+> insert into t values (1,1)
+= INSERT 0 1
+> update t set b = t.b + 1 returning t.b
+2
+= UPDATE 1
+> update t set b = sq.t.b + 1 returning sq.t.b
+3
+= UPDATE 1
+> update t set b = t.b + sq.t.b
+= UPDATE 1
+> select t.a, sq.t.b from t
+1 | 6
+= SELECT 1
+> insert into t values (1,2) on conflict (a) do update set b = t.b + excluded.b returning t.b
+8
+= INSERT 0 1
+> insert into t values (1,2) on conflict (a) do update set b = sq.t.b + excluded.b returning sq.t.b
+10
+= INSERT 0 1
+> delete from t where t.a = 1 and sq.t.b > 0 returning t.*
+1 | 10
+= DELETE 1
+> drop schema sq cascade
+! NOTICE 00000 drop cascades to table t
+= DROP SCHEMA
+> reset search_path
+= RESET
+> create schema sq
+= CREATE SCHEMA
+> create table sq.t (a int primary key, b int)
+= CREATE TABLE
+> create view sq.v as select a, b from sq.t
+= CREATE VIEW
+> insert into sq.t values (1,1) returning t.a, sq.t.b, sq.t.*, t.*
+1 | 1 | 1 | 1 | 1 | 1
+= INSERT 0 1
+> insert into sq.t values (1,2) on conflict (a) do update set b = t.b + sq.t.b + excluded.b where sq.t.a = 1 and t.b = 1 returning *
+1 | 4
+= INSERT 0 1
+> insert into sq.t as k values (1,2) on conflict (a) do update set b = sq.t.b
+! ERROR 42P01@70 invalid reference to FROM-clause entry for table "t" HINT: Perhaps you meant to reference the table alias "k".
+> insert into sq.t as k values (1,2) returning t.a
+! ERROR 42P01@46 missing FROM-clause entry for table "t"
+> insert into sq.t values (1,2) returning zz.a
+! ERROR 42P01@41 missing FROM-clause entry for table "zz"
+> insert into sq.t values (1,2) returning excluded.a
+! ERROR 42P01@41 missing FROM-clause entry for table "excluded"
+> insert into sq.v values (1,5) on conflict (a) do update set b = v.b + excluded.b returning v.a, v.b
+1 | 9
+= INSERT 0 1
+> insert into sq.v values (1,5) on conflict (a) do update set b = b
+! ERROR 42702@65 column reference "b" is ambiguous
+> insert into sq.v values (1,5) on conflict (a) do update set b = v.nope
+! ERROR 42703@65 column v.nope does not exist
+> insert into sq.v as x values (1,5) on conflict (a) do update set b = x.b * 2 returning *
+1 | 18
+= INSERT 0 1
+> set search_path = sq
+= SET
+> insert into t values (1,2) on conflict (a) do update set b = t.b + sq.t.b + excluded.b returning t.b, old.b, new.b
+38 | 18 | 38
+= INSERT 0 1
+> insert into t values (1,2) on conflict (a) do update set b = public.t.b
+! ERROR 42P01@62 invalid reference to FROM-clause entry for table "t" DETAIL: There is an entry for table "t", but it cannot be referenced from this part of the query.
+> with w as (select 1 as a, 7 as b) insert into t select * from w on conflict (a) do update set b = (select w.b from w where w.a = excluded.a) returning *
+1 | 7
+= INSERT 0 1
+> insert into t values (1,2) on conflict (a) do update set b = 3 where (select true) returning *
+1 | 3
+= INSERT 0 1
+> insert into t values (1,2) on conflict (a) do update set b = 3 where 'x'
+! ERROR 22P02@70 invalid input syntax for type boolean: "x"
+> insert into t values (1,2) on conflict (a) do update set b = 3 where null
+= INSERT 0 0
+> insert into t values (1,2) on conflict (a) do update set b = 3 where excluded.a::int
+! ERROR 42804@70 argument of WHERE must be type boolean, not type integer
+> insert into t values (1,2) on conflict (a) do update set b = 3 where 1
+! ERROR 42804@70 argument of WHERE must be type boolean, not type integer
+> prepare p as insert into t values ($1,$2) on conflict (a) do update set b = excluded.b + t.b where t.a = $1 returning *
+= PREPARE
+> execute p(1,10)
+1 | 13
+= INSERT 0 1
+> execute p(1,10)
+1 | 23
+= INSERT 0 1
+> prepare p2 as insert into t values ($1,$2) on conflict (a) do update set b = excluded.nope
+! ERROR 42703@78 column excluded.nope does not exist
+> drop schema sq cascade
+! NOTICE 00000 drop cascades to 2 other objects DETAIL: drop cascades to table t\ndrop cascades to view v
+= DROP SCHEMA
+> reset search_path
+= RESET
+> create table pp (a int primary key, b int, d date)
+= CREATE TABLE
+> insert into pp values (1, (true))
+! ERROR 42804@28 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> insert into pp values (1, ((true)))
+! ERROR 42804@29 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> insert into pp values (1, (select true))
+! ERROR 42804@27 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> insert into pp select 1, (true)
+! ERROR 42804@27 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update pp set b = (true and false)
+! ERROR 42804@20 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update pp set b = ((a) = 5)
+! ERROR 42804@21 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update pp set b = (select true)
+! ERROR 42804@19 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update pp set d = (1)
+! ERROR 42804@20 column "d" is of type date but expression is of type integer HINT: You will need to rewrite or cast the expression.
+> update pp set (a,b) = (1, (true))
+! ERROR 42804@28 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update pp set (a,b) = row(1, true)
+! ERROR 42804@30 column "b" is of type integer but expression is of type boolean HINT: You will need to rewrite or cast the expression.
+> update pp set b = 1 where (a)
+! ERROR 42804@28 argument of WHERE must be type boolean, not type integer
+> update pp set b = 1 where ((a::int))
+! ERROR 42804@29 argument of WHERE must be type boolean, not type integer
+> delete from pp where a
+! ERROR 42804@22 argument of WHERE must be type boolean, not type integer
+> delete from pp where 1
+! ERROR 42804@22 argument of WHERE must be type boolean, not type integer
+> insert into pp values (1,1) on conflict (a) where a > 0 do update set b = 1 where (5)
+! ERROR 42804@84 argument of WHERE must be type boolean, not type integer
+> drop table pp
+= DROP TABLE
+> create type cq as (x int, y text)
+= CREATE TYPE
+> create type en as enum ('a','b')
+= CREATE TYPE
+> create domain dm as int check (value > 0)
+= CREATE DOMAIN
+> create table rr (a int primary key, r cq, e en, d dm, ra cq[])
+= CREATE TABLE
+> insert into rr values (1,'(8,z)','a',3,array[row(1,'q')::cq]) returning *
+1 | (8,z) | a | 3 | {"(1,q)"}
+= INSERT 0 1
+> insert into rr values (2,row(8,'z'),'b',3,'{"(1,q)"}') returning r
+(8,z)
+= INSERT 0 1
+> insert into rr values (3,row(8,'z'),'b',3,null) returning r, (r).x, e, d, ra, rr, pg_typeof(r), pg_typeof(e), pg_typeof(d)
+(8,z) | 8 | b | 3 | NULL | (3,"(8,z)",b,3,) | cq | en | dm
+= INSERT 0 1
+> insert into rr values (3,row(8,'z'),'b',3,null) on conflict (a) do update set r = row(4,'k'), ra = array[excluded.r] returning *, old.r, new.r
+3 | (4,k) | b | 3 | {"(8,z)"} | (8,z) | (4,k)
+= INSERT 0 1
+> update rr set r.x = 6 where a=1 returning *
+1 | (6,z) | a | 3 | {"(1,q)"}
+= UPDATE 1
+> update rr set r.x = 6 where a=1 returning r, old.r, new.*
+(6,z) | (6,z) | 1 | (6,z) | a | 3 | {"(1,q)"}
+= UPDATE 1
+> delete from rr where a=1 returning *
+1 | (6,z) | a | 3 | {"(1,q)"}
+= DELETE 1
+> delete from rr where a=2 returning r, old.*
+(8,z) | 2 | (8,z) | b | 3 | {"(1,q)"}
+= DELETE 1
+> create view rv as select a, r, ra from rr
+= CREATE VIEW
+> insert into rv values (5, '(1,l)', null) returning *
+5 | (1,l) | NULL
+= INSERT 0 1
+> update rv set r.y = 'w' returning *
+3 | (4,w) | {"(8,z)"}
+5 | (1,w) | NULL
+= UPDATE 2
+> delete from rv where a = 5 returning *
+5 | (1,w) | NULL
+= DELETE 1
+> with w as (insert into rr (a,r) values (6,'(1,l)') returning *) select * from w
+6 | (1,l) | NULL | NULL | NULL
+= SELECT 1
+> with w as (insert into rr (a,r) values (7,'(1,l)') returning r) select r, (r).y from w
+(1,l) | l
+= SELECT 1
+> insert into rr (a,r) select 8, r from rr where a = 7 returning r
+(1,l)
+= INSERT 0 1
+> drop view rv
+= DROP VIEW
+> drop table rr
+= DROP TABLE
+> drop type cq
+= DROP TYPE
+> drop type en
+= DROP TYPE
+> drop domain dm
+= DROP DOMAIN
+> create schema sq
+= CREATE SCHEMA
+> create table sq.t (a int)
+= CREATE TABLE
+> create table t (a int)
+= CREATE TABLE
+> create view sq.v as select * from sq.t
+= CREATE VIEW
+> select t.a from sq.t k
+! ERROR 42P01@8 missing FROM-clause entry for table "t"
+> select sq.t.a from sq.t k
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "t" HINT: Perhaps you meant to reference the table alias "k".
+> select public.t.a from sq.t k
+! ERROR 42P01@8 missing FROM-clause entry for table "t"
+> select t.a from t k
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "t" HINT: Perhaps you meant to reference the table alias "k".
+> select v.a from sq.v k
+! ERROR 42P01@8 missing FROM-clause entry for table "v"
+> set search_path = sq
+= SET
+> select t.a from sq.t k
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "t" HINT: Perhaps you meant to reference the table alias "k".
+> select t.a from t k
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "t" HINT: Perhaps you meant to reference the table alias "k".
+> select sq.t.a from t k
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "t" HINT: Perhaps you meant to reference the table alias "k".
+> select public.t.a from t k
+! ERROR 42P01@8 missing FROM-clause entry for table "t"
+> select public.t.a from t
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "t" DETAIL: There is an entry for table "t", but it cannot be referenced from this part of the query.
+> select sq.t.a from public.t
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "t" DETAIL: There is an entry for table "t", but it cannot be referenced from this part of the query.
+> select t.a from public.t
+= SELECT 0
+> select v.a from sq.v k
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "v" HINT: Perhaps you meant to reference the table alias "k".
+> select sq.v.a from v
+= SELECT 0
+> select public.v.a from v
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "v" DETAIL: There is an entry for table "v", but it cannot be referenced from this part of the query.
+> set search_path = sq, public
+= SET
+> select sq.t.a, t.a from t
+= SELECT 0
+> update t set a = sq.t.a
+= UPDATE 0
+> delete from t where public.t.a = 1
+! ERROR 42P01@21 invalid reference to FROM-clause entry for table "t" DETAIL: There is an entry for table "t", but it cannot be referenced from this part of the query.
+> select t.a, pg_class.relname from t, pg_class where false
+= SELECT 0
+> select pg_catalog.pg_class.relname from pg_class where false
+= SELECT 0
+> create temp table tt (a int)
+= CREATE TABLE
+> select pg_temp.tt.a from tt
+= SELECT 0
+> select tt.a from pg_temp.tt
+= SELECT 0
+> select public.tt.a from tt
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "tt" DETAIL: There is an entry for table "tt", but it cannot be referenced from this part of the query.
+> reset search_path
+= RESET
+> drop schema sq cascade
+! NOTICE 00000 drop cascades to 2 other objects DETAIL: drop cascades to table sq.t\ndrop cascades to view sq.v
+= DROP SCHEMA
+> drop table t
+= DROP TABLE
+> create table t (a int)
+= CREATE TABLE
+> create view v as select * from t
+= CREATE VIEW
+> select public.t.a from t
+= SELECT 0
+> select t.a from public.t
+= SELECT 0
+> select public.t.* from t
+= SELECT 0
+> select public.t.a from t k
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "t" HINT: Perhaps you meant to reference the table alias "k".
+> select public.v.a from v
+= SELECT 0
+> select public.v.a from v k
+! ERROR 42P01@8 invalid reference to FROM-clause entry for table "v" HINT: Perhaps you meant to reference the table alias "k".
+> select public.t.a, count(*) from t group by a
+= SELECT 0
+> select public.t.a from v
+! ERROR 42P01@8 missing FROM-clause entry for table "t"
+> update t set a = 1 where public.t.a = 2
+= UPDATE 0
+> delete from t where public.t.a = 2
+= DELETE 0
+> insert into t values (1) returning public.t.a
+1
+= INSERT 0 1
+> drop view v
+= DROP VIEW
+> drop table t
+= DROP TABLE
+> create sequence gs
+= CREATE SEQUENCE
+> create table v1 (a int primary key, b int)
+= CREATE TABLE
+> create table v2 (k int)
+= CREATE TABLE
+> insert into v2 values (1), (2), (3)
+= INSERT 0 3
+> insert into v1 values (1, 0), (2, 0)
+= INSERT 0 2
+> merge into v1 using v2 on v1.a = v2.k when matched then update set b = (select nextval('gs')) when not matched then insert values (v2.k, (select nextval('gs')))
+= MERGE 3
+> select * from v1 order by a
+1 | 1
+2 | 1
+3 | 2
+= SELECT 3
+> merge into v1 using v2 on v1.a = v2.k and (select nextval('gs')) > 0 when matched and (select nextval('gs')) > 0 then update set b = b + 1
+= MERGE 3
+> select currval('gs')
+4
+= SELECT 1
+> insert into v1 values (1, 0), (2, 0), (9, 0) on conflict (a) do update set b = (select nextval('gs')) returning *
+1 | 5
+2 | 5
+9 | 0
+= INSERT 0 3
+> insert into v1 values (1, 0), (2, 0) on conflict (a) do update set b = 1 where (select nextval('gs')) > 0 returning *
+1 | 1
+2 | 1
+= INSERT 0 2
+> select currval('gs')
+6
+= SELECT 1
+> drop table v1, v2
+= DROP TABLE
+> drop sequence gs
+= DROP SEQUENCE

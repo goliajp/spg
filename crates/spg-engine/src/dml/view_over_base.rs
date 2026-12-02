@@ -142,7 +142,9 @@ impl Engine {
                         refs.expr(e)?;
                     }
                 }
-                MergeAction::Insert { columns, values } => {
+                MergeAction::Insert {
+                    columns, values, ..
+                } => {
                     if columns.is_empty() {
                         let all = refs.columns.iter().map(|(n, _)| n.clone());
                         *columns = all.take(values.len().max(1)).collect();

@@ -459,7 +459,7 @@ impl Engine {
         crate::unread::simplify(self.active_catalog(), stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt, self.sess().speaks_mysql);
-        crate::implicit_alias::bind_implicit_aliases(stmt);
+        crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), stmt);
         crate::nested_joins::rewrite(self.active_catalog(), stmt);
         crate::select::flatten_derived::pull_up(self.active_catalog(), stmt);
         if let Statement::Select(s) = stmt {
@@ -1983,6 +1983,7 @@ impl Engine {
             return Ok(done);
         }
         let mut stmt = stmt;
+        self.settle_set_targets(&mut stmt)?;
         self.pre_resolve_writing_calls(&mut stmt)?;
         self.pre_resolve_sequence_calls_in_statement(&mut stmt)?;
         // a non-constant LIMIT / OFFSET becomes a literal here, where both
@@ -2494,7 +2495,6 @@ impl Engine {
                 self.exec_update_pg_settings(&s)
             }
             Statement::Update(mut s) => {
-                crate::insert_fields::check_update(&s, self.active_catalog())?;
                 self.validate_update(&s, self.active_catalog())?;
                 // Materialise uncorrelated subqueries in SET / WHERE before the row walk — the
                 // SELECT path has done this since v4.10; UPDATE gained it for mailrs's `UPDATE …

@@ -1,0 +1,215 @@
+//! The values a MERGE's clauses read of one row, its target's columns and
+//! then its source's: a condition that fails to evaluate fails the MERGE,
+//! a subquery may read the row, and a value fits its column as an
+//! UPDATE's does.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, MergeAction, MergeStatement, MergeWhenClause};
+use spg_storage::{ColumnSchema, DataType, Row, Value};
+
+use super::is_column_default_marker;
+use crate::eval::{EvalContext, EvalError};
+use crate::{CancelToken, Engine, EngineError};
+
+pub(super) struct MergeRows<'a> {
+    pub(super) engine: &'a Engine,
+    pub(super) cols: &'a [ColumnSchema],
+    pub(super) sess: &'a crate::eval::DmlSession,
+    pub(super) cancel: CancelToken<'a>,
+}
+
+/// `cols` as the clauses name them: `alias.column`.
+pub(super) fn named<'a>(
+    alias: &'a str,
+    cols: &'a [ColumnSchema],
+) -> impl Iterator<Item = ColumnSchema> + 'a {
+    cols.iter().map(move |c| ColumnSchema {
+        name: alloc::format!("{alias}.{}", c.name),
+        ..c.clone()
+    })
+}
+
+/// Refuse, before any row is read, a condition whose type is known without
+/// a row and is no boolean, and an INSERT of more values than the target's
+/// `width` columns.
+pub(super) fn check_conditions(
+    stmt: &MergeStatement,
+    ctx: &EvalContext<'_>,
+    width: usize,
+) -> Result<(), EngineError> {
+    let inserts = stmt.clauses.iter().filter_map(|c| match &c.action {
+        MergeAction::Insert {
+            columns, values, ..
+        } => Some(columns.is_empty() && values.len() > width),
+        _ => None,
+    });
+    if let Some(n) = inserts.into_iter().position(|over| over) {
+        let inner = EngineError::Unsupported(String::from(
+            "INSERT has more expressions than target columns",
+        ));
+        // the n-th INSERT of the statement, when no CTE may write one before it
+        let insert = spg_sql::element_position::Element::Word {
+            from: 0,
+            word: String::from("insert"),
+            nth: n,
+        };
+        let of = Some(alloc::boxed::Box::new(insert));
+        if !stmt.ctes.is_empty() {
+            return Err(inner);
+        }
+        let at = spg_sql::element_position::Element::Field { of, k: width };
+        return Err(EngineError::Located {
+            at,
+            inner: inner.into(),
+        });
+    }
+    let when = (stmt.clauses.iter()).filter_map(|c| Some(("WHEN", c.condition.as_ref()?)));
+    for (clause, e) in core::iter::once(("JOIN/ON", &stmt.on)).chain(when) {
+        let Expr::Column(c) = e else { continue };
+        match crate::describe::describe_expr_type(e, ctx.columns) {
+            None | Some(DataType::Bool) => {}
+            Some(ty) => {
+                return Err(EngineError::Eval(EvalError::NotBoolean {
+                    clause,
+                    type_name: crate::conversions::pg_type_name_for_error(ty),
+                    token: c.token,
+                }));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl MergeRows<'_> {
+    pub(super) fn value(
+        &self,
+        e: &Expr,
+        row: &Row<'static>,
+        ctx: &EvalContext<'_>,
+    ) -> Result<Value<'static>, EngineError> {
+        if crate::expr_has_subquery(e) {
+            return (self.engine).eval_expr_with_correlated(e, row, ctx, self.cancel, None);
+        }
+        Ok(crate::eval::eval_expr(e, row, ctx)?)
+    }
+
+    /// The first of `clauses` whose condition holds of `row`.
+    pub(super) fn first<'c>(
+        &self,
+        clauses: impl Iterator<Item = &'c MergeWhenClause>,
+        row: &Row<'static>,
+        ctx: &EvalContext<'_>,
+    ) -> Result<Option<&'c MergeWhenClause>, EngineError> {
+        for c in clauses {
+            let holds = match &c.condition {
+                None => true,
+                Some(e) => {
+                    let v = self.value(e, row, ctx)?;
+                    crate::eval::predicate_is_true(&v, "WHEN", ctx.mysql_dialect)?
+                }
+            };
+            if holds {
+                return Ok(Some(c));
+            }
+        }
+        Ok(None)
+    }
+
+    fn at(&self, name: &str) -> Result<usize, EngineError> {
+        let found = self.cols.iter().position(|c| c.name == name);
+        found.ok_or_else(|| {
+            EngineError::Eval(EvalError::ColumnNotFound {
+                token: spg_sql::ast::SrcToken::NONE,
+                name: String::from(name),
+            })
+        })
+    }
+
+    fn fitted(
+        &self,
+        e: &Expr,
+        at: usize,
+        row: &Row<'static>,
+        ctx: &EvalContext<'_>,
+    ) -> Result<Value<'static>, EngineError> {
+        let v = self.value(e, row, ctx)?;
+        super::assigned_value::of(v, e, (at, &self.cols[at]), ctx)
+    }
+
+    /// `old`, the target's values in `row`, as `SET` leaves them.
+    pub(super) fn updated(
+        &self,
+        set: &[(String, Expr)],
+        old: &[Value<'static>],
+        row: &Row<'static>,
+        ctx: &EvalContext<'_>,
+    ) -> Result<Vec<Value<'static>>, EngineError> {
+        let mut new = old.to_vec();
+        for (name, e) in set {
+            let at = self.at(name)?;
+            new[at] = if is_column_default_marker(e) {
+                self.engine
+                    .assigned_default(&self.cols[at], self.sess, None)?
+            } else {
+                self.fitted(e, at, row, ctx)?
+            };
+        }
+        Ok(new)
+    }
+
+    /// The row `INSERT` makes of `row`, and which of its columns it gives:
+    /// those left out and `DEFAULT` are the INSERT's to fill.
+    pub(super) fn inserted(
+        &self,
+        columns: &[String],
+        values: &[Expr],
+        row: &Row<'static>,
+        ctx: &EvalContext<'_>,
+    ) -> Result<(Vec<usize>, Vec<Value<'static>>), EngineError> {
+        let mut given = Vec::new();
+        let mut new = alloc::vec![Value::Null; self.cols.len()];
+        for (i, e) in values.iter().enumerate() {
+            let at = match columns.get(i) {
+                Some(name) => self.at(name)?,
+                None => i,
+            };
+            if !is_column_default_marker(e) {
+                // the INSERT reads a composite's value itself
+                new[at] = if self.cols[at].user_composite_type.is_some() {
+                    self.value(e, row, ctx)?
+                } else {
+                    self.fitted(e, at, row, ctx)?
+                };
+                given.push(at);
+            }
+        }
+        Ok((given, new))
+    }
+}
+
+impl Engine {
+    /// `stmt` with each subquery that reads none of its rows as its answer.
+    pub(super) fn merge_subqueries(
+        &self,
+        stmt: &MergeStatement,
+        cancel: CancelToken<'_>,
+    ) -> Result<MergeStatement, EngineError> {
+        let mut out = stmt.clone();
+        self.resolve_expr_subqueries(&mut out.on, cancel)?;
+        for c in &mut out.clauses {
+            let of_action = match &mut c.action {
+                MergeAction::Update { assignments } => {
+                    assignments.iter_mut().map(|(_, e)| e).collect()
+                }
+                MergeAction::Insert { values, .. } => values.iter_mut().collect(),
+                MergeAction::Delete | MergeAction::DoNothing => Vec::new(),
+            };
+            for e in c.condition.iter_mut().chain(of_action) {
+                self.resolve_expr_subqueries(e, cancel)?;
+            }
+        }
+        Ok(out)
+    }
+}

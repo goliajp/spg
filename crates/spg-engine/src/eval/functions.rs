@@ -16989,10 +16989,7 @@ fn apply_builtin_arms(
             {
                 return Ok(Value::Null);
             }
-            Ok(match crate::partition_walks::root_of(cat, &name) {
-                Some(root) => Value::text::<String>(root),
-                None => Value::Null,
-            })
+            Ok(crate::partition_walks::root_of(cat, &name).unwrap_or(Value::Null))
         }
         // the set-returning form is the table function's; this scalar one
         // joins the chain, leaf to root, with commas
@@ -17019,6 +17016,8 @@ fn apply_builtin_arms(
             if chain.is_empty() {
                 return Ok(Value::Null);
             }
+            let chain: alloc::vec::Vec<String> =
+                chain.iter().map(crate::eval::value_to_text).collect();
             Ok(Value::text::<String>(chain.join(",")))
         }
         // v7.37.22 (22.4) — PG amcheck extension scalar surface.

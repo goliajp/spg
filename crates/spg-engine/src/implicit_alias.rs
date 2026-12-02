@@ -9,14 +9,17 @@ use spg_sql::ast::{
     TableRef,
 };
 use spg_sql::namespace::{bare_of, is_qualified};
+use spg_storage::Catalog;
 
 mod dml;
 mod refused;
 mod scalar_item;
+mod scopes;
 mod whole_row;
 use dml::{delete, insert, update};
 use refused::{ALIASED_REFERENCE, AMBIGUOUS_REFERENCE, INVALID_REFERENCE};
 pub(crate) use refused::{first_refused, refused_reference};
+use scopes::Scopes;
 pub(crate) use whole_row::whole_row_item;
 
 /// A name a level's FROM item is reached by.
@@ -68,22 +71,30 @@ fn add_item(scope: &mut Scope, t: &mut TableRef) {
         add_from(scope, from);
     }
     match &t.alias.clone() {
-        Some(a) if t.names_a_relation() => add_alias(scope, a, &t.name),
+        Some(a) if t.names_a_relation() => add_alias(scope, a, &written(&t.name, t.qualified)),
         // a WITH query read in place keeps its name under the alias
         Some(a) if t.lateral_subquery.is_some() && t.name != *a => add_alias(scope, a, &t.name),
         Some(a) => {
             add(scope, a.clone(), None, None);
             scalar_item::note(scope, a, t);
         }
-        None if t.names_a_relation() => add_target(scope, &t.name, None),
+        None if t.names_a_relation() => add_target(scope, (&t.name, t.qualified), None),
         None => add(scope, t.name.clone(), None, None),
     }
 }
 
-fn add_target(scope: &mut Scope, table: &str, alias: Option<&String>) {
-    let relation = Some(String::from(table));
+/// A relation's name with the schema it was written with, `public` too.
+fn written(name: &str, qualified: bool) -> String {
+    if qualified && !is_qualified(name) {
+        return alloc::format!("public{}{name}", spg_sql::namespace::SEP);
+    }
+    String::from(name)
+}
+
+fn add_target(scope: &mut Scope, (table, qualified): (&str, bool), alias: Option<&String>) {
+    let relation = Some(written(table, qualified));
     match alias {
-        Some(a) => add_alias(scope, a, table),
+        Some(a) => add_alias(scope, a, &written(table, qualified)),
         None if is_qualified(table) => {
             add(
                 scope,
@@ -109,23 +120,27 @@ fn add_from(scope: &mut Scope, from: &mut FromClause) {
 
 /// `p` as the key of the entry it names; `s\0p` (`s.p.id`) as that entry's name
 /// when it is that relation, marked invalid when another schema's or aliased.
-fn rewrite(q: &mut String, scopes: &[Scope]) {
+fn rewrite(q: &mut String, scopes: &Scopes<'_>) {
     let schema_written = is_qualified(q);
     let name = String::from(bare_of(q));
     let Some(e) = scopes
+        .levels
         .iter()
         .rev()
         .find_map(|s| s.iter().find(|e| e.name == name))
     else {
         // the table's own name, when it is in FROM under an alias
-        let alias = scopes.iter().rev().find_map(|s| {
+        let alias = scopes.levels.iter().rev().find_map(|s| {
             s.iter().find(|e| {
                 e.aliased.as_deref().is_some_and(|r| {
-                    if schema_written {
-                        spg_sql::namespace::same_key(r, q)
-                    } else {
-                        r == name
-                    }
+                    let same = scopes.same_relation(r, q);
+                    same.unwrap_or_else(|| {
+                        if schema_written {
+                            spg_sql::namespace::same_key(r, q)
+                        } else {
+                            r == name
+                        }
+                    })
                 })
             })
         });
@@ -149,7 +164,11 @@ fn rewrite(q: &mut String, scopes: &[Scope]) {
         && !(implicit && catalog)
         && e.relation
             .as_ref()
-            .is_none_or(|r| if is_qualified(r) { r != q } else { !implicit });
+            .is_none_or(|r| match scopes.same_relation(r, q) {
+                Some(same) => !same,
+                None if is_qualified(r) => r != q,
+                None => !implicit,
+            });
     *q = match (&e.key, invalid) {
         (_, true) => alloc::format!("{INVALID_REFERENCE}{name}"),
         (Some(key), false) => key.clone(),
@@ -157,7 +176,7 @@ fn rewrite(q: &mut String, scopes: &[Scope]) {
     };
 }
 
-fn expr(e: &mut Expr, scopes: &[Scope]) {
+fn expr(e: &mut Expr, scopes: &Scopes<'_>) {
     let _: Result<(), ()> = e.for_each_node_mut(
         &mut |n| {
             if let Expr::Column(c) = n {
@@ -169,13 +188,13 @@ fn expr(e: &mut Expr, scopes: &[Scope]) {
             Ok(())
         },
         &mut |sub| {
-            select(sub, &mut scopes.to_vec());
+            select(sub, &mut scopes.clone());
             Ok(())
         },
     );
 }
 
-fn items(list: &mut [SelectItem], scopes: &[Scope]) {
+fn items(list: &mut [SelectItem], scopes: &Scopes<'_>) {
     for it in list {
         match it {
             SelectItem::Expr { expr: e, .. } => expr(e, scopes),
@@ -185,8 +204,8 @@ fn items(list: &mut [SelectItem], scopes: &[Scope]) {
     }
 }
 
-fn from_slots(from: &mut FromClause, scopes: &mut Vec<Scope>) {
-    let mut slots = |t: &mut TableRef, scopes: &mut Vec<Scope>| {
+fn from_slots(from: &mut FromClause, scopes: &mut Scopes<'_>) {
+    let mut slots = |t: &mut TableRef, scopes: &mut Scopes<'_>| {
         let _: Result<(), ()> = t.try_for_each_slot_mut(&mut |slot| {
             match slot {
                 FromSlot::Expr(e) => expr(e, scopes),
@@ -204,7 +223,7 @@ fn from_slots(from: &mut FromClause, scopes: &mut Vec<Scope>) {
     }
 }
 
-fn ctes(list: &mut [spg_sql::ast::Cte], scopes: &mut Vec<Scope>) {
+fn ctes(list: &mut [spg_sql::ast::Cte], scopes: &mut Scopes<'_>) {
     for cte in list {
         match &mut cte.body {
             CteBody::Select(s) => select(s, scopes),
@@ -216,13 +235,13 @@ fn ctes(list: &mut [spg_sql::ast::Cte], scopes: &mut Vec<Scope>) {
     }
 }
 
-fn select(s: &mut SelectStatement, scopes: &mut Vec<Scope>) {
+fn select(s: &mut SelectStatement, scopes: &mut Scopes<'_>) {
     ctes(&mut s.ctes, scopes);
     let mut level = Scope::new();
     if let Some(from) = &mut s.from {
         add_from(&mut level, from);
     }
-    scopes.push(level);
+    scopes.levels.push(level);
     if let Some(from) = &mut s.from {
         from_slots(from, scopes);
     }
@@ -244,22 +263,25 @@ fn select(s: &mut SelectStatement, scopes: &mut Vec<Scope>) {
             expr(e, scopes);
         }
     }
-    scopes.pop();
+    scopes.levels.pop();
     for (_, peer) in &mut s.unions {
         select(peer, scopes);
     }
 }
 
 /// Write each bare-name qualifier of an unaliased `schema.table` item as its key.
-pub(crate) fn bind_implicit_aliases(stmt: &mut Statement) {
-    let scopes = &mut Vec::new();
+pub(crate) fn bind_implicit_aliases(cat: &Catalog, stmt: &mut Statement) {
+    let scopes = &mut Scopes {
+        levels: Vec::new(),
+        cat,
+    };
     match stmt {
         Statement::Select(s) => select(s, scopes),
         Statement::Insert(i) => insert(i, scopes),
         Statement::Update(u) => update(u, scopes),
         Statement::Delete(d) => delete(d, scopes),
         Statement::CreateMaterializedView(v) => select(&mut v.body, scopes),
-        Statement::Explain(e) => bind_implicit_aliases(&mut e.inner),
+        Statement::Explain(e) => bind_implicit_aliases(cat, &mut e.inner),
         _ => {}
     }
 }

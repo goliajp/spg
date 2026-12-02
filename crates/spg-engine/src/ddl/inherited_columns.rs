@@ -11,8 +11,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType, PartitionRole, Table, TableSc
 
 use crate::{Engine, EngineError};
 
-/// The parents `t` names: its partitioned table, or the tables it
-/// inherits from.
+/// The parents `t` names: its partitioned table, or the tables it inherits from.
 pub(crate) fn parents_of(t: &Table) -> Vec<&str> {
     match &t.schema().partition_role {
         Some(
@@ -140,7 +139,7 @@ impl Engine {
                     },
                 ));
             };
-            let cols = p.schema().columns.clone();
+            let cols = super::shared_serials::without_identity(&p.schema().columns);
             for col in super::shared_serials::shared_serials(self.active_catalog(), parent, cols) {
                 if let Some(seen) = merged
                     .iter()

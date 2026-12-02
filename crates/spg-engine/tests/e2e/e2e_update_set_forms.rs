@@ -50,7 +50,7 @@ fn multi_assign_subquery() {
     let err = e
         .execute("UPDATE ms SET (a, b) = (SELECT x FROM src)")
         .unwrap_err();
-    assert!(format!("{err:?}").contains("arity"));
+    assert!(format!("{err}").contains("number of columns does not match number of values"));
 }
 
 #[test]

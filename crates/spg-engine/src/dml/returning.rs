@@ -73,6 +73,27 @@ pub(super) struct Images {
 }
 
 impl Engine {
+    /// The composite cells of `rows` as a read of their columns answers
+    /// them, where the rows hold them as they are stored.
+    fn read_composites(
+        &self,
+        cols: &[ColumnSchema],
+        rows: &mut [Vec<Value<'static>>],
+    ) -> Result<(), EngineError> {
+        let composite: Vec<usize> = (0..cols.len())
+            .filter(|&i| cols[i].user_composite_type.is_some())
+            .collect();
+        let ctx = self.ev_ctx(cols, None);
+        for values in rows.iter_mut().filter(|_| !composite.is_empty()) {
+            let mut row = Row::new(core::mem::take(values));
+            for &i in &composite {
+                row.values[i] = crate::eval::column_at(i, &row, &ctx)?;
+            }
+            *values = row.values;
+        }
+        Ok(())
+    }
+
     /// The rows of `RETURNING items` over `default_rows` — the post-images
     /// of an INSERT or UPDATE, the pre-images of a DELETE.
     ///
@@ -87,8 +108,8 @@ impl Engine {
         table_name: &str,
         alias: Option<&str>,
         items: &[SelectItem],
-        default_rows: Vec<Vec<Value<'static>>>,
-        images: Images,
+        mut default_rows: Vec<Vec<Value<'static>>>,
+        mut images: Images,
     ) -> Result<QueryResult, EngineError> {
         let table = self.active_catalog().get(table_name).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound {
@@ -96,6 +117,10 @@ impl Engine {
             })
         })?;
         let schema_cols = table.schema().columns.clone();
+        self.read_composites(&schema_cols, &mut default_rows)?;
+        for rows in [&mut images.old, &mut images.new].into_iter().flatten() {
+            self.read_composites(&schema_cols, rows)?;
+        }
         // Output columns come from the ORIGINAL items: `derive_output_columns`
         // resolves `OLD.v` / `NEW.v` by name (ignoring the qualifier) to v's
         // name + type, matching PG.

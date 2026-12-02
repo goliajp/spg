@@ -42,6 +42,7 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
                 .collect::<Option<Vec<_>>>()?;
             builtin(crate::user_type_arrays::array_of(resolved(&types)?))
         }
+        Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("row") => Some(Src::Record),
         Expr::FunctionCall { name, .. } => match cat.user_type_key(name) {
             Some(k) if crate::range_user::constructs(cat, name) => Some(Src::made(cat, &k)),
             _ => builtin(described(e, scope, cat)),
@@ -56,9 +57,16 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
         }
         // an operator whose result type does not depend on its operands
         Expr::Binary { op, .. } => match op {
-            B::Eq | B::NotEq | B::Lt | B::LtEq | B::Gt | B::GtEq | B::And | B::Or => {
-                builtin(Some(DataType::Bool))
-            }
+            B::Eq
+            | B::NotEq
+            | B::Lt
+            | B::LtEq
+            | B::Gt
+            | B::GtEq
+            | B::And
+            | B::Or
+            | B::IsDistinctFrom
+            | B::IsNotDistinctFrom => builtin(Some(DataType::Bool)),
             B::JsonGetText | B::JsonGetPathText => builtin(Some(DataType::Text)),
             // a concatenation with a string on one side is text, with an
             // array an array
@@ -67,7 +75,16 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
             })),
             _ => None,
         },
-        Expr::Unary { op: UnOp::Not, .. } => builtin(Some(DataType::Bool)),
+        Expr::Unary { op: UnOp::Not, .. }
+        | Expr::IsNull { .. }
+        | Expr::BoolTest { .. }
+        | Expr::Like { .. }
+        | Expr::Exists { .. }
+        | Expr::InList { .. }
+        | Expr::InSubquery { .. }
+        | Expr::RowInSubquery { .. }
+        | Expr::RowCmpSubquery { .. }
+        | Expr::AnyAll { .. } => builtin(Some(DataType::Bool)),
         _ => None,
     }
 }

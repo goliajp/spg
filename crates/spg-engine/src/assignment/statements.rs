@@ -145,7 +145,9 @@ impl Engine {
         for c in &mut out.clauses {
             match &mut c.action {
                 MergeAction::Update { assignments } => assign_all(assignments, cols, &none, cat)?,
-                MergeAction::Insert { columns, values } => {
+                MergeAction::Insert {
+                    columns, values, ..
+                } => {
                     let named = (!columns.is_empty()).then_some(columns.as_slice());
                     for (c, (e, col)) in values.iter_mut().zip(targets(cols, named)).enumerate() {
                         if let Some(col) = col {

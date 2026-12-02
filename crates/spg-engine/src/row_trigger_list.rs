@@ -92,32 +92,42 @@ impl Engine {
 
 impl Engine {
     /// An INSERT's AFTER row triggers, once its rows are written: for each
-    /// row it inserted (not one ON CONFLICT updated), in order, run live.
+    /// row, in order, the INSERT triggers, or the UPDATE ones when ON
+    /// CONFLICT updated it; run live.
     pub(crate) fn after_insert_rows(
         &mut self,
         (table, columns): (&str, &[ColumnSchema]),
-        triggers: &[(spg_storage::FunctionDef, String, String)],
+        (inserts, updates): (
+            &[(spg_storage::FunctionDef, String, String)],
+            &RowTriggerList,
+        ),
         session_cfg: Option<&str>,
         applied: &mut crate::dml::InsertApplied,
         notices: &mut Vec<(crate::NoticeSeverity, String)>,
     ) -> Result<(), EngineError> {
-        if triggers.is_empty() {
+        if inserts.is_empty() && updates.is_empty() {
             return Ok(());
         }
-        let list: Vec<_> = (triggers.iter())
+        let inserts: Vec<_> = (inserts.iter())
             .map(|(fd, when, name)| (fd.clone(), Vec::new(), when.clone(), name.clone()))
             .collect();
         // a row ON CONFLICT updated carries a nonzero xmax
-        let fresh: Vec<Row<'static>> = (applied.0.iter().zip(&applied.5))
-            .filter(|(_, xmax)| **xmax == 0)
-            .map(|(r, _)| Row::new(r.clone()))
+        let rows: Vec<_> = (applied.0.iter().zip(&applied.4).zip(&applied.5))
+            .map(|((new, old), xmax)| {
+                let old = (*xmax != 0).then(|| Row::new(old.clone()));
+                (Row::new(new.clone()), old)
+            })
             .collect();
-        for row in fresh {
+        for (new, old) in rows {
+            let (list, event) = match old {
+                Some(_) => (updates, "UPDATE"),
+                None => (inserts.as_slice(), "INSERT"),
+            };
             self.fire_row_trigger_list_in(
                 None,
-                (table, columns, &list),
-                ("INSERT", Timing::AfterLive),
-                (Some(row), None),
+                (table, columns, list),
+                (event, Timing::AfterLive),
+                (Some(new), old.as_ref()),
                 session_cfg,
                 (&mut applied.1, notices),
             )?;

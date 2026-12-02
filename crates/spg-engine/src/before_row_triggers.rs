@@ -155,33 +155,4 @@ impl Engine {
         self.execute_deferred_trigger_stmts(deferred, CancelToken::none())?;
         Ok(kept)
     }
-
-    /// The DO UPDATE rows, written, through `table`'s AFTER UPDATE row
-    /// triggers; `pairs` is (old, new).
-    pub(crate) fn after_upsert_updates(
-        &mut self,
-        table: &str,
-        (columns, set): (&[ColumnSchema], &[String]),
-        session_cfg: Option<&str>,
-        pairs: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
-    ) -> Result<(), EngineError> {
-        let list = self.update_triggers(table, "AFTER", set);
-        if list.is_empty() {
-            return Ok(());
-        }
-        let (mut deferred, mut notices) = (Vec::new(), Vec::new());
-        // the rows are written: run live, as the statement left things
-        for (old, new) in pairs {
-            self.fire_row_trigger_list_in(
-                None,
-                (table, columns, &list),
-                ("UPDATE", Timing::AfterLive),
-                (Some(Row::new(new)), Some(&Row::new(old))),
-                session_cfg,
-                (&mut deferred, &mut notices),
-            )?;
-        }
-        self.queue_raised(notices);
-        self.execute_deferred_trigger_stmts(deferred, CancelToken::none())
-    }
 }

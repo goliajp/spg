@@ -100,7 +100,7 @@ impl Parser {
         }
     }
 
-    fn expect_rparen(&mut self) -> Result<(), ParseError> {
+    pub(super) fn expect_rparen(&mut self) -> Result<(), ParseError> {
         match self.advance() {
             Token::RParen => Ok(()),
             other => Err(self.err(alloc::format!("expected ), got {other:?}"))),

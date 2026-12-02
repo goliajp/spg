@@ -2,7 +2,9 @@
 //! PostgreSQL 18.6's words: an aggregate, a window function, and, but for
 //! a single row of VALUES, a set-returning one.
 
-use spg_sql::ast::{Expr, InsertStatement, MergeAction, MergeStatement, SelectItem, Statement};
+use spg_sql::ast::{
+    Expr, InsertStatement, MergeAction, MergeStatement, OnConflictAction, SelectItem, Statement,
+};
 
 use spg_sql::element_position::Element;
 
@@ -27,6 +29,19 @@ impl Engine {
                 let many = s.rows.len() > 1;
                 for e in s.rows.iter().flatten() {
                     self.refuse_calls(e, "VALUES", many)?;
+                }
+                if let Some(oc) = &s.on_conflict
+                    && let OnConflictAction::Update {
+                        assignments,
+                        where_,
+                    } = &oc.action
+                {
+                    for (_, e) in assignments {
+                        self.refuse_calls(e, "UPDATE", true)?;
+                    }
+                    if let Some(w) = where_ {
+                        self.refuse_calls(w, "WHERE", true)?;
+                    }
                 }
                 &s.returning
             }

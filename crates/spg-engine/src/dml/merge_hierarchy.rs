@@ -141,7 +141,7 @@ impl Engine {
         if misplaced.is_empty() {
             return Ok(());
         }
-        let Some(root) = crate::partition_walks::root_of(cat, table) else {
+        let Some(root) = crate::partition_walks::root_key(cat, table) else {
             return Ok(());
         };
         let tids: Vec<String> = misplaced

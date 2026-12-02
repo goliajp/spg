@@ -16,13 +16,12 @@ use spg_storage::shown_relname;
 use spg_storage::{Catalog, ColumnSchema, Row, StorageError, Value};
 
 use crate::aggregate;
-use crate::eval::{self, EvalError};
+use crate::eval;
 use crate::reg_names::{domain_check_error, domain_null_error};
-use crate::{Engine, EngineError, check_unsigned_range};
+use crate::{Engine, EngineError};
 
 mod batch_keys;
 mod deferred_exclusions;
-mod excluded_refs;
 mod exclusion_ops;
 mod reported_key;
 use exclusion_ops::excl_rows_conflict;
@@ -1078,97 +1077,6 @@ pub(crate) fn on_conflict_keys_exist_where(
     iter_cold_rows_of_parent(catalog, table)
         .iter()
         .any(&matches)
-}
-
-/// v7.9.9 — apply ON CONFLICT DO UPDATE SET assignments to an existing row.
-///
-/// `incoming` is the rejected INSERT row (used to resolve `EXCLUDED.col` references in the
-/// assignment exprs); `target_pos` is the position of the existing row in the table. Each
-/// assignment substitutes `EXCLUDED.col` with the matching incoming value, evaluates the resulting
-/// expression against the existing row, and writes the new value into the corresponding column of
-/// the returned `Vec<Value<'static>>`. If `where_` evaluates falsy, returns Ok(None) — PG
-/// behaviour: the conflicting row is silently kept unchanged.
-pub(crate) fn apply_on_conflict_assignments(
-    catalog: &Catalog,
-    table_name: &str,
-    alias: Option<&str>,
-    target_pos: usize,
-    incoming: &[Value<'static>],
-    assignments: &[(String, Expr)],
-    where_: Option<&Expr>,
-    // v7.39 (round 525) — the session. `ON CONFLICT DO UPDATE SET who =
-    // current_setting('app.tenant')` failed the whole upsert without it.
-    sess: Option<&crate::eval::DmlSession>,
-) -> Result<Option<Vec<Value<'static>>>, EngineError> {
-    let table = catalog.get_by_key(table_name).ok_or_else(|| {
-        EngineError::Storage(StorageError::TableNotFound {
-            name: table_name.into(),
-        })
-    })?;
-    let schema_cols = table.schema().columns.clone();
-    let mysql = sess.is_some_and(|s| s.mysql);
-    let existing = table
-        .rows()
-        .get(target_pos)
-        .ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!(
-                "ON CONFLICT DO UPDATE: row position {target_pos} out of bounds on {table_name:?}"
-            ))
-        })?
-        .clone();
-    // v7.39 (round 240) — `INSERT INTO t AS me`: the DO UPDATE expressions refer to the target row
-    // by the alias when one is given (PG makes the original name unavailable then), so the alias IS
-    // the table qualifier here.
-    let mut ctx = eval::EvalContext::new(&schema_cols, Some(alias.unwrap_or(table_name)));
-    if let Some(sv) = sess {
-        ctx = ctx.with_session(sv);
-    }
-    // Optional WHERE filter on the conflict row.
-    if let Some(w) = where_ {
-        let pred = w.clone();
-        let pred = excluded_refs::Excluded {
-            cols: &schema_cols,
-            incoming,
-            mysql,
-        }
-        .sub(pred);
-        let v = eval::eval_expr(&pred, &existing, &ctx)?;
-        if !matches!(v, Value::Bool(true)) {
-            return Ok(None);
-        }
-    }
-    // REPLACE INTO lowering — an empty assignment list means "replace the whole row with the
-    // incoming one" (MySQL delete+insert semantics; the PG ON CONFLICT grammar never produces an
-    // empty list).
-    if assignments.is_empty() {
-        return Ok(Some(incoming.to_vec()));
-    }
-    let mut new_values = existing.values.clone();
-    for (col_name, expr) in assignments {
-        let target_idx = schema_cols
-            .iter()
-            .position(|c| c.name == *col_name)
-            .ok_or_else(|| {
-                EngineError::Eval(EvalError::ColumnNotFound {
-                    token: spg_sql::ast::SrcToken::NONE,
-                    name: col_name.clone(),
-                })
-            })?;
-        let sub = excluded_refs::Excluded {
-            cols: &schema_cols,
-            incoming,
-            mysql,
-        }
-        .sub(expr.clone());
-        let v = eval::eval_expr(&sub, &existing, &ctx)?;
-        let col = &schema_cols[target_idx];
-        let coerced = crate::eval::cast::interval::coerce_for_column(v, col, target_idx)?;
-        let coerced = crate::conversions::round_to_column_fsp(coerced, col);
-        let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
-        check_unsigned_range(&coerced, col, target_idx)?;
-        new_values[target_idx] = coerced;
-    }
-    Ok(Some(new_values))
 }
 
 /// v7.39 (round 166, write-path attack A1) — column types whose non-NULL values ALWAYS produce an

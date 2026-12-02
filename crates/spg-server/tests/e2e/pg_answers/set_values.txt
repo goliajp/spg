@@ -1,0 +1,338 @@
+> set timezone = 'Asia/Tokyo'
+= SET
+> set datestyle = 'ISO, DMY'
+= SET
+> create table tz (a int primary key, d date, t timestamptz, n timestamp)
+= CREATE TABLE
+> insert into tz values (1, null, null, '2020-01-02 03:00'), (2, null, null, '2020-05-06 07:00')
+= INSERT 0 2
+> update tz set d = '03/04/2020', t = n where a = 1
+= UPDATE 1
+> merge into tz using (select 2 k) s on tz.a = s.k when matched then update set d = '05/06/2021', t = n
+= MERGE 1
+> insert into tz values (1) on conflict (a) do update set d = '07/08/2022', n = excluded.t, t = '2020-01-02 03:00'
+= INSERT 0 1
+> insert into tz values (2, null, '2021-01-01 00:00+00') on conflict (a) do update set n = excluded.t
+= INSERT 0 1
+> select a, d, t, n from tz order by a
+1 | 2022-08-07 | 2020-01-02 03:00:00+09 | NULL
+2 | 2021-06-05 | 2020-05-06 07:00:00+09 | 2021-01-01 09:00:00
+= SELECT 2
+> set timezone = 'UTC'
+= SET
+> select a, t from tz order by a
+1 | 2020-01-01 18:00:00+00
+2 | 2020-05-05 22:00:00+00
+= SELECT 2
+> reset timezone
+= RESET
+> reset datestyle
+= RESET
+> create table gv (a int primary key, g int generated always as (a * 2) stored, i int generated always as identity)
+= CREATE TABLE
+> create view gvv as select * from gv
+= CREATE VIEW
+> insert into gv (a) values (1)
+= INSERT 0 1
+> merge into gvv using (select 1 k) s on gvv.a = s.k when matched then update set g = 5
+! ERROR 428C9 column "g" can only be updated to DEFAULT DETAIL: Column "g" is a generated column.
+> merge into gvv using (select 1 k) s on gvv.a = s.k when matched then update set i = 5
+! ERROR 428C9 column "i" can only be updated to DEFAULT DETAIL: Column "i" is an identity column defined as GENERATED ALWAYS.
+> merge into gvv using (select 1 k) s on gvv.a = s.k when matched then update set g = default, i = default
+! ERROR 428C9 column "g" can only be updated to DEFAULT DETAIL: Column "g" is a generated column.
+> merge into gvv using (select 2 k) s on gvv.a = s.k when not matched then insert (a, g) values (2, 5)
+! ERROR 428C9 cannot insert a non-DEFAULT value into column "g" DETAIL: Column "g" is a generated column.
+> select * from gv order by a
+1 | 2 | 1
+= SELECT 1
+> drop view gvv
+= DROP VIEW
+> drop table gv, tz
+= DROP TABLE
+> create type mood as enum ('sad', 'ok', 'happy')
+= CREATE TYPE
+> create domain pos as int check (value > 0)
+= CREATE DOMAIN
+> create type pr as (x int, y text)
+= CREATE TYPE
+> create table ua (a int primary key, m mood[], p pos[], r pr[], c char(2)[])
+= CREATE TABLE
+> insert into ua values (1, '{ok}', '{1}', '{"(1,a)"}', '{ab}')
+= INSERT 0 1
+> update ua set m = '{happy,sad}', p = '{2,3}', r = '{"(2,b)","(3,c)"}', c = '{x,yz}'
+= UPDATE 1
+> select * from ua
+1 | {happy,sad} | {2,3} | {"(2,b)","(3,c)"} | {"x ",yz}
+= SELECT 1
+> update ua set m = '{nope}'
+! ERROR 22P02@19 invalid input value for enum mood: "nope"
+> update ua set c = '{abc}'
+! ERROR 22001 value too long for type character(2)
+> update ua set m = array['ok', 'sad']
+! ERROR 42804@19 column "m" is of type mood[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> update ua set r = array[row(4, 'd')::pr]
+= UPDATE 1
+> select m[1], p[2], r[1].y, c[1] || '|' from ua
+happy | 3 | d | x|
+= SELECT 1
+> insert into ua values (1) on conflict (a) do update set m = '{sad}', p = '{5}', c = '{q}'
+= INSERT 0 1
+> merge into ua using (select 1 k) s on ua.a = s.k when matched then update set m = '{ok,ok}', r = '{"(9,z)"}', c = '{w}'
+= MERGE 1
+> select * from ua
+1 | {ok,ok} | {5} | {"(9,z)"} | {"w "}
+= SELECT 1
+> update ua set m = '{ok,nope}' where a = 1
+! ERROR 22P02@19 invalid input value for enum mood: "nope"
+> insert into ua values (1) on conflict (a) do update set m = '{nope}'
+! ERROR 22P02@61 invalid input value for enum mood: "nope"
+> merge into ua using (select 1 k) s on ua.a = s.k when matched then update set c = '{toolong}'
+! ERROR 22001 value too long for type character(2)
+> drop table ua
+= DROP TABLE
+> drop type mood, pr
+= DROP TYPE
+> drop domain pos
+= DROP DOMAIN
+> create type mood as enum ('sad', 'ok', 'happy')
+= CREATE TYPE
+> create table ub (a int primary key, m mood[], e mood, i int[])
+= CREATE TABLE
+> insert into ub values (1, array['ok'])
+! ERROR 42804@27 column "m" is of type mood[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> insert into ub (a, e) values (2, 'ok'::text)
+! ERROR 42804@34 column "e" is of type mood but expression is of type text HINT: You will need to rewrite or cast the expression.
+> insert into ub (a, i) values (3, array['1'])
+! ERROR 42804@34 column "i" is of type integer[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> update ub set e = 'ok'::text
+! ERROR 42804@19 column "e" is of type mood but expression is of type text HINT: You will need to rewrite or cast the expression.
+> update ub set i = array['1']
+! ERROR 42804@19 column "i" is of type integer[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> update ub set i = array['1'::text]
+! ERROR 42804@19 column "i" is of type integer[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> update ub set m = array['ok'::mood]
+= UPDATE 0
+> update ub set m = (select array['ok'])
+! ERROR 42804@19 column "m" is of type mood[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> drop table ub
+= DROP TABLE
+> drop type mood
+= DROP TYPE
+> create domain pos as int check (value > 0)
+= CREATE DOMAIN
+> create type pr as (x int, y text)
+= CREATE TYPE
+> create table uc (a int primary key, p pos[], r pr[], t text[])
+= CREATE TABLE
+> insert into uc values (1, array[1, 2], null, array['x'])
+= INSERT 0 1
+> insert into uc values (2, array[1.5])
+= INSERT 0 1
+> insert into uc values (3, array['1'])
+! ERROR 42804@27 column "p" is of type pos[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> insert into uc values (4, array[now()])
+! ERROR 42804@27 column "p" is of type pos[] but expression is of type timestamp with time zone[] HINT: You will need to rewrite or cast the expression.
+> update uc set r = array[row(1, 'a')::pr]
+= UPDATE 2
+> update uc set p = array[1::bigint], t = array[1]
+= UPDATE 2
+> insert into uc values (1) on conflict (a) do update set r = array['(1,a)']
+! ERROR 42804@61 column "r" is of type pr[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> merge into uc using (select 1 k) s on uc.a = s.k when matched then update set r = array['(1,a)']
+! ERROR 42804@83 column "r" is of type pr[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> select * from uc order by a
+1 | {1} | {"(1,a)"} | {1}
+2 | {1} | {"(1,a)"} | {1}
+= SELECT 2
+> drop table uc
+= DROP TABLE
+> drop type pr
+= DROP TYPE
+> drop domain pos
+= DROP DOMAIN
+> create table rs1 (a int, b int)
+= CREATE TABLE
+> insert into rs1 values (1, 1), (1, 2)
+= INSERT 0 2
+> create table rs2 (id int primary key, c int, d int)
+= CREATE TABLE
+> insert into rs2 values (1, 0, 0)
+= INSERT 0 1
+> update rs2 set (c, d) = (select distinct a, b from rs1)
+! ERROR 21000 more than one row returned by a subquery used as an expression
+> update rs2 set (c, d) = (select distinct a, b from rs1 where b = 2)
+= UPDATE 1
+> update rs2 set (c, d) = (select 1, 2 union select 1, 3)
+! ERROR 21000 more than one row returned by a subquery used as an expression
+> update rs2 set (c, d) = (select 5, 6 union select 5, 6)
+= UPDATE 1
+> update rs2 set (c, d) = (select a, b from rs1 order by 2 desc limit 1)
+= UPDATE 1
+> update rs2 set (c, d) = (select a, b from rs1 order by 2 limit 1)
+= UPDATE 1
+> update rs2 set (c, d) = (select * from rs1 where b = 2)
+= UPDATE 1
+> update rs2 set (c, d) = (select * from rs1)
+! ERROR 21000 more than one row returned by a subquery used as an expression
+> select * from rs2
+1 | 1 | 2
+= SELECT 1
+> insert into rs2 values (1, 0, 0) on conflict (id) do update set (c, d) = (select a, b from rs1 order by 2 desc limit 1)
+= INSERT 0 1
+> select * from rs2
+1 | 1 | 2
+= SELECT 1
+> drop table rs1, rs2
+= DROP TABLE
+> create table pp (a int, b text)
+= CREATE TABLE
+> insert into pp values ((1, 2))
+! ERROR 42804@24 column "a" is of type integer but expression is of type record HINT: You will need to rewrite or cast the expression.
+> insert into pp values (((1, 2)))
+! ERROR 42804@25 column "a" is of type integer but expression is of type record HINT: You will need to rewrite or cast the expression.
+> insert into pp values ((('x')))
+! ERROR 22P02@26 invalid input syntax for type integer: "x"
+> update pp set a = (1, 2)
+! ERROR 42804@19 column "a" is of type integer but expression is of type record HINT: You will need to rewrite or cast the expression.
+> update pp set a = ((1, 'q'))
+! ERROR 42804@20 column "a" is of type integer but expression is of type record HINT: You will need to rewrite or cast the expression.
+> insert into pp values (1, 'a') on conflict do nothing
+= INSERT 0 1
+> drop table pp
+= DROP TABLE
+> create type pt2 as (x int, y int)
+= CREATE TYPE
+> create domain dint as int
+= CREATE DOMAIN
+> create table pq (t text, j jsonb, c pt2, d dint, v varchar(3), e pt2[])
+= CREATE TABLE
+> insert into pq (t) values ((1, 2))
+= INSERT 0 1
+> insert into pq (v) values ((1, 2))
+! ERROR 22001 value too long for type character varying(3)
+> insert into pq (j) values ((1, 2))
+! ERROR 42804@28 column "j" is of type jsonb but expression is of type record HINT: You will need to rewrite or cast the expression.
+> insert into pq (c) values ((1, 2))
+= INSERT 0 1
+> insert into pq (d) values ((1, 2))
+! ERROR 42804@28 column "d" is of type dint but expression is of type record HINT: You will need to rewrite or cast the expression.
+> insert into pq (c) values (row(1, 2))
+= INSERT 0 1
+> update pq set t = row(3, 4), c = (5, 6)
+= UPDATE 3
+> update pq set (t, c) = (row(7, 8), (9, 9))
+= UPDATE 3
+> select * from pq
+(7,8) | NULL | (9,9) | NULL | NULL | NULL
+(7,8) | NULL | (9,9) | NULL | NULL | NULL
+(7,8) | NULL | (9,9) | NULL | NULL | NULL
+= SELECT 3
+> drop table pq
+= DROP TABLE
+> drop type pt2
+= DROP TYPE
+> drop domain dint
+= DROP DOMAIN
+> create type cp as (a int, b text)
+= CREATE TYPE
+> create domain dc as cp check ((value).a > 0)
+= CREATE DOMAIN
+> create table r1 (r cp default row(2, null), r2 cp default row(3, 'z'), r3 cp default (4, 'w'), d dc default row(1, 'd'))
+= CREATE TABLE
+> insert into r1 default values
+= INSERT 0 1
+> insert into r1 (r) values (default)
+= INSERT 0 1
+> insert into r1 (d) values (row(5, 'x'))
+= INSERT 0 1
+> insert into r1 (d) values (row(0, 'x'))
+! ERROR 23514 value for domain dc violates check constraint "dc_check"
+> select * from r1
+(2,) | (3,z) | (4,w) | (1,d)
+(2,) | (3,z) | (4,w) | (1,d)
+(2,) | (3,z) | (4,w) | (5,x)
+= SELECT 3
+> create table ta (k int, x cp[])
+= CREATE TABLE
+> insert into ta values (1, array[row(1,'a')::cp])
+= INSERT 0 1
+> update ta set x = x || row(9,'z')::cp
+= UPDATE 1
+> update ta set x = array['(1,b)']
+! ERROR 42804@19 column "x" is of type cp[] but expression is of type text[] HINT: You will need to rewrite or cast the expression.
+> select * from ta
+1 | {"(1,a)","(9,z)"}
+= SELECT 1
+> drop table r1, ta
+= DROP TABLE
+> drop domain dc
+= DROP DOMAIN
+> drop type cp
+= DROP TYPE
+> create type cp as (a int, b text)
+= CREATE TYPE
+> create table s1 (r cp default row(2, null))
+= CREATE TABLE
+> insert into s1 default values
+= INSERT 0 1
+> select * from s1
+(2,)
+= SELECT 1
+> create table s2 (r cp default (4, 'w'))
+= CREATE TABLE
+> insert into s2 default values
+= INSERT 0 1
+> select * from s2
+(4,w)
+= SELECT 1
+> create table s3 (r cp)
+= CREATE TABLE
+> insert into s3 values (row(1, 'a'))
+= INSERT 0 1
+> select * from s3
+(1,a)
+= SELECT 1
+> drop table s1, s2, s3
+= DROP TABLE
+> drop type cp
+= DROP TYPE
+> create table rs1 (a int, b int)
+= CREATE TABLE
+> insert into rs1 values (1, 1), (1, 2), (2, 3)
+= INSERT 0 3
+> create table rs2 (id int primary key, c int, d int)
+= CREATE TABLE
+> insert into rs2 values (1, 0, 0)
+= INSERT 0 1
+> update rs2 set (c, d) = (select distinct a, b from rs1 order by b desc limit 1)
+= UPDATE 1
+> update rs2 set (c, d) = (select distinct a, b from rs1 where a = 2 order by b)
+= UPDATE 1
+> select * from rs2
+1 | 2 | 3
+= SELECT 1
+> create sequence us
+= CREATE SEQUENCE
+> create table u1 (a int primary key, b int)
+= CREATE TABLE
+> insert into u1 values (1, 0), (2, 0)
+= INSERT 0 2
+> insert into u1 values (1, 0), (2, 0) on conflict (a) do update set b = (select nextval('us')) returning *
+1 | 1
+2 | 1
+= INSERT 0 2
+> insert into u1 values (1, 0), (2, 0) on conflict (a) do update set b = 7 where (select nextval('us')) > 0 returning *
+1 | 7
+2 | 7
+= INSERT 0 2
+> insert into u1 values (1, 0), (2, 0) on conflict (a) do update set b = excluded.b + (select count(*) from u1) returning *
+1 | 2
+2 | 2
+= INSERT 0 2
+> select currval('us')
+2
+= SELECT 1
+> drop table rs1, rs2, u1
+= DROP TABLE
+> drop sequence us
+= DROP SEQUENCE

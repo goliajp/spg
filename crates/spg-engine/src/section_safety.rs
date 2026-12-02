@@ -36,8 +36,11 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CteBody, Expr, OnConflictAction, Statement};
+use spg_sql::ast::{Expr, Statement};
 use spg_storage::FkAction;
+
+mod write_kinds;
+use write_kinds::{DEFAULTS, DELETES, INSERTS, UPDATES, write_kinds};
 
 use crate::transaction::{TxStmtClass, classify_stmt_for_tx};
 
@@ -292,7 +295,7 @@ impl crate::Engine {
         {
             return false;
         }
-        if kind & INSERTS != 0
+        if kind & (INSERTS | DEFAULTS) != 0
             && t.schema().columns.iter().any(|c| {
                 c.auto_increment
                     || c.identity.is_some()
@@ -372,48 +375,6 @@ impl crate::Engine {
             .functions()
             .values()
             .any(|f| spg_sql::namespace::bare_of(&f.name).eq_ignore_ascii_case(bare))
-    }
-}
-
-const INSERTS: u8 = 1;
-const UPDATES: u8 = 2;
-const DELETES: u8 = 4;
-
-/// The tables `stmt` writes and how: its own target and those of its
-/// data-modifying CTEs. `ON CONFLICT DO UPDATE` inserts and updates.
-fn write_kinds(stmt: &Statement) -> Vec<(String, u8)> {
-    let mut out = Vec::new();
-    let ctes = match stmt {
-        Statement::Select(s) => &s.ctes,
-        Statement::Insert(i) => {
-            out.push((i.table.clone(), insert_kind(i)));
-            &i.ctes
-        }
-        Statement::Update(u) => {
-            out.push((u.table.clone(), UPDATES));
-            &u.ctes
-        }
-        Statement::Delete(d) => {
-            out.push((d.table.clone(), DELETES));
-            &d.ctes
-        }
-        _ => return out,
-    };
-    for c in ctes {
-        match &c.body {
-            CteBody::Insert(i) => out.push((i.table.clone(), insert_kind(i))),
-            CteBody::Update(u) => out.push((u.table.clone(), UPDATES)),
-            CteBody::Delete(d) => out.push((d.table.clone(), DELETES)),
-            CteBody::Select(_) | CteBody::Merge(_) => {}
-        }
-    }
-    out
-}
-
-fn insert_kind(i: &spg_sql::ast::InsertStatement) -> u8 {
-    match i.on_conflict.as_ref().map(|oc| &oc.action) {
-        Some(OnConflictAction::Update { .. }) => INSERTS | UPDATES,
-        _ => INSERTS,
     }
 }
 

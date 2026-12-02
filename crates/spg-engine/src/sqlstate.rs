@@ -26,7 +26,9 @@ fn strip_error_class(msg: &str) -> String {
     msg.to_string()
 }
 
+mod assigned;
 mod notices;
+
 mod topics;
 mod undefined_column;
 
@@ -152,7 +154,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             return (alloc::borrow::Cow::Borrowed("22007"), msg);
         }
         // a recursive query's shape
-        if msg.contains("in a recursive query is not implemented") {
+        if msg.contains("in a recursive query is not implemented") || assigned::unsupported(&msg) {
             return (alloc::borrow::Cow::Borrowed("0A000"), msg);
         }
         if msg.contains("recursive query's recursive term")
@@ -391,9 +393,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("cannot create temporary relation in non-temporary schema")
     {
         "42P16"
-    // an explicit value for a GENERATED ALWAYS column
-    } else if msg.contains("cannot insert a non-DEFAULT value into column") {
-        "428C9"
+    } else if let Some(code) = assigned::sqlstate(&msg) {
+        code
     // a duplicate column on ADD COLUMN is 42701, a missing column 42703
     } else if msg.contains("column \"") && msg.contains("already exists") {
         "42701"
@@ -502,12 +503,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || (msg.contains("unit \"") && msg.contains("\" not recognized for type"))
     {
         "22023"
-    // a malformed option list, an INSERT's arity
+    // a malformed option list
     } else if msg.contains("invalid parameter list format")
         || msg.contains("of jsonpath input")
-        || msg.contains("INSERT has more expressions than target columns")
-        || msg.contains("INSERT has more target columns than expressions")
-        || msg.contains("VALUES lists must all be the same length")
         || crate::eval::textsearch::vector_input::refused_text(&msg)
     {
         "42601"

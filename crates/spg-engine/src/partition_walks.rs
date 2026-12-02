@@ -9,7 +9,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_storage::{Catalog, PartitionRole};
+use spg_storage::{Catalog, PartitionRole, Value};
 
 /// Return the top-most partition ancestor of `name`, as its regclass prints it. For a
 /// non-partition table, returns `Some(name.to_string())` — callers
@@ -18,7 +18,12 @@ use spg_storage::{Catalog, PartitionRole};
 /// otherwise) must gate on `partition_role` themselves.
 /// Returns `None` only when `name` isn't in the catalog at all.
 #[must_use]
-pub fn root_of(catalog: &Catalog, name: &str) -> Option<String> {
+pub fn root_of(catalog: &Catalog, name: &str) -> Option<Value<'static>> {
+    root_key(catalog, name).map(|k| regclass(catalog, &k))
+}
+
+/// The catalog key of [`root_of`].
+pub(crate) fn root_key(catalog: &Catalog, name: &str) -> Option<String> {
     let mut cur: String = name.to_string();
     let mut seen_depth: u32 = 0;
     // Bounded loop guards against catalog cycles (none should
@@ -35,7 +40,7 @@ pub fn root_of(catalog: &Catalog, name: &str) -> Option<String> {
             }
             // Parent of a partition tree, or a plain non-partition
             // table — either way, this is the root.
-            _ => return Some(shown(catalog, &cur)),
+            _ => return Some(cur),
         }
         seen_depth += 1;
     }
@@ -46,15 +51,15 @@ pub fn root_of(catalog: &Catalog, name: &str) -> Option<String> {
 /// `name`. The first element is `name`; the last is the root.
 /// Empty when `name` isn't in the catalog.
 #[must_use]
-pub fn ancestors_of(catalog: &Catalog, name: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+pub fn ancestors_of(catalog: &Catalog, name: &str) -> Vec<Value<'static>> {
+    let mut out: Vec<Value<'static>> = Vec::new();
     let mut cur: String = name.to_string();
     let mut seen_depth: u32 = 0;
     while seen_depth < 256 {
         let Some(t) = catalog.get(&cur) else {
             return Vec::new();
         };
-        out.push(shown(catalog, &cur));
+        out.push(regclass(catalog, &cur));
         match &t.schema().partition_role {
             Some(PartitionRole::Range { parent_name, .. })
             | Some(PartitionRole::List { parent_name, .. })
@@ -75,7 +80,10 @@ pub fn ancestors_of(catalog: &Catalog, name: &str) -> Vec<String> {
 /// when the walk starts mid-tree (PG). A relation outside any
 /// partition tree — or missing — yields no rows.
 #[must_use]
-pub fn tree_of(catalog: &Catalog, name: &str) -> Vec<(String, Option<String>, bool, i64)> {
+pub fn tree_of(
+    catalog: &Catalog,
+    name: &str,
+) -> Vec<(Value<'static>, Option<Value<'static>>, bool, i64)> {
     let Some(t) = catalog.get(name) else {
         return Vec::new();
     };
@@ -116,18 +124,27 @@ pub fn tree_of(catalog: &Catalog, name: &str) -> Vec<(String, Option<String>, bo
         }
         frontier = next;
     }
-    let shown = |k: &str| shown(catalog, k);
+    let shown = |k: &str| regclass(catalog, k);
     out.into_iter()
         .map(|(relid, parent, leaf, level)| (shown(&relid), parent.map(|p| shown(&p)), leaf, level))
         .collect()
 }
 
-/// A relation `key` names as its regclass prints it, which is how the
-/// partition functions answer.
+/// A relation `key` names as its regclass prints it.
 pub(crate) fn shown(catalog: &Catalog, key: &str) -> String {
-    crate::system_catalog::relation_oid(catalog, key)
-        .and_then(|oid| crate::system_catalog::relation_display_for_oid(catalog, oid))
-        .unwrap_or_else(|| key.to_string())
+    match regclass(catalog, key) {
+        Value::RegClass(_, name) => name.into(),
+        _ => key.to_string(),
+    }
+}
+
+/// The relation `key` names as the partition functions answer it.
+fn regclass(catalog: &Catalog, key: &str) -> Value<'static> {
+    let Some(oid) = crate::system_catalog::relation_oid(catalog, key) else {
+        return Value::Null;
+    };
+    let name = crate::system_catalog::relation_display_for_oid(catalog, oid);
+    Value::RegClass(oid, name.unwrap_or_else(|| key.to_string()).into())
 }
 
 /// `partition::has_children` and `has_inheritance_children` of the relation

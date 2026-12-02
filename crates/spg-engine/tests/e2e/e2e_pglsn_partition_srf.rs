@@ -93,7 +93,7 @@ fn partition_tree_and_ancestors_srf() {
     assert_eq!(
         col_of(
             &mut e,
-            "SELECT relid || '|' || coalesce(parentrelid, '') || '|' || isleaf::text \
+            "SELECT relid || '|' || coalesce(parentrelid::text, '') || '|' || isleaf::text \
              || '|' || level FROM pg_partition_tree('pt')"
         ),
         vec!["pt||false|0", "pt_a|pt|true|1", "pt_b|pt|true|1"]

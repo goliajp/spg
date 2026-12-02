@@ -1,11 +1,9 @@
-//! Writing a typed expression into a column of another type, as
-//! PostgreSQL does it for INSERT, UPDATE, ON CONFLICT and MERGE. An
-//! expression whose type is settled before the statement runs (a column,
-//! a cast, a call, a number or a boolean, of a built-in type or one made
-//! here) either converts by the assignment rule
-//! of [`crate::casts::assignable`] or is refused with 42804. A string
-//! literal, NULL, a parameter and anything else whose type is not settled
-//! are left to the column's own input, as before.
+//! Writing a typed expression into a column of another type, as PostgreSQL does it for INSERT,
+//! UPDATE, ON CONFLICT and MERGE. An expression whose type is settled before the statement runs (a
+//! column, a cast, a call, a number or a boolean, of a built-in type or one made here) either
+//! converts by the assignment rule of [`crate::casts::assignable`] or is refused with 42804. A
+//! string literal, NULL, a parameter and anything else whose type is not settled are left to the
+//! column's own input, as before.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -19,6 +17,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType};
 use crate::EngineError;
 use crate::system_catalog::pg_type_oid;
 
+mod arrays;
 mod mysql_targets;
 mod rows;
 mod set_default;
@@ -27,8 +26,7 @@ mod statements;
 
 use settled::settled;
 
-/// The relations an expression may name columns of, each with the names
-/// a qualifier reaches it by.
+/// The relations an expression may name columns of, each with the names a qualifier reaches it by.
 struct Scope<'a> {
     tables: Vec<(Vec<String>, &'a [ColumnSchema])>,
 }
@@ -73,7 +71,12 @@ fn untyped(e: &Expr) -> bool {
 /// type a domain stands for (an enum or a composite stands for none).
 enum Src {
     Builtin(DataType),
-    Made { key: String, base: Option<DataType> },
+    Made {
+        key: String,
+        base: Option<DataType>,
+    },
+    /// A row constructor, of no type a column has.
+    Record,
 }
 
 impl Src {
@@ -89,6 +92,7 @@ impl Src {
         match self {
             Self::Builtin(t) => Some(*t),
             Self::Made { base, .. } => *base,
+            Self::Record => None,
         }
     }
 
@@ -96,6 +100,7 @@ impl Src {
         match self {
             Self::Builtin(t) => crate::conversions::pg_type_name_for_error(*t),
             Self::Made { key, .. } => display_key(key),
+            Self::Record => String::from("record"),
         }
     }
 }
@@ -127,20 +132,22 @@ fn assign(
         return Ok(());
     }
     let stringy = |o: i64| matches!(o, 19 | 25 | 1042 | 1043);
-    let Some(from) = settled(e, scope, cat) else {
+    let user = crate::user_type_arrays::column_user_type(cat, col);
+    // a row is a composite's or its domain's to fit
+    let rows = col.user_composite_type.is_some();
+    let Some(from) = settled(e, scope, cat).filter(|f| !matches!(f, Src::Record) || !rows) else {
         // any other operator's value goes into a string by its text form
         if matches!(e, Expr::Binary { .. } | Expr::Unary { .. })
-            && crate::user_type_arrays::column_user_type(cat, col).is_none()
+            && user.is_none()
             && stringy(pg_type_oid(col.ty))
         {
             as_text(e, "");
         }
         return Ok(());
     };
-    // A type made here takes its own type; besides, an enum takes only an
-    // untyped literal and a domain what its base type takes. A domain
-    // stands for its base type as a source too.
-    let to = match crate::user_type_arrays::column_user_type(cat, col) {
+    // A type made here takes its own type; besides, an enum takes only an untyped literal and a
+    // domain what its base type takes. A domain stands for its base type as a source too.
+    let to = match user {
         None => col.ty,
         Some((k, false))
             if matches!(&from, Src::Made { key, .. }
@@ -170,11 +177,16 @@ fn assign(
             }
             None => return Ok(()),
         },
-        Some(_) => return Ok(()),
+        Some((k, _)) => return arrays::fit((col, k), e, &from, cat, what),
     };
     let Some(from_ty) = from.base() else {
-        // an enum or a composite goes into a string by its text form
+        // an enum, a composite or a row goes into a string by its text form
         if stringy(pg_type_oid(to)) {
+            // a row type's column reads as text while CREATE TABLE fits its default
+            if matches!(from, Src::Record) && matches!(to, DataType::Varchar(_) | DataType::Char(_))
+            {
+                as_text(e, "");
+            }
             return Ok(());
         }
         let shown = crate::conversions::pg_type_name_for_error(to);

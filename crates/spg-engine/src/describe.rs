@@ -1259,7 +1259,7 @@ fn function_return_shape(
         // 9.0.0 — `pg_typeof` is `regtype` on PG 18.6.
         "pg_typeof" => (DataType::RegType, true),
         // the to_reg* family answers the type it names, NULL when nothing
-        "to_regclass" => (DataType::RegClass, true),
+        "to_regclass" | "pg_partition_root" => (DataType::RegClass, true),
         "to_regtype" => (DataType::RegType, true),
         "to_regproc" => (DataType::RegProc, true),
         "to_regprocedure" => (DataType::Reg(spg_storage::RegKind::Procedure), true),

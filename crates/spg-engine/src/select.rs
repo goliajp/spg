@@ -3879,12 +3879,11 @@ impl Engine {
                         },
                     })
             };
-            // v7.39 (round 656) — hand the rows over as they are rather than
-            // collecting a second vector of `RowRef` wrappers. Note this is
-            // a set-returning-function path, NOT the relational scan: the
-            // measured O(rows) cost lived in `run_single_table_aggregate`,
-            // and converting these four first was a miss that cost a full
-            // round — every test stayed green and the number did not move.
+            // v7.39 (round 656) — hand the rows over as they are rather than collecting a second
+            // vector of `RowRef` wrappers. Note this is a set-returning-function path, NOT the
+            // relational scan: the measured O(rows) cost lived in `run_single_table_aggregate`, and
+            // converting these four first was a miss that cost a full round — every test stayed
+            // green and the number did not move.
             let agg = aggregate::run(
                 stmt,
                 crate::join::AggRows::Owned(&filtered),
@@ -3922,17 +3921,15 @@ impl Engine {
         }
         let columns: alloc::vec::Vec<ColumnSchema> = projection
             .iter()
-            // v7.39 (read01 round 54) — keep the column's enum identity through
-            // the projection (it lives outside the DataType lattice), or a
-            // derived table / UNION / windowed result forgets it and any outer
-            // `ORDER BY <enum col>` silently sorts by the label's TEXT.
+            // v7.39 (read01 round 54) — keep the column's enum identity through the projection (it
+            // lives outside the DataType lattice), or a derived table / UNION / windowed result
+            // forgets it and any outer `ORDER BY <enum col>` silently sorts by the label's TEXT.
             .map(|p| p.to_column_schema())
             .collect();
-        // ORDER BY against the source schema.
-        // v7.39 (round 621) — one entry per OUTPUT row (a target-list SRF makes
-        // more of them than there were inputs), and a positional key means the
-        // Nth OUTPUT column, which is what `resolve_positional_order_by` does
-        // and what the other two synthetic-source tails already did.
+        // ORDER BY against the source schema. v7.39 (round 621) — one entry per OUTPUT row (a
+        // target-list SRF makes more of them than there were inputs), and a positional key means
+        // the Nth OUTPUT column, which is what `resolve_positional_order_by` does and what the
+        // other two synthetic-source tails already did.
         let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
         if !order_by.is_empty() {
             // a key that is an item reads the item's value: run again, a
@@ -3952,11 +3949,10 @@ impl Engine {
                 })
                 .collect::<Result<_, _>>()?;
             // 9.0.1 — the collation, resolved once for this sort. These
-            // comparators were collation-blind, so a synthetic source
-            // sorted by BYTES while the same rows from a table sorted
-            // by the database's collation: on `en_US.UTF-8`,
-            // `SELECT x FROM (VALUES ('tj'),('t_pkey')) v(x) ORDER BY x`
-            // answered `t_pkey tj` where PostgreSQL 18.6 answers `tj t_pkey`.
+            // comparators were collation-blind, so a synthetic source sorted by BYTES while the
+            // same rows from a table sorted by the database's collation: on `en_US.UTF-8`, `SELECT
+            // x FROM (VALUES ('tj'),('t_pkey')) v(x) ORDER BY x` answered `t_pkey tj` where
+            // PostgreSQL 18.6 answers `tj t_pkey`.
             let order_colls = crate::orderby::order_by_collations(&stmt.order_by, &scan_ctx)?;
             indexed.sort_by(|a, b| {
                 for (idx, (ka, kb)) in a.1.iter().zip(b.1.iter()).enumerate() {
@@ -3982,12 +3978,11 @@ impl Engine {
         }
         // v7.38 (read01) — DISTINCT over a synthetic source was dropped here.
         if stmt.distinct {
-            // v7.38.14 — `FoldSpec::of`, not `::dialect`. The dialect-only
-            // spec folds EVERY text position, so a column declared
-            // `COLLATE utf8mb4_bin` had its values merged here exactly the
-            // way 3b494b6e fixed on the main scan path. The projection is
-            // already in scope at each of these sites, so the mask needs no
-            // new plumbing -- it was simply never asked for.
+            // v7.38.14 — `FoldSpec::of`, not `::dialect`. The dialect-only spec folds EVERY text
+            // position, so a column declared `COLLATE utf8mb4_bin` had its values merged here
+            // exactly the way 3b494b6e fixed on the main scan path. The projection is already in
+            // scope at each of these sites, so the mask needs no new plumbing -- it was simply
+            // never asked for.
             projected_rows = dedup_rows(
                 projected_rows,
                 FoldSpec::of_masks(
@@ -4013,12 +4008,11 @@ impl Engine {
     /// The FROM shapes that are not an ordinary table scan — joins, the
     /// set-returning sources, JSON_TABLE, a derived table, and the rest.
     ///
-    /// `#[inline(never)]` and out of `exec_bare_select_cancel` for the
-    /// reason round 848 established in the parser: a debug build gives
-    /// EVERY branch's locals a slot in the frame, whichever branch runs.
-    /// `exec_bare_select_cancel` measured 64,784 bytes and a nested query
-    /// stacks several of them; a plain scan reaches none of these
-    /// branches. Moving them out took the frame to 52,336.
+    /// `#[inline(never)]` and out of `exec_bare_select_cancel` for the reason round 848 established
+    /// in the parser: a debug build gives EVERY branch's locals a slot in the frame, whichever
+    /// branch runs. `exec_bare_select_cancel` measured 64,784 bytes and a nested query stacks
+    /// several of them; a plain scan reaches none of these branches. Moving them out took the frame
+    /// to 52,336.
     ///
     /// `Ok(None)` means "not one of these shapes, carry on".
     #[inline(never)]
@@ -4029,22 +4023,19 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<Option<QueryResult>, EngineError> {
         if !from.joins.is_empty() {
-            // v7.37.x (docker-fair LEFTJOIN 71 % attack) — LEFT JOIN
-            // elimination: when a LEFT JOIN's right side is referenced
-            // ONLY in the ON equality and the right-side join key is
-            // UNIQUE/PK, the join preserves outer cardinality exactly
-            // and contributes no values used downstream. Drop the entire join. PG does this on the
-            // `SELECT COUNT(*) FROM A LEFT JOIN B ON B.pk = A.fk` shape
-            // — A's row count is what survives, B never has to be touched.
+            // v7.37.x (docker-fair LEFTJOIN 71 % attack) — LEFT JOIN elimination: when a LEFT
+            // JOIN's right side is referenced ONLY in the ON equality and the right-side join key
+            // is UNIQUE/PK, the join preserves outer cardinality exactly and contributes no values
+            // used downstream. Drop the entire join. PG does this on the `SELECT COUNT(*) FROM A
+            // LEFT JOIN B ON B.pk = A.fk` shape — A's row count is what survives, B never has to be
+            // touched.
             if let Some(eliminated) = self.try_eliminate_redundant_left_joins(stmt) {
                 return self.exec_bare_select_cancel(&eliminated, cancel).map(Some);
             }
-            // v7.38 P0 元机制 D — `SPG_TEST_DISABLE_JOINFOLD=1` skips
-            // the v7.32 joinfold rewrite that turns inner JOINs into a
-            // single-table scan when the catalogue can prove key-only
-            // dependency. Tests use this to assert "without joinfold,
-            // the join still executes correctly" (joinfold is a
-            // semantically-equivalent rewrite, not a correctness fix).
+            // v7.38 P0 元机制 D — `SPG_TEST_DISABLE_JOINFOLD=1` skips the v7.32 joinfold rewrite that
+            // turns inner JOINs into a single-table scan when the catalogue can prove key-only
+            // dependency. Tests use this to assert "without joinfold, the join still executes
+            // correctly" (joinfold is a semantically-equivalent rewrite, not a correctness fix).
             if !self.env_cfg().disable_joinfold {
                 if let Some(folded) = self.try_fold_inner_joins(stmt, cancel)? {
                     return self.exec_bare_select_cancel(&folded, cancel).map(Some);
@@ -4052,31 +4043,27 @@ impl Engine {
             }
             return self.exec_joined_select(stmt, from, cancel).map(Some);
         }
-        // v7.11.7 — `FROM unnest(<expr>) [AS] <alias>`. Synthesise a
-        // single-column table at SELECT entry by evaluating the
-        // expression once against the empty row (UNNEST is
-        // uncorrelated in v7.11; correlated / LATERAL unnest is a
-        // v7.12 carve-out). Build a virtual `Table` in a heap-only
-        // catalog, then route to the regular scan path.
+        // v7.11.7 — `FROM unnest(<expr>) [AS] <alias>`. Synthesise a single-column table at SELECT
+        // entry by evaluating the expression once against the empty row (UNNEST is uncorrelated in
+        // v7.11; correlated / LATERAL unnest is a v7.12 carve-out). Build a virtual `Table` in a
+        // heap-only catalog, then route to the regular scan path.
         if from.primary.unnest_expr.is_some() {
             return self
                 .exec_select_unnest(stmt, &from.primary, cancel)
                 .map(Some);
         }
-        // v7.37.43-T4.5 — `FROM jsonb_each_text(<expr>)` set-
-        // returning function. Same dispatch shape as unnest but
-        // emits a two-column (key TEXT, value TEXT) row stream.
+        // v7.37.43-T4.5 — `FROM jsonb_each_text(<expr>)` set- returning function. Same dispatch
+        // shape as unnest but emits a two-column (key TEXT, value TEXT) row stream.
         if from.primary.jsonb_each_text_arg.is_some() {
             return self
                 .exec_select_jsonb_each_text(stmt, &from.primary, cancel)
                 .map(Some);
         }
-        // v7.39 (read01 partitionfuncs.c) — FROM-position table functions
-        // (pg_partition_tree / pg_partition_ancestors) dispatched by name.
-        // v7.39 (read01 round 74) — `ROWS FROM (f(a), g(b))` whose entries have no
-        // array form. Each function runs; the results zip in LOCKSTEP with the
-        // shorter padded to NULL — the SAME rule the target-list SRFs follow
-        // (round 67), which is why `srf_values` is what evaluates each entry.
+        // v7.39 (read01 partitionfuncs.c) — FROM-position table functions (pg_partition_tree /
+        // pg_partition_ancestors) dispatched by name. v7.39 (read01 round 74) — `ROWS FROM (f(a),
+        // g(b))` whose entries have no array form. Each function runs; the results zip in LOCKSTEP
+        // with the shorter padded to NULL — the SAME rule the target-list SRFs follow (round 67),
+        // which is why `srf_values` is what evaluates each entry.
         if from.primary.rows_from.is_some() {
             let (rows, mut schema_cols) = self.rows_from_rows(&from.primary)?;
             crate::derived_names::rename(&mut schema_cols, &from.primary);
@@ -4106,10 +4093,9 @@ impl Engine {
         }
         if from.primary.table_fn_call.is_some() {
             let (rows, mut schema_cols) = self.table_fn_rows(&from.primary)?;
-            // v7.39 (read01 round 68) — WITH ORDINALITY appends a BIGINT counter
-            // (from 1, in output order) AFTER the function's own columns. The
-            // alias list names it like any other, which is why it is appended
-            // BEFORE the renaming pass below.
+            // v7.39 (read01 round 68) — WITH ORDINALITY appends a BIGINT counter (from 1, in output
+            // order) AFTER the function's own columns. The alias list names it like any other,
+            // which is why it is appended BEFORE the renaming pass below.
             let rows = if from.primary.with_ordinality {
                 schema_cols.push(ColumnSchema::new(
                     "ordinality".to_string(),
@@ -4154,21 +4140,18 @@ impl Engine {
             {
                 return self.exec_select_cancel(&flat, cancel).map(Some);
             }
-            // v7.39 (round 742) — `SELECT count(*) FROM (SELECT … ORDER
-            // BY … OFFSET k) q` is `greatest(count_of_inner - k, 0)`:
-            // ORDER BY never changes the row count, and OFFSET drops
-            // exactly k. The materialising path sorted 500k rows to
-            // count 10k (57 ms); PG runs its parallel sort anyway
-            // (28 ms). The rewrite skips the sort entirely on both
+            // v7.39 (round 742) — `SELECT count(*) FROM (SELECT … ORDER BY … OFFSET k) q` is
+            // `greatest(count_of_inner - k, 0)`: ORDER BY never changes the row count, and OFFSET
+            // drops exactly k. The materialising path sorted 500k rows to count 10k (57 ms); PG
+            // runs its parallel sort anyway (28 ms). The rewrite skips the sort entirely on both
             // counts — a plan PG itself does not have.
             if let Some(rewritten) = try_count_over_offset(stmt, &from.primary) {
                 return self.exec_select_cancel(&rewritten, cancel).map(Some);
             }
-            // v7.39 (round 743) — `count(*) OVER a derived whose only
-            // item is unnest(ARRAY[k elements])` is `k * count(WHERE)`:
-            // a constant-length array unnests to exactly k rows per
-            // input row, NULL elements included. PG expands the set to
-            // count it (6.6 ms on the panel cell); the identity doesn't.
+            // v7.39 (round 743) — `count(*) OVER a derived whose only item is unnest(ARRAY[k
+            // elements])` is `k * count(WHERE)`: a constant-length array unnests to exactly k rows
+            // per input row, NULL elements included. PG expands the set to count it (6.6 ms on the
+            // panel cell); the identity doesn't.
             if let Some(rewritten) = try_count_over_const_unnest(stmt, &from.primary) {
                 return self.exec_select_cancel(&rewritten, cancel).map(Some);
             }
@@ -4176,11 +4159,10 @@ impl Engine {
                 .exec_select_derived(stmt, &from.primary, cancel)
                 .map(Some);
         }
-        // v7.17.0 Phase 3.10 — `FROM generate_series(start, stop
-        // [, step])` set-returning source. Dispatch mirrors UNNEST:
-        // materialise the row stream from a single eval pass, then
-        // run the regular projection / WHERE / ORDER BY / LIMIT
-        // pipeline over the synthetic single-column table.
+        // v7.17.0 Phase 3.10 — `FROM generate_series(start, stop [, step])` set-returning source.
+        // Dispatch mirrors UNNEST: materialise the row stream from a single eval pass, then run the
+        // regular projection / WHERE / ORDER BY / LIMIT pipeline over the synthetic single-column
+        // table.
         if from.primary.generate_series_args.is_some() {
             return self
                 .exec_select_generate_series(stmt, &from.primary, cancel)
@@ -4192,10 +4174,9 @@ impl Engine {
     /// Pick an index seek for this WHERE, if any of the four apply:
     /// BTree equality, GIN `@@`, trigram LIKE, or JSONB `@>`.
     ///
-    /// `#[inline(never)]` and out of `exec_bare_select_cancel` for the
-    /// frame reason on `try_from_shape_paths`: in a debug build a
-    /// closure's locals belong to the enclosing frame, and this one is
-    /// four seek attempts wide on a function that nests.
+    /// `#[inline(never)]` and out of `exec_bare_select_cancel` for the frame reason on
+    /// `try_from_shape_paths`: in a debug build a closure's locals belong to the enclosing frame,
+    /// and this one is four seek attempts wide on a function that nests.
     #[inline(never)]
     fn pick_indexed_rows<'r>(
         &'r self,
@@ -4219,10 +4200,9 @@ impl Engine {
                 ctx.mysql_dialect,
             )
             .or_else(|| {
-                // v7.12.3 — GIN-accelerated `WHERE col @@
-                // tsquery` when the column has a `USING gin`
-                // index. Returns an over-approximate candidate
-                // set; the WHERE re-eval loop below verifies the full `@@` predicate per row.
+                // v7.12.3 — GIN-accelerated `WHERE col @@ tsquery` when the column has a `USING
+                // gin` index. Returns an over-approximate candidate set; the WHERE re-eval loop
+                // below verifies the full `@@` predicate per row.
                 try_gin_seek(
                     w,
                     schema_cols,
@@ -4242,11 +4222,9 @@ impl Engine {
                     .map(crate::index_access::Seeked::over_approximate)
             })
             .or_else(|| {
-                // v7.37.8(sentori Epic 5 P2)— real JSONB-GIN
-                // accelerated `WHERE col @> <jsonb_literal>`
-                // when the column has a `USING gin` index. The
-                // posting-list intersection returns an over-
-                // approximate candidate set; the WHERE re-eval
+                // v7.37.8(sentori Epic 5 P2)— real JSONB-GIN accelerated `WHERE col @>
+                // <jsonb_literal>` when the column has a `USING gin` index. The posting-list
+                // intersection returns an over- approximate candidate set; the WHERE re-eval
                 // verifies the full `@>` predicate per row.
                 try_gin_jsonb_seek(w, schema_cols, table, alias, seek_snapshot)
                     .map(crate::index_access::Seeked::over_approximate)
@@ -4857,8 +4835,8 @@ impl Engine {
                     .into_iter()
                     .map(|(relid, parent, isleaf, level)| {
                         Row::new(alloc::vec![
-                            Value::text(relid),
-                            parent.map_or(Value::Null, Value::text),
+                            relid,
+                            parent.unwrap_or(Value::Null),
                             Value::Bool(isleaf),
                             #[allow(clippy::cast_possible_truncation)]
                             Value::Int(level as i32),
@@ -4880,7 +4858,7 @@ impl Engine {
                 let rows = if in_tree {
                     crate::partition_walks::ancestors_of(cat, &name)
                         .into_iter()
-                        .map(|n| Row::new(alloc::vec![Value::text(n)]))
+                        .map(|n| Row::new(alloc::vec![n]))
                         .collect()
                 } else {
                     alloc::vec::Vec::new()
@@ -13056,17 +13034,31 @@ impl crate::Engine {
             let Some(e) = e else { continue };
             // A bare string literal is `unknown` on PostgreSQL and
             // coerces; only a lexeme that fixes a type is refused.
-            if matches!(e, Expr::Literal(spg_sql::ast::Literal::String(_))) {
+            if matches!(
+                e,
+                Expr::Literal(spg_sql::ast::Literal::String(_) | spg_sql::ast::Literal::Null)
+            ) {
                 continue;
             }
             if let Some(ty) = certain(e)
                 && ty != spg_storage::DataType::Bool
             {
-                return Err(EngineError::Eval(EvalError::NotBoolean {
+                let refused = EngineError::Eval(EvalError::NotBoolean {
                     clause,
                     type_name: crate::conversions::pg_type_name_for_error(ty),
                     token,
-                }));
+                });
+                // a statement that writes keeps no token for its WHERE
+                return Err(
+                    if clause == "WHERE" && token == spg_sql::ast::SrcToken::NONE {
+                        EngineError::Located {
+                            at: spg_sql::element_position::Element::Where,
+                            inner: alloc::boxed::Box::new(refused),
+                        }
+                    } else {
+                        refused
+                    },
+                );
             }
         }
         Ok(())
@@ -13236,7 +13228,9 @@ impl crate::Engine {
         }
         for (ty, lit) in pairs {
             // a relative word is read when the statement runs
-            if crate::eval::relative_dates::relative_word_target(&lit, ty).is_some() {
+            if crate::eval::relative_dates::relative_word_target(&lit, ty).is_some()
+                || crate::reg_columns::reg_cast_target(&ty).is_some()
+            {
                 continue;
             }
             if let Err(EngineError::Eval(ev)) =
@@ -13302,7 +13296,12 @@ impl crate::Engine {
                 }),
             )?;
         }
-        Ok(())
+        if ins.returning.is_some() && ins.ctes.is_empty() {
+            let target = (ins.table.as_str(), ins.alias.as_deref());
+            let returning = ins.returning.as_deref();
+            self.validate_dml_shape(target, None, &[], None, returning, cat)?;
+        }
+        self.validate_conflict_update(ins, cat)
     }
 
     pub(crate) fn validate_update(

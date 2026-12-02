@@ -1,0 +1,62 @@
+> create table pt (id int, r int) partition by range (r)
+= CREATE TABLE
+> create table pt_a partition of pt for values from (0) to (10)
+= CREATE TABLE
+> select coalesce(parentrelid, 'pt') from pg_partition_tree('pt')
+pt
+pt
+= SELECT 2
+> select coalesce(parentrelid, 'nosuch') from pg_partition_tree('pt')
+! ERROR 42P01@30 relation "nosuch" does not exist
+> ~ select coalesce(parentrelid, 0) from pg_partition_tree('pt')
+> select relid || '|' || level from pg_partition_tree('pt')
+pt|0
+pt_a|1
+= SELECT 2
+> select pg_partition_root('pt_a') = 'pt', pg_partition_root('pt_a')::text, pg_typeof(pg_partition_root('pt_a'))
+! ERROR 22P02@36 invalid input syntax for type oid: "pt"
+> select case when true then pg_partition_root('pt_a') else 'pt' end
+pt
+= SELECT 1
+> drop table pt
+= DROP TABLE
+> create table pt (id int, r int) partition by range (r)
+= CREATE TABLE
+> create table pt_a partition of pt for values from (0) to (10)
+= CREATE TABLE
+> create table rc (c regclass)
+= CREATE TABLE
+> insert into rc values (null), ('pt')
+= INSERT 0 2
+> select coalesce(c, 'pt') from rc
+pt
+pt
+= SELECT 2
+> select coalesce(c, 'pt')::text from rc
+pt
+pt
+= SELECT 2
+> select coalesce(pg_partition_root('pt_a'), 'pt')
+pt
+= SELECT 1
+> select coalesce(parentrelid, 'pt')::text from pg_partition_tree('pt')
+pt
+pt
+= SELECT 2
+> select pg_typeof(coalesce(parentrelid, 'pt')) from pg_partition_tree('pt')
+regclass
+regclass
+= SELECT 2
+> drop table rc, pt
+= DROP TABLE
+> create table rt (t regtype, p regproc)
+= CREATE TABLE
+> insert into rt values (null, null)
+= INSERT 0 1
+> select coalesce(t, 'int4'), coalesce(p, 'now') from rt
+integer | now
+= SELECT 1
+> select case when false then 'pg_class'::regclass else 'pg_type' end, case when false then 'pg_class'::regclass else 'zz' end
+! ERROR 42P01@117 relation "zz" does not exist
+> drop table rt
+= DROP TABLE

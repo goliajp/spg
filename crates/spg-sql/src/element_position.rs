@@ -12,6 +12,7 @@ use crate::lexer::{self, Token};
 
 mod enclosing;
 mod explicit_operator;
+mod inside_parens;
 mod operator_before;
 mod set_ops;
 mod ungrouped;
@@ -32,8 +33,11 @@ pub enum Element {
     Item(usize),
     /// The value a SET assigns to the column.
     Set(String),
-    /// Field `k` of the row constructor that element `of` is; `of` is
-    /// filled in by whoever knows where the row stands.
+    /// The condition of the statement's own last WHERE.
+    Where,
+    /// Field `k` of the row constructor that element `of` is, or of the
+    /// values a MERGE's `INSERT` names; `of` is filled in by whoever knows
+    /// where the row stands.
     Field {
         of: Option<alloc::boxed::Box<Element>>,
         k: usize,
@@ -116,11 +120,9 @@ impl<'a> Text<'a> {
 
     /// Field `k` of the row constructor, `ROW(…)` or `(…)`, at token `at`.
     fn field(&self, at: usize, k: usize) -> Option<usize> {
-        let open = if word(&self.tokens[at], "row") {
-            at + 1
-        } else {
-            at
-        };
+        // a row stands past `ROW`, a MERGE's inserted values past `INSERT VALUES`
+        let past = |t: &Token| word(t, "row") || matches!(t, Token::Insert | Token::Values);
+        let open = (at..self.tokens.len()).find(|&i| !past(&self.tokens[i]))?;
         if !matches!(self.tokens.get(open), Some(Token::LParen)) {
             return None;
         }
@@ -153,6 +155,10 @@ impl<'a> Text<'a> {
                 let open = *rows.get(*row)?;
                 self.nth(open + 1, depth[v] + 1, *col)
             }
+            Element::Where => {
+                let own = |i: &usize| depth[*i] == 0 && matches!(tokens[*i], Token::Where);
+                Some((0..tokens.len()).rev().find(own)? + 1)
+            }
             Element::Item(k) => {
                 let s = (0..tokens.len())
                     .find(|&i| depth[i] == 0 && matches!(tokens[i], Token::Select))?;
@@ -176,7 +182,9 @@ impl<'a> Text<'a> {
                         let j = (open + 1..close)
                             .filter(|&i| depth[i] == at && !matches!(tokens[i], Token::Comma))
                             .position(|i| names(&tokens[i]))?;
-                        self.nth(close + 3, at, j)
+                        // past `=`, and `ROW`
+                        let row = tokens.get(close + 2).is_some_and(|t| word(t, "row"));
+                        self.nth(close + 3 + usize::from(row), at, j)
                     }
                 }
             }
@@ -188,7 +196,7 @@ impl<'a> Text<'a> {
 #[must_use]
 pub fn element_position(input: &str, dialect: lexer::Dialect, el: &Element) -> Option<usize> {
     let text = Text::of(input, dialect)?;
-    text.position(text.element(el)?)
+    text.position(text.inside_parens(text.element(el)?))
 }
 
 /// The 1-based position of the first literal naming an object in `schema` (`'s.q'`).

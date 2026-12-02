@@ -15,7 +15,7 @@ fn col(name: &str, ty: DataType, nullable: bool) -> ColumnSchema {
 
 /// `name`'s columns, lowercase `name`; `None` for any other function.
 pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
-    use DataType::{BigInt, Bool, Char1, Int, Text, TextArray, Timestamptz};
+    use DataType::{BigInt, Bool, Char1, Int, RegClass, Text, TextArray, Timestamptz};
     if let Some(value) = crate::each_table::value_type(name) {
         return Some(crate::each_table::columns(value));
     }
@@ -30,12 +30,12 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
             col("is_called", Bool, false),
         ],
         "pg_partition_tree" => alloc::vec![
-            col("relid", Text, true),
-            col("parentrelid", Text, true),
+            col("relid", RegClass, true),
+            col("parentrelid", RegClass, true),
             col("isleaf", Bool, true),
             col("level", Int, true),
         ],
-        "pg_partition_ancestors" => alloc::vec![col("relid", Text, true)],
+        "pg_partition_ancestors" => alloc::vec![col("relid", RegClass, true)],
         "ts_debug" => alloc::vec![
             col("alias", Text, false),
             col("description", Text, false),

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{
     AlterObjectKind, AlterTableStatement, AlterTableTarget as T, Expr, InsertStatement, Literal,
-    Statement, UpdateStatement,
+    MergeAction, MergeStatement, OnConflictAction, Statement,
 };
 use spg_storage::ColumnSchema;
 
@@ -132,12 +132,55 @@ impl Engine {
     /// in where it leaves a column out or says DEFAULT.
     pub(crate) fn with_view_defaults(&self, stmt: &mut Statement) -> Result<(), EngineError> {
         match stmt {
-            Statement::Insert(s) => self.insert_view_defaults(s),
+            Statement::Insert(s) => {
+                if let Some(OnConflictAction::Update { assignments, .. }) =
+                    s.on_conflict.as_mut().map(|c| &mut c.action)
+                {
+                    self.set_view_defaults(&s.table, s.table_qualified, assignments);
+                }
+                self.insert_view_defaults(s)
+            }
             Statement::Update(s) => {
-                self.update_view_defaults(s);
+                self.set_view_defaults(&s.table, s.table_qualified, &mut s.assignments);
+                Ok(())
+            }
+            Statement::Merge(s) => {
+                self.merge_view_defaults(s);
                 Ok(())
             }
             _ => Ok(()),
+        }
+    }
+
+    fn merge_view_defaults(&self, s: &mut MergeStatement) {
+        let Some(cols) = self.view_defaults_named(&s.target, false) else {
+            return;
+        };
+        for c in &mut s.clauses {
+            match &mut c.action {
+                MergeAction::Update { assignments } => {
+                    self.set_view_defaults(&s.target, false, assignments);
+                }
+                MergeAction::Insert {
+                    columns, values, ..
+                } => {
+                    if columns.is_empty() {
+                        let given = cols.iter().take(values.len());
+                        *columns = given.map(|(n, _)| n.clone()).collect();
+                    }
+                    for (name, d) in cols.iter().filter_map(|(n, d)| Some((n, d.as_ref()?))) {
+                        match columns.iter().position(|c| c == name) {
+                            Some(i) if says_default(&values[i]) => values[i] = d.clone(),
+                            Some(_) => {}
+                            None => {
+                                columns.push(name.clone());
+                                values.push(d.clone());
+                            }
+                        }
+                    }
+                }
+                MergeAction::Delete | MergeAction::DoNothing => {}
+            }
         }
     }
 
@@ -223,11 +266,11 @@ impl Engine {
         Ok(())
     }
 
-    fn update_view_defaults(&self, s: &mut UpdateStatement) {
-        let Some(cols) = self.view_defaults_named(&s.table, s.table_qualified) else {
+    fn set_view_defaults(&self, view: &str, qualified: bool, set: &mut [(String, Expr)]) {
+        let Some(cols) = self.view_defaults_named(view, qualified) else {
             return;
         };
-        for (column, e) in &mut s.assignments {
+        for (column, e) in set {
             if says_default(e)
                 && let Some((_, d)) = cols.iter().find(|(n, _)| n == column)
             {

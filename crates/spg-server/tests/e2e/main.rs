@@ -752,6 +752,7 @@ mod e2e_pgbouncer_compat;
     unused_variables
 )]
 mod e2e_pgwire;
+mod e2e_pgwire_answers_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -947,6 +948,7 @@ mod e2e_session_replication_role_920;
 mod e2e_session_sync_commit_round172;
 mod e2e_session_zone_calls_920;
 mod e2e_session_zone_render_920;
+mod e2e_set_default_sequence_920;
 mod e2e_set_limit_over_the_wire_900;
 mod e2e_set_list_values_920;
 mod e2e_set_op_position_920;

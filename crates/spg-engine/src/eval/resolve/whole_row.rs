@@ -51,7 +51,7 @@ pub(super) fn whole_row_composite(
     // each field is rehydrated, so a composite column inside reads as
     // `(1,one)`, not as the JSON it is stored as
     let fields: Vec<(String, Value<'static>)> = if joined.is_empty() {
-        (0..ctx.columns.len())
+        (0..ctx.own_columns.unwrap_or(ctx.columns.len()))
             .filter(kept)
             .map(|i| {
                 Ok((

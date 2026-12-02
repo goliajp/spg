@@ -146,12 +146,14 @@ pub(crate) fn merge_returning_projection(
     // Synthetic schema: [t.col…] [s.col…] [bare target col…]
     //                   [__ret_old_col…] [__ret_new_col…] [__merge_action]
     let mut syn: Vec<ColumnSchema> = Vec::new();
+    let named = |name: String, c: &ColumnSchema, nullable: bool| ColumnSchema {
+        name,
+        nullable,
+        ..c.clone()
+    };
     for c in target_cols {
-        syn.push(ColumnSchema::new(
-            alloc::format!("{target_alias}.{}", c.name),
-            c.ty,
-            c.nullable,
-        ));
+        let name = alloc::format!("{target_alias}.{}", c.name);
+        syn.push(named(name, c, c.nullable));
     }
     // the system columns of the row each action leaves, right after the
     // target's own, which is where `t.*` knows to skip them; bare ones,
@@ -167,28 +169,13 @@ pub(crate) fn merge_returning_projection(
         ));
     }
     for c in source_cols {
-        syn.push(ColumnSchema::new(
-            alloc::format!("{source_alias}.{}", c.name),
-            c.ty,
-            c.nullable,
-        ));
+        let name = alloc::format!("{source_alias}.{}", c.name);
+        syn.push(named(name, c, c.nullable));
     }
-    for c in target_cols {
-        syn.push(ColumnSchema::new(c.name.clone(), c.ty, true));
-    }
-    for c in target_cols {
-        syn.push(ColumnSchema::new(
-            alloc::format!("__ret_old_{}", c.name),
-            c.ty,
-            true,
-        ));
-    }
-    for c in target_cols {
-        syn.push(ColumnSchema::new(
-            alloc::format!("__ret_new_{}", c.name),
-            c.ty,
-            true,
-        ));
+    for prefix in ["", "__ret_old_", "__ret_new_"] {
+        for c in target_cols {
+            syn.push(named(alloc::format!("{prefix}{}", c.name), c, true));
+        }
     }
     syn.push(ColumnSchema::new(
         alloc::string::String::from("__merge_action"),

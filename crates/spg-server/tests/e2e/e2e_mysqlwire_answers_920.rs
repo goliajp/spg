@@ -82,6 +82,7 @@ recorded! {
     json_casts
     lobs
     mixed_picks
+    set_defaults
     store_defaults
     store_members
     store_numbers

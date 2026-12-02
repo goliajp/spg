@@ -196,16 +196,15 @@ fn check_field(
     )))
 }
 
-/// An UPDATE's field targets (`SET c.f = …`), refused before a row is read as PostgreSQL
+/// A SET list's field targets (`SET c.f = …`), refused before a row is read as PostgreSQL
 /// refuses them; `SET t.col` names a column `t`, which a target table of that name hints at.
-pub(crate) fn check_update(
-    s: &spg_sql::ast::UpdateStatement,
+pub(crate) fn check_set(
     cat: &spg_storage::Catalog,
+    t: &spg_storage::TableSchema,
+    (table, alias): (&str, Option<&str>),
+    set: &[(String, Expr)],
 ) -> Result<(), EngineError> {
-    let Some(t) = cat.get_written(&s.table, s.table_qualified) else {
-        return Ok(());
-    };
-    for (column, e) in &s.assignments {
+    for (column, e) in set {
         let mut fields = Vec::new();
         let mut at = e;
         while let Expr::FunctionCall { name, args, .. } = at
@@ -215,15 +214,12 @@ pub(crate) fn check_update(
             fields.push(f);
             at = base;
         }
-        let named = |n: &str| n.eq_ignore_ascii_case(spg_sql::namespace::bare_of(&s.table));
-        let target = named(column)
-            || s.alias
-                .as_deref()
-                .is_some_and(|a| a.eq_ignore_ascii_case(column));
-        let missing = !t.schema().columns.iter().any(|c| &c.name == column);
+        let named = |n: &str| n.eq_ignore_ascii_case(spg_sql::namespace::bare_of(table));
+        let target = named(column) || alias.is_some_and(|a| a.eq_ignore_ascii_case(column));
+        let missing = !t.columns.iter().any(|c| &c.name == column);
         // in the order written, the innermost first
         for field in fields.iter().rev() {
-            match check_field(cat, t.schema(), column, field, false) {
+            match check_field(cat, t, column, field, false) {
                 Err(e) if missing && target => {
                     return Err(EngineError::Hinted {
                         hint: String::from(

@@ -3,24 +3,29 @@
 //! `Engine::execute` and reach deep into the storage / catalog / WAL internals, which `lib.rs`
 //! exposes pub(crate) for them.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
+mod assigned_value;
 mod auto_renumber;
-mod conflict_scope;
+pub(crate) mod conflict_scope;
+mod conflict_update;
 mod cte_order;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
 mod instant_source;
 pub(crate) mod merge_hierarchy;
 pub(crate) mod merge_returning;
+mod merge_values;
 pub(crate) mod misplaced_calls;
 pub(crate) mod mysql_assign;
 mod mysql_auto;
 mod partition_move;
 pub(crate) mod returning;
+mod set_targets;
 mod source_leaves;
 mod source_rows;
 mod view_instead;
@@ -32,7 +37,7 @@ pub(crate) use view_shape::ViewNotUpdatable;
 
 use instant_source::{
     default_names_an_instant, expr_names_an_instant, is_zoned, localize_assignment_to_tstz,
-    naive_assignment_from_tstz, source_names_an_instant, values_cell_to_value,
+    naive_assignment_from_tstz, values_cell_to_value,
 };
 use merge_returning::MergeRetRecord;
 
@@ -509,12 +514,11 @@ use crate::auto_counter::{SeqCounter, auto_cursor_seed, column_counter_sequence,
 use crate::eval::{EvalContext, EvalError};
 use crate::row_trigger_list::Timing;
 use crate::{
-    CancelToken, Engine, EngineError, QueryResult, apply_on_conflict_assignments,
-    canonicalize_set_value, check_unsigned_range, coerce_value, enforce_check_constraints,
-    enforce_enum_label, enforce_fk_inserts, enforce_not_null, enforce_unique_index_inserts,
-    enforce_uniqueness_inserts, eval, eval_runtime_default_free, expr_has_subquery,
-    literal_expr_to_value, lookup_row_position_by_keys, resolve_column_default_free, triggers,
-    try_index_seek_positions, try_pk_predicate,
+    CancelToken, Engine, EngineError, QueryResult, canonicalize_set_value, check_unsigned_range,
+    enforce_check_constraints, enforce_enum_label, enforce_fk_inserts, enforce_not_null,
+    enforce_unique_index_inserts, enforce_uniqueness_inserts, eval, eval_runtime_default_free,
+    expr_has_subquery, literal_expr_to_value, lookup_row_position_by_keys,
+    resolve_column_default_free, triggers, try_index_seek_positions, try_pk_predicate,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -1000,6 +1004,7 @@ impl Engine {
             let view_where = vr.where_named(spg_sql::namespace::bare_of(name));
             let mut rewritten = self.update_over_base(stmt, &vr)?;
             rewritten.where_ = and_optional_predicates(view_where, rewritten.where_);
+            self.check_set_targets(&rewritten.table, &mut rewritten.assignments)?;
             return self.exec_update_cancel_inner(&rewritten, check, cancel);
         }
         // a partition parent fans out to its children; an inheritance parent to them and itself
@@ -1315,6 +1320,7 @@ impl Engine {
         .with_session(&sess);
         // SET and WHERE may call a function that only the engine runs
         ctx.engine = Some(&*self);
+        ctx.own_columns = Some(schema.columns.len());
         // Walk candidate rows, evaluate WHERE then SET expressions. We gather (position,
         // new_values) tuples first and apply them afterwards so the WHERE/RHS evaluation reads the
         // original row state — matches PG semantics (UPDATE doesn't see its own writes).
@@ -1408,17 +1414,9 @@ impl Engine {
             };
             let ctx = &set_ctx;
             for (pos, expr) in &targets {
-                // `SET col = DEFAULT` — the parser's marker call;
-                // resolve the column's declared default here.
-                if matches!(expr, Expr::FunctionCall { name, args, ..}
-                    if name == "__column_default" && args.is_empty())
-                {
-                    let v = self.column_default_value(
-                        &schema_cols[*pos],
-                        self.default_now_micros(),
-                        Some(&sess),
-                    )?;
-                    new_vals[*pos] = v;
+                if is_column_default_marker(expr) {
+                    let bend = non_strict.then_some(&mut bent);
+                    new_vals[*pos] = self.assigned_default(&schema_cols[*pos], &sess, bend)?;
                     continue;
                 }
                 // v7.31 (round-28) — correlated scalar subquery in SET (`SET c = (SELECT … WHERE x
@@ -1429,37 +1427,16 @@ impl Engine {
                 } else {
                     eval::eval_expr(expr, set_row, ctx)?
                 };
-                let v = crate::conversions::normalize_composite_for_column(
-                    v,
-                    &schema_cols[*pos],
-                    Some(&cat_for_ctx),
-                )?;
-                // an UPDATE assigns under the session rules an INSERT does:
-                // the session's date order, and its zone for timestamptz
                 let sc = crate::eval::SessionCoercion::from_ctx(ctx);
                 let col = &schema_cols[*pos];
-                let v = crate::eval::session_read_temporal_text(v, col.ty, sc.as_ref());
+                let v = assigned_value::read(v, col, ctx, sc.as_ref())?;
                 let v = if mysql {
                     let v = crate::mysql_store::read(v, expr, ctx.columns, col);
                     mysql_assign::assign(v, col, matched, non_strict, sc.as_ref(), &mut bent)?
                 } else {
                     v
                 };
-                let coerced = crate::eval::cast::interval::coerce_for_column(v, col, *pos)?;
-                let src_instant = is_zoned(col.ty)
-                    && source_names_an_instant(
-                        expr,
-                        ctx.columns,
-                        Some(&cat_for_ctx),
-                        sc.as_ref().map_or(crate::eval::DateOrder::Mdy, |c| c.order),
-                    );
-                let coerced = localize_assignment_to_tstz(coerced, col, src_instant, sc.as_ref());
-                let coerced = naive_assignment_from_tstz(coerced, col, src_instant, sc.as_ref());
-                let coerced = crate::conversions::round_to_column_fsp(coerced, col);
-                let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
-                let coerced = crate::user_type_arrays::conform(Some(&cat_for_ctx), col, coerced)?;
-                check_unsigned_range(&coerced, col, *pos)?;
-                new_vals[*pos] = coerced;
+                new_vals[*pos] = assigned_value::fit(v, expr, (*pos, col), ctx, sc.as_ref())?;
             }
             // v7.17.0 Phase 2.1 — apply ON UPDATE overrides for
             // any column the SET clause didn't touch.
@@ -1908,6 +1885,8 @@ impl Engine {
         }
         let rewritten = self.assign_merge(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
+        let resolved = self.merge_subqueries(stmt, cancel)?;
+        let stmt = &resolved;
         self.check_published_merge(stmt)?;
         // v7.39 (round 148, PG17) — MERGE INTO an auto-updatable view rewrites to the base table:
         // column names map view → base (qualified by the view's alias), the view's WHERE narrows
@@ -1930,7 +1909,8 @@ impl Engine {
             }
         }
         if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.target) {
-            let s = self.merge_over_base(stmt, &vr)?;
+            let mut s = self.merge_over_base(stmt, &vr)?;
+            self.check_merge_targets(&mut s)?;
             let alias = s.target_alias.clone().unwrap_or_default();
             // v7.39 (round 152) — WITH CHECK OPTION rides the merge: the
             // outermost (written) view's own option drives the cascade,
@@ -2054,43 +2034,21 @@ impl Engine {
             ));
             (s.schema().columns.clone(), rows)
         };
-        // Composite schema: target_alias.col ... source_alias.col ...
-        let mut combined_schema: Vec<ColumnSchema> = Vec::new();
-        for col in &target_cols {
-            combined_schema.push(ColumnSchema::new(
-                alloc::format!("{target_alias}.{}", col.name),
-                col.ty,
-                col.nullable,
-            ));
-        }
-        for col in &source_cols {
-            combined_schema.push(ColumnSchema::new(
-                alloc::format!("{source_alias}.{}", col.name),
-                col.ty,
-                col.nullable,
-            ));
-        }
-        // v7.39 (round 525) — MERGE's clauses read the session too: a
-        // `WHEN MATCHED THEN UPDATE SET v = current_setting(…)` failed.
-        let combined_ctx = EvalContext::new(&combined_schema, None).with_session(&merge_sess);
-        // Source-only context for WHEN NOT MATCHED actions (no
-        // matched target row exists — the source-side qualified columns must still resolve).
-        let mut source_only_schema: Vec<ColumnSchema> = Vec::new();
-        for col in &target_cols {
-            source_only_schema.push(ColumnSchema::new(
-                alloc::format!("{target_alias}.{}", col.name),
-                col.ty,
-                col.nullable,
-            ));
-        }
-        for col in &source_cols {
-            source_only_schema.push(ColumnSchema::new(
-                alloc::format!("{source_alias}.{}", col.name),
-                col.ty,
-                col.nullable,
-            ));
-        }
-        let source_only_ctx = EvalContext::new(&source_only_schema, None).with_session(&merge_sess);
+        // target_alias.col … source_alias.col …; where no target row is
+        // matched, its side is NULL
+        let combined_schema: Vec<ColumnSchema> = merge_values::named(&target_alias, &target_cols)
+            .chain(merge_values::named(&source_alias, &source_cols))
+            .collect();
+        let combined_ctx = EvalContext::new(&combined_schema, None)
+            .with_session(&merge_sess)
+            .with_catalog(self.active_catalog());
+        merge_values::check_conditions(stmt, &combined_ctx, target_cols.len())?;
+        let rows = merge_values::MergeRows {
+            engine: self,
+            cols: &target_cols,
+            sess: &merge_sess,
+            cancel,
+        };
         let target_arity = target_cols.len();
         let source_arity = source_cols.len();
 
@@ -2106,7 +2064,12 @@ impl Engine {
         // storage skipped all of it — a table with a `serial` id could not be MERGE-inserted at all
         // (`null value in column "id"`), and a UNIQUE column took a duplicate without a word.
         // `(written positions, the row so far, index into ret_records)`.
-        let mut inserts: Vec<(Vec<usize>, Vec<Value<'static>>, Option<usize>)> = Vec::new();
+        let mut inserts: Vec<(
+            Vec<usize>,
+            Vec<Value<'static>>,
+            Option<usize>,
+            spg_sql::ast::Overriding,
+        )> = Vec::new();
         // the actions in source-row order, for the AFTER triggers
         let mut events: Vec<crate::merge_after::MergeEvent> = Vec::new();
         let mut affected: usize = 0;
@@ -2133,51 +2096,31 @@ impl Engine {
                 let mut combined_vals = t_row.values.clone();
                 combined_vals.extend(src_row.values.iter().cloned());
                 let combined_row = Row::new(combined_vals);
-                let cond = eval::eval_expr(&stmt.on, &combined_row, &combined_ctx)?;
+                let cond = rows.value(&stmt.on, &combined_row, &combined_ctx)?;
                 if crate::eval::predicate_is_true(&cond, "JOIN/ON", combined_ctx.mysql_dialect)? {
                     matched_targets.push(t_idx);
                 }
             }
             let is_matched = !matched_targets.is_empty();
             ever_matched.extend(matched_targets.iter().copied());
-            // Pick the first WHEN clause whose kind agrees with `is_matched` and whose AND
-            // condition (if any) holds. AND condition for MATCHED: evaluated against the first
-            // matched target row × source. For NOT MATCHED: evaluated with target side NULL-padded.
-            let fired_clause = stmt.clauses.iter().find(|c| {
-                let kind_ok = match c.matched {
-                    spg_sql::ast::MergeMatched::Matched => is_matched,
-                    spg_sql::ast::MergeMatched::NotMatched => !is_matched,
-                    // Fires from the target-side pass below, never per source row.
-                    spg_sql::ast::MergeMatched::NotMatchedBySource => false,
+            // the first WHEN clause of its kind that holds, of the first matched target row
+            let row = {
+                let mut vals = match matched_targets.first() {
+                    Some(&t) => target_rows_snapshot[t].1.values.clone(),
+                    None => alloc::vec![Value::Null; target_arity],
                 };
-                if !kind_ok {
-                    return false;
-                }
-                let Some(cond_expr) = &c.condition else {
-                    return true;
-                };
-                let row = if is_matched {
-                    let t = &target_rows_snapshot[matched_targets[0]].1;
-                    let mut vals = t.values.clone();
-                    vals.extend(src_row.values.iter().cloned());
-                    Row::new(vals)
-                } else {
-                    let mut vals: Vec<Value<'static>> =
-                        (0..target_arity).map(|_| Value::Null).collect();
-                    vals.extend(src_row.values.iter().cloned());
-                    Row::new(vals)
-                };
-                let ctx_ref = if is_matched {
-                    &combined_ctx
-                } else {
-                    &source_only_ctx
-                };
-                matches!(
-                    eval::eval_expr(cond_expr, &row, ctx_ref),
-                    Ok(Value::Bool(true))
-                )
-            });
-            let Some(clause) = fired_clause else { continue };
+                vals.extend(src_row.values.iter().cloned());
+                Row::new(vals)
+            };
+            let kind = if is_matched {
+                spg_sql::ast::MergeMatched::Matched
+            } else {
+                spg_sql::ast::MergeMatched::NotMatched
+            };
+            let of_kind = stmt.clauses.iter().filter(|c| c.matched == kind);
+            let Some(clause) = rows.first(of_kind, &row, &combined_ctx)? else {
+                continue;
+            };
             match &clause.action {
                 spg_sql::ast::MergeAction::DoNothing => {}
                 spg_sql::ast::MergeAction::Delete => {
@@ -2205,38 +2148,13 @@ impl Engine {
                     }
                 }
                 spg_sql::ast::MergeAction::Update { assignments } => {
-                    // Pre-resolve SET targets to target column positions.
-                    let mut planned_sets: Vec<(usize, &Expr)> =
-                        Vec::with_capacity(assignments.len());
-                    for (col, expr) in assignments {
-                        let pos =
-                            target_cols
-                                .iter()
-                                .position(|c| c.name == *col)
-                                .ok_or_else(|| {
-                                    EngineError::Eval(EvalError::ColumnNotFound {
-                                        token: spg_sql::ast::SrcToken::NONE,
-                                        name: col.clone(),
-                                    })
-                                })?;
-                        planned_sets.push((pos, expr));
-                    }
                     for &t_idx in &matched_targets {
                         let (t_pos, t_row) = &target_rows_snapshot[t_idx];
-                        let mut new_values = t_row.values.clone();
                         let mut combined_vals = t_row.values.clone();
                         combined_vals.extend(src_row.values.iter().cloned());
                         let combined_row = Row::new(combined_vals);
-                        for (pos, expr) in &planned_sets {
-                            let raw = eval::eval_expr(expr, &combined_row, &combined_ctx)?;
-                            let coerced = coerce_value(
-                                raw,
-                                target_cols[*pos].ty,
-                                &target_cols[*pos].name,
-                                *pos,
-                            )?;
-                            new_values[*pos] = coerced;
-                        }
+                        let new_values =
+                            rows.updated(assignments, &t_row.values, &combined_row, &combined_ctx)?;
                         if want_returning {
                             ret_records.push(MergeRetRecord {
                                 action: "UPDATE",
@@ -2255,57 +2173,13 @@ impl Engine {
                         affected += 1;
                     }
                 }
-                spg_sql::ast::MergeAction::Insert { columns, values } => {
-                    // For INSERT NOT MATCHED, target side is NULL-padded.
-                    let mut vals: Vec<Value<'static>> =
-                        (0..target_arity).map(|_| Value::Null).collect();
-                    vals.extend(src_row.values.iter().cloned());
-                    let synth_row = Row::new(vals);
-                    let mut new_row_values: Vec<Value<'static>> =
-                        (0..target_arity).map(|_| Value::Null).collect();
-                    let mut written: Vec<usize> = Vec::new();
-                    // v7.39 (read01 round 123) — an omitted column list (`INSERT
-                    // VALUES (…)`) maps the values positionally to every column
-                    // in declaration order, like a plain INSERT.
-                    if columns.is_empty() {
-                        if values.len() > target_arity {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "MERGE INSERT has more expressions ({}) than target columns ({target_arity})",
-                                values.len()
-                            )));
-                        }
-                        for (pos, expr) in values.iter().enumerate() {
-                            let raw = eval::eval_expr(expr, &synth_row, &source_only_ctx)?;
-                            let coerced = coerce_value(
-                                raw,
-                                target_cols[pos].ty,
-                                &target_cols[pos].name,
-                                pos,
-                            )?;
-                            new_row_values[pos] = coerced;
-                            written.push(pos);
-                        }
-                    } else {
-                        for (col, expr) in columns.iter().zip(values.iter()) {
-                            let pos = target_cols.iter().position(|c| c.name == *col).ok_or_else(
-                                || {
-                                    EngineError::Eval(EvalError::ColumnNotFound {
-                                        token: spg_sql::ast::SrcToken::NONE,
-                                        name: col.clone(),
-                                    })
-                                },
-                            )?;
-                            let raw = eval::eval_expr(expr, &synth_row, &source_only_ctx)?;
-                            let coerced = coerce_value(
-                                raw,
-                                target_cols[pos].ty,
-                                &target_cols[pos].name,
-                                pos,
-                            )?;
-                            new_row_values[pos] = coerced;
-                            written.push(pos);
-                        }
-                    }
+                spg_sql::ast::MergeAction::Insert {
+                    columns,
+                    values,
+                    overriding,
+                } => {
+                    let (written, new_row_values) =
+                        rows.inserted(columns, values, &row, &combined_ctx)?;
                     if want_returning {
                         ret_records.push(MergeRetRecord {
                             action: "INSERT",
@@ -2321,7 +2195,7 @@ impl Engine {
                     }
                     let ret_slot = want_returning.then(|| ret_records.len() - 1);
                     events.push(crate::merge_after::MergeEvent::Insert(inserts.len()));
-                    inserts.push((written, new_row_values, ret_slot));
+                    inserts.push((written, new_row_values, ret_slot, *overriding));
                     affected += 1;
                 }
             }
@@ -2361,19 +2235,11 @@ impl Engine {
                 let mut vals = t_row.values.clone();
                 vals.extend((0..source_arity).map(|_| Value::Null));
                 let eval_row = Row::new(vals);
-                let fired = stmt.clauses.iter().find(|c| {
-                    if !matches!(c.matched, spg_sql::ast::MergeMatched::NotMatchedBySource) {
-                        return false;
-                    }
-                    let Some(cond) = &c.condition else {
-                        return true;
-                    };
-                    matches!(
-                        eval::eval_expr(cond, &eval_row, &combined_ctx),
-                        Ok(Value::Bool(true))
-                    )
-                });
-                let Some(clause) = fired else { continue };
+                let of_kind = (stmt.clauses.iter())
+                    .filter(|c| c.matched == spg_sql::ast::MergeMatched::NotMatchedBySource);
+                let Some(clause) = rows.first(of_kind, &eval_row, &combined_ctx)? else {
+                    continue;
+                };
                 let null_source: Vec<Value<'static>> =
                     (0..source_arity).map(|_| Value::Null).collect();
                 match &clause.action {
@@ -2399,25 +2265,8 @@ impl Engine {
                         }
                     }
                     spg_sql::ast::MergeAction::Update { assignments } => {
-                        let mut new_values = t_row.values.clone();
-                        for (col, expr) in assignments {
-                            let pos = target_cols.iter().position(|c| c.name == *col).ok_or_else(
-                                || {
-                                    EngineError::Eval(EvalError::ColumnNotFound {
-                                        token: spg_sql::ast::SrcToken::NONE,
-                                        name: col.clone(),
-                                    })
-                                },
-                            )?;
-                            let raw = eval::eval_expr(expr, &eval_row, &combined_ctx)?;
-                            let coerced = coerce_value(
-                                raw,
-                                target_cols[pos].ty,
-                                &target_cols[pos].name,
-                                pos,
-                            )?;
-                            new_values[pos] = coerced;
-                        }
+                        let new_values =
+                            rows.updated(assignments, &t_row.values, &eval_row, &combined_ctx)?;
                         if want_returning {
                             ret_records.push(MergeRetRecord {
                                 action: "UPDATE",
@@ -2452,7 +2301,7 @@ impl Engine {
             for (_, new_vals) in &updates {
                 pending.push(new_vals.clone());
             }
-            for (_, vals, _) in &inserts {
+            for (_, vals, ..) in &inserts {
                 pending.push(vals.clone());
             }
             self.enforce_view_check(check, &pending, &target_cols, &stmt.target)?;
@@ -2712,7 +2561,7 @@ impl Engine {
         // omitted columns take defaults (including a `serial`'s next id and a STORED generated
         // column), and every constraint and trigger an INSERT fires fires here. They were written
         // straight to storage, which checked only NOT NULL and the column types.
-        for (i, (written_cols, vals, ret_slot)) in inserts.into_iter().enumerate() {
+        for (i, (written_cols, vals, ret_slot, overriding)) in inserts.into_iter().enumerate() {
             let columns: Vec<String> = written_cols
                 .iter()
                 .filter_map(|&p| target_cols.get(p).map(|c| c.name.clone()))
@@ -2747,7 +2596,7 @@ impl Engine {
                         .chain(at)
                         .collect()
                 }),
-                overriding: spg_sql::ast::Overriding::None,
+                overriding,
                 mysql_ignore: false,
             };
             // its AFTER triggers are this MERGE's, fired with the rest below
@@ -4227,6 +4076,7 @@ impl Engine {
                 });
             }
             self.insert_over_base(&mut stmt, &vr)?;
+            self.check_conflict_targets(&mut stmt)?;
         }
         // v7.37.6-B(sentori Epic 2 P0)— route INSERTs that target
         // a partition parent down to the matching child(`Range`
@@ -4568,11 +4418,11 @@ impl Engine {
         // existing row with the incoming one as EXCLUDED. A key another
         // transaction holds uncommitted is waited out first (`unique_wait`).
         self.wait_for_uncommitted_unique_keys(&key, &all_values, None)?;
-        let (pending_updates, skipped_count) = match &stmt.on_conflict {
+        let (pending_updates, turns, skipped_count) = match &stmt.on_conflict {
             Some(clause) => {
-                let (kept, pending, skipped) = self.resolve_insert_on_conflict(
+                let (kept, pending, turns, skipped) = self.resolve_insert_on_conflict(
                     &key,
-                    stmt.alias.as_deref(),
+                    stmt.alias.as_deref().unwrap_or(&stmt.table),
                     clause,
                     all_values,
                     renumber.as_mut(),
@@ -4581,9 +4431,9 @@ impl Engine {
                     self.publish_insert_ids(r.first_auto, r.first_key);
                 }
                 all_values = kept;
-                (pending, skipped)
+                (pending, turns, skipped)
             }
-            None => (Vec::new(), 0usize),
+            None => Default::default(),
         };
         let upsert_set: Vec<String> = match stmt.on_conflict.as_ref().map(|c| &c.action) {
             Some(spg_sql::ast::OnConflictAction::Update { assignments, .. }) => {
@@ -4620,9 +4470,10 @@ impl Engine {
                 *new_vals = checked;
             }
         }
-        let upsert_written: Vec<_> = (pending_updates.iter())
-            .map(|(_, new, old)| (old.clone(), new.clone()))
+        let turns: Vec<usize> = (pending_updates.iter())
+            .map(|(pos, ..)| turns[pos])
             .collect();
+        let after_update = self.update_triggers(&stmt.table, "AFTER", &upsert_set);
         // v7.9.19 — composite UNIQUE / PRIMARY KEY enforcement.
         // v7.9.29 — CREATE UNIQUE INDEX [WHERE pred] enforcement.
         // Both run on the post-ON-CONFLICT row set: conflicting rows
@@ -4741,7 +4592,7 @@ impl Engine {
                     returning: stmt.returning.is_some(),
                 },
                 all_values,
-                pending_updates,
+                (pending_updates, turns),
             )?;
             // a table with triggers never takes this path (`section_safety`)
             return self.finish_insert(
@@ -4791,25 +4642,24 @@ impl Engine {
             mysql_upsert_kind,
             inplace_for_stmt,
             all_values,
-            pending_updates,
+            (pending_updates, turns),
             column_meta,
             stmt.returning.is_some()
                 || !also_ins.is_empty()
                 || collect
-                || !after_insert_triggers.is_empty(),
+                || !after_insert_triggers.is_empty()
+                || !after_update.is_empty(),
         )?;
         let _ = (skipped_count, table);
         self.fire_fk_before(&stmt.table, &[], CancelToken::none())?;
         let mut applied = applied;
         self.after_insert_rows(
             (&stmt.table, column_meta),
-            &after_insert_triggers,
+            (&after_insert_triggers, &after_update),
             trigger_session_cfg.as_deref(),
             &mut applied,
             &mut raised_notices,
         )?;
-        let cfg = trigger_session_cfg.as_deref();
-        self.after_upsert_updates(&stmt.table, (column_meta, &upsert_set), cfg, upsert_written)?;
         self.finish_insert(
             InsertTarget {
                 table: &stmt.table,
@@ -4897,7 +4747,8 @@ impl Engine {
     fn resolve_insert_on_conflict(
         &self,
         table_name: &str,
-        alias: Option<&str>,
+        // what the statement knows the table as
+        target: &str,
         clause: &spg_sql::ast::OnConflictClause,
         all_values: Vec<Vec<Value<'static>>>,
         mut renumber: Option<&mut auto_renumber::AutoRenumber>,
@@ -4907,13 +4758,16 @@ impl Engine {
             // (target_pos, new_row, old_row) — the pre-update row is the OLD
             // image for `RETURNING OLD.*` on the DO UPDATE path (v7.39 r129).
             Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
+            // the rows kept before each of those, by its target_pos
+            BTreeMap<usize, usize>,
             usize,
         ),
         EngineError,
     > {
         let mut pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)> =
             Vec::new();
-        let mut skipped_count = 0usize;
+        let (mut skipped_count, mut turns) = (0usize, BTreeMap::new());
+        let mut update: Option<conflict_update::ConflictUpdate> = None;
         // `ON CONFLICT ON CONSTRAINT <name>` is that constraint's columns,
         // named as pg_constraint names it
         let named_columns: Option<Vec<usize>> = if let Some(cname) = &clause.constraint_name {
@@ -4967,7 +4821,6 @@ impl Engine {
             }
         })?;
         crate::arbiter_deferrable::refuse(table, &arbiters, all_values.len())?;
-        conflict_scope::refuse_unqualified(clause, &table.schema().columns)?;
         let mysql = self.in_mysql_dialect();
         // 9.0.0 — an expression-index arbiter reads its key through the
         // uniqueness check's own keyer, parsed once per statement.
@@ -5160,19 +5013,22 @@ impl Engine {
                         .get(target_pos)
                         .map(|r| r.values.clone())
                         .unwrap_or_default();
-                    // v7.39 (round 525) — with the session, like every other write path.
-                    let oc_sess = self.dml_session();
-                    let updated = apply_on_conflict_assignments(
-                        catalog,
-                        table_name,
-                        alias,
-                        target_pos,
+                    let update = match &update {
+                        Some(u) => u,
+                        None => update.insert(conflict_update::ConflictUpdate::new(
+                            self,
+                            (table_name, target),
+                            assignments,
+                            where_.as_ref(),
+                        )?),
+                    };
+                    let updated = update.apply(
+                        self,
+                        (&old_row_vals, returning::Version::at(table, target_pos)),
                         &values,
-                        assignments,
-                        where_.as_ref(),
-                        Some(&oc_sess),
                     )?;
                     if let Some(new_row) = updated {
+                        turns.insert(target_pos, kept.len());
                         pending_updates.push((target_pos, new_row, old_row_vals));
                     } else {
                         skipped_count += 1;
@@ -5180,7 +5036,7 @@ impl Engine {
                 }
             }
         }
-        Ok((kept, pending_updates, skipped_count))
+        Ok((kept, pending_updates, turns, skipped_count))
     }
 
     /// Route an INSERT into a partitioned table to the children the rows'
@@ -6116,19 +5972,6 @@ fn mysql_strict_refuse(
     Ok(())
 }
 
-fn generated_value_refused(table: &spg_storage::Table, col: &str, mysql: bool) -> EngineError {
-    let t = spg_sql::namespace::relname(&table.schema().name);
-    EngineError::Unsupported(if mysql {
-        alloc::format!(
-            "The value specified for generated column '{col}' in table '{t}' is not allowed."
-        )
-    } else {
-        alloc::format!(
-            "cannot insert a non-DEFAULT value into column {col:?} — it is a generated column"
-        )
-    })
-}
-
 /// Stage 1 — parse every INSERT tuple into a coerced row of `Value`s:
 /// apply the column permutation, mint AUTO_INCREMENT ids (statement-
 /// scoped cursors), run DEFAULT / ENUM / SET / unsigned-range checks.
@@ -6227,7 +6070,7 @@ fn parse_insert_rows(
             .iter()
             .any(|row| row.get(j).is_some_and(|e| !is_column_default_marker(e)));
         if has_explicit_value {
-            return Err(generated_value_refused(table, &col.name, mysql));
+            return Err(set_targets::insert_refused(table, &col.name, mysql));
         }
     }
     // v7.38 (read01) — OVERRIDING USER VALUE: ignore any explicit value on an
@@ -6666,7 +6509,7 @@ impl crate::Engine {
         &mut self,
         l: &LatchedInsert<'_>,
         all_values: Vec<Vec<Value<'static>>>,
-        pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
+        (pending_updates, turns): (Vec<crate::before_row_triggers::Upsert>, Vec<usize>),
     ) -> Result<InsertApplied, EngineError> {
         let read = self
             .active_catalog()
@@ -6710,7 +6553,7 @@ impl crate::Engine {
                     None,
                     l.inplace,
                     rows,
-                    pending,
+                    (pending, turns),
                     l.column_meta,
                     l.returning,
                 )
@@ -6763,7 +6606,9 @@ fn insert_parsed_rows(
     // of in-place update_row. Default OFF → legacy update_row.
     inplace: bool,
     all_values: Vec<Vec<Value<'static>>>,
-    pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
+    // the ON CONFLICT DO UPDATE rewrites, and how many of the rows above
+    // the statement gave before each: they are written in its order
+    (pending_updates, turns): (Vec<crate::before_row_triggers::Upsert>, Vec<usize>),
     column_meta: &[ColumnSchema],
     returning_enabled: bool,
 ) -> Result<InsertApplied, EngineError> {
@@ -6792,32 +6637,41 @@ fn insert_parsed_rows(
     // v7.12.7 — collect embedded SQL emitted by any trigger
     // fire across the row loop; engine drains the queue after the table mut borrow drops.
     let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
-    for values in all_values {
-        let row = Row::new(values);
-        if returning_enabled {
-            returning_rows.push(row.values.clone());
-            // A plain insert has no prior row — OLD is all-NULL.
-            old_images.push(alloc::vec![Value::Null; arity]);
-            // A fresh row: PG's xmax is 0 — the "is_new" answer.
-            ret_xmax.push(0);
-        }
-        // v7.37.15 Phase C — every row in this insert statement
-        // shares the caller-supplied xmin so concurrent readers
-        // see all the rows commit together (autocommit) or stay
-        // hidden until the enclosing tx COMMIT (explicit tx).
-        let expr_keys = match &expr_plan {
-            Some(plan) => Some(plan.row_keys(&table.schema().columns, &row.values, functions)?),
-            None => None,
-        };
-        table.insert_with_xmin_keyed(row, xmin, expr_keys.as_deref())?;
-        if returning_enabled {
-            ret_versions.push((returning::Version::last(table), None));
-        }
-        affected += 1;
-    }
-    // the ON CONFLICT DO UPDATE rewrites the conflict-resolution pass collected
     let indexed = crate::expr_index::indexed_columns(table);
-    for (pos, new_row, old_row) in pending_updates {
+    let mut updates = pending_updates.into_iter().zip(turns).peekable();
+    let (mut fresh, mut inserted) = (all_values.into_iter(), 0usize);
+    loop {
+        let Some((update, _)) = updates.next_if(|(_, turn)| *turn <= inserted) else {
+            let Some(values) = fresh.next() else {
+                break;
+            };
+            inserted += 1;
+            let row = Row::new(values);
+            if returning_enabled {
+                returning_rows.push(row.values.clone());
+                // A plain insert has no prior row — OLD is all-NULL.
+                old_images.push(alloc::vec![Value::Null; arity]);
+                // A fresh row: PG's xmax is 0 — the "is_new" answer.
+                ret_xmax.push(0);
+            }
+            // v7.37.15 Phase C — every row in this insert statement
+            // shares the caller-supplied xmin so concurrent readers
+            // see all the rows commit together (autocommit) or stay
+            // hidden until the enclosing tx COMMIT (explicit tx).
+            let expr_keys = match &expr_plan {
+                Some(plan) => {
+                    Some(plan.row_keys(&table.schema().columns, &row.values, functions)?)
+                }
+                None => None,
+            };
+            table.insert_with_xmin_keyed(row, xmin, expr_keys.as_deref())?;
+            if returning_enabled {
+                ret_versions.push((returning::Version::last(table), None));
+            }
+            affected += 1;
+            continue;
+        };
+        let (pos, new_row, old_row) = update;
         let was = returning_enabled.then(|| (returning::Version::at(table, pos), xmin));
         // MySQL charges an upsert resolved by update 2 only when the row really
         // changed (identical values count 0, a REPLACE still 1); before `old_row` moves

@@ -721,6 +721,7 @@ mod alter_domain;
 mod alter_other;
 mod alter_relation;
 mod array_names;
+mod assignments;
 mod cast;
 mod charset_using;
 mod collation;
@@ -748,6 +749,7 @@ mod json_table;
 mod json_table_columns;
 mod language;
 mod large_objects;
+mod merge_insert;
 mod mysql_columns;
 mod mysql_database;
 mod mysql_show;
@@ -777,6 +779,7 @@ mod routine;
 mod routine_actions;
 mod routine_body;
 mod row_distinct;
+mod row_source;
 mod schema;
 mod script;
 mod sequence_options;
@@ -7610,226 +7613,13 @@ impl Parser {
             (None, None, false)
         };
         self.expect_keyword_ident("set")?;
-        let mut assignments = Vec::new();
-        loop {
-            // `SET (a, b) = (e1, e2)` / `SET (a, b) = (SELECT x, y …)` — the parenthesized
-            // multi-assignment. Expressions assign positionally; a subquery RHS clones per column
-            // keeping only the Nth projection item.
-            if matches!(self.peek(), Token::LParen) {
-                self.advance();
-                let mut cols = alloc::vec![self.expect_ident_like()?];
-                while matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    cols.push(self.expect_ident_like()?);
-                }
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(format!(
-                        "expected ')' after SET column list, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                if !matches!(self.peek(), Token::Eq) {
-                    return Err(self.err(format!(
-                        "expected `=` after SET column list, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                if !matches!(self.peek(), Token::LParen) {
-                    return Err(self.err(format!(
-                        "expected '(' after SET (…) =, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                if matches!(self.peek(), Token::Select) {
-                    let inner = match self.parse_select_stmt()? {
-                        Statement::Select(s) => s,
-                        other => {
-                            return Err(self.err(alloc::format!(
-                                "expected SELECT in SET (…) = (SELECT …), got {other:?}"
-                            )));
-                        }
-                    };
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(format!(
-                            "expected ')' after SET subquery, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    if inner.items.len() != cols.len() {
-                        return Err(self.err(alloc::format!(
-                            "SET (…) = (SELECT …) arity mismatch: {} columns, {} items",
-                            cols.len(),
-                            inner.items.len()
-                        )));
-                    }
-                    for (i, col) in cols.into_iter().enumerate() {
-                        let mut sub = inner.clone();
-                        sub.items = alloc::vec![sub.items[i].clone()];
-                        assignments.push((col, Expr::ScalarSubquery(Box::new(sub))));
-                    }
-                } else {
-                    let mut exprs = alloc::vec![self.parse_expr(0)?];
-                    while matches!(self.peek(), Token::Comma) {
-                        self.advance();
-                        exprs.push(self.parse_expr(0)?);
-                    }
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(format!(
-                            "expected ')' after SET row values, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    if exprs.len() != cols.len() {
-                        return Err(self.err(alloc::format!(
-                            "SET (…) = (…) arity mismatch: {} columns, {} values",
-                            cols.len(),
-                            exprs.len()
-                        )));
-                    }
-                    for (col, e) in cols.into_iter().zip(exprs) {
-                        assignments.push((col, e));
-                    }
-                }
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    continue;
-                }
-                break;
-            }
-            if self.parse_field_assignment(&table, alias.as_deref(), &mut assignments)? {
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    continue;
-                }
-                break;
-            }
-            // MySQL's multi-table UPDATE qualifies its targets (`SET a.v = b.v`);
-            // one naming a source table would update two tables, refused
-            let set_qual: Option<String> = if mysql_from.is_some()
-                && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
-            {
-                match self.peek() {
-                    Token::Ident(s) | Token::QuotedIdent(s) => Some(s.clone()),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let col = self.expect_ident_like()?;
-            if let Some(q) = set_qual {
-                let names_target = q.eq_ignore_ascii_case(&table)
-                    || alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&q));
-                if !names_target {
-                    return Err(self.err(alloc::format!(
-                        "multi-table UPDATE can only assign to its first table \
-                         ({table}); `{q}.{col}` targets another table"
-                    )));
-                }
-            }
-            // `SET arr[i] = v` is `arr = __array_assign(arr, i, v)`, padding with NULLs
-            if matches!(self.peek(), Token::LBracket) {
-                self.advance();
-                let index = self.parse_expr(0)?;
-                // v7.39 (round 257) — the SLICE target `SET arr[lo:hi] = src` (and the open
-                // `arr[lo:]`), lowered to `__array_assign_slice`. Only the single-subscript form
-                // parsed before, so a slice assignment was a syntax error.
-                let mut slice_hi: Option<Option<Expr>> = None;
-                if matches!(self.peek(), Token::Colon) {
-                    self.advance();
-                    slice_hi = Some(if matches!(self.peek(), Token::RBracket) {
-                        None
-                    } else {
-                        Some(self.parse_expr(0)?)
-                    });
-                }
-                if !matches!(self.peek(), Token::RBracket) {
-                    return Err(self.err(format!(
-                        "expected `]` after array subscript in UPDATE SET, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                // `SET d[i].f = v`, a field of an element: the element rebuilt
-                let field = self.subscript_field_target();
-                if !matches!(self.peek(), Token::Eq) {
-                    return Err(self.err(format!(
-                        "expected `=` after array subscript in UPDATE SET, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let value = self.parse_expr(0)?;
-                // PG merges several subscript writes to the same column into one
-                // array (`SET arr[1]=x, arr[3]=y`), so chain onto any prior
-                // assignment to `col` rather than each overwriting the original.
-                let existing = assignments.iter().position(|(c, _)| c == &col);
-                let base = match existing {
-                    Some(i) => assignments[i].1.clone(),
-                    None => Expr::Column(ColumnName {
-                        token: crate::ast::SrcToken::NONE,
-                        qualifier: None,
-                        name: col.clone(),
-                    }),
-                };
-                let (base, value) = self.element_field_value(&col, &index, field, base, value);
-                let assigned = match slice_hi {
-                    None => Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: "__array_assign".to_string(),
-                        args: alloc::vec![base, index, value],
-                    },
-                    Some(hi) => Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: "__array_assign_slice".to_string(),
-                        args: alloc::vec![
-                            base,
-                            index,
-                            hi.unwrap_or(Expr::Literal(crate::ast::Literal::Null)),
-                            value,
-                        ],
-                    },
-                };
-                match existing {
-                    Some(i) => assignments[i].1 = assigned,
-                    None => assignments.push((col, assigned)),
-                }
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    continue;
-                }
-                break;
-            }
-            if !matches!(self.peek(), Token::Eq) {
-                return Err(self.err(format!(
-                    "expected `=` after column name in UPDATE SET, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            // `SET col = DEFAULT` — the column's declared default;
-            // rides out as a marker call the update executor resolves against the schema.
-            let value = if matches!(self.peek(), Token::Default) {
-                self.advance();
-                Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: "__column_default".to_string(),
-                    args: Vec::new(),
-                }
-            } else {
-                self.parse_expr(0)?
-            };
-            assignments.push((col, value));
-            if matches!(self.peek(), Token::Comma) {
-                self.advance();
-                continue;
-            }
-            break;
-        }
+        let target = assignments::SetTarget {
+            table: &table,
+            alias: alias.as_deref(),
+            joined: mysql_from.is_some(),
+            beside: false,
+        };
+        let assignments = self.parse_assignments(&target)?;
         // `UPDATE t SET … FROM src WHERE cond` lowers to EXISTS over the
         // sources and correlated subqueries, as MySQL's `UPDATE a, b SET …` does
         let pg_form = !self.mysql_dialect && mysql_from.is_none();
@@ -8517,47 +8307,14 @@ impl Parser {
                         }
                         self.advance();
                     }
-                    // VALUES (...)
-                    if !matches!(self.peek(), Token::Values) {
-                        return Err(self.err(format!(
-                            "expected VALUES in MERGE INSERT, got {:?}",
-                            self.peek()
-                        )));
+                    let overriding = self.parse_overriding()?;
+                    let values =
+                        self.parse_merge_values(&columns, overriding != Overriding::None)?;
+                    crate::ast::MergeAction::Insert {
+                        columns,
+                        overriding,
+                        values,
                     }
-                    self.advance();
-                    if !matches!(self.peek(), Token::LParen) {
-                        return Err(self.err(format!(
-                            "expected '(' after VALUES in MERGE INSERT, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    let mut values: Vec<crate::ast::Expr> = Vec::new();
-                    loop {
-                        values.push(self.parse_expr(0)?);
-                        if matches!(self.peek(), Token::Comma) {
-                            self.advance();
-                            continue;
-                        }
-                        break;
-                    }
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(format!(
-                            "expected ')' after MERGE INSERT values, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    // Empty column list = positional into every column, so the
-                    // count is checked against the table arity at execution.
-                    if !columns.is_empty() && columns.len() != values.len() {
-                        return Err(self.err(format!(
-                            "MERGE INSERT column count ({}) ≠ value count ({})",
-                            columns.len(),
-                            values.len()
-                        )));
-                    }
-                    crate::ast::MergeAction::Insert { columns, values }
                 }
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("update") => {
                     self.advance();
@@ -8573,24 +8330,8 @@ impl Parser {
                         )));
                     }
                     self.advance();
-                    let mut assignments: Vec<(String, crate::ast::Expr)> = Vec::new();
-                    loop {
-                        let col = self.expect_ident_like()?;
-                        if !matches!(self.peek(), Token::Eq) {
-                            return Err(self.err(format!(
-                                "expected '=' in MERGE UPDATE assignment, got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        let expr = self.parse_expr(0)?;
-                        assignments.push((col, expr));
-                        if matches!(self.peek(), Token::Comma) {
-                            self.advance();
-                            continue;
-                        }
-                        break;
-                    }
+                    let set = assignments::SetTarget::of(&target, target_alias.as_deref());
+                    let assignments = self.parse_assignments(&set)?;
                     crate::ast::MergeAction::Update { assignments }
                 }
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("delete") => {
@@ -15681,13 +15422,14 @@ impl Parser {
     /// implicit `REPLACE` and `IGNORE` lowerings.
     fn parse_insert_conflict_clause(
         &mut self,
+        table: &str,
         replace: bool,
         ignore: bool,
     ) -> Result<Option<crate::ast::OnConflictClause>, ParseError> {
         if let Some(c) = self.parse_optional_on_duplicate_key()? {
             return Ok(Some(c));
         }
-        if let Some(c) = self.parse_optional_on_conflict()? {
+        if let Some(c) = self.parse_optional_on_conflict(table)? {
             return Ok(Some(c));
         }
         if replace {
@@ -15750,7 +15492,7 @@ impl Parser {
                 )));
             }
             self.advance();
-            let mut expr = self.parse_expr(0)?;
+            let mut expr = self.parse_expr_or_default()?;
             Self::rewrite_mysql_values_refs(&mut expr);
             assignments.push((col, expr));
             if matches!(self.peek(), Token::Comma) {
@@ -15835,26 +15577,18 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                // `SET a = DEFAULT` rides the same `__column_default` marker
-                // the VALUES-row and UPDATE-SET paths use; the INSERT
-                // executor resolves it against the target column.
-                if matches!(self.peek(), Token::Default) {
-                    self.advance();
-                    values.push(Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: "__column_default".to_string(),
-                        args: Vec::new(),
-                    });
-                } else {
-                    values.push(self.parse_expr(0)?);
-                }
+                values.push(self.parse_expr_or_default()?);
                 if matches!(self.peek(), Token::Comma) {
                     self.advance();
                     continue;
                 }
                 break;
             }
-            let on_conflict = self.parse_insert_conflict_clause(replace, ignore)?;
+            let on_conflict = self.parse_insert_conflict_clause(
+                alias.as_deref().unwrap_or(&table),
+                replace,
+                ignore,
+            )?;
             let returning = self.parse_optional_returning()?;
             return Ok(Statement::Insert(InsertStatement {
                 table_qualified,
@@ -15901,7 +15635,11 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                let on_conflict = self.parse_insert_conflict_clause(replace, ignore)?;
+                let on_conflict = self.parse_insert_conflict_clause(
+                    alias.as_deref().unwrap_or(&table),
+                    replace,
+                    ignore,
+                )?;
                 let returning = self.parse_optional_returning()?;
                 return Ok(Statement::Insert(InsertStatement {
                     table_qualified,
@@ -15943,35 +15681,7 @@ impl Parser {
         } else {
             None
         };
-        // PG 10+ `OVERRIDING {SYSTEM | USER} VALUE` — pg_dump emits
-        // OVERRIDING SYSTEM VALUE for its identity columns. The clause
-        // is captured on the statement so the engine can apply PG's
-        // GENERATED ALWAYS / BY DEFAULT interaction (v7.38, read01).
-        let overriding = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("overriding"))
-        {
-            self.advance();
-            let which = self.expect_ident_like()?;
-            let ov = if which.eq_ignore_ascii_case("system") {
-                Overriding::System
-            } else if which.eq_ignore_ascii_case("user") {
-                Overriding::User
-            } else {
-                return Err(self.err(format!(
-                    "expected SYSTEM or USER after OVERRIDING, got {which:?}"
-                )));
-            };
-            if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("value")) {
-                return Err(self.err(format!(
-                    "expected VALUE after OVERRIDING {}, got {:?}",
-                    which.to_ascii_uppercase(),
-                    self.peek()
-                )));
-            }
-            self.advance();
-            ov
-        } else {
-            Overriding::None
-        };
+        let overriding = self.parse_overriding()?;
         // `INSERT INTO t DEFAULT VALUES` — a single row made
         // entirely of column defaults. Lower to the permuted
         // column-list path with an empty list: every schema column
@@ -15989,7 +15699,11 @@ impl Parser {
             if columns.is_some() {
                 return Err(self.err("DEFAULT VALUES cannot follow an INSERT column list".into()));
             }
-            let on_conflict = self.parse_insert_conflict_clause(replace, ignore)?;
+            let on_conflict = self.parse_insert_conflict_clause(
+                alias.as_deref().unwrap_or(&table),
+                replace,
+                ignore,
+            )?;
             let returning = self.parse_optional_returning()?;
             return Ok(Statement::Insert(InsertStatement {
                 table_qualified,
@@ -16024,7 +15738,11 @@ impl Parser {
                     }
                 }
             };
-            let on_conflict = self.parse_insert_conflict_clause(replace, ignore)?;
+            let on_conflict = self.parse_insert_conflict_clause(
+                alias.as_deref().unwrap_or(&table),
+                replace,
+                ignore,
+            )?;
             let returning = self.parse_optional_returning()?;
             return Ok(Statement::Insert(InsertStatement {
                 table_qualified,
@@ -16062,20 +15780,7 @@ impl Parser {
             self.advance();
             let mut tuple = Vec::new();
             loop {
-                // v7.38 (read01) — `INSERT INTO t VALUES (…, DEFAULT, …)` uses
-                // the column's declared default for that slot. Rides out as the
-                // same `__column_default` marker call the UPDATE `SET c = DEFAULT`
-                // path uses; the INSERT executor resolves it per target column.
-                if matches!(self.peek(), Token::Default) {
-                    self.advance();
-                    tuple.push(Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: "__column_default".to_string(),
-                        args: Vec::new(),
-                    });
-                } else {
-                    tuple.push(self.parse_expr(0)?);
-                }
+                tuple.push(self.parse_expr_or_default()?);
                 match self.peek() {
                     Token::Comma => {
                         self.advance();
@@ -16108,7 +15813,8 @@ impl Parser {
         // matches MySQL's any-unique-key behaviour for the common
         // single-key case). `VALUES(col)` in the assignments is
         // MySQL's spelling of EXCLUDED.col.
-        let on_conflict = self.parse_insert_conflict_clause(replace, ignore)?;
+        let on_conflict =
+            self.parse_insert_conflict_clause(alias.as_deref().unwrap_or(&table), replace, ignore)?;
         let returning = self.parse_optional_returning()?;
         Ok(Statement::Insert(InsertStatement {
             table_qualified,
@@ -16139,7 +15845,7 @@ impl Parser {
                 };
                 *e = Expr::Column(crate::ast::ColumnName {
                     token: crate::ast::SrcToken::NONE,
-                    qualifier: Some("EXCLUDED".to_string()),
+                    qualifier: Some("excluded".to_string()),
                     name: c.name.clone(),
                 });
             }
@@ -16181,6 +15887,7 @@ impl Parser {
     /// a reserved Token though.
     fn parse_optional_on_conflict(
         &mut self,
+        table: &str,
     ) -> Result<Option<crate::ast::OnConflictClause>, ParseError> {
         if !matches!(self.peek(), Token::On) {
             return Ok(None);
@@ -16281,7 +15988,7 @@ impl Parser {
                 crate::ast::OnConflictAction::Nothing
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("update") => {
-                self.parse_on_conflict_update_action()?
+                self.parse_on_conflict_update_action(table)?
             }
             other => {
                 return Err(self.err(alloc::format!(
@@ -16303,6 +16010,7 @@ impl Parser {
     /// consumed `UPDATE`.
     fn parse_on_conflict_update_action(
         &mut self,
+        table: &str,
     ) -> Result<crate::ast::OnConflictAction, ParseError> {
         // `SET`
         match self.advance() {
@@ -16313,24 +16021,8 @@ impl Parser {
                 )));
             }
         }
-        let mut assignments: Vec<(String, Expr)> = Vec::new();
-        loop {
-            let col = self.expect_ident_like()?;
-            if !matches!(self.peek(), Token::Eq) {
-                return Err(self.err(alloc::format!(
-                    "expected `=` after column in ON CONFLICT DO UPDATE SET, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let value = self.parse_expr(0)?;
-            assignments.push((col, value));
-            if matches!(self.peek(), Token::Comma) {
-                self.advance();
-                continue;
-            }
-            break;
-        }
+        let set = assignments::SetTarget::of(table, None);
+        let assignments = self.parse_assignments(&set)?;
         let where_ = if matches!(self.peek(), Token::Where) {
             self.advance();
             Some(self.parse_expr(0)?)

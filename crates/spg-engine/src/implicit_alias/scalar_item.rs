@@ -6,7 +6,7 @@ use alloc::string::String;
 
 use spg_sql::ast::{ColumnName, TableRef};
 
-use super::Scope;
+use super::{Scope, Scopes};
 
 /// Mark the item `alias` names as a one-column function's, with its column;
 /// the item too, so its name alone reads the column at any level.
@@ -37,8 +37,9 @@ pub(super) fn note(scope: &mut Scope, alias: &str, t: &mut TableRef) {
 
 /// A bare `alias` naming such an item, where it is the level's only item and
 /// so no column of another can bear the name, read as the item's column.
-pub(super) fn read(c: &mut ColumnName, scopes: &[Scope]) {
+pub(super) fn read(c: &mut ColumnName, scopes: &Scopes<'_>) {
     let Some(level) = scopes
+        .levels
         .iter()
         .rev()
         .find(|s| s.iter().any(|e| e.name == c.name))

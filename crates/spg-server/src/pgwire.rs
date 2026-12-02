@@ -790,7 +790,10 @@ fn handle_pg_simple_query(
             }
             // v7.39 (round 131) — a RETURNING result keeps its DML tag (`INSERT 0 n` / `UPDATE n` /
             // `DELETE n` / `MERGE n`), only a real SELECT/VALUES/SHOW tags `SELECT n`.
-            send_command_complete(wbuf, &command_tag_for_rows_sql(sql, n))?;
+            send_command_complete(
+                wbuf,
+                &command_tag_for_rows_sql(sql, n, execute_verb_for(state, sql)),
+            )?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
             // A COMMIT/END that ran in an aborted tx was rolled back — tag it so.
@@ -986,7 +989,10 @@ fn handle_pg_simple_query_one_into_wbuf(
                 encode_data_row(wbuf, &columns, row, &mat_arena, &wire_style, &wire_tz)?;
             }
             // v7.39 (round 131) — RETURNING keeps its DML tag; SELECT tags `SELECT n`.
-            send_command_complete(wbuf, &command_tag_for_rows_sql(sql, rows.len()))?;
+            send_command_complete(
+                wbuf,
+                &command_tag_for_rows_sql(sql, rows.len(), execute_verb_for(state, sql)),
+            )?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
             let tag = command_tag_with_execute_verb(sql, affected, execute_verb_for(state, sql));
@@ -1640,23 +1646,19 @@ fn run_pg_session(
     // per prepared query); now we grow once and reuse, resizing the buffer in place for each
     // message. Same `&[u8]` borrow shape downstream — handlers don't notice.
     let mut rbuf: Vec<u8> = Vec::with_capacity(8192);
-    // v7.37.x (SPGS PLUCK 红线 — speculative read) — try to fetch
-    // header + body in one syscall for small messages. PG protocol
-    // header (5 bytes) plus a short body (e.g. `SELECT 1\0` = 9 B)
-    // fits in a small read; psql normally TCP-packs the whole query
-    // into one segment. The first `read()` call here pulls up to 256
-    // bytes and parses the header from the front — when the body
-    // fits in the same chunk the second `read_exact(&mut rbuf)`
-    // syscall is skipped, halving the per-query I/O system-call
-    // count (~15-20 µs / syscall on macOS).
+    // v7.37.x (SPGS PLUCK 红线 — speculative read) — try to fetch header + body in one syscall for
+    // small messages. PG protocol header (5 bytes) plus a short body (e.g. `SELECT 1\0` = 9 B) fits
+    // in a small read; psql normally TCP-packs the whole query into one segment. The first `read()`
+    // call here pulls up to 256 bytes and parses the header from the front — when the body fits in
+    // the same chunk the second `read_exact(&mut rbuf)` syscall is skipped, halving the per-query
+    // I/O system-call count (~15-20 µs / syscall on macOS).
     let mut peek_buf = [0u8; 256];
     let mut peek_have: usize = 0;
     loop {
-        // v7.39 (round 318, V51) — `pg_terminate_backend` on this
-        // connection. PG answers the terminated backend with a FATAL and
-        // closes; checking here (and on EOF below) covers both a
-        // connection parked in read — whose read half the signal shut
-        // down, waking it — and one that just finished a statement.
+        // v7.39 (round 318, V51) — `pg_terminate_backend` on this connection. PG answers the
+        // terminated backend with a FATAL and closes; checking here (and on EOF below) covers both
+        // a connection parked in read — whose read half the signal shut down, waking it — and one
+        // that just finished a statement.
         if terminated(&conn_state) {
             let _ = stream.write_all(&wbuf);
             wbuf.clear();
@@ -1678,13 +1680,11 @@ fn run_pg_session(
                     }
                     // 9.0.4 — the idle timeout expired between messages.
                     //
-                    // The socket's read timeout is how the limit is
-                    // expressed, and dropping the connection on it left
-                    // the client reading `unexpected eof`. PostgreSQL
+                    // The socket's read timeout is how the limit is expressed, and dropping the
+                    // connection on it left the client reading `unexpected eof`. PostgreSQL
                     // 18.6 says what it did: `FATAL: terminating
-                    // connection due to idle-session timeout` (57P05).
-                    // Only at a message boundary — a timeout with a
-                    // partial header is a truncated message, not an idle session.
+                    // connection due to idle-session timeout` (57P05). Only at a message boundary —
+                    // a timeout with a partial header is a truncated message, not an idle session.
                     if peek_have == 0
                         && matches!(
                             e.kind(),
@@ -1715,10 +1715,9 @@ fn run_pg_session(
         let body_len = len.saturating_sub(4);
         let in_peek = peek_have - 5;
         if body_len <= in_peek {
-            // Body fully present in the speculative read. Copy out
-            // for downstream borrow (rbuf needs stable lifetime
-            // across the dispatch arms below) and shift any
-            // remaining bytes to the front of peek_buf for the next iteration.
+            // Body fully present in the speculative read. Copy out for downstream borrow (rbuf
+            // needs stable lifetime across the dispatch arms below) and shift any remaining bytes
+            // to the front of peek_buf for the next iteration.
             rbuf.resize(body_len, 0);
             rbuf[..body_len].copy_from_slice(&peek_buf[5..5 + body_len]);
             let leftover = peek_have - 5 - body_len;
@@ -1752,9 +1751,8 @@ fn run_pg_session(
             )?;
         }
         // 8.0.2 — while the extended sequence is in its error state,
-        // every message but `Sync` is skipped, which is PostgreSQL's
-        // rule. `Terminate` still ends the connection, and the simple
-        // protocol's `Q` is its own sequence and clears the state.
+        // every message but `Sync` is skipped, which is PostgreSQL's rule. `Terminate` still ends
+        // the connection, and the simple protocol's `Q` is its own sequence and clears the state.
         if ext_error && matches!(msg_type, b'P' | b'B' | b'D' | b'E' | b'C' | b'H') {
             continue;
         }
@@ -4864,8 +4862,10 @@ fn command_tag_for_rows_ast(stmt: &spg_sql::ast::Statement, n: usize) -> String 
 /// reaches this, so an `INSERT`/`UPDATE`/`DELETE`/`MERGE` first word implies a
 /// RETURNING clause. A data-modifying `WITH … RETURNING` is tagged by its
 /// top-level statement (recovered by parsing).
-fn command_tag_for_rows_sql(sql: &str, n: usize) -> String {
-    let first = spg_sql::tx_control::head_word(sql).to_ascii_uppercase();
+fn command_tag_for_rows_sql(sql: &str, n: usize, execute_verb: Option<&str>) -> String {
+    let first = execute_verb
+        .unwrap_or_else(|| spg_sql::tx_control::head_word(sql))
+        .to_ascii_uppercase();
     match first.as_str() {
         "INSERT" => format!("INSERT 0 {n}"),
         "UPDATE" => format!("UPDATE {n}"),

@@ -10,6 +10,43 @@ use super::from_columns;
 use crate::{Engine, EngineError};
 
 impl Engine {
+    /// `ON CONFLICT DO UPDATE`, checked whether or not a row conflicts: its
+    /// SET and WHERE read the target and, as `excluded`, the incoming row.
+    pub(super) fn validate_conflict_update(
+        &self,
+        ins: &spg_sql::ast::InsertStatement,
+        cat: &spg_storage::Catalog,
+    ) -> Result<(), EngineError> {
+        let Some(clause) = ins.on_conflict.as_ref().filter(|c| !c.mysql_lowered) else {
+            return Ok(());
+        };
+        let spg_sql::ast::OnConflictAction::Update {
+            assignments,
+            where_,
+        } = &clause.action
+        else {
+            return Ok(());
+        };
+        let described;
+        let columns = match cat.get_written(&ins.table, ins.table_qualified) {
+            Some(t) => &t.schema().columns,
+            None => {
+                described = crate::describe::describe_view_columns(cat, &ins.table);
+                &described
+            }
+        };
+        crate::dml::conflict_scope::refuse_unqualified(clause, columns)?;
+        let mut primary = crate::acl::bare_table_ref(ins.table.clone());
+        primary.alias = Some("excluded".into());
+        let incoming = spg_sql::ast::FromClause {
+            primary,
+            joins: alloc::vec::Vec::new(),
+        };
+        let target = (ins.table.as_str(), ins.alias.as_deref());
+        let from = Some(&incoming);
+        self.validate_dml_shape(target, where_.as_ref(), assignments, from, None, cat)
+    }
+
     /// The written clauses of a DML statement checked as a SELECT over its
     /// sources. RETURNING alone also sees the target as `old` and `new`: a
     /// WHERE or SET that reads them is refused, as on PostgreSQL 18.
@@ -27,6 +64,7 @@ impl Engine {
         let returned = returning.map(|r| dml_shaped_select(table, alias, None, Some(r), &[], from));
         for shaped in core::iter::once(shaped).chain(returned) {
             self.validate_clause_columns_in(&shaped, cat)?;
+            self.validate_predicate_is_boolean(&shaped)?;
             crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
         }
         Ok(())

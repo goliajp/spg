@@ -55,3 +55,15 @@ pub(super) fn coalesce_type_hint(e: &Expr) -> Option<CastTarget> {
         _ => None,
     }
 }
+
+/// [`coalesce_type_hint`], or an object identifier: a regclass column or
+/// call reads the literal beside it as a relation's name.
+pub(super) fn of(e: &Expr, cols: &[spg_storage::ColumnSchema]) -> Option<CastTarget> {
+    coalesce_type_hint(e).or_else(|| {
+        let named = matches!(e, Expr::Column(_) | Expr::FunctionCall { .. });
+        let ty = crate::describe::describe_expr(e, cols)
+            .filter(|_| named)?
+            .ty;
+        crate::reg_columns::reg_cast_target(&ty)
+    })
+}

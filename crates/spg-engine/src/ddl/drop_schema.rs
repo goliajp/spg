@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use spg_storage::OidClass;
 
+use super::shown_relation;
 use crate::{Engine, EngineError, QueryResult};
 
 impl Engine {
@@ -248,7 +249,7 @@ impl Engine {
                 continue;
             };
             let at = crate::system_catalog::relation_oid(cat, k).unwrap_or(i64::MAX);
-            out.push((at, k.clone(), kind, spg_sql::namespace::display_key(k)));
+            out.push((at, k.clone(), kind, shown_relation(cat, k)));
         }
         for (key, shown) in stats {
             let at = oid(OidClass::StatisticsExt, key);

@@ -211,9 +211,7 @@ pub use values::{
 pub struct EvalContext<'a> {
     pub columns: &'a [ColumnSchema],
     pub table_alias: Option<&'a str>,
-    /// v6.1.1 — bound parameters for `$N` placeholders inside the expression tree. Empty for simple
-    /// queries; populated by the prepared-statement Execute path with Bind values converted to
-    /// `Value`. Index N (1-based per PG) hits `params[N-1]`.
+    /// The values bound to `$1`, `$2`, …, in that order; none for a simple query.
     pub params: &'a [Value<'static>],
     /// Session text-search config (from `SET default_text_search_config = '<name>'`). Resolved when
     /// the engine builds an `EvalContext` and consumed by the FTS function dispatcher when
@@ -268,9 +266,8 @@ pub struct EvalContext<'a> {
     pub tz_offset_fn: Option<crate::TzOffsetFn>,
     pub tz_localize_fn: Option<crate::TzLocalizeFn>,
     pub tz_abbrev_fn: Option<crate::TzAbbrevFn>,
-    /// The host's CSPRNG (`/dev/urandom` on the server), which `gen_random_bytes`
-    /// and `gen_salt` draw from so their output is unpredictable; `None` falls
-    /// back to the process PRNG that `random()` uses.
+    /// The host's CSPRNG, which `gen_random_bytes` and `gen_salt` draw from; `None`
+    /// falls back to the process PRNG that `random()` uses.
     pub salt_fn: Option<crate::SaltFn>,
     /// v7.38 (read01 P6.08) — host wall clock (µs since Unix epoch). `uuidv7`
     /// uses it for the real time-ordered 48-bit millisecond prefix; `None`
@@ -280,10 +277,8 @@ pub struct EvalContext<'a> {
     /// `pg_*_xact_id` / `pg_xact_status` builtins report the real transaction ids instead of a
     /// constant stub. `None` on the scan / join / aggregate contexts that never evaluate them.
     pub xact: Option<XactView<'a>>,
-    /// v7.38 (T24) — PG's `txid_current()` ASSIGNS an id to a transaction that
-    /// has none. In autocommit a read-only statement has no writer version, so
-    /// the first call allocates one here and later calls in the same statement
-    /// reuse it — `SELECT txid_current(), txid_current()` must agree, as in PG.
+    /// `txid_current()` assigns an id to a transaction that has none: kept here for
+    /// the statement's later calls, which must agree with its first.
     pub assigned_xid: core::cell::Cell<Option<u64>>,
     /// 9.2.0 — the expression is evaluated only to learn its result's
     /// type (see `describe_sample`): nothing with an effect may happen.
@@ -291,6 +286,9 @@ pub struct EvalContext<'a> {
     /// The column ranges of the row being evaluated that an outer join filled with NULLs for a side
     /// with no match: a whole-row reference to that side is NULL, not a row of NULLs.
     pub(crate) padded: core::cell::RefCell<Vec<(usize, usize)>>,
+    /// How many columns `table_alias` has, when others follow them: the
+    /// sources a write joins, or the row ON CONFLICT turned away.
+    pub(crate) own_columns: Option<usize>,
 }
 
 /// v7.38 (T24) — the transaction-id surface PG's `txid_*` family exposes.
@@ -405,6 +403,7 @@ impl<'a> EvalContext<'a> {
             assigned_xid: core::cell::Cell::new(None),
             typing_only: false,
             padded: core::cell::RefCell::new(Vec::new()),
+            own_columns: None,
         }
     }
 
@@ -3945,7 +3944,7 @@ fn eval_function_call_positional(
             return Ok(widen_value_to(result, t));
         }
         if matches!(result, Value::Text(_)) {
-            if let Some(target) = args.iter().find_map(coalesce_hint::coalesce_type_hint) {
+            if let Some(target) = args.iter().find_map(|a| coalesce_hint::of(a, ctx.columns)) {
                 return coalesce_hint::cast_to_hint(result, &target, row, ctx);
             }
         }
@@ -6145,7 +6144,8 @@ pub(crate) fn unify_branch_types_static<'e>(
     let Some(target) = resolved.map(crate::describe::sibling_type::for_untyped) else {
         return Ok(());
     };
-    if matches!(target, DataType::Text) {
+    // an object identifier's name is read against the catalog, when it runs
+    if matches!(target, DataType::Text) || crate::reg_columns::reg_cast_target(&target).is_some() {
         return Ok(());
     }
     // MySQL answers a mixed int/string CASE as a string (`… THEN 1 ELSE 'x'`

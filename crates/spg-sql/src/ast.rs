@@ -3389,6 +3389,8 @@ pub enum MergeAction {
     /// explicit column list (the bare `INSERT VALUES (vals)` shape lands later).
     Insert {
         columns: Vec<String>,
+        overriding: Overriding,
+        /// Empty for `DEFAULT VALUES`.
         values: Vec<Expr>,
     },
     /// `UPDATE SET col = expr [, …]` — applied to every matched
@@ -4598,21 +4600,18 @@ pub enum JoinKind {
     Inner,
     Left,
     Cross,
-    /// v7.37.16 — `RIGHT [OUTER] JOIN`: keep every right (peer) row,
-    /// NULL-filling the left (drive) columns on unmatched right rows.
-    /// The executor runs the LEFT algorithm's mirror: it tracks which
-    /// peer rows matched and emits the unmatched ones with a NULL-left
-    /// tuple after the probe loop. Output column order is unchanged
-    /// (left-table cols then right-table cols).
+    /// v7.37.16 — `RIGHT [OUTER] JOIN`: keep every right (peer) row, NULL-filling the left (drive)
+    /// columns on unmatched right rows. The executor runs the LEFT algorithm's mirror: it tracks
+    /// which peer rows matched and emits the unmatched ones with a NULL-left tuple after the probe
+    /// loop. Output column order is unchanged (left-table cols then right-table cols).
     Right,
     /// v7.37.16 — `FULL [OUTER] JOIN`: keep every row from both sides
     /// (LEFT-unmatched → NULL right, RIGHT-unmatched → NULL left).
     FullOuter,
-    /// v7.39 (round 725) — SEMI join: each drive row is kept AT MOST
-    /// once, paired with the first peer row that satisfies the ON. Not
-    /// reachable from SQL — the EXISTS pull-up emits it, which is what
-    /// frees positive EXISTS from the round-721 uniqueness gate (an
-    /// INNER join would multiply the outer rows; a semi join cannot).
+    /// v7.39 (round 725) — SEMI join: each drive row is kept AT MOST once, paired with the first
+    /// peer row that satisfies the ON. Not reachable from SQL — the EXISTS pull-up emits it, which
+    /// is what frees positive EXISTS from the round-721 uniqueness gate (an INNER join would
+    /// multiply the outer rows; a semi join cannot).
     Semi,
 }
 
@@ -4626,9 +4625,8 @@ pub enum Expr {
         left: Option<Box<Expr>>,
         right: Box<Expr>,
     },
-    /// `<expr> COLLATE <name>`: the collation this expression compares
-    /// under, whatever the column or the database says; the engine knows
-    /// whether that changes anything.
+    /// `<expr> COLLATE <name>`: the collation this expression compares under, whatever the column
+    /// or the database says; the engine knows whether that changes anything.
     Collate {
         expr: Box<Expr>,
         collation: String,
@@ -4636,27 +4634,24 @@ pub enum Expr {
         token: SrcToken,
     },
     Column(ColumnName),
-    /// v7.39 (read01 round 77) — a NAMED call argument (`f(x := 1)`, or the
-    /// older `f(x => 1)` spelling). Which slot the name fills depends on the
-    /// callee's declared parameter names, and a user function's live in the
-    /// catalog — which the parser cannot see. So the name rides along in the
-    /// tree and the evaluator, which has the catalog, does the reordering.
-    /// Appears only inside a `FunctionCall`'s argument list.
+    /// v7.39 (read01 round 77) — a NAMED call argument (`f(x := 1)`, or the older `f(x => 1)`
+    /// spelling). Which slot the name fills depends on the callee's declared parameter names, and a
+    /// user function's live in the catalog — which the parser cannot see. So the name rides along
+    /// in the tree and the evaluator, which has the catalog, does the reordering. Appears only
+    /// inside a `FunctionCall`'s argument list.
     NamedArg {
         name: String,
         expr: Box<Expr>,
     },
-    /// v7.39 (read01 round 100) — `VARIADIC <array>` as the last argument of a
-    /// variadic function call (`concat_ws(',', VARIADIC ARRAY[…])`). The inner
-    /// expression evaluates to an array whose elements the evaluator splices
-    /// into the call as individual trailing arguments. Appears only inside a
-    /// `FunctionCall`'s argument list.
+    /// v7.39 (read01 round 100) — `VARIADIC <array>` as the last argument of a variadic function
+    /// call (`concat_ws(',', VARIADIC ARRAY[…])`). The inner expression evaluates to an array whose
+    /// elements the evaluator splices into the call as individual trailing arguments. Appears only
+    /// inside a `FunctionCall`'s argument list.
     Variadic(Box<Expr>),
-    /// v6.1.1 — `$N` parameter placeholder for the extended query
-    /// protocol. The number is 1-based per PostgreSQL convention.
-    /// Evaluation looks up `params[N-1]` from the prepared-statement
-    /// bind buffer; out-of-range indices raise a runtime error
-    /// (same shape as a column-not-found miss).
+    /// v6.1.1 — `$N` parameter placeholder for the extended query protocol. The number is 1-based
+    /// per PostgreSQL convention. Evaluation looks up `params[N-1]` from the prepared-statement
+    /// bind buffer; out-of-range indices raise a runtime error (same shape as a column-not-found
+    /// miss).
     Placeholder(u16),
     Binary {
         lhs: Box<Expr>,
@@ -4673,12 +4668,11 @@ pub enum Expr {
         expr: Box<Expr>,
         target: CastTarget,
     },
-    /// v7.38 (read01, T9) — composite field access `(expr).field`. `base`
-    /// evaluates to a composite/record value (an explicit `ROW(...)`, a
-    /// whole-row reference, or a composite-returning function); `field` names
-    /// the member (`f1`..`fN` positional for an anonymous ROW, or the base
-    /// column names for a whole-row). Only the parenthesised form reaches
-    /// here — a bare `a.b` is parsed as a qualified column reference.
+    /// v7.38 (read01, T9) — composite field access `(expr).field`. `base` evaluates to a
+    /// composite/record value (an explicit `ROW(...)`, a whole-row reference, or a
+    /// composite-returning function); `field` names the member (`f1`..`fN` positional for an
+    /// anonymous ROW, or the base column names for a whole-row). Only the parenthesised form
+    /// reaches here — a bare `a.b` is parsed as a qualified column reference.
     FieldAccess {
         base: Box<Expr>,
         field: String,
@@ -4702,25 +4696,21 @@ pub enum Expr {
         name: String,
         args: Vec<Expr>,
         /// 9.0.0 — how this call was written, which is not a detail of
-        /// the call: PostgreSQL names a select item after the function
-        /// it calls, and an operator expression `?column?`. The parser
-        /// lowers six operators onto functions (`~` and its family onto
-        /// `regexp_like`, `^@` onto `starts_with`, `^` onto `power`),
-        /// and the lowered call reported the function's name.
+        /// the call: PostgreSQL names a select item after the function it calls, and an operator
+        /// expression `?column?`. The parser lowers six operators onto functions (`~` and its
+        /// family onto `regexp_like`, `^@` onto `starts_with`, `^` onto `power`), and the lowered
+        /// call reported the function's name.
         syntax: CallSyntax,
     },
-    /// v7.24 (mailrs round-16 A) — an aggregate call with an
-    /// internal ordering: `array_agg(x ORDER BY y DESC NULLS LAST)`.
-    /// Wraps the plain [`Expr::FunctionCall`] so every existing
-    /// FunctionCall consumer stays untouched; only the aggregate
-    /// executor (and the expression walkers) know the wrapper.
-    /// Non-aggregate evaluation contexts reject it at eval time.
+    /// v7.24 (mailrs round-16 A) — an aggregate call with an internal ordering: `array_agg(x ORDER
+    /// BY y DESC NULLS LAST)`. Wraps the plain [`Expr::FunctionCall`] so every existing
+    /// FunctionCall consumer stays untouched; only the aggregate executor (and the expression
+    /// walkers) know the wrapper. Non-aggregate evaluation contexts reject it at eval time.
     AggregateOrdered {
         call: Box<Expr>,
         order_by: Vec<OrderBy>,
-        /// v7.25 (round-17) — `COUNT(DISTINCT x)` /
-        /// `string_agg(DISTINCT s, ',')`. The wrapper carries every
-        /// aggregate modifier so plain FunctionCall stays untouched.
+        /// v7.25 (round-17) — `COUNT(DISTINCT x)` / `string_agg(DISTINCT s, ',')`. The wrapper
+        /// carries every aggregate modifier so plain FunctionCall stays untouched.
         distinct: bool,
         /// `agg(args) FILTER (WHERE cond)`. Only the rows where `cond` is true contribute to this
         /// aggregate (SQL:2003 T612 / PG 9.4). Carried as a first-class modifier — NOT desugared to
@@ -4729,9 +4719,8 @@ pub enum Expr {
         /// skips excluded rows before accumulation, which is correct for every aggregate.
         filter: Option<Box<Expr>>,
     },
-    /// SQL `LIKE` predicate. `pattern` evaluates to text at runtime;
-    /// wildcards are `%` (any run) and `_` (one char), backslash escapes
-    /// the next char (so `\%` matches a literal `%`).
+    /// SQL `LIKE` predicate. `pattern` evaluates to text at runtime; wildcards are `%` (any run)
+    /// and `_` (one char), backslash escapes the next char (so `\%` matches a literal `%`).
     Like {
         expr: Box<Expr>,
         pattern: Box<Expr>,
@@ -4739,12 +4728,11 @@ pub enum Expr {
         /// v7.25 (mailrs round-17) — `ILIKE`: case-insensitive match. PG folds both operands.
         case_insensitive: bool,
     },
-    /// v4.12 window function call: `name(args) OVER (PARTITION BY
-    /// ... ORDER BY ...)`. Supports `ROW_NUMBER` / `RANK` /
-    /// `DENSE_RANK` and the partition-aware aggregates `SUM` /
-    /// `AVG` / `COUNT` / `MIN` / `MAX`. The window frame defaults to "entire partition" for
-    /// unordered windows and "from start of partition through
-    /// current row" for ordered windows — no explicit ROWS / RANGE clause in v4.12 MVP.
+    /// v4.12 window function call: `name(args) OVER (PARTITION BY ... ORDER BY ...)`. Supports
+    /// `ROW_NUMBER` / `RANK` / `DENSE_RANK` and the partition-aware aggregates `SUM` / `AVG` /
+    /// `COUNT` / `MIN` / `MAX`. The window frame defaults to "entire partition" for unordered
+    /// windows and "from start of partition through current row" for ordered windows — no explicit
+    /// ROWS / RANGE clause in v4.12 MVP.
     WindowFunction {
         name: String,
         args: Vec<Expr>,
@@ -4756,9 +4744,8 @@ pub enum Expr {
             bool,         /* desc */
             Option<bool>, /* nulls_first */
         )>,
-        /// v4.20 explicit frame. `None` means "use the default":
-        /// whole-partition when unordered, running aggregate from
-        /// partition start through current row when ordered.
+        /// v4.20 explicit frame. `None` means "use the default": whole-partition when unordered,
+        /// running aggregate from partition start through current row when ordered.
         frame: Option<WindowFrame>,
         /// v6.4.2 — `IGNORE NULLS` / `RESPECT NULLS` modifier on
         /// LAG / LEAD / FIRST_VALUE / LAST_VALUE. Default is
@@ -8461,7 +8448,11 @@ impl fmt::Display for MergeStatement {
             }
             f.write_str(" THEN ")?;
             match &clause.action {
-                MergeAction::Insert { columns, values } => {
+                MergeAction::Insert {
+                    columns,
+                    overriding,
+                    values,
+                } => {
                     f.write_str("INSERT ")?;
                     // A column list is optional (round 146): the bare
                     // `INSERT VALUES (…)` form maps positionally.
@@ -8474,6 +8465,15 @@ impl fmt::Display for MergeStatement {
                             write!(f, "{}", quote_ident(c))?;
                         }
                         f.write_str(") ")?;
+                    }
+                    f.write_str(match overriding {
+                        Overriding::None => "",
+                        Overriding::System => "OVERRIDING SYSTEM VALUE ",
+                        Overriding::User => "OVERRIDING USER VALUE ",
+                    })?;
+                    if values.is_empty() {
+                        f.write_str("DEFAULT VALUES")?;
+                        continue;
                     }
                     f.write_str("VALUES (")?;
                     for (i, v) in values.iter().enumerate() {

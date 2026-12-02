@@ -131,12 +131,8 @@ pub(super) fn message_position(sql: &str, msg: &str) -> Option<usize> {
     None
 }
 
-/// An UPDATE's SET target named `column`, after the SET.
+/// The SET target named `column`, after the first SET.
 fn set_target_position(sql: &str, column: &str) -> Option<usize> {
-    let lower = sql.to_ascii_lowercase();
-    if !spg_sql::tx_control::head_word(sql).eq_ignore_ascii_case("update") {
-        return None;
-    }
     let chars: Vec<char> = sql.chars().collect();
     let set: Vec<char> = "set".chars().collect();
     let from = (0..chars.len()).find(|&i| word_at(&chars, i, &set))? + set.len();

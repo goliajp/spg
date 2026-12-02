@@ -34,6 +34,18 @@ pub(crate) fn shared_serials(
     cols
 }
 
+/// `cols` as a table that INHERITS from theirs has them: an identity is the
+/// parent's alone.
+pub(super) fn without_identity(cols: &[ColumnSchema]) -> Vec<ColumnSchema> {
+    let mut cols = cols.to_vec();
+    for col in cols.iter_mut().filter(|c| c.identity.is_some()) {
+        col.identity = None;
+        col.auto_increment = false;
+        col.default_text = None;
+    }
+    cols
+}
+
 impl Engine {
     /// Before `table` is renamed: each serial column's implied sequence,
     /// named after the table, becomes a sequence of its own that its

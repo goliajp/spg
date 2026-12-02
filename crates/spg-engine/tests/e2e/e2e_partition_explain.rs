@@ -147,7 +147,7 @@ fn one_text(e: &mut Engine, sql: &str) -> Option<String> {
         panic!("expected Rows");
     };
     match &rows[0].values[0] {
-        Value::Text(s) => Some(s.to_string()),
+        Value::RegClass(_, s) => Some(s.to_string()),
         Value::Null => None,
         other => panic!("expected Text, got {other:?}"),
     }
@@ -194,7 +194,7 @@ fn pg_partition_ancestors_returns_leaf_to_root_chain() {
     // its own only ancestor, and NULL has none
     let names = |e: &mut Engine, sql: &str| -> Vec<String> {
         let cell = |r: &Vec<Value<'static>>| match &r[0] {
-            Value::Text(s) => s.to_string(),
+            Value::RegClass(_, s) => s.to_string(),
             other => panic!("expected Text, got {other:?}"),
         };
         rows(e, sql).iter().map(cell).collect()
