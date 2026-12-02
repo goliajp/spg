@@ -75,7 +75,7 @@ fn the_clock_family_answers_in_both_dialects() {
             one(&mut e, "SELECT CURDATE()"),
             one(&mut e, "SELECT CURRENT_DATE")
         );
-        assert_eq!(one(&mut e, "SELECT CURTIME()"), Value::text("12:34:56"));
+        assert_eq!(one(&mut e, "SELECT CURTIME()"), Value::Time(45_296_000_000));
     }
 }
 
@@ -125,7 +125,7 @@ fn now_with_a_precision_is_mysql_only() {
     );
     assert_eq!(
         one(&mut m, "SELECT CURTIME(3)"),
-        Value::text("12:34:56.541")
+        Value::Time(45_296_541_000)
     );
 
     let mut p = engine(false);

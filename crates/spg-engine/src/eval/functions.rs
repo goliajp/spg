@@ -6743,7 +6743,7 @@ fn apply_builtin_arms(
                     };
                     let shown = alloc::format!("{secs}");
                     let us = crate::mysql_time::computed(secs.saturating_mul(1_000_000), Some(&shown));
-                    Ok(Value::text(format_time_us(us)))
+                    Ok(Value::Time(us))
                 }
                 "maketime" => {
                     if args.len() != 3 {
@@ -6777,7 +6777,7 @@ fn apply_builtin_arms(
                         * (h.abs() * 3_600_000_000
                             + m * 60_000_000
                             + s * 1_000_000);
-                    Ok(Value::text(format_time_us(crate::mysql_time::computed(us, None))))
+                    Ok(Value::Time(crate::mysql_time::computed(us, None)))
                 }
                 "addtime" | "subtime" | "timediff" => {
                     if args.len() != 2 {
@@ -6805,8 +6805,7 @@ fn apply_builtin_arms(
                             }
                             // dt - dt -> time difference
                             "timediff" if db.is_some() => {
-                                let us = crate::mysql_time::computed(a_us - db.unwrap_or(0), None);
-                                Value::text(format_time_us(us))
+                                Value::Time(crate::mysql_time::computed(a_us - db.unwrap_or(0), None))
                             }
                             // dt paired with the wrong shape on the other side
                             _ => Value::Null,
@@ -6827,12 +6826,11 @@ fn apply_builtin_arms(
                         "subtime" | "timediff" => a - b,
                         _ => unreachable!(),
                     };
-                    let result = if name == "timediff" {
-                        crate::mysql_time::computed(result, None)
+                    Ok(if name == "timediff" {
+                        Value::Time(crate::mysql_time::computed(result, None))
                     } else {
-                        crate::mysql_time::summed(result, name, args)
-                    };
-                    Ok(Value::text(format_time_us(result)))
+                        Value::text(format_time_us(crate::mysql_time::summed(result, name, args)))
+                    })
                 }
                 _ => unreachable!(),
             }

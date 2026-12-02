@@ -4,8 +4,10 @@
 //! range is refused in strict mode (1292) and clamped with a warning
 //! otherwise. SPG held a TIME to a time of day and refused all of these.
 //! A date, datetime or time in arithmetic, or beside a number, is the
-//! number its digits spell (`DATE '2020-01-02' + 0` is 20200102).
+//! number its digits spell (`DATE '2020-01-02' + 0` is 20200102), and
+//! CURTIME, SEC_TO_TIME, MAKETIME and TIMEDIFF answer a TIME, not text.
 
+use crate::e2e_mysqlwire_column_meta_920::defs;
 use crate::e2e_mysqlwire_query::{auth_open_mode_with_db, err_of, exec_ok, query_rows, spawn};
 
 fn rows(s: &mut std::net::TcpStream, sql: &str) -> Vec<Vec<String>> {
@@ -138,5 +140,37 @@ fn time_reads_and_clamps_as_mysql_does() {
              date('2020-01-02') = 20200102, date('2020-01-02') + interval 1 day"
         ),
         [["20200102", "73", "90000", "10000.25", "1", "2020-01-03"]]
+    );
+}
+
+#[test]
+fn the_clock_and_time_functions_answer_a_time() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "tf");
+    assert_eq!(
+        rows(
+            &mut s,
+            "select now() > 0, curdate() > 20200101, \
+             curtime() + 0 = hour(curtime()) * 10000 + minute(curtime()) * 100 + second(curtime()), \
+             sec_to_time(5) + 0, maketime(1, 2, 3) + 0, timediff('1:00', '0:30') + 0"
+        ),
+        [["1", "1", "1", "5", "10203", "3000"]]
+    );
+    let shown: Vec<(u8, u32, u8)> = defs(
+        &mut s,
+        "select curtime(), curtime(3), sec_to_time(5), maketime(1, 2, 3), timediff('1:00', '0:30')",
+    )
+    .into_iter()
+    .map(|(_, _, len, ty, _, dec)| (ty, len, dec))
+    .collect();
+    assert_eq!(
+        shown,
+        [
+            (11, 8, 0),
+            (11, 12, 3),
+            (11, 10, 0),
+            (11, 10, 0),
+            (11, 10, 0)
+        ]
     );
 }

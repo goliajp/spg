@@ -1,10 +1,8 @@
-//! Clock-call rewriting: folds the zero-argument clock functions (`NOW()`,
-//! `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `unix_timestamp()`) and their
-//! bare-identifier forms into `Cast` literals, so one instant is captured
-//! per statement and `apply_function` needs no clock. Walks every statement
-//! tree through subqueries, CTEs, window functions and CASE branches.
-//! `value_to_literal` (runtime `Value` → AST `Literal`) lives here too, for
-//! the substitution and view-expansion paths.
+//! Clock-call rewriting: folds the zero-argument clock functions (`NOW()`, `CURRENT_TIMESTAMP`,
+//! `CURRENT_DATE`, `unix_timestamp()`) and their bare-identifier forms into `Cast` literals, so one
+//! instant is captured per statement and `apply_function` needs no clock. Walks every statement
+//! tree through subqueries, CTEs, window functions and CASE branches. `value_to_literal` (runtime
+//! `Value` → AST `Literal`) lives here too, for the substitution and view-expansion paths.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -25,9 +23,8 @@ pub(crate) fn value_to_literal(v: Value) -> Literal {
         Value::BigInt(n) => Literal::Integer(n),
         Value::Float(x) => Literal::Float(x),
         // 9.0.0 — a `real` folded to `Literal::String("Real(0.7)")` on
-        // the Debug catch-all below, and the re-parse then refused it:
-        // `invalid input syntax for type real: "Real(0.7)"`. f32 widens
-        // to f64 exactly, so the text is the same text.
+        // the Debug catch-all below, and the re-parse then refused it: `invalid input syntax for
+        // type real: "Real(0.7)"`. f32 widens to f64 exactly, so the text is the same text.
         Value::Real(x) => Literal::Float(f64::from(x)),
         Value::Text(s) | Value::Json(s) => Literal::String(s.into_owned()),
         Value::Bool(b) => Literal::Bool(b),
@@ -37,11 +34,10 @@ pub(crate) fn value_to_literal(v: Value) -> Literal {
             scale,
             kind,
         } => Literal::String(eval::format_numeric_kind(kind, scaled, scale)),
-        // v7.38.8 — decoded, with the text kept for Display. This exit
-        // is what `constfold` hands back, and handing back a STRING is
-        // what made a folded constant cost a coercion on every row: the
-        // fold removed the cast from the tree and left the parse in the
-        // loop. The text is the same text, so nothing printed changes.
+        // v7.38.8 — decoded, with the text kept for Display. This exit is what `constfold` hands
+        // back, and handing back a STRING is what made a folded constant cost a coercion on every
+        // row: the fold removed the cast from the tree and left the parse in the loop. The text is
+        // the same text, so nothing printed changes.
         Value::Date(d) => Literal::Date {
             days: d,
             text: eval::format_date(d),
@@ -50,19 +46,16 @@ pub(crate) fn value_to_literal(v: Value) -> Literal {
             micros: t,
             text: eval::format_timestamp(t),
         },
-        // v7.17.0 Phase 3.P0-69 — UUID round-trips via canonical
-        // hyphenated text. Without this arm the fallback below
-        // renders `Debug` form ("Uuid([85, …])") which the
-        // engine's Text → Uuid coerce can't parse, breaking
-        // prepared-bind round-trip from the spg-sqlx adapter.
+        // v7.17.0 Phase 3.P0-69 — UUID round-trips via canonical hyphenated text. Without this arm
+        // the fallback below renders `Debug` form ("Uuid([85, …])") which the engine's Text → Uuid
+        // coerce can't parse, breaking prepared-bind round-trip from the spg-sqlx adapter.
         Value::Uuid(b) => Literal::String(spg_storage::format_uuid(&b)),
         // BYTEA round-trip for the spg-sqlx Bind path. PG-canonical text rep is `\x` + lowercase
         // hex; the engine's coerce_value already accepts that on the text → bytea direction.
         Value::Bytes(b) => Literal::String(eval::format_bytea_hex(&b)),
-        // Arrays ride the AST natively (mailrs embed round-12) —
-        // the prior `{a,b,c}` text form only worked where a column
-        // type drove the re-parse; `= ANY($1)` has no column
-        // context and saw a bare Text value.
+        // Arrays ride the AST natively (mailrs embed round-12) — the prior `{a,b,c}` text form only
+        // worked where a column type drove the re-parse; `= ANY($1)` has no column context and saw
+        // a bare Text value.
         Value::TextArray(items) => Literal::TextArray(items),
         Value::IntArray(items) => Literal::IntArray(items),
         Value::BigIntArray(items) => Literal::BigIntArray(items),
@@ -568,8 +561,7 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
         TimestampTz,
         Date,
         UnixSeconds,
-        /// v7.37.17 (17.6 siblings) — curtime / utc_time render the
-        /// time-of-day as 'HH:MM:SS' text (the MySQL spellings).
+        /// curtime / utc_time, MySQL's TIME of day
         TimeText,
         /// `localtime`, a `time without time zone`
         TimeOfDay,
@@ -689,7 +681,15 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
             text.push('.');
             text.push_str(&alloc::format!("{frac:06}")[..digits]);
         }
-        return Some(Expr::Literal(spg_sql::ast::Literal::String(text)));
+        // a TIME, so it is a number in arithmetic (`curtime() + 0` is hhmmss)
+        let target = match precision {
+            Some(p @ 1..=6) => alloc::format!("time({p})"),
+            _ => alloc::string::String::from("time"),
+        };
+        return Some(Expr::Cast {
+            expr: alloc::boxed::Box::new(Expr::Literal(spg_sql::ast::Literal::String(text))),
+            target: spg_sql::ast::CastTarget::Named(target),
+        });
     }
     if matches!(shape, ClockShape::TimeOfDay | ClockShape::TimeOfDayTz) {
         // The precision truncation already ran on `now` above, so the
