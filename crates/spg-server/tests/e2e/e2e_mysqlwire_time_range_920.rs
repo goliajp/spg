@@ -6,6 +6,9 @@
 //! A date, datetime or time in arithmetic, or beside a number, is the
 //! number its digits spell (`DATE '2020-01-02' + 0` is 20200102), and
 //! CURTIME, SEC_TO_TIME, MAKETIME and TIMEDIFF answer a TIME, not text.
+//! Those functions and ADDTIME / SUBTIME read numbers and text as MySQL
+//! does: a fraction is kept, an integer below eight digits is a TIME, and
+//! what is no time is NULL with warning 1292 where SPG raised.
 
 use crate::e2e_mysqlwire_column_meta_920::defs;
 use crate::e2e_mysqlwire_query::{auth_open_mode_with_db, err_of, exec_ok, query_rows, spawn};
@@ -172,5 +175,66 @@ fn the_clock_and_time_functions_answer_a_time() {
             (11, 10, 0),
             (11, 10, 0)
         ]
+    );
+}
+
+#[test]
+fn time_functions_read_numbers_and_text() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "ta");
+    assert_eq!(
+        rows(
+            &mut s,
+            "select timediff('1:00', 30), addtime(10000, '0:30'), addtime('1:00', 1.5), \
+             addtime(20200101, '0:30'), addtime('2020-01-01 00:00:00', 30), timediff(-30, 30)"
+        ),
+        [[
+            "00:59:30",
+            "01:30:00",
+            "01:00:01.500000",
+            "2020-01-01 00:30:00",
+            "2020-01-01 00:00:30",
+            "-00:01:00"
+        ]]
+    );
+    assert_eq!(
+        rows(
+            &mut s,
+            "select addtime('abc', '1:00'), subtime('1:00', 'abc')"
+        ),
+        [["NULL", "NULL"]]
+    );
+    assert_eq!(
+        rows(&mut s, "show warnings"),
+        [
+            ["Warning", "1292", "Incorrect datetime value: 'abc'"],
+            ["Warning", "1292", "Truncated incorrect time value: 'abc'"],
+        ]
+    );
+    assert_eq!(
+        rows(
+            &mut s,
+            "select sec_to_time(1.5), sec_to_time(-1.25), sec_to_time(1.5) + 0, maketime(1, 2, 3.25), \
+             maketime(1.4, 2, 3), maketime(-1.5, 2, 3), maketime(1, 2, 60), time_to_sec(maketime(1, 2, 59.9999999))"
+        ),
+        [[
+            "00:00:01.5",
+            "-00:00:01.25",
+            "1.5",
+            "01:02:03.25",
+            "01:02:03",
+            "-02:02:03",
+            "NULL",
+            "3780"
+        ]]
+    );
+    rows(&mut s, "select sec_to_time('abc')");
+    assert_eq!(
+        rows(&mut s, "show warnings"),
+        [[
+            "Warning",
+            "1292",
+            "Truncated incorrect DECIMAL value: 'abc'"
+        ]]
     );
 }

@@ -242,6 +242,7 @@ mod mysql_names;
 mod mysql_not_null;
 mod mysql_origins;
 mod mysql_time;
+mod mysql_time_fns;
 mod mysql_truncation;
 mod mysql_tx_modes;
 mod mysql_union;
@@ -2004,11 +2005,9 @@ impl Engine {
         spg_storage::snapshot::InProgressSet::from_sorted(subs)
     }
 
-    /// v7.37.15 (Phase C) — allocate the next writer version AND
-    /// add it to the in-flight set so concurrent snapshots hide
-    /// the resulting writes until [`Self::commit_writer_version`]
-    /// removes the entry. Returns the allocated version so the
-    /// writer can stamp it on `xmin` / `xmax`.
+    /// v7.37.15 (Phase C) — allocate the next writer version AND add it to the in-flight set so
+    /// concurrent snapshots hide the resulting writes until [`Self::commit_writer_version`] removes
+    /// the entry. Returns the allocated version so the writer can stamp it on `xmin` / `xmax`.
     pub fn begin_writer_version(&mut self) -> u64 {
         let v = spg_storage::row_header::next_version();
         let session = self.session_id();

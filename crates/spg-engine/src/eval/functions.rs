@@ -1012,10 +1012,16 @@ fn apply_builtin_arms(
     if ctx.mysql_dialect
         && let Some(date_positions) = date_int_coerce_positions(name)
     {
+        // ADDTIME, SUBTIME and TIMEDIFF read an integer below eight digits as a TIME
+        let time = |a: &Value<'_>| {
+            matches!(name, "addtime" | "subtime" | "timediff")
+                && crate::eval::value_to_text(a).trim_start_matches('-').len() < 8
+        };
         let mut any_int_at_date_pos = false;
         for &p in date_positions {
             if let Some(a) = args.get(p)
                 && matches!(a, Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_))
+                && !time(a)
             {
                 any_int_at_date_pos = true;
                 break;
@@ -1025,7 +1031,7 @@ fn apply_builtin_arms(
             let mut coerced: alloc::vec::Vec<Value<'_>> =
                 alloc::vec::Vec::with_capacity(args.len());
             for (i, a) in args.iter().enumerate() {
-                if !date_positions.contains(&i) {
+                if !date_positions.contains(&i) || time(a) {
                     coerced.push(a.clone());
                     continue;
                 }
@@ -4024,9 +4030,8 @@ fn apply_builtin_arms(
             to64(&mut out, u32::from(c[11]), 2);
             Ok(Value::text(out))
         }
-        // v7.37.17 (17.6 siblings) — pgcrypto hmac(data, key, algo)
-        // returns keyed-hash MAC. Uses RustCrypto's `hmac` crate
-        // with the sha1/sha2 backends already in the dep graph.
+        // v7.37.17 (17.6 siblings) — pgcrypto hmac(data, key, algo) returns keyed-hash MAC. Uses
+        // RustCrypto's `hmac` crate with the sha1/sha2 backends already in the dep graph.
         ids::hmac => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("hmac"), types: arg_type_list(args) });
@@ -4129,11 +4134,9 @@ fn apply_builtin_arms(
             };
             Ok(Value::Bytes(out.into()))
         }
-        // v7.37.17 (17.6 siblings) — pgcrypto digest(data, type)
-        // returns the hash of data using the named algorithm. This
-        // is PG's pgcrypto extension surface but many apps + ORMs
-        // use it via the built-in sha functions we already ship.
-        // Recognize the standard pgcrypto names.
+        // v7.37.17 (17.6 siblings) — pgcrypto digest(data, type) returns the hash of data using the
+        // named algorithm. This is PG's pgcrypto extension surface but many apps + ORMs use it via
+        // the built-in sha functions we already ship. Recognize the standard pgcrypto names.
         ids::digest => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("digest"), types: arg_type_list(args) });
@@ -4211,10 +4214,9 @@ fn apply_builtin_arms(
             };
             Ok(Value::Bytes(out.into()))
         }
-        // v7.37.17 (17.6 siblings) — PG's built-in md5(text|bytea)
-        // returns the 32-char lowercase hex digest text (matches
-        // PG default), NOT the raw bytes like sha256 does. This is
-        // the historical PG spec: md5() is text-in / text-out.
+        // v7.37.17 (17.6 siblings) — PG's built-in md5(text|bytea) returns the 32-char lowercase
+        // hex digest text (matches PG default), NOT the raw bytes like sha256 does. This is the
+        // historical PG spec: md5() is text-in / text-out.
         ids::md5 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("md5"), types: arg_type_list(args) });
@@ -4248,10 +4250,9 @@ fn apply_builtin_arms(
                 alloc::string::String::from_utf8(hex).expect("hex is ascii"),
             ))
         }
-        // v7.37.17 (17.6 siblings) — MySQL TO_BASE64 / FROM_BASE64.
-        // MySQL wraps the encoded form at 76 chars per line; the
-        // decoder tolerates whitespace. FROM_BASE64 returns binary
-        // (Bytes); invalid input → NULL, not an error.
+        // v7.37.17 (17.6 siblings) — MySQL TO_BASE64 / FROM_BASE64. MySQL wraps the encoded form at
+        // 76 chars per line; the decoder tolerates whitespace. FROM_BASE64 returns binary (Bytes);
+        // invalid input → NULL, not an error.
         ids::to_base64 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_base64"), types: arg_type_list(args) });
@@ -4312,9 +4313,8 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — MySQL SHA(str) (hex text — MySQL
-        // semantics, unlike PG's bytes-returning sha1) and
-        // SHA2(str, bits) with bits 0|224|256|384|512 (0 = 256).
+        // v7.37.17 (17.6 siblings) — MySQL SHA(str) (hex text — MySQL semantics, unlike PG's
+        // bytes-returning sha1) and SHA2(str, bits) with bits 0|224|256|384|512 (0 = 256).
         ids::sha => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("sha"), types: arg_type_list(args) });
@@ -6727,23 +6727,19 @@ fn apply_builtin_arms(
                     if args.is_empty() {
                         return Err(EvalError::WrongArity { name: alloc::string::String::from("sec_to_time"), types: arg_type_list(args) });
                     }
-                    let secs = match &args[0] {
-                        Value::Null => return Ok(Value::Null),
-                        Value::Int(n) => i64::from(*n),
-                        Value::BigInt(n) => *n,
-                        Value::SmallInt(n) => i64::from(*n),
-                        other => {
-                            return Err(EvalError::TypeMismatch {
-                                detail: alloc::format!(
-                                    "sec_to_time() needs integer, got {}",
-                                    crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                                ),
-                            });
-                        }
+                    if args[0].is_null() {
+                        return Ok(Value::Null);
+                    }
+                    let Some(us) = crate::mysql_time_fns::micros_of(&args[0]) else {
+                        return Err(EvalError::TypeMismatch {
+                            detail: alloc::format!(
+                                "sec_to_time() needs a number, got {}",
+                                crate::conversions::pg_type_name_for_error_opt(args[0].data_type())
+                            ),
+                        });
                     };
-                    let shown = alloc::format!("{secs}");
-                    let us = crate::mysql_time::computed(secs.saturating_mul(1_000_000), Some(&shown));
-                    Ok(Value::Time(us))
+                    let shown = crate::eval::value_to_text(&args[0]);
+                    Ok(Value::Time(crate::mysql_time_fns::computed(us, Some(&shown))))
                 }
                 "maketime" => {
                     if args.len() != 3 {
@@ -6752,32 +6748,30 @@ fn apply_builtin_arms(
                     if args.iter().any(|v| matches!(v, Value::Null)) {
                         return Ok(Value::Null);
                     }
-                    let int_of = |v: &Value<'_>| -> Option<i64> {
-                        match v {
-                            Value::Int(n) => Some(i64::from(*n)),
-                            Value::BigInt(n) => Some(*n),
-                            Value::SmallInt(n) => Some(i64::from(*n)),
-                            _ => None,
-                        }
+                    // the hour and minute round to whole numbers, the second keeps its fraction
+                    let whole = |v: &Value<'_>| {
+                        crate::mysql_time_fns::micros_of(v).map(|us| (us + us.signum() * 500_000) / 1_000_000)
                     };
                     let (Some(h), Some(m), Some(s)) = (
-                        int_of(&args[0]),
-                        int_of(&args[1]),
-                        int_of(&args[2]),
+                        whole(&args[0]),
+                        whole(&args[1]),
+                        crate::mysql_time_fns::micros_of(&args[2]),
                     ) else {
                         return Err(EvalError::TypeMismatch {
                             detail: "maketime() takes 3 integer args".into(),
                         });
                     };
-                    if !(0..=59).contains(&m) || !(0..=59).contains(&s) {
+                    // the second is checked as written: 59.9999999 rounds into the next minute
+                    let second = crate::eval::value_to_text(&args[2]).parse::<f64>().ok();
+                    if !(0..=59).contains(&m) || !second.map_or((0..60_000_000).contains(&s), |x| (0.0..60.0).contains(&x)) {
                         return Ok(Value::Null);
                     }
                     let sign = if h < 0 { -1 } else { 1 };
                     let us = sign
-                        * (h.abs() * 3_600_000_000
+                        * (h.abs().saturating_mul(3_600_000_000)
                             + m * 60_000_000
-                            + s * 1_000_000);
-                    Ok(Value::Time(crate::mysql_time::computed(us, None)))
+                            + s);
+                    Ok(Value::Time(crate::mysql_time_fns::computed(us, None)))
                 }
                 "addtime" | "subtime" | "timediff" => {
                     if args.len() != 2 {
@@ -6797,7 +6791,8 @@ fn apply_builtin_arms(
                         return Ok(match name {
                             // dt ± time -> datetime
                             "addtime" | "subtime" if db.is_none() => {
-                                let Some(t) = time_arg(&args[1], name)? else {
+                                let t = crate::mysql_time_fns::argument(&args[1], false, name)?;
+                                let Some(t) = t else {
                                     return Ok(Value::Null);
                                 };
                                 let signed = if name == "addtime" { t } else { -t };
@@ -6805,7 +6800,7 @@ fn apply_builtin_arms(
                             }
                             // dt - dt -> time difference
                             "timediff" if db.is_some() => {
-                                Value::Time(crate::mysql_time::computed(a_us - db.unwrap_or(0), None))
+                                Value::Time(crate::mysql_time_fns::computed(a_us - db.unwrap_or(0), None))
                             }
                             // dt paired with the wrong shape on the other side
                             _ => Value::Null,
@@ -6815,10 +6810,9 @@ fn apply_builtin_arms(
                         // time <op> datetime — MariaDB answers NULL.
                         return Ok(Value::Null);
                     }
-                    let (Some(a), Some(b)) = (
-                        time_arg(&args[0], name)?,
-                        time_arg(&args[1], name)?,
-                    ) else {
+                    // text and numbers read as MySQL reads a TIME, a NULL and a warning for what is none
+                    let arg = |i: usize| crate::mysql_time_fns::argument(&args[i], i == 0, name);
+                    let (Some(a), Some(b)) = (arg(0)?, arg(1)?) else {
                         return Ok(Value::Null);
                     };
                     let result = match name {
@@ -6827,9 +6821,9 @@ fn apply_builtin_arms(
                         _ => unreachable!(),
                     };
                     Ok(if name == "timediff" {
-                        Value::Time(crate::mysql_time::computed(result, None))
+                        Value::Time(crate::mysql_time_fns::computed(result, None))
                     } else {
-                        Value::text(format_time_us(crate::mysql_time::summed(result, name, args)))
+                        Value::text(format_time_us(crate::mysql_time_fns::summed(result, name, args)))
                     })
                 }
                 _ => unreachable!(),

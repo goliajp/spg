@@ -11,13 +11,13 @@ use spg_storage::{ColumnSchema, DataType, Value};
 
 use crate::EngineError;
 
-const SECOND: i64 = 1_000_000;
+pub(crate) const SECOND: i64 = 1_000_000;
 const HOUR: i64 = 3600 * SECOND;
-const LIMIT: i64 = 838 * HOUR + 59 * 60 * SECOND + 59 * SECOND;
+pub(crate) const LIMIT: i64 = 838 * HOUR + 59 * 60 * SECOND + 59 * SECOND;
 
 /// What a written value reads as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Read {
+pub(crate) enum Read {
     Exact(i64),
     /// a time followed by characters that are not part of it
     Trailing(i64),
@@ -41,7 +41,7 @@ fn signed(neg: bool, us: i64, beyond: bool) -> Read {
 }
 
 /// A fraction's digits as microseconds, the seventh rounding half up.
-fn micros(frac: &str) -> i64 {
+pub(crate) fn micros(frac: &str) -> i64 {
     let mut digits: String = frac.chars().take(7).collect();
     while digits.len() < 7 {
         digits.push('0');
@@ -154,7 +154,7 @@ fn read_number(v: &Value<'_>) -> Option<(Read, String)> {
     Some((read, shown))
 }
 
-fn read(v: &Value<'_>) -> Option<(Read, String)> {
+pub(crate) fn read(v: &Value<'_>) -> Option<(Read, String)> {
     match v {
         Value::Text(s) => Some((read_text(s), String::from(&**s))),
         _ => read_number(v),
@@ -238,44 +238,6 @@ pub(crate) fn for_column(
         message,
     });
     Ok(Value::Time(us))
-}
-
-/// A TIME a function computed, held to the range. Past it MySQL warns 1292,
-/// naming the input (`SEC_TO_TIME(4000000)`) or else the computed time
-/// (`MAKETIME(900, 0, 0)`, `TIMEDIFF`).
-pub(crate) fn computed(us: i64, input: Option<&str>) -> i64 {
-    if us.abs() <= LIMIT {
-        return us;
-    }
-    let shown = input.map_or_else(|| crate::eval::format_time(us), String::from);
-    crate::mysql_truncation::note_warning(
-        1292,
-        &alloc::format!("Truncated incorrect time value: '{shown}'"),
-    );
-    us.clamp(-LIMIT, LIMIT)
-}
-
-/// ADDTIME / SUBTIME past the range, which MySQL's warning 6527 names by
-/// the call, its arguments written as literals.
-pub(crate) fn summed(us: i64, name: &str, args: &[Value<'_>]) -> i64 {
-    if us.abs() <= LIMIT {
-        return us;
-    }
-    let written: Vec<String> = args
-        .iter()
-        .map(|a| match a {
-            Value::Text(_) | Value::Time(_) | Value::Date(_) | Value::Timestamp(_) => {
-                alloc::format!("'{}'", crate::eval::value_to_text(a))
-            }
-            a => crate::eval::value_to_text(a),
-        })
-        .collect();
-    let call = alloc::format!("{name}({})", written.join(","));
-    crate::mysql_truncation::note_warning(
-        6527,
-        &alloc::format!("TIME value is out of range in '{call}'"),
-    );
-    us.clamp(-LIMIT, LIMIT)
 }
 
 #[cfg(test)]
