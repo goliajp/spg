@@ -3486,9 +3486,8 @@ fn apply_builtin_arms(
             Value::Null => Ok(Value::Null),
             _ => Ok(Value::Bool(false)),
         },
-        // v7.39 (round 517) — the `*_is_visible` family psql's `\d` queries
-        // call. PG answers NULL for an oid that names nothing, true when the
-        // object is on the search path.
+        // v7.39 (round 517) — the `*_is_visible` family psql's `\d` queries call. PG answers NULL
+        // for an oid that names nothing, true when the object is on the search path.
         //
         // SPG has no `pg_opfamily` or statistics objects at all — so NO oid
         // names one, and NULL is not a stand-in there, it is PG's answer.
@@ -3504,10 +3503,9 @@ fn apply_builtin_arms(
                 ctx.engine?.collation_is_visible(oid)
             })
             .map_or(Value::Null, Value::Bool)),
-        // v7.39 (round 517) — `to_regtypemod('varchar(32)')` is 36. PG packs
-        // the modifier into an int32: a length becomes `len + 4`, and a
-        // numeric's precision/scale become `(p << 16) | s`, then `+ 4`.
-        // Measured: varchar(32) → 36, numeric(10,2) → 655366, a bare type →
+        // v7.39 (round 517) — `to_regtypemod('varchar(32)')` is 36. PG packs the modifier into an
+        // int32: a length becomes `len + 4`, and a numeric's precision/scale become `(p << 16) |
+        // s`, then `+ 4`. Measured: varchar(32) → 36, numeric(10,2) → 655366, a bare type →
         // -1, an unknown type → NULL.
         ids::to_regtypemod if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
@@ -3570,10 +3568,9 @@ fn apply_builtin_arms(
                 ),
             }
         }
-        // v7.39 (round 516) — is every code point in the string ASSIGNED in
-        // Unicode? Rust's `char` cannot hold a surrogate or a value past
-        // U+10FFFF, so what is left to reject is the noncharacter and
-        // unassigned-plane space PG checks.
+        // v7.39 (round 516) — is every code point in the string ASSIGNED in Unicode? Rust's `char`
+        // cannot hold a surrogate or a value past U+10FFFF, so what is left to reject is the
+        // noncharacter and unassigned-plane space PG checks.
         ids::unicode_assigned if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             v => {
@@ -3597,10 +3594,9 @@ fn apply_builtin_arms(
                 (a, b) => Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) }),
             }
         }
-        // v7.39 (read01 geo_ops.c) — slope of two points: PG's point_sl
-        // returns Infinity for a vertical pair (or coincident points, via
-        // the epsilon-equal x test) and 0 for a horizontal pair; the
-        // comparisons use PG's geometric EPSILON (1e-6).
+        // v7.39 (read01 geo_ops.c) — slope of two points: PG's point_sl returns Infinity for a
+        // vertical pair (or coincident points, via the epsilon-equal x test) and 0 for a horizontal
+        // pair; the comparisons use PG's geometric EPSILON (1e-6).
         ids::slope
             if args.len() == 2
                 && matches!(&args[0], Value::Point(_))
@@ -3648,9 +3644,8 @@ fn apply_builtin_arms(
                 b = a % b;
                 a = t;
             }
-            // v7.39 (read01 int.c) — gcd(INT_MIN, 0) overflows the result
-            // width (|INT_MIN| has no positive counterpart), PG's
-            // "integer out of range" / "bigint out of range".
+            // v7.39 (read01 int.c) — gcd(INT_MIN, 0) overflows the result width (|INT_MIN| has no
+            // positive counterpart), PG's "integer out of range" / "bigint out of range".
             let widest = matches!(&args[0], Value::BigInt(_)) || matches!(&args[1], Value::BigInt(_));
             if widest {
                 if a > i64::MAX as u64 {
@@ -3765,9 +3760,8 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.38 (read01 sweep) — PG 16 to_bin() / to_oct(): the binary /
-        // octal string of an int4 / int8 (two's-complement width, matching
-        // to_hex's `as u32` / `as u64`).
+        // v7.38 (read01 sweep) — PG 16 to_bin() / to_oct(): the binary / octal string of an int4 /
+        // int8 (two's-complement width, matching to_hex's `as u32` / `as u64`).
         ids::to_bin | ids::to_oct => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -3790,14 +3784,12 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — pgcrypto gen_random_bytes(n)
-        // returns n cryptographically-random bytes. SPG uses the
-        // internal prng_next_u64() splitter (same underlying
-        // pool used by random() and gen_random_uuid()) which is
-        // seeded from wall-clock on Engine construction and is
-        // fine for auth-token style usage. Real system-entropy
-        // hardening queues with the crypto epic.
-        // "random_bytes" is MySQL's spelling of gen_random_bytes.
+        // v7.37.17 (17.6 siblings) — pgcrypto gen_random_bytes(n) returns n
+        // cryptographically-random bytes. SPG uses the internal prng_next_u64() splitter (same
+        // underlying pool used by random() and gen_random_uuid()) which is seeded from wall-clock
+        // on Engine construction and is fine for auth-token style usage. Real system-entropy
+        // hardening queues with the crypto epic. "random_bytes" is MySQL's spelling of
+        // gen_random_bytes.
         ids::gen_random_bytes | ids::random_bytes => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -3856,14 +3848,12 @@ fn apply_builtin_arms(
             }
             Ok(Value::Bytes(buf.into()))
         }
-        // pgcrypto gen_salt(algo [, iter]) returns a random salt
-        // for the crypt() function. SPG doesn't yet ship crypt()
-        // (bcrypt/blowfish support queues with the crypto epic);
-        // return a stub-shape 22-char text so ORMs that call it don't error at parse time.
-        // gen_salt(type[, iter]) — random salt for crypt(). The
-        // 'md5' scheme is real (matching the real md5crypt in
-        // crypt() below); bf/des/xdes error honestly — their
-        // ciphers (blowfish/DES) queue with the pgcrypto epic.
+        // pgcrypto gen_salt(algo [, iter]) returns a random salt for the crypt() function. SPG
+        // doesn't yet ship crypt() (bcrypt/blowfish support queues with the crypto epic); return a
+        // stub-shape 22-char text so ORMs that call it don't error at parse time. gen_salt(type[,
+        // iter]) — random salt for crypt(). The 'md5' scheme is real (matching the real md5crypt in
+        // crypt() below); bf/des/xdes error honestly — their ciphers (blowfish/DES) queue with the
+        // pgcrypto epic.
         ids::gen_salt => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("gen_salt"), types: arg_type_list(args) });
@@ -3914,10 +3904,9 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // crypt(password, salt) — pgcrypto password hashing. The
-        // '$1$' md5crypt scheme (FreeBSD algorithm) is real via
-        // the md-5 crate; verifying is crypt(pw, stored) == stored,
-        // exactly like PG. bcrypt/DES salts error honestly.
+        // crypt(password, salt) — pgcrypto password hashing. The '$1$' md5crypt scheme (FreeBSD
+        // algorithm) is real via the md-5 crate; verifying is crypt(pw, stored) == stored, exactly
+        // like PG. bcrypt/DES salts error honestly.
         ids::crypt => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("crypt"), types: arg_type_list(args) });
@@ -6752,7 +6741,9 @@ fn apply_builtin_arms(
                             });
                         }
                     };
-                    Ok(Value::text(format_time_us(secs * 1_000_000)))
+                    let shown = alloc::format!("{secs}");
+                    let us = crate::mysql_time::computed(secs.saturating_mul(1_000_000), Some(&shown));
+                    Ok(Value::text(format_time_us(us)))
                 }
                 "maketime" => {
                     if args.len() != 3 {
@@ -6786,7 +6777,7 @@ fn apply_builtin_arms(
                         * (h.abs() * 3_600_000_000
                             + m * 60_000_000
                             + s * 1_000_000);
-                    Ok(Value::text(format_time_us(us)))
+                    Ok(Value::text(format_time_us(crate::mysql_time::computed(us, None))))
                 }
                 "addtime" | "subtime" | "timediff" => {
                     if args.len() != 2 {
@@ -6814,7 +6805,8 @@ fn apply_builtin_arms(
                             }
                             // dt - dt -> time difference
                             "timediff" if db.is_some() => {
-                                Value::text(format_time_us(a_us - db.unwrap_or(0)))
+                                let us = crate::mysql_time::computed(a_us - db.unwrap_or(0), None);
+                                Value::text(format_time_us(us))
                             }
                             // dt paired with the wrong shape on the other side
                             _ => Value::Null,
@@ -6834,6 +6826,11 @@ fn apply_builtin_arms(
                         "addtime" => a + b,
                         "subtime" | "timediff" => a - b,
                         _ => unreachable!(),
+                    };
+                    let result = if name == "timediff" {
+                        crate::mysql_time::computed(result, None)
+                    } else {
+                        crate::mysql_time::summed(result, name, args)
                     };
                     Ok(Value::text(format_time_us(result)))
                 }
@@ -17439,9 +17436,12 @@ fn apply_builtin_arms(
             // `typename(expr)` is PG's shorthand for `expr::typename` when no
             // function of the name took the one argument (`int4('5')`)
             if args.len() == 1 && crate::conversions::type_name_to_data_type(name).is_some() {
-                return crate::eval::cast::cast_value(
+                // MySQL's TIME(x) keeps x's fraction, where CAST(x AS TIME) drops it
+                let time = ctx.mysql_dialect && name.eq_ignore_ascii_case("time");
+                return crate::eval::cast::cast_value_in(
                     args[0].clone().into_owned(),
-                    spg_sql::ast::CastTarget::Named(name.to_string()),
+                    spg_sql::ast::CastTarget::Named(if time { "time(6)" } else { name }.to_string()),
+                    time,
                 );
             }
             // A user-defined function, then a built-in operator's function.

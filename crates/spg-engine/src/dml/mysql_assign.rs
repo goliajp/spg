@@ -21,6 +21,7 @@ pub(super) fn assign(
     warnings: &mut Vec<crate::MysqlWarning>,
 ) -> Result<Value<'static>, EngineError> {
     let v = crate::conversions::mysql_bytes_for_column(v, col.ty, true);
+    let v = crate::mysql_time::for_column(v, col, row, (true, non_strict), warnings)?;
     let mode = super::FitMode {
         mysql: true,
         non_strict,

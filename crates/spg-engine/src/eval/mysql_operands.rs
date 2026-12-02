@@ -19,6 +19,14 @@ pub(super) fn mysql_operand_reading_pair(
     if !mysql_coerces(op) {
         return (l, r);
     }
+    // and compares one with a number as a number (`DATE '2020-01-02' = 20200102`)
+    let interval = |v: &Value<'_>| matches!(v, Value::Interval { .. });
+    let num = |v: &Value<'_>| v.data_type().is_some_and(is_numeric_type);
+    let (l, r) = if mysql_arith(op) && !interval(&l) && !interval(&r) || num(&l) || num(&r) {
+        (temporal_number(l), temporal_number(r))
+    } else {
+        (l, r)
+    };
     match (&l, &r) {
         (Value::Text(t), Value::Interval { .. }) => (text_as_temporal(t).unwrap_or(l.clone()), r),
         (Value::Interval { .. }, Value::Text(t)) => {
@@ -62,6 +70,40 @@ pub(super) fn mysql_operand_reading_pair(
             (mysql_number_of(a), mysql_number_of(b))
         }
         _ => (l, r),
+    }
+}
+
+/// MySQL computes with a date, datetime or time as the number its digits
+/// spell: `DATE '2020-01-02' + 0` is 20200102, `TIME '-1:00:00.25' + 0` is
+/// -10000.25, `TIME '10:00:00' - TIME '01:00:00'` is 90000.
+fn temporal_number(v: Value<'static>) -> Value<'static> {
+    let shown = match &v {
+        Value::Date(d) => super::format_date(*d),
+        Value::Timestamp(us) => super::format_timestamp(*us),
+        Value::Time(us) => super::format_time(*us),
+        _ => return v,
+    };
+    let (neg, body) = shown
+        .strip_prefix('-')
+        .map_or((false, &*shown), |b| (true, b));
+    let (whole, frac) = body.split_once('.').unwrap_or((body, ""));
+    let digits: alloc::string::String = whole
+        .chars()
+        .filter(|c| *c != '-' && *c != ' ' && *c != ':')
+        .collect();
+    let (Ok(w), Ok(f)) = (
+        digits.parse::<i128>(),
+        alloc::format!("0{frac}").parse::<i128>(),
+    ) else {
+        return v;
+    };
+    let scale = u32::try_from(frac.len()).unwrap_or(0);
+    let scaled = w * 10i128.pow(scale) + f;
+    let scaled = if neg { -scaled } else { scaled };
+    if scale == 0 {
+        i64::try_from(scaled).map_or_else(|_| Value::numeric(scaled, 0), Value::BigInt)
+    } else {
+        Value::numeric(scaled, u16::try_from(scale).unwrap_or(0))
     }
 }
 

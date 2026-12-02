@@ -241,6 +241,7 @@ mod mysql_labels;
 mod mysql_names;
 mod mysql_not_null;
 mod mysql_origins;
+mod mysql_time;
 mod mysql_truncation;
 mod mysql_tx_modes;
 mod mysql_union;
@@ -1739,10 +1740,9 @@ impl ActivityRow {
 /// call; engine doesn't cache the slice.
 pub type ActivityProvider = fn() -> Vec<ActivityRow>;
 
-/// v7.39 (round 318, V41) — how loud a diagnostic the statement raised is.
-/// PG distinguishes them on the wire (`S`/`V` fields of NoticeResponse) and
-/// clients act on it: psql prints `WARNING:` in a different colour, and
-/// several drivers surface warnings to the application while dropping
+/// v7.39 (round 318, V41) — how loud a diagnostic the statement raised is. PG distinguishes them on
+/// the wire (`S`/`V` fields of NoticeResponse) and clients act on it: psql prints `WARNING:` in a
+/// different colour, and several drivers surface warnings to the application while dropping
 /// notices. Emitting everything as NOTICE loses that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

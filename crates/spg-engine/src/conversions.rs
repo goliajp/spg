@@ -2582,7 +2582,7 @@ pub(crate) fn truncate_to_column_fsp(v: Value<'static>, schema: &ColumnSchema) -
     }
     // a PG column's declared precision rounds, as `::time(n)` does
     if let Some(p) = schema.time_precision {
-        return crate::eval::cast::round_temporal_to_precision(v, p, false);
+        return crate::eval::cast::round_temporal_to_precision(v, p);
     }
     let Some(fsp) = schema.mysql_fsp else {
         return v;

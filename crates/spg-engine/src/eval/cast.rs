@@ -302,6 +302,11 @@ pub fn cast_value_ref_in(
         }
         _ => v,
     };
+    let v = match crate::mysql_time::cast(&v, target, mysql) {
+        Some(Value::Null) => return Ok(Value::Null),
+        Some(t) => t,
+        None => v,
+    };
     let v = match &v {
         Value::Text(s) if mysql => super::mysql_number_cast(s, target)?.unwrap_or(v),
         _ => v,
@@ -399,7 +404,7 @@ pub fn cast_value_ref_in(
         CastTarget::Timestamp => {
             let out = mysql_null_on_bad_temporal(cast_to_timestamp(v), mysql)?;
             Ok(if mysql && !matches!(out, Value::Null) {
-                round_temporal_to_precision(out, 0, true)
+                round_temporal_to_precision(out, 0)
             } else {
                 out
             })
@@ -1165,7 +1170,7 @@ fn finish_named_cast(
             return Ok(Value::Null);
         };
         return Ok(match temporal_prec {
-            Some(prec) => round_temporal_to_precision(ok, prec, mysql),
+            Some(prec) => round_temporal_to_precision(ok, prec),
             None => ok,
         });
     }
@@ -1193,7 +1198,7 @@ fn finish_named_cast(
             },
         })?;
     Ok(match temporal_prec {
-        Some(prec) => round_temporal_to_precision(coerced, prec, mysql),
+        Some(prec) => round_temporal_to_precision(coerced, prec),
         None => coerced,
     })
 }
@@ -1574,31 +1579,19 @@ pub(crate) fn temporal_typmod(name: &str) -> Option<u8> {
 }
 
 /// Round a TIME / TIMESTAMP value's microsecond field to `prec` fractional-
-/// second digits (`prec` 0..=6), half-away-from-zero as PG's AdjustTimestamp.
-/// v7.39 (round 423) — `truncate` selects MySQL's reduction mode. PG's
-/// AdjustTimestamp ROUNDS half-away-from-zero (`::timestamp(1)` of `.256` is
-/// `.3`); MariaDB TRUNCATES toward zero (`.2`, measured). Same function, one
-/// flag, because everything else about the reduction is identical.
-pub(crate) fn round_temporal_to_precision(
-    v: Value<'static>,
-    prec: u8,
-    truncate: bool,
-) -> Value<'static> {
+/// second digits (`prec` 0..=6), half away from zero, as PG's AdjustTimestamp
+/// and MySQL 9.7 both do (`CAST('10:00:00.5' AS TIME)` is 10:00:01).
+pub(crate) fn round_temporal_to_precision(v: Value<'static>, prec: u8) -> Value<'static> {
     if prec >= 6 {
         return v;
     }
     let scale = 10i64.pow(u32::from(6 - prec));
     let reduce = |micros: i64| -> i64 {
-        if truncate {
-            // Toward zero, so a negative time-of-day loses the same digits.
-            (micros / scale) * scale
+        let half = scale / 2;
+        if micros >= 0 {
+            ((micros + half) / scale) * scale
         } else {
-            let half = scale / 2;
-            if micros >= 0 {
-                ((micros + half) / scale) * scale
-            } else {
-                -(((-micros + half) / scale) * scale)
-            }
+            -(((-micros + half) / scale) * scale)
         }
     };
     match v {

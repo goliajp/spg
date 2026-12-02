@@ -1968,13 +1968,11 @@ impl Engine {
             .source_alias
             .clone()
             .unwrap_or_else(|| stmt.source.clone());
-        // v7.36 (cold-tier coverage) — MERGE mutates target rows in
-        // place by hot row index. Cold-tier target rows can't be
-        // mutated by this path (cold-row mutation is a v7.37 item),
-        // so MATCHED clauses would silently skip them — losing the
-        // INSERT-or-update semantic. PG and MariaDB never half-apply
-        // a MERGE; surface the gap explicitly.
-        // v7.39 (round 456) — O(1) predicate first; see the DELETE path.
+        // v7.36 (cold-tier coverage) — MERGE mutates target rows in place by hot row index.
+        // Cold-tier target rows can't be mutated by this path (cold-row mutation is a v7.37 item),
+        // so MATCHED clauses would silently skip them — losing the INSERT-or-update semantic. PG
+        // and MariaDB never half-apply a MERGE; surface the gap explicitly. v7.39 (round 456) —
+        // O(1) predicate first; see the DELETE path.
         if let Some(t) = self.active_catalog().get(&stmt.target)
             && t.has_cold_rows_fast()
             && t.count_cold_locators() > 0
@@ -1992,15 +1990,13 @@ impl Engine {
                     name: stmt.target.clone(),
                 })
             })?;
-            // v7.37.15 Phase B — MERGE target snapshot consults
-            // visibility so an in-flight delete on the target table
-            // is not merged against. Phase B's `current_snapshot()`
-            // returns unbounded (every row visible) — behaviour matches pre-v7.37.15 exactly.
-            // v7.39 (round 146) — keep each visible row's TRUE storage
-            // position. The apply phase feeds update_row / delete_rows
-            // storage positions; using the snapshot ordinal instead
-            // mutated the wrong rows once dead versions (any prior MVCC
-            // update/delete) preceded a target row.
+            // v7.37.15 Phase B — MERGE target snapshot consults visibility so an in-flight delete
+            // on the target table is not merged against. Phase B's `current_snapshot()` returns
+            // unbounded (every row visible) — behaviour matches pre-v7.37.15 exactly. v7.39 (round
+            // 146) — keep each visible row's TRUE storage position. The apply phase feeds
+            // update_row / delete_rows storage positions; using the snapshot ordinal instead
+            // mutated the wrong rows once dead versions (any prior MVCC update/delete) preceded a
+            // target row.
             let snap = self.current_snapshot();
             let cols = t.schema().columns.clone();
             let filter_ctx = self.ev_ctx(&cols, Some(&target_alias));
@@ -6422,6 +6418,8 @@ fn parse_insert_rows(
                     catalog,
                 )?;
                 let raw = crate::conversions::mysql_bytes_for_column(raw, col.ty, mysql);
+                let bend = (mysql, non_strict || ignore);
+                let raw = crate::mysql_time::for_column(raw, col, row_no, bend, warnings_out)?;
                 // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
                 // that would raise. A strict session refuses an OMITTED NOT
                 // NULL column as `doesn't have a default value` (1364, not
@@ -6554,6 +6552,8 @@ fn parse_insert_rows(
                 }
                 let raw = crate::conversions::normalize_composite_for_column(raw, col, catalog)?;
                 let raw = crate::conversions::mysql_bytes_for_column(raw, col.ty, mysql);
+                let bend = (mysql, non_strict || ignore);
+                let raw = crate::mysql_time::for_column(raw, col, row_no, bend, warnings_out)?;
                 // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
                 // that would raise, as the named path below does; a position
                 // names every column, so an explicit NULL stays one

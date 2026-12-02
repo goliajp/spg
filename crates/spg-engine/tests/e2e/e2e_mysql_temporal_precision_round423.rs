@@ -1,13 +1,10 @@
 //! read01 round 423 (MySQL differential) — fractional-second precision on a
 //! temporal CAST.
 //!
-//! Two divergences, both measured on MariaDB 11:
-//!   * A BARE temporal type has fractional precision ZERO, so
-//!     `CAST(x AS DATETIME)` / `AS TIME` DROP the fraction. SPG kept it —
-//!     a value divergence, not just a rendering one.
-//!   * Reducing precision TRUNCATES toward zero in MySQL
-//!     (`CAST('…00.256' AS DATETIME(1))` is `.2`), where PG's
-//!     AdjustTimestamp ROUNDS half-away (`.3`). SPG rounded in both.
+//! A BARE temporal type has fractional precision ZERO, so `CAST(x AS
+//! DATETIME)` / `AS TIME` drop the fraction, rounding it as MySQL 9.7 does
+//! (`CAST('…00.256' AS DATETIME(1))` is `.3`, `CAST('10:00:00.756' AS
+//! TIME)` is 10:00:01); MariaDB 11 truncates instead.
 //!
 //! A PostgreSQL session keeps both PG behaviours: `::timestamp` preserves
 //! every microsecond and `::timestamp(1)` rounds.
@@ -52,7 +49,7 @@ fn bare_temporal_cast_has_precision_zero() {
     );
     assert_eq!(
         one(&mut e, "SELECT CAST('10:00:00.756' AS TIME)"),
-        "10:00:00"
+        "10:00:01"
     );
     // The explicit `(0)` spelling agrees.
     assert_eq!(
@@ -64,36 +61,36 @@ fn bare_temporal_cast_has_precision_zero() {
     );
 }
 
-/// Reducing precision truncates toward zero, it does not round.
+/// Reducing precision rounds half away from zero, as MySQL 9.7 does.
 #[test]
-fn precision_reduction_truncates() {
+fn precision_reduction_rounds() {
     let mut e = mysql();
-    // .256 -> .2 (a rounding implementation would give .3).
+    // .256 -> .3
     assert_eq!(
         one(
             &mut e,
             "SELECT CAST('2020-01-01 00:00:00.256' AS DATETIME(1))"
         ),
-        "2020-01-01 00:00:00.2"
+        "2020-01-01 00:00:00.3"
     );
     assert_eq!(
         one(
             &mut e,
             "SELECT CAST('2020-01-01 00:00:00.256' AS DATETIME(2))"
         ),
-        "2020-01-01 00:00:00.25"
+        "2020-01-01 00:00:00.26"
     );
-    // .999 -> .9, not 1.0.
+    // .999 -> 1.0
     assert_eq!(
         one(
             &mut e,
             "SELECT CAST('2020-01-01 00:00:00.999' AS DATETIME(1))"
         ),
-        "2020-01-01 00:00:00.9"
+        "2020-01-01 00:00:01"
     );
     assert_eq!(
         one(&mut e, "SELECT CAST('10:00:00.756' AS TIME(1))"),
-        "10:00:00.7"
+        "10:00:00.8"
     );
 }
 

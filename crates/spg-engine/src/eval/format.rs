@@ -1,13 +1,10 @@
-//! Canonical PG text representation of typed values + date/time literal
-//! parsing, split out of `eval.rs` (cut 31). The value→text formatters
-//! (`format_date` / `format_timestamp` / `format_timestamptz` /
-//! `format_time` / `format_timetz` / `format_money` / `format_interval`
-//! / `format_numeric` and the array formatters) plus the inverse
-//! `parse_date_literal` / `parse_timestamp_literal` text→value parsers
-//! with their TZ-suffix helpers. `civil_from_days` stays in `eval.rs`
-//! (shared with the date SQL functions there); the calendar-arithmetic
-//! helpers (`add_months_to_civil` / `days_in_month`) stay alongside
-//! `shift_date_by_months` in `eval.rs`.
+//! Canonical PG text representation of typed values + date/time literal parsing, split out of
+//! `eval.rs` (cut 31). The value→text formatters (`format_date` / `format_timestamp` /
+//! `format_timestamptz` / `format_time` / `format_timetz` / `format_money` / `format_interval` /
+//! `format_numeric` and the array formatters) plus the inverse `parse_date_literal` /
+//! `parse_timestamp_literal` text→value parsers with their TZ-suffix helpers. `civil_from_days`
+//! stays in `eval.rs` (shared with the date SQL functions there); the calendar-arithmetic helpers
+//! (`add_months_to_civil` / `days_in_month`) stay alongside `shift_date_by_months` in `eval.rs`.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -916,17 +913,19 @@ pub fn format_timetz(us: i64, offset_secs: i32) -> String {
 /// the fractional component are stripped — `12:00:00.500000`
 /// renders as `12:00:00.5` to match PG's text output.
 pub fn format_time(us: i64) -> String {
-    let total_secs = us.div_euclid(1_000_000);
-    let frac = us.rem_euclid(1_000_000);
+    // negative and past 24 hours only as MySQL's TIME, a duration
+    let sign = if us < 0 { "-" } else { "" };
+    let us = us.unsigned_abs();
+    let (total_secs, frac) = (us / 1_000_000, us % 1_000_000);
     let hh = total_secs / 3600;
     let mm = (total_secs / 60) % 60;
     let ss = total_secs % 60;
     if frac == 0 {
-        format!("{hh:02}:{mm:02}:{ss:02}")
+        format!("{sign}{hh:02}:{mm:02}:{ss:02}")
     } else {
         let raw = format!("{frac:06}");
         let trimmed = raw.trim_end_matches('0');
-        format!("{hh:02}:{mm:02}:{ss:02}.{trimmed}")
+        format!("{sign}{hh:02}:{mm:02}:{ss:02}.{trimmed}")
     }
 }
 

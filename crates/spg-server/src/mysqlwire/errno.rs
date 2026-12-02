@@ -10,6 +10,7 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Data too long for column", 1406, "22001"),
     ("Incorrect integer value:", 1366, "HY000"),
     ("Data truncated for column", 1265, "01000"),
+    ("Incorrect time value:", 1292, "22007"),
     ("Unknown character set: ", 1115, "42000"),
     // RENAME INDEX of a key the table lacks, where DROP INDEX answers 1091
     ("Key '", 1176, "42000"),

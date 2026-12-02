@@ -1,11 +1,9 @@
-//! Value-utility free functions split out of `eval.rs` (cut 36): pure
-//! functions over `Value`(s) that support the evaluator and aggregates —
-//! `value_cmp_for_min_max` (MIN/MAX ordering), `value_to_f64` (numeric
-//! coercion), `values_equal_for_nullif` (NULLIF equality),
-//! `gen_random_uuid_bytes` (UUID v4), and the central `value_to_text`
-//! renderer. These reach the canonical formatters (re-exported from
-//! `eval::format` / `eval::textsearch`), `crate::conversions`, the PRNG
-//! (`eval::math`), and `civil_from_days` through `use super::*`.
+//! Value-utility free functions split out of `eval.rs` (cut 36): pure functions over `Value`(s)
+//! that support the evaluator and aggregates — `value_cmp_for_min_max` (MIN/MAX ordering),
+//! `value_to_f64` (numeric coercion), `values_equal_for_nullif` (NULLIF equality),
+//! `gen_random_uuid_bytes` (UUID v4), and the central `value_to_text` renderer. These reach the
+//! canonical formatters (re-exported from `eval::format` / `eval::textsearch`),
+//! `crate::conversions`, the PRNG (`eval::math`), and `civil_from_days` through `use super::*`.
 
 pub(super) use super::rebuilt_arrays::array_rebuild;
 use super::*;
@@ -234,10 +232,12 @@ pub fn value_to_text_with_fsp(v: &Value, fsp: Option<u8>) -> String {
             crate::eval::format_timestamp(us.div_euclid(1_000_000) * 1_000_000),
             us.rem_euclid(1_000_000),
         ),
-        Value::Time(us) => (
-            crate::eval::format_time(us.div_euclid(1_000_000) * 1_000_000),
-            us.rem_euclid(1_000_000),
-        ),
+        // a negative MySQL TIME is a duration: its fraction counts away from zero
+        Value::Time(us) => {
+            let whole = crate::eval::format_time((us / 1_000_000 * 1_000_000).abs());
+            let sign = if *us < 0 { "-" } else { "" };
+            (format!("{sign}{whole}"), (us % 1_000_000).abs())
+        }
         other => return value_to_text(other),
     };
     if fsp == 0 {

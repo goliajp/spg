@@ -1771,7 +1771,7 @@ pub(crate) fn expr_mysql_fsp(e: &Expr, columns: &[ColumnSchema]) -> Option<u8> {
                     *best = Some(best.map_or(f, |b: u8| b.max(f)));
                 }
             }
-            Expr::Binary { lhs, rhs, .. } => {
+            Expr::Binary { lhs, rhs, op } if mysql_arith(*op) => {
                 walk(lhs, columns, best);
                 walk(rhs, columns, best);
             }
