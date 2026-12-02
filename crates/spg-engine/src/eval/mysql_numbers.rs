@@ -67,7 +67,15 @@ pub(crate) fn mysql_leading_number(s: &str) -> f64 {
 /// [`mysql_leading_number`], and whether anything but spaces followed it.
 fn mysql_number_prefix(s: &str) -> (f64, bool) {
     let (text, truncated) = leading_number_text(s);
-    (text.parse::<f64>().unwrap_or(0.0), truncated)
+    let (n, beyond) = double_of(text);
+    (n, truncated || beyond)
+}
+
+/// A leading number as a DOUBLE: one past its range is its largest, which is
+/// truncation too (`'-1e400'` is -1.7976931348623157e308).
+fn double_of(text: &str) -> (f64, bool) {
+    let n = text.parse::<f64>().unwrap_or(0.0);
+    (n.clamp(f64::MIN, f64::MAX), n.is_infinite())
 }
 
 /// A string MySQL casts to DOUBLE (`decimal` false) or DECIMAL: its leading
@@ -84,10 +92,11 @@ pub(crate) fn mysql_cast_text(s: &str, decimal: bool) -> Value<'static> {
         }
         return Value::text(if text.is_empty() { "0" } else { text });
     }
-    if truncated {
+    let (n, beyond) = double_of(text);
+    if truncated || beyond {
         crate::mysql_truncation::note(s);
     }
-    Value::Float(text.parse::<f64>().unwrap_or(0.0))
+    Value::Float(n)
 }
 
 /// A string MySQL casts to SIGNED or UNSIGNED: its leading integer, with no

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::common;
 use crate::e2e_mysqlwire_query::{
-    auth_open_mode_with_db, err_of, exec_ok, query_rows, query_scalar,
+    auth_open_mode_with_db, err_of, exec_ok, query_rows, query_scalar, spawn,
 };
 use crate::e2e_table_locks_920::unique_dir;
 
@@ -156,4 +156,36 @@ fn a_number_is_text_to_like_and_a_date_to_an_interval() {
     ] {
         assert_eq!(text(&mut my, sql), want, "{sql}");
     }
+}
+
+// A number past DOUBLE's range is its largest, and truncation; SPG read
+// `'1e400'` as Infinity without a warning and stored it.
+#[test]
+fn a_string_past_doubles_range_is_its_largest() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "tr");
+    exec_ok(&mut s, "create table t (s varchar(10), d double)");
+    exec_ok(&mut s, "insert into t values ('1e400', 1), ('-1e400', 2)");
+    let (max, min) = ("1.7976931348623157e308", "-1.7976931348623157e308");
+    for (sql, want) in [
+        ("select s + 0 from t where d = 1", max),
+        ("select s * 1 from t where d = 2", min),
+        ("select cast(s as double) from t where d = 2", min),
+        ("select sum(s) from t where d = 1", max),
+        ("select mod('1e400', 7)", "5"),
+    ] {
+        assert_eq!(query_scalar(&mut s, sql), want, "{sql}");
+        let bad = if want == min { "-1e400" } else { "1e400" };
+        let warned = query_rows(&mut s, "show warnings");
+        assert_eq!(
+            warned[0][2].as_deref(),
+            Some(format!("Truncated incorrect DOUBLE value: '{bad}'").as_str()),
+            "{sql}"
+        );
+    }
+    let refused = err_of(&mut s, "update t set d = s + 0 where d = 2");
+    assert_eq!(
+        (refused.0, refused.2.as_str()),
+        (1292, "Truncated incorrect DOUBLE value: '-1e400'")
+    );
 }
