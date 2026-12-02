@@ -16,6 +16,7 @@ use crate::EngineError;
 use crate::eval::mysql_operands::{mysql_bytes_as_number, temporal_number};
 use crate::eval::{SessionCoercion, is_numeric_type, value_to_text as shown};
 
+mod lengths;
 mod members;
 mod numbers;
 mod temporal;
@@ -98,7 +99,7 @@ pub(crate) fn for_column(
             crate::mysql_time::for_column(v, col, w.row, bend, w.warnings)
         }
         t if is_numeric_type(t) => numbers::number(v, col, w),
-        _ => Ok(v),
+        _ => lengths::held(v, col, w),
     }
 }
 
@@ -217,7 +218,7 @@ pub(crate) fn read(
     from_string(v, from.and_then(|c| c.mysql_members()).as_ref(), col)
 }
 
-fn from_string(
+pub(crate) fn from_string(
     v: Value<'static>,
     from: Option<&MysqlMembers>,
     col: &ColumnSchema,

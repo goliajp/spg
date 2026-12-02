@@ -100,20 +100,14 @@ fn a_postgresql_session_keeps_pgs_view_of_the_same_columns() {
 }
 
 #[test]
-fn a_pg_spelling_in_a_collate_clause_is_not_echoed_as_a_mysql_collation() {
-    // SPG accepts PG's names too. `C` is not a collation MySQL has ever
-    // had, so the MySQL view reports the session default — a true
-    // statement about how the column compares — rather than echoing it.
+fn a_pg_collation_is_unknown_to_mysql() {
     let mut e = Engine::new();
     e.execute("SET sql_mode=''").unwrap();
-    e.execute(r#"CREATE TABLE cp (s VARCHAR(5) COLLATE "C")"#)
-        .unwrap();
-    let got = rows(
-        &mut e,
-        "SELECT character_set_name, collation_name FROM information_schema.columns \
-         WHERE table_name = 'cp'",
+    let refused = e.execute("CREATE TABLE cp (s VARCHAR(5) COLLATE `C`)");
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "unsupported: Unknown collation: 'C'"
     );
-    assert_eq!(got[0], ["utf8mb4", "utf8mb4_0900_ai_ci"]);
 }
 
 #[test]

@@ -1,0 +1,79 @@
+> create table g1 (x int, y int as (rand()))
+! 3763 Expression of generated column 'y' contains a disallowed function: rand.
+> create table g2 (x int, y datetime as (now()))
+! 3763 Expression of generated column 'y' contains a disallowed function: now.
+> create table g3 (x int, y varchar(40) as (uuid()))
+! 3763 Expression of generated column 'y' contains a disallowed function: uuid.
+> create table g4 (x int, y int as (connection_id()))
+! 3763 Expression of generated column 'y' contains a disallowed function: connection_id.
+> create table g5 (x int, y varchar(9) as (user()))
+! 3763 Expression of generated column 'y' contains a disallowed function: user.
+> create table g6 (x int, y int as ((select 1)))
+! 3102 Expression of generated column 'y' contains a disallowed function.
+> create table g7 (x int, y int as (@a))
+! 3772 Default value expression of column 'y' cannot refer user or system variables.
+> create table g8 (x int, y int as (@@sql_mode))
+! 3772 Default value expression of column 'y' cannot refer user or system variables.
+> create table g9 (x int, y int as (last_insert_id()))
+! 3763 Expression of generated column 'y' contains a disallowed function: last_insert_id.
+> create table g10 (x int, y int as (sleep(1)))
+! 3763 Expression of generated column 'y' contains a disallowed function: sleep.
+> create table g11 (x int, y date as (curdate()))
+! 3763 Expression of generated column 'y' contains a disallowed function: curdate.
+> create table g12 (x int, y int as (unix_timestamp()))
+! 3763 Expression of generated column 'y' contains a disallowed function: unix_timestamp.
+> create table g14 (x int, y varchar(9) as (database()))
+! 3763 Expression of generated column 'y' contains a disallowed function: database.
+> create table g15 (x int, y int as (row_count()))
+! 3763 Expression of generated column 'y' contains a disallowed function: row_count.
+> create table g18 (x int, y int as (y+1))
+! 3107 Generated column can refer only to generated columns defined prior to it.
+> create table g19 (x int auto_increment primary key, y int as (x+1))
+! 3109 Generated column 'y' cannot refer to auto-increment column.
+> create table g20 (x int, z int as (y+1), y int as (x+1))
+! 3107 Generated column can refer only to generated columns defined prior to it.
+> create table g21 (d datetime, z varchar(30) as (date_format(d,'%Y')), c varchar(30) as (cast(d as char)), u int as (unix_timestamp(d)))
+! 3763 Expression of generated column 'u' contains a disallowed function: unix_timestamp.
+> create table g22 (d timestamp, z int as (unix_timestamp(d)), c varchar(30) as (cast(d as char)) stored)
+! 3763 Expression of generated column 'z' contains a disallowed function: unix_timestamp.
+> create table g23 (x int, y varchar(9) as (version()))
+! 3763 Expression of generated column 'y' contains a disallowed function: version().
+> create table g24 (x int, y int as (get_lock('a',1)))
+! 3763 Expression of generated column 'y' contains a disallowed function: get_lock.
+> create table g25 (x int, y varchar(30) as (concat(x,'q')), w varchar(9) as (concat_ws(',',x,'b')), v text as (json_object('a',x)))
+> insert into g25 (x) values (1),(null)
+> select * from g25
+1 | 1q | 1,b | {"a": 1}
+NULL | NULL | b | {"a": null}
+> create table c1 (x int, check (x < rand()))
+! 3814 An expression of a check constraint 'c1_chk_1' contains disallowed function: rand.
+> create table c2 (x datetime, check (x < now()))
+! 3814 An expression of a check constraint 'c2_chk_1' contains disallowed function: now.
+> create table c3 (x int, check (x < @a))
+! 3816 An expression of a check constraint 'c3_chk_1' cannot refer to a user or system variable.
+> create table c4 (x int, check (x in (select 1)))
+! 3815 An expression of a check constraint 'c4_chk_1' contains disallowed function.
+> create table d1 (x int default (rand()))
+> create table t (a date, id int)
+> insert into t values ('2021-01-02 03:04:05',1)
+! Note 1292 Incorrect date value: '2021-01-02 03:04:05' for column 'a' at row 1
+> insert into t values ('2021-01-02 00:00:00',1)
+> insert into t values ('2021-01-02 00:00:00.5',1)
+! Note 1292 Incorrect date value: '2021-01-02 00:00:00.5' for column 'a' at row 1
+> insert into t values (timestamp'2021-01-02 03:04:05',1)
+! Note 1292 Incorrect date value: '2021-01-02 03:04:05' for column 'a' at row 1
+> insert into t values (20210102030405,1)
+! Note 1292 Incorrect date value: '20210102030405' for column 'a' at row 1
+> insert into t values ('2021-01-02T03:04:05',1)
+! Note 1292 Incorrect date value: '2021-01-02T03:04:05' for column 'a' at row 1
+> insert into t values ('20210102030405',1)
+! Note 1292 Incorrect date value: '20210102030405' for column 'a' at row 1
+> insert into t select timestamp'2021-01-02 03:04:05', 2
+! Note 1292 Incorrect date value: '2021-01-02 03:04:05' for column 'a' at row 1
+> ~ update t set a=timestamp'2021-01-02 03:04:05' where id=2
+> set sql_mode=''
+> insert into t values ('2021-01-02 03:04:05',1),('2021-01-02 03:04:05',1)
+! Note 1265 Data truncated for column 'a' at row 1
+! Note 1265 Data truncated for column 'a' at row 2
+> insert into t values ('2021-01-02 03:04:05.25',1)
+! Note 1265 Data truncated for column 'a' at row 1

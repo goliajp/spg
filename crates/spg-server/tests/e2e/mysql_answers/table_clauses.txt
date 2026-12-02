@@ -1,0 +1,117 @@
+> create table t (a varchar(9), b varchar(9) collate utf8mb4_general_ci) default charset=utf8mb4 collate=utf8mb4_bin
+> insert into t values ('a','a'),('A','A'),('b ','b ')
+> select a from t where a = 'A' order by a
+A
+> select a from t order by a
+A
+a
+b 
+> select a from t where a = 'b'
+b 
+> create table t2 (a varchar(9)) collate utf8mb4_general_ci
+> insert into t2 values ('b ')
+> select a from t2 where a = 'b'
+b 
+> create table t3 (a varchar(9)) charset latin1
+> show create table t3
+t3 | CREATE TABLE `t3` (\n  `a` varchar(9) DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=latin1
+> select column_name, character_set_name, collation_name from information_schema.columns where table_schema=database() order by table_name, ordinal_position
+a | utf8mb4 | utf8mb4_bin
+b | utf8mb4 | utf8mb4_general_ci
+a | utf8mb4 | utf8mb4_general_ci
+a | latin1 | latin1_swedish_ci
+> select table_name, table_collation from information_schema.tables where table_schema=database() order by 1
+t | utf8mb4_bin
+t2 | utf8mb4_general_ci
+t3 | latin1_swedish_ci
+> create table t4 (a varchar(9)) character set = utf8mb4, comment = 'it''s'
+> select table_comment from information_schema.tables where table_schema=database() and table_name='t4'
+it's
+> ~ create table t5 (a varchar(9) character set utf8mb4 collate utf8mb4_0900_as_cs, b varchar(9) binary, c char(3) ascii, d char(3) unicode, e text collate utf8mb4_bin, f varchar(5) character set utf8mb4)
+> show create table t5
+t5 | CREATE TABLE `t5` (\n  `a` varchar(9) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs DEFAULT NULL,\n  `b` varchar(9) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `c` char(3) CHARACTER SET latin1 COLLATE latin1_swedish_ci DEFAULT NULL,\n  `d` char(3) CHARACTER SET ucs2 COLLATE ucs2_general_ci DEFAULT NULL,\n  `e` text CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,\n  `f` varchar(5) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table t6 (a varchar(9)) collate nosuch
+! 1273 Unknown collation: 'nosuch'
+> create table t7 (a varchar(9)) charset nosuch
+! 1115 Unknown character set: 'nosuch'
+> create table t8 (a varchar(9)) charset latin1 collate utf8mb4_bin
+! 1253 COLLATION 'utf8mb4_bin' is not valid for CHARACTER SET 'latin1'
+> create table t (a date, v varchar(0), c char(0), vb varbinary(0))
+! 1050 Table 't' already exists
+> select 'A'
+A
+> select 'B'
+B
+> ~ drop table if exists nosucht
+> select 'C'
+C
+> insert into t (a) values ('2021-01-02 03:04:05')
+! 1406 Data too long for column 'a' at row 1
+> select 'C2'
+C2
+> update t set a='2021-01-02 03:04:06'
+! 1406 Data too long for column 'a' at row 1
+> show create table t
+t | CREATE TABLE `t` (\n  `a` varchar(9) COLLATE utf8mb4_bin DEFAULT NULL,\n  `b` varchar(9) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+> insert into t (v) values ('')
+! 1054 Unknown column 'v' in 'field list'
+> insert into t (v) values ('a')
+! 1054 Unknown column 'v' in 'field list'
+> select database()
+answers
+> create table f2 (a int null primary key)
+! 1171 All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead
+> create table f3 (a int auto_increment)
+! 1075 Incorrect table definition; there can be only one auto column and it must be defined as a key
+> create table f4 (a int auto_increment key, check (a>1))
+! 3818 Check constraint 'f4_chk_1' cannot refer to an auto-increment column.
+> create table p (id int primary key, s varchar(9) unique, u int unsigned unique)
+> create table f5 (x bigint, foreign key (x) references p (id))
+! 3780 Referencing column 'x' and referenced column 'id' in foreign key constraint 'f5_ibfk_1' are incompatible.
+> create table f6 (x int, foreign key (x) references p (u))
+! 3780 Referencing column 'x' and referenced column 'u' in foreign key constraint 'f6_ibfk_1' are incompatible.
+> create table f7 (x varchar(3), foreign key (x) references p (s))
+> create table f8 (x varchar(3) charset latin1, foreign key (x) references p (s))
+! 3780 Referencing column 'x' and referenced column 's' in foreign key constraint 'f8_ibfk_1' are incompatible.
+> create table f9 (x char(3), foreign key (x) references p (s))
+> create table g0 (x int, foreign key (x) references p (s))
+! 3780 Referencing column 'x' and referenced column 's' in foreign key constraint 'g0_ibfk_1' are incompatible.
+> create table g1 (x varchar(3) collate utf8mb4_bin, foreign key (x) references p (s))
+! 3780 Referencing column 'x' and referenced column 's' in foreign key constraint 'g1_ibfk_1' are incompatible.
+> create table g2 (a int, a int)
+! 1060 Duplicate column name 'a'
+> alter table t add a int
+! 1060 Duplicate column name 'a'
+> alter table t rename column a to v
+> alter table t drop nosuch
+! 1091 Can't DROP 'nosuch'; check that column/key exists
+> alter table t alter nosuch set default 3
+! 1054 Unknown column 'nosuch' in 't'
+> alter table t alter a drop default
+! 1054 Unknown column 'a' in 't'
+> insert into t (v) values ('')
+> show create table t
+t | CREATE TABLE `t` (\n  `v` varchar(9) COLLATE utf8mb4_bin DEFAULT NULL,\n  `b` varchar(9) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+> insert into t (v,a) values ('',default)
+! 1054 Unknown column 'a' in 'field list'
+> create table g3 (a int not null)
+> alter table g3 alter a set default 'x'
+! 1067 Invalid default value for 'a'
+> alter table g3 alter a set default null
+! 1067 Invalid default value for 'a'
+> alter table g3 alter a set default (now())
+> show create table g3
+g3 | CREATE TABLE `g3` (\n  `a` int NOT NULL DEFAULT (now())\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table g5 (a datetime)
+> alter table g5 alter a set default (now())
+> create table g6 (a int, b int as (a+1))
+> alter table g6 alter b set default 3
+! 1221 Incorrect usage of DEFAULT and generated column
+> alter table g6 modify a int as (3)
+! 3106 'Changing the STORED status' is not supported for generated columns.
+> alter table g6 drop a
+! 3108 Column 'a' has a generated column dependency.
+> alter table g6 rename column a to z
+! 3108 Column 'a' has a generated column dependency.
+> alter table g6 change a z int
+! 3108 Column 'a' has a generated column dependency.

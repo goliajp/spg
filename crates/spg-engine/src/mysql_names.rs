@@ -4,13 +4,14 @@
 //! longer, and a column a query names that long is only unknown.
 
 use spg_sql::ast::{SelectStatement, Statement, TableRef};
+use spg_sql::mysql_show::MysqlShown;
 
 use crate::EngineError;
 
 /// The most characters MySQL keeps of a name.
 const MAX: usize = 64;
 
-fn check(name: &str) -> Result<(), EngineError> {
+pub(crate) fn check(name: &str) -> Result<(), EngineError> {
     let parts = [
         spg_sql::namespace::schema_of(name),
         spg_sql::namespace::bare_of(name),
@@ -62,6 +63,12 @@ pub(crate) fn refuse_long_names(stmt: &Statement) -> Result<(), EngineError> {
         Statement::Insert(i) => check(&i.table),
         Statement::Update(u) => check(&u.table),
         Statement::Delete(d) => check(&d.table),
+        Statement::DropDatabase { name, .. } => check(name),
+        Statement::MysqlDatabase(d) => d.name.iter().try_for_each(|n| check(n)),
+        Statement::MysqlShow(s) => match &s.what {
+            MysqlShown::CreateDatabase { name, .. } => check(name),
+            _ => Ok(()),
+        },
         Statement::DropTable { names, .. } => names.iter().try_for_each(|n| check(n)),
         _ => Ok(()),
     }

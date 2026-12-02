@@ -113,6 +113,7 @@ impl Parser {
         let interval_fields = self.interval_fields.take();
         let elem_len = self.elem_len.take();
         let mysql_binary = self.mysql_binary.take();
+        let mysql = core::mem::take(&mut self.mysql_column);
         let col = ColumnDef {
             name,
             ty,
@@ -146,6 +147,7 @@ impl Parser {
             mysql_binary,
             mysql_declared_timestamp,
             mysql_float_md,
+            mysql,
             storage: None,
             compression: None,
         };
@@ -181,7 +183,7 @@ impl Parser {
             if self.parse_constraint_collate(col)? {
                 continue;
             }
-            if self.parse_storage_clause(col)? {
+            if self.mysql_column_clause(col)? || self.parse_storage_clause(col)? {
                 continue;
             }
             if matches!(self.peek(), Token::As) {
@@ -204,6 +206,7 @@ impl Parser {
                     return Err(self.err("DEFAULT specified twice".into()));
                 }
                 self.advance();
+                col.mysql.expr_default = self.mysql_dialect && matches!(self.peek(), Token::LParen);
                 col.default = Some(self.parse_expr(0)?);
                 continue;
             }
@@ -236,6 +239,7 @@ impl Parser {
             }
             // a bare `NULL` marks the column nullable (mysqldump writes it)
             if matches!(self.peek(), Token::Null) {
+                col.mysql.says_null = self.mysql_dialect;
                 if *seen && !col.nullable {
                     // v7.39 (round 761, F31 tranche 2 #31) — PG's sentence, PG18-measured (the
                     // table name is the caller's; the column half is exact).
@@ -247,19 +251,6 @@ impl Parser {
                 self.advance();
                 col.nullable = true;
                 *seen = true;
-                continue;
-            }
-            // `AUTO_INCREMENT` or its abbreviated form `AUTOINCREMENT`
-            // arrives as a bare Ident. Match either, case-insensitive.
-            if let Token::Ident(s) = self.peek()
-                && (s.eq_ignore_ascii_case("auto_increment")
-                    || s.eq_ignore_ascii_case("autoincrement"))
-            {
-                if col.auto_increment {
-                    return Err(self.err("AUTO_INCREMENT specified twice".into()));
-                }
-                self.advance();
-                col.auto_increment = true;
                 continue;
             }
             // v7.9.13 — inline `PRIMARY KEY` column constraint (mailrs F1). Implies `NOT NULL`. The
@@ -284,6 +275,14 @@ impl Parser {
             }
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("primary")) {
                 self.parse_inline_primary_key(col, seen, &mut pending_name)?;
+                continue;
+            }
+            // MySQL's KEY by itself is PRIMARY KEY
+            if self.mysql_dialect
+                && matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("key"))
+            {
+                self.advance();
+                self.inline_primary_key(col, seen, &mut pending_name)?;
                 continue;
             }
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("unique")) {

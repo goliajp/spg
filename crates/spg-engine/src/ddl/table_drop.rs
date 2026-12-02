@@ -7,6 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::mysql_drop::Dropped;
 use super::shown_relation;
 use crate::{Engine, EngineError, QueryResult};
 
@@ -37,11 +38,17 @@ impl Engine {
     pub(crate) fn exec_drop_table(
         &mut self,
         names: Vec<String>,
+        temporary: bool,
         if_exists: bool,
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
         // every name is looked up before anything is refused or dropped
         let mut named: Vec<String> = Vec::new();
+        let names = match temporary {
+            _ if !self.sess().speaks_mysql => names,
+            true => self.mysql_dropped(&names, Dropped::Temporary, if_exists)?,
+            false => self.mysql_dropped(&names, Dropped::Table, if_exists)?,
+        };
         for name in &names {
             match self
                 .active_catalog()

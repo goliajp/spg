@@ -21,8 +21,15 @@ impl Engine {
         let home = self.active_catalog().home_database() == Some(name);
         let current = self.session_param("spg.database").unwrap_or("spg") == name;
         if !(created || home || current) {
-            if if_exists {
+            if self.sess().speaks_mysql {
+                let message = format!("Can't drop database '{name}'; database doesn't exist");
+                if !if_exists {
+                    return Err(EngineError::Unsupported(message));
+                }
+            } else if if_exists {
                 self.notice(format!("database \"{name}\" does not exist, skipping"));
+            }
+            if if_exists {
                 return Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: false,

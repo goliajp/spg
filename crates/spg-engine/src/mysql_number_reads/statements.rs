@@ -71,6 +71,7 @@ pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog) {
         Statement::Explain(x) => rewrite(&mut x.inner, cat),
         Statement::CreateMaterializedView(m) if m.as_plain_table => none.select(&mut m.body),
         Statement::Insert(i) => {
+            crate::mysql_invisible::name_columns(i, cat);
             let target = of(&i.table, i.table_qualified);
             for row in &mut i.rows {
                 for (n, e) in row.iter_mut().enumerate() {

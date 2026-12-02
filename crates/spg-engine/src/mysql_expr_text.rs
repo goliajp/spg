@@ -6,11 +6,19 @@
 //! comparison, and REGEXP as `regexp_like(…)`.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::fmt::Write;
 
 use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
 use spg_storage::ColumnSchema;
+
+mod casts;
+mod checks;
+mod truth;
+
+pub(crate) use casts::blob_constant;
+pub(crate) use checks::{check_clauses, check_constraints_view, escaped};
+
+use truth::{not, truth};
 
 /// `e` as MySQL writes it.
 pub(crate) fn render(e: &Expr, cols: &[ColumnSchema]) -> String {
@@ -45,6 +53,7 @@ fn literal(out: &mut String, l: &Literal) {
         Literal::String(s) => string(out, s),
         Literal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Literal::Null => out.push_str("NULL"),
+        Literal::Interval { text, .. } => casts::interval(out, text),
         other => {
             let _ = write!(out, "{}", Expr::Literal(other.clone()));
         }
@@ -72,19 +81,9 @@ fn op_text(op: BinOp) -> Option<&'static str> {
         BinOp::BitOr => "|",
         BinOp::BitAnd => "&",
         BinOp::BitXor => "^",
-        _ => return None,
-    })
-}
-
-/// The comparison `NOT (a op b)` is, as MySQL rewrites it.
-fn negated(op: BinOp) -> Option<BinOp> {
-    Some(match op {
-        BinOp::Eq => BinOp::NotEq,
-        BinOp::NotEq => BinOp::Eq,
-        BinOp::Lt => BinOp::GtEq,
-        BinOp::GtEq => BinOp::Lt,
-        BinOp::Gt => BinOp::LtEq,
-        BinOp::LtEq => BinOp::Gt,
+        // `<<` and `>>` are kept under PostgreSQL's names for them
+        BinOp::InetContainedBy => "<<",
+        BinOp::InetContains => ">>",
         _ => return None,
     })
 }
@@ -103,20 +102,6 @@ fn regexp(out: &mut String, subject: &Expr, pattern: &Expr, cols: &[ColumnSchema
     out.push(')');
 }
 
-fn not(out: &mut String, inner: &Expr, cols: &[ColumnSchema]) {
-    match inner {
-        Expr::Binary { lhs, op, rhs } if negated(*op).is_some() => {
-            let flipped = negated(*op).and_then(op_text).unwrap_or("<>");
-            binary(out, lhs, flipped, rhs, cols);
-        }
-        other => {
-            out.push_str("(not(");
-            write_expr(out, other, cols);
-            out.push_str("))");
-        }
-    }
-}
-
 fn write_expr(out: &mut String, e: &Expr, cols: &[ColumnSchema]) {
     match e {
         Expr::Literal(l) => literal(out, l),
@@ -128,6 +113,30 @@ fn write_expr(out: &mut String, e: &Expr, cols: &[ColumnSchema]) {
                 "`{}`",
                 declared.map_or(c.name.as_str(), |d| d.name.as_str())
             );
+        }
+        Expr::Binary {
+            lhs,
+            op: op @ (BinOp::And | BinOp::Or | BinOp::LogicalXor),
+            rhs,
+        } => {
+            out.push('(');
+            truth(out, lhs, cols);
+            let _ = write!(out, " {} ", op_text(*op).unwrap_or_default());
+            truth(out, rhs, cols);
+            out.push(')');
+        }
+        Expr::Binary {
+            lhs,
+            op: op @ (BinOp::JsonGet | BinOp::JsonGetText),
+            rhs,
+        } => {
+            let text = *op == BinOp::JsonGetText;
+            out.push_str(if text { "json_unquote(" } else { "" });
+            out.push_str("json_extract(");
+            write_expr(out, lhs, cols);
+            out.push(',');
+            write_expr(out, rhs, cols);
+            out.push_str(if text { "))" } else { ")" });
         }
         Expr::Binary { lhs, op, rhs } => match op_text(*op) {
             Some(t) => binary(out, lhs, t, rhs, cols),
@@ -145,6 +154,19 @@ fn write_expr(out: &mut String, e: &Expr, cols: &[ColumnSchema]) {
         } => {
             out.push_str("-(");
             write_expr(out, expr, cols);
+            out.push(')');
+        }
+        Expr::Unary {
+            op: UnOp::BitNot,
+            expr,
+        } => {
+            out.push_str("~(");
+            write_expr(out, expr, cols);
+            out.push(')');
+        }
+        Expr::Extract { field, source } => {
+            let _ = write!(out, "extract({field} from ");
+            write_expr(out, source, cols);
             out.push(')');
         }
         Expr::IsNull { expr, negated } => {
@@ -196,8 +218,9 @@ fn write_expr(out: &mut String, e: &Expr, cols: &[ColumnSchema]) {
         {
             regexp(out, &args[0], &args[1], cols);
         }
+        Expr::FunctionCall { name, args, .. } if casts::special(out, name, args, cols) => {}
         Expr::FunctionCall { name, args, .. } => {
-            let _ = write!(out, "{}(", name.to_ascii_lowercase());
+            let _ = write!(out, "{}(", casts::function(name));
             list(out, args, cols);
             out.push(')');
         }
@@ -207,7 +230,7 @@ fn write_expr(out: &mut String, e: &Expr, cols: &[ColumnSchema]) {
             negated,
         } => {
             out.push('(');
-            write_expr(out, expr, cols);
+            truth(out, expr, cols);
             out.push_str(if *negated { " is not " } else { " is " });
             out.push_str(match value {
                 Some(true) => "true)",
@@ -215,13 +238,13 @@ fn write_expr(out: &mut String, e: &Expr, cols: &[ColumnSchema]) {
                 None => "unknown)",
             });
         }
-        Expr::Cast {
-            expr,
-            target: spg_sql::ast::CastTarget::Text,
-        } => {
-            out.push_str("cast(");
-            write_expr(out, expr, cols);
-            out.push_str(" as char charset utf8mb4)");
+        Expr::Cast { expr, target } => casts::cast(out, expr, target, cols),
+        Expr::Collate {
+            expr, collation, ..
+        } if collation == "binary" && matches!(**expr, Expr::Literal(Literal::String(_))) => {
+            let mut text = String::new();
+            write_expr(&mut text, expr, cols);
+            let _ = write!(out, "_binary{}", text.trim_start_matches("_utf8mb4"));
         }
         Expr::Collate {
             expr, collation, ..
@@ -262,60 +285,4 @@ fn write_like(out: &mut String, like: &Expr, cols: &[ColumnSchema]) {
     if let Expr::Like { expr, pattern, .. } = like {
         binary(out, expr, "like", pattern, cols);
     }
-}
-
-/// The CHECK clauses of a table, by name, as MySQL lists them.
-pub(crate) fn check_clauses(
-    t: &spg_storage::Table,
-    shown: &str,
-) -> Result<Vec<(String, String)>, crate::EngineError> {
-    let names = crate::system_catalog::pg_check_connames(t, shown, &t.schema().checks);
-    let mut out = Vec::with_capacity(names.len());
-    for (n, c) in names.into_iter().zip(&t.schema().checks) {
-        let e = spg_sql::parser::parse_expression(&c.expr).map_err(crate::EngineError::Parse)?;
-        out.push((n, render(&e, &t.schema().columns)));
-    }
-    out.sort();
-    Ok(out)
-}
-
-/// MySQL's `information_schema.check_constraints`: one row per CHECK of
-/// every table, with its clause as MySQL writes it.
-pub(crate) fn check_constraints_view(
-    cat: &spg_storage::Catalog,
-    db: &str,
-) -> Result<
-    (
-        Vec<spg_storage::ColumnSchema>,
-        Vec<spg_storage::Row<'static>>,
-    ),
-    crate::EngineError,
-> {
-    use spg_storage::{ColumnSchema, DataType, Row, Value};
-    let schema = [
-        "constraint_catalog",
-        "constraint_schema",
-        "constraint_name",
-        "check_clause",
-    ]
-    .into_iter()
-    .map(|n| ColumnSchema::new(n, DataType::Text, false))
-    .collect();
-    let mut rows = Vec::new();
-    for key in cat.visible_relation_keys() {
-        let (Some(t), Some(shown)) = (cat.get_by_key(&key), cat.listed_name(&key)) else {
-            continue;
-        };
-        for (name, clause) in check_clauses(t, shown)? {
-            // this view escapes the clause's quotes and backslashes, as MySQL 9.7 lists it
-            let escaped = clause.replace('\\', "\\\\").replace('\'', "\\'");
-            rows.push(Row::new(alloc::vec![
-                Value::text("def"),
-                Value::text(String::from(db)),
-                Value::text(name),
-                Value::text(escaped),
-            ]));
-        }
-    }
-    Ok((schema, rows))
 }

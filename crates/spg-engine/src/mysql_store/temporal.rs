@@ -154,6 +154,30 @@ fn padded(digits: &str) -> String {
     alloc::format!("{zeros}{digits}")
 }
 
+/// The note for the time of day a DATE column leaves of `shown`.
+fn time_cut(us: i64, shown: &str, col: &ColumnSchema, w: &mut Write<'_>) {
+    if us.rem_euclid(DAY) == 0 {
+        return;
+    }
+    let (name, row) = (&col.name, w.row);
+    let (code, message) = if w.bend {
+        (
+            1265,
+            alloc::format!("Data truncated for column '{name}' at row {row}"),
+        )
+    } else {
+        (
+            1292,
+            alloc::format!("Incorrect date value: '{shown}' for column '{name}' at row {row}"),
+        )
+    };
+    w.warnings.push(crate::MysqlWarning {
+        level: "Note",
+        code,
+        message,
+    });
+}
+
 /// A number's digits or a string, read as a date. A string no date is read
 /// from stays one when it would be bent.
 pub(super) fn date(
@@ -172,6 +196,13 @@ pub(super) fn date(
             Value::Text(s) => s.into_owned(),
             _ => return Ok(v),
         },
+        Value::Timestamp(us) if col.ty == DataType::Date => {
+            let (stored, us) = (on_day(*us, col), *us);
+            if let Value::Text(shown) = text(v) {
+                time_cut(us, &shown, col, w);
+            }
+            return Ok(stored);
+        }
         _ => return Ok(v),
     };
     let only_date = col.ty == DataType::Date;
@@ -196,7 +227,12 @@ pub(super) fn date(
         return Ok(v);
     };
     let stored = match read {
-        Value::Timestamp(us) => on_day(us, col),
+        Value::Timestamp(us) => {
+            if only_date && !cut {
+                time_cut(us, &shown, col, w);
+            }
+            on_day(us, col)
+        }
         Value::Date(d) => on_day(i64::from(d) * DAY, col),
         _ => return Ok(v),
     };

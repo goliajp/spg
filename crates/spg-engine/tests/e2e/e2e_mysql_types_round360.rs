@@ -90,9 +90,9 @@ fn the_columns_round_trip() {
     assert_eq!(one(&mut p, "SELECT length(v) FROM d"), Value::Int(2));
 }
 
-/// The sized spellings are the same type as the unsized ones.
+/// The sized spellings hold the same values and keep their names.
 #[test]
-fn the_sizes_collapse_onto_one_type() {
+fn the_sizes_keep_their_names() {
     let mut e = mysql();
     e.execute("CREATE TABLE s (a TEXT, b LONGTEXT, c BYTEA, d BLOB)")
         .unwrap();
@@ -105,7 +105,8 @@ fn the_sizes_collapse_onto_one_type() {
             ),
         )
     };
-    assert_eq!(types(&mut e, "a"), types(&mut e, "b"), "TEXT vs LONGTEXT");
+    assert_eq!(types(&mut e, "a"), Value::text("text"));
+    assert_eq!(types(&mut e, "b"), Value::text("longtext"));
     assert_eq!(types(&mut e, "c"), types(&mut e, "d"), "BYTEA vs BLOB");
 }
 

@@ -1,0 +1,75 @@
+> create table v (a int, b int invisible, c int default 3 invisible, d int)
+> create table w (a int, b int invisible, e int)
+> insert into v (a,b,c,d) values (1,2,3,4),(5,6,7,8)
+> insert into w (a,b,e) values (1,2,9),(5,0,10)
+> select * from v join w using (a)
+1 | 4 | 9
+5 | 8 | 10
+> select * from v join w using (b)
+2 | 1 | 4 | 1 | 9
+> select * from v natural join w
+1 | 4 | 9
+5 | 8 | 10
+> select * from v left join w using (a) order by 1
+1 | 4 | 9
+5 | 8 | 10
+> select v.*, w.b from v join w on v.b=w.b
+1 | 4 | 2
+> with c as (select * from v) select * from c
+1 | 4
+5 | 8
+> with c as (table v) select * from c
+1 | 4
+5 | 8
+> select * from v where (a,d) in (select * from w where 0)
+> select * from v union select * from v order by 2
+1 | 4
+5 | 8
+> select * from v group by a, d
+1 | 4
+5 | 8
+> select distinct * from v
+1 | 4
+5 | 8
+> select count(*) from v
+2
+> select *, count(*) over () from v
+1 | 4 | 2
+5 | 8 | 2
+> insert into v select * from v
+> insert into v set a=1
+> insert into v values (default, 2) on duplicate key update a=1
+> replace into v values (7,7)
+> create view vv as select * from v
+> select * from vv limit 1
+1 | 4
+> alter table v alter b set visible
+> select * from vv limit 1
+1 | 4
+> select * from v limit 1
+1 | 2 | 4
+> create table x1 as select * from v
+> show create table x1
+x1 | CREATE TABLE `x1` (\n  `a` int DEFAULT NULL,\n  `b` int DEFAULT NULL,\n  `d` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table x2 as select a, c from v
+> set @a=1
+> update v set c=100 where a=1
+> delete v from v join w using (a)
+> select exists(select * from v)
+1
+> select * from (v join w on v.a=w.a)
+> select * from v, lateral (select * from w where w.a=v.a) l
+> create table iv (id int primary key auto_increment invisible, x int)
+> insert into iv values (5),(6)
+> select * from iv
+5
+6
+> select id, x from iv
+1 | 5
+2 | 6
+> insert into iv select x+1 from iv
+> select id, x from iv
+1 | 5
+2 | 6
+3 | 6
+4 | 7

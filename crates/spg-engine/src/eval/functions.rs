@@ -4360,15 +4360,13 @@ fn apply_builtin_arms(
             }
             Ok(Value::text(hex))
         }
-        // MySQL LOAD_FILE: NULL without the FILE privilege /
-        // secure_file_priv access — the shape unprivileged clients
-        // always see. SPG does not expose host-filesystem reads through SQL.
+        // MySQL LOAD_FILE: NULL without the FILE privilege / secure_file_priv access — the shape
+        // unprivileged clients always see. SPG does not expose host-filesystem reads through SQL.
         ids::load_file => Ok(Value::Null),
-        // v7.37.17 (17.6 siblings) — PG cryptographic hash functions.
-        // sha1 is already in the dep graph (users.rs MySQL auth);
-        // sha2 provides sha224/sha256/sha384/sha512. v7.39 (round
-        // 771 audit) — the sha* builtins return BYTEA exactly as
-        // PG's do (measured `\xca97…|bytea`; the old note described a hex-text shape).
+        // v7.37.17 (17.6 siblings) — PG cryptographic hash functions. sha1 is already in the dep
+        // graph (users.rs MySQL auth); sha2 provides sha224/sha256/sha384/sha512. v7.39 (round 771
+        // audit) — the sha* builtins return BYTEA exactly as PG's do (measured `\xca97…|bytea`; the
+        // old note described a hex-text shape).
         ids::sha1 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("sha1"), types: arg_type_list(args) });
@@ -4484,9 +4482,8 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — SQL:2003 BIT_LENGTH(x) is
-        // OCTET_LENGTH(x) * 8. Uses the same input-type accepting
-        // rules — TEXT (UTF-8 bytes) or BYTEA.
+        // v7.37.17 (17.6 siblings) — SQL:2003 BIT_LENGTH(x) is OCTET_LENGTH(x) * 8. Uses the same
+        // input-type accepting rules — TEXT (UTF-8 bytes) or BYTEA.
         ids::bit_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("bit_length"), types: arg_type_list(args) });
@@ -13576,6 +13573,9 @@ fn apply_builtin_arms(
             if lname == "warning_count" {
                 let n = ctx.engine.map_or(0, crate::Engine::mysql_warning_count);
                 return Ok(Value::BigInt(n as i64));
+            }
+            if let Some(v) = ctx.engine.and_then(|e| e.mysql_database_variable(&lname)) {
+                return Ok(Value::text(String::from(v)));
             }
             let val = match lname.as_str() {
                 // constants come from `mysql_vars::CONSTANT`, which SHOW

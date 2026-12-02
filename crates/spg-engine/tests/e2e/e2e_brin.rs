@@ -104,6 +104,7 @@ fn brin_summaries_get_emitted_at_freeze_when_brin_index_exists() {
         acl: None,
         dropped_columns: Vec::new(),
         mysql_key_order: Vec::new(),
+        mysql_options: Default::default(),
     };
     // Encode 100 rows with sparse keys.
     let pairs: Vec<(u64, Vec<u8>)> = (0..100u64)

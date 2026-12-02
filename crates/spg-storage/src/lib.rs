@@ -48,6 +48,7 @@ pub use range_types::RangeTypeDef;
 pub mod keyed_redo;
 mod merge;
 mod mysql_binary;
+mod mysql_decl;
 mod mysql_key_order;
 pub mod name_context;
 mod nsw;
@@ -1095,11 +1096,10 @@ pub enum Value<'arena> {
     /// 1901..=2155 plus the special zero-year sentinel 0.
     /// Display always 4 digits zero-padded (`0000` for the sentinel; `1985`/`2007` otherwise).
     Year(u16),
-    /// v7.17.0 Phase 3.P0-34 — PG `time with time zone` — i64
-    /// microseconds since 00:00:00 in the LOCAL wall clock PLUS
-    /// an i32 offset-from-UTC in seconds. PG preserves the
-    /// offset on output, so the wall-clock value is NOT shifted
-    /// to UTC at storage time. Offset range: ±50400 seconds (±14 hours).
+    /// v7.17.0 Phase 3.P0-34 — PG `time with time zone` — i64 microseconds since 00:00:00 in the
+    /// LOCAL wall clock PLUS an i32 offset-from-UTC in seconds. PG preserves the offset on output,
+    /// so the wall-clock value is NOT shifted to UTC at storage time. Offset range: ±50400 seconds
+    /// (±14 hours).
     TimeTz {
         us: i64,
         offset_secs: i32,
@@ -1107,9 +1107,8 @@ pub enum Value<'arena> {
     /// v7.17.0 Phase 3.P0-35 — PG `money` — i64 cents
     /// (locale-independent storage; the en_US locale renders on display via `$N,NNN.CC`).
     Money(i64),
-    /// v7.17.0 Phase 3.P0-39 — PG `hstore` value: flat
-    /// `text => text` map with NULL value support. Insertion
-    /// order preserved on input; duplicate keys take last-write- wins at parse time.
+    /// v7.17.0 Phase 3.P0-39 — PG `hstore` value: flat `text => text` map with NULL value support.
+    /// Insertion order preserved on input; duplicate keys take last-write- wins at parse time.
     Hstore(Vec<(String, Option<String>)>),
     /// v7.17.0 Phase 3.P0-40 — 2D INT matrix (row-major).
     IntArray2D(Vec<Vec<Option<i32>>>),
@@ -1119,13 +1118,11 @@ pub enum Value<'arena> {
     TextArray2D(Vec<Vec<Option<String>>>),
     /// v7.39 (read01 round 75) — see `DataType::BoolArray2D`.
     BoolArray2D(Vec<Vec<Option<bool>>>),
-    /// v7.17.0 Phase 3.P0-38 — PG range value. One shape covers
-    /// all six builtin range types; `kind` pins the element type
-    /// (must match the column's `DataType::Range(kind)`).
-    /// `lower` / `upper` are `None` for the unbounded sides;
-    /// `lower_inc` / `upper_inc` mirror the canonical PG
-    /// `[` / `(` / `]` / `)` bracket inclusivity. `empty=true`
-    /// supersedes all other fields (the empty range has no bounds).
+    /// v7.17.0 Phase 3.P0-38 — PG range value. One shape covers all six builtin range types; `kind`
+    /// pins the element type (must match the column's `DataType::Range(kind)`). `lower` / `upper`
+    /// are `None` for the unbounded sides; `lower_inc` / `upper_inc` mirror the canonical PG `[` /
+    /// `(` / `]` / `)` bracket inclusivity. `empty=true` supersedes all other fields (the empty
+    /// range has no bounds).
     Range {
         kind: RangeKind,
         // v7.37.42-arena Phase 1: Range bounds stay owned ('static). Recursive arena lifetimes are
@@ -1136,10 +1133,9 @@ pub enum Value<'arena> {
         upper_inc: bool,
         empty: bool,
     },
-    /// v7.38 (read01, T9) — a composite / record value (a `row(...)`
-    /// constructor or a whole-row reference). Fields are `(name, value)`; the
-    /// names are `f1..fN` for an anonymous `row(...)` or the source column
-    /// names for a table row. Transient — flows through row_to_json / to_json
+    /// v7.38 (read01, T9) — a composite / record value (a `row(...)` constructor or a whole-row
+    /// reference). Fields are `(name, value)`; the names are `f1..fN` for an anonymous `row(...)`
+    /// or the source column names for a table row. Transient — flows through row_to_json / to_json
     /// and the composite text form `(a,b)`; not a storable column type here.
     Composite(alloc::vec::Vec<(alloc::string::String, Value<'static>)>),
     /// An array of anonymous records (`ARRAY[ROW(1, 'x')]`, `record[]`): each
@@ -1152,22 +1148,20 @@ pub enum Value<'arena> {
 /// a Value must outlive a query-scoped arena (catalog defaults, persistent storage, public APIs).
 pub type ValueOwned = Value<'static>;
 
-/// v7.37.5 ε — PG `point` building block. Shared by every other
-/// geometric type (lseg / path / box / polygon / circle all
-/// reduce to compositions of `Point2D`). Packed `{x: f64, y: f64}`,
-/// 16 B, on-disk LE field order matches the PG binary point
-/// format byte-for-byte (so a future binary BIND path lands without rearrangement).
+/// v7.37.5 ε — PG `point` building block. Shared by every other geometric type (lseg / path / box /
+/// polygon / circle all reduce to compositions of `Point2D`). Packed `{x: f64, y: f64}`, 16 B,
+/// on-disk LE field order matches the PG binary point format byte-for-byte (so a future binary BIND
+/// path lands without rearrangement).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point2D {
     pub x: f64,
     pub y: f64,
 }
 
-/// v7.37.5 δ — single-range bounds without the kind tag. Used as
-/// the element type of `Value::Multirange { kind, ranges }` so a
-/// multirange carries one shared `RangeKind` plus N bounds-only
-/// spans (saves 1 byte/elem vs duplicating the kind). The five
-/// other fields mirror `Value::Range` exactly.
+/// v7.37.5 δ — single-range bounds without the kind tag. Used as the element type of
+/// `Value::Multirange { kind, ranges }` so a multirange carries one shared `RangeKind` plus N
+/// bounds-only spans (saves 1 byte/elem vs duplicating the kind). The five other fields mirror
+/// `Value::Range` exactly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangeSpan {
     // v7.37.42-arena Phase 1: stays owned ('static) — same rationale as Range bounds above.
@@ -1178,12 +1172,11 @@ pub struct RangeSpan {
     pub empty: bool,
 }
 
-/// v7.37.5 β-P4 — element type for `Value::IntervalArray`. Mirrors
-/// the `{months, days, micros}` shape of scalar `Value::Interval`,
-/// broken out as a named struct so `IntervalArray`'s element type
-/// is concrete (24 bytes, packed) instead of an enum-boxed Value.
-/// All three dimensions are independent — `IntervalSpan { days: 1,
-/// .. }` is distinct from `IntervalSpan { micros: 86_400_000_000, .. }` per PG byte-equal.
+/// v7.37.5 β-P4 — element type for `Value::IntervalArray`. Mirrors the `{months, days, micros}`
+/// shape of scalar `Value::Interval`, broken out as a named struct so `IntervalArray`'s element
+/// type is concrete (24 bytes, packed) instead of an enum-boxed Value. All three dimensions are
+/// independent — `IntervalSpan { days: 1, .. }` is distinct from `IntervalSpan { micros:
+/// 86_400_000_000, .. }` per PG byte-equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntervalSpan {
     pub months: i32,
@@ -1327,9 +1320,8 @@ impl<'arena> Value<'arena> {
         matches!(self, Self::Null)
     }
 
-    /// v7.37.42-arena Phase 1: lift any `Value<'arena>` (possibly
-    /// borrowing from a bump arena) into a fully-owned `Value<'static>`.
-    /// Used at boundaries that must outlive the per-query arena
+    /// v7.37.42-arena Phase 1: lift any `Value<'arena>` (possibly borrowing from a bump arena) into
+    /// a fully-owned `Value<'static>`. Used at boundaries that must outlive the per-query arena
     /// (catalog write, public QueryResult emit, sqlx materialise).
     ///
     /// For the recursive Range/Multirange variants — bounds are already
@@ -1469,11 +1461,10 @@ impl<'arena> Value<'arena> {
     /// is `Value<'static>` but INSERT-time eval may want it stamped into
     /// the per-statement arena alongside other arena-built scalars.
     ///
-    /// Allocates only into the supplied arena; the input `&self` keeps
-    /// its own storage. For `Copy`-able / nested-owned variants the
-    /// implementation falls back to `clone()` (the nested heap blocks
-    /// stay on the global allocator, which is fine — the boundary
-    /// requirement is just "no aliasing of caller-owned strings").
+    /// Allocates only into the supplied arena; the input `&self` keeps its own storage. For
+    /// `Copy`-able / nested-owned variants the implementation falls back to `clone()` (the nested
+    /// heap blocks stay on the global allocator, which is fine — the boundary requirement is just
+    /// "no aliasing of caller-owned strings").
     pub fn clone_into<'a>(&self, arena: &'a bumpalo::Bump) -> Value<'a> {
         match self {
             Value::Text(s) => Value::Text(Cow::Borrowed(arena.alloc_str(s))),
@@ -1600,10 +1591,9 @@ impl<'arena> Row<'arena> {
         }
     }
 
-    /// v7.37.42-arena Phase 4 — lift this `Row<'arena>` to a fully-owned
-    /// `Row<'static>` for catalog write / WAL serialisation. Equivalent
-    /// to `Row::from_arena(self)` but consumes by value at any lifetime
-    /// (callers can write `row.into_owned()` mirroring `Value::into_owned`).
+    /// v7.37.42-arena Phase 4 — lift this `Row<'arena>` to a fully-owned `Row<'static>` for catalog
+    /// write / WAL serialisation. Equivalent to `Row::from_arena(self)` but consumes by value at
+    /// any lifetime (callers can write `row.into_owned()` mirroring `Value::into_owned`).
     pub fn into_owned(self) -> Row<'static> {
         Row {
             values: self.values.into_iter().map(Value::into_owned).collect(),
@@ -1621,11 +1611,10 @@ impl Row<'static> {
     }
 }
 
-/// Each bool is an independent, separately-persisted column attribute
-/// (`nullable`, `auto_increment`, `is_unsigned`, `identity_always`) that the
-/// catalog appendix reads and writes by name. Packing them into a bitflags
-/// word would buy nothing and would put a decoding step between the on-disk
-/// format and every reader of the schema.
+/// Each bool is an independent, separately-persisted column attribute (`nullable`,
+/// `auto_increment`, `is_unsigned`, `identity_always`) that the catalog appendix reads and writes
+/// by name. Packing them into a bitflags word would buy nothing and would put a decoding step
+/// between the on-disk format and every reader of the schema.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnSchema {
@@ -1644,32 +1633,26 @@ pub struct ColumnSchema {
     /// INSERT default-fill, evaluates against an empty row context, and coerces to the column type.
     /// mailrs G4. Persisted in catalog FILE_VERSION 15+; older catalogs deserialise with None.
     pub runtime_default: Option<String>,
-    /// MySQL-style `AUTO_INCREMENT`. When set, an INSERT that leaves
-    /// this column unbound (or sets it to NULL) gets the next integer
-    /// computed from the column's current max + 1.
-    /// v7.39 (round 676) — the collation NAME as written, when the column
-    /// carried an explicit `COLLATE`.
+    /// MySQL-style `AUTO_INCREMENT`. When set, an INSERT that leaves this column unbound (or sets
+    /// it to NULL) gets the next integer computed from the column's current max + 1. v7.39 (round
+    /// 676) — the collation NAME as written, when the column carried an explicit `COLLATE`.
     ///
-    /// `spg_sql::Collation` cannot carry it: it is a two-variant MySQL enum
-    /// and `from_collation_name` folds `C`, `POSIX`, `en_US` and `default`
-    /// all into `Binary`. Without the name `pg_attribute.attcollation` can
-    /// only ever report the type's default, which is what F36 records as
-    /// "the declaration is taken and ignored".
+    /// `spg_sql::Collation` cannot carry it: it is a two-variant MySQL enum and
+    /// `from_collation_name` folds `C`, `POSIX`, `en_US` and `default` all into `Binary`. Without
+    /// the name `pg_attribute.attcollation` can only ever report the type's default, which is what
+    /// F36 records as "the declaration is taken and ignored".
     ///
-    /// None means the column was written without a `COLLATE` clause and
-    /// takes its type's collation. Persisted through the v88 appendix,
-    /// which costs two bytes for a table that declares none.
+    /// None means the column was written without a `COLLATE` clause and takes its type's collation.
+    /// Persisted through the v88 appendix, which costs two bytes for a table that declares none.
     pub collation_name: Option<String>,
     /// The user collation (`CREATE COLLATION`) `collation_name` performs.
     pub collation_oid: Option<u32>,
     pub auto_increment: bool,
-    /// v7.17.0 Phase 1.4 — when the column is bound to a user-
-    /// defined ENUM type (the parser saw an unknown type ident
-    /// and the engine resolved it against `catalog.enum_types`),
-    /// this carries the enum name so INSERT/UPDATE can validate
-    /// the cell value against the enum's labels. `ty` is
-    /// `DataType::Text` in that case. Persisted in catalog
-    /// FILE_VERSION 29+; older catalogs deserialise with None.
+    /// v7.17.0 Phase 1.4 — when the column is bound to a user- defined ENUM type (the parser saw an
+    /// unknown type ident and the engine resolved it against `catalog.enum_types`), this carries
+    /// the enum name so INSERT/UPDATE can validate the cell value against the enum's labels. `ty`
+    /// is `DataType::Text` in that case. Persisted in catalog FILE_VERSION 29+; older catalogs
+    /// deserialise with None.
     pub user_enum_type: Option<String>,
     /// The domain the column is declared with: `ty` is its base type, and a
     /// write checks the domain's constraints. Older catalogs read `None`.
@@ -1679,10 +1662,9 @@ pub struct ColumnSchema {
     pub user_composite_type: Option<String>,
     /// The range or multirange type a user declared that the column holds.
     pub user_range_type: Option<String>,
-    /// v7.39 (read01 round 59) — column-level privileges (PG
-    /// `pg_attribute.attacl`). `GRANT SELECT (pub) ON t TO dan` lands here and
-    /// does NOT touch the table's `relacl`. Empty = no column grant, which is
-    /// every column until one is made.
+    /// v7.39 (read01 round 59) — column-level privileges (PG `pg_attribute.attacl`). `GRANT SELECT
+    /// (pub) ON t TO dan` lands here and does NOT touch the table's `relacl`. Empty = no column
+    /// grant, which is every column until one is made.
     pub acl: Vec<AclItem>,
     /// MySQL `ON UPDATE CURRENT_TIMESTAMP`: an UPDATE that does not set the
     /// column sets it to this expression (its source text).
@@ -1694,22 +1676,18 @@ pub struct ColumnSchema {
     /// MySQL's `UNSIGNED`: an INSERT or UPDATE of a negative value is
     /// refused. Persisted sparsely (FILE_VERSION 35+).
     pub is_unsigned: bool,
-    /// v7.17.0 Phase 3.P0-36 — MySQL inline `ENUM('a','b','c')`
-    /// value list. Distinct from `user_enum_type` (which points
-    /// to a separately CREATE TYPE'd PG enum); this carries the
-    /// column-local list MySQL DDL declares inline. When `Some`,
-    /// `ty` is `DataType::Text` and INSERT/UPDATE validates the
-    /// cell value against this list. Variant ORDER is preserved
-    /// (MySQL uses it for `ORDER BY col`). Sparse: only ENUM columns land in the catalog appendix.
-    /// Persisted in catalog FILE_VERSION 41+; older catalogs
-    /// deserialise with None — preserves silent-drop behaviour for snapshots written before P0-36.
+    /// v7.17.0 Phase 3.P0-36 — MySQL inline `ENUM('a','b','c')` value list. Distinct from
+    /// `user_enum_type` (which points to a separately CREATE TYPE'd PG enum); this carries the
+    /// column-local list MySQL DDL declares inline. When `Some`, `ty` is `DataType::Text` and
+    /// INSERT/UPDATE validates the cell value against this list. Variant ORDER is preserved (MySQL
+    /// uses it for `ORDER BY col`). Sparse: only ENUM columns land in the catalog appendix.
+    /// Persisted in catalog FILE_VERSION 41+; older catalogs deserialise with None — preserves
+    /// silent-drop behaviour for snapshots written before P0-36.
     pub inline_enum_variants: Option<Vec<String>>,
-    /// v7.17.0 Phase 3.P0-37 — MySQL inline `SET('a','b','c')`
-    /// variant list. Storage is TEXT (canonical comma-joined in
-    /// definition order, de-duplicated). INSERT/UPDATE validates
-    /// every comma-separated token against this list. Sparse:
-    /// only SET columns land in the catalog appendix.
-    /// Persisted in catalog FILE_VERSION 42+; older catalogs deserialise with None.
+    /// v7.17.0 Phase 3.P0-37 — MySQL inline `SET('a','b','c')` variant list. Storage is TEXT
+    /// (canonical comma-joined in definition order, de-duplicated). INSERT/UPDATE validates every
+    /// comma-separated token against this list. Sparse: only SET columns land in the catalog
+    /// appendix. Persisted in catalog FILE_VERSION 42+; older catalogs deserialise with None.
     pub inline_set_variants: Option<Vec<String>>,
     /// v7.37.7(sentori Epic 3 P1)— `GENERATED ALWAYS AS (<expr>)
     /// STORED` computed-column source. When `Some`, INSERT / UPDATE
@@ -1790,6 +1768,8 @@ pub struct ColumnSchema {
     /// 3.14) and refuses a value wider than `m` with errno 1264. Persisted
     /// in the FILE_VERSION 94+ sparse appendix; older catalogs read None.
     pub mysql_float_md: Option<(u8, u8)>,
+    /// What else a MySQL column definition said.
+    pub mysql: Option<alloc::boxed::Box<spg_sql::mysql_column::MysqlColumn>>,
     /// The table declares this column as well as inheriting it (PG's
     /// `attislocal` on an inherited column): a parent's `DROP COLUMN`
     /// leaves it. A column no parent has is the table's own regardless.
@@ -2181,6 +2161,8 @@ pub struct TableSchema {
     pub dropped_columns: Vec<DroppedColumn>,
     /// The key names in the order MySQL's `SHOW INDEX` lists them, as the last MySQL DDL sorted them.
     pub mysql_key_order: Vec<String>,
+    /// The collation and comment a MySQL CREATE TABLE gave the table.
+    pub mysql_options: spg_sql::mysql_column::MysqlTableOptions,
 }
 
 /// v7.39 (read01 round 57) — one PG `aclitem`: what `grantee` may do to a
@@ -5376,6 +5358,8 @@ pub struct Catalog {
     db_collation: Option<String>,
     /// Every database `CREATE DATABASE` made, each owning its relations.
     created_databases: CowMeta<alloc::collections::BTreeSet<String>>,
+    /// The collation a MySQL database was given; one not here has the server's.
+    mysql_collations: CowMeta<BTreeMap<String, String>>,
     /// The datadir's own database's name; see `home_database`.
     home_database: Option<String>,
     /// The temporary namespaces sessions have used; see `temp_slots`.
@@ -5919,6 +5903,7 @@ impl Catalog {
             replication_slots: CowMeta::inline(BTreeMap::new()),
             db_collation: None,
             created_databases: CowMeta::inline(alloc::collections::BTreeSet::new()),
+            mysql_collations: CowMeta::inline(BTreeMap::new()),
             home_database: None,
             temp_slots: CowMeta::inline(BTreeMap::new()),
             composite_types: CowMeta::inline(BTreeMap::new()),
@@ -6369,9 +6354,11 @@ impl Catalog {
         {
             return mangled;
         }
-        // an exact spelling or a written schema names the view stored under its key
-        let exact =
-            name.starts_with(spg_sql::namespace::SEP) || spg_sql::namespace::is_qualified(name);
+        // an exact spelling, a written schema or a name in MySQL's one database names the view
+        // stored under its key
+        let exact = name.starts_with(spg_sql::namespace::SEP)
+            || spg_sql::namespace::is_qualified(name)
+            || self.names().keys_name_their_database;
         match self.view(name).filter(|_| exact) {
             Some(v) => v.name.clone(),
             None => name.into(),
@@ -8974,6 +8961,7 @@ impl ColumnSchema {
             mysql_binary: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
+            mysql: None,
             declared_locally: false,
             not_null_declared_locally: false,
             not_null_name: None,
@@ -9067,6 +9055,7 @@ impl TableSchema {
             acl: None,
             dropped_columns: Vec::new(),
             mysql_key_order: Vec::new(),
+            mysql_options: spg_sql::mysql_column::MysqlTableOptions::default(),
         }
     }
 }
@@ -9305,8 +9294,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v147 an exclusion constraint's DEFERRABLE and INITIALLY DEFERRED.
 /// v148 the user type (an enum) a range type's bounds are of.
 /// v149 the collation each composite field declares.
-/// v150 the prefix of each index key part after the first; v151 the order MySQL lists the keys in.
-const FILE_VERSION: u8 = 151;
+/// v150 the prefix of each index key part after the first; v151 the order MySQL lists the keys in;
+/// v152 what MySQL declared of a column and a table beside their types.
+const FILE_VERSION: u8 = 152;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10473,6 +10463,9 @@ impl Catalog {
             if version >= 151 {
                 mysql_key_order::write(&t.schema.mysql_key_order, &mut out);
             }
+            if version >= 152 {
+                mysql_decl::write(&t.schema, &mut out);
+            }
         }
         // the catalog-wide functions then triggers (FILE_VERSION 22+).
         // Function entry layout:
@@ -10966,6 +10959,9 @@ impl Catalog {
         }
         if version >= 150 {
             self.write_index_part_prefixes(&mut out);
+        }
+        if version >= 152 {
+            self.write_mysql_collations(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -11663,6 +11659,9 @@ impl Catalog {
         }
         if version >= 150 {
             cat.read_index_part_prefixes(&mut cur)?;
+        }
+        if version >= 152 {
+            cat.read_mysql_collations(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

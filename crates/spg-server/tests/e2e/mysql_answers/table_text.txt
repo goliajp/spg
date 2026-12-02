@@ -1,0 +1,503 @@
+> ~ create table a (id int not null auto_increment invisible comment 'c1' key, d datetime(2) not null default current_timestamp(2) on update current_timestamp(2) invisible comment 'a\\b''c"d\n%', g int as (id2+1) stored not null invisible comment 'g', id2 int, v varchar(3) collate utf8mb4_0900_ai_ci, w varchar(3) charset utf8mb4, t timestamp(3) not null default '2020-01-02 03:04:05.6', u timestamp null on update current_timestamp, n numeric(5,2) unsigned default 1.5, f float unsigned default 1.5, y year default 70, b blob, bb blob default ('x'), tt text default ('a'), b2 binary(2) default 'a', b3 varbinary(4) default x'00ff', bl boolean default true, ti time(2) default '01:02:03', da date default '2020-01-02', e enum('a','b') default 'b', j json default (json_array(1)), pp int default (3), q double(5,2) default 2, xx varchar(9) default 'it''s', nn decimal(5,2) default null, lg bigint unsigned default 18446744073709551615, dd datetime default (now() + interval 1 day))
+> show create table a
+a | CREATE TABLE `a` (\n  `id` int NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */ COMMENT 'c1',\n  `d` datetime(2) NOT NULL DEFAULT CURRENT_TIMESTAMP(2) ON UPDATE CURRENT_TIMESTAMP(2) /*!80023 INVISIBLE */ COMMENT 'a\\b''c"d\n%',\n  `g` int GENERATED ALWAYS AS ((`id2` + 1)) STORED NOT NULL /*!80023 INVISIBLE */ COMMENT 'g',\n  `id2` int DEFAULT NULL,\n  `v` varchar(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL,\n  `w` varchar(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL,\n  `t` timestamp(3) NOT NULL DEFAULT '2020-01-02 03:04:05.600',\n  `u` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,\n  `n` decimal(5,2) unsigned DEFAULT '1.50',\n  `f` float unsigned DEFAULT '1.5',\n  `y` year DEFAULT '1970',\n  `b` blob,\n  `bb` blob DEFAULT (_utf8mb4'x'),\n  `tt` text DEFAULT (_utf8mb4'a'),\n  `b2` binary(2) DEFAULT 'a\0',\n  `b3` varbinary(4) DEFAULT 0x00FF,\n  `bl` tinyint(1) DEFAULT '1',\n  `ti` time(2) DEFAULT '01:02:03.00',\n  `da` date DEFAULT '2020-01-02',\n  `e` enum('a','b') DEFAULT 'b',\n  `j` json DEFAULT (json_array(1)),\n  `pp` int DEFAULT (3),\n  `q` double(5,2) DEFAULT '2.00',\n  `xx` varchar(9) DEFAULT 'it''s',\n  `nn` decimal(5,2) DEFAULT NULL,\n  `lg` bigint unsigned DEFAULT '18446744073709551615',\n  `dd` datetime DEFAULT ((now() + interval 1 day)),\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> show columns from a
+id | int | NO | PRI | NULL | auto_increment INVISIBLE
+d | datetime(2) | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+g | int | NO |  | NULL | STORED GENERATED INVISIBLE
+id2 | int | YES |  | NULL | 
+v | varchar(3) | YES |  | NULL | 
+w | varchar(3) | YES |  | NULL | 
+t | timestamp(3) | NO |  | 2020-01-02 03:04:05.600 | 
+u | timestamp | YES |  | NULL | on update CURRENT_TIMESTAMP
+n | decimal(5,2) unsigned | YES |  | 1.50 | 
+f | float unsigned | YES |  | 1.5 | 
+y | year | YES |  | 1970 | 
+b | blob | YES |  | NULL | 
+bb | blob | YES |  | _utf8mb4\'x\' | DEFAULT_GENERATED
+tt | text | YES |  | _utf8mb4\'a\' | DEFAULT_GENERATED
+b2 | binary(2) | YES |  | 0x61 | 
+b3 | varbinary(4) | YES |  | 0x | 
+bl | tinyint(1) | YES |  | 1 | 
+ti | time(2) | YES |  | 01:02:03.00 | 
+da | date | YES |  | 2020-01-02 | 
+e | enum('a','b') | YES |  | b | 
+j | json | YES |  | json_array(1) | DEFAULT_GENERATED
+pp | int | YES |  | 3 | DEFAULT_GENERATED
+q | double(5,2) | YES |  | 2.00 | 
+xx | varchar(9) | YES |  | it's | 
+nn | decimal(5,2) | YES |  | NULL | 
+lg | bigint unsigned | YES |  | 18446744073709551615 | 
+dd | datetime | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED
+> select column_name, column_default, extra from information_schema.columns where table_schema=database() and table_name='a' order by ordinal_position
+id | NULL | auto_increment INVISIBLE
+d | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+g | NULL | STORED GENERATED INVISIBLE
+id2 | NULL | 
+v | NULL | 
+w | NULL | 
+t | 2020-01-02 03:04:05.600 | 
+u | NULL | on update CURRENT_TIMESTAMP
+n | 1.50 | 
+f | 1.5 | 
+y | 1970 | 
+b | NULL | 
+bb | _utf8mb4\'x\' | DEFAULT_GENERATED
+tt | _utf8mb4\'a\' | DEFAULT_GENERATED
+b2 | 0x61 | 
+b3 | 0x | 
+bl | 1 | 
+ti | 01:02:03.00 | 
+da | 2020-01-02 | 
+e | b | 
+j | json_array(1) | DEFAULT_GENERATED
+pp | 3 | DEFAULT_GENERATED
+q | 2.00 | 
+xx | it's | 
+nn | NULL | 
+lg | 18446744073709551615 | 
+dd | (now() + interval 1 day) | DEFAULT_GENERATED
+> show full columns from a
+id | int | NULL | NO | PRI | NULL | auto_increment INVISIBLE | select,insert,update,references | c1
+d | datetime(2) | NULL | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE | select,insert,update,references | a\b'c"d\n%
+g | int | NULL | NO |  | NULL | STORED GENERATED INVISIBLE | select,insert,update,references | g
+id2 | int | NULL | YES |  | NULL |  | select,insert,update,references | 
+v | varchar(3) | utf8mb4_0900_ai_ci | YES |  | NULL |  | select,insert,update,references | 
+w | varchar(3) | utf8mb4_0900_ai_ci | YES |  | NULL |  | select,insert,update,references | 
+t | timestamp(3) | NULL | NO |  | 2020-01-02 03:04:05.600 |  | select,insert,update,references | 
+u | timestamp | NULL | YES |  | NULL | on update CURRENT_TIMESTAMP | select,insert,update,references | 
+n | decimal(5,2) unsigned | NULL | YES |  | 1.50 |  | select,insert,update,references | 
+f | float unsigned | NULL | YES |  | 1.5 |  | select,insert,update,references | 
+y | year | NULL | YES |  | 1970 |  | select,insert,update,references | 
+b | blob | NULL | YES |  | NULL |  | select,insert,update,references | 
+bb | blob | NULL | YES |  | _utf8mb4\'x\' | DEFAULT_GENERATED | select,insert,update,references | 
+tt | text | utf8mb4_0900_ai_ci | YES |  | _utf8mb4\'a\' | DEFAULT_GENERATED | select,insert,update,references | 
+b2 | binary(2) | NULL | YES |  | 0x61 |  | select,insert,update,references | 
+b3 | varbinary(4) | NULL | YES |  | 0x |  | select,insert,update,references | 
+bl | tinyint(1) | NULL | YES |  | 1 |  | select,insert,update,references | 
+ti | time(2) | NULL | YES |  | 01:02:03.00 |  | select,insert,update,references | 
+da | date | NULL | YES |  | 2020-01-02 |  | select,insert,update,references | 
+e | enum('a','b') | utf8mb4_0900_ai_ci | YES |  | b |  | select,insert,update,references | 
+j | json | NULL | YES |  | json_array(1) | DEFAULT_GENERATED | select,insert,update,references | 
+pp | int | NULL | YES |  | 3 | DEFAULT_GENERATED | select,insert,update,references | 
+q | double(5,2) | NULL | YES |  | 2.00 |  | select,insert,update,references | 
+xx | varchar(9) | utf8mb4_0900_ai_ci | YES |  | it's |  | select,insert,update,references | 
+nn | decimal(5,2) | NULL | YES |  | NULL |  | select,insert,update,references | 
+lg | bigint unsigned | NULL | YES |  | 18446744073709551615 |  | select,insert,update,references | 
+dd | datetime | NULL | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED | select,insert,update,references | 
+> show columns from a like 'd%'
+d | datetime(2) | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+da | date | YES |  | 2020-01-02 | 
+dd | datetime | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED
+> show columns from a where field='id'
+id | int | NO | PRI | NULL | auto_increment INVISIBLE
+> show fields in a
+id | int | NO | PRI | NULL | auto_increment INVISIBLE
+d | datetime(2) | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+g | int | NO |  | NULL | STORED GENERATED INVISIBLE
+id2 | int | YES |  | NULL | 
+v | varchar(3) | YES |  | NULL | 
+w | varchar(3) | YES |  | NULL | 
+t | timestamp(3) | NO |  | 2020-01-02 03:04:05.600 | 
+u | timestamp | YES |  | NULL | on update CURRENT_TIMESTAMP
+n | decimal(5,2) unsigned | YES |  | 1.50 | 
+f | float unsigned | YES |  | 1.5 | 
+y | year | YES |  | 1970 | 
+b | blob | YES |  | NULL | 
+bb | blob | YES |  | _utf8mb4\'x\' | DEFAULT_GENERATED
+tt | text | YES |  | _utf8mb4\'a\' | DEFAULT_GENERATED
+b2 | binary(2) | YES |  | 0x61 | 
+b3 | varbinary(4) | YES |  | 0x | 
+bl | tinyint(1) | YES |  | 1 | 
+ti | time(2) | YES |  | 01:02:03.00 | 
+da | date | YES |  | 2020-01-02 | 
+e | enum('a','b') | YES |  | b | 
+j | json | YES |  | json_array(1) | DEFAULT_GENERATED
+pp | int | YES |  | 3 | DEFAULT_GENERATED
+q | double(5,2) | YES |  | 2.00 | 
+xx | varchar(9) | YES |  | it's | 
+nn | decimal(5,2) | YES |  | NULL | 
+lg | bigint unsigned | YES |  | 18446744073709551615 | 
+dd | datetime | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED
+> explain a
+id | int | NO | PRI | NULL | auto_increment INVISIBLE
+d | datetime(2) | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+g | int | NO |  | NULL | STORED GENERATED INVISIBLE
+id2 | int | YES |  | NULL | 
+v | varchar(3) | YES |  | NULL | 
+w | varchar(3) | YES |  | NULL | 
+t | timestamp(3) | NO |  | 2020-01-02 03:04:05.600 | 
+u | timestamp | YES |  | NULL | on update CURRENT_TIMESTAMP
+n | decimal(5,2) unsigned | YES |  | 1.50 | 
+f | float unsigned | YES |  | 1.5 | 
+y | year | YES |  | 1970 | 
+b | blob | YES |  | NULL | 
+bb | blob | YES |  | _utf8mb4\'x\' | DEFAULT_GENERATED
+tt | text | YES |  | _utf8mb4\'a\' | DEFAULT_GENERATED
+b2 | binary(2) | YES |  | 0x61 | 
+b3 | varbinary(4) | YES |  | 0x | 
+bl | tinyint(1) | YES |  | 1 | 
+ti | time(2) | YES |  | 01:02:03.00 | 
+da | date | YES |  | 2020-01-02 | 
+e | enum('a','b') | YES |  | b | 
+j | json | YES |  | json_array(1) | DEFAULT_GENERATED
+pp | int | YES |  | 3 | DEFAULT_GENERATED
+q | double(5,2) | YES |  | 2.00 | 
+xx | varchar(9) | YES |  | it's | 
+nn | decimal(5,2) | YES |  | NULL | 
+lg | bigint unsigned | YES |  | 18446744073709551615 | 
+dd | datetime | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED
+> desc a id
+id | int | NO | PRI | NULL | auto_increment INVISIBLE
+> desc a 'd%'
+d | datetime(2) | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+da | date | YES |  | 2020-01-02 | 
+dd | datetime | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED
+> create table g (a int, b varchar(9), c int as (case when a > 1 and b like 'x%' then -a else if(a is null, 2, a div 2) end), d varchar(20) as (upper(left(b,2))), e int as (a in (1,2)) virtual unique, h date as (cast(b as date)), i int as (cast(b as signed)), j int as (a % 3), k double as (a/3.5), l varchar(9) as (b collate utf8mb4_bin), m int as (year('2020-01-01')), n json as (json_extract('{"a":1}','$.a')), o int as (not a), p int as (a <=> 1), q int as (a xor 1), r int as (a <> 1 or a != 2))
+> show create table g
+g | CREATE TABLE `g` (\n  `a` int DEFAULT NULL,\n  `b` varchar(9) DEFAULT NULL,\n  `c` int GENERATED ALWAYS AS ((case when ((`a` > 1) and (`b` like _utf8mb4'x%')) then -(`a`) else if((`a` is null),2,(`a` DIV 2)) end)) VIRTUAL,\n  `d` varchar(20) GENERATED ALWAYS AS (upper(left(`b`,2))) VIRTUAL,\n  `e` int GENERATED ALWAYS AS ((`a` in (1,2))) VIRTUAL,\n  `h` date GENERATED ALWAYS AS (cast(`b` as date)) VIRTUAL,\n  `i` int GENERATED ALWAYS AS (cast(`b` as signed)) VIRTUAL,\n  `j` int GENERATED ALWAYS AS ((`a` % 3)) VIRTUAL,\n  `k` double GENERATED ALWAYS AS ((`a` / 3.5)) VIRTUAL,\n  `l` varchar(9) GENERATED ALWAYS AS ((`b` collate utf8mb4_bin)) VIRTUAL,\n  `m` int GENERATED ALWAYS AS (year(_utf8mb4'2020-01-01')) VIRTUAL,\n  `n` json GENERATED ALWAYS AS (json_extract(_utf8mb4'{"a":1}',_utf8mb4'$.a')) VIRTUAL,\n  `o` int GENERATED ALWAYS AS ((0 = `a`)) VIRTUAL,\n  `p` int GENERATED ALWAYS AS ((`a` <=> 1)) VIRTUAL,\n  `q` int GENERATED ALWAYS AS (((0 <> `a`) xor (0 <> 1))) VIRTUAL,\n  `r` int GENERATED ALWAYS AS (((`a` <> 1) or (`a` <> 2))) VIRTUAL,\n  UNIQUE KEY `e` (`e`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and table_name='g' order by ordinal_position
+a | 
+b | 
+c | (case when ((`a` > 1) and (`b` like _utf8mb4\'x%\')) then -(`a`) else if((`a` is null),2,(`a` DIV 2)) end)
+d | upper(left(`b`,2))
+e | (`a` in (1,2))
+h | cast(`b` as date)
+i | cast(`b` as signed)
+j | (`a` % 3)
+k | (`a` / 3.5)
+l | (`b` collate utf8mb4_bin)
+m | year(_utf8mb4\'2020-01-01\')
+n | json_extract(_utf8mb4\'{"a":1}\',_utf8mb4\'$.a\')
+o | (0 = `a`)
+p | (`a` <=> 1)
+q | ((0 <> `a`) xor (0 <> 1))
+r | ((`a` <> 1) or (`a` <> 2))
+> create table a (id bigint unsigned not null auto_increment primary key, e enum('a','b''c','d') not null default 'a', s set('x','y') default 'x,y', t tinytext, tx text, m mediumtext, l longtext, tb tinyblob, b blob, mb mediumblob, lb longblob, bi binary(4), vb varbinary(9), c char(3), v varchar(20) not null default '')
+! 1050 Table 'a' already exists
+> show create table a
+a | CREATE TABLE `a` (\n  `id` int NOT NULL AUTO_INCREMENT /*!80023 INVISIBLE */ COMMENT 'c1',\n  `d` datetime(2) NOT NULL DEFAULT CURRENT_TIMESTAMP(2) ON UPDATE CURRENT_TIMESTAMP(2) /*!80023 INVISIBLE */ COMMENT 'a\\b''c"d\n%',\n  `g` int GENERATED ALWAYS AS ((`id2` + 1)) STORED NOT NULL /*!80023 INVISIBLE */ COMMENT 'g',\n  `id2` int DEFAULT NULL,\n  `v` varchar(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL,\n  `w` varchar(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL,\n  `t` timestamp(3) NOT NULL DEFAULT '2020-01-02 03:04:05.600',\n  `u` timestamp NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,\n  `n` decimal(5,2) unsigned DEFAULT '1.50',\n  `f` float unsigned DEFAULT '1.5',\n  `y` year DEFAULT '1970',\n  `b` blob,\n  `bb` blob DEFAULT (_utf8mb4'x'),\n  `tt` text DEFAULT (_utf8mb4'a'),\n  `b2` binary(2) DEFAULT 'a\0',\n  `b3` varbinary(4) DEFAULT 0x00FF,\n  `bl` tinyint(1) DEFAULT '1',\n  `ti` time(2) DEFAULT '01:02:03.00',\n  `da` date DEFAULT '2020-01-02',\n  `e` enum('a','b') DEFAULT 'b',\n  `j` json DEFAULT (json_array(1)),\n  `pp` int DEFAULT (3),\n  `q` double(5,2) DEFAULT '2.00',\n  `xx` varchar(9) DEFAULT 'it''s',\n  `nn` decimal(5,2) DEFAULT NULL,\n  `lg` bigint unsigned DEFAULT '18446744073709551615',\n  `dd` datetime DEFAULT ((now() + interval 1 day)),\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> show columns from a
+id | int | NO | PRI | NULL | auto_increment INVISIBLE
+d | datetime(2) | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+g | int | NO |  | NULL | STORED GENERATED INVISIBLE
+id2 | int | YES |  | NULL | 
+v | varchar(3) | YES |  | NULL | 
+w | varchar(3) | YES |  | NULL | 
+t | timestamp(3) | NO |  | 2020-01-02 03:04:05.600 | 
+u | timestamp | YES |  | NULL | on update CURRENT_TIMESTAMP
+n | decimal(5,2) unsigned | YES |  | 1.50 | 
+f | float unsigned | YES |  | 1.5 | 
+y | year | YES |  | 1970 | 
+b | blob | YES |  | NULL | 
+bb | blob | YES |  | _utf8mb4\'x\' | DEFAULT_GENERATED
+tt | text | YES |  | _utf8mb4\'a\' | DEFAULT_GENERATED
+b2 | binary(2) | YES |  | 0x61 | 
+b3 | varbinary(4) | YES |  | 0x | 
+bl | tinyint(1) | YES |  | 1 | 
+ti | time(2) | YES |  | 01:02:03.00 | 
+da | date | YES |  | 2020-01-02 | 
+e | enum('a','b') | YES |  | b | 
+j | json | YES |  | json_array(1) | DEFAULT_GENERATED
+pp | int | YES |  | 3 | DEFAULT_GENERATED
+q | double(5,2) | YES |  | 2.00 | 
+xx | varchar(9) | YES |  | it's | 
+nn | decimal(5,2) | YES |  | NULL | 
+lg | bigint unsigned | YES |  | 18446744073709551615 | 
+dd | datetime | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED
+> select column_name, data_type, column_type, character_maximum_length, character_octet_length, column_default, extra from information_schema.columns where table_schema=database() and table_name='a' order by ordinal_position
+id | int | int | NULL | NULL | NULL | auto_increment INVISIBLE
+d | datetime | datetime(2) | NULL | NULL | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+g | int | int | NULL | NULL | NULL | STORED GENERATED INVISIBLE
+id2 | int | int | NULL | NULL | NULL | 
+v | varchar | varchar(3) | 3 | 12 | NULL | 
+w | varchar | varchar(3) | 3 | 12 | NULL | 
+t | timestamp | timestamp(3) | NULL | NULL | 2020-01-02 03:04:05.600 | 
+u | timestamp | timestamp | NULL | NULL | NULL | on update CURRENT_TIMESTAMP
+n | decimal | decimal(5,2) unsigned | NULL | NULL | 1.50 | 
+f | float | float unsigned | NULL | NULL | 1.5 | 
+y | year | year | NULL | NULL | 1970 | 
+b | blob | blob | 65535 | 65535 | NULL | 
+bb | blob | blob | 65535 | 65535 | _utf8mb4\'x\' | DEFAULT_GENERATED
+tt | text | text | 65535 | 65535 | _utf8mb4\'a\' | DEFAULT_GENERATED
+b2 | binary | binary(2) | 2 | 2 | 0x61 | 
+b3 | varbinary | varbinary(4) | 4 | 4 | 0x | 
+bl | tinyint | tinyint(1) | NULL | NULL | 1 | 
+ti | time | time(2) | NULL | NULL | 01:02:03.00 | 
+da | date | date | NULL | NULL | 2020-01-02 | 
+e | enum | enum('a','b') | 1 | 4 | b | 
+j | json | json | NULL | NULL | json_array(1) | DEFAULT_GENERATED
+pp | int | int | NULL | NULL | 3 | DEFAULT_GENERATED
+q | double | double(5,2) | NULL | NULL | 2.00 | 
+xx | varchar | varchar(9) | 9 | 36 | it's | 
+nn | decimal | decimal(5,2) | NULL | NULL | NULL | 
+lg | bigint | bigint unsigned | NULL | NULL | 18446744073709551615 | 
+dd | datetime | datetime | NULL | NULL | (now() + interval 1 day) | DEFAULT_GENERATED
+> create table g (x int, y int as (x+1), z int generated always as (x*2) stored not null, w varchar(9) as (concat(x,'q')) virtual comment 'hi', key(z), key k2 (y))
+! 1050 Table 'g' already exists
+> show create table g
+g | CREATE TABLE `g` (\n  `a` int DEFAULT NULL,\n  `b` varchar(9) DEFAULT NULL,\n  `c` int GENERATED ALWAYS AS ((case when ((`a` > 1) and (`b` like _utf8mb4'x%')) then -(`a`) else if((`a` is null),2,(`a` DIV 2)) end)) VIRTUAL,\n  `d` varchar(20) GENERATED ALWAYS AS (upper(left(`b`,2))) VIRTUAL,\n  `e` int GENERATED ALWAYS AS ((`a` in (1,2))) VIRTUAL,\n  `h` date GENERATED ALWAYS AS (cast(`b` as date)) VIRTUAL,\n  `i` int GENERATED ALWAYS AS (cast(`b` as signed)) VIRTUAL,\n  `j` int GENERATED ALWAYS AS ((`a` % 3)) VIRTUAL,\n  `k` double GENERATED ALWAYS AS ((`a` / 3.5)) VIRTUAL,\n  `l` varchar(9) GENERATED ALWAYS AS ((`b` collate utf8mb4_bin)) VIRTUAL,\n  `m` int GENERATED ALWAYS AS (year(_utf8mb4'2020-01-01')) VIRTUAL,\n  `n` json GENERATED ALWAYS AS (json_extract(_utf8mb4'{"a":1}',_utf8mb4'$.a')) VIRTUAL,\n  `o` int GENERATED ALWAYS AS ((0 = `a`)) VIRTUAL,\n  `p` int GENERATED ALWAYS AS ((`a` <=> 1)) VIRTUAL,\n  `q` int GENERATED ALWAYS AS (((0 <> `a`) xor (0 <> 1))) VIRTUAL,\n  `r` int GENERATED ALWAYS AS (((`a` <> 1) or (`a` <> 2))) VIRTUAL,\n  UNIQUE KEY `e` (`e`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> show columns from g
+a | int | YES |  | NULL | 
+b | varchar(9) | YES |  | NULL | 
+c | int | YES |  | NULL | VIRTUAL GENERATED
+d | varchar(20) | YES |  | NULL | VIRTUAL GENERATED
+e | int | YES | UNI | NULL | VIRTUAL GENERATED
+h | date | YES |  | NULL | VIRTUAL GENERATED
+i | int | YES |  | NULL | VIRTUAL GENERATED
+j | int | YES |  | NULL | VIRTUAL GENERATED
+k | double | YES |  | NULL | VIRTUAL GENERATED
+l | varchar(9) | YES |  | NULL | VIRTUAL GENERATED
+m | int | YES |  | NULL | VIRTUAL GENERATED
+n | json | YES |  | NULL | VIRTUAL GENERATED
+o | int | YES |  | NULL | VIRTUAL GENERATED
+p | int | YES |  | NULL | VIRTUAL GENERATED
+q | int | YES |  | NULL | VIRTUAL GENERATED
+r | int | YES |  | NULL | VIRTUAL GENERATED
+> select column_name, extra, generation_expression from information_schema.columns where table_schema=database() and table_name='g' order by ordinal_position
+a |  | 
+b |  | 
+c | VIRTUAL GENERATED | (case when ((`a` > 1) and (`b` like _utf8mb4\'x%\')) then -(`a`) else if((`a` is null),2,(`a` DIV 2)) end)
+d | VIRTUAL GENERATED | upper(left(`b`,2))
+e | VIRTUAL GENERATED | (`a` in (1,2))
+h | VIRTUAL GENERATED | cast(`b` as date)
+i | VIRTUAL GENERATED | cast(`b` as signed)
+j | VIRTUAL GENERATED | (`a` % 3)
+k | VIRTUAL GENERATED | (`a` / 3.5)
+l | VIRTUAL GENERATED | (`b` collate utf8mb4_bin)
+m | VIRTUAL GENERATED | year(_utf8mb4\'2020-01-01\')
+n | VIRTUAL GENERATED | json_extract(_utf8mb4\'{"a":1}\',_utf8mb4\'$.a\')
+o | VIRTUAL GENERATED | (0 = `a`)
+p | VIRTUAL GENERATED | (`a` <=> 1)
+q | VIRTUAL GENERATED | ((0 <> `a`) xor (0 <> 1))
+r | VIRTUAL GENERATED | ((`a` <> 1) or (`a` <> 2))
+> ~ create table u (id int primary key, ts timestamp not null default current_timestamp on update current_timestamp, d datetime(3) default current_timestamp(3) on update current_timestamp(3), d2 datetime default null, d3 timestamp null, d4 datetime default now(), x int default (1+2), y varchar(40) default (uuid()), j json, p point, yr year default 2020, dc decimal(10,2) unsigned zerofill default 1, f float(7,2))
+> show create table u
+u | CREATE TABLE `u` (\n  `id` int NOT NULL,\n  `ts` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,\n  `d` datetime(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),\n  `d2` datetime DEFAULT NULL,\n  `d3` timestamp NULL DEFAULT NULL,\n  `d4` datetime DEFAULT CURRENT_TIMESTAMP,\n  `x` int DEFAULT ((1 + 2)),\n  `y` varchar(40) DEFAULT (uuid()),\n  `j` json DEFAULT NULL,\n  `p` point DEFAULT NULL,\n  `yr` year DEFAULT '2020',\n  `dc` decimal(10,2) unsigned zerofill DEFAULT '00000001.00',\n  `f` float(7,2) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> show columns from u
+id | int | NO | PRI | NULL | 
+ts | timestamp | NO |  | CURRENT_TIMESTAMP | DEFAULT_GENERATED on update CURRENT_TIMESTAMP
+d | datetime(3) | YES |  | CURRENT_TIMESTAMP(3) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(3)
+d2 | datetime | YES |  | NULL | 
+d3 | timestamp | YES |  | NULL | 
+d4 | datetime | YES |  | CURRENT_TIMESTAMP | DEFAULT_GENERATED
+x | int | YES |  | (1 + 2) | DEFAULT_GENERATED
+y | varchar(40) | YES |  | uuid() | DEFAULT_GENERATED
+j | json | YES |  | NULL | 
+p | point | YES |  | NULL | 
+yr | year | YES |  | 2020 | 
+dc | decimal(10,2) unsigned zerofill | YES |  | 00000001.00 | 
+f | float(7,2) | YES |  | NULL | 
+> select column_name, column_type, column_default, extra, datetime_precision, numeric_precision, numeric_scale from information_schema.columns where table_schema=database() and table_name='u' order by ordinal_position
+id | int | NULL |  | NULL | 10 | 0
+ts | timestamp | CURRENT_TIMESTAMP | DEFAULT_GENERATED on update CURRENT_TIMESTAMP | 0 | NULL | NULL
+d | datetime(3) | CURRENT_TIMESTAMP(3) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(3) | 3 | NULL | NULL
+d2 | datetime | NULL |  | 0 | NULL | NULL
+d3 | timestamp | NULL |  | 0 | NULL | NULL
+d4 | datetime | CURRENT_TIMESTAMP | DEFAULT_GENERATED | 0 | NULL | NULL
+x | int | (1 + 2) | DEFAULT_GENERATED | NULL | 10 | 0
+y | varchar(40) | uuid() | DEFAULT_GENERATED | NULL | NULL | NULL
+j | json | NULL |  | NULL | NULL | NULL
+p | point | NULL |  | NULL | NULL | NULL
+yr | year | 2020 |  | NULL | NULL | NULL
+dc | decimal(10,2) unsigned zerofill | 00000001.00 |  | NULL | 10 | 2
+f | float(7,2) | NULL |  | NULL | 7 | 2
+> create table a2 (id int primary key) engine=innodb
+> create table f (id int, pid int, name varchar(10) comment 'it''s', body text, key n (name(4)), fulltext key ft (body), constraint fk1 foreign key (pid) references a2(id) on delete cascade on update set null, unique key uq (pid, name desc), check (id > 0)) comment='a table'
+> show create table f
+f | CREATE TABLE `f` (\n  `id` int DEFAULT NULL,\n  `pid` int DEFAULT NULL,\n  `name` varchar(10) DEFAULT NULL COMMENT 'it''s',\n  `body` text,\n  UNIQUE KEY `uq` (`pid`,`name` DESC),\n  KEY `n` (`name`(4)),\n  FULLTEXT KEY `ft` (`body`),\n  CONSTRAINT `fk1` FOREIGN KEY (`pid`) REFERENCES `a2` (`id`) ON DELETE CASCADE ON UPDATE SET NULL,\n  CONSTRAINT `f_chk_1` CHECK ((`id` > 0))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='a table'
+> show columns from f
+id | int | YES |  | NULL | 
+pid | int | YES | MUL | NULL | 
+name | varchar(10) | YES | MUL | NULL | 
+body | text | YES | MUL | NULL | 
+> show index from f
+f | 0 | uq | 1 | pid | A | 0 | NULL | NULL | YES | BTREE |  |  | YES | NULL
+f | 0 | uq | 2 | name | D | 0 | NULL | NULL | YES | BTREE |  |  | YES | NULL
+f | 1 | n | 1 | name | A | 0 | 4 | NULL | YES | BTREE |  |  | YES | NULL
+f | 1 | ft | 1 | body | NULL | 0 | NULL | NULL | YES | FULLTEXT |  |  | YES | NULL
+> create table c (a varchar(5) collate utf8mb4_bin, b varchar(5) character set latin1, c text collate utf8mb4_general_ci, d char(2) character set ascii) collate utf8mb4_unicode_ci
+> show create table c
+c | CREATE TABLE `c` (\n  `a` varchar(5) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `b` varchar(5) CHARACTER SET latin1 COLLATE latin1_swedish_ci DEFAULT NULL,\n  `c` text CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,\n  `d` char(2) CHARACTER SET ascii COLLATE ascii_general_ci DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+> show full columns from c
+a | varchar(5) | utf8mb4_bin | YES |  | NULL |  | select,insert,update,references | 
+b | varchar(5) | latin1_swedish_ci | YES |  | NULL |  | select,insert,update,references | 
+c | text | utf8mb4_general_ci | YES |  | NULL |  | select,insert,update,references | 
+d | char(2) | ascii_general_ci | YES |  | NULL |  | select,insert,update,references | 
+> create view v as select id, name from f where id > 1
+> create table `we``ird` (`a b` int, `select` int, key `k-1` (`a b`))
+> show create table `we``ird`
+we`ird | CREATE TABLE `we``ird` (\n  `a b` int DEFAULT NULL,\n  `select` int DEFAULT NULL,\n  KEY `k-1` (`a b`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> ~ create table sm (a smallint unsigned default 0, b mediumint, c int(5) zerofill, d bigint default -5, e double default 1.5, f float default 0.1, g decimal(5) default 3, h boolean not null, i int invisible, j varchar(10) default null, k int not null default 0 primary key)
+> show create table sm
+sm | CREATE TABLE `sm` (\n  `a` smallint unsigned DEFAULT '0',\n  `b` mediumint DEFAULT NULL,\n  `c` int(5) unsigned zerofill DEFAULT NULL,\n  `d` bigint DEFAULT '-5',\n  `e` double DEFAULT '1.5',\n  `f` float DEFAULT '0.1',\n  `g` decimal(5,0) DEFAULT '3',\n  `h` tinyint(1) NOT NULL,\n  `i` int DEFAULT NULL /*!80023 INVISIBLE */,\n  `j` varchar(10) DEFAULT NULL,\n  `k` int NOT NULL DEFAULT '0',\n  PRIMARY KEY (`k`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table a (x int, y int, z int, unique u (x,y), key (y), key k (z,x))
+! 1050 Table 'a' already exists
+> show columns from a
+id | int | NO | PRI | NULL | auto_increment INVISIBLE
+d | datetime(2) | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+g | int | NO |  | NULL | STORED GENERATED INVISIBLE
+id2 | int | YES |  | NULL | 
+v | varchar(3) | YES |  | NULL | 
+w | varchar(3) | YES |  | NULL | 
+t | timestamp(3) | NO |  | 2020-01-02 03:04:05.600 | 
+u | timestamp | YES |  | NULL | on update CURRENT_TIMESTAMP
+n | decimal(5,2) unsigned | YES |  | 1.50 | 
+f | float unsigned | YES |  | 1.5 | 
+y | year | YES |  | 1970 | 
+b | blob | YES |  | NULL | 
+bb | blob | YES |  | _utf8mb4\'x\' | DEFAULT_GENERATED
+tt | text | YES |  | _utf8mb4\'a\' | DEFAULT_GENERATED
+b2 | binary(2) | YES |  | 0x61 | 
+b3 | varbinary(4) | YES |  | 0x | 
+bl | tinyint(1) | YES |  | 1 | 
+ti | time(2) | YES |  | 01:02:03.00 | 
+da | date | YES |  | 2020-01-02 | 
+e | enum('a','b') | YES |  | b | 
+j | json | YES |  | json_array(1) | DEFAULT_GENERATED
+pp | int | YES |  | 3 | DEFAULT_GENERATED
+q | double(5,2) | YES |  | 2.00 | 
+xx | varchar(9) | YES |  | it's | 
+nn | decimal(5,2) | YES |  | NULL | 
+lg | bigint unsigned | YES |  | 18446744073709551615 | 
+dd | datetime | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED
+> create table b (x int not null, y int not null, z int not null unique, unique u (x,y))
+> show columns from b
+x | int | NO | MUL | NULL | 
+y | int | NO |  | NULL | 
+z | int | NO | PRI | NULL | 
+> create table c (x int not null, y int not null, z int, unique u (x,y), unique (z))
+! 1050 Table 'c' already exists
+> show columns from c
+a | varchar(5) | YES |  | NULL | 
+b | varchar(5) | YES |  | NULL | 
+c | text | YES |  | NULL | 
+d | char(2) | YES |  | NULL | 
+> create table d (x int not null unique, y int not null unique)
+> show columns from d
+x | int | NO | PRI | NULL | 
+y | int | NO | UNI | NULL | 
+> create table e (x int, y int not null, unique u (x,y), key (x), unique (x))
+> show columns from e
+x | int | YES | MUL | NULL | 
+y | int | NO |  | NULL | 
+> create table f (x varchar(9) not null, unique (x(3)), y int not null, unique (y))
+! 1050 Table 'f' already exists
+> show columns from f
+id | int | YES |  | NULL | 
+pid | int | YES | MUL | NULL | 
+name | varchar(10) | YES | MUL | NULL | 
+body | text | YES | MUL | NULL | 
+> create table g (x varchar(9) not null, unique (x(3)))
+! 1050 Table 'g' already exists
+> show columns from g
+a | int | YES |  | NULL | 
+b | varchar(9) | YES |  | NULL | 
+c | int | YES |  | NULL | VIRTUAL GENERATED
+d | varchar(20) | YES |  | NULL | VIRTUAL GENERATED
+e | int | YES | UNI | NULL | VIRTUAL GENERATED
+h | date | YES |  | NULL | VIRTUAL GENERATED
+i | int | YES |  | NULL | VIRTUAL GENERATED
+j | int | YES |  | NULL | VIRTUAL GENERATED
+k | double | YES |  | NULL | VIRTUAL GENERATED
+l | varchar(9) | YES |  | NULL | VIRTUAL GENERATED
+m | int | YES |  | NULL | VIRTUAL GENERATED
+n | json | YES |  | NULL | VIRTUAL GENERATED
+o | int | YES |  | NULL | VIRTUAL GENERATED
+p | int | YES |  | NULL | VIRTUAL GENERATED
+q | int | YES |  | NULL | VIRTUAL GENERATED
+r | int | YES |  | NULL | VIRTUAL GENERATED
+> create table h (x int primary key, y int not null unique, z int not null, unique (z,y))
+> show columns from h
+x | int | NO | PRI | NULL | 
+y | int | NO | UNI | NULL | 
+z | int | NO | MUL | NULL | 
+> create table i (x int, y int not null, unique (x,y), unique (y,x))
+> show columns from i
+x | int | YES | MUL | NULL | 
+y | int | NO | MUL | NULL | 
+> create table a (x int, y int, unique u (x), key k (x,y))
+! 1050 Table 'a' already exists
+> show columns from a
+id | int | NO | PRI | NULL | auto_increment INVISIBLE
+d | datetime(2) | NO |  | CURRENT_TIMESTAMP(2) | DEFAULT_GENERATED on update CURRENT_TIMESTAMP(2) INVISIBLE
+g | int | NO |  | NULL | STORED GENERATED INVISIBLE
+id2 | int | YES |  | NULL | 
+v | varchar(3) | YES |  | NULL | 
+w | varchar(3) | YES |  | NULL | 
+t | timestamp(3) | NO |  | 2020-01-02 03:04:05.600 | 
+u | timestamp | YES |  | NULL | on update CURRENT_TIMESTAMP
+n | decimal(5,2) unsigned | YES |  | 1.50 | 
+f | float unsigned | YES |  | 1.5 | 
+y | year | YES |  | 1970 | 
+b | blob | YES |  | NULL | 
+bb | blob | YES |  | _utf8mb4\'x\' | DEFAULT_GENERATED
+tt | text | YES |  | _utf8mb4\'a\' | DEFAULT_GENERATED
+b2 | binary(2) | YES |  | 0x61 | 
+b3 | varbinary(4) | YES |  | 0x | 
+bl | tinyint(1) | YES |  | 1 | 
+ti | time(2) | YES |  | 01:02:03.00 | 
+da | date | YES |  | 2020-01-02 | 
+e | enum('a','b') | YES |  | b | 
+j | json | YES |  | json_array(1) | DEFAULT_GENERATED
+pp | int | YES |  | 3 | DEFAULT_GENERATED
+q | double(5,2) | YES |  | 2.00 | 
+xx | varchar(9) | YES |  | it's | 
+nn | decimal(5,2) | YES |  | NULL | 
+lg | bigint unsigned | YES |  | 18446744073709551615 | 
+dd | datetime | YES |  | (now() + interval 1 day) | DEFAULT_GENERATED
+> create table b (x int, y int, unique u (x), key k (x))
+! 1050 Table 'b' already exists
+> show columns from b
+x | int | NO | MUL | NULL | 
+y | int | NO |  | NULL | 
+z | int | NO | PRI | NULL | 
+> create table c (x int, y int, unique u (x), unique k (x,y))
+! 1050 Table 'c' already exists
+> show columns from c
+a | varchar(5) | YES |  | NULL | 
+b | varchar(5) | YES |  | NULL | 
+c | text | YES |  | NULL | 
+d | char(2) | YES |  | NULL | 
+> create table d (x int, y int, unique k (x,y), unique u (x))
+! 1050 Table 'd' already exists
+> show columns from d
+x | int | NO | PRI | NULL | 
+y | int | NO | UNI | NULL | 
+> create table e (x int, y int, key k (x), unique u (x))
+! 1050 Table 'e' already exists
+> show columns from e
+x | int | YES | MUL | NULL | 
+y | int | NO |  | NULL | 
+> create table f (x int not null, y int, key k (x), unique u (x))
+! 1050 Table 'f' already exists
+> show columns from f
+id | int | YES |  | NULL | 
+pid | int | YES | MUL | NULL | 
+name | varchar(10) | YES | MUL | NULL | 
+body | text | YES | MUL | NULL | 
+> create table g (x int, unique (x))
+! 1050 Table 'g' already exists
+> show columns from g
+a | int | YES |  | NULL | 
+b | varchar(9) | YES |  | NULL | 
+c | int | YES |  | NULL | VIRTUAL GENERATED
+d | varchar(20) | YES |  | NULL | VIRTUAL GENERATED
+e | int | YES | UNI | NULL | VIRTUAL GENERATED
+h | date | YES |  | NULL | VIRTUAL GENERATED
+i | int | YES |  | NULL | VIRTUAL GENERATED
+j | int | YES |  | NULL | VIRTUAL GENERATED
+k | double | YES |  | NULL | VIRTUAL GENERATED
+l | varchar(9) | YES |  | NULL | VIRTUAL GENERATED
+m | int | YES |  | NULL | VIRTUAL GENERATED
+n | json | YES |  | NULL | VIRTUAL GENERATED
+o | int | YES |  | NULL | VIRTUAL GENERATED
+p | int | YES |  | NULL | VIRTUAL GENERATED
+q | int | YES |  | NULL | VIRTUAL GENERATED
+r | int | YES |  | NULL | VIRTUAL GENERATED
+> create table h (x text, y int, fulltext (x))
+! 1050 Table 'h' already exists
+> show columns from h
+x | int | NO | PRI | NULL | 
+y | int | NO | UNI | NULL | 
+z | int | NO | MUL | NULL | 

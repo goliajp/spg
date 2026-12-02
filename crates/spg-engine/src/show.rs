@@ -10,9 +10,15 @@ use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
 
 use crate::{Engine, EngineError, QueryResult};
 
+pub(crate) use column_key::{ColumnKey, Leads, column_keys};
+
 mod cardinality;
+mod column_key;
+pub(crate) mod column_text;
+mod create_table;
 mod indexes;
 pub(crate) mod key_order;
+mod mysql_show;
 
 impl Engine {
     /// `SHOW TABLES` — one row per table in the active catalog. Column name is `name` so result-set
@@ -26,132 +32,6 @@ impl Engine {
             .map(|n| Row::new(alloc::vec![Value::text(spg_sql::namespace::bare_of(&n))]))
             .collect();
         QueryResult::Rows { columns, rows }
-    }
-
-    /// v7.17.0 Phase 3.P0-59 — `SHOW CREATE TABLE <t>`. Synthesise a minimal MySQL-flavoured CREATE
-    /// TABLE DDL from the catalog's TableSchema so mysqldump round-trips load against SPG without
-    /// splitting init scripts.
-    pub(crate) fn exec_show_create_table(&self, written: &str) -> Result<QueryResult, EngineError> {
-        let t = self.active_catalog().get(written).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound {
-                name: written.into(),
-            })
-        })?;
-        // the name the table is stored under, which the DDL text spells; the result's first
-        // column echoes the statement's own spelling
-        let stored = String::from(spg_storage::shown_relname(&t.schema().name));
-        let name = stored.as_str();
-        // MySQL's own rendering, defaults, secondary indexes and AUTO_INCREMENT
-        // included: mysqldump round-trips a schema through this statement
-        let cols: Vec<String> = t
-            .schema()
-            .columns
-            .iter()
-            .map(|c| {
-                let ty = render_mysql_type(c);
-                // v7.39.2 — a NULLABLE `TIMESTAMP` prints an explicit `NULL` on MySQL (`timestamp
-                // NULL DEFAULT NULL`), because TIMESTAMP is NOT NULL by default there and the word
-                // is what says otherwise. DATETIME, which is nullable by default, prints nothing.
-                // Measured on
-                // 9.7.2; SPG wrote the DATETIME form for both, so a
-                // replayed dump made the column NOT NULL.
-                let nullable = if !c.nullable {
-                    " NOT NULL"
-                } else if c.mysql_declared_timestamp {
-                    " NULL"
-                } else {
-                    ""
-                };
-                let auto = if c.auto_increment {
-                    " AUTO_INCREMENT"
-                } else {
-                    ""
-                };
-                // the declared default, else `DEFAULT NULL` for a nullable
-                // column; nothing for TEXT or BLOB (a bare `text`, as MySQL
-                // 9.7.2 writes it), where a (VAR)BINARY or JSON gets it
-                let cannot_default =
-                    c.ty == DataType::Text || (c.ty == DataType::Bytes && c.mysql_binary.is_none());
-                let default = match (&c.default_text, c.nullable, c.auto_increment) {
-                    (Some(d), _, _) => alloc::format!(" DEFAULT {}", mysql_default_text(d)),
-                    (None, true, false) if !cannot_default => " DEFAULT NULL".into(),
-                    _ => String::new(),
-                };
-                alloc::format!("  `{}` {}{}{}{}", c.name, ty, nullable, default, auto)
-            })
-            .collect();
-        let mut body = cols.join(",\n");
-        // the keys in SHOW INDEX's order, which is MySQL's here too; a prefixed PRIMARY KEY is
-        // the unique index MySQL names PRIMARY
-        for key in key_order::shown_order(self.active_catalog(), t) {
-            let stored = t.indices().iter().find(|i| i.name == key.key_name);
-            let parts = stored.map_or_else(
-                || {
-                    let cols = key.columns.iter().map(|&p| {
-                        t.schema().columns.get(p).map_or_else(
-                            || alloc::format!("col{p}"),
-                            |c| alloc::format!("`{}`", c.name),
-                        )
-                    });
-                    cols.collect::<Vec<_>>().join(",")
-                },
-                |i| key_parts(t, i),
-            );
-            let name = crate::system_catalog::mysql_index_name(&key);
-            // a KEY's column list has no space after the comma, a FOREIGN KEY's does
-            body.push_str(&if name == "PRIMARY" {
-                alloc::format!(",\n  PRIMARY KEY ({parts})")
-            } else {
-                let kw = match (key.is_unique, key_order::fulltext(t, &key)) {
-                    (true, _) => "UNIQUE KEY",
-                    (false, true) => "FULLTEXT KEY",
-                    (false, false) => "KEY",
-                };
-                alloc::format!(",\n  {kw} `{name}` ({parts})")
-            });
-        }
-        // Foreign keys. MySQL 9.7 always names the constraint here (`<table>_ibfk_<n>` when it was
-        // given no name) and writes its actions
-        for (fk_i, fk) in t.schema().foreign_keys.iter().enumerate() {
-            body.push_str(&alloc::format!(
-                ",\n  CONSTRAINT `{}` {}",
-                crate::mysql_fk_text::fk_name(fk, name, fk_i),
-                crate::mysql_fk_text::fk_clause(self.active_catalog(), t, fk)
-            ));
-        }
-        // the CHECK constraints after the foreign keys, by name, as MySQL 9.7 lists them
-        for (n, clause) in crate::mysql_expr_text::check_clauses(t, name)? {
-            body.push_str(&alloc::format!(",\n  CONSTRAINT `{n}` CHECK ({clause})"));
-        }
-        // v7.39 (round 358, M16) — the AUTO_INCREMENT table option, which is the next value the
-        // table would hand out (MariaDB prints `AUTO_INCREMENT=3` after two rows). v7.39.2 — and
-        // only once the table has handed one out: MySQL
-        // 9.7.2 omits the option entirely while the next value is still
-        // 1 (measured), where SPG printed `AUTO_INCREMENT=1` on a table
-        // that had never been written to.
-        let auto_opt = (self.mysql_next_auto(name))
-            .filter(|n| *n > 1)
-            .map_or_else(String::new, |n| alloc::format!(" AUTO_INCREMENT={n}"));
-        let ddl = alloc::format!(
-            "CREATE TABLE `{}` (\n{}\n) ENGINE=InnoDB{} DEFAULT CHARSET=utf8mb4 \
-             COLLATE={}",
-            name,
-            body,
-            auto_opt,
-            // v7.40.0 — MySQL 9.7.2 ends the options with the table's collation, and SPG stopped at
-            // the charset. A table created without an explicit one takes the server's, which is the
-            // same value `SHOW VARIABLES LIKE 'collation_server'` gives.
-            crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION
-        );
-        let columns = alloc::vec![
-            ColumnSchema::new("Table", DataType::Text, false),
-            ColumnSchema::new("Create Table", DataType::Text, false),
-        ];
-        let rows = alloc::vec![Row::new(alloc::vec![
-            Value::text::<String>(written.into()),
-            Value::text(ddl),
-        ])];
-        Ok(QueryResult::Rows { columns, rows })
     }
 
     /// v7.17.0 Phase 3.P0-61 — `SHOW STATUS`. Returns canonical MySQL server-status counters
@@ -277,17 +157,20 @@ impl Engine {
         };
         let mut named: Vec<(&str, String)> = Vec::new();
         for &(k, v) in crate::mysql_vars::CONSTANT {
+            if let Some(v) = self.mysql_database_variable(k) {
+                named.push((k, v.into()));
+                continue;
+            }
             // v7.39 — a canonical name used to report its DEFAULT here forever, because the
             // session-parameter loop below skips any name already in this table. So `SET sql_mode =
             // 'NO_ZERO_DATE'` was honoured by `@@sql_mode` and ignored by `SHOW VARIABLES`, which
             // went on naming the default — and the same held for every other canonical name, `SET
             // NAMES` included. Measured on MySQL 9.7.2: after `SET sql_mode='NO_ZERO_DATE'` both
             // surfaces answer `NO_ZERO_DATE`.
-            let value = self
-                .sess()
-                .session_params
-                .get(k)
-                .map_or_else(|| String::from(v.show()), Clone::clone);
+            let value = match self.sess().session_params.get(k) {
+                Some(set) => (v.set_to(set)).map_or_else(|| set.clone(), |v| v.show().into()),
+                None => v.show().into(),
+            };
             named.push((k, value));
         }
         for (k, v) in computed {
@@ -517,56 +400,6 @@ impl Engine {
         //
         // `SHOW COLUMNS` is not PostgreSQL syntax at all, so a non-MySQL
         // session keeps the shape it had.
-        if self.sess().speaks_mysql {
-            let columns = alloc::vec![
-                ColumnSchema::new("Field", DataType::Text, false),
-                ColumnSchema::new("Type", DataType::Text, false),
-                ColumnSchema::new("Null", DataType::Text, false),
-                ColumnSchema::new("Key", DataType::Text, false),
-                ColumnSchema::new("Default", DataType::Text, true),
-                ColumnSchema::new("Extra", DataType::Text, false),
-            ];
-            let rows: Vec<Row<'static>> = table
-                .schema()
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    // Measured on MySQL 9.7.2: an AUTO_INCREMENT column
-                    // and a generated one both show NULL here and say
-                    // what they are in Extra; a clock default is spelled
-                    // CURRENT_TIMESTAMP, unquoted, and marked
-                    // DEFAULT_GENERATED.
-                    let default = if c.auto_increment || c.generated_stored_expr.is_some() {
-                        Value::Null
-                    } else {
-                        (c.default_text.as_deref())
-                            .map_or(Value::Null, |d| Value::text(mysql_default_value(d)))
-                    };
-                    let extra = if c.auto_increment {
-                        "auto_increment"
-                    } else if c.generated_stored_expr.is_some() {
-                        "STORED GENERATED"
-                    } else if c.default_text.as_deref().is_some_and(|d| {
-                        d.eq_ignore_ascii_case("current_timestamp")
-                            || d.eq_ignore_ascii_case("now()")
-                    }) {
-                        "DEFAULT_GENERATED"
-                    } else {
-                        ""
-                    };
-                    Row::new(alloc::vec![
-                        Value::text(c.name.clone()),
-                        Value::text(render_mysql_type(c)),
-                        Value::text::<&str>(if c.nullable { "YES" } else { "NO" }),
-                        Value::text::<&str>(crate::system_catalog::mysql_column_key(table, i)),
-                        default,
-                        Value::text::<&str>(extra),
-                    ])
-                })
-                .collect();
-            return Ok(QueryResult::Rows { columns, rows });
-        }
         let columns = alloc::vec![
             ColumnSchema::new("name", DataType::Text, false),
             ColumnSchema::new("type", DataType::Text, false),
@@ -640,128 +473,6 @@ pub(crate) fn mysql_int_base_name(
             _ => None,
         },
     }
-}
-
-/// v7.39 (round 358, M16) — MySQL's spelling of a column type: lower
-/// case, with the display width MariaDB prints (`int(11)`, `bigint(20)`),
-/// the narrow name (`tinyint(4)`, `mediumint(9)`) and the ` unsigned`
-/// suffix (round 389, epic P4a).
-/// v7.39.2 — a temporal type carries its declared fractional-seconds
-/// precision in `COLUMN_TYPE`, `SHOW COLUMNS` and `SHOW CREATE TABLE`:
-/// `datetime(3)`, `timestamp(3)`, `time(6)` (measured on MySQL 9.7.2).
-/// SPG stored the precision — it truncates on write and pads on render
-/// — and then printed the bare name, so a client reading the type back
-/// saw a column that behaved one way and described itself another. A
-/// bare spelling is precision 0 there and prints no parentheses.
-fn mysql_temporal_with_fsp(base: &str, col: &ColumnSchema) -> String {
-    match col.mysql_fsp {
-        Some(n) if n > 0 => alloc::format!("{base}({n})"),
-        _ => alloc::string::String::from(base),
-    }
-}
-
-pub(crate) fn render_mysql_type(col: &ColumnSchema) -> String {
-    if let Some(base) = mysql_int_base_name(col.ty, col.mysql_int_width) {
-        // v7.39.2 — no display width. SPG advertises itself as MySQL
-        // 9.7.2 (one constant, `MYSQL_SERVER_VERSION`), and MySQL
-        // dropped the integer display width in 8.0.19: `int`, `bigint`,
-        // `int unsigned`. This rendering was calibrated against MariaDB,
-        // which keeps `int(11)` — so SPG spelled types as an engine it
-        // does not claim to be, and a reflection reading the width back
-        // recovered a length MySQL never reports.
-        //
-        // `tinyint(1)` survives, being how BOOLEAN is spelled.
-        let mut s = alloc::string::String::from(base);
-        if col.is_mysql_boolean() {
-            s.push_str("(1)");
-        }
-        if col.is_unsigned {
-            s.push_str(" unsigned");
-        }
-        return s;
-    }
-    // v7.39.3 — a declared `(m,d)` is part of the type MySQL reports,
-    // and it is not cosmetic: it rounds on write.
-    if let Some((m, d)) = col.mysql_float_md
-        && matches!(col.ty, DataType::Float | DataType::Real)
-    {
-        let base = if matches!(col.ty, DataType::Real) {
-            "float"
-        } else {
-            "double"
-        };
-        return alloc::format!("{base}({m},{d})");
-    }
-    match col.ty {
-        DataType::Float => "double".into(),
-        DataType::Real => "float".into(),
-        DataType::Text => "text".into(),
-        DataType::Varchar(n) => alloc::format!("varchar({n})"),
-        DataType::Char(n) => alloc::format!("char({n})"),
-        DataType::Bool => "tinyint(1)".into(),
-        DataType::Numeric { precision, scale } => alloc::format!("decimal({precision},{scale})"),
-        DataType::Date => "date".into(),
-        // v7.39.2 — the DECLARED spelling. MySQL 9.7.2 and MariaDB
-        // 12.3.3 both keep `timestamp` and `datetime` apart here, and
-        // SPG said `datetime` to both, so a dump and reload changed the
-        // column's type without a word.
-        DataType::Timestamp | DataType::Timestamptz => {
-            let base = if col.mysql_declared_timestamp {
-                "timestamp"
-            } else {
-                "datetime"
-            };
-            mysql_temporal_with_fsp(base, col)
-        }
-        DataType::Time => mysql_temporal_with_fsp("time", col),
-        DataType::Bytes => col
-            .mysql_binary
-            .map_or_else(|| "blob".into(), |b| b.type_name()),
-        DataType::Json | DataType::Jsonb => "json".into(),
-        // Anything without a MySQL spelling keeps SPG's own, lower-cased.
-        other => render_data_type(other).to_ascii_lowercase(),
-    }
-}
-
-/// [`mysql_default_text`] as SHOW COLUMNS has it, without its quotes.
-pub(crate) fn mysql_default_value(d: &str) -> String {
-    let text = mysql_default_text(d);
-    let inner = (text.strip_prefix('\'')).and_then(|t| t.strip_suffix('\''));
-    inner.map_or(text.clone(), |t| t.replace("''", "'"))
-}
-
-/// MariaDB prints `current_timestamp()` for the clock default and an
-/// unquoted number for a numeric one; anything else goes through as the
-/// stored text.
-fn mysql_default_text(d: &str) -> String {
-    let t = d.trim();
-    // v7.40.0 — a PostgreSQL cast suffix is not part of a MySQL
-    // default. The catalog stores the default's SOURCE TEXT, and a
-    // `varchar` default arrives as `'z'::character varying`; MySQL
-    // 9.7.2 writes `DEFAULT 'z'` (measured). SPG printed the cast,
-    // so a `SHOW CREATE TABLE` fed back to MySQL would not parse.
-    let t = t
-        .rsplit_once("::")
-        .filter(|(head, _)| {
-            // Only when the head is a complete literal — a `::` inside
-            // one is not a cast.
-            let h = head.trim_end();
-            h.len() >= 2 && h.starts_with('\'') && h.ends_with('\'')
-        })
-        .map_or(t, |(head, _)| head.trim_end());
-    // v7.39.2 — MySQL 9.7.2 writes `DEFAULT CURRENT_TIMESTAMP`, upper
-    // case and without parentheses; the parenthesised lower-case form
-    // this used to emit is MariaDB's, and SPG claims to be MySQL.
-    if t.eq_ignore_ascii_case("current_timestamp") || t.eq_ignore_ascii_case("now()") {
-        return "CURRENT_TIMESTAMP".into();
-    }
-    // And a literal default is QUOTED there — `DEFAULT '5'`, not
-    // `DEFAULT 5` — measured across the numeric and string types alike.
-    // A quoted one keeps the quotes it was written with.
-    if t.starts_with('\'') || t.eq_ignore_ascii_case("NULL") {
-        return alloc::string::String::from(t);
-    }
-    alloc::format!("'{t}'")
 }
 
 fn render_data_type(ty: DataType) -> String {
@@ -890,24 +601,4 @@ fn mysql_like_ci(text: &str, pattern: &str) -> bool {
         }
     }
     rec(text.as_bytes(), pattern.as_bytes())
-}
-
-/// An index's key columns, each with its declared prefix and order, as
-/// MySQL 9.7 lists them: `` `a`(4),`b` DESC ``.
-fn key_parts(t: &spg_storage::Table, idx: &spg_storage::Index) -> String {
-    let positions =
-        core::iter::once(idx.column_position).chain(idx.extra_column_positions.iter().copied());
-    let parts = positions.enumerate().map(|(k, p)| {
-        let name = t
-            .schema()
-            .columns
-            .get(p)
-            .map_or_else(|| alloc::format!("col{p}"), |c| c.name.clone());
-        let prefix = idx
-            .part_prefix(k)
-            .map_or_else(String::new, |n| alloc::format!("({n})"));
-        let desc = if idx.part_descending(k) { " DESC" } else { "" };
-        alloc::format!("`{name}`{prefix}{desc}")
-    });
-    parts.collect::<Vec<_>>().join(",")
 }

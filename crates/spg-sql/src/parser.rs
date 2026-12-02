@@ -27,6 +27,7 @@ use crate::ast::{
     UnOp, UnionKind, VecEncoding, WindowFrame,
 };
 use crate::lexer::{self, LexError, Token};
+use crate::mysql_column::{MysqlColumn, MysqlTableOptions};
 
 /// v7.38 — a `WINDOW w AS (…)` definition body:
 /// `(PARTITION BY exprs, ORDER BY (expr, desc, nulls_first), frame)`.
@@ -747,6 +748,10 @@ mod json_table;
 mod json_table_columns;
 mod language;
 mod large_objects;
+mod mysql_columns;
+mod mysql_database;
+mod mysql_show;
+mod mysql_table_options;
 mod nested_joins;
 mod not_null;
 mod object_grants;
@@ -894,6 +899,9 @@ struct Parser {
     /// MySQL `BINARY(n)` / `VARBINARY(n)`, it read.
     elem_len: Option<u32>,
     mysql_binary: Option<(u32, bool)>,
+    mysql_column: MysqlColumn,
+    /// The number in the parentheses last skipped after a type.
+    skipped_size: Option<i64>,
 }
 
 /// 9.0.0 (N19) — the catalogs SPG answers for, from the ONE list.
@@ -997,6 +1005,8 @@ impl Parser {
             interval_fields: None,
             elem_len: None,
             mysql_binary: None,
+            mysql_column: MysqlColumn::default(),
+            skipped_size: None,
             body_lines: Vec::new(),
             body_src: None,
             plpgsql_vars: Vec::new(),
@@ -1999,6 +2009,9 @@ impl Parser {
             // v4.26: `EXPLAIN [ANALYZE] <select>`. Comes through as
             // an identifier — not a reserved keyword.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("explain") => {
+                if let Some(s) = self.mysql_describe()? {
+                    return Ok(s);
+                }
                 self.advance();
                 let mut analyze = false;
                 let mut suggest = false;
@@ -2164,6 +2177,9 @@ impl Parser {
                         Some(Token::Ident(_) | Token::QuotedIdent(_))
                     ) =>
             {
+                if let Some(s) = self.mysql_describe()? {
+                    return Ok(s);
+                }
                 self.advance();
                 let table = self.expect_ident_like()?;
                 Ok(Statement::ShowColumns(table))
@@ -2174,6 +2190,9 @@ impl Parser {
                     Some(Token::Ident(_) | Token::QuotedIdent(_))
                 ) =>
             {
+                if let Some(s) = self.mysql_describe()? {
+                    return Ok(s);
+                }
                 self.advance();
                 let table = self.expect_relation_name()?;
                 Ok(Statement::ShowColumns(table))
@@ -2433,6 +2452,9 @@ impl Parser {
                 Ok(Statement::ReleaseSavepoint(name))
             }
             Token::Show => {
+                if let Some(s) = self.mysql_show()? {
+                    return Ok(s);
+                }
                 self.advance();
                 // 9.0.0 — the token the target starts at, so a target this parser will not take
                 // points AT it. `SHOW $1` answered `syntax error at end of input` with the caret on
@@ -2631,6 +2653,9 @@ impl Parser {
             // arrived as a bare ident; tokenising it dedicatedly keeps the dispatch tree small.
             Token::Drop => {
                 self.advance();
+                if let Some(s) = self.mysql_drop_database()? {
+                    return Ok(s);
+                }
                 match self.peek() {
                     // DROP OWNED BY <role> [, ...] [CASCADE | RESTRICT]
                     Token::Ident(s) | Token::QuotedIdent(s)
@@ -2650,20 +2675,18 @@ impl Parser {
                             action: crate::ast::OwnedAction::Drop { cascade },
                         })
                     }
-                    // v7.39 (round 436) — MySQL's `DROP TEMPORARY TABLE t`. It drops only a
-                    // TEMPORARY table, and name resolution already prefers the session's own, so
-                    // the keyword is consumed and the ordinary DROP TABLE path runs.
-                    Token::Ident(s) | Token::QuotedIdent(s)
-                        if s.eq_ignore_ascii_case("temporary") || s.eq_ignore_ascii_case("temp") =>
+                    // MySQL's `DROP TEMPORARY TABLE t`, which drops no other table
+                    Token::Ident(s)
+                        if self.mysql_dialect && s.eq_ignore_ascii_case("temporary") =>
                     {
                         self.advance();
-                        if !matches!(self.peek(), Token::Table) {
+                        if !matches!(self.peek(), Token::Table | Token::Tables) {
                             return Err(self.err(alloc::format!(
                                 "expected TABLE after DROP TEMPORARY, got {:?}",
                                 self.peek()
                             )));
                         }
-                        self.parse_drop_table_after_keyword()
+                        self.parse_drop_table_after_keyword(true)
                     }
                     Token::Publication => {
                         self.advance();
@@ -2769,7 +2792,10 @@ impl Parser {
                     // and mysqldump both emit DROP TABLE IF EXISTS at the head of every CREATE
                     // TABLE block so re-importing a dump overwrites prior state. SPG accepts and
                     // removes matching tables; CASCADE/RESTRICT trailers accepted silently.
-                    Token::Table => self.parse_drop_table_after_keyword(),
+                    Token::Table => self.parse_drop_table_after_keyword(false),
+                    Token::Tables if self.mysql_dialect => {
+                        self.parse_drop_table_after_keyword(false)
+                    }
                     // v7.14.0 — DROP INDEX [IF EXISTS] name [CASCADE|RESTRICT]. PG / mysqldump emit
                     // this for partial-index renames and pgvector migrations. SPG removes the
                     // matching index; IF EXISTS makes the drop idempotent.
@@ -3449,7 +3475,7 @@ impl Parser {
                 if let Token::Ident(s) | Token::QuotedIdent(s) = self.peek() {
                     let q = s.to_ascii_lowercase();
                     if q == "local" || q == "session" || q == "global" {
-                        set_local = q == "local";
+                        set_local = q == "local" && !self.mysql_dialect;
                         scope = match q.as_str() {
                             "session" => crate::ast::TxScope::Session,
                             "global" => crate::ast::TxScope::Global,
@@ -3729,7 +3755,7 @@ impl Parser {
                     let lhs = match self.peek().clone() {
                         Token::SessionVar(s) => {
                             self.advance();
-                            s
+                            session_setting(&s)
                         }
                         Token::Ident(_) | Token::QuotedIdent(_) => self.parse_set_param_name()?,
                         other => {
@@ -3970,7 +3996,7 @@ impl Parser {
         cascade
     }
 
-    fn parse_drop_table_after_keyword(&mut self) -> Result<Statement, ParseError> {
+    fn parse_drop_table_after_keyword(&mut self, temporary: bool) -> Result<Statement, ParseError> {
         self.advance(); // TABLE
         let if_exists = self.consume_if_exists();
         let mut names: Vec<String> = Vec::new();
@@ -3988,6 +4014,7 @@ impl Parser {
         let cascade = self.consume_cascade_or_restrict();
         Ok(Statement::DropTable {
             names,
+            temporary,
             if_exists,
             cascade,
         })
@@ -3996,6 +4023,9 @@ impl Parser {
     fn parse_create_stmt(&mut self) -> Result<Statement, ParseError> {
         debug_assert!(matches!(self.peek(), Token::Create));
         self.advance();
+        if let Some(s) = self.mysql_database(true)? {
+            return Ok(s);
+        }
         match self.peek() {
             Token::Table => self.parse_create_table_stmt_after_create(),
             Token::Index => self.parse_create_index_stmt_after_create(false),
@@ -8671,6 +8701,9 @@ impl Parser {
         // TABLE ONLY` modifier (PG partition- exclusion) is accepted by stripping the `ONLY`
         // keyword before the table parse. v7.14.0 — `ALTER SEQUENCE / ALTER VIEW / ALTER OWNER` and
         // the long PG-dump tail are accepted as no-ops.
+        if let Some(s) = self.mysql_database(false)? {
+            return Ok(s);
+        }
         match self.advance() {
             Token::Index => {}
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("index") => {}
@@ -9155,6 +9188,9 @@ impl Parser {
     pub(super) fn parse_alter_table_subaction(
         &mut self,
     ) -> Result<Vec<crate::ast::AlterTableTarget>, ParseError> {
+        if let Some(targets) = self.alter_table_options()? {
+            return Ok(targets);
+        }
         match self.peek() {
             // v7.39.9 — MySQL's own ALTER TABLE vocabulary. Each one is
             // a statement a real migration emits and SPG answered 1064
@@ -9189,41 +9225,6 @@ impl Parser {
                     definition,
                     position,
                 }])
-            }
-            Token::Ident(s) if s.eq_ignore_ascii_case("auto_increment") => {
-                self.advance();
-                if matches!(self.peek(), Token::Eq) {
-                    self.advance();
-                }
-                let n = self.expect_u64_literal()?;
-                Ok(alloc::vec![
-                    crate::ast::AlterTableTarget::SetTableAutoIncrement(
-                        i64::try_from(n).unwrap_or(i64::MAX)
-                    )
-                ])
-            }
-            Token::Ident(s) if s.eq_ignore_ascii_case("engine") => {
-                self.advance();
-                if matches!(self.peek(), Token::Eq) {
-                    self.advance();
-                }
-                // v7.39.10 — as WRITTEN, the way `CREATE TABLE`'s ENGINE
-                // clause has kept it since v7.39.3. The lexer folds a
-                // bare identifier, and MySQL names the engine back
-                // exactly: measured, `ALTER TABLE f1 ENGINE=NoSuchEng`
-                // answers `Unknown storage engine 'NoSuchEng'` there and
-                // answered `'nosucheng'` here — the one thing that
-                // message is for is telling the operator which word in their migration was wrong.
-                let at = self.pos;
-                let name = self.expect_ident_like()?;
-                let written = self
-                    .source_span(at, at)
-                    .map(|raw| raw.trim().trim_matches('`').trim_matches('\''))
-                    .filter(|raw| raw.eq_ignore_ascii_case(&name))
-                    .map(alloc::string::String::from);
-                Ok(alloc::vec![crate::ast::AlterTableTarget::SetEngine(
-                    written.unwrap_or(name)
-                )])
             }
             Token::Ident(s) if s.eq_ignore_ascii_case("convert") => {
                 self.advance();
@@ -9891,11 +9892,27 @@ impl Parser {
                         match self.peek().clone() {
                             Token::Default => {
                                 self.advance();
+                                let in_parens =
+                                    self.mysql_dialect && matches!(self.peek(), Token::LParen);
                                 let default_expr = self.parse_expr(0)?;
                                 return Ok(alloc::vec![
                                     crate::ast::AlterTableTarget::AlterColumnSetDefault {
                                         column: col_name,
                                         default_expr,
+                                        in_parens,
+                                    }
+                                ]);
+                            }
+                            Token::Ident(s)
+                                if self.mysql_dialect
+                                    && (s.eq_ignore_ascii_case("visible")
+                                        || s.eq_ignore_ascii_case("invisible")) =>
+                            {
+                                self.advance();
+                                return Ok(alloc::vec![
+                                    crate::ast::AlterTableTarget::AlterColumnSetVisible {
+                                        column: col_name,
+                                        visible: s.eq_ignore_ascii_case("visible"),
                                     }
                                 ]);
                             }
@@ -12972,6 +12989,7 @@ impl Parser {
                 name,
                 engine: None,
                 auto_increment: None,
+                mysql_options: MysqlTableOptions::default(),
                 columns: Vec::new(),
                 like_specs: Vec::new(),
                 inherits: Vec::new(),
@@ -13036,6 +13054,7 @@ impl Parser {
                 name,
                 engine: None,
                 auto_increment: None,
+                mysql_options: MysqlTableOptions::default(),
                 columns: Vec::new(),
                 like_specs: alloc::vec![spec],
                 inherits: Vec::new(),
@@ -13198,13 +13217,7 @@ impl Parser {
             }
             self.advance();
         }
-        // v7.14.0 — consume MySQL/MariaDB table options after the
-        // closing `)`. mysqldump emits things like
-        // `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-        // AUTO_INCREMENT=42 ROW_FORMAT=DYNAMIC COMMENT='blog posts'`.
-        // SPG accepts all forms as no-ops (each option is
-        // `<ident> [=] <ident-or-string>` separated by whitespace).
-        let (engine, auto_increment) = self.consume_mysql_table_options();
+        let (engine, auto_increment, mysql_options) = self.mysql_table_options()?;
         // v7.38 (read01 P6.55) — PG storage parameters `WITH (opt=val, …)`.
         // SPG has no per-table reloptions, so accept and ignore them so a
         // pg_dump `CREATE TABLE … WITH (fillfactor=70, …)` restores cleanly.
@@ -13235,6 +13248,7 @@ impl Parser {
             name,
             engine,
             auto_increment,
+            mysql_options,
             columns,
             like_specs,
             inherits,
@@ -13580,102 +13594,6 @@ impl Parser {
             }
             self.advance();
         }
-    }
-
-    /// v7.39 — returns the `ENGINE=` name, which used to be consumed and
-    /// dropped with everything else here. The rest of the MySQL table
-    /// options genuinely have no meaning for SPG's storage; the engine
-    /// name does, because MySQL REFUSES one it does not know and a dump
-    /// with a typo in it should not quietly become a table.
-    fn consume_mysql_table_options(&mut self) -> (Option<alloc::string::String>, Option<i64>) {
-        let mut engine: Option<alloc::string::String> = None;
-        let mut auto_increment: Option<i64> = None;
-        loop {
-            // Heuristic: a table option is an ident (or `DEFAULT`
-            // reserved keyword) followed by `=` and an
-            // ident / string / integer.
-            let name_lc = match self.peek().clone() {
-                Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
-                Token::Default => alloc::string::String::from("default"),
-                _ => break,
-            };
-            let known = matches!(
-                name_lc.as_str(),
-                "engine"
-                    | "default"
-                    | "charset"
-                    | "collate"
-                    | "auto_increment"
-                    | "row_format"
-                    | "comment"
-                    | "pack_keys"
-                    | "stats_persistent"
-                    | "stats_auto_recalc"
-                    | "stats_sample_pages"
-                    | "key_block_size"
-                    | "tablespace"
-                    | "min_rows"
-                    | "max_rows"
-                    | "checksum"
-                    | "delay_key_write"
-                    | "insert_method"
-                    | "data"
-                    | "index"
-                    | "encryption"
-                    | "compression"
-            );
-            if !known {
-                break;
-            }
-            self.advance(); // option name
-            // `DEFAULT` optional prefix is followed by `CHARSET` /
-            // `COLLATE`; consume the next ident too.
-            if name_lc == "default" {
-                if matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_)) {
-                    self.advance();
-                }
-            }
-            if matches!(self.peek(), Token::Eq) {
-                self.advance();
-            }
-            match self.peek().clone() {
-                Token::Ident(v) | Token::QuotedIdent(v) | Token::String(v) => {
-                    if name_lc == "engine" {
-                        // v7.39.3 — as WRITTEN. MySQL 9.7.2 refuses an
-                        // engine it does not know and names it back
-                        // exactly: `Unknown storage engine 'NoSuchEng'`,
-                        // measured. The lexer folds a bare identifier, so
-                        // the message quoted a name the dump did not
-                        // contain, which is the one thing that message is
-                        // for. Guarded the same way the column spelling
-                        // is: the span runs to the next token, so what
-                        // comes back has to be the same word.
-                        let written = self
-                            .source_span(self.pos, self.pos)
-                            .map(|raw| raw.trim().trim_matches('`').trim_matches('\''))
-                            .filter(|raw| raw.eq_ignore_ascii_case(&v))
-                            .map(alloc::string::String::from);
-                        engine = Some(written.unwrap_or(v));
-                    }
-                    self.advance();
-                }
-                Token::Integer(v) => {
-                    // v7.40.0 — `AUTO_INCREMENT=100` is the next value
-                    // the table hands out, and it was consumed and
-                    // dropped: measured on MySQL 9.7.2, the first row
-                    // inserted into a table declared that way gets 100,
-                    // where SPG gave it 1. `SHOW CREATE TABLE` already
-                    // reproduces the option from the counter, so the
-                    // dump round-tripped through a different number.
-                    if name_lc == "auto_increment" {
-                        auto_increment = Some(v);
-                    }
-                    self.advance();
-                }
-                _ => {}
-            }
-        }
-        (engine, auto_increment)
     }
 
     /// v7.9.18 — true when the next tokens are `PRIMARY KEY (…)`.
@@ -14901,6 +14819,8 @@ impl Parser {
         self.interval_fields = None;
         self.elem_len = None;
         self.mysql_binary = None;
+        self.mysql_column = MysqlColumn::default();
+        self.skipped_size = None;
         let mut mysql_declared_timestamp = false;
         let mut mysql_float_md: Option<(u8, u8)> = None;
         let mut ty = match ty_ident.as_str() {
@@ -15045,11 +14965,8 @@ impl Parser {
             // v7.13.0 — `FLOAT8` (PG short form) maps the same as FLOAT.
             "float4" => ColumnTypeName::Real,
             "float8" => ColumnTypeName::Float,
-            "text" => ColumnTypeName::Text,
-            // v7.39 (round 360) — MySQL's sized TEXT and BLOB families,
-            // whose sizes only cap a length SPG does not, are TEXT and BYTEA
-            "tinytext" | "mediumtext" | "longtext" => ColumnTypeName::Text,
-            "blob" | "tinyblob" | "mediumblob" | "longblob" => ColumnTypeName::Bytes,
+            "text" | "tinytext" | "mediumtext" | "longtext" | "blob" | "tinyblob"
+            | "mediumblob" | "longblob" => self.lob_type(&ty_ident)?,
             // MySQL's `VARBINARY(n)` / `BINARY(n)` (a bare `BINARY` is
             // one byte); stored as bytes, the declaration beside it
             "varbinary" | "binary" => {
@@ -15455,14 +15372,7 @@ impl Parser {
         {
             user_type_ref = Some(alloc::format!("{s}{}{ty_ident}", crate::namespace::SEP));
         }
-        // MySQL's `UNSIGNED` is a column flag, enforced on INSERT / UPDATE
-        let is_unsigned = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("unsigned"))
-        {
-            self.advance();
-            true
-        } else {
-            false
-        };
+        let is_unsigned = self.number_attributes();
         // postfix `[]` widens the base type to its array type, ahead of its COLLATE
         if internal_array || matches!(self.peek(), Token::LBracket) {
             if !internal_array {
@@ -15532,95 +15442,7 @@ impl Parser {
                 self.array_bound()?;
             }
         }
-        // `<type> CHARACTER SET <name>` (a no-op: text is UTF-8) and `COLLATE <name>`, which is
-        // classified into a `Collation` the engine consults. PG `default` / `pg_catalog.default` / `C`
-        // / `POSIX` collations all resolve to `Binary` (the prior behaviour); `_ci` /
-        // `case_insensitive` / `nocase` shift to CaseInsensitive. The schema-qualifier form
-        // (`pg_catalog.default`) lexes as `Ident '.' Ident` — peek for the `.` and consume both
-        // halves so it's treated as one collation name. PG's `IDENT.IDENT` collation form (which
-        // can appear here) is resolved by Collation::from_collation_name on the bare identifier
-        // after the dot.
-        let mut collation = Collation::Binary;
-        // v7.39 (round 370, M4 P4a) — whether an explicit `COLLATE <name>`
-        // clause was written. The engine needs this to tell an explicit
-        // `COLLATE utf8mb4_bin` (byte-wise) apart from a column with no
-        // clause at all: both resolve to `Collation::Binary`, but under the
-        // MySQL dialect the latter takes the folding default collation.
-        let mut collation_explicit = false;
-        let mut collation_name: Option<alloc::string::String> = None;
-        loop {
-            if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("character"))
-                && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("set"))
-            {
-                self.advance(); // CHARACTER
-                self.advance(); // SET
-                if matches!(
-                    self.peek(),
-                    Token::Ident(_) | Token::QuotedIdent(_) | Token::String(_)
-                ) {
-                    self.advance();
-                }
-                continue;
-            }
-            if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("collate")) {
-                self.advance(); // COLLATE
-                // Accept Ident / QuotedIdent / String AND the
-                // keyword-tokenised `Default` (PG `pg_catalog.default`
-                // and bare `DEFAULT` collation names — `default` is a
-                // reserved word so the lexer hands back Token::Default
-                // not Token::Ident).
-                let read_collation_atom = |this: &mut Self| -> Option<alloc::string::String> {
-                    match this.peek().clone() {
-                        Token::Ident(s) | Token::QuotedIdent(s) | Token::String(s) => {
-                            this.advance();
-                            Some(s)
-                        }
-                        Token::Default => {
-                            this.advance();
-                            Some(alloc::string::String::from("default"))
-                        }
-                        _ => None,
-                    }
-                };
-                let raw = if let Some(head) = read_collation_atom(self) {
-                    // Schema-qualified PG form: `pg_catalog.default`.
-                    if matches!(self.peek(), Token::Dot) {
-                        self.advance();
-                        let tail = read_collation_atom(self).unwrap_or_default();
-                        if head.eq_ignore_ascii_case("pg_catalog") {
-                            tail
-                        } else {
-                            alloc::format!("{head}{}{tail}", crate::namespace::SEP)
-                        }
-                    } else {
-                        head
-                    }
-                } else {
-                    alloc::string::String::new()
-                };
-                if !raw.is_empty() {
-                    collation_explicit = true;
-                    // the name too, which `pg_attribute.attcollation` tells
-                    // apart where the enum folds C, POSIX and en_US together;
-                    // only a `pg_catalog.` qualifier goes (`"en_US.utf8"` keeps
-                    // its encoding suffix)
-                    let bare = raw.trim_matches(|c: char| c == '"' || c == '\'');
-                    let bare = bare.strip_prefix("pg_catalog.").unwrap_or(bare);
-                    collation_name = Some(alloc::string::String::from(bare));
-                    let parsed = Collation::from_collation_name(&raw);
-                    // Last COLLATE clause wins, but `Binary` from a
-                    // bare keyword like `default` should not
-                    // silently downgrade a stronger one set earlier
-                    // on the same column. v7.17 only ships one
-                    // non-Binary variant so a simple OR is enough.
-                    if parsed != Collation::Binary {
-                        collation = parsed;
-                    }
-                }
-                continue;
-            }
-            break;
-        }
+        let (collation, collation_explicit, collation_name) = self.type_collation();
         Ok((
             ty,
             implied_auto_increment,
@@ -15810,6 +15632,7 @@ impl Parser {
                 Token::LParen => depth += 1,
                 Token::RParen => depth -= 1,
                 Token::Eof => return,
+                Token::Integer(n) => self.skipped_size = Some(*n),
                 _ => {}
             }
             self.advance();
@@ -15822,11 +15645,13 @@ impl Parser {
         }
         self.advance();
         let n = match self.advance() {
-            Token::Integer(n) if n > 0 => u32::try_from(n).map_err(|_| ParseError {
-                message: format!("{label} size too large: {n}"),
-                token_pos: self.consumed_pos(),
-                body_pos: None,
-            })?,
+            Token::Integer(n) if n > 0 || (n == 0 && self.mysql_dialect && label != "BIT") => {
+                u32::try_from(n).map_err(|_| ParseError {
+                    message: format!("{label} size too large: {n}"),
+                    token_pos: self.consumed_pos(),
+                    body_pos: None,
+                })?
+            }
             other => {
                 return Err(ParseError {
                     message: format!("expected positive integer {label} size, got {other:?}"),
@@ -23821,6 +23646,17 @@ fn canonical_interval_unit(raw: &str) -> Option<&'static str> {
         "millennium" | "millenniums" | "millennia" | "mil" | "mils" => "millennium",
         _ => return None,
     })
+}
+
+/// The setting `SET @@name` and `SET @@session.name` give the session; a
+/// `@@global.` one keeps its scope.
+fn session_setting(raw: &str) -> String {
+    let name = raw.trim_start_matches("@@").to_ascii_lowercase();
+    match (name.split_once('.')).filter(|(scope, _)| matches!(*scope, "session" | "local")) {
+        Some((_, bare)) => String::from(bare),
+        None if name.contains('.') => String::from(raw),
+        None => name,
+    }
 }
 
 /// Lower a `@name` / `@@name` reference to its call. One `@` is a MySQL user

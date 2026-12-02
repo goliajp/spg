@@ -8,12 +8,10 @@ use crate::nsw_kernels::*;
 use alloc::string::ToString;
 use alloc::vec;
 
-/// Row ids are path-dependent by design: redo replay assigns fresh ones
-/// rather than the ids a direct mutation sequence hands out. A direct-ops
-/// catalog and a replayed one therefore differ only in the MVCC appendix's
-/// row ids, and both are normalised to dense ids before a byte comparison
-/// of their `serialize()`, which still covers schema, rows, indices and
-/// headers.
+/// Row ids are path-dependent by design: redo replay assigns fresh ones rather than the ids a
+/// direct mutation sequence hands out. A direct-ops catalog and a replayed one therefore differ
+/// only in the MVCC appendix's row ids, and both are normalised to dense ids before a byte
+/// comparison of their `serialize()`, which still covers schema, rows, indices and headers.
 #[cfg(test)]
 fn normalize_rowids_dense(c: &mut Catalog, tables: &[&str]) {
     for name in tables {
@@ -1083,8 +1081,9 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     const EMPTY_SUB_PARTITION_APPENDIX: usize = 1;
     const EMPTY_MYSQL_BINARY_APPENDIX: usize = 2;
     const EMPTY_INTERVAL_FIELDS_APPENDIX: usize = 2;
-    // 9.2.0 — the INCLUDE columns of keys (142) and MySQL's key order (151): two u16 zeros.
-    const EMPTY_KEY_APPENDICES: usize = 4;
+    // 9.2.0 — the INCLUDE columns of keys (142) and MySQL's key order (151): two u16 zeros;
+    // what MySQL declared (152): a u16 and two bytes.
+    const EMPTY_KEY_APPENDICES: usize = 8;
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two u32 zeros.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
     // 9.2.0 — the appendices of 108-110, 112, 113, 116, 119-127, 132-136, 141 and 144 come off.
@@ -1120,6 +1119,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_range_subtypes(&mut buf);
         c.write_composite_collations(&mut buf);
         c.write_index_part_prefixes(&mut buf);
+        c.write_mysql_collations(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

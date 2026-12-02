@@ -72,15 +72,23 @@ macro_rules! recorded {
 }
 
 recorded! {
+    alter_table
     binary_reads
+    databases
     division
+    expr_text
+    generated
+    invisible
     json_casts
+    lobs
     mixed_picks
     store_defaults
     store_members
     store_numbers
     store_temporal
     store_types
+    table_clauses
+    table_text
     truths
     years
 }

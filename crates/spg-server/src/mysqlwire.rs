@@ -144,7 +144,7 @@ fn open_implicit_transaction(
     if !autocommit
         && !is_tx_control(sql)
         && !engine.is_tx_open(conn_tx_id)
-        && engine.execute_in("BEGIN", conn_tx_id).is_ok()
+        && engine.begin_implicitly(conn_tx_id)
     {
         conn_state
             .tx_unlogged
@@ -826,9 +826,6 @@ fn run_command_loop(
                 )?;
             }
             CMD_INIT_DB => {
-                // SPG runs in single-database mode. mysql clients issue COM_INIT_DB after `USE
-                // <db>`; we accept any non-empty name with OK so the client can proceed. Empty name
-                // → 1049 unknown database.
                 let db_name = std::str::from_utf8(&payload[1..]).unwrap_or("").trim();
                 if db_name.is_empty() {
                     write_packet(
@@ -837,24 +834,22 @@ fn run_command_loop(
                         &encode_err_packet(1049, "42000", "Unknown database (empty name)"),
                     )?;
                 } else {
-                    // v7.39 (round 319, V52) — remember which database the
-                    // client switched to, so SHOW PROCESSLIST's `db` names
-                    // it (MariaDB reports the selected database there).
-                    if let Ok(mut g) = conn_state.database.write() {
-                        g.clear();
-                        g.push_str(db_name);
-                    }
-                    // v7.39.2 — and where `DATABASE()` reads it. A client that switches with
-                    // COM_INIT_DB rather than a `USE` query goes through here and nowhere else.
-                    if let Ok(mut engine) = crate::handles::write(state) {
+                    let used = crate::handles::write(state).map(|mut engine| {
                         engine.set_current_session(session_id);
-                        engine.set_session_database(db_name);
-                    }
-                    write_packet(
-                        stream,
-                        reply_seqno,
-                        &encode_ok_packet(tx_status(state, conn_tx_id, autocommit)),
-                    )?;
+                        engine.use_mysql_database(db_name)
+                    });
+                    let reply = match used {
+                        Ok(Err(e)) => encode_err_packet(1049, "42000", &e.to_string()),
+                        _ => {
+                            // SHOW PROCESSLIST's `db`
+                            if let Ok(mut g) = conn_state.database.write() {
+                                g.clear();
+                                g.push_str(db_name);
+                            }
+                            encode_ok_packet(tx_status(state, conn_tx_id, autocommit))
+                        }
+                    };
+                    write_packet(stream, reply_seqno, &reply)?;
                 }
             }
             CMD_FIELD_LIST => {
@@ -884,7 +879,7 @@ fn run_command_loop(
                     session_id,
                     conn_tx_id,
                     conn_state,
-                    autocommit,
+                    &mut autocommit,
                     caps,
                 )?;
             }
@@ -1419,6 +1414,9 @@ fn mysql_error_parts_inner(
             if let Some((errno, state)) = errno::of_sentence(&msg) {
                 return (errno, state, msg);
             }
+            if let Some(refusal) = errno::of_key_fault(&msg) {
+                return refusal;
+            }
             // v7.39.7 — an index this table does not have.
             //
             // PostgreSQL calls a missing index 42704 UNDEFINED_OBJECT, which is right for it and
@@ -1569,33 +1567,6 @@ fn mysql_code_for_sqlstate(pg_state: &str) -> (u16, &'static str) {
     }
 }
 
-/// v7.39 (round 331, V50) — `SET autocommit = 0 | 1` (also `OFF` / `ON` / `TRUE` / `FALSE`, which
-/// MariaDB accepts). `None` when the statement is something else.
-fn parse_set_autocommit(sql: &str) -> Option<bool> {
-    let t = spg_sql::tx_control::statement_text(sql);
-    let t = t.trim().trim_end_matches(';').trim();
-    let rest = t.strip_prefix("SET ").or_else(|| t.strip_prefix("set "))?;
-    let rest = rest.trim();
-    let rest = rest
-        .strip_prefix("SESSION ")
-        .or_else(|| rest.strip_prefix("session "))
-        .unwrap_or(rest);
-    let (name, value) = rest.split_once('=')?;
-    if !name.trim().eq_ignore_ascii_case("autocommit") {
-        return None;
-    }
-    match value
-        .trim()
-        .trim_matches('\'')
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "0" | "off" | "false" => Some(false),
-        "1" | "on" | "true" => Some(true),
-        _ => None,
-    }
-}
-
 /// Statements the implicit transaction must not be opened in front of:
 /// the ones that manage it themselves, and `SET`.
 ///
@@ -1636,12 +1607,6 @@ fn handle_com_query(
         }
         None => sql,
     };
-    // v7.39 (round 331, V50) — `SET autocommit=0|1`. The engine stores it as a session GUC too
-    // (that is what `@@autocommit` reads); the wire needs its own copy to drive the implicit
-    // transaction and the status flags.
-    if let Some(v) = parse_set_autocommit(sql) {
-        *autocommit = v;
-    }
     // Run the SQL through the engine. Mirrors pgwire's 'Q' (simple query) path: dispatched into
     // this connection's own transaction slot so `BEGIN` / `COMMIT` / `ROLLBACK` bracket the
     // connection's statements and never collide with another connection (V22).
@@ -1692,17 +1657,18 @@ fn handle_com_query(
                 continue;
             }
             let insert_id = engine.statement_insert_id();
+            *autocommit = engine.mysql_autocommit();
             pending_sleep_us = engine.take_pending_sleep_us();
             // 9.2.0 — logged under the guard it ran under; see
             // `log_wire_statement`.
             let logged = if matches!(r, Err(spg_engine::EngineError::LockWouldBlock)) {
-                Ok(crate::pgwire::Logged::default())
+                crate::pgwire::implicit_commit::log_now(state, &mut engine, conn_state)
             } else {
                 crate::pgwire::log_wire_statement(state, &mut engine, sql, &r, conn_state)
             };
             (r, insert_id, logged)
         };
-        if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) {
+        if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
             if std::time::Instant::now() >= lock_deadline {
                 break (
                     Err(crate::failed_wait(
@@ -1960,7 +1926,7 @@ fn handle_com_stmt_execute(
     session_id: u32,
     conn_tx_id: spg_engine::TxId,
     conn_state: &Arc<crate::ConnState>,
-    autocommit: bool,
+    autocommit: &mut bool,
     caps: ClientCaps,
 ) -> std::io::Result<()> {
     if payload.len() < 9 {
@@ -2012,7 +1978,7 @@ fn handle_com_stmt_execute(
     // 7.38.1 S2.2 — row-lock wait loop (see handle_com_query).
     let mut waits = 0u32;
     // 9.2.0 — read section first; see handle_com_query.
-    let in_tx = (!autocommit && !is_tx_control(&entry.sql))
+    let in_tx = (!*autocommit && !is_tx_control(&entry.sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(&entry.sql, in_tx);
     let lock_deadline = mysql_lock_deadline(state);
@@ -2034,7 +2000,7 @@ fn handle_com_stmt_execute(
             // 9.2.0 — and open the implicit transaction as it does: with
             // autocommit off a prepared write committed on the spot, and a
             // ROLLBACK did not undo it.
-            open_implicit_transaction(&mut engine, conn_tx_id, autocommit, &entry.sql, conn_state);
+            open_implicit_transaction(&mut engine, conn_tx_id, *autocommit, &entry.sql, conn_state);
             let stmt = match engine.prepare(&entry.sql) {
                 Ok(s) => s,
                 Err(e) => {
@@ -2052,6 +2018,8 @@ fn handle_com_stmt_execute(
             let is_select = matches!(&stmt, spg_sql::ast::Statement::Select(_));
             let render = if is_select {
                 None
+            } else if params.is_empty() {
+                Some(entry_sql.clone()) // a rendering has not all that MySQL's DDL says
             } else {
                 let mut bind = stmt.clone();
                 spg_engine::substitute_placeholders(&mut bind, &params)
@@ -2076,12 +2044,13 @@ fn handle_com_stmt_execute(
                 continue;
             }
             let insert_id = engine.statement_insert_id();
+            *autocommit = engine.mysql_autocommit();
             // 9.2.0 — logged under the guard it ran under; see
             // `log_wire_statement`. A write whose bind-final text could not
             // be rendered used to run and go unlogged; it is an error now.
             let logged = match &render {
                 _ if matches!(r, Err(spg_engine::EngineError::LockWouldBlock)) => {
-                    Ok(crate::pgwire::Logged::default())
+                    crate::pgwire::implicit_commit::log_now(state, &mut engine, conn_state)
                 }
                 Some(text) => {
                     crate::pgwire::log_wire_statement(state, &mut engine, text, &r, conn_state)
@@ -2099,7 +2068,7 @@ fn handle_com_stmt_execute(
             };
             (r, insert_id, logged)
         };
-        if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) {
+        if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
             if std::time::Instant::now() >= lock_deadline {
                 break (
                     Err(crate::failed_wait(
@@ -2121,7 +2090,7 @@ fn handle_com_stmt_execute(
     };
     let logged =
         roll_back_after_deadlock(state, session_id, conn_tx_id, conn_state, &outcome).and(logged);
-    let status = tx_status(state, conn_tx_id, autocommit);
+    let status = tx_status(state, conn_tx_id, *autocommit);
     conn_state.in_transaction.store(
         status & SERVER_STATUS_IN_TRANS != 0,
         std::sync::atomic::Ordering::Relaxed,
@@ -2155,7 +2124,7 @@ fn handle_com_stmt_execute(
                 &encode_ok_with_affected(
                     affected as u64,
                     insert_id,
-                    tx_status(state, conn_tx_id, autocommit),
+                    tx_status(state, conn_tx_id, *autocommit),
                 ),
             )?;
         }

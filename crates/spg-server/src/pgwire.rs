@@ -26,6 +26,7 @@ mod deadlock_wait;
 pub(crate) mod failed_block;
 mod fastpath;
 mod field_position;
+pub(crate) mod implicit_commit;
 mod maintained;
 mod missing;
 mod position;
@@ -1400,16 +1401,14 @@ fn run_pg_session(
             if let Ok(mut conns) = self.state.connections.write() {
                 conns.retain(|x| !Arc::ptr_eq(x, &self.conn));
             }
-            // v7.39 (round 279) — drop this connection's parked session
-            // state and release every advisory lock it still holds, the
-            // way PG does at backend exit. Without it a crashed client
-            // would hold a lock forever in the shared engine.
+            // v7.39 (round 279) — drop this connection's parked session state and release every
+            // advisory lock it still holds, the way PG does at backend exit. Without it a crashed
+            // client would hold a lock forever in the shared engine.
             if let Ok(mut e) = crate::handles::write(&self.state) {
-                // v7.39 (round 283) — a connection that vanishes mid
-                // transaction must not leave its shadow slot behind. PG
-                // aborts the backend's transaction at exit; without this
-                // the slot (and its uncommitted writes) would sit in
-                // `tx_catalogs` for the life of the process.
+                // v7.39 (round 283) — a connection that vanishes mid transaction must not leave its
+                // shadow slot behind. PG aborts the backend's transaction at exit; without this the
+                // slot (and its uncommitted writes) would sit in `tx_catalogs` for the life of the
+                // process.
                 if e.is_tx_open(self.conn.tx_id) {
                     let _ = e.execute_in("ROLLBACK", self.conn.tx_id);
                 }
@@ -1431,10 +1430,9 @@ fn run_pg_session(
 
     // v7.38.18 — `pg_hba.conf`-style rules, when a file names any.
     //
-    // First match decides and a failure under it is a refusal, which is
-    // PostgreSQL's rule and the one that makes the file a security
-    // control: a `reject` line above a permissive one has to win. A
-    // connection that matches NOTHING is refused too, again as PG does.
+    // First match decides and a failure under it is a refusal, which is PostgreSQL's rule and the
+    // one that makes the file a security control: a `reject` line above a permissive one has to
+    // win. A connection that matches NOTHING is refused too, again as PG does.
     //
     // No file means no rules and the credential logic below is
     // untouched, so nothing changes for a deployment that writes none.
@@ -1482,11 +1480,10 @@ fn run_pg_session(
         // line says even when the user has one on file.
         named.unwrap_or(Role::Admin)
     } else if has_users || hba_method.is_some() {
-        // v4.8: prefer SCRAM-SHA-256 when the user has stored
-        // secrets. Fall back to CleartextPassword for legacy users
-        // (loaded from a pre-v4.8 snapshot, no SCRAM verifier on
-        // file). Modern PG drivers (JDBC, asyncpg, psycopg3) refuse
-        // cleartext over plain TCP unless explicitly opted in; SCRAM keeps them happy.
+        // v4.8: prefer SCRAM-SHA-256 when the user has stored secrets. Fall back to
+        // CleartextPassword for legacy users (loaded from a pre-v4.8 snapshot, no SCRAM verifier on
+        // file). Modern PG drivers (JDBC, asyncpg, psycopg3) refuse cleartext over plain TCP unless
+        // explicitly opted in; SCRAM keeps them happy.
         let user_has_scram = crate::handles::read(state)
             .ok()
             .and_then(|e| {
@@ -1580,9 +1577,8 @@ fn run_pg_session(
     }
     send_parameter_status(stream, "session_authorization", &user)?;
     send_parameter_status(stream, "is_superuser", if has_users { "off" } else { "on" })?;
-    // v7.39 (query cancel) — BackendKeyData carries the REAL
-    // (pid, secret) pair; a CancelRequest connection echoing them
-    // trips this session's cancel flag mid-statement.
+    // v7.39 (query cancel) — BackendKeyData carries the REAL (pid, secret) pair; a CancelRequest
+    // connection echoing them trips this session's cancel flag mid-statement.
     let mut bkd = Vec::with_capacity(8);
     bkd.extend_from_slice(&conn_state.pid.to_be_bytes());
     bkd.extend_from_slice(&conn_state.cancel_secret.to_be_bytes());
@@ -1591,68 +1587,58 @@ fn run_pg_session(
 
     // ---- Query loop ----
     let mut tx_state = b'I'; // 'I' idle / 'T' in transaction / 'E' failed
-    // v4.7: extended-query state. Anonymous statement / portal use
-    // empty-string names per PG spec. Named statements survive
-    // until explicitly Closed (`C` message) or the connection ends.
+    // v4.7: extended-query state. Anonymous statement / portal use empty-string names per PG spec.
+    // Named statements survive until explicitly Closed (`C` message) or the connection ends.
     let mut prepared: std::collections::HashMap<String, PreparedStmt> =
         std::collections::HashMap::default();
     // 8.0.2 — the extended protocol's ERROR STATE.
     //
-    // PostgreSQL, on an error inside an extended-query sequence, skips
-    // every message until the next `Sync`. SPG had no such state: after
-    // a failed Parse it went on answering Describe, Bind and Execute,
-    // so one client mistake produced a cascade of messages the client
-    // was not expecting. Measured with a raw protocol client,
-    // `SHOW $1`, Parse/Describe/Bind/Execute/Sync:
+    // PostgreSQL, on an error inside an extended-query sequence, skips every message until the next
+    // `Sync`. SPG had no such state: after a failed Parse it went on answering Describe, Bind and
+    // Execute, so one client mistake produced a cascade of messages the client was not expecting.
+    // Measured with a raw protocol client, `SHOW $1`, Parse/Describe/Bind/Execute/Sync:
     //
     //   PG 18.6    E Z
     //   SPG 8.0.1  E t n E E Z
     //
-    // The `t` (ParameterDescription) and `n` (NoData) are answers to a
-    // Describe that came AFTER the error. Reported by sentori as §3.15
-    // in the shape their client saw it — psql refusing a `D` message
-    // "without prior row description", which is the same thing when the
-    // statement gets far enough to have rows.
+    // The `t` (ParameterDescription) and `n` (NoData) are answers to a Describe that came AFTER the
+    // error. Reported by sentori as §3.15 in the shape their client saw it — psql refusing a `D`
+    // message "without prior row description", which is the same thing when the statement gets far
+    // enough to have rows.
     let mut ext_error = false;
     // 9.2.0 — a Describe of a portal answers inside the Execute that
     // follows it; see `PendingDescribe`.
     let mut pending_describe: Option<PendingDescribe> = None;
     let mut portals: std::collections::HashMap<String, Portal> =
         std::collections::HashMap::default();
-    // v4.19: per-connection SET / SHOW state. PG clients SET
-    // application_name, client_encoding, search_path, etc. at
-    // startup; we accept and remember them. SHOW reads from this
-    // map first, falls back to a known-defaults table.
+    // v4.19: per-connection SET / SHOW state. PG clients SET application_name, client_encoding,
+    // search_path, etc. at startup; we accept and remember them. SHOW reads from this map first,
+    // falls back to a known-defaults table.
     let mut settings: std::collections::HashMap<String, String> =
         std::collections::HashMap::default();
-    // v7.17 Phase 2.4 — seed the per-session SHOW map with whatever
-    // the client declared in the startup `application_name` param so
-    // `SHOW application_name` returns the right value without a
+    // v7.17 Phase 2.4 — seed the per-session SHOW map with whatever the client declared in the
+    // startup `application_name` param so `SHOW application_name` returns the right value without a
     // prior SET. Empty string is fine; that matches PG's behaviour for unset GUCs.
     if !startup_app_name.is_empty() {
         settings.insert("application_name".to_string(), startup_app_name.clone());
     }
-    // v6.3.2 — pipelined-query response buffer. Every send_*
-    // helper writes here instead of straight to the socket; the
-    // buffer is flushed at strategic sync points:
+    // v6.3.2 — pipelined-query response buffer. Every send_* helper writes here instead of straight
+    // to the socket; the buffer is flushed at strategic sync points:
     //   - after each simple-query 'Q' that ends with ReadyForQuery
     //   - on extended-query 'S' (Sync) / 'H' (Flush)
     //   - before COPY mode hands the raw stream to its handler
     //   - if the buffer grows past PIPELINE_FLUSH_BYTES (4 KiB) —
     //     defensive backstop against a client that piles up
     //     responses without ever sending Sync
-    // For pipelined batches of N P/B/E messages followed by S, the
-    // server now hands the kernel one write() per Sync instead of
-    // 3N syscalls. Loopback already coalesces well via Nagle —
-    // this brings the same property to high-latency networks.
+    // For pipelined batches of N P/B/E messages followed by S, the server now hands the kernel one
+    // write() per Sync instead of 3N syscalls. Loopback already coalesces well via Nagle — this
+    // brings the same property to high-latency networks.
     const PIPELINE_FLUSH_BYTES: usize = 4096;
     let mut wbuf: Vec<u8> = Vec::with_capacity(8192);
-    // v7.36 (perf — mailrs Phase 1 wire) — reusable inbound message
-    // buffer. Pre-7.36 every protocol message allocated a fresh
-    // `Vec<u8>` for the body (Bind / Execute / Sync = 3-4 fresh
-    // allocs per prepared query); now we grow once and reuse,
-    // resizing the buffer in place for each message. Same `&[u8]`
-    // borrow shape downstream — handlers don't notice.
+    // v7.36 (perf — mailrs Phase 1 wire) — reusable inbound message buffer. Pre-7.36 every protocol
+    // message allocated a fresh `Vec<u8>` for the body (Bind / Execute / Sync = 3-4 fresh allocs
+    // per prepared query); now we grow once and reuse, resizing the buffer in place for each
+    // message. Same `&[u8]` borrow shape downstream — handlers don't notice.
     let mut rbuf: Vec<u8> = Vec::with_capacity(8192);
     // v7.37.x (SPGS PLUCK 红线 — speculative read) — try to fetch
     // header + body in one syscall for small messages. PG protocol
@@ -2247,7 +2233,7 @@ fn log_prepared(
     ) {
         let moved = engine.take_counters_moved();
         crate::wal::log_failed_counters(state, engine, moved)?;
-        return Ok(Logged::default());
+        return implicit_commit::log_now(state, engine, conn_state);
     }
     let wrote = result.is_ok() && !matches!(stmt.ast, spg_sql::ast::Statement::Select(_));
     // 9.2.0 (S1) — a statement of a transaction logged as its rows writes
@@ -2857,6 +2843,19 @@ fn settle_prepared_commit(engine: &mut spg_engine::Engine, logged: bool) {
 }
 
 pub(crate) fn log_wire_statement(
+    state: &ServerState,
+    engine: &mut spg_engine::Engine,
+    sql: &str,
+    result: &Result<QueryResult, EngineError>,
+    conn_state: &crate::ConnState,
+) -> std::io::Result<Logged> {
+    let first = implicit_commit::log(state, engine, conn_state)?;
+    let mut logged = log_own_records(state, engine, sql, result, conn_state)?;
+    logged.flush_to = logged.flush_to.max(first.flush_to);
+    Ok(logged)
+}
+
+fn log_own_records(
     state: &ServerState,
     engine: &mut spg_engine::Engine,
     sql: &str,

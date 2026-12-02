@@ -195,6 +195,11 @@ impl Catalog {
             &base.created_databases,
             &start.created_databases,
         );
+        merge_map(
+            &mut self.mysql_collations,
+            &base.mysql_collations,
+            &start.mysql_collations,
+        );
         merge_whole(&mut self.triggers, &base.triggers, &start.triggers);
         merge_whole(&mut self.rules, &base.rules, &start.rules);
         merge_whole(

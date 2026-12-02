@@ -178,6 +178,7 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         | S::ShowVariables
         | S::ShowProcesslist
         | S::ShowColumns { .. }
+        | S::MysqlShow(_)
         | S::ShowUsers
         // v7.40.12 — `SHOW <param>`, `RESET <param>` and `LOCK TABLE` were missing from this list,
         // so they fell to `Other` and POISONED the RC rebase: a plain `SHOW work_mem` inside a
@@ -693,11 +694,10 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        // v7.39 (round 552) — the read/write antidependency. SPG's
-        // SERIALIZABLE was Snapshot Isolation: the write-write check
-        // below caught two transactions touching the same row, and
-        // nothing caught write skew, where each reads what the other
-        // writes and both commit. A failed COMMIT ends the tx, as PG's does.
+        // v7.39 (round 552) — the read/write antidependency. SPG's SERIALIZABLE was Snapshot
+        // Isolation: the write-write check below caught two transactions touching the same row, and
+        // nothing caught write skew, where each reads what the other writes and both commit. A
+        // failed COMMIT ends the tx, as PG's does.
         if let Some(msg) = self.serializable_read_conflict(tx_id) {
             // 9.2.0 (N4c) — failing ends the transaction, which takes its rows back: alone.
             if self.world.is_shared() {

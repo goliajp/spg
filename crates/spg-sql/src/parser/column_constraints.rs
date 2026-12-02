@@ -3,10 +3,9 @@
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{BinOp, CallSyntax, ColumnDef, Expr};
+use crate::ast::{BinOp, ColumnDef, Expr};
 use crate::lexer::Token;
 
 impl Parser {
@@ -29,6 +28,8 @@ impl Parser {
             )));
         }
         self.advance();
+        col.mysql.is_virtual =
+            !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("stored"));
         if matches!(self.peek(), Token::Ident(s)
             if s.eq_ignore_ascii_case("stored") || s.eq_ignore_ascii_case("virtual"))
         {
@@ -88,12 +89,10 @@ impl Parser {
             )));
         }
         self.advance();
-        // v7.37.7(sentori Epic 3 P1)— `GENERATED ALWAYS AS
-        // ( <expr> ) STORED` stored computed-column. The
-        // expression is captured for the engine to recompute
-        // on every INSERT / UPDATE. v7.37.7 accepts the
-        // STORED keyword only; PG also has VIRTUAL, which
-        // v7.37.7 carves out (sentori only uses STORED).
+        // v7.37.7(sentori Epic 3 P1)— `GENERATED ALWAYS AS ( <expr> ) STORED` stored
+        // computed-column. The expression is captured for the engine to recompute on every INSERT /
+        // UPDATE. v7.37.7 accepts the STORED keyword only; PG also has VIRTUAL, which v7.37.7
+        // carves out (sentori only uses STORED).
         if matches!(self.peek(), Token::LParen) {
             self.advance();
             let expr = self.parse_expr(0)?;
@@ -109,18 +108,17 @@ impl Parser {
                     self.advance();
                     true
                 }
-                // v7.38 (read01 P4.14) — accept PG 18's VIRTUAL
-                // generated columns. SPG computes them on write and
-                // persists like STORED; the two are observably
-                // identical for query results (the value, recompute
-                // on base-column change, and NOT NULL enforcement all
-                // match), so a PG 18 schema/dump using VIRTUAL loads
-                // and behaves correctly. The compute-on-read storage
-                // saving is an invisible internal difference.
+                // v7.38 (read01 P4.14) — accept PG 18's VIRTUAL generated columns. SPG computes
+                // them on write and persists like STORED; the two are observably identical for
+                // query results (the value, recompute on base-column change, and NOT NULL
+                // enforcement all match), so a PG 18 schema/dump using VIRTUAL loads and behaves
+                // correctly. The compute-on-read storage saving is an invisible internal
+                // difference.
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("virtual") => {
                     self.advance();
                     false
                 }
+                _ if self.mysql_dialect => false,
                 other => {
                     return Err(self.err(alloc::format!(
                         "expected STORED or VIRTUAL after GENERATED ALWAYS AS (<expr>), \
@@ -128,19 +126,18 @@ impl Parser {
                     )));
                 }
             };
-            let _ = stored; // STORED / VIRTUAL both compute-and-store.
+            // either is computed on write and stored
+            col.mysql.is_virtual = !stored;
             col.generated_stored_expr = Some(Box::new(expr));
             return Ok(());
         }
         self.expect_keyword_ident("identity")?;
-        // Optional `(START WITH 1 INCREMENT BY 1 …)`: the options
-        // of the column's sequence.
+        // Optional `(START WITH 1 INCREMENT BY 1 …)`: the options of the column's sequence.
         col.identity_options = Some(self.parse_identity_sequence_options()?.1);
         col.auto_increment = true;
-        // v7.38 (read01) — remember WHICH flavour so the engine
-        // can reject explicit non-DEFAULT INSERT values (unless
-        // OVERRIDING SYSTEM VALUE) the way PG does, and 9.0.0 so
-        // the catalogs can name it.
+        // v7.38 (read01) — remember WHICH flavour so the engine can reject explicit non-DEFAULT
+        // INSERT values (unless OVERRIDING SYSTEM VALUE) the way PG does, and 9.0.0 so the catalogs
+        // can name it.
         col.identity = Some(if saw_generated_always {
             crate::ast::IdentityKind::Always
         } else {
@@ -151,48 +148,6 @@ impl Parser {
         Ok(())
     }
 
-    /// MySQL's `ON UPDATE CURRENT_TIMESTAMP[(N)]`.
-    pub(super) fn parse_on_update_now(&mut self, col: &mut ColumnDef) -> Result<(), ParseError> {
-        self.advance(); // ON
-        self.advance(); // update
-        // Accept CURRENT_TIMESTAMP / CURRENT_TIMESTAMP(N).
-        let next = self.peek().clone();
-        match next {
-            Token::Ident(s) | Token::QuotedIdent(s)
-                if s.eq_ignore_ascii_case("current_timestamp") =>
-            {
-                self.advance();
-                // Optional `(N)` precision.
-                if matches!(self.peek(), Token::LParen) {
-                    self.advance();
-                    if !matches!(self.peek(), Token::Integer(_)) {
-                        return Err(self.err(alloc::format!(
-                            "expected integer precision inside CURRENT_TIMESTAMP(…), got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(alloc::format!(
-                            "expected ')' after CURRENT_TIMESTAMP precision, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                }
-                col.on_update_runtime = Some(Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: "now".into(),
-                    args: Vec::new(),
-                });
-                Ok(())
-            }
-            other => Err(self.err(alloc::format!(
-                "v7.17 only supports ON UPDATE CURRENT_TIMESTAMP, got {other:?}"
-            ))),
-        }
-    }
-
     /// An inline `PRIMARY KEY`, which implies NOT NULL.
     pub(super) fn parse_inline_primary_key(
         &mut self,
@@ -200,9 +155,6 @@ impl Parser {
         seen: &mut bool,
         pending_name: &mut Option<String>,
     ) -> Result<(), ParseError> {
-        if col.is_primary_key {
-            return Err(self.err("PRIMARY KEY specified twice".into()));
-        }
         // Peek-ahead for the required `KEY` token.
         let next = self.tokens.get(self.pos + 1);
         let next_is_key = matches!(
@@ -217,20 +169,33 @@ impl Parser {
         }
         self.advance(); // PRIMARY
         self.advance(); // KEY
+        self.inline_primary_key(col, seen, pending_name)
+    }
+
+    /// After the words that declare it.
+    pub(super) fn inline_primary_key(
+        &mut self,
+        col: &mut ColumnDef,
+        seen: &mut bool,
+        pending_name: &mut Option<String>,
+    ) -> Result<(), ParseError> {
+        if col.is_primary_key {
+            return Err(self.err("PRIMARY KEY specified twice".into()));
+        }
         col.is_primary_key = true;
         col.constraint_names.primary_key = pending_name.take();
         if *seen && col.nullable {
-            return Err(
-                self.err("column declared NULL but inline PRIMARY KEY implies NOT NULL".into())
-            );
+            return Err(self.err(
+                "All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead"
+                    .into(),
+            ));
         }
         col.nullable = false;
         *seen = true;
         Ok(())
     }
 
-    /// An inline `UNIQUE [NULLS [NOT] DISTINCT]`, folded into a table-level
-    /// one by CREATE TABLE.
+    /// An inline `UNIQUE [NULLS [NOT] DISTINCT]`, folded into a table-level one by CREATE TABLE.
     pub(super) fn parse_inline_unique(
         &mut self,
         col: &mut ColumnDef,

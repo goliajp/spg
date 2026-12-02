@@ -1,0 +1,212 @@
+> create table t_c1 (a int, b varchar(9), d datetime, t text, c1 int as (a and b))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c1'
+c1 | ((0 <> `a`) and (0 <> `b`))
+> create table t_c2 (a int, b varchar(9), d datetime, t text, c2 int as (a or 1))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c2'
+c2 | ((0 <> `a`) or (0 <> 1))
+> create table t_c3 (a int, b varchar(9), d datetime, t text, c3 int as (not (a > 1)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c3'
+c3 | (`a` <= 1)
+> create table t_c4 (a int, b varchar(9), d datetime, t text, c4 int as (not a))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c4'
+c4 | (0 = `a`)
+> create table t_c5 (a int, b varchar(9), d datetime, t text, c5 int as (a = 1 and a))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c5'
+c5 | ((`a` = 1) and (0 <> `a`))
+> create table t_c6 (a int, b varchar(9), d datetime, t text, c6 decimal(9,2) as (cast(b as decimal(9,2))))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c6'
+c6 | cast(`b` as decimal(9,2))
+> create table t_c7 (a int, b varchar(9), d datetime, t text, c7 decimal(9) as (cast(b as decimal)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c7'
+c7 | cast(`b` as decimal(10,0))
+> create table t_c8 (a int, b varchar(9), d datetime, t text, c8 varchar(9) as (cast(a as char(3))))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c8'
+c8 | cast(`a` as char(3) charset utf8mb4)
+> create table t_c9 (a int, b varchar(9), d datetime, t text, c9 varchar(9) as (cast(a as char)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c9'
+c9 | cast(`a` as char charset utf8mb4)
+> create table t_c10 (a int, b varchar(9), d datetime, t text, c10 varbinary(9) as (cast(b as binary(3))))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c10'
+c10 | cast(`b` as char(3) charset binary)
+> create table t_c11 (a int, b varchar(9), d datetime, t text, c11 varbinary(9) as (cast(b as binary)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c11'
+c11 | cast(`b` as char charset binary)
+> create table t_c12 (a int, b varchar(9), d datetime, t text, c12 bigint unsigned as (cast(a as unsigned)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c12'
+c12 | cast(`a` as unsigned)
+> create table t_c13 (a int, b varchar(9), d datetime, t text, c13 datetime(3) as (cast(b as datetime(3))))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c13'
+c13 | cast(`b` as datetime(3))
+> create table t_c14 (a int, b varchar(9), d datetime, t text, c14 datetime as (cast(b as datetime)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c14'
+c14 | cast(`b` as datetime)
+> create table t_c15 (a int, b varchar(9), d datetime, t text, c15 time as (cast(b as time)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c15'
+c15 | cast(`b` as time)
+> create table t_c16 (a int, b varchar(9), d datetime, t text, c16 double as (cast(b as double)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c16'
+c16 | cast(`b` as double)
+> create table t_c17 (a int, b varchar(9), d datetime, t text, c17 float as (cast(b as float)))
+> create table t_c18 (a int, b varchar(9), d datetime, t text, c18 json as (cast(b as json)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c18'
+c18 | cast(`b` as json)
+> create table t_c19 (a int, b varchar(9), d datetime, t text, c19 year as (cast(a as year)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='c19'
+c19 | cast(`a` as year)
+> create table t_e1 (a int, b varchar(9), d datetime, t text, e1 datetime as (d + interval 1 day))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='e1'
+e1 | (`d` + interval 1 day)
+> create table t_e2 (a int, b varchar(9), d datetime, t text, e2 datetime as (d - interval a hour))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='e2'
+e2 | (`d` - interval `a` hour)
+> create table t_e4 (a int, b varchar(9), d datetime, t text, e4 datetime as (date_sub(d, interval 2 week)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='e4'
+e4 | (`d` - interval 2 week)
+> create table t_e5 (a int, b varchar(9), d datetime, t text, e5 datetime as (d + interval 1 month))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='e5'
+e5 | (`d` + interval 1 month)
+> create table t_f1 (a int, b varchar(9), d datetime, t text, f1 int as (extract(year from d)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='f1'
+f1 | extract(year from `d`)
+> create table t_f2 (a int, b varchar(9), d datetime, t text, f2 int as (a not between 1 and 3))
+> create table t_f3 (a int, b varchar(9), d datetime, t text, f3 int as (a not in (1,2)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='f3'
+f3 | (`a` not in (1,2))
+> create table t_f4 (a int, b varchar(9), d datetime, t text, f4 int as (b not like 'x'))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='f4'
+f4 | (not((`b` like _utf8mb4\'x\')))
+> create table t_f5 (a int, b varchar(9), d datetime, t text, f5 int as (b like 'x|%' escape '|'))
+> create table t_f6 (a int, b varchar(9), d datetime, t text, f6 int as (a is true))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='f6'
+f6 | ((0 <> `a`) is true)
+> create table t_f7 (a int, b varchar(9), d datetime, t text, f7 int as (a is not null))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='f7'
+f7 | (`a` is not null)
+> create table t_f8 (a int, b varchar(9), d datetime, t text, f8 int as (if(a, 1, 0)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='f8'
+f8 | if(`a`,1,0)
+> create table t_f9 (a int, b varchar(9), d datetime, t text, f9 int as (case a when 1 then 2 end))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='f9'
+f9 | (case `a` when 1 then 2 end)
+> create table t_f10 (a int, b varchar(9), d datetime, t text, f10 int as (case when a then 2 end))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='f10'
+f10 | (case when `a` then 2 end)
+> create table t_h1 (a int, b varchar(9), d datetime, t text, h1 varchar(9) as (substring(b, 1, 2)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h1'
+h1 | substr(`b`,1,2)
+> create table t_h2 (a int, b varchar(9), d datetime, t text, h2 varchar(9) as (substr(b from 2 for 3)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h2'
+h2 | substr(`b`,2,3)
+> create table t_h3 (a int, b varchar(9), d datetime, t text, h3 varchar(9) as (trim(b)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h3'
+h3 | trim(`b`)
+> create table t_h4 (a int, b varchar(9), d datetime, t text, h4 varchar(9) as (trim(leading 'x' from b)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h4'
+h4 | trim(leading _utf8mb4\'x\' from `b`)
+> create table t_h5 (a int, b varchar(9), d datetime, t text, h5 int as (position('a' in b)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h5'
+h5 | locate(_utf8mb4\'a\',`b`)
+> create table t_h6 (a int, b varchar(9), d datetime, t text, h6 varchar(9) as (replace(b,'a','b')))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h6'
+h6 | replace(`b`,_utf8mb4\'a\',_utf8mb4\'b\')
+> create table t_h7 (a int, b varchar(9), d datetime, t text, h7 int as (char_length(b)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h7'
+h7 | char_length(`b`)
+> create table t_h8 (a int, b varchar(9), d datetime, t text, h8 int as (length(b)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h8'
+h8 | length(`b`)
+> create table t_h9 (a int, b varchar(9), d datetime, t text, h9 varchar(9) as (left(b,1)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h9'
+h9 | left(`b`,1)
+> create table t_h10 (a int, b varchar(9), d datetime, t text, h10 varchar(9) as (lower(b)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h10'
+h10 | lower(`b`)
+> create table t_h11 (a int, b varchar(9), d datetime, t text, h11 varchar(9) as (lcase(b)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h11'
+h11 | lower(`b`)
+> create table t_h12 (a int, b varchar(9), d datetime, t text, h12 int as (ifnull(a,0)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h12'
+h12 | ifnull(`a`,0)
+> create table t_h13 (a int, b varchar(9), d datetime, t text, h13 int as (coalesce(a,0)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h13'
+h13 | coalesce(`a`,0)
+> create table t_h14 (a int, b varchar(9), d datetime, t text, h14 int as (nullif(a,0)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h14'
+h14 | nullif(`a`,0)
+> create table t_h15 (a int, b varchar(9), d datetime, t text, h15 int as (greatest(a,1)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h15'
+h15 | greatest(`a`,1)
+> create table t_h16 (a int, b varchar(9), d datetime, t text, h16 double as (a + 1.5e0))
+> create table t_h17 (a int, b varchar(9), d datetime, t text, h17 double as (pow(a,2)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h17'
+h17 | pow(`a`,2)
+> create table t_h18 (a int, b varchar(9), d datetime, t text, h18 int as (mod(a,3)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h18'
+h18 | (`a` % 3)
+> create table t_h19 (a int, b varchar(9), d datetime, t text, h19 int as (a mod 3))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h19'
+h19 | (`a` % 3)
+> create table t_h20 (a int, b varchar(9), d datetime, t text, h20 int as (a << 1))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h20'
+h20 | (`a` << 1)
+> create table t_h21 (a int, b varchar(9), d datetime, t text, h21 bigint unsigned as (~a))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h21'
+h21 | ~(`a`)
+> create table t_h22 (a int, b varchar(9), d datetime, t text, h22 int as (-a))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h22'
+h22 | -(`a`)
+> create table t_h23 (a int, b varchar(9), d datetime, t text, h23 int as (- 5))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h23'
+h23 | -(5)
+> create table t_h24 (a int, b varchar(9), d datetime, t text, h24 int as (+a))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h24'
+h24 | `a`
+> create table t_h25 (a int, b varchar(9), d datetime, t text, h25 varchar(20) as (date_format(d,'%Y')))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h25'
+h25 | date_format(`d`,_utf8mb4\'%Y\')
+> create table t_h26 (a int, b varchar(9), d datetime, t text, h26 varchar(20) as (convert(b using latin1)))
+> create table t_h27 (a int, b varchar(9), d datetime, t text, h27 int as (convert(b, signed)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h27'
+h27 | cast(`b` as signed)
+> create table t_h28 (a int, b varchar(9), d datetime, t text, h28 varchar(9) as (b collate utf8mb4_bin))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h28'
+h28 | (`b` collate utf8mb4_bin)
+> create table t_h29 (a int, b varchar(9), d datetime, t text, h29 int as (true))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h29'
+h29 | true
+> create table t_h30 (a int, b varchar(9), d datetime, t text, h30 int as (null))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h30'
+h30 | NULL
+> create table t_h32 (a int, b varchar(9), d datetime, t text, h32 int as (dayofmonth(d)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h32'
+h32 | dayofmonth(`d`)
+> create table t_h33 (a int, b varchar(9), d datetime, t text, h33 int as (day(d)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h33'
+h33 | dayofmonth(`d`)
+> create table t_h34 (a int, b varchar(9), d datetime, t text, h34 date as (date(d)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h34'
+h34 | cast(`d` as date)
+> create table t_h35 (a int, b varchar(9), d datetime, t text, h35 int as (b regexp 'a'))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h35'
+h35 | regexp_like(`b`,_utf8mb4\'a\')
+> create table t_h37 (a int, b varchar(9), d datetime, t text, h37 varchar(9) as (x'41'))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h37'
+h37 | 0x41
+> create table t_h38 (a int, b varchar(9), d datetime, t text, h38 varchar(9) as (_binary'a'))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h38'
+h38 | _binary\'a\'
+> create table t_h39 (a int, b varchar(9), d datetime, t text, h39 int as (a >= 1 and a <= 3))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h39'
+h39 | ((`a` >= 1) and (`a` <= 3))
+> create table t_h40 (a int, b varchar(9), d datetime, t text, h40 json as (json_object('a', a)))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h40'
+h40 | json_object(_utf8mb4\'a\',`a`)
+> create table t_h41 (a int, b varchar(9), d datetime, t text, h41 json as (t->'$.a'))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h41'
+h41 | json_extract(`t`,_utf8mb4\'$.a\')
+> create table t_h42 (a int, b varchar(9), d datetime, t text, h42 text as (t->>'$.a'))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h42'
+h42 | json_unquote(json_extract(`t`,_utf8mb4\'$.a\'))
+> create table t_h43 (a int, b varchar(9), d datetime, t text, h43 int as (a is null or b is null and a > 1))
+> select column_name, generation_expression from information_schema.columns where table_schema=database() and column_name='h43'
+h43 | ((`a` is null) or ((`b` is null) and (`a` > 1)))

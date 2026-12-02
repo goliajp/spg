@@ -78,6 +78,7 @@ fn wide_users_schema() -> TableSchema {
         owner: None,
         dropped_columns: Vec::new(),
         mysql_key_order: Vec::new(),
+        mysql_options: Default::default(),
     }
 }
 

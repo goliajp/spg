@@ -478,6 +478,7 @@ fn describe_select_items(
                     // a view column declares nothing; every field listed so a new one is asked about
                     mysql_declared_timestamp: false,
                     mysql_float_md: None,
+                    mysql: None,
                     declared_locally: false,
                     not_null_declared_locally: false,
                     not_null_name: None,
@@ -762,8 +763,7 @@ pub(crate) fn describe_expr_in(
                 CastTarget::Interval => DataType::Interval,
                 CastTarget::Json => DataType::Json,
                 CastTarget::Jsonb => DataType::Jsonb,
-                // 9.0.0 — the reg types describe as themselves, as on
-                // PG 18.6; they were claimed as text.
+                // the reg types describe as themselves, as on PG 18.6
                 CastTarget::RegType => DataType::RegType,
                 CastTarget::RegClass => DataType::RegClass,
                 CastTarget::TextArray => DataType::TextArray,
@@ -791,7 +791,7 @@ pub(crate) fn describe_expr_in(
                     )?)
                 }
                 // MySQL's `BINARY x`
-                CastTarget::Named(name) if name == "binary" || name.starts_with("binary(") => {
+                CastTarget::Named(n) if n == "binary" || n.starts_with("binary(") => {
                     DataType::Bytes
                 }
                 CastTarget::Named(name) => crate::eval::cast::vector::named_target(name)

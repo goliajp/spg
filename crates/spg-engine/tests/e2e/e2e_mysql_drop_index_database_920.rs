@@ -33,6 +33,6 @@ fn a_dropped_index_is_the_one_of_this_database_s_table() {
     let q = "select count(*) from information_schema.statistics where index_name in ('Ka', 'Kb')";
     assert_eq!(count(&mut e, q), "0");
     // the datadir's own `P` keeps its index
-    e.execute("use app").unwrap();
+    e.execute("use spg").unwrap();
     assert_eq!(count(&mut e, q), "1");
 }

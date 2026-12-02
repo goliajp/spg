@@ -72,7 +72,7 @@ fn a_length_truncates() {
 #[test]
 fn it_refuses_case_folding() {
     let mut e = mysql();
-    e.execute("CREATE TABLE ci (t TEXT COLLATE \"case_insensitive\")")
+    e.execute("CREATE TABLE ci (t TEXT COLLATE utf8mb4_0900_ai_ci)")
         .unwrap();
     e.execute("INSERT INTO ci VALUES ('Foo')").unwrap();
 

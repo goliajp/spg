@@ -44,7 +44,12 @@ impl Engine {
         let cols = self
             .active_catalog()
             .get_written(&tref.name, tref.qualified)
-            .map(|t| t.schema().columns.iter().map(|c| c.name.clone()).collect());
+            .map(|t| {
+                let mysql = self.sess().speaks_mysql;
+                let cols = t.schema().columns.iter();
+                let cols = cols.filter(|c| !mysql || crate::mysql_invisible::visible(c));
+                cols.map(|c| c.name.clone()).collect()
+            });
         (qual, cols)
     }
 

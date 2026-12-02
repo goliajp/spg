@@ -31,10 +31,8 @@ fn refuse(msg: String) -> Result<(), EngineError> {
 }
 
 fn column<'t>(t: &'t Table, name: &str) -> Option<&'t spg_storage::ColumnSchema> {
-    t.schema()
-        .columns
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(name))
+    let mut cols = t.schema().columns.iter();
+    cols.find(|c| c.name.eq_ignore_ascii_case(name))
 }
 
 /// The CHECK constraint a statement adds, when it is one children inherit.
@@ -240,6 +238,7 @@ impl Engine {
             | T::AlterColumnType { column: c, .. }
             | T::AlterColumnSetDefault { column: c, .. }
             | T::AlterColumnDropDefault { column: c }
+            | T::AlterColumnSetVisible { column: c, .. }
             | T::AlterColumnSetStorage { column: c, .. }
             | T::AlterColumnSetStatistics { column: c, .. }
             | T::AlterColumnSetNotNull { column: c, .. } => {

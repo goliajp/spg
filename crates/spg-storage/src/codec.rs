@@ -79,6 +79,7 @@ pub(crate) fn deserialize_table(
             mysql_binary: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
+            mysql: None,
             declared_locally: false,
             not_null_declared_locally: false,
             not_null_name: None,
@@ -711,6 +712,9 @@ pub(crate) fn deserialize_table(
     if version >= 151 {
         t.schema_mut().mysql_key_order = crate::mysql_key_order::read(cur)?;
     }
+    if version >= 152 {
+        crate::mysql_decl::read(cur, t.schema_mut())?;
+    }
     let _ = table_name;
     Ok(())
 }
@@ -794,11 +798,10 @@ fn deserialize_rows(
         let tail = &cur.buf[cur.pos..];
         let (row, consumed) = decode_row_body_dense(tail, &t.schema, cur.codec_version)?;
         cur.pos += consumed;
-        // v5.2.1: account for hot bytes as we go; the snapshot's row
-        // block bytes are exactly what `encode_row_body_dense` would
-        // produce, so `consumed` would do too — but going via the
-        // helper keeps the counter's definition coupled to the
-        // encoder rather than the snapshot's row prefix layout.
+        // v5.2.1: account for hot bytes as we go; the snapshot's row block bytes are exactly what
+        // `encode_row_body_dense` would produce, so `consumed` would do too — but going via the
+        // helper keeps the counter's definition coupled to the encoder rather than the snapshot's
+        // row prefix layout.
         hot_bytes = hot_bytes.saturating_add(row_body_encoded_len(&row, &t.schema) as u64);
         t.rows.push_mut(row);
         // a restored row starts frozen, visible to every snapshot
@@ -864,17 +867,15 @@ fn deserialize_indices(
                 t.restore_brin_index(idx_name, &column_name, column_type)?;
             }
             3 => {
-                // v7.12.3 — GIN tag. Payload mirrors the BTree
-                // encoding but with String (lexeme word) keys.
-                // Only emitted by FILE_VERSION 21+ writers — v20
-                // and earlier degraded `USING gin` to BTree.
+                // v7.12.3 — GIN tag. Payload mirrors the BTree encoding but with String (lexeme
+                // word) keys. Only emitted by FILE_VERSION 21+ writers — v20 and earlier degraded
+                // `USING gin` to BTree.
                 let map = read_gin_map(cur)?;
                 t.restore_gin_index(idx_name, &column_name, map)?;
             }
             4 => {
-                // v7.15.0 — trigram-GIN tag (`gin_trgm_ops`).
-                // Same payload shape as tag 3 (String → posting
-                // list); only emitted by FILE_VERSION 24+ writers.
+                // v7.15.0 — trigram-GIN tag (`gin_trgm_ops`). Same payload shape as tag 3 (String →
+                // posting list); only emitted by FILE_VERSION 24+ writers.
                 if version < 24 {
                     return Err(StorageError::Corrupt(format!(
                         "trigram-GIN index tag 4 found in catalog FILE_VERSION {version}; \
@@ -905,11 +906,10 @@ fn deserialize_indices(
                 t.restore_gin_fulltext_index(idx_name, &column_name, map)?;
             }
             6 => {
-                // v7.37.8(sentori Epic 5 P2)— JSONB-GIN tag.
-                // Same payload shape as tags 3/4/5(String →
-                // posting list); only emitted by FILE_VERSION 51+
-                // writers. Pre-7.37.8 the same DDL loaded as a
-                // BTree fallback so v50 catalogs never wrote a 6.
+                // v7.37.8(sentori Epic 5 P2)— JSONB-GIN tag. Same payload shape as tags
+                // 3/4/5(String → posting list); only emitted by FILE_VERSION 51+ writers.
+                // Pre-7.37.8 the same DDL loaded as a BTree fallback so v50 catalogs never wrote a
+                // 6.
                 if version < 51 {
                     return Err(StorageError::Corrupt(format!(
                         "JSONB-GIN index tag 6 found in catalog FILE_VERSION {version}; \

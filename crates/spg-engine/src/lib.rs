@@ -226,11 +226,15 @@ pub mod memoize;
 mod meta_table_fns;
 mod mirror_fns;
 mod missing_names;
+mod mysql_autocommit;
 mod mysql_bad_string;
 mod mysql_collate_casts;
+mod mysql_database_ddl;
 mod mysql_databases;
 mod mysql_dec_type;
+mod mysql_decl;
 mod mysql_derived;
+mod mysql_disallowed;
 mod mysql_div_zero;
 mod mysql_expr_text;
 mod mysql_fk_text;
@@ -239,18 +243,21 @@ mod mysql_ignore;
 mod mysql_info_collations;
 mod mysql_info_databases;
 mod mysql_int_type;
+mod mysql_invisible;
 mod mysql_labels;
 mod mysql_names;
 mod mysql_not_null;
 mod mysql_number_reads;
 mod mysql_origins;
 mod mysql_store;
+mod mysql_table_rules;
 mod mysql_time;
 mod mysql_time_fns;
 mod mysql_truncation;
 mod mysql_tx_modes;
 mod mysql_union;
 mod mysql_vars;
+mod mysql_warnings;
 mod mysql_window_type;
 mod nested_joins;
 mod notify;
@@ -1636,6 +1643,8 @@ pub struct Engine {
     /// left row-redo mode, for the host to log ahead of the statement that
     /// made it leave (`take_row_redo_handover`).
     row_redo_handover: Option<alloc::vec::Vec<spg_storage::keyed_redo::TableChanges>>,
+    /// What the last statement committed before it ran (`take_implicit_commit`).
+    implicit_commit: Option<alloc::vec::Vec<spg_storage::keyed_redo::TableChanges>>,
     /// 9.2.0 (S2) — the host asked for the next statement's rows
     /// (`request_row_redo`); taken when it starts.
     row_redo_requested: bool,
@@ -1872,6 +1881,7 @@ impl Engine {
             redo_capture: false,
             committed_row_changes: None,
             row_redo_handover: None,
+            implicit_commit: None,
             row_redo_requested: false,
             split_commit_requested: false,
             commit_may_split: false,
@@ -2091,9 +2101,8 @@ impl Engine {
     }
 
     /// 7.38.1 S2.1 — drop the tuple locks an AUTOCOMMIT statement took
-    /// (its implicit transaction ends with it). A no-op inside an open
-    /// transaction (those release at COMMIT/ROLLBACK) and when the
-    /// statement allocated no writer version.
+    /// (its implicit transaction ends with it). A no-op inside an open transaction (those release
+    /// at COMMIT/ROLLBACK) and when the statement allocated no writer version.
     pub(crate) fn release_autocommit_stmt_locks(&mut self) {
         let in_tx = self
             .current_tx
@@ -2139,10 +2148,9 @@ impl Engine {
         self.mvcc_inplace = on;
     }
 
-    /// v7.39 (parallel-agg P0) — inject the host's parallel executor
-    /// (see [`ParallelRunner`]). Called once at host startup; the
-    /// engine stays single-threaded without it.
-    /// v7.39 (pg_stat knife A) — inject the host's live backend count.
+    /// v7.39 (parallel-agg P0) — inject the host's parallel executor (see [`ParallelRunner`]).
+    /// Called once at host startup; the engine stays single-threaded without it. v7.39 (pg_stat
+    /// knife A) — inject the host's live backend count.
     pub fn set_backend_count_fn(&mut self, f: BackendCountFn) {
         self.backend_count_fn = Some(f);
     }
@@ -2182,9 +2190,8 @@ impl Engine {
         crate::host::set_backend_pid(f);
     }
 
-    /// v7.39 (round 318, V51) — inject the host's connection-control hook,
-    /// so `pg_cancel_backend` / `pg_terminate_backend` / `KILL` act instead
-    /// of answering a constant.
+    /// v7.39 (round 318, V51) — inject the host's connection-control hook, so `pg_cancel_backend` /
+    /// `pg_terminate_backend` / `KILL` act instead of answering a constant.
     pub fn set_backend_signal_fn(&mut self, f: BackendSignalFn) {
         crate::host::set_backend_signal(f);
     }
@@ -2195,10 +2202,9 @@ impl Engine {
         crate::host::set_cancel_requested(f);
     }
 
-    /// v7.39 (round 786, T35 Phase A) — install the host's spill-run
-    /// factory. Without one the engine cannot spill and a sort that
-    /// outgrows `max_query_bytes` keeps refusing, which is exactly the
-    /// behaviour every caller has today.
+    /// v7.39 (round 786, T35 Phase A) — install the host's spill-run factory. Without one the
+    /// engine cannot spill and a sort that outgrows `max_query_bytes` keeps refusing, which is
+    /// exactly the behaviour every caller has today.
     pub fn set_temp_run_factory(&mut self, f: crate::TempRunFactory) {
         self.temp_run_factory = Some(f);
     }
@@ -2253,9 +2259,8 @@ impl Engine {
         self.parallel_runner = ParallelRunnerSlot(Some(runner));
     }
 
-    /// A fresh, strictly increasing, process-wide version for the next
-    /// write to stamp as `xmin` / `xmax`; [`XMIN_FROZEN`] when MVCC stamping
-    /// is off (the legacy in-memory flow, WAL replay).
+    /// A fresh, strictly increasing, process-wide version for the next write to stamp as `xmin` /
+    /// `xmax`; [`XMIN_FROZEN`] when MVCC stamping is off (the legacy in-memory flow, WAL replay).
     #[must_use]
     pub fn next_writer_version(&self) -> u64 {
         spg_storage::row_header::next_version()
@@ -2364,6 +2369,7 @@ impl Engine {
             redo_capture: false,
             committed_row_changes: None,
             row_redo_handover: None,
+            implicit_commit: None,
             row_redo_requested: false,
             split_commit_requested: false,
             commit_may_split: false,
@@ -2435,11 +2441,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Restore an engine + user table from a v4.1 envelope produced
-    /// by `snapshot_with_users()`. Falls back to plain catalog-only
-    /// restore if the envelope magic isn't present (so v3.x snapshot
-    /// files still load). v6.1.2 adds the optional publications
-    /// trailer (envelope v3); a v1/v2 envelope deserialises to an empty publication table.
+    /// Restore an engine + user table from a v4.1 envelope produced by `snapshot_with_users()`.
+    /// Falls back to plain catalog-only restore if the envelope magic isn't present (so v3.x
+    /// snapshot files still load). v6.1.2 adds the optional publications trailer (envelope v3); a
+    /// v1/v2 envelope deserialises to an empty publication table.
     pub fn restore_envelope(buf: &[u8]) -> Result<Self, EngineError> {
         match split_envelope(buf) {
             EnvelopeParse::Pair {
@@ -2555,6 +2560,7 @@ impl Engine {
                     redo_capture: false,
                     committed_row_changes: None,
                     row_redo_handover: None,
+                    implicit_commit: None,
                     row_redo_requested: false,
                     split_commit_requested: false,
                     commit_may_split: false,
@@ -2584,10 +2590,9 @@ impl Engine {
         &self.world.users
     }
 
-    /// v7.39 (round 279) / 9.2.0 — the calling THREAD acts for session
-    /// `id` from here on: every read and write of session state it makes
-    /// goes to `id`'s entry, created on first sight. The server calls this
-    /// before every statement; embedded hosts never do and stay on session 0.
+    /// v7.39 (round 279) / 9.2.0 — the calling THREAD acts for session `id` from here on: every
+    /// read and write of session state it makes goes to `id`'s entry, created on first sight. The
+    /// server calls this before every statement; embedded hosts never do and stay on session 0.
     ///
     /// Each session keeps its own state and plan cache (see
     /// `session_scope`), so a switch throws nothing away.
@@ -2747,9 +2752,8 @@ impl Engine {
 
     /// Does this session let a non-aggregated column past a GROUP BY?
     ///
-    /// v7.39.2 — the answer used to be "yes, whenever the dialect is
-    /// MySQL", ignoring `sql_mode` entirely, so it was yes even under
-    /// MySQL's own default list which forbids it.
+    /// v7.39.2 — the answer used to be "yes, whenever the dialect is MySQL", ignoring `sql_mode`
+    /// entirely, so it was yes even under MySQL's own default list which forbids it.
     #[must_use]
     pub fn group_by_is_loose(&self) -> bool {
         self.sess().speaks_mysql && !self.sess().mysql_only_full_group_by
@@ -2769,9 +2773,8 @@ impl Engine {
         });
     }
 
-    /// v7.39 (round 436) — the session's temporary namespace, live only
-    /// once it owns a temporary relation (a session that never made one
-    /// pays a single `Option` check per lookup).
+    /// v7.39 (round 436) — the session's temporary namespace, live only once it owns a temporary
+    /// relation (a session that never made one pays a single `Option` check per lookup).
     pub(crate) fn refresh_temp_prefix(&mut self) {
         let bag = self.sess();
         let prefix = if bag.temp_tables.is_empty()
@@ -2906,9 +2909,8 @@ impl Engine {
 
     /// How this session's SQL text is to be read.
     ///
-    /// v7.39 — the parser used to be handed `backslash_escapes` alone,
-    /// so `"…"` was an identifier in every session. One place decides
-    /// both axes now, and both come from the same `sql_mode`.
+    /// v7.39 — the parser used to be handed `backslash_escapes` alone, so `"…"` was an identifier
+    /// in every session. One place decides both axes now, and both come from the same `sql_mode`.
     #[must_use]
     pub fn sql_dialect(&self) -> spg_sql::lexer::Dialect {
         spg_sql::lexer::Dialect {
@@ -2923,12 +2925,10 @@ impl Engine {
 
     /// v7.39.2 — the databases a MySQL session lists.
     ///
-    /// MySQL's system schemas, the database this connection is on, and
-    /// every name `CREATE DATABASE` has been asked for — the same set
-    /// `pg_database` answers with, plus the four MySQL always shows. One
-    /// rule, because `SHOW DATABASES` and
-    /// `information_schema.schemata` are the same question asked twice
-    /// and they used to disagree with each other AND with `pg_database`.
+    /// MySQL's system schemas, the database this connection is on, and every name `CREATE DATABASE`
+    /// has been asked for — the same set `pg_database` answers with, plus the four MySQL always
+    /// shows. One rule, because `SHOW DATABASES` and `information_schema.schemata` are the same
+    /// question asked twice and they used to disagree with each other AND with `pg_database`.
     #[must_use]
     pub(crate) fn listed_database_names(
         &self,

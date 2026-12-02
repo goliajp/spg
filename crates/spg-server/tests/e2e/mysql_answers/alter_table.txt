@@ -1,0 +1,235 @@
+> create table t (a varchar(3) unique, b int)
+> insert into t values ('1',1),('01',2)
+> alter table t modify a int
+! 1062 Duplicate entry '1' for key 't.a'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> select * from t
+1 | 1
+01 | 2
+> alter table t modify b bigint, add b int
+! 1060 Duplicate column name 'b'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> alter table t modify a int default 'x'
+! 1067 Invalid default value for 'a'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> create table t (a varchar(3) unique, b int)
+! 1050 Table 't' already exists
+> insert into t values ('1',1),('01',2)
+! 1062 Duplicate entry '1' for key 't.a'
+> alter table t modify b bigint, modify a int
+! 1062 Duplicate entry '1' for key 't.a'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> alter table t modify b bigint, add unique (nosuch)
+! 1072 Key column 'nosuch' doesn't exist in table
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> create table t (id int primary key, a varchar(20), e enum('a','b'), n int, d varchar(30))
+! 1050 Table 't' already exists
+> insert into t values (1,'5','a',5,'2020-01-02'),(2,'7','b',-1,'2021-01-02 03:04:05')
+! 1136 Column count doesn't match value count at row 1
+> alter table t modify e enum('c','b','a')
+! 1054 Unknown column 'e' in 't'
+> select e, e+0 from t order by id
+! 1054 Unknown column 'e' in 'field list'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> alter table t modify a int unsigned not null
+! 1062 Duplicate entry '1' for key 't.a'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> alter table t modify n int unsigned
+! 1054 Unknown column 'n' in 't'
+> alter table t modify n tinyint
+! 1054 Unknown column 'n' in 't'
+> alter table t modify n tinyint(1)
+! 1054 Unknown column 'n' in 't'
+> select n from t order by id
+! 1054 Unknown column 'n' in 'field list'
+> alter table t modify d date
+! 1054 Unknown column 'd' in 't'
+> select d from t order by id
+! 1054 Unknown column 'd' in 'field list'
+> alter table t modify d datetime(3) default current_timestamp(3) on update current_timestamp(3)
+! 1054 Unknown column 'd' in 't'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> alter table t modify id int auto_increment
+! 1054 Unknown column 'id' in 't'
+> insert into t (a) values (9)
+> select id, a, e, n from t order by id
+! 1054 Unknown column 'id' in 'field list'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> alter table t modify e enum('a')
+! 1054 Unknown column 'e' in 't'
+> alter table t modify e varchar(1)
+! 1054 Unknown column 'e' in 't'
+> select e, e+0 from t order by id
+! 1054 Unknown column 'e' in 'field list'
+> alter table t change e f set('a','b') default 'a,b'
+! 1054 Unknown column 'e' in 't'
+> select f, f+0 from t order by id
+! 1054 Unknown column 'f' in 'field list'
+> alter table t modify f varbinary(3)
+! 1054 Unknown column 'f' in 't'
+> select f from t order by id
+! 1054 Unknown column 'f' in 'field list'
+> alter table t modify a varchar(1) comment 'hey' collate utf8mb4_bin
+! 1406 Data too long for column 'a' at row 2
+> select a from t where a='5'
+> alter table t modify g int as (n+2) stored
+! 1054 Unknown column 'g' in 't'
+> alter table t modify g int as (n+3) stored
+! 1054 Unknown column 'g' in 't'
+> select g from t order by id
+! 1054 Unknown column 'g' in 'field list'
+> alter table t modify a decimal(4,2)
+! 1062 Duplicate entry '1.00' for key 't.a'
+> select a from t order by id
+! 1054 Unknown column 'id' in 'order clause'
+> show columns from t
+a | varchar(3) | YES | UNI | NULL | 
+b | int | YES |  | NULL | 
+> alter table t modify nosuch int
+! 1054 Unknown column 'nosuch' in 't'
+> alter table t modify id bigint
+! 1054 Unknown column 'id' in 't'
+> alter table t modify f int
+! 1054 Unknown column 'f' in 't'
+> alter table t modify a int
+! 1062 Duplicate entry '1' for key 't.a'
+> alter table t modify f date
+! 1054 Unknown column 'f' in 't'
+> select * from t order by id
+! 1054 Unknown column 'id' in 'order clause'
+> create table n1 (a int, b int, c varchar(9), index (c), unique (b))
+> insert into n1 values (null,1,'x'),(2,2,'y')
+> alter table n1 modify a int not null
+! 1138 Invalid use of NULL value
+> set sql_mode=''
+> alter table n1 modify a int not null
+! Warning 1265 Data truncated for column 'a' at row 1
+> select a from n1 order by b
+0
+2
+> alter table n1 modify c varchar(1) not null default 'zz'
+! 1067 Invalid default value for 'c'
+> alter table n1 modify c int
+! Warning 1366 Incorrect integer value: 'x' for column 'c' at row 1
+! Warning 1366 Incorrect integer value: 'y' for column 'c' at row 2
+> select c from n1 order by b
+0
+0
+> set sql_mode=default
+> alter table n1 modify b int primary key
+> show create table n1
+n1 | CREATE TABLE `n1` (\n  `a` int NOT NULL,\n  `b` int NOT NULL,\n  `c` int DEFAULT NULL,\n  PRIMARY KEY (`b`),\n  UNIQUE KEY `b` (`b`),\n  KEY `c` (`c`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> alter table n1 modify c int unique
+! 1062 Duplicate entry '0' for key 'n1.c_2'
+> alter table n1 modify a tinyint check (a < 5)
+> show create table n1
+n1 | CREATE TABLE `n1` (\n  `a` tinyint DEFAULT NULL,\n  `b` int NOT NULL,\n  `c` int DEFAULT NULL,\n  PRIMARY KEY (`b`),\n  UNIQUE KEY `b` (`b`),\n  KEY `c` (`c`),\n  CONSTRAINT `n1_chk_1` CHECK ((`a` < 5))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> alter table n1 modify a int auto_increment
+! 1075 Incorrect table definition; there can be only one auto column and it must be defined as a key
+> alter table n1 modify a int auto_increment unique
+! 3818 Check constraint 'n1_chk_1' cannot refer to an auto-increment column.
+> show create table n1
+n1 | CREATE TABLE `n1` (\n  `a` tinyint DEFAULT NULL,\n  `b` int NOT NULL,\n  `c` int DEFAULT NULL,\n  PRIMARY KEY (`b`),\n  UNIQUE KEY `b` (`b`),\n  KEY `c` (`c`),\n  CONSTRAINT `n1_chk_1` CHECK ((`a` < 5))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> alter table n1 modify a int
+> insert into n1 (b) values (9)
+> select a from n1 where b=9
+NULL
+> alter table n1 change a b int
+! 3959 Check constraint 'n1_chk_1' uses column 'a', hence column cannot be dropped or renamed.
+> alter table n1 modify b bigint first, modify a int after c
+> show create table n1
+n1 | CREATE TABLE `n1` (\n  `b` bigint NOT NULL,\n  `c` int DEFAULT NULL,\n  `a` int DEFAULT NULL,\n  PRIMARY KEY (`b`),\n  UNIQUE KEY `b` (`b`),\n  KEY `c` (`c`),\n  CONSTRAINT `n1_chk_1` CHECK ((`a` < 5))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> alter table n1 modify b int null
+! 1171 All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead
+> alter table n1 alter b set default 5, alter column c drop default
+> show create table n1
+n1 | CREATE TABLE `n1` (\n  `b` bigint NOT NULL DEFAULT '5',\n  `c` int,\n  `a` int DEFAULT NULL,\n  PRIMARY KEY (`b`),\n  UNIQUE KEY `b` (`b`),\n  KEY `c` (`c`),\n  CONSTRAINT `n1_chk_1` CHECK ((`a` < 5))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> alter table n1 alter c set default (1+1)
+> alter table n1 alter column c set invisible
+> show create table n1
+n1 | CREATE TABLE `n1` (\n  `b` bigint NOT NULL DEFAULT '5',\n  `c` int DEFAULT ((1 + 1)) /*!80023 INVISIBLE */,\n  `a` int DEFAULT NULL,\n  PRIMARY KEY (`b`),\n  UNIQUE KEY `b` (`b`),\n  KEY `c` (`c`),\n  CONSTRAINT `n1_chk_1` CHECK ((`a` < 5))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> alter table n1 alter column c set visible
+> create table p (id int primary key)
+> create table ch (pid int, v varchar(3), foreign key (pid) references p (id))
+> alter table ch modify pid bigint
+! 3780 Referencing column 'pid' and referenced column 'id' in foreign key constraint 'ch_ibfk_1' are incompatible.
+> alter table p modify id bigint
+! 3780 Referencing column 'pid' and referenced column 'id' in foreign key constraint 'ch_ibfk_1' are incompatible.
+> alter table ch modify pid int not null
+> create view vv as select a from n1
+> alter table n1 modify a bigint
+> select * from vv
+0
+2
+NULL
+> create table h (a int, g int as (a*2), g2 int as (a*3) stored, index (g))
+> insert into h (a) values (1),(2)
+> alter table h modify a varchar(9)
+> show create table h
+h | CREATE TABLE `h` (\n  `a` varchar(9) DEFAULT NULL,\n  `g` int GENERATED ALWAYS AS ((`a` * 2)) VIRTUAL,\n  `g2` int GENERATED ALWAYS AS ((`a` * 3)) STORED,\n  KEY `g` (`g`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> select * from h
+1 | 2 | 3
+2 | 4 | 6
+> alter table h modify g int
+! 3106 'Changing the STORED status' is not supported for generated columns.
+> alter table h modify g2 int
+> show create table h
+h | CREATE TABLE `h` (\n  `a` varchar(9) DEFAULT NULL,\n  `g` int GENERATED ALWAYS AS ((`a` * 2)) VIRTUAL,\n  `g2` int DEFAULT NULL,\n  KEY `g` (`g`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> select * from h
+1 | 2 | 3
+2 | 4 | 6
+> alter table h modify a int as (3)
+! 3106 'Changing the STORED status' is not supported for generated columns.
+> create table t (a varchar(20), b char(20), c text, d varbinary(20), e binary(20), f int, g blob, h varchar(20) charset latin1)
+! 1050 Table 't' already exists
+> insert into t values ('aaaaaaaaaaaaaa','aaaaaaaaaaaaaa','aaaaaaaaaaaaaa','aaaaaaaaaaaaaa','aaaaaaaaaaaaaa',123456789,'aaaaaaaaaaaaaa','aaaaaaaaaaaaaa')
+! 1136 Column count doesn't match value count at row 1
+> alter table t modify a varchar(10)
+> alter table t modify a char(10)
+> alter table t modify a varbinary(10)
+> alter table t modify a varchar(10) charset latin1
+> alter table t modify a varchar(10) collate utf8mb4_bin
+> alter table t modify h varchar(10)
+! 1054 Unknown column 'h' in 't'
+> alter table t modify h varchar(10) charset latin1
+! 1054 Unknown column 'h' in 't'
+> alter table t modify b varchar(10)
+> alter table t modify b char(10)
+> alter table t modify c varchar(10)
+! 1054 Unknown column 'c' in 't'
+> alter table t modify d varbinary(10)
+! 1054 Unknown column 'd' in 't'
+> alter table t modify d varchar(10)
+! 1054 Unknown column 'd' in 't'
+> alter table t modify e binary(10)
+! 1054 Unknown column 'e' in 't'
+> alter table t modify e varbinary(10)
+! 1054 Unknown column 'e' in 't'
+> alter table t modify f varchar(3)
+! 1054 Unknown column 'f' in 't'
+> alter table t modify f char(3)
+! 1054 Unknown column 'f' in 't'
+> alter table t modify g varchar(10)
+! 1054 Unknown column 'g' in 't'
+> alter table t modify g varbinary(10)
+! 1054 Unknown column 'g' in 't'
+> set sql_mode=''
+> alter table t modify a varchar(10)

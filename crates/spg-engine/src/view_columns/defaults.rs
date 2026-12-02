@@ -100,6 +100,7 @@ impl Engine {
                 T::AlterColumnSetDefault {
                     column,
                     default_expr,
+                    ..
                 } => (column, Some(default_expr.clone())),
                 T::AlterColumnDropDefault { column } => (column, None),
                 _ => unreachable!("only defaults reach here"),

@@ -20,6 +20,37 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Incorrect date value:", 1292, "22007"),
     ("Incorrect datetime value:", 1292, "22007"),
     ("Unknown character set: ", 1115, "42000"),
+    ("COLLATION '", 1253, "42000"),
+    ("Can't create database '", 1007, "HY000"),
+    ("Can't drop database '", 1008, "HY000"),
+    ("Database '", 3503, "42Y07"),
+    ("No database selected", 1046, "3D000"),
+    ("Invalid use of NULL value", 1138, "22004"),
+    ("All parts of a PRIMARY KEY must be NOT NULL", 1171, "42000"),
+    ("The value specified for generated column '", 3105, "HY000"),
+    ("Unknown table '", 1051, "42S02"),
+    ("Not unique table/alias: '", 1066, "42000"),
+    (
+        "'Changing the STORED status' is not supported",
+        3106,
+        "HY000",
+    ),
+    ("Referencing column '", 3780, "HY000"),
+    ("Check constraint '", 3818, "HY000"),
+    ("Column '", 3108, "HY000"),
+    ("Expression of generated column '", 3763, "HY000"),
+    ("Expression of functional index '", 3758, "HY000"),
+    ("Can't DROP '", 1091, "42000"),
+    ("Unknown column '", 1054, "42S22"),
+    ("Incorrect usage of DEFAULT and", 1221, "HY000"),
+    ("Generated column can refer only to", 3107, "HY000"),
+    ("Generated column '", 3109, "HY000"),
+    ("Default value expression of column '", 3772, "HY000"),
+    (
+        "A table must have at least one visible column.",
+        4028,
+        "HY000",
+    ),
     // RENAME INDEX of a key the table lacks, where DROP INDEX answers 1091
     ("Key '", 1176, "42000"),
     // an index key's column prefix, `s(5)`
@@ -37,6 +68,25 @@ const SENTENCES: &[(&str, u16, &str)] = &[
 ];
 
 pub(super) fn of_sentence(msg: &str) -> Option<(u16, &'static str)> {
+    if msg.ends_with(", hence column cannot be dropped or renamed.") {
+        return Some((3959, "HY000"));
+    }
+    if msg.starts_with('\'') && msg.ends_with("' is not VIEW") {
+        return Some((1347, "HY000"));
+    }
+    if msg.starts_with("An expression of a check constraint '") {
+        let errno = if msg.contains("' cannot refer to ") {
+            3816
+        } else if msg.ends_with("disallowed function.") {
+            3815
+        } else {
+            3814
+        };
+        return Some((errno, "HY000"));
+    }
+    if msg.starts_with("Expression of generated column '") && msg.ends_with("function.") {
+        return Some((3102, "HY000"));
+    }
     SENTENCES
         .iter()
         .find(|(lead, ..)| msg.starts_with(lead))
@@ -52,6 +102,22 @@ pub(super) fn of_parse_error(
     if p.message.starts_with("Unknown character set: ") {
         return (1115, "42000", p.message.clone());
     }
+    if p.message.starts_with("All parts of a PRIMARY KEY") {
+        return (1171, "42000", p.message.clone());
+    }
+    if p.message.starts_with("Conflicting declarations: ") {
+        return (1302, "HY000", p.message.clone());
+    }
     let text = super::mysql_syntax_error_text(sql, p.token_pos);
     (1064, "42000", text)
+}
+
+/// A key of a table definition the engine refused in PostgreSQL's words.
+pub(super) fn of_key_fault(msg: &str) -> Option<(u16, &'static str, String)> {
+    if msg.starts_with("multiple primary keys for table \"") {
+        return Some((1068, "42000", String::from("Multiple primary key defined")));
+    }
+    let name = (msg.strip_prefix("column \""))?.strip_suffix("\" named in key does not exist")?;
+    let message = format!("Key column '{name}' doesn't exist in table");
+    Some((1072, "42000", message))
 }

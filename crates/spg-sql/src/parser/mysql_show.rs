@@ -1,0 +1,140 @@
+//! MySQL's SHOW statements and DESCRIBE.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+
+use super::{ParseError, Parser};
+use crate::ast::Statement;
+use crate::lexer::{Token, keyword_text};
+use crate::mysql_show::{MysqlShow, MysqlShowFilter, MysqlShown};
+use crate::namespace::{PUBLIC, database_key};
+
+impl Parser {
+    /// The keyword or name `n` tokens on, in lower case.
+    pub(super) fn show_word(&self, n: usize) -> String {
+        match self.tokens.get(self.pos + n) {
+            Some(Token::Ident(s)) => s.to_ascii_lowercase(),
+            Some(t) => keyword_text(t).unwrap_or_default().to_ascii_lowercase(),
+            None => String::new(),
+        }
+    }
+
+    fn in_or_from(&mut self) -> bool {
+        let found = matches!(self.peek(), Token::From | Token::In);
+        if found {
+            self.advance();
+        }
+        found
+    }
+
+    /// `t`, `db.t` or `t FROM db`, as a relation's key.
+    fn shown_table(&mut self) -> Result<String, ParseError> {
+        let table = self.expect_relation_name()?;
+        if self.in_or_from() {
+            let db = self.expect_one_ident()?;
+            let bare = crate::namespace::bare_of(&table);
+            return Ok(database_key(&db, PUBLIC, bare));
+        }
+        Ok(table)
+    }
+
+    fn show_filter(&mut self) -> Result<Option<MysqlShowFilter>, ParseError> {
+        Ok(match self.peek() {
+            Token::Like => {
+                self.advance();
+                let Token::String(p) = self.advance() else {
+                    return Err(self.err("expected LIKE's pattern".into()));
+                };
+                Some(MysqlShowFilter::Like(p))
+            }
+            Token::Where => {
+                self.advance();
+                Some(MysqlShowFilter::Where(Box::new(self.parse_expr(0)?)))
+            }
+            _ => None,
+        })
+    }
+
+    /// A SHOW statement of MySQL's, at SHOW; `None` for one the PostgreSQL
+    /// and the MySQL sessions share.
+    pub(super) fn mysql_show(&mut self) -> Result<Option<Statement>, ParseError> {
+        if let Some(s) = self.show_create_database()? {
+            return Ok(Some(s));
+        }
+        let full = self.show_word(1) == "full";
+        let at = 1 + usize::from(full);
+        let columns = matches!(self.show_word(at).as_str(), "columns" | "fields");
+        if !self.mysql_dialect || !columns {
+            return Ok(None);
+        }
+        for _ in 0..=at {
+            self.advance();
+        }
+        if !self.in_or_from() {
+            return Err(self.err("expected FROM".into()));
+        }
+        let what = MysqlShown::Columns(self.shown_table()?);
+        let filter = self.show_filter()?;
+        Ok(Some(Statement::MysqlShow(Box::new(MysqlShow {
+            what,
+            full,
+            filter,
+        }))))
+    }
+
+    fn show_create_database(&mut self) -> Result<Option<Statement>, ParseError> {
+        let named = matches!(self.show_word(2).as_str(), "database" | "schema");
+        if !self.mysql_dialect || self.show_word(1) != "create" || !named {
+            return Ok(None);
+        }
+        for _ in 0..3 {
+            self.advance();
+        }
+        let if_not_exists = self.parse_if_not_exists();
+        let what = MysqlShown::CreateDatabase {
+            name: self.expect_one_ident()?,
+            if_not_exists,
+        };
+        Ok(Some(Statement::MysqlShow(Box::new(MysqlShow {
+            what,
+            full: false,
+            filter: None,
+        }))))
+    }
+
+    /// `DESC t`, `DESCRIBE t col`, `EXPLAIN t 'pattern'`, at its first word.
+    pub(super) fn mysql_describe(&mut self) -> Result<Option<Statement>, ParseError> {
+        let verb = self.show_word(0);
+        let named = match self.tokens.get(self.pos + 1) {
+            Some(Token::QuotedIdent(_)) => true,
+            Some(Token::Ident(s)) => !matches!(
+                s.to_ascii_lowercase().as_str(),
+                "analyze"
+                    | "format"
+                    | "extended"
+                    | "partitions"
+                    | "replace"
+                    | "insert"
+                    | "update"
+                    | "delete"
+                    | "with"
+                    | "table"
+            ),
+            _ => false,
+        };
+        if !self.mysql_dialect
+            || !named
+            || !matches!(verb.as_str(), "desc" | "describe" | "explain")
+        {
+            return Ok(None);
+        }
+        self.advance();
+        let table = self.expect_relation_name()?;
+        let filter = self.any_word().map(MysqlShowFilter::Like);
+        Ok(Some(Statement::MysqlShow(Box::new(MysqlShow {
+            what: MysqlShown::Columns(table),
+            full: false,
+            filter,
+        }))))
+    }
+}

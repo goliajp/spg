@@ -37,7 +37,9 @@ mod index_prefix;
 pub(crate) mod inherited_columns;
 mod key_columns;
 mod key_names;
+mod modify_column;
 mod mysql_check_names;
+pub(crate) mod mysql_drop;
 mod mysql_widths;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
@@ -188,6 +190,16 @@ fn first_duplicate<'a>(
     None
 }
 
+/// The refusal of a column of `tbl` given the name of another.
+fn repeated_column(name: &str, tbl: &str, mysql: bool) -> EngineError {
+    let rel = spg_sql::namespace::relname(tbl);
+    EngineError::Unsupported(if mysql {
+        duplicate_column_message(name, true)
+    } else {
+        alloc::format!("column \"{name}\" of relation \"{rel}\" already exists")
+    })
+}
+
 /// Each engine's own words for it.
 fn duplicate_column_message(name: &str, mysql: bool) -> alloc::string::String {
     if mysql {
@@ -319,6 +331,7 @@ impl Engine {
         if let Some(key) = key.as_deref().filter(|_| pg) {
             self.freeze_constraint_names(key);
         }
+        let before = key.as_deref().and_then(|k| self.mysql_table_before(k));
         for target in s.targets {
             self.exec_alter_table_subaction(&table_name, target, s.only)?;
         }
@@ -332,6 +345,7 @@ impl Engine {
                 self.freeze_constraint_names(&key);
             } else {
                 self.name_mysql_checks(&key);
+                self.refuse_mysql_table(&key, before.as_ref())?;
             }
         }
         // range-exclusion indexes are rebuilt after any ALTER that moves their columns
@@ -361,6 +375,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         use spg_sql::ast::AlterTableTarget as T;
         let tbl = table_name_outer;
+        self.refuse_mysql_target(tbl, &target)?;
         match target {
             // v7.39 (round 647) — attach or detach an inheritance child. Accepted-and-ignored since
             // v7.37.18, whose reasoning ("SPG doesn't support PG-style inheritance") round 645 made
@@ -397,8 +412,9 @@ impl Engine {
             T::RenameIndex { old, new } => self.rename_mysql_key(tbl, &old, &new),
             T::SetTableAutoIncrement(n) => self.alter_set_table_auto_increment(tbl, n),
             T::SetEngine(name) => Self::alter_set_engine(&name),
+            T::SetMysqlOptions(o) => self.alter_mysql_options(tbl, o),
             T::ConvertToCharacterSet { charset, collate } => {
-                Self::alter_convert_charset(&charset, collate.as_deref())
+                self.alter_convert_charset(tbl, &charset, collate.as_deref())
             }
             T::AlterColumnType {
                 column,
@@ -496,8 +512,26 @@ impl Engine {
             T::AlterColumnSetDefault {
                 column,
                 default_expr,
-            } => self.alter_column_set_default(tbl, column, default_expr),
-            T::AlterColumnDropDefault { column } => self.alter_column_drop_default(tbl, column),
+                in_parens,
+            } => {
+                let written = in_parens.then(|| alloc::format!("{default_expr}"));
+                self.alter_column_set_default(tbl, column.clone(), default_expr)?;
+                self.mark_mysql_column(tbl, &column, |m| {
+                    (m.expr_default, m.no_default) = (in_parens, false);
+                });
+                self.keep_default_text(tbl, &column, written);
+                Ok(())
+            }
+            T::AlterColumnDropDefault { column } => {
+                self.alter_column_drop_default(tbl, column.clone())?;
+                self.mark_mysql_column(tbl, &column, |m| {
+                    (m.expr_default, m.no_default) = (false, true);
+                });
+                Ok(())
+            }
+            T::AlterColumnSetVisible { column, visible } => {
+                self.alter_column_visible(tbl, &column, visible)
+            }
             T::AlterColumnSetNotNull {
                 column,
                 name,
@@ -1294,70 +1328,6 @@ impl Engine {
         )))
     }
 
-    /// v7.39.9 — MySQL's `MODIFY COLUMN c <def>` and `CHANGE COLUMN old new <def>`.
-    ///
-    /// Both REPLACE the definition, and that is the whole difficulty: measured on MySQL 9.7.2, a
-    /// column declared `INT NOT NULL DEFAULT 5` is `bigint`, NULLABLE, with NO default after
-    /// `MODIFY COLUMN b BIGINT`. Restating them keeps them; omitting them drops them. A version
-    /// that only changed the type would silently keep a NOT NULL the statement removed, which is a
-    /// constraint the migration asked to lift.
-    fn alter_modify_column(
-        &mut self,
-        tbl: &str,
-        column: String,
-        rename_to: Option<String>,
-        definition: ColumnDef,
-        position: Option<spg_sql::ast::ColumnPosition>,
-    ) -> Result<(), EngineError> {
-        let exists = self
-            .active_catalog()
-            .get(tbl)
-            .ok_or_else(|| EngineError::Storage(StorageError::TableNotFound { name: tbl.into() }))?
-            .schema()
-            .columns
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case(&column));
-        if !exists {
-            return Err(EngineError::Storage(StorageError::ColumnNotFound {
-                column: column.clone(),
-            }));
-        }
-        // The type first, under the name it still has.
-        self.alter_column_type(
-            tbl,
-            column.clone(),
-            (
-                definition.ty,
-                definition.user_type_ref.clone(),
-                (definition.time_precision, definition.interval_fields),
-                definition.elem_len,
-            ),
-            None,
-            None,
-        )?;
-        // Then the rest of the definition, replaced rather than amended.
-        if definition.nullable {
-            self.alter_column_drop_not_null(tbl, column.clone())?;
-        } else {
-            self.alter_column_set_not_null(tbl, column.clone(), None, false)?;
-        }
-        match definition.default.clone() {
-            Some(d) => self.alter_column_set_default(tbl, column.clone(), d)?,
-            None => self.alter_column_drop_default(tbl, column.clone())?,
-        }
-        // v7.39.9 — MySQL moves the column when the statement says so, and the move has to happen
-        // with the column's data: this is the same rewrite `ADD … AFTER` does.
-        if let Some(pos) = position {
-            self.move_column(tbl, &column, &pos)?;
-        }
-        if let Some(new) = rename_to
-            && !new.eq_ignore_ascii_case(&column)
-        {
-            self.alter_rename_column(tbl, column, new)?;
-        }
-        Ok(())
-    }
-
     /// v7.39.9 — move an existing column to a position, carrying its
     /// values. Used by `MODIFY … AFTER c` / `… FIRST`.
     fn move_column(
@@ -1451,27 +1421,6 @@ impl Engine {
         } else {
             Err(EngineError::Unsupported(alloc::format!(
                 "Unknown storage engine '{name}'"
-            )))
-        }
-    }
-
-    /// v7.39.9 — MySQL's `CONVERT TO CHARACTER SET <cs> [COLLATE <c>]`.
-    ///
-    /// SPG stores UTF-8 throughout, so a charset that IS UTF-8 is accepted and anything else is
-    /// refused with MySQL's sentence. Measured on 9.7.2: `utf8mb4` succeeds, `nosuchcs` answers
-    /// `ERROR 1115 (42000) Unknown character set: 'nosuchcs'`.
-    fn alter_convert_charset(charset: &str, _collate: Option<&str>) -> Result<(), EngineError> {
-        // The charsets SPG can represent, which is UTF-8 and its MySQL spellings. A conversion to
-        // anything else would change what the bytes mean, so it is refused rather than accepted and
-        // ignored.
-        if ["utf8mb4", "utf8mb3", "utf8", "ascii", "binary"]
-            .iter()
-            .any(|k| k.eq_ignore_ascii_case(charset))
-        {
-            Ok(())
-        } else {
-            Err(EngineError::Unsupported(alloc::format!(
-                "Unknown character set: '{charset}'"
             )))
         }
     }
@@ -1986,6 +1935,7 @@ impl Engine {
         // RESTRICT (the default) refuses what depends on the column; CASCADE removes it first. a
         // view that reads this column is refused as PostgreSQL refuses it; before the borrow below,
         // because the check reads the catalog
+        self.refuse_read_column(tbl, &column, false)?;
         if !cascade {
             let readers = self.views_reading(tbl, &column);
             if !readers.is_empty() {
@@ -2251,6 +2201,8 @@ impl Engine {
         old: String,
         new: String,
     ) -> Result<(), EngineError> {
+        self.refuse_read_column(tbl, &old, true)?;
+        let mysql = self.sess().speaks_mysql;
         // the column and every stored text naming it (CHECK and index predicates,
         // defaults, `UPDATE OF`); function and trigger bodies stay, as on PG
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
@@ -2276,10 +2228,7 @@ impl Engine {
             .any(|(i, c)| i != col_pos && c.name.eq_ignore_ascii_case(&new))
         {
             // v7.39 (read01 round 47) — PG wording (42701).
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{new}\" of relation \"{}\" already exists",
-                spg_sql::namespace::relname(tbl)
-            )));
+            return Err(repeated_column(&new, tbl, mysql));
         }
         // Schema rename first — even idempotent same-name rename (`ALTER TABLE t RENAME a TO a`)
         // needs to be a no-op, not an error.
@@ -3255,9 +3204,12 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.refuse_unknown_database(&stmt.name)?;
         self.ensure_schema_exists(&stmt.name)?;
-        if self.sess().speaks_mysql {
+        // a TEMPORARY table comes here again under its own name
+        if self.sess().speaks_mysql && !stmt.temporary {
             stored_name::refuse_repeated_key_names(&stmt.table_constraints)?;
             prefixed_unique::drop_whole_prefixes_in(&mut stmt);
+            let database = self.mysql_collation_for(&stmt.name);
+            crate::mysql_decl::create_table(&mut stmt, &database)?;
         }
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
         not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;
@@ -3418,6 +3370,13 @@ impl Engine {
             column_storage::check(self.active_catalog(), col)?;
         }
         schema.unlogged = stmt.unlogged;
+        schema.mysql_options = stmt.mysql_options;
+        // MySQL's `LIKE t` is of t's character set and comment too
+        if let Some(spec) = like_specs.iter().find(|s| s.keep_index_names)
+            && let Some(source) = self.active_catalog().get(&spec.source)
+        {
+            schema.mysql_options = source.schema().mysql_options.clone();
+        }
         self.active_catalog_mut().create_table(schema)?;
         self.note_fresh_table(&table_name, true);
         self.create_identity_sequences(&table_name, identity_specs)?;
@@ -6271,6 +6230,7 @@ pub(crate) fn column_def_to_schema_in(
         .map(|(len, fixed)| spg_storage::MysqlBinary { len, fixed });
     schema.mysql_declared_timestamp = c.mysql_declared_timestamp;
     schema.mysql_float_md = c.mysql_float_md;
+    schema.mysql = crate::mysql_decl::kept(c.mysql);
     // v7.17.0 Phase 3.P0-36 — MySQL inline ENUM variant list. INSERT validation lives in
     // coerce_value (Text → Text path with the column's variant list as the accept-set).
     schema.inline_enum_variants = c.inline_enum_variants;
@@ -6289,6 +6249,8 @@ pub(crate) fn column_def_to_schema_in(
     if let Some(default_expr) = c.default {
         // the source text the catalog shows, which the split below loses
         schema.default_text = crate::default_text::deparse_default(&default_expr, ty);
+        let written = (schema.mysql.as_ref().is_some_and(|m| m.expr_default))
+            .then(|| alloc::format!("{default_expr}"));
         // a literal is evaluated once here, a call per INSERT; nextval numbers
         if is_nextval_call(&default_expr) {
             schema.auto_increment = true;
@@ -6317,7 +6279,7 @@ pub(crate) fn column_def_to_schema_in(
                 raw
             } else if mysql {
                 let (v, text) = crate::dml::mysql_assign::default(raw, &schema)?;
-                schema.default_text = text;
+                schema.default_text = written.or(text);
                 v
             } else {
                 coerce_value(raw, ty, &c.name, 0)?

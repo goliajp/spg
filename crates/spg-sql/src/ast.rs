@@ -652,6 +652,9 @@ pub enum Statement {
     DropTable {
         names: Vec<String>,
         if_exists: bool,
+        /// MySQL's `DROP TEMPORARY TABLE`: only the session's own temporary
+        /// tables, and the open transaction goes on.
+        temporary: bool,
         /// 9.0.0 — `CASCADE` takes the dependent views with the table.
         /// The keyword was parsed and thrown away, and nothing depended on a table anyway: `DROP
         /// TABLE t` succeeded while a view read it, leaving the view broken, where PostgreSQL 18.6
@@ -894,6 +897,8 @@ pub enum Statement {
     /// `SHOW COLUMNS FROM <table>` — return one row per column with
     /// its declared name / type / nullability.
     ShowColumns(String),
+    MysqlShow(Box<crate::mysql_show::MysqlShow>),
+    MysqlDatabase(Box<crate::mysql_database::MysqlDatabase>),
     /// `CREATE USER 'name' WITH PASSWORD 'pw' ROLE 'admin'` (v4.1).
     /// Role is optional; defaults to `readonly` when omitted.
     CreateUser(CreateUserStatement),
@@ -1580,9 +1585,11 @@ pub enum AlterTableTarget {
     /// knows, exactly as `CREATE TABLE` already does; a name MySQL does not know is refused with
     /// its 1286, because a typo in a migration must not quietly become SPG's storage.
     SetEngine(String),
-    /// v7.39.9 — MySQL's `CONVERT TO CHARACTER SET <cs> [COLLATE <c>]`.
-    /// SPG stores UTF-8 throughout, so a charset it can represent is
-    /// accepted and one it cannot is refused with MySQL's 1115.
+    /// MySQL's `[DEFAULT] CHARACTER SET`, `COLLATE` and `COMMENT`: what new
+    /// columns take, and the table's comment.
+    SetMysqlOptions(crate::mysql_column::MysqlTableOptions),
+    /// MySQL's `CONVERT TO CHARACTER SET <cs> [COLLATE <c>]`, which changes
+    /// the string columns there are too.
     ConvertToCharacterSet {
         charset: String,
         collate: Option<String>,
@@ -1688,7 +1695,14 @@ pub enum AlterTableTarget {
         finalize: bool,
     },
     /// `ALTER COLUMN col SET DEFAULT <expr>`, kept as CREATE TABLE keeps one.
-    AlterColumnSetDefault { column: String, default_expr: Expr },
+    AlterColumnSetDefault {
+        column: String,
+        default_expr: Expr,
+        /// MySQL's `SET DEFAULT (expr)`, as `MysqlColumn::expr_default`.
+        in_parens: bool,
+    },
+    /// MySQL's `ALTER COLUMN c SET {VISIBLE | INVISIBLE}`.
+    AlterColumnSetVisible { column: String, visible: bool },
     /// v7.37.18 (18.1) — `ALTER TABLE … ALTER COLUMN col DROP DEFAULT`.
     AlterColumnDropDefault { column: String },
     /// `ALTER COLUMN col SET NOT NULL`, or `ADD [CONSTRAINT name] NOT NULL
@@ -2519,6 +2533,7 @@ pub struct CreateTableStatement {
     /// before, so `ENGINE=NONSUCH` built a table where MySQL 9.7.2
     /// answers `ERROR 1286`, and `sql_mode` claimed `NO_ENGINE_SUBSTITUTION` while doing it.
     pub engine: Option<String>,
+    pub mysql_options: crate::mysql_column::MysqlTableOptions,
     /// v7.40.0 — the `AUTO_INCREMENT=N` table option: the next value
     /// the table hands out. It was consumed and dropped, so the first
     /// row of a table declared `AUTO_INCREMENT=100` got 1 where MySQL
@@ -2863,6 +2878,7 @@ pub struct ColumnDef {
     /// v7.39.3 — a MySQL `FLOAT(m,d)` / `DOUBLE(m,d)` pair, copied to
     /// `ColumnSchema.mysql_float_md` at CREATE TABLE.
     pub mysql_float_md: Option<(u8, u8)>,
+    pub mysql: crate::mysql_column::MysqlColumn,
 }
 
 /// v7.17.0 Phase 2.5 — text collation classification surfaced from the SQL parser. Mirrors
@@ -3380,18 +3396,16 @@ pub enum MergeAction {
     Update { assignments: Vec<(String, Expr)> },
     /// `DELETE` — drop every matched target row.
     Delete,
-    /// `DO NOTHING` — explicit no-op (the SQL standard accepts
-    /// the clause and SPG mirrors so a customer-side MERGE that
-    /// uses it for branch-control doesn't error).
+    /// `DO NOTHING` — explicit no-op (the SQL standard accepts the clause and SPG mirrors so a
+    /// customer-side MERGE that uses it for branch-control doesn't error).
     DoNothing,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsertStatement {
-    /// v7.37.43-T4.4 — leading `WITH cte AS (…)` clauses on a top-
-    /// level INSERT (writable CTE outer body). Empty for a plain
-    /// INSERT. PG semantics: each CTE materialises before the
-    /// outer INSERT runs, sharing the same transaction.
+    /// v7.37.43-T4.4 — leading `WITH cte AS (…)` clauses on a top- level INSERT (writable CTE outer
+    /// body). Empty for a plain INSERT. PG semantics: each CTE materialises before the outer INSERT
+    /// runs, sharing the same transaction.
     pub ctes: Vec<Cte>,
     pub table: String,
     /// whether the target was written with a schema (see [`TableRef::qualified`])
@@ -3400,23 +3414,20 @@ pub struct InsertStatement {
     /// CONFLICT DO UPDATE expressions (and RETURNING) refer to the target
     /// row by. PG requires the AS keyword in this position.
     pub alias: Option<String>,
-    /// Optional column list — `INSERT INTO t (a, b) VALUES (...)`. When
-    /// `None`, every tuple is positional and must match the table arity.
-    /// When `Some`, the engine maps each tuple slot to the named column and
-    /// fills the rest with NULL (must be nullable).
+    /// Optional column list — `INSERT INTO t (a, b) VALUES (...)`. When `None`, every tuple is
+    /// positional and must match the table arity. When `Some`, the engine maps each tuple slot to
+    /// the named column and fills the rest with NULL (must be nullable).
     pub columns: Option<Vec<String>>,
     /// One or more `(expr, expr, ...)` tuples — the multi-row VALUES form.
     /// v1.3+ accepts `INSERT INTO t VALUES (a), (b)`. Empty when
     /// `select_source` is `Some` (the engine builds rows from the inner SELECT result set instead).
     pub rows: Vec<Vec<Expr>>,
-    /// v7.13.0 — `INSERT INTO t [(cols)] SELECT …` (mailrs
-    /// round-5 G4). When present, `rows` is empty and the engine
-    /// materialises the SELECT result, coerces each output tuple to
-    /// the target column types, and inserts as a single batch.
+    /// v7.13.0 — `INSERT INTO t [(cols)] SELECT …` (mailrs round-5 G4). When present, `rows` is
+    /// empty and the engine materialises the SELECT result, coerces each output tuple to the target
+    /// column types, and inserts as a single batch.
     pub select_source: Option<Box<SelectStatement>>,
-    /// v7.9.7 — `ON CONFLICT (cols) DO { NOTHING | UPDATE SET … }`
-    /// upsert clause. None = legacy INSERT (conflict raises a
-    /// DuplicateKey error). mailrs migration blocker #2.
+    /// v7.9.7 — `ON CONFLICT (cols) DO { NOTHING | UPDATE SET … }` upsert clause. None = legacy
+    /// INSERT (conflict raises a DuplicateKey error). mailrs migration blocker #2.
     pub on_conflict: Option<OnConflictClause>,
     /// v7.9.4 — `RETURNING <projection>`.
     pub returning: Option<Vec<SelectItem>>,
@@ -3424,9 +3435,8 @@ pub struct InsertStatement {
     /// into a GENERATED ALWAYS identity column; USER ignores one given to a
     /// BY DEFAULT identity column and draws from the sequence.
     pub overriding: Overriding,
-    /// The statement was spelled `INSERT IGNORE`: beyond the conflict clause
-    /// it lowers to, each value's error becomes a coercion (clamp, truncate,
-    /// 0, the type's default).
+    /// The statement was spelled `INSERT IGNORE`: beyond the conflict clause it lowers to, each
+    /// value's error becomes a coercion (clamp, truncate, 0, the type's default).
     pub mysql_ignore: bool,
 }
 
@@ -3446,25 +3456,21 @@ pub enum Overriding {
 /// v7.9.7 — INSERT upsert clause: `ON CONFLICT (target) DO action`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OnConflictClause {
-    /// The inference elements that identify the conflict, as written: a
-    /// column or an expression, each with an optional `COLLATE` and
-    /// operator class (PG's `index_elem`). Empty for `ON CONFLICT DO …`
-    /// without a target, which arbitrates on every unique index.
+    /// The inference elements that identify the conflict, as written: a column or an expression,
+    /// each with an optional `COLLATE` and operator class (PG's `index_elem`). Empty for `ON
+    /// CONFLICT DO …` without a target, which arbitrates on every unique index.
     pub target: Vec<ConflictTargetElem>,
-    /// v7.39 (round 240) — the index predicate after the target list
-    /// (`ON CONFLICT (col) WHERE pred DO …`). PG uses it to infer a
-    /// PARTIAL unique index; SPG's conflict arbiters are full indexes,
-    /// which satisfy any predicate, so it is parsed and carried but not
-    /// consulted (recorded residual: partial-unique-index arbiters).
+    /// v7.39 (round 240) — the index predicate after the target list (`ON CONFLICT (col) WHERE pred
+    /// DO …`). PG uses it to infer a PARTIAL unique index; SPG's conflict arbiters are full
+    /// indexes, which satisfy any predicate, so it is parsed and carried but not consulted
+    /// (recorded residual: partial-unique-index arbiters).
     pub index_where: Option<Expr>,
-    /// v7.37.17 (17.6 siblings) — `ON CONFLICT ON CONSTRAINT
-    /// <name>`: the pg_dump conflict-target form. The engine
-    /// resolves the name to the constraint's columns.
+    /// v7.37.17 (17.6 siblings) — `ON CONFLICT ON CONSTRAINT <name>`: the pg_dump conflict-target
+    /// form. The engine resolves the name to the constraint's columns.
     pub constraint_name: Option<String>,
-    /// v7.39 (round 240) — true when this clause was LOWERED from MySQL's
-    /// `ON DUPLICATE KEY UPDATE` / `REPLACE INTO`, whose bare-target DO
-    /// UPDATE is legal (MySQL watches every unique key); PG's own bare
-    /// `ON CONFLICT DO UPDATE` is refused (42601).
+    /// v7.39 (round 240) — true when this clause was LOWERED from MySQL's `ON DUPLICATE KEY UPDATE`
+    /// / `REPLACE INTO`, whose bare-target DO UPDATE is legal (MySQL watches every unique key);
+    /// PG's own bare `ON CONFLICT DO UPDATE` is refused (42601).
     pub mysql_lowered: bool,
     /// The action on conflict.
     pub action: OnConflictAction,
@@ -3482,9 +3488,8 @@ pub struct ConflictTargetElem {
 }
 
 impl OnConflictClause {
-    /// The target's column names when every element is a bare column with
-    /// no collation or operator class — the shape a column-set arbiter
-    /// (a UNIQUE / PRIMARY KEY constraint) can answer.
+    /// The target's column names when every element is a bare column with no collation or operator
+    /// class — the shape a column-set arbiter (a UNIQUE / PRIMARY KEY constraint) can answer.
     #[must_use]
     pub fn target_column_names(&self) -> Option<Vec<&str>> {
         self.target
@@ -3506,9 +3511,8 @@ impl OnConflictClause {
 pub enum OnConflictAction {
     /// `DO NOTHING` — INSERT proceeds for non-conflicting rows, silently skips conflicting ones.
     Nothing,
-    /// `DO UPDATE SET col = expr [, …] [WHERE cond]`. `assignments`
-    /// may reference `EXCLUDED.col` to read the incoming row's
-    /// value (engine wires `EXCLUDED` as a virtual table).
+    /// `DO UPDATE SET col = expr [, …] [WHERE cond]`. `assignments` may reference `EXCLUDED.col` to
+    /// read the incoming row's value (engine wires `EXCLUDED` as a virtual table).
     Update {
         assignments: Vec<(String, Expr)>,
         where_: Option<Expr>,
@@ -3517,10 +3521,9 @@ pub enum OnConflictAction {
 
 /// v7.39 (round 293, E3 Phase 1) — a row-locking clause.
 ///
-/// `spg-sql` cannot depend on `spg-engine`, so the strengths and
-/// policies are spelled again here and mapped at the engine boundary.
-/// The modes `BEGIN` / `START TRANSACTION` / `SET TRANSACTION` / `SET
-/// SESSION CHARACTERISTICS` accept; `None` is unnamed, the session default.
+/// `spg-sql` cannot depend on `spg-engine`, so the strengths and policies are spelled again here
+/// and mapped at the engine boundary. The modes `BEGIN` / `START TRANSACTION` / `SET TRANSACTION` /
+/// `SET SESSION CHARACTERISTICS` accept; `None` is unnamed, the session default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TransactionModes {
     pub isolation: Option<IsolationLevel>,
@@ -3531,9 +3534,8 @@ pub struct TransactionModes {
     pub deferrable: Option<bool>,
 }
 
-/// What a read-only transaction refuses: `Some(tag)` for PG 18.6's `cannot
-/// execute {tag} in a read-only transaction` (25006). Exhaustive, so a new
-/// statement must decide whether it writes.
+/// What a read-only transaction refuses: `Some(tag)` for PG 18.6's `cannot execute {tag} in a
+/// read-only transaction` (25006). Exhaustive, so a new statement must decide whether it writes.
 impl Statement {
     #[must_use]
     pub fn read_only_violation_tag(&self) -> Option<&'static str> {
@@ -3721,6 +3723,8 @@ impl Statement {
             | Self::ShowVariablesLike { .. }
             | Self::ShowProcesslist
             | Self::ShowColumns { .. }
+            | Self::MysqlShow(_)
+            | Self::MysqlDatabase(_)
             | Self::ShowUsers
             | Self::ShowPublications
             | Self::ShowSubscriptions => None,
@@ -3766,15 +3770,13 @@ pub struct SelectStatement {
     /// `SelectStatement` 32 bytes, and this struct sits in recursive evaluation frames where the
     /// engine already runs close to its stack budget (a 512 KB depth guard is the canary).
     pub locking: Option<alloc::boxed::Box<LockingClause>>,
-    /// v4.11: `WITH name AS (SELECT ...) [, ...]` common-table
-    /// expressions, materialised once at query start before the
-    /// body SELECT runs. Empty for a regular SELECT. Non-recursive
-    /// only — no `WITH RECURSIVE` for v4.x.
+    /// v4.11: `WITH name AS (SELECT ...) [, ...]` common-table expressions, materialised once at
+    /// query start before the body SELECT runs. Empty for a regular SELECT. Non-recursive only — no
+    /// `WITH RECURSIVE` for v4.x.
     pub ctes: Vec<Cte>,
     pub distinct: bool,
-    /// v7.37.17 (17.6 siblings) — `SELECT DISTINCT ON (exprs)`:
-    /// keep the first row (per ORDER BY) of each group the
-    /// expressions define. Empty = no DISTINCT ON.
+    /// v7.37.17 (17.6 siblings) — `SELECT DISTINCT ON (exprs)`: keep the first row (per ORDER BY)
+    /// of each group the expressions define. Empty = no DISTINCT ON.
     pub distinct_on: Vec<Expr>,
     pub items: Vec<SelectItem>,
     pub from: Option<FromClause>,
@@ -3784,15 +3786,13 @@ pub struct SelectStatement {
     /// `NONE` on a statement the engine built rather than parsed.
     pub where_token: SrcToken,
     pub group_by: Option<Vec<Expr>>,
-    /// v6.4.1 — `GROUP BY ALL` shortcut: when true, the planner
-    /// expands `group_by` to every non-aggregate SELECT-list item
-    /// before the executor runs. Mutually exclusive with an
-    /// explicit `group_by` list (the parser sets exactly one).
+    /// v6.4.1 — `GROUP BY ALL` shortcut: when true, the planner expands `group_by` to every
+    /// non-aggregate SELECT-list item before the executor runs. Mutually exclusive with an explicit
+    /// `group_by` list (the parser sets exactly one).
     pub group_by_all: bool,
-    /// `HAVING <expr>` — filter applied *after* `GROUP BY` aggregation.
-    /// Supports aggregate calls (e.g. `HAVING count(*) > 1`); the
-    /// aggregate executor resolves them through the same synthetic
-    /// schema used for the SELECT items.
+    /// `HAVING <expr>` — filter applied *after* `GROUP BY` aggregation. Supports aggregate calls
+    /// (e.g. `HAVING count(*) > 1`); the aggregate executor resolves them through the same
+    /// synthetic schema used for the SELECT items.
     pub having: Option<Expr>,
     /// 9.0.0 — as [`SelectStatement::where_token`], for `HAVING`.
     pub having_token: SrcToken,
@@ -3803,9 +3803,8 @@ pub struct SelectStatement {
     /// v6.4.0 — multi-key ORDER BY. Empty `Vec` means no ORDER BY.
     /// Keys are matched left-to-right: first key decides, ties break to the second, etc.
     pub order_by: Vec<OrderBy>,
-    /// `LIMIT <n>` — bound on row output. `n` is an integer
-    /// literal **or** (v7.9.24) a placeholder `$N` resolved
-    /// against the prepared-statement Bind values. mailrs migration follow-up H2.
+    /// `LIMIT <n>` — bound on row output. `n` is an integer literal **or** (v7.9.24) a placeholder
+    /// `$N` resolved against the prepared-statement Bind values. mailrs migration follow-up H2.
     pub limit: Option<LimitExpr>,
     /// `OFFSET <n>` — drop the first `n` rows after ORDER BY but
     /// before LIMIT (so `LIMIT 10 OFFSET 5` keeps rows 6..=15).
@@ -3820,12 +3819,11 @@ pub struct SelectStatement {
 }
 
 impl Expr {
-    /// Hand each `SelectStatement` nested directly in this expression to `f`,
-    /// once; descending into it is the caller's. The match has no wildcard,
-    /// so a new `Expr` variant must say whether it carries a subquery: one
-    /// missed would leave a row count unresolved, read as no limit.
-    /// Iterative on purpose: expression trees get deep and recursing would
-    /// spend the stack every statement runs close to.
+    /// Hand each `SelectStatement` nested directly in this expression to `f`, once; descending into
+    /// it is the caller's. The match has no wildcard, so a new `Expr` variant must say whether it
+    /// carries a subquery: one missed would leave a row count unresolved, read as no limit.
+    /// Iterative on purpose: expression trees get deep and recursing would spend the stack every
+    /// statement runs close to.
     pub fn for_each_subquery_mut<E>(
         &mut self,
         f: &mut impl FnMut(&mut SelectStatement) -> Result<(), E>,
@@ -3834,9 +3832,8 @@ impl Expr {
     }
 
     /// 8.0.3 — [`Self::for_each_subquery_mut`], also handing every
-    /// expression node — this one included — to `on_node` before its
-    /// children are visited. The same walk, so the two cannot disagree
-    /// about which nodes an expression has.
+    /// expression node — this one included — to `on_node` before its children are visited. The same
+    /// walk, so the two cannot disagree about which nodes an expression has.
     ///
     /// # Errors
     /// Whatever either callback returns.
@@ -3946,9 +3943,8 @@ impl Expr {
         Ok(())
     }
 
-    /// The shared twin of [`Self::for_each_subquery_mut`], for analysis
-    /// that reads a statement; the two are edited together, and their
-    /// wildcard-free matches make a gap in one a compile error.
+    /// The shared twin of [`Self::for_each_subquery_mut`], for analysis that reads a statement; the
+    /// two are edited together, and their wildcard-free matches make a gap in one a compile error.
     ///
     /// # Errors
     /// Whatever `f` returns.
@@ -4050,9 +4046,8 @@ impl Expr {
     }
 }
 
-/// A LIMIT / OFFSET value: an integer literal, a `$N` resolved at Bind, or
-/// an expression. Not `Copy`, so a row count is never duplicated out of the
-/// AST around the resolution pre-pass.
+/// A LIMIT / OFFSET value: an integer literal, a `$N` resolved at Bind, or an expression. Not
+/// `Copy`, so a row count is never duplicated out of the AST around the resolution pre-pass.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LimitExpr {
     /// `LIMIT 10` — value known at parse time.
@@ -4081,9 +4076,8 @@ impl fmt::Display for LimitExpr {
 }
 
 impl LimitExpr {
-    /// Convenience for the simple-query path where no placeholders
-    /// can possibly exist. Returns the literal value or `None` if
-    /// this is a placeholder (caller must surface as Unsupported).
+    /// Convenience for the simple-query path where no placeholders can possibly exist. Returns the
+    /// literal value or `None` if this is a placeholder (caller must surface as Unsupported).
     ///
     /// `None` reads as "no limit", so an unresolved [`LimitExpr::Expr`]
     /// (rewritten away by `resolve_limit_exprs`) fails an assertion here.
@@ -4171,11 +4165,10 @@ pub struct CycleClause {
     pub path_column: String,
 }
 
-/// v7.37.43-T4.4 — CTE body. Read-only (Select) or data-modifying
-/// (Insert / Update / Delete with optional RETURNING). The
-/// data-modifying variants must carry a RETURNING projection for the
-/// outer query to reference the CTE alias by; an empty RETURNING is
-/// only valid if no outer reference materialises (rare — typically caught at planning).
+/// v7.37.43-T4.4 — CTE body. Read-only (Select) or data-modifying (Insert / Update / Delete with
+/// optional RETURNING). The data-modifying variants must carry a RETURNING projection for the outer
+/// query to reference the CTE alias by; an empty RETURNING is only valid if no outer reference
+/// materialises (rare — typically caught at planning).
 #[allow(clippy::large_enum_variant)] // CteBody::Select dominates; Boxing would touch every match site
 #[derive(Debug, Clone, PartialEq)]
 pub enum CteBody {
@@ -4189,10 +4182,9 @@ pub enum CteBody {
 }
 
 impl CteBody {
-    /// Convenience accessor used by classical (read-only) CTE
-    /// callsites that still expect a SELECT body. Returns None for
-    /// data-modifying CTEs; callers must explicitly route those
-    /// through `exec_with_ctes`'s modifying branch.
+    /// Convenience accessor used by classical (read-only) CTE callsites that still expect a SELECT
+    /// body. Returns None for data-modifying CTEs; callers must explicitly route those through
+    /// `exec_with_ctes`'s modifying branch.
     #[must_use]
     pub fn as_select(&self) -> Option<&SelectStatement> {
         match self {
@@ -4220,10 +4212,9 @@ pub struct OrderBy {
     pub expr: Expr,
     /// `false` = ASC (default), `true` = DESC.
     pub desc: bool,
-    /// v7.24 (mailrs round-16 A) — explicit `NULLS FIRST` /
-    /// `NULLS LAST`. `None` = PG default (NULLS LAST for ASC,
-    /// NULLS FIRST for DESC); the engine resolves the effective
-    /// value via `nulls_first.unwrap_or(desc)`.
+    /// v7.24 (mailrs round-16 A) — explicit `NULLS FIRST` / `NULLS LAST`. `None` = PG default
+    /// (NULLS LAST for ASC, NULLS FIRST for DESC); the engine resolves the effective value via
+    /// `nulls_first.unwrap_or(desc)`.
     pub nulls_first: Option<bool>,
     /// A `COLLATE` written on this key, kept beside `desc` as ordering
     /// information rather than in the expression (an `Expr` variant would
@@ -4266,9 +4257,8 @@ pub enum CallSyntax {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectItem {
     Wildcard,
-    /// v7.39 (read01 round 128) — qualified wildcard `qualifier.*`: every column
-    /// of the table / alias `qualifier` (or, in a RETURNING list, the `OLD` /
-    /// `NEW` pseudo-relation).
+    /// v7.39 (read01 round 128) — qualified wildcard `qualifier.*`: every column of the table /
+    /// alias `qualifier` (or, in a RETURNING list, the `OLD` / `NEW` pseudo-relation).
     QualifiedWildcard(String),
     Expr {
         expr: Expr,
@@ -4302,9 +4292,8 @@ pub struct TableRef {
     /// 9.2.0 — `f(…) AS [alias](col type, …)`: the column definition list a
     /// function returning `record` takes
     pub column_defs: Vec<(String, CastTarget)>,
-    /// `WITH ORDINALITY` on an unnest-channel SRF — when true, the
-    /// row-stream gains a trailing BIGINT column counting rows
-    /// from 1 in element order. PG names it `ordinality`; a second
+    /// `WITH ORDINALITY` on an unnest-channel SRF — when true, the row-stream gains a trailing
+    /// BIGINT column counting rows from 1 in element order. PG names it `ordinality`; a second
     /// entry in the column-alias list renames it.
     pub with_ordinality: bool,
     /// `FROM generate_series(start, stop [, step])`: integers by an integer
@@ -4328,18 +4317,16 @@ pub struct TableRef {
     pub table_fn_call: Option<Box<(String, Vec<Expr>)>>,
     /// The function a FROM item was written as calling, lower case, whatever it was rewritten to.
     pub written_function: Option<String>,
-    /// v7.39 (read01 round 78) — this FROM item is a call to a function that
-    /// returns a BASE type, so the item's row type IS that scalar: a whole-row
-    /// reference to it yields the value, not a one-field composite
-    /// (`SELECT j FROM jsonb_array_elements('[1]') AS j` → `1`, PG). The
-    /// desugared shape is indistinguishable from a hand-written
-    /// `FROM (SELECT unnest(…)) s`, which is a subquery and does NOT collapse —
-    /// only the parser knows which one it built, so it says so here.
+    /// v7.39 (read01 round 78) — this FROM item is a call to a function that returns a BASE type,
+    /// so the item's row type IS that scalar: a whole-row reference to it yields the value, not a
+    /// one-field composite (`SELECT j FROM jsonb_array_elements('[1]') AS j` → `1`, PG). The
+    /// desugared shape is indistinguishable from a hand-written `FROM (SELECT unnest(…)) s`, which
+    /// is a subquery and does NOT collapse — only the parser knows which one it built, so it says
+    /// so here.
     pub scalar_fn_item: bool,
-    /// The parser moved this set-returning call here from a select list
-    /// with no FROM (`SELECT generate_series(1, 2)`): no one wrote it in
-    /// FROM, which PostgreSQL tells apart (a locking clause over it is
-    /// refused as over a target-list SRF).
+    /// The parser moved this set-returning call here from a select list with no FROM (`SELECT
+    /// generate_series(1, 2)`): no one wrote it in FROM, which PostgreSQL tells apart (a locking
+    /// clause over it is refused as over a target-list SRF).
     pub from_target_list: bool,
     /// `ROWS FROM (f(a), g(b))`: table functions zipped row by row, the shorter padded with NULLs
     pub rows_from: Option<Vec<(String, Vec<Expr>)>>,
@@ -4394,10 +4381,9 @@ pub enum FromSlot<'a> {
 
 /// The shared half of [`FromSlot`].
 ///
-/// v7.40.11 — analysis reads a statement it must not modify, and Rust
-/// has no way to write one walk that is generic over `&`/`&mut`. The two
-/// bodies are the same destructure and must move together; the
-/// destructures are total, so a new slot fails to compile in both.
+/// v7.40.11 — analysis reads a statement it must not modify, and Rust has no way to write one walk
+/// that is generic over `&`/`&mut`. The two bodies are the same destructure and must move together;
+/// the destructures are total, so a new slot fails to compile in both.
 #[derive(Debug)]
 pub enum FromSlotRef<'a> {
     Expr(&'a Expr),
@@ -4490,9 +4476,8 @@ impl TableRef {
         Ok(())
     }
 
-    /// The shared twin of [`Self::try_for_each_slot_mut`], for analysis
-    /// that reads a statement rather than rewriting it. Same total
-    /// destructure — a new slot is a compile error in both.
+    /// The shared twin of [`Self::try_for_each_slot_mut`], for analysis that reads a statement
+    /// rather than rewriting it. Same total destructure — a new slot is a compile error in both.
     ///
     /// # Errors
     /// Whatever `visit` returns.
@@ -4587,22 +4572,18 @@ pub struct FromJoin {
     pub table: TableRef,
     /// Required for INNER/LEFT; must be `None` for CROSS / comma-list.
     pub on: Option<Expr>,
-    /// v7.37.16 — `JOIN … USING (c1, c2, …)`. When `Some`, records the
-    /// USING column list so the executor can perform PG's column-merge
-    /// (the join columns collapse to a single unqualified output column,
-    /// `t1.c` for INNER/LEFT, `t2.c` for RIGHT, `COALESCE(t1.c,t2.c)` for
-    /// FULL, and appear first in `SELECT *`). The parser ALSO desugars
-    /// USING into an equivalent `on` predicate so the join filter/count
-    /// path works unchanged; `using_cols` drives only the output-shape
-    /// rewrite. Empty/`None` for `ON` and CROSS joins.
+    /// v7.37.16 — `JOIN … USING (c1, c2, …)`. When `Some`, records the USING column list so the
+    /// executor can perform PG's column-merge (the join columns collapse to a single unqualified
+    /// output column, `t1.c` for INNER/LEFT, `t2.c` for RIGHT, `COALESCE(t1.c,t2.c)` for FULL, and
+    /// appear first in `SELECT *`). The parser ALSO desugars USING into an equivalent `on`
+    /// predicate so the join filter/count path works unchanged; `using_cols` drives only the
+    /// output-shape rewrite. Empty/`None` for `ON` and CROSS joins.
     pub using_cols: Option<Vec<String>>,
-    /// v7.37.16 — `NATURAL [INNER|LEFT|RIGHT|FULL] JOIN`. The common
-    /// column names are not known until the table schemas are available
-    /// (parse time is schema-less), so the parser only sets this flag and
-    /// leaves `on`/`using_cols` empty; the engine resolves the common
-    /// columns at execution time, synthesises the `on` predicate + the
-    /// USING column-merge, and clears the flag. If there are no common
-    /// columns PG treats it as a CROSS join.
+    /// v7.37.16 — `NATURAL [INNER|LEFT|RIGHT|FULL] JOIN`. The common column names are not known
+    /// until the table schemas are available (parse time is schema-less), so the parser only sets
+    /// this flag and leaves `on`/`using_cols` empty; the engine resolves the common columns at
+    /// execution time, synthesises the `on` predicate + the USING column-merge, and clears the
+    /// flag. If there are no common columns PG treats it as a CROSS join.
     pub natural: bool,
     /// 9.0.0 — this relation was written after a COMMA, not after a JOIN
     /// keyword. The two mean the same thing to the executor, and
@@ -5490,10 +5471,16 @@ impl Statement {
             // then lowered that spelling to `Statement::Empty`; round 436 made it a real CREATE
             // TABLE, and the round-435 pin caught it.)
             Self::CreateTable(c) => !c.temporary,
+            Self::CreateMaterializedView(c) => !c.temporary,
             // MySQL commits the open transaction and opens a fresh one.
             Self::Begin { .. }
-            | Self::DropTable { .. }
+            | Self::DropTable {
+                temporary: false, ..
+            }
             | Self::DropIndex { .. }
+            | Self::MysqlDatabase(_)
+            | Self::DropDatabase { .. }
+            | Self::RenameTables(_)
             | Self::CreateIndex(_)
             | Self::AlterIndex { .. }
             | Self::AlterTable(_)
@@ -5503,7 +5490,6 @@ impl Statement {
             | Self::AlterStatisticsTarget { .. }
             | Self::CreateView { .. }
             | Self::DropView { .. }
-            | Self::CreateMaterializedView { .. }
             | Self::RefreshMaterializedView { .. }
             | Self::DropMaterializedView { .. }
             | Self::CreateSequence(_)
@@ -5563,7 +5549,7 @@ impl Statement {
             // writers to PG, which a read-only session refuses, though
             // some of them write nothing here
             Statement::AlterSystem { .. } => false,
-            Statement::NoOpPreventedInTransaction { .. } => false,
+            Statement::NoOpPreventedInTransaction { .. } | Statement::MysqlDatabase(_) => false,
             Statement::DropDatabase { .. } => false,
             Statement::ValidateOnly { .. } | Statement::OwnedBy { .. } => false,
             Statement::LockTable { .. } => true,
@@ -5624,6 +5610,7 @@ impl Statement {
             | Statement::ShowVariablesLike(_)
             | Statement::ShowProcesslist
             | Statement::ShowColumns(_)
+            | Statement::MysqlShow(_)
             | Statement::ShowUsers
             | Statement::ShowPublications
             | Statement::ShowSubscriptions
@@ -6252,10 +6239,12 @@ impl fmt::Display for Statement {
             }
             Self::DropTable {
                 names,
+                temporary,
                 if_exists,
                 cascade,
             } => {
-                f.write_str("DROP TABLE ")?;
+                let temporary = if *temporary { "TEMPORARY " } else { "" };
+                write!(f, "DROP {temporary}TABLE ")?;
                 if *if_exists {
                     f.write_str("IF EXISTS ")?;
                 }
@@ -6341,6 +6330,8 @@ impl fmt::Display for Statement {
                     write!(f, "KILL CONNECTION {id}")
                 }
             }
+            Self::MysqlShow(s) => write!(f, "{s}"),
+            Self::MysqlDatabase(s) => write!(f, "{s}"),
             Self::ShowColumns(t) => write!(f, "SHOW COLUMNS FROM {}", quote_ident(t)),
             Self::CreateUser(s) => write!(
                 f,
@@ -7804,6 +7795,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         }
         AlterTableTarget::SetTableAutoIncrement(n) => write!(f, "AUTO_INCREMENT = {n}"),
         AlterTableTarget::SetEngine(name) => write!(f, "ENGINE = {name}"),
+        AlterTableTarget::SetMysqlOptions(o) => write!(f, "{o}"),
         AlterTableTarget::ConvertToCharacterSet { charset, collate } => {
             write!(f, "CONVERT TO CHARACTER SET {charset}")?;
             if let Some(c) = collate {
@@ -7968,12 +7960,19 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::AlterColumnSetDefault {
             column,
             default_expr,
-        } => write!(
-            f,
-            "ALTER COLUMN {} SET DEFAULT {}",
-            quote_ident(column),
-            default_expr
-        ),
+            in_parens,
+        } => {
+            write!(f, "ALTER COLUMN {} SET DEFAULT ", quote_ident(column))?;
+            if *in_parens {
+                write!(f, "({default_expr})")
+            } else {
+                write!(f, "{default_expr}")
+            }
+        }
+        AlterTableTarget::AlterColumnSetVisible { column, visible } => {
+            let word = if *visible { "VISIBLE" } else { "INVISIBLE" };
+            write!(f, "ALTER COLUMN {} SET {word}", quote_ident(column))
+        }
         AlterTableTarget::AlterColumnDropDefault { column } => {
             write!(f, "ALTER COLUMN {} DROP DEFAULT", quote_ident(column))
         }

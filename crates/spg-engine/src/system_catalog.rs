@@ -144,6 +144,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType, Row, SequenceDef, TableSchema
 
 use crate::ddl::column_storage;
 use crate::role_directory::RoleDirectory;
+use crate::show::column_text;
 use crate::{Engine, EngineError};
 
 /// PG's auto-generated name for a uniqueness constraint: `{table}_pkey` for a PRIMARY KEY, else
@@ -297,6 +298,15 @@ pub(crate) fn mysql_data_type_text_of(col: &ColumnSchema) -> alloc::string::Stri
     }
     if let Some(b) = col.mysql_binary {
         return alloc::string::String::from(if b.fixed { "binary" } else { "varbinary" });
+    }
+    let size = (col.mysql.as_ref()).and_then(|m| m.size);
+    let size = size.map_or("", spg_sql::mysql_column::MysqlLobSize::prefix);
+    match col.ty {
+        _ if col.inline_enum_variants.is_some() => return "enum".into(),
+        _ if col.inline_set_variants.is_some() => return "set".into(),
+        DataType::Text => return alloc::format!("{size}text"),
+        DataType::Bytes => return alloc::format!("{size}blob"),
+        _ => {}
     }
     mysql_data_type_text(col.ty, col.mysql_int_width)
 }
@@ -526,6 +536,7 @@ pub(crate) fn mysql_info_columns(
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
+        let keys = crate::show::column_keys(cat, t);
         for (i, col) in t.schema().columns.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;
@@ -534,11 +545,13 @@ pub(crate) fn mysql_info_columns(
                 &tname,
                 ordinal,
                 col,
-                mysql_column_key(t, i),
+                keys[i].shown(),
+                column_text::generation(col, &t.schema().columns)
+                    .map(|t| crate::mysql_expr_text::escaped(&t)),
             ));
         }
     }
-    for (vname, _) in cat.views_all() {
+    for (vname, _) in (cat.views_all().iter()).filter(|(k, _)| cat.in_current_database(k)) {
         let Some(vname) = cat.listed_name(vname) else {
             continue;
         };
@@ -548,55 +561,47 @@ pub(crate) fn mysql_info_columns(
         {
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;
-            rows.push(mysql_info_column_row(schema_name, vname, ordinal, col, ""));
+            rows.push(mysql_info_column_row(
+                schema_name,
+                vname,
+                ordinal,
+                col,
+                "",
+                None,
+            ));
         }
     }
     (schema, rows)
-}
-
-/// What MySQL puts in `COLUMN_KEY`, measured on 9.7.2: `PRI` for a primary-key column, `UNI` for
-/// the leading column of a unique key that is not the primary one, `MUL` for the leading column of
-/// an ordinary index, and the empty string otherwise.
-pub(crate) fn mysql_column_key(t: &spg_storage::Table, pos: usize) -> &'static str {
-    let ucs = &t.schema().uniqueness_constraints;
-    // a prefixed PRIMARY KEY is the unique index named PRIMARY
-    let primary_index = (t.indices().iter()).any(|i| {
-        i.is_unique
-            && spg_sql::namespace::bare_of(&i.name) == "PRIMARY"
-            && (i.column_position == pos || i.extra_column_positions.contains(&pos))
-    });
-    if primary_index
-        || ucs
-            .iter()
-            .any(|uc| uc.is_primary_key && uc.columns.contains(&pos))
-    {
-        return "PRI";
-    }
-    if ucs
-        .iter()
-        .any(|uc| !uc.is_primary_key && uc.columns.first() == Some(&pos))
-    {
-        return "UNI";
-    }
-    for idx in t.indices() {
-        if idx.column_position == pos {
-            return if idx.is_unique { "UNI" } else { "MUL" };
-        }
-    }
-    ""
 }
 
 /// The two length columns, as MySQL 9.7.2 reports them: a character type's limit and four bytes a
 /// character, a binary type's limit twice, 65535 twice for TEXT and BLOB.
 fn mysql_char_lengths(col: &ColumnSchema) -> (Value<'static>, Value<'static>) {
     let pair = |chars: i64, bytes: i64| (Value::BigInt(chars), Value::BigInt(bytes));
+    let each =
+        crate::mysql_decl::char_bytes(crate::mysql_decl::charset_of(mysql_collation_name(col)));
+    let chars = |n: i64| pair(n, n * i64::from(each));
+    let longest = |all: &[String]| {
+        all.iter()
+            .map(|m| m.chars().count() as i64)
+            .collect::<Vec<_>>()
+    };
+    if let Some(all) = &col.inline_enum_variants {
+        return chars(longest(all).into_iter().max().unwrap_or(0));
+    }
+    if let Some(all) = &col.inline_set_variants {
+        let commas = all.len().saturating_sub(1) as i64;
+        return chars(longest(all).into_iter().sum::<i64>() + commas);
+    }
+    let lob = || {
+        let size = (col.mysql.as_ref()).and_then(|m| m.size);
+        let n = size.map_or(65535, spg_sql::mysql_column::MysqlLobSize::limit) as i64;
+        pair(n, n)
+    };
     match col.ty {
-        DataType::Varchar(n) | DataType::Char(n) => {
-            let n = i64::from(n);
-            pair(n, n * 4)
-        }
-        DataType::Text => pair(65535, 65535),
-        DataType::Bytes => col.mysql_binary.map_or(pair(65535, 65535), |b| {
+        DataType::Varchar(n) | DataType::Char(n) => chars(i64::from(n)),
+        DataType::Text => lob(),
+        DataType::Bytes => (col.mysql_binary).map_or_else(lob, |b| {
             let n = i64::from(b.len);
             pair(n, n)
         }),
@@ -659,37 +664,19 @@ fn mysql_info_column_row(
     ordinal: i32,
     col: &ColumnSchema,
     column_key: &str,
+    generation: Option<String>,
 ) -> Row<'static> {
-    // Measured on 9.7.2: an AUTO_INCREMENT column has NULL here and says so in EXTRA; a
-    // CURRENT_TIMESTAMP default is spelled without parentheses and marked DEFAULT_GENERATED; a
-    // generated column has NULL here and its source text in GENERATION_EXPRESSION.
-    let default_text: Value<'static> = if col.auto_increment || col.generated_stored_expr.is_some()
-    {
-        Value::Null
-    } else if let Some(txt) = &col.default_text {
-        Value::text(crate::show::mysql_default_value(txt))
-    } else {
-        Value::Null
-    };
-    let extra = if col.auto_increment {
-        "auto_increment"
-    } else if col.generated_stored_expr.is_some() {
-        "STORED GENERATED"
-    } else if col
-        .default_text
-        .as_deref()
-        .is_some_and(|d| d.eq_ignore_ascii_case("CURRENT_TIMESTAMP"))
-    {
-        "DEFAULT_GENERATED"
-    } else {
-        ""
+    let default_text = match column_text::default(col) {
+        column_text::Default::None => Value::Null,
+        column_text::Default::Expr(t) => Value::text(crate::mysql_expr_text::escaped(&t)),
+        column_text::Default::Now(t) | column_text::Default::Constant(_, t) => Value::text(t),
     };
     let (char_max, char_oct) = mysql_char_lengths(col);
     let (num_prec, num_scale) = mysql_numeric_precision(col);
-    // Measured: `datetime`/`time`/`timestamp` report their fractional
-    // digits, defaulting to 0; SPG reported PG's 6.
     let dt_prec: Value<'static> = match col.ty {
-        DataType::Time | DataType::Timestamp | DataType::Timestamptz => Value::Int(0),
+        DataType::Time | DataType::Timestamp | DataType::Timestamptz => {
+            Value::Int(i32::from(col.mysql_fsp.unwrap_or(0)))
+        }
         _ => Value::Null,
     };
     Row::new(alloc::vec![
@@ -708,15 +695,16 @@ fn mysql_info_column_row(
         dt_prec,
         mysql_column_charset(col),
         mysql_column_collation(col),
-        Value::text(crate::show::render_mysql_type(col)),
+        Value::text(column_text::mysql_type(col)),
         Value::text::<&str>(column_key),
-        Value::text::<&str>(extra),
+        Value::text(column_text::extra(col)),
         Value::text("select,insert,update,references"),
-        Value::text(""),
-        match &col.generated_stored_expr {
-            Some(e) => Value::text(e.clone()),
-            None => Value::text(""),
-        },
+        Value::text(
+            (col.mysql.as_ref())
+                .and_then(|m| m.comment.clone())
+                .unwrap_or_default()
+        ),
+        Value::text(generation.unwrap_or_default()),
         Value::Null,
     ])
 }
@@ -754,8 +742,11 @@ fn mysql_info_tables(
     ];
     // A VIEW carries NULL through the storage columns on MySQL, which is
     // how a reflection tells the two apart beyond TABLE_TYPE.
-    let row = |name: alloc::string::String, is_view: bool, next: Option<i64>| -> Row<'static> {
+    let row = |name: String, table: Option<&spg_storage::Table>, next: Option<i64>| {
+        let is_view = table.is_none();
         let storage = |v: Value<'static>| if is_view { Value::Null } else { v };
+        let collation = table.map_or("", crate::mysql_decl::table_collation);
+        let comment = table.and_then(|t| t.schema().mysql_options.comment.clone());
         Row::new(alloc::vec![
             Value::text("def"),
             Value::text(alloc::string::String::from(schema_name)),
@@ -774,12 +765,14 @@ fn mysql_info_tables(
             Value::Null,
             Value::Null,
             Value::Null,
-            storage(Value::text(alloc::string::String::from(
-                crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION,
-            ))),
+            storage(Value::text(String::from(collation))),
             Value::Null,
             storage(Value::text("")),
-            Value::text(""),
+            Value::text(comment.unwrap_or_else(|| if is_view {
+                "VIEW".into()
+            } else {
+                String::new()
+            })),
         ])
     };
     let mut rows: Vec<Row<'static>> = Vec::new();
@@ -797,15 +790,15 @@ fn mysql_info_tables(
         // a table that has handed out no value shows none, as SHOW CREATE TABLE
         rows.push(row(
             tname.clone(),
-            false,
+            cat.get_by_key(&key),
             next_auto(&key).filter(|n| *n > 1),
         ));
     }
-    for (name, _) in cat.views_all() {
+    for (name, _) in (cat.views_all().iter()).filter(|(k, _)| cat.in_current_database(k)) {
         let Some(name) = cat.listed_name(name) else {
             continue;
         };
-        rows.push(row(name.to_string(), true, None));
+        rows.push(row(name.to_string(), None, None));
     }
     (schema, rows)
 }
@@ -817,7 +810,7 @@ fn mysql_info_tables(
 /// 9.7.2 across int, decimal, date, blob and varbinary). A `COLLATE` clause is honoured when it
 /// names a collation MySQL knows; a PostgreSQL spelling falls back to the default rather than being
 /// echoed as a MySQL collation it is not.
-fn mysql_is_character_type(col: &ColumnSchema) -> bool {
+pub(crate) fn mysql_is_character_type(col: &ColumnSchema) -> bool {
     matches!(
         col.ty,
         DataType::Text | DataType::Varchar(_) | DataType::Char(_)
@@ -828,11 +821,14 @@ fn mysql_column_charset(col: &ColumnSchema) -> Value<'static> {
     if !mysql_is_character_type(col) {
         return Value::Null;
     }
-    let declared = col
-        .collation_name
-        .as_deref()
-        .and_then(crate::collate::mysql_charset_of_collation);
-    Value::text(alloc::string::String::from(declared.unwrap_or("utf8mb4")))
+    Value::text(crate::mysql_decl::charset_of(mysql_collation_name(col)))
+}
+
+/// The collation a string column compares by in a MySQL session.
+pub(crate) fn mysql_collation_name(col: &ColumnSchema) -> &str {
+    (col.collation_name.as_deref())
+        .filter(|n| crate::collate::mysql_charset_of_collation(n).is_some())
+        .unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION)
 }
 
 /// What MySQL reports in `COLLATION_NAME`: the EFFECTIVE collation, not only a declared one. A
@@ -843,14 +839,7 @@ pub(crate) fn mysql_column_collation(col: &ColumnSchema) -> Value<'static> {
     if !mysql_is_character_type(col) {
         return Value::Null;
     }
-    match col.collation_name.as_deref() {
-        Some(n) if crate::collate::mysql_charset_of_collation(n).is_some() => {
-            Value::text(alloc::string::String::from(n))
-        }
-        _ => Value::text(alloc::string::String::from(
-            crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION,
-        )),
-    }
+    Value::text(String::from(mysql_collation_name(col)))
 }
 
 /// 8.0.3 — an auto-increment column reported the SERIAL way: a
@@ -1109,24 +1098,6 @@ pub(crate) fn synth_information_schema_schemata(
             ColumnSchema::new("sql_path", DataType::Text, true),
         ]
     };
-    // The charset name goes in the column PG already has, so a MySQL client reading
-    // `DEFAULT_CHARACTER_SET_NAME` finds it where MySQL puts it.
-    let charset = |mysql: bool| -> Value<'static> {
-        if mysql {
-            Value::text("utf8mb4")
-        } else {
-            Value::Null
-        }
-    };
-    let coll = |mysql: bool| -> Vec<Value<'static>> {
-        if mysql {
-            alloc::vec![Value::text(
-                crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION
-            )]
-        } else {
-            Vec::new()
-        }
-    };
     // v7.39 (round 543) — a row here once carried TEN values against a seven-column schema. Round
     // 543's width check at materialise_meta_view is what found it; nothing had, because a row is an
     // untyped value list. Building the three rows from one shape is why the width can no longer
@@ -1149,14 +1120,17 @@ pub(crate) fn synth_information_schema_schemata(
         .into_iter()
         .map(|name| {
             if mysql {
-                let mut vals = alloc::vec![Value::text(catalog_name), Value::text(name)];
-                vals.push(charset(true));
-                vals.extend(coll(true));
-                // MySQL's SQL_PATH is always NULL and DEFAULT_ENCRYPTION
-                // is `NO` on every schema (measured on 9.7.2).
-                vals.push(Value::Null);
-                vals.push(Value::text("NO"));
-                return Row::new(vals);
+                let collation = cat.mysql_database_collation(&name);
+                let collation =
+                    collation.unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION);
+                return Row::new(alloc::vec![
+                    Value::text(catalog_name),
+                    Value::text(name),
+                    Value::text(crate::mysql_decl::charset_of(collation)),
+                    Value::text(String::from(collation)),
+                    Value::Null,
+                    Value::text("NO"),
+                ]);
             }
             Row::new(alloc::vec![
                 Value::text(catalog_name),
@@ -1164,7 +1138,7 @@ pub(crate) fn synth_information_schema_schemata(
                 Value::text("admin"),
                 Value::Null,
                 Value::Null,
-                charset(false),
+                Value::Null,
                 Value::Null,
             ])
         })
@@ -1193,6 +1167,7 @@ pub(crate) fn synth_information_schema_views(
     let rows: Vec<Row<'static>> = cat
         .views_all()
         .values()
+        .filter(|v| cat.in_current_database(&v.name))
         // v7.39 (round 469) — a temporary view belongs to one session; the
         // others must not see it listed under its mangled storage name.
         // 9.0.0 (C9) — and its schema, which was hardcoded `public`.
@@ -7365,6 +7340,12 @@ pub(crate) fn mysql_index_name(idx: &CatalogIndex) -> alloc::string::String {
     } else {
         alloc::string::String::from(spg_sql::namespace::bare_of(&idx.name))
     }
+}
+
+/// Whether MySQL calls `idx` the primary key: one over prefixes is a
+/// unique index of that name.
+pub(crate) fn mysql_is_primary(idx: &CatalogIndex) -> bool {
+    idx.is_primary || spg_sql::namespace::bare_of(&idx.name) == "PRIMARY"
 }
 
 /// v7.17.0 Phase 3.P0-64 — synthesise `information_schema.ROUTINES`. SPG has no user-defined

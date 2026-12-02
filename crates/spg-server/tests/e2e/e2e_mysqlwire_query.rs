@@ -369,8 +369,7 @@ pub(crate) fn query_scalar(s: &mut TcpStream, sql: &str) -> String {
     String::from_utf8(val).unwrap()
 }
 
-/// The column names a result set's definitions carry; its rows are read
-/// and dropped.
+/// The column names a result set's definitions carry; its rows are read and dropped.
 pub(crate) fn column_names(s: &mut TcpStream, sql: &str) -> Vec<String> {
     column_defs(s, sql)
         .into_iter()
@@ -2080,6 +2079,7 @@ fn wrong_arity_counts_the_parameters() {
     assert_eq!((errno, state.as_str()), (1305, "42000"), "{msg}");
     assert_eq!(msg, "FUNCTION testdb.nosuchfn does not exist");
     // It follows the session, like every other qualified name here.
+    exec_ok(&mut s, "CREATE DATABASE other");
     exec_ok(&mut s, "USE other");
     assert_eq!(
         err_of(&mut s, "SELECT nosuchfn(1)").2,

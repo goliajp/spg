@@ -2326,11 +2326,10 @@ impl Engine {
                 }
             }
         }
-        // v7.39 (round 146, PG17) — WHEN NOT MATCHED BY SOURCE: a second pass
-        // over the TARGET rows no source row matched. The source side does not
-        // exist for these rows, so a source-alias column reference anywhere in
-        // the clause is PG's "invalid reference" error, the eval row NULL-pads
-        // the source columns, and the RETURNING record carries a NULL source.
+        // v7.39 (round 146, PG17) — WHEN NOT MATCHED BY SOURCE: a second pass over the TARGET rows
+        // no source row matched. The source side does not exist for these rows, so a source-alias
+        // column reference anywhere in the clause is PG's "invalid reference" error, the eval row
+        // NULL-pads the source columns, and the RETURNING record carries a NULL source.
         if has_by_source {
             for c in &stmt.clauses {
                 if !matches!(c.matched, spg_sql::ast::MergeMatched::NotMatchedBySource) {
@@ -2443,11 +2442,10 @@ impl Engine {
         }
         let _ = source_arity; // captured for symmetry; cancellation cost negligible.
 
-        // v7.39 (round 152) — WITH CHECK OPTION through a MERGE: every
-        // row an UPDATE or INSERT action produces must still satisfy
-        // the view chain's quals (DELETE is exempt, as in PG). Checked
-        // before anything applies so a violation leaves the table
-        // untouched — PG never half-applies a MERGE.
+        // v7.39 (round 152) — WITH CHECK OPTION through a MERGE: every row an UPDATE or INSERT
+        // action produces must still satisfy the view chain's quals (DELETE is exempt, as in PG).
+        // Checked before anything applies so a violation leaves the table untouched — PG never
+        // half-applies a MERGE.
         if let Some(check) = &view_check {
             let mut pending: alloc::vec::Vec<alloc::vec::Vec<Value<'static>>> =
                 alloc::vec::Vec::with_capacity(updates.len() + inserts.len());
@@ -2459,16 +2457,14 @@ impl Engine {
             }
             self.enforce_view_check(check, &pending, &target_cols, &stmt.target)?;
         }
-        // v7.37.15 Phase C — fetch the writer version BEFORE
-        // taking the table mut borrow (so we don't double-mut
-        // self). Shared across MERGE INSERT / UPDATE / DELETE so
-        // the whole statement commits atomically.
+        // v7.37.15 Phase C — fetch the writer version BEFORE taking the table mut borrow (so we
+        // don't double-mut self). Shared across MERGE INSERT / UPDATE / DELETE so the whole
+        // statement commits atomically.
         let xmin = self.writer_version_for_current_stmt();
-        // v7.37.15 (Phase C.3, step 4b) — in-place kill switch, read
-        // before the table mut borrow (mirrors DELETE/UPDATE). When on,
-        // MERGE UPDATE tombstones the matched old version + appends the
-        // new version (both stamped with the shared `xmin`) instead of
-        // an in-place replace. Default OFF → legacy update_row.
+        // v7.37.15 (Phase C.3, step 4b) — in-place kill switch, read before the table mut borrow
+        // (mirrors DELETE/UPDATE). When on, MERGE UPDATE tombstones the matched old version +
+        // appends the new version (both stamped with the shared `xmin`) instead of an in-place
+        // replace. Default OFF → legacy update_row.
         let inplace = self.mvcc_inplace();
         let mut updates = updates;
         // 9.0.3 — and MERGE fires the row triggers of the action it took,
@@ -2678,10 +2674,9 @@ impl Engine {
         if !delete_indices.is_empty() {
             if inplace {
                 // 9.2.0 — tombstoned, as a DELETE's rows are. Removed
-                // outright, the rows left the snapshot of every reader
-                // sharing the committed tables: a REPEATABLE READ reader
-                // counted 5 rows, a MERGE deleted 2 and committed, and the
-                // reader's second count said 3 where PostgreSQL 18 says 5.
+                // outright, the rows left the snapshot of every reader sharing the committed
+                // tables: a REPEATABLE READ reader counted 5 rows, a MERGE deleted 2 and committed,
+                // and the reader's second count said 3 where PostgreSQL 18 says 5.
                 for &idx in &delete_indices {
                     not_updated_concurrently(table, idx, xmin)?;
                     let _ = table.mark_row_deleted(idx, xmin);
@@ -2714,10 +2709,9 @@ impl Engine {
         let deleted: &[&str] = if gone.is_empty() { &[] } else { &["DELETE"] };
         self.fire_fk_before(&stmt.target, deleted, cancel)?;
         // 9.0.3 — the INSERT actions, through the INSERT executor: their
-        // omitted columns take defaults (including a `serial`'s next id
-        // and a STORED generated column), and every constraint and
-        // trigger an INSERT fires fires here. They were written straight
-        // to storage, which checked only NOT NULL and the column types.
+        // omitted columns take defaults (including a `serial`'s next id and a STORED generated
+        // column), and every constraint and trigger an INSERT fires fires here. They were written
+        // straight to storage, which checked only NOT NULL and the column types.
         for (i, (written_cols, vals, ret_slot)) in inserts.into_iter().enumerate() {
             let columns: Vec<String> = written_cols
                 .iter()
@@ -2860,14 +2854,12 @@ impl Engine {
             }
             None => stmt,
         };
-        // v7.39 (round 139/141) — DO INSTEAD NOTHING rules narrow the DELETE.
-        // Unconditional → AND a constant FALSE (deletes nothing). Conditional
-        // (WHERE over OLD) → AND `COALESCE(NOT(cond), TRUE)` so only rows the
-        // rule does not block are deleted. Either way the normal path runs so the
-        // `DELETE n` tag / RETURNING stay byte-identical. A RETURNING on a fully
-        // (unconditionally) suppressed statement is rejected as PG does.
-        // v7.39 (round 333, V59) — as the caller wrote it; the conditional
-        // instead-command action runs against THESE rows.
+        // v7.39 (round 139/141) — DO INSTEAD NOTHING rules narrow the DELETE. Unconditional → AND a
+        // constant FALSE (deletes nothing). Conditional (WHERE over OLD) → AND `COALESCE(NOT(cond),
+        // TRUE)` so only rows the rule does not block are deleted. Either way the normal path runs
+        // so the `DELETE n` tag / RETURNING stay byte-identical. A RETURNING on a fully
+        // (unconditionally) suppressed statement is rejected as PG does. v7.39 (round 333, V59) —
+        // as the caller wrote it; the conditional instead-command action runs against THESE rows.
         let unnarrowed_del = stmt;
         let rule_blocked_del;
         let del_block = if self.rule_blocks_statement(&stmt.table, "DELETE") {
@@ -2888,10 +2880,9 @@ impl Engine {
         } else {
             stmt
         };
-        // v7.39 (round 140/142) — rule-command forms. DO INSTEAD <command>
-        // replaces the DELETE (original op never runs, tag `DELETE 0`); DO ALSO
-        // runs the real delete first, then the commands. Both bind OLD per
-        // matching row. The guard bounds a rule → delete cycle.
+        // v7.39 (round 140/142) — rule-command forms. DO INSTEAD <command> replaces the DELETE
+        // (original op never runs, tag `DELETE 0`); DO ALSO runs the real delete first, then the
+        // commands. Both bind OLD per matching row. The guard bounds a rule → delete cycle.
         if !self.rule_rewrite_active {
             let instead_del = self.instead_command_rules(&stmt.table, "DELETE");
             // v7.39 (round 333, V59) — see the UPDATE path: unconditional
@@ -2922,11 +2913,10 @@ impl Engine {
         if !iof_del.is_empty() {
             return self.exec_delete_view_instead_of(stmt, iof_del, cancel);
         }
-        // v7.37.19 (19.13) — auto-updatable view redirect. v7.38 (P6.46) — a
-        // view WHERE is AND-ed onto the caller's so only rows visible through the view are deleted.
-        // v7.39 (round 267) — the view exists but is not auto-updatable.
-        // Without this the write fell through to the base-table lookup and
-        // reported `relation "<view>" does not exist`, which is not merely
+        // v7.37.19 (19.13) — auto-updatable view redirect. v7.38 (P6.46) — a view WHERE is AND-ed
+        // onto the caller's so only rows visible through the view are deleted. v7.39 (round 267) —
+        // the view exists but is not auto-updatable. Without this the write fell through to the
+        // base-table lookup and reported `relation "<view>" does not exist`, which is not merely
         // the wrong wording — it denies the existence of an object the catalog plainly has.
         if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
             if self.active_catalog().has_view(&stmt.table) {
@@ -2948,16 +2938,14 @@ impl Engine {
             rewritten.where_ = and_optional_predicates(view_where, rewritten.where_);
             return self.exec_delete_cancel(&rewritten, cancel);
         }
-        // v7.37 D.46 — DELETE on a partition parent fans out to every child;
-        // the parent table holds no rows of its own, so a parent-targeted DELETE
-        // would otherwise silently affect nothing. Each child DELETE re-evaluates
-        // the same WHERE against that child's rows (and recurses for sub-partitions,
-        // since a child is not itself a parent unless further partitioned).
-        // v7.39 (round 646) — an INHERITANCE parent fans out the same way,
-        // plus itself. Round 645 refused this rather than answer half of
-        // it; what makes the parent expressible as a term is `only`,
-        // which arrived with this round — without it, running the
-        // statement on the parent re-enters this fan-out forever.
+        // v7.37 D.46 — DELETE on a partition parent fans out to every child; the parent table holds
+        // no rows of its own, so a parent-targeted DELETE would otherwise silently affect nothing.
+        // Each child DELETE re-evaluates the same WHERE against that child's rows (and recurses for
+        // sub-partitions, since a child is not itself a parent unless further partitioned). v7.39
+        // (round 646) — an INHERITANCE parent fans out the same way, plus itself. Round 645 refused
+        // this rather than answer half of it; what makes the parent expressible as a term is
+        // `only`, which arrived with this round — without it, running the statement on the parent
+        // re-enters this fan-out forever.
         //
         // `ONLY` on the incoming statement means the caller asked for
         // the parent alone, so neither parent descends.
@@ -6128,6 +6116,19 @@ fn mysql_strict_refuse(
     Ok(())
 }
 
+fn generated_value_refused(table: &spg_storage::Table, col: &str, mysql: bool) -> EngineError {
+    let t = spg_sql::namespace::relname(&table.schema().name);
+    EngineError::Unsupported(if mysql {
+        alloc::format!(
+            "The value specified for generated column '{col}' in table '{t}' is not allowed."
+        )
+    } else {
+        alloc::format!(
+            "cannot insert a non-DEFAULT value into column {col:?} — it is a generated column"
+        )
+    })
+}
+
 /// Stage 1 — parse every INSERT tuple into a coerced row of `Value`s:
 /// apply the column permutation, mint AUTO_INCREMENT ids (statement-
 /// scoped cursors), run DEFAULT / ENUM / SET / unsigned-range checks.
@@ -6226,10 +6227,7 @@ fn parse_insert_rows(
             .iter()
             .any(|row| row.get(j).is_some_and(|e| !is_column_default_marker(e)));
         if has_explicit_value {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "cannot insert a non-DEFAULT value into column {:?} — it is a generated column",
-                col.name
-            )));
+            return Err(generated_value_refused(table, &col.name, mysql));
         }
     }
     // v7.38 (read01) — OVERRIDING USER VALUE: ignore any explicit value on an
@@ -6429,7 +6427,8 @@ fn parse_insert_rows(
                 // that would raise. A strict session refuses an OMITTED NOT
                 // NULL column as `doesn't have a default value` (1364, not
                 // the 1048 of an explicit NULL): only here is omission known.
-                if mysql && !non_strict && !ignore && omitted && raw.is_null() && !col.nullable {
+                let must = !col.nullable || col.mysql.as_ref().is_some_and(|m| m.no_default);
+                if mysql && !non_strict && !ignore && omitted && raw.is_null() && must {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "Field '{}' doesn't have a default value",
                         col.name

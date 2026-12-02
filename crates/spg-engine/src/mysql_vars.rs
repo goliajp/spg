@@ -26,7 +26,24 @@ pub(crate) enum VarValue {
     Text(&'static str),
 }
 
+/// The ON or OFF that a SET's word or number is.
+pub(crate) fn on_or_off(set: &str) -> Option<bool> {
+    match set.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" => Some(true),
+        "0" | "off" | "false" => Some(false),
+        _ => None,
+    }
+}
+
 impl VarValue {
+    /// What a session has `set` this to, of the kind it is.
+    pub(crate) fn set_to(self, set: &str) -> Option<Self> {
+        match self {
+            Self::Bool(_) => on_or_off(set).map(Self::Bool),
+            Self::Text(_) => None,
+        }
+    }
+
     pub(crate) const fn show(self) -> &'static str {
         match self {
             Self::Bool(true) => "ON",

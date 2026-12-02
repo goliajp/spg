@@ -6,7 +6,7 @@ impl Engine {
     pub(super) fn alter_add_column(
         &mut self,
         tbl: &str,
-        column: ColumnDef,
+        mut column: ColumnDef,
         if_not_exists: bool,
         position: Option<spg_sql::ast::ColumnPosition>,
     ) -> Result<(), EngineError> {
@@ -29,11 +29,10 @@ impl Engine {
                 ));
                 return Ok(());
             }
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{}\" of relation \"{}\" already exists",
-                column.name,
-                spg_sql::namespace::relname(tbl)
-            )));
+            return Err(repeated_column(&column.name, tbl, add_mysql));
+        }
+        if add_mysql {
+            crate::mysql_decl::column(&mut column, crate::mysql_decl::table_collation(table))?;
         }
         let col_name = column.name.clone();
         let nullable = column.nullable;
@@ -270,7 +269,7 @@ impl Engine {
 }
 
 /// `ADD COLUMN id bigserial PRIMARY KEY`, `ADD COLUMN k int UNIQUE`: the table constraint on that one column, which was once dropped with no index.
-fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
+pub(super) fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
     use spg_sql::ast::TableConstraint as C;
     if column.is_primary_key {
         Some(C::PrimaryKey {

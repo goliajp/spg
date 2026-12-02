@@ -12,10 +12,9 @@ use spg_storage::ColumnSchema;
 use crate::Engine;
 use crate::eval::EvalContext;
 
-/// v7.39 (RLS) — reserved `session_params` key holding the effective session
-/// role set by `SET ROLE` (absent = the default Admin superuser login).
-/// `current_user` / RLS enforcement read it via `EvalContext.session_gucs`.
-/// The `__spg_` prefix keeps it out of the user-visible GUC namespace.
+/// v7.39 (RLS) — reserved `session_params` key holding the effective session role set by `SET ROLE`
+/// (absent = the default Admin superuser login). `current_user` / RLS enforcement read it via
+/// `EvalContext.session_gucs`. The `__spg_` prefix keeps it out of the user-visible GUC namespace.
 pub(crate) const CURRENT_ROLE_KEY: &str = "__spg_current_role";
 
 /// v7.39 (read01 round 51) — reserved `session_params` key holding the LOGIN
@@ -24,45 +23,37 @@ pub(crate) const CURRENT_ROLE_KEY: &str = "__spg_current_role";
 /// effect. Absent (embedded engine, or a wire that never set it) = LOGIN_ROLE.
 pub(crate) const SESSION_USER_KEY: &str = "__spg_session_user";
 
-/// v7.37 (round 830) — reserved `session_params` key marking the login
-/// identity as VERIFIED: the connection presented a credential the server
-/// checked (SCRAM or cleartext), rather than merely naming itself in the
-/// startup packet. Absent = unverified, which is the embedded engine and
-/// the server's open mode.
+/// v7.37 (round 830) — reserved `session_params` key marking the login identity as VERIFIED: the
+/// connection presented a credential the server checked (SCRAM or cleartext), rather than merely
+/// naming itself in the startup packet. Absent = unverified, which is the embedded engine and the
+/// server's open mode.
 ///
-/// The distinction is what lets a login name carry privilege. Open mode
-/// accepts any startup as the admin role, so a name there is a label and
-/// nothing more — keying privilege on it would let anyone pick their own.
-/// A checked credential is a different thing, and it is the only
+/// The distinction is what lets a login name carry privilege. Open mode accepts any startup as the
+/// admin role, so a name there is a label and nothing more — keying privilege on it would let
+/// anyone pick their own. A checked credential is a different thing, and it is the only
 /// configuration where roles and their policies mean anything at all.
 pub(crate) const SESSION_AUTHENTICATED_KEY: &str = "__spg_session_authenticated";
 
-/// The owner of the view whose body this session reads: privileges and
-/// row security are judged as that role, while `current_user` stays the
-/// session's, as PostgreSQL reads a view.
+/// The owner of the view whose body this session reads: privileges and row security are judged as
+/// that role, while `current_user` stays the session's, as PostgreSQL reads a view.
 pub(crate) const VIEW_OWNER_KEY: &str = "__spg_view_owner";
 
 /// v7.39 (RLS) — the login identity (superuser). SPG's embedded engine and
 /// its default server session both authenticate as this.
 pub(crate) const LOGIN_ROLE: &str = "admin";
 
-/// v7.39 (read01 round 58) — PG's bootstrap superuser. `synth_pg_roles` has
-/// always reported a `postgres` row (admin tools probe for it), so the name has
-/// to BE a role: refusing `SET ROLE postgres` while advertising it in pg_roles
-/// would be the same self-contradiction the ACL work went and fixed. It is a
-/// superuser, like the login role.
+/// v7.39 (read01 round 58) — PG's bootstrap superuser. `synth_pg_roles` has always reported a
+/// `postgres` row (admin tools probe for it), so the name has to BE a role: refusing `SET ROLE
+/// postgres` while advertising it in pg_roles would be the same self-contradiction the ACL work
+/// went and fixed. It is a superuser, like the login role.
 pub(crate) const BOOTSTRAP_ROLE: &str = "postgres";
 
-/// The parameter names a session may name at all, beyond PG18's own
-/// inventory.
+/// The parameter names a session may name at all, beyond PG18's own inventory.
 ///
-/// v7.39 — one list, asked by every surface. They used to decide
-/// separately and gave FOUR answers to one question: measured on the
-/// same name, `SET nosuch_guc` refused it in PG's words,
-/// `SHOW nosuch_guc` refused it in SPG's own words,
-/// `current_setting('nosuch_guc')` returned an empty string and
-/// `set_config('nosuch_guc', 'x', false)` returned `x`. Only the first
-/// was PG's answer.
+/// v7.39 — one list, asked by every surface. They used to decide separately and gave FOUR answers
+/// to one question: measured on the same name, `SET nosuch_guc` refused it in PG's words, `SHOW
+/// nosuch_guc` refused it in SPG's own words, `current_setting('nosuch_guc')` returned an empty
+/// string and `set_config('nosuch_guc', 'x', false)` returned `x`. Only the first was PG's answer.
 ///
 /// Three families are accepted past PG's list because refusing them
 /// would break callers that are not wrong:
@@ -302,10 +293,16 @@ impl Engine {
             spg_sql::ast::SetValue::Number(s) => s,
             // `SET name = DEFAULT` / `SET TIME ZONE LOCAL` drop the
             // session's override (an empty value would SHOW as empty)
-            spg_sql::ast::SetValue::Default => {
-                self.clear_session_param(&name);
-                return;
-            }
+            spg_sql::ast::SetValue::Default => match name.to_ascii_lowercase().as_str() {
+                // these set more than the parameter, which the default sets back
+                "sql_mode" => crate::MYSQL_DEFAULT_SQL_MODE.into(),
+                "foreign_key_checks" => "1".into(),
+                "names" if self.sess().speaks_mysql => "utf8mb4".into(),
+                _ => {
+                    self.clear_session_param(&name);
+                    return;
+                }
+            },
             // the empty string is the marker for "set to NULL", and it is unambiguous because no
             // ordinary SET can produce it: measured on MySQL 9.7.2, `SET character_set_results =
             // ''` is `ERROR 1115 Unknown character set: ''`. `SHOW VARIABLES` renders it as the
@@ -318,6 +315,9 @@ impl Engine {
         // a boolean or enumerated parameter keeps the value as SHOW reads it
         let settled = crate::guc_values::settled(&key, &normalised).ok().flatten();
         let normalised = settled.unwrap_or(normalised);
+        let mysql = (crate::mysql_vars::constant(&key)).filter(|_| self.sess().speaks_mysql);
+        let normalised =
+            (mysql.and_then(|v| v.set_to(&normalised))).map_or(normalised, |v| v.at_at().into());
         // mysqldump's `SET FOREIGN_KEY_CHECKS=0` / `=1` (or `=@OLD_FOREIGN_KEY_CHECKS`, read
         // as "ON"), around tables created in any order
         let value_off = matches!(

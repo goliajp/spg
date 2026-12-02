@@ -1,8 +1,7 @@
-//! Read-only execution: the live read path (`execute_readonly`, taken by
-//! the server under a read lock so SELECTs run in parallel) and the
-//! snapshot path (against a `CatalogSnapshot`, borrowing no engine). Both
-//! refuse DDL/DML with `WriteRequired` and route SELECT / SHOW / EXPLAIN
-//! to the write path's handlers.
+//! Read-only execution: the live read path (`execute_readonly`, taken by the server under a read
+//! lock so SELECTs run in parallel) and the snapshot path (against a `CatalogSnapshot`, borrowing
+//! no engine). Both refuse DDL/DML with `WriteRequired` and route SELECT / SHOW / EXPLAIN to the
+//! write path's handlers.
 
 use alloc::vec::Vec;
 
@@ -452,6 +451,7 @@ impl Engine {
             Statement::ShowVariablesLike(p) => Ok(self.exec_show_variables_like(&p)),
             Statement::ShowProcesslist => Ok(self.exec_show_processlist()),
             Statement::ShowColumns(table) => self.exec_show_columns(&table),
+            Statement::MysqlShow(s) => self.exec_mysql_show(&s),
             Statement::ShowUsers => Ok(self.exec_show_users()),
             // the wire routes `SHOW <name>` down the read path
             Statement::ShowParameter(name) => self.exec_show_parameter(name),

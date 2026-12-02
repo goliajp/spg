@@ -1,0 +1,78 @@
+> drop database if exists dbq
+> create database dbq collate = utf8mb4_bin
+> create database dbq
+! 1007 Can't create database 'dbq'; database exists
+> create database if not exists dbq charset latin1
+! Note 1007 Can't create database 'dbq'; database exists
+> use dbq
+> select @@collation_database, @@character_set_database, database()
+utf8mb4_bin | utf8mb4 | dbq
+> create table t (a varchar(9), b char(1) default 'x', c text)
+> show create table t
+t | CREATE TABLE `t` (\n  `a` varchar(9) COLLATE utf8mb4_bin DEFAULT NULL,\n  `b` char(1) COLLATE utf8mb4_bin DEFAULT 'x',\n  `c` text COLLATE utf8mb4_bin\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+> select table_collation from information_schema.tables where table_schema='dbq'
+utf8mb4_bin
+> select default_character_set_name, default_collation_name from information_schema.schemata where schema_name='dbq'
+utf8mb4 | utf8mb4_bin
+> insert into t values ('a','b','c')
+> select count(*) from t where a='A'
+0
+> select 'a'='A'
+1
+> create temporary table tt (a varchar(9))
+> show create table tt
+tt | CREATE TEMPORARY TABLE `tt` (\n  `a` varchar(9) COLLATE utf8mb4_bin DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+> create table c9 as select 'x' as q, a from t
+> alter database dbq default character set utf8mb4 collate utf8mb4_general_ci
+> select @@collation_database
+utf8mb4_general_ci
+> alter database charset utf8mb4
+! 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'utf8mb4' at line 1
+> select @@collation_database
+utf8mb4_general_ci
+> alter schema dbq collate utf8mb4_unicode_ci encryption 'N'
+> select @@collation_database
+utf8mb4_unicode_ci
+> create table t2 (a varchar(9))
+> alter database nosuch collate utf8mb4_bin
+! 3503 Database 'nosuch' doesn't exist
+> create schema dbq2 default collate utf8mb4_bin
+> drop schema dbq2
+> drop database dbq2
+! 1008 Can't drop database 'dbq2'; database doesn't exist
+> drop database if exists dbq2
+> create database dbq3 collate nosuch
+! 1273 Unknown collation: 'nosuch'
+> use nosuch
+! 1049 Unknown database 'nosuch'
+> drop database dbq
+> select @@collation_database, @@character_set_database
+utf8mb4_0900_ai_ci | utf8mb4
+> create table dbq.z (a int)
+! 1049 Unknown database 'dbq'
+> ~ create database if not exists dbg
+> select 1
+1
+> drop database if exists nosuch1
+> ~ create database if not exists dbz default charset=latin1 default collate latin1_bin encryption='N'
+> show create database nosuch1
+! 1049 Unknown database 'nosuch1'
+> show create database information_schema
+information_schema | CREATE DATABASE `information_schema` /*!40100 DEFAULT CHARACTER SET utf8mb3 */ /*!80016 DEFAULT ENCRYPTION='N' */
+> create database if not exists dbz charset utf8mb4
+! Note 1007 Can't create database 'dbz'; database exists
+> alter database dbz charset latin1 charset utf8mb4
+! 1302 Conflicting declarations: 'CHARACTER SET latin1' and 'CHARACTER SET utf8mb4'
+> alter database dbz charset latin1 collate utf8mb4_bin
+! 1253 COLLATION 'utf8mb4_bin' is not valid for CHARACTER SET 'latin1'
+> alter database dbz read only = 1
+> use dbz
+> show variables like 'c%_database'
+character_set_database | latin1
+collation_database | latin1_bin
+> drop schema a, b
+! 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ', b' at line 1
+> create database `we``ird` collate utf8mb4_bin
+> show create database `we``ird`
+we`ird | CREATE DATABASE `we``ird` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin */ /*!80016 DEFAULT ENCRYPTION='N' */
+> drop database `we``ird`

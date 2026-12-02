@@ -1,11 +1,9 @@
-//! Whether an expression is one PostgreSQL 18.6 takes as IMMUTABLE, the
-//! only kind a stored generated column, an index expression and an index
-//! predicate may hold. Besides a function `pg_proc` marks STABLE or
-//! VOLATILE, an operator or a cast that reads the session's time zone,
-//! date style or search path is not: `timestamptz + interval`,
-//! `date < timestamptz`, `d::text`, `s::regclass`. An SQL function simple
-//! enough to inline is judged by its body, so an unmarked `select x + 1`
-//! passes and `select random() + x` does not.
+//! Whether an expression is one PostgreSQL 18.6 takes as IMMUTABLE, the only kind a stored
+//! generated column, an index expression and an index predicate may hold. Besides a function
+//! `pg_proc` marks STABLE or VOLATILE, an operator or a cast that reads the session's time zone,
+//! date style or search path is not: `timestamptz + interval`, `date < timestamptz`, `d::text`,
+//! `s::regclass`. An SQL function simple enough to inline is judged by its body, so an unmarked
+//! `select x + 1` passes and `select random() + x` does not.
 
 use alloc::format;
 use alloc::string::String;
@@ -23,8 +21,7 @@ pub(crate) const INDEX_PREDICATE: &str = "functions in index predicate must be m
 // judged by what it is marked
 const MAX_INLINE: u32 = 16;
 
-// parenless SQL keywords the parser turns into calls; PostgreSQL marks
-// every one STABLE
+// parenless SQL keywords the parser turns into calls; PostgreSQL marks every one STABLE
 const SQL_VALUE_CALLS: &[&str] = &[
     "current_date",
     "current_time",
@@ -42,8 +39,7 @@ const SQL_VALUE_CALLS: &[&str] = &[
 ];
 
 impl Engine {
-    /// `message` as PostgreSQL raises it when `e`, over `columns`, holds
-    /// anything not IMMUTABLE.
+    /// `message` as PostgreSQL raises it when `e`, over `columns`, holds anything not IMMUTABLE.
     pub(crate) fn refuse_mutable(
         &self,
         e: &Expr,
@@ -94,6 +90,10 @@ impl Engine {
                     message: "column \"row\" has pseudo-type record".into(),
                 });
             }
+            if self.sess().speaks_mysql {
+                crate::mysql_disallowed::index(e, &stmt.name)?;
+                continue;
+            }
             self.refuse_mutable(e, columns, INDEX_EXPRESSION)?;
         }
         match &stmt.partial_predicate {
@@ -115,6 +115,9 @@ impl Engine {
             return Ok(());
         };
         let e = spg_sql::parser::parse_expression(src).map_err(EngineError::Parse)?;
+        if self.sess().speaks_mysql {
+            return crate::mysql_disallowed::generated(&e, column, columns).map_or(Ok(()), Err);
+        }
         self.refuse_mutable(&e, columns, GENERATED)
     }
 }
@@ -160,8 +163,7 @@ fn is_array(t: DataType) -> bool {
     crate::conversions::array_element_type(t).is_some()
 }
 
-/// Whether reading text as `t` depends on the session: `pg_type.typinput`
-/// is not IMMUTABLE.
+/// Whether reading text as `t` depends on the session: `pg_type.typinput` is not IMMUTABLE.
 fn input_mutable(t: DataType) -> bool {
     use DataType as D;
     is_array(t)
@@ -225,9 +227,8 @@ fn operator_mutable(op: BinOp, l: Option<DataType>, r: Option<DataType>) -> bool
     }
 }
 
-// from `SELECT castsource::regtype, casttarget::regtype FROM pg_cast c JOIN
-// pg_proc p ON p.oid = c.castfunc WHERE p.provolatile <> 'i'`; a cast to or
-// from text runs the type's output or input
+// from `SELECT castsource::regtype, casttarget::regtype FROM pg_cast c JOIN pg_proc p ON p.oid =
+// c.castfunc WHERE p.provolatile <> 'i'`; a cast to or from text runs the type's output or input
 fn cast_mutable(from: Option<DataType>, to: Option<DataType>) -> bool {
     use DataType as D;
     let (Some(from), Some(to)) = (from, to) else {
@@ -297,9 +298,8 @@ fn function_mutable(cat: &Catalog, f: &FunctionDef, depth: u32) -> bool {
     }
 }
 
-/// The body of an SQL function PostgreSQL inlines, one SELECT of one
-/// value with no other clause, its parameters as columns of their
-/// declared types.
+/// The body of an SQL function PostgreSQL inlines, one SELECT of one value with no other clause,
+/// its parameters as columns of their declared types.
 fn inlined_body(f: &FunctionDef) -> Option<(Expr, Vec<ColumnSchema>)> {
     if !f.language.eq_ignore_ascii_case("sql") || f.security_definer {
         return None;

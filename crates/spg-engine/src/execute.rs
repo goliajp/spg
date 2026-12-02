@@ -14,6 +14,7 @@ use spg_sql::ast::Statement;
 use spg_sql::parser::{self, ParseError};
 use spg_storage::{ColumnSchema, Value};
 
+use crate::ddl::mysql_drop::Dropped;
 use crate::describe;
 use crate::{
     CancelToken, Engine, EngineError, IMPLICIT_TX, QueryResult, TxId, TxStmtClass,
@@ -136,8 +137,7 @@ impl Engine {
         (self.stmt_writer_version, self.ran_writing_call) = (None, false);
         self.rel_lock_waiting
             .store(false, core::sync::atomic::Ordering::Relaxed);
-        // the statement's own clock reading, before anything it contains is
-        // folded; a re-entrant execute (a trigger's SQL) inherits it
+        // the statement's clock reading, before it is folded; a re-entrant execute inherits it
         let _stmt_clock = self.begin_statement();
         // v7.34 (crash-recovery P0 #2) — row-level redo capture. Arm the active catalog before
         // dispatch; on success drain the physical changes into `last_redo` for the embedding
@@ -1741,6 +1741,13 @@ impl Engine {
         {
             return Err(EngineError::DeferrableWouldBlock);
         }
+        // MySQL commits an open transaction before it runs DDL (and before
+        // a nested START TRANSACTION), where PG keeps the DDL inside it. Ahead
+        // of the undo, which the DDL then has as an autocommit statement does.
+        self.check_autocommit(&stmt)?;
+        if self.commits_first(&stmt) {
+            self.commit_first()?;
+        }
         // A statement is all-or-nothing in autocommit too, as on PG 18.6: the
         // catalog from before it (a clone sharing structure) is put back.
         // 9.2.0 (N1) — a write that only stamps rows is taken back by its
@@ -1985,14 +1992,7 @@ impl Engine {
         // session (the default login, or `SET ROLE admin`) skips it entirely,
         // so nothing changes for a customer who never assumes another role.
         self.acl_check_statement(&stmt)?;
-        // MySQL commits an open transaction before it runs DDL (and before
-        // a nested START TRANSACTION), where PG keeps the DDL inside it.
-        // Every path passes through here. The witness is this connection's
-        // own slot (`current_tx`), not whether any connection holds one.
-        let in_own_tx = self.current_tx.is_some_and(|t| self.is_tx_open(t));
-        if self.sess().speaks_mysql && in_own_tx && stmt.mysql_implicit_commit() {
-            self.exec_commit()?;
-        } else if !self.sess().speaks_mysql {
+        if !self.sess().speaks_mysql {
             crate::ddl::stored_names::bind_ddl(&mut stmt, self.active_catalog());
         }
         self.refuse_misplaced_calls(&stmt)?;
@@ -2128,6 +2128,7 @@ impl Engine {
                     let key = t.schema().name.clone();
                     if self.sess().speaks_mysql {
                         self.name_mysql_checks(&key);
+                        self.refuse_mysql_table(&key, None)?;
                     }
                     self.note_index_builds(&key, None);
                 }
@@ -2450,9 +2451,10 @@ impl Engine {
             }
             Statement::DropTable {
                 names,
+                temporary,
                 if_exists,
                 cascade,
-            } => self.exec_drop_table(names, if_exists, cascade),
+            } => self.exec_drop_table(names, temporary, if_exists, cascade),
             Statement::DropIndex {
                 name,
                 if_exists,
@@ -2654,10 +2656,7 @@ impl Engine {
             // constant. The PostgreSQL wire has recorded the same thing in the same place since
             // v7.39.
             Statement::UseDatabase(name) => {
-                self.set_session_param(
-                    alloc::string::String::from("spg.database"),
-                    spg_sql::ast::SetValue::String(name),
-                );
+                self.use_mysql_database(&name)?;
                 Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: false,
@@ -2672,6 +2671,8 @@ impl Engine {
             Statement::Kill { query_only, id } => self.exec_kill(query_only, &id),
             Statement::Discard(target) => self.exec_discard(target),
             Statement::ShowColumns(table) => self.exec_show_columns(&table),
+            Statement::MysqlShow(s) => self.exec_mysql_show(&s),
+            Statement::MysqlDatabase(s) => self.exec_mysql_database(*s),
             Statement::ShowUsers => Ok(self.exec_show_users()),
             Statement::ShowPublications => Ok(self.exec_show_publications()),
             Statement::ShowSubscriptions => Ok(self.exec_show_subscriptions()),
@@ -2874,11 +2875,10 @@ impl Engine {
                 | spg_sql::ast::SetValue::Number(s) = &value
                 {
                     crate::guc_values::validate(&name, s)?;
-                    // v7.39 (tz epic) — timezone accepts UTC / fixed
-                    // offsets / abbreviations (resolve_zone_offset) and
-                    // IANA names (host tzdb); anything else is PG's
-                    // invalid-parameter error. Named zones store their
-                    // canonical spelling (SHOW returns 'Asia/Tokyo' after SET 'asia/tokyo').
+                    // v7.39 (tz epic) — timezone accepts UTC / fixed offsets / abbreviations
+                    // (resolve_zone_offset) and IANA names (host tzdb); anything else is PG's
+                    // invalid-parameter error. Named zones store their canonical spelling (SHOW
+                    // returns 'Asia/Tokyo' after SET 'asia/tokyo').
                     if name.eq_ignore_ascii_case("timezone")
                         || name.eq_ignore_ascii_case("time zone")
                     {
@@ -2934,11 +2934,10 @@ impl Engine {
             // `SHOW <parameter>`: one TEXT cell, as psql expects; a SET
             // override wins over the preset that pg_settings reports
             Statement::ShowParameter(name) => self.exec_show_parameter(name),
-            // v7.14.0 — MySQL multi-assignment SET. Each pair runs
-            // through `set_session_param` so engine-known params
-            // (FOREIGN_KEY_CHECKS, session_replication_role, …) take
-            // effect; unknown pairs (including `@VAR` LHS from the
-            // mysqldump preamble) are recorded then ignored.
+            // v7.14.0 — MySQL multi-assignment SET. Each pair runs through `set_session_param` so
+            // engine-known params (FOREIGN_KEY_CHECKS, session_replication_role, …) take effect;
+            // unknown pairs (including `@VAR` LHS from the mysqldump preamble) are recorded then
+            // ignored.
             Statement::SetParameterList(pairs) => {
                 // Same validation as the single form (round 501).
                 for (name, value) in &pairs {
@@ -3003,6 +3002,14 @@ impl Engine {
                     s.temporary = true;
                 }
                 self.exec_create_view(s)
+            }
+            Statement::DropView {
+                names,
+                if_exists,
+                cascade,
+            } if self.sess().speaks_mysql => {
+                let names = self.mysql_dropped(&names, Dropped::View, if_exists)?;
+                self.exec_drop_view(&names, if_exists, cascade)
             }
             Statement::DropView {
                 names,
@@ -3184,12 +3191,11 @@ impl Engine {
     /// 9.0.3 — what becomes of one decoded COPY FROM row: the INSERT to
     /// run, or a skip under `ON_ERROR`.
     ///
-    /// PostgreSQL runs each column's input function before the row is
-    /// stored, and `ON_ERROR ignore` skips exactly the rows where one
-    /// fails; a row that converts but breaks a constraint still ends the
-    /// COPY. So under `ignore` each cell is read as its column's type
-    /// first — the same conversion the INSERT's string literal goes
-    /// through — and the first cell that fails names the column and value the notice reports.
+    /// PostgreSQL runs each column's input function before the row is stored, and `ON_ERROR ignore`
+    /// skips exactly the rows where one fails; a row that converts but breaks a constraint still
+    /// ends the COPY. So under `ignore` each cell is read as its column's type first — the same
+    /// conversion the INSERT's string literal goes through — and the first cell that fails names
+    /// the column and value the notice reports.
     ///
     /// # Errors
     /// A row with the wrong number of values; more rows skipped than `REJECT_LIMIT` allows.
@@ -3246,10 +3252,9 @@ impl Engine {
         None
     }
 
-    /// v7.39 (round 249) — execute a parsed `COPY … FROM '<file>'` whose
-    /// file contents the HOST has already read (the engine is no_std and
-    /// performs no I/O). Outside an explicit transaction the rows are
-    /// wrapped in one, so a bad row aborts the whole COPY exactly as in PG.
+    /// v7.39 (round 249) — execute a parsed `COPY … FROM '<file>'` whose file contents the HOST has
+    /// already read (the engine is no_std and performs no I/O). Outside an explicit transaction the
+    /// rows are wrapped in one, so a bad row aborts the whole COPY exactly as in PG.
     ///
     /// `table` is the relation as SQL writes it: `t` is looked for along
     /// the search path, `public.t` / `sa.t` name that schema's. The
@@ -3319,11 +3324,10 @@ impl Engine {
         })
     }
 
-    /// v7.39 (round 252) — render a `COPY … TO '<file>'` payload for the
-    /// HOST to write (the engine is no_std and performs no I/O). Returns
-    /// the encoded bytes (one line per record, trailing newline) and the
-    /// DATA row count for the `COPY n` tag — the HEADER line, when
-    /// present, is part of the payload but not of the count.
+    /// v7.39 (round 252) — render a `COPY … TO '<file>'` payload for the HOST to write (the engine
+    /// is no_std and performs no I/O). Returns the encoded bytes (one line per record, trailing
+    /// newline) and the DATA row count for the `COPY n` tag — the HEADER line, when present, is
+    /// part of the payload but not of the count.
     ///
     /// # Errors
     /// Same surface as `COPY … TO STDOUT` (missing relation / column, CSV-mode option refusals).
@@ -3366,9 +3370,8 @@ impl Engine {
         Ok((payload, data_rows))
     }
 
-    /// `COPY table [(cols)] TO STDOUT` — render the visible rows
-    /// in COPY text format (tab-separated, `\N` nulls, backslash
-    /// escapes) as a single-text-column result set. Embedded
+    /// `COPY table [(cols)] TO STDOUT` — render the visible rows in COPY text format
+    /// (tab-separated, `\N` nulls, backslash escapes) as a single-text-column result set. Embedded
     /// consumers read the lines directly; the wire layer streams CopyData frames from them.
     fn exec_copy_to(
         &mut self,
@@ -3379,9 +3382,8 @@ impl Engine {
         options: &spg_sql::ast::CopyOptions,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39 (read01 round 94) — `COPY (<query>) TO STDOUT`: run the inner
-        // statement and render its result set with the same per-format cell
-        // encoder the table form uses.
+        // v7.39 (read01 round 94) — `COPY (<query>) TO STDOUT`: run the inner statement and render
+        // its result set with the same per-format cell encoder the table form uses.
         if let Some(q) = query {
             return self.exec_copy_to_query(q, options, cancel);
         }
@@ -3453,11 +3455,10 @@ impl Engine {
         })
     }
 
-    /// v7.39 (read01 round 94) — the `COPY (<query>) TO STDOUT` renderer.
-    /// Executes the inner statement and encodes its result set into a single
-    /// `copy` text column (one row per COPY line, header first when asked),
-    /// exactly like the table form's tail — the difference is only where the
-    /// rows and their column types come from.
+    /// v7.39 (read01 round 94) — the `COPY (<query>) TO STDOUT` renderer. Executes the inner
+    /// statement and encodes its result set into a single `copy` text column (one row per COPY
+    /// line, header first when asked), exactly like the table form's tail — the difference is only
+    /// where the rows and their column types come from.
     fn exec_copy_to_query(
         &mut self,
         query: &Statement,
@@ -3515,11 +3516,10 @@ impl Engine {
     /// Whether a catalog change this statement made is already committed,
     /// i.e. THIS connection is not inside an explicit transaction block.
     ///
-    /// It rides out on `QueryResult::modified_catalog`, and the server
-    /// takes it as "persist and audit this now": in no-WAL mode it drives
-    /// the snapshot write, and it gates the audit append in every mode. It
-    /// asks this connection's slot: another connection's open transaction
-    /// must not make an autocommit DDL look uncommitted.
+    /// It rides out on `QueryResult::modified_catalog`, and the server takes it as "persist and
+    /// audit this now": in no-WAL mode it drives the snapshot write, and it gates the audit append
+    /// in every mode. It asks this connection's slot: another connection's open transaction must
+    /// not make an autocommit DDL look uncommitted.
     pub(crate) fn catalog_change_is_committed(&self) -> bool {
         !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
     }

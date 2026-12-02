@@ -22,13 +22,12 @@
 //!   ROLLBACK carries the sequence and auto-increment counters the
 //!   transaction moved into the committed catalog).
 //!
-//! BEGIN, SAVEPOINT, RELEASE, ROLLBACK TO SAVEPOINT and SET TRANSACTION
-//! touch only the transaction's own catalog and the shared registries.
-//! Outside a transaction a statement may share the committed database when
-//! it only reads it: a SELECT, SHOW, or a SET of the session's own
-//! settings, calling no function that writes. A locking SELECT (`FOR
-//! UPDATE` / `FOR SHARE` …) outside a transaction marks the rows it locks
-//! in the committed database, so it is not one of them.
+//! BEGIN, SAVEPOINT, RELEASE, ROLLBACK TO SAVEPOINT and SET TRANSACTION touch only the
+//! transaction's own catalog and the shared registries. Outside a transaction a statement may share
+//! the committed database when it only reads it: a SELECT, SHOW, or a SET of the session's own
+//! settings, calling no function that writes. A locking SELECT (`FOR UPDATE` / `FOR SHARE` …)
+//! outside a transaction marks the rows it locks in the committed database, so it is not one of
+//! them.
 //!
 //! The engine decides before the statement does anything and answers
 //! [`crate::EngineError::NeedsWriteSection`] for these; the host runs it
@@ -102,6 +101,9 @@ impl crate::Engine {
     }
 
     fn runs_inside_a_transaction(&self, stmt: &Statement, f: &SectionFacts) -> bool {
+        if self.commits_first(stmt) {
+            return false;
+        }
         // 9.2.0 (N4) — an in-place transaction writes the committed tables,
         // and taking a savepoint back writes them too. (L1) An UPDATE or
         // INSERT that a row section would take works out its write here
@@ -138,10 +140,9 @@ impl crate::Engine {
             TxStmtClass::Other => return false,
         };
         // 9.2.0 (S1) — a transaction logged as its rows can only write
-        // tables whose rows a log reader can name; for any other, the host
-        // logs the rows so far and goes on logging statements, which is
-        // what the write section is for. A read-only statement writes no
-        // table, and passes when it calls no writer.
+        // tables whose rows a log reader can name; for any other, the host logs the rows so far and
+        // goes on logging statements, which is what the write section is for. A read-only statement
+        // writes no table, and passes when it calls no writer.
         let stays = if tables.is_empty() {
             !f.calls_writer
         } else {
@@ -178,8 +179,7 @@ impl crate::Engine {
     }
 
     /// 9.2.0 (N4) — may an in-place transaction run `stmt` and stay in
-    /// place: it reads, controls the transaction, or changes nothing but
-    /// rows it stamps.
+    /// place: it reads, controls the transaction, or changes nothing but rows it stamps.
     pub(crate) fn stays_in_place_with(&self, f: &SectionFacts) -> bool {
         match &f.class {
             // a call that writes the catalog in place is out of a ROLLBACK's reach
@@ -205,12 +205,10 @@ impl crate::Engine {
     }
 
     /// 9.2.0 (N3) — the catalog keys of the tables `stmt` writes, when it
-    /// may run in a row section: it writes only rows a log reader can
-    /// name — rows it stamps, since a table with cold-tier rows is not one
-    /// of them — outside a transaction or (N4) inside one, whose versions
-    /// take them back. (A transaction that does not write in place runs
-    /// such a statement next to readers, on its own copy, and never asks.)
-    /// `None` for anything else.
+    /// may run in a row section: it writes only rows a log reader can name — rows it stamps, since
+    /// a table with cold-tier rows is not one of them — outside a transaction or (N4) inside one,
+    /// whose versions take them back. (A transaction that does not write in place runs such a
+    /// statement next to readers, on its own copy, and never asks.) `None` for anything else.
     pub(crate) fn row_section_keys(&self, stmt: &mut Statement) -> Option<Vec<String>> {
         let facts = self.section_facts(stmt);
         self.row_section_keys_with(&facts)
@@ -255,9 +253,8 @@ impl crate::Engine {
         })
     }
 
-    /// Does `stmt` change nothing but the rows of `tables` through them —
-    /// no sequence, trigger, rule, cascade or partition route? (A
-    /// state-changing call is [`SectionFacts::calls_writer`].)
+    /// Does `stmt` change nothing but the rows of `tables` through them — no sequence, trigger,
+    /// rule, cascade or partition route? (A state-changing call is [`SectionFacts::calls_writer`].)
     fn writes_stay_in(&self, stmt: &Statement, tables: &[String]) -> bool {
         let kinds = write_kinds(stmt);
         tables.iter().all(|t| {

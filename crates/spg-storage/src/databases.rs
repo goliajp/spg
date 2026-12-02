@@ -36,6 +36,9 @@ impl Catalog {
             };
             self.comments.make_mut().insert(to, text);
         }
+        if let Some(c) = self.mysql_collations.make_mut().remove(old) {
+            self.set_mysql_database_collation(new, Some(c));
+        }
         let keys: Vec<(String, String)> = self
             .db_role_settings
             .keys()
@@ -59,7 +62,22 @@ impl Catalog {
         self.forget_oid(OidClass::Database, name);
         self.forget_database_schemas(name);
         self.forget_database_routines(name);
+        self.mysql_collations.make_mut().remove(name);
         self.created_databases.make_mut().remove(name)
+    }
+
+    /// The collation a MySQL database was given, `None` for the server's.
+    #[must_use]
+    pub fn mysql_database_collation(&self, name: &str) -> Option<&str> {
+        self.mysql_collations.get(name).map(String::as_str)
+    }
+
+    pub fn set_mysql_database_collation(&mut self, name: &str, collation: Option<String>) {
+        let all = self.mysql_collations.make_mut();
+        match collation {
+            Some(c) => all.insert(String::from(name), c),
+            None => all.remove(name),
+        };
     }
 
     /// The functions, aggregates and types of database `db`: function and

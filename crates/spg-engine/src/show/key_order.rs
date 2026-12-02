@@ -18,7 +18,7 @@ use spg_sql::ast::{AlterTableTarget, Statement, TableConstraint};
 use spg_storage::{Catalog, IndexKind, Table};
 
 use crate::Engine;
-use crate::system_catalog::{CatalogIndex, mysql_index_name};
+use crate::system_catalog::{CatalogIndex, mysql_index_name, mysql_is_primary};
 
 /// What a statement's table looked like before it ran.
 pub(crate) struct Before {
@@ -117,7 +117,9 @@ fn sorted(cat: &Catalog, t: &Table, before: &Before) -> Vec<String> {
     let old = |n: &String| before.keys.iter().position(|k| k == n);
     let mut walk: Vec<&(String, &CatalogIndex)> = named.iter().collect();
     walk.sort_by_key(|(n, _)| old(n).unwrap_or(usize::MAX));
-    let new_primary = named.iter().find(|(n, i)| i.is_primary && old(n).is_none());
+    let new_primary = named
+        .iter()
+        .find(|(n, i)| mysql_is_primary(i) && old(n).is_none());
     let made_not_null = |pos: usize| {
         let col = &t.schema().columns[pos];
         new_primary.is_some_and(|(_, p)| p.columns.contains(&pos))
@@ -131,7 +133,7 @@ fn sorted(cat: &Catalog, t: &Table, before: &Before) -> Vec<String> {
     for (name, i) in walk {
         let ahead_of_primary = if old(name).is_some() {
             true
-        } else if i.is_unique && !i.is_primary {
+        } else if i.is_unique && !mysql_is_primary(i) {
             new_uniques += 1;
             new_uniques <= before.uniques_before_primary
         } else {
@@ -145,7 +147,7 @@ fn sorted(cat: &Catalog, t: &Table, before: &Before) -> Vec<String> {
         let rank = (
             !unique,
             unique && nullable,
-            unique && !i.is_primary,
+            unique && !mysql_is_primary(i),
             unique && has_prefix(t, i),
             fulltext(t, i),
         );
@@ -171,7 +173,7 @@ pub(crate) fn shown_order(cat: &Catalog, t: &Table) -> Vec<CatalogIndex> {
 
 /// PRIMARY, then the other unique keys as they were made, then the rest.
 fn computed_order(all: &mut [CatalogIndex]) {
-    all.sort_by_key(|i| match (i.is_primary, i.is_unique) {
+    all.sort_by_key(|i| match (mysql_is_primary(i), i.is_unique) {
         (true, _) => (0, 0),
         (false, true) => (1, i.backs_constraint.unwrap_or(usize::MAX)),
         (false, false) => (2, 0),
@@ -182,7 +184,7 @@ fn storage<'t>(t: &'t Table, i: &CatalogIndex) -> Option<&'t spg_storage::Index>
     t.indices().iter().find(|s| s.name == i.name)
 }
 
-fn has_prefix(t: &Table, i: &CatalogIndex) -> bool {
+pub(super) fn has_prefix(t: &Table, i: &CatalogIndex) -> bool {
     storage(t, i).is_some_and(|s| (0..i.columns.len()).any(|k| s.part_prefix(k).is_some()))
 }
 

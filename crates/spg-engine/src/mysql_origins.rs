@@ -6,6 +6,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::show::{ColumnKey, Leads};
+
 use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, Statement, TableRef};
 use spg_storage::{Catalog, ColumnSchema, DataType, MysqlIntWidth, MysqlOrigin};
 
@@ -210,6 +212,7 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
         // `dv.t` is in database `dv`, whichever the session is in
         let named_db = spg_sql::namespace::database_of(&t.name).filter(|d| !d.is_empty());
         let cols = &table.schema().columns;
+        let keys = crate::show::column_keys(cat, table);
         return Some(
             (cols.iter().enumerate())
                 .map(|(pos, col)| {
@@ -218,7 +221,7 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
                         table: String::from(shown(t)),
                         org_table: org_table.clone(),
                         org_name: col.name.clone(),
-                        flags: key_flags(table, pos, col),
+                        flags: key_flags(keys[pos], col),
                         int_width: col.mysql_int_width.or(match col.ty {
                             DataType::SmallInt => Some(MysqlIntWidth::Small),
                             DataType::Int => Some(MysqlIntWidth::Int),
@@ -271,16 +274,14 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
 }
 
 /// A table column's MySQL key flags.
-fn key_flags(table: &spg_storage::Table, pos: usize, col: &ColumnSchema) -> u16 {
-    let mut flags = match crate::system_catalog::mysql_column_key(table, pos) {
-        "PRI" => PRI_KEY,
-        "UNI" => UNIQUE_KEY,
-        "MUL" => MULTIPLE_KEY,
-        _ => 0,
+fn key_flags(key: ColumnKey, col: &ColumnSchema) -> u16 {
+    let mut flags = match key.leads {
+        Leads::Primary => PRI_KEY,
+        Leads::Unique => UNIQUE_KEY,
+        Leads::Multiple => MULTIPLE_KEY,
+        Leads::None => 0,
     };
-    let keyed = (table.schema().uniqueness_constraints.iter()).any(|uc| uc.columns.contains(&pos))
-        || table.indices().iter().any(|i| i.column_position == pos);
-    if keyed {
+    if key.part {
         flags |= PART_KEY;
     }
     if col.is_unsigned {

@@ -268,6 +268,7 @@ impl Scope<'_> {
                 .filter_map(|t| t.lateral_subquery.as_deref_mut())
                 .for_each(|q| outer.select(q));
         }
+        crate::mysql_invisible::expand(s, self.cat, &ctes);
         let cols = self.columns_of(s, &ctes);
         let here = Scope {
             cat: self.cat,

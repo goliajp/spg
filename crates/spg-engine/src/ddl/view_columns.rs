@@ -12,6 +12,7 @@ impl Engine {
     /// `SELECT id, x FROM v`, and keeps two columns when `v` gains a third).
     /// `None` when it names neither.
     pub(super) fn relation_column_names(&self, name: &str, qualified: bool) -> Option<Vec<String>> {
+        let mysql = self.sess().speaks_mysql;
         let cat = self.active_catalog();
         if let Some(table) = cat.get_written(name, qualified) {
             return Some(
@@ -19,6 +20,7 @@ impl Engine {
                     .schema()
                     .columns
                     .iter()
+                    .filter(|c| !mysql || crate::mysql_invisible::visible(c))
                     .map(|c| c.name.clone())
                     .collect(),
             );

@@ -1,0 +1,67 @@
+> create table t (id int, a tinytext, b tinyblob, c varchar(0), d char(0), e varbinary(0), f text(10), g tinytext charset latin1)
+> insert into t (id,a) values (1,repeat('a',255))
+> insert into t (id,a) values (2,repeat('a',256))
+! 1406 Data too long for column 'a' at row 1
+> insert into t (id,a) values (3,concat(repeat('a',254),'é'))
+! 1406 Data too long for column 'a' at row 1
+> insert into t (id,g) values (3,concat(repeat('a',254),'é'))
+> insert into t (id,b) values (4,repeat('a',256))
+! 1406 Data too long for column 'b' at row 1
+> insert into t (id,c) values (5,'a')
+! 1406 Data too long for column 'c' at row 1
+> insert into t (id,d) values (5,'a')
+! 1406 Data too long for column 'd' at row 1
+> insert into t (id,d) values (5,' ')
+> insert into t (id,c) values (5,' ')
+! Note 1265 Data truncated for column 'c' at row 1
+> insert into t (id,e) values (5,'a')
+! 1406 Data too long for column 'e' at row 1
+> insert into t (id,c,d,e) values (6,'','','')
+> insert into t (id,f) values (7,repeat('a',255))
+> insert into t (id,f) values (8,repeat('a',256))
+! 1406 Data too long for column 'f' at row 1
+> update t set a=repeat('b',256) where id=1
+! 1406 Data too long for column 'a' at row 1
+> insert ignore into t (id,a) values (12,repeat('a',256))
+! Warning 1265 Data truncated for column 'a' at row 1
+> insert ignore into t (id,a) values (13,concat(repeat('a',254),'é'))
+! Warning 1265 Data truncated for column 'a' at row 1
+> insert ignore into t (id,b) values (14,repeat('a',256))
+! Warning 1265 Data truncated for column 'b' at row 1
+> insert ignore into t (id,c) values (15,'abc')
+! Warning 1265 Data truncated for column 'c' at row 1
+> insert ignore into t (id,a) values (16,concat(repeat('a',255),' '))
+! Note 1265 Data truncated for column 'a' at row 1
+> insert into t (id,a) values (17,concat(repeat('a',255),' '))
+! Note 1265 Data truncated for column 'a' at row 1
+> set sql_mode=''
+> insert into t (id,a) values (18,repeat('a',300))
+! Warning 1265 Data truncated for column 'a' at row 1
+> update t set b=repeat('b',256) where id=1
+! Warning 1265 Data truncated for column 'b' at row 1
+> insert into t (id,a) select 19, repeat('z',300)
+! Warning 1265 Data truncated for column 'a' at row 1
+> set sql_mode=default
+> create table u (x text)
+> insert into u values (repeat('a',300))
+> alter table u modify x tinytext
+! 1406 Data too long for column 'x' at row 1
+> set sql_mode=''
+> alter table u modify x tinytext
+! Warning 1265 Data truncated for column 'x' at row 1
+> select length(x) from u
+255
+> set sql_mode=''
+> select @@sql_mode
+> set sql_mode=default
+> select @@sql_mode
+ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+> create table t (a varchar(20))
+! 1050 Table 't' already exists
+> create table u (x text)
+! 1050 Table 'u' already exists
+> insert into u values (repeat('a',300))
+! 1406 Data too long for column 'x' at row 1
+> alter table u modify x tinytext
+> select length(x) from u
+255
