@@ -451,6 +451,7 @@ impl Engine {
         self.cast_zone_free_operands(stmt);
         if self.sess().speaks_mysql {
             crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());
+            crate::mysql_text_aggregates::rewrite(stmt, self.active_catalog());
         }
         // the constant parts of every predicate are evaluated once, here: a cast on
         // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)
@@ -2851,13 +2852,11 @@ impl Engine {
                     // 8.0.2 — store the CANONICAL spelling, as PG does
                     // and as `timezone` below already did.
                     //
-                    // The value was validated and then stored verbatim,
-                    // so `SET client_encoding = 'utf-8'` read back as
-                    // `utf-8` where PostgreSQL 18.6 reads back `UTF8`.
-                    // A client that sets an encoding and reads it back
-                    // to check — which is the only way to tell
-                    // "applied" from "silently ignored" — cannot tell
-                    // those two apart when the readback is the string it sent.
+                    // The value was validated and then stored verbatim, so `SET client_encoding =
+                    // 'utf-8'` read back as `utf-8` where PostgreSQL 18.6 reads back `UTF8`. A
+                    // client that sets an encoding and reads it back to check — which is the only
+                    // way to tell "applied" from "silently ignored" — cannot tell those two apart
+                    // when the readback is the string it sent.
                     let canon = spg_sql::ast::SetValue::String("UTF8".into());
                     if local {
                         self.set_local_param("client_encoding".into(), canon);

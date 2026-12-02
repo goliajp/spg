@@ -585,6 +585,7 @@ mod e2e_mysqlwire_ssl;
 mod e2e_mysqlwire_stmt;
 mod e2e_mysqlwire_string_casts_920;
 mod e2e_mysqlwire_sum_type_920;
+mod e2e_mysqlwire_text_aggregates_920;
 mod e2e_mysqlwire_text_math_920;
 mod e2e_mysqlwire_time_range_920;
 mod e2e_mysqlwire_truncation_920;

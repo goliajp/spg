@@ -241,6 +241,7 @@ mod mysql_labels;
 mod mysql_names;
 mod mysql_not_null;
 mod mysql_origins;
+mod mysql_text_aggregates;
 mod mysql_time;
 mod mysql_time_fns;
 mod mysql_truncation;
@@ -2025,14 +2026,12 @@ impl Engine {
         self.shared.tx_versions.lock().active.remove(&v);
     }
 
-    /// v7.37.15 (Phase C.2) — mark a previously-allocated writer
-    /// version as ABORTED (rolled back). Removes it from the in-flight
-    /// set and records it in `aborted_versions` so the visibility
-    /// oracle ([`Self::xact_status`]) reports `Aborted` rather than
-    /// silently treating it as committed once it leaves the in-flight
-    /// set. Phase C.3's in-place write path relies on this: a
-    /// rolled-back version's xmin/xmax stamps stay physically present
-    /// until vacuum reclaims them, and readers must NOT see them.
+    /// v7.37.15 (Phase C.2) — mark a previously-allocated writer version as ABORTED (rolled back).
+    /// Removes it from the in-flight set and records it in `aborted_versions` so the visibility
+    /// oracle ([`Self::xact_status`]) reports `Aborted` rather than silently treating it as
+    /// committed once it leaves the in-flight set. Phase C.3's in-place write path relies on this:
+    /// a rolled-back version's xmin/xmax stamps stay physically present until vacuum reclaims them,
+    /// and readers must NOT see them.
     ///
     /// Idempotent; a no-op if the version was never allocated.
     pub fn abort_writer_version(&mut self, v: u64) {
