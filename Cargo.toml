@@ -251,12 +251,12 @@ lto           = "thin"
 codegen-units = 16
 
 [profile.dev]
-# debug=1 (line tables) instead of the default 2 (full DWARF). Backtraces keep
-# file and line; what is lost is variable inspection in a debugger, which this
-# project's workflow does not use. Measured 2026-08-28: target/debug/deps is
-# the largest single thing on these machines — 104 GB in smix alone — and the
-# debug info is most of it.
-debug = 1
+# Line tables only: backtraces keep file and line; variable inspection in a
+# debugger is lost, which this project's workflow does not use. One
+# `cargo test --workspace --no-run` from an empty target/debug on macOS took
+# 73.3 GB at debug = 1 and 62.3 GB with line tables only; at debug = 0 it is
+# 28.8 GB, but backtrace frames lose their file and line.
+debug = "line-tables-only"
 # macOS leaves every compile's object files beside the binaries under the
 # default (unpacked) and never removes them: 1.4 million files and 120 GB in
 # this repository's target/debug/deps, and the first run of each fresh test
