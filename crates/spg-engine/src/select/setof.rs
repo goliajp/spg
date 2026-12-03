@@ -1,6 +1,7 @@
 //! A set-returning user function's rows.
 
 use super::*;
+use crate::default_text::{user_call_args, user_resolve::Reached};
 
 impl Engine {
     /// v7.39 (read01 round 67) — the set-returning core, on already-evaluated
@@ -9,26 +10,69 @@ impl Engine {
     pub(crate) fn setof_rows_of(
         &self,
         name: &str,
+        args: (&[spg_sql::ast::Expr], &[ColumnSchema]),
+        arg_values: &[Value<'static>],
+        alias: Option<&str>,
+    ) -> Result<(alloc::vec::Vec<Row<'static>>, alloc::vec::Vec<ColumnSchema>), EngineError> {
+        let def = self.called_function(name, args, arg_values)?;
+        // from here on the name is what a column is called after
+        let name = spg_sql::namespace::bare_of(name);
+        match self.body_engine(def) {
+            Some(e) => e.set_rows(def, name, arg_values, alias),
+            None => self.set_rows(def, name, arg_values, alias),
+        }
+    }
+
+    /// The user function a call of `name` in FROM reaches with the arguments
+    /// `args`, which read `cols` and have the values `arg_values`, refused
+    /// where the role may not call it.
+    pub(crate) fn called_function(
+        &self,
+        name: &str,
+        (args, cols): (&[spg_sql::ast::Expr], &[ColumnSchema]),
+        arg_values: &[Value<'static>],
+    ) -> Result<&spg_storage::FunctionDef, EngineError> {
+        let cat = self.active_catalog();
+        let arity = |f: &&spg_storage::FunctionDef| {
+            spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr)).len()
+                == arg_values.len()
+        };
+        let mut taking = cat.functions_on_path(name).into_iter().filter(arity);
+        let def = match (taking.next(), taking.next()) {
+            // several of that many arguments: the one their types choose,
+            // their values' where those are not told before the call runs
+            (Some(first), Some(_)) => {
+                let by_types = match user_call_args::reach(cat, name, args, cols) {
+                    Some((_, Ok(Reached::User(def, _)))) => Some(def),
+                    _ => eval::functions::user_call::resolve_overload(cat, name, arg_values, false)
+                        .unwrap_or(None),
+                };
+                by_types.filter(arity).or(Some(first))
+            }
+            (one, _) => one,
+        }
+        .ok_or_else(|| {
+            EngineError::Unsupported(alloc::format!(
+                "function {} does not exist with {} argument(s)",
+                spg_sql::namespace::bare_of(name),
+                arg_values.len()
+            ))
+        })?;
+        match self.function_denied(def) {
+            Some(detail) => Err(EngineError::Eval(EvalError::TypeMismatch { detail })),
+            None => Ok(def),
+        }
+    }
+
+    /// The rows of `def`, called as `name`, which the caller may.
+    fn set_rows(
+        &self,
+        def: &spg_storage::FunctionDef,
+        name: &str,
         arg_values: &[Value<'static>],
         alias: Option<&str>,
     ) -> Result<(alloc::vec::Vec<Row<'static>>, alloc::vec::Vec<ColumnSchema>), EngineError> {
         let cat = self.active_catalog();
-        let overloads = cat.functions_on_path(name);
-        // Found; from here on the name is what a column is called after.
-        let name = spg_sql::namespace::bare_of(name);
-        let def = overloads
-            .iter()
-            .find(|f| {
-                spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr))
-                    .len()
-                    == arg_values.len()
-            })
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "function {name} does not exist with {} argument(s)",
-                    arg_values.len()
-                ))
-            })?;
         let declared = def.returns.trim().to_string();
         let upper = declared.to_ascii_uppercase();
         if !upper.starts_with("SETOF") && !upper.starts_with("TABLE(") {
@@ -42,7 +86,7 @@ impl Engine {
         if crate::writing_calls::writes_in(cat, def)
             || crate::writing_calls::sql_bodies::as_plpgsql_setof(def).is_some()
         {
-            let def = alloc::boxed::Box::new((*def).clone());
+            let def = alloc::boxed::Box::new(def.clone());
             let args = arg_values.to_vec();
             return Err(EngineError::Eval(eval::EvalError::WritingCall {
                 def,
@@ -141,6 +185,23 @@ impl Engine {
             None => setof_column_shape_from(&declared, name, alias, &columns),
         };
         Ok((rows, cols))
+    }
+
+    /// The engine `def`'s body runs on where it is not this one: a SECURITY
+    /// DEFINER function's as its owner, and out of a view's body any one's as
+    /// the role reading the view, whose owner's rights end at the call.
+    pub(crate) fn body_engine(&self, def: &spg_storage::FunctionDef) -> Option<Engine> {
+        let role = self.current_role();
+        let owner = def.owner.as_deref().unwrap_or(crate::session::LOGIN_ROLE);
+        let runs_as = if def.security_definer { owner } else { role };
+        let in_view = self.view_body_owner().is_some() && !self.is_superuser();
+        if runs_as == role && !in_view {
+            return None;
+        }
+        let mut e = self.cte_engine(self.active_catalog().clone(), Some(runs_as));
+        let params = &mut e.sess_mut().session_params;
+        params.remove(crate::session::VIEW_OWNER_KEY);
+        Some(e)
     }
 
     /// Whether a user function of that name returns a set (`SETOF`, `TABLE`).

@@ -16205,19 +16205,7 @@ impl Parser {
                 ..Default::default()
             });
         }
-        // pg_dump's and psql's `pg_catalog.` before a function is dropped, so
-        // every table function arm sees the bare name; a user schema's is kept
-        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("pg_catalog"))
-            && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
-            && matches!(
-                self.tokens.get(self.pos + 2),
-                Some(Token::Ident(_) | Token::QuotedIdent(_))
-            )
-            && matches!(self.tokens.get(self.pos + 3), Some(Token::LParen))
-        {
-            self.advance(); // pg_catalog
-            self.advance(); // .
-        }
+        self.skip_catalog_of_call();
         // v7.37.43-T4.5 — `jsonb_each_text(<expr>)` set-returning
         // function as a FROM item. Emits one row per (key, value)
         // pair in the JSONB object argument as TEXT columns. May

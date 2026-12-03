@@ -25,7 +25,6 @@ use spg_storage::{TableSchema, priv_bits};
 
 use crate::session::LOGIN_ROLE;
 use crate::view_acl::view_denied;
-
 use crate::{Engine, EngineError};
 pub(crate) use words::{priv_from_word, priv_iter, priv_word, render_acl_list};
 
@@ -416,8 +415,7 @@ pub(crate) fn collect_read_tables(
 }
 
 impl Engine {
-    /// The privilege gate every statement passes through; a superuser
-    /// session skips it, as on PG.
+    /// The privilege gate every statement passes through, but a superuser's.
     pub(crate) fn acl_check_statement(&self, stmt: &Statement) -> Result<(), EngineError> {
         Self::refuse_pg_temp_object(stmt)?;
         if let Some((view, wanted)) = self.view_write_target(stmt) {
@@ -429,9 +427,11 @@ impl Engine {
         let mut reads: alloc::collections::BTreeMap<String, ColRead> =
             alloc::collections::BTreeMap::new();
         match stmt {
-            Statement::Select(s) => {
-                self.collect_select_reads(s, &mut reads);
-            }
+            Statement::Explain(e) => match &*e.inner {
+                Statement::Select(s) => return self.acl_check_select(s),
+                inner => return self.acl_check_statement(inner),
+            },
+            Statement::Select(s) => self.collect_select_reads(s, &mut reads),
             Statement::Insert(i) => {
                 // INSERT on the columns named; naming none needs it table-wide
                 let icols: alloc::vec::Vec<String> = i.columns.clone().unwrap_or_default();

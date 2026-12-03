@@ -10,10 +10,11 @@ use alloc::vec::Vec;
 use spg_sql::ast::Expr;
 use spg_storage::ColumnSchema;
 
-use crate::conversions::{column_type_to_data_type as to_data, pg_type_name_for_error};
+use crate::conversions::column_type_to_data_type as to_data;
 use crate::eval::EvalError;
 use crate::eval::functions::info_schema_helpers;
-use crate::select::{static_arg_type, top_level_srf_kind};
+use crate::row_args::call_types;
+use crate::select::top_level_srf_kind;
 use crate::{Engine, EngineError};
 
 /// Where a stored expression sits, which decides what it may name.
@@ -23,27 +24,6 @@ pub(crate) enum Place {
     Row,
     /// A DEFAULT: may name no column.
     Default,
-}
-
-/// The arguments' types as PostgreSQL's message names them, when every one
-/// is known.
-pub(crate) fn call_types(
-    args: &[Expr],
-    cols: &[ColumnSchema],
-    rows: &[(String, String)],
-) -> Option<Vec<String>> {
-    args.iter()
-        .map(|a| {
-            // a parameter has no type until the function chosen gives it one
-            matches!(a, Expr::Placeholder(_))
-                .then(|| String::from("unknown"))
-                .or_else(|| static_arg_type(a, cols))
-                .or_else(|| crate::row_args::row_of(a, rows))
-                .or_else(|| {
-                    crate::describe::describe_expr_type(a, cols).map(pg_type_name_for_error)
-                })
-        })
-        .collect()
 }
 
 impl Engine {
@@ -58,9 +38,10 @@ impl Engine {
         rows: &[(String, String)],
     ) -> Option<EngineError> {
         let cat = self.active_catalog();
-        if let Some(helper) = info_schema_helpers::reached(Some(cat), lowered) {
+        if let Some(helper) = info_schema_helpers::reached(Some(cat), lowered, args, cols) {
             let types = call_types(args, cols, rows)?;
-            return info_schema_helpers::refused(helper, lowered, &types).map(EngineError::Eval);
+            return info_schema_helpers::refused(helper, lowered, args, &types)
+                .map(EngineError::Eval);
         }
         if let core::ops::ControlFlow::Break(answer) =
             self.unresolved_qualified(lowered, args, cols)

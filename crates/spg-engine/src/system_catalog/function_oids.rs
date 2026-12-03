@@ -11,9 +11,8 @@ pub(crate) fn function_oid_of_key(cat: &Catalog, key: &str) -> i64 {
     )
 }
 
-/// Resolve a function NAME to the oid `pg_proc` gives it. `None` when no
-/// function has that name, or when the name is overloaded — an overload
-/// needs a signature (`regprocedure`), which is PG's rule too.
+/// The oid `pg_proc` gives a function's name; `None` when no function, or
+/// more than one, has it: an overload needs a signature (`regprocedure`).
 pub(crate) fn function_oid(cat: &Catalog, bare: &str) -> Option<i64> {
     let mut named = cat.functions().iter().filter(|(_, def)| def.name == bare);
     let (key, _) = named.next()?;
@@ -251,11 +250,12 @@ pub(crate) fn builtin_routines()
         .chain(super::pg_conversion::conversion_routines())
 }
 
-/// Whether some built-in function is called `name`, whatever it takes.
+/// Whether some `pg_catalog` function is called `name`, whatever it takes.
 pub(crate) fn has_builtin_named(name: &str) -> bool {
-    PG_PROC_FUNCS
-        .iter()
-        .any(|(_, n, kind, ..)| n.eq_ignore_ascii_case(name) && matches!(*kind, "f" | "w"))
+    !crate::eval::functions::info_schema_helpers::is_helper(name)
+        && PG_PROC_FUNCS
+            .iter()
+            .any(|(_, n, kind, ..)| n.eq_ignore_ascii_case(name) && matches!(*kind, "f" | "w"))
 }
 
 /// Whether `name(args)` names one built-in function.

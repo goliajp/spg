@@ -102,14 +102,11 @@ pub(crate) fn value_to_literal_expr_typed(
                 target: spg_sql::ast::CastTarget::BigIntArray,
             });
         }
-        // 9.0.0 — a NULL carries no type, and the subquery's does not
-        // survive the round-trip through a literal. PostgreSQL's scalar
-        // subquery node keeps the column's type whether or not a row
-        // came back, so it answers `integer` here where SPG answered `unknown` (sentori §3.9):
-        //
-        //   CREATE TABLE t(id int);
-        //   SELECT pg_typeof((SELECT id FROM t WHERE id = 1));
-        //
+        (Value::IntArray(_) | Value::SmallIntArray(_), Some(D::SmallIntArray)) => {
+            return Ok(cast_to(&v, "smallint_array", None));
+        }
+        // a NULL carries no type: `pg_typeof((SELECT id FROM t WHERE id = 1))` is
+        // `integer` on PostgreSQL whether or not a row came back
         // Writing the declaration into the expression keeps it, which
         // is what the arms above do for the types a value cannot carry.
         (Value::Null, Some(d)) => {

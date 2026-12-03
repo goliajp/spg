@@ -1,10 +1,7 @@
 //! `pg_typeof(t)` over a whole-row reference names the relation's row
 //! type on PostgreSQL, under an alias too (`FROM t tt`); a subquery's or a CTE's row is a `record`.
-//!
-//! The evaluator sees an alias, not the FROM item behind it, so each
-//! SELECT a statement runs notes its items here for the thread, and the
-//! call looks the alias up. A name two items of the statement give
-//! different meanings is left unanswered: the call then reads the value, which says `record`.
+//! Each SELECT a statement runs notes its items here for the thread, and the
+//! call looks the alias up. A name given two meanings is left to the value.
 
 use alloc::string::String;
 #[cfg(feature = "std")]
@@ -18,8 +15,7 @@ use crate::eval::{EvalContext, EvalError};
 #[cfg(feature = "std")]
 extern crate std;
 
-/// A name, and how the relation it stands for was written; `None` for a
-/// CTE or a derived table, or a name given two meanings.
+/// A name and how its relation was written; `None` for a CTE, a derived table or two meanings.
 #[cfg(feature = "std")]
 type Scope = Vec<(String, Option<String>)>;
 
@@ -34,8 +30,7 @@ pub(crate) fn clear() {
     SCOPE.with(|s| s.borrow_mut().clear());
 }
 
-/// Each FROM item of `s` by the name it goes by, and the relation it
-/// reads as written (`None` for a CTE or a derived table).
+/// Each FROM item of `s` by its name, and the relation as written.
 fn from_items(
     s: &SelectStatement,
 ) -> impl Iterator<Item = (&spg_sql::ast::TableRef, &str, Option<String>)> {

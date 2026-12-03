@@ -3951,23 +3951,15 @@ fn try_coerce_time_family(
 /// Normalise a value into PG's `oid` domain, or `Ok(None)` when the value is
 /// not something an oid can be made from.
 ///
-/// v7.39 (round 667) — extracted rather than copied. The rules lived inline
-/// in the `::oid` cast and were already right (a negative wraps the way C's
-/// `(Oid)` cast does, past `u32::MAX` is "OID out of range", bad text is
-/// PG's 22P02 wording). Assigning INTO an oid column needed the same rules,
-/// and round 665 had just finished paying for four hand-copies of one
-/// accumulator, so this is one function with two callers instead.
+/// The `::oid` cast's rules, which assigning into an oid column shares: a
+/// negative wraps, past `u32::MAX` is out of range, bad text is 22P02.
 pub(crate) fn coerce_to_oid(v: &Value<'_>) -> Result<Option<Value<'static>>, EvalError> {
     let as_i64 = match v {
         Value::Null => return Ok(Some(Value::Null)),
         Value::SmallInt(n) => i64::from(*n),
         Value::Int(n) => i64::from(*n),
         Value::BigInt(n) => *n,
-        // 9.0.0 — a reg value IS an oid; `'text'::regtype::oid` is 25 on
-        // PostgreSQL 18.6. It used to reach here as something without a
-        // declared type and take another road; once the reg family got
-        // `DataType::RegType` and friends, this is the road, and it
-        // answered `cannot cast regtype to USER-DEFINED`.
+        // a reg value is an oid: `'text'::regtype::oid` is 25
         Value::RegClass(oid, _)
         | Value::RegProc(oid, _)
         | Value::RegType(oid, _)
@@ -3988,7 +3980,12 @@ pub(crate) fn coerce_to_oid(v: &Value<'_>) -> Result<Option<Value<'static>>, Eva
     }
     if !(0..=i64::from(u32::MAX)).contains(&as_i64) {
         return Err(EvalError::TypeMismatch {
-            detail: "OID out of range".into(),
+            detail: match v {
+                Value::Text(t) => {
+                    alloc::format!("value \"{}\" is out of range for type oid", t.trim())
+                }
+                _ => "OID out of range".into(),
+            },
         });
     }
     Ok(Some(Value::BigInt(as_i64)))

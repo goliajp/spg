@@ -1,8 +1,4 @@
 //! `DROP {FUNCTION | PROCEDURE | ROUTINE}`, answered as PostgreSQL 18.6 answers it.
-//!
-//! It took one name, so a list was a syntax error; PROCEDURE and ROUTINE
-//! were accepted and did nothing, so `DROP ROUTINE f(int)` left `f` in
-//! place. A missing function said `function "f" does not exist` whatever the statement named.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -274,8 +270,7 @@ impl Engine {
             return Ok(false);
         }
         let schema = spg_sql::namespace::schema_of(&def.name);
-        let raw = self.session_param("search_path");
-        let ahead = crate::eval::functions::user_first::ahead_of_catalog(raw);
+        let ahead = self.ahead_of_builtin(name);
         if ahead.iter().any(|s| s.eq_ignore_ascii_case(schema)) {
             return Ok(false);
         }

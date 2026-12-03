@@ -33,13 +33,6 @@ mod e2e_ambiguous_columns_920;
 )]
 mod e2e_analysis_time_errors_900;
 mod e2e_analyze_list_920;
-#[allow(
-    clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::uninlined_format_args
-)]
 mod e2e_application_name;
 mod e2e_array_2d_upgrade_920;
 mod e2e_array_agg_of_arrays_920;
@@ -374,6 +367,7 @@ mod e2e_follower_920;
 )]
 mod e2e_freezer;
 mod e2e_from_call_subquery_args_920;
+mod e2e_from_function_rights_920;
 mod e2e_from_item_describe_wire_v7410;
 mod e2e_fromless_correlated_subquery_920;
 mod e2e_fsync_fail_round190;
@@ -427,6 +421,7 @@ mod e2e_index_functions_read_920;
 mod e2e_index_key_name_position_920;
 mod e2e_index_only_stream_round564;
 mod e2e_info_schema_domains_920;
+mod e2e_information_schema_helper_calls_920;
 mod e2e_information_schema_helpers_920;
 mod e2e_information_schema_user_table_920;
 mod e2e_inheritance_scan_920;
@@ -1242,6 +1237,7 @@ mod e2e_merge_pipeline_903;
 mod e2e_notice_order_wire_920;
 mod e2e_notice_sqlstate_920;
 mod e2e_observability_904;
+mod e2e_overloaded_set_functions_920;
 mod e2e_owned_by_920;
 mod e2e_qualified_builtin_type_names_920;
 mod e2e_qualified_table_refs_920;

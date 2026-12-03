@@ -173,3 +173,22 @@ fn first_return_next(stmts: &[spg_sql::ast::PlPgSqlStmt]) -> Option<u32> {
         _ => None,
     })
 }
+
+/// The columns of the one table scanned that `t`'s call names by its alias,
+/// left bare as the scan's schema has them.
+pub(super) fn unqualify(t: &mut TableRef, alias: Option<&str>) {
+    for a in t.table_fn_call.iter_mut().flat_map(|c| c.1.iter_mut()) {
+        let Ok(()) = a.for_each_node_mut::<core::convert::Infallible>(
+            &mut |n| {
+                if let Expr::Column(c) = n
+                    && let (Some(q), Some(alias)) = (&c.qualifier, alias)
+                    && q.eq_ignore_ascii_case(alias)
+                {
+                    c.qualifier = None;
+                }
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        );
+    }
+}

@@ -171,7 +171,7 @@ impl Engine {
 
     /// The rows the set-returning function `name` that writes returns for
     /// `args`, run now with the engine writable; `None` when an argument
-    /// reads a column.
+    /// reads a column, or the one they choose does not write.
     fn writing_set(
         &mut self,
         name: &str,
@@ -181,20 +181,20 @@ impl Engine {
         for a in args {
             crate::explain::collect_column_refs(a, &mut columns);
         }
-        let arity = |f: &&FunctionDef| {
-            let input = spg_storage::signature::input_args(&f.args_repr);
-            spg_storage::function_arg_types(&input).len() == args.len()
-        };
-        let cat = self.active_catalog();
-        let found = cat.functions_on_path(name).into_iter().find(arity);
-        let Some(def) = found.filter(|_| columns.is_empty()) else {
+        if !columns.is_empty() {
             return Ok(None);
-        };
-        let def = as_plpgsql_setof(def).unwrap_or_else(|| def.clone());
+        }
         let mut values = Vec::with_capacity(args.len());
         for a in args {
             values.push(self.value_of(a.clone(), &[])?);
         }
+        let def = self.called_function(name, (args, &[]), &values)?;
+        let def = match as_plpgsql_setof(def) {
+            Some(d) => d,
+            None if super::writes_in(self.active_catalog(), def) => def.clone(),
+            // another of the name writes, not this one
+            None => return Ok(None),
+        };
         let mut block = crate::plpgsql::with_arguments(&def, values.clone())?;
         self.with_session_facts(Some(&def), &mut block);
         let sink = core::cell::RefCell::new(Vec::new());

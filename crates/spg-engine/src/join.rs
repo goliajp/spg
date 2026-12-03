@@ -4198,28 +4198,6 @@ fn outer_value_to_expr(
                 })
                 .collect(),
         )),
-        Value::IntArray(items) => Some(Expr::Array(
-            items
-                .into_iter()
-                .map(|it| {
-                    Expr::Literal(match it {
-                        Some(n) => spg_sql::ast::Literal::Integer(i64::from(n)),
-                        None => spg_sql::ast::Literal::Null,
-                    })
-                })
-                .collect(),
-        )),
-        Value::BigIntArray(items) => Some(Expr::Array(
-            items
-                .into_iter()
-                .map(|it| {
-                    Expr::Literal(match it {
-                        Some(n) => spg_sql::ast::Literal::Integer(n),
-                        None => spg_sql::ast::Literal::Null,
-                    })
-                })
-                .collect(),
-        )),
         // `each`'s argument keeps a text column's type, so a text is no
         // hstore; elsewhere a text value goes untyped, as a correlated
         // subquery's does (see `correlated_declared_type`)

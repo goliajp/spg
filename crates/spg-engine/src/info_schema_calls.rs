@@ -7,11 +7,11 @@ use alloc::string::String;
 use spg_sql::ast::{Expr, SelectStatement, Statement};
 use spg_storage::Catalog;
 
-use crate::EngineError;
-use crate::eval::functions::info_schema_helpers::{is_helper, refused};
+use crate::eval::functions::info_schema_helpers::{is_helper, reached, refused};
 use crate::substitute::{
     walk_delete_exprs_mut, walk_insert_exprs_mut, walk_select_exprs_mut, walk_update_exprs_mut,
 };
+use crate::{Engine, EngineError};
 
 const SCHEMA: &str = "information_schema";
 
@@ -45,10 +45,36 @@ pub(crate) fn bind_statement(cat: &Catalog, stmt: &mut Statement) -> bool {
     bound
 }
 
+/// `s` with such calls bound, when it has any left: a query no statement
+/// pass went over: a function's body, what an UPDATE or a DELETE reads.
+pub(crate) fn bound(cat: &Catalog, s: &SelectStatement) -> Option<SelectStatement> {
+    if !cat.schema_on_path(SCHEMA) {
+        return None;
+    }
+    let mut named = false;
+    crate::statement_calls::each(s, &mut |name, _| named |= is_helper(name));
+    let (mut s, mut bound) = (named.then(|| s.clone())?, false);
+    bind_in(cat, &mut s, &mut bound);
+    bound.then_some(s)
+}
+
 /// [`bind_statement`] for a view's body, which keeps what it was made with.
 pub(crate) fn bind_select(cat: &Catalog, s: &mut SelectStatement) {
     if cat.schema_on_path(SCHEMA) {
         bind_in(cat, s, &mut false);
+    }
+}
+
+impl Engine {
+    /// The schemas the search path looks in before the built-in `name`'s,
+    /// which for a helper is where the path lists `information_schema`.
+    pub(crate) fn ahead_of_builtin(&self, name: &str) -> alloc::vec::Vec<String> {
+        if !is_helper(name) {
+            let raw = self.session_param("search_path");
+            return crate::eval::functions::user_first::ahead_of_catalog(raw);
+        }
+        let path = self.active_catalog().effective_search_path();
+        path.into_iter().take_while(|s| s != SCHEMA).collect()
     }
 }
 
@@ -63,7 +89,7 @@ fn bind_in(cat: &Catalog, s: &mut SelectStatement, bound: &mut bool) {
 /// The calls FROM makes, at any depth.
 fn bind_from(cat: &Catalog, s: &mut SelectStatement, bound: &mut bool) {
     let _ = crate::from_call_args::each_call_mut(s, &mut |call| {
-        bind_name(cat, &mut call.0, bound);
+        bind_name(cat, &mut call.0, &call.1, bound);
         Ok(())
     });
 }
@@ -76,7 +102,7 @@ fn bind_expr(cat: &Catalog, e: &mut Expr, bound: &mut bool) {
             if let Expr::FunctionCall { name, args, .. } = n
                 && !refused_constants(name, args)
             {
-                bind_name(cat, name, &mut bound.borrow_mut());
+                bind_name(cat, name, args, &mut bound.borrow_mut());
             }
             Ok(())
         },
@@ -90,12 +116,12 @@ fn bind_expr(cat: &Catalog, e: &mut Expr, bound: &mut bool) {
 /// Whether the types of `args`, none of them a column's, are refused.
 fn refused_constants(name: &str, args: &[Expr]) -> bool {
     is_helper(name)
-        && crate::expr_names::call_types(args, &[], &[])
-            .is_some_and(|types| refused(name, name, &types).is_some())
+        && crate::row_args::call_types(args, &[], &[])
+            .is_some_and(|types| refused(name, name, args, &types).is_some())
 }
 
-fn bind_name(cat: &Catalog, name: &mut String, bound: &mut bool) {
-    if is_helper(name) && cat.functions_on_path(name).is_empty() {
+fn bind_name(cat: &Catalog, name: &mut String, args: &[Expr], bound: &mut bool) {
+    if is_helper(name) && reached(Some(cat), name, args, &[]).is_some() {
         *name = alloc::format!("{SCHEMA}{}{name}", spg_sql::namespace::SEP);
         *bound = true;
     }

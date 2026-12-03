@@ -128,7 +128,7 @@ pub(crate) fn returns<'c>(
     match reach(cat, name, args, cols) {
         Some((_, Ok(Reached::User(def, _)))) => return Some(def.returns.trim()),
         // a built-in answers, and its type is its own
-        Some((_, Ok(Reached::Builtin))) => return None,
+        Some((_, Ok(Reached::Builtin | Reached::Helper))) => return None,
         _ => {}
     }
     let defs = cat.functions_on_path(name);

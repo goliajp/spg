@@ -8,7 +8,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Statement};
+use spg_sql::ast::Statement;
 use spg_sql::namespace::{display_key, schema_of};
 use spg_storage::TypeUse;
 
@@ -284,10 +284,8 @@ impl Engine {
                 continue;
             };
             let mut hit = false;
-            crate::describe::walk_select(&sel, &mut |e| {
-                if let Expr::FunctionCall { name, args, .. } = e {
-                    hit |= self.call_resolves_to(name, args, fkey);
-                }
+            crate::statement_calls::each(&sel, &mut |name, args| {
+                hit |= self.call_resolves_to(name, args, fkey);
             });
             if hit {
                 out.push(view.clone());

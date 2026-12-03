@@ -2816,6 +2816,9 @@ impl Engine {
         cancel: CancelToken<'_>,
         as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        if let Some(bound) = crate::info_schema_calls::bound(self.active_catalog(), stmt) {
+            return self.exec_select_cancel_as(&bound, cancel, as_role);
+        }
         crate::unread::refuse_bad_using(self.active_catalog(), stmt)?;
         crate::unread::refuse_missing_names(self.active_catalog(), stmt)?;
         if let Some(stmt) = self.rewritten(stmt, cancel, as_role)? {
@@ -4592,14 +4595,7 @@ impl Engine {
         self.run_single_table_scan(stmt, table, schema_cols, alias, indexed_rows, cancel)
     }
 
-    /// v7.37.43-T4.5 — execute `SELECT … FROM jsonb_each_text(<expr>)`.
-    /// Sentori migration 0067 uses this with `CROSS JOIN LATERAL`; the
-    /// uncorrelated FROM-primary case is the simpler shape, used by
-    /// e2e pins. Materialises the (key, value) pair stream into a
-    /// synthetic two-column TEXT table, then routes through the
-    /// regular projection / WHERE / ORDER BY pipeline.
-    /// v7.39 (read01 partitionfuncs.c) — materialise a FROM-position
-    /// table function into (rows, default schema). Dispatch by name.
+    /// A FROM-position table function's rows and the schema it has by default.
     pub(crate) fn table_fn_rows(
         &self,
         primary: &TableRef,
@@ -4610,11 +4606,7 @@ impl Engine {
             .expect("caller guards table_fn_call.is_some()");
         let shape = |n: &str| crate::table_fn_shape::columns(n).unwrap_or_default();
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
-        // 9.0.0 — with the catalog, so an argument that casts to a
-        // COMPOSITE type resolves. Without it,
-        // `json_populate_record(ROW(9,'base',7)::jr, …)` answered
-        // `type "jr" does not exist` while the same cast answered on its
-        // own, and the `NULL::jr` spelling worked because a NULL needs no type to cast.
+        // with the catalog, for an argument cast to a composite type
         let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy_row = Row::new(alloc::vec::Vec::new());
         // `VARIADIC ARRAY[…]` passes the array
@@ -4730,23 +4722,8 @@ impl Engine {
                 Ok((rows, cols))
             }
             crate::table_fn_shape::EXPANDARRAY => {
-                let given = arg0.as_slice();
-                let elems = match given {
-                    [one] if args.len() == 1 => array_value_to_elements(one).ok(),
-                    _ => None,
-                };
-                let elems = elems.ok_or_else(|| {
-                    EngineError::Eval(eval::functions::info_schema_helpers::missing(
-                        fn_name, given,
-                    ))
-                })?;
-                Ok(crate::table_fn_shape::expandarray(args, elems))
+                crate::table_fn_shape::expandarray(fn_name, args, arg0.as_slice())
             }
-            // 7.38.1 S5.1 (pg_dump wall #3) — pg_options_to_table:
-            // a text[] of 'name=value' reloptions/fdw options → one
-            // (option_name, option_value) row per element. NULL or an
-            // empty array yields zero rows (PG); an element without
-            // '=' carries a NULL option_value, matching PG's split.
             "aclexplode" => {
                 let items = match arg0 {
                     Some(Value::TextArray(items)) => items,
@@ -4759,6 +4736,7 @@ impl Engine {
                     crate::acl::explode::schema(),
                 ))
             }
+            // a row per `name=value`; without a `=` the value is NULL
             "pg_options_to_table" => {
                 let schema = shape("pg_options_to_table");
                 let mut rows: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::new();
@@ -5013,7 +4991,7 @@ impl Engine {
         for a in args {
             vals.push(eval::eval_expr(a, &dummy, &arg_ctx).map_err(EngineError::Eval)?);
         }
-        self.setof_rows_of(name, &vals, alias)
+        self.setof_rows_of(name, (args, &[]), &vals, alias)
     }
 
     fn exec_select_jsonb_each_text(
@@ -13143,6 +13121,7 @@ impl crate::Engine {
         }
         let (cat, mysql) = (self.active_catalog(), self.sess().speaks_mysql);
         crate::json_args::refuse_from(cat, stmt, mysql)?;
+        self.unresolved_from_call(stmt).map_or(Ok(()), Err)?;
         let subs = subquery_calls::subqueries(stmt);
         if calls.is_empty() && subs.is_empty() {
             return Ok(());
@@ -14517,23 +14496,6 @@ fn srf_order_output_cols(
         .collect()
 }
 
-/// Columns of the one table scanned, named by its alias, left bare as the
-/// scan's schema has them.
-fn unqualify(e: &mut Expr, alias: Option<&str>) {
-    let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
-        &mut |n| {
-            if let Expr::Column(c) = n
-                && let (Some(q), Some(alias)) = (&c.qualifier, alias)
-                && q.eq_ignore_ascii_case(alias)
-            {
-                c.qualifier = None;
-            }
-            Ok(())
-        },
-        &mut |_| Ok(()),
-    );
-}
-
 fn expand_srf_row(
     engine: &Engine,
     projection: &[ProjectedItem],
@@ -14572,9 +14534,7 @@ impl Engine {
                 table_fn_call: Some(alloc::boxed::Box::new((lower, args.clone()))),
                 ..Default::default()
             };
-            for a in tref.table_fn_call.iter_mut().flat_map(|c| c.1.iter_mut()) {
-                unqualify(a, ctx.table_alias);
-            }
+            record_fn::unqualify(&mut tref, ctx.table_alias);
             crate::join::substitute_outer_in_table_ref(&mut tref, row, ctx.columns);
             self.table_fn_rows(&tref)?
         } else {
@@ -14582,7 +14542,7 @@ impl Engine {
             for a in args {
                 vals.push(eval::eval_expr(a, row, ctx).map_err(EngineError::Eval)?);
             }
-            self.setof_rows_of(name, &vals, None)?
+            self.setof_rows_of(name, (args, ctx.columns), &vals, None)?
         };
         // v7.39 (read01 round 68) — in a target list a function's row is a
         // record, one composite value per row: `SELECT rows_of(2)` gives

@@ -107,8 +107,7 @@ impl Engine {
                         return Ok(cols);
                     }
                     let cat = self.active_catalog();
-                    let overloads = cat.functions_on_path(fn_name);
-                    if let Some(def) = overloads.first() {
+                    if let Some(def) = crate::table_fn_shape::called(cat, fn_name, args, outer) {
                         let declared = def.returns.trim();
                         let upper = declared.to_ascii_uppercase();
                         if let Some(cols) = crate::select::returns_table_columns(declared) {

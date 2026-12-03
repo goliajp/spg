@@ -3,7 +3,10 @@
 //! that reaches that schema; a bare one the search path takes there is
 //! bound to its qualified name before it runs. Matches PG18 behavior.
 
+mod facts;
+
 use super::*;
+use facts::{index_position, true_type, type_fact};
 
 /// What a parameter is declared as.
 #[derive(Clone, Copy)]
@@ -49,15 +52,60 @@ pub(crate) fn qualified(name: &str) -> Option<&str> {
     is_helper(bare).then_some(bare)
 }
 
-/// The helper a call written `name` reaches: through its schema, or bare
-/// where the search path lists that and no user function comes first.
-pub(crate) fn reached<'n>(cat: Option<&spg_storage::Catalog>, name: &'n str) -> Option<&'n str> {
-    qualified(name).or_else(|| {
-        let on_path = |cat: &spg_storage::Catalog| {
-            cat.schema_on_path("information_schema") && cat.functions_on_path(name).is_empty()
+/// The helper the call `name(args)` reaches: through its schema, or bare
+/// where the search path lists that and no user function the path also
+/// finds fits the arguments better. `cols` types the columns they read.
+pub(crate) fn reached<'n>(
+    cat: Option<&spg_storage::Catalog>,
+    name: &'n str,
+    args: &[Expr],
+    cols: &[ColumnSchema],
+) -> Option<&'n str> {
+    use crate::default_text::user_resolve::Reached;
+    if let Some(helper) = qualified(name) {
+        return Some(helper);
+    }
+    let cat = cat.filter(|c| is_helper(name) && c.schema_on_path("information_schema"))?;
+    let users = rivals(cat, name);
+    let first = users.is_empty()
+        || match crate::default_text::user_call_args::reach(cat, name, args, cols) {
+            Some((_, reached)) => matches!(reached, Ok(Reached::Helper)),
+            // an argument whose type is not told: the path decides
+            None => {
+                let path = cat.effective_search_path();
+                let at = |schema: &str| path.iter().position(|s| s == schema);
+                let helper = at("information_schema");
+                users.iter().all(|f| helper < at(f.schema()))
+            }
         };
-        (is_helper(name) && cat.is_some_and(on_path)).then_some(name)
-    })
+    first.then_some(name)
+}
+
+/// The user functions a bare call of a helper's name may also mean. One in
+/// `public` is keyed as one in `information_schema` would be, and is on the
+/// path only where `public` is.
+pub(crate) fn rivals<'c>(
+    cat: &'c spg_storage::Catalog,
+    name: &str,
+) -> Vec<&'c spg_storage::FunctionDef> {
+    let path = cat.effective_search_path();
+    let mut found = cat.functions_on_path(name);
+    found.retain(|f| path.iter().any(|s| s == f.schema()));
+    found
+}
+
+/// The type oids of the parameters of the helper `name`, if it is one.
+pub(crate) fn param_oids(name: &str) -> Option<Vec<u32>> {
+    let (_, params) = HELPERS.iter().find(|(h, _)| *h == name)?;
+    let oid = |p: &Param| match p {
+        Oid => 26,
+        Int4 => 23,
+        Int2 => 21,
+        AnyArray => 2277,
+        RowOf("pg_attribute") => 75,
+        RowOf(_) => 71,
+    };
+    Some(params.iter().map(oid).collect())
 }
 
 /// The type a call of a helper has; the set-returning one's is a record.
@@ -71,6 +119,27 @@ pub(crate) fn result_type(helper: &str) -> Option<DataType> {
 }
 
 impl Param {
+    /// The number an untyped literal gives it; a row's is not read.
+    fn read(self, text: &str) -> Result<Option<i64>, EvalError> {
+        let ty = match self {
+            Oid => DataType::Oid,
+            Int4 => DataType::Int,
+            Int2 => DataType::SmallInt,
+            RowOf(_) if !text.trim_start().starts_with('(') => {
+                return Err(EvalError::Raised {
+                    sqlstate: "22P02".into(),
+                    message: format!(
+                        "malformed record literal: \"{text}\"\nDETAIL:  Missing left parenthesis."
+                    ),
+                });
+            }
+            AnyArray | RowOf(_) => return Ok(None),
+        };
+        let read = crate::coerce_value(Value::text(text), ty, "", 0);
+        let read = read.map_err(crate::plpgsql::errors::engine_to_eval)?;
+        Ok(oid_arg(Some(&read)))
+    }
+
     /// Whether an argument of the type an error names `ty` can be given.
     fn takes(self, ty: &str) -> bool {
         ty == "unknown"
@@ -86,12 +155,31 @@ impl Param {
     }
 }
 
-/// The refusal of `helper`, called as `written` with arguments of `types`, when it takes
-/// no such ones.
-pub(crate) fn refused(helper: &str, written: &str, types: &[String]) -> Option<EvalError> {
+/// The refusal of `helper`, called as `written` with `args` of `types`, when it takes no such
+/// ones, an untyped literal among them read as its parameter's type.
+pub(crate) fn refused(
+    helper: &str,
+    written: &str,
+    args: &[Expr],
+    types: &[String],
+) -> Option<EvalError> {
     let (_, params) = HELPERS.iter().find(|(h, _)| *h == helper)?;
-    let fits = params.len() == types.len() && params.iter().zip(types).all(|(p, t)| p.takes(t));
-    (!fits).then(|| no_such(written, &types.join(", ")))
+    if params.len() != types.len() || !params.iter().zip(types).all(|(p, t)| p.takes(t)) {
+        return Some(no_such(written, &types.join(", ")));
+    }
+    params.iter().zip(types).zip(args).find_map(|((p, t), a)| {
+        if matches!(p, AnyArray) && t == "unknown" {
+            return Some(EvalError::Raised {
+                sqlstate: "42804".into(),
+                message: "could not determine polymorphic type because input has type unknown"
+                    .into(),
+            });
+        }
+        match a {
+            Expr::Literal(spg_sql::ast::Literal::String(s)) => p.read(s).err(),
+            _ => None,
+        }
+    })
 }
 
 fn no_such(written: &str, types: &str) -> EvalError {
@@ -144,7 +232,12 @@ fn call(
         return true_type(helper == "_pg_truetypid", first, second)
             .ok_or_else(|| missing(written, args));
     }
-    let (Some(oid), Some(n)) = (number(first), number(second)) else {
+    let params = HELPERS.iter().find(|(h, _)| *h == helper);
+    let number = |at: usize, v: &Value<'_>| match (v, params) {
+        (Value::Text(t), Some((_, ps))) => ps[at].read(t),
+        (v, _) => Ok(oid_arg(Some(v))),
+    };
+    let (Some(oid), Some(n)) = (number(0, first)?, number(1, second)?) else {
         return Err(missing(written, args));
     };
     match helper {
@@ -170,97 +263,5 @@ fn call(
                     detail: "integer out of range".into(),
                 }),
         },
-    }
-}
-
-/// A number, or the untyped literal of one.
-fn number(v: &Value<'_>) -> Option<i64> {
-    match v {
-        Value::Text(t) => t.trim().parse().ok(),
-        v => oid_arg(Some(v)),
-    }
-}
-
-/// Where the column numbered `attnum` stands among the index's, from 1.
-fn index_position(index: i64, attnum: i64, ctx: &EvalContext<'_>) -> Value<'static> {
-    let Some(cat) = ctx.catalog else {
-        return Value::Null;
-    };
-    let (cols, rows) = crate::system_catalog::synth_pg_index_raw(cat);
-    let at = |name: &str| cols.iter().position(|c| c.name == name);
-    let (Some(oid), Some(key)) = (at("indexrelid"), at("indkey")) else {
-        return Value::Null;
-    };
-    rows.iter()
-        .find(|r| oid_arg(r.values.get(oid)) == Some(index))
-        .and_then(|r| crate::eval::values::array_elements(r.values.get(key)?))
-        .and_then(|keys| keys.iter().position(|k| oid_arg(Some(k)) == Some(attnum)))
-        .and_then(|p| i32::try_from(p + 1).ok())
-        .map_or(Value::Null, Value::Int)
-}
-
-/// A column's type, or its typmod, seen through a domain: the domain's
-/// base when `typ` is one, else the attribute's own. `None` where the
-/// values are not the two catalogs' rows.
-fn true_type(id: bool, att: &Value<'_>, typ: &Value<'_>) -> Option<Value<'static>> {
-    let field = |v: &Value<'_>, f: &str| match v {
-        Value::Composite(fields) => fields
-            .iter()
-            .find(|(n, _)| n == f)
-            .map(|(_, v)| v.clone().into_owned()),
-        _ => None,
-    };
-    let domain = match field(typ, "typtype")? {
-        Value::Char1(c) => c == b'd',
-        Value::Text(t) => t == "d",
-        _ => false,
-    };
-    match (domain, id) {
-        (true, true) => field(typ, "typbasetype"),
-        (true, false) => field(typ, "typtypmod"),
-        (false, true) => field(att, "atttypid"),
-        (false, false) => field(att, "atttypmod"),
-    }
-}
-
-/// What the helpers that read a type and its typmod answer; `None` is NULL.
-fn type_fact(helper: &str, typid: i64, typmod: i64) -> Option<i64> {
-    const TEXT: i64 = 25;
-    const BPCHAR: i64 = 1042;
-    const VARCHAR: i64 = 1043;
-    const BIT: i64 = 1560;
-    const VARBIT: i64 = 1562;
-    const NUMERIC: i64 = 1700;
-    let declared = |n: i64| (typmod != -1).then_some(n);
-    match (helper, typid) {
-        ("_pg_char_max_length", BPCHAR | VARCHAR) => declared(typmod - 4),
-        ("_pg_char_max_length", BIT | VARBIT) => declared(typmod),
-        // a character type with no declared length holds up to 1 GB
-        ("_pg_char_octet_length", TEXT | BPCHAR | VARCHAR) if typmod == -1 => Some(1 << 30),
-        // UTF-8 takes up to four bytes a character
-        ("_pg_char_octet_length", BPCHAR | VARCHAR) => Some((typmod - 4) * 4),
-        ("_pg_numeric_precision", 21) => Some(16),
-        ("_pg_numeric_precision", 23) => Some(32),
-        ("_pg_numeric_precision", 20) => Some(64),
-        ("_pg_numeric_precision", 700) => Some(24),
-        ("_pg_numeric_precision", 701) => Some(53),
-        ("_pg_numeric_precision", NUMERIC) => declared(((typmod - 4) >> 16) & 0xFFFF),
-        ("_pg_numeric_precision_radix", 21 | 23 | 20 | 700 | 701) => Some(2),
-        ("_pg_numeric_precision_radix", NUMERIC) => Some(10),
-        ("_pg_numeric_scale", 21 | 23 | 20) => Some(0),
-        ("_pg_numeric_scale", NUMERIC) => declared((typmod - 4) & 0xFFFF),
-        ("_pg_datetime_precision", 1082) => Some(0),
-        ("_pg_datetime_precision", 1083 | 1114 | 1184 | 1266) => {
-            Some(if typmod < 0 { 6 } else { typmod })
-        }
-        ("_pg_datetime_precision", 1186) => {
-            let precision = typmod & 0xFFFF;
-            Some(if typmod < 0 || precision == 0xFFFF {
-                6
-            } else {
-                precision
-            })
-        }
-        _ => None,
     }
 }

@@ -33,6 +33,23 @@ fn walk(s: &mut SelectStatement, f: &core::cell::RefCell<&mut dyn FnMut(&mut Exp
     });
 }
 
+/// [`each_node`], and each FROM-position call as the expression it stands for.
+fn each_call(s: &mut SelectStatement, f: &mut dyn FnMut(&mut Expr)) {
+    each_node(s, f);
+    let _ = crate::from_call_args::each_call_mut(s, &mut |call| {
+        let mut e = Expr::FunctionCall {
+            syntax: spg_sql::ast::CallSyntax::Written,
+            name: core::mem::take(&mut call.0),
+            args: core::mem::take(&mut call.1),
+        };
+        f(&mut e);
+        if let Expr::FunctionCall { name, args, .. } = e {
+            *call = (name, args);
+        }
+        Ok(())
+    });
+}
+
 fn arity(f: &FunctionDef) -> usize {
     spg_storage::signature::identity_types(&f.args_repr).len()
 }
@@ -82,7 +99,7 @@ fn element_of<'t>(cat: &Catalog, ty: &'t str) -> (&'t str, &'static str) {
 pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
     crate::info_schema_calls::bind_select(cat, s);
     crate::default_text::user_call_args::convert_select(s, &[], cat);
-    each_node(s, &mut |n| bind_node(n, cat));
+    each_call(s, &mut |n| bind_node(n, cat));
     super::view_operators::bind_operators(s, cat);
 }
 
@@ -111,7 +128,7 @@ pub(super) fn bind_node(n: &mut Expr, cat: &Catalog) {
 /// Write each bound call and cast of a view body bare where `cat`'s search
 /// path finds the same function or type by its bare name.
 pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
-    each_node(s, &mut |n| write_node(n, cat));
+    each_call(s, &mut |n| write_node(n, cat));
     super::view_operators::write_operators_for_path(s, cat);
     write_extension_names(s, cat);
 }
@@ -186,7 +203,7 @@ impl Engine {
                 continue;
             };
             let mut hit = false;
-            each_node(&mut sel, &mut |n| {
+            each_call(&mut sel, &mut |n| {
                 if let Expr::FunctionCall { name, args, .. } = n
                     && is_qualified(name)
                     && self.call_resolves_to(name, args, fkey)

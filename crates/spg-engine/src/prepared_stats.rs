@@ -124,7 +124,7 @@ impl Engine {
         // 18.6), and so is a statement naming a column no source has. SPG accepted both and failed
         // at EXECUTE instead. Same entry point the wire's Parse uses, so the two cannot disagree
         // about which statements are preparable.
-        let (_, result) = self.describe_prepared_checked(&body)?;
+        let (_, result) = self.describe_prepared_typed(&body, &param_types)?;
         self.check_prepared(&body, &param_types)?;
         let result_types = crate::prepared_stats::result_types(&body, &result, &param_types);
         let prepared_at = self.clock.map(|f| f());

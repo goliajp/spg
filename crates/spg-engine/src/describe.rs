@@ -342,9 +342,7 @@ pub(crate) fn relation_columns(
         return Some(crate::each_table::columns(value));
     }
     if let Some(entries) = &t.rows_from {
-        // One column per item, named for its function — PG's shape,
-        // measured: `ROWS FROM (generate_series(1,3), generate_series(1,2))`
-        // describes two columns, both named `generate_series`.
+        // one column per item, named for its function
         let mut cols: Vec<ColumnSchema> = entries
             .iter()
             .enumerate()
@@ -371,8 +369,8 @@ pub(crate) fn relation_columns(
         if let Some(cols) = crate::table_fn_shape::call_columns(&call.0, &call.1, &[]) {
             return Some(cols);
         }
-        let overloads = catalog.functions_on_path(&call.0);
-        let declared = overloads.first().map(|f| f.returns.as_str());
+        let called = crate::table_fn_shape::called(catalog, &call.0, &call.1, &[]);
+        let declared = called.map(|f| f.returns.as_str());
         if let Some(cols) = declared.and_then(crate::select::returns_table_columns) {
             return Some(cols);
         }
@@ -679,11 +677,8 @@ fn literal_type(lit: &spg_sql::ast::Literal) -> Option<(DataType, bool)> {
     Some((ty, nullable))
 }
 
-/// v7.39 (round 609) — the TYPE alone, without building the shape's name.
-///
-/// `unify_branch_types_static` runs for every row of a COALESCE / GREATEST / LEAST and only ever
-/// reads `.ty`, but `describe_expr` clones a column's name (or writes "?column?") to hand it back:
-/// two allocations a row for `coalesce(id, 0)`, whose answer needs none.
+/// The type alone, without building the shape's name: asked for every row of
+/// a COALESCE / GREATEST / LEAST.
 pub(crate) fn describe_expr_type(e: &Expr, schema_cols: &[ColumnSchema]) -> Option<DataType> {
     match e {
         Expr::Column(c) => columns::find(schema_cols, c).map(|(ty, _)| ty),
@@ -1568,12 +1563,8 @@ fn collect_parameter_oids(stmt: &Statement, catalog: &Catalog) -> Vec<u32> {
     oids
 }
 
-/// v7.38.4 (sentori 6a) — the placeholders this statement deduces TWO
-/// different types for, with both spellings, as PG names them.
-///
-/// PG refuses `PREPARE` with "inconsistent types deduced for parameter"
-/// (`$4` in a `bigint` column and in `CASE WHEN $4 > 0`); only an undeclared parameter can be.
-///
+/// The placeholders this statement deduces two different types for, with both
+/// spellings: "inconsistent types deduced for parameter", an undeclared one's.
 /// Returns (1-based parameter number, first type, conflicting type).
 pub(crate) fn conflicting_parameter_deductions(
     stmt: &Statement,

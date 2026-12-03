@@ -91,7 +91,7 @@ pub(super) fn call_def(
         let detail = crate::procedure::called_as_function(shown, &types);
         return Err(EvalError::TypeMismatch { detail });
     }
-    if let Some(detail) = ctx.engine.and_then(|e| e.usage_denied(&def.name)) {
+    if let Some(detail) = ctx.engine.and_then(|e| e.function_schema_denied(def)) {
         return Err(EvalError::TypeMismatch { detail });
     }
     // v7.39 (read01 round 61) — EXECUTE. PG grants it to PUBLIC by
@@ -137,7 +137,7 @@ pub(super) fn call_def(
 /// The overload a call means: of those taking that many arguments, the one
 /// whose declared types the values have, or the only one (its arguments
 /// coerce to fit); else the call names no function that exists.
-pub(super) fn resolve_overload<'c>(
+pub(crate) fn resolve_overload<'c>(
     cat: &'c spg_storage::Catalog,
     name: &str,
     args: &[Value<'_>],

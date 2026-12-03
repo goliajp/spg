@@ -6,6 +6,13 @@
 //!   2. `SET application_name = 'bar'` → row.application_name flips to "bar".
 //!   3. `SHOW application_name` returns the current value, both pre-SET
 //!      (startup seed) and post-SET (updated GUC).
+#![allow(
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::uninlined_format_args
+)]
 
 use crate::common;
 use std::io::{Read, Write};

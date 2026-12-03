@@ -29,7 +29,7 @@ mod range_construct;
 mod relation_stats;
 pub(crate) mod sql_frame;
 mod type_privilege_fns;
-mod user_call;
+pub(crate) mod user_call;
 mod user_typed_call;
 pub(crate) use user_call::user_variadic;
 mod text_case;
@@ -17240,6 +17240,11 @@ pub(crate) fn call_user_function<'v>(
     args: &[Value<'v>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if let Some(engine) = ctx.engine.and_then(|e| e.body_engine(def)) {
+        let mut inner = engine.ev_ctx(&[], None);
+        inner.fn_depth = ctx.fn_depth;
+        return call_user_function(def, args, &inner);
+    }
     // a VOLATILE function sees what the statement calling it has written
     let volatile = def.volatility == spg_storage::FN_VOLATILE;
     let engine = ctx.engine.filter(|_| volatile);

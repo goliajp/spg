@@ -85,6 +85,7 @@ mod default_text;
 mod derived_names;
 mod derived_qualifiers;
 pub mod describe;
+mod describe_prepared;
 mod describe_sample;
 mod distinct;
 mod dml;
@@ -329,6 +330,7 @@ mod spg_admin;
 mod sqljson;
 pub mod sqlstate;
 pub mod stack_depth;
+mod statement_calls;
 mod statement_triggers;
 pub mod statistics;
 mod stmt_large_objects;
@@ -375,16 +377,13 @@ pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 /// `server_version_num` for [`PG_SERVER_VERSION`], in step: `18.6` is `180006`.
 pub const PG_SERVER_VERSION_NUM: &str = "180006";
 
-/// What `version()` answers. PostgreSQL adds the platform and the compiler;
-/// SPG is not built the way that string describes, so it stops after the version.
+/// What `version()` answers, without PostgreSQL's platform and compiler.
 pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 
-/// The MySQL version the handshake, `@@version` and `version()` give, the one
-/// the differential oracle is pinned to; a client splitting on `-` reads `9.7.2`.
+/// The MySQL version the handshake, `@@version` and `version()` give.
 pub const MYSQL_SERVER_VERSION: &str = "9.7.2-spg";
 
-/// `@@authentication_policy` as a stock `mysql:9.7.2` answers it: empty
-/// factors mean `caching_sha2_password`, the plugin SPG verifies.
+/// `@@authentication_policy` as a stock `mysql:9.7.2` answers it.
 pub const MYSQL_AUTHENTICATION_POLICY: &str = "*,,";
 
 /// Where MySQL 9.7.2 says its charsets live; SPG's are compiled in.

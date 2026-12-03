@@ -85,8 +85,9 @@ pub(crate) fn each_call_mut(
     for (_, p) in &mut stmt.unions {
         each_call_mut(p, f)?;
     }
-    let items = stmt.from.iter_mut().flat_map(|from| {
-        core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table))
+    let from = stmt.from.iter_mut();
+    let items = from.flat_map(|f| {
+        core::iter::once(&mut f.primary).chain(f.joins.iter_mut().map(|j| &mut j.table))
     });
     for t in items {
         if let Some(call) = t.table_fn_call.as_deref_mut() {

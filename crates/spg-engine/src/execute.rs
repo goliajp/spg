@@ -620,47 +620,6 @@ impl Engine {
         &mut self.sess_mut().plan_cache
     }
 
-    /// Describe a prepared `Statement` without executing it: `(parameter_oids,
-    /// output_columns)`, where no columns means no row shape (`NoData`).
-    ///
-    /// A statement PostgreSQL refuses at Parse (an unknown relation or column) is refused here too,
-    /// by the same checks the read path runs before executing, so Describe and Execute cannot
-    /// disagree; otherwise a driver or schema browser is handed an invented column.
-    ///
-    /// # Errors
-    /// Whatever the validation says: an unknown relation, an unknown
-    /// column, a function called with the wrong arity.
-    pub fn describe_prepared_checked(
-        &self,
-        stmt: &Statement,
-    ) -> Result<(Vec<u32>, Vec<ColumnSchema>), EngineError> {
-        if let Statement::Select(s) = stmt {
-            // The catalog `describe_prepared` will answer against, chosen the same way, so the
-            // check and the shape are taken from one view of the world. A system view the engine
-            // cannot materialise fails here with the message the read path gives it.
-            let staged = if crate::system_catalog::select_references_meta_view(s) {
-                Some(self.meta_view_catalog(s)?)
-            } else {
-                None
-            };
-            let cat = staged.as_ref().unwrap_or_else(|| self.active_catalog());
-            self.validate_from_relations(s, cat)?;
-            self.validate_clause_columns_in(s, cat)?;
-            self.validate_function_names(s)?;
-            self.validate_literal_coercions(s)?;
-            self.validate_function_arity(s)?;
-            self.validate_cast_targets(s)?;
-            self.validate_predicate_is_boolean(s)?;
-            let mysql = self.sess().speaks_mysql;
-            crate::operand_types::check(s, &crate::select::from_columns(cat, s), cat, mysql)?;
-            self.validate_subquery_qualified_columns(s)?;
-            self.validate_builtin_sums(s)?;
-        } else {
-            self.validate_dml(stmt, self.active_catalog())?;
-        }
-        Ok(self.describe_prepared(stmt))
-    }
-
     /// 9.2.0 — `f` seeing what `tx_id`'s statements see, for a host asking
     /// between statements (Parse, Describe, a result's types): what the
     /// connection's open transaction made is there, as PostgreSQL's parse analysis sees it.

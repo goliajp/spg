@@ -27,7 +27,7 @@ pub(crate) fn eval(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    if super::info_schema_helpers::reached(ctx.catalog, name).is_some() {
+    if super::info_schema_helpers::reached(ctx.catalog, name, args, ctx.columns).is_some() {
         return super::info_schema_helpers::eval(name, args, row, ctx);
     }
     if let Some(what) = crate::eval::collation_use::needed_by(name) {

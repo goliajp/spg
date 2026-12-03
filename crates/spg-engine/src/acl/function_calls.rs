@@ -18,10 +18,8 @@ impl Engine {
             return Ok(());
         }
         let mut denied: Option<String> = None;
-        crate::describe::walk_select(s, &mut |e| {
-            if denied.is_none()
-                && let Expr::FunctionCall { name, args, .. } = e
-            {
+        crate::statement_calls::each(s, &mut |name, args| {
+            if denied.is_none() {
                 denied = self.call_denied(name, args.len());
             }
         });
@@ -32,8 +30,6 @@ impl Engine {
         })
     }
 
-    /// The refusal for a call that names exactly one user function the
-    /// role may not use.
     /// The functions an INSERT's VALUES calls, as a SELECT of them.
     pub(crate) fn acl_require_value_calls(&self, rows: &[Vec<Expr>]) -> Result<(), EngineError> {
         let mut sub = SelectStatement::default();
@@ -45,6 +41,8 @@ impl Engine {
         self.acl_require_calls(&sub)
     }
 
+    /// The refusal for a call that names exactly one user function the
+    /// role may not use.
     fn call_denied(&self, name: &str, arity: usize) -> Option<String> {
         let cat = self.active_catalog();
         let all = cat.functions_on_path(&name.to_ascii_lowercase());
@@ -58,7 +56,24 @@ impl Engine {
         let [def] = candidates.as_slice() else {
             return None;
         };
-        if let Some(refusal) = self.usage_denied(&def.name) {
+        self.function_denied(def)
+    }
+
+    /// The refusal for a call of `def`'s schema. A view's body names the
+    /// function itself, its schema having been used when the view was made.
+    pub(crate) fn function_schema_denied(&self, def: &spg_storage::FunctionDef) -> Option<String> {
+        if self.view_body_owner().is_some() {
+            return None;
+        }
+        self.usage_denied(&def.name)
+    }
+
+    /// The refusal for a call of `def`: its schema, then itself.
+    pub(crate) fn function_denied(&self, def: &spg_storage::FunctionDef) -> Option<String> {
+        if self.is_superuser() {
+            return None;
+        }
+        if let Some(refusal) = self.function_schema_denied(def) {
             return Some(refusal);
         }
         let roles = self.effective_users().effective_roles(self.current_role());

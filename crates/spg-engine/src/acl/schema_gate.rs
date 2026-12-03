@@ -36,6 +36,7 @@ impl Engine {
             Statement::CreateTable(s) => s.temporary,
             Statement::CreateSequence(s) => s.temporary,
             Statement::CreateView(s) => s.temporary,
+            Statement::CreateMaterializedView(s) => s.temporary,
             _ => false,
         };
         if temporary {

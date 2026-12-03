@@ -4,9 +4,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::Expr;
+use spg_sql::ast::{Expr, SelectStatement};
+use spg_sql::namespace::bare_of;
 use spg_storage::ColumnSchema;
 
+use crate::conversions::pg_type_name_for_error;
+use crate::eval::functions::info_schema_helpers::is_helper;
 use crate::eval::{EvalError, NO_FUNCTION_HINT};
 use crate::select::static_arg_type;
 use crate::{Engine, EngineError};
@@ -22,7 +25,51 @@ pub(crate) fn row_of(a: &Expr, rows: &[(String, String)]) -> Option<String> {
         .then(|| rows.iter().find(named).map(|(_, t)| t.clone()))?
 }
 
+/// The arguments' types as PostgreSQL's message names them, when every one
+/// is known.
+pub(crate) fn call_types(
+    args: &[Expr],
+    cols: &[ColumnSchema],
+    rows: &[(String, String)],
+) -> Option<Vec<String>> {
+    args.iter()
+        .map(|a| {
+            // a parameter has no type until the function chosen gives it one
+            matches!(a, Expr::Placeholder(_))
+                .then(|| String::from("unknown"))
+                .or_else(|| static_arg_type(a, cols))
+                .or_else(|| crate::row_args::row_of(a, rows))
+                .or_else(|| {
+                    crate::describe::describe_expr_type(a, cols).map(pg_type_name_for_error)
+                })
+        })
+        .collect()
+}
+
 impl Engine {
+    /// The refusal of a call `stmt` makes in FROM, whose arguments are typed
+    /// by the items beside it.
+    pub(crate) fn unresolved_from_call(&self, stmt: &SelectStatement) -> Option<EngineError> {
+        let from = stmt.from.as_ref()?;
+        let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+        let calls = items.filter_map(|t| t.table_fn_call.as_deref());
+        let mut cols = None;
+        calls
+            .filter(|(name, _)| {
+                is_helper(bare_of(name)) || crate::table_fn_shape::columns(name).is_none()
+            })
+            .find_map(|(name, args)| {
+                let cols = cols.get_or_insert_with(|| {
+                    crate::describe::columns::named(self.active_catalog(), stmt)
+                });
+                let refused = self.unresolved_call(name, args, cols)?;
+                // a built-in of the name answers, or refuses, for itself
+                let listed =
+                    || crate::system_catalog::builtin_routines().any(|p| p.1 == name.as_str());
+                (is_helper(bare_of(name)) || !listed()).then_some(refused)
+            })
+    }
+
     /// The error for a call whose name resolves to nothing, or `None`; see
     /// [`Engine::unresolved_call_in`].
     pub(crate) fn unresolved_call(

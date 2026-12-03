@@ -7,6 +7,29 @@ use crate::ast::TableRef;
 use crate::lexer::Token;
 
 impl Parser {
+    /// `pg_catalog.` before a call in FROM, quoted or not, is stepped over, so
+    /// every table function is told by its bare name. It stays before a quoted
+    /// name with a capital in it, which names no built-in, and a user schema
+    /// always does.
+    pub(super) fn skip_catalog_of_call(&mut self) {
+        let at = |i: usize| self.tokens.get(self.pos + i);
+        let catalog = match at(0) {
+            Some(Token::Ident(s)) => s.eq_ignore_ascii_case("pg_catalog"),
+            Some(Token::QuotedIdent(s)) => s == "pg_catalog",
+            _ => false,
+        };
+        let builtin = match at(2) {
+            Some(Token::Ident(_)) => true,
+            Some(Token::QuotedIdent(f)) => !f.contains(|c: char| c.is_ascii_uppercase()),
+            _ => false,
+        };
+        let called = matches!((at(1), at(3)), (Some(Token::Dot), Some(Token::LParen)));
+        if catalog && builtin && called {
+            self.advance();
+            self.advance();
+        }
+    }
+
     pub(super) fn parse_table_ref(&mut self) -> Result<TableRef, ParseError> {
         let at = |i: usize| self.tokens.get(self.pos + i);
         let word = |t: Option<&Token>| match t {

@@ -3641,8 +3641,7 @@ fn handle_parse(
     // Parse there, not at Execute.
     let (inferred_oids, columns) = eng
         .seeing_tx(tx_id, |e| {
-            e.describe_prepared_checked(&ast)
-                .and_then(|r| e.check_declared_params(&ast, &param_type_oids).map(|()| r))
+            e.describe_prepared_declared(&ast, &param_type_oids)
         })
         .map_err(|e| {
             let e = eng.as_written(e, &sql);

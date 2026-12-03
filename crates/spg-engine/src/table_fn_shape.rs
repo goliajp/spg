@@ -9,6 +9,8 @@ use spg_sql::ast::{Expr, SelectItem, TableRef};
 
 use spg_storage::{ColumnSchema, DataType};
 
+use crate::default_text::{user_call_args, user_resolve::Reached};
+
 fn col(name: &str, ty: DataType, nullable: bool) -> ColumnSchema {
     ColumnSchema::new(name, ty, nullable)
 }
@@ -132,12 +134,21 @@ pub(crate) fn call_columns(
     Some(expandarray_columns(element))
 }
 
-/// `_pg_expandarray`'s rows over an array's elements: each element and its
-/// position counted from 1.
+/// `_pg_expandarray`'s rows over the array in `given`, its arguments'
+/// values: each element and its position counted from 1.
 pub(crate) fn expandarray(
+    written: &str,
     args: &[Expr],
-    elems: Vec<spg_storage::Value<'static>>,
-) -> (Vec<spg_storage::Row<'static>>, Vec<ColumnSchema>) {
+    given: &[spg_storage::Value<'static>],
+) -> Result<(Vec<spg_storage::Row<'static>>, Vec<ColumnSchema>), crate::EngineError> {
+    let elems = match given {
+        [one] if args.len() == 1 => crate::select::array_value_to_elements(one).ok(),
+        _ => None,
+    };
+    let Some(elems) = elems else {
+        let missing = crate::eval::functions::info_schema_helpers::missing(written, given);
+        return Err(crate::EngineError::Eval(missing));
+    };
     let element = expanded_element(args, &[])
         .or_else(|| elems.iter().find_map(spg_storage::Value::data_type))
         .unwrap_or(DataType::Text);
@@ -146,7 +157,7 @@ pub(crate) fn expandarray(
         .zip(1..)
         .map(|(x, n)| spg_storage::Row::new(alloc::vec![x, spg_storage::Value::Int(n)]))
         .collect();
-    (rows, expandarray_columns(element))
+    Ok((rows, expandarray_columns(element)))
 }
 
 /// Whether `name` (lowercase) returns one record, NULL for a NULL argument.
@@ -196,8 +207,7 @@ pub(crate) fn record_columns(
         };
         return composite_columns(ty, cat);
     }
-    let overloads = cat.functions_on_path(name);
-    let returns = overloads.first()?.returns.trim();
+    let returns = called(cat, name, args, scope)?.returns.trim();
     if let Some(cols) = crate::select::returns_table_columns(returns) {
         return Some(cols);
     }
@@ -206,6 +216,23 @@ pub(crate) fn record_columns(
         _ => returns,
     };
     composite_columns(ty, cat)
+}
+
+/// The user function a call of `name` reaches by the types of its arguments,
+/// read against `scope`; the first of the name where they do not tell.
+pub(crate) fn called<'c>(
+    cat: &'c spg_storage::Catalog,
+    name: &str,
+    args: &[spg_sql::ast::Expr],
+    scope: &[ColumnSchema],
+) -> Option<&'c spg_storage::FunctionDef> {
+    let all = cat.functions_on_path(name);
+    if all.len() > 1
+        && let Some((_, Ok(Reached::User(def, _)))) = user_call_args::reach(cat, name, args, scope)
+    {
+        return Some(def);
+    }
+    all.first().copied()
 }
 
 /// The fields of the composite type or table `ty` names.

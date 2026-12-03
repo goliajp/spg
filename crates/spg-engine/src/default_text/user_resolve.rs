@@ -1,8 +1,9 @@
 //! Which function a call of a name some user function has reaches, chosen
 //! the way PostgreSQL 18.6 resolves a function call: every candidate the
 //! name reaches on the search path (the user functions, their defaults and
-//! VARIADIC spread to the call's argument count, and the built-ins of the
-//! name), an exact match first, else those the arguments reach by
+//! VARIADIC spread to the call's argument count, the built-ins of the name,
+//! and `information_schema`'s helper where the path lists that schema), an
+//! exact match first, else those the arguments reach by
 //! implicit conversion, narrowed as [`super::resolve`] narrows them.
 
 use alloc::string::String;
@@ -12,16 +13,26 @@ use spg_storage::{Catalog, FunctionDef, OidClass};
 
 use super::resolve::{bindings_agree, narrow, reaches};
 use super::{Arg, Unresolved};
+use crate::eval::functions::info_schema_helpers;
 
 /// The function a call reaches.
 pub(crate) enum Reached<'c> {
     /// a user function, and the parameter type each argument converts to
     User(&'c FunctionDef, Vec<i64>),
     Builtin,
+    /// the `information_schema` helper of the name
+    Helper,
+}
+
+#[derive(Clone, Copy)]
+enum Which<'c> {
+    User(&'c FunctionDef),
+    Builtin,
+    Helper,
 }
 
 struct Candidate<'c> {
-    def: Option<&'c FunctionDef>,
+    which: Which<'c>,
     params: Vec<u32>,
     /// the parameters a domain is reached through: its base type
     reach: Vec<u32>,
@@ -93,7 +104,7 @@ fn user_candidate(
     types.truncate(given);
     let (params, reach) = types.into_iter().unzip();
     Some(Candidate {
-        def: Some(f),
+        which: Which::User(f),
         params,
         reach,
         at,
@@ -102,13 +113,29 @@ fn user_candidate(
     })
 }
 
+/// A candidate of SPG's own, taking exactly `params`.
+fn own<'c>(which: Which<'c>, params: &[u32], at: (u8, usize)) -> Candidate<'c> {
+    Candidate {
+        which,
+        params: params.to_vec(),
+        reach: params.to_vec(),
+        at,
+        spread: false,
+        twin: false,
+    }
+}
+
 /// Every candidate a call of `name` with `given` arguments has: a later one
 /// taking the same types as an earlier one is hidden by it, and two of the
 /// same schema leave the call ambiguous, but for a VARIADIC one, which the
 /// other hides. `None` when no user function has the name, or one of its
 /// types is not one this names.
 fn candidates<'c>(cat: &'c Catalog, name: &str, given: usize) -> Option<Vec<Candidate<'c>>> {
-    let users = cat.functions_on_path(name);
+    let helper = info_schema_helpers::param_oids(name);
+    let users = match helper {
+        Some(_) => info_schema_helpers::rivals(cat, name),
+        None => cat.functions_on_path(name),
+    };
     if users.is_empty() {
         return None;
     }
@@ -118,32 +145,30 @@ fn candidates<'c>(cat: &'c Catalog, name: &str, given: usize) -> Option<Vec<Cand
         .iter()
         .position(|s| s.eq_ignore_ascii_case("pg_catalog"));
     let ahead_of_catalog = &path[..catalog_at.unwrap_or(0)];
-    let mut schemas: Vec<&str> = Vec::new();
+    let place = |schema: &str| {
+        let named = |s: &String| s.eq_ignore_ascii_case(schema);
+        let ahead = ahead_of_catalog.iter().any(named);
+        (
+            if ahead { 0 } else { 2 },
+            path.iter().position(named).unwrap_or(0),
+        )
+    };
     let mut found = Vec::new();
     for f in users {
-        let schema = f.schema();
-        if !schemas.contains(&schema) {
-            schemas.push(schema);
-        }
-        let ahead = ahead_of_catalog
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(schema));
-        let at = (if ahead { 0 } else { 2 }, schemas.len());
+        let at = place(f.schema());
         found.extend(user_candidate(f, param_types(cat, f)?, given, at));
     }
-    if !spg_sql::namespace::is_qualified(name) {
+    if let Some(ps) = helper {
+        // pg_proc lists it, but it is in information_schema
+        if ps.len() == given && cat.schema_on_path("information_schema") {
+            found.push(own(Which::Helper, &ps, place("information_schema")));
+        }
+    } else if !spg_sql::namespace::is_qualified(name) {
         let builtins = super::calls::procs_named(name)
             .filter(|p| !cat.builtin_hidden(OidClass::Function, u32::try_from(p.0).unwrap_or(0)))
             .filter(|p| usize::try_from(p.3).is_ok_and(|n| n == given))
             .filter_map(|p| crate::system_catalog::proc_argtypes::proc_argtypes(p.0));
-        found.extend(builtins.map(|ps| Candidate {
-            def: None,
-            params: ps.to_vec(),
-            reach: ps.to_vec(),
-            at: (1, 0),
-            spread: false,
-            twin: false,
-        }));
+        found.extend(builtins.map(|ps| own(Which::Builtin, ps, (1, 0))));
     }
     found.sort_by_key(|c| c.at);
     let mut kept: Vec<Candidate<'c>> = Vec::with_capacity(found.len());
@@ -183,13 +208,14 @@ pub(crate) fn reach_call<'c>(
     args: &[Arg],
 ) -> Option<Result<Reached<'c>, Unresolved>> {
     let cands = candidates(cat, name, args.len())?;
-    let picked = |c: &Candidate<'c>| match (c.twin, c.def) {
+    let picked = |c: &Candidate<'c>| match (c.twin, c.which) {
         (true, _) => Err(Unresolved::Ambiguous),
-        (false, Some(f)) => Ok(Reached::User(
+        (false, Which::User(f)) => Ok(Reached::User(
             f,
             c.params.iter().map(|p| i64::from(*p)).collect(),
         )),
-        (false, None) => Ok(Reached::Builtin),
+        (false, Which::Builtin) => Ok(Reached::Builtin),
+        (false, Which::Helper) => Ok(Reached::Helper),
     };
     let exact = |c: &&Candidate<'_>| {
         (args.iter().zip(&c.params)).all(|(a, p)| *a == Arg::Known(i64::from(*p)))

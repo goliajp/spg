@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Statement};
+use spg_sql::ast::Statement;
 use spg_sql::namespace::display_key;
 
 use crate::{Engine, EngineError};
@@ -89,16 +89,13 @@ impl Engine {
                 continue;
             };
             let mut hit = false;
-            crate::describe::walk_select(&sel, &mut |e| {
-                if let Expr::FunctionCall { name, args, .. } = e {
-                    hit |= cat
-                        .aggregates_on_path(&name.to_ascii_lowercase())
-                        .into_iter()
-                        .find(|a| {
-                            spg_storage::signature::identity_types(&a.args_repr).len() == args.len()
-                        })
-                        .is_some_and(|a| a.key() == key);
-                }
+            crate::statement_calls::each(&sel, &mut |name, args| {
+                let arity = |a: &&spg_storage::AggregateDef| {
+                    spg_storage::signature::identity_types(&a.args_repr).len() == args.len()
+                };
+                let aggregates = cat.aggregates_on_path(&name.to_ascii_lowercase());
+                let reached = aggregates.into_iter().find(arity);
+                hit |= reached.is_some_and(|a| a.key() == key);
             });
             if hit {
                 out.push((kind, view.clone()));
