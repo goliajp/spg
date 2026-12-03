@@ -80,9 +80,7 @@ impl Engine {
 /// function, a cast by what it casts or else by its type.
 fn expr_label(e: &Expr, cols: &[ColumnSchema]) -> Option<String> {
     match e {
-        Expr::FunctionCall { name, .. } => {
-            Some(spg_sql::namespace::bare_of(name).to_ascii_lowercase())
-        }
+        Expr::FunctionCall { name, .. } => Some(spg_sql::ast::canonical_function_name(name)),
         Expr::Extract { .. } => Some(String::from("extract")),
         Expr::Cast { expr, .. } if let Some(inner) = expr_label(expr, cols) => Some(inner),
         _ => crate::describe::describe_expr(e, cols)

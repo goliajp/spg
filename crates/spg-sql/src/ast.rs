@@ -11,6 +11,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod alter_object;
+mod call_names;
+pub use call_names::canonical_function_name;
 mod cast;
 mod column_type_name;
 mod comment;
@@ -8774,19 +8776,6 @@ pub fn figure_column_name(expr: &Expr) -> Option<String> {
     name
 }
 
-/// The name a function call reports as its column: `count(*)`, held as
-/// `count_star` so the star arity survives the AST, reports `count`, and a
-/// call written with its schema reports the bare name. The projection and
-/// Describe both ask here, so a column has one name.
-#[must_use]
-pub fn canonical_function_name(name: &str) -> String {
-    match name {
-        "count_star" => "count".to_string(),
-        "__substring_similar" => "substring".to_string(),
-        other => crate::namespace::bare_of(other).to_ascii_lowercase(),
-    }
-}
-
 /// A cast target's `pg_type.typname`, for the name a cast reports when its
 /// operand has none of its own. Neither a length, a precision or an interval's
 /// fields, nor the array a type makes, nor its schema, is part of it.
@@ -8830,6 +8819,7 @@ fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
             syntax: CallSyntax::Operator,
             ..
         } => (None, NameStrength::None),
+        Expr::FunctionCall { name, .. } if call_names::is_test(name) => (None, NameStrength::None),
         Expr::FunctionCall { name, .. } | Expr::WindowFunction { name, .. } => {
             strong(canonical_function_name(name))
         }
