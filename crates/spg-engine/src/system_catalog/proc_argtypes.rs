@@ -1048,4 +1048,5 @@ pub(crate) fn proc_argtypes(oid: i64) -> Option<&'static [u32]> {
         .or_else(|| super::type_procs::argtypes(oid).or(super::selectivity_procs::argtypes(oid)))
         .or_else(|| super::agg_support_procs::argtypes(oid).or(super::lo_procs::argtypes(oid)))
         .or_else(|| super::implemented_procs::argtypes(oid).or(super::type_io_rows::argtypes(oid)))
+        .or_else(|| super::variadic_procs::argtypes(oid))
 }

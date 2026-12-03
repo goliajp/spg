@@ -80,8 +80,8 @@ fn round638_pg_proc_lists_what_the_engine_has() {
     // views (pg_cursor, pg_prepared_statement, pg_get_wait_events, …); then 2608, ts_stat's two;
     // then 2611, pg_get_replication_slots and the two halves of pg_timezone_abbrevs; then
     // 2616, pg_prepared_xact, pg_get_aios, pg_get_catalog_foreign_keys and two that refuse; then
-    // 2622, the I/O functions of domains and enums.
-    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["2622"]);
+    // 2622, the I/O functions of domains and enums; then 2640, the VARIADIC built-ins left out.
+    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["2640"]);
     assert_eq!(
         vals(&mut e, "SELECT count(DISTINCT proname) FROM pg_proc"),
         // 9.0.0 — 574 to 807: the 233 I/O and access-method-handler
@@ -100,8 +100,9 @@ fn round638_pg_proc_lists_what_the_engine_has() {
         // the functions behind operators; then 2122, lo_import and lo_export; then 2125, the
         // functions behind pg_lsn ± numeric; then 2132, the seven functions behind system views;
         // then 2133, ts_stat; then 2136, pg_get_replication_slots and pg_timezone_abbrevs' two;
-        // then 2141, five more set-returning built-ins; then 2147, domains' and enums' I/O.
-        vec!["2147"]
+        // then 2141, five more set-returning built-ins; then 2147, domains' and enums' I/O;
+        // then 2155, the new names among the VARIADIC built-ins.
+        vec!["2155"]
     );
     // Signatures byte for byte with PG18's for the same names.
     assert_eq!(
@@ -134,7 +135,7 @@ fn round638_no_row_is_orphaned_by_the_join() {
             &mut e,
             "SELECT count(*) FROM pg_proc p JOIN pg_type t ON t.oid = p.prorettype"
         ),
-        vec!["2622"],
+        vec!["2640"],
         "as many as pg_proc has — nothing points at a type pg_type omits"
     );
 }

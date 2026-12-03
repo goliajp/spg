@@ -163,14 +163,19 @@ pub(super) fn call(
         return Ok(None);
     };
     let mut vals = Vec::with_capacity(args.len());
+    let gathered = matches!(args.last(), Some(Expr::Variadic(_)));
     for a in args {
+        let a = match a {
+            Expr::Variadic(inner) => &**inner,
+            other => other,
+        };
         vals.push(crate::eval::eval_expr(a, row, ctx)?);
     }
     let constant = args
         .iter()
         .all(crate::eval::functions::sql_frame::is_constant_arg);
     let result = super::sql_frame::with_constant_args(constant, || {
-        user_call::call_def(def, name, &vals, ctx, false)
+        user_call::call_def(def, name, &vals, ctx, gathered)
     })
     .map(Some);
     // a procedure's refusal names an untyped literal as PG does
@@ -199,6 +204,14 @@ pub(super) fn as_declared(
         .zip(&declared)
         .map(|(v, d)| as_declared_one(v, d, cat))
         .collect()
+}
+
+/// Whether an integer is handed to a parameter of a wider number, whose type
+/// the body's own calls resolve by.
+fn widens(v: &Value<'_>, ty: spg_storage::DataType) -> bool {
+    use crate::describe::numeric_rank;
+    matches!(v, Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_))
+        && (v.data_type().and_then(numeric_rank)).is_some_and(|r| numeric_rank(ty) > Some(r))
 }
 
 pub(super) fn as_declared_one(
@@ -235,7 +248,7 @@ pub(super) fn as_declared_one(
         return Ok(v);
     }
     match crate::conversions::type_name_to_data_type(declared) {
-        Some(ty) if matches!(v, Value::Text(_)) => {
+        Some(ty) if matches!(v, Value::Text(_)) || widens(&v, ty) => {
             crate::conversions::coerce_value(v, ty, "", 0).map_err(mismatch)
         }
         _ => Ok(v),

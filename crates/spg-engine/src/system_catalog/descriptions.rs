@@ -32,6 +32,7 @@ pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
     }
     let implemented = super::implemented_procs::DESCRIPTIONS
         .iter()
+        .chain(super::variadic_procs::DESCRIPTIONS)
         .map(|(o, d)| (1255, *o, *d));
     let builtin = builtin_descriptions::BUILTIN_DESCRIPTIONS
         .iter()
@@ -85,6 +86,7 @@ pub(crate) fn has_builtin_description(class: u32, oid: u32) -> bool {
         class == 1255
             && super::implemented_procs::DESCRIPTIONS
                 .iter()
+                .chain(super::variadic_procs::DESCRIPTIONS)
                 .any(|(o, _)| *o == oid)
     };
     builtin_descriptions::BUILTIN_DESCRIPTIONS

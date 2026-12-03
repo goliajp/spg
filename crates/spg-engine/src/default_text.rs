@@ -10,6 +10,7 @@ use alloc::string::String;
 use spg_sql::ast::{BinOp, CastTarget, Expr, Literal, UnOp};
 use spg_storage::{DataType, Value};
 
+pub(crate) mod builtin_procs;
 mod call_casts;
 mod calls;
 pub(crate) mod domain_casts;

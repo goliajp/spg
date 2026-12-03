@@ -96,7 +96,9 @@ fn range(
         if if reverse { i < hi } else { i > hi } {
             break;
         }
-        locals.insert(var.into(), Value::BigInt(i));
+        // the variable is an integer, whose type a call in the body goes by
+        let at = i32::try_from(i).map_or(Value::BigInt(i), Value::Int);
+        locals.insert(var.into(), at);
         match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
             BodyOutcome::FellThrough => {}
             BodyOutcome::Continue(t) if jump_is_mine(label, t.as_deref()) => {}

@@ -98,7 +98,8 @@ fn with_typed_arguments(stmt: &Statement, types: &[String]) -> Option<Statement>
         return None;
     }
     let mut stmt = stmt.clone();
-    let mut each = |e: &mut Expr| in_expr(e, types);
+    let declared = |a: &mut Expr| declare(a, types);
+    let mut each = |e: &mut Expr| in_expr(e, &declared);
     let walked = match &mut stmt {
         Statement::Select(s) => walk_select_exprs_mut(s, &mut each).and_then(|()| {
             crate::from_call_args::each_call_mut(s, &mut |call| {
@@ -114,15 +115,55 @@ fn with_typed_arguments(stmt: &Statement, types: &[String]) -> Option<Statement>
     walked.ok().map(|()| stmt)
 }
 
-fn in_expr(e: &mut Expr, types: &[String]) -> Result<(), EngineError> {
+/// `stmt` with each declared parameter a call is given and EXECUTE binds to
+/// NULL cast to its type, which a NULL value cannot carry: which function
+/// the call reaches depends on it (`num_nulls($1, $1)` with `$1` an
+/// integer reaches a user's `num_nulls(int, int)`), as on PostgreSQL 18.6.
+pub(crate) fn type_null_arguments(
+    stmt: &mut Statement,
+    types: &[String],
+    values: &[spg_storage::Value<'_>],
+) {
+    let typed = |a: &mut Expr| {
+        if let Expr::Placeholder(n) = *a
+            && let i = usize::from(n).wrapping_sub(1)
+            && matches!(values.get(i), Some(spg_storage::Value::Null))
+            && let Some(t) = types
+                .get(i)
+                .filter(|t| !matches!(t.as_str(), "" | "unknown"))
+            && let Ok(Expr::Cast { target, .. }) =
+                spg_sql::parser::parse_expression(&alloc::format!("NULL::{t}"))
+        {
+            *a = Expr::Cast {
+                expr: Box::new(Expr::Placeholder(n)),
+                target,
+            };
+        }
+    };
+    let mut each = |e: &mut Expr| in_expr(e, &typed);
+    let _ = match stmt {
+        Statement::Select(s) => walk_select_exprs_mut(s, &mut each).and_then(|()| {
+            crate::from_call_args::each_call_mut(s, &mut |call| {
+                call.1.iter_mut().for_each(&typed);
+                Ok(())
+            })
+        }),
+        Statement::Insert(i) => walk_insert_exprs_mut(i, &mut each),
+        Statement::Update(u) => walk_update_exprs_mut(u, &mut each),
+        Statement::Delete(d) => walk_delete_exprs_mut(d, &mut each),
+        _ => Ok(()),
+    };
+}
+
+fn in_expr(e: &mut Expr, arg: &dyn Fn(&mut Expr)) -> Result<(), EngineError> {
     e.for_each_node_mut(
         &mut |n| {
             if let Expr::FunctionCall { args, .. } = n {
-                args.iter_mut().for_each(|a| declare(a, types));
+                args.iter_mut().for_each(arg);
             }
             Ok(())
         },
-        &mut |sub: &mut SelectStatement| walk_select_exprs_mut(sub, &mut |e| in_expr(e, types)),
+        &mut |sub: &mut SelectStatement| walk_select_exprs_mut(sub, &mut |e| in_expr(e, arg)),
     )
 }
 

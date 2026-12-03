@@ -196,6 +196,7 @@ impl Engine {
                 None => v,
             });
         }
+        crate::describe_prepared::type_null_arguments(&mut body, &declared, &params);
         // in the transaction the EXECUTE runs in
         let tx = self.current_tx.unwrap_or(crate::IMPLICIT_TX);
         self.execute_prepared_in_with_cancel(body, &params, tx, cancel)

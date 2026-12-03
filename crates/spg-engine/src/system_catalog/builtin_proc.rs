@@ -123,7 +123,8 @@ pub(crate) fn row(
     let known = implemented_procs::attrs(oid);
     let meta = proc_argmeta::of(oid);
     let [all_types, modes, names, defaults] = proc_args::builtin_meta(meta);
-    let pg = proc_attrs::of(oid).or(known.map(|k| (k.0, k.1)));
+    let pg =
+        (proc_attrs::of(oid).or(known.map(|k| (k.0, k.1)))).or_else(|| variadic_procs::attrs(oid));
     let extra = proc_extra::of(oid);
     // proargtypes — PG 18.6's own list for a built-in; SPG's own
     // functions (pg_spg) have none measured and keep N zeros.

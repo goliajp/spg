@@ -191,6 +191,27 @@ pub(crate) fn literal(
     })
 }
 
+/// A call's argument that is a variable holding NULL, as a NULL of the
+/// type it was declared with: which function the call reaches depends on
+/// it (`num_nulls(i, i)` with an integer `i` reaches a user's
+/// `num_nulls(int, int)`, a bare NULL neither), as on PostgreSQL 18.6.
+/// `None` for any other argument, or a type whose name does not read back.
+pub(crate) fn null_argument(
+    locals: &BTreeMap<String, Value<'_>>,
+    arg: &spg_sql::ast::Expr,
+) -> Option<spg_sql::ast::Expr> {
+    let spg_sql::ast::Expr::Column(c) = arg else {
+        return None;
+    };
+    if c.qualifier.is_some() || !matches!(locals.get(&c.name), Some(Value::Null)) {
+        return None;
+    }
+    let dt = crate::conversions::type_name_to_data_type(declared(locals, &c.name)?)?;
+    crate::substitute::value_to_literal_expr_typed(Value::Null, Some(dt))
+        .ok()
+        .filter(|e| matches!(e, spg_sql::ast::Expr::Cast { .. }))
+}
+
 /// A RAISE argument that is a timestamptz variable, as text: it prints in
 /// the session's zone, which its value alone cannot say.
 pub(crate) fn shown_as_text(

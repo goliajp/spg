@@ -87,6 +87,7 @@ pub(crate) mod selectivity_procs;
 pub(crate) mod srf_procs;
 pub(crate) mod triggerdef;
 pub(crate) mod unique_triggers;
+mod variadic_procs;
 use triggerdef::transition_name;
 mod system_column_meta;
 mod system_index_rows;
@@ -7342,8 +7343,7 @@ pub(crate) fn mysql_index_name(idx: &CatalogIndex) -> alloc::string::String {
     }
 }
 
-/// Whether MySQL calls `idx` the primary key: one over prefixes is a
-/// unique index of that name.
+/// Whether MySQL calls `idx` the primary key: one over prefixes is a unique index of that name.
 pub(crate) fn mysql_is_primary(idx: &CatalogIndex) -> bool {
     idx.is_primary || spg_sql::namespace::bare_of(&idx.name) == "PRIMARY"
 }

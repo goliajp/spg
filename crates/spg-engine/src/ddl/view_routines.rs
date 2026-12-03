@@ -56,9 +56,10 @@ fn arity(f: &FunctionDef) -> usize {
 
 /// The user function a bare call reaches: the one of its arity on the path,
 /// or among several the one declared with the arguments' own types. A name
-/// a built-in function also has is left to the call.
+/// a built-in function also has is settled by the arguments' types alone,
+/// in `convert_select`.
 fn user_call<'c>(cat: &'c Catalog, name: &str, args: &[Expr]) -> Option<&'c FunctionDef> {
-    if crate::system_catalog::has_builtin_named(name) {
+    if crate::default_text::builtin_procs::is_name(name) {
         return None;
     }
     let all = cat.functions_on_path(name);
@@ -131,6 +132,7 @@ pub(super) fn bind_node(n: &mut Expr, cat: &Catalog) {
 /// path finds the same function or type by its bare name.
 pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
     each_call(s, &mut |n| write_node(n, cat));
+    crate::default_text::user_call_args::write_calls(s, cat);
     super::view_operators::write_operators_for_path(s, cat);
     write_extension_names(s, cat);
 }
@@ -164,7 +166,7 @@ pub(super) fn write_node(n: &mut Expr, cat: &Catalog) {
                 .or_else(|| {
                     (cat.functions_on_path(bare).into_iter()).find(|f| arity(f) == args.len())
                 });
-            if !crate::system_catalog::has_builtin_named(bare)
+            if !crate::default_text::builtin_procs::is_name(bare)
                 && reached.is_some_and(|f| f.schema() == schema)
             {
                 *name = String::from(bare);

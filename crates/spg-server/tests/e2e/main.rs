@@ -1115,6 +1115,7 @@ mod e2e_values_function_calls_920;
 mod e2e_values_session_zone_920;
 mod e2e_varchar_array_concat_920;
 mod e2e_varchar_arrays_920;
+mod e2e_variadic_builtin_overload_920;
 mod e2e_variadic_types_920;
 mod e2e_vector;
 mod e2e_vector_functions_920;

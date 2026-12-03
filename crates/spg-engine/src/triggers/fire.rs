@@ -121,12 +121,20 @@ fn fire_with(
             ),
         });
     }
-    let block = spg_sql::parse_function_body(&function.body).map_err(|e| {
+    let mut block = spg_sql::parse_function_body(&function.body).map_err(|e| {
         TriggerError::UnparseableBody {
             function: function.name.clone(),
             detail: format!("{e}"),
         }
     })?;
+    let user_calls = match (live, reader) {
+        (Some(h), _) => (h.user_calls)(&block),
+        (None, Some(r)) => {
+            crate::plpgsql::user_calls::declared(r.engine().active_catalog(), &block)
+        }
+        (None, None) => None,
+    };
+    block.declarations.splice(0..0, user_calls);
     // v7.12.6 — initialise local variable scope from the DECLARE
     // block. Each init expr (if any) evaluates against the
     // so-far-bound scope + the NEW/OLD context, so later DECLAREs

@@ -230,6 +230,7 @@ pub(crate) fn listed_procs()
         .chain(super::unique_triggers::FUNCS)
         .chain(super::lo_procs::FUNCS)
         .chain(super::implemented_procs::FUNCS)
+        .chain(super::variadic_procs::FUNCS)
 }
 
 /// The built-in routines a GRANT or a call can name, with their argument

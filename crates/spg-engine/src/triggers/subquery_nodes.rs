@@ -76,9 +76,10 @@ pub(super) fn substitute(
 }
 
 /// Whether `e` casts to a type only the catalog knows (a composite, enum
-/// or domain) or to a name it looks up (`'f'::regproc`), or reads a
-/// session parameter, none of which the row evaluator can.
-pub(super) fn needs_catalog(e: &Expr) -> bool {
+/// or domain) or to a name it looks up (`'f'::regproc`), reads a session
+/// parameter or calls a user function by a built-in's name, none of which
+/// the row evaluator can.
+pub(super) fn needs_catalog(e: &Expr, locals: &BTreeMap<String, Value>) -> bool {
     use spg_sql::ast::CastTarget;
     let mut found = false;
     crate::describe::walk_expr(e, &mut |n| {
@@ -97,7 +98,9 @@ pub(super) fn needs_catalog(e: &Expr) -> bool {
             _ => false,
         };
     });
-    found || crate::eval::dml_session::reads_setting(e)
+    found
+        || crate::eval::dml_session::reads_setting(e)
+        || crate::plpgsql::user_calls::made_by(e, locals)
 }
 
 /// `e`, whose variables are already values, evaluated by the engine.

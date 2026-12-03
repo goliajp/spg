@@ -130,6 +130,7 @@ impl Engine {
         if let Some(key) = inline_key {
             self.alter_add_table_constraint(tbl, key, spg_sql::ast::SrcToken::NONE)?;
         }
+        let cat = self.active_catalog().clone();
         let table = self
             .active_catalog_mut()
             .get_by_key_mut(&table_key)
@@ -140,9 +141,12 @@ impl Engine {
             let name = inline_check_name
                 .clone()
                 .unwrap_or_else(|| alloc::format!("{tbl}_{col_name}_check"));
-            if let Err(e) =
-                crate::constraints::validate_check_against_existing_rows(table, tbl, &name, &src)
-            {
+            if let Err(e) = crate::constraints::validate_check_against_existing_rows(
+                (&cat, table),
+                tbl,
+                &name,
+                &src,
+            ) {
                 table.drop_column(pos);
                 return Err(e);
             }

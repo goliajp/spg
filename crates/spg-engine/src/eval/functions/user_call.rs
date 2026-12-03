@@ -29,6 +29,7 @@ pub(crate) fn user_variadic(
         .functions_on_path(name)
         .iter()
         .any(|f| crate::routine_defaults::variadic(f))
+        || super::user_first::reaches_builtin(cat, name, args, ctx)
     {
         return Ok(None);
     }
@@ -176,7 +177,7 @@ pub(crate) fn resolve_overload<'c>(
         .collect();
     if !gathered
         && let Some(Ok(Reached::User(def, _))) =
-            crate::default_text::user_resolve::reach_call(cat, name, &kinds)
+            crate::default_text::user_resolve::reach_call(cat, name, &kinds, false)
     {
         return Ok(Some(def));
     }
@@ -241,7 +242,15 @@ pub(super) fn parameter_columns(
         .zip(values)
         .enumerate()
         .map(|(i, (n, v))| {
-            let ty = v.data_type().unwrap_or(spg_storage::DataType::Text);
+            // a NULL is of the declared type, which picks the overload of a
+            // call it is given to (`num_nulls(i, i)` with an integer `i`)
+            let ty = (v.data_type())
+                .or_else(|| {
+                    declared
+                        .get(i)
+                        .and_then(|d| crate::conversions::type_name_to_data_type(d))
+                })
+                .unwrap_or(spg_storage::DataType::Text);
             let mut col = spg_storage::ColumnSchema::new(n.clone(), ty, true);
             let user = cat.zip(declared.get(i)).and_then(|(c, d)| {
                 crate::user_type_arrays::resolve_stored_type(c, d).map(|(k, a)| (c, k, a))

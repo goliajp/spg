@@ -51,7 +51,7 @@ pub(crate) fn predicate_text_view(
 ) -> Option<String> {
     let mut e = spg_sql::parser::parse_expression(src.trim()).ok()?;
     if let Some(cat) = qualify_in {
-        crate::qualify::qualify_expr(&mut e, cat, &[]);
+        crate::qualify::qualify_expr(&mut e, cat, &[], cols);
     }
     if matches!(e, Expr::Column(_)) {
         return Some(format!("{e}"));
@@ -76,7 +76,7 @@ pub(crate) fn domain_check_text(
     let value = [ColumnSchema::new(VALUE, base, true)];
     let mut e = spg_sql::parser::parse_expression(src.trim()).ok()?;
     if let Some(cat) = qualify_in {
-        crate::qualify::qualify_expr(&mut e, cat, &[]);
+        crate::qualify::qualify_expr(&mut e, cat, &[], &value);
     }
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |node| {

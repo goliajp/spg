@@ -159,11 +159,10 @@ fn round663_forms_that_already_worked_are_listed_now() {
         "2020-01-01 00:00:00"
     );
     // …and the rows the round added exist. Counts are what SPG carries, not
-    // what PG has: `point` is 2 against PG's 5 and `int4multirange` 2
-    // against 3, because the remaining forms take arguments the probe could
-    // not construct (a `box` corner pair, a variadic range array). Those are
-    // recorded as still-short rather than asserted away.
-    for (name, want) in [("point", "2"), ("int4range", "2"), ("int4multirange", "2")] {
+    // what PG has: `point` is 2 against PG's 5, because the remaining forms
+    // take arguments the probe could not construct (a `box` corner pair).
+    // Those are recorded as still-short rather than asserted away.
+    for (name, want) in [("point", "2"), ("int4range", "2"), ("int4multirange", "3")] {
         assert_eq!(
             one(
                 &mut e,

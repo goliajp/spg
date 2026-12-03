@@ -4707,7 +4707,7 @@ impl crate::Engine {
 /// and a row someone already deleted must not be able to refuse a
 /// constraint the visible table satisfies.
 pub fn validate_check_against_existing_rows(
-    table: &spg_storage::Table,
+    (catalog, table): (&spg_storage::Catalog, &spg_storage::Table),
     table_name: &str,
     conname: &str,
     expr_src: &str,
@@ -4718,7 +4718,7 @@ pub fn validate_check_against_existing_rows(
         ))
     })?;
     let schema = table.schema();
-    let ctx = eval::EvalContext::new(&schema.columns, None);
+    let ctx = eval::EvalContext::new(&schema.columns, None).with_catalog(catalog);
     let headers = table.headers();
     for (i, row) in table.rows().iter().enumerate() {
         if headers

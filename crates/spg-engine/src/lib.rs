@@ -300,6 +300,7 @@ mod reg_names;
 mod rel_estimates;
 pub mod reorder;
 mod replay;
+mod replay_mode;
 mod replication_role;
 mod result_kinds;
 mod rls;
@@ -434,6 +435,7 @@ pub use execute::{RowCells, StreamItem};
 pub use readonly::PreparedSelect;
 pub use reg_names::reg_text;
 pub use replay::SessionImage;
+pub use replay_mode::replaying_committed;
 pub use row_redo::StatementUndo;
 
 use bytebudget::*;
@@ -2813,13 +2815,14 @@ impl Engine {
         self.update_session_names(|n| n.database = db);
     }
 
-    /// 9.0.0 (C9) — this session's `search_path`, as the ordered list of
-    /// schemas an unqualified name is looked for in.
+    /// This session's `search_path`, as the schemas a bare name is looked for in, in order.
     pub(crate) fn refresh_search_path(&mut self) {
         let role = String::from(self.current_role());
         let path = self.search_path_for(&role);
         self.sess_mut().path_role = role;
-        self.update_session_names(|n| n.search_path = path);
+        let ahead =
+            eval::functions::user_first::ahead_of_catalog(self.session_param("search_path"));
+        self.update_session_names(|n| (n.search_path, n.before_catalog) = (path, ahead));
     }
 
     /// Change what this session's names resolve against, live on the calling thread; a
@@ -2965,14 +2968,12 @@ impl Engine {
 
     /// v7.39.2 — the schema name a MySQL session's own tables live under.
     ///
-    /// MySQL's schema IS its database, and the canonical reflection
-    /// query is `WHERE table_schema = DATABASE()`. SPG answered
-    /// PostgreSQL's `public` there, so that query — Django's
-    /// introspection, Rails' schema dumper, every JDBC browser — matched
-    /// nothing and reported a database with no tables in it. One
-    /// database is served whatever the name, so the tables appear under
-    /// the name this session is using, which is the same rule
-    /// `SHOW DATABASES` and `USE` already follow.
+    /// MySQL's schema IS its database, and the canonical reflection query is `WHERE table_schema =
+    /// DATABASE()`. SPG answered PostgreSQL's `public` there, so that query — Django's
+    /// introspection, Rails' schema dumper, every JDBC browser — matched nothing and reported a
+    /// database with no tables in it. One database is served whatever the name, so the tables
+    /// appear under the name this session is using, which is the same rule `SHOW DATABASES` and
+    /// `USE` already follow.
     #[must_use]
     pub(crate) fn mysql_schema_name(&self) -> alloc::string::String {
         self.sess()

@@ -553,12 +553,14 @@ impl ReplayState {
         }
         spg_engine::replay_wall_readings(core::mem::take(&mut self.wall));
         engine.set_replay_commit_limit(self.commit_limit.take());
-        let outcome = match (tx, volatiles) {
+        // it committed where it first ran, perhaps under a build that
+        // refused less
+        let outcome = spg_engine::replaying_committed(|| match (tx, volatiles) {
             (Some(tx), Some(inputs)) => engine.replay_statement_in(tx, inputs, sql),
             (Some(tx), None) => engine.execute_in(sql, tx),
             (None, Some(inputs)) => engine.replay_statement(inputs, sql),
             (None, None) => engine.execute(sql),
-        };
+        });
         if mysql && !dialect_was {
             engine.set_mysql_dialect(false);
         }

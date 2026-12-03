@@ -24,6 +24,10 @@ pub(crate) fn describe_output_expr(
             .flatten();
     }
     let described = describe_expr_in(e, schema_cols, cat);
+    // the sampling below has no catalog, so it would run the built-in of the name
+    if cat.is_some_and(|c| super::routine_shape::calls_user_function(e, schema_cols, c)) {
+        return described;
+    }
     if matches!(
         e,
         Expr::Column(_)

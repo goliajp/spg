@@ -1706,8 +1706,8 @@ fn eval_with_new_old_and_locals(
         if let Some(e) = failure {
             return Err(e);
         }
-        // a cast to a user type needs the catalog this evaluator lacks
-        if subquery_nodes::needs_catalog(&rewritten) {
+        // a user type or function needs the catalog this evaluator lacks
+        if subquery_nodes::needs_catalog(&rewritten, locals) {
             return subquery_nodes::by_engine(rewritten, resolver);
         }
     }
@@ -1817,7 +1817,10 @@ fn substitute_locals_visiting(
         }
         Expr::FunctionCall { args, .. } => {
             for a in args {
-                substitute_locals_visiting(a, locals, visit);
+                match types::null_argument(locals, a) {
+                    Some(typed) => *a = typed,
+                    None => substitute_locals_visiting(a, locals, visit),
+                }
             }
         }
         Expr::Extract { source, .. } => substitute_locals_visiting(source, locals, visit),

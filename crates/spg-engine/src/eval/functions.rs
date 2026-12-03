@@ -14316,7 +14316,7 @@ fn apply_builtin_arms(
                     let cols = rel.map(|t| t.schema().columns.clone()).unwrap_or_default();
                     crate::ddl::stored_names::write_expr_for_path(&mut e, cat, &cols);
                     let changed = if public_hidden_in(ctx) {
-                        crate::qualify::qualify_expr(&mut e, cat, &[])
+                        crate::qualify::qualify_expr(&mut e, cat, &[], &cols)
                     } else {
                         crate::qualify::write_regclass_for_path(&mut e, cat)
                     };

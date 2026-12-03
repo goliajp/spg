@@ -825,18 +825,7 @@ pub(crate) fn describe_expr_in(
         }
         // a function call's type, which the wire advertises, by its name an unaliased call is named
         // after the function (`count`), as the executed RowDescription names it
-        Expr::FunctionCall { name, args, syntax } => {
-            function_return_shape(name, args, schema_cols)
-                .map(|mut sh| {
-                    if sh.name == "?column?" {
-                        sh.name = pg_select_item_name(e, schema_cols);
-                    }
-                    sh
-                })
-                // a call the map does not know is a user function, typed
-                // by its declared return type at any depth (`f() + 1`)
-                .or_else(|| routine_shape::user_function_shape(name, *syntax, args.len(), cat))
-        }
+        Expr::FunctionCall { .. } => routine_shape::call_shape(e, schema_cols, cat),
         // aggregate modifiers keep the inner call's type; of the ordered-set aggregates
         // percentile_cont is double precision (an array of them for an array of fractions),
         // percentile_disc and mode the type of the column ordered by, so the sort spec is read

@@ -452,8 +452,7 @@ impl Engine {
                 t.schema_mut().owner = Some(role);
                 Ok(())
             }
-            // v7.39 (round 710) — same shape as OwnerTo/ClusterOn above:
-            // the ACTION no-ops, the NAME check is what was missing.
+            // nothing to do but check the name
             T::OfType { type_name } => {
                 let cat = self.active_catalog();
                 if cat.enum_types().contains_key(&type_name)
@@ -1428,6 +1427,7 @@ impl Engine {
     /// `VALIDATE CONSTRAINT <name>`: a CHECK or foreign key added NOT VALID
     /// is checked against the rows and marked valid; a valid one is left.
     fn alter_validate_constraint(&mut self, tbl: &str, name: &str) -> Result<(), EngineError> {
+        let cat = self.active_catalog().clone();
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -1438,7 +1438,6 @@ impl Engine {
                 crate::system_catalog::pg_fk_conname(table, fk, tbl).eq_ignore_ascii_case(name)
             });
             let Some(at) = fk_at else {
-                // PG names the relation it looked in.
                 return Err(EngineError::Unsupported(alloc::format!(
                     "constraint \"{name}\" of relation \"{rel}\" does not exist",
                     rel = spg_sql::namespace::relname(tbl)
@@ -1458,7 +1457,7 @@ impl Engine {
             return Ok(());
         }
         let src = table.schema().checks[idx].expr.clone();
-        crate::constraints::validate_check_against_existing_rows(table, tbl, name, &src)?;
+        crate::constraints::validate_check_against_existing_rows((&cat, table), tbl, name, &src)?;
         table.schema_mut().checks[idx].validated = true;
         Ok(())
     }
@@ -1498,6 +1497,7 @@ impl Engine {
         }
         // PRIMARY KEY / UNIQUE install a key and its B-tree; CHECK a predicate
         let mysql = self.sess().speaks_mysql;
+        let cat = self.active_catalog().clone();
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -1788,12 +1788,9 @@ impl Engine {
                 ..
             } => {
                 let src = alloc::format!("{expr}");
-                // the rows already there are scanned unless NOT VALID, and
-                // one breaking the predicate refuses the whole ALTER
+                // the rows already there are scanned unless NOT VALID; one breaking it refuses
                 if !not_valid {
-                    // The name PG puts in the message is the one the constraint would end up with,
-                    // dedup suffix included, so ask for the whole prospective list and take the
-                    // entry the new one occupies.
+                    // the message names what the constraint would end up as, dedup suffix included
                     let mut prospective = table.schema().checks.clone();
                     prospective.push(spg_storage::CheckConstraint {
                         name: con_name.clone(),
@@ -1807,7 +1804,10 @@ impl Engine {
                             .pop()
                             .unwrap_or_else(|| alloc::format!("{tbl}_check"));
                     crate::constraints::validate_check_against_existing_rows(
-                        table, tbl, &conname, &src,
+                        (&cat, table),
+                        tbl,
+                        &conname,
+                        &src,
                     )?;
                 }
                 table

@@ -28,6 +28,9 @@ pub struct NameContext {
     /// order: `public` for a session that set none, nothing at all after
     /// `SET search_path = ''`.
     pub search_path: Vec<String>,
+    /// The schemas of that path written before a `pg_catalog` it lists:
+    /// their functions come before the built-ins.
+    pub before_catalog: Vec<String>,
     /// The mangled prefix of this session's temporary relations, or
     /// `None` when the session has none (one `Option` check per lookup).
     pub temp_prefix: Option<String>,
@@ -48,6 +51,7 @@ impl NameContext {
     pub fn new() -> Self {
         Self {
             search_path: alloc::vec![String::from(spg_sql::namespace::PUBLIC)],
+            before_catalog: Vec::new(),
             temp_prefix: None,
             database: None,
             case_insensitive_names: false,
@@ -197,9 +201,16 @@ impl crate::Catalog {
         if let Some(path) = PATH_OVERRIDE.with(|p| p.borrow().clone()) {
             let mut ctx = (*names).clone();
             ctx.search_path = path;
+            ctx.before_catalog.clear();
             return Names::Thread(Arc::new(ctx));
         }
         names
+    }
+
+    /// The schemas whose functions come before the built-ins.
+    #[must_use]
+    pub fn schemas_before_catalog(&self) -> Vec<String> {
+        self.names().before_catalog.clone()
     }
 
     /// 9.2.0 — make lookups on this catalog (and on every clone made from

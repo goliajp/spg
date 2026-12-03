@@ -4,6 +4,7 @@
 
 use alloc::string::{String, ToString};
 
+use spg_sql::ast::PlPgSqlDeclare;
 use spg_storage::{StorageError, Value};
 
 use crate::{Engine, EngineError, QueryResult, eval, triggers};
@@ -16,6 +17,7 @@ pub(crate) mod records;
 mod routine;
 pub(crate) mod row_types;
 pub(crate) mod types;
+pub(crate) mod user_calls;
 
 pub(crate) use routine::{
     alias_key, alias_pairs, out_params, out_row, out_value, routine_label, row_value, set_local,
@@ -35,14 +37,15 @@ pub(crate) const TIME_ZONE: &str = "\0timezone";
 
 /// `body` with what it needs of the catalog declared first: the database's
 /// collation, the oid of the `routine` it is the body of, the fields of the
-/// composite types it names, and the OUT parameters of what it CALLs.
+/// composite types it names, the user functions it calls by a built-in's
+/// name, and the OUT parameters of what it CALLs.
 pub(crate) fn with_catalog_facts(
     cat: &spg_storage::Catalog,
     routine: Option<&spg_storage::FunctionDef>,
     zone: Option<&str>,
     body: &mut spg_sql::ast::PlPgSqlBlock,
 ) {
-    use spg_sql::ast::{Expr, FunctionArgType, Literal, PlPgSqlDeclare};
+    use spg_sql::ast::{Expr, FunctionArgType, Literal};
     let hidden_text = |name: &str, value: String| PlPgSqlDeclare {
         name: String::from(name),
         ty: FunctionArgType::Raw("text".into()),
@@ -65,6 +68,7 @@ pub(crate) fn with_catalog_facts(
         hidden_text(ROUTINE_OID, alloc::format!("{}", oid.unwrap_or(0))),
     ];
     hidden.extend(zone.map(|z| hidden_text(TIME_ZONE, String::from(z))));
+    hidden.extend(user_calls::declared(cat, body));
     hidden.extend(row_types::composite_types(cat, body));
     hidden.extend(crate::procedure::call_slot_decls(cat, body));
     body.declarations.splice(0..0, hidden);
@@ -91,6 +95,8 @@ pub(crate) struct LiveHooks<'h> {
     pub(crate) write: &'h triggers::WriteResolver<'h>,
     pub(crate) savepoint: &'h dyn Fn(triggers::BlockSavepoint),
     pub(crate) trace: &'h triggers::Trace<'h>,
+    /// [`user_calls::declared`] over the engine's catalog
+    pub(crate) user_calls: &'h dyn Fn(&spg_sql::ast::PlPgSqlBlock) -> Option<PlPgSqlDeclare>,
 }
 
 impl Engine {
@@ -239,6 +245,7 @@ impl Engine {
             write: &write_fn,
             savepoint: &savepoint_fn,
             trace: &trace,
+            user_calls: &|b| user_calls::declared(engine_cell.borrow().active_catalog(), b),
         };
         engine_cell.borrow_mut().routine_entered(atomic, 1);
         let outcome = run(&hooks);

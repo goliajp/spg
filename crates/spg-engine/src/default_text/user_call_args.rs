@@ -24,7 +24,8 @@ fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<Arg> {
     };
     match e {
         Expr::Literal(Literal::String(_) | Literal::Null) => Some(Arg::Unknown),
-        Expr::Variadic(_) | Expr::Placeholder(_) => None,
+        Expr::Variadic(inner) => arg_kind(inner, cols, cat),
+        Expr::Placeholder(_) => None,
         Expr::Column(c) => {
             let col = crate::describe::columns::column(cols, c);
             match col.and_then(|k| k.user_enum_type.as_ref().or(k.user_domain_type.as_ref())) {
@@ -76,12 +77,13 @@ pub(crate) fn reach<'c>(
     let kinds = (args.iter())
         .map(|a| arg_kind(a, cols, cat))
         .collect::<Option<Vec<_>>>()?;
-    let reached = reach_call(cat, name, &kinds)?;
+    let gathered = matches!(args.last(), Some(Expr::Variadic(_)));
+    let reached = reach_call(cat, name, &kinds, gathered)?;
     Some((kinds, reached))
 }
 
 /// Whether a name no built-in has: only then is a call that reaches no
-/// user function refused here, as SPG's built-ins are not all listed.
+/// function refused here, as SPG's built-ins are not all listed.
 fn users_only(name: &str) -> bool {
     let bare = spg_sql::namespace::bare_of(name);
     !crate::system_catalog::has_builtin_named(bare)
@@ -101,7 +103,14 @@ pub(crate) fn picked<'c>(
 ) -> Result<Option<&'c spg_storage::FunctionDef>, crate::eval::EvalError> {
     match reach(cat, name, args, cols) {
         Some((_, Ok(Reached::User(def, _)))) => Ok(Some(def)),
-        Some((kinds, Err(why))) if users_only(name) => Err(refusal(cat, name, &kinds, why)),
+        // a call several functions fit equally, a built-in among them, was
+        // run as the built-in before it was refused: a log replays it so
+        Some((kinds, Err(why)))
+            if users_only(name)
+                || (why == Unresolved::Ambiguous && !crate::replay_mode::active()) =>
+        {
+            Err(refusal(cat, name, &kinds, why))
+        }
         _ => Ok(None),
     }
 }
@@ -115,6 +124,20 @@ pub(crate) fn refused(
     cols: &[ColumnSchema],
 ) -> Option<crate::eval::EvalError> {
     picked(cat, name, args, cols).err()
+}
+
+/// The parameter types a call reaching a user function converts its
+/// arguments to.
+pub(crate) fn reached_params(
+    cat: &Catalog,
+    name: &str,
+    args: &[Expr],
+    cols: &[ColumnSchema],
+) -> Option<Vec<i64>> {
+    match reach(cat, name, args, cols)? {
+        (_, Ok(Reached::User(_, params))) => Some(params),
+        _ => None,
+    }
 }
 
 /// The type a call of a user function returns: the one of the overload it
@@ -145,7 +168,17 @@ pub(crate) fn reached_def<'c>(
     name: &str,
     args: &[Expr],
 ) -> Option<&'c spg_storage::FunctionDef> {
-    match reach(cat, name, args, &[])? {
+    reached_over(cat, name, args, &[])
+}
+
+/// [`reached_def`], with `cols` in scope.
+pub(crate) fn reached_over<'c>(
+    cat: &'c Catalog,
+    name: &str,
+    args: &[Expr],
+    cols: &[ColumnSchema],
+) -> Option<&'c spg_storage::FunctionDef> {
+    match reach(cat, name, args, cols)? {
         (_, Ok(Reached::User(def, _))) => Some(def),
         _ => None,
     }
@@ -190,7 +223,7 @@ fn convert_args(
     let Some((kinds, Ok(Reached::User(def, params)))) = reach(cat, name, args, cols) else {
         return;
     };
-    if bind && !spg_sql::namespace::is_qualified(name) && users_only(name) {
+    if bind && !spg_sql::namespace::is_qualified(name) {
         *name = def.written_name();
     }
     for ((a, k), p) in args.iter_mut().zip(kinds).zip(params) {
@@ -265,6 +298,30 @@ pub(crate) fn convert_index(
 /// arguments converted, every level with the columns of its own FROM and
 /// those it is nested in.
 pub(crate) fn convert_select(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &Catalog) {
+    each_call(s, outer, cat, &mut |name, args, cols| {
+        convert_args(name, args, cols, cat, true);
+    });
+}
+
+/// Each call bound to a user function by a name a built-in has too, written
+/// bare where the path's own choice for its arguments is that function.
+pub(crate) fn write_calls(s: &mut SelectStatement, cat: &Catalog) {
+    use spg_sql::namespace::{bare_of, is_qualified};
+    each_call(s, &[], cat, &mut |name, args, cols| {
+        if is_qualified(name)
+            && super::builtin_procs::is_name(bare_of(name))
+            && let Some(bound) = reached_over(cat, name, args, cols)
+            && let Some(found) = reached_over(cat, bare_of(name), args, cols)
+            && core::ptr::eq(bound, found)
+        {
+            *name = String::from(bare_of(name));
+        }
+    });
+}
+
+type OnCall<'f> = dyn FnMut(&mut String, &mut Vec<Expr>, &[ColumnSchema]) + 'f;
+
+fn each_call(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &Catalog, f: &mut OnCall<'_>) {
     let ctes: Vec<&spg_sql::ast::Cte> = s.ctes.iter().collect();
     let mut cols: Vec<ColumnSchema> = (s.from.iter())
         .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
@@ -275,18 +332,19 @@ pub(crate) fn convert_select(s: &mut SelectStatement, outer: &[ColumnSchema], ca
         .flatten()
         .collect();
     cols.extend(outer.iter().cloned());
+    let f = core::cell::RefCell::new(f);
     let _ = crate::substitute::walk_select_exprs_mut(s, &mut |e| {
         let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
             &mut |n| {
                 if let Expr::FunctionCall { name, args, syntax } = n
                     && *syntax == CallSyntax::Written
                 {
-                    convert_args(name, args, &cols, cat, true);
+                    (*f.borrow_mut())(name, args, &cols);
                 }
                 Ok(())
             },
             &mut |sub| {
-                convert_select(sub, &cols, cat);
+                each_call(sub, &cols, cat, &mut **f.borrow_mut());
                 Ok(())
             },
         );

@@ -17,6 +17,7 @@ mod operators;
 mod regex_operands;
 mod subqueries;
 mod subquery_compare;
+mod user_calls;
 
 /// Check every expression of `stmt` at its own level against `cols`, then
 /// each subquery in its own scope (see [`subqueries`]).
@@ -41,8 +42,10 @@ pub(crate) fn check(
         .chain(&stmt.having)
         .chain(stmt.group_by.iter().flatten())
         .chain(stmt.order_by.iter().map(|o| &o.expr));
-    for e in items.chain(clauses) {
-        visit(e, cols, pg, &mut doubtful)?;
+    let written = items.chain(clauses);
+    for e in written.clone() {
+        visit(e, cols, pg, &mut doubtful)
+            .map_err(|err| user_calls::located(err, written.clone(), cols, cat))?;
         enums::check(e, cols, cat)?;
     }
     // a call no form takes, then the operators over their operand types, then
@@ -205,9 +208,8 @@ fn visit<'e>(
             // a user function's overloads, after the arguments' own calls;
             // `pg_catalog.f` is the built-in
             let written = *syntax == spg_sql::ast::CallSyntax::Written;
-            let refused = (pg.filter(|_| written))
-                .and_then(|c| crate::default_text::user_call_args::refused(c, name, args, cols));
-            refused.map_or(Ok(()), |err| Err(EngineError::Eval(err)))
+            pg.filter(|_| written)
+                .map_or(Ok(()), |cat| user_calls::check(name, args, cols, cat))
         }
         _ => Ok(()),
     }

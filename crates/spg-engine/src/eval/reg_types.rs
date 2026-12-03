@@ -42,6 +42,7 @@ fn type_oid(name: &str) -> Option<i64> {
     }
     let canonical = crate::conversions::regtype_canonical_name(n)?;
     crate::conversions::regtype_name_to_oid(&canonical)
+        .or_else(|| crate::system_catalog::builtin_types::oid_of(&canonical))
 }
 
 fn type_name(oid: i64) -> String {
@@ -268,8 +269,8 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
             {
                 return Some(n);
             }
-            let (_, name) = crate::system_catalog::builtin_procs().find(|(o, _)| *o == oid)?;
-            let args = crate::system_catalog::builtin_argtypes(oid)?;
+            let (_, name, _, args) =
+                crate::system_catalog::builtin_routines().find(|p| p.0 == oid)?;
             let args: Vec<String> = args.iter().map(|a| type_name(i64::from(*a))).collect();
             let name = crate::system_catalog::builtin_proc::shown(oid, name);
             Some(alloc::format!("{name}({})", args.join(",")))

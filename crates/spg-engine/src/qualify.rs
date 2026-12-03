@@ -54,7 +54,7 @@ pub(crate) fn qualify_select(s: &mut SelectStatement, cat: &Catalog, outer_ctes:
     }
     for item in &mut s.items {
         if let SelectItem::Expr { expr, .. } = item {
-            qualify_expr(expr, cat, &ctes);
+            qualify_expr(expr, cat, &ctes, &[]);
         }
     }
     if let Some(from) = &mut s.from {
@@ -62,7 +62,7 @@ pub(crate) fn qualify_select(s: &mut SelectStatement, cat: &Catalog, outer_ctes:
         for j in &mut from.joins {
             qualify_table_ref(&mut j.table, cat, &ctes);
             if let Some(on) = &mut j.on {
-                qualify_expr(on, cat, &ctes);
+                qualify_expr(on, cat, &ctes, &[]);
             }
         }
     }
@@ -73,7 +73,7 @@ pub(crate) fn qualify_select(s: &mut SelectStatement, cat: &Catalog, outer_ctes:
         .chain(s.group_by.iter_mut().flatten())
         .chain(s.order_by.iter_mut().map(|o| &mut o.expr))
     {
-        qualify_expr(e, cat, &ctes);
+        qualify_expr(e, cat, &ctes, &[]);
     }
     for o in &mut s.order_by {
         o.collation = o
@@ -317,14 +317,21 @@ pub(crate) fn write_relations_for_path(
     });
 }
 
-/// Qualify the user objects an expression names; `true` when anything changed.
-pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool {
+/// Qualify the user objects an expression over `cols` names; `true` when anything changed.
+pub(crate) fn qualify_expr(
+    e: &mut Expr,
+    cat: &Catalog,
+    ctes: &[String],
+    cols: &[spg_storage::ColumnSchema],
+) -> bool {
     let changed = core::cell::Cell::new(false);
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |node| {
             match node {
-                Expr::FunctionCall { name, .. } if !spg_sql::namespace::is_qualified(name) => {
-                    if let Some(w) = public_names::function(cat, name) {
+                Expr::FunctionCall { name, args, .. }
+                    if !spg_sql::namespace::is_qualified(name) =>
+                {
+                    if let Some(w) = public_names::called(cat, name, args, cols) {
                         *name = w;
                         changed.set(true);
                     }

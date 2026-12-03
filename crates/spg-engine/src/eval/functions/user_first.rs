@@ -10,6 +10,8 @@ pub(crate) mod overlaps;
 mod typed_null_fill;
 
 use super::*;
+use crate::default_text::user_call_args;
+use crate::default_text::user_resolve::Reached;
 use spg_storage::FunctionDef;
 
 pub(crate) use clock_names::clock_names_taken;
@@ -186,8 +188,25 @@ pub(crate) fn picks_user(
             spg_sql::ast::CallSyntax::Catalog | spg_sql::ast::CallSyntax::Sql
         ) && !spg_sql::namespace::is_qualified(name)
             && cat.path_has_function(name)
-            && user_first(cat, name, args, ctx)
+            && match user_call_args::reach(cat, name, args, ctx.columns) {
+                Some((_, reached)) => matches!(reached, Ok(Reached::User(..))),
+                None => user_first(cat, name, args, ctx),
+            }
     })
+}
+
+/// Whether the call resolves to a built-in by its arguments' declared types,
+/// though a user function has its name.
+pub(super) fn reaches_builtin(
+    cat: &spg_storage::Catalog,
+    name: &str,
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+) -> bool {
+    matches!(
+        user_call_args::reach(cat, name, args, ctx.columns),
+        Some((_, Ok(Reached::Builtin)))
+    )
 }
 
 fn user_first(
@@ -221,7 +240,13 @@ fn user_first(
     if users.is_empty() {
         return false;
     }
-    if !builtins.iter().any(|b| b.len() == n) {
+    let reachable = |oid: i64| {
+        !cat.builtin_hidden(
+            spg_storage::OidClass::Function,
+            u32::try_from(oid).unwrap_or(0),
+        )
+    };
+    if !crate::default_text::builtin_procs::takes(&lower, n, reachable) {
         return true;
     }
     let Some(types) = arg_oids(args, ctx) else {

@@ -90,9 +90,14 @@ fn user_candidate(
     f: &FunctionDef,
     (mut types, spread): Params,
     given: usize,
+    gathered: bool,
     at: (u8, usize),
 ) -> Option<Candidate<'_>> {
-    if let Some(elem) = spread {
+    if gathered {
+        if spread.is_none() || given != types.len() {
+            return None;
+        }
+    } else if let Some(elem) = spread {
         if given < types.len() {
             return None;
         }
@@ -108,7 +113,7 @@ fn user_candidate(
         params,
         reach,
         at,
-        spread: spread.is_some(),
+        spread: spread.is_some() && !gathered,
         twin: false,
     })
 }
@@ -130,7 +135,12 @@ fn own<'c>(which: Which<'c>, params: &[u32], at: (u8, usize)) -> Candidate<'c> {
 /// same schema leave the call ambiguous, but for a VARIADIC one, which the
 /// other hides. `None` when no user function has the name, or one of its
 /// types is not one this names.
-fn candidates<'c>(cat: &'c Catalog, name: &str, given: usize) -> Option<Vec<Candidate<'c>>> {
+fn candidates<'c>(
+    cat: &'c Catalog,
+    name: &str,
+    given: usize,
+    gathered: bool,
+) -> Option<Vec<Candidate<'c>>> {
     let helper = info_schema_helpers::param_oids(name);
     let users = match helper {
         Some(_) => info_schema_helpers::rivals(cat, name),
@@ -141,10 +151,7 @@ fn candidates<'c>(cat: &'c Catalog, name: &str, given: usize) -> Option<Vec<Cand
     }
     // the built-ins come first, unless the path lists pg_catalog after a schema
     let path = cat.effective_search_path();
-    let catalog_at = path
-        .iter()
-        .position(|s| s.eq_ignore_ascii_case("pg_catalog"));
-    let ahead_of_catalog = &path[..catalog_at.unwrap_or(0)];
+    let ahead_of_catalog = cat.schemas_before_catalog();
     let place = |schema: &str| {
         let named = |s: &String| s.eq_ignore_ascii_case(schema);
         let ahead = ahead_of_catalog.iter().any(named);
@@ -156,19 +163,21 @@ fn candidates<'c>(cat: &'c Catalog, name: &str, given: usize) -> Option<Vec<Cand
     let mut found = Vec::new();
     for f in users {
         let at = place(f.schema());
-        found.extend(user_candidate(f, param_types(cat, f)?, given, at));
+        found.extend(user_candidate(f, param_types(cat, f)?, given, gathered, at));
     }
     if let Some(ps) = helper {
         // pg_proc lists it, but it is in information_schema
-        if ps.len() == given && cat.schema_on_path("information_schema") {
+        if !gathered && ps.len() == given && cat.schema_on_path("information_schema") {
             found.push(own(Which::Helper, &ps, place("information_schema")));
         }
     } else if !spg_sql::namespace::is_qualified(name) {
-        let builtins = super::calls::procs_named(name)
-            .filter(|p| !cat.builtin_hidden(OidClass::Function, u32::try_from(p.0).unwrap_or(0)))
-            .filter(|p| usize::try_from(p.3).is_ok_and(|n| n == given))
-            .filter_map(|p| crate::system_catalog::proc_argtypes::proc_argtypes(p.0));
-        found.extend(builtins.map(|ps| own(Which::Builtin, ps, (1, 0))));
+        let lower = name.to_ascii_lowercase();
+        let builtins = super::builtin_procs::taking(&lower, given, gathered)
+            .filter(|b| !cat.builtin_hidden(OidClass::Function, u32::try_from(b.oid).unwrap_or(0)));
+        found.extend(builtins.map(|b| Candidate {
+            spread: b.spread,
+            ..own(Which::Builtin, &b.params, (1, 0))
+        }));
     }
     found.sort_by_key(|c| c.at);
     let mut kept: Vec<Candidate<'c>> = Vec::with_capacity(found.len());
@@ -176,11 +185,29 @@ fn candidates<'c>(cat: &'c Catalog, name: &str, given: usize) -> Option<Vec<Cand
         match kept.iter_mut().find(|k| k.params == c.params) {
             None => kept.push(c),
             Some(k) if k.at == c.at && k.spread && !c.spread => *k = c,
-            Some(k) if k.at == c.at && k.spread == c.spread => k.twin = true,
+            // two built-ins spread to the same types are PostgreSQL's own choice
+            Some(k)
+                if k.at == c.at && k.spread == c.spread && !matches!(c.which, Which::Builtin) =>
+            {
+                k.twin = true;
+            }
             Some(_) => {}
         }
     }
     Some(kept)
+}
+
+/// Whether an argument of type `a` converts to parameter `p`, an array
+/// where its elements do.
+fn converts(a: Arg, p: i64) -> bool {
+    let element = |t: i64| match crate::system_catalog::builtin_types::category(t) {
+        // the vectors are no arrays of their elements
+        Some((b'A', _, e)) if e != 0 && !matches!(t, 22 | 30) => Some(e),
+        _ => None,
+    };
+    reaches(a, p)
+        || matches!(a, Arg::Known(t) if matches!((element(t), element(p)),
+            (Some(from), Some(to)) if reaches(Arg::Known(from), to)))
 }
 
 /// The base type of a domain argument, which resolution reads it as.
@@ -199,15 +226,17 @@ fn base_arg(cat: &Catalog, a: Arg) -> Arg {
 }
 
 /// The function a call of `name` with arguments of types `args` reaches,
-/// or why none does. `None` when no user function has the name, so the
+/// or why none does; `gathered` where the last one is written VARIADIC,
+/// the parameter's array as it is. `None` when no user function has the name, so the
 /// call is the built-ins' alone, or a user function's type is one this
 /// does not name.
 pub(crate) fn reach_call<'c>(
     cat: &'c Catalog,
     name: &str,
     args: &[Arg],
+    gathered: bool,
 ) -> Option<Result<Reached<'c>, Unresolved>> {
-    let cands = candidates(cat, name, args.len())?;
+    let cands = candidates(cat, name, args.len(), gathered)?;
     let picked = |c: &Candidate<'c>| match (c.twin, c.which) {
         (true, _) => Err(Unresolved::Ambiguous),
         (false, Which::User(f)) => Ok(Reached::User(
@@ -225,7 +254,7 @@ pub(crate) fn reach_call<'c>(
     }
     let based: Vec<Arg> = args.iter().map(|a| base_arg(cat, *a)).collect();
     let taking: Vec<&Candidate<'c>> = (cands.iter())
-        .filter(|c| (based.iter().zip(&c.reach)).all(|(a, p)| reaches(*a, i64::from(*p))))
+        .filter(|c| (based.iter().zip(&c.reach)).all(|(a, p)| converts(*a, i64::from(*p))))
         .filter(|c| bindings_agree(&c.reach, &based))
         .collect();
     if taking.is_empty() {
@@ -244,8 +273,8 @@ fn shown_type(cat: &Catalog, a: Arg) -> String {
     let Arg::Known(t) = a else {
         return String::from("unknown");
     };
-    if let Some(n) = crate::conversions::regtype_oid_to_name(t) {
-        return String::from(n);
+    if let Some(n) = crate::conversions::regtype_oid_to_name_owned(t) {
+        return n;
     }
     let key = u32::try_from(t)
         .ok()
