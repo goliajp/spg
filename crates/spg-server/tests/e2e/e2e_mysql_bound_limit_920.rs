@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-fn read_packet(s: &mut TcpStream) -> Vec<u8> {
+pub(crate) fn read_packet(s: &mut TcpStream) -> Vec<u8> {
     let mut hdr = [0u8; 4];
     s.read_exact(&mut hdr).unwrap();
     let len = usize::from(hdr[0]) | (usize::from(hdr[1]) << 8) | (usize::from(hdr[2]) << 16);
@@ -16,14 +16,14 @@ fn read_packet(s: &mut TcpStream) -> Vec<u8> {
     payload
 }
 
-fn write_packet(s: &mut TcpStream, seq: u8, payload: &[u8]) {
+pub(crate) fn write_packet(s: &mut TcpStream, seq: u8, payload: &[u8]) {
     let len = payload.len() as u32;
     s.write_all(&[len as u8, (len >> 8) as u8, (len >> 16) as u8, seq])
         .unwrap();
     s.write_all(payload).unwrap();
 }
 
-fn open(addr: &str) -> TcpStream {
+pub(crate) fn open(addr: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     read_packet(&mut s);
@@ -39,7 +39,7 @@ fn open(addr: &str) -> TcpStream {
 }
 
 /// One text-protocol statement; its rows as `|`-joined text.
-fn query(s: &mut TcpStream, sql: &str) -> Vec<String> {
+pub(crate) fn query(s: &mut TcpStream, sql: &str) -> Vec<String> {
     let mut p = vec![0x03];
     p.extend_from_slice(sql.as_bytes());
     write_packet(s, 0, &p);

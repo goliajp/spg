@@ -21,6 +21,7 @@ pub(crate) mod merge_hierarchy;
 pub(crate) mod merge_returning;
 mod merge_values;
 pub(crate) mod misplaced_calls;
+mod mysql_arity;
 pub(crate) mod mysql_assign;
 mod mysql_auto;
 mod partition_move;
@@ -6271,6 +6272,15 @@ fn parse_insert_rows(
                 // NULL column as `doesn't have a default value` (1364, not
                 // the 1048 of an explicit NULL): only here is omission known.
                 let must = !col.nullable || col.mysql.as_ref().is_some_and(|m| m.no_default);
+                if mysql
+                    && omitted
+                    && raw.is_null()
+                    && col.nullable
+                    && must
+                    && (non_strict || ignore)
+                {
+                    warnings_out.push(no_default_warning(col));
+                }
                 if mysql && !non_strict && !ignore && omitted && raw.is_null() && must {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "Field '{}' doesn't have a default value",
@@ -7251,5 +7261,15 @@ impl crate::Engine {
             self.shared.locks.lock().release_all(own);
         }
         r
+    }
+}
+
+/// MySQL's word on an omitted column that has no default, stored all the same.
+#[inline(never)]
+fn no_default_warning(col: &ColumnSchema) -> crate::MysqlWarning {
+    crate::MysqlWarning {
+        level: "Warning",
+        code: 1364,
+        message: alloc::format!("Field '{}' doesn't have a default value", col.name),
     }
 }

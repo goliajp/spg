@@ -1207,11 +1207,10 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate key name ") => {
             (1061, "42000", m.clone())
         }
-        // v7.39.2 — an INSERT whose value count does not match its column count. MySQL 9.7.2:
-        // `ERROR 1136 (21S01) Column count doesn't match value count at row 1`, one sentence for
-        // both directions; SPG carries PostgreSQL's two, which say which way round it is and are
-        // what the PG wire keeps. This is the one place the dialect is certain, so the MySQL
-        // sentence is written here rather than threaded through the free function that raises it.
+        // an INSERT's value count: MySQL's one sentence (1136) for PostgreSQL's two
+        spg_engine::EngineError::Unsupported(m) if m.starts_with("Column count doesn't ") => {
+            (1136, "21S01", m.clone())
+        }
         spg_engine::EngineError::Unsupported(m) if m.starts_with("INSERT has more ") => (
             1136,
             "21S01",

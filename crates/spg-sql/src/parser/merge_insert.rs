@@ -10,6 +10,16 @@ use crate::ast::{Expr, Overriding};
 use crate::lexer::Token;
 
 impl Parser {
+    /// The `)` of MySQL's `INSERT INTO t () VALUES ()`, which names no
+    /// column and gives no value: a row of defaults.
+    pub(super) fn mysql_empty_parens(&mut self) -> bool {
+        let empty = self.mysql_dialect && matches!(self.peek(), Token::RParen);
+        if empty {
+            self.advance();
+        }
+        empty
+    }
+
     /// `OVERRIDING {SYSTEM | USER} VALUE`, where there is one.
     pub(super) fn parse_overriding(&mut self) -> Result<Overriding, ParseError> {
         let word =

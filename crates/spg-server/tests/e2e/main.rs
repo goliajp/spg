@@ -575,6 +575,7 @@ mod e2e_mysqlwire_isolation_920;
 mod e2e_mysqlwire_math_domain_920;
 mod e2e_mysqlwire_messages_v7400;
 mod e2e_mysqlwire_number_reads_920;
+mod e2e_mysqlwire_prepared_insert_width_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

@@ -306,13 +306,13 @@ NULL
 > drop view if exists v
 > create table t2 (id int, y year, n int, s varchar(9), d double, e decimal(6,1))
 > insert into t2 select id, y, y, y, y, y from t
-> insert into t values (8,2200)
+> insert into t (id, y) values (8,2200)
 ! 1264 Out of range value for column 'y' at row 1
-> insert into t values (8,'x')
+> insert into t (id, y) values (8,'x')
 ! 1366 Incorrect integer value: 'x' for column 'y' at row 1
-> insert into t values (8,'12x')
+> insert into t (id, y) values (8,'12x')
 ! 1265 Data truncated for column 'y' at row 1
-> insert into t values (8,-1)
+> insert into t (id, y) values (8,-1)
 ! 1264 Out of range value for column 'y' at row 1
 > update t set y = y + 1 where id = 1
 > update t set y = '5' where id = 2

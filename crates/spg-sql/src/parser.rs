@@ -15657,6 +15657,9 @@ impl Parser {
             }
             let mut names = Vec::new();
             loop {
+                if names.is_empty() && self.mysql_empty_parens() {
+                    break;
+                }
                 // `c.f`, a field of composite column `c`, unless `c` names the table
                 match self.insert_field_target(&table)? {
                     Some(target) => names.push(target),
@@ -15780,6 +15783,9 @@ impl Parser {
             self.advance();
             let mut tuple = Vec::new();
             loop {
+                if tuple.is_empty() && self.mysql_empty_parens() {
+                    break;
+                }
                 tuple.push(self.parse_expr_or_default()?);
                 match self.peek() {
                     Token::Comma => {
@@ -15796,7 +15802,7 @@ impl Parser {
                     }
                 }
             }
-            if tuple.is_empty() {
+            if tuple.is_empty() && !self.mysql_dialect {
                 return Err(self.err("INSERT VALUES tuple requires at least one value".into()));
             }
             rows.push(tuple);
@@ -15813,6 +15819,8 @@ impl Parser {
         // matches MySQL's any-unique-key behaviour for the common
         // single-key case). `VALUES(col)` in the assignments is
         // MySQL's spelling of EXCLUDED.col.
+        // MySQL: `VALUES ()` with no column list names no column either
+        let columns = columns.or_else(|| rows[0].is_empty().then(Vec::new));
         let on_conflict =
             self.parse_insert_conflict_clause(alias.as_deref().unwrap_or(&table), replace, ignore)?;
         let returning = self.parse_optional_returning()?;

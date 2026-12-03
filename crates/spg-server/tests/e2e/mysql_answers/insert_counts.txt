@@ -1,0 +1,103 @@
+> create table t (id int auto_increment primary key, a int default 7, b varchar(3) default 'x', c int)
+> insert into t () values ()
+> insert into t values ()
+> insert into t () values (), ()
+> insert into t values (), ()
+> insert into t (a) values ()
+! 1136 Column count doesn't match value count at row 1
+> insert into t () values (1)
+! 1136 Column count doesn't match value count at row 1
+> insert into t values (), (9, 1, 'y', 2)
+! 1136 Column count doesn't match value count at row 2
+> insert into t values (10, 1, 'y', 2), ()
+! 1136 Column count doesn't match value count at row 2
+> insert ignore into t () values ()
+> replace into t () values ()
+> insert into t () values () on duplicate key update a = 8
+> insert into t () select 1
+! 1136 Column count doesn't match value count at row 1
+> select * from t order by id
+1 | 7 | x | NULL
+2 | 7 | x | NULL
+3 | 7 | x | NULL
+4 | 7 | x | NULL
+5 | 7 | x | NULL
+6 | 7 | x | NULL
+7 | 7 | x | NULL
+8 | 7 | x | NULL
+9 | 7 | x | NULL
+> create table n (a int not null, b int)
+> insert into n () values ()
+! 1364 Field 'a' doesn't have a default value
+> insert into n values ()
+! 1364 Field 'a' doesn't have a default value
+> set sql_mode = ''
+> insert into n () values ()
+! Warning 1364 Field 'a' doesn't have a default value
+> select * from n
+0 | NULL
+> set sql_mode = default
+> create table t2 (a int default 7, b int default 8, c int)
+> insert into t2 values (1)
+! 1136 Column count doesn't match value count at row 1
+> insert into t2 values (1, 2, 3), (4)
+! 1136 Column count doesn't match value count at row 2
+> insert into t2 values (1, 2, 3), (4, 5, 6, 7)
+! 1136 Column count doesn't match value count at row 2
+> insert into t2 (a, b) values (1, 2), (3)
+! 1136 Column count doesn't match value count at row 2
+> insert into t2 (a) values (1), (2, 3), (4)
+! 1136 Column count doesn't match value count at row 2
+> insert into t2 values (1, 2, 3), ()
+! 1136 Column count doesn't match value count at row 2
+> insert into t2 () values (), (1)
+! 1136 Column count doesn't match value count at row 2
+> insert into t2 values (1, 2, 3), (4, 5, 6), (7)
+! 1136 Column count doesn't match value count at row 3
+> select * from t2
+> create table iv2 (a int, b int invisible)
+> insert into iv2 values (1)
+> insert into iv2 values (1, 2)
+! 1136 Column count doesn't match value count at row 1
+> insert into iv2 () values ()
+> select a, b from iv2
+1 | NULL
+NULL | NULL
+> create table ta (a int, b int, c int)
+> create view va as select a, b from ta
+> insert into va values (1)
+! 1136 Column count doesn't match value count at row 1
+> insert into va values (1, 2)
+> insert into va values (1, 2, 3)
+! 1136 Column count doesn't match value count at row 1
+> insert into va values (1, 2), (3)
+! 1136 Column count doesn't match value count at row 2
+> create table iva (a int, b int invisible, c int)
+> insert into iva values (1)
+! 1136 Column count doesn't match value count at row 1
+> insert into iva values (1, 2)
+> insert into iva values (1, 2, 3)
+! 1136 Column count doesn't match value count at row 1
+> insert into iva values (1, 2), (3, 4, 5)
+! 1136 Column count doesn't match value count at row 2
+> insert into ta () select 1
+! 1136 Column count doesn't match value count at row 1
+> insert into ta select 1, 2
+! 1136 Column count doesn't match value count at row 1
+> insert into ta (a) select 1, 2
+! 1136 Column count doesn't match value count at row 1
+> insert into ta (a, b) select 1
+! 1136 Column count doesn't match value count at row 1
+> insert into ta select 1, 2, 3 union select 4, 5, 6
+> insert into ta (a) select 1 union select 2, 3
+! 1222 The used SELECT statements have a different number of columns
+> insert into ta select * from iva
+! 1136 Column count doesn't match value count at row 1
+> insert into ta (a) select * from iva
+! 1136 Column count doesn't match value count at row 1
+> select * from ta order by a
+1 | 2 | NULL
+1 | 2 | 3
+4 | 5 | 6
+> select a, b, c from iva
+1 | NULL | 2

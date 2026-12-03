@@ -78,6 +78,7 @@ recorded! {
     division
     expr_text
     generated
+    insert_counts
     invisible
     json_casts
     lobs

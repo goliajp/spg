@@ -14,7 +14,7 @@ impl Engine {
     /// Refuse `stmt` for such a call.
     pub(crate) fn refuse_misplaced_calls(&self, stmt: &Statement) -> Result<(), EngineError> {
         if self.sess().speaks_mysql {
-            return Ok(());
+            return self.refuse_mysql_arity(stmt);
         }
         // a relation that is not there is refused first
         if let Some((name, qualified)) = target(stmt)
