@@ -230,3 +230,58 @@ fn a_row_count_is_evaluated_once_per_row_it_reads() {
         assert_eq!(one(&mut s, sql), want, "{sql}");
     }
 }
+
+#[test]
+fn a_row_count_is_evaluated_in_a_stored_or_writing_body() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _child = ChildGuard(child);
+    for sql in [
+        "CREATE TABLE t (id int PRIMARY KEY)",
+        "INSERT INTO t SELECT generate_series(1, 5)",
+        "CREATE VIEW v1 AS SELECT id FROM t ORDER BY id LIMIT (SELECT 3)",
+        "CREATE VIEW v2 AS SELECT id FROM v1 ORDER BY id LIMIT (SELECT 2) OFFSET (SELECT 1)",
+        "CREATE VIEW vo AS SELECT id FROM t ORDER BY id OFFSET (SELECT 3)",
+        "CREATE VIEW vo2 AS SELECT id FROM vo ORDER BY id OFFSET (SELECT 1)",
+        "CREATE MATERIALIZED VIEW m AS SELECT id FROM t ORDER BY id \
+         LIMIT (SELECT 2) OFFSET (SELECT 1)",
+        "CREATE MATERIALIZED VIEW mo AS SELECT id FROM t ORDER BY id OFFSET (SELECT 3)",
+        "CREATE TABLE d (id int)",
+    ] {
+        ok(&mut s, sql);
+    }
+    let stored =
+        |s: &mut std::net::TcpStream| [one(s, "SELECT * FROM m"), one(s, "SELECT * FROM mo")];
+    assert_eq!(one(&mut s, "SELECT * FROM v2"), "2,3");
+    assert_eq!(one(&mut s, "SELECT * FROM vo2"), "5");
+    assert_eq!(stored(&mut s), ["2,3", "4,5"]);
+    ok(&mut s, "INSERT INTO t VALUES (0)");
+    ok(&mut s, "REFRESH MATERIALIZED VIEW m");
+    ok(&mut s, "REFRESH MATERIALIZED VIEW mo");
+    assert_eq!(stored(&mut s), ["1,2", "3,4,5"]);
+    for (sql, want) in [
+        (
+            "WITH x AS (INSERT INTO d SELECT id FROM t ORDER BY id LIMIT (SELECT 2) \
+             RETURNING id) SELECT * FROM x ORDER BY 1",
+            "0,1",
+        ),
+        (
+            "WITH x AS (INSERT INTO d SELECT id FROM t ORDER BY id OFFSET (SELECT 4) \
+             RETURNING id) SELECT * FROM x ORDER BY 1",
+            "4,5",
+        ),
+        (
+            "WITH x AS (DELETE FROM d WHERE id IN (SELECT id FROM t ORDER BY id \
+             LIMIT (SELECT 1) OFFSET (SELECT 1)) RETURNING id) SELECT * FROM x ORDER BY 1",
+            "1",
+        ),
+        (
+            "WITH x AS (UPDATE d SET id = id + 100 WHERE id IN (SELECT id FROM d ORDER BY id \
+             OFFSET (SELECT 2)) RETURNING id) SELECT * FROM x ORDER BY 1",
+            "105",
+        ),
+        ("SELECT * FROM d ORDER BY 1", "0,4,105"),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+}
