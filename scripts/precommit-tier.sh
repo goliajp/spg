@@ -109,7 +109,7 @@ try_testbed() {
     ssh -n "$host" "cd ${path} && export PATH=\$HOME/.orbstack/bin:\$PATH \
         && { [ ! -f \$HOME/.cargo/env ] || . \$HOME/.cargo/env; } \
         && export SPG_CHANGED_FILES=$(printf '%q' "$changed") \
-        && /usr/local/bin/bench-lock heavy bash scripts/suite.sh precommit"
+        && /usr/local/bin/bench-lock heavy --key spg:suite:precommit bash scripts/suite.sh precommit"
     exit $?
 }
 
