@@ -141,6 +141,7 @@ mod e2e_casefold;
 mod e2e_cash_words;
 mod e2e_cash_words_money;
 mod e2e_cast_array_any_round604;
+mod e2e_cast_column_name_920;
 mod e2e_cast_gaps_round544;
 mod e2e_cast_gaps_round633;
 mod e2e_cast_matrix_round634;

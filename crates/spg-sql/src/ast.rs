@@ -8787,32 +8787,36 @@ pub fn canonical_function_name(name: &str) -> String {
     }
 }
 
-/// v7.38.7 — a cast target's `pg_type.typname`, for the name a cast
-/// reports when its operand has none of its own. Only the spellings that
-/// differ from what the user writes need an entry; everything else is already its own typname.
+/// A cast target's `pg_type.typname`, for the name a cast reports when its
+/// operand has none of its own. Neither a length, a precision or an interval's
+/// fields, nor the array a type makes, nor its schema, is part of it.
 fn cast_target_typname(target: &CastTarget) -> String {
-    let written = target.to_string().to_ascii_lowercase();
-    let base = written.strip_suffix("[]").unwrap_or(&written);
-    let mapped = match base {
+    let written = match target {
+        CastTarget::Named(n) => String::from(crate::namespace::bare_of(n)),
+        other => other.to_string().to_ascii_lowercase(),
+    };
+    let element = (written.strip_suffix("[]"))
+        .or_else(|| written.strip_suffix("_array"))
+        .unwrap_or(&written);
+    let base = element.split('(').next().unwrap_or(element).trim_end();
+    let mapped = match base.to_ascii_lowercase().as_str() {
         "bigint" => "int8",
         "integer" | "int" => "int4",
         "smallint" => "int2",
         "boolean" => "bool",
-        "double precision" => "float8",
+        "double precision" | "float" => "float8",
         "real" => "float4",
         "character varying" => "varchar",
-        "character" => "bpchar",
+        "character" | "char" => "bpchar",
+        "char1" => "char",
         "timestamp with time zone" => "timestamptz",
         "timestamp without time zone" => "timestamp",
         "time without time zone" => "time",
         "decimal" => "numeric",
-        other => other,
+        i if i.starts_with("interval ") => "interval",
+        _ => base,
     };
-    if written.ends_with("[]") {
-        alloc::format!("_{mapped}")
-    } else {
-        String::from(mapped)
-    }
+    String::from(mapped)
 }
 
 fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
