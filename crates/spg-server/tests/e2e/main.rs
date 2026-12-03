@@ -499,6 +499,7 @@ mod e2e_multi_level_partitions_920;
 mod e2e_multidim_arrays_920;
 mod e2e_multirange_input_920;
 mod e2e_mysql_binary_920;
+mod e2e_mysql_binary_literal_with_char_column_charset_920;
 mod e2e_mysql_bound_limit_920;
 mod e2e_mysql_ddl_crash_920;
 mod e2e_mysql_having_filter_920;

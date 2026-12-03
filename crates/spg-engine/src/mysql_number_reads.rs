@@ -16,6 +16,7 @@ use spg_sql::ast::{BinOp, CastTarget, Cte, CteBody, Expr, SelectItem, SelectStat
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
 pub(crate) mod bytes;
+mod coercible;
 mod kind;
 mod literals;
 mod picks;
@@ -145,6 +146,7 @@ impl Scope<'_> {
 
     fn rewrite(&self, e: &mut Expr) {
         crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
+            self.coerce_literals(n);
             self.nullif(n);
             self.truths(n);
             match n {
@@ -252,6 +254,7 @@ impl Scope<'_> {
         for (_, u) in &mut s.unions {
             self.select(u);
         }
+        self.union_literals(s);
         self.union_truths(s);
         let ctes: Cow<'_, [Cte]> = if s.ctes.is_empty() {
             Cow::Borrowed(self.ctes)
