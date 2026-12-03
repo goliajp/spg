@@ -9,8 +9,6 @@
 //! shutdown flushes it — PG's documented trade), and data survives a
 //! clean close+reopen in either mode.
 
-mod common;
-
 use spg_embedded::Database;
 
 fn tmp() -> std::path::PathBuf {

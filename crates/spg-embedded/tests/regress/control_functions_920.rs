@@ -3,9 +3,6 @@
 //! `pg_control_checkpoint()` with its last checkpoint's counters, as
 //! PostgreSQL 18.6 keeps them in its control file.
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -21,7 +18,7 @@ fn one(db: &mut Database, sql: &str) -> String {
 fn the_start_time_and_the_last_checkpoint_are_this_process_s() {
     let dir = std::env::temp_dir()
         .join("spg-tests")
-        .join(format!("spg-control-{}", common::unique_nanos()));
+        .join(format!("spg-control-{}", crate::common::unique_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut db = Database::open_path(dir.join("d.spgdb")).unwrap();
     assert_eq!(

@@ -2,9 +2,6 @@
 //! types, as on PostgreSQL 18.6; CREATE TABLE refused each, "type ... does
 //! not exist". Expected values are PostgreSQL 18.6's.
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -17,9 +14,10 @@ fn text(db: &mut Database, sql: &str) -> String {
 
 #[test]
 fn a_text_typed_column_keeps_its_type_and_its_input_rules() {
-    let dir = std::env::temp_dir()
-        .join("spg-tests")
-        .join(format!("spg-text-typed-columns-{}", common::unique_nanos()));
+    let dir = std::env::temp_dir().join("spg-tests").join(format!(
+        "spg-text-typed-columns-{}",
+        crate::common::unique_nanos()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("d.spgdb");
     {
@@ -116,9 +114,10 @@ fn a_default_names_the_type_of_its_column() {
 /// are PostgreSQL 18.6's.
 #[test]
 fn an_internal_type_is_a_column_that_holds_only_null() {
-    let dir = std::env::temp_dir()
-        .join("spg-tests")
-        .join(format!("spg-internal-columns-{}", common::unique_nanos()));
+    let dir = std::env::temp_dir().join("spg-tests").join(format!(
+        "spg-internal-columns-{}",
+        crate::common::unique_nanos()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("d.spgdb");
     {

@@ -52,8 +52,6 @@
 //! arms `0x13` capture. Nothing here mutates the process environment, so
 //! the default parallel test execution is sound.
 
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 

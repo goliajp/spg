@@ -8,9 +8,6 @@
 //! (`xtests/upgrade-fixtures/embedded/910-wal`, written by
 //! spg-embedded 9.1.0 and then abandoned without its Drop).
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 use std::path::Path;
@@ -19,9 +16,10 @@ const OIDS: &str = "SELECT 't'::regclass::oid::text || ',' || 'mood'::regtype::o
                     || ',' || (SELECT oid FROM pg_proc WHERE proname = 'f')::text";
 
 fn scratch(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir()
-        .join("spg-tests")
-        .join(format!("spg-upgrade-oids-{tag}-{}", common::unique_nanos()));
+    let dir = std::env::temp_dir().join("spg-tests").join(format!(
+        "spg-upgrade-oids-{tag}-{}",
+        crate::common::unique_nanos()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

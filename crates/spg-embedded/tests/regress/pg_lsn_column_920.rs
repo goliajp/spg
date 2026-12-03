@@ -2,9 +2,6 @@
 //! worked, but CREATE TABLE refused it: "type \"pg_lsn\" does not exist".
 //! Expected values are PostgreSQL 18.6's.
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -19,7 +16,7 @@ fn text(db: &mut Database, sql: &str) -> String {
 fn a_pg_lsn_column_holds_and_orders_its_values() {
     let dir = std::env::temp_dir()
         .join("spg-tests")
-        .join(format!("spg-pg-lsn-{}", common::unique_nanos()));
+        .join(format!("spg-pg-lsn-{}", crate::common::unique_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("d.spgdb");
     {

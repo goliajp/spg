@@ -4,9 +4,6 @@
 //! The rows now come back from the log after a crash. Expected text is
 //! PostgreSQL 18.6's.
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -40,7 +37,7 @@ fn a_value_with_no_tag_of_its_own_comes_back_from_the_log() {
     for (ty, literal, shown) in CASES {
         let dir = std::env::temp_dir()
             .join("spg-tests")
-            .join(format!("spg-redo-typed-{}", common::unique_nanos()));
+            .join(format!("spg-redo-typed-{}", crate::common::unique_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("d.spgdb");
         let read = "SELECT string_agg(v::text, ' ' ORDER BY k) FROM p";

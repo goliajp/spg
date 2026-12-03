@@ -3,9 +3,6 @@
 //! `CHECKPOINT` after such an INSERT killed the server, and recovery from
 //! the log brought the row back for the next checkpoint to fail on again.
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -31,7 +28,7 @@ fn text(db: &mut Database, sql: &str) -> String {
 fn a_long_array_survives_a_checkpoint() {
     let dir = std::env::temp_dir()
         .join("spg-tests")
-        .join(format!("spg-long-array-{}", common::unique_nanos()));
+        .join(format!("spg-long-array-{}", crate::common::unique_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("d.spgdb");
     {

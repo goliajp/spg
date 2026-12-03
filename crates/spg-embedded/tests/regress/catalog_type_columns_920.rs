@@ -2,9 +2,6 @@
 //! PostgreSQL 18.6; CREATE TABLE refused each, "type ... does not exist".
 //! Expected values are PostgreSQL 18.6's.
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -19,7 +16,7 @@ fn text(db: &mut Database, sql: &str) -> String {
 fn a_catalog_type_is_a_column_type() {
     let dir = std::env::temp_dir().join("spg-tests").join(format!(
         "spg-catalog-type-columns-{}",
-        common::unique_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("d.spgdb");

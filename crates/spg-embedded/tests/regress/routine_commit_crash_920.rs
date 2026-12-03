@@ -3,8 +3,6 @@
 //! committed table and rows before a ROLLBACK, and one that failed after
 //! its COMMIT, which keeps what it committed as PostgreSQL does.
 
-mod common;
-
 use spg_embedded::Database;
 
 const STATE: [(&str, &str); 3] = [

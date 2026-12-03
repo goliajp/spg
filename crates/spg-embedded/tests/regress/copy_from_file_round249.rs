@@ -8,8 +8,6 @@
 //! a write path that skips the WAL bookkeeping loses data silently —
 //! is why the reopen assertions below exist.
 
-mod common;
-
 use spg_embedded::Database;
 
 /// v7.39 (round 258) — the four tests in this file run in PARALLEL and

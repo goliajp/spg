@@ -6,9 +6,6 @@
 //! range and refused. information_schema names each by its typname
 //! (`udt_name`), where SPG said text. Expected values are PostgreSQL 18.6's.
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -21,9 +18,10 @@ fn text(db: &mut Database, sql: &str) -> String {
 
 #[test]
 fn a_range_column_is_typed_and_written_as_postgresql_does() {
-    let dir = std::env::temp_dir()
-        .join("spg-tests")
-        .join(format!("spg-range-columns-{}", common::unique_nanos()));
+    let dir = std::env::temp_dir().join("spg-tests").join(format!(
+        "spg-range-columns-{}",
+        crate::common::unique_nanos()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let mut db = Database::open_path(dir.join("d.spgdb")).unwrap();
     for sql in [

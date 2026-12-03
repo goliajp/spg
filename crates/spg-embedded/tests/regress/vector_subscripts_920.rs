@@ -4,9 +4,6 @@
 //! array. SPG reported 1-based bounds and refused the slice. Expected
 //! values are PostgreSQL 18.6's.
 
-#[path = "common/mod.rs"]
-mod common;
-
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -19,9 +16,10 @@ fn text(db: &mut Database, sql: &str) -> String {
 
 #[test]
 fn a_catalog_vector_counts_from_zero() {
-    let dir = std::env::temp_dir()
-        .join("spg-tests")
-        .join(format!("spg-vector-subscripts-{}", common::unique_nanos()));
+    let dir = std::env::temp_dir().join("spg-tests").join(format!(
+        "spg-vector-subscripts-{}",
+        crate::common::unique_nanos()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let mut db = Database::open_path(dir.join("d.spgdb")).unwrap();
     db.execute("CREATE FUNCTION ov2(a int, b text) RETURNS int LANGUAGE sql AS 'SELECT 1'")

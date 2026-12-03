@@ -10,8 +10,6 @@
 //! pre-crash acked state. Any future embedded WAL-gate regression in
 //! any shape fails by name.
 
-mod common;
-
 use spg_embedded::Database;
 use std::path::PathBuf;
 

@@ -12,8 +12,6 @@
 //! Crash simulation: `db.simulate_crash()` skips Drop's checkpoint, so
 //! recovery must come from the WAL alone.
 
-mod common;
-
 use spg_embedded::Database;
 use std::path::PathBuf;
 
