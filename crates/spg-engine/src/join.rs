@@ -2978,9 +2978,9 @@ impl Engine {
         &self,
         inner: &SelectStatement,
     ) -> Result<QueryResult, EngineError> {
-        // the bare path runs no WITH clause of the subquery's own, nor a
-        // subquery in a body with no FROM
-        if inner.ctes.is_empty() && !crate::subquery::expr_tree_has_subquery(inner) {
+        // the bare path runs no WITH clause, subquery or row count to evaluate
+        let counts = crate::limit_expr::reads_open(inner);
+        if inner.ctes.is_empty() && !counts && !crate::subquery::expr_tree_has_subquery(inner) {
             self.exec_bare_select_cancel(inner, CancelToken::none())
         } else {
             self.exec_select_cancel(inner, CancelToken::none())
@@ -4007,14 +4007,13 @@ fn derived_is_plain_table_select(s: &SelectStatement, cat: &crate::Catalog) -> b
         t.unnest_expr.is_none()
             && t.generate_series_args.is_none()
             && t.lateral_subquery.is_none()
-            // A set-returning FUNCTION reads as a named FROM item —
-            // `LATERAL f(t.col)`, `jsonb_each_text(t.j)`, `json_table(…)`
-            // all put the function's name here and their correlation in
-            // the arguments. Resolving the name against the catalog is
-            // what tells a stored table from one of those.
+            // a set-returning function stands here by its name too, and
+            // reads the outer row in its arguments: only the catalog tells
             && cat.get_written(&t.name, t.qualified).is_some()
     };
-    plain(&from.primary) && from.joins.iter().all(|j| plain(&j.table))
+    plain(&from.primary)
+        && from.joins.iter().all(|j| plain(&j.table))
+        && !crate::limit_expr::counts_read_outside(s, &[])
 }
 
 fn is_constant_values_derived(s: &SelectStatement) -> bool {
@@ -4046,11 +4045,7 @@ fn substitute_outer_in_select(
     outer_row: &Row<'static>,
     outer_schema: &[ColumnSchema],
 ) {
-    // A FROM-less SELECT (`LATERAL (SELECT <outer col> …)`) has no inner
-    // scope of its own, so an unqualified column in its projection /
-    // predicates must resolve to the outer row. A SELECT with a FROM
-    // keeps the conservative qualified-only rule: bare names resolve
-    // against its own tables first (PG lexical scoping).
+    // a FROM-less SELECT has no columns, so a bare name is the outer row's
     let bare = stmt.from.is_none();
     for cte in &mut stmt.ctes {
         if let spg_sql::ast::CteBody::Select(body) = &mut cte.body {
@@ -4093,6 +4088,10 @@ fn substitute_outer_in_select(
     }
     for o in &mut stmt.order_by {
         substitute_outer_in_expr(&mut o.expr, outer_row, outer_schema, bare, false);
+    }
+    // no row count reads a column of its own statement
+    for n in crate::limit_expr::open_counts_mut(stmt) {
+        substitute_outer_in_expr(n, outer_row, outer_schema, true, false);
     }
     for (_, peer) in &mut stmt.unions {
         substitute_outer_in_select(peer, outer_row, outer_schema);

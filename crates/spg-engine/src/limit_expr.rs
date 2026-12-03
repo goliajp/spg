@@ -3,9 +3,9 @@
 //! `LIMIT` / `OFFSET` accept any expression in PG, not just a constant:
 //! `LIMIT (SELECT 4)`, `LIMIT greatest(2,3)`. The parser folds what it
 //! can at parse time and hands anything else through as
-//! [`LimitExpr::Expr`]. This pass runs once per statement, at the single
-//! dispatch choke point, and evaluates those down to a literal row count
-//! before any executor looks at one.
+//! [`LimitExpr::Expr`]. This pass runs once per statement, where each
+//! path that runs one starts, and evaluates those down to a literal row
+//! count before any executor looks at one.
 //!
 //! Why it must run there and not lazily: every row-count consumer reads
 //! `limit_literal() -> Option<u32>` and takes `None` as "no limit". An
@@ -27,10 +27,16 @@ use alloc::string::String;
 use alloc::vec;
 
 use spg_sql::ast::{CteBody, Expr, LimitExpr, SelectItem, SelectStatement, Statement};
-use spg_storage::Value;
+use spg_storage::{StorageError, Value};
 
 use crate::eval::EvalError;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
+
+mod bind;
+mod open;
+pub(crate) use bind::bind;
+use open::By;
+pub(crate) use open::{counts_read_outside, is_open, open_counts_mut, reads_open};
 
 impl Engine {
     /// Resolve every non-constant `LIMIT` / `OFFSET` in `stmt`.
@@ -41,38 +47,39 @@ impl Engine {
     /// expression unresolved, which the `as_literal` debug assertion
     /// turns into a loud test failure rather than a wider result set.
     pub(crate) fn resolve_limit_exprs_in_statement(
-        &mut self,
+        &self,
         stmt: &mut Statement,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
+        let by = By::session(cancel);
         match stmt {
-            Statement::Select(s) => self.resolve_limits_in_select(s, cancel)?,
+            Statement::Select(s) => self.resolve_limits_in_select(s, by)?,
             Statement::Insert(ins) => {
                 for row in &mut ins.rows {
                     for e in row.iter_mut() {
-                        self.resolve_limits_in_expr(e, cancel)?;
+                        self.resolve_limits_in_expr(e, by)?;
                     }
                 }
                 if let Some(sel) = &mut ins.select_source {
-                    self.resolve_limits_in_select(sel, cancel)?;
+                    self.resolve_limits_in_select(sel, by)?;
                 }
             }
             Statement::Update(u) => {
                 for (_, e) in &mut u.assignments {
-                    self.resolve_limits_in_expr(e, cancel)?;
+                    self.resolve_limits_in_expr(e, by)?;
                 }
                 if let Some(w) = &mut u.where_ {
-                    self.resolve_limits_in_expr(w, cancel)?;
+                    self.resolve_limits_in_expr(w, by)?;
                 }
             }
             Statement::Delete(d) => {
                 if let Some(w) = &mut d.where_ {
-                    self.resolve_limits_in_expr(w, cancel)?;
+                    self.resolve_limits_in_expr(w, by)?;
                 }
             }
             Statement::Merge(m) => {
                 if let Some(sel) = &mut m.source_select {
-                    self.resolve_limits_in_select(sel, cancel)?;
+                    self.resolve_limits_in_select(sel, by)?;
                 }
             }
             Statement::Explain(e) => {
@@ -90,13 +97,14 @@ impl Engine {
     /// so a `LIMIT (SELECT … LIMIT (SELECT 1))` has its inner clause
     /// resolved before the outer one is evaluated.
     fn resolve_limits_in_select(
-        &mut self,
+        &self,
         s: &mut SelectStatement,
-        cancel: CancelToken<'_>,
+        own: By<'_>,
     ) -> Result<(), EngineError> {
+        let by = own.nested();
         for cte in &mut s.ctes {
             match &mut cte.body {
-                CteBody::Select(s2) => self.resolve_limits_in_select(s2, cancel)?,
+                CteBody::Select(s2) => self.resolve_limits_in_select(s2, by)?,
                 CteBody::Insert(_)
                 | CteBody::Update(_)
                 | CteBody::Delete(_)
@@ -105,7 +113,7 @@ impl Engine {
         }
         for item in &mut s.items {
             if let SelectItem::Expr { expr, .. } = item {
-                self.resolve_limits_in_expr(expr, cancel)?;
+                self.resolve_limits_in_expr(expr, by)?;
             }
         }
         if let Some(from) = &mut s.from {
@@ -113,81 +121,104 @@ impl Engine {
             // `lateral_subquery` channel, so this reaches `FROM (SELECT
             // … LIMIT (SELECT 2)) s` as well as the correlated form.
             if let Some(sub) = &mut from.primary.lateral_subquery {
-                self.resolve_limits_in_select(sub, cancel)?;
+                self.resolve_limits_in_select(sub, by)?;
             }
             for j in &mut from.joins {
                 if let Some(sub) = &mut j.table.lateral_subquery {
-                    self.resolve_limits_in_select(sub, cancel)?;
+                    self.resolve_limits_in_select(sub, by)?;
                 }
                 if let Some(on) = &mut j.on {
-                    self.resolve_limits_in_expr(on, cancel)?;
+                    self.resolve_limits_in_expr(on, by)?;
                 }
             }
         }
         if let Some(w) = &mut s.where_ {
-            self.resolve_limits_in_expr(w, cancel)?;
+            self.resolve_limits_in_expr(w, by)?;
         }
         if let Some(gs) = &mut s.group_by {
             for g in gs.iter_mut() {
-                self.resolve_limits_in_expr(g, cancel)?;
+                self.resolve_limits_in_expr(g, by)?;
             }
         }
         if let Some(h) = &mut s.having {
-            self.resolve_limits_in_expr(h, cancel)?;
+            self.resolve_limits_in_expr(h, by)?;
         }
         for o in &mut s.order_by {
-            self.resolve_limits_in_expr(&mut o.expr, cancel)?;
+            self.resolve_limits_in_expr(&mut o.expr, by)?;
+        }
+        for e in &mut s.distinct_on {
+            self.resolve_limits_in_expr(e, by)?;
+        }
+        for e in crate::from_call_args::all_mut(s) {
+            self.resolve_limits_in_expr(e, by)?;
         }
         for (_, peer) in &mut s.unions {
-            self.resolve_limits_in_select(peer, cancel)?;
+            self.resolve_limits_in_select(peer, by)?;
         }
-        self.resolve_slot(&mut s.limit, "LIMIT", cancel)?;
-        self.resolve_slot(&mut s.offset, "OFFSET", cancel)
+        self.resolve_own(s, own)
     }
 
     /// Reach any SELECT nested inside an expression. The walk itself is
     /// compile-time exhaustive over `Expr`.
-    fn resolve_limits_in_expr(
-        &mut self,
-        e: &mut Expr,
-        cancel: CancelToken<'_>,
-    ) -> Result<(), EngineError> {
-        e.for_each_subquery_mut(&mut |sel| self.resolve_limits_in_select(sel, cancel))
+    fn resolve_limits_in_expr(&self, e: &mut Expr, by: By<'_>) -> Result<(), EngineError> {
+        let by = by.nested();
+        e.for_each_subquery_mut(&mut |sel| self.resolve_limits_in_select(sel, by))
     }
 
-    fn resolve_slot(
-        &mut self,
-        slot: &mut Option<LimitExpr>,
-        label: &str,
-        cancel: CancelToken<'_>,
-    ) -> Result<(), EngineError> {
-        // Every other shape goes straight back where it came from: an
-        // empty slot means "no limit", so leaving a `Literal` behind
-        // would widen the result to the whole table.
-        let mut e = match slot.take() {
-            Some(LimitExpr::Expr(e)) => e,
-            other => {
-                *slot = other;
-                return Ok(());
+    /// `s`'s own counts as literals; one that reads what only the statement
+    /// around `s` can supply is left for running that statement.
+    fn resolve_own(&self, s: &mut SelectStatement, by: By<'_>) -> Result<(), EngineError> {
+        // a count may read the statement's WITH queries, which run once: it is
+        // evaluated over their rows, when the statement runs without them
+        if !open::own_open(s) || !s.ctes.is_empty() {
+            return Ok(());
+        }
+        for label in ["LIMIT", "OFFSET"] {
+            let slot = match label {
+                "LIMIT" => &mut s.limit,
+                _ => &mut s.offset,
+            };
+            let Some(LimitExpr::Expr(e)) = slot else {
+                continue;
+            };
+            // it can itself hold a subquery with a non-constant clause
+            self.resolve_limits_in_expr(e, by)?;
+            let refused = match self.eval_row_count(e, label, by) {
+                Ok(n) => {
+                    *slot = n;
+                    continue;
+                }
+                Err(refused) => refused,
+            };
+            if let EngineError::Eval(why) = &refused
+                && let Some(own) = open::own_column(s, self.active_catalog(), label, why)
+            {
+                return Err(own);
             }
-        };
-        // The row-count expression can itself hold a subquery with its
-        // own non-constant clause; settle those first.
-        self.resolve_limits_in_expr(&mut e, cancel)?;
-        *slot = self
-            .eval_row_count(&e, label, cancel)?
-            .map(LimitExpr::Literal);
+            let around = matches!(
+                refused,
+                EngineError::Eval(
+                    EvalError::ColumnNotFound { .. } | EvalError::UnknownQualifier { .. }
+                ) | EngineError::Storage(StorageError::TableNotFound { .. })
+            );
+            if !(by.nested && around) {
+                return Err(refused);
+            }
+        }
         Ok(())
     }
 
     /// Evaluate one row-count expression. `None` is PG's "no limit",
     /// which is what a NULL result means.
     fn eval_row_count(
-        &mut self,
+        &self,
         e: &Expr,
         label: &str,
-        cancel: CancelToken<'_>,
-    ) -> Result<Option<u32>, EngineError> {
+        by: By<'_>,
+    ) -> Result<Option<LimitExpr>, EngineError> {
+        if !self.sess().speaks_mysql {
+            self.refuse_calls(e, label, true)?;
+        }
         // Run it as a one-column, no-FROM SELECT so the whole existing
         // evaluator applies — scalar subqueries, functions, casts, and
         // the cardinality check on a subquery that returns two rows.
@@ -198,34 +229,29 @@ impl Engine {
             }],
             ..Default::default()
         };
-        let value = match self.exec_select_cancel(&probe, cancel) {
-            Ok(QueryResult::Rows { rows, .. }) => match rows.as_slice() {
+        crate::stmt_ranges::set_statement(self.active_catalog());
+        let value = match self.exec_select_cancel_as(&probe, by.cancel, by.role)? {
+            QueryResult::Rows { rows, .. } => match rows.as_slice() {
                 [r0] => r0.values.first().cloned().unwrap_or(Value::Null),
                 _ => Value::Null,
             },
-            Ok(_) => Value::Null,
-            // A bare column is the one shape PG names specifically: the
-            // clause is evaluated once, before the scan, so there is no
-            // row for a column to come from.
-            Err(EngineError::Eval(EvalError::ColumnNotFound { .. })) => {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "argument of {label} must not contain variables"
-                )));
-            }
-            Err(other) => return Err(other),
+            _ => Value::Null,
         };
-        let count = match row_count_of(&value, label)? {
-            Some(n) => n,
-            None => return Ok(None),
-        };
-        if count < 0 {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "{label} must not be negative"
-            )));
+        // a literal is read as a bigint; text of any other origin is not one
+        if matches!(value, Value::Text(_)) && !crate::eval::is_unknown_string_literal(e) {
+            return Err(not_bigint(label, "text"));
         }
-        u32::try_from(count).map(Some).map_err(|_| {
-            EngineError::Unsupported(alloc::format!("{label} value too large: {count}"))
-        })
+        count_of(&value, label)
+    }
+}
+
+/// `v` as the count of `label`; NULL is none.
+fn count_of(v: &Value<'_>, label: &str) -> Result<Option<LimitExpr>, EngineError> {
+    match row_count_of(v, label)? {
+        Some(n) if n < 0 => Err(EngineError::Unsupported(alloc::format!(
+            "{label} must not be negative"
+        ))),
+        n => Ok(n.map(LimitExpr::of)),
     }
 }
 
@@ -259,14 +285,15 @@ fn row_count_of(v: &Value<'_>, label: &str) -> Result<Option<i128>, EngineError>
                 }
             }
         }
-        other => {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "argument of {label} must be type bigint, not type {}",
-                pg_type_name(other)
-            )));
-        }
+        other => return Err(not_bigint(label, &pg_type_name(other))),
     };
     Ok(Some(n))
+}
+
+fn not_bigint(label: &str, ty: &str) -> EngineError {
+    EngineError::Unsupported(alloc::format!(
+        "argument of {label} must be type bigint, not type {ty}"
+    ))
 }
 
 fn round_half_away(x: f64) -> i128 {

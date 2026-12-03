@@ -95,10 +95,14 @@ fn evaluated_row_count_coerces_like_a_constant_one() {
         rows(&mut e, "SELECT id FROM t23 ORDER BY id LIMIT (SELECT 2.4)").len(),
         2
     );
-    // A string coerces by content.
+    // A literal is read as a bigint; a subquery's column is text already.
     assert_eq!(
-        rows(&mut e, "SELECT id FROM t23 ORDER BY id LIMIT (SELECT '3')").len(),
+        rows(&mut e, "SELECT id FROM t23 ORDER BY id LIMIT '3'").len(),
         3
+    );
+    assert!(
+        err(&mut e, "SELECT id FROM t23 ORDER BY id LIMIT (SELECT '3')")
+            .contains("argument of LIMIT must be type bigint, not type text")
     );
     // NULL is PG's "no limit" — not zero rows.
     assert_eq!(

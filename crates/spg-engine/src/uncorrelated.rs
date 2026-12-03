@@ -12,6 +12,10 @@ use spg_storage::Catalog;
 
 /// The expressions that evaluate in `s`'s own scope.
 pub(crate) fn own_exprs(s: &SelectStatement) -> Vec<&Expr> {
+    own_exprs_iter(s).collect()
+}
+
+pub(crate) fn own_exprs_iter(s: &SelectStatement) -> impl Iterator<Item = &Expr> {
     let items = s.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,
@@ -29,7 +33,6 @@ pub(crate) fn own_exprs(s: &SelectStatement) -> Vec<&Expr> {
         .chain(s.order_by.iter().map(|o| &o.expr))
         .chain(s.distinct_on.iter())
         .chain(crate::from_call_args::all(s))
-        .collect()
 }
 
 pub(crate) fn provably_uncorrelated(s: &SelectStatement, cat: &Catalog) -> bool {

@@ -120,6 +120,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("columns available but")
             || msg.contains("must appear in select list")
             || msg.contains("must match initial ORDER BY expressions")
+            || msg.contains("must not contain variables")
         {
             return (alloc::borrow::Cow::Borrowed("42P10"), msg);
         }
@@ -193,6 +194,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         // Set-operation branches with no common type: 42804.
         if (msg.contains(" types ") && msg.contains(" cannot be matched"))
             || msg.contains("cannot be cast automatically to type ")
+            || msg.contains(" must be type bigint, not type ")
         {
             return (alloc::borrow::Cow::Borrowed("42804"), msg);
         }

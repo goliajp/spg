@@ -1171,10 +1171,9 @@ impl Engine {
     where
         F: FnMut(StreamItem<'_>) -> Result<(), EngineError>,
     {
-        // v7.37 — true-streaming fast path for joined-non-aggregate projection of bound columns.
-        // Skips `Vec<Row<'static>>` + per-cell `.cloned()` (about 4 ms saved on the 25 k-row PROJ
-        // shape). Unresolved subqueries / pull-up shapes / non-streamable structure (ORDER BY,
-        // DISTINCT, …) fall through to the materialising path.
+        let stmt = &*self.counts_resolved(stmt, cancel)?;
+        // a joined projection of bound columns streams; a subquery or a structure that cannot
+        // (ORDER BY, DISTINCT, …) falls through to the materialising path
         if !crate::subquery::expr_tree_has_subquery(stmt) {
             if let Some(n) = self.try_exec_joined_streaming(stmt, cancel, emit)? {
                 return Ok(n);

@@ -10882,13 +10882,7 @@ impl Parser {
                 token_pos: start,
                 body_pos: None,
             }),
-            Some(Ok(v)) => u32::try_from(v)
-                .map(crate::ast::LimitExpr::Literal)
-                .map_err(|_| ParseError {
-                    message: alloc::format!("{label} value too large: {v}"),
-                    token_pos: start,
-                    body_pos: None,
-                }),
+            Some(Ok(v)) => Ok(crate::ast::LimitExpr::of(v)),
             Some(Err(message)) => Err(ParseError {
                 message: message.replace("{L}", neg_label),
                 token_pos: start,
@@ -10917,13 +10911,7 @@ impl Parser {
             body_pos: None,
         };
         match self.advance() {
-            Token::Integer(n) if n >= 0 => u32::try_from(n)
-                .map(crate::ast::LimitExpr::Literal)
-                .map_err(|_| ParseError {
-                    message: alloc::format!("{label} value too large: {n}"),
-                    token_pos: self.consumed_pos(),
-                    body_pos: None,
-                }),
+            Token::Integer(n) if n >= 0 => Ok(crate::ast::LimitExpr::of(n)),
             Token::Integer(_) => Err(err_at(
                 alloc::format!("{neg_label} must not be negative"),
                 self.pos.saturating_sub(1),
@@ -10947,9 +10935,7 @@ impl Parser {
                 // v + 0.5 is the same thing.)
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let rounded = (v + 0.5) as u64;
-                u32::try_from(rounded)
-                    .map(crate::ast::LimitExpr::Literal)
-                    .map_err(|_| err_at(alloc::format!("{label} value too large: {t}"), pos))
+                Ok(crate::ast::LimitExpr::of(rounded))
             }
             Token::Minus => {
                 let pos = self.pos.saturating_sub(1);
@@ -10976,9 +10962,7 @@ impl Parser {
                         alloc::format!("{neg_label} must not be negative"),
                         pos,
                     )),
-                    Ok(n) => u32::try_from(n)
-                        .map(crate::ast::LimitExpr::Literal)
-                        .map_err(|_| err_at(alloc::format!("{label} value too large: {t}"), pos)),
+                    Ok(n) => Ok(crate::ast::LimitExpr::of(n)),
                     Err(_) => Err(err_at(
                         alloc::format!("invalid input syntax for type bigint: \"{t}\""),
                         pos,

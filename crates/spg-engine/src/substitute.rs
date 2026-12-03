@@ -726,11 +726,11 @@ pub(crate) struct Params<'a> {
 }
 
 impl Params<'_> {
-    fn get(&self, idx: usize) -> Option<&Value<'static>> {
+    pub(crate) fn get(&self, idx: usize) -> Option<&Value<'static>> {
         self.values.get(idx)
     }
 
-    const fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         self.values.len()
     }
 }
@@ -829,9 +829,7 @@ pub(crate) fn walk_select_exprs_mut(
     f: &mut impl FnMut(&mut Expr) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     for cte in &mut s.ctes {
-        // v7.37.43-T4.4 — modifying CTE bodies (INSERT/UPDATE/DELETE)
-        // have their own expression slots; walk each variant
-        // explicitly through the dml-statement helpers.
+        // a body that writes has expression slots of its own
         match &mut cte.body {
             spg_sql::ast::CteBody::Select(s2) => walk_select_exprs_mut(s2, f)?,
             spg_sql::ast::CteBody::Insert(ins) => walk_insert_exprs_mut(ins, f)?,
@@ -867,6 +865,9 @@ pub(crate) fn walk_select_exprs_mut(
     }
     for o in &mut s.order_by {
         f(&mut o.expr)?;
+    }
+    for n in crate::limit_expr::open_counts_mut(s) {
+        f(n)?;
     }
     for (_, peer) in &mut s.unions {
         walk_select_exprs_mut(peer, f)?;
@@ -1093,12 +1094,7 @@ pub(crate) fn substitute_select(
     // mailrs H2. After this pass each LIMIT/OFFSET that was a
     // Placeholder is rewritten to Literal so the existing
     // `LimitExpr::as_literal` path consumes a concrete u32.
-    if let Some(le) = s.limit.take() {
-        s.limit = Some(resolve_limit_placeholder(le, params)?);
-    }
-    if let Some(le) = s.offset.take() {
-        s.offset = Some(resolve_limit_placeholder(le, params)?);
-    }
+    crate::limit_expr::bind(s, params)?;
     Ok(())
 }
 
@@ -1108,12 +1104,7 @@ fn resolve_limit_offset_placeholders(
     s: &mut SelectStatement,
     params: Params<'_>,
 ) -> Result<(), EngineError> {
-    if let Some(le) = s.limit.take() {
-        s.limit = Some(resolve_limit_placeholder(le, params)?);
-    }
-    if let Some(le) = s.offset.take() {
-        s.offset = Some(resolve_limit_placeholder(le, params)?);
-    }
+    crate::limit_expr::bind(s, params)?;
     for cte in &mut s.ctes {
         if let Some(sel) = cte.body.as_select_mut() {
             resolve_limit_offset_placeholders(sel, params)?;
@@ -1153,58 +1144,6 @@ fn resolve_limit_offset_placeholders(
         }
     }
     Ok(())
-}
-
-fn resolve_limit_placeholder(
-    le: spg_sql::ast::LimitExpr,
-    params: Params<'_>,
-) -> Result<spg_sql::ast::LimitExpr, EngineError> {
-    use spg_sql::ast::LimitExpr;
-    match le {
-        LimitExpr::Literal(_) => Ok(le),
-        // v7.39 (round 305) — a non-constant row-count expression gets
-        // its value later, from the engine's `resolve_limit_exprs` pass
-        // at dispatch, where a subquery can actually be evaluated. Its
-        // own `$N` nodes have to be substituted here though: the walk
-        // above visits the SELECT's Expr slots, and a row-count
-        // expression is not one of them, so `LIMIT ($1 + 1)` would
-        // otherwise reach evaluation still holding a placeholder.
-        LimitExpr::Expr(mut e) => {
-            substitute_expr(&mut e, params)?;
-            Ok(LimitExpr::Expr(e))
-        }
-        LimitExpr::Placeholder(n) => {
-            let idx = usize::from(n).saturating_sub(1);
-            let v = params.get(idx).ok_or_else(|| {
-                EngineError::Eval(EvalError::PlaceholderOutOfRange {
-                    n,
-                    bound: u16::try_from(params.len()).unwrap_or(u16::MAX),
-                })
-            })?;
-            let int = match v {
-                Value::SmallInt(x) => Some(i64::from(*x)),
-                Value::Int(x) => Some(i64::from(*x)),
-                Value::BigInt(x) => Some(*x),
-                _ => None,
-            }
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "LIMIT/OFFSET ${n} bound to non-integer {v:?}"
-                ))
-            })?;
-            if int < 0 {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "LIMIT/OFFSET ${n} bound to negative value {int}"
-                )));
-            }
-            let bounded = u32::try_from(int).map_err(|_| {
-                EngineError::Unsupported(alloc::format!(
-                    "LIMIT/OFFSET ${n} value {int} exceeds u32 range"
-                ))
-            })?;
-            Ok(LimitExpr::Literal(bounded))
-        }
-    }
 }
 
 fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> {

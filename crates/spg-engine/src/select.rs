@@ -11,6 +11,7 @@ pub(crate) mod order_keys;
 mod order_walk;
 mod record_fn;
 pub(crate) mod record_unnest;
+mod rewritten;
 mod row_caps;
 mod subquery_calls;
 mod sum_args;
@@ -2817,17 +2818,8 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         crate::unread::refuse_bad_using(self.active_catalog(), stmt)?;
         crate::unread::refuse_missing_names(self.active_catalog(), stmt)?;
-        // v7.39 (round 763, F31-C1) — `SELECT *, count(*) … GROUP BY <all columns>` is legal PG
-        // (the wildcard expands to grouped columns); SPG refused the whole shape. Expand the
-        // wildcard into explicit column refs up front — the aggregate layer's existing "must appear
-        // in the GROUP BY clause" validation then answers PG's sentence for any non-grouped column.
-        if let Some(expanded) = self.expand_aggregate_wildcard(stmt) {
-            return self.exec_select_cancel_as(&expanded, cancel, as_role);
-        }
-        if let Some(grouped) =
-            aggregate::outer_aggregates::grouped_by_subquery(stmt, self.active_catalog())
-        {
-            return self.exec_select_cancel_as(&grouped, cancel, as_role);
+        if let Some(stmt) = self.rewritten(stmt, cancel, as_role)? {
+            return self.exec_select_cancel_as(&stmt, cancel, as_role);
         }
         // `SELECT count(*) FROM t` counts visible row headers and reads no row: materialising every
         // row to take its length cost 2x PG v7.39 (read01 round 57) — the table-privilege gate on
@@ -2989,7 +2981,7 @@ impl Engine {
         for (kind, peer) in &stmt_ref.unions {
             let capped;
             let peer = match cap {
-                Some(c) if !peer.limit_with_ties => {
+                Some(c) if !peer.limit_with_ties && !crate::limit_expr::is_open(&peer.limit) => {
                     let left = c.saturating_sub(rows.len());
                     let mut p = peer.clone();
                     p.limit = Some(limit_expr(
@@ -5191,13 +5183,8 @@ impl Engine {
         })
     }
 
-    /// v7.37.17 (17.6 siblings) — execute `SELECT … FROM
-    /// ( SELECT … ) alias` in primary position. The inner SELECT
-    /// materialises once through the regular bare-select executor
-    /// (UNION tails included), then the outer WHERE / aggregate /
-    /// projection / ORDER BY / LIMIT pipeline runs over the
-    /// synthetic table — the same post-materialisation shape as
-    /// exec_select_jsonb_each_text, generalised to N columns.
+    /// `SELECT … FROM (SELECT …) alias` in primary position: the inner SELECT
+    /// materialises once, then the outer clauses run over it.
     fn exec_select_derived(
         &self,
         stmt: &SelectStatement,
@@ -5211,7 +5198,11 @@ impl Engine {
         // a plain outer LIMIT takes the inner's first rows, and PG reads no more
         let capped;
         let inner = match projection_cap(stmt) {
-            Some(c) if crate::row_marks::reads_derived_plainly(stmt) && !inner.limit_with_ties => {
+            Some(c)
+                if crate::row_marks::reads_derived_plainly(stmt)
+                    && !inner.limit_with_ties
+                    && !crate::limit_expr::is_open(&inner.limit) =>
+            {
                 let mut i = inner.clone();
                 i.limit = Some(limit_expr(
                     inner.limit_literal().map_or(c, |l| c.min(l as usize)),

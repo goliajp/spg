@@ -89,7 +89,12 @@ impl Engine {
         Ok(())
     }
 
-    fn refuse_calls(&self, e: &Expr, clause: &str, sets: bool) -> Result<(), EngineError> {
+    pub(crate) fn refuse_calls(
+        &self,
+        e: &Expr,
+        clause: &str,
+        sets: bool,
+    ) -> Result<(), EngineError> {
         let mut refused = None;
         crate::expr_analysis::rewrite_nodes_mut(&mut e.clone(), &mut |n| {
             refused = match n {

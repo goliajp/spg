@@ -4092,6 +4092,12 @@ impl fmt::Display for LimitExpr {
 }
 
 impl LimitExpr {
+    /// A count of `n` rows, which is not negative; more than a result can
+    /// hold is as many as it can.
+    pub fn of(n: impl TryInto<u32>) -> Self {
+        Self::Literal(n.try_into().unwrap_or(u32::MAX))
+    }
+
     /// Convenience for the simple-query path where no placeholders can possibly exist. Returns the
     /// literal value or `None` if this is a placeholder (caller must surface as Unsupported).
     ///

@@ -1185,7 +1185,7 @@ impl Engine {
         }
         // LIMIT must be absent or literally 1 (top-1 semantics).
         if let Some(le) = &inner.limit
-            && le.as_literal() != Some(1)
+            && !matches!(le, LimitExpr::Literal(1))
         {
             return Ok(None);
         }
@@ -4006,6 +4006,9 @@ pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
 /// [`select_is_correlated`] for a LATERAL body, which reads the `siblings` beside it too.
 fn correlated_beyond(s: &SelectStatement, siblings: &[&str]) -> bool {
     use spg_sql::ast::SelectItem;
+    if crate::limit_expr::counts_read_outside(s, siblings) {
+        return true;
+    }
     let Some(from) = &s.from else {
         // No FROM supplies no column, so any column named, qualified or
         // not, is an outer one, and so is any a nested subquery reaches
@@ -4026,10 +4029,8 @@ fn correlated_beyond(s: &SelectStatement, siblings: &[&str]) -> bool {
         }
         return named || nested;
     };
-    // v7.39 (round 530) — a derived-table FROM entry used to answer "not
-    // correlated" for the WHOLE subquery, on the grounds that its scope was beyond this cheap
-    // check. The direction was backwards. An uncorrelated subquery is evaluated ONCE and its answer
-    // reused for every outer row, so a wrong "no" is silently wrong:
+    // an uncorrelated subquery is evaluated ONCE and its answer reused for
+    // every outer row, so a wrong "no" here is silently wrong:
     //
     //   EXISTS(SELECT 1 FROM (SELECT 1 AS id) x WHERE t.id = x.id)
     //   PG18  true only for the matching row     SPG  true for EVERY row
@@ -4047,18 +4048,14 @@ fn correlated_beyond(s: &SelectStatement, siblings: &[&str]) -> bool {
                 .or((!t.name.is_empty()).then_some(t.name.as_str()))
         })
         .collect();
-    // Gather every expression position that evaluates in this
-    // statement's own scope (NOT inside nested subquery bodies — the
-    // visitor reports those via the subquery callback, which we drop).
+    // every expression evaluated in this statement's own scope, not in a nested body's
     let mut exprs: Vec<&Expr> = Vec::new();
     for item in &s.items {
         if let SelectItem::Expr { expr, .. } = item {
             exprs.push(expr);
         }
     }
-    if let Some(w) = &s.where_ {
-        exprs.push(w);
-    }
+    exprs.extend(&s.where_);
     for j in &from.joins {
         if let Some(on) = &j.on {
             exprs.push(on);
@@ -4806,6 +4803,9 @@ fn substitute_in_select(
     }
     for o in &mut stmt.order_by {
         substitute_in_expr(&mut o.expr, row, ctx, outer_alias, cat, visible);
+    }
+    for n in crate::limit_expr::open_counts_mut(stmt) {
+        substitute_in_expr(n, row, ctx, outer_alias, cat, visible);
     }
     for (_, peer) in &mut stmt.unions {
         substitute_in_select(peer, row, ctx, outer_alias, cat);

@@ -199,6 +199,7 @@ impl Engine {
         self.install_statement_names();
         let _stmt_clock = self.begin_statement();
         let s = &*self.run_ready(s);
+        let s = &*self.counts_resolved(s, cancel)?;
         self.arm_row_marks(s);
         let result = self.exec_select_cancel(s, cancel)?;
         let rows = match &result {
@@ -229,6 +230,7 @@ impl Engine {
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         let s = &*self.run_ready(s);
+        let s = &*self.counts_resolved(s, cancel)?;
         // v7.39 (read01 round 57) — this path can short-circuit STRAIGHT into the scalarsq
         // streaming executor, below `exec_select_cancel` and its gate. Check here too.
         self.take_select_locks(s)?;
@@ -296,6 +298,7 @@ impl Engine {
         if self.read_calls_changing_function(s) {
             return Err(EngineError::NeedsWriteSection);
         }
+        let s = &*self.counts_resolved(s, cancel)?;
         // v7.39 (read01 round 57) — same story: the joined-streaming shortcut
         // runs below `exec_select_cancel`.
         self.take_select_locks(s)?;
@@ -360,6 +363,7 @@ impl Engine {
         // query did not.
         self.preprocess(&mut stmt);
         self.rewrite_for_run(&mut stmt);
+        self.resolve_limit_exprs_in_statement(&mut stmt, cancel)?;
         let Statement::Select(s) = stmt else {
             return Err(EngineError::Unsupported(
                 "execute_readonly_select_streaming: not a SELECT".into(),
@@ -431,7 +435,7 @@ impl Engine {
 
     fn execute_readonly_stmt_unsurfaced(
         &self,
-        stmt: Statement,
+        mut stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         // v7.39 (read01 round 57) — the read path takes the SAME privilege gate
@@ -440,6 +444,7 @@ impl Engine {
         // path, not through `execute`.
         self.acl_check_statement(&stmt)?;
         self.install_statement_names();
+        self.resolve_limit_exprs_in_statement(&mut stmt, cancel)?;
         let result = match stmt {
             Statement::Select(s) => self.exec_select_cancel(&s, cancel),
             Statement::ShowTables => Ok(self.exec_show_tables()),
