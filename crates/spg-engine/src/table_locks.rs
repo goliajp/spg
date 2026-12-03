@@ -23,6 +23,15 @@ use spg_storage::row_header::RelId;
 use crate::EngineError;
 use crate::locks::{LockOutcome, WaitPolicy};
 
+/// What an engine made for part of a statement keeps of the whole: what it
+/// sees, its session, and the version it locks under in a transaction.
+#[derive(Debug)]
+pub(crate) struct PartOf {
+    pub(crate) view: spg_storage::snapshot::Snapshot,
+    pub(crate) session: u32,
+    pub(crate) tx: Option<u64>,
+}
+
 /// What a statement locks: a table, or the table of an index of the name.
 #[derive(Clone, Debug)]
 pub(crate) enum Target {
@@ -175,13 +184,14 @@ impl crate::Engine {
     /// Must a read or write of this statement be recorded: it runs in a
     /// transaction, or a strong mode is held or waited for somewhere.
     fn table_locks_needed(&self) -> bool {
-        self.own_open_tx().is_some() || self.shared.rel_strong.load(Ordering::Acquire) != 0
+        self.locks_in_tx() || self.shared.rel_strong.load(Ordering::Acquire) != 0
     }
 
     /// 9.2.0 — `AccessShare` on every table a SELECT reads; `RowShare`
     /// for one with a locking clause.
     pub(crate) fn take_select_locks(&self, s: &SelectStatement) -> Result<(), EngineError> {
         if !self.table_locks_needed() && (s.locking.is_none() || !self.statement_waits()) {
+            self.end_met_request();
             return Ok(());
         }
         let mode = if s.locking.is_some() {
@@ -195,6 +205,14 @@ impl crate::Engine {
             .map(|t| (Target::Table(t), mode))
             .collect();
         self.take_table_locks(wanted, WaitPolicy::Wait).map(|_| ())
+    }
+
+    /// The lock the statement waited for is free: its request goes.
+    fn end_met_request(&self) {
+        if self.rel_lock_waiting.swap(false, Ordering::Relaxed) {
+            let owner = self.session_id();
+            self.shared.locks.lock().release_relations_of(owner);
+        }
     }
 
     /// `LOCK [TABLE] name [, …] [IN mode MODE] [NOWAIT]`, in a transaction or a body.
@@ -269,7 +287,7 @@ impl crate::Engine {
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
-        let in_tx = self.own_open_tx().is_some();
+        let in_tx = self.locks_in_tx();
         // A statement running again after a wait keeps what it takes, as
         // a transaction does (see `lock_waits`).
         let keeps = in_tx || self.statement_waits();
@@ -280,6 +298,7 @@ impl crate::Engine {
             )
         });
         if !keeps && weak && self.shared.rel_strong.load(Ordering::Acquire) == 0 {
+            self.end_met_request();
             return Ok(Vec::new());
         }
         // outside a transaction what it takes now goes when it ends; it is
@@ -343,9 +362,26 @@ impl crate::Engine {
         outcome.map(|()| strong)
     }
 
+    /// What an engine made for part of this statement needs of it.
+    pub(crate) fn as_whole(&self) -> PartOf {
+        PartOf {
+            view: self.current_snapshot(),
+            session: self.session_id(),
+            tx: self.locks_in_tx().then(|| self.lock_version()),
+        }
+    }
+
+    /// Whether the locks of this statement last as long as a transaction.
+    pub(crate) fn locks_in_tx(&self) -> bool {
+        self.own_open_tx().is_some() || self.part_of.as_ref().is_some_and(|p| p.tx.is_some())
+    }
+
     /// The writer version a table lock is taken under: the transaction's
     /// (or its savepoint's), or this statement's, fresh if it has none.
     pub(crate) fn lock_version(&self) -> u64 {
+        if let Some(v) = self.part_of.as_ref().and_then(|p| p.tx) {
+            return v;
+        }
         if let Some(tx) = self.current_tx
             && let Some(&v) = self.tx_writer_versions.get(&tx)
         {

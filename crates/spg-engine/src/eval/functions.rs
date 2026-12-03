@@ -17402,7 +17402,7 @@ pub(crate) fn call_user_function_body<'v>(
                     &body_expr,
                     &row,
                     &child,
-                    crate::CancelToken::none(),
+                    crate::stmt_deadline::token(),
                     None,
                 )
                 .map_err(crate::plpgsql::errors::engine_to_eval)

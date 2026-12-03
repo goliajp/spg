@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::default_text::{user_call_args, user_resolve::Reached};
+use alloc::sync::Arc;
+use core::sync::atomic::Ordering::Relaxed;
 
 impl Engine {
     /// v7.39 (read01 round 67) — the set-returning core, on already-evaluated
@@ -173,7 +175,7 @@ impl Engine {
         )
         .map_err(EngineError::Eval)?;
         let out = self
-            .exec_select_cancel(&bound, crate::CancelToken::none())
+            .exec_select_cancel(&bound, crate::stmt_deadline::token())
             .map_err(last_of)?;
         let QueryResult::Rows { columns, rows } = out else {
             return Ok((alloc::vec::Vec::new(), alloc::vec::Vec::new()));
@@ -198,7 +200,12 @@ impl Engine {
         if runs_as == role && !in_view {
             return None;
         }
+        // a VOLATILE one sees what the statement has written so far
+        let volatile = u32::from(def.volatility == spg_storage::FN_VOLATILE);
+        self.volatile_calls.fetch_add(volatile, Relaxed);
         let mut e = self.cte_engine(self.active_catalog().clone(), Some(runs_as));
+        self.volatile_calls.fetch_sub(volatile, Relaxed);
+        e.sess_mut().prepared_statements = Arc::clone(&self.sess().prepared_statements);
         let params = &mut e.sess_mut().session_params;
         params.remove(crate::session::VIEW_OWNER_KEY);
         Some(e)

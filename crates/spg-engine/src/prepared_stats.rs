@@ -76,7 +76,9 @@ pub(crate) fn result_types(
 /// always planned generically; one with parameters by `plan_cache_mode`,
 /// and under `auto` custom the first five times, then generic.
 pub(crate) fn count_plan(engine: &mut Engine, name: &str, mode: Option<&str>) {
-    let Some(entry) = engine.sess_mut().prepared_statements.get_mut(name) else {
+    let Some(entry) =
+        alloc::sync::Arc::make_mut(&mut engine.sess_mut().prepared_statements).get_mut(name)
+    else {
         return;
     };
     let parameters = crate::describe::max_placeholder(&entry.body) > 0;
@@ -128,7 +130,7 @@ impl Engine {
         self.check_prepared(&body, &param_types)?;
         let result_types = crate::prepared_stats::result_types(&body, &result, &param_types);
         let prepared_at = self.clock.map(|f| f());
-        self.sess_mut().prepared_statements.insert(
+        alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements).insert(
             name,
             crate::PreparedSqlStatement {
                 body,
@@ -206,14 +208,17 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         match name {
             None => {
-                self.sess_mut().prepared_statements.clear();
+                self.sess_mut().prepared_statements = alloc::sync::Arc::default();
                 Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: false,
                 })
             }
             Some(n) => {
-                if self.sess_mut().prepared_statements.remove(n).is_none() {
+                if alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements)
+                    .remove(n)
+                    .is_none()
+                {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "prepared statement \"{n}\" does not exist"
                     )));

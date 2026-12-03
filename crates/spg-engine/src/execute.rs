@@ -131,7 +131,7 @@ impl Engine {
         // the search path leaves out what the role may not use now
         self.install_thread_names();
         // v7.40.12 — an undrained `pg_sleep` request must not leak into the next statement
-        *self.booked_sleep_us.get_mut() = 0;
+        self.take_booked_sleep_us();
         // one statement's: saved for a re-entrant execute, reset for this one
         let saved_stmt_wv = self.stmt_writer_version;
         (self.stmt_writer_version, self.ran_writing_call) = (None, false);

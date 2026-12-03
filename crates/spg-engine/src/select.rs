@@ -1633,10 +1633,16 @@ impl Engine {
     /// An engine over `catalog` that answers as this session: its clock and salt, its
     /// parameters (where the session user, the role in effect, the time zone and every `SET`
     /// live), its names (a part run on it installs them), the role store, the dialect, the
-    /// rendering settings and the zone database; what a part raises is the statement's.
+    /// rendering settings and the zone database, what it sees of other transactions and the
+    /// locks; what a part raises is the statement's.
     fn session_engine(&self, catalog: crate::Catalog) -> Engine {
-        let mut e = Engine::restore(catalog);
+        let mut e = Engine::on_live(catalog);
         e.eval_notices = alloc::sync::Arc::clone(&self.eval_notices);
+        e.booked_sleep_us = alloc::sync::Arc::clone(&self.booked_sleep_us);
+        e.shared = alloc::sync::Arc::clone(&self.shared);
+        e.part_of = Some(self.as_whole());
+        e.rel_lock_waiting = alloc::sync::Arc::clone(&self.rel_lock_waiting);
+        e.stmt_table_wants = alloc::sync::Arc::clone(&self.stmt_table_wants);
         if let Some(c) = self.clock {
             e = e.with_clock(c);
         }

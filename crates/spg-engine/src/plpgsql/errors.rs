@@ -59,10 +59,12 @@ pub(crate) fn into_eval_error(e: TriggerError) -> EvalError {
 
 /// The error a function call answers when a query of its body failed with `e`: its SQLSTATE and
 /// message, without a position, which would point into the body rather than the caller's statement.
-/// A write the body reached passes through, for the caller to run it.
+/// A write the body reached passes through, for the caller to run it, and so does a wait.
 pub(crate) fn engine_to_eval(e: EngineError) -> EvalError {
     match e {
         EngineError::Eval(inner @ EvalError::WritingCall { .. }) => inner,
+        // the host runs the statement again
+        EngineError::LockWouldBlock => EvalError::LockWouldBlock,
         other => {
             let (sqlstate, message) = crate::sqlstate::error_to_wire(&other);
             EvalError::Raised { sqlstate, message }

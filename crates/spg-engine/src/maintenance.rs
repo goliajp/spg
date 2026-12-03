@@ -56,7 +56,7 @@ impl Engine {
                 self.discard_temp()?;
                 self.reset_session_authorization();
                 self.reset_all_gucs();
-                self.sess_mut().prepared_statements.clear();
+                self.sess_mut().prepared_statements = alloc::sync::Arc::default();
                 self.sess_mut().lo_descriptors.clear();
                 self.sess_mut().lo_next_fd = 0;
                 self.sess_mut().cursors.clear();

@@ -1110,7 +1110,7 @@ pub(crate) struct SessionBag {
     /// (`Warning 1265 Data truncated`), for `SHOW WARNINGS` and `@@warning_count`. Cleared by the
     /// next statement that can warn; reading it does not clear it.
     pub(crate) mysql_warnings: Vec<MysqlWarning>,
-    pub(crate) prepared_statements: BTreeMap<String, PreparedSqlStatement>,
+    pub(crate) prepared_statements: alloc::sync::Arc<BTreeMap<String, PreparedSqlStatement>>,
     /// The whole message a statement of a multi-statement script came in.
     pub(crate) script_text: Option<String>,
     /// The value `nextval` last returned in this session, per sequence, and which sequence that
@@ -1288,7 +1288,7 @@ impl Default for SessionBag {
             session_params: BTreeMap::new(),
             backslash_escapes: false,
             mysql_warnings: Vec::new(),
-            prepared_statements: BTreeMap::new(),
+            prepared_statements: alloc::sync::Arc::default(),
             script_text: None,
             seq_currvals: BTreeMap::new(),
             last_sequence_used: None,
@@ -1496,19 +1496,22 @@ pub struct Engine {
     /// ran lately, not normalised again per execution under the shared lock.
     pub(crate) stat_keys: crate::lru_map::LruMap<alloc::sync::Arc<str>>,
     /// 9.2.0 — waiting for a table lock, keeping its place for its next try.
-    pub(crate) rel_lock_waiting: core::sync::atomic::AtomicBool,
+    pub(crate) rel_lock_waiting: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
     /// The names this statement cast to regclass, each looked up once: PostgreSQL folds the
     /// cast of a constant when it plans the statement. Emptied as each statement starts.
     pub(crate) regclass_casts: crate::sync::Lock<BTreeMap<String, spg_storage::Value<'static>>>,
     /// 9.2.0 — table locks asked for outside a transaction and not held.
-    pub(crate) stmt_table_wants:
+    pub(crate) stmt_table_wants: alloc::sync::Arc<
         crate::sync::Lock<Vec<(crate::table_locks::Target, spg_sql::ast::TableLockMode)>>,
+    >,
     /// 9.2.0 — the rows this statement's first run matched, kept while it
     /// waits and runs again ([`crate::epq`]).
     pub(crate) epq: hashbrown::HashMap<crate::epq::EpqOwner, crate::epq::EpqRows>,
     /// 9.2.0 — a catalog query's engine: the shared state it was made from,
     /// which its lock observers read ([`crate::lock_waits`]), and its session.
     pub(crate) observed: Option<(alloc::sync::Arc<crate::shared::Shared>, u32)>,
+    /// The statement an engine was made for a part of.
+    pub(crate) part_of: Option<crate::table_locks::PartOf>,
     /// 9.2.0 — the statement just run was a COMMIT an aborted transaction
     /// turned into a ROLLBACK ([`Engine::statement_ran_as_rollback`]).
     ran_as_rollback: bool,
@@ -1550,7 +1553,7 @@ pub struct Engine {
     /// duration, and PG's `pg_sleep` stalls nobody. The pre-pass records the request and the HOST
     /// sleeps after the guard drops. Cleared at the start of every statement so an undrained
     /// request cannot leak into the next one.
-    booked_sleep_us: core::sync::atomic::AtomicU64,
+    booked_sleep_us: alloc::sync::Arc<core::sync::atomic::AtomicU64>,
     /// v4.1 cryptographic RNG for per-user password salt. Set by the
     /// host. `None` means SQL-driven `CREATE USER` uses a deterministic fallback — see `SaltFn`.
     salt_fn: Option<SaltFn>,
@@ -1833,13 +1836,14 @@ impl Engine {
             section_garbage: Vec::new(),
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
-            rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+            rel_lock_waiting: alloc::sync::Arc::default(),
             eval_notices: crate::eval_notices::Raised::default(),
             row_marks: crate::sync::Lock::default(),
             regclass_casts: crate::sync::Lock::default(),
-            stmt_table_wants: crate::sync::Lock::new(Vec::new()),
+            stmt_table_wants: alloc::sync::Arc::default(),
             epq: hashbrown::HashMap::new(),
             observed: None,
+            part_of: None,
             ran_as_rollback: false,
             logged_as: None,
             ran_writing_call: false,
@@ -1850,7 +1854,7 @@ impl Engine {
             stmt_read_view: None,
             volatile_calls: core::sync::atomic::AtomicU32::new(0),
             clock: None,
-            booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
+            booked_sleep_us: alloc::sync::Arc::new(core::sync::atomic::AtomicU64::new(0)),
             salt_fn: None,
             max_query_rows: None,
             max_query_bytes: None,
@@ -1957,6 +1961,9 @@ impl Engine {
     }
 
     fn current_snapshot_inner(&self) -> spg_storage::snapshot::Snapshot {
+        if let Some(p) = &self.part_of {
+            return p.view.clone();
+        }
         if let Some(view) = &self.stmt_read_view
             && self
                 .volatile_calls
@@ -2107,8 +2114,9 @@ impl Engine {
         if in_tx {
             return;
         }
-        // a statement that waits keeps what it holds until it ends (`lock_waits`)
-        if self.statement_waits() {
+        // a statement that waits keeps what it holds until it ends
+        // (`lock_waits`), and a part of one what the whole holds
+        if self.statement_waits() || self.part_of.is_some() {
             return;
         }
         if let Some(v) = self.stmt_writer_version {
@@ -2292,18 +2300,24 @@ impl Engine {
     /// Construct an engine restored from a previously-snapshotted catalog (see `snapshot()`).
     pub fn restore(mut catalog: Catalog) -> Self {
         crate::system_catalog::complete_loaded_catalog(&mut catalog);
+        Self::on_live(catalog)
+    }
+
+    /// An engine over a catalog one already runs on.
+    pub(crate) fn on_live(catalog: Catalog) -> Self {
         Self {
             lock_skip_rows: alloc::vec::Vec::new(),
             section_garbage: Vec::new(),
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
-            rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+            rel_lock_waiting: alloc::sync::Arc::default(),
             eval_notices: crate::eval_notices::Raised::default(),
             row_marks: crate::sync::Lock::default(),
             regclass_casts: crate::sync::Lock::default(),
-            stmt_table_wants: crate::sync::Lock::new(Vec::new()),
+            stmt_table_wants: alloc::sync::Arc::default(),
             epq: hashbrown::HashMap::new(),
             observed: None,
+            part_of: None,
             ran_as_rollback: false,
             logged_as: None,
             ran_writing_call: false,
@@ -2338,7 +2352,7 @@ impl Engine {
             stmt_read_view: None,
             volatile_calls: core::sync::atomic::AtomicU32::new(0),
             clock: None,
-            booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
+            booked_sleep_us: alloc::sync::Arc::new(core::sync::atomic::AtomicU64::new(0)),
             salt_fn: None,
             max_query_rows: None,
             max_query_bytes: None,
@@ -2488,13 +2502,14 @@ impl Engine {
                     section_garbage: Vec::new(),
                     statement_fk_claims: Vec::new(),
                     stat_keys: crate::lru_map::LruMap::default(),
-                    rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+                    rel_lock_waiting: alloc::sync::Arc::default(),
                     eval_notices: crate::eval_notices::Raised::default(),
                     row_marks: crate::sync::Lock::default(),
                     regclass_casts: crate::sync::Lock::default(),
-                    stmt_table_wants: crate::sync::Lock::new(Vec::new()),
+                    stmt_table_wants: alloc::sync::Arc::default(),
                     epq: hashbrown::HashMap::new(),
                     observed: None,
+                    part_of: None,
                     ran_as_rollback: false,
                     logged_as: None,
                     ran_writing_call: false,
@@ -2529,7 +2544,7 @@ impl Engine {
                     stmt_read_view: None,
                     volatile_calls: core::sync::atomic::AtomicU32::new(0),
                     clock: None,
-                    booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
+                    booked_sleep_us: alloc::sync::Arc::new(core::sync::atomic::AtomicU64::new(0)),
                     salt_fn: None,
                     max_query_rows: None,
                     max_query_bytes: None,
@@ -2679,7 +2694,7 @@ impl Engine {
             .and_then(|s| self.sessions.get(s))
         {
             Some(Some(e)) => e.id,
-            _ => 0,
+            _ => self.part_of.as_ref().map_or(0, |p| p.session),
         }
     }
 

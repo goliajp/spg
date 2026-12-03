@@ -77,7 +77,7 @@ impl crate::Engine {
     /// writer version it would use: inside a transaction, that version;
     /// outside one, the identity of the try that first waited, if one did.
     pub(crate) fn lock_identity(&self, version: u64) -> u64 {
-        if self.own_open_tx().is_some() {
+        if self.locks_in_tx() {
             return version;
         }
         self.wait_node().unwrap_or(version)
@@ -126,7 +126,7 @@ impl crate::Engine {
         table_mode: TableLockMode,
     ) {
         let session = self.session_id();
-        let in_tx = self.own_open_tx().is_some();
+        let in_tx = self.locks_in_tx();
         // Outside a transaction, the table it waits in is locked first, for
         // the rest of the statement (its next try takes the others): once
         // it is seen waiting, a DDL on that table must queue behind it
@@ -189,6 +189,7 @@ impl crate::Engine {
         };
         if let Some(w) = gone
             && self.own_open_tx().is_none()
+            && self.part_of.is_none()
         {
             let mut locks = self.shared.locks.lock();
             locks.release_all(w.node);
