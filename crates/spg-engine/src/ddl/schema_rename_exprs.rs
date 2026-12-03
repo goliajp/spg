@@ -1,9 +1,9 @@
-//! The expressions a catalog keeps as text, naming a schema `ALTER SCHEMA
-//! … RENAME TO` renames: CHECK constraints, index keys and predicates,
-//! trigger and rule conditions, rule commands, row security policies,
-//! generated columns, column defaults and domain constraints. PostgreSQL
-//! keeps them by OID, so they follow the schema; here each is read back,
-//! its names in the schema renamed, and written again.
+//! The expressions a catalog keeps as text: CHECK constraints, index keys
+//! and predicates, trigger and rule conditions, rule commands, row
+//! security policies, generated columns, column defaults and domain
+//! constraints. PostgreSQL keeps them by OID, so they follow a renamed or
+//! moved schema, function or type; here each is read back, the names it
+//! keeps edited, and written again.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -11,11 +11,39 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{CastTarget, Expr, SelectStatement, Statement, TableRef};
 use spg_sql::namespace::SEP;
+use spg_storage::ColumnSchema;
 
 use crate::Engine;
 use crate::substitute::{
     walk_delete_exprs_mut, walk_insert_exprs_mut, walk_select_exprs_mut, walk_update_exprs_mut,
 };
+
+/// How a stored text's names change: `node` edits a call, a cast or any
+/// other node, `table` a relation's name; each says whether it changed it.
+pub(super) struct Edit<'a> {
+    pub(super) node: &'a dyn Fn(&mut Expr) -> bool,
+    pub(super) table: &'a dyn Fn(&mut String) -> bool,
+    changed: core::cell::Cell<bool>,
+}
+
+impl<'a> Edit<'a> {
+    pub(super) fn new(
+        node: &'a dyn Fn(&mut Expr) -> bool,
+        table: &'a dyn Fn(&mut String) -> bool,
+    ) -> Self {
+        Self {
+            node,
+            table,
+            changed: core::cell::Cell::new(false),
+        }
+    }
+
+    fn name(&self, name: &mut String) {
+        if (self.table)(name) {
+            self.changed.set(true);
+        }
+    }
+}
 
 /// `name` in schema `old`, written `old.f` or as the key `old\0f`, named in
 /// `new` instead.
@@ -25,151 +53,186 @@ fn renamed(name: &str, old: &str, new: &str) -> Option<String> {
     Some(format!("{new}{sep}{}", &rest[sep.len_utf8()..]))
 }
 
-type Changed = core::cell::Cell<bool>;
-
-fn rename_name(name: &mut String, old: &str, new: &str, changed: &Changed) {
-    if let Some(r) = renamed(name, old, new) {
-        *name = r;
-        changed.set(true);
-    }
+fn rename_name(name: &mut String, old: &str, new: &str) -> bool {
+    renamed(name, old, new).map(|r| *name = r).is_some()
 }
 
-fn rename_expr(e: &mut Expr, old: &str, new: &str, changed: &Changed) {
+fn edit_expr(e: &mut Expr, ed: &Edit<'_>) {
     let _ = e.for_each_node_mut::<()>(
         &mut |n| {
-            match n {
-                Expr::FunctionCall { name, .. } => rename_name(name, old, new, changed),
-                Expr::Cast {
-                    target: CastTarget::Named(t),
-                    ..
-                } => rename_name(t, old, new, changed),
-                _ => {}
+            if (ed.node)(n) {
+                ed.changed.set(true);
             }
             Ok(())
         },
         &mut |s| {
-            rename_select(s, old, new, changed);
+            edit_select(s, ed);
             Ok(())
         },
     );
 }
 
-fn rename_table_ref(t: &mut TableRef, old: &str, new: &str, changed: &Changed) {
-    rename_name(&mut t.name, old, new, changed);
+fn edit_table_ref(t: &mut TableRef, ed: &Edit<'_>) {
+    ed.name(&mut t.name);
     let _ = t.try_for_each_slot_mut::<()>(&mut |slot| {
         match slot {
-            spg_sql::ast::FromSlot::Expr(e) => rename_expr(e, old, new, changed),
-            spg_sql::ast::FromSlot::Select(s) => rename_select(s, old, new, changed),
+            spg_sql::ast::FromSlot::Expr(e) => edit_expr(e, ed),
+            spg_sql::ast::FromSlot::Select(s) => edit_select(s, ed),
         }
         Ok(())
     });
 }
 
-fn rename_select(s: &mut SelectStatement, old: &str, new: &str, changed: &Changed) {
+fn edit_select(s: &mut SelectStatement, ed: &Edit<'_>) {
     if let Some(from) = &mut s.from {
-        rename_table_ref(&mut from.primary, old, new, changed);
+        edit_table_ref(&mut from.primary, ed);
         for j in &mut from.joins {
-            rename_table_ref(&mut j.table, old, new, changed);
+            edit_table_ref(&mut j.table, ed);
         }
     }
     for (_, peer) in &mut s.unions {
-        rename_select(peer, old, new, changed);
+        edit_select(peer, ed);
     }
     let _ = walk_select_exprs_mut(s, &mut |e| {
-        rename_expr(e, old, new, changed);
+        edit_expr(e, ed);
         Ok(())
     });
 }
 
-/// `text`, an expression as the catalog keeps it, with its names in schema
-/// `old` named in `new`; `None` when it names none.
-pub(super) fn expr_renamed(text: &str, old: &str, new: &str) -> Option<String> {
+/// `text`, an expression as the catalog keeps it, edited; `None` when the
+/// edit changes nothing.
+pub(super) fn expr_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
     let mut e = spg_sql::parser::parse_expression(text).ok()?;
-    let changed = Changed::new(false);
-    rename_expr(&mut e, old, new, &changed);
-    changed.get().then(|| e.to_string())
+    ed.changed.set(false);
+    edit_expr(&mut e, ed);
+    ed.changed.get().then(|| e.to_string())
 }
 
 /// `text`, a statement a rule runs, the same way.
-fn statement_renamed(text: &str, old: &str, new: &str) -> Option<String> {
+pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
     let mut stmt = spg_sql::parser::parse_statement(text).ok()?;
-    let changed = Changed::new(false);
+    ed.changed.set(false);
     let mut exprs = |e: &mut Expr| {
-        rename_expr(e, old, new, &changed);
+        edit_expr(e, ed);
         Ok(())
     };
     let _ = match &mut stmt {
         Statement::Select(s) => {
-            rename_select(s, old, new, &changed);
+            edit_select(s, ed);
             Ok(())
         }
         Statement::Insert(i) => {
-            rename_name(&mut i.table, old, new, &changed);
+            ed.name(&mut i.table);
             if let Some(src) = &mut i.select_source {
-                rename_select(src, old, new, &changed);
+                edit_select(src, ed);
             }
             walk_insert_exprs_mut(i, &mut exprs)
         }
         Statement::Update(u) => {
-            rename_name(&mut u.table, old, new, &changed);
+            ed.name(&mut u.table);
             walk_update_exprs_mut(u, &mut exprs)
         }
         Statement::Delete(d) => {
-            rename_name(&mut d.table, old, new, &changed);
+            ed.name(&mut d.table);
             walk_delete_exprs_mut(d, &mut exprs)
         }
         _ => Ok(()),
     };
-    changed.get().then(|| stmt.to_string())
+    ed.changed.get().then(|| stmt.to_string())
 }
 
-/// Whether `slot` named the schema, and now names its new name.
-fn edit(slot: &mut String, old: &str, new: &str) -> bool {
-    let Some(r) = expr_renamed(slot, old, new) else {
-        return false;
-    };
-    *slot = r;
-    true
+/// Each stored expression, given the columns it reads, rewritten by an
+/// [`Edit`] made for them.
+pub(super) type ExprEdit<'a> = &'a dyn Fn(&str, &[ColumnSchema]) -> Option<String>;
+
+fn edit_slot(slot: &mut String, cols: &[ColumnSchema], f: ExprEdit<'_>) -> bool {
+    f(slot, cols).map(|r| *slot = r).is_some()
 }
 
-fn edit_opt(slot: &mut Option<String>, old: &str, new: &str) -> bool {
-    slot.as_mut().is_some_and(|s| edit(s, old, new))
+fn edit_opt(slot: &mut Option<String>, cols: &[ColumnSchema], f: ExprEdit<'_>) -> bool {
+    slot.as_mut().is_some_and(|s| edit_slot(s, cols, f))
 }
 
 impl Engine {
     /// Every expression the catalog keeps as text, its names in schema
     /// `old` named in `new`.
     pub(super) fn rename_schema_in_expressions(&mut self, old: &str, new: &str) {
+        let node = |n: &mut Expr| match n {
+            Expr::FunctionCall { name, .. } => rename_name(name, old, new),
+            Expr::Cast {
+                target: CastTarget::Named(t),
+                ..
+            } => rename_name(t, old, new),
+            _ => false,
+        };
+        let table = |t: &mut String| rename_name(t, old, new);
+        let ed = Edit::new(&node, &table);
+        let expr = |text: &str, _: &[ColumnSchema]| expr_edited(text, &ed);
+        let stmt = |text: &str| statement_edited(text, &ed);
+        self.edit_stored_texts(&expr, &stmt);
+    }
+
+    /// Every expression the catalog keeps as text through `expr`, and each
+    /// statement a rule runs through `stmt`; a table is written only when
+    /// one of its expressions changes.
+    pub(super) fn edit_stored_texts(
+        &mut self,
+        expr: ExprEdit<'_>,
+        stmt: &dyn Fn(&str) -> Option<String>,
+    ) {
         let cat = self.active_catalog_mut();
         for key in cat.table_names() {
+            let Some(t) = cat.get(&key) else {
+                continue;
+            };
+            let mut schema = t.schema().clone();
+            let cols = schema.columns.clone();
+            let mut changed = false;
+            for c in &mut schema.checks {
+                changed |= edit_slot(&mut c.expr, &cols, expr);
+            }
+            for p in &mut schema.policies {
+                changed |= edit_opt(&mut p.using_expr, &cols, expr);
+                changed |= edit_opt(&mut p.with_check_expr, &cols, expr);
+            }
+            for c in &mut schema.columns {
+                changed |= edit_opt(&mut c.generated_stored_expr, &cols, expr);
+                changed |= edit_opt(&mut c.default_text, &cols, expr);
+                changed |= edit_opt(&mut c.runtime_default, &cols, expr);
+            }
+            let mut indices: Vec<_> = t
+                .indices()
+                .iter()
+                .map(|i| (i.expression.clone(), i.partial_predicate.clone()))
+                .collect();
+            let mut index_changed = false;
+            for (e, p) in &mut indices {
+                index_changed |= edit_opt(e, &cols, expr);
+                index_changed |= edit_opt(p, &cols, expr);
+            }
+            if !changed && !index_changed {
+                continue;
+            }
             let Some(t) = cat.get_mut(&key) else {
                 continue;
             };
-            let schema = t.schema_mut();
-            for c in &mut schema.checks {
-                edit(&mut c.expr, old, new);
+            if changed {
+                *t.schema_mut() = schema;
             }
-            for p in &mut schema.policies {
-                edit_opt(&mut p.using_expr, old, new);
-                edit_opt(&mut p.with_check_expr, old, new);
-            }
-            for c in &mut schema.columns {
-                edit_opt(&mut c.generated_stored_expr, old, new);
-                edit_opt(&mut c.default_text, old, new);
-                edit_opt(&mut c.runtime_default, old, new);
-            }
-            for i in t.indices_mut() {
-                edit_opt(&mut i.expression, old, new);
-                edit_opt(&mut i.partial_predicate, old, new);
+            if index_changed {
+                for (i, (e, p)) in t.indices_mut().iter_mut().zip(indices) {
+                    i.expression = e;
+                    i.partial_predicate = p;
+                }
             }
         }
         for t in cat.triggers_mut() {
-            edit(&mut t.when_condition, old, new);
+            edit_slot(&mut t.when_condition, &[], expr);
         }
         for r in cat.rules_mut() {
-            edit(&mut r.when_condition, old, new);
+            edit_slot(&mut r.when_condition, &[], expr);
             for c in &mut r.commands {
-                if let Some(s) = statement_renamed(c, old, new) {
+                if let Some(s) = stmt(c) {
                     *c = s;
                 }
             }
@@ -177,9 +240,9 @@ impl Engine {
         let domains: Vec<_> = (cat.domain_types().values())
             .filter_map(|d| {
                 let mut d = d.clone();
-                let mut changed = edit_opt(&mut d.default, old, new);
+                let mut changed = edit_opt(&mut d.default, &[], expr);
                 for c in &mut d.checks {
-                    changed |= edit(&mut c.expr, old, new);
+                    changed |= edit_slot(&mut c.expr, &[], expr);
                 }
                 changed.then_some(d)
             })

@@ -29,27 +29,7 @@ impl Engine {
     /// whose declared types are the arguments' own. A call whose argument
     /// types are not settled resolves to none of several.
     pub(crate) fn call_resolves_to(&self, name: &str, args: &[Expr], fkey: &str) -> bool {
-        let cat = self.active_catalog();
-        let arity = |f: &&spg_storage::FunctionDef| {
-            spg_storage::signature::identity_types(&f.args_repr).len() == args.len()
-        };
-        let all = cat.functions_on_path(&name.to_ascii_lowercase());
-        let candidates: Vec<_> = all.iter().copied().filter(arity).collect();
-        let key = |f: &spg_storage::FunctionDef| {
-            spg_storage::function_signature_key(&f.name, &f.args_repr)
-        };
-        match candidates.as_slice() {
-            [] => false,
-            [one] => key(one) == fkey,
-            many => many.iter().any(|f| {
-                let declared = spg_storage::signature::identity_types(&f.args_repr);
-                key(f) == fkey
-                    && declared.iter().zip(args).all(|(d, a)| {
-                        let dt = crate::conversions::type_name_to_data_type(d);
-                        dt.is_some() && crate::describe::describe_expr_type(a, &[]) == dt
-                    })
-            }),
-        }
+        call_reaches(self.active_catalog(), name, args, &[], fkey)
     }
 
     fn calls(&self, e: &Expr, fkey: &str) -> bool {
@@ -248,5 +228,35 @@ impl Engine {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether the call `name(args)`, its columns typed by `cols`, resolves in
+/// `cat` to the function keyed `fkey`, as [`Engine::call_resolves_to`].
+pub(crate) fn call_reaches(
+    cat: &spg_storage::Catalog,
+    name: &str,
+    args: &[Expr],
+    cols: &[spg_storage::ColumnSchema],
+    fkey: &str,
+) -> bool {
+    let arity = |f: &&spg_storage::FunctionDef| {
+        spg_storage::signature::identity_types(&f.args_repr).len() == args.len()
+    };
+    let all = cat.functions_on_path(&name.to_ascii_lowercase());
+    let candidates: Vec<_> = all.iter().copied().filter(arity).collect();
+    let key =
+        |f: &spg_storage::FunctionDef| spg_storage::function_signature_key(&f.name, &f.args_repr);
+    match candidates.as_slice() {
+        [] => false,
+        [one] => key(one) == fkey,
+        many => many.iter().any(|f| {
+            let declared = spg_storage::signature::identity_types(&f.args_repr);
+            key(f) == fkey
+                && declared.iter().zip(args).all(|(d, a)| {
+                    let dt = crate::conversions::type_name_to_data_type(d);
+                    dt.is_some() && crate::describe::describe_expr_type(a, cols) == dt
+                })
+        }),
     }
 }

@@ -58,6 +58,7 @@ mod schema_rename_exprs;
 pub(crate) mod sequence_checks;
 mod sequence_drop;
 pub(crate) mod sequence_rename;
+mod stored_expr_rename;
 mod stored_name;
 mod text_keys;
 pub(crate) use sequence_drop::shown_relation;
@@ -5048,22 +5049,7 @@ impl Engine {
             K::Sequence => return self.rename_sequence(name, new_name),
             K::Schema => return self.rename_schema(name, new_name),
             // the signature picks the overload; a bare name must be unambiguous
-            K::Function => {
-                let key = self
-                    .routine_or_builtin(name, args)?
-                    .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
-                let f = self.active_catalog().functions().get(&key).cloned();
-                let new_key = f.as_ref().map(|f| {
-                    let renamed = spg_sql::namespace::qualified_key(f.schema(), new_name);
-                    spg_storage::function_signature_key(&renamed, &f.args_repr)
-                });
-                let views = f.map(|f| self.views_calling_renamed(&key, f.schema(), new_name));
-                self.active_catalog_mut().rename_function(&key, new_name);
-                self.store_view_bodies(views.unwrap_or_default());
-                if let Some(k) = new_key {
-                    self.give_back_builtin(&k);
-                }
-            }
+            K::Function => self.rename_function_to(name, args, new_name)?,
         }
         // views read views and materialized views, not types
         if matches!(kind, K::View | K::MaterializedView) {

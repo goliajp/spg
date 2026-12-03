@@ -19,11 +19,15 @@ fn network_and_bit_arrays_store_and_read_back() {
     ] {
         ok(&mut s, sql);
     }
-    let e = err(&mut s, "INSERT INTO na (b) VALUES ('{1111}')");
-    assert!(
-        e.contains("bit string length 4 does not match type bit(3)"),
-        "{e}"
-    );
+    // 22026 string_data_length_mismatch, for an element as for a scalar
+    ok(&mut s, "CREATE TABLE nbs (s bit(3))");
+    for sql in [
+        "INSERT INTO na (b) VALUES ('{1111}')",
+        "INSERT INTO nbs VALUES ('1010')",
+    ] {
+        let want = "22026 bit string length 4 does not match type bit(3)";
+        assert_eq!(err(&mut s, sql), want);
+    }
     assert_eq!(
         ok(
             &mut s,

@@ -336,7 +336,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "22000"
     } else if msg.contains("range literal: ") || msg.contains("is not a valid binary digit") {
         "22P02"
-    } else if msg.contains("bit strings of different sizes") {
+    } else if msg.contains("bit strings of different sizes") || msg.contains("match type bit(") {
         "22026"
     } else if msg.contains("negative substring length not allowed") {
         "22011"

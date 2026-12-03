@@ -127,12 +127,14 @@ impl Engine {
             return Err(type_exists(&renamed));
         }
         let views = self.views_casting_to(&key, Some(&renamed));
+        let before = self.active_catalog().clone();
         if !self.active_catalog_mut().rename_type(&key, &renamed) {
             return Err(EngineError::Unsupported(alloc::format!(
                 "type \"{name}\" does not exist"
             )));
         }
         self.store_view_bodies(views);
+        self.follow_type_rename(&before, &key, &renamed);
         Ok(())
     }
 

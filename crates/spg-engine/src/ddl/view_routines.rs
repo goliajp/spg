@@ -88,7 +88,7 @@ fn user_type(cat: &Catalog, ty: &str) -> Option<String> {
 
 /// A cast target as the type it names and its array suffix: the parser
 /// writes `mood[]` as `mood_array`, unless a type has that very name.
-fn element_of<'t>(cat: &Catalog, ty: &'t str) -> (&'t str, &'static str) {
+pub(super) fn element_of<'t>(cat: &Catalog, ty: &'t str) -> (&'t str, &'static str) {
     match ty.strip_suffix("_array").or_else(|| ty.strip_suffix("[]")) {
         Some(base) if user_type(cat, ty).is_none() => (base, "[]"),
         _ => (ty, ""),

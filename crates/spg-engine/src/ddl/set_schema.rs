@@ -181,8 +181,10 @@ impl Engine {
             )));
         }
         let views = self.views_casting_to(&key, Some(&new_key));
+        let before = self.active_catalog().clone();
         self.active_catalog_mut().rename_type(&key, &new_key);
         self.store_view_bodies(views);
+        self.follow_type_rename(&before, &key, &new_key);
         Ok(())
     }
 
@@ -199,8 +201,12 @@ impl Engine {
         let views = def
             .as_ref()
             .map(|f| self.views_calling_renamed(&key, schema, f.bare_name()));
+        let before = self.active_catalog().clone();
         if let Some(moved) = self.active_catalog_mut().move_function(&key, schema) {
             self.store_view_bodies(views.unwrap_or_default());
+            if let Some(f) = &def {
+                self.follow_function_rename(&before, &key, schema, f.bare_name());
+            }
             self.give_back_builtin(&moved);
             return Ok(());
         }
