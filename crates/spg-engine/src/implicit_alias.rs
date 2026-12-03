@@ -16,7 +16,7 @@ mod refused;
 mod scalar_item;
 mod scopes;
 mod whole_row;
-use dml::{delete, insert, update};
+use dml::{delete, insert, merge, update};
 use refused::{ALIASED_REFERENCE, AMBIGUOUS_REFERENCE, INVALID_REFERENCE};
 pub(crate) use refused::{first_refused, refused_reference};
 use scopes::Scopes;
@@ -230,7 +230,7 @@ fn ctes(list: &mut [spg_sql::ast::Cte], scopes: &mut Scopes<'_>) {
             CteBody::Insert(i) => insert(i, scopes),
             CteBody::Update(u) => update(u, scopes),
             CteBody::Delete(d) => delete(d, scopes),
-            CteBody::Merge(_) => {}
+            CteBody::Merge(m) => merge(m, scopes),
         }
     }
 }
@@ -269,6 +269,12 @@ fn select(s: &mut SelectStatement, scopes: &mut Scopes<'_>) {
     }
 }
 
+/// [`bind_implicit_aliases`] for a MERGE, which a routine's body runs without it.
+pub(crate) fn bind_merge(cat: &Catalog, m: &mut spg_sql::ast::MergeStatement) {
+    let levels = Vec::new();
+    merge(m, &mut Scopes { levels, cat });
+}
+
 /// Write each bare-name qualifier of an unaliased `schema.table` item as its key.
 pub(crate) fn bind_implicit_aliases(cat: &Catalog, stmt: &mut Statement) {
     let scopes = &mut Scopes {
@@ -280,6 +286,7 @@ pub(crate) fn bind_implicit_aliases(cat: &Catalog, stmt: &mut Statement) {
         Statement::Insert(i) => insert(i, scopes),
         Statement::Update(u) => update(u, scopes),
         Statement::Delete(d) => delete(d, scopes),
+        Statement::Merge(m) => merge(m, scopes),
         Statement::CreateMaterializedView(v) => select(&mut v.body, scopes),
         Statement::Explain(e) => bind_implicit_aliases(cat, &mut e.inner),
         _ => {}

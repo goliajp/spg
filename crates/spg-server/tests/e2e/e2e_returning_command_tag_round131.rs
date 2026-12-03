@@ -153,6 +153,12 @@ fn returning_tags_match_pg() {
         ),
         "INSERT 0 1"
     );
+    // EXECUTE tags with its statement's own tag.
+    let merge = "MERGE INTO wt USING ws ON wt.id = ws.id WHEN MATCHED THEN UPDATE SET v = $1";
+    tag_of(&mut s, &format!("PREPARE m AS {merge}"));
+    assert_eq!(tag_of(&mut s, "EXECUTE m (1)"), "MERGE 2");
+    let merge = merge.replace("$1", "2");
+    assert_eq!(tag_of(&mut s, &merge), "MERGE 2");
 }
 
 /// Run one SQL via the extended protocol (Parse/Bind/Execute/Sync, no params)

@@ -38,8 +38,7 @@ impl Engine {
         if !parent && !crate::partition::has_inheritance_children(cat, &key) {
             return Ok(None);
         }
-        let shown = (stmt.target_alias.clone())
-            .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&stmt.target)));
+        let shown = String::from(stmt.target_name());
         let (matched, unmatched): (Vec<_>, Vec<_>) = (stmt.clauses.iter().cloned())
             .partition(|c| !matches!(c.matched, MergeMatched::NotMatched));
         let tables = holders(cat, &key);
@@ -90,7 +89,7 @@ impl Engine {
                     rest.clauses = unmatched;
                     rest.source_select = None;
                     rest.source = String::from(HELD);
-                    rest.source_alias = Some(source_name(stmt));
+                    rest.source_alias = Some(String::from(stmt.source_name()));
                     rest.source_column_aliases = Vec::new();
                     out.add(e.exec_merge_filtered(&rest, None, None, cancel)?);
                 }
@@ -168,7 +167,7 @@ impl Engine {
         stmt: &MergeStatement,
         shown: &str,
     ) -> Result<spg_sql::ast::SelectStatement, EngineError> {
-        let name = source_name(stmt);
+        let name = stmt.source_name();
         let source = match &stmt.source_select {
             Some(q) => {
                 let cols = if stmt.source_column_aliases.is_empty() {
@@ -181,13 +180,13 @@ impl Engine {
                 };
                 alloc::format!(
                     "({q}) AS {}{cols}",
-                    crate::select::quote_ident_for_sql(&name)
+                    crate::select::quote_ident_for_sql(name)
                 )
             }
             None => alloc::format!(
                 "{} AS {}",
                 crate::bind_names::relation_sql(self.active_catalog(), &stmt.source),
-                crate::select::quote_ident_for_sql(&name)
+                crate::select::quote_ident_for_sql(name)
             ),
         };
         let sql = alloc::format!(
@@ -195,15 +194,10 @@ impl Engine {
             crate::bind_names::relation_sql(self.active_catalog(), &stmt.target),
             crate::select::quote_ident_for_sql(shown),
             stmt.on,
-            n = crate::select::quote_ident_for_sql(&name),
+            n = crate::select::quote_ident_for_sql(name),
         );
         crate::select::parse_select_or_corrupt(&sql)
     }
-}
-
-fn source_name(stmt: &MergeStatement) -> String {
-    (stmt.source_alias.clone())
-        .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&stmt.source)))
 }
 
 /// The answers of the parts, as one.

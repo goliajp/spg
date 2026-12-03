@@ -648,6 +648,7 @@ mod e2e_merge_hierarchy_920;
 mod e2e_merge_insert_no_collist_round123;
 mod e2e_merge_into_view_round148;
 mod e2e_merge_returning_round130;
+mod e2e_merge_source_unaliased_920;
 mod e2e_merge_values_source_round768;
 mod e2e_merge_view_check_returning_round152;
 mod e2e_merge_with_ctes_round149;

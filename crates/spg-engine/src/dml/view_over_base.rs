@@ -117,7 +117,7 @@ impl Engine {
         for (c, named) in cols.iter_mut().zip(&stmt.source_column_aliases) {
             c.clone_from(named);
         }
-        let known = (stmt.source_alias.clone()).unwrap_or_else(|| stmt.source.clone());
+        let known = String::from(stmt.source_name());
         refs.source = Some(Scope::of_item(known, cols.into_iter().collect()));
         let write = |name: &mut String| {
             if let Some(cc) = vr.computed.iter().find(|cc| cc.name == *name) {

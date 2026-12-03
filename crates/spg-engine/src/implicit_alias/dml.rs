@@ -1,8 +1,20 @@
-//! The names an INSERT's, UPDATE's and DELETE's own levels reach.
+//! The names an INSERT's, UPDATE's, DELETE's and MERGE's own levels reach.
 
-use spg_sql::ast::OnConflictAction;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 
-use super::{Scope, Scopes, add_from, add_target, ctes, expr, from_slots, items, select};
+use spg_sql::ast::{
+    FromClause, MergeAction, MergeStatement, OnConflictAction, SelectItem, SelectStatement,
+    TableRef,
+};
+
+use spg_sql::namespace::{is_qualified, relname};
+use spg_storage::shown_relname;
+
+use super::{
+    Scope, Scopes, add, add_alias, add_from, add_target, ctes, expr, from_slots, items, select,
+};
 
 pub(super) fn insert(i: &mut spg_sql::ast::InsertStatement, scopes: &mut Scopes<'_>) {
     ctes(&mut i.ctes, scopes);
@@ -63,6 +75,82 @@ pub(super) fn delete(d: &mut spg_sql::ast::DeleteStatement, scopes: &mut Scopes<
         expr(w, scopes);
     }
     if let Some(r) = &mut d.returning {
+        items(r, scopes);
+    }
+    scopes.levels.pop();
+}
+
+/// `SELECT * FROM name`, how a MERGE reads the view it names as its source.
+fn read_whole(name: String) -> SelectStatement {
+    let from = TableRef {
+        qualified: is_qualified(&name),
+        name,
+        ..TableRef::default()
+    };
+    SelectStatement {
+        items: alloc::vec![SelectItem::Wildcard],
+        from: Some(FromClause {
+            primary: from,
+            joins: Vec::new(),
+        }),
+        ..SelectStatement::default()
+    }
+}
+
+/// A MERGE names its two relations by their own names, which become their
+/// aliases, not by their keys.
+pub(super) fn merge(m: &mut MergeStatement, scopes: &mut Scopes<'_>) {
+    ctes(&mut m.ctes, scopes);
+    let mut level = Scope::new();
+    for (alias, relation) in [
+        (&mut m.target_alias, &m.target),
+        (&mut m.source_alias, &m.source),
+    ] {
+        match alias {
+            Some(a) => add_alias(&mut level, a, relation),
+            // an unaliased subquery has no name
+            None if relation.is_empty() => {}
+            None => {
+                let name = String::from(shown_relname(relation));
+                add(&mut level, name.clone(), None, Some(relation.clone()));
+                *alias = Some(name);
+            }
+        }
+    }
+    if m.source_select.is_none() && !m.ctes.iter().any(|c| c.name == m.source) {
+        // a routine's body has a temporary view's key, which no path finds
+        let shown = match shown_relname(&m.source) {
+            own if own != relname(&m.source) => own,
+            _ => &m.source,
+        };
+        if scopes.cat.has_view(shown) {
+            let mut read = read_whole(scopes.cat.view_key(shown));
+            // a temporary view is read by its key: a table has its name
+            if let Some(f) = read.from.as_mut().filter(|f| f.primary.name != shown) {
+                f.primary.qualified = true;
+            }
+            m.source_select = Some(Box::new(read));
+            m.source.clear();
+        }
+    }
+    if let Some(src) = &mut m.source_select {
+        select(src, scopes);
+    }
+    scopes.levels.push(level);
+    expr(&mut m.on, scopes);
+    for clause in &mut m.clauses {
+        if let Some(c) = &mut clause.condition {
+            expr(c, scopes);
+        }
+        match &mut clause.action {
+            MergeAction::Insert { values, .. } => values.iter_mut().for_each(|v| expr(v, scopes)),
+            MergeAction::Update { assignments } => {
+                (assignments.iter_mut()).for_each(|(_, v)| expr(v, scopes));
+            }
+            MergeAction::Delete | MergeAction::DoNothing => {}
+        }
+    }
+    if let Some(r) = &mut m.returning {
         items(r, scopes);
     }
     scopes.levels.pop();

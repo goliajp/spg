@@ -3119,6 +3119,7 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
         "INSERT" => format!("INSERT 0 {affected}"),
         "UPDATE" => format!("UPDATE {affected}"),
         "DELETE" => format!("DELETE {affected}"),
+        "MERGE" => format!("MERGE {affected}"),
         "BEGIN" => "BEGIN".to_string(),
         // v7.40.12 — PG's tag for this one is BOTH words. The default
         // arm uppercased the first and answered `START`, so a driver
@@ -3160,11 +3161,11 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
             }
         }
         // v7.38 (read01 P3.27) — the first word does not name the command
-        // for a data-modifying CTE (`WITH … INSERT/UPDATE/DELETE`) or a
-        // MERGE, so PG tags them by the real top-level statement. Parse to
-        // recover it; fall back to the keyword if parsing somehow fails
-        // (it won't for a statement that already executed).
-        "WITH" | "MERGE" => spg_sql::parser::parse_statement(sql)
+        // for a data-modifying CTE (`WITH … INSERT/UPDATE/DELETE`), so PG
+        // tags it by the real top-level statement. Parse to recover it;
+        // fall back to the keyword if parsing somehow fails (it won't for a
+        // statement that already executed).
+        "WITH" => spg_sql::parser::parse_statement(sql)
             .map(|stmt| command_tag_for_ast(&stmt, affected))
             .unwrap_or(first),
         // v7.38.19 — `SELECT … INTO t` is named by what it DID, like a

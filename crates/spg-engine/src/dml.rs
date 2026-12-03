@@ -1864,12 +1864,31 @@ impl Engine {
         stmt: &spg_sql::ast::MergeStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        let mut stmt = stmt.clone();
+        crate::implicit_alias::bind_merge(self.active_catalog(), &mut stmt);
         // each leading CTE materialises first and resolves as a source
         if !stmt.ctes.is_empty() {
-            return self.exec_merge_with_ctes(stmt.clone(), cancel);
+            return self.exec_merge_with_ctes(stmt, cancel);
         }
+        self.exec_merge_bound(&stmt, cancel)
+    }
+
+    /// A MERGE whose names are bound, its WITH queries made already.
+    fn exec_merge_bound(
+        &mut self,
+        stmt: &spg_sql::ast::MergeStatement,
+        cancel: CancelToken<'_>,
+    ) -> Result<QueryResult, EngineError> {
         let rewritten = self.assign_merge(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
+        if stmt.target_name() == stmt.source_name() {
+            let msg = alloc::format!(
+                "name \"{}\" specified more than once\nDETAIL:  The name is used both as MERGE \
+                 target table and data source.",
+                stmt.target_name()
+            );
+            return Err(crate::partition::raised("42712", msg));
+        }
         let resolved = self.merge_subqueries(stmt, cancel)?;
         let stmt = &resolved;
         self.check_published_merge(stmt)?;
@@ -1929,13 +1948,8 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         let merge_sess = self.dml_session();
-        // with no alias the target is named by its table's own name, not its key
-        let target_alias = (stmt.target_alias.clone())
-            .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&stmt.target)));
-        let source_alias = stmt
-            .source_alias
-            .clone()
-            .unwrap_or_else(|| stmt.source.clone());
+        let target_alias = String::from(stmt.target_name());
+        let source_alias = String::from(stmt.source_name());
         // v7.36 (cold-tier coverage) — MERGE mutates target rows in place by hot row index.
         // Cold-tier target rows can't be mutated by this path (cold-row mutation is a v7.37 item),
         // so MATCHED clauses would silently skip them — losing the INSERT-or-update semantic. PG
@@ -5470,7 +5484,7 @@ impl Engine {
         let mut reads = alloc::collections::BTreeSet::new();
         collect_merge_reads(&stmt, &mut reads);
         self.run_with_cte_temps(&cte_defs, &reads, |engine| {
-            engine.exec_merge_cancel(&stmt, cancel)
+            engine.exec_merge_bound(&stmt, cancel)
         })
     }
 
@@ -7100,7 +7114,7 @@ pub(crate) fn rename_rel_in_merge(m: &mut spg_sql::ast::MergeStatement, old: &st
         rename_rel_in_select(src, old, new);
     } else if m.source.eq_ignore_ascii_case(old) {
         if m.source_alias.is_none() {
-            m.source_alias = Some(m.source.clone());
+            m.source_alias = Some(String::from(m.source_name()));
         }
         m.source = new.into();
     }

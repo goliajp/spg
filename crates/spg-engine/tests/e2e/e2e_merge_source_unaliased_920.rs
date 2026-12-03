@@ -1,0 +1,145 @@
+//! 9.2.0 — a MERGE names its two relations by their own names: a source or
+//! a target in another schema than `public`, and a temporary one, was
+//! `missing FROM-clause entry` unless it had an alias, and so was a column
+//! written with its schema. A view as the source was no relation, and one
+//! name for both was let through. Expected values are PostgreSQL 18.6's.
+
+use crate::e2e_fk_internal_triggers_920::run;
+use spg_engine::Engine;
+
+const STEPS: &[(&str, &str)] = &[
+    ("CREATE SCHEMA sx", ""),
+    ("CREATE TABLE sx.w1 (id int, v int)", ""),
+    ("CREATE TABLE sx.w2 (id int, v int)", ""),
+    ("INSERT INTO sx.w1 VALUES (1, 5)", ""),
+    ("INSERT INTO sx.w2 VALUES (1, 7), (2, 8)", ""),
+    ("CREATE VIEW sx.vw AS SELECT id, v * 2 AS v FROM sx.w2", ""),
+    (
+        "MERGE INTO sx.w1 USING sx.w2 ON w1.id = w2.id WHEN MATCHED THEN UPDATE SET v = w2.v \
+         RETURNING w1.*, w2.v",
+        "1|7|7",
+    ),
+    (
+        "MERGE INTO sx.w1 USING sx.w2 ON sx.w1.id = sx.w2.id AND EXISTS (SELECT 1 FROM sx.w2 z \
+         WHERE z.id = sx.w2.id) WHEN MATCHED THEN UPDATE SET v = sx.w2.v + 1 RETURNING sx.w1.v",
+        "8",
+    ),
+    (
+        "MERGE INTO sx.w1 USING sx.vw ON w1.id = vw.id WHEN MATCHED THEN UPDATE SET v = vw.v \
+         WHEN NOT MATCHED THEN INSERT VALUES (vw.id, vw.v) RETURNING w1.*",
+        "1|14\n2|16",
+    ),
+    (
+        "MERGE INTO sx.vw USING sx.w1 ON vw.id = w1.id AND w1.id = 1 \
+         WHEN MATCHED THEN DELETE RETURNING vw.id, w1.v",
+        "1|14",
+    ),
+    ("SET search_path = sx", ""),
+    (
+        "WITH q AS (MERGE INTO w1 USING w2 ON w1.id = w2.id WHEN NOT MATCHED BY SOURCE THEN \
+         DELETE WHEN MATCHED THEN UPDATE SET v = 0 RETURNING merge_action(), w1.id, w2.v) \
+         SELECT * FROM q ORDER BY id",
+        "DELETE|1|\nUPDATE|2|8",
+    ),
+    (
+        "WITH vw AS (SELECT 2 AS id, 9 AS v) MERGE INTO w1 USING vw ON w1.id = vw.id \
+         WHEN MATCHED THEN UPDATE SET v = vw.v RETURNING w1.v",
+        "9",
+    ),
+    ("CREATE TEMP TABLE tt (id int, v int)", ""),
+    ("INSERT INTO tt VALUES (2, 3)", ""),
+    (
+        "MERGE INTO tt USING w1 ON tt.id = w1.id WHEN MATCHED THEN UPDATE SET v = w1.v \
+         RETURNING tt.*, w1.v",
+        "2|9|9",
+    ),
+    (
+        "MERGE INTO w1 USING tt ON tt.id = w1.id WHEN MATCHED THEN UPDATE SET v = tt.v + 1 \
+         RETURNING old.v, new.v, tt.v",
+        "9|10|9",
+    ),
+    (
+        "MERGE INTO w1 USING sx.w1 ON true WHEN MATCHED THEN DELETE",
+        "ERROR:  42712: name \"w1\" specified more than once\nDETAIL:  The name is used both as MERGE target \
+         table and data source.",
+    ),
+    (
+        "MERGE INTO w1 a USING w2 a ON true WHEN MATCHED THEN DELETE",
+        "ERROR:  42712: name \"a\" specified more than once\nDETAIL:  The name is used both as MERGE target \
+         table and data source.",
+    ),
+    (
+        "MERGE INTO w1 a USING w2 b ON w1.id = b.id WHEN MATCHED THEN DELETE",
+        "ERROR:  42P01: invalid reference to FROM-clause entry for table \"w1\"\nHINT:  Perhaps you meant to \
+         reference the table alias \"a\".",
+    ),
+    ("SELECT id, v FROM w1", "2|10"),
+    (
+        "MERGE INTO w1 USING vw ON w1.id = vw.id WHEN MATCHED THEN UPDATE SET v = vw.v + 1 \
+         RETURNING w1.v",
+        "17",
+    ),
+    (
+        "DO $$ BEGIN MERGE INTO sx.w1 USING sx.w2 ON sx.w1.id = sx.w2.id WHEN MATCHED THEN \
+         UPDATE SET v = sx.w2.v + 2; END $$",
+        "",
+    ),
+    ("SELECT id, v FROM w1", "2|10"),
+    (
+        "CREATE FUNCTION fv() RETURNS void LANGUAGE sql AS $$ MERGE INTO w1 USING vw \
+         ON w1.id = vw.id WHEN MATCHED THEN UPDATE SET v = vw.v + 3 $$",
+        "",
+    ),
+    ("SELECT fv()", ""),
+    ("SELECT id, v FROM w1", "2|19"),
+    ("CREATE TEMP VIEW tv AS SELECT 2 AS id, 43 AS v", ""),
+    (
+        "MERGE INTO w1 USING tv ON w1.id = tv.id WHEN MATCHED THEN UPDATE SET v = tv.v \
+         RETURNING w1.v",
+        "43",
+    ),
+    (
+        "DO $$ BEGIN MERGE INTO w1 USING tv ON w1.id = tv.id WHEN MATCHED THEN \
+         UPDATE SET v = tv.v + 1; END $$",
+        "",
+    ),
+    ("SELECT id, v FROM w1", "2|44"),
+    ("DROP VIEW tv", ""),
+    // a temporary view before a table of its name
+    ("CREATE TABLE sx.o (id int, v int)", ""),
+    ("INSERT INTO sx.o VALUES (2, 444)", ""),
+    ("CREATE TEMP VIEW o AS SELECT 2 AS id, 555 AS v", ""),
+    (
+        "MERGE INTO w1 USING o ON w1.id = o.id WHEN MATCHED THEN UPDATE SET v = o.v \
+         RETURNING w1.v, o.v",
+        "555|555",
+    ),
+    (
+        "DO $$ BEGIN MERGE INTO w1 USING o ON w1.id = o.id WHEN MATCHED THEN \
+         UPDATE SET v = o.v + 1; END $$",
+        "",
+    ),
+    ("SELECT id, v FROM w1", "2|556"),
+    (
+        "MERGE INTO w1 USING sx.o ON w1.id = o.id WHEN MATCHED THEN UPDATE SET v = o.v \
+         RETURNING w1.v",
+        "444",
+    ),
+    ("DROP VIEW o", ""),
+    ("DROP TABLE o", ""),
+    // a session's temporary tables outlive its move to the other database
+    ("DROP TABLE tt", ""),
+    ("SET search_path = public", ""),
+];
+
+#[test]
+fn a_merge_names_its_relations_by_their_own_names() {
+    let mut e = Engine::new();
+    e.execute("CREATE DATABASE made").unwrap();
+    for db in ["postgres", "made"] {
+        e.execute(&format!("SET spg.database = '{db}'")).unwrap();
+        for (sql, want) in STEPS {
+            assert_eq!(run(&mut e, sql), *want, "{db}: {sql}");
+        }
+    }
+}

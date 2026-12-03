@@ -3365,6 +3365,18 @@ pub struct MergeStatement {
     pub returning: Option<Vec<SelectItem>>,
 }
 
+impl MergeStatement {
+    /// The name the target's columns are qualified by.
+    pub fn target_name(&self) -> &str {
+        (self.target_alias.as_deref()).unwrap_or_else(|| crate::namespace::bare_of(&self.target))
+    }
+
+    /// The name the source's columns are qualified by.
+    pub fn source_name(&self) -> &str {
+        (self.source_alias.as_deref()).unwrap_or_else(|| crate::namespace::bare_of(&self.source))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeWhenClause {
     pub matched: MergeMatched,

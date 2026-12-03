@@ -224,8 +224,8 @@ pub(crate) fn merge_returning_columns(
         crate::describe::Typing::Evaluated(crate::describe::Dialect::MySql)
     );
     merge_returning_projection(
-        m.target_alias.as_deref().unwrap_or(&m.target),
-        m.source_alias.as_deref().unwrap_or(&m.source),
+        m.target_name(),
+        m.source_name(),
         &target.schema().columns,
         &source_cols,
         items,
