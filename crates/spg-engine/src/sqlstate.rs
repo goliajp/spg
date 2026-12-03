@@ -146,14 +146,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
-        // an interval literal the parser could not read
         if msg.contains("interval field value out of range") {
             return (alloc::borrow::Cow::Borrowed("22015"), msg);
         }
         if msg.contains("invalid input syntax for type interval") {
             return (alloc::borrow::Cow::Borrowed("22007"), msg);
         }
-        // a recursive query's shape
         if msg.contains("in a recursive query is not implemented") || assigned::unsupported(&msg) {
             return (alloc::borrow::Cow::Borrowed("0A000"), msg);
         }
@@ -470,12 +468,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("invalid escape string")
     {
         "22025"
-    // PROGRAM_LIMIT_EXCEEDED: chr()'s limits, a tsvector's word length
     } else if msg.contains("null character not permitted")
         || msg.contains("requested character too large for encoding")
         || msg.contains("word is too long (")
         || msg.contains("array bound is out of integer range")
         || msg.contains("array upper bound is too large")
+        || msg.contains("number of array dimensions exceeds the maximum")
     {
         "54000"
     } else if msg.contains("upper bound cannot be less than lower bound") {

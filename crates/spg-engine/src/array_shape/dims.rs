@@ -5,6 +5,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use spg_storage::{ShapedArray, Value};
 
@@ -153,15 +154,38 @@ pub(crate) fn cat(
     Some(items.map(|items| Value::shaped(dims, items)))
 }
 
-/// A cast of `text` to `int[]` or `bigint[]` (`ty`) when it nests three
-/// levels or more, which the two-dimensional reading those casts make
+/// A cast of `text` to `text[]` when it nests; text that does not read as
+/// an array is refused whole, not by the row it fails in.
+pub(crate) fn cast_nested_text(text: &str) -> Option<Result<Value<'static>, EvalError>> {
+    let read = cast_deeper(text, spg_storage::DataType::TextArray).or_else(|| {
+        crate::eval::cast::try_cast_2d_array(text, |row| {
+            crate::conversions::decode_text_array_literal(row)
+                .map(Value::TextArray)
+                .map_err(|_| EvalError::TypeMismatch {
+                    detail: crate::conversions::malformed_array_literal(text),
+                })
+        })
+    });
+    // lists of nothing are no dimensions
+    Some(read?.map(|v| match v {
+        Value::TextArray2D(rows) if rows.iter().all(Vec::is_empty) => Value::TextArray(Vec::new()),
+        v => v,
+    }))
+}
+
+/// A cast of `text` to `int[]`, `bigint[]` or `text[]` (`ty`) when it nests
+/// three levels or more, which the two-dimensional reading those casts make
 /// first cannot hold: `'{{{1}}}'::int[]`.
 pub(crate) fn cast_deeper(
     text: &str,
     ty: spg_storage::DataType,
 ) -> Option<Result<spg_storage::Value<'static>, crate::eval::EvalError>> {
     let rows = crate::eval::values::split_2d_rows(text)?;
-    if !rows.iter().any(|r| r.trim_start().starts_with("{{")) {
+    let deeper = |r: &String| {
+        let inner = r.trim_start().strip_prefix('{');
+        inner.is_some_and(|i| i.trim_start().starts_with('{'))
+    };
+    if !rows.iter().any(deeper) {
         return None;
     }
     let read = super::coerce_text(text, ty, "", 0)?;

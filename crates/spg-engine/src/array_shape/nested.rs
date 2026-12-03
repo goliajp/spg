@@ -24,7 +24,15 @@ pub(super) fn parse(text: &str, nesting: bool) -> Option<Result<(Vec<ArrayDim>, 
         return None;
     }
     let read = match nested(body) {
-        Err(detail) => return Some(Err(super::malformed(text, detail))),
+        Err(Refused::Ragged) => {
+            return Some(Err(super::malformed(
+                text,
+                "Multidimensional arrays must have sub-arrays with matching dimensions.",
+            )));
+        }
+        Err(Refused::TooDeep) => {
+            return Some(Err(String::from(TOO_DEEP)));
+        }
         Ok(read) => read,
     };
     match (bounds, read) {
@@ -49,18 +57,26 @@ enum Node {
     Elem(String),
 }
 
+enum Refused {
+    Ragged,
+    TooDeep,
+}
+
+/// The most dimensions an array has; a reader goes no deeper.
+pub(crate) const MAX_DIMS: usize = 6;
+pub(crate) const TOO_DEEP: &str = "number of array dimensions exceeds the maximum allowed (6)";
+
 /// The lengths and row-major element text of nested braces; `None` for
 /// one level, which a plain array reads with its own errors.
-fn nested(body: &str) -> Result<Option<(Vec<u32>, String)>, &'static str> {
+fn nested(body: &str) -> Result<Option<(Vec<u32>, String)>, Refused> {
     let mut chars = body.char_indices().peekable();
-    let Some(Node::List(top)) = node(body, &mut chars) else {
+    let Some(Node::List(top)) = node(body, &mut chars, 0)? else {
         return Ok(None);
     };
     if chars.any(|(_, c)| !c.is_whitespace()) || !top.iter().any(|n| matches!(n, Node::List(_))) {
         return Ok(None);
     }
-    const RAGGED: &str = "Multidimensional arrays must have sub-arrays with matching dimensions.";
-    let lens = shape(&top).ok_or(RAGGED)?;
+    let lens = shape(&top).ok_or(Refused::Ragged)?;
     let mut leaves = Vec::new();
     collect(&top, &mut leaves);
     Ok(Some((lens, format!("{{{}}}", leaves.join(",")))))
@@ -68,26 +84,33 @@ fn nested(body: &str) -> Result<Option<(Vec<u32>, String)>, &'static str> {
 
 type Chars<'a> = core::iter::Peekable<core::str::CharIndices<'a>>;
 
-/// One `{…}` or element; `None` where the text is not one.
-fn node(body: &str, chars: &mut Chars<'_>) -> Option<Node> {
+/// One `{…}` or element, `depth` lists deep; `None` where the text is not one.
+fn node(body: &str, chars: &mut Chars<'_>, depth: usize) -> Result<Option<Node>, Refused> {
     skip_space(chars);
-    if chars.peek()?.1 != '{' {
-        return element(body, chars).map(Node::Elem);
+    if chars.peek().is_some_and(|c| c.1 != '{') {
+        return Ok(element(body, chars).map(Node::Elem));
     }
-    chars.next();
+    if chars.next().is_none() {
+        return Ok(None);
+    }
+    if depth == MAX_DIMS {
+        return Err(Refused::TooDeep);
+    }
     let mut items = Vec::new();
     skip_space(chars);
-    if chars.peek()?.1 == '}' {
-        chars.next();
-        return Some(Node::List(items));
+    if chars.next_if(|c| c.1 == '}').is_some() {
+        return Ok(Some(Node::List(items)));
     }
     loop {
-        items.push(node(body, chars)?);
+        let Some(item) = node(body, chars, depth + 1)? else {
+            return Ok(None);
+        };
+        items.push(item);
         skip_space(chars);
-        match chars.next()?.1 {
-            ',' => {}
-            '}' => return Some(Node::List(items)),
-            _ => return None,
+        match chars.next() {
+            Some((_, ',')) => {}
+            Some((_, '}')) => return Ok(Some(Node::List(items))),
+            _ => return Ok(None),
         }
     }
 }

@@ -15,6 +15,7 @@ use crate::eval::EvalError;
 pub(crate) mod dims;
 pub(crate) use dims::{element, subscript};
 mod nested;
+pub(crate) use nested::{MAX_DIMS, TOO_DEEP};
 
 fn malformed(text: &str, detail: &str) -> String {
     format!("malformed array literal: \"{text}\" DETAIL: {detail}")

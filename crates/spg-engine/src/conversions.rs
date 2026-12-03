@@ -6,6 +6,7 @@
 
 mod array_literal_errors;
 mod array_text;
+mod nested_text;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 pub(crate) use array_literal_errors::{malformed_array_literal, malformed_array_literal_with};
@@ -606,7 +607,7 @@ pub(crate) fn format_text_2d_text(
             }
             match cell {
                 None => out.push_str("NULL"),
-                Some(s) => out.push_str(s),
+                Some(s) => crate::eval::push_array_element(&mut out, s),
             }
         }
         out.push('}');
@@ -615,8 +616,7 @@ pub(crate) fn format_text_2d_text(
     out
 }
 
-/// v7.17.0 Phase 3.P0-40 — pub re-exports so pgwire + sqllogictest
-/// share the single 2D-array renderer.
+/// The 2D-array renderers pgwire and sqllogictest share.
 pub fn format_int_2d_text_pub(rows: &[Vec<Option<i32>>]) -> alloc::string::String {
     format_int_2d_text(rows)
 }

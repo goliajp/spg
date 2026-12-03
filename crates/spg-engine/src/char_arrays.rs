@@ -60,6 +60,10 @@ fn map_elements<E>(
     v: Value<'static>,
     mut f: impl FnMut(&str) -> Result<String, E>,
 ) -> Result<Value<'static>, E> {
+    if let Value::Shaped(mut a) = v {
+        a.items = map_elements(a.items, f)?;
+        return Ok(Value::Shaped(a));
+    }
     let mut each = |items: Vec<Option<String>>| -> Result<Vec<Option<String>>, E> {
         items
             .into_iter()
@@ -70,6 +74,9 @@ fn map_elements<E>(
         Value::CharArray(items) => Value::CharArray(each(items)?),
         Value::VarcharArray(items) => Value::VarcharArray(each(items)?),
         Value::TextArray(items) => Value::TextArray(each(items)?),
+        Value::TextArray2D(rows) => {
+            Value::TextArray2D(rows.into_iter().map(each).collect::<Result<_, E>>()?)
+        }
         other => other,
     })
 }

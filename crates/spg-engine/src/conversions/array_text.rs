@@ -16,6 +16,8 @@ pub(crate) enum Malformed {
     Delimiter,
     Close,
     Nested,
+    /// a list past the most dimensions an array has
+    Deep,
     Open,
     Quoted,
 }
@@ -33,6 +35,7 @@ impl Malformed {
             Self::Nested => {
                 "Multidimensional arrays must have sub-arrays with matching dimensions."
             }
+            Self::Deep => crate::array_shape::TOO_DEEP,
             Self::Open => "Unexpected \"{\" character.",
             Self::Quoted => "Incorrectly quoted array element.",
         })
@@ -40,7 +43,7 @@ impl Malformed {
 }
 
 /// White space as `array_isspace` has it.
-fn space(c: char) -> bool {
+pub(super) fn space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
 }
 

@@ -1264,6 +1264,7 @@ mod e2e_table_rename_refs_920;
 mod e2e_table_row_type_casts_920;
 mod e2e_table_row_type_columns_920;
 mod e2e_table_set_schema_920;
+mod e2e_text_3d_literal_920;
 mod e2e_text_jsonb_concat_920;
 mod e2e_text_key_writes_903;
 mod e2e_type_attributes_920;

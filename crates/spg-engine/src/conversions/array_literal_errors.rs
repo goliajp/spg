@@ -18,7 +18,14 @@ pub(crate) fn malformed_array_literal(text: &str) -> alloc::string::String {
 /// The same for an array whose elements are apart by `delim`.
 pub(crate) fn malformed_array_literal_with(text: &str, delim: u8) -> alloc::string::String {
     // as the reader found it; text it reads whole fails for no reason it can say
-    let detail = super::array_text::elements(text, delim).err().map_or_else(
+    let why = match super::array_text::elements(text, delim).err() {
+        Some(super::array_text::Malformed::Nested) => Some(super::nested_text::why(text, delim)),
+        why => why,
+    };
+    if matches!(why, Some(super::array_text::Malformed::Deep)) {
+        return crate::array_shape::TOO_DEEP.into();
+    }
+    let detail = why.map_or_else(
         || "Unexpected end of input.".into(),
         |why| why.detail(delim),
     );

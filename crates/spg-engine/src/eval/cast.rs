@@ -560,14 +560,8 @@ pub fn cast_value_ref_in(
         // already TextArray. Anything else is a type mismatch.
         CastTarget::TextArray => match v {
             Value::TextArray(items) => Ok(Value::TextArray(items)),
-            Value::Text(s) => {
-                if let Some(r) = try_cast_2d_array(&s, |row| {
-                    decode_text_array_external(row).map(Value::TextArray)
-                }) {
-                    return r;
-                }
-                decode_text_array_external(&s).map(Value::TextArray)
-            }
+            Value::Text(s) => crate::array_shape::dims::cast_nested_text(&s)
+                .unwrap_or_else(|| decode_text_array_external(&s).map(Value::TextArray)),
             Value::BoolArray(items) => Ok(Value::TextArray(
                 items
                     .into_iter()
@@ -677,6 +671,10 @@ pub fn cast_value_ref_in(
                 )?;
                 let scalar = CastTarget::Named(alloc::string::String::from(base_paren));
                 return match arr {
+                    Value::Shaped(mut a) => {
+                        a.items = cast_value_ref_in(a.items, target, mysql)?;
+                        Ok(Value::Shaped(a))
+                    }
                     Value::NumericArray(items) => {
                         let mut out = alloc::vec::Vec::with_capacity(items.len());
                         for it in items {
@@ -703,7 +701,8 @@ pub fn cast_value_ref_in(
                         }
                     }
                     // each element cut to the length, and blank-padded for char
-                    arr @ (Value::CharArray(_) | Value::VarcharArray(_)) => {
+                    arr
+                    @ (Value::CharArray(_) | Value::VarcharArray(_) | Value::TextArray2D(_)) => {
                         let n = base_paren[popen + 1..base_paren.len() - 1].trim().parse();
                         let pad = matches!(arr, Value::CharArray(_));
                         Ok(match n {
@@ -1721,7 +1720,7 @@ fn cast_to_bigint_array(v: Value) -> Result<Value, EvalError> {
 
 /// Cast a possibly-2-D array literal: parse each top-level row with `elem` (the
 /// 1-D element decoder) and fold into a 2-D value; `None` when the literal is 1-D.
-fn try_cast_2d_array(
+pub(crate) fn try_cast_2d_array(
     s: &str,
     elem: impl Fn(&str) -> Result<Value<'static>, EvalError>,
 ) -> Option<Result<Value<'static>, EvalError>> {
