@@ -20,7 +20,8 @@ impl Engine {
         let t = self.active_catalog().get(name).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: name.into() })
         })?;
-        let rows = self.index_rows(self.active_catalog(), t, name);
+        let shown = spg_sql::namespace::bare_of(name);
+        let rows = self.index_rows(self.active_catalog(), t, shown);
         let columns = alloc::vec![
             ColumnSchema::new("Table", DataType::Text, false),
             ColumnSchema::new("Non_unique", DataType::Int, false),

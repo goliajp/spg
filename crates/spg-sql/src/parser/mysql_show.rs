@@ -38,6 +38,25 @@ impl Parser {
         Ok(table)
     }
 
+    /// SHOW CREATE TABLE's `t` or MySQL's `db.t`, the name as written.
+    pub(super) fn shown_create_table(&mut self) -> Result<String, ParseError> {
+        if !self.mysql_dialect || !matches!(self.tokens.get(self.pos + 1), Some(Token::Dot)) {
+            return self.written_ident();
+        }
+        let db = self.expect_one_ident()?;
+        self.advance(); // .
+        let name = self.written_ident()?;
+        Ok(database_key(&db, PUBLIC, &name))
+    }
+
+    /// SHOW INDEX's table: under MySQL `t`, `db.t` or `t FROM db`.
+    pub(super) fn shown_index_table(&mut self) -> Result<String, ParseError> {
+        if self.mysql_dialect {
+            return self.shown_table();
+        }
+        self.expect_ident_like()
+    }
+
     fn show_filter(&mut self) -> Result<Option<MysqlShowFilter>, ParseError> {
         Ok(match self.peek() {
             Token::Like => {

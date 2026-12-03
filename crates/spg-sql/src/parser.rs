@@ -2231,7 +2231,7 @@ impl Parser {
                             )));
                         }
                         self.advance();
-                        let table = self.expect_ident_like()?;
+                        let table = self.shown_index_table()?;
                         Ok(Statement::ShowIndexes(table))
                     }
                     // v7.17.0 Phase 3.P0-61 — MySQL `SHOW STATUS` /
@@ -2273,7 +2273,7 @@ impl Parser {
                             )));
                         }
                         // MySQL answers with the name as the statement wrote it
-                        let name = self.written_ident()?;
+                        let name = self.shown_create_table()?;
                         Ok(Statement::ShowCreateTable(name))
                     }
                     // v7.17.0 Phase 3.P0-58 — MySQL `SHOW DATABASES` (and `SHOW SCHEMAS` alias).
