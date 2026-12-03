@@ -129,67 +129,34 @@ pub use spg_embedded::{
 };
 pub use spg_engine::CatalogSnapshot;
 
-// v7.37.14 (B2.4) — generic race-dedup primitive. Originally
-// inlined in this file for the v7.37.11 INFLIGHT_OPENS path;
-// extracted so future race shapes (index rebuild, partition
-// attach, ...) reuse the same watch-channel race-fix from
-// v7.37.12 instead of re-deriving it per site.
+#[cfg(test)]
+mod pause;
+// generic race-dedup primitive, shared by every keyed race that wants
+// one worker and many waiters
 pub mod race_guard;
 pub use race_guard::{RaceGuard, RaceLookup, RaceShared};
 
 use tokio::sync::RwLock;
 use tokio::task::JoinError;
 
-/// v7.37.11 (mailrs cascade 7 P0 #2) — process-wide deduplication
-/// of in-flight `AsyncDatabase::open_path` calls, keyed by canonical
-/// path. Concurrent open_path callers for the same path share the
-/// same shared inflight handle so they wait on ONE detached
-/// spawn_blocking instead of racing to construct overlapping
-/// `Database::open_path` invocations (the race that the v7.37.5
-/// `ACTIVE_OPEN_PATHS` in-process registry was designed to refuse —
-/// but mailrs's spg-sqlx Pool kept retrying after each refusal).
-/// With this dedup, the second-arrival caller never enters
-/// Database::open_path; it just awaits the first caller's result.
-///
-/// v7.37.12 — replaced the original Notify+Mutex pair with a
-/// `tokio::sync::watch` channel to close a subscribe-after-publish
-/// race (the Notify variant didn't store a permit; a late receiver
-/// could miss `notify_waiters()`).
-///
-/// v7.37.14 (B2.4) — extracted to the generic [`RaceGuard`]
-/// primitive in `race_guard.rs`. The on-the-wire behaviour is
-/// identical; the bespoke `OpenPathShared` / `InflightLookup`
-/// types are gone. Future race-dedup shapes (index rebuild,
-/// partition attach, etc.) reuse the same primitive.
+/// In-flight `AsyncDatabase::open_path` calls, by canonical path.
+/// Callers that arrive while an open runs wait on its one detached
+/// `spawn_blocking` instead of opening the file again, which the
+/// in-process lock registry would refuse ("locked by an in-flight task
+/// in this process"). The result travels on a watch channel, so a
+/// caller that subscribes after it was published still reads it.
 static INFLIGHT_OPENS: RaceGuard<PathBuf, Result<AsyncDatabase, EngineError>> = RaceGuard::new();
 
-/// v7.39.12 — the handles that are still alive, by canonical path.
+/// Handles that are still alive, by canonical path. `INFLIGHT_OPENS`
+/// drops its entry once the result is published, so without this a
+/// caller arriving after an open finished would open again and be
+/// refused by the lock the first handle still holds. While any clone
+/// lives, a later `open_path` gets another clone; once the last one
+/// drops the `Weak` stops upgrading and the next open does the work.
 ///
-/// `INFLIGHT_OPENS` dedups callers that arrive WHILE an open is
-/// running. It removes its entry the moment the result is published,
-/// so a caller arriving one instant later starts its own open — and
-/// that open fails, because the handle the first batch received is
-/// still holding the lock:
-///
-/// ```text
-///   let a = AsyncDatabase::open_path(&p).await?;   // ok
-///   let b = AsyncDatabase::open_path(&p).await;    // ERROR: "locked
-///                                                  // by an in-flight
-///                                                  // task"
-/// ```
-///
-/// Nothing is in flight there; the first open finished. A pool that
-/// opens its connections one at a time — the ordinary case — hits it
-/// on the second one, and `concurrent_open_path_dedup` was flaky for
-/// the same reason: it passed only when all sixteen callers arrived
-/// inside the leader's window.
-///
-/// A `Weak` per path fixes both. While a handle lives, a later
-/// `open_path` for that path gets a clone of it — which is exactly
-/// what the followers of an in-flight open already receive, so this
-/// serves one more caller from the same object rather than inventing
-/// a second kind of answer. When the last clone drops, the `Weak`
-/// stops upgrading and the next open does the real work.
+/// An open records its handle here before it leaves `INFLIGHT_OPENS`,
+/// and a caller elected leader checks here once more: together these
+/// leave no moment where a finished open is visible in neither map.
 static LIVE_HANDLES: std::sync::OnceLock<
     std::sync::Mutex<
         std::collections::HashMap<PathBuf, std::sync::Weak<tokio::sync::RwLock<Database>>>,
@@ -383,6 +350,8 @@ impl AsyncDatabase {
             }
             return Ok(db);
         }
+        #[cfg(test)]
+        pause::at(&canonical, pause::BEFORE_LOOKUP).await;
         let lookup = INFLIGHT_OPENS.lookup(&canonical);
         let (is_first, shared) = match lookup {
             RaceLookup::First(s) => (true, s),
@@ -396,20 +365,35 @@ impl AsyncDatabase {
             );
         }
         if is_first {
-            let canonical2 = canonical.clone();
-            let shared2 = std::sync::Arc::clone(&shared);
-            tokio::task::spawn_blocking(move || {
-                let result = Database::open_path(path).map(|db| Self {
-                    inner: std::sync::Arc::new(tokio::sync::RwLock::new(db)),
+            // the live-handle check above and the lookup are two steps; a
+            // previous open can finish between them. Its handle is
+            // remembered before its entry leaves INFLIGHT_OPENS, so a
+            // caller elected here sees it now and must not open again
+            // against the lock that handle holds
+            if let Some(db) = live_handle(&canonical) {
+                INFLIGHT_OPENS.publish_and_remove(&canonical, &shared, Ok(db));
+            } else {
+                let canonical2 = canonical.clone();
+                let shared2 = std::sync::Arc::clone(&shared);
+                tokio::task::spawn_blocking(move || {
+                    let result = Database::open_path(path).map(|db| Self {
+                        inner: std::sync::Arc::new(tokio::sync::RwLock::new(db)),
+                    });
+                    // remember before the entry is removed: once it is gone a
+                    // new caller elects itself, and it has to find this handle
+                    // rather than open the file a second time
+                    if let Ok(ref db) = result {
+                        remember_handle(&canonical2, db);
+                    }
+                    INFLIGHT_OPENS.publish_and_remove(&canonical2, &shared2, result);
                 });
-                // v7.37.14 — RaceGuard handles publish + map removal
-                // atomically; followers wake from the watch channel.
-                INFLIGHT_OPENS.publish_and_remove(&canonical2, &shared2, result);
-            });
+            }
         }
         // Both leader and followers await via the shared. The leader
         // ends up reading its own published result (no special path).
         if let Some(result) = shared.subscribe_done().await {
+            #[cfg(test)]
+            pause::at(&canonical, pause::AFTER_RESULT).await;
             if log_enabled {
                 eprintln!(
                     "[spg open_path] path={} role={} elapsed={:.3}s status={}",
@@ -427,9 +411,6 @@ impl AsyncDatabase {
             // AsyncDatabase clone drops.
             if let Ok(ref db) = result {
                 spawn_self_wake_checkpoint_task(std::sync::Arc::downgrade(&db.inner));
-                // v7.39.12 — and record it, so the next caller for this
-                // path is served rather than refused.
-                remember_handle(&canonical, db);
             }
             return result;
         }
@@ -1000,5 +981,65 @@ mod dedup_tests {
         // way, a second caller should succeed.
         let result = AsyncDatabase::open_path(path).await;
         assert!(result.is_ok(), "caller after abort got: {:?}", result.err());
+    }
+
+    async fn seeded(tmp: &tempfile::TempDir, name: &str) -> PathBuf {
+        let path = tmp.path().join(name);
+        let mut db = AsyncDatabase::open_path(&path).await.expect("seed");
+        db.execute("CREATE TABLE t(id BIGINT)").await.expect("ddl");
+        drop(db);
+        path.canonicalize().expect("canonical")
+    }
+
+    /// A caller finds no live handle, and before it looks for an
+    /// in-flight open, another open of the same file starts and
+    /// finishes. The caller is then elected leader of a new open, which
+    /// the finished open's handle refuses with "locked by an in-flight
+    /// task in this process". `concurrent_open_path_dedup` failed this
+    /// way once, on caller 1 of 16.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_open_that_finishes_between_the_two_checks_is_shared() {
+        let tmp = tempfile::tempdir().expect("tmp dir");
+        let path = seeded(&tmp, "between.spg").await;
+        let gate = pause::arm(&path, pause::BEFORE_LOOKUP);
+        let late = tokio::spawn({
+            let p = path.clone();
+            async move { AsyncDatabase::open_path(p).await }
+        });
+        gate.arrived().await;
+        let first = AsyncDatabase::open_path(&path).await.expect("first open");
+        gate.release();
+        let late = late.await.expect("join");
+        assert!(
+            late.is_ok(),
+            "a caller that missed the live handle by one step must be served: {:?}",
+            late.err()
+        );
+        drop(first);
+    }
+
+    /// The open has published its result and left the in-flight map,
+    /// but no caller has yet recorded the handle as live. A caller
+    /// arriving then finds neither, opens the file again, and is refused
+    /// by the handle that already exists.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_caller_between_publish_and_record_is_served() {
+        let tmp = tempfile::tempdir().expect("tmp dir");
+        let path = seeded(&tmp, "publish.spg").await;
+        let gate = pause::arm(&path, pause::AFTER_RESULT);
+        let first = tokio::spawn({
+            let p = path.clone();
+            async move { AsyncDatabase::open_path(p).await }
+        });
+        gate.arrived().await;
+        let second = AsyncDatabase::open_path(&path).await;
+        gate.release();
+        let first = first.await.expect("join").expect("first open");
+        assert!(
+            second.is_ok(),
+            "a caller arriving after the open published must be served: {:?}",
+            second.err()
+        );
+        drop(first);
     }
 }
