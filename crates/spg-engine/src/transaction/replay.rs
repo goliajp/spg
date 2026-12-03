@@ -13,6 +13,21 @@ use spg_storage::{Catalog, TxWriteSet};
 use crate::{Engine, EngineError};
 
 impl Engine {
+    /// A REPEATABLE READ or SERIALIZABLE transaction is open here.
+    pub(crate) fn keeps_one_snapshot(&self) -> bool {
+        (self.current_tx)
+            .and_then(|tx| self.tx_catalogs.get(&tx))
+            .is_some_and(|st| st.cached_snapshot.is_some())
+    }
+
+    /// The one snapshot it keeps, its own writes up to now included.
+    pub(crate) fn frozen_snapshot(&self) -> Option<spg_storage::snapshot::Snapshot> {
+        let st = self.current_tx.and_then(|tx| self.tx_catalogs.get(&tx))?;
+        let mut s = st.cached_snapshot.clone()?;
+        s.own_also = self.own_savepoint_versions();
+        Some(s)
+    }
+
     /// Replay `ws`, the rows version `v` wrote to table `tname`, onto
     /// `fresh`'s table of that name. `false` when `fresh` has no such
     /// table (another transaction dropped it); a key another transaction
@@ -56,6 +71,15 @@ impl Engine {
         let conflicted: Vec<spg_storage::row_header::RowId> =
             new_t.tombstone_conflicts(&foreign, v);
         if !conflicted.is_empty() {
+            // a transaction that keeps its first snapshot cannot take the
+            // other's version and go on
+            if self.keeps_one_snapshot() {
+                return Err(EngineError::SerializationFailure(alloc::format!(
+                    "{} row(s) in \"{}\" were deleted or updated by a concurrent transaction",
+                    conflicted.len(),
+                    spg_sql::namespace::display_key(tname)
+                )));
+            }
             ws.tombstoned.retain(|(rid, _)| !conflicted.contains(rid));
             if let Some(tp) = pairs {
                 let dropped_new: Vec<spg_storage::row_header::RowId> = tp
@@ -240,6 +264,12 @@ impl Engine {
             // rows it wrote before it moved onto the copy are there already
             let present: BTreeSet<RowId> = now.rowids().iter().copied().collect();
             ws.inserted.retain(|(rid, _)| !present.contains(rid));
+            // and so are the marks a savepoint's version left
+            let marked: BTreeSet<RowId> = (now.headers().iter().zip(now.rowids().iter()))
+                .filter(|(h, _)| h.xmax != v && versions.contains(&h.xmax))
+                .map(|(_, rid)| *rid)
+                .collect();
+            ws.tombstoned.retain(|(rid, _)| !marked.contains(rid));
             work.push((key.clone(), now, ws));
         }
         if work.is_empty() {

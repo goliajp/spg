@@ -10,6 +10,20 @@
 use crate::{Engine, EngineError};
 
 impl Engine {
+    /// Before COMMIT installs a transaction's copy: what others committed
+    /// meanwhile joins it. A frozen snapshot's copy takes the tables it has
+    /// not written too, which its foreign keys are checked against.
+    pub(crate) fn bring_copy_to_commit(&mut self) -> Result<(), EngineError> {
+        let on_copy = (self.current_tx)
+            .and_then(|tx| self.tx_catalogs.get(&tx))
+            .is_some_and(|st| st.rebase_poisoned && !st.in_place);
+        if on_copy && self.keeps_one_snapshot() {
+            self.refresh_copy()
+        } else {
+            self.fold_committed_rows_into_copy(None)
+        }
+    }
+
     /// Before a statement, when others have committed since: every table
     /// the transaction has not touched becomes the committed one, and every
     /// table it has only written rows to becomes the committed one with its

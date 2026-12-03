@@ -1406,8 +1406,7 @@ impl RelationRename<'_> {
 
     fn walk_select(&mut self, s: &mut SelectStatement) {
         let outer = self.ctes.len();
-        // PostgreSQL makes a non-recursive CTE visible to the ones AFTER
-        // it and to the body; a RECURSIVE one is visible inside itself.
+        // a RECURSIVE CTE is visible inside itself, any other after it
         for i in 0..s.ctes.len() {
             let recursive = s.ctes[i].recursive;
             let name = s.ctes[i].name.clone();
@@ -1419,18 +1418,18 @@ impl RelationRename<'_> {
                 self.ctes.push(name);
             }
         }
-        // A FROM item ALIASED to the old name shadows it for this level's
-        // qualifiers, and so does a CTE of that name.
-        let aliased = s.from.as_ref().is_some_and(|from| {
-            core::iter::once(&from.primary)
-                .chain(from.joins.iter().map(|j| &j.table))
-                .any(|t| {
-                    t.alias
-                        .as_deref()
-                        .is_some_and(|a| a.eq_ignore_ascii_case(self.old))
-                })
-        });
-        let rewrite_qualifiers = !aliased && !self.shadowed_by_cte();
+        // an alias of the old name shadows it here, and so does a CTE of that
+        // name unless the table is here with its schema
+        let old = self.old;
+        let here = |f: &dyn Fn(&spg_sql::ast::TableRef) -> bool| {
+            (s.from.iter())
+                .flat_map(|from| from.joins.iter().map(|j| &j.table).chain([&from.primary]))
+                .any(f)
+        };
+        let is_old = |n: &str| n.eq_ignore_ascii_case(old);
+        let aliased = here(&|t| t.alias.as_deref().is_some_and(is_old));
+        let written = here(&|t| t.qualified && t.alias.is_none() && is_old(&t.name));
+        let rewrite_qualifiers = !aliased && (written || !self.shadowed_by_cte());
         if let Some(from) = &mut s.from {
             let mut tables: alloc::vec::Vec<&mut spg_sql::ast::TableRef> =
                 alloc::vec::Vec::with_capacity(1 + from.joins.len());
@@ -1482,7 +1481,9 @@ impl RelationRename<'_> {
     }
 
     fn walk_table_ref(&mut self, t: &mut spg_sql::ast::TableRef) {
-        if t.names_a_relation() && !self.shadowed_by_cte() && t.name.eq_ignore_ascii_case(self.old)
+        if t.names_a_relation()
+            && (t.qualified || !self.shadowed_by_cte())
+            && t.name.eq_ignore_ascii_case(self.old)
         {
             t.name = String::from(self.new);
             self.hit = true;

@@ -11,6 +11,7 @@ use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
 mod assigned_value;
 mod auto_renumber;
+pub(crate) mod child_rows;
 pub(crate) mod conflict_scope;
 mod conflict_update;
 mod cte_order;
@@ -714,6 +715,7 @@ impl Engine {
         // the order MySQL's ORDER BY writes the rows in, which decides the
         // first to meet a duplicate key; position order otherwise
         order: Option<&[usize]>,
+        moved: &mut child_rows::Moved,
     ) -> Result<Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>, EngineError> {
         // v7.37.7(sentori Epic 3 P1)— recompute stored generated columns against each post-UPDATE
         // candidate row, BEFORE FK / CHECK / trigger passes so guards reason about the computed
@@ -738,7 +740,7 @@ impl Engine {
         }
         // v7.6.6 — capture pre-update row values for the FK enforcement passes below. `planned`
         // carries new values only; pair them with the old row.
-        let (plan_with_old, self_fks) = {
+        let (mut plan_with_old, self_fks) = {
             let table = self
                 .active_catalog()
                 .get_written(table_name, qualified)
@@ -857,7 +859,10 @@ impl Engine {
             }
         }
         // Stage 2b: each changed key some other table references acts per its `on_update`
-        self.cascade_fk_updates(table_name, &plan_with_old)?;
+        self.cascade_fk_updates(table_name, &plan_with_old, moved)?;
+        if let Some(t) = self.active_catalog().get_by_key(&key) {
+            moved.carry_into(t, planned, &mut plan_with_old);
+        }
         Ok(plan_with_old)
     }
 
@@ -1531,11 +1536,10 @@ impl Engine {
             &sess,
             view_check.as_ref(),
             order.as_deref(),
+            &mut Default::default(),
         )?;
-        // 9.2.0 — released before the table is written. The copy shares
-        // every table with the catalog it came from, so while it lived the write below found the
-        // table shared and copied all of it — schema and every index — to write one row (sentori's
-        // ingest: two of its three UPDATEs did this, 1.8% of the transaction).
+        // the copy shares every table: held while the table is written, the
+        // write copied the table's schema and indexes first
         drop(cat_for_ctx);
         // v7.37.15 (Phase C.3, step 4b) — read the in-place kill switch and the writer version
         // BEFORE the table mut borrow. When on, UPDATE tombstones the old row version (xmax = v)
@@ -2391,6 +2395,7 @@ impl Engine {
         // the BEFORE triggers left; the view's WITH CHECK OPTION ran above
         if !updates.is_empty() {
             let cols = target_cols.clone();
+            let mut moved = child_rows::Moved::default();
             self.check_update_plan(
                 (&stmt.target, false),
                 &cols,
@@ -2398,7 +2403,15 @@ impl Engine {
                 &merge_sess,
                 None,
                 None,
+                &mut moved,
             )?;
+            // a row to delete may be one their cascade wrote again
+            let returned = ret_records.iter_mut().filter_map(|r| r.old_pos.as_mut());
+            moved.follow(
+                self,
+                &stmt.target,
+                delete_indices.iter_mut().chain(returned),
+            );
         }
         if !before_delete_trg.is_empty() || !after_delete_trg.is_empty() {
             let cols = target_cols.clone();
@@ -2539,7 +2552,7 @@ impl Engine {
         // the referencing keys take their actions on what the UPDATE and
         // DELETE actions left, as PostgreSQL's run after the target's writes;
         // the deleted rows are gone or dead by now, so none is told apart
-        self.cascade_fk_deletes(&stmt.target, &gone)?;
+        self.cascade_fk_deletes(&stmt.target, &gone, &mut Default::default())?;
         // what was written, for the AFTER triggers once the INSERTs are in too
         let mut written = crate::merge_after::MergeWritten {
             updates: (updates.iter().zip(update_old_rows))
@@ -3334,11 +3347,8 @@ impl Engine {
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        // 9.2.0 — released before the table is written. The copy shares
-        // every table with the catalog it came from, so while it lived the
-        // write below found the table shared and copied all of it — schema
-        // and every index — to write one row (sentori's ingest: two of its
-        // three UPDATEs did this on the UPDATE path, 1.8% of the transaction).
+        // the copy shares every table: held while the table is written, the
+        // write copied the table's schema and indexes first
         drop(cat_for_ctx);
         self.note_deleted(&stmt.table, to_delete_rows.iter().cloned());
         // Stage 3a — the FK child steps before the parent goes
@@ -3428,7 +3438,7 @@ impl Engine {
         };
         let _ = table;
         // the referencing keys act once the rows are gone, as PostgreSQL's do
-        self.cascade_fk_deletes(&stmt.table, &to_delete_rows)?;
+        self.cascade_fk_deletes(&stmt.table, &to_delete_rows, &mut Default::default())?;
         let events: &[&str] = if positions.is_empty() {
             &[]
         } else {
@@ -4449,6 +4459,9 @@ impl Engine {
             pending_updates,
             (insert_mysql_dialect, all_values.is_empty()),
         )?;
+        let turns: Vec<usize> = (pending_updates.iter())
+            .map(|(pos, ..)| turns[pos])
+            .collect();
         // the upsert's UPDATE arm is an UPDATE, held to everything a plain
         // one is: its keys both ways, NOT NULL, CHECK, row security, its
         // generated columns and its unique and exclusion rules (it checked
@@ -4466,14 +4479,12 @@ impl Engine {
                 &sess,
                 check,
                 None,
+                &mut Default::default(),
             )?;
-            for ((_, new_vals, _), (_, checked)) in pending_updates.iter_mut().zip(planned) {
-                *new_vals = checked;
+            for ((pos, new_vals, _), checked) in pending_updates.iter_mut().zip(planned) {
+                (*pos, *new_vals) = checked;
             }
         }
-        let turns: Vec<usize> = (pending_updates.iter())
-            .map(|(pos, ..)| turns[pos])
-            .collect();
         let after_update = self.update_triggers(&stmt.table, "AFTER", &upsert_set);
         // v7.9.19 — composite UNIQUE / PRIMARY KEY enforcement.
         // v7.9.29 — CREATE UNIQUE INDEX [WHERE pred] enforcement.

@@ -8,7 +8,8 @@ use alloc::vec::Vec;
 use spg_storage::Value;
 
 use super::{Frame, has_transitions};
-use crate::constraints::{FkChildStep, RowImages, apply_fk_child_step};
+use crate::constraints::{FkChildStep, RowImages};
+use crate::dml::child_rows::Moved;
 use crate::dml::fk_row_triggers::event_of;
 use crate::triggers::DeferredEmbeddedStmt;
 use crate::{CancelToken, Engine, EngineError, NoticeSeverity};
@@ -37,26 +38,14 @@ impl Engine {
     pub(crate) fn apply_fk_step(
         &mut self,
         step: &FkChildStep,
+        moved: &mut Moved,
     ) -> Result<(Vec<Vec<Value<'static>>>, RowImages), EngineError> {
         let (table, event) = (step.child_table(), event_of(step));
         let keeps = (self.active_catalog().triggers().iter())
             .any(|t| t.table == table && has_transitions(t));
         let before = self.fk_row_triggers(step, "BEFORE");
         let after = self.fk_row_triggers(step, "AFTER");
-        let (gone, images) = if before.is_empty() && after.is_empty() {
-            let gone: Vec<_> = match step.deletes() {
-                Some((_, positions)) => match self.active_catalog().get(table) {
-                    Some(t) => (positions.iter())
-                        .map(|&p| t.rows()[p].values.clone())
-                        .collect(),
-                    None => Vec::new(),
-                },
-                _ => Vec::new(),
-            };
-            (gone, apply_fk_child_step(self.active_catalog_mut(), step)?)
-        } else {
-            self.write_fk_rows(step, before, after)?
-        };
+        let (gone, images) = self.write_fk_rows(step, before, after, moved)?;
         self.count_writes(table, 0, images.len(), gone.len());
         if keeps {
             let frames = &mut self.sess_mut().fk_written.frames;

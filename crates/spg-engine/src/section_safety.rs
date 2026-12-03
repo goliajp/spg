@@ -59,6 +59,45 @@ pub(crate) struct SectionFacts {
 }
 
 impl crate::Engine {
+    /// It may write one table and only then find that it has to wait for
+    /// another transaction: a cascade, a trigger, a rule, a function that
+    /// writes.
+    pub(crate) fn may_stop_halfway(&self, facts: &SectionFacts) -> bool {
+        match &facts.class {
+            TxStmtClass::Dml(tables) => {
+                facts.calls_writer
+                    || tables.len() > 1
+                    || (!facts.only_its_tables && tables.iter().any(|t| self.writes_others(t)))
+            }
+            TxStmtClass::ReadOnly => facts.calls_writer,
+            TxStmtClass::TxControl | TxStmtClass::Other => false,
+        }
+    }
+
+    fn writes_others(&self, table: &str) -> bool {
+        let cat = self.active_catalog();
+        let Some(t) = cat.get(table) else {
+            return true;
+        };
+        let key = &t.schema().name;
+        crate::partition::has_children(cat, key)
+            || t.schema().partition_role.is_some()
+            || cat.triggers().iter().any(|tr| &tr.table == key)
+            || cat.rules().iter().any(|r| &r.table == key)
+            || cat.iter_tables().any(|child| {
+                (child.schema().foreign_keys.iter()).any(|fk| {
+                    &fk.parent_table == key && (reaches(fk.on_delete) || reaches(fk.on_update))
+                })
+            })
+    }
+}
+
+/// Whether a key's action writes the child table.
+fn reaches(a: FkAction) -> bool {
+    !matches!(a, FkAction::NoAction | FkAction::Restrict)
+}
+
+impl crate::Engine {
     /// [`SectionFacts`] for `stmt` (only read; `&mut` for the walkers).
     pub(crate) fn section_facts(&self, stmt: &mut Statement) -> SectionFacts {
         let class = classify_stmt_for_tx(stmt);
@@ -67,7 +106,13 @@ impl crate::Engine {
             && self.statement_calls_a_writer(stmt);
         let locks_rows = matches!(class, TxStmtClass::ReadOnly) && statement_locks_rows(stmt);
         let only_its_tables = match &class {
-            TxStmtClass::Dml(tables) => !calls_writer && self.writes_stay_in(stmt, tables),
+            // in a transaction, one that writes a table and then waits at
+            // another starts over, which rows written in place cannot
+            TxStmtClass::Dml(tables) => {
+                !calls_writer
+                    && (tables.len() <= 1 || self.own_open_tx().is_none())
+                    && self.writes_stay_in(stmt, tables)
+            }
             _ => false,
         };
         SectionFacts {
@@ -309,7 +354,6 @@ impl crate::Engine {
         // A cascading or nulling foreign key reaches another table, but
         // only through the action the statement can fire: inserting a
         // parent row fires none.
-        let reaches = |a: FkAction| !matches!(a, FkAction::NoAction | FkAction::Restrict);
         !cat.iter_tables().any(|child| {
             child.schema().foreign_keys.iter().any(|fk| {
                 fk.parent_table == stored

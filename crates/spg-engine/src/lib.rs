@@ -921,10 +921,10 @@ struct TxState {
     /// r; ROLLBACK` leaves no role. Other sessions and the auth path read
     /// the committed store: an uncommitted role can neither log in nor be seen elsewhere.
     users: Option<crate::users::UserStore>,
-    /// Per-TX savepoint stack: each name with a clone of `catalog` (and of the role shadow, which
-    /// subtransactions roll back too) as it was. `ROLLBACK TO <name>` restores from the entry and
-    /// pops everything after it; `RELEASE <name>` discards the entry and everything after.
-    savepoints: Vec<(String, Catalog, Option<crate::users::UserStore>)>,
+    /// Per-TX savepoint stack: each name with the transaction as it was. `ROLLBACK TO <name>`
+    /// restores from the entry and pops everything after it; `RELEASE <name>` discards the entry
+    /// and everything after.
+    savepoints: Vec<(String, crate::transaction::StatementImage)>,
     /// v7.40.12 — the host opened this transaction itself, to wrap a multi-statement script
     /// ([`Engine::mark_tx_implicit`]); a `BEGIN` in it makes the block the client's own, as on PG.
     opened_implicitly: bool,
@@ -951,6 +951,9 @@ struct TxState {
     touched_tables: alloc::collections::BTreeSet<String>,
     /// tables it wrote in a replica session, whose keys COMMIT does not recheck
     unchecked_fk_tables: alloc::collections::BTreeSet<String>,
+    /// The keys, each with the table it is on, whose action did not fire for
+    /// a parent row this transaction removed or moved.
+    unfired_fks: Vec<(String, spg_storage::ForeignKeyConstraint)>,
     /// v7.39 (round 552) — tables this tx has READ. PG's SIREAD locks,
     /// at table granularity: the coarse end of the same idea, and what
     /// PG itself falls back to when its per-tuple lock memory runs out.
@@ -960,13 +963,6 @@ struct TxState {
     /// granularity means SPG aborts some transactions PG would let through; it never lets through
     /// one PG would abort.
     read_tables: alloc::collections::BTreeSet<String>,
-    /// v7.39 (round 552) — was THIS transaction opened SERIALIZABLE?
-    ///
-    /// `Engine::current_isolation_level` is one field for the whole engine, not part of the
-    /// per-session bag, so with two connections open one transaction's COMMIT resets it under the
-    /// other's feet — the shared-engine leak rounds 279 and 283 chased through session state and
-    /// advisory locks. The level a transaction runs at has to live on the transaction.
-    serializable: bool,
     /// The engine's commit sequence when this tx began.
     begin_commit_seq: u64,
     /// 8.0.3 — the clock at BEGIN. `now()`, `current_timestamp` and

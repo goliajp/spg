@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use spg_storage::{FunctionDef, Row, Value};
 
+use super::child_rows::Moved;
 use crate::constraints::{FkChildAction, FkChildStep, RowImages};
 use crate::{Engine, EngineError, StorageError};
 
@@ -24,16 +25,18 @@ pub(crate) fn event_of(step: &FkChildStep) -> &'static str {
     }
 }
 
-/// The rows `action` writes in `t`: each position with its new values,
-/// none for a row it deletes.
+/// The rows `action` writes in `t`: each position, as `now` says it stands,
+/// with its new values, none for a row it deletes.
 fn planned(
     t: &spg_storage::Table,
     action: &FkChildAction,
+    now: &dyn Fn(usize) -> usize,
 ) -> Vec<(usize, Option<Vec<Value<'static>>>)> {
     let cells =
         |positions: &[usize], columns: &[usize], value: &dyn Fn(usize) -> Value<'static>| {
             let mut by_row: BTreeMap<usize, Vec<Value<'static>>> = BTreeMap::new();
             for (i, (&pos, &col)) in positions.iter().zip(columns).enumerate() {
+                let pos = now(pos);
                 let row = by_row
                     .entry(pos)
                     .or_insert_with(|| t.rows()[pos].values.clone());
@@ -44,7 +47,7 @@ fn planned(
             by_row.into_iter().map(|(p, v)| (p, Some(v))).collect()
         };
     match action {
-        FkChildAction::Delete { positions } => positions.iter().map(|&p| (p, None)).collect(),
+        FkChildAction::Delete { positions } => positions.iter().map(|&p| (now(p), None)).collect(),
         FkChildAction::SetNull { positions, columns } => {
             cells(positions, columns, &|_| Value::Null)
         }
@@ -86,6 +89,7 @@ impl Engine {
         step: &FkChildStep,
         before: TriggerList,
         after: TriggerList,
+        moved: &mut Moved,
     ) -> Result<(Vec<Vec<Value<'static>>>, RowImages), EngineError> {
         let (table, event) = (step.child_table(), event_of(step));
         let missing = || {
@@ -93,9 +97,12 @@ impl Engine {
                 name: String::from(table),
             })
         };
+        let own = self.writer_version_for_current_stmt();
         let (columns, rows) = {
             let t = self.active_catalog().get(table).ok_or_else(missing)?;
-            let rows: Vec<_> = (planned(t, step.action()).into_iter())
+            let rows: Vec<_> = (planned(t, step.action(), &|p| moved.now(table, p)).into_iter())
+                // one the statement's own triggers changed meanwhile is theirs
+                .filter(|(p, _)| !crate::read_view::changed_here(t, *p, Some(own)))
                 .map(|(p, new)| (p, t.rows()[p].clone(), new.map(Row::new)))
                 .collect();
             (t.schema().columns.clone(), rows)
@@ -131,25 +138,23 @@ impl Engine {
             }
             kept.push((pos, old, new));
         }
-        let t = self
-            .active_catalog_mut()
-            .get_mut(table)
-            .ok_or_else(missing)?;
+        if let FkChildAction::SetNull { positions, columns }
+        | FkChildAction::SetDefault {
+            positions, columns, ..
+        } = step.action()
+        {
+            moved.note_set(table, positions, columns);
+        }
+        let written = self.write_child_rows(table, &kept, moved)?;
         let (mut removed, mut images) = (Vec::new(), Vec::new());
-        if event == "DELETE" {
-            let positions: Vec<usize> = kept.iter().map(|(p, ..)| *p).collect();
-            let _ = t.delete_rows(&positions);
-            removed = kept.iter().map(|(_, old, _)| old.values.clone()).collect();
-        } else {
-            for (pos, old, new) in &kept {
-                let new = new.as_ref().map_or_else(Vec::new, |r| r.values.clone());
-                t.update_row(*pos, new.clone())
-                    .map_err(EngineError::Storage)?;
-                images.push((*pos, old.values.clone(), new));
+        for ((_, old, new), at) in kept.iter().zip(written) {
+            match new {
+                None => removed.push(old.values.clone()),
+                Some(new) => images.push((at, old.values.clone(), new.values.clone())),
             }
         }
         let (mut after_deferred, mut after_notices) = (Vec::new(), Vec::new());
-        for (_, old, new) in kept {
+        for (_, old, new) in kept.into_iter().filter(|_| !after.is_empty()) {
             self.fire_row_trigger_list(
                 table,
                 &columns,

@@ -902,22 +902,8 @@ impl Engine {
             }
         }
         let isolation = self.sess().current_isolation_level;
-        // v7.37.17 (Phase E2) — inside an open tx, switching to RR/SER BEFORE the first query
-        // freezes the tx's view by caching a snapshot now (PG allows the switch until the first
-        // query; the RC rebase keys off cached_snapshot). Switching (back) to RC/RU clears it so
-        // the rebase resumes.
-        if let Some(tx_id) = self.current_tx
-            && self.tx_catalogs.contains_key(&tx_id)
-        {
-            let cache = match isolation {
-                spg_sql::ast::IsolationLevel::RepeatableRead
-                | spg_sql::ast::IsolationLevel::Serializable => Some(self.current_snapshot()),
-                spg_sql::ast::IsolationLevel::ReadUncommitted
-                | spg_sql::ast::IsolationLevel::ReadCommitted => None,
-            };
-            if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
-                st.cached_snapshot = cache;
-            }
+        if modes.isolation.is_some() {
+            self.level_set_in_tx()?;
         }
         if let Some(tx_id) = self.current_tx {
             self.publish_tx(tx_id);
@@ -1708,11 +1694,6 @@ impl Engine {
                 stmt,
                 Statement::Savepoint(_) | Statement::ReleaseSavepoint(_)
             );
-        // 9.2.0 — MySQL undoes a failed statement and keeps the
-        // transaction (measured on 9.7: `BEGIN; INSERT 1; INSERT 1 (duplicate); INSERT 2; COMMIT`
-        // commits 1 and 2). SPG aborted the whole block, PostgreSQL's rule, so the COMMIT rolled
-        // back rows the client had been told were inserted.
-        let statement_image = self.mysql_statement_image(&stmt);
         // v7.37.17 (Phase E2) — READ COMMITTED per-statement visibility: classify (the statement
         // moves into dispatch below), rebase the open RC tx's shadow onto the latest committed
         // catalog, then record the statement's targets afterwards. Both calls are no-ops outside an
@@ -1724,9 +1705,10 @@ impl Engine {
             // in-statement 23505 after the lock wait).
             self.maybe_rc_rebase()?;
         }
+        let statement_image = self.statement_image(&stmt, facts.as_ref());
         // v7.39 (round 552) — what a SERIALIZABLE tx READ, taken before
         // the statement is consumed, recorded after it succeeds.
-        let read_tables = crate::transaction::read_tables_of(&stmt);
+        let read_tables = self.tx_reads_of(&stmt);
         // v7.40.12 — taken before the statement is consumed; see
         // `takes_a_snapshot` for the measured list and why the counter needs it.
         let takes_snapshot = crate::transaction::takes_a_snapshot(&stmt);
@@ -1850,7 +1832,12 @@ impl Engine {
         } else if matches!(result, Err(EngineError::LockWouldBlock)) {
             // not a failure: the server drops the engine lock and retries;
             // marking the block aborted would make the retry hit the abort
-            // firewall, and the waiter lose a deadlock it should win
+            // firewall, and the waiter lose a deadlock it should win. What it
+            // wrote before it found whom to wait for (a parent's delete, then
+            // a child another transaction holds) goes: it runs again whole
+            if let Some(image) = statement_image {
+                self.restore_statement_image(image);
+            }
         } else if matches!(
             result,
             Err(EngineError::NeedsRowSection(_) | EngineError::NeedsWriteSection)
@@ -1859,7 +1846,7 @@ impl Engine {
             // that must be made in a row section after all wrote nothing,
             // and runs again there; (N4c) nor a COMMIT that must fail alone.
         } else if result.is_err() {
-            match statement_image {
+            match statement_image.filter(|_| self.sess().speaks_mysql) {
                 // MySQL rolls the whole transaction back on a deadlock;
                 // the host does that in a write section (a ROLLBACK writes
                 // the committed catalog), so the block stays aborted here.
@@ -1873,23 +1860,6 @@ impl Engine {
             }
         }
         result
-    }
-
-    /// What a MySQL statement inside a transaction started from, so its
-    /// failure can undo it alone; `None` for any other statement.
-    fn mysql_statement_image(
-        &self,
-        stmt: &Statement,
-    ) -> Option<crate::transaction::StatementImage> {
-        if !self.sess().speaks_mysql || matches!(classify_stmt_for_tx(stmt), TxStmtClass::TxControl)
-        {
-            return None;
-        }
-        let st = self.tx_catalogs.get(&self.own_open_tx()?)?;
-        Some(crate::transaction::StatementImage {
-            catalog: st.catalog.clone(),
-            users: st.users.clone(),
-        })
     }
 
     /// The one gate every statement passes through; the body below dispatches it.

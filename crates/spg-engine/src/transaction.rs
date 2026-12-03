@@ -10,8 +10,13 @@ use crate::{Engine, EngineError, QueryResult, TxId, TxState};
 
 mod control;
 mod copy_refresh;
+mod orphans;
 mod place_savepoints;
 mod replay;
+mod statement_image;
+mod tx_reads;
+
+pub(crate) use statement_image::StatementImage;
 
 /// v7.37.17 (Phase E2 — RC rebase) — how a statement interacts with an open transaction's shadow
 /// catalog, decided BEFORE dispatch (the statement is moved into the executor). Conservative by
@@ -29,21 +34,7 @@ pub(crate) enum TxStmtClass {
     Other,
 }
 
-/// Classify for the RC rebase. SELECTs with data-modifying CTEs count as DML against each CTE
-/// target (PG runs them in the same tx). v7.39 (round 552) — the tables a statement READS.
-///
-/// SPG's SERIALIZABLE was Snapshot Isolation: it caught two transactions writing the same row
-/// (first-committer-wins, PG's message and PG's outcome) and did NOT catch write skew, where each
-/// reads what the other writes and both commit. Measured, the classic case destroyed its invariant
-/// —
-///
-/// ```text
-///     both doctors go off call, each having seen the other on call
-///     PG18  T2 aborts 40001, one stays on call     SPG  both commit, none does
-/// ```
-///
-/// — an outcome no serial order can produce. Detecting it needs the
-/// READ set, which nothing recorded.
+/// The tables a statement's FROM names, for its table locks.
 pub(crate) fn read_tables_of(stmt: &spg_sql::ast::Statement) -> Vec<String> {
     use spg_sql::ast::Statement as S;
     let mut out = Vec::new();
@@ -93,6 +84,8 @@ fn from_select(sel: &spg_sql::ast::SelectStatement, out: &mut Vec<String>) {
     }
 }
 
+/// Classify for the RC rebase. SELECTs with data-modifying CTEs count as DML against each CTE
+/// target (PG runs them in the same tx).
 pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClass {
     use spg_sql::ast::{CteBody, Statement as S};
     let cte_targets = |ctes: &[spg_sql::ast::Cte]| -> Option<Vec<String>> {
@@ -190,13 +183,6 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         | S::Empty => TxStmtClass::ReadOnly,
         _ => TxStmtClass::Other,
     }
-}
-
-/// 9.2.0 — a transaction's catalog and roles before one statement; see
-/// `Engine::restore_statement_image`.
-pub(crate) struct StatementImage {
-    pub(crate) catalog: spg_storage::Catalog,
-    pub(crate) users: Option<crate::users::UserStore>,
 }
 
 /// 9.2.0 — what a transaction has done to its session's settings.
@@ -469,24 +455,6 @@ impl Engine {
         }
     }
 
-    /// v7.37.17 (Phase E2) — post-dispatch bookkeeping for the RC rebase: count the statement and
-    /// record its DML targets (or the DDL poison flag) on the open tx. v7.39 (round 552) — remember
-    /// what a SERIALIZABLE tx has read. Only that level pays for it; RR and RC keep their old
-    /// paths.
-    pub(crate) fn record_tx_reads(&mut self, tables: Vec<String>) {
-        let Some(tx_id) = self.current_tx else { return };
-        if tables.is_empty() {
-            return;
-        }
-        if let Some(st) = self.tx_catalogs.get_mut(&tx_id)
-            && st.serializable
-        {
-            for t in tables {
-                st.read_tables.insert(t);
-            }
-        }
-    }
-
     /// The read/write antidependency Snapshot Isolation cannot see.
     ///
     /// PG's message, measured: `could not serialize access due to read/write dependencies among
@@ -500,14 +468,15 @@ impl Engine {
         // checked and, if it passes, stamped under one lock: a COMMIT on
         // another handle checks between the two otherwise
         let mut commits = self.shared.commits.lock();
-        let reads = st.read_tables.iter().filter(|_| st.serializable);
-        for t in reads {
+        // only a SERIALIZABLE transaction has any
+        for t in &st.read_tables {
             if commits.table_last.get(t).is_some_and(|v| *v > floor) {
                 return Some(alloc::format!(
                     "could not serialize access due to read/write dependencies \
-                     among transactions DETAIL: Reason code: {t:?} was written by \
+                     among transactions DETAIL: Reason code: {:?} was written by \
                      a concurrent transaction after this one read it.\nHINT:  The \
-                     transaction might succeed if retried."
+                     transaction might succeed if retried.",
+                    spg_sql::namespace::display_key(t)
                 ));
             }
         }
@@ -590,6 +559,8 @@ impl Engine {
         // writes.
         let v = self.begin_writer_version();
         self.tx_writer_versions.insert(tx_id, v);
+        // before the snapshot: one that commits between them is a conflict
+        let begin_commit_seq = self.shared.commits.lock().seq;
         // REPEATABLE READ and SERIALIZABLE keep the snapshot taken here
         let cached_snapshot = match self.sess().current_isolation_level {
             spg_sql::ast::IsolationLevel::RepeatableRead
@@ -622,10 +593,9 @@ impl Engine {
                 cached_snapshot,
                 touched_tables: alloc::collections::BTreeSet::new(),
                 unchecked_fk_tables: alloc::collections::BTreeSet::new(),
+                unfired_fks: Vec::new(),
                 read_tables: alloc::collections::BTreeSet::new(),
-                serializable: self.sess().current_isolation_level
-                    == spg_sql::ast::IsolationLevel::Serializable,
-                begin_commit_seq: self.shared.commits.lock().seq,
+                begin_commit_seq,
                 // 9.0.4 — the BEGIN statement's own reading, so a
                 // transaction replayed from the WAL starts at the instant it started the first time
                 // (and `now()`, which answers from the transaction, with it).
@@ -670,7 +640,7 @@ impl Engine {
         // transaction).
         if let Err(e) = self
             .maybe_rc_rebase()
-            .and_then(|()| self.fold_committed_rows_into_copy(None))
+            .and_then(|()| self.bring_copy_to_commit())
         {
             let tx_id = self
                 .current_tx
@@ -756,8 +726,9 @@ impl Engine {
                     .collect();
                 if !hard.is_empty() {
                     conflict = Some(alloc::format!(
-                        "{} row(s) in {tname:?} were deleted or updated by a concurrent transaction",
-                        hard.len()
+                        "{} row(s) in \"{}\" were deleted or updated by a concurrent transaction",
+                        hard.len(),
+                        spg_sql::namespace::display_key(tname)
                     ));
                     break 'merge;
                 }
@@ -934,7 +905,7 @@ impl Engine {
         if self.mvcc_inplace
             && let Some(st) = self.tx_catalogs.get(&tx_id)
             && !st.in_place
-            && !st.rebase_poisoned
+            && (!st.rebase_poisoned || st.cached_snapshot.is_some())
             && !st.written_tables().is_empty()
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
@@ -969,9 +940,16 @@ impl Engine {
                 if fks.is_empty() {
                     continue;
                 }
-                let rows: Vec<Vec<spg_storage::Value<'static>>> = versions
-                    .iter()
-                    .flat_map(|&x| t.extract_tx_writeset(x).inserted)
+                // the versions it wrote and then changed or deleted are no rows
+                let writes: Vec<_> = (versions.iter())
+                    .map(|&x| t.extract_tx_writeset(x))
+                    .collect();
+                let gone: alloc::collections::BTreeSet<_> = (writes.iter())
+                    .flat_map(|w| w.tombstoned.iter().map(|(rid, _)| *rid))
+                    .collect();
+                let rows: Vec<Vec<spg_storage::Value<'static>>> = (writes.into_iter())
+                    .flat_map(|w| w.inserted)
+                    .filter(|(rid, _)| !gone.contains(rid))
                     .map(|(_, r)| r.values)
                     .collect();
                 if rows.is_empty() {
@@ -1001,7 +979,8 @@ impl Engine {
                     }
                 }
             }
-            if let Some(detail) = fk_conflict {
+            let orphaned = || self.orphans_at_commit(tx_id, &versions);
+            if let Some(detail) = fk_conflict.or_else(orphaned) {
                 self.abandon_tx(tx_id);
                 self.rollback_tx_gucs(tx_id);
                 return Err(EngineError::SerializationFailure(detail));
@@ -1333,13 +1312,8 @@ impl Engine {
         if mysql {
             state.savepoints.retain(|(n, ..)| n != &name);
         }
-        let snapshot = state.catalog.clone();
-        // v7.37 (round 828) — the role shadow rolls back with the
-        // subtransaction too, so it is part of the bookmark.
-        let users_snapshot = state.users.clone();
-        state
-            .savepoints
-            .push((name.clone(), snapshot, users_snapshot));
+        let image = state.image();
+        state.savepoints.push((name.clone(), image));
         // v7.38 (read01 P3.19) / 9.2.0 — the settings as they stand here,
         // for `ROLLBACK TO` (see `TxGucs`).
         let settings = self.sess().session_params.clone();
@@ -1351,20 +1325,6 @@ impl Engine {
             affected: 0,
             modified_catalog: false,
         })
-    }
-
-    /// Put the open transaction back where `image` found it, as
-    /// `ROLLBACK TO SAVEPOINT` does, and force the next statement's rebase.
-    pub(crate) fn restore_statement_image(&mut self, image: StatementImage) {
-        let epoch_for_invalidate = self.world.commit_epoch.wrapping_sub(1);
-        let Some(tx_id) = self.current_tx else {
-            return;
-        };
-        if let Some(state) = self.tx_catalogs.get_mut(&tx_id) {
-            state.catalog = image.catalog;
-            state.users = image.users;
-            state.rebased_at_epoch = epoch_for_invalidate;
-        }
     }
 
     pub(crate) fn exec_rollback_to_savepoint(
@@ -1393,9 +1353,6 @@ impl Engine {
                 modified_catalog: false,
             });
         }
-        // r196 — captured before the &mut borrow below; forces the
-        // next statement's rebase after the shadow restore.
-        let epoch_for_invalidate = self.world.commit_epoch.wrapping_sub(1);
         let state = self
             .tx_catalogs
             .get_mut(&tx_id)
@@ -1407,16 +1364,9 @@ impl Engine {
         // The savepoint stays on the stack (PG semantics): a later
         // `RELEASE` or further `ROLLBACK TO` is still allowed. Everything
         // after it is discarded.
-        let snapshot = state.savepoints[pos].1.clone();
-        let users_snapshot = state.savepoints[pos].2.clone();
+        let image = state.savepoints[pos].1.clone();
         state.savepoints.truncate(pos + 1);
-        state.catalog = snapshot;
-        // v7.37 (round 828) — roles made after the savepoint go with it.
-        state.users = users_snapshot;
-        // r196 — the restored shadow predates any rebase that ran
-        // after the savepoint; invalidate the epoch gate so the next
-        // statement re-folds concurrent commits into it.
-        state.rebased_at_epoch = epoch_for_invalidate;
+        self.restore_statement_image(image);
         self.undo_sequence_restarts(tx_id, false);
         // v7.38 (read01 P3.19) / 9.2.0 — the settings go back to where
         // they stood at the savepoint, `SET` and `SET LOCAL` alike (they

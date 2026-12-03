@@ -1,0 +1,90 @@
+//! What a transaction on a copy of the database goes back to: the start of
+//! a statement that failed (MySQL) or has to wait and run again, or a
+//! savepoint.
+
+use spg_sql::ast::Statement;
+use spg_storage::Catalog;
+
+use super::{TxStmtClass, classify_stmt_for_tx};
+use crate::section_safety::SectionFacts;
+use crate::users::UserStore;
+use crate::{Engine, EngineError, TxState};
+
+#[derive(Debug, Clone)]
+pub(crate) struct StatementImage {
+    catalog: Catalog,
+    /// the role shadow, which subtransactions roll back too
+    users: Option<UserStore>,
+    /// what `catalog` had of others' commits: COMMIT looks for the later ones
+    aligned: Catalog,
+}
+
+impl TxState {
+    pub(crate) fn image(&self) -> StatementImage {
+        StatementImage {
+            catalog: self.catalog.clone(),
+            users: self.users.clone(),
+            aligned: self.aligned.clone(),
+        }
+    }
+}
+
+impl Engine {
+    /// The image of a statement that may have to be undone alone. MySQL
+    /// undoes a failed statement and keeps the transaction, where
+    /// PostgreSQL's whole block is aborted; on both, a statement that writes
+    /// and then finds it must wait starts over. Taken once the copy has what
+    /// others committed, as it is when the statement runs again.
+    pub(crate) fn statement_image(
+        &self,
+        stmt: &Statement,
+        facts: Option<&SectionFacts>,
+    ) -> Option<StatementImage> {
+        let undone = self.sess().speaks_mysql
+            && !matches!(classify_stmt_for_tx(stmt), TxStmtClass::TxControl);
+        if !undone && !facts.is_some_and(|f| self.may_stop_halfway(f)) {
+            return None;
+        }
+        Some(self.tx_catalogs.get(&self.own_open_tx()?)?.image())
+    }
+
+    /// Put the open transaction back where `image` found it, and force the
+    /// next statement's rebase.
+    pub(crate) fn restore_statement_image(&mut self, image: StatementImage) {
+        let before = self.world.commit_epoch.wrapping_sub(1);
+        if let Some(state) = self.current_tx.and_then(|tx| self.tx_catalogs.get_mut(&tx)) {
+            state.catalog = image.catalog;
+            state.users = image.users;
+            state.aligned = image.aligned;
+            state.rebased_at_epoch = before;
+        }
+    }
+
+    /// The level was set in the open transaction, before its first query
+    /// (PostgreSQL refuses it later): a frozen level takes its snapshot now,
+    /// a later one when it is set again, and the others take one per
+    /// statement.
+    pub(crate) fn level_set_in_tx(&mut self) -> Result<(), EngineError> {
+        use spg_sql::ast::IsolationLevel as L;
+        let Some(tx) = self.current_tx else {
+            return Ok(());
+        };
+        let Some(st) = self.tx_catalogs.get_mut(&tx) else {
+            return Ok(());
+        };
+        st.cached_snapshot = None;
+        // a copy made at BEGIN takes what committed before the snapshot
+        self.maybe_rc_rebase()?;
+        let commit_seq = self.shared.commits.lock().seq;
+        let snapshot = match self.sess().current_isolation_level {
+            L::RepeatableRead | L::Serializable => Some(self.current_snapshot()),
+            L::ReadUncommitted | L::ReadCommitted => None,
+        };
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            // what committed before this snapshot is no conflict
+            st.begin_commit_seq = commit_seq;
+            st.cached_snapshot = snapshot;
+        }
+        Ok(())
+    }
+}

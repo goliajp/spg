@@ -1,6 +1,6 @@
 //! Write-time constraint enforcement split out of `lib.rs`: foreign-key resolution / enforcement
 //! (resolve_foreign_key, enforce_fk_inserts, plan_fk_parent_deletions / plan_fk_parent_updates,
-//! apply_fk_child_step, the cascade helpers), UNIQUE / PK enforcement
+//! the cascade helpers), UNIQUE / PK enforcement
 //! (enforce_unique_index_inserts, enforce_uniqueness_inserts, check_existing_unique_violation),
 //! CHECK constraints (enforce_check_constraints), and ON CONFLICT resolution
 //! (resolve_on_conflict_columns, apply_on_conflict_assignments, the upsert key-lookup helpers). All
@@ -3969,10 +3969,17 @@ pub(crate) fn plan_fk_parent_updates(
             continue;
         }
         let child_name = child.schema().name.clone();
+        // the actions come after the UPDATE: a child it writes too is read
+        // as it leaves it
+        let written: BTreeMap<usize, &Vec<Value<'static>>> = (plan_with_old.iter())
+            .filter(|_| child_name == parent_table_name)
+            .map(|(pos, _, new)| (*pos, new))
+            .collect();
         for fk in &child.schema().foreign_keys {
             if fk.parent_table != parent_table_name || !fires(fk.ri_enabled[3]) {
                 continue;
             }
+            let mut taken: Option<alloc::collections::BTreeSet<String>> = None;
             for (_pos, old_row, new_row) in plan_with_old {
                 // Did any parent FK column change?
                 let key_changed = fk
@@ -4016,19 +4023,22 @@ pub(crate) fn plan_fk_parent_updates(
                          or move the cold rows back to the hot tier and retry."
                     )));
                 }
+                // NO ACTION lets a key go that another row takes over
+                if fk.on_update == spg_storage::FkAction::NoAction
+                    && taken
+                        .get_or_insert_with(|| {
+                            let keys = plan_with_old.iter();
+                            keys.map(|(_, _, new)| fk_key(new, &fk.parent_columns))
+                                .collect()
+                        })
+                        .contains(&fk_key(old_row, &fk.parent_columns))
+                {
+                    continue;
+                }
                 for (child_row_idx, child_row) in child.rows().iter().enumerate() {
-                    // Self-ref same-row updates: a row updating its
-                    // own PK doesn't restrict itself.
-                    if child_name == parent_table_name
-                        && plan_with_old.iter().any(|(p, _, _)| *p == child_row_idx)
-                    {
-                        continue;
-                    }
-                    let matches_key = fk
-                        .local_columns
-                        .iter()
-                        .enumerate()
-                        .all(|(i, &li)| child_row.values.get(li) == Some(old_key[i]));
+                    let values = (written.get(&child_row_idx)).map_or(&child_row.values, |new| new);
+                    let matches_key = (fk.local_columns.iter().zip(&old_key))
+                        .all(|(&li, k)| values.get(li) == Some(k));
                     if !matches_key {
                         continue;
                     }
@@ -4120,10 +4130,7 @@ pub(crate) fn plan_fk_parent_updates(
             columns.push(c);
             defaults.push(v);
         }
-        // We reuse `FkChildAction::SetDefault` for cascade-update:
-        // both shapes are "write a known value into specific cells"
-        // — `apply_per_cell_writes` doesn't care whether the value
-        // came from a DEFAULT declaration or a new parent key.
+        // a known value for given cells, as `SET DEFAULT` writes
         steps.push(FkChildStep {
             child_table,
             action: FkChildAction::SetDefault {
@@ -4162,67 +4169,8 @@ pub(crate) fn plan_fk_parent_updates(
     Ok(ChildPlan::of(steps, removes, waits))
 }
 
-/// Apply one step, answering the rows it rewrote as `(old, new)`: a cascaded
-/// key may be referenced in turn.
-pub(crate) fn apply_fk_child_step(
-    catalog: &mut Catalog,
-    step: &FkChildStep,
-) -> Result<RowImages, EngineError> {
-    let child = catalog.get_mut(&step.child_table).ok_or_else(|| {
-        EngineError::Storage(StorageError::TableNotFound {
-            name: step.child_table.clone(),
-        })
-    })?;
-    match &step.action {
-        FkChildAction::Delete { positions } => {
-            let _ = child.delete_rows(positions);
-            Ok(Vec::new())
-        }
-        FkChildAction::SetNull { positions, columns } => {
-            apply_per_cell_writes(child, positions, columns, |_| Value::Null)
-        }
-        FkChildAction::SetDefault {
-            positions,
-            columns,
-            defaults,
-        } => apply_per_cell_writes(child, positions, columns, |i| defaults[i].clone()),
-    }
-}
-
 /// The rows a step rewrote, each as its position, old and new values.
 pub(crate) type RowImages = Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>;
-
-/// Write `value_for(i)` into the i-th (position, column) cell, one `update_row` a row.
-fn apply_per_cell_writes(
-    child: &mut spg_storage::Table,
-    positions: &[usize],
-    columns: &[usize],
-    mut value_for: impl FnMut(usize) -> Value<'static>,
-) -> Result<RowImages, EngineError> {
-    use alloc::collections::BTreeMap;
-    let mut by_row: BTreeMap<usize, Vec<(usize, Value<'static>)>> = BTreeMap::new();
-    for i in 0..positions.len() {
-        by_row
-            .entry(positions[i])
-            .or_default()
-            .push((columns[i], value_for(i)));
-    }
-    let mut images = Vec::with_capacity(by_row.len());
-    for (pos, mutations) in by_row {
-        let old = child.rows()[pos].values.clone();
-        let mut new_values = old.clone();
-        for (col, v) in mutations {
-            if let Some(slot) = new_values.get_mut(col) {
-                *slot = v;
-            }
-        }
-        child
-            .update_row(pos, new_values.clone())
-            .map_err(EngineError::Storage)?;
-        images.push((pos, old, new_values));
-    }
-    Ok(images)
-}
 
 fn fk_action_sql_to_storage(a: spg_sql::ast::FkAction) -> spg_storage::FkAction {
     match a {

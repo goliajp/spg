@@ -270,10 +270,7 @@ impl Engine {
 /// a name no longer reached by the path (an empty one) is the database's
 /// `public` one, which is what a bare name was bound to when stored.
 pub(crate) fn key_relations(s: &mut spg_sql::ast::SelectStatement, cat: &spg_storage::Catalog) {
-    crate::qualify::for_each_relation_ref(s, &[], &mut |t, ctes| {
-        if ctes.contains(&t.name) || !crate::qualify::is_plain_relation_ref(t) {
-            return;
-        }
+    crate::qualify::for_each_relation_ref(s, &[], &mut |t, _| {
         t.name = crate::qualify::stored_relation_key(cat, &t.name, t.qualified)
             .unwrap_or_else(|| cat.in_this_database(&t.name).into_owned());
         t.qualified = true;

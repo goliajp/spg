@@ -7,7 +7,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use spg_sql::namespace::{SEP, bare_of, schema_of};
 
-use spg_sql::ast::{CastTarget, CteBody, Expr, Literal, SelectItem, SelectStatement, TableRef};
+use spg_sql::ast::{
+    CastTarget, Cte, CteBody, Expr, FromSlot, LimitExpr, Literal, SelectItem, SelectStatement,
+    TableRef,
+};
 use spg_storage::Catalog;
 
 mod public_names;
@@ -199,6 +202,25 @@ pub(crate) fn written_relation_name(
     })
 }
 
+/// Each WITH query with the names it may use: those before it, or every one
+/// of the list, its own included, after RECURSIVE. `scope` ends with all.
+pub(crate) fn for_each_cte_scope(
+    ctes: &mut [Cte],
+    scope: &mut Vec<String>,
+    mut f: impl FnMut(&mut Cte, &[String]),
+) {
+    let recursive = ctes.iter().any(|c| c.recursive);
+    if recursive {
+        scope.extend(ctes.iter().map(|c| c.name.clone()));
+    }
+    for c in ctes {
+        f(c, scope);
+        if !recursive {
+            scope.push(c.name.clone());
+        }
+    }
+}
+
 /// Every relation reference a SELECT makes, subqueries and CTE bodies
 /// included, with the CTE names in scope at that reference.
 pub(crate) fn for_each_relation_ref(
@@ -206,13 +228,12 @@ pub(crate) fn for_each_relation_ref(
     outer_ctes: &[String],
     f: &mut dyn FnMut(&mut TableRef, &[String]),
 ) {
-    let mut ctes: Vec<String> = s.ctes.iter().map(|c| c.name.clone()).collect();
-    ctes.extend(outer_ctes.iter().cloned());
-    for cte in &mut s.ctes {
+    let mut ctes = outer_ctes.to_vec();
+    for_each_cte_scope(&mut s.ctes, &mut ctes, |cte, scope| {
         if let CteBody::Select(body) = &mut cte.body {
-            for_each_relation_ref(body, &ctes, f);
+            for_each_relation_ref(body, scope, f);
         }
-    }
+    });
     let mut in_expr = |e: &mut Expr, f: &mut dyn FnMut(&mut TableRef, &[String])| {
         let Ok(()) =
             e.for_each_node_mut::<core::convert::Infallible>(&mut |_| Ok(()), &mut |sub| {
@@ -234,11 +255,17 @@ pub(crate) fn for_each_relation_ref(
             refs.push(&mut j.table);
         }
         for t in refs {
-            if let Some(sub) = &mut t.lateral_subquery {
-                for_each_relation_ref(sub, &ctes, f);
-            } else if is_plain_relation_ref(t) && !ctes.contains(&t.name) {
+            let is_cte = !t.qualified && ctes.contains(&t.name);
+            if t.lateral_subquery.is_none() && is_plain_relation_ref(t) && !is_cte {
                 f(t, &ctes);
             }
+            let Ok(()) = t.try_for_each_slot_mut::<core::convert::Infallible>(&mut |slot| {
+                match slot {
+                    FromSlot::Select(sub) => for_each_relation_ref(sub, &ctes, f),
+                    FromSlot::Expr(e) => in_expr(e, f),
+                }
+                Ok(())
+            });
         }
     }
     for e in s
@@ -247,8 +274,14 @@ pub(crate) fn for_each_relation_ref(
         .chain(s.having.iter_mut())
         .chain(s.group_by.iter_mut().flatten())
         .chain(s.order_by.iter_mut().map(|o| &mut o.expr))
+        .chain(&mut s.distinct_on)
     {
         in_expr(e, f);
+    }
+    for count in [&mut s.limit, &mut s.offset].into_iter().flatten() {
+        if let LimitExpr::Expr(e) = count {
+            in_expr(e, f);
+        }
     }
     for (_, peer) in &mut s.unions {
         for_each_relation_ref(peer, &ctes, f);
@@ -274,8 +307,10 @@ pub(crate) fn write_relations_for_path(
     cat: &Catalog,
     public_hidden: bool,
 ) {
-    for_each_relation_ref(s, &[], &mut |t, _| {
-        if let Some(written) = written_relation_name(cat, &t.name, t.qualified, public_hidden) {
+    for_each_relation_ref(s, &[], &mut |t, ctes| {
+        let written = written_relation_name(cat, &t.name, t.qualified, public_hidden);
+        // a WITH query of that name would take it
+        if let Some(written) = written.filter(|w| !ctes.contains(w)) {
             t.name = written;
             t.qualified = false;
         }
