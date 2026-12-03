@@ -35,6 +35,21 @@ fn reads(text: &str, name: &str) -> bool {
     found
 }
 
+/// Whether `text` reads column `name`, and whether it reads another.
+fn reads_besides(text: &str, name: &str) -> (bool, bool) {
+    let Ok(e) = spg_sql::parser::parse_expression(text) else {
+        return (false, false);
+    };
+    let (mut this, mut other) = (false, false);
+    crate::describe::walk_expr(&e, &mut |n| {
+        if let Expr::Column(c) = n {
+            let named = c.name.eq_ignore_ascii_case(name);
+            (this, other) = (this || named, other || !named);
+        }
+    });
+    (this, other)
+}
+
 /// Whether a key of `t` begins with the column at `pos`.
 fn begins_a_key(t: &Table, pos: usize) -> bool {
     let schema = t.schema();
@@ -91,12 +106,12 @@ fn joinable(a: &ColumnSchema, b: &ColumnSchema) -> bool {
         return collation(a) == collation(b);
     }
     let named = crate::system_catalog::mysql_data_type_text_of;
-    let digits = |c: &ColumnSchema| matches!(c.ty, DataType::Numeric { .. }).then_some(c.ty);
     let strings = ["char", "varchar", "binary", "varbinary"];
     let same = named(a) == named(b)
         || (a.mysql_binary.is_some() && b.mysql_binary.is_some())
             && strings.contains(&named(a).as_str());
-    same && a.is_unsigned == b.is_unsigned && digits(a) == digits(b)
+    // DECIMALs of any precision and scale join
+    same && a.is_unsigned == b.is_unsigned
 }
 
 /// The first foreign key of `t`, past the first `known`, whose columns differ.
@@ -240,8 +255,9 @@ impl Engine {
         }
     }
 
-    /// Refuses to rename or drop a column a generated column or, when
-    /// renamed, a CHECK reads.
+    /// Refuses to rename or drop a column a generated column reads, or to
+    /// rename one a CHECK reads or drop one a CHECK reads besides another;
+    /// a CHECK of the dropped column alone goes with it.
     pub(crate) fn refuse_read_column(
         &self,
         tbl: &str,
@@ -262,7 +278,7 @@ impl Engine {
         let check = schema
             .checks
             .iter()
-            .find(|c| renamed && reads(&c.expr, column));
+            .find(|c| matches!(reads_besides(&c.expr, column), (true, other) if renamed || other));
         match check {
             Some(c) => Err(refuse(alloc::format!(
                 "Check constraint '{}' uses column '{column}', hence column cannot be dropped or renamed.",

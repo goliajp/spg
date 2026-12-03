@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use spg_storage::{Catalog, Table};
 
-use crate::system_catalog::mysql_is_primary;
+use crate::system_catalog::{CatalogIndex, mysql_is_primary};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Leads {
@@ -60,7 +60,10 @@ pub(crate) fn column_keys(cat: &Catalog, t: &Table) -> Vec<ColumnKey> {
             out[p].leads = Leads::Primary;
         }
     }
-    for k in &keys {
+    // a functional key is over a hidden column of its own, not these
+    let functional =
+        |k: &&CatalogIndex| k.expression.is_some() && !super::key_order::has_prefix(t, k);
+    for k in keys.iter().filter(|k| !functional(k)) {
         for (i, &p) in k.columns.iter().enumerate() {
             let Some(c) = out.get_mut(p) else { continue };
             c.part = true;

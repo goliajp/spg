@@ -12,6 +12,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let clock = self.default_now_micros();
         let add_mysql = self.sess().speaks_mysql;
+        let mut warns = alloc::vec::Vec::new();
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -32,7 +33,11 @@ impl Engine {
             return Err(repeated_column(&column.name, tbl, add_mysql));
         }
         if add_mysql {
-            crate::mysql_decl::column(&mut column, crate::mysql_decl::table_collation(table))?;
+            crate::mysql_decl::column(
+                &mut column,
+                crate::mysql_decl::table_collation(table),
+                &mut warns,
+            )?;
         }
         let col_name = column.name.clone();
         let nullable = column.nullable;
@@ -168,6 +173,7 @@ impl Engine {
             self.active_catalog_mut()
                 .register_serial(&table_key, &col_name);
         }
+        self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         Ok(())
     }
 

@@ -3,16 +3,17 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use spg_sql::ast::{Collation, ColumnDef, ColumnTypeName, CreateTableStatement};
 use spg_sql::mysql_column::{MysqlColumn, MysqlLobSize, MysqlTableOptions};
 use spg_storage::ColumnSchema;
 
-use crate::EngineError;
 use crate::collate::{
     MYSQL_DEFAULT_CONNECTION_COLLATION as DEFAULT, charset_default_collation,
     mysql_charset_of_collation, unknown_collation_error,
 };
+use crate::{EngineError, MysqlWarning};
 
 /// `utf8` is what MySQL 9.7 calls `utf8mb3`.
 fn charset_name(written: &str) -> String {
@@ -24,11 +25,33 @@ fn charset_name(written: &str) -> String {
     }
 }
 
+/// MySQL's warning that `utf8`, `utf8mb3` or one of its collations is
+/// deprecated.
+fn deprecated(name: &str, warns: &mut Vec<MysqlWarning>) {
+    let message = match name {
+        "utf8" => "'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous.".into(),
+        "utf8mb3" => "'utf8mb3' is deprecated and will be removed in a future release. Please use utf8mb4 instead".into(),
+        c if c.starts_with("utf8mb3_") => alloc::format!("'{c}' is a collation of the deprecated character set UTF8MB3. Please consider using UTF8MB4 with an appropriate collation instead."),
+        _ => return,
+    };
+    let code = match name {
+        "utf8" => 3719,
+        "utf8mb3" => 1287,
+        _ => 3778,
+    };
+    warns.push(MysqlWarning {
+        level: "Warning",
+        code,
+        message,
+    });
+}
+
 /// The collation `CHARACTER SET charset COLLATE collation` names; `None`
-/// when neither was written.
+/// when neither was written. What is deprecated goes to `warns`.
 pub(crate) fn collation_of(
     charset: Option<&str>,
     collation: Option<&str>,
+    warns: &mut Vec<MysqlWarning>,
 ) -> Result<Option<String>, EngineError> {
     let of_charset = match charset {
         None => None,
@@ -39,13 +62,18 @@ pub(crate) fn collation_of(
                     "Unknown character set: '{written}'"
                 )));
             };
+            deprecated(&written.to_ascii_lowercase(), warns);
             Some((name, default))
         }
     };
     let Some(written) = collation else {
         return Ok(of_charset.map(|(_, default)| default.into()));
     };
+    // `utf8_bin` is `utf8mb3_bin`, as the character set is
     let name = written.to_ascii_lowercase();
+    let name = name
+        .strip_prefix("utf8_")
+        .map_or(name.clone(), |r| alloc::format!("utf8mb3_{r}"));
     if !spg_sql::charset::is_mysql_collation(&name) {
         return Err(unknown_collation_error(written, true));
     }
@@ -56,6 +84,7 @@ pub(crate) fn collation_of(
             "COLLATION '{name}' is not valid for CHARACTER SET '{set}'"
         )));
     }
+    deprecated(&name, warns);
     Ok(Some(name))
 }
 
@@ -75,7 +104,11 @@ pub(crate) fn charset_of(collation: &str) -> &'static str {
 }
 
 /// A column definition as it is stored in a table whose collation is `table`.
-pub(crate) fn column(c: &mut ColumnDef, table: &str) -> Result<(), EngineError> {
+pub(crate) fn column(
+    c: &mut ColumnDef,
+    table: &str,
+    warns: &mut Vec<MysqlWarning>,
+) -> Result<(), EngineError> {
     let listed = c.inline_enum_variants.is_some() || c.inline_set_variants.is_some();
     let string = listed
         || (c.user_type_ref.is_none()
@@ -85,7 +118,11 @@ pub(crate) fn column(c: &mut ColumnDef, table: &str) -> Result<(), EngineError> 
             ));
     c.mysql.empty = !listed && matches!(c.ty, ColumnTypeName::Varchar(0) | ColumnTypeName::Char(0))
         || c.mysql_binary.is_some_and(|(len, _)| len == 0);
-    let mut own = collation_of(c.mysql.charset.as_deref(), c.collation_name.as_deref())?;
+    let mut own = collation_of(
+        c.mysql.charset.as_deref(),
+        c.collation_name.as_deref(),
+        warns,
+    )?;
     if c.mysql.bin && c.collation_name.is_none() {
         own = Some(alloc::format!(
             "{}_bin",
@@ -146,11 +183,15 @@ pub(crate) fn table_collation(t: &spg_storage::Table) -> &str {
 pub(crate) fn create_table(
     stmt: &mut CreateTableStatement,
     database: &str,
+    warns: &mut Vec<MysqlWarning>,
 ) -> Result<(), EngineError> {
     let options = &mut stmt.mysql_options;
-    let collation = collation_of(options.charset.as_deref(), options.collation.as_deref())?
-        .unwrap_or_else(|| database.into());
-    (stmt.columns.iter_mut()).try_for_each(|c| column(c, &collation))?;
+    let written = (options.charset.as_deref(), options.collation.as_deref());
+    let mut table_warns = Vec::new();
+    let collation = collation_of(written.0, written.1, &mut table_warns)?;
+    let collation = collation.unwrap_or_else(|| database.into());
+    (stmt.columns.iter_mut()).try_for_each(|c| column(c, &collation, warns))?;
+    warns.append(&mut table_warns);
     let null = |n: &String| {
         let mut cols = stmt.columns.iter();
         cols.any(|c| c.name.eq_ignore_ascii_case(n) && c.mysql.says_null)
@@ -207,7 +248,9 @@ impl crate::Engine {
         tbl: &str,
         o: MysqlTableOptions,
     ) -> Result<(), EngineError> {
-        let collation = collation_of(o.charset.as_deref(), o.collation.as_deref())?;
+        let mut warns = Vec::new();
+        let collation = collation_of(o.charset.as_deref(), o.collation.as_deref(), &mut warns)?;
+        self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         let t = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(spg_storage::StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -229,7 +272,9 @@ impl crate::Engine {
         charset: &str,
         collate: Option<&str>,
     ) -> Result<(), EngineError> {
-        let collation = collation_of(Some(charset), collate)?.unwrap_or_default();
+        let mut warns = Vec::new();
+        let collation = collation_of(Some(charset), collate, &mut warns)?.unwrap_or_default();
+        self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         let t = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(spg_storage::StorageError::TableNotFound { name: tbl.into() })
         })?;

@@ -3209,7 +3209,9 @@ impl Engine {
             stored_name::refuse_repeated_key_names(&stmt.table_constraints)?;
             prefixed_unique::drop_whole_prefixes_in(&mut stmt);
             let database = self.mysql_collation_for(&stmt.name);
-            crate::mysql_decl::create_table(&mut stmt, &database)?;
+            let mut warns = Vec::new();
+            crate::mysql_decl::create_table(&mut stmt, &database, &mut warns)?;
+            self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         }
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
         not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;

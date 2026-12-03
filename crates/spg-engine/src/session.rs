@@ -296,7 +296,7 @@ impl Engine {
             spg_sql::ast::SetValue::Default => match name.to_ascii_lowercase().as_str() {
                 // these set more than the parameter, which the default sets back
                 "sql_mode" => crate::MYSQL_DEFAULT_SQL_MODE.into(),
-                "foreign_key_checks" => "1".into(),
+                "foreign_key_checks" => "0".into(), // as MySQL 9.7 reads its DEFAULT
                 "names" if self.sess().speaks_mysql => "utf8mb4".into(),
                 _ => {
                     self.clear_session_param(&name);

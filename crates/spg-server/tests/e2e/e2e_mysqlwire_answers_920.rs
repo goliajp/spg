@@ -78,6 +78,7 @@ recorded! {
     division
     expr_text
     generated
+    implicit_commits
     insert_counts
     invisible
     json_casts
@@ -90,6 +91,8 @@ recorded! {
     store_temporal
     store_types
     table_clauses
+    table_rules
+    table_rules2
     table_text
     truths
     tx_writes

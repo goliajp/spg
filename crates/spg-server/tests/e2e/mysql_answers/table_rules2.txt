@@ -1,0 +1,189 @@
+> create table p1 (k enum('a','b') primary key)
+> create table c1 (k varchar(5), foreign key (k) references p1 (k))
+! 3780 Referencing column 'k' and referenced column 'k' in foreign key constraint 'c1_ibfk_1' are incompatible.
+> create table c1b (k enum('a','b','c'), foreign key (k) references p1 (k))
+> create table c1c (k enum('a','b'), foreign key (k) references p1 (k))
+> create table p2 (k varchar(5) primary key)
+> create table c2 (k enum('a','b'), foreign key (k) references p2 (k))
+! 3780 Referencing column 'k' and referenced column 'k' in foreign key constraint 'c2_ibfk_1' are incompatible.
+> create table c2b (k set('a','b'), foreign key (k) references p2 (k))
+! 3780 Referencing column 'k' and referenced column 'k' in foreign key constraint 'c2b_ibfk_1' are incompatible.
+> create table iv (a int, b int invisible)
+> insert into iv (a, b) values (1, 2)
+> with iv as (select 7 x) select * from iv
+7
+> with iv as (select 7 x, 8 y) select * from iv
+7 | 8
+> create table m (id int primary key, e enum('a','bb','c'), s varchar(10), t text, n int)
+> insert into m values (1, 'bb', 'hello', 'longer text', 5), (2, 'c', 'x', 'y', 6)
+> alter table m modify e enum('c','bb','a')
+> select id, e, e + 0 from m order by id
+1 | bb | 2
+2 | c | 1
+> alter table m modify e int
+> select id, e from m order by id
+1 | 2
+2 | 1
+> alter table m modify t varchar(4)
+! 1406 Data too long for column 't' at row 1
+> alter table m modify s enum('x','y')
+! 1265 Data truncated for column 's' at row 1
+> set sql_mode = ''
+> alter table m modify t varchar(4)
+! Warning 1265 Data truncated for column 't' at row 1
+> alter table m modify s enum('x','y')
+! Warning 1265 Data truncated for column 's' at row 1
+> select * from m order by id
+1 | 2 |  | long | 5
+2 | 1 | x | y | 6
+> set sql_mode = default
+> create table g (a decimal(5,2), b int, g int as (a * 2) stored, h int as (a * 3))
+> insert into g (a, b) values (1.5, 1), (2.25, 2)
+> alter table g modify a int
+> select a, g, h from g
+2 | 4 | 6
+2 | 4 | 6
+> alter table g modify b varchar(3)
+> select a, b, g, h from g
+2 | 1 | 4 | 6
+2 | 2 | 4 | 6
+> create table kk (a int, b varchar(20), c int, d int, e int not null, key (b(5)), unique key (c, d), key (d))
+> show columns from kk
+a | int | YES |  | NULL | 
+b | varchar(20) | YES | MUL | NULL | 
+c | int | YES | MUL | NULL | 
+d | int | YES | MUL | NULL | 
+e | int | NO |  | NULL | 
+> create index kx on kk ((a + 1))
+> show columns from kk
+a | int | YES |  | NULL | 
+b | varchar(20) | YES | MUL | NULL | 
+c | int | YES | MUL | NULL | 
+d | int | YES | MUL | NULL | 
+e | int | NO |  | NULL | 
+> create table kk4b (a varchar(10) not null, unique key (a(3)))
+> show columns from kk4b
+a | varchar(10) | NO | UNI | NULL | 
+> create table kk7 (a varchar(10) not null, b int not null, unique key (a(3)), unique key (b))
+> show columns from kk7
+a | varchar(10) | NO | UNI | NULL | 
+b | int | NO | PRI | NULL | 
+> create table kk8 (a int not null, b int not null, unique key (a, b))
+> show columns from kk8
+a | int | NO | PRI | NULL | 
+b | int | NO | PRI | NULL | 
+> create table d1b (a blob default ('ab'), h tinyblob default (0x6162), j varbinary(5) default (0x41))
+> create table nd (a int not null, b int)
+> insert into nd (b) values (1)
+! 1364 Field 'a' doesn't have a default value
+> insert into nd values ()
+! 1364 Field 'a' doesn't have a default value
+> create table nd2b (a int not null default 3, b int)
+> insert into nd2b (b) values (1)
+> select * from nd2b
+3 | 1
+> create table pt (a varchar(5) collate utf8mb4_bin, b varchar(5))
+> alter table pt modify b varchar(6) collate utf8mb4_bin
+> insert into pt values ('A', 'A')
+> select count(*) from pt where a = 'a'
+0
+> select count(*) from pt where b = 'a'
+0
+> create table sr (id int primary key, n int)
+> insert into sr values (1, 5)
+> alter table sr modify n int auto_increment unique
+> insert into sr (id) values (2)
+> select * from sr order by id
+1 | 5
+2 | 6
+> show create table sr
+sr | CREATE TABLE `sr` (\n  `id` int NOT NULL,\n  `n` int NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `n` (`n`)\n) ENGINE=InnoDB AUTO_INCREMENT=7 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> alter table sr modify n int
+> insert into sr (id) values (3)
+> select * from sr order by id
+1 | 5
+2 | 6
+3 | NULL
+> show create table sr
+sr | CREATE TABLE `sr` (\n  `id` int NOT NULL,\n  `n` int DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `n` (`n`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table nd7 (a int, b int default 5)
+> alter table nd7 alter column a drop default
+> alter table nd7 alter column b drop default
+> insert into nd7 values ()
+! 1364 Field 'a' doesn't have a default value
+> insert into nd7 (a) values (1)
+! 1364 Field 'b' doesn't have a default value
+> insert into nd7 (b) values (1)
+! 1364 Field 'a' doesn't have a default value
+> show create table nd7
+nd7 | CREATE TABLE `nd7` (\n  `a` int,\n  `b` int\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> set sql_mode = ''
+> insert into nd7 (b) values (2)
+! Warning 1364 Field 'a' doesn't have a default value
+> select * from nd7 order by b
+NULL | 2
+> set sql_mode = default
+> create table vt (a int)
+> insert into vt values (1), (2)
+> create view vv as select a from vt where a > 1
+> select * from vv
+2
+> select * from vv
+2
+> update vv set a = 3
+> select * from vt order by a
+1
+3
+> create table cb (id int primary key, b varchar(5) collate utf8mb4_bin, key (b))
+> insert into cb values (1, 'a'), (2, 'A'), (3, 'b'), (4, 'B')
+> alter table cb modify b varchar(5) collate utf8mb4_0900_ai_ci
+> select id from cb where b = 'a' order by id
+1
+2
+> select count(distinct b) from cb
+2
+> select id from cb order by b, id
+1
+2
+3
+4
+> create table se (id int primary key, e enum('a','b','c'), s set('x','y'))
+> insert into se values (1, 'b', 'x,y'), (2, 'c', 'y')
+> alter table se modify e enum('c','b','a')
+> alter table se modify s set('y','x')
+> select id, e, e + 0, s, s + 0 from se order by id
+1 | b | 2 | y,x | 3
+2 | c | 1 | y | 1
+> alter table se modify e set('a','b','c')
+> select id, e, e + 0 from se order by id
+1 | b | 2
+2 | c | 4
+> alter table se modify s enum('x,y','y')
+! 1265 Data truncated for column 's' at row 1
+> select id, s, s + 0 from se order by id
+1 | y,x | 3
+2 | y | 1
+> create table m8 (id int primary key, e enum('a','b','c'), t tinytext, x text)
+> insert into m8 values (1, 'b', 'hello', 'longer'), (2, 'c', 'x', 'y')
+> alter table m8 modify e enum('a','b')
+! 1265 Data truncated for column 'e' at row 2
+> alter table m8 modify x tinytext
+> alter table m8 modify t text
+> alter table m8 modify x varchar(3)
+! 1406 Data too long for column 'x' at row 1
+> set sql_mode = ''
+> alter table m8 modify e enum('a','b')
+! Warning 1265 Data truncated for column 'e' at row 2
+> select * from m8 order by id
+1 | b | hello | longer
+2 |  | x | y
+> set sql_mode = default
+> create table sr8 (id int primary key, n int)
+> insert into sr8 values (1, 5)
+> alter table sr8 modify n int auto_increment unique
+> insert into sr8 (id) values (2)
+> show create table sr8
+sr8 | CREATE TABLE `sr8` (\n  `id` int NOT NULL,\n  `n` int NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `n` (`n`)\n) ENGINE=InnoDB AUTO_INCREMENT=7 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> select * from sr8 order by id
+1 | 5
+2 | 6

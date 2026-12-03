@@ -98,9 +98,12 @@ impl Engine {
         let key = table.schema().name.clone();
         let primary = (table.schema().uniqueness_constraints.iter())
             .any(|uc| uc.is_primary_key && uc.columns.contains(&pos));
+        let mut warns = alloc::vec::Vec::new();
         if mysql {
-            crate::mysql_decl::column(&mut definition, crate::mysql_decl::table_collation(table))?;
+            let collation = crate::mysql_decl::table_collation(table);
+            crate::mysql_decl::column(&mut definition, collation, &mut warns)?;
         }
+        self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         if primary && definition.mysql.says_null {
             return Err(crate::mysql_table_rules::null_in_primary_key());
         }

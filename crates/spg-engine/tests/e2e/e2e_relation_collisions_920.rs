@@ -2,7 +2,7 @@
 //! any relation has are PostgreSQL 18.6's 42P07 `relation "x" already
 //! exists`, and with IF NOT EXISTS its skipping notice; SPG answered 42000
 //! `materialized view "x" already exists` or `would shadow an existing
-//! view`, and skipped without a notice. Expected values are PostgreSQL 18.6's.
+//! view` (and CREATE VIEW over a table or sequence `would shadow …`), and skipped without a notice. Expected values are PostgreSQL 18.6's.
 
 use crate::e2e_fk_internal_triggers_920::run;
 use spg_engine::Engine;
@@ -24,6 +24,7 @@ fn a_relation_made_from_a_query_collides_as_on_postgresql() {
         for sql in [
             format!("CREATE TABLE {name} AS SELECT 1"),
             format!("CREATE MATERIALIZED VIEW {name} AS SELECT 1"),
+            format!("CREATE VIEW {name} AS SELECT 1"),
         ] {
             assert_eq!(run(&mut e, &sql), want, "{sql}");
         }

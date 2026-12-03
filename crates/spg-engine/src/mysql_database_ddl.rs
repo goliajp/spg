@@ -51,8 +51,13 @@ impl Engine {
         s: MysqlDatabase,
     ) -> Result<QueryResult, EngineError> {
         let o = &s.options;
-        let collation =
-            crate::mysql_decl::collation_of(o.charset.as_deref(), o.collation.as_deref())?;
+        let mut warns = alloc::vec::Vec::new();
+        let collation = crate::mysql_decl::collation_of(
+            o.charset.as_deref(),
+            o.collation.as_deref(),
+            &mut warns,
+        )?;
+        self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         let name = match s.name {
             Some(n) => n,
             None => (self.session_param("spg.database").map(String::from))

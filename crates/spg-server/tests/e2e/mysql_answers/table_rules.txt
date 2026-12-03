@@ -1,0 +1,196 @@
+> create table v1 (a int invisible, b int invisible)
+! 4028 A table must have at least one visible column.
+> create table v2 (a int, b int invisible)
+> alter table v2 alter column a set invisible
+! 4028 A table must have at least one visible column.
+> create table v3 (a int invisible, b int)
+> alter table v3 drop column b
+! 4028 A table must have at least one visible column.
+> create table p1 (k enum('a','b') primary key)
+> create table c1 (k enum('a','b'), foreign key (k) references p1 (k))
+> create table p2 (k set('a','b') primary key)
+> create table c2 (k set('a','b'), foreign key (k) references p2 (k))
+> create table p3 (k decimal(10,2) primary key)
+> create table c3 (k decimal(12,2), foreign key (k) references p3 (k))
+> create table c3b (k decimal(10,3), foreign key (k) references p3 (k))
+> create table p4 (k varbinary(10) primary key)
+> create table c4 (k varbinary(20), foreign key (k) references p4 (k))
+> create table c4b (k varchar(10), foreign key (k) references p4 (k))
+! 3780 Referencing column 'k' and referenced column 'k' in foreign key constraint 'c4b_ibfk_1' are incompatible.
+> create table c4c (k binary(10), foreign key (k) references p4 (k))
+> create table ck1 (a int, b int, check (a > b))
+> alter table ck1 drop column b
+! 3959 Check constraint 'ck1_chk_1' uses column 'b', hence column cannot be dropped or renamed.
+> alter table ck1 rename column a to z
+! 3959 Check constraint 'ck1_chk_1' uses column 'a', hence column cannot be dropped or renamed.
+> create table ck2 (a int, b int check (b > 0))
+> alter table ck2 drop column b
+> show create table ck2
+ck2 | CREATE TABLE `ck2` (\n  `a` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table ck3 (a int, b int, constraint k6 check (a > b), constraint k7 check (b > 0))
+> alter table ck3 drop column b
+! 3959 Check constraint 'k6' uses column 'b', hence column cannot be dropped or renamed.
+> create table ix1 (a int)
+> create index ix1a on ix1 ((a + rand()))
+! 3758 Expression of functional index 'ix1a' contains a disallowed function.
+> create table u1 (a varchar(5) charset utf8, b text charset utf8 collate utf8_bin)
+! Warning 3719 'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous.
+! Warning 3719 'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous.
+! Warning 3778 'utf8mb3_bin' is a collation of the deprecated character set UTF8MB3. Please consider using UTF8MB4 with an appropriate collation instead.
+> show create table u1
+u1 | CREATE TABLE `u1` (\n  `a` varchar(5) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci DEFAULT NULL,\n  `b` text CHARACTER SET utf8mb3 COLLATE utf8mb3_bin\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table u2 (a varchar(5) collate binary, b char(3) collate binary, c text collate binary)
+> show create table u2
+u2 | CREATE TABLE `u2` (\n  `a` varbinary(5) DEFAULT NULL,\n  `b` binary(3) DEFAULT NULL,\n  `c` blob\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table u3 (a varchar(5) charset binary)
+> show create table u3
+u3 | CREATE TABLE `u3` (\n  `a` varbinary(5) DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table l1 (a tinytext charset utf8mb4, b text charset latin1, c mediumtext charset utf8mb3, d text(100) charset utf8mb4)
+! Warning 1287 'utf8mb3' is deprecated and will be removed in a future release. Please use utf8mb4 instead
+> show create table l1
+l1 | CREATE TABLE `l1` (\n  `a` tinytext CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,\n  `b` text CHARACTER SET latin1 COLLATE latin1_swedish_ci,\n  `c` mediumtext CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci,\n  `d` text CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> select column_name, character_maximum_length, character_octet_length from information_schema.columns where table_schema = database() and table_name = 'l1' order by ordinal_position
+a | 255 | 255
+b | 65535 | 65535
+c | 16777215 | 16777215
+d | 65535 | 65535
+> create table k2 (a int null, primary key (a))
+! 1171 All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead
+> create table k3 (a int null primary key)
+! 1171 All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead
+> create table cv (a varchar(5) charset latin1, b int, d enum('x') charset latin1)
+> alter table cv convert to character set utf8mb4
+> show create table cv
+cv | CREATE TABLE `cv` (\n  `a` varchar(5) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL,\n  `b` int DEFAULT NULL,\n  `d` enum('x') CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table iv (a int, b int invisible)
+> insert into iv (a, b) values (1, 2)
+> with iv as (select 7 a) select * from iv
+7
+> with x as (select * from iv) select * from x
+1
+> create table lk (a int) comment 'cm'
+> create table lk2 like lk
+> show create table lk2
+lk2 | CREATE TABLE `lk2` (\n  `a` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='cm'
+> create table m1 (id int primary key, e enum('a','bb','c'), s varchar(10), t text, n int)
+> insert into m1 values (1, 'bb', 'hello', 'longer text', 5), (2, 'c', 'x', 'y', 6)
+> alter table m1 modify s varchar(2)
+! 1265 Data truncated for column 's' at row 1
+> alter table m1 modify e enum('a','bb','c','d')
+> alter table m1 modify n int auto_increment unique
+> insert into m1 (id) values (3)
+> select id, n from m1 order by id
+1 | 5
+2 | 6
+3 | 7
+> alter table m1 modify n int
+> insert into m1 (id) values (4)
+> select id, n from m1 order by id
+1 | 5
+2 | 6
+3 | 7
+4 | NULL
+> alter table m1 modify s varchar(10) collate utf8mb4_bin
+> select id from m1 where s = 'HELLO'
+> show create table m1
+m1 | CREATE TABLE `m1` (\n  `id` int NOT NULL,\n  `e` enum('a','bb','c','d') DEFAULT NULL,\n  `s` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,\n  `t` text,\n  `n` int DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `n` (`n`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+> create table kk4 (a varchar(10) not null, unique key (a(3)))
+> show columns from kk4
+a | varchar(10) | NO | UNI | NULL | 
+> create table kk5 (a int not null, b int, unique key (b), unique key (a))
+> show columns from kk5
+a | int | NO | PRI | NULL | 
+b | int | YES | UNI | NULL | 
+> create table kk6 (a int, b int, primary key (b, a), key (a))
+> show columns from kk6
+a | int | NO | PRI | NULL | 
+b | int | NO | PRI | NULL | 
+> set foreign_key_checks = 0
+> set foreign_key_checks = default
+> select @@foreign_key_checks
+0
+> set foreign_key_checks = 1
+> set foreign_key_checks = default
+> select @@foreign_key_checks
+0
+> set foreign_key_checks = 1
+> set autocommit = 'off'
+> select @@autocommit
+0
+> set autocommit = on
+> select @@autocommit
+1
+> set unique_checks = 0
+> show variables like 'unique_checks'
+unique_checks | OFF
+> set unique_checks = 'ON'
+> show variables like 'unique_checks'
+unique_checks | ON
+> set local sql_mode = ''
+> select @@sql_mode
+> set sql_mode = default
+> create table nd (a int not null, b int not null default 0, c text not null, d int null)
+> insert into nd (d) values (1)
+! 1364 Field 'a' doesn't have a default value
+> insert into nd (a) values (1)
+! 1364 Field 'c' doesn't have a default value
+> insert into nd (a, c) values (1, 'x')
+> select * from nd
+1 | 0 | x | NULL
+> create table at (a int)
+> set autocommit = 0
+> insert into at values (1)
+> set autocommit = 1
+> rollback
+> select * from at
+1
+> set autocommit = 1
+> insert into at values (2)
+> rollback
+> select * from at
+1
+2
+> create table d1 (a int)
+> create temporary table d1 (a int)
+> drop temporary table d1
+> drop table d1
+> drop table d1
+! 1051 Unknown table 'answers.d1'
+> create table d2 (a int)
+> drop table d2, d2
+! 1066 Not unique table/alias: 'd2'
+> drop table if exists d2, d2
+! 1066 Not unique table/alias: 'd2'
+> create table d3 (a int)
+> create view v3 as select 1 x
+! 1050 Table 'v3' already exists
+> drop view d3
+! 1347 'answers.d3' is not VIEW
+> drop view v3, d3
+! 1347 'answers.v3' is not VIEW
+> drop table v3
+> create table d4 (a int)
+> create table d5 (a int)
+> drop table d4, nosuch1, d5, nosuch2
+! 1051 Unknown table 'answers.nosuch1,answers.nosuch2'
+> drop table if exists d4, nosuch1, d5
+! Note 1051 Unknown table 'answers.nosuch1'
+> create table tc (a int)
+> start transaction
+> savepoint s
+> insert into tc values (1)
+> create temporary table tt (a int)
+> release savepoint s
+> commit
+> start transaction
+> savepoint s
+> create temporary table tt2 as select 1 x
+> release savepoint s
+> commit
+> start transaction
+> savepoint s
+> create table tt3 (a int)
+> release savepoint s
+! 1305 SAVEPOINT s does not exist
+> select * from tc
+1

@@ -195,25 +195,13 @@ impl Catalog {
             if if_not_exists {
                 return Ok(());
             }
-            // v7.39 (read01 round 47) — a view is a relation to PG (42P07).
-            return Err(StorageError::Corrupt(format!(
-                "relation \"{}\" already exists",
-                crate::shown_relname(&def.name)
-            )));
         }
-        // Reject name collision with tables / sequences — same
-        // namespace per PG.
-        if self.by_name.contains_key(&def.name) {
-            return Err(StorageError::Corrupt(format!(
-                "view {:?} would shadow an existing table",
-                def.name
-            )));
-        }
-        if self.sequences.contains_key(&def.name) {
-            return Err(StorageError::Corrupt(format!(
-                "view {:?} would shadow an existing sequence",
-                def.name
-            )));
+        // a view, table and sequence share one namespace (42P07)
+        let taken = |n| self.by_name.contains_key(n) || self.sequences.contains_key(n);
+        if self.views.contains_key(&def.name) || taken(&def.name) {
+            return Err(StorageError::DuplicateTable {
+                name: def.name.clone(),
+            });
         }
         self.relation_name_free(&def.name, true)?;
         self.assign_relation_oid(OidClass::View, &def.name);
