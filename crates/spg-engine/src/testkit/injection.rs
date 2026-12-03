@@ -252,9 +252,9 @@ mod active {
     pub enum Action {
         /// Block the calling thread on a condvar until a paired
         /// `spg_injection_wakeup('name')` arrives. Allocates one
-        /// `(Mutex<()>, Condvar)` pair per attach so multiple parked
+        /// `(Mutex<WaitState>, Condvar)` pair per attach so multiple parked
         /// threads share the wake.
-        Wait(Arc<(Mutex<()>, Condvar)>),
+        Wait(Arc<(Mutex<WaitState>, Condvar)>),
         /// Panic at the call site with `INJECTED ERROR: <msg>`.
         /// `Engine::execute_*` wraps the executor in catch_unwind via
         /// the existing `EngineError::Internal` boundary so the panic
@@ -265,6 +265,16 @@ mod active {
         /// (most recent) message. Never blocks. Test code reads back
         /// via `InjectionStore::notice_count` / `notice_message`.
         Notice(String),
+    }
+
+    /// A wakeup releases only the threads parked when it is sent, as in
+    /// PG; `parked` lets a test wait until its worker is there instead
+    /// of guessing with a sleep, and `wakeups` keeps a spurious condvar
+    /// return from releasing anyone.
+    #[derive(Debug, Default)]
+    pub struct WaitState {
+        parked: usize,
+        wakeups: u64,
     }
 
     impl fmt::Debug for Action {
@@ -343,7 +353,16 @@ mod active {
                     _ => return,
                 }
             };
+            cv.0.lock().expect("inject wait mutex poisoned").wakeups += 1;
             cv.1.notify_all();
+        }
+
+        /// How many threads are parked on `name` right now.
+        pub fn parked(&self, name: &str) -> usize {
+            match self.get(name) {
+                Some(Action::Wait(cv)) => cv.0.lock().expect("inject wait mutex poisoned").parked,
+                _ => 0,
+            }
         }
 
         pub fn record_notice(&self, name: &str, msg: &str) {
@@ -423,15 +442,13 @@ mod active {
         };
         match action {
             Action::Wait(cv) => {
-                let g = cv.0.lock().expect("inject wait mutex poisoned");
-                // Park until a paired wakeup. We don't have a
-                // payload-driven predicate (yet); release on any
-                // notification. `drop` instead of `let _` because
-                // clippy considers a non-binding let on a lock guard
-                // a footgun (the guard is dropped at end-of-stmt,
-                // which is the same here, but we make it explicit).
-                let guard = cv.1.wait(g).expect("inject condvar poisoned");
-                drop(guard);
+                let mut g = cv.0.lock().expect("inject wait mutex poisoned");
+                g.parked += 1;
+                let seen = g.wakeups;
+                let mut g =
+                    cv.1.wait_while(g, |w| w.wakeups == seen)
+                        .expect("inject condvar poisoned");
+                g.parked -= 1;
             }
             Action::Error(msg) => {
                 // Engine::execute boundary catches panics into
@@ -476,7 +493,10 @@ mod active {
     pub fn parse_action(s: &str) -> Result<Action, String> {
         let lower = s.trim().to_ascii_lowercase();
         if lower == "wait" {
-            return Ok(Action::Wait(Arc::new((Mutex::new(()), Condvar::new()))));
+            return Ok(Action::Wait(Arc::new((
+                Mutex::new(WaitState::default()),
+                Condvar::new(),
+            ))));
         }
         if let Some(rest) = lower.strip_prefix("error") {
             let msg = rest.strip_prefix(':').unwrap_or("").trim();
@@ -502,8 +522,8 @@ mod active {
 
 #[cfg(feature = "injection-points")]
 pub use active::{
-    __trigger, Action, InjectedError, InjectionGuard, InjectionStore, current, enter_scope,
-    parse_action,
+    __trigger, Action, InjectedError, InjectionGuard, InjectionStore, WaitState, current,
+    enter_scope, parse_action,
 };
 
 // ---------------------------------------------------------------------------
@@ -535,12 +555,17 @@ mod tests {
             "done"
         });
 
-        // Tiny sleep is unavoidable here — we're testing the
-        // mechanism by checking that the worker is still alive after
-        // a real-time pause. Production code paths replace this exact
-        // pattern with the injection point.
-        thread::sleep(Duration::from_millis(50));
-        assert!(!h.is_finished(), "worker did not park on injection wait");
+        // a wakeup sent before the worker parks releases nobody, so wait
+        // for it to park; on a loaded machine the spawn alone can take
+        // longer than any fixed sleep
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while store.parked("test_wait") == 0 {
+            assert!(!h.is_finished(), "worker passed the point without parking");
+            assert!(std::time::Instant::now() < deadline, "worker never parked");
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(Duration::from_millis(20));
+        assert!(!h.is_finished(), "worker did not stay parked");
 
         store.wakeup("test_wait");
         let res = h.join().expect("worker thread panicked");
