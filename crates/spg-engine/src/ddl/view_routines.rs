@@ -80,6 +80,7 @@ fn element_of<'t>(cat: &Catalog, ty: &'t str) -> (&'t str, &'static str) {
 /// Bind each bare call to a user function and each cast to a user type in
 /// a view body being stored.
 pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
+    crate::info_schema_calls::bind_select(cat, s);
     crate::default_text::user_call_args::convert_select(s, &[], cat);
     each_node(s, &mut |n| bind_node(n, cat));
     super::view_operators::bind_operators(s, cat);

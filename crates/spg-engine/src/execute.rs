@@ -447,7 +447,8 @@ impl Engine {
     /// now and run later gets now. Its clock is read when it runs
     /// (`execute_stmt_with_cancel`), in the transaction it runs in.
     pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) -> bool {
-        let by_functions = self.resolve_attribute_calls(stmt);
+        let by_functions = self.resolve_attribute_calls(stmt)
+            | crate::info_schema_calls::bind_statement(self.active_catalog(), stmt);
         self.cast_zone_free_operands(stmt);
         if self.sess().speaks_mysql {
             crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());

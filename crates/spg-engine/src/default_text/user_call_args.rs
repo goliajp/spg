@@ -65,6 +65,10 @@ pub(crate) fn reach<'c>(
     args: &[Expr],
     cols: &[ColumnSchema],
 ) -> Option<(Vec<Arg>, Result<Reached<'c>, Unresolved>)> {
+    // no user function is kept in information_schema, and `public`'s is another
+    if crate::eval::functions::info_schema_helpers::qualified(name).is_some() {
+        return None;
+    }
     let bare = spg_sql::namespace::bare_of(name);
     if !(cat.path_has_function(bare) || spg_sql::namespace::is_qualified(name)) {
         return None;

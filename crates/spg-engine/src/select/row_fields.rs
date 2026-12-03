@@ -73,8 +73,9 @@ impl Engine {
                 field: f,
             };
             // a call of no record type stays marked, to be refused
-            let cols = crate::table_fn_shape::record_columns(name, args, self.active_catalog())
-                .ok_or_else(|| EngineError::Unsupported("not a record".into()))?;
+            let cols =
+                crate::table_fn_shape::record_columns(name, args, self.active_catalog(), &[])
+                    .ok_or_else(|| EngineError::Unsupported("not a record".into()))?;
             let fields = cols
                 .into_iter()
                 .map(|c| item(field(c.name.clone()), &c.name));

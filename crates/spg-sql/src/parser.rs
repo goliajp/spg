@@ -16004,16 +16004,7 @@ impl Parser {
         }
         // `LATERAL <fn>(args)`: a function in FROM reads the items before
         // it with or without the word, so it is noise here
-        if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("lateral"))
-            && matches!(
-                self.tokens.get(self.pos + 1),
-                // The json_each family has its OWN `LATERAL …` arm below, which
-                // needs to see the keyword — absorbing it here would send those
-                // calls down the generic table-function channel instead.
-                Some(Token::Ident(s) | Token::QuotedIdent(s)) if !is_json_each_name(s)
-            )
-            && matches!(self.tokens.get(self.pos + 2), Some(Token::LParen))
-        {
+        if self.at_lateral_function() {
             self.advance(); // LATERAL
         }
         // `LATERAL jsonb_each_text(<expr>)` becomes `LATERAL (SELECT key,
@@ -16752,30 +16743,12 @@ impl Parser {
             return Ok(wrapped);
         }
         // a function in FROM position (`pg_partition_tree('t')`, a user
-        // `rows_of(2)`) is a table function the executor resolves; the SRFs
-        // with their own FROM pipeline are excluded by name below
-        if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
-                if !s.eq_ignore_ascii_case("generate_series")
-                    && !s.eq_ignore_ascii_case("unnest")
-                    && !is_json_each_name(s))
-            && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen))
-        {
-            // Body out-of-line — this parse sits on the FROM/subquery
-            // recursion chain (debug frame-cliff discipline).
-            // v7.39 (read01 round 69) — a call whose arguments reference an outer
-            // column (`t JOIN LATERAL dbl(t.id)`) is CORRELATED: it runs once per
-            // outer row, so it rides the lateral channel. Same rule the unnest
-            // arm uses.
-            let tref = self.parse_table_fn_ref()?;
-            let correlated = tref
-                .table_fn_call
-                .as_deref()
-                .is_some_and(|(_, args)| args.iter().any(Self::expr_has_any_column));
-            return Ok(if correlated {
-                Self::wrap_correlated_srf(tref)
-            } else {
-                tref
-            });
+        // `rows_of(2)` or `s.rows_of(2)`) is a table function the executor
+        // resolves; the SRFs with their own FROM pipeline are excluded by name
+        if self.at_table_function() {
+            // out of line: this parse is on the FROM/subquery recursion chain,
+            // where a debug frame's width costs nesting depth
+            return self.parse_table_fn_item();
         }
         // v7.17.0 Phase 3.10 — `FROM generate_series(start, stop
         // [, step])` set-returning source. Same shape as unnest:
@@ -17507,13 +17480,73 @@ impl Parser {
         }
     }
 
+    /// Whether `LATERAL <fn>(` is next. The `json_each` family has an arm of
+    /// its own that reads the word.
+    fn at_lateral_function(&self) -> bool {
+        let named = |i: usize| match self.tokens.get(self.pos + i) {
+            Some(Token::Ident(s) | Token::QuotedIdent(s)) => Some(s.as_str()),
+            _ => None,
+        };
+        named(0).is_some_and(|s| s.eq_ignore_ascii_case("lateral"))
+            && named(1).is_some_and(|s| !is_json_each_name(s))
+            && (matches!(self.tokens.get(self.pos + 2), Some(Token::LParen))
+                || self.schema_function_at(1))
+    }
+
+    /// Whether a table function the executor resolves is next.
+    fn at_table_function(&self) -> bool {
+        self.schema_function_at(0)
+            || (matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
+                if !s.eq_ignore_ascii_case("generate_series")
+                    && !s.eq_ignore_ascii_case("unnest")
+                    && !is_json_each_name(s))
+                && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen)))
+    }
+
+    /// A table function in FROM. One whose arguments reference an outer
+    /// column (`t JOIN LATERAL dbl(t.id)`) runs once per outer row, so it
+    /// rides the lateral channel, as `unnest` does.
+    #[inline(never)]
+    fn parse_table_fn_item(&mut self) -> Result<TableRef, ParseError> {
+        let tref = self.parse_table_fn_ref()?;
+        let correlated = tref
+            .table_fn_call
+            .as_deref()
+            .is_some_and(|(_, args)| args.iter().any(Self::expr_has_any_column));
+        Ok(if correlated {
+            Self::wrap_correlated_srf(tref)
+        } else {
+            tref
+        })
+    }
+
+    /// Whether `s.f(` is `ahead` tokens on: a function written with its
+    /// schema (a MySQL qualifier names a database).
+    fn schema_function_at(&self, ahead: usize) -> bool {
+        let at = |i: usize| self.tokens.get(self.pos + ahead + i);
+        let word = |i: usize| matches!(at(i), Some(Token::Ident(_) | Token::QuotedIdent(_)));
+        !self.mysql_dialect
+            && word(0)
+            && matches!(at(1), Some(Token::Dot))
+            && word(2)
+            && matches!(at(3), Some(Token::LParen))
+    }
+
     /// v7.39 (read01 partitionfuncs.c) — parse a FROM-position table
     /// function reference (`pg_partition_tree('t') [AS a(c, …)]`).
     /// Out-of-line: the caller sits on the FROM recursion chain.
     #[inline(never)]
     fn parse_table_fn_ref(&mut self) -> Result<TableRef, ParseError> {
         let start = self.pos;
+        let schema = if self.schema_function_at(0) {
+            let s = self.expect_one_ident()?;
+            self.advance(); // .
+            Some(s)
+        } else {
+            None
+        };
         let fn_name = match self.advance() {
+            Token::Ident(s) | Token::QuotedIdent(s) if schema.is_some() => s,
             Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
             _ => unreachable!("caller peeked an ident"),
         };
@@ -17553,6 +17586,10 @@ impl Parser {
         let with_ordinality = self.absorb_with_ordinality();
         let (alias_ident, unnest_column_aliases, column_defs, defs_at) = self.parse_fn_alias()?;
         let name = alias_ident.clone().unwrap_or_else(|| fn_name.clone());
+        let fn_name = match schema {
+            Some(s) => alloc::format!("{s}{}{fn_name}", crate::namespace::SEP),
+            None => fn_name,
+        };
         // what a refusal of the list, or of its absence, points at
         Ok(TableRef {
             token: SrcToken::at(defs_at.unwrap_or(start)),

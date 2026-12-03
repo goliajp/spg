@@ -98,6 +98,11 @@ fn type_named(cat: &spg_storage::Catalog, written: Option<String>) -> Option<Str
     let Some(w) = written else {
         return Some(String::from("record"));
     };
+    if w.starts_with("__spg_")
+        && let Some((_, name)) = crate::system_catalog::builtin_relations::catalog_row_type(&w)
+    {
+        return Some(name);
+    }
     let oid = crate::system_catalog::row_types::row_type_oid(cat, &w)?;
     crate::system_catalog::row_types::row_type_name(cat, oid)
 }

@@ -96,12 +96,14 @@ impl Engine {
                 if let Some(from) = &inner.from
                     && from.joins.is_empty()
                     && matches!(inner.items.as_slice(), [SelectItem::Wildcard])
-                    && let Some((fn_name, _)) = from.primary.table_fn_call.as_deref()
+                    && let Some((fn_name, args)) = from.primary.table_fn_call.as_deref()
                 {
                     // the built-in table functions with a fixed shape
-                    if let Some(cols) =
-                        crate::table_fn_shape::columns(&fn_name.to_ascii_lowercase())
-                    {
+                    if let Some(cols) = crate::table_fn_shape::call_columns(
+                        &fn_name.to_ascii_lowercase(),
+                        args,
+                        outer,
+                    ) {
                         return Ok(cols);
                     }
                     let cat = self.active_catalog();
@@ -119,7 +121,7 @@ impl Engine {
                         .primary
                         .alias
                         .clone()
-                        .unwrap_or_else(|| fn_name.clone());
+                        .unwrap_or_else(|| spg_sql::namespace::bare_of(fn_name).into());
                     return Ok(alloc::vec![ColumnSchema::new(cname, DataType::Text, true)]);
                 }
                 // the items typed against the outer columns and the inner

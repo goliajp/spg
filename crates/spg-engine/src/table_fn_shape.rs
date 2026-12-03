@@ -20,6 +20,7 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
         return Some(crate::each_table::columns(value));
     }
     Some(match name {
+        EXPANDARRAY => expandarray_columns(DataType::Text),
         "aclexplode" => crate::acl::explode::schema(),
         "pg_options_to_table" => alloc::vec![
             col("option_name", Text, true),
@@ -102,6 +103,52 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
     })
 }
 
+/// `information_schema._pg_expandarray` as a call names it; written bare
+/// it is no function the default search path reaches.
+pub(crate) const EXPANDARRAY: &str = "information_schema\0_pg_expandarray";
+
+fn expandarray_columns(element: DataType) -> Vec<ColumnSchema> {
+    alloc::vec![col("x", element, true), col("n", DataType::Int, true)]
+}
+
+/// The element type of the array `_pg_expandarray` is given, where `scope`
+/// types it.
+fn expanded_element(args: &[Expr], scope: &[ColumnSchema]) -> Option<DataType> {
+    let array = crate::describe::describe_expr_type(args.first()?, scope)?;
+    crate::describe::array_element_type(array)
+}
+
+/// [`columns`] of the call `name(args)`, its arguments typed by `scope`:
+/// `_pg_expandarray`'s `x` is of its array's element type.
+pub(crate) fn call_columns(
+    name: &str,
+    args: &[Expr],
+    scope: &[ColumnSchema],
+) -> Option<Vec<ColumnSchema>> {
+    if name != EXPANDARRAY {
+        return columns(name);
+    }
+    let element = expanded_element(args, scope).unwrap_or(DataType::Text);
+    Some(expandarray_columns(element))
+}
+
+/// `_pg_expandarray`'s rows over an array's elements: each element and its
+/// position counted from 1.
+pub(crate) fn expandarray(
+    args: &[Expr],
+    elems: Vec<spg_storage::Value<'static>>,
+) -> (Vec<spg_storage::Row<'static>>, Vec<ColumnSchema>) {
+    let element = expanded_element(args, &[])
+        .or_else(|| elems.iter().find_map(spg_storage::Value::data_type))
+        .unwrap_or(DataType::Text);
+    let rows = elems
+        .into_iter()
+        .zip(1..)
+        .map(|(x, n)| spg_storage::Row::new(alloc::vec![x, spg_storage::Value::Int(n)]))
+        .collect();
+    (rows, expandarray_columns(element))
+}
+
 /// Whether `name` (lowercase) returns one record, NULL for a NULL argument.
 pub(crate) fn strict_record(name: &str) -> bool {
     matches!(name, "pg_walfile_name_offset" | "pg_split_walfile_name")
@@ -128,14 +175,15 @@ pub fn is_set_call(name: &str) -> bool {
 /// The columns of the record `name(args)` returns: a built-in table
 /// function's, the type a populate function's first argument is cast to, a
 /// user function's `RETURNS TABLE`, or the composite type it returns (or a
-/// set of).
+/// set of). `scope` types the columns the arguments read.
 pub(crate) fn record_columns(
     name: &str,
     args: &[spg_sql::ast::Expr],
     cat: &spg_storage::Catalog,
+    scope: &[ColumnSchema],
 ) -> Option<Vec<ColumnSchema>> {
     let lower = name.to_ascii_lowercase();
-    if let Some(cols) = columns(&lower) {
+    if let Some(cols) = call_columns(&lower, args, scope) {
         return Some(cols);
     }
     if lower.ends_with("populate_record") || lower.ends_with("populate_recordset") {
@@ -219,7 +267,10 @@ pub(crate) fn item_columns(item: &TableRef) -> Option<Vec<String>> {
     if !item.unnest_column_aliases.is_empty() {
         return Some(item.unnest_column_aliases.clone());
     }
-    let alias = item.alias.clone().unwrap_or_else(|| name.clone());
+    let alias = item
+        .alias
+        .clone()
+        .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&name)));
     let one_column = item.generate_series_args.is_some() || item.unnest_expr.is_some();
     // a function whose shape is not listed here (the user's) has no names to give
     let mut out = match columns(&name.to_ascii_lowercase()) {

@@ -122,7 +122,7 @@ impl fmt::Display for TableRef {
         // relation lookup that does not exist.
         if let Some(call) = &self.table_fn_call {
             let (fn_name, args) = call.as_ref();
-            write!(f, "{fn_name}(")?;
+            write!(f, "{}(", super::routine::shown_call_name(fn_name))?;
             for (i, a) in args.iter().enumerate() {
                 if i > 0 {
                     f.write_str(", ")?;

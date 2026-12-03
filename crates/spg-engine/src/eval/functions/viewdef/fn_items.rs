@@ -47,7 +47,10 @@ pub(super) fn text(
     let src = alloc::format!("{call_expr}");
     let shown =
         crate::catalog_deparse::predicate_text_view(&src, &[], qualify_in, pretty, Some(cat))?;
-    let alias = item.alias.clone().unwrap_or_else(|| name.clone());
+    let alias = item
+        .alias
+        .clone()
+        .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&name)));
     let columns = crate::table_fn_shape::item_columns_in(cat, item)?;
     let mut quoted: Vec<String> = columns
         .iter()

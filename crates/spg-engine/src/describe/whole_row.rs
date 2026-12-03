@@ -15,7 +15,7 @@ pub(super) fn field_type(
     cat: Option<&Catalog>,
 ) -> Option<DataType> {
     if let Expr::FunctionCall { name, args, .. } = base {
-        let cols = crate::table_fn_shape::record_columns(name, args, cat?)?;
+        let cols = crate::table_fn_shape::record_columns(name, args, cat?, cols)?;
         return cols.into_iter().find(|c| c.name == field).map(|c| c.ty);
     }
     let Expr::Column(c) = base else {

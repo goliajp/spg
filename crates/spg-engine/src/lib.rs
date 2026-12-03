@@ -130,6 +130,7 @@ mod index_access;
 mod index_def;
 mod index_scans;
 mod info_schema;
+mod info_schema_calls;
 mod info_schema_columns;
 mod info_schema_domains;
 mod insert_fields;

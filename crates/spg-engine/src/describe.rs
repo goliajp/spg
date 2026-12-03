@@ -368,7 +368,7 @@ pub(crate) fn relation_columns(
         return (!cols.is_empty()).then_some(cols);
     }
     if let Some(call) = &t.table_fn_call {
-        if let Some(cols) = crate::table_fn_shape::columns(&call.0) {
+        if let Some(cols) = crate::table_fn_shape::call_columns(&call.0, &call.1, &[]) {
             return Some(cols);
         }
         let overloads = catalog.functions_on_path(&call.0);
@@ -384,7 +384,7 @@ pub(crate) fn relation_columns(
             .first()
             .cloned()
             .or_else(|| t.alias.clone())
-            .unwrap_or_else(|| call.0.clone());
+            .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&call.0)));
         return Some(alloc::vec![ColumnSchema::new(
             name,
             srf_types::srf_column_type(&call.0),
@@ -1152,6 +1152,13 @@ fn function_return_shape(
     args: &[Expr],
     schema_cols: &[ColumnSchema],
 ) -> Option<ExprShape> {
+    if let Some(helper) = crate::eval::functions::info_schema_helpers::qualified(name) {
+        return Some(ExprShape {
+            name: helper.to_string(),
+            ty: crate::eval::functions::info_schema_helpers::result_type(helper)?,
+            nullable: true,
+        });
+    }
     let lc = name.to_ascii_lowercase();
     let first = args.first().and_then(|a| describe_expr(a, schema_cols));
     if let Some(ty) = first

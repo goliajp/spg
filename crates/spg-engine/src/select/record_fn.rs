@@ -36,6 +36,10 @@ impl Engine {
             .functions_on_path(name)
             .into_iter()
             .next();
+        let schema = spg_sql::namespace::schema_of(name);
+        if def.is_none() && !self.active_catalog().schema_exists(schema) {
+            return Err(crate::schema_acl::schema_missing(schema));
+        }
         let returns = def
             .map(|d| d.returns.trim().to_ascii_uppercase())
             .unwrap_or_default();

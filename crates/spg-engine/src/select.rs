@@ -4729,6 +4729,19 @@ impl Engine {
                 }
                 Ok((rows, cols))
             }
+            crate::table_fn_shape::EXPANDARRAY => {
+                let given = arg0.as_slice();
+                let elems = match given {
+                    [one] if args.len() == 1 => array_value_to_elements(one).ok(),
+                    _ => None,
+                };
+                let elems = elems.ok_or_else(|| {
+                    EngineError::Eval(eval::functions::info_schema_helpers::missing(
+                        fn_name, given,
+                    ))
+                })?;
+                Ok(crate::table_fn_shape::expandarray(args, elems))
+            }
             // 7.38.1 S5.1 (pg_dump wall #3) — pg_options_to_table:
             // a text[] of 'name=value' reloptions/fdw options → one
             // (option_name, option_value) row per element. NULL or an
@@ -12701,7 +12714,7 @@ fn setof_column_shape_from(
             })
             .collect();
     }
-    let cname = alias.unwrap_or(name);
+    let cname = alias.unwrap_or_else(|| spg_sql::namespace::bare_of(name));
     got.first()
         .map(|c| alloc::vec![ColumnSchema::new(cname.to_string(), c.ty, true)])
         .unwrap_or_default()
@@ -14504,6 +14517,23 @@ fn srf_order_output_cols(
         .collect()
 }
 
+/// Columns of the one table scanned, named by its alias, left bare as the
+/// scan's schema has them.
+fn unqualify(e: &mut Expr, alias: Option<&str>) {
+    let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
+        &mut |n| {
+            if let Expr::Column(c) = n
+                && let (Some(q), Some(alias)) = (&c.qualifier, alias)
+                && q.eq_ignore_ascii_case(alias)
+            {
+                c.qualifier = None;
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
+}
+
 fn expand_srf_row(
     engine: &Engine,
     projection: &[ProjectedItem],
@@ -14542,6 +14572,9 @@ impl Engine {
                 table_fn_call: Some(alloc::boxed::Box::new((lower, args.clone()))),
                 ..Default::default()
             };
+            for a in tref.table_fn_call.iter_mut().flat_map(|c| c.1.iter_mut()) {
+                unqualify(a, ctx.table_alias);
+            }
             crate::join::substitute_outer_in_table_ref(&mut tref, row, ctx.columns);
             self.table_fn_rows(&tref)?
         } else {
@@ -14564,7 +14597,7 @@ impl Engine {
                     .is_some_and(|h| h.eq_ignore_ascii_case("TABLE("))
             });
             !table
-                && crate::table_fn_shape::record_columns(name, args, self.active_catalog())
+                && crate::table_fn_shape::record_columns(name, args, self.active_catalog(), &[])
                     .is_some()
         };
         let record = cols.len() > 1 || (!builtin && user_record());
