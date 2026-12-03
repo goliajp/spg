@@ -67,8 +67,11 @@ impl Engine {
     fn table_parts_calling(&self, fkey: &str) -> Vec<Dependent> {
         let cat = self.active_catalog();
         let mut out = Vec::new();
+        // another database's tables call its own functions
         for key in cat.table_names() {
-            let Some(t) = cat.get(&key) else { continue };
+            let Some(t) = cat.get(&key).filter(|_| cat.in_current_database(&key)) else {
+                continue;
+            };
             for c in &t.schema().columns {
                 if c.default_text
                     .as_deref()

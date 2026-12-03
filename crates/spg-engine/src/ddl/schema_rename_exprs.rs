@@ -173,8 +173,8 @@ impl Engine {
     }
 
     /// Every expression the catalog keeps as text through `expr`, and each
-    /// statement a rule runs through `stmt`; a table is written only when
-    /// one of its expressions changes.
+    /// statement a rule runs through `stmt`, in the session's database; a
+    /// table is written only when one of its expressions changes.
     pub(super) fn edit_stored_texts(
         &mut self,
         expr: ExprEdit<'_>,
@@ -182,7 +182,7 @@ impl Engine {
     ) {
         let cat = self.active_catalog_mut();
         for key in cat.table_names() {
-            let Some(t) = cat.get(&key) else {
+            let Some(t) = cat.get(&key).filter(|_| cat.in_current_database(&key)) else {
                 continue;
             };
             let mut schema = t.schema().clone();
@@ -226,10 +226,16 @@ impl Engine {
                 }
             }
         }
-        for t in cat.triggers_mut() {
+        let here: Vec<bool> = (cat.triggers().iter())
+            .map(|t| cat.in_current_database(&t.table))
+            .collect();
+        for (t, _) in cat.triggers_mut().iter_mut().zip(here).filter(|(_, h)| *h) {
             edit_slot(&mut t.when_condition, &[], expr);
         }
-        for r in cat.rules_mut() {
+        let here: Vec<bool> = (cat.rules().iter())
+            .map(|r| cat.in_current_database(&r.table))
+            .collect();
+        for (r, _) in cat.rules_mut().iter_mut().zip(here).filter(|(_, h)| *h) {
             edit_slot(&mut r.when_condition, &[], expr);
             for c in &mut r.commands {
                 if let Some(s) = stmt(c) {
@@ -238,6 +244,7 @@ impl Engine {
             }
         }
         let domains: Vec<_> = (cat.domain_types().values())
+            .filter(|d| cat.in_current_database(&d.name))
             .filter_map(|d| {
                 let mut d = d.clone();
                 let mut changed = edit_opt(&mut d.default, &[], expr);

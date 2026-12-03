@@ -13,6 +13,8 @@
 
 use std::net::TcpStream;
 
+use crate::e2e_database_listing_900::open;
+
 use crate::e2e_drop_column_920::{across_restarts, one, reconnect, start};
 use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 
@@ -154,6 +156,51 @@ fn stored_expressions_follow_a_renamed_function_and_type() {
         assert_eq!(one(s, "SELECT count(*) FROM t WHERE m = 'b'"), "0");
     });
     let mut child = child;
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A rename in one database leaves another database's namesake, and the
+/// tables calling it, alone; `DROP FUNCTION` names only its own database's
+/// dependents.
+#[test]
+fn a_rename_stays_in_its_database() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    let setup = [
+        "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1 + 1'",
+        "CREATE TABLE a (i int, d int DEFAULT f(1), CHECK (f(i) > 0))",
+    ];
+    for sql in setup {
+        ok(&mut s, sql);
+    }
+    ok(&mut s, "CREATE DATABASE d2");
+    let addr = std::fs::read_to_string(dir.join("addr")).unwrap();
+    let mut s2 = open(&addr, "d2");
+    for sql in setup {
+        ok(&mut s2, sql);
+    }
+    ok(&mut s2, "ALTER FUNCTION f(int) RENAME TO f2");
+    ok(&mut s2, "INSERT INTO a (i) VALUES (1)");
+    let (e, detail) = err_detail(&mut s2, "DROP FUNCTION f2(int)");
+    assert_eq!(
+        e,
+        "2BP01 cannot drop function f2(integer) because other objects depend on it"
+    );
+    assert_eq!(
+        detail,
+        "default value for column d of table a depends on function f2(integer)\n\
+         constraint a_i_check on table a depends on function f2(integer)"
+    );
+    ok(&mut s, "INSERT INTO a (i) VALUES (1)");
+    assert_eq!(exprs(&mut s, "a"), "f(1)");
+    assert_eq!(checks(&mut s, "a"), "CHECK ((f(i) > 0))");
+    let (_, detail) = err_detail(&mut s, "DROP FUNCTION f(int)");
+    assert_eq!(
+        detail,
+        "default value for column d of table a depends on function f(integer)\n\
+         constraint a_i_check on table a depends on function f(integer)"
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }
