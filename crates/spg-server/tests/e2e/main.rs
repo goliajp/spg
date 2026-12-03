@@ -511,6 +511,7 @@ mod e2e_mysql_mixed_case_key_920;
 mod e2e_mysql_reported_values_920;
 mod e2e_mysql_statement_rollback_920;
 mod e2e_mysql_text_key_920;
+mod e2e_mysql_time_literal_fraction_920;
 mod e2e_mysql_variable_surfaces_v7411;
 #[allow(
     clippy::cast_lossless,

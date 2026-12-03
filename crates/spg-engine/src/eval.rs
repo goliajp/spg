@@ -43,6 +43,7 @@ mod typeof_names;
 pub(crate) use typeof_names::pg_typeof_name_for_datatype;
 pub(crate) mod binop;
 pub(crate) mod cast;
+mod cast_fsp;
 pub mod compiled;
 pub(crate) mod regproc;
 mod user_typed_args;
@@ -1703,23 +1704,6 @@ pub(crate) fn expr_enum_type_name_pub<'e>(
     expr_enum_type_name(e, columns)
 }
 
-/// The fractional-seconds digits a cast target declares, as in `CAST(x AS
-/// DATETIME(3))`: the parser carries them in the `Named` spelling.
-fn cast_target_fsp(target: &spg_sql::ast::CastTarget) -> Option<u8> {
-    let spg_sql::ast::CastTarget::Named(n) = target else {
-        return None;
-    };
-    let lower = n.to_ascii_lowercase();
-    let (base, rest) = lower.split_once('(')?;
-    if !matches!(base, "timestamp" | "timestamptz" | "datetime" | "time") {
-        return None;
-    }
-    rest.trim_end_matches(')')
-        .parse::<u8>()
-        .ok()
-        .filter(|d| *d <= 6)
-}
-
 pub(crate) fn expr_mysql_fsp(e: &Expr, columns: &[ColumnSchema]) -> Option<u8> {
     fn walk(e: &Expr, columns: &[ColumnSchema], best: &mut Option<u8>) {
         match e {
@@ -1738,13 +1722,11 @@ pub(crate) fn expr_mysql_fsp(e: &Expr, columns: &[ColumnSchema]) -> Option<u8> {
             }
             // a CAST to a temporal type with a precision fixes it, as MySQL
             // 9.7.2 prints `DATETIME(3)` of `…05` as `…05.000`
-            Expr::Cast { expr, target } => {
-                if let Some(f) = cast_target_fsp(target) {
-                    *best = Some(best.map_or(f, |b: u8| b.max(f)));
-                    return;
-                }
-                walk(expr, columns, best);
-            }
+            Expr::Cast { expr, target } => match cast_fsp::cast_target_fsp(target) {
+                cast_fsp::CastFsp::Declared(f) => *best = Some(best.map_or(f, |b: u8| b.max(f))),
+                cast_fsp::CastFsp::Bare => {}
+                cast_fsp::CastFsp::Operand => walk(expr, columns, best),
+            },
             Expr::Unary { expr, .. } => walk(expr, columns, best),
             Expr::FunctionCall { args, .. } => {
                 for a in args {

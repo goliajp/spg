@@ -797,6 +797,7 @@ mod sql_syntax_calls;
 mod statistics;
 mod time_zone_value;
 mod transaction_end;
+mod typed_literal;
 use transaction_end::is_work;
 mod trigger_referencing;
 mod truncate;
@@ -19156,25 +19157,12 @@ impl Parser {
             // CASE is a bare ident; we dispatch on lowercase match. A quoted
             // `"case"` (or `"exists"`) is a column of that name.
             Token::Ident(s) if s.eq_ignore_ascii_case("case") => self.parse_case_atom(),
-            // v7.37.17 (17.6 siblings) — PG typed datetime literals:
-            // `DATE '2003-01-02'` / `TIMESTAMP '…'` / `TIMESTAMPTZ
-            // '…'`. Lower onto the ::cast node so the existing
-            // runtime text→date/timestamp paths do the parsing. The
-            // string must follow immediately, else the ident stays a
-            // plain column reference.
+            // a typed literal; without a string after it the ident is a column
             Token::Ident(s)
                 if typed_literal_cast_target(&s.to_ascii_lowercase()).is_some()
                     && matches!(self.peek(), Token::String(_)) =>
             {
-                let target =
-                    typed_literal_cast_target(&s.to_ascii_lowercase()).expect("guard checked");
-                let Token::String(lit) = self.advance() else {
-                    unreachable!("peek guaranteed a string token");
-                };
-                Ok(Expr::Cast {
-                    expr: Box::new(Expr::Literal(Literal::String(lit))),
-                    target,
-                })
+                Ok(self.typed_literal(&s))
             }
             // `TIME [WITH|WITHOUT] TIME ZONE '…'` and the timestamp form
             Token::Ident(s)
