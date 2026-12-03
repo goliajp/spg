@@ -160,11 +160,7 @@ impl Engine {
                 continue;
             }
             let raw = match &using {
-                Some(expr) => eval::eval_expr(expr, row, &ctx).map_err(|e| {
-                    EngineError::Unsupported(alloc::format!(
-                        "ALTER COLUMN TYPE: USING expression failed: {e:?}"
-                    ))
-                })?,
+                Some(expr) => eval::eval_expr(expr, row, &ctx).map_err(EngineError::Eval)?,
                 None => row.values.get(col_pos).cloned().unwrap_or(Value::Null),
             };
             // without USING the assignment cast (wider than INSERT's): anything converts to text

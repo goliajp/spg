@@ -15128,30 +15128,13 @@ fn apply_builtin_arms(
         // pg_listening_channels() — LISTEN registrations (SRF).
         // Scalar surface: NULL (no channels).
         ids::pg_listening_channels => Ok(Value::Null),
-        // Event-trigger context readers — only meaningful inside a running
-        // event trigger.
-        //
-        // v7.39 (round 637) — they used to answer NULL "to stay
-        // parse-through for tooling", which the comment said outright while
-        // noting PG errors. A tool reading NULL concludes there were no DDL
-        // commands; PG tells it the question cannot be asked here. Each
-        // message names the trigger kind it needs, measured from PG18.
-        ids::pg_event_trigger_ddl_commands => Err(EvalError::TypeMismatch {
-            detail: "pg_event_trigger_ddl_commands() can only be called in an event trigger function"
-                .into(),
-        }),
-        ids::pg_event_trigger_dropped_objects => Err(EvalError::TypeMismatch {
-            detail: "pg_event_trigger_dropped_objects() can only be called in a sql_drop event trigger function"
-                .into(),
-        }),
-        ids::pg_event_trigger_table_rewrite_oid => Err(EvalError::TypeMismatch {
-            detail: "pg_event_trigger_table_rewrite_oid() can only be called in a table_rewrite event trigger function"
-                .into(),
-        }),
-        ids::pg_event_trigger_table_rewrite_reason => Err(EvalError::TypeMismatch {
-            detail: "pg_event_trigger_table_rewrite_reason() can only be called in a table_rewrite event trigger function"
-                .into(),
-        }),
+        // what an event trigger's function asks about its command
+        ids::pg_event_trigger_ddl_commands
+        | ids::pg_event_trigger_dropped_objects
+        | ids::pg_event_trigger_table_rewrite_oid
+        | ids::pg_event_trigger_table_rewrite_reason => {
+            crate::event_triggers::value(ctx, name)
+        }
         // v7.39 (round 318, V51) — pg_cancel_backend / pg_terminate_backend
         // really signal the named connection through the host's registry.
         // They used to return `true` unconditionally WITHOUT doing anything,

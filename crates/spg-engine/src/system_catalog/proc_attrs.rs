@@ -1903,3 +1903,15 @@ pub(crate) fn of(oid: i64) -> Option<(u8, u8)> {
     let at = ATTRS.binary_search_by_key(&oid, |a| a.0).ok()?;
     Some((ATTRS[at].1, ATTRS[at].2))
 }
+
+/// Whether a built-in named `name` is volatile.
+pub(crate) fn is_volatile_builtin(name: &str) -> bool {
+    let listed = super::PG_PROC_FUNCS.iter();
+    // the one the lists leave out
+    name.eq_ignore_ascii_case("clock_timestamp")
+        || listed
+            .chain(super::implemented_procs::FUNCS)
+            .filter(|f| f.1.eq_ignore_ascii_case(name))
+            .filter_map(|f| of(f.0).or(super::implemented_procs::attrs(f.0).map(|a| (a.0, a.1))))
+            .any(|(volatility, _)| volatility == b'v')
+}

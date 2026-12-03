@@ -77,6 +77,8 @@ pub(crate) struct DmlSession {
     /// Whether the session speaks MySQL, which decides how a write's
     /// expressions name columns and read operators.
     pub mysql: bool,
+    /// See [`crate::eval::EvalContext::table_rewrite`].
+    pub table_rewrite: Option<(i64, i32)>,
 }
 
 impl Engine {
@@ -96,6 +98,7 @@ impl Engine {
             }),
             roles: None,
             mysql: self.sess().speaks_mysql,
+            table_rewrite: self.table_rewrite(),
         }
     }
 

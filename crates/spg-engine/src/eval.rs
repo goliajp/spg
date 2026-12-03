@@ -246,6 +246,9 @@ pub struct EvalContext<'a> {
     /// The engine, for a user-function body with its own FROM, which runs
     /// through the executor so it sees only visible rows; with none, such a body errors.
     pub engine: Option<&'a crate::Engine>,
+    /// The table a `table_rewrite` event trigger's command is about to
+    /// write out again and why, for a context with no engine behind it.
+    pub(crate) table_rewrite: Option<(i64, i32)>,
     /// With no engine, the roles a reg* value written by a statement names.
     pub(crate) roles: Option<&'a crate::role_directory::RoleDirectory>,
     /// `TABLESAMPLE … REPEATABLE(seed)`: the scan's own deterministic
@@ -383,6 +386,7 @@ impl<'a> EvalContext<'a> {
             users: None,
             fn_depth: 0,
             engine: None,
+            table_rewrite: None,
             roles: None,
             sample_rng: None,
             recursion_base: core::cell::Cell::new(0),
@@ -577,6 +581,7 @@ impl<'a> EvalContext<'a> {
         self.tz_localize_fn = s.tz_localize_fn;
         self.tz_abbrev_fn = s.tz_abbrev_fn;
         self.roles = s.roles.as_ref();
+        self.table_rewrite = s.table_rewrite;
         self
     }
 

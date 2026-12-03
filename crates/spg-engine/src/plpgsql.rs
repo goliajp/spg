@@ -153,9 +153,16 @@ impl Engine {
             *failed_with.borrow_mut() = Some(e);
             out
         };
+        let raise_sink = triggers::NoticeSink::default();
+        // what the body raised so far comes before what a statement raises
+        let engine = || {
+            let mut eng = engine_cell.borrow_mut();
+            eng.queue_raised(raise_sink.take());
+            eng
+        };
         let resolver_fn =
             |stmt: &spg_sql::ast::Statement| -> Result<Value<'static>, triggers::TriggerError> {
-                let mut eng = engine_cell.borrow_mut();
+                let mut eng = engine();
                 let r = eng
                     .execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token())
                     .map_err(failed)?;
@@ -180,7 +187,7 @@ impl Engine {
             ),
             triggers::TriggerError,
         > {
-            let mut eng = engine_cell.borrow_mut();
+            let mut eng = engine();
             let r = eng
                 .execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token())
                 .map_err(failed)?;
@@ -197,11 +204,9 @@ impl Engine {
                 }),
             }
         };
-        let raise_sink = triggers::NoticeSink::default();
-        // 8.0.3 — writes run in place, so an `EXCEPTION` clause can catch
-        // what they raise; see `triggers::execute_do_block_live`.
+        // writes run in place, so an `EXCEPTION` clause can catch what they raise
         let write_fn = |stmt: &spg_sql::ast::Statement| -> Result<(), triggers::TriggerError> {
-            let mut eng = engine_cell.borrow_mut();
+            let mut eng = engine();
             let r = eng.execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token());
             let rows = match r.map_err(failed)? {
                 QueryResult::CommandOk { affected, .. } => affected,
@@ -210,9 +215,8 @@ impl Engine {
             trace.rows.set(rows as u64);
             Ok(())
         };
-        // The savepoints of the blocks being run, innermost last. The catalog is persistent, so the snapshot is
-        // O(1), and putting it back puts the tables' redo buffers back with
-        // it — the model `ROLLBACK TO SAVEPOINT` uses.
+        // The savepoints of the blocks being run, innermost last; putting one
+        // back puts the tables' redo buffers back with it
         let block_saved = core::cell::RefCell::new(alloc::vec::Vec::new());
         let outer = engine_cell.borrow().sess().routine_tx.protected_depth;
         let savepoint_fn = |step: triggers::BlockSavepoint| {
@@ -234,8 +238,7 @@ impl Engine {
             eng.sess_mut().routine_tx.protected_depth = outer + block_saved.borrow().len() as u32;
         };
         // 8.0.3 — a DO is ONE statement, and a statement that fails leaves
-        // nothing behind. See the CHANGELOG for the measurement: a body whose
-        // second INSERT failed kept its first, in memory and not in the WAL.
+        // nothing behind
         let before = engine_cell.borrow().active_catalog().clone();
         let hooks = LiveHooks {
             dts: dts.as_deref(),

@@ -15,7 +15,7 @@ use crate::system_catalog::relation_oid;
 use crate::{Engine, EngineError, QueryResult};
 
 /// What depends on a sequence, in creation order (`order`).
-struct Dependent {
+pub(super) struct Dependent {
     order: (i64, usize),
     what: String,
     on: String,
@@ -144,7 +144,7 @@ impl Engine {
     }
 
     /// The defaults and the views that depend on the sequence `key`.
-    fn sequence_dependents(&self, key: &str) -> Vec<Dependent> {
+    pub(super) fn sequence_dependents(&self, key: &str) -> Vec<Dependent> {
         let cat = self.active_catalog();
         let on = format!("sequence {}", shown_relation(cat, key));
         let mut out = Vec::new();

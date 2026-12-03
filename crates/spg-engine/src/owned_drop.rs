@@ -110,6 +110,22 @@ impl Engine {
         Ok(())
     }
 
+    /// What `role` owns, as `(classid, objid, 0)`.
+    pub(crate) fn owned_addresses(&self, role: &str) -> Vec<(i64, i64, i32)> {
+        let classed = |(oid, item): (u32, Owned)| {
+            let class = match item {
+                Owned::View(_) | Owned::MatView(_) | Owned::Table(_) | Owned::Sequence(_) => 1259,
+                Owned::Aggregate(..) | Owned::Function(..) => 1255,
+                Owned::Type(_) | Owned::Domain(_) => 1247,
+                Owned::Schema(_) => 2615,
+                Owned::LargeObject(_) => 2613,
+                Owned::Publication(_) => 6104,
+            };
+            (class, i64::from(oid), 0)
+        };
+        self.owned_by(role).into_iter().map(classed).collect()
+    }
+
     /// What `role` owns, in the order the drops take it, each with its oid.
     fn owned_by(&self, role: &str) -> Vec<(u32, Owned)> {
         let owns = |o: Option<&str>| o.is_some_and(|o| o.eq_ignore_ascii_case(role));

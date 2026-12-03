@@ -39,7 +39,20 @@ impl Engine {
                 name: cname,
                 if_exists,
             } => domain_constraint_dropped(def, &cname, if_exists)?,
-            A::RenameConstraint(from, to) => Some(domain_constraint_renamed(def, &from, to)?),
+            A::RenameConstraint(from, to) => {
+                let renamed = domain_constraint_renamed(def, &from, to.clone())?;
+                let cat = self.active_catalog_mut();
+                // the constraint keeps its oid
+                if let Some(oid) = cat.oid_of(spg_storage::OidClass::Type, &key) {
+                    let named = |name: &str| alloc::format!("d{oid}/{name}");
+                    cat.move_oid(
+                        spg_storage::OidClass::Constraint,
+                        &named(&from),
+                        &named(&to),
+                    );
+                }
+                Some(renamed)
+            }
             A::SetDefault(e) => {
                 let default = crate::default_text::deparse_default(&e, def.base_type);
                 return self.domain_default_set(DomainDef { default, ..def });

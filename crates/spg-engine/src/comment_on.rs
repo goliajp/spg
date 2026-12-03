@@ -82,7 +82,7 @@ impl Engine {
 
     /// What `COMMENT ON <kind> <name>` is on, and whether it is a built-in with a comment
     /// of its own; `None` for a kind SPG does not hold comments for.
-    fn comment_target(
+    pub(crate) fn comment_target(
         &self,
         kind: &str,
         name: &str,

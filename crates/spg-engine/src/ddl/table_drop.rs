@@ -213,26 +213,51 @@ impl Engine {
         }
     }
 
+    /// The sequences the columns of table `key` own, or its `column` alone.
+    fn sequences_owned_by(&self, key: &str, column: Option<&str>) -> Vec<String> {
+        // the owner is recorded as a key, or — from a written `OWNED BY
+        // t.col` — as the bare name of a relation in `public`
+        let owns = |(table, owner): &(String, String)| {
+            (table == key
+                || (!spg_sql::namespace::is_qualified(table)
+                    && spg_sql::namespace::bare_of(key) == table.as_str()
+                    && spg_sql::namespace::schema_of(key) == spg_sql::namespace::PUBLIC))
+                && column.is_none_or(|c| c == owner)
+        };
+        let sequences = self.active_catalog().sequences_all().iter();
+        sequences
+            .filter(|(_, d)| d.owned_by.as_ref().is_some_and(owns))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Recovery runs the statements that follow as a release before 9.2.0
+    /// logged them, or stops doing so.
+    pub fn replay_as_older_release(&mut self, on: bool) {
+        self.sess_mut().older_release_statement = on;
+    }
+
+    /// A dropped column's sequences go with it, unless something else reads
+    /// one. A release before 9.2.0 kept them, and the statements it logged
+    /// after such a drop may use them.
+    pub(crate) fn drop_column_sequences(&mut self, key: &str, column: &str) {
+        if self.sess().older_release_statement {
+            return;
+        }
+        for s in self.sequences_owned_by(key, Some(column)) {
+            if self.sequence_dependents(&s).is_empty() {
+                self.active_catalog_mut().drop_sequence(&s);
+            }
+        }
+    }
+
     /// Drop table `key` alone, with the sequences its columns own.
     fn drop_one_table(&mut self, key: &str) {
         let was_temp = self.sess().temp_tables.contains(key);
         if !self.active_catalog_mut().drop_table(key) {
             return;
         }
-        // the owner is recorded as a key, or — from a written `OWNED BY
-        // t.col` — as the bare name of a relation in `public`
-        let owns = |table: &String| {
-            table == key
-                || (!spg_sql::namespace::is_qualified(table)
-                    && spg_sql::namespace::bare_of(key) == table.as_str()
-                    && spg_sql::namespace::schema_of(key) == spg_sql::namespace::PUBLIC)
-        };
-        let sequences = self.active_catalog().sequences_all();
-        let owned: Vec<String> = (sequences.iter())
-            .filter(|(_, d)| d.owned_by.as_ref().is_some_and(|(table, _)| owns(table)))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for s in owned {
+        for s in self.sequences_owned_by(key, None) {
             self.active_catalog_mut().drop_sequence(&s);
         }
         // a permanent namesake of a TEMPORARY one becomes visible again

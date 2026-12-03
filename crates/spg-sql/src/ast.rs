@@ -1419,10 +1419,10 @@ pub struct CreateMaterializedViewStatement {
     /// `WITH DATA` (default) = materialise the rows at CREATE time. `WITH NO DATA` = create an
     /// empty backing table; callers must REFRESH before SELECT returns rows.
     pub with_data: bool,
-    /// v7.38 (read01 P6.49) — when true this node came from `CREATE TABLE … AS <select>` (CTAS) /
-    /// `SELECT … INTO`, so the executor creates a plain table and does NOT register it in the
-    /// materialized-view registry (no REFRESH semantics).
+    /// `CREATE TABLE … AS <select>` or `SELECT … INTO`: a plain table, not a materialized view.
     pub as_plain_table: bool,
+    /// `SELECT … INTO`, which has a command tag of its own.
+    pub select_into: bool,
     /// v7.39 (round 436) — `CREATE TEMPORARY TABLE … AS <select>`. Only meaningful together with
     /// `as_plain_table`; the executor puts the resulting table in the creating session's namespace.
     pub temporary: bool,

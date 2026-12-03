@@ -316,6 +316,9 @@ pub(crate) struct ReplayState {
     pub(crate) commit_limit: Option<(u32, Vec<u8>)>,
     /// What the last `SESSION` prefix said, waiting for its statement.
     prefix: Option<(u32, bool)>,
+    /// The log was started by a release before 9.2.0, whose statements
+    /// carry no `SESSION` prefix.
+    pub(crate) older_release_log: bool,
     /// Each session's open transaction, in recovery's own slots.
     txs: BTreeMap<u32, TxId>,
     /// Sessions recovery has opened.
@@ -525,9 +528,11 @@ impl ReplayState {
         mysql: bool,
     ) -> Result<spg_engine::QueryResult, spg_engine::EngineError> {
         let volatiles = self.volatiles.take();
+        let older = self.older_release_log && self.prefix.is_none();
         let tx = match self.prefix.take() {
             None => {
                 engine.set_current_session(0);
+                engine.replay_as_older_release(older);
                 None
             }
             Some((session, in_tx)) => {
@@ -563,6 +568,9 @@ impl ReplayState {
         });
         if mysql && !dialect_was {
             engine.set_mysql_dialect(false);
+        }
+        if older {
+            engine.replay_as_older_release(false);
         }
         if let Some(tx) = tx
             && !engine.is_tx_open(tx)

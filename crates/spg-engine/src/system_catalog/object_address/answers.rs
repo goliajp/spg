@@ -250,6 +250,17 @@ fn missing_kind(class: i64) -> Option<&'static str> {
         2612 => "language",
         2601 => "access method",
         3456 => "collation",
+        3381 => "statistics object",
+        3600 => "text search dictionary",
+        3602 => "text search configuration",
+        2607 => "conversion",
+        2617 => "operator",
+        2605 => "cast",
+        3256 => "policy",
+        6104 => "publication",
+        6106 => "publication relation",
+        6237 => "publication namespace",
+        826 => "default acl",
         _ => return None,
     })
 }

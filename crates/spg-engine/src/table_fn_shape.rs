@@ -21,6 +21,9 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
     if let Some(value) = crate::each_table::value_type(name) {
         return Some(crate::each_table::columns(value));
     }
+    if let Some(cols) = crate::event_triggers::columns(name) {
+        return Some(cols);
+    }
     Some(match name {
         EXPANDARRAY => expandarray_columns(DataType::Text),
         "aclexplode" => crate::acl::explode::schema(),

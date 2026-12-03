@@ -95,6 +95,7 @@ pub(super) fn needs_catalog(e: &Expr, locals: &BTreeMap<String, Value>) -> bool 
                 target: CastTarget::RegType | CastTarget::RegClass,
                 ..
             } => true,
+            Expr::FunctionCall { name, .. } => crate::event_triggers::asks(name),
             _ => false,
         };
     });

@@ -1656,6 +1656,8 @@ impl Engine {
         to.speaks_mysql = from.speaks_mysql;
         to.mysql_strict = from.mysql_strict;
         to.render_style = from.render_style;
+        // what an event trigger's function asks about its command
+        to.watched_commands.clone_from(&from.watched_commands);
         e.world.users.clone_from(&self.world.users);
         e.tz_offset_fn = self.tz_offset_fn;
         e.tz_localize_fn = self.tz_localize_fn;
@@ -4630,6 +4632,9 @@ impl Engine {
             return Ok((rows, shape(fn_name)));
         }
         if let Some(rows) = crate::meta_table_fns::wal_table_fn_rows(fn_name, arg0.as_ref()) {
+            return Ok((rows?, shape(fn_name)));
+        }
+        if let Some(rows) = self.event_trigger_rows(fn_name) {
             return Ok((rows?, shape(fn_name)));
         }
         match fn_name.as_str() {

@@ -9,15 +9,24 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    AlterEventTriggerStatement, AlterTableTarget, CreateEventTriggerStatement,
-    DropEventTriggerStatement, EventTriggerChange, Statement,
+    AlterEventTriggerStatement, CreateEventTriggerStatement, DropEventTriggerStatement,
+    EventTriggerChange,
 };
 use spg_storage::EventTriggerDef;
 
-use crate::{CancelToken, Engine, EngineError, QueryResult};
+use crate::{Engine, EngineError, QueryResult};
 
 mod catalog;
+mod commands;
+mod context;
+mod dropped;
+mod fire;
+mod links;
+mod objects;
+mod rewrite;
+mod tables;
 pub(crate) use catalog::pg_event_trigger_rows;
+pub(crate) use context::{WatchedCommand, asked_in, asks, columns, value};
 
 const EVENTS: [&str; 5] = [
     "ddl_command_start",
@@ -63,7 +72,7 @@ fn unsupported_tag(tag: &str) -> bool {
     .any(|o| tag.ends_with(o))
         || tag.starts_with("GRANT ROLE")
         || tag.starts_with("REVOKE ROLE")
-        || tag == "ALTER SYSTEM"
+        || matches!(tag, "ALTER SYSTEM" | "REASSIGN OWNED")
 }
 
 /// Whether a command tag is one an event trigger can fire for.
@@ -78,14 +87,10 @@ fn ddl_tag(tag: &str) -> bool {
         "REFRESH MATERIALIZED VIEW",
         "SECURITY LABEL",
         "IMPORT FOREIGN SCHEMA",
+        "SELECT INTO",
+        "REINDEX",
     ];
     kinds.iter().any(|k| tag.starts_with(k)) && !unsupported_tag(tag)
-}
-
-/// Whether the statement rewrites a table, as `table_rewrite` fires for.
-fn rewrites_a_table(stmt: &Statement) -> bool {
-    matches!(stmt, Statement::AlterTable(a)
-        if a.targets.iter().any(|t| matches!(t, AlterTableTarget::AlterColumnType { .. })))
 }
 
 impl Engine {
@@ -116,7 +121,12 @@ impl Engine {
             ));
         }
         for tag in &s.tags {
-            if unsupported_tag(tag) {
+            let rewrites = matches!(
+                tag.as_str(),
+                "ALTER TABLE" | "ALTER TYPE" | "ALTER MATERIALIZED VIEW"
+            );
+            let never = s.event == "table_rewrite" && ddl_tag(tag) && !rewrites;
+            if unsupported_tag(tag) || never {
                 return Err(raised(
                     "0A000",
                     alloc::format!("event triggers are not supported for {tag}"),
@@ -228,58 +238,5 @@ impl Engine {
             .filter(|(_, d)| d.function == fkey)
             .map(|(n, _)| String::from(n))
             .collect()
-    }
-
-    /// Run `stmt`, firing the event triggers its command tag reaches.
-    pub(crate) fn dispatch_with_event_triggers(
-        &mut self,
-        stmt: Statement,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        let tag = self
-            .active_catalog()
-            .has_event_triggers()
-            .then(|| stmt.read_only_violation_tag())
-            .flatten()
-            .filter(|t| ddl_tag(t));
-        let Some(tag) = tag else {
-            return self.dispatch_stmt_inner(stmt, cancel);
-        };
-        let rewrite = rewrites_a_table(&stmt);
-        self.fire_event_triggers("ddl_command_start", tag)?;
-        if rewrite {
-            self.fire_event_triggers("table_rewrite", tag)?;
-        }
-        let result = self.dispatch_stmt_inner(stmt, cancel)?;
-        if tag.starts_with("DROP ") {
-            self.fire_event_triggers("sql_drop", tag)?;
-        }
-        self.fire_event_triggers("ddl_command_end", tag)?;
-        Ok(result)
-    }
-
-    /// Call each enabled event trigger on `event` that `tag` passes, in
-    /// name order, with `tg_event` and `tg_tag` set.
-    fn fire_event_triggers(&mut self, event: &str, tag: &str) -> Result<(), EngineError> {
-        let cat = self.active_catalog();
-        let due: Vec<String> = cat
-            .event_triggers()
-            .filter(|(_, d)| d.event == event && self.fires_now(d.enabled))
-            .filter(|(_, d)| d.tags.is_empty() || d.tags.iter().any(|t| t == tag))
-            .map(|(_, d)| d.function.clone())
-            .collect();
-        for fkey in due {
-            // a function an event trigger calls cannot be dropped without it
-            let f = self
-                .active_catalog()
-                .function_by_key(&fkey)
-                .cloned()
-                .expect("held");
-            let vars = [("tg_event", event), ("tg_tag", tag)];
-            let block = crate::plpgsql::with_variables(&f, &vars)?;
-            let label = crate::plpgsql::routine_label(&f);
-            self.exec_do_block(block, &label)?;
-        }
-        Ok(())
     }
 }

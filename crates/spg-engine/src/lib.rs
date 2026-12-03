@@ -1191,13 +1191,13 @@ pub(crate) struct SessionBag {
     pub(crate) rule_rows: Vec<crate::rule_rows::RuleRows>,
     /// The rule commands the statement now executing runs inside, outermost first.
     pub(crate) rule_path: Vec<(alloc::string::String, usize)>,
-    /// The `CONTEXT:` line of the last statement's error raised in a PL/pgSQL body.
-    ///
-    /// PostgreSQL ends such an error with
-    /// `CONTEXT:  PL/pgSQL function inline_code_block line 3 at RAISE`
-    /// and SPG sent the ERROR alone, so a client could see that something failed but not where
-    /// inside the function. It rides here rather than on `EngineError` for the same reason the
-    /// NOTICEs do: one channel per statement, read by the wire on its way out.
+    /// The commands event triggers watch, outermost first.
+    pub(crate) watched_commands: Vec<crate::event_triggers::WatchedCommand>,
+    /// Recovery is running a statement a release before 9.2.0 logged, which
+    /// is to do what that release did.
+    pub(crate) older_release_statement: bool,
+    /// The `CONTEXT:` line of the last statement's error raised in a PL/pgSQL body, as
+    /// `PL/pgSQL function inline_code_block line 3 at RAISE`; read by the wire on its way out.
     pub(crate) pending_error_context: Option<String>,
     /// How many PL/pgSQL bodies are running: their statements are not top-level.
     pub(crate) routine_depth: u32,
@@ -1315,6 +1315,8 @@ impl Default for SessionBag {
             pending_notices: Vec::new(),
             rule_rows: Vec::new(),
             rule_path: Vec::new(),
+            watched_commands: Vec::new(),
+            older_release_statement: false,
             pending_error_context: None,
             routine_depth: 0,
             routine_tx: Default::default(),

@@ -6,7 +6,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_storage::{RegKind, Row, Value};
+use spg_storage::{RegKind, Value};
 
 use crate::Engine;
 use crate::eval::reg_types::RegScope;
@@ -14,6 +14,10 @@ use crate::eval::strings::pg_quote_ident as q;
 
 mod answers;
 mod builtin;
+mod catalogs;
+mod kinds;
+
+pub(crate) use catalogs::{Catalogs, Rows};
 
 /// One object, every way PostgreSQL names it.
 pub(crate) struct Named {
@@ -46,33 +50,6 @@ const SQL_NAMED: [&str; 16] = [
     "varchar",
 ];
 
-/// A synthesized catalog's rows, and the place of a column in them.
-struct Rows {
-    names: Vec<String>,
-    rows: Vec<Row<'static>>,
-}
-
-impl Rows {
-    fn new((schema, rows): (Vec<spg_storage::ColumnSchema>, Vec<Row<'static>>)) -> Self {
-        Self {
-            names: schema.into_iter().map(|c| c.name).collect(),
-            rows,
-        }
-    }
-
-    fn find(&self, oid: i64) -> Option<&Row<'static>> {
-        let at = self.names.iter().position(|n| n == "oid")?;
-        self.rows.iter().find(|r| int(&r.values[at]) == Some(oid))
-    }
-
-    fn get<'r>(&self, row: &'r Row<'static>, col: &str) -> Option<&'r Value<'static>> {
-        self.names
-            .iter()
-            .position(|n| n == col)
-            .map(|i| &row.values[i])
-    }
-}
-
 fn int(v: &Value<'_>) -> Option<i64> {
     match v {
         Value::Int(n) => Some(i64::from(*n)),
@@ -93,6 +70,18 @@ fn text(v: Option<&Value<'_>>) -> Option<String> {
 impl Engine {
     /// Every name of the object `(class, oid, sub)`; `None` for no object.
     pub(crate) fn name_object(&self, class: i64, oid: i64, sub: i32) -> Option<Named> {
+        self.name_object_from(&Catalogs::default(), class, oid, sub)
+    }
+
+    /// [`Self::name_object`], reading `from` for the catalogs it looks in:
+    /// one set for many objects of one catalog.
+    pub(crate) fn name_object_from(
+        &self,
+        from: &Catalogs,
+        class: i64,
+        oid: i64,
+        sub: i32,
+    ) -> Option<Named> {
         match class {
             1259 => self
                 .name_relation(oid, sub)
@@ -110,10 +99,14 @@ impl Engine {
                     .to_string(),
             ),
             1262 => self.plain("database", self.database_name(oid)?),
-            3079 | 2612 | 2601 => self.name_by_row(class, oid),
-            3456 => self.name_collation(oid),
-            2606 => self.name_constraint(oid),
-            2620 | 2604 | 2618 => self.name_attached(class, oid),
+            3079 | 2612 | 2601 | 6104 => self.name_by_row(from, class, oid),
+            3456 | 3381 | 3600 | 3602 | 2607 => self.name_in_schema(from, class, oid),
+            2606 => self.name_constraint(from, oid),
+            2620 | 2604 | 2618 | 3256 => self.name_attached(from, class, oid),
+            2617 => self.name_operator(from, oid),
+            2605 => self.name_cast(from, oid),
+            6106 | 6237 => self.name_published(from, class, oid),
+            826 => self.name_default_acl(from, oid),
             _ => None,
         }
     }
@@ -137,47 +130,39 @@ impl Engine {
             .map(|(_, n)| n)
     }
 
-    /// An extension, a language or an access method, from its catalog row.
-    fn name_by_row(&self, class: i64, oid: i64) -> Option<Named> {
+    /// An extension, a publication, a language or an access method, from its catalog row.
+    fn name_by_row(&self, from: &Catalogs, class: i64, oid: i64) -> Option<Named> {
         let (catalog, col, kind) = match class {
             3079 => ("pg_extension", "extname", "extension"),
+            6104 => ("pg_publication", "pubname", "publication"),
             2612 => ("pg_language", "lanname", "language"),
             _ => ("pg_am", "amname", "access method"),
         };
-        let rows = Rows::new(self.catalog_rows(catalog)?);
+        let rows = from.rows(self, catalog)?;
         let name = text(rows.get(rows.find(oid)?, col))?;
         self.plain(kind, name)
-    }
-
-    fn catalog_rows(
-        &self,
-        name: &str,
-    ) -> Option<(Vec<spg_storage::ColumnSchema>, Vec<Row<'static>>)> {
-        use crate::system_catalog as sc;
-        let cat = self.active_catalog();
-        Some(match name {
-            "pg_extension" => sc::synth_pg_extension(cat, None),
-            "pg_language" => sc::synth_pg_language(cat),
-            "pg_am" => sc::synth_pg_am(cat),
-            "pg_collation" => {
-                sc::synth_pg_collation(cat, &crate::role_directory::RoleDirectory::of(self))
-            }
-            "pg_constraint" => sc::synth_pg_constraint_listed(cat),
-            "pg_trigger" => sc::synth_pg_trigger(cat),
-            "pg_attrdef" => sc::synth_pg_attrdef(cat),
-            "pg_rewrite" => sc::synth_pg_rewrite(cat),
-            _ => return None,
-        })
     }
 
     fn name_relation(&self, oid: i64, sub: i32) -> Option<Named> {
         let cat = self.active_catalog();
         let key = super::relation_oids::relation_key_for_oid(cat, oid)?;
         let listed = super::relation_oids::relation_name_for_oid(cat, oid)?;
-        let schema = String::from(spg_sql::namespace::schema_of(&key));
-        let shown = super::relation_oids::relation_display_for_oid(cat, oid)?;
         let kind = self.relation_kind_word(&key);
-        let identity = alloc::format!("{}.{}", q(&schema), q(&listed));
+        // an index is in its table's schema, a temporary table's included
+        let owner = (kind == "index")
+            .then(|| {
+                super::catalog_indexes(cat)
+                    .into_iter()
+                    .find(|ix| ix.oid == oid)
+            })
+            .flatten()
+            .map_or_else(|| key.clone(), |ix| ix.table);
+        let (schema, written) = self.schemas_of(&owner);
+        let shown = match super::relation_oids::relation_display_for_oid(cat, oid)? {
+            own if schema == written => own,
+            _ => q(&listed),
+        };
+        let identity = alloc::format!("{}.{}", q(&written), q(&listed));
         if sub == 0 {
             return Some(Named {
                 describe: alloc::format!("{kind} {shown}"),
@@ -185,7 +170,7 @@ impl Engine {
                 schema: Some(schema.clone()),
                 name: Some(q(&listed)),
                 identity,
-                names: alloc::vec![schema, listed],
+                names: alloc::vec![written, listed],
                 args: Vec::new(),
             });
         }
@@ -196,7 +181,7 @@ impl Engine {
             schema: Some(schema.clone()),
             name: Some(q(&listed)),
             identity: alloc::format!("{identity}.{}", q(&column)),
-            names: alloc::vec![schema, listed, column],
+            names: alloc::vec![written, listed, column],
             args: Vec::new(),
         })
     }
@@ -229,6 +214,10 @@ impl Engine {
             let at =
                 (0..schema.columns.len()).find(|i| i32::from(schema.attnum_of(*i)) == attnum)?;
             return Some(schema.columns[at].name.clone());
+        }
+        if let Some(c) = cat.composite_types().get(key) {
+            let at = usize::try_from(attnum).ok()?.checked_sub(1)?;
+            return c.fields.get(at).map(|(n, _)| n.clone());
         }
         let view = cat.view(key)?;
         let body = match spg_sql::parser::parse_statement(&view.body).ok()? {
@@ -309,7 +298,9 @@ impl Engine {
 
     /// A type with its schema: SQL's own names and their arrays bare.
     fn qualified_type(&self, oid: i64) -> String {
-        let element = crate::conversions::array_oid_element(oid);
+        let cat = self.active_catalog();
+        let element = crate::conversions::array_oid_element(oid)
+            .or_else(|| super::user_types::array_element_oid(cat, oid));
         let (base, suffix) = element.map_or((oid, ""), |e| (e, "[]"));
         let shown =
             crate::conversions::regtype_oid_to_name_owned(base).unwrap_or_else(|| base.to_string());
@@ -323,64 +314,47 @@ impl Engine {
     }
 
     fn user_type_identity(&self, oid: i64) -> Option<String> {
-        let cat = self.active_catalog();
-        let key = cat.object_for_oid(spg_storage::OidClass::Type, u32::try_from(oid).ok()?)?;
+        let key = self.type_key_for_oid(oid)?;
         Some(alloc::format!(
             "{}.{}",
-            q(spg_sql::namespace::schema_of(key)),
-            q(spg_sql::namespace::bare_of(key))
+            q(&self.schemas_of(&key).1),
+            q(self.listed(&key))
         ))
     }
 
     fn name_type(&self, oid: i64) -> Option<Named> {
-        let shown = crate::conversions::regtype_oid_to_name_owned(oid).or_else(|| {
-            let cat = self.active_catalog();
-            let key = cat.object_for_oid(spg_storage::OidClass::Type, u32::try_from(oid).ok()?)?;
-            Some(spg_sql::namespace::display_key(key).clone())
-        })?;
+        let cat = self.active_catalog();
+        let element = super::user_types::array_element_oid(cat, oid);
+        let own = element.unwrap_or(oid);
+        let shown = crate::conversions::regtype_oid_to_name_owned(own)
+            .or_else(|| super::row_types::row_type_name(cat, own))
+            .or_else(|| {
+                Some(spg_sql::namespace::display_key(
+                    &self.type_key_for_oid(own)?,
+                ))
+            })?;
         let identity = self.qualified_type(oid);
         let (schema, typname) = match crate::system_catalog::builtin_typname(oid) {
             Some(t) => (String::from("pg_catalog"), String::from(t)),
             None => {
-                let cat = self.active_catalog();
-                let key =
-                    cat.object_for_oid(spg_storage::OidClass::Type, u32::try_from(oid).ok()?)?;
-                (
-                    spg_sql::namespace::schema_of(key).to_string(),
-                    spg_sql::namespace::bare_of(key).to_string(),
-                )
+                let key = self.type_key_for_oid(own)?;
+                (self.schemas_of(&key).0, self.listed(&key).to_string())
             }
         };
+        let (array, prefix) = element.map_or(("", ""), |_| ("[]", "_"));
         Some(Named {
-            describe: alloc::format!("type {shown}"),
+            describe: alloc::format!("type {shown}{array}"),
             kind: String::from("type"),
             schema: Some(schema),
-            name: Some(q(&typname)),
+            name: Some(q(&alloc::format!("{prefix}{typname}"))),
             identity: identity.clone(),
             names: alloc::vec![identity],
             args: Vec::new(),
         })
     }
 
-    fn name_collation(&self, oid: i64) -> Option<Named> {
-        let rows = Rows::new(self.catalog_rows("pg_collation")?);
-        let row = rows.find(oid)?;
-        let name = text(rows.get(row, "collname"))?;
-        let nsp = int(rows.get(row, "collnamespace")?)?;
-        let schema = crate::system_catalog::schema_name_for_oid(self.active_catalog(), nsp)?;
-        Some(Named {
-            describe: alloc::format!("collation {}", q(&name)),
-            kind: String::from("collation"),
-            schema: Some(schema.clone()),
-            name: Some(q(&name)),
-            identity: alloc::format!("{}.{}", q(&schema), q(&name)),
-            names: alloc::vec![schema, name],
-            args: Vec::new(),
-        })
-    }
-
-    fn name_constraint(&self, oid: i64) -> Option<Named> {
-        let rows = Rows::new(self.catalog_rows("pg_constraint")?);
+    fn name_constraint(&self, from: &Catalogs, oid: i64) -> Option<Named> {
+        let rows = from.rows(self, "pg_constraint")?;
         let row = rows.find(oid)?;
         let con = text(rows.get(row, "conname"))?;
         let rel = int(rows.get(row, "conrelid")?).unwrap_or(0);
@@ -390,7 +364,7 @@ impl Engine {
             return Some(Named {
                 describe: alloc::format!("constraint {con} on {}", on.describe),
                 kind: String::from("table constraint"),
-                schema: Some(schema.clone()),
+                schema: on.schema.clone(),
                 name: None,
                 identity: alloc::format!("{} on {}", q(&con), on.identity),
                 names: alloc::vec![schema, table, con],
@@ -409,16 +383,18 @@ impl Engine {
         })
     }
 
-    /// A trigger, a column default or a rule, each on a relation.
-    fn name_attached(&self, class: i64, oid: i64) -> Option<Named> {
+    /// A trigger, a column default, a policy or a rule, each on a relation.
+    fn name_attached(&self, from: &Catalogs, class: i64, oid: i64) -> Option<Named> {
         let (catalog, rel_col) = match class {
             2620 => ("pg_trigger", "tgrelid"),
             2604 => ("pg_attrdef", "adrelid"),
+            3256 => ("pg_policy", "polrelid"),
             _ => ("pg_rewrite", "ev_class"),
         };
-        let rows = Rows::new(self.catalog_rows(catalog)?);
+        let rows = from.rows(self, catalog)?;
         let row = rows.find(oid)?;
-        let on = self.name_relation(int(rows.get(row, rel_col)?)?, 0)?;
+        let rel = int(rows.get(row, rel_col)?)?;
+        let on = self.name_relation(rel, 0)?;
         let (schema, table) = (on.names[0].clone(), on.names[1].clone());
         let named = |kind: &str, own: String, describe: String, identity: String| Named {
             describe,
@@ -441,7 +417,10 @@ impl Engine {
             }
             2604 => {
                 let attnum = i32::try_from(int(rows.get(row, "adnum")?)?).ok()?;
-                let col = self.relation_column(&self.named_relation_key(&on)?, attnum)?;
+                let col = self.relation_column(
+                    &super::relation_oids::relation_key_for_oid(self.active_catalog(), rel)?,
+                    attnum,
+                )?;
                 named(
                     "default value",
                     col.clone(),
@@ -450,21 +429,18 @@ impl Engine {
                 )
             }
             _ => {
-                let rule = text(rows.get(row, "rulename"))?;
+                let (kind, col) = match class {
+                    3256 => ("policy", "polname"),
+                    _ => ("rule", "rulename"),
+                };
+                let own = text(rows.get(row, col))?;
                 named(
-                    "rule",
-                    rule.clone(),
-                    alloc::format!("rule {rule} on {}", on.describe),
-                    alloc::format!("{} on {}", q(&rule), on.identity),
+                    kind,
+                    own.clone(),
+                    alloc::format!("{kind} {own} on {}", on.describe),
+                    alloc::format!("{} on {}", q(&own), on.identity),
                 )
             }
         })
-    }
-
-    fn named_relation_key(&self, on: &Named) -> Option<String> {
-        Some(spg_sql::namespace::qualified_key(
-            &on.names[0],
-            &on.names[1],
-        ))
     }
 }

@@ -4759,6 +4759,7 @@ impl Parser {
                 body,
                 with_data,
                 as_plain_table: false,
+                select_into: false,
             },
         ))
     }
@@ -10407,11 +10408,8 @@ impl Parser {
         let into = self.pending_select_into.take();
         self.parse_setop_chain_into(&mut head)?;
         self.parse_select_tail_into(&mut head)?;
-        // v7.38.19 — `SELECT … INTO t` lowers to the SAME node as
-        // `CREATE TABLE t AS SELECT …`, which is what a comment in
-        // `ast.rs` has claimed since v7.38 and what only CTAS actually
-        // did. The tail (ORDER BY / LIMIT) is parsed first so it belongs
-        // to the body, as it does in PostgreSQL.
+        // `SELECT … INTO t` lowers to the node of `CREATE TABLE t AS SELECT …`; the tail
+        // (ORDER BY / LIMIT) is parsed first so it belongs to the body, as in PostgreSQL
         if let Some((name, temporary, unlogged)) = into {
             return Ok(Statement::CreateMaterializedView(
                 crate::ast::CreateMaterializedViewStatement {
@@ -10424,6 +10422,7 @@ impl Parser {
                     body: head,
                     with_data: true,
                     as_plain_table: true,
+                    select_into: true,
                 },
             ));
         }
@@ -12439,6 +12438,7 @@ impl Parser {
                     body,
                     with_data,
                     as_plain_table: true,
+                    select_into: false,
                 },
             ));
         }

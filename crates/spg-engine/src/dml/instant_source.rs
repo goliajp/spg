@@ -82,6 +82,7 @@ pub(super) fn values_cell_to_value(
     // a MySQL expression reads its operands by MySQL's rules (`'5y' + 1`, `abs('2x')`)
     if let Some(sess) = sess
         && (crate::eval::dml_session::reads_setting(&e)
+            || crate::event_triggers::asked_in(&e)
             || sess.mysql && !matches!(e, Expr::Literal(_)))
     {
         return in_session(&e, catalog, sess);

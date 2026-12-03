@@ -2776,6 +2776,7 @@ fn replay_wal_into_engine(
 ) -> std::io::Result<Recovered> {
     let follower = env::var("SPG_FOLLOW_OF").is_ok_and(|v| !v.is_empty());
     let mut replay_state = crate::wal_session::ReplayState::follower_boot();
+    replay_state.older_release_log = !numbering::log_is_numbered(wal_path)?;
     // Truncated entries (server crash mid-fsync) abort the loop with a
     // warning rather than fatal — the already-applied prefix wins, the
     // trailing partial entry is dropped. An open TX at end-of-WAL is
@@ -2847,7 +2848,12 @@ fn replay_wal_into_engine(
         let replay = if follower {
             crate::wal::replay_wal_bytes_with(&bytes, engine, &mut replay_state)?
         } else {
-            crate::wal::replay_wal_bytes_reporting(&bytes, engine)?
+            let mut state = crate::wal_session::ReplayState::default();
+            state.older_release_log = replay_state.older_release_log;
+            let replay = crate::wal::replay_wal_bytes_with(&bytes, engine, &mut state)?;
+            // whatever the log left open ended with the process that wrote it
+            state.finish(engine);
+            replay
         };
         let applied = replay.applied;
         // 9.0.4 — cut the file where recovery stopped reading.

@@ -2032,11 +2032,11 @@ impl Engine {
         table.drop_indices_named(&doomed);
         let table_key = table.schema().name.clone();
         let dropped = table.schema().columns[col_pos].name.clone();
-        // Drop the column. New helper on Table does the row + schema + index shift atomically.
         table.drop_column(col_pos);
         let cat = self.active_catalog_mut();
         cat.forget_serial(&table_key, &dropped);
         cat.drop_statistics_on(&table_key, Some(&dropped));
+        self.drop_column_sequences(&table_key, &dropped);
         Ok(())
     }
 
@@ -6264,7 +6264,7 @@ pub(crate) fn column_def_to_schema_in(
 /// v7.12.4 — render a function arg list into the canonical form the storage layer caches as
 /// [`spg_storage::FunctionDef::args_repr`]. The catalogue uses this string for both display + as a
 /// coarse signature key for the (deferred) overload resolution v7.12.5+ adds.
-fn render_function_args(args: &[spg_sql::ast::FunctionArg]) -> alloc::string::String {
+pub(crate) fn render_function_args(args: &[spg_sql::ast::FunctionArg]) -> alloc::string::String {
     use core::fmt::Write;
     let mut out = alloc::string::String::from("(");
     for (i, a) in args.iter().enumerate() {

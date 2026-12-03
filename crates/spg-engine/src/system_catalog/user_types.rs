@@ -105,7 +105,8 @@ pub(crate) fn layout_of_oid(cat: &Catalog, oid: i64) -> (i16, bool, &'static str
 
 /// The pg_depend edges between user types, as PostgreSQL 18.6 records them:
 /// a composite's relation on its own type (`i`) and each field on the type
-/// it holds (`n`), a domain on the domain it is built on (`n`). `pg_dump`
+/// it holds (`n`), a domain on the domain it is built on (`n`), an array or
+/// multirange type on the type it is made with (`i`). `pg_dump`
 /// orders its `CREATE TYPE`s by these.
 pub(super) fn type_dependencies(
     cat: &Catalog,
@@ -135,6 +136,21 @@ pub(super) fn type_dependencies(
     for (key, elem) in enums.iter().chain(&composites).chain(&domains) {
         if let Some(arr) = cat.array_type_oid(key) {
             out.push(((1247, i64::from(arr), 0), (1247, *elem, 0), "i"));
+        }
+    }
+    for (key, def) in cat.range_types() {
+        let made = |key: &str| cat.oid_of(spg_storage::OidClass::Type, key).map(i64::from);
+        let (range, multi) = (made(key), made(&def.multirange));
+        let array = |key: &str| cat.array_type_oid(key).map(i64::from);
+        let parts = [
+            (array(key), range),
+            (multi, range),
+            (array(&def.multirange), multi),
+        ];
+        for (part, whole) in parts {
+            if let (Some(part), Some(whole)) = (part, whole) {
+                out.push(((1247, part, 0), (1247, whole, 0), "i"));
+            }
         }
     }
     for (key, def) in cat.domain_types() {

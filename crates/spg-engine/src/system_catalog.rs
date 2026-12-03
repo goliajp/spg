@@ -78,7 +78,7 @@ pub(crate) use opclass_rows::{
 mod rule_text;
 use pg_operators::PG_OPERATORS;
 pub(crate) mod implemented_procs;
-mod proc_attrs;
+pub(crate) mod proc_attrs;
 pub(crate) mod proc_strict;
 mod relation_oids;
 pub(crate) mod ri_triggers;
