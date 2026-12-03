@@ -219,18 +219,6 @@ fn bytea_to_integer(v: &Value<'static>, width: usize) -> Result<Value<'static>, 
     })
 }
 
-/// Round a numeric operand (`scaled` × 10^-`scale`) to the nearest
-/// integer, half-away-from-zero — PG's `numeric → int` coercion rule.
-fn numeric_round_to_i128(scaled: i128, scale: u16) -> i128 {
-    let factor = 10_i128.pow(u32::from(scale));
-    let neg = scaled < 0;
-    let abs = scaled.unsigned_abs() as i128;
-    let q = abs / factor;
-    let r = abs % factor;
-    let mag = if 2 * r >= factor { q + 1 } else { q };
-    if neg { -mag } else { mag }
-}
-
 /// PG-style `expr::TYPE` coercion. NULL always casts as NULL.
 pub fn cast_value(v: Value<'static>, target: CastTarget) -> Result<Value<'static>, EvalError> {
     cast_value_in(v, target, false)
@@ -299,6 +287,13 @@ pub fn cast_value_ref_in(
     };
     let v = match &v {
         Value::Text(s) if mysql => super::mysql_number_cast(s, target)?.unwrap_or(v),
+        // a DECIMAL is made from every digit that tells the DOUBLE apart
+        Value::Float(x) if mysql && super::is_decimal(target) => {
+            Value::text(super::value_to_text(&Value::Float(*x)))
+        }
+        Value::Real(x) if mysql && super::is_decimal(target) => {
+            Value::text(super::value_to_text(&Value::Float(f64::from(*x))))
+        }
         _ => v,
     };
     let v = match target {
@@ -2027,7 +2022,7 @@ fn cast_numeric_to_int(v: Value) -> Result<Value, EvalError> {
             Ok(Value::Int(r as i32))
         }
         Value::Numeric { scaled, scale, .. } => {
-            let rounded = numeric_round_to_i128(scaled, scale);
+            let rounded = crate::numeric::shifted_down(scaled, scale);
             i32::try_from(rounded)
                 .map(Value::Int)
                 .map_err(|_| EvalError::TypeMismatch {
@@ -2114,7 +2109,7 @@ fn cast_numeric_to_bigint(v: Value) -> Result<Value, EvalError> {
             Ok(Value::BigInt(r as i64))
         }
         Value::Numeric { scaled, scale, .. } => {
-            let rounded = numeric_round_to_i128(scaled, scale);
+            let rounded = crate::numeric::shifted_down(scaled, scale);
             i64::try_from(rounded)
                 .map(Value::BigInt)
                 .map_err(|_| EvalError::TypeMismatch {

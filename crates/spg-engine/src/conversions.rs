@@ -17,8 +17,7 @@ use spg_storage::{ColumnSchema, DataType, StorageError, Value, VecEncoding};
 use crate::EngineError;
 use crate::eval::{self, EvalContext, EvalError};
 use crate::numeric::{
-    numeric_from_float, numeric_from_integer, numeric_rescale, numeric_round_to_integer,
-    parse_numeric_text,
+    numeric_from_integer, numeric_rescale, numeric_round_to_integer, parse_numeric_text,
 };
 
 /// PostgreSQL's pseudo-types, canonically spelled; `any` is a reserved
@@ -2792,16 +2791,7 @@ fn restate_scaled(scaled: i128, from: u16, to: u16) -> i128 {
         let f = 10i128.checked_pow(u32::from(to - from)).unwrap_or(1);
         return scaled.saturating_mul(f);
     }
-    let f = 10i128.checked_pow(u32::from(from - to)).unwrap_or(1);
-    if f == 0 {
-        return scaled;
-    }
-    let half = f / 2;
-    if scaled >= 0 {
-        (scaled + half) / f
-    } else {
-        (scaled - half) / f
-    }
+    crate::numeric::shifted_down(scaled, from - to)
 }
 
 /// Bend a value so a MySQL `INSERT IGNORE` can store it, as MariaDB 11 does
@@ -4229,59 +4219,13 @@ pub(crate) fn coerce_value(
             scale,
             col_name,
         )?),
-        (Value::Float(x), DataType::Numeric { precision, scale }) => {
-            // Unconstrained `numeric` (precision 0 is the sentinel —
-            // numeric(0,0) is invalid in PG) keeps the value's
-            // natural scale instead of truncating to 0 decimals.
-            // Route the float through its shortest round-trip decimal
-            // text so `3.14::numeric` stays 3.14, not 3.
-            if precision == 0 && scale == 0 && x.is_finite() {
-                if let Some((mantissa, src_scale)) = parse_numeric_text(&alloc::format!("{x}")) {
-                    Some(Value::Numeric {
-                        scaled: mantissa,
-                        scale: src_scale,
-                        kind: spg_storage::NumericKind::Finite,
-                    })
-                } else {
-                    Some(numeric_from_float(x, precision, scale, col_name)?)
-                }
-            } else {
-                Some(numeric_from_float(x, precision, scale, col_name)?)
-            }
+        (Value::Float(x), DataType::Numeric { .. }) => {
+            let digits = crate::numeric::float_digits(x, f64::DIGITS);
+            return coerce_value(Value::text(digits), expected, col_name, position);
         }
-        // v7.39 (read01 round 110) — REAL (float4) → NUMERIC. Mirrors the
-        // Float arm above; `real::numeric` used to have no arm at all, so the
-        // value stayed a REAL and the column check rejected it. Format the f32
-        // via its OWN shortest round-trip decimal (not through f64) so
-        // `0.1::real::numeric` matches PG's float4 text.
-        (Value::Real(x), DataType::Numeric { precision, scale }) => {
-            if precision == 0 && scale == 0 && x.is_finite() {
-                // six significant digits, PG's `FLT_DIG`: `real::numeric`
-                // is `12345.7` for `12345.678`, not Rust's shortest round trip
-                let six = alloc::format!("{:.5e}", x);
-                let six: f64 = six.parse().unwrap_or_else(|_| f64::from(x));
-                if let Some((mantissa, src_scale)) = parse_numeric_text(&alloc::format!("{six}")) {
-                    Some(Value::Numeric {
-                        scaled: mantissa,
-                        scale: src_scale,
-                        kind: spg_storage::NumericKind::Finite,
-                    })
-                } else {
-                    Some(numeric_from_float(
-                        f64::from(x),
-                        precision,
-                        scale,
-                        col_name,
-                    )?)
-                }
-            } else {
-                Some(numeric_from_float(
-                    f64::from(x),
-                    precision,
-                    scale,
-                    col_name,
-                )?)
-            }
+        (Value::Real(x), DataType::Numeric { .. }) => {
+            let digits = crate::numeric::float_digits(f64::from(x), f32::DIGITS);
+            return coerce_value(Value::text(digits), expected, col_name, position);
         }
         // v7.17.0 Phase 3.P0-67 — Text → NUMERIC. Parse a
         // canonical decimal text (`"-1234.56"` / `"42"` /
@@ -4671,10 +4615,7 @@ pub(crate) fn coerce_value(
                 let mult = 10_i128.pow(u32::from(2 - scale));
                 scaled.saturating_mul(mult)
             } else {
-                let div = 10_i128.pow(u32::from(scale - 2));
-                let half = div / 2;
-                let bias = if scaled >= 0 { half } else { -half };
-                (scaled + bias) / div
+                crate::numeric::shifted_down(scaled, scale - 2)
             };
             Some(Value::Money(i64::try_from(cents).unwrap_or(i64::MAX)))
         }

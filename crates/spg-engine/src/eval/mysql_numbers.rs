@@ -1,6 +1,9 @@
 //! How MySQL reads a string as a number: its leading number, and whether
 //! anything but spaces followed it (which MySQL reports as truncation).
 
+use alloc::string::String;
+
+use spg_sql::ast::CastTarget;
 use spg_storage::Value;
 
 use super::{EvalError, apply_unary};
@@ -135,24 +138,16 @@ pub(crate) fn mysql_cast_integer_text(s: &str, unsigned: bool) -> Result<i128, E
 #[inline(never)]
 pub(crate) fn mysql_number_cast(
     s: &str,
-    target: &spg_sql::ast::CastTarget,
+    target: &CastTarget,
 ) -> Result<Option<Value<'static>>, EvalError> {
-    use spg_sql::ast::CastTarget;
     if matches!(target, CastTarget::Named(n) if n == crate::mysql_number_reads::QUIET_DOUBLE) {
         return Ok(Some(Value::Float(mysql_leading_number(s))));
     }
     let decimal = match target {
         CastTarget::Float => false,
-        CastTarget::Named(n) => match n
-            .split('(')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        t if is_decimal(t) => true,
+        CastTarget::Named(n) => match type_word(n).as_str() {
             "real" | "float8" | "float4" => false,
-            "decimal" | "numeric" | "dec" | "fixed" => true,
             _ => return Ok(None),
         },
         _ => return Ok(None),
@@ -160,6 +155,16 @@ pub(crate) fn mysql_number_cast(
     let v = mysql_cast_text(s, decimal);
     crate::mysql_truncation::check()?;
     Ok(Some(v))
+}
+
+fn type_word(written: &str) -> String {
+    let word = written.split('(').next().unwrap_or("");
+    word.trim().to_ascii_lowercase()
+}
+
+pub(crate) fn is_decimal(target: &CastTarget) -> bool {
+    matches!(target, CastTarget::Named(n)
+        if matches!(type_word(n).as_str(), "decimal" | "numeric" | "dec" | "fixed"))
 }
 
 /// The leading number of a string as written, `""` when it has none, and

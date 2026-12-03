@@ -11023,6 +11023,8 @@ fn apply_builtin_arms(
                     };
                     if let Some((scaled, scale)) = numeric_input {
                         let cur = i32::from(scale);
+                        // every i128 is 0 at a place this far left
+                        let n = n.max(-39);
                         if (0..=38).contains(&n) {
                             #[allow(clippy::cast_sign_loss)]
                             let out = if n >= cur {
@@ -11050,7 +11052,7 @@ fn apply_builtin_arms(
                             let widened = spg_storage::bignum::BigNumeric::from_i128(scaled, scale)
                                 .round_to(n as u16);
                             return Ok(crate::eval::binop::bignum_to_value(widened));
-                        } else if n < 0 && -n <= 38 && cur - n <= 38 {
+                        } else if n < 0 {
                             // v7.39 (read01 round 99) — a NEGATIVE target scale
                             // stays NUMERIC in PG (`trunc(1234.5678, -2)` → numeric
                             // `1200`); SPG used to fall through to f64 and hand back
@@ -11058,8 +11060,7 @@ fn apply_builtin_arms(
                             // to the 10^|n| place (i128 division truncates), then
                             // rescale to scale 0.
                             #[allow(clippy::cast_sign_loss)]
-                            let drop = (cur - n) as u8;
-                            let q = scaled / pow10_i128(u16::from(drop));
+                            let q = crate::numeric::numeric_truncate_to_integer(scaled, (cur - n) as u16);
                             #[allow(clippy::cast_sign_loss)]
                             if let Some(mag) = q.checked_mul(pow10_i128((-n) as u16)) {
                                 return Ok(Value::Numeric {
@@ -11113,19 +11114,9 @@ fn apply_builtin_arms(
                     // is correct and no longer clashes with `round(2.5)=3`.
                     Value::Float(x) => Ok(Value::Float(super::math::f64_round_half_even(*x))),
                     Value::Numeric { scaled, scale, .. } => {
-                        let factor = pow10_i128(*scale);
-                        // Half-away-from-zero on the magnitude, then
-                        // restore the sign — div_euclid alone rounds
-                        // toward -inf and mishandles negatives
-                        // (round(-2.5) must be -3, not -2).
-                        let neg = *scaled < 0;
-                        let abs = scaled.unsigned_abs() as i128;
-                        let q = abs / factor;
-                        let r = abs % factor;
-                        let mag = if 2 * r >= factor { q + 1 } else { q };
                         // PG `round(numeric)` (1-arg) yields scale 0.
                         Ok(Value::Numeric {
-                            scaled: if neg { -mag } else { mag },
+                            scaled: crate::numeric::shifted_down(*scaled, *scale),
                             scale: 0,
                          kind: spg_storage::NumericKind::Finite })
                     }
@@ -11176,6 +11167,8 @@ fn apply_builtin_arms(
                     };
                     if let Some((scaled, scale)) = numeric_input {
                         let cur = i32::from(scale);
+                        // every i128 is 0 at a place this far left
+                        let n = n.max(-39);
                         if (0..=38).contains(&n) {
                             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                             let out = if n >= cur {
@@ -11183,14 +11176,8 @@ fn apply_builtin_arms(
                                     Value::Numeric { scaled: m, scale: n as u16 , kind: spg_storage::NumericKind::Finite }
                                 })
                             } else {
-                                let factor = pow10_i128((cur - n) as u16);
-                                let neg = scaled < 0;
-                                let abs = scaled.unsigned_abs() as i128;
-                                let q = abs / factor;
-                                let r = abs % factor;
-                                let mag = if 2 * r >= factor { q + 1 } else { q };
                                 Some(Value::Numeric {
-                                    scaled: if neg { -mag } else { mag },
+                                    scaled: crate::numeric::shifted_down(scaled, (cur - n) as u16),
                                     scale: n as u16,
                                  kind: spg_storage::NumericKind::Finite })
                             };
@@ -11205,7 +11192,7 @@ fn apply_builtin_arms(
                             let widened = spg_storage::bignum::BigNumeric::from_i128(scaled, scale)
                                 .round_to(n as u16);
                             return Ok(crate::eval::binop::bignum_to_value(widened));
-                        } else if n < 0 && -n <= 38 && cur - n <= 38 {
+                        } else if n < 0 {
                             // v7.39 (read01 round 98) — a NEGATIVE target scale
                             // (round to tens / hundreds / …) stays NUMERIC in PG
                             // (`round(1234.5678, -2)` → numeric `1200`); SPG used
@@ -11213,17 +11200,11 @@ fn apply_builtin_arms(
                             // `double precision`. Round the mantissa to the
                             // 10^|n| place exactly, then rescale to scale 0.
                             #[allow(clippy::cast_sign_loss)]
-                            let drop = (cur - n) as u8;
-                            let factor = pow10_i128(u16::from(drop));
-                            let neg = scaled < 0;
-                            let abs = scaled.unsigned_abs() as i128;
-                            let q = abs / factor;
-                            let r = abs % factor;
-                            let units = if 2 * r >= factor { q + 1 } else { q };
+                            let units = crate::numeric::shifted_down(scaled, (cur - n) as u16);
                             #[allow(clippy::cast_sign_loss)]
                             if let Some(mag) = units.checked_mul(pow10_i128((-n) as u16)) {
                                 return Ok(Value::Numeric {
-                                    scaled: if neg { -mag } else { mag },
+                                    scaled: mag,
                                     scale: 0,
                                     kind: spg_storage::NumericKind::Finite,
                                 });

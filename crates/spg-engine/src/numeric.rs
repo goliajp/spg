@@ -2,6 +2,8 @@
 //! (v7.32 engine modularisation): pure functions with no Engine state — integer/float/text in,
 //! `Result<Value, EngineError>` out.
 
+use alloc::string::String;
+
 use spg_storage::Value;
 
 use crate::EngineError;
@@ -12,14 +14,21 @@ use crate::EngineError;
 /// The rounding is done in ONE step against `10^(src_scale + k)`. Going via the integer first would
 /// round twice, and 1249.5 to hundreds would come out 1300 instead of 1200.
 fn apply_negative_scale(scaled: i128, src_scale: u16, k: u16) -> Option<i128> {
-    let denom = pow10_i128_checked(src_scale.checked_add(k)?)?;
-    let half = denom / 2;
-    let biased = if scaled >= 0 {
-        scaled.checked_add(half)?
-    } else {
-        scaled.checked_sub(half)?
+    match shifted_down(scaled, src_scale.saturating_add(k)) {
+        0 => Some(0),
+        units => units.checked_mul(pow10_i128_checked(k)?),
+    }
+}
+
+/// `scaled / 10^places`, rounded half away from zero.
+pub(crate) const fn shifted_down(scaled: i128, places: u16) -> i128 {
+    // past 10^38, every i128 is below a half
+    let Some(unit) = pow10_i128_checked(places) else {
+        return 0;
     };
-    (biased / denom).checked_mul(pow10_i128_checked(k)?)
+    let rest = (scaled % unit).unsigned_abs();
+    let up = rest >= unit.unsigned_abs() - rest;
+    scaled / unit + if up { scaled.signum() } else { 0 }
 }
 
 /// The unsigned part of a declared scale, and whether it was negative.
@@ -55,7 +64,7 @@ pub(crate) fn numeric_from_integer(
         });
     }
     let scale = k;
-    let Some(scaled) = n.checked_mul(pow10_i128(scale)) else {
+    let Some(scaled) = pow10_i128_checked(scale).and_then(|f| n.checked_mul(f)) else {
         return widened(n, 0, scale, precision, col_name);
     };
     #[allow(clippy::cast_possible_wrap)]
@@ -68,75 +77,17 @@ pub(crate) fn numeric_from_integer(
     })
 }
 
-/// Float → NUMERIC. Uses round-half-away-from-zero on `x * 10^scale`,
-/// then verifies the result fits the column's precision.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-pub(crate) fn numeric_from_float(
-    x: f64,
-    precision: u16,
-    scale: i16,
-    col_name: &str,
-) -> Result<Value<'static>, EngineError> {
-    let (neg_scale, k) = split_declared_scale(scale);
-    if neg_scale {
-        if !x.is_finite() {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "cannot store non-finite float in NUMERIC column `{col_name}`"
-            )));
-        }
-        let mut f = 1.0_f64;
-        for _ in 0..k {
-            f *= 10.0;
-        }
-        let q = (x / f).round();
-        #[allow(clippy::cast_possible_truncation)]
-        let rounded = (q as i128).checked_mul(pow10_i128(k)).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!(
-                "value overflows NUMERIC column `{col_name}`"
-            ))
-        })?;
-        check_precision(rounded, precision, scale, col_name)?;
-        return Ok(Value::Numeric {
-            scaled: rounded,
-            scale: 0,
-            kind: spg_storage::NumericKind::Finite,
-        });
-    }
-    let scale = k;
+/// A float as the decimal a numeric is made from: PostgreSQL writes it with
+/// the digits its type always keeps, 15 for `float8` and 6 for `float4`.
+pub(crate) fn float_digits(x: f64, digits: u32) -> String {
     if !x.is_finite() {
-        return Err(EngineError::Unsupported(alloc::format!(
-            "cannot store non-finite float in NUMERIC column `{col_name}`"
-        )));
+        return crate::eval::value_to_text(&Value::Float(x));
     }
-    let mut factor = 1.0_f64;
-    for _ in 0..scale {
-        factor *= 10.0;
+    let shown = alloc::format!("{x:.*e}", digits as usize - 1);
+    match shown.split_once('e') {
+        Some((m, e)) => alloc::format!("{}e{e}", m.trim_end_matches('0').trim_end_matches('.')),
+        None => shown,
     }
-    // Round half-away-from-zero by biasing then casting (`as i128` truncates toward zero, so the
-    // bias + truncation gives the desired rounding). `f64::floor` / `ceil` live in std; we don't
-    // need them — the cast handles the truncation step.
-    let shifted = x * factor;
-    let biased = if shifted >= 0.0 {
-        shifted + 0.5
-    } else {
-        shifted - 0.5
-    };
-    // Range-check before casting back to i128 — the cast itself is
-    // saturating in Rust, which would silently truncate huge inputs.
-    if !(-1e38..=1e38).contains(&biased) {
-        return Err(EngineError::Unsupported(alloc::format!(
-            "value {x} overflows NUMERIC range for column `{col_name}`"
-        )));
-    }
-    let scaled = biased as i128;
-    #[allow(clippy::cast_possible_wrap)]
-    let signed_scale = scale as i16;
-    check_precision(scaled, precision, signed_scale, col_name)?;
-    Ok(Value::Numeric {
-        scaled,
-        scale,
-        kind: spg_storage::NumericKind::Finite,
-    })
 }
 
 /// v7.17.0 Phase 3.P0-67 — parse PG-canonical decimal text into `(mantissa: i128, source_scale:
@@ -398,23 +349,14 @@ pub(crate) fn numeric_rescale(
     // v7.39 (round 272) — a declared scale of 999 is legal in PG, and no i128 mantissa can carry
     // it. Rather than report an overflow for a typmod PG accepts, hand the whole rescale to the
     // arbitrary-precision form, which the storage layer already carries.
-    if dst_scale >= src_scale && pow10_i128_checked(dst_scale - src_scale).is_none() {
-        return widened(scaled, src_scale, dst_scale, precision, col_name);
-    }
     let new_scaled = if dst_scale >= src_scale {
-        let bump = pow10_i128(dst_scale - src_scale);
-        match scaled.checked_mul(bump) {
+        let bump = pow10_i128_checked(dst_scale - src_scale);
+        match bump.and_then(|f| scaled.checked_mul(f)) {
             Some(v) => v,
             None => return widened(scaled, src_scale, dst_scale, precision, col_name),
         }
     } else {
-        let drop = pow10_i128(src_scale - dst_scale);
-        let half = drop / 2;
-        if scaled >= 0 {
-            (scaled + half) / drop
-        } else {
-            (scaled - half) / drop
-        }
+        shifted_down(scaled, src_scale - dst_scale)
     };
     #[allow(clippy::cast_possible_wrap)]
     let signed_dst = dst_scale as i16;
@@ -432,8 +374,10 @@ pub(crate) const fn numeric_truncate_to_integer(scaled: i128, scale: u16) -> i12
     if scale == 0 {
         return scaled;
     }
-    let factor = pow10_i128_const(scale);
-    scaled / factor
+    match pow10_i128_checked(scale) {
+        Some(unit) => scaled / unit,
+        None => 0,
+    }
 }
 
 /// Round a scaled NUMERIC to the nearest integer, half away from zero — the
@@ -441,16 +385,7 @@ pub(crate) const fn numeric_truncate_to_integer(scaled: i128, scale: u16) -> i12
 /// (`1.5 → 2`, `-1.5 → -2`, `1.4 → 1`). Used by the integer-column coercion
 /// arms so an INSERT rounds like the `::int` cast rather than truncating.
 pub(crate) const fn numeric_round_to_integer(scaled: i128, scale: u16) -> i128 {
-    if scale == 0 {
-        return scaled;
-    }
-    let factor = pow10_i128_const(scale);
-    let neg = scaled < 0;
-    let abs = scaled.unsigned_abs() as i128;
-    let q = abs / factor;
-    let r = abs % factor;
-    let mag = if 2 * r >= factor { q + 1 } else { q };
-    if neg { -mag } else { mag }
+    shifted_down(scaled, scale)
 }
 
 /// Verify a scaled NUMERIC value fits the column's declared precision.

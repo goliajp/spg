@@ -2703,14 +2703,7 @@ fn rescale(scaled: i128, src: u16, dst: u16) -> Option<i128> {
     if dst > src {
         scaled.checked_mul(pow10_i128_checked(dst - src)?)
     } else {
-        let drop = pow10_i128_checked(src - dst)?;
-        let half = drop / 2;
-        let r = if scaled >= 0 {
-            scaled + half
-        } else {
-            scaled - half
-        };
-        Some(r / drop)
+        Some(crate::numeric::shifted_down(scaled, src - dst))
     }
 }
 

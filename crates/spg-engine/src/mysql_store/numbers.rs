@@ -90,7 +90,8 @@ pub(super) fn number(
             let n = x.round_ties_even();
             return within(col, bounds, (n as i128, false), n.abs() < 1e30, w);
         }
-        Value::Real(x) if col.ty == DataType::Float => {
+        // a FLOAT is read as the DOUBLE it equals
+        Value::Real(x) if matches!(col.ty, DataType::Float | DataType::Numeric { .. }) => {
             return number(Value::Float(f64::from(*x)), col, w);
         }
         Value::Float(_) | Value::Real(_) | Value::Numeric { .. } if bounds.is_none() => {
