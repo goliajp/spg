@@ -1337,6 +1337,7 @@ mod e2e_view_star_expansion_900;
 mod e2e_view_subqueries_920;
 mod e2e_view_updatable_round267;
 mod e2e_view_usage_shadowed_920;
+mod e2e_view_writes_commit_920;
 mod e2e_viewdef_layout_round336;
 mod e2e_visibility_and_property_probes;
 mod e2e_wal_utility_probes;

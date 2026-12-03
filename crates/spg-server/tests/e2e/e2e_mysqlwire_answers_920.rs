@@ -91,5 +91,6 @@ recorded! {
     table_clauses
     table_text
     truths
+    tx_writes
     years
 }

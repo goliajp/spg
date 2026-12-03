@@ -217,22 +217,22 @@ impl crate::Engine {
             .is_some_and(|s| s.in_place)
     }
 
-    /// An in-place transaction about to write more than stamped rows (DDL,
-    /// a cascade, MERGE …) goes on in a copy of the database holding what it
-    /// stamped so far, never rebased: the committed tables hold those rows.
+    /// A transaction writing more than stamped rows (DDL, a cascade, MERGE …)
+    /// is never rebased; an in-place one goes on in a copy of the database.
     pub(crate) fn leave_in_place(&mut self) {
         let Some(tx) = self.own_open_tx() else {
             return;
         };
-        let copy = {
+        let copy = self.own_tx_in_place().then(|| {
             let mut c = self.world.catalog.clone();
             c.clear_dirty_tables();
             c
-        };
+        });
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
-            st.in_place = false;
             st.rebase_poisoned = true;
-            st.catalog = copy;
+            if let Some(copy) = copy {
+                (st.in_place, st.catalog) = (false, copy);
+            }
         }
     }
 

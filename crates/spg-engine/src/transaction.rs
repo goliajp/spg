@@ -403,7 +403,7 @@ impl Engine {
                 spg_storage::row_header::RowId,
             )>,
         > = alloc::collections::BTreeMap::new();
-        for tname in &state.touched_tables {
+        for tname in &state.written_tables() {
             if let Some(old_t) = state.catalog.get(tname) {
                 let ws = old_t.extract_tx_writeset(v);
                 if !ws.is_empty() {
@@ -511,7 +511,7 @@ impl Engine {
                 ));
             }
         }
-        commits.stamp(&st.touched_tables);
+        commits.stamp(&st.written_tables());
         None
     }
 
@@ -706,30 +706,25 @@ impl Engine {
             let _ = self.exec_rollback();
             return Err(EngineError::SerializationFailure(msg));
         }
-        // v7.37.17 (Phase E3) — RR/SER commit-merge + write-write
-        // conflict detection. A frozen-view tx COMMIT used to install
-        // its shadow over the committed catalog wholesale, silently
-        // overwriting everything committed since BEGIN (lost update).
-        // Under the in-place gate the tx's writes are identified by its
-        // writer version, so instead: extract the write-set, check it
-        // against the LATEST base (a tombstone target already gone /
-        // re-tombstoned, or an inserted unique key already taken, means
-        // a concurrent writer won — PG's first-committer-wins), and on
-        // success replay onto a fresh base clone which then installs.
-        // A conflict rolls the tx back and raises
-        // SerializationFailure (SQLSTATE 40001), matching PG's retry
-        // contract. RC txs were already rebased before this call;
-        // poisoned / legacy txs keep the wholesale install (recorded).
+        // v7.37.17 (Phase E3) — RR/SER commit-merge + write-write conflict
+        // detection: installing the shadow wholesale overwrote everything
+        // committed since BEGIN. The tx's writes are those stamped with its
+        // writer version: extract the write-set, check it against the
+        // LATEST base (a tombstone target already gone / re-tombstoned, or
+        // an inserted unique key already taken, means a concurrent writer
+        // won — PG's first-committer-wins), and replay it onto a fresh base
+        // clone which then installs; a conflict rolls back with 40001. RC
+        // txs were already rebased; poisoned / legacy ones install wholesale.
         if self.mvcc_inplace
             && let Some(st) = self.tx_catalogs.get(&tx_id)
             && st.cached_snapshot.is_some()
             && !st.rebase_poisoned
             && !st.in_place
-            && !st.touched_tables.is_empty()
+            && !st.written_tables().is_empty()
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
             let mut wsets: Vec<(String, spg_storage::TxWriteSet)> = Vec::new();
-            for tname in &st.touched_tables {
+            for tname in &st.written_tables() {
                 if let Some(old_t) = st.catalog.get(tname) {
                     let ws = old_t.extract_tx_writeset(v);
                     if !ws.is_empty() {
@@ -940,7 +935,7 @@ impl Engine {
             && let Some(st) = self.tx_catalogs.get(&tx_id)
             && !st.in_place
             && !st.rebase_poisoned
-            && !st.touched_tables.is_empty()
+            && !st.written_tables().is_empty()
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
             let mut fk_conflict: Option<String> = None;
@@ -950,7 +945,7 @@ impl Engine {
                 .collect();
             // rows written past a key that did not fire are not checked here;
             // the table's other rows in this transaction go unrechecked too
-            'fk: for tname in &st.touched_tables {
+            'fk: for tname in &st.written_tables() {
                 let Some(t) = cat.get(tname) else {
                     continue;
                 };
@@ -1095,7 +1090,10 @@ impl Engine {
         if !state.statistics.is_empty() {
             state.statistics.apply_to(&mut self.world.statistics);
         }
-        let live_counters = self.world.catalog.sequence_counters();
+        let (live_counters, written) = (
+            self.world.catalog.sequence_counters(),
+            state.written_tables(),
+        );
         if state.shadow_dirty {
             // v7.39 (round 496) — a frozen-view tx that could NOT use the
             // row-level merge installs only the tables it changed, not the whole catalog.
@@ -1183,7 +1181,7 @@ impl Engine {
         // stamped again as it ends (first as it passed its check): a
         // SERIALIZABLE tx begun while this one was being logged read
         // without its rows
-        self.shared.commits.lock().stamp(&state.touched_tables);
+        self.shared.commits.lock().stamp(&written);
         // v7.39 (pg_stat knife A) — one committed transaction.
         self.shared
             .xact_commit

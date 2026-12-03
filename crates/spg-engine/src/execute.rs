@@ -1689,8 +1689,8 @@ impl Engine {
         self.check_target_schemas(&stmt)?;
         let strongly_locked = self.take_statement_locks(&stmt)?;
         // 9.2.0 (N4) — what an in-place transaction cannot do in place, it
-        // does on a copy from here on.
-        if self.own_tx_in_place()
+        // does on a copy from here on; one on a copy is merged by table.
+        if self.own_open_tx().is_some()
             && !self.stays_in_place_with(facts.get_or_insert_with(|| self.section_facts(&mut stmt)))
         {
             self.leave_in_place();

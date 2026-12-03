@@ -1,0 +1,60 @@
+> set autocommit = 0
+> create table pa (id int primary key)
+> create table ch (id int, pid int, foreign key (pid) references pa (id) on delete cascade on update cascade)
+> create table gc (id int, cid int, key (cid))
+> create table ta (a int, b int, c int)
+> create view va as select a, b from ta
+> create view vw as select a, b from ta where a > 0 with check option
+> insert into pa values (1), (2), (3), (4)
+> insert into ch values (10, 1), (20, 2), (30, 3), (40, 4)
+> commit
+> insert into va values (1, 2)
+> delete from pa where id = 1
+> update pa set id = 5 where id = 2
+> commit
+> select * from ta order by a
+1 | 2 | NULL
+> select * from ch order by id
+20 | 5
+30 | 3
+40 | 4
+> start transaction
+> insert into va values (3, 4)
+> update va set b = 9 where a = 3
+> insert into vw values (5, 6)
+> delete from va where a = 1
+> delete from pa where id = 3
+> commit
+> select * from ta order by a
+3 | 9 | NULL
+5 | 6 | NULL
+> select * from ch order by id
+20 | 5
+40 | 4
+> start transaction
+> insert into va values (7, 7)
+> delete from pa where id = 4
+> update pa set id = 6 where id = 5
+> rollback
+> select * from ta order by a
+3 | 9 | NULL
+5 | 6 | NULL
+> select * from ch order by id
+20 | 5
+40 | 4
+> start transaction
+> savepoint s
+> delete from pa where id = 4
+> insert into va values (8, 8)
+> rollback to savepoint s
+> update pa set id = 7 where id = 4
+> commit
+> select * from ta order by a
+3 | 9 | NULL
+5 | 6 | NULL
+> select * from ch order by id
+20 | 5
+40 | 7
+> select * from pa order by id
+5
+7

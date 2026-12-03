@@ -44,10 +44,8 @@ impl Engine {
             if let Some(at) = st.place_savepoints.iter().rposition(|(_, s)| *s == v) {
                 st.place_savepoints.remove(at);
             }
-            // the tables it wrote (a statement's own are on record only after it)
-            let written = st.catalog.dirty_tables().iter().chain(&st.touched_tables);
-            let written: alloc::collections::BTreeSet<_> = written.cloned().collect();
-            for name in &written {
+            // a statement's own tables are on record only after it
+            for name in &st.written_tables() {
                 if let Some(t) = st.catalog.get_mut(name) {
                     t.restamp(v, own);
                 }
@@ -72,4 +70,14 @@ impl Engine {
 /// second change to one row in a statement unpredictable.
 pub(crate) fn changed_here(table: &spg_storage::Table, pos: usize, own: Option<u64>) -> bool {
     own.is_some_and(|v| table.headers().get(pos).is_some_and(|h| h.xmax == v))
+}
+
+impl crate::TxState {
+    /// The tables a transaction wrote: those its statements named, and those
+    /// its copy of the database changed besides (a view's base, a cascade's
+    /// child, a trigger's target), which COMMIT must carry too.
+    pub(crate) fn written_tables(&self) -> alloc::collections::BTreeSet<alloc::string::String> {
+        let dirty = self.catalog.dirty_tables().iter();
+        dirty.chain(&self.touched_tables).cloned().collect()
+    }
 }

@@ -4407,7 +4407,7 @@ impl Engine {
         } else {
             &st.catalog
         };
-        let tables: alloc::vec::Vec<String> = st.touched_tables.iter().cloned().collect();
+        let tables: alloc::vec::Vec<String> = st.written_tables().into_iter().collect();
         // The versions this transaction's rows carry: its own, and its
         // savepoints'.
         let own: alloc::vec::Vec<u64> = self
