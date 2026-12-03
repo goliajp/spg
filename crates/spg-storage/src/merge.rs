@@ -16,7 +16,7 @@ use crate::{Catalog, CowMeta};
 
 impl<T> CowMeta<T> {
     /// The same shared value, known without comparing it.
-    fn same_arc(&self, other: &Self) -> bool {
+    pub(crate) fn same_arc(&self, other: &Self) -> bool {
         matches!((self, other), (CowMeta::Shared(a), CowMeta::Shared(b)) if alloc::sync::Arc::ptr_eq(a, b))
     }
 }

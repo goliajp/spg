@@ -125,7 +125,7 @@ impl Engine {
     }
 
     pub(crate) fn roll_block_back(&mut self, (catalog, open): BlockSaved) {
-        *self.active_catalog_mut() = catalog;
+        self.put_catalog_back(catalog);
         self.sess_mut().cursors.retain(|n, _| open.contains(n));
     }
 

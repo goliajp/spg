@@ -7,6 +7,17 @@ use alloc::string::{String, ToString};
 use crate::{Catalog, NonTableKind, OidClass, SequenceDef, StorageError};
 
 impl Catalog {
+    /// Does column `column` of the table keyed `table` own a sequence?
+    #[must_use]
+    pub fn owns_sequence(&self, table: &str, column: &str) -> bool {
+        let owner = |s: &SequenceDef| {
+            s.owned_by
+                .as_ref()
+                .is_some_and(|(t, c)| t == table && c == column)
+        };
+        self.sequences.values().any(owner)
+    }
+
     /// v7.17.0 — register a new SEQUENCE. Errors if `name`
     /// collides with an existing sequence and `if_not_exists`
     /// is false.
@@ -41,7 +52,11 @@ impl Catalog {
                 "relation \"{old}\" does not exist"
             )));
         }
-        if self.sequences.contains_key(new) {
+        if self.sequences.contains_key(new)
+            || self.by_name.contains_key(new)
+            || self.views.contains_key(new)
+            || self.composite_types().contains_key(new)
+        {
             return Err(StorageError::Corrupt(format!(
                 "relation \"{}\" already exists",
                 crate::shown_relname(new)
@@ -90,6 +105,60 @@ impl Catalog {
         }
     }
 
+    /// Write down that the identity column `column` of `table_key` counts in
+    /// the sequence keyed `seq`, which its name no longer implies: the
+    /// column's number becomes that sequence's.
+    pub fn keep_identity_sequence(&mut self, table_key: &str, column: &str, seq: &str) {
+        if let Some(key) = self.serial_key(table_key, column)
+            && let Some(oid) = self.oid_of(OidClass::Sequence, seq)
+        {
+            let oids = self.oids.make_mut();
+            oids.insert((OidClass::SerialSequence, key), oid);
+        }
+    }
+
+    /// The sequence [`Self::keep_identity_sequence`] wrote down.
+    #[must_use]
+    pub fn renamed_identity_sequence(&self, table_key: &str, column: &str) -> Option<&str> {
+        let key = self.serial_key(table_key, column)?;
+        let oid = self.oid_of(OidClass::SerialSequence, &key)?;
+        self.object_for_oid(OidClass::Sequence, oid)
+    }
+
+    /// Take each sequence, by key, forward to a value handed out already.
+    pub fn raise_sequences(&mut self, drawn: &[(String, i64)]) {
+        for (key, last) in drawn {
+            let behind = |s: &SequenceDef| {
+                let further = if s.increment > 0 {
+                    *last > s.last_value
+                } else {
+                    *last < s.last_value
+                };
+                !s.is_called || further
+            };
+            if self.sequences.get(key).is_some_and(behind)
+                && let Some(s) = self.sequences.make_mut().get_mut(key)
+            {
+                s.last_value = *last;
+                s.is_called = true;
+            }
+        }
+    }
+
+    /// Whether no sequence was made, renamed, dropped or moved between this
+    /// catalog and `other`.
+    #[must_use]
+    pub fn same_sequences(&self, other: &Self) -> bool {
+        self.sequences.same_arc(&other.sequences) && self.same_oids(other)
+    }
+
+    /// Whether this catalog and `other` share their OID registry: neither
+    /// made, renamed or dropped anything the other did not.
+    #[must_use]
+    pub fn same_oids(&self, other: &Self) -> bool {
+        self.oids.same_arc(&other.oids)
+    }
+
     /// A serial column stopped being one, or went away.
     pub fn forget_serial(&mut self, table_key: &str, column: &str) {
         if let Some(key) = self.serial_key(table_key, column) {
@@ -97,8 +166,19 @@ impl Catalog {
         }
     }
 
-    /// A serial column was renamed; its sequence keeps its OID.
+    /// A column was renamed; the sequences it owns, and the OID a serial's
+    /// has before it is made, stay its own.
     pub fn move_serial(&mut self, table_key: &str, old: &str, new: &str) {
+        let owned: alloc::vec::Vec<String> = (self.sequences.iter())
+            .filter(|(_, s)| (s.owned_by.as_ref()).is_some_and(|(t, c)| t == table_key && c == old))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in owned {
+            self.mark_nontable_dirty(NonTableKind::Sequence, &key);
+            if let Some(s) = self.sequences.make_mut().get_mut(&key) {
+                s.owned_by = Some((table_key.to_string(), new.to_string()));
+            }
+        }
         if let (Some(from), Some(to)) = (
             self.serial_key(table_key, old),
             self.serial_key(table_key, new),

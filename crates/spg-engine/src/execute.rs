@@ -1742,7 +1742,7 @@ impl Engine {
             let discarded = core::mem::replace(&mut self.world.catalog, before);
             // PostgreSQL hands no sequence value out twice, whatever
             // became of the statement that drew it.
-            self.world.catalog.carry_counters_from(&discarded);
+            self.carry_counters(&discarded, None);
             if let Some(v) = self.stmt_writer_version {
                 self.abort_writer_version(v);
             }

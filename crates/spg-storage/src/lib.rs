@@ -6026,16 +6026,9 @@ impl Catalog {
     /// A MySQL AUTO_INCREMENT column keeps no counter of its own — its next
     /// value is the highest key plus one — so what carries forward is the RESTART
     /// floor, which is what `ALTER … RESTART WITH` sets and what
-    /// `next_auto_value` already reads.
-    pub fn carry_counters_from(&mut self, discarded: &Self) {
-        for (name, gone) in discarded.sequences_all() {
-            if let Some(kept) = self.sequence_mut(name)
-                && (gone.is_called && (!kept.is_called || gone.last_value > kept.last_value))
-            {
-                kept.last_value = gone.last_value;
-                kept.is_called = true;
-            }
-        }
+    /// `next_auto_value` already reads. `drawn`: [`Self::raise_sequences`].
+    pub fn carry_counters_from(&mut self, discarded: &Self, drawn: &[(String, i64)]) {
+        self.raise_sequences(drawn);
         for name in discarded.table_names() {
             let floors: Vec<(String, i64)> = {
                 let Some(gone) = discarded.get(&name) else {
@@ -6046,7 +6039,8 @@ impl Catalog {
                     .iter()
                     .enumerate()
                     // one with a sequence counts there, whatever keys the table holds
-                    .filter(|(_, c)| c.auto_increment && !self.owns_sequence(&name, &c.name))
+                    .filter(|(_, c)| c.auto_increment && c.default_text.is_none())
+                    .filter(|(_, c)| !self.owns_sequence(&name, &c.name))
                     .filter_map(|(pos, c)| gone.next_auto_value(pos).map(|n| (c.name.clone(), n)))
                     .collect()
             };
@@ -6123,15 +6117,6 @@ impl Catalog {
     #[must_use]
     pub fn has_sequence(&self, name: &str) -> bool {
         self.sequence(name).is_some()
-    }
-
-    fn owns_sequence(&self, table: &str, column: &str) -> bool {
-        let owner = |s: &SequenceDef| {
-            s.owned_by
-                .as_ref()
-                .is_some_and(|(t, c)| t == table && c == column)
-        };
-        self.sequences.values().any(owner)
     }
 
     /// The storage key a sequence of this logical name resolves to — the

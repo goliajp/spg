@@ -22,7 +22,7 @@ impl Engine {
             .map(|(i, c)| {
                 (
                     i,
-                    crate::auto_counter::column_counter_sequence(cat, table, c),
+                    crate::auto_counter::column_counter_sequence(cat, &t.schema().name, c),
                 )
             })
             .collect();
@@ -42,7 +42,8 @@ impl Engine {
     pub(crate) fn mysql_next_auto(&self, table: &str) -> Option<i64> {
         let t = self.active_catalog().get(table)?;
         let (i, col) = (t.schema().columns.iter().enumerate()).find(|(_, c)| c.auto_increment)?;
-        let seq = crate::auto_counter::column_counter_sequence(self.active_catalog(), table, col);
+        let key = &t.schema().name;
+        let seq = crate::auto_counter::column_counter_sequence(self.active_catalog(), key, col);
         self.mysql_counter_next(table, i, &seq)
     }
 

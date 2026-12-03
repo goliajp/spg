@@ -122,17 +122,22 @@ impl crate::Engine {
     /// Hold the sequences the defaults `stmt` will evaluate name.
     pub(super) fn hold_default_sequences(&mut self, stmt: &Statement) -> Result<(), EngineError> {
         let cat = self.active_catalog();
-        let found: Vec<(Op, String, String)> = defaults_used(stmt, cat)
+        let found: Vec<_> = defaults_used(stmt, cat)
             .iter()
             .flat_map(calls)
             .map(|(op, text)| {
-                let key = crate::sequence::position::sequence_written_in(cat, &text);
-                (op, text, key)
+                let key = crate::sequence::names::sequence_written_in(cat, &text);
+                // an added column's default is evaluated as it is stored
+                let stored = crate::sequence::names::bound(cat, &text);
+                (op, text, stored, key)
             })
             .collect();
-        for (op, text, key) in found {
+        for (op, text, stored, key) in found {
             self.hold_sequence_for_draws(op, &key)?;
             alias(&text, &key);
+            if let Some(stored) = stored {
+                alias(&stored, &key);
+            }
         }
         Ok(())
     }

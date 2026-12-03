@@ -1,39 +1,39 @@
 //! The counter behind a column that numbers its rows — `serial`, an
 //! identity column, `DEFAULT nextval(…)` — during an INSERT.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 
-use spg_storage::ColumnSchema;
+use spg_storage::{ColumnSchema, StorageError};
 
 use crate::EngineError;
+use crate::sequence::names;
 
-/// 9.0.2 — the sequence a numbered column draws from.
-///
-/// A `DEFAULT nextval('s')` naming a sequence the schema CREATED draws
-/// from THAT sequence; only a column with no such sequence (a `serial`,
-/// or a default naming its own implicit one) counts in `<table>_<col>_seq`.
-/// Every such column counted in the implicit one, so the named sequence
-/// was never read and never moved. sentori, measured on every build from
-/// 7.40.11 to 9.0.1: `CREATE SEQUENCE s START 100` and a column
-/// `DEFAULT nextval('s')` gave ids 1, 2 where PostgreSQL 18.6 gives
-/// 100, 101 — and two tables sharing `s` collided on their first row.
+/// The sequence a numbered column of the table keyed `table` draws from:
+/// the one its default names, the one an identity column was given, else
+/// `<table>_<col>_seq`, a `serial`'s. A default naming a sequence that is
+/// gone, which a release before 9.2 left behind, counts in the last too.
 pub(crate) fn column_counter_sequence(
     cat: &spg_storage::Catalog,
     table: &str,
     col: &ColumnSchema,
 ) -> String {
-    let implicit = alloc::format!("{table}_{}_seq", col.name);
-    col.default_text
-        .as_deref()
-        .and_then(crate::system_catalog::nextval_target)
-        // a real sequence, or another table's implicit one (a parent's)
-        .filter(|named| {
-            cat.has_sequence(named)
-                || crate::sequence::implicit_sequences(cat)
-                    .iter()
-                    .any(|d| d.name == *named)
-        })
-        .unwrap_or(implicit)
+    if let Some(text) = &col.default_text {
+        if let Some((name, true)) = names::nextval_name(text) {
+            return names::sequence_written_in(cat, &name);
+        }
+        if let Some(key) = names::default_sequence(cat, text, table) {
+            return names::exact(cat, &key).into_owned();
+        }
+    }
+    let key = match col.identity {
+        Some(_) => crate::sequence::identity::identity_sequence_key(cat, table, col),
+        None => alloc::format!("{table}_{}_seq", col.name),
+    };
+    match names::exact(cat, &key) {
+        Cow::Owned(key) => key,
+        Cow::Borrowed(_) => key,
+    }
 }
 
 /// v7.39 (round 433) — the statement-local AUTO_INCREMENT cursor's starting
@@ -135,8 +135,68 @@ pub(crate) fn pg_next_auto(
             }
         }
         (None, Some(prev)) => prev + 1,
-        (None, None) => auto_cursor_seed(table, i, col, seq_floors)?,
+        (None, None) => {
+            // `nextval('s'::text)`, looked up at each use
+            if let Some((name, true)) = col.default_text.as_deref().and_then(names::nextval_name) {
+                let name = name.into_owned();
+                return Err(StorageError::TableNotFound { name }.into());
+            }
+            auto_cursor_seed(table, i, col, seq_floors)?
+        }
     };
     auto_cursors.insert(i, next);
     Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Engine, QueryResult};
+    use spg_storage::Value;
+
+    fn inserted(e: &mut Engine, table: &str) -> Value<'static> {
+        let sql = alloc::format!("INSERT INTO {table} (v) VALUES (1) RETURNING id");
+        match e.execute(&sql).unwrap() {
+            QueryResult::Rows { rows, .. } => rows[0].values[0].clone().into_owned(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A release before 9.2 stored the name as the statement wrote it.
+    #[test]
+    fn a_default_stored_without_a_schema_still_counts() {
+        let mut e = Engine::new();
+        for sql in [
+            "CREATE SCHEMA app",
+            "CREATE SEQUENCE s START 10",
+            "CREATE SEQUENCE app.s START 20",
+            "CREATE SEQUENCE app.own START 30",
+            "CREATE SEQUENCE \"Mix\" START 40",
+        ] {
+            e.execute(sql).unwrap();
+        }
+        for (i, (table, written, want)) in [
+            ("a", "s", [10, 11]),
+            ("app.b", "s", [12, 13]),
+            ("app.c", "own", [30, 31]),
+            ("d", "Mix", [40, 41]),
+            ("f", "gone", [1, 2]),
+            ("app.g", "gone", [1, 2]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            e.execute(&alloc::format!(
+                "CREATE TABLE {table} (id int DEFAULT nextval('s'), v int)"
+            ))
+            .unwrap();
+            let key = e.active_catalog().stored_relation_key(table);
+            let key = spg_sql::namespace::key_from_text(&key);
+            let t = e.active_catalog_mut().get_by_key_mut(&key).unwrap();
+            t.schema_mut().columns[0].default_text =
+                Some(alloc::format!("nextval('{written}'::regclass)"));
+            for id in want {
+                assert_eq!(inserted(&mut e, table), Value::Int(id), "{i} {table}");
+            }
+        }
+    }
 }

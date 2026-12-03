@@ -143,6 +143,16 @@ pub(crate) fn shown_for_path(
     (e != bound).then(|| alloc::string::ToString::to_string(&e))
 }
 
+/// A domain's default as `pg_get_expr` writes it under the session's search path.
+pub(crate) fn domain_default(
+    cat: &Catalog,
+    d: &spg_storage::DomainDef,
+) -> Option<alloc::string::String> {
+    let col = ColumnSchema::new("", d.base_type, true);
+    let text = default_for_path(cat, &col, d.default.as_deref()?);
+    Some(text.into_owned())
+}
+
 /// A default as `pg_get_expr` writes it under the session's search path:
 /// a cast to a type made here at its end names that type bare where the
 /// path finds that very type, else with its schema. Stored, the default

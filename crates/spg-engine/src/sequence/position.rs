@@ -25,7 +25,10 @@ impl Engine {
     /// connections have taken since.
     pub(crate) fn live_sequence(&self, key: &str) -> Option<spg_storage::SequenceDef> {
         let mut def = self.active_catalog().sequence(key)?.clone();
-        if let Some(w) = self.world.catalog.sequence(key) {
+        if !self.writes_committed()
+            && let Some(at) = self.shared_sequence_key(key)
+            && let Some(w) = self.world.catalog.sequence(&at)
+        {
             def.last_value = w.last_value;
             def.is_called = w.is_called;
         }
@@ -35,24 +38,32 @@ impl Engine {
     /// A counter column handed out `last` from sequence `key`. Only ever
     /// forward: another connection may have taken it further meanwhile.
     pub(crate) fn advance_sequence(&mut self, key: &str, last: i64) {
-        if let Some(seq) = self.world.catalog.sequence_mut(key) {
-            let ahead = if seq.increment > 0 {
+        let ahead = |seq: &spg_storage::SequenceDef| {
+            let further = if seq.increment > 0 {
                 last > seq.last_value
             } else {
                 last < seq.last_value
             };
-            if !seq.is_called || ahead {
-                seq.last_value = last;
-                seq.is_called = true;
-                self.counters_moved = true;
-            }
-        }
-        if let Some(seq) = self.active_catalog_mut().sequence_mut(key) {
+            !seq.is_called || further
+        };
+        let mut moved = false;
+        let committed = self.writes_committed();
+        if !committed
+            && let Some(at) = self.shared_sequence_key(key)
+            && let Some(seq) = self.world.catalog.sequence_mut(&at)
+            && ahead(seq)
+        {
             seq.last_value = last;
             seq.is_called = true;
-            let def = seq.clone();
-            crate::stmt_sequences::refresh(key, def);
+            moved = true;
         }
+        if let Some(seq) = self.active_catalog_mut().sequence_mut(key) {
+            moved |= committed && ahead(seq);
+            seq.last_value = last;
+            seq.is_called = true;
+            crate::stmt_sequences::refresh(key, seq);
+        }
+        self.counters_moved |= moved;
     }
 
     /// Whether a committed sequence moved forward since the last call: a
@@ -80,31 +91,35 @@ impl Engine {
     /// Put sequence `key` back to `value`, so its next value is `value`,
     /// as part of the running transaction.
     pub(crate) fn restart_sequence(&mut self, key: &str, value: i64) {
-        if let Some(w) = self.world.catalog.sequence(key) {
+        // none: the running transaction made it and alone has it
+        let shared = self.shared_sequence_key(key);
+        if let Some(at) = &shared
+            && let Some(w) = self.world.catalog.sequence(at)
+        {
             let before = (w.last_value, w.is_called);
             if let Some(st) = self.current_tx.and_then(|t| self.tx_catalogs.get_mut(&t)) {
                 let depth = st.savepoints.len() + st.place_savepoints.len();
                 st.sequence_undo
-                    .push((depth, key.into(), before.0, before.1));
+                    .push((depth, at.clone().into_owned(), before.0, before.1));
             }
         }
-        if let Some(seq) = self.world.catalog.sequence_mut(key) {
+        if let Some(seq) = shared.and_then(|at| self.world.catalog.sequence_mut(&at)) {
             seq.last_value = value;
             seq.is_called = false;
         }
         if let Some(seq) = self.active_catalog_mut().sequence_mut(key) {
             seq.last_value = value;
             seq.is_called = false;
-            let def = seq.clone();
-            crate::stmt_sequences::refresh(key, def);
+            crate::stmt_sequences::refresh(key, seq);
         }
     }
 
     /// `ALTER SEQUENCE … RESTART` put `name` back: that is the transaction's
     /// to keep or take back.
     pub(crate) fn keep_restart(&mut self, name: &str, restarted: bool) {
-        if restarted && let Some(def) = self.active_catalog().sequence(name).cloned() {
-            self.restart_sequence(&def.name, def.last_value);
+        if restarted && let Some(def) = self.active_catalog().sequence(name) {
+            let last = def.last_value;
+            self.restart_sequence(name, last);
         }
     }
 
@@ -170,11 +185,12 @@ impl Engine {
     }
 
     pub(crate) fn sequence_written(&self, text: &str) -> alloc::string::String {
-        sequence_written_in(self.active_catalog(), text)
+        super::names::sequence_written_in(self.active_catalog(), text)
     }
 
     pub(crate) fn ensure_implicit_sequence(&mut self, seq_name: &str) {
-        if self.active_catalog().has_sequence(seq_name) {
+        let cat = self.active_catalog();
+        if cat.sequences_all().contains_key(seq_name) || cat.has_sequence(seq_name) {
             return;
         }
         // an implicit sequence is named from its table's key, the database's included
@@ -218,27 +234,4 @@ impl Engine {
             alloc::string::String::from(name)
         }
     }
-}
-
-/// The key of the sequence `nextval('…')` names: a written schema is final
-/// (`public.q` is `public`'s even behind another schema's `q`), a bare name
-/// goes along the search path.
-pub(crate) fn sequence_written_in(cat: &spg_storage::Catalog, text: &str) -> alloc::string::String {
-    let key = spg_sql::namespace::key_from_text(text);
-    if text.contains('.') {
-        // in this database, a created one's keys carrying it
-        return cat.in_this_database(&key).into_owned();
-    }
-    let found = cat.sequence_key_on_path(&key);
-    if cat.has_sequence(&found) {
-        return found;
-    }
-    // a serial column's sequence is made at its first draw; until then the
-    // path finds it among the columns' sequences
-    let implicit = implicit_sequences(cat);
-    cat.effective_search_path()
-        .iter()
-        .map(|schema| spg_sql::namespace::qualified_key(schema, &key))
-        .find(|k| implicit.iter().any(|d| &d.name == k))
-        .unwrap_or(found)
 }

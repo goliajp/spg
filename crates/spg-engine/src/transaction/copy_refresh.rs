@@ -42,9 +42,17 @@ impl Engine {
         // the registries first, as COMMIT merges them: another's new objects
         // keep their numbers and this transaction's move after them, so no
         // two relations in its view share an OID
+        let made = self.sequences_made_in(tx);
+        let Some(st) = self.tx_catalogs.get_mut(&tx) else {
+            return Ok(());
+        };
         st.catalog
             .merge_registries_from(&self.world.catalog, &st.aligned);
         st.catalog.merge_nontable_objects_from(&self.world.catalog);
+        self.renumber_made_in(tx, made);
+        let Some(st) = self.tx_catalogs.get_mut(&tx) else {
+            return Ok(());
+        };
         for key in self.world.catalog.table_names() {
             if st.catalog.dirty_tables().contains(&key) || st.exclusive_tables.contains(&key) {
                 continue;

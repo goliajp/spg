@@ -56,8 +56,8 @@ impl Engine {
     fn missing_reg(&self, e: &Expr) -> Option<(String, String)> {
         let cat = self.active_catalog();
         let relation = |s: &String| {
-            let key = spg_sql::namespace::key_from_text(s);
-            crate::eval::regclass_oid_for(cat, &key, s.contains('.'))
+            let (key, qualified) = crate::sequence::names::key_in_text(s);
+            crate::eval::regclass_oid_for(cat, &key, qualified)
                 .is_none()
                 .then(|| (s.clone(), alloc::format!("relation \"{s}\" does not exist")))
         };

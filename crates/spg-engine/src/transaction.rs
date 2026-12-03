@@ -1069,11 +1069,11 @@ impl Engine {
         if !state.statistics.is_empty() {
             state.statistics.apply_to(&mut self.world.statistics);
         }
-        let (live_counters, written) = (
-            self.world.catalog.sequence_counters(),
-            state.written_tables(),
-        );
+        let written = state.written_tables();
         if state.shadow_dirty {
+            let (start, mine) = (&state.aligned, &state.catalog);
+            let counters =
+                crate::sequence::identity::counters_kept(&self.world.catalog, start, mine);
             // v7.39 (round 496) — a frozen-view tx that could NOT use the
             // row-level merge installs only the tables it changed, not the whole catalog.
             //
@@ -1132,7 +1132,7 @@ impl Engine {
                 let old = core::mem::replace(&mut self.world.catalog, state.catalog);
                 self.discard_catalog(old);
             }
-            self.world.catalog.restore_sequence_counters(&live_counters);
+            self.world.catalog.restore_sequence_counters(&counters);
         }
         // v7.37.15 Phase C — mark the writer version this tx
         // allocated as committed so subsequent reader snapshots
@@ -1229,7 +1229,8 @@ impl Engine {
         // because `nextval` writes the base catalog. (An in-place
         // transaction moved the committed counters themselves.)
         if !st.in_place {
-            self.world.catalog.carry_counters_from(&st.catalog);
+            let (mine, start) = (st.catalog.clone(), st.aligned.clone());
+            self.carry_counters(&mine, Some(&start));
         }
         self.undo_sequence_restarts(tx_id, true);
         // v7.37.15 Phase C.2 — mark the writer version ABORTED. Under
@@ -1244,7 +1245,7 @@ impl Engine {
         // FOR UPDATE never leaves a row locked. 9.2.0 (N4) — an in-place
         // transaction's rows are taken back here too.
         self.abandon_tx(tx_id);
-        // savepoints discarded with the TxState
+        self.forget_vanished_sequences();
         // v7.38 (read01 P3.19) — SET LOCAL settings expire at ROLLBACK too;
         // 9.2.0 — and so do plain SETs (see `TxGucs`).
         self.rollback_tx_gucs(tx_id);
@@ -1366,12 +1367,10 @@ impl Engine {
         // after it is discarded.
         let image = state.savepoints[pos].1.clone();
         state.savepoints.truncate(pos + 1);
-        self.restore_statement_image(image);
+        self.roll_back_to_image(tx_id, image);
         self.undo_sequence_restarts(tx_id, false);
-        // v7.38 (read01 P3.19) / 9.2.0 — the settings go back to where
-        // they stood at the savepoint, `SET` and `SET LOCAL` alike (they
-        // roll back with the subtransaction), and the marks nested under
-        // it go.
+        // 9.2.0 — the settings go back to where they stood at the savepoint, `SET` and `SET LOCAL`
+        // alike (they roll back with the subtransaction), and the marks nested under it go.
         if let Some(g) = self.tx_gucs.get_mut(&tx_id)
             && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)
         {

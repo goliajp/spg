@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 use spg_storage::{Catalog, ColumnSchema};
 
 use crate::Engine;
+use crate::sequence::identity::identity_sequence_key;
+use crate::sequence::names::nextval_default;
 
 /// `parent`'s columns as a child of it has them: a serial that counts in
 /// `parent`'s implicit sequence names that sequence as its default.
@@ -25,11 +27,7 @@ pub(crate) fn shared_serials(
             cat.listed_schema(parent),
             &alloc::format!("{name}_{}_seq", col.name),
         );
-        let text: String = alloc::format!(
-            "nextval('{}'::regclass)",
-            spg_sql::namespace::display_key(&seq)
-        );
-        col.default_text = Some(text);
+        col.default_text = Some(nextval_default(&seq));
     }
     cols
 }
@@ -47,10 +45,11 @@ pub(super) fn without_identity(cols: &[ColumnSchema]) -> Vec<ColumnSchema> {
 }
 
 impl Engine {
-    /// Before `table` is renamed: each serial column's implied sequence,
-    /// named after the table, becomes a sequence of its own that its
-    /// default names, so the rename leaves it where it is.
-    pub(super) fn freeze_serial_sequences(&mut self, table: &str) {
+    /// Before `table` or its column `only` is renamed: each serial column's
+    /// implied sequence, named after both, becomes a sequence of its own that its
+    /// default names, so the rename leaves it where it is. An identity
+    /// column has no default, and its sequence is written down for it.
+    pub(super) fn freeze_serial_sequences(&mut self, table: &str, only: Option<&str>) {
         // a MySQL table's counter is the table's own, whatever its name
         if self.sess().speaks_mysql {
             return;
@@ -59,20 +58,27 @@ impl Engine {
             return;
         };
         let key = t.schema().name.clone();
+        let cat = self.active_catalog();
+        let identities: Vec<(String, String)> = (t.schema().columns.iter())
+            .filter(|c| c.identity.is_some())
+            .map(|c| (c.name.clone(), identity_sequence_key(cat, &key, c)))
+            .collect();
         let serials: Vec<String> = t
             .schema()
             .columns
             .iter()
-            .filter(|c| c.auto_increment && c.default_text.is_none())
+            .filter(|c| crate::system_catalog::is_serial(c))
+            .filter(|c| only.is_none_or(|o| c.name.eq_ignore_ascii_case(o)))
             .map(|c| c.name.clone())
             .collect();
+        for (col, seq) in identities {
+            self.active_catalog_mut()
+                .keep_identity_sequence(&key, &col, &seq);
+        }
         for col in serials {
             let seq = alloc::format!("{key}_{col}_seq");
             self.ensure_implicit_sequence(&seq);
-            let text = alloc::format!(
-                "nextval('{}'::regclass)",
-                spg_sql::namespace::display_key(&seq)
-            );
+            let text = nextval_default(&seq);
             if let Some(c) = self
                 .active_catalog_mut()
                 .get_mut(&key)

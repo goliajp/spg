@@ -1113,11 +1113,11 @@ pub(crate) struct SessionBag {
     pub(crate) prepared_statements: alloc::sync::Arc<BTreeMap<String, PreparedSqlStatement>>,
     /// The whole message a statement of a multi-statement script came in.
     pub(crate) script_text: Option<String>,
-    /// The value `nextval` last returned in this session, per sequence, and which sequence that
-    /// was: `currval` and `lastval` answer the number this session was given, not the sequence's
+    /// The value `nextval` last returned in this session, per sequence (its OID), and which
+    /// that was: `currval` and `lastval` answer the number this session was given, not the sequence's
     /// current value, and 55000 before it has called `nextval`.
-    pub(crate) seq_currvals: BTreeMap<String, i64>,
-    pub(crate) last_sequence_used: Option<String>,
+    pub(crate) seq_currvals: BTreeMap<u32, i64>,
+    pub(crate) last_sequence_used: Option<u32>,
     /// v7.39 (round 553) — the isolation level THIS connection is running
     /// at. On the shared engine it leaked between connections: one session's
     /// COMMIT reset the level another was still running under.

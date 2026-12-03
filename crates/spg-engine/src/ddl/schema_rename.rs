@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::namespace::{SEP, display_key};
+use spg_sql::namespace::SEP;
 
 use super::drop_schema::{
     AGGREGATE_MARK, COLLATION_MARK, CONVERSION_MARK, TS_CONFIG_MARK, TYPE_MARK,
@@ -68,6 +68,7 @@ impl Engine {
             })
             .map(|s| s.name.clone())
             .collect();
+        let before = self.active_catalog().clone();
         self.active_catalog_mut()
             .rename_schema(schema, to)
             .map_err(EngineError::Storage)?;
@@ -80,7 +81,7 @@ impl Engine {
         for (old, new) in &moved_relations {
             self.rewrite_view_bodies_for_rename(old, new);
         }
-        self.retarget_sequence_defaults(schema, to);
+        self.follow_sequence_moves(&before, &moved_relations);
         self.rename_schema_in_expressions(schema, to);
         Ok(())
     }
@@ -105,6 +106,9 @@ impl Engine {
             } else {
                 tables.push(pair);
             }
+        }
+        if !seqs.is_empty() {
+            self.write_out_draws();
         }
         for (old, new) in &seqs {
             self.active_catalog_mut()
@@ -150,41 +154,6 @@ impl Engine {
                 }
             } else {
                 cat.move_function(key, to);
-            }
-        }
-    }
-
-    /// A default naming a sequence of the schema, `nextval('s.q'::regclass)`,
-    /// names it in its new one.
-    fn retarget_sequence_defaults(&mut self, schema: &str, to: &str) {
-        let cat = self.active_catalog();
-        let mut edits: Vec<(String, usize, String)> = Vec::new();
-        for key in cat.table_names() {
-            let Some(t) = cat.get_by_key(&key) else {
-                continue;
-            };
-            for (i, c) in t.schema().columns.iter().enumerate() {
-                let Some(seq) = c
-                    .default_text
-                    .as_deref()
-                    .and_then(crate::system_catalog::nextval_target)
-                else {
-                    continue;
-                };
-                let now = moved(&seq, schema, to);
-                if now != seq {
-                    edits.push((
-                        key.clone(),
-                        i,
-                        format!("nextval('{}'::regclass)", display_key(&now)),
-                    ));
-                }
-            }
-        }
-        let cat = self.active_catalog_mut();
-        for (key, i, text) in edits {
-            if let Some(t) = cat.get_mut(&key) {
-                t.schema_mut().columns[i].default_text = Some(text);
             }
         }
     }

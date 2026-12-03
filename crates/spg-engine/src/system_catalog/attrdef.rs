@@ -30,29 +30,6 @@ pub(super) fn attrdef_rows(cat: &Catalog) -> Vec<(i64, i64, i32, String)> {
         .collect()
 }
 
-/// The sequence a `nextval('s')` default reads, as a key.
-pub(crate) fn nextval_target(default_text: &str) -> Option<String> {
-    let Ok(spg_sql::ast::Expr::FunctionCall { name, args, .. }) =
-        spg_sql::parser::parse_expression(default_text)
-    else {
-        return None;
-    };
-    if !name.eq_ignore_ascii_case("nextval") {
-        return None;
-    }
-    let lit = match args.first()? {
-        spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::String(s)) => s,
-        spg_sql::ast::Expr::Cast { expr, .. } => match expr.as_ref() {
-            spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::String(s)) => s,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    // 9.0.1 (C9) — the KEY, so a `DEFAULT nextval('sa.s')` depends on
-    // the sequence in `sa` and `pg_dump` orders it ahead of the table.
-    Some(spg_sql::namespace::key_from_text(lit))
-}
-
 /// `pg_catalog.pg_attrdef`: a row per column with a DEFAULT, `adbin`
 /// holding the default's text as `pg_get_expr` writes it (PostgreSQL keeps
 /// a node tree there) under the session's path.
@@ -90,15 +67,8 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                     &*enum_default
                 }
                 None if is_serial(col) => {
-                    // the sequence is in the TABLE's schema and named there
-                    let seq = spg_sql::namespace::qualified_key(
-                        cat.listed_schema(&key),
-                        &alloc::format!("{tname}_{}_seq", col.name),
-                    );
-                    serial_default = alloc::format!(
-                        "nextval('{}'::regclass)",
-                        spg_sql::namespace::display_key(&seq)
-                    );
+                    let seq = alloc::format!("{key}_{}_seq", col.name);
+                    serial_default = crate::sequence::names::shown_default(cat, &seq);
                     &serial_default
                 }
                 // a generated column's expression is pg_attrdef's to hold

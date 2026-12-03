@@ -164,14 +164,13 @@ pub(crate) fn info_column_row_in(
         ))
     } else if is_serial(col) {
         // 9.0.2 (C9) — in the table's own schema; see `synth_pg_attrdef`.
-        let seq = spg_sql::namespace::qualified_key(
-            table_schema,
-            &alloc::format!("{rel}_{}_seq", col.name),
-        );
-        Value::text(alloc::format!(
-            "nextval('{}'::regclass)",
-            spg_sql::namespace::display_key(&seq)
-        ))
+        let seq = alloc::format!("{rel}_{}_seq", col.name);
+        Value::text(if table_schema.starts_with("pg_temp") {
+            alloc::format!("nextval('{}'::regclass)", spg_sql::keywords::quote(&seq))
+        } else {
+            let key = spg_sql::namespace::qualified_key(table_schema, &seq);
+            crate::sequence::names::shown_default(cat, &cat.in_this_database(&key))
+        })
     } else {
         Value::Null
     };

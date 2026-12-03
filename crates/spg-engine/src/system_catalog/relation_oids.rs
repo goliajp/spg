@@ -247,6 +247,11 @@ fn relation_oid_by_key(cat: &Catalog, want: &str) -> Option<i64> {
         .then(|| super::user_types::composite_relation_oid(cat, want))
 }
 
+/// Is there an index keyed `key`?
+pub(crate) fn index_exists(cat: &Catalog, key: &str) -> bool {
+    catalog_indexes(cat).iter().any(|ci| index_key(ci) == key)
+}
+
 /// The sequences a listing of this database shows: another database's
 /// are numbered and found by key, but not listed here.
 pub(crate) fn sequences_here(

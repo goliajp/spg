@@ -250,7 +250,7 @@ impl Engine {
             Ok(r) => return Ok(r),
             Err(e) => e,
         };
-        *engine_cell.borrow_mut().active_catalog_mut() = before;
+        engine_cell.borrow_mut().put_catalog_back(before);
         // PostgreSQL's CONTEXT line, from the statement the walker was on
         if trace.at.get().0 > 0 {
             // an error PG reports as QUERY has no line quoting the statement

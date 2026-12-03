@@ -112,7 +112,7 @@ impl Engine {
         self.write_out_draws();
         let counters = self.world.catalog.counters_beyond(&point);
         let discarded = core::mem::replace(&mut self.world.catalog, point);
-        self.world.catalog.carry_counters_from(&discarded);
+        self.carry_counters(&discarded, None);
         if let Some((_, logged)) = t.limit.as_ref().filter(|_| t.stopped) {
             // what the statement drew after its last COMMIT before it failed
             let _ = self.world.catalog.raise_counters(logged);
@@ -185,7 +185,7 @@ impl Engine {
         } else {
             let point = (self.sess().routine_tx.point.clone())
                 .expect("an active statement keeps its point");
-            self.world.catalog = point;
+            self.put_catalog_back(point);
         }
         self.sess_mut().routine_tx.fresh = true;
         Ok(QueryResult::CommandOk {

@@ -103,8 +103,10 @@ pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
     super::view_operators::bind_operators(s, cat);
 }
 
-/// Bind `n` when it is a bare call to a user function or a cast to a user type.
+/// Bind `n` when it is a bare call to a user function, a cast to a user
+/// type or a sequence's name.
 pub(super) fn bind_node(n: &mut Expr, cat: &Catalog) {
+    crate::sequence::names::bind_node(n, cat);
     match n {
         Expr::FunctionCall { name, args, .. } if !is_qualified(name) => {
             if let Some(f) = user_call(cat, name, args) {
@@ -154,6 +156,7 @@ fn write_extension_names(s: &mut SelectStatement, cat: &Catalog) {
 
 /// Write `n` bare when it is a bound call or cast `cat`'s path reaches.
 pub(super) fn write_node(n: &mut Expr, cat: &Catalog) {
+    crate::sequence::names::write_node(n, cat);
     match n {
         Expr::FunctionCall { name, args, .. } if is_qualified(name) => {
             let (schema, bare) = (schema_of(name), bare_of(name));

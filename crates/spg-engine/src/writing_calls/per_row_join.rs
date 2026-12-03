@@ -229,7 +229,7 @@ impl Engine {
         let table = match self.call_rows(&run, &rows) {
             Ok(t) => t,
             Err(e) => {
-                *self.active_catalog_mut() = before;
+                self.put_catalog_back(before);
                 return Err(e);
             }
         };

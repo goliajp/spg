@@ -55,7 +55,7 @@ impl Engine {
         self.active_catalog_mut()
             .rename_table(&tbl, &moved)
             .map_err(EngineError::Storage)?;
-        self.follow_table_move(&tbl, &moved, target)
+        self.follow_table_move(&tbl, &moved)
     }
 
     pub(crate) fn exec_move_object(
@@ -158,7 +158,7 @@ impl Engine {
         match kind {
             K::View => cat.rename_view(&key, &new_key)?,
             K::MaterializedView => cat.rename_materialized_view(&key, &new_key)?,
-            _ => cat.rename_sequence(&key, &new_key)?,
+            _ => return self.rename_sequence(&key, &new_key),
         }
         self.rewrite_view_bodies_for_rename(&key, &new_key);
         Ok(())

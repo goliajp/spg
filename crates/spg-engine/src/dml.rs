@@ -3577,8 +3577,12 @@ impl Engine {
         // move; the column's implicit sequence is born at the first insert
         // that needs it, seeded from the table's max.
         if !self.sess().speaks_mysql {
-            for (_, seq_name) in &auto_sequences {
+            for (at, (_, seq_name)) in auto_sequences.iter().enumerate() {
                 self.ensure_implicit_sequence(seq_name);
+                // columns drawing from one sequence take turns
+                if auto_sequences[..at].iter().any(|(_, n)| n == seq_name) {
+                    self.hold_counter(seq_name);
+                }
             }
         }
         for (i, seq_name) in &auto_sequences {
@@ -4295,18 +4299,11 @@ impl Engine {
         if !self.sess().speaks_mysql {
             for (i, next) in &auto_cursors_out {
                 // a counter shared with a default moves with the draws
-                if seq_floors.get(i).is_some_and(|c| c.shared.is_some()) {
-                    continue;
-                }
-                if let Some(col) = column_meta.get(*i) {
-                    let key = self.target_key(&stmt.table, stmt.table_qualified);
-                    let seq_name = column_counter_sequence(self.active_catalog(), &key, col);
-                    if self.active_catalog().has_sequence(&seq_name) {
-                        self.advance_sequence(&seq_name, *next);
-                        // the default's nextval sets currval and lastval, as a call would
-                        self.sess_mut().seq_currvals.insert(seq_name.clone(), *next);
-                        self.sess_mut().last_sequence_used = Some(seq_name);
-                    }
+                if let Some(c) = seq_floors.get(i).filter(|c| c.shared.is_none()) {
+                    let key = crate::sequence::names::exact(self.active_catalog(), &c.def.name);
+                    self.advance_sequence(&key, *next);
+                    // the default's nextval sets currval and lastval, as a call would
+                    self.note_drawn(&key, *next);
                 }
             }
         }

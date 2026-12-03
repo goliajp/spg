@@ -251,10 +251,8 @@ impl Engine {
         for key in cat.table_names() {
             let Some(t) = cat.get(&key) else { continue };
             for c in &t.schema().columns {
-                let target = c
-                    .default_text
-                    .as_deref()
-                    .and_then(crate::system_catalog::nextval_target);
+                let target = (c.default_text.as_deref())
+                    .and_then(|d| crate::sequence::names::default_sequence(cat, d, &key));
                 if target.as_deref() == Some(seq) {
                     out.push((key.clone(), c.name.clone()));
                 }

@@ -88,7 +88,15 @@ impl Engine {
             DataType::Int => SequenceDataType::Int,
             _ => SequenceDataType::BigInt,
         };
-        let name = name.unwrap_or_else(|| alloc::format!("{table_key}_{}_seq", col.name));
+        let key = (self.active_catalog().get(table_key))
+            .map_or_else(|| String::from(table_key), |t| t.schema().name.clone());
+        let table_key = key.as_str();
+        let given = name.is_some();
+        // beside its table, as PostgreSQL has it
+        let name = match name {
+            Some(n) => Self::renamed_relation_key(table_key, spg_sql::namespace::bare_of(&n)),
+            None => alloc::format!("{table_key}_{}_seq", col.name),
+        };
         let mut def = sequence_def(name, dt, options, String::from(self.current_role()))?;
         def.owned_by = Some((String::from(table_key), col.name.clone()));
         // the table's sequence is as logged as the table
@@ -112,6 +120,10 @@ impl Engine {
         self.active_catalog_mut()
             .create_sequence(def, false)
             .map_err(EngineError::Storage)?;
+        if given {
+            self.active_catalog_mut()
+                .keep_identity_sequence(table_key, &col.name, &name);
+        }
         Ok(name)
     }
 

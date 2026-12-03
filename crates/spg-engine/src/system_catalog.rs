@@ -4,7 +4,7 @@
 mod attrdef;
 pub(crate) mod available_extensions;
 use attrdef::attrdef_rows;
-pub(crate) use attrdef::{nextval_target, synth_pg_attrdef};
+pub(crate) use attrdef::synth_pg_attrdef;
 mod builtin_descriptions;
 mod call_dependencies;
 pub(crate) mod constraint_oids;
@@ -129,8 +129,8 @@ pub(crate) use pg_ts_config::{
     synth_pg_ts_template,
 };
 pub(crate) use relation_oids::{
-    index_off_path, relation_display_for_oid, relation_is_visible, relation_key_for_oid,
-    relation_name_for_oid, relation_oid, relation_oid_on_path, table_oid,
+    index_exists, index_off_path, relation_display_for_oid, relation_is_visible,
+    relation_key_for_oid, relation_name_for_oid, relation_oid, relation_oid_on_path, table_oid,
 };
 pub(crate) use triggerdef::trigger_def;
 use user_types::layout_of_oid;
@@ -1748,9 +1748,9 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         {
             rows.push(dep_row(obj, referenced, deptype));
         }
-        // A default that names a sequence depends on it, whatever made the sequence — which is what
-        // orders `CREATE SEQUENCE` ahead of the table in a dump.
-        if let Some(seq_oid) = nextval_target(&text).and_then(|s| relation_oid(cat, &s)) {
+        // a default depends on the sequence it names, so a dump creates that first
+        let seq = crate::sequence::names::shown_in_default(cat, &text);
+        if let Some(seq_oid) = seq.and_then(|s| relation_oid(cat, &s)) {
             rows.push(dep_row((2604, row_oid, 0), (1259, seq_oid, 0), "n"));
         }
     }
@@ -5358,7 +5358,7 @@ pub(crate) fn synth_pg_type(
         // the default as information_schema.domains shows it, its source
         // standing for the node tree as pg_attrdef's adbin does
         for col in ["typdefault", "typdefaultbin"] {
-            let text = def.and_then(|d| d.default.clone());
+            let text = def.and_then(|d| crate::ddl::stored_names::domain_default(cat, d));
             if let (Some(i), Some(t)) = (schema.iter().position(|c| c.name == col), text) {
                 r.values[i] = Value::text(t);
             }

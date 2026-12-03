@@ -57,6 +57,7 @@ mod schema_rename;
 mod schema_rename_exprs;
 pub(crate) mod sequence_checks;
 mod sequence_drop;
+pub(crate) mod sequence_rename;
 mod stored_name;
 mod text_keys;
 pub(crate) use sequence_drop::shown_relation;
@@ -2133,38 +2134,6 @@ impl Engine {
         )))
     }
 
-    /// A relation rename carried into every stored view body, which is
-    /// text here where PostgreSQL holds oids; the body is re-rendered as `CREATE VIEW` renders it.
-    fn rewrite_view_bodies_for_rename(&mut self, old: &str, new: &str) {
-        use spg_sql::ast::Statement;
-        let rewritten = |body: &str| -> Option<alloc::string::String> {
-            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
-                return None;
-            };
-            crate::substitute::rename_relation_in_select(&mut sel, old, new)
-                .then(|| alloc::format!("{}", Statement::Select(sel)))
-        };
-        let mut views: Vec<(alloc::string::String, alloc::string::String)> = Vec::new();
-        for (name, def) in self.active_catalog().views_all() {
-            if let Some(body) = rewritten(&def.body) {
-                views.push((name.clone(), body));
-            }
-        }
-        let mut matviews: Vec<(alloc::string::String, alloc::string::String)> = Vec::new();
-        for (name, body) in self.active_catalog().materialized_views() {
-            if let Some(next) = rewritten(body) {
-                matviews.push((name.clone(), next));
-            }
-        }
-        for (name, body) in views {
-            self.active_catalog_mut().set_view_body(&name, body);
-        }
-        for (name, body) in matviews {
-            self.active_catalog_mut()
-                .set_materialized_view_body(&name, body);
-        }
-    }
-
     fn alter_rename_table(&mut self, tbl: &str, new: String) -> Result<(), EngineError> {
         // A rename keeps the relation in its schema (and database): the new
         // key is the old one with its last part replaced.
@@ -2177,7 +2146,7 @@ impl Engine {
         // names derived from the table's (an undeclared constraint's, a
         // serial's sequence) are written down first so they stay put
         self.freeze_constraint_names(&old);
-        self.freeze_serial_sequences(&old);
+        self.freeze_serial_sequences(&old, None);
         if self.active_catalog().get_written(&new, true).is_some() {
             return Err(EngineError::Unsupported(alloc::format!(
                 "relation \"{rel}\" already exists",
@@ -2201,6 +2170,7 @@ impl Engine {
         new: String,
     ) -> Result<(), EngineError> {
         self.refuse_read_column(tbl, &old, true)?;
+        self.freeze_serial_sequences(tbl, Some(&old));
         let mysql = self.sess().speaks_mysql;
         // the column and every stored text naming it (CHECK and index predicates,
         // defaults, `UPDATE OF`); function and trigger bodies stay, as on PG
@@ -4571,6 +4541,7 @@ impl Engine {
             )));
         }
         self.check_rule_body(&s)?;
+        let bound = |t: String| crate::sequence::names::bind_text(self.active_catalog(), t);
         let def = spg_storage::RuleDef {
             name: s.name.clone(),
             table,
@@ -4579,9 +4550,9 @@ impl Engine {
             when_condition: s
                 .when_condition
                 .as_ref()
-                .map(|e| e.to_string())
+                .map(|e| bound(e.to_string()))
                 .unwrap_or_default(),
-            commands: s.commands.iter().map(|c| c.to_string()).collect(),
+            commands: s.commands.iter().map(|c| bound(c.to_string())).collect(),
             enabled: b'O',
         };
         self.active_catalog_mut()
@@ -4670,21 +4641,12 @@ impl Engine {
         mut s: spg_sql::ast::AlterSequenceStatement,
     ) -> Result<QueryResult, EngineError> {
         use spg_sql::ast::SeqBound;
-        // a sequence is looked up by its key from here on
-        if s.name.starts_with(spg_sql::namespace::SEP) {
-            s.name = self.active_catalog().sequence_key(&s.name);
-        }
         // a serial's sequence is made at its first address, this one included
-        s.name = self.addressed_sequence_key(&s.name);
+        let key = self.addressed_sequence_key(&s.name);
+        // `public.s` stays `public`'s behind a temporary `s`
+        s.name = crate::sequence::names::exact(self.active_catalog(), &key).into_owned();
         if let Some(new) = s.rename_to {
-            let new = Self::renamed_relation_key(&s.name, &new);
-            self.active_catalog_mut()
-                .rename_sequence(&s.name, &new)
-                .map_err(EngineError::Storage)?;
-            self.follow_temp_rename(&s.name, &new);
-            // 9.0.0 — `SELECT * FROM my_seq` is legal, so a sequence is a
-            // relation a view can read and the rename follows here too.
-            self.rewrite_view_bodies_for_rename(&s.name, &new);
+            self.rename_sequence(&key, &Self::renamed_relation_key(&key, &new))?;
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: self.catalog_change_is_committed(),
@@ -4726,7 +4688,7 @@ impl Engine {
             spg_sql::ast::SequenceOwnedBy::Column { table, column } => Some((table, column)),
         });
         cat.alter_sequence(
-            &s.name,
+            &key,
             s.options.increment,
             min_value,
             max_value,
@@ -5083,7 +5045,7 @@ impl Engine {
             K::View => cat.rename_view(name, new_name)?,
             K::MaterializedView => cat.rename_materialized_view(name, new_name)?,
             K::Type => return self.rename_user_type(name, new_name),
-            K::Sequence => cat.rename_sequence(name, new_name)?,
+            K::Sequence => return self.rename_sequence(name, new_name),
             K::Schema => return self.rename_schema(name, new_name),
             // the signature picks the overload; a bare name must be unambiguous
             K::Function => {
@@ -5103,8 +5065,8 @@ impl Engine {
                 }
             }
         }
-        // views read views, materialized views and sequences, not types
-        if matches!(kind, K::View | K::MaterializedView | K::Sequence) {
+        // views read views and materialized views, not types
+        if matches!(kind, K::View | K::MaterializedView) {
             self.rewrite_view_bodies_for_rename(name, new_name);
             self.follow_temp_rename(name, new_name);
         }

@@ -10,6 +10,8 @@
 //! path drives `pre_resolve_*`, `dml.rs` drives `resolve_sequence_calls_in_expr`,
 //! and `ddl.rs` drives `ensure_implicit_sequence`.
 
+pub(crate) mod identity;
+pub(crate) mod names;
 pub(crate) mod position;
 use alloc::string::{String, ToString};
 
@@ -634,12 +636,7 @@ impl Engine {
             // not the sequence's current value. Another session may have
             // advanced it since, and answering that hands back a number
             // this session never owned.
-            let Some(seq) = self.sess().last_sequence_used.clone() else {
-                return Err(EngineError::Unsupported(
-                    "lastval is not yet defined in this session".into(),
-                ));
-            };
-            let Some(&v) = self.sess().seq_currvals.get(&seq) else {
+            let Some(v) = self.session_lastval() else {
                 return Err(EngineError::Unsupported(
                     "lastval is not yet defined in this session".into(),
                 ));
@@ -734,16 +731,15 @@ impl Engine {
                 // definition is still transactional, which is also PG.
                 let v = if crate::stmt_sequences::holds(&seq_name) {
                     crate::stmt_sequences::draw(&seq_name)
-                } else if self.world.catalog.has_sequence(&seq_name) {
-                    self.world.catalog.sequence_next_value(&seq_name)
+                } else if let Some(at) = self.shared_sequence_key(&seq_name) {
+                    self.world.catalog.sequence_next_value(&at)
                 } else {
                     self.active_catalog_mut().sequence_next_value(&seq_name)
                 }
                 .map_err(EngineError::Storage)?;
                 // Register for lastval() and currval() — both are
                 // session-local (round 499).
-                self.sess_mut().last_sequence_used = Some(seq_name.clone());
-                self.sess_mut().seq_currvals.insert(seq_name.clone(), v);
+                self.note_drawn(&seq_name, v);
                 Ok(Value::BigInt(v))
             }
             "currval" => {
@@ -761,19 +757,12 @@ impl Engine {
                 // The sequence must still exist, so the lookup runs first
                 // and its error wins — PG reports the missing relation
                 // rather than the session rule.
-                if self.world.catalog.has_sequence(&seq_name) {
-                    let _ = self
-                        .world
-                        .catalog
-                        .sequence_current_value(&seq_name)
-                        .map_err(EngineError::Storage)?;
-                } else {
-                    let _ = self
-                        .active_catalog()
-                        .sequence_current_value(&seq_name)
-                        .map_err(EngineError::Storage)?;
+                if !self.active_catalog().has_sequence(&seq_name) {
+                    return Err(EngineError::Storage(
+                        spg_storage::StorageError::TableNotFound { name: seq_name },
+                    ));
                 }
-                let Some(&v) = self.sess().seq_currvals.get(&seq_name) else {
+                let Some(v) = self.session_currval(&seq_name) else {
                     // the bare name, as PG prints it (`currval('sq1.s')` says
                     // `sequence "s"`); the stored key carries a NUL separator
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -820,10 +809,8 @@ impl Engine {
                 // back either.
                 let v = if crate::stmt_sequences::holds(&seq_name) {
                     crate::stmt_sequences::set(&seq_name, value, is_called)
-                } else if self.world.catalog.has_sequence(&seq_name) {
-                    self.world
-                        .catalog
-                        .sequence_set_value(&seq_name, value, is_called)
+                } else if let Some(at) = self.shared_sequence_key(&seq_name) {
+                    self.world.catalog.sequence_set_value(&at, value, is_called)
                 } else {
                     self.active_catalog_mut()
                         .sequence_set_value(&seq_name, value, is_called)
@@ -1223,7 +1210,9 @@ pub(crate) fn implicit_sequences(
                 continue;
             }
             let name = alloc::format!("{tname}_{}_seq", col.name);
-            if cat.has_sequence(&name) {
+            if cat.has_sequence(&name)
+                || (col.identity.is_some() && cat.owns_sequence(&tname, &col.name))
+            {
                 continue;
             }
             let last = table.next_auto_value(i).unwrap_or(1) - 1;
@@ -1295,31 +1284,33 @@ pub(crate) fn serial_sequence_of(
         ));
     };
     let table_key = t.schema().name.clone();
-    if !t.schema().columns.iter().any(|c| c.name == column) {
+    let Some(col) = t.schema().columns.iter().find(|c| c.name == column) else {
         return Err(alloc::format!(
             "column \"{column}\" of relation \"{}\" does not exist",
             spg_sql::namespace::bare_of(&table_key)
         ));
-    }
-    Ok(catalog_sequences(cat)
-        .into_iter()
-        .find(|(_, def)| {
-            def.owned_by
-                .as_ref()
-                .is_some_and(|(t, c)| *t == table_key && c == column)
-        })
-        .map(|(seq_key, _)| {
-            // a temporary one in the session's namespace, which PostgreSQL calls `pg_temp`
-            let bare = spg_sql::namespace::bare_of(&seq_key);
-            if bare.starts_with(spg_storage::Catalog::TEMP_NAME_MARKER) {
-                let shown = spg_storage::shown_relname(&seq_key);
-                return spg_sql::namespace::written_sql(
-                    &spg_sql::namespace::qualified_key("pg_temp", shown),
-                    true,
-                );
-            }
-            spg_sql::namespace::written_sql(&seq_key, true)
-        }))
+    };
+    let counted = (col.identity.is_some())
+        .then(|| crate::auto_counter::column_counter_sequence(cat, &table_key, col))
+        .filter(|key| cat.sequences_all().contains_key(key));
+    let owned = || {
+        let owns = |by: &(String, String)| by.0 == table_key && by.1 == column;
+        (catalog_sequences(cat).into_iter())
+            .find(|(_, def)| def.owned_by.as_ref().is_some_and(owns))
+            .map(|(key, _)| key)
+    };
+    Ok(counted.or_else(owned).map(|seq_key| {
+        // a temporary one in the session's namespace, which PostgreSQL calls `pg_temp`
+        let bare = spg_sql::namespace::bare_of(&seq_key);
+        if bare.starts_with(spg_storage::Catalog::TEMP_NAME_MARKER) {
+            let shown = spg_storage::shown_relname(&seq_key);
+            return spg_sql::namespace::written_sql(
+                &spg_sql::namespace::qualified_key("pg_temp", shown),
+                true,
+            );
+        }
+        spg_sql::namespace::written_sql(&seq_key, true)
+    }))
 }
 
 /// 8.0.3 — every sequence a catalog lists, in the order oids are assigned:

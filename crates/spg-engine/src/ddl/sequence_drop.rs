@@ -10,7 +10,8 @@ use alloc::vec::Vec;
 
 use spg_storage::OidClass;
 
-use crate::system_catalog::{nextval_target, relation_oid};
+use crate::sequence::names::default_sequence;
+use crate::system_catalog::relation_oid;
 use crate::{Engine, EngineError, QueryResult};
 
 /// What depends on a sequence, in creation order (`order`).
@@ -157,9 +158,8 @@ impl Engine {
                     && col.identity.is_none()
                     && col.default_text.is_none()
                     && format!("{table}_{}_seq", col.name) == key;
-                // the default names the sequence as written; its key carries the database
-                let named = (col.default_text.as_deref().and_then(nextval_target))
-                    .map(|n| cat.stored_relation_key(&n));
+                let named =
+                    (col.default_text.as_deref()).and_then(|d| default_sequence(cat, d, &table));
                 if !serial && named.as_deref() != Some(key) {
                     continue;
                 }
@@ -185,11 +185,7 @@ impl Engine {
             let defaults = cat.view_defaults_of(oid);
             let cols = crate::describe::describe_view_key_columns(cat, view);
             for (at, text) in defaults {
-                if nextval_target(text)
-                    .map(|n| cat.stored_relation_key(&n))
-                    .as_deref()
-                    != Some(key)
-                {
+                if default_sequence(cat, text, view).as_deref() != Some(key) {
                     continue;
                 }
                 let column = cols.get(usize::from(*at)).map_or("", |c| c.name.as_str());

@@ -31,10 +31,11 @@ pub(crate) fn held_key(name: &str) -> Option<String> {
 }
 
 /// Hold `def` for this statement, unless it already is.
-pub(super) fn seed(key: &str, def: SequenceDef, session_currval: Option<i64>) {
+pub(super) fn seed(key: &str, oid: Option<u32>, def: SequenceDef, session_currval: Option<i64>) {
     with(|d| {
         d.slots.entry(String::from(key)).or_insert(Slot {
             def,
+            oid,
             drawn: None,
             session_currval,
             order: 0,
@@ -86,13 +87,14 @@ impl crate::Engine {
     pub(crate) fn hold_named_sequences(&self, text: &str) {
         use spg_storage::priv_bits as pb;
         for (op, name) in calls_in(text) {
-            let key = crate::sequence::position::sequence_written_in(self.active_catalog(), &name);
+            let key = crate::sequence::names::sequence_written_in(self.active_catalog(), &name);
             let wanted = match op {
                 Op::Next => pb::USAGE | pb::UPDATE,
                 Op::Set => pb::UPDATE,
                 _ => pb::USAGE | pb::SELECT,
             };
-            let def = (self.world.catalog.sequence(&key))
+            let def = (self.shared_sequence_key(&key))
+                .and_then(|at| self.world.catalog.sequence(&at))
                 .or_else(|| self.active_catalog().sequence(&key))
                 .cloned();
             let read_only = matches!(op, Op::Next | Op::Set) && self.sess().current_tx_read_only;
@@ -124,7 +126,12 @@ impl crate::Engine {
                 continue;
             }
             with(|d| d.written.insert(name.clone(), key.clone()));
-            seed(&key, def, self.sess().seq_currvals.get(&key).copied());
+            seed(
+                &key,
+                self.sequence_oid(&key),
+                def,
+                self.session_currval(&key),
+            );
         }
     }
 }

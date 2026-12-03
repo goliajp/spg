@@ -375,9 +375,9 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
 /// 9.0.2 (C9) — a `'…'::regclass` literal written the way the session's
 /// path needs it, by [`written_relation_name`]'s rule.
 fn written_regclass_literal(cat: &Catalog, rel: &str, public_hidden: bool) -> Option<String> {
-    let key = spg_sql::namespace::key_from_text(rel);
+    let (key, qualified) = crate::sequence::names::key_in_text(rel);
     // stored text names its relation by key when the path no longer does
-    let written = written_relation_name(cat, &key, rel.contains('.'), public_hidden)
+    let written = written_relation_name(cat, &key, qualified, public_hidden)
         .or_else(|| written_relation_name(cat, &key, true, public_hidden))?;
     Some(spg_sql::keywords::quote_key(&written))
 }

@@ -289,7 +289,7 @@ impl crate::Engine {
             crate::StatementUndo::Catalog(before) => {
                 let discarded = core::mem::replace(&mut self.world.catalog, *before);
                 // No sequence value is handed out twice.
-                self.world.catalog.carry_counters_from(&discarded);
+                self.carry_counters(&discarded, None);
                 self.discard_catalog(discarded);
             }
         }

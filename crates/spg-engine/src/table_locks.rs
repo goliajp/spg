@@ -32,11 +32,13 @@ pub(crate) struct PartOf {
     pub(crate) tx: Option<u64>,
 }
 
-/// What a statement locks: a table, or the table of an index of the name.
+/// What a statement locks: a table, the table of an index of the name, or
+/// the tables that draw from a sequence of the name.
 #[derive(Clone, Debug)]
 pub(crate) enum Target {
     Table(String),
     TableOfIndex(String),
+    TablesOfSequence(String),
 }
 
 /// The table locks a statement other than a plain SELECT takes: its targets in its write or
@@ -89,6 +91,9 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
         Statement::AlterIndex(a) => {
             out.push((Target::TableOfIndex(a.name.clone()), M::AccessExclusive));
         }
+        _ if let Some(seq) = moved_sequence(stmt) => {
+            out.push((Target::TablesOfSequence(seq.clone()), M::ShareRowExclusive));
+        }
         _ => {
             if let crate::TxStmtClass::Dml(written) = crate::classify_stmt_for_tx(stmt) {
                 tables(&mut out, &written, M::RowExclusive);
@@ -99,7 +104,7 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
         .iter()
         .filter_map(|(t, _)| match t {
             Target::Table(n) => Some(n.clone()),
-            Target::TableOfIndex(_) => None,
+            Target::TableOfIndex(_) | Target::TablesOfSequence(_) => None,
         })
         .collect();
     for t in read_tables {
@@ -108,6 +113,26 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
         }
     }
     out
+}
+
+/// The sequence `stmt` renames or moves to another schema. A write to a table
+/// that draws from it waits, as on PostgreSQL; a bare `nextval` does not.
+const fn moved_sequence(stmt: &Statement) -> Option<&String> {
+    use spg_sql::ast::AlterObjectKind::Sequence;
+    match stmt {
+        Statement::AlterSequence(s) if s.rename_to.is_some() => Some(&s.name),
+        Statement::AlterObjectRename {
+            kind: Sequence,
+            name,
+            ..
+        }
+        | Statement::AlterObjectSetSchema {
+            kind: Sequence,
+            name,
+            ..
+        } => Some(name),
+        _ => None,
+    }
 }
 
 /// PostgreSQL 18's mode per `ALTER TABLE` subaction (measured): mostly
@@ -132,6 +157,11 @@ fn alter_table_locks(
             }
             _ => M::AccessExclusive,
         };
+        // a sequence can be renamed and moved as a table
+        if matches!(t, T::RenameTable { .. } | T::SetSchema(_)) {
+            let seq = Target::TablesOfSequence(a.name.clone());
+            out.push((seq, M::ShareRowExclusive));
+        }
         out.push((Target::Table(a.name.clone()), mode));
     }
 }
@@ -154,7 +184,7 @@ const fn takes_a_strong_lock(stmt: &Statement) -> bool {
             | Statement::Analyze(_)
             | Statement::DropIndex { .. }
             | Statement::AlterIndex(_)
-    )
+    ) || moved_sequence(stmt).is_some()
 }
 
 impl crate::Engine {
@@ -264,14 +294,21 @@ impl crate::Engine {
         let cat = self.active_catalog();
         let mut rels: Vec<(RelId, String, TableLockMode)> = Vec::with_capacity(wanted.len());
         for (target, mode) in wanted {
-            let table = match &target {
-                Target::Table(n) => cat.get(n),
+            let mut lock = |t: &spg_storage::Table| {
+                rels.push((t.rel_id(), t.schema().name.clone(), mode));
+            };
+            match &target {
+                Target::Table(n) => cat.get(n).into_iter().for_each(lock),
                 Target::TableOfIndex(ix) => cat
                     .iter_tables()
-                    .find(|t| t.indices().iter().any(|i| i.name == *ix)),
-            };
-            if let Some(t) = table {
-                rels.push((t.rel_id(), t.schema().name.clone(), mode));
+                    .find(|t| t.indices().iter().any(|i| i.name == *ix))
+                    .into_iter()
+                    .for_each(lock),
+                Target::TablesOfSequence(s) => {
+                    for t in crate::ddl::sequence_rename::tables_naming_sequence(cat, s) {
+                        lock(t);
+                    }
+                }
             }
         }
         rels.sort_by_key(|(rel, _, mode)| (rel.0, *mode));

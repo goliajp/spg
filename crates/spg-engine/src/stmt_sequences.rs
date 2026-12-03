@@ -22,6 +22,9 @@ pub(crate) const SETVAL_DRAW: &str = "__setval_draw";
 
 pub(crate) struct Slot {
     pub(crate) def: SequenceDef,
+    /// The sequence's OID when the statement took it: a rename or a drop
+    /// a failed block undoes leaves the key naming nothing.
+    oid: Option<u32>,
     /// The value this statement last took, if it took one.
     pub(crate) drawn: Option<i64>,
     /// The session's `currval` when the statement began.
@@ -95,10 +98,10 @@ pub(crate) fn holds(key: &str) -> bool {
 }
 
 /// Replace the copy with the sequence as the engine moved it by another road.
-pub(crate) fn refresh(key: &str, def: SequenceDef) {
+pub(crate) fn refresh(key: &str, def: &SequenceDef) {
     with(|d| {
         if let Some(slot) = d.slots.get_mut(key) {
-            slot.def = def;
+            slot.def = def.clone();
         }
     });
 }
@@ -161,6 +164,21 @@ pub(crate) fn last() -> Option<i64> {
     })
 }
 
+/// Copy again the sequences `other` says the name is another's of now; one
+/// that is gone is let go.
+pub(crate) fn copy_again(other: impl Fn(&str) -> bool, cat: &spg_storage::Catalog) {
+    with(|d| {
+        d.slots.retain(|key, slot| {
+            if !other(key) {
+                return true;
+            }
+            (slot.drawn, slot.touched) = (None, false);
+            let now = cat.sequence(key).map(|def| slot.def = def.clone());
+            now.is_some()
+        });
+    });
+}
+
 /// The sequences this statement moved, taken back by the engine.
 pub(crate) fn take() -> Vec<(String, Slot)> {
     with(|d| {
@@ -180,6 +198,16 @@ pub(crate) fn drawn_so_far() -> Vec<(String, SequenceDef)> {
             .iter()
             .filter(|(_, s)| s.touched)
             .map(|(k, s)| (k.clone(), s.def.clone()))
+            .collect()
+    })
+}
+
+/// Where the sequences drawn so far stand, by OID.
+pub(crate) fn drawn_by_oid() -> Vec<(u32, i64)> {
+    with(|d| {
+        (d.slots.values())
+            .filter(|s| s.touched && s.def.is_called)
+            .filter_map(|s| Some((s.oid?, s.def.last_value)))
             .collect()
     })
 }
@@ -225,7 +253,7 @@ fn mark_expr(
                     return Ok(());
                 };
                 if let Some(text) = literal_name(&args[0]) {
-                    let key = crate::sequence::position::sequence_written_in(cat, &text);
+                    let key = crate::sequence::names::sequence_written_in(cat, &text);
                     *name = String::from(match op {
                         Op::Next => NEXTVAL_DRAW,
                         Op::Curr => CURRVAL_DRAW,
@@ -286,12 +314,7 @@ impl crate::Engine {
         for (op, key) in found.into_inner() {
             // `lastval()` names no sequence: it takes the session's.
             if matches!(op, Op::Last) {
-                let last = self
-                    .sess()
-                    .last_sequence_used
-                    .as_ref()
-                    .and_then(|k| self.sess().seq_currvals.get(k).copied());
-                seed_lastval(last);
+                seed_lastval(self.session_lastval());
                 continue;
             }
             self.hold_sequence_for_draws(op, &key)?;
@@ -319,11 +342,9 @@ impl crate::Engine {
             )));
         }
         self.ensure_implicit_sequence(key);
-        let shared = self.world.catalog.has_sequence(key);
-        let def = if shared {
-            self.world.catalog.sequence(key).cloned()
-        } else {
-            self.active_catalog().sequence(key).cloned()
+        let def = match self.shared_sequence_key(key) {
+            Some(at) => self.world.catalog.sequence(&at).cloned(),
+            None => self.active_catalog().sequence(key).cloned(),
         };
         let Some(def) = def else {
             return Err(crate::EngineError::Storage(StorageError::TableNotFound {
@@ -331,18 +352,25 @@ impl crate::Engine {
             }));
         };
         self.acl_require_sequence(key, wanted)?;
-        let session = self.sess().seq_currvals.get(key).copied();
-        seed(key, def, session);
+        let session = self.session_currval(key);
+        seed(key, self.sequence_oid(key), def, session);
         Ok(())
+    }
+
+    /// Hold `key`, which more than one column's default draws from.
+    pub(crate) fn hold_counter(&self, key: &str) {
+        if let Some(def) = self.live_sequence(key) {
+            seed(key, self.sequence_oid(key), def, self.session_currval(key));
+        }
     }
 
     /// Where the sequences a statement drew now stand, in the committed
     /// catalog (a rollback does not take a draw back) unless the
     /// transaction made the sequence.
     fn store_drawn(&mut self, key: &str, def: &SequenceDef) {
-        let target = if self.world.catalog.has_sequence(key) {
+        let target = if let Some(at) = self.shared_sequence_key(key) {
             self.counters_moved = true;
-            self.world.catalog.sequence_mut(key)
+            self.world.catalog.sequence_mut(&at)
         } else {
             self.active_catalog_mut().sequence_mut(key)
         };
@@ -366,14 +394,14 @@ impl crate::Engine {
         for (key, slot) in take() {
             self.store_drawn(&key, &slot.def);
             if let Some(v) = slot.drawn {
-                self.sess_mut().seq_currvals.insert(key.clone(), v);
+                self.note_currval(&key, v);
             }
             if last.as_ref().is_none_or(|(o, _)| slot.order > *o) {
                 last = Some((slot.order, key));
             }
         }
         if let Some((_, key)) = last {
-            self.sess_mut().last_sequence_used = Some(key);
+            self.note_last_drawn(&key);
         }
     }
 }

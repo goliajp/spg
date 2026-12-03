@@ -16,7 +16,7 @@ pub(crate) struct StatementImage {
     /// the role shadow, which subtransactions roll back too
     users: Option<UserStore>,
     /// what `catalog` had of others' commits: COMMIT looks for the later ones
-    aligned: Catalog,
+    pub(crate) aligned: Catalog,
 }
 
 impl TxState {
