@@ -11,6 +11,7 @@ pub(crate) mod columns;
 mod concat;
 mod declared_items;
 mod distances;
+mod geometric;
 mod item_collation;
 mod lateral;
 mod outer_scope;
@@ -1039,10 +1040,7 @@ pub(crate) fn describe_expr_in(
                 _ => {
                     let arithmetic = matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod);
                     // a parameter or an untyped literal takes the other operand's type
-                    let open = |e: &Expr| {
-                        matches!(e, Expr::Placeholder(_))
-                            || crate::eval::is_unknown_string_literal(e)
-                    };
+                    let open = geometric::untyped;
                     let first = if arithmetic && open(lhs) { rhs } else { lhs };
                     let mut ty = describe_expr_in(first, schema_cols, cat)?.ty;
                     if arithmetic
@@ -1054,7 +1052,8 @@ pub(crate) fn describe_expr_in(
                             .unwrap_or_else(|| set_types::wider(ty, r.ty));
                     }
                     // an operator's vector answers no declared dimension
-                    let ty = bits::binary(op, ty)
+                    let ty = geometric::answer(*op, (lhs, ty), rhs, schema_cols, cat)
+                        .or_else(|| bits::binary(op, ty))
                         .unwrap_or(crate::eval::binop::vectors::any_dimension(ty));
                     Some(ExprShape {
                         name: "?column?".to_string(),

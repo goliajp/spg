@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement};
 use spg_storage::{ColumnSchema, DataType, VecEncoding};
 
+use crate::default_text::Arg;
+
 /// `out`, the first arm's columns, typed across the arms `rest` describes
 /// to: a bare NULL takes the type of the arms that have one, and numbers
 /// widen to the widest. `None` when an arm's width differs, which fails at
@@ -77,11 +79,14 @@ pub(super) fn wider(a: DataType, b: DataType) -> DataType {
 /// The result type of the built-in operator `op` that operands of types `l`
 /// and `r` reach, where it is a type of its own.
 pub(super) fn by_operator(op: spg_sql::ast::BinOp, l: DataType, r: DataType) -> Option<DataType> {
-    use crate::default_text::Arg::Known;
-    use crate::system_catalog::pg_type_oid;
+    let known = |t| Arg::Known(crate::system_catalog::pg_type_oid(t));
+    operator_answer(op, known(l), known(r))
+}
+
+/// [`by_operator`] over operands one of which may be untyped.
+pub(super) fn operator_answer(op: spg_sql::ast::BinOp, l: Arg, r: Arg) -> Option<DataType> {
     let sym = crate::user_operators::builtin_named::binary_symbol(op)?;
-    let [pl, pr] =
-        crate::default_text::resolve_operator(&sym, Known(pg_type_oid(l)), Known(pg_type_oid(r)))?;
+    let [pl, pr] = crate::default_text::resolve_operator(&sym, l, r)?;
     let res = crate::default_text::operator_result(&sym, pl.into(), pr.into())?;
     (!crate::default_text::polymorphic(res))
         .then(|| crate::conversions::regtype_oid_to_name(res))?

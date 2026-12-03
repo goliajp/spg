@@ -202,6 +202,23 @@ pub(crate) fn f64_sqrt(x: f64) -> f64 {
     libm::sqrt(x)
 }
 
+/// The length of `(x, y)`, the longer side scaled by the ratio: a square
+/// never overflows, and the last digit is PostgreSQL 18.6's.
+pub(crate) fn length(x: f64, y: f64) -> f64 {
+    let (long, short) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
+    if long.is_infinite() {
+        return long;
+    }
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    if long == 0.0 {
+        return long;
+    }
+    let ratio = short / long;
+    long * libm::sqrt(1.0 + ratio * ratio)
+}
+
 /// v7.39 (read01 round 79) — the transcendentals PG hands to the platform's
 /// libm. PG's `exp`/`ln`/`sinh`… ARE the host C library's, so calling the same
 /// thing is not an approximation of PG — it *is* PG's semantics, on the same

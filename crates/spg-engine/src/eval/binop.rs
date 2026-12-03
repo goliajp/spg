@@ -3504,7 +3504,7 @@ fn l2_distance(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, E
     if let (Value::Point(a), Value::Point(b)) = (&l, &r) {
         let dx = a.x - b.x;
         let dy = a.y - b.y;
-        return Ok(Value::Float(sqrt_newton(dx * dx + dy * dy)));
+        return Ok(Value::Float(crate::eval::math::length(dx, dy)));
     }
     // PG `point <-> {lseg|box|circle}` (either order) — distance from the
     // point to the nearest point of the geometry.
@@ -3519,7 +3519,7 @@ fn l2_distance(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, E
         let bcx = (bur.x + bll.x) / 2.0;
         let bcy = (bur.y + bll.y) / 2.0;
         let (dx, dy) = (acx - bcx, acy - bcy);
-        return Ok(Value::Float(sqrt_newton(dx * dx + dy * dy)));
+        return Ok(Value::Float(crate::eval::math::length(dx, dy)));
     }
     // PG `circle <-> circle` is the gap between the boundaries: the centre
     // distance minus both radii, clamped to 0 when they overlap.
@@ -3535,7 +3535,7 @@ fn l2_distance(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, E
     ) = (&l, &r)
     {
         let (dx, dy) = (ac.x - bc.x, ac.y - bc.y);
-        let gap = sqrt_newton(dx * dx + dy * dy) - ar - br;
+        let gap = crate::eval::math::length(dx, dy) - ar - br;
         return Ok(Value::Float(if gap < 0.0 { 0.0 } else { gap }));
     }
     // v7.39 (read01 geo_ops.c part 2) — the remaining geometric distance
@@ -4858,7 +4858,7 @@ fn line_line_interpt(
 
 fn pt_dist(a: &spg_storage::Point2D, b: &spg_storage::Point2D) -> f64 {
     let (dx, dy) = (a.x - b.x, a.y - b.y);
-    sqrt_newton(dx * dx + dy * dy)
+    crate::eval::math::length(dx, dy)
 }
 
 /// Segment-to-segment distance: 0 when they intersect, else the minimum
@@ -5065,18 +5065,18 @@ fn point_geo_distance(p: &Value<'_>, geo: &Value<'_>) -> Option<f64> {
             };
             let (nx, ny) = (a.x + t * vx, a.y + t * vy);
             let (dx, dy) = (pt.x - nx, pt.y - ny);
-            Some(sqrt_newton(dx * dx + dy * dy))
+            Some(crate::eval::math::length(dx, dy))
         }
         Value::PgBox(ur, ll) => {
             // Clamp the point into the box; distance to the clamped point.
             let nx = pt.x.clamp(ll.x, ur.x);
             let ny = pt.y.clamp(ll.y, ur.y);
             let (dx, dy) = (pt.x - nx, pt.y - ny);
-            Some(sqrt_newton(dx * dx + dy * dy))
+            Some(crate::eval::math::length(dx, dy))
         }
         Value::Circle { center, radius } => {
             let (dx, dy) = (pt.x - center.x, pt.y - center.y);
-            let d = sqrt_newton(dx * dx + dy * dy) - radius;
+            let d = crate::eval::math::length(dx, dy) - radius;
             Some(if d < 0.0 { 0.0 } else { d })
         }
         // Point-to-line distance: PG's line_closept_point drops a
