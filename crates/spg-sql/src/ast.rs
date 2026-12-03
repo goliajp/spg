@@ -1450,17 +1450,16 @@ pub struct CreateViewStatement {
     pub or_replace: bool,
     pub if_not_exists: bool,
     pub temporary: bool,
-    /// Optional `(col, col, …)` rename list. When non-empty,
-    /// these override the body's projected column names per- position at SELECT-from-view time.
+    /// `(col, col, …)`: the view's column names, by position.
     pub columns: Vec<String>,
-    /// Underlying SELECT. Re-parsed lazily at SELECT-from-view
-    /// time to materialise the view as a synthetic CTE.
     pub body: SelectStatement,
     /// v7.39 (round 132) — `WITH CHECK OPTION`. When set, a write through this view whose resulting
     /// row fails the view's WHERE is rejected (SQLSTATE 44000). `None` = no check option.
     pub check_option: Option<ViewCheckOption>,
     /// `WITH (security_invoker = true, …)`, as written.
     pub options: Vec<RelOption>,
+    /// MySQL's `ALTER VIEW … AS`: a replace of a view that must be there.
+    pub alter: bool,
 }
 
 /// v7.17.0 — `ALTER SEQUENCE` AST node.

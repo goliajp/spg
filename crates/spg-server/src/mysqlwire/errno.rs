@@ -58,6 +58,7 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Key part '", 1391, "HY000"),
     ("Incorrect prefix key;", 1089, "HY000"),
     ("BLOB/TEXT column '", 1170, "42000"),
+    ("In definition of view, derived table", 1353, "HY000"),
     ("You cannot use the alias '", 3594, "HY000"),
     // DROP PRIMARY KEY under an AUTO_INCREMENT column no other key covers
     (

@@ -751,6 +751,7 @@ mod json_table_columns;
 mod language;
 mod large_objects;
 mod merge_insert;
+mod mysql_alter_view;
 mod mysql_columns;
 mod mysql_database;
 mod mysql_show;
@@ -4911,6 +4912,7 @@ impl Parser {
             body,
             check_option,
             options,
+            alter: false,
         }))
     }
 
@@ -8123,18 +8125,12 @@ impl Parser {
         self.parse_returning_list().map(Some)
     }
 
-    /// v6.0.4 — parse the tail of an ALTER statement after the
-    /// leading `ALTER` keyword has been consumed. Only one form is supported in v6.0.4:
-    ///
-    /// ```text
-    /// ALTER INDEX <name> REBUILD [WITH (encoding = <enc>)]
-    /// ```
+    /// The tail of an ALTER statement, after `ALTER`.
     fn parse_alter_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        // ALTER INDEX <name> ... | ALTER TABLE <name> SET hot_tier_bytes = <n> v7.14.0 — `ALTER
-        // TABLE ONLY` modifier (PG partition- exclusion) is accepted by stripping the `ONLY`
-        // keyword before the table parse. v7.14.0 — `ALTER SEQUENCE / ALTER VIEW / ALTER OWNER` and
-        // the long PG-dump tail are accepted as no-ops.
         if let Some(s) = self.mysql_database(false)? {
+            return Ok(s);
+        }
+        if let Some(s) = self.mysql_alter_view()? {
             return Ok(s);
         }
         match self.advance() {

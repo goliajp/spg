@@ -38,6 +38,7 @@ pub(crate) mod inherited_columns;
 mod key_columns;
 mod key_names;
 mod modify_column;
+mod mysql_alter_view;
 mod mysql_check_names;
 pub(crate) mod mysql_drop;
 mod mysql_widths;
@@ -4707,8 +4708,7 @@ impl Engine {
         })
     }
 
-    /// `CREATE VIEW`: the body is stored as Display renders it and read
-    /// back as a CTE wherever the view is named.
+    /// `CREATE VIEW`: the body is stored as Display renders it, read back as a CTE.
     pub(crate) fn exec_create_view(
         &mut self,
         s: spg_sql::ast::CreateViewStatement,
@@ -4755,9 +4755,8 @@ impl Engine {
                 "views must not contain data-modifying statements in WITH".into(),
             ));
         }
-        // CREATE OR REPLACE VIEW may only append columns, as on PG: renaming,
-        // dropping, reordering or retyping one is refused
-        if s.or_replace && self.active_catalog().has_view(&s.name) {
+        // CREATE OR REPLACE VIEW may only append columns on PG; MySQL replaces the whole view
+        if s.or_replace && !self.sess().speaks_mysql && self.active_catalog().has_view(&s.name) {
             self.while_defining_view(|e| e.check_view_replace_columns(&s))?;
         }
         // the body is analysed at CREATE, as PostgreSQL does: a `LIMIT 0` run of the same body

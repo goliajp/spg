@@ -2922,16 +2922,7 @@ impl Engine {
                 if_exists,
                 cascade,
             } => self.exec_drop_sequence(&names, if_exists, cascade),
-            Statement::CreateView(mut s) => {
-                // a view in pg_temp reading a temporary relation is noted as one that becomes temporary
-                if self.take_temp_schema(&mut s.name, &mut s.name_qualified) {
-                    if !s.temporary && self.view_reads_temp(&s.body) {
-                        self.note_temporary_view(&s.name);
-                    }
-                    s.temporary = true;
-                }
-                self.exec_create_view(s)
-            }
+            Statement::CreateView(s) => self.exec_create_view_statement(s),
             Statement::DropView {
                 names,
                 if_exists,
