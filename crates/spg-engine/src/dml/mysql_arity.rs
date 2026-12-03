@@ -39,13 +39,8 @@ impl Engine {
             return Some(c.len());
         }
         match (self.active_catalog()).get_written(&s.table, s.table_qualified) {
-            Some(t) => Some(
-                t.schema()
-                    .columns
-                    .iter()
-                    .filter(|c| crate::mysql_invisible::visible(c))
-                    .count(),
-            ),
+            // a table with invisible columns had its visible ones listed already
+            Some(t) => Some(t.schema().columns.len()),
             None => (self.active_catalog().has_view(&s.table))
                 .then(|| self.view_column_names(&s.table).len()),
         }
