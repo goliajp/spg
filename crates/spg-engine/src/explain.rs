@@ -686,7 +686,7 @@ fn scan_node(
     let seek_shown = |w: &Expr| crate::explain_typed::index_cond(engine, &cols, w);
     let key = &engine.relation_key(name);
     let members = if crate::partition::is_partition_parent(cat, key) {
-        engine.explain_partition_kept_children_by_where(key, where_)
+        crate::partition_prune::kept_leaves(cat, key, where_)
     } else if !only && crate::partition::has_inheritance_children(cat, key) {
         let mut m = alloc::vec![key.clone()];
         m.extend(crate::partition::inheritance_descendants(cat, key));

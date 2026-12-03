@@ -223,8 +223,11 @@ impl Layout {
             spg_storage::Value::Text(s) if self.textual[i] => PartitionBound::Text(s.into_owned()),
             v => crate::partition::value_to_bound(&v)?,
         };
-        // a bound of another kind (an older image's timestamp on a text key, a value-held
-        // bound a literal may not order against) does not order against it: no pruning
+        // a bound of another kind (an older image's timestamp on a text key, a fraction or
+        // another value held as one) does not order against it: no pruning
+        if matches!(b, PartitionBound::Value(_)) {
+            return None;
+        }
         let text = matches!(b, PartitionBound::Text(_));
         let other_kind = (self.bounds.iter()).any(|bd| {
             matches!(bd[i], PartitionBound::Value(_))

@@ -31,7 +31,7 @@ fn marked(name: &str) -> Expr {
 }
 
 /// Every column reference in `e`, its subqueries included.
-pub(super) fn each_column(e: &mut Expr, f: &mut dyn FnMut(&mut ColumnName)) {
+pub(crate) fn each_column(e: &mut Expr, f: &mut dyn FnMut(&mut ColumnName)) {
     let f = core::cell::RefCell::new(f);
     let _ = e.for_each_node_mut::<EngineError>(
         &mut |n| {

@@ -45,11 +45,13 @@ impl Engine {
                     | DataType::Varchar(_)
             ) || crate::partition::valued_kind(*key_ty);
             if !key_ok {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "PARTITION BY {kind:?}: key column {col_name:?} type {key_ty:?} \
-                     is not yet supported (TIMESTAMPTZ, TIMESTAMP, DATE, BIGINT, \
-                     INTEGER, SMALLINT, TEXT/VARCHAR are)",
-                )));
+                let ty = crate::conversions::pg_type_name_for_error(*key_ty);
+                return Err(crate::partition::raised(
+                    "0A000",
+                    alloc::format!(
+                        "a partition key column of type {ty} is not supported: \"{col_name}\""
+                    ),
+                ));
             }
             key_column_positions.push(pos);
         }

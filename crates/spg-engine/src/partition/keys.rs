@@ -10,7 +10,7 @@ use crate::EngineError;
 
 /// Whether a HASH child holds a row whose key columns, in key order, are
 /// `key`: by PostgreSQL's partition hash over all of them, or for a child
-/// placed before it, by FNV-1a over the first.
+/// placed before it, by FNV-1a over the first, as its INSERT wrote it.
 pub(crate) fn hash_child_holds(pg_placed: bool, modulus: u32, rem: u32, key: &[Value<'_>]) -> bool {
     let h = match key.first() {
         _ if pg_placed => pg_hash::row_hash(key),
@@ -28,11 +28,20 @@ pub(crate) fn key_value_of(col: &spg_storage::ColumnSchema, e: &Expr) -> Option<
         return None;
     }
     let v = crate::select::extract_key_eq_value(e, &col.name)?;
+    // a float compares as a float, and more than one exact number equals it
+    if matches!(v, Value::Float(_) | Value::Real(_)) && !is_float(col.ty) {
+        return None;
+    }
     key_as_column(v, col, None).ok()
 }
 
-/// A key value as its column holds it: text given for another type is
-/// read as that type, a timestamptz in the session's zone (`ctx`).
+fn is_float(ty: spg_storage::DataType) -> bool {
+    use spg_storage::DataType as D;
+    matches!(ty, D::Float | D::Real)
+}
+
+/// A key value as its column holds it: text or a number given for another
+/// type is read as that type, a timestamptz in the session's zone (`ctx`).
 pub(crate) fn key_as_column(
     v: Value<'static>,
     col: &spg_storage::ColumnSchema,
@@ -53,7 +62,7 @@ pub(crate) fn key_as_column(
         (Value::Text(_), None) if col.ty == D::Timestamptz => Err(EngineError::Unsupported(
             "a timestamptz key read without a session".into(),
         )),
-        (v @ Value::Text(_), _) if !matches!(col.ty, D::Text | D::Varchar(_)) => {
+        (v, _) if !matches!(col.ty, D::Text | D::Varchar(_)) => {
             crate::conversions::coerce_value(v, col.ty, &col.name, 0)
         }
         (v, _) => Ok(v),
@@ -73,9 +82,10 @@ pub(crate) fn role_holds(role: &PartitionRole, keys: &[Value<'_>]) -> bool {
         PartitionRole::Hash {
             modulus,
             remainder,
-            pg_placed,
+            pg_placed: true,
             ..
-        } => hash_child_holds(*pg_placed, *modulus, *remainder, keys),
+        } => hash_child_holds(true, *modulus, *remainder, keys),
+        // placed by the constant each row was written with, which is not kept
         _ => true,
     }
 }

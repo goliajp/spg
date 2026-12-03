@@ -52,6 +52,12 @@ impl Router {
         r
     }
 
+    /// Whether the rows go by the constants they are written with, as 9.1
+    /// placed them, and not by the values their key columns hold.
+    pub(crate) fn places_as_written(&self) -> bool {
+        self.hashes.iter().any(|(.., pg_placed)| !pg_placed)
+    }
+
     /// The child holding a row whose key columns, in key order, are `keys`:
     /// the bounded one that holds it, else the DEFAULT one. A NULL key is
     /// held by no RANGE or LIST bound.

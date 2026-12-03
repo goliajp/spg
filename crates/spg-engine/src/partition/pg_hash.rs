@@ -5,8 +5,10 @@
 //! hashes are Bob Jenkins' lookup3, which PostgreSQL's hash functions use.
 
 use alloc::format;
+use alloc::vec::Vec;
 
-use spg_storage::Value;
+use spg_storage::bignum::BigNumeric;
+use spg_storage::{NumericKind, Value};
 
 const PARTITION_SEED: u64 = 0x7A5B_2236_7996_DCFD;
 /// 2000-01-01, PostgreSQL's epoch, in SPG's days and microseconds since 1970.
@@ -104,17 +106,61 @@ fn hash_i64(v: i64, seed: u64) -> u64 {
     hash_u32(if v >= 0 { lo ^ hi } else { lo ^ !hi }, seed)
 }
 
+/// A float8's hash, a float4 widened to it; both zeros, and every NaN, alike.
+fn hash_f64(v: f64) -> u64 {
+    if v == 0.0 {
+        return PARTITION_SEED;
+    }
+    let v = if v.is_nan() { f64::NAN } else { v };
+    hash_bytes(&v.to_bits().to_le_bytes(), PARTITION_SEED)
+}
+
+/// A numeric's hash: its base-10000 digits between the outermost ones that
+/// are not zero, and the power of the first.
+fn hash_numeric(text: &str) -> u64 {
+    let text = text.trim_start_matches('-');
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let mut digits: Vec<u8> = alloc::vec![b'0'; (4 - whole.len() % 4) % 4];
+    digits.extend(whole.bytes());
+    let mut weight = (digits.len() / 4) as i64 - 1;
+    digits.extend(part.bytes());
+    digits.resize(digits.len().next_multiple_of(4), b'0');
+    let groups: Vec<u16> = (digits.chunks(4))
+        .map(|g| g.iter().fold(0, |n, d| n * 10 + u16::from(d - b'0')))
+        .collect();
+    let Some(first) = groups.iter().position(|g| *g != 0) else {
+        return PARTITION_SEED.wrapping_sub(1);
+    };
+    weight -= first as i64;
+    let last = groups.iter().rposition(|g| *g != 0).unwrap_or(first);
+    let bytes: Vec<u8> = (groups[first..=last].iter())
+        .flat_map(|g| g.to_le_bytes())
+        .collect();
+    hash_bytes(&bytes, PARTITION_SEED) ^ weight as u64
+}
+
 /// A key column's extended hash under the partition seed; `None` for NULL,
 /// which the row's hash leaves out.
 fn column_hash(v: &Value<'_>) -> Option<u64> {
     Some(match v {
         Value::Null => return None,
+        Value::Bool(b) => hash_u32(u32::from(*b), PARTITION_SEED),
+        Value::Float(f) => hash_f64(*f),
+        Value::Real(f) => hash_f64(f64::from(*f)),
+        Value::Uuid(u) => hash_bytes(&u[..], PARTITION_SEED),
+        Value::Numeric { kind, .. } if *kind != NumericKind::Finite => PARTITION_SEED,
+        Value::Numeric { scaled, scale, .. } => {
+            hash_numeric(&BigNumeric::from_i128(*scaled, *scale).to_decimal_str())
+        }
+        Value::NumericBig(n) => hash_numeric(&n.to_decimal_str()),
         Value::SmallInt(n) => hash_u32(i32::from(*n) as u32, PARTITION_SEED),
         Value::Int(n) => hash_u32(*n as u32, PARTITION_SEED),
         Value::BigInt(n) => hash_i64(*n, PARTITION_SEED),
         Value::Date(d) => hash_u32(d.wrapping_sub(EPOCH_DAYS) as u32, PARTITION_SEED),
         Value::Timestamp(m) => hash_i64(m.wrapping_sub(EPOCH_MICROS), PARTITION_SEED),
         Value::Text(s) => hash_bytes(s.as_bytes(), PARTITION_SEED),
+        // trailing blanks do not count
+        Value::BpChar(s) => hash_bytes(s.trim_end_matches(' ').as_bytes(), PARTITION_SEED),
         other => unreachable!("a HASH partition key of a type the DDL refuses: {other:?}"),
     })
 }
@@ -285,6 +331,54 @@ mod tests {
             column_hash(&Value::Timestamp(micros)),
             Some(5138904531767681678_i64 as u64)
         );
+    }
+
+    #[test]
+    fn numbers_booleans_and_uuids_hash_as_on_postgresql() {
+        let pg = |v: i64| Some(v as u64);
+        for (v, want) in [
+            ("0", 8816678312871386364),
+            ("0.00", 8816678312871386364),
+            ("1", -3231555093127941538),
+            ("1.0", -3231555093127941538),
+            ("-1", -3231555093127941538),
+            ("10000", -3231555093127941537),
+            ("99990000", -992710135904545881),
+            ("123.456", 1933991515628376342),
+            ("0.00001", -7869483101049934923),
+            ("-0.5", 1392207227984804232),
+            (
+                "10000000000000000000000000000000000000000",
+                -3231555093127941548,
+            ),
+            ("123456789012345678901234567890.12345", -8357065411097870096),
+        ] {
+            let n = BigNumeric::from_decimal_str(v).unwrap();
+            let got = match n.to_i128() {
+                Some(scaled) => column_hash(&Value::Numeric {
+                    scaled,
+                    scale: n.scale(),
+                    kind: NumericKind::Finite,
+                }),
+                None => column_hash(&Value::NumericBig(n.into())),
+            };
+            assert_eq!(got, pg(want), "numeric {v}");
+        }
+        for (v, want) in [
+            (0.0, 8816678312871386365),
+            (-0.0, 8816678312871386365),
+            (1.5, -2826383321045882978),
+            (1.1, 6907652495142231719),
+            (-f64::NAN, -6475869854796787835),
+            (f64::INFINITY, -4970436883654098436),
+        ] {
+            assert_eq!(column_hash(&Value::Float(v)), pg(want), "float8 {v}");
+        }
+        assert_eq!(column_hash(&Value::Real(1.1)), pg(5226288866980618871));
+        assert_eq!(column_hash(&Value::Bool(true)), pg(5968994663651403477));
+        assert_eq!(column_hash(&Value::Bool(false)), pg(-4403592609991167795));
+        let uuid = 0xa0ee_bc99_9c0b_4ef8_bb6d_6bb9_bd38_0a11_u128.to_be_bytes();
+        assert_eq!(column_hash(&Value::Uuid(uuid)), pg(424513190990560493));
     }
 
     #[test]

@@ -462,6 +462,7 @@ mod e2e_guc_canonicalize_round204;
 mod e2e_guc_name_one_answer_v739;
 mod e2e_guc_read_path_round534;
 mod e2e_hash_funcs;
+mod e2e_hash_partition_key_types_920;
 mod e2e_hnsw_knn_920;
 mod e2e_hstore_functions_920;
 mod e2e_hstore_record_920;

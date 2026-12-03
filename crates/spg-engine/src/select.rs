@@ -12305,14 +12305,25 @@ impl Engine {
         let Some(from) = &stmt.from else {
             return Ok(None);
         };
-        let mut parent_refs: Vec<String> = Vec::new();
+        let mut parent_refs: Vec<(String, Option<spg_sql::ast::Expr>)> = Vec::new();
         // a name a CTE of this SELECT has is the CTE
         let is_cte = |t: &spg_sql::ast::TableRef| {
             !t.qualified && (stmt.ctes.iter()).any(|c| c.name.eq_ignore_ascii_case(&t.name))
         };
         let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
-        for t in items.filter(|t| !is_cte(t)) {
-            collect_partition_parent_refs(t, cat, &mut parent_refs);
+        for (n, t) in items.enumerate().filter(|(_, t)| !is_cte(t)) {
+            let Some(key) = partition_parent_ref(t, cat) else {
+                continue;
+            };
+            match parent_refs.iter_mut().find(|(k, _)| *k == key) {
+                // read twice, it is one CTE, which both references need whole
+                Some((_, own)) => *own = None,
+                None => {
+                    let own = (stmt.where_.as_ref())
+                        .map(|w| crate::partition_prune::conditions_on(w, from, n, &key));
+                    parent_refs.push((key, own));
+                }
+            }
         }
         if parent_refs.is_empty() {
             return Ok(None);
@@ -12322,14 +12333,16 @@ impl Engine {
         let synth_name = |p: &str| alloc::format!("__spg_partition_{p}");
         let mut new_ctes: Vec<spg_sql::ast::Cte> = Vec::with_capacity(parent_refs.len());
         let mut expanded_parents: Vec<alloc::string::String> = Vec::new();
-        for parent_name in &parent_refs {
+        for (parent_name, own) in &parent_refs {
             // No children = no rewrite. The parent itself is a real
             // (empty-rows) table — the regular FROM-resolution path
             // will scan it and return 0 rows, matching the
             // "partition parent with no children" plan. Skipping the
             // CTE here also avoids `SELECT * FROM parent` re-entering
             // this rewrite on the synthetic body (infinite recursion).
-            let Some(body) = self.build_partition_parent_union_body(parent_name, stmt)? else {
+            let Some(body) =
+                self.build_partition_parent_union_body(parent_name, stmt, own.as_ref())?
+            else {
                 continue;
             };
             new_ctes.push(spg_sql::ast::Cte {
@@ -12369,43 +12382,11 @@ impl Engine {
     /// parent fall through to the regular(empty-rows)scan path,
     /// avoiding the infinite recursion that an empty-body CTE
     /// referencing the parent name would trigger.
-    /// v7.37.16 (16.10) — public helper invoked from explain.rs to
-    /// surface "which children survive the WHERE-clause prune" in
-    /// EXPLAIN output. Returns `None` when `parent_name` isn't
-    /// actually a partition parent; otherwise returns the list of
-    /// children the planner would scan (same algorithm as
-    /// [`Self::build_partition_parent_union_body`] but without the
-    /// SQL re-parse).
-    /// v7.39 (round 224) — the kept-children prune keyed off a bare WHERE
-    /// expression (the PG-shaped EXPLAIN's scan builder has no full
-    /// SelectStatement in hand). Wraps the original by synthesising a
-    /// minimal statement carrying just the predicate.
-    pub(crate) fn explain_partition_kept_children_by_where(
-        &self,
-        parent_name: &str,
-        where_: Option<&spg_sql::ast::Expr>,
-    ) -> Option<Vec<alloc::string::String>> {
-        let mut synth = SelectStatement::default();
-        synth.where_ = where_.cloned();
-        self.explain_partition_kept_children(parent_name, &synth)
-    }
-
-    pub(crate) fn explain_partition_kept_children(
-        &self,
-        parent_name: &str,
-        outer: &SelectStatement,
-    ) -> Option<Vec<alloc::string::String>> {
-        crate::partition_prune::kept_leaves(
-            self.active_catalog(),
-            parent_name,
-            outer.where_.as_ref(),
-        )
-    }
-
     fn build_partition_parent_union_body(
         &self,
         parent_name: &str,
-        outer: &SelectStatement,
+        stmt: &SelectStatement,
+        where_: Option<&spg_sql::ast::Expr>,
     ) -> Result<Option<SelectStatement>, EngineError> {
         use spg_storage::PartitionRole;
         let cat = self.active_catalog();
@@ -12440,7 +12421,7 @@ impl Engine {
                     .map(|c| quote_ident_for_sql(&c.name))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let carry_sys = references_ctid(outer);
+                let carry_sys = references_ctid(stmt);
                 let sys = if carry_sys {
                     let mut t = alloc::string::String::new();
                     for s in SYSTEM_COLUMNS {
@@ -12471,8 +12452,8 @@ impl Engine {
                 )));
             }
         }
-        let kept = crate::partition_prune::kept_leaves(cat, parent_name, outer.where_.as_ref())
-            .unwrap_or_default();
+        let kept =
+            crate::partition_prune::kept_leaves(cat, parent_name, where_).unwrap_or_default();
         // Build the UNION ALL body text and re-parse — keeps the
         // rewrite expressible in surface SQL so the engine's existing
         // parser path handles the AST shape uniformly.
@@ -12503,7 +12484,7 @@ impl Engine {
         // columns — the exact layout the positional `*` skip already
         // expects. Only done when the outer statement asks for one, so a
         // plain `SELECT * FROM parent` scans exactly what it scanned.
-        let carry_sys = references_ctid(outer);
+        let carry_sys = references_ctid(stmt);
         let mut body = alloc::string::String::new();
         for (i, child_name) in kept.iter().enumerate() {
             if i > 0 {
@@ -12582,25 +12563,20 @@ fn rewrite_partition_parent_table_ref(
     t.qualified = false;
 }
 
-/// Walk a `TableRef` and push its `name` if it resolves to a partition
-/// parent in `cat`. Skips `lateral_subquery` / `unnest_expr` /
-/// `generate_series_args` references — those aren't catalog tables.
-fn collect_partition_parent_refs(
+/// The key of the partition or inheritance parent `t` reads. A
+/// `lateral_subquery`, `unnest_expr` or `generate_series_args` item reads no
+/// catalog table.
+fn partition_parent_ref(
     t: &spg_sql::ast::TableRef,
     cat: &spg_storage::Catalog,
-    out: &mut Vec<alloc::string::String>,
-) {
+) -> Option<alloc::string::String> {
     if t.lateral_subquery.is_some() || t.unnest_expr.is_some() || t.generate_series_args.is_some() {
-        return;
+        return None;
     }
     // `FROM ONLY <parent>` scans the parent alone; the parent is found by
     // the name as written, `public.` included, then known by its key
-    if !t.only
-        && let Some(table) = cat.get_written(&t.name, t.qualified)
-        && crate::partition::has_children(cat, &table.schema().name)
-    {
-        out.push(table.schema().name.clone());
-    }
+    let key = &cat.get_written(&t.name, t.qualified)?.schema().name;
+    (!t.only && crate::partition::has_children(cat, key)).then(|| key.clone())
 }
 
 fn is_column_ref(e: &spg_sql::ast::Expr, key_col: &str) -> bool {
@@ -12661,8 +12637,13 @@ pub(crate) fn extract_key_eq_value(
                     spg_storage::Value::Timestamp(t) => spg_storage::Value::Timestamp(t),
                     spg_storage::Value::Bool(b) => spg_storage::Value::Bool(b),
                     spg_storage::Value::Null => spg_storage::Value::Null,
-                    // Anything else (Vector / Json / Bytes / Numeric /
-                    // arrays / interval / …) isn't a current partition
+                    v @ (spg_storage::Value::Numeric { .. }
+                    | spg_storage::Value::NumericBig(_)
+                    | spg_storage::Value::Float(_)
+                    | spg_storage::Value::Real(_)
+                    | spg_storage::Value::Uuid(_)) => v.into_owned(),
+                    // Anything else (Vector / Json / Bytes / arrays /
+                    // interval / …) isn't a current partition
                     // key type; skip without pruning.
                     _ => continue,
                 };

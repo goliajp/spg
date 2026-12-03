@@ -7,8 +7,8 @@ mod regions;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::Expr;
-use spg_storage::{Catalog, PartitionKind, PartitionRole, TableSchema};
+use spg_sql::ast::{Expr, FromClause, JoinKind};
+use spg_storage::{Catalog, PartitionKind, PartitionRole, TableSchema, shown_relname};
 
 /// The leaf partitions under `parent` rows matching `where_` can be in, if partitioned.
 pub(crate) fn kept_leaves(
@@ -24,6 +24,41 @@ pub(crate) fn kept_leaves(
         }
     }
     Some(leaves)
+}
+
+/// `where_` with no column but those of item `n` of `from`, which holds the
+/// partitioned table `key`: another relation's column can have the key's name.
+pub(crate) fn conditions_on(where_: &Expr, from: &FromClause, n: usize, key: &str) -> Expr {
+    let t = n
+        .checked_sub(1)
+        .map_or(&from.primary, |j| &from.joins[j].table);
+    let mut own = where_.clone();
+    let preserves = |k: JoinKind, side| k == side || k == JoinKind::FullOuter;
+    let joined = n.checked_sub(1).map(|j| from.joins[j].kind);
+    if joined.is_some_and(|k| preserves(k, JoinKind::Left))
+        || (from.joins[n..].iter()).any(|j| preserves(j.kind, JoinKind::Right))
+    {
+        // the row an outer join makes up has a NULL key in no partition
+        let _ = own.for_each_node_mut::<core::convert::Infallible>(
+            &mut |e| {
+                if matches!(e, Expr::IsNull { .. }) {
+                    *e = Expr::Literal(spg_sql::ast::Literal::Bool(true));
+                }
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        );
+    }
+    crate::dml::view_refs::each_column(&mut own, &mut |c| {
+        let names_it = |q: &String| match &t.alias {
+            Some(a) => q == a,
+            None => q == key || *q == t.name || q == shown_relname(&t.name),
+        };
+        if !c.qualifier.as_ref().is_none_or(names_it) {
+            c.name.clear();
+        }
+    });
+    own
 }
 
 /// The children of `parent` whose bounds `where_` leaves possible.
@@ -61,8 +96,8 @@ fn kept_children(cat: &Catalog, parent: &str, where_: Option<&Expr>) -> Option<V
             where_,
         ));
     }
-    let key = &schema.columns[key_column_positions[0]].name;
-    let eq = where_.and_then(|e| crate::select::extract_key_eq_value(e, key));
+    let key = &schema.columns[key_column_positions[0]];
+    let eq = where_.and_then(|e| crate::partition::key_value_of(key, e));
     // a HASH child placed by PostgreSQL's hash is decided by every key column
     let all_eq: Option<Vec<spg_storage::Value<'static>>> = where_.and_then(|e| {
         (key_column_positions.iter())
@@ -82,16 +117,8 @@ fn kept_children(cat: &Catalog, parent: &str, where_: Option<&Expr>) -> Option<V
                 ..
             }) => (all_eq.as_ref())
                 .is_none_or(|k| crate::partition::hash_child_holds(true, modulus, remainder, k)),
-            Some(PartitionRole::Hash {
-                modulus, remainder, ..
-            }) => eq.as_ref().is_none_or(|v| {
-                crate::partition::hash_child_holds(
-                    false,
-                    modulus,
-                    remainder,
-                    core::slice::from_ref(v),
-                )
-            }),
+            // its rows went by the constants they were written with, not by the key
+            Some(PartitionRole::Hash { .. }) => true,
             _ => false,
         };
         if keep {
@@ -174,5 +201,61 @@ mod tests {
                 "{w}"
             );
         }
+    }
+
+    /// Partitions made before 9.2 hold each row where the constant it was
+    /// written with hashed, a date's as text and a bigint's as an integer.
+    /// 9.1.0 put these rows in these partitions; a WHERE finds them however
+    /// it writes the key, and a partition takes any row written to it.
+    #[test]
+    fn rows_placed_by_the_constant_they_were_written_with_are_found() {
+        let mut e = crate::Engine::new();
+        for (table, ty) in [("od", "date"), ("ob", "bigint")] {
+            e.execute(&alloc::format!(
+                "CREATE TABLE {table} (k {ty}) PARTITION BY HASH (k)"
+            ))
+            .unwrap();
+            for r in 0..3 {
+                let child = alloc::format!("{table}{r}");
+                e.execute(&alloc::format!(
+                    "CREATE TABLE {child} PARTITION OF {table} FOR VALUES WITH (MODULUS 3, REMAINDER {r})"
+                ))
+                .unwrap();
+                let schema = e.active_catalog_mut().get_mut(&child).unwrap().schema_mut();
+                let Some(PartitionRole::Hash { pg_placed, .. }) = &mut schema.partition_role else {
+                    panic!("{child}");
+                };
+                *pg_placed = false;
+            }
+        }
+        for sql in [
+            "INSERT INTO od VALUES ('2024-01-01'), ('2024-01-02'), ('2024-01-03'), ('2024-01-04')",
+            "INSERT INTO ob VALUES (1), (2), (3), (4), (5), (6)",
+        ] {
+            e.execute(sql).unwrap();
+        }
+        let mut count = |from: &str| {
+            let sql = alloc::format!("SELECT count(*) FROM {from}");
+            match e.execute(&sql).unwrap() {
+                crate::QueryResult::Rows { rows, .. } => alloc::format!("{:?}", rows[0].values[0]),
+                other => panic!("{other:?}"),
+            }
+        };
+        for (from, want) in [
+            ("od0 WHERE k = '2024-01-03'", 1),
+            ("od1 WHERE k = '2024-01-02'", 1),
+            ("od2 WHERE k IN ('2024-01-01', '2024-01-04')", 2),
+            ("ob0 WHERE k IN (2, 5)", 2),
+            ("ob1 WHERE k IN (1, 3)", 2),
+            ("ob2 WHERE k IN (4, 6)", 2),
+            ("od WHERE k = '2024-01-01'", 1),
+            ("od WHERE k = date '2024-01-02'", 1),
+            ("ob WHERE k = 4.0", 1),
+            ("ob WHERE k = 4::bigint", 1),
+            ("ob WHERE k = '4'", 1),
+        ] {
+            assert_eq!(count(from), alloc::format!("BigInt({want})"), "{from}");
+        }
+        e.execute("INSERT INTO ob0 VALUES (1)").unwrap();
     }
 }

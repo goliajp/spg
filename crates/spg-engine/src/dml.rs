@@ -32,7 +32,7 @@ mod source_leaves;
 mod source_rows;
 mod view_instead;
 mod view_over_base;
-mod view_refs;
+pub(crate) mod view_refs;
 mod view_shape;
 
 pub(crate) use view_shape::ViewNotUpdatable;
@@ -5147,6 +5147,7 @@ impl Engine {
         let mut buckets = alloc::collections::BTreeMap::<String, Vec<Vec<Expr>>>::new();
         let mut ordered: Vec<(String, Vec<Vec<Expr>>)> = Vec::new();
         let key_sess = self.dml_session();
+        let key_zone = self.session_coercion();
         let key_ctx = crate::eval::EvalContext::new(&[], None).with_session(&key_sess);
         for tuple in stmt.rows {
             // every key column, read as its column's type in the session's zone
@@ -5156,8 +5157,18 @@ impl Engine {
                 keys.push(match ix.and_then(|i| tuple.get(i)).cloned() {
                     None => col.default.clone().unwrap_or(Value::Null),
                     Some(e) => {
-                        let v = literal_expr_to_value(e)?;
-                        crate::partition::key_as_column(v, col, Some(&key_ctx))?
+                        if router.places_as_written() {
+                            literal_expr_to_value(e)?
+                        } else {
+                            // as storing it reads a wall time, or a date, for an instant
+                            let order = key_zone.as_ref().map_or(eval::DateOrder::Mdy, |z| z.order);
+                            let instant = is_zoned(col.ty) && expr_names_an_instant(&e, order);
+                            let v = literal_expr_to_value(e)?;
+                            let zone = key_zone.as_ref().filter(|_| !matches!(v, Value::Text(_)));
+                            let v = crate::partition::key_as_column(v, col, Some(&key_ctx))?;
+                            let v = localize_assignment_to_tstz(v, col, instant, zone);
+                            naive_assignment_from_tstz(v, col, instant, zone)
+                        }
                     }
                 });
             }

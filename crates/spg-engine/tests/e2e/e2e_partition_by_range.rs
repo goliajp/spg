@@ -297,7 +297,7 @@ fn partition_key_must_be_supported_type_at_v7_37_16() {
         .expect_err("expected JSONB-key rejection");
     let msg = format!("{err}");
     assert!(
-        msg.contains("not yet supported") || msg.contains("PARTITION BY"),
+        msg.contains("a partition key column of type jsonb is not supported"),
         "expected partition-key type rejection: {msg}"
     );
 }

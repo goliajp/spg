@@ -282,6 +282,16 @@ fn valued_cmp(a: &spg_storage::Value<'_>, b: &spg_storage::Value<'_>) -> core::c
 pub(crate) fn list_holds(b: &PartitionBound, v: &spg_storage::Value<'_>) -> bool {
     match b {
         PartitionBound::Value(x) if !v.is_null() => valued_cmp(x, v) == core::cmp::Ordering::Equal,
+        // a bound is kept as INTEGER or BIGINT whatever integer type the key is
+        PartitionBound::SmallInt(_) | PartitionBound::Int(_) | PartitionBound::BigInt(_) => {
+            let n = match v {
+                spg_storage::Value::SmallInt(n) => i64::from(*n),
+                spg_storage::Value::Int(n) => i64::from(*n),
+                spg_storage::Value::BigInt(n) => *n,
+                _ => return false,
+            };
+            bound_i64(b) == Some(n)
+        }
         _ => b.equals_value(v),
     }
 }
