@@ -24,7 +24,8 @@ mod merge_values;
 pub(crate) mod misplaced_calls;
 mod mysql_arity;
 pub(crate) mod mysql_assign;
-mod mysql_auto;
+pub(crate) mod mysql_auto;
+mod not_null_name;
 mod partition_move;
 pub(crate) mod returning;
 mod set_targets;
@@ -42,6 +43,7 @@ use instant_source::{
     naive_assignment_from_tstz, values_cell_to_value,
 };
 use merge_returning::MergeRetRecord;
+use not_null_name::enrich_not_null;
 
 /// One computed (expression) column of a view, as seen from the OUTERMOST redirected view.
 #[derive(Clone)]
@@ -3998,7 +4000,7 @@ impl Engine {
         let table = stmt.table.clone();
         self.bump_table_change(&table);
         let key = self.target_key(&table, stmt.table_qualified);
-        self.exec_insert_inner(stmt)
+        self.insert_giving_back(stmt)
             .map_err(|e| enrich_not_null(e, &key))
     }
 
@@ -4161,7 +4163,7 @@ impl Engine {
             seq_floors,
         } = self.prepare_insert_snapshots(&stmt.table)?;
         if self.sess().speaks_mysql && !stmt.rows.is_empty() {
-            self.reserve_mysql_auto(&stmt.table, stmt.rows.len());
+            self.sess_mut().mysql_auto_undo = self.reserve_mysql_auto(&stmt.table, stmt.rows.len());
         }
         let after_insert_triggers = if core::mem::take(&mut self.sess_mut().defer_after_insert) {
             Vec::new()
@@ -4215,7 +4217,8 @@ impl Engine {
         // v7.38.18 (C12) — collected here, published to the session
         // after the statement so `SHOW WARNINGS` can read it.
         let mut stmt_warnings: Vec<crate::MysqlWarning> = Vec::new();
-        let mut all_values = parse_insert_rows(
+        let mut rows_begun = 0;
+        let parsed = parse_insert_rows(
             Some(&*self),
             table,
             Some(cat_for_insert),
@@ -4240,7 +4243,12 @@ impl Engine {
             session_zone.as_ref(),
             Some(&insert_sess_bag),
             &mut stmt_warnings,
-        )?;
+            &mut rows_begun,
+        );
+        let mut all_values = match parsed {
+            Ok(rows) => rows,
+            Err(e) => return Err(self.mysql_rows_begun(rows_begun, e)),
+        };
         // Stage 2 — FK enforcement on the immutable catalog.
         // Non-lexical lifetimes release the mutable borrow on
         // `table` here since stage 1 was the last use. The
@@ -4258,6 +4266,7 @@ impl Engine {
             all_values.len(),
         )?;
         let _ = table;
+        self.mysql_rows_begun(rows_begun, ());
         // v7.39 (round 712) — a constraint that is DEFERRED right now sits
         // out the statement-time check; the COMMIT sweep (or a SET
         // CONSTRAINTS … IMMEDIATE) runs it instead. This is the enforcement
@@ -6054,6 +6063,8 @@ fn parse_insert_rows(
     // in non-strict mode AND records what it bent; this function does
     // the bending, so it is the one place that knows.
     warnings_out: &mut Vec<crate::MysqlWarning>,
+    // how many rows were begun, the one that failed included
+    rows_begun: &mut usize,
 ) -> Result<Vec<Vec<Value<'static>>>, EngineError> {
     use spg_sql::ast::Overriding;
     // v7.39 (round 523) — the session's date order, which the offset-detection above parses with.
@@ -6160,9 +6171,9 @@ fn parse_insert_rows(
         }
     }
     // MySQL numbers the rows of one statement from 1 in its warnings.
-    let mut row_no = 0usize;
     for tuple in rows {
-        row_no += 1;
+        *rows_begun += 1;
+        let row_no = *rows_begun;
         // v7.38 (read01 sweep) — with no explicit column list, PG lets a row
         // supply FEWER values than the table has columns; the trailing columns
         // take their DEFAULT (or NULL). A row is still rejected for supplying
@@ -6760,22 +6771,6 @@ fn insert_parsed_rows(
         ret_versions,
         rows_in,
     ))
-}
-
-/// v7.39 (SQLSTATE fidelity) — PG's full 23502 message needs the
-/// relation name the storage error can't carry; DML entry points wrap their results through this.
-fn enrich_not_null(e: EngineError, table: &str) -> EngineError {
-    match e {
-        EngineError::Storage(spg_storage::StorageError::NullInNotNull { column }) => {
-            EngineError::Unsupported(alloc::format!(
-                "null value in column \"{column}\" of relation \"{rel}\" \
-                 violates not-null constraint",
-                rel = spg_sql::namespace::relname(table)
-            ))
-        }
-        other => other,
-    }
-    .on_table(table)
 }
 
 /// v7.39 (round 150) — relation reads of a CTE body, for the

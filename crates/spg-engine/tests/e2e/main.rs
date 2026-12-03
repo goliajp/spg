@@ -756,6 +756,7 @@ mod e2e_mysql_pad_space_round375;
 mod e2e_mysql_prefixed_unique_920;
 mod e2e_mysql_referential_constraints_920;
 mod e2e_mysql_regexp_op_round380;
+mod e2e_mysql_rejected_row_keeps_auto_increment_920;
 mod e2e_mysql_row_count_round426;
 mod e2e_mysql_session_fns;
 mod e2e_mysql_set_bitmask_round390;

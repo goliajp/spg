@@ -66,6 +66,23 @@ impl Engine {
         self.counters_moved |= moved;
     }
 
+    /// Undo an [`Self::advance_sequence`] of this statement: `key` stands at
+    /// `last` again, called or not as it was.
+    pub(crate) fn put_sequence_back(&mut self, key: &str, last: i64, called: bool) {
+        if !self.writes_committed()
+            && let Some(at) = self.shared_sequence_key(key)
+            && let Some(seq) = self.world.catalog.sequence_mut(&at)
+        {
+            seq.last_value = last;
+            seq.is_called = called;
+        }
+        if let Some(seq) = self.active_catalog_mut().sequence_mut(key) {
+            seq.last_value = last;
+            seq.is_called = called;
+            crate::stmt_sequences::refresh(key, seq);
+        }
+    }
+
     /// Whether a committed sequence moved forward since the last call: a
     /// host that logs statements and not the failed ones has to log where
     /// the sequences now stand ([`Self::committed_counters`]), or recovery

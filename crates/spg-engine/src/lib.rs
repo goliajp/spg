@@ -57,6 +57,8 @@ mod catalog_named;
 mod catalog_views;
 mod char_arrays;
 mod clock;
+mod fixed_clock;
+pub(crate) use fixed_clock::{FIXED_CLOCK_MICROS, fixed_clock_from_env};
 mod collate;
 mod collate_assign;
 mod collate_derive;
@@ -766,15 +768,6 @@ impl From<EvalError> for EngineError {
 /// because the engine is `no_std`; without one `NOW()` / `CURRENT_*` raise `Unsupported`.
 pub type ClockFn = fn() -> i64;
 
-/// Backing store for `SPG_TEST_FIXED_CLOCK_MICROS` (test-mode GUC).
-/// Only ever written when that GUC is set; production engines never touch it.
-pub(crate) static FIXED_CLOCK_MICROS: core::sync::atomic::AtomicI64 =
-    core::sync::atomic::AtomicI64::new(0);
-
-pub(crate) fn fixed_clock_from_env() -> i64 {
-    FIXED_CLOCK_MICROS.load(core::sync::atomic::Ordering::Relaxed)
-}
-
 /// The host's live connection count, for `pg_stat_database.numbackends`.
 pub type BackendCountFn = fn() -> u32;
 
@@ -1229,6 +1222,8 @@ pub(crate) struct SessionBag {
     pub(crate) fk_written: crate::transition_tables::FkWritten,
     /// The next INSERT leaves its AFTER row triggers to its MERGE.
     pub(crate) defer_after_insert: bool,
+    /// The running MySQL INSERT's AUTO_INCREMENT reservation, while a refusal can still give it back.
+    pub(crate) mysql_auto_undo: Option<crate::dml::mysql_auto::AutoUndo>,
     /// A MERGE through a partitioned table updates this partition, whose
     /// rows may then belong to another, where they move.
     pub(crate) merge_moves_from: Option<String>,
@@ -1328,6 +1323,7 @@ impl Default for SessionBag {
             copy_hold: None,
             fk_written: Default::default(),
             defer_after_insert: false,
+            mysql_auto_undo: None,
             merge_moves_from: None,
             transitions: Vec::new(),
             plan_epoch_seen: 0,
