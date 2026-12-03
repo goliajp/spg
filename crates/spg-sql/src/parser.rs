@@ -730,9 +730,10 @@ mod column_def;
 mod comment_on;
 mod constraint_collate;
 mod conversion;
+mod copy_statement;
 mod create_database;
 mod current_of;
-mod explain_flags;
+mod explain;
 mod key_parts;
 pub use current_of::{CURRENT_OF, current_of};
 mod declare_cursor;
@@ -788,6 +789,7 @@ mod sqljson_calls;
 mod subquery_body;
 mod subscription;
 mod tablesample;
+mod with_clause;
 mod written_function;
 pub use set_list::LISTS as LIST_PARAMETERS;
 mod signature;
@@ -1843,8 +1845,34 @@ impl Parser {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// One statement. The queries are told apart here: whatever they nest
+    /// runs on top of this frame, and one holding every command's locals
+    /// takes a stack's worth of nesting with it.
     fn parse_one_statement(&mut self) -> Result<Statement, ParseError> {
+        match self.peek() {
+            Token::Select => self.parse_select_stmt(),
+            // `(SELECT … UNION …) INTERSECT …`
+            Token::LParen
+                if matches!(
+                    self.tokens.get(self.pos + 1),
+                    Some(Token::Select | Token::LParen | Token::Values)
+                ) =>
+            {
+                self.parse_select_stmt()
+            }
+            Token::Values => self.parse_values_statement(),
+            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("with") => {
+                self.advance();
+                self.parse_with_cte_then_select()
+            }
+            _ => self.parse_command(),
+        }
+    }
+
+    /// Any statement but a query.
+    #[allow(clippy::too_many_lines)]
+    #[inline(never)]
+    fn parse_command(&mut self) -> Result<Statement, ParseError> {
         // v7.14.0 — empty / comment-only / semicolon-only input (after the lexer strips line +
         // block + MySQL conditional comments) lands as Statement::Empty. pg_dump and mysqldump emit
         // several wrappers that collapse to nothing after stripping (`/*!40101 SET …
@@ -1944,22 +1972,6 @@ impl Parser {
             }
         }
         match self.peek() {
-            Token::Select => self.parse_select_stmt(),
-            // v7.37.17 (17.6 siblings) — a statement opening with a parenthesized query group:
-            // `(SELECT … UNION …) INTERSECT …`. parse_bare_select's group arm consumes the parens;
-            // the select parser handles the outer chain and tail.
-            Token::LParen
-                if matches!(
-                    self.tokens.get(self.pos + 1),
-                    Some(Token::Select | Token::LParen | Token::Values)
-                ) =>
-            {
-                self.parse_select_stmt()
-            }
-            // v7.37.17 (17.6 siblings) — top-level bare VALUES statement (`VALUES (1), (2) [ORDER
-            // BY …] [LIMIT …]`). Lowers to the same UNION ALL chain the FROM-position form uses,
-            // then reuses the shared SELECT tail.
-            Token::Values => self.parse_values_statement(),
                         // SQL-standard `TABLE name` shorthand for
             // `SELECT * FROM name` — pg_dump never emits it, but psql users and PG docs use it
             // constantly. Set-op chains and the ORDER BY/LIMIT tail compose like any SELECT head.
@@ -2003,171 +2015,8 @@ impl Parser {
                 crate::plpgsql_scope::check_body(&block, &body_text, &[]).map_err(at_body)?;
                 Ok(Statement::DoBlock(block))
             }
-            // v4.11: `WITH name AS (SELECT ...) [, ...] SELECT ...`. WITH isn't a reserved token in
-            // our lexer — comes through as `Token::Ident("with")` (case-insensitive).
-            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("with") => {
-                self.advance();
-                self.parse_with_cte_then_select()
-            }
-            // v4.26: `EXPLAIN [ANALYZE] <select>`. Comes through as
-            // an identifier — not a reserved keyword.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("explain") => {
-                if let Some(s) = self.mysql_describe()? {
-                    return Ok(s);
-                }
-                self.advance();
-                let mut analyze = false;
-                let mut suggest = false;
-                let mut costs_off = false;
-                let mut buffers = false;
-                let mut timing_off = false;
-                let mut settings = false;
-                let mut wal = false;
-                let (mut summary_off, mut verbose) = (false, false);
-                let mut format = crate::ast::ExplainFormat::Text;
-                // v6.8.3 + v7.37.7 — `EXPLAIN (option [, option…])` syntax accepts SUGGEST + COSTS
-                // ON|OFF. Multiple options are comma-separated. Booleans default to ON when the
-                // value token is omitted (matches PG).
-                if matches!(self.peek(), Token::LParen) {
-                    self.advance();
-                    loop {
-                        let opt = match self.peek().clone() {
-                            Token::Ident(s) | Token::QuotedIdent(s) => s,
-                            other => {
-                                return Err(self.err(format!(
-                                    "expected option keyword inside EXPLAIN (…), got {other:?}"
-                                )));
-                            }
-                        };
-                        self.advance();
-                        if opt.eq_ignore_ascii_case("suggest") {
-                            suggest = true;
-                            // SUGGEST takes no explicit value today.
-                        } else if opt.eq_ignore_ascii_case("costs") {
-                            // PG syntax: `COSTS [ON | OFF]`. Default when value omitted is ON, so
-                            // plain `COSTS` is a no-op. `COSTS OFF` flips. `ON` lexes to
-                            // `Token::On` (reserved keyword in JOIN ... ON contexts); accept it
-                            // alongside the bare Ident form so the grammar matches PG verbatim.
-                            let value = self.explain_flag();
-                            costs_off = !value;
-                        } else if opt.eq_ignore_ascii_case("analyze")
-                            || opt.eq_ignore_ascii_case("analyse")
-                        {
-                            // v7.37.22 — `EXPLAIN (ANALYZE [ON|OFF]) <S>`.
-                            // Same default-ON rule as ANALYZE keyword form.
-                            let value = self.explain_flag();
-                            analyze = value;
-                        } else if opt.eq_ignore_ascii_case("buffers") {
-                            // v7.37.22 — `BUFFERS [ON|OFF]`.
-                            let value = self.explain_flag();
-                            buffers = value;
-                        } else if opt.eq_ignore_ascii_case("timing") {
-                            // v7.37.22 — `TIMING [ON|OFF]`. OFF strips
-                            // the measured wall-clock annotation.
-                            let value = self.explain_flag();
-                            timing_off = !value;
-                        } else if opt.eq_ignore_ascii_case("settings") {
-                            settings = true;
-                        } else if opt.eq_ignore_ascii_case("wal") {
-                            wal = true;
-                        } else if opt.eq_ignore_ascii_case("summary") {
-                            // v7.39 (round 227) — `SUMMARY [ON|OFF]` really gates the trailing
-                            // Planning/Execution Time lines now (was accept-and-no-op).
-                            let value = self.explain_flag();
-                            summary_off = !value;
-                        } else if opt.eq_ignore_ascii_case("verbose") {
-                            verbose = self.explain_flag();
-                        } else if opt.eq_ignore_ascii_case("format") {
-                            // v7.37.22 — accept-but-no-op the remaining PG options so EXPLAIN-using
-                            // clients (pgAdmin / DataGrip) don't see syntax errors. FORMAT takes a
-                            // value (text / json / yaml / xml); skip the next token if it's an
-                            // ident.
-                            if opt.eq_ignore_ascii_case("format") {
-                                if let Token::Ident(v) | Token::QuotedIdent(v) = self.peek().clone()
-                                {
-                                    self.advance();
-                                    format = match v.to_ascii_lowercase().as_str() {
-                                        "text" => crate::ast::ExplainFormat::Text,
-                                        "json" => crate::ast::ExplainFormat::Json,
-                                        "xml" => crate::ast::ExplainFormat::Xml,
-                                        "yaml" => crate::ast::ExplainFormat::Yaml,
-                                        other => {
-                                            return Err(self.err(format!(
-                                                "EXPLAIN (FORMAT …): unknown format {other:?}; \
-                                                 supports text, json, xml, yaml"
-                                            )));
-                                        }
-                                    };
-                                }
-                            }
-                        } else {
-                            return Err(self.err(format!(
-                                "unknown EXPLAIN option {opt:?}; supports ANALYZE, COSTS, BUFFERS, TIMING, SETTINGS, WAL, SUGGEST, VERBOSE, FORMAT, SUMMARY"
-                            )));
-                        }
-                        if matches!(self.peek(), Token::Comma) {
-                            self.advance();
-                            continue;
-                        }
-                        break;
-                    }
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(format!(
-                            "expected ')' after EXPLAIN options, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                } else if let Token::Ident(s) | Token::QuotedIdent(s) = self.peek()
-                    && (s.eq_ignore_ascii_case("analyze") || s.eq_ignore_ascii_case("analyse"))
-                {
-                    self.advance();
-                    analyze = true;
-                }
-                verbose |= self.explain_verbose_word();
-                // v7.39 (round 224) — the body may open with WITH (CTEs); route through the same
-                // CTE-then-SELECT path the top-level WITH statement uses. v7.39 (round 225) — DML
-                // bodies parse too (PG explains INSERT / UPDATE / DELETE).
-                let inner = match self.peek().clone() {
-                    Token::Ident(s) if s.eq_ignore_ascii_case("with") => {
-                        self.advance();
-                        self.parse_with_cte_then_select()?
-                    }
-                    Token::Insert => self.parse_insert_stmt(false)?,
-                    Token::Ident(s) if s.eq_ignore_ascii_case("update") => {
-                        self.advance();
-                        self.parse_update_after_keyword()?
-                    }
-                    Token::Ident(s) if s.eq_ignore_ascii_case("delete") => {
-                        self.advance();
-                        self.parse_delete_after_keyword()?
-                    }
-                    _ => self.parse_select_stmt()?,
-                };
-                if !matches!(
-                    inner,
-                    Statement::Select(_)
-                        | Statement::Insert(_)
-                        | Statement::Update(_)
-                        | Statement::Delete(_)
-                ) {
-                    return Err(self.err(format!(
-                        "EXPLAIN body must be SELECT / INSERT / UPDATE / DELETE, got {inner:?}"
-                    )));
-                }
-                Ok(Statement::Explain(crate::ast::ExplainStatement {
-                    analyze,
-                    inner: Box::new(inner),
-                    suggest,
-                    costs_off,
-                    buffers,
-                    timing_off,
-                    settings,
-                    wal,
-                    summary_off,
-                    format,
-                    verbose,
-                }))
+                self.parse_explain()
             }
             Token::Create => self.parse_create_stmt(),
             Token::Insert => self.parse_insert_stmt(false),
@@ -2200,173 +2049,14 @@ impl Parser {
                 let table = self.expect_relation_name()?;
                 Ok(Statement::ShowColumns(table))
             }
-            // `COPY table [(cols)] TO STDOUT` — the export half of pg_dump's COPY pair (the FROM
-            // stdin half rides the embed import path). Options need a format design and error
-            // honestly.
             Token::Ident(s)
                 if s.eq_ignore_ascii_case("copy")
                     && matches!(
                         self.tokens.get(self.pos + 1),
-                        Some(Token::Ident(_) | Token::QuotedIdent(_))
+                        Some(Token::Ident(_) | Token::QuotedIdent(_) | Token::LParen)
                     ) =>
             {
-                self.advance(); // COPY
-                let (table, table_qualified) = self.expect_relation_ref()?;
-                let columns = if matches!(self.peek(), Token::LParen) {
-                    self.advance();
-                    let mut cols = alloc::vec![self.expect_ident_like()?];
-                    while matches!(self.peek(), Token::Comma) {
-                        self.advance();
-                        cols.push(self.expect_ident_like()?);
-                    }
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(format!(
-                            "expected ')' after COPY column list, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    Some(cols)
-                } else {
-                    None
-                };
-                if columns.is_none()
-                    && matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("statement"))
-                    && matches!(self.tokens.get(self.pos + 1),
-                        Some(Token::Ident(s)) if s.eq_ignore_ascii_case("triggers"))
-                {
-                    self.advance();
-                    self.advance();
-                    let before = match self.advance() {
-                        Token::Ident(s) if s.eq_ignore_ascii_case("before") => true,
-                        Token::Ident(s) if s.eq_ignore_ascii_case("after") => false,
-                        other => {
-                            return Err(self.err(format!("expected BEFORE or AFTER, got {other:?}")));
-                        }
-                    };
-                    return Ok(Statement::CopyStatementTriggers {
-                        table,
-                        table_qualified,
-                        before,
-                    });
-                }
-                // `COPY t FROM '<path>'`: the file endpoint; FROM STDIN's data arrives out of band
-                if matches!(self.peek(), Token::From)
-                    && matches!(self.tokens.get(self.pos + 1), Some(Token::String(_)))
-                {
-                    self.advance(); // FROM
-                    let Token::String(path) = self.advance() else {
-                        unreachable!()
-                    };
-                    let options = self.parse_copy_to_options()?;
-                    return Ok(Statement::CopyFromFile {
-                        table,
-                        table_qualified,
-                        columns,
-                        path,
-                        options,
-                    });
-                }
-                if matches!(self.peek(), Token::From)
-                    && matches!(self.tokens.get(self.pos + 1),
-                        Some(Token::Ident(s)) if s.eq_ignore_ascii_case("stdin"))
-                {
-                    self.advance(); // FROM
-                    self.advance(); // STDIN
-                    let options = self.parse_copy_to_options()?;
-                    return Ok(Statement::CopyFromStdin {
-                        table,
-                        table_qualified,
-                        columns,
-                        options,
-                    });
-                }
-                if !matches!(self.peek(), Token::To) {
-                    return Err(self.err(format!(
-                        "COPY: expected FROM or TO, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                if matches!(self.peek(), Token::String(_)) {
-                    let Token::String(path) = self.advance() else { unreachable!() };
-                    let options = self.parse_copy_to_options()?;
-                    return Ok(Statement::CopyToFile {
-                        table,
-                        table_qualified,
-                        columns,
-                        query: None,
-                        path,
-                        options,
-                    });
-                }
-                if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("stdout")) {
-                    return Err(self.err(format!(
-                        "COPY TO supports STDOUT only (no file endpoints), got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let options = self.parse_copy_to_options()?;
-                Ok(Statement::CopyTo {
-                    table,
-                    table_qualified,
-                    columns,
-                    query: None,
-                    options,
-                })
-            }
-            // v7.39 (read01 round 94) — `COPY (<query>) TO STDOUT [WITH (…)]`.
-            // The parens directly after COPY wrap a SELECT/VALUES/CTE whose
-            // result set is streamed in COPY format (PG's query form).
-            Token::Ident(s)
-                if s.eq_ignore_ascii_case("copy")
-                    && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen)) =>
-            {
-                self.advance(); // COPY
-                self.advance(); // (
-                let query = self.parse_copy_query_body()?;
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(format!(
-                        "expected ')' after COPY query, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance(); // )
-                if !matches!(self.peek(), Token::To) {
-                    return Err(self.err(format!(
-                        "COPY (query): only TO STDOUT is supported, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                if matches!(self.peek(), Token::String(_)) {
-                    let Token::String(path) = self.advance() else { unreachable!() };
-                    let options = self.parse_copy_to_options()?;
-                    return Ok(Statement::CopyToFile {
-                        table: String::new(),
-                        table_qualified: false,
-                        columns: None,
-                        query: Some(alloc::boxed::Box::new(query)),
-                        path,
-                        options,
-                    });
-                }
-                if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("stdout")) {
-                    return Err(self.err(format!(
-                        "COPY (query): TO supports STDOUT only, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let options = self.parse_copy_to_options()?;
-                Ok(Statement::CopyTo {
-                    table: String::new(),
-                    table_qualified: false,
-                    columns: None,
-                    query: Some(alloc::boxed::Box::new(query)),
-                    options,
-                })
+                self.parse_copy()
             }
             // MySQL `REPLACE INTO t …` — delete-then-insert upsert. Shares the INSERT body; the
             // replace flag lowers it onto ON CONFLICT DO UPDATE with an empty assignment list
@@ -20900,309 +20590,6 @@ impl Parser {
             Expr::Literal(l) => Ok(l),
             other => Err(self.err(format!(
                 "CYCLE mark/default value must be a literal, got {other:?}"
-            ))),
-        }
-    }
-
-    fn parse_with_cte_then_select(&mut self) -> Result<Statement, ParseError> {
-        let outer = self.ctes_in_scope.len();
-        let parsed = self.parse_with_ctes_in_scope();
-        self.ctes_in_scope.truncate(outer);
-        parsed
-    }
-
-    /// A WITH clause and its statement, each query's name in scope from the
-    /// next one on, or from its own body on when the clause is RECURSIVE.
-    fn parse_with_ctes_in_scope(&mut self) -> Result<Statement, ParseError> {
-        // RECURSIVE marks every query of the clause, as PG's flag is per WITH
-        let mut recursive = false;
-        if let Token::Ident(s) | Token::QuotedIdent(s) = self.peek()
-            && s.eq_ignore_ascii_case("recursive")
-        {
-            self.advance();
-            recursive = true;
-        }
-        let mut ctes = Vec::new();
-        loop {
-            let name = self.expect_ident_like()?;
-            if recursive {
-                self.ctes_in_scope.push(name.to_ascii_lowercase());
-            }
-            // v4.22: optional column-name list — `WITH t(a,b,c) AS ...`.
-            // PG uses these to rename the body's output columns; we
-            // do the same below by overriding `columns[i].name`.
-            let column_overrides: Vec<String> = if matches!(self.peek(), Token::LParen) {
-                self.advance();
-                let mut names = Vec::new();
-                loop {
-                    names.push(self.expect_ident_like()?);
-                    if matches!(self.peek(), Token::Comma) {
-                        self.advance();
-                        continue;
-                    }
-                    break;
-                }
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(format!(
-                        "expected ')' to close CTE column list, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                names
-            } else {
-                Vec::new()
-            };
-            // AS is a reserved Token::As (used by SELECT-item / FROM
-            // aliasing) — handle it specially rather than as a bare
-            // ident.
-            if !matches!(self.peek(), Token::As) {
-                return Err(self.err(format!(
-                    "expected AS after CTE name {name:?}, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            // `AS [NOT] MATERIALIZED`, which decides whether the query may read the body in place
-            let mut materialized = None;
-            if matches!(self.peek(), Token::Not) {
-                self.advance(); // NOT
-                if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
-                    if s.eq_ignore_ascii_case("materialized"))
-                {
-                    self.advance();
-                    materialized = Some(false);
-                } else {
-                    return Err(self.err(format!(
-                        "expected MATERIALIZED after AS NOT, got {:?}",
-                        self.peek()
-                    )));
-                }
-            } else if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
-                if s.eq_ignore_ascii_case("materialized"))
-            {
-                self.advance();
-                materialized = Some(true);
-            }
-            if !matches!(self.peek(), Token::LParen) {
-                return Err(self.err(format!(
-                    "expected '(' after AS in WITH clause, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let body_start = self.pos;
-            let body_tokens = if recursive {
-                self.body_snapshot()
-            } else {
-                Vec::new()
-            };
-            // v7.37.43-T4.4 — accept INSERT / UPDATE / DELETE (with
-            // RETURNING) as the CTE body in addition to SELECT.
-            // PG writable CTE semantics. UPDATE / DELETE come in as
-            // bare Idents (lexer keeps SELECT / INSERT as reserved
-            // tokens but treats the rest of DML as case-insensitive
-            // idents).
-            let is_update_kw = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("update"));
-            let is_delete_kw = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("delete"));
-            let is_merge_kw = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("merge"));
-            let body = match self.peek() {
-                Token::Select => {
-                    let outer = core::mem::replace(&mut self.written_aliases, true);
-                    let inner = self.parse_select_stmt();
-                    self.written_aliases = outer;
-                    let Statement::Select(s) = inner? else {
-                        unreachable!("parse_select_stmt returns Select");
-                    };
-                    crate::ast::CteBody::Select(s)
-                }
-                // `WITH x AS (TABLE t)`: `TABLE t` is a SELECT wherever one may stand
-                Token::Table
-                    if matches!(
-                        self.tokens.get(self.pos + 1),
-                        Some(Token::Ident(_) | Token::QuotedIdent(_))
-                    ) =>
-                {
-                    let mut head = self.parse_table_shorthand()?;
-                    self.parse_setop_chain_into(&mut head)?;
-                    self.parse_select_tail_into(&mut head)?;
-                    crate::ast::CteBody::Select(head)
-                }
-                // v7.37.17 (17.6 siblings) — VALUES as a CTE body:
-                // WITH t(a) AS (VALUES (1), (2)) … lowers through
-                // the shared rows helper onto a Select body.
-                Token::Values => {
-                    self.advance(); // VALUES
-                    let mut head = self.parse_values_rows_body()?;
-                    // A VALUES seed can head a set-operation chain —
-                    // WITH RECURSIVE t(n) AS (VALUES(1) UNION ALL
-                    // SELECT n+1 FROM t …). Attach any trailing
-                    // UNION / INTERSECT / EXCEPT peers so the
-                    // recursive-CTE body parses like the SELECT seed.
-                    self.parse_setop_chain_into(&mut head)?;
-                    crate::ast::CteBody::Select(head)
-                }
-                Token::Insert => {
-                    let inner = self.parse_one_statement()?;
-                    let Statement::Insert(s) = inner else {
-                        unreachable!("Token::Insert routes to Insert");
-                    };
-                    crate::ast::CteBody::Insert(alloc::boxed::Box::new(s))
-                }
-                _ if is_update_kw => {
-                    let inner = self.parse_one_statement()?;
-                    let Statement::Update(s) = inner else {
-                        return Err(
-                            self.err(format!("expected UPDATE inside WITH (…), got {inner:?}"))
-                        );
-                    };
-                    crate::ast::CteBody::Update(alloc::boxed::Box::new(s))
-                }
-                _ if is_delete_kw => {
-                    let inner = self.parse_one_statement()?;
-                    let Statement::Delete(s) = inner else {
-                        return Err(
-                            self.err(format!("expected DELETE inside WITH (…), got {inner:?}"))
-                        );
-                    };
-                    crate::ast::CteBody::Delete(alloc::boxed::Box::new(s))
-                }
-                // v7.39 (round 149) — PG 17 allows MERGE as a
-                // data-modifying CTE body.
-                _ if is_merge_kw => {
-                    let inner = self.parse_one_statement()?;
-                    let Statement::Merge(s) = inner else {
-                        return Err(
-                            self.err(format!("expected MERGE inside WITH (…), got {inner:?}"))
-                        );
-                    };
-                    crate::ast::CteBody::Merge(alloc::boxed::Box::new(s))
-                }
-                // v7.39 (round 151) — a CTE body may itself be
-                // WITH-headed (PG grammar: PreparableStmt carries its
-                // own with_clause). The nested statement keeps its own
-                // ctes; the modifying-CTE-at-top-level rule is enforced
-                // at execution.
-                Token::Ident(s) if s.eq_ignore_ascii_case("with") => {
-                    self.advance(); // WITH
-                    match self.parse_with_cte_then_select()? {
-                        Statement::Select(s) => crate::ast::CteBody::Select(s),
-                        Statement::Insert(s) => {
-                            crate::ast::CteBody::Insert(alloc::boxed::Box::new(s))
-                        }
-                        Statement::Update(s) => {
-                            crate::ast::CteBody::Update(alloc::boxed::Box::new(s))
-                        }
-                        Statement::Delete(s) => {
-                            crate::ast::CteBody::Delete(alloc::boxed::Box::new(s))
-                        }
-                        Statement::Merge(s) => {
-                            crate::ast::CteBody::Merge(alloc::boxed::Box::new(s))
-                        }
-
-                        other => {
-                            return Err(self.err(format!(
-                                "WITH body must be SELECT / INSERT / UPDATE / DELETE / MERGE, got {other:?}"
-                            )));
-                        }
-                    }
-                }
-                other => {
-                    return Err(self.err(format!(
-                        "WITH body must be SELECT / INSERT / UPDATE / DELETE / MERGE, got {other:?}"
-                    )));
-                }
-            };
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(format!(
-                    "expected ')' after CTE body, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            // v7.38 (read01 U16) — optional SEARCH / CYCLE on a recursive
-            // CTE, desugared into extra body columns by the engine.
-            let search = self.parse_cte_search_clause()?;
-            let cycle = self.parse_cte_cycle_clause()?;
-            let mut cte = crate::ast::Cte {
-                name,
-                body,
-                recursive,
-                column_overrides,
-                search,
-                cycle,
-                view: None,
-                materialized,
-            };
-            self.validate_recursive_cte(&cte, body_start, &body_tokens)?;
-            self.desugar_cte_search_cycle(&mut cte)?;
-            if !recursive {
-                self.ctes_in_scope.push(cte.name.to_ascii_lowercase());
-            }
-            ctes.push(cte);
-            if matches!(self.peek(), Token::Comma) {
-                self.advance();
-                continue;
-            }
-            break;
-        }
-        // v7.37.43-T4.4 — the outer body may be SELECT (classical),
-        // or INSERT / UPDATE / DELETE (writable CTE outer). Attach
-        // the parsed CTEs to whichever statement the body produces.
-        let outer_is_update = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("update"));
-        let outer_is_delete = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("delete"));
-        let outer_is_merge = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("merge"));
-        match self.peek() {
-            Token::Select | Token::Table => {
-                let body_stmt = self.parse_select_stmt()?;
-                let Statement::Select(mut body) = body_stmt else {
-                    unreachable!()
-                };
-                body.ctes = ctes;
-                Ok(Statement::Select(body))
-            }
-            Token::Insert => {
-                let body_stmt = self.parse_one_statement()?;
-                let Statement::Insert(mut body) = body_stmt else {
-                    unreachable!()
-                };
-                body.ctes = ctes;
-                Ok(Statement::Insert(body))
-            }
-            _ if outer_is_update => {
-                let body_stmt = self.parse_one_statement()?;
-                let Statement::Update(mut body) = body_stmt else {
-                    return Err(self.err(format!("expected UPDATE after WITH clause")));
-                };
-                body.ctes = ctes;
-                Ok(Statement::Update(body))
-            }
-            _ if outer_is_delete => {
-                let body_stmt = self.parse_one_statement()?;
-                let Statement::Delete(mut body) = body_stmt else {
-                    return Err(self.err(format!("expected DELETE after WITH clause")));
-                };
-                body.ctes = ctes;
-                Ok(Statement::Delete(body))
-            }
-            // v7.39 (round 149) — PG 15 allows a WITH clause on MERGE;
-            // WITH RECURSIVE is rejected with PG's exact message
-            // (parse analysis, transformWithClause).
-            _ if outer_is_merge => {
-                if recursive {
-                    return Err(self.err(String::from(
-                        "WITH RECURSIVE is not supported for MERGE statement",
-                    )));
-                }
-                let body_stmt = self.parse_one_statement()?;
-                let Statement::Merge(mut body) = body_stmt else {
-                    return Err(self.err(format!("expected MERGE after WITH clause")));
-                };
-                body.ctes = ctes;
-                Ok(Statement::Merge(body))
-            }
-            other => Err(self.err(format!(
-                "expected SELECT / INSERT / UPDATE / DELETE / MERGE after WITH clause, got {other:?}"
             ))),
         }
     }
