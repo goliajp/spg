@@ -28,6 +28,16 @@ impl Engine {
             return;
         }
         let cat = self.active_catalog();
+        hidden_targets(stmt, &mut |target, alias| {
+            let key = cat.in_this_database(target).into_owned();
+            if is_qualified(target) || cat.path_key(target).is_none_or(|k| k == key) {
+                return;
+            }
+            // its columns are still written by its own name
+            alias.get_or_insert_with(|| target.clone());
+            *target = alloc::format!("{PUBLIC}{SEP}{target}");
+            bind(cat, target, true);
+        });
         // `COMMENT ON COLUMN t.c`: the table part is a relation name
         if let Statement::CommentOn { kind, name, .. } = stmt
             && kind == "column"
@@ -58,6 +68,44 @@ impl Engine {
             } else if !is_qualified(name) && crate::system_catalog::index_off_path(cat, name) {
                 *name = alloc::format!("{SEP}{name}");
             }
+        }
+    }
+}
+
+/// What an INSERT, UPDATE or DELETE writes under a schema it wrote out, in
+/// WITH queries too: the parser keeps a written `public.t` as `t` and a
+/// flag, and its triggers and rules are found by the name alone.
+fn hidden_targets(stmt: &mut Statement, f: &mut dyn FnMut(&mut String, &mut Option<String>)) {
+    use spg_sql::ast::CteBody;
+    let ctes = match stmt {
+        Statement::Select(s) => &mut s.ctes,
+        Statement::Insert(i) => {
+            if i.table_qualified {
+                f(&mut i.table, &mut i.alias);
+            }
+            &mut i.ctes
+        }
+        Statement::Update(u) => {
+            if u.table_qualified {
+                f(&mut u.table, &mut u.alias);
+            }
+            &mut u.ctes
+        }
+        Statement::Delete(d) => {
+            if d.table_qualified {
+                f(&mut d.table, &mut d.alias);
+            }
+            &mut d.ctes
+        }
+        Statement::Merge(m) => &mut m.ctes,
+        _ => return,
+    };
+    for c in ctes {
+        match &mut c.body {
+            CteBody::Insert(i) if i.table_qualified => f(&mut i.table, &mut i.alias),
+            CteBody::Update(u) if u.table_qualified => f(&mut u.table, &mut u.alias),
+            CteBody::Delete(d) if d.table_qualified => f(&mut d.table, &mut d.alias),
+            _ => {}
         }
     }
 }

@@ -104,6 +104,7 @@ mod type_table;
 pub use type_table::{LocalTable, TypeTable, stored_type_key};
 mod builtin_acls;
 mod large_objects;
+mod legacy_triggers;
 mod type_refs;
 mod unlogged;
 mod user_casts;
@@ -11578,6 +11579,7 @@ impl Catalog {
             }
         } else {
             cat.number_legacy();
+            cat.key_legacy_triggers();
         }
         if version >= 109 {
             cat.read_estimates(&mut cur)?;

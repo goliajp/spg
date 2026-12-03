@@ -990,11 +990,8 @@ impl Engine {
             }
             // v7.39 (round 132/136) — WITH CHECK OPTION: the updated row must still satisfy the
             // view chain's quals. The written (outermost) view's own option drives the cascade.
-            let written_opt = self
-                .active_catalog()
-                .views_all()
-                .get(&stmt.table)
-                .map_or(0, |v| v.check_option);
+            let written_opt =
+                view_shape::keyed(self.active_catalog(), &stmt.table).map_or(0, |v| v.check_option);
             // v7.39 (round 152) — a lower view carrying its OWN check option enforces even when the
             // written view has none (PG, r152 probe P6; enforce_view_check already walks the chain
             // that way — the gate here just failed to arm it).
@@ -1920,10 +1917,7 @@ impl Engine {
             // v7.39 (round 152) — WITH CHECK OPTION rides the merge: the
             // outermost (written) view's own option drives the cascade,
             // and any lower view carrying its OWN option enforces regardless of it (PG, probe P6).
-            let written_opt = self
-                .active_catalog()
-                .views_all()
-                .get(&stmt.target)
+            let written_opt = view_shape::keyed(self.active_catalog(), &stmt.target)
                 .map_or(0, |v| v.check_option);
             let filter = vr.where_named(&alias);
             let check = if written_opt != 0 || vr.check_chain.iter().any(|(_, _, o)| *o != 0) {
@@ -3648,11 +3642,8 @@ impl Engine {
         where_: &Option<spg_sql::ast::Expr>,
         cancel: CancelToken<'_>,
     ) -> Result<(Vec<ColumnSchema>, Vec<Row<'static>>), EngineError> {
-        let sql = match where_ {
-            Some(w) => alloc::format!("SELECT * FROM {view_name} WHERE {w}"),
-            None => alloc::format!("SELECT * FROM {view_name}"),
-        };
-        let scan = match spg_sql::parser::parse_statement(&sql) {
+        // the name as bound, which no SQL spells
+        let mut scan = match spg_sql::parser::parse_statement("SELECT * FROM t") {
             Ok(spg_sql::ast::Statement::Select(s)) => s,
             _ => {
                 return Err(EngineError::Unsupported(
@@ -3660,6 +3651,10 @@ impl Engine {
                 ));
             }
         };
+        if let Some(from) = &mut scan.from {
+            from.primary.name = view_name.into();
+        }
+        scan.where_ = where_.clone();
         match self.exec_select_cancel(&scan, cancel)? {
             QueryResult::Rows { columns, rows } => Ok((columns, rows)),
             _ => Err(EngineError::Unsupported(
@@ -4073,11 +4068,8 @@ impl Engine {
             }
         }
         if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.table) {
-            let written_opt = self
-                .active_catalog()
-                .views_all()
-                .get(&stmt.table)
-                .map_or(0, |v| v.check_option);
+            let written_opt =
+                view_shape::keyed(self.active_catalog(), &stmt.table).map_or(0, |v| v.check_option);
             // v7.39 (round 152) — arm the check whenever any level of the
             // chain carries its own option too (PG, r152 probe P6).
             if written_opt != 0 || vr.check_chain.iter().any(|(_, _, o)| *o != 0) {

@@ -286,6 +286,108 @@ fn ends(
     q(&mut a, "COMMIT").map(drop)
 }
 
+/// The table a read means is the one its name reaches: a schema written out,
+/// a view ahead of a table on the path, a WITH query of a table's name.
+#[test]
+fn a_read_counts_for_the_relation_its_name_means() {
+    let dir = unique_dir();
+    let (mut child, addr) = spawn(&dir);
+    let mut setup = login(&addr, None).unwrap();
+    for sql in [
+        "CREATE SCHEMA ws",
+        "CREATE TABLE public.wa (i int)",
+        "CREATE TABLE public.wb (i int)",
+        "CREATE TABLE ws.wb (i int)",
+        "CREATE TABLE public.vt (i int)",
+        "CREATE TABLE ws.base (i int)",
+        "CREATE VIEW ws.vt AS SELECT i FROM ws.base",
+        "CREATE VIEW ws.vl AS SELECT DISTINCT ON ((SELECT max(i) FROM ws.base)) 1 AS i \
+         FROM generate_series(1, 2)",
+    ] {
+        ok(&mut setup, sql);
+    }
+    const SER: &str = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE";
+    let refused = [
+        (
+            "SELECT count(*) FROM public.wb",
+            "INSERT INTO public.wb VALUES (7)",
+        ),
+        ("SELECT count(*) FROM wb", "INSERT INTO ws.wb VALUES (7)"),
+        ("SELECT count(*) FROM vt", "INSERT INTO ws.base VALUES (7)"),
+        ("SELECT count(*) FROM vl", "INSERT INTO ws.base VALUES (7)"),
+        (
+            "SELECT 1 FROM generate_series(1, 2) LIMIT (SELECT count(*) FROM ws.base)",
+            "INSERT INTO ws.base VALUES (7)",
+        ),
+        (
+            "SELECT 1 WHERE (SELECT max(i) FROM public.wb) IS NULL",
+            "INSERT INTO public.wb VALUES (7)",
+        ),
+        (
+            "SELECT * FROM unnest(ARRAY(SELECT i FROM public.wb))",
+            "INSERT INTO public.wb VALUES (7)",
+        ),
+        (
+            "WITH d AS (DELETE FROM public.wb WHERE i = 70 RETURNING i) SELECT count(*) FROM d",
+            "INSERT INTO public.wb VALUES (7)",
+        ),
+        (
+            "WITH wb AS (SELECT * FROM wb) SELECT count(*) FROM wb",
+            "INSERT INTO ws.wb VALUES (7)",
+        ),
+        (
+            "UPDATE public.wb SET i = 8 WHERE i = 70",
+            "INSERT INTO public.wb VALUES (70)",
+        ),
+        (
+            "DELETE FROM public.wb WHERE i = 70",
+            "INSERT INTO public.wb VALUES (70)",
+        ),
+        (
+            "MERGE INTO public.wb USING (VALUES (70)) q (n) ON i = n WHEN MATCHED THEN DELETE",
+            "INSERT INTO public.wb VALUES (70)",
+        ),
+        (
+            "WITH wb AS (SELECT 1) SELECT count(*) FROM public.wb",
+            "INSERT INTO public.wb VALUES (7)",
+        ),
+    ];
+    for (reads, writes) in refused {
+        let end = ends(&addr, "ws, public", (SER, reads, writes));
+        assert!(
+            end.as_ref().is_err_and(|e| e.starts_with("40001 ")),
+            "{reads}; {writes}: {end:?}"
+        );
+    }
+    let committed = [
+        (
+            SER,
+            "SELECT count(*) FROM public.wb",
+            "INSERT INTO ws.wb VALUES (7)",
+        ),
+        (
+            SER,
+            "SELECT count(*) FROM vt",
+            "INSERT INTO public.vt VALUES (7)",
+        ),
+        (
+            SER,
+            "WITH wb AS (SELECT 1) SELECT * FROM wb",
+            "INSERT INTO ws.wb VALUES (7)",
+        ),
+        (
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+            "SELECT count(*) FROM public.wb",
+            "INSERT INTO public.wb VALUES (7)",
+        ),
+    ];
+    for case in committed {
+        assert_eq!(ends(&addr, "ws, public", case), Ok(()), "{case:?}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// A mode a transaction may still set after its reads does not make it
 /// forget them.
 #[test]

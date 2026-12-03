@@ -141,7 +141,7 @@ impl Engine {
         (cat.rules().iter())
             .filter(|r| r.event.eq_ignore_ascii_case(event) && self.fires_now(r.enabled))
             .filter(|r| cat.in_current_database(&r.table))
-            .filter(|r| cat.stored_relation_key(&r.table) == key)
+            .filter(|r| r.table == key)
             .cloned()
             .collect()
     }
