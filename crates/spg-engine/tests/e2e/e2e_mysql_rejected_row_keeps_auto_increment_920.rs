@@ -21,7 +21,14 @@ fn after(setup: &[&str]) -> (String, String, String) {
     let mut e = Engine::new();
     e.set_mysql_wire_session();
     for sql in setup {
-        let _ = e.execute(sql);
+        // SPG takes triggers in PostgreSQL's words only
+        if let Some(pg) = sql.strip_prefix("PG:") {
+            e.set_mysql_dialect(false);
+            e.execute(pg).unwrap();
+            e.set_mysql_dialect(true);
+        } else {
+            let _ = e.execute(sql);
+        }
     }
     (
         one(&mut e, "SELECT GROUP_CONCAT(id ORDER BY id) FROM t"),
@@ -107,6 +114,203 @@ fn a_refused_first_row_takes_no_auto_increment_value() {
                 "INSERT INTO t (v) VALUES ('a')",
                 "INSERT INTO t (v) VALUES ('x'), ('a')",
                 "INSERT INTO t (v) VALUES ('z')",
+            ],
+            want("1,4", "4", "5"),
+        ),
+    ];
+    for (setup, expected) in cases {
+        assert_eq!(after(setup), expected, "{setup:?}");
+    }
+}
+
+/// MySQL writes the rows one at a time: the first row is in once it is
+/// past its BEFORE triggers, NOT NULL, CHECK and foreign keys, whichever
+/// row SPG's statement-wide checks then find at fault. An AFTER trigger
+/// refuses a row that is already in, and a duplicate key in the table a
+/// BEFORE trigger writes is not one in the inserted table.
+#[test]
+fn the_first_row_is_in_once_it_is_written() {
+    let t = "CREATE TABLE t (id int AUTO_INCREMENT PRIMARY KEY, v varchar(3) NOT NULL, \
+             n int CHECK (n < 5), p int, FOREIGN KEY (p) REFERENCES par (id))";
+    let par = "CREATE TABLE par (id int PRIMARY KEY)";
+    let lg = "CREATE TABLE lg (v varchar(3) PRIMARY KEY)";
+    let tf = "PG:CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS \
+              $$ BEGIN INSERT INTO lg VALUES (NEW.v); RETURN NEW; END $$";
+    let before = "PG:CREATE TRIGGER tb BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()";
+    let after_t = "PG:CREATE TRIGGER ta AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()";
+    let (a, z) = (
+        "INSERT INTO t (v) VALUES ('a')",
+        "INSERT INTO t (v) VALUES ('z')",
+    );
+    let b = "INSERT INTO lg VALUES ('b')";
+    let cases: [(&[&str], _); 11] = [
+        (
+            &[
+                par,
+                t,
+                a,
+                "INSERT INTO t (v, n) VALUES ('b', 7), ('c', 1)",
+                z,
+            ],
+            want("1,2", "2", "3"),
+        ),
+        (
+            &[
+                par,
+                t,
+                a,
+                "INSERT INTO t (v, n) VALUES ('c', 1), ('b', 7)",
+                z,
+            ],
+            want("1,4", "4", "5"),
+        ),
+        (
+            &[
+                par,
+                t,
+                a,
+                "INSERT INTO t (v, p) VALUES ('b', 99), ('c', NULL)",
+                z,
+            ],
+            want("1,2", "2", "3"),
+        ),
+        (
+            &[
+                par,
+                t,
+                a,
+                "INSERT INTO t (v, p) VALUES ('c', NULL), ('b', 99)",
+                z,
+            ],
+            want("1,4", "4", "5"),
+        ),
+        (
+            &[par, t, a, "INSERT INTO t (v) VALUES (NULL), ('c')", z],
+            want("1,2", "2", "3"),
+        ),
+        (
+            &[
+                par,
+                lg,
+                t,
+                a,
+                b,
+                tf,
+                before,
+                "INSERT INTO t (v) VALUES ('b')",
+                z,
+            ],
+            want("1,2", "2", "3"),
+        ),
+        (
+            &[
+                par,
+                lg,
+                t,
+                a,
+                b,
+                tf,
+                before,
+                "INSERT INTO t (v) VALUES ('b'), ('c')",
+                z,
+            ],
+            want("1,2", "2", "3"),
+        ),
+        (
+            &[
+                par,
+                lg,
+                t,
+                a,
+                b,
+                tf,
+                before,
+                "INSERT INTO t (v) VALUES ('c'), ('b')",
+                z,
+            ],
+            want("1,4", "4", "5"),
+        ),
+        (
+            &[
+                par,
+                lg,
+                t,
+                a,
+                b,
+                tf,
+                after_t,
+                "INSERT INTO t (v) VALUES ('b')",
+                z,
+            ],
+            want("1,3", "3", "4"),
+        ),
+        (
+            &[
+                par,
+                lg,
+                t,
+                a,
+                b,
+                tf,
+                after_t,
+                "INSERT INTO t (v) VALUES ('b'), ('c')",
+                z,
+            ],
+            want("1,4", "4", "5"),
+        ),
+        (
+            &[
+                par,
+                lg,
+                t,
+                a,
+                b,
+                tf,
+                after_t,
+                "INSERT INTO t (v) VALUES ('c'), ('b')",
+                z,
+            ],
+            want("1,4", "4", "5"),
+        ),
+    ];
+    for (setup, expected) in cases {
+        assert_eq!(after(setup), expected, "{setup:?}");
+    }
+}
+
+/// The same with a trigger that raises an error of its own, as MySQL's
+/// SIGNAL does: before the row is written it takes no value, after it
+/// the value is gone.
+#[test]
+fn a_raising_trigger_refuses_before_or_after_the_write() {
+    let t = "CREATE TABLE t (id int AUTO_INCREMENT PRIMARY KEY, v varchar(3) NOT NULL)";
+    let tf = "PG:CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS \
+              $$ BEGIN IF NEW.v = 'b' THEN RAISE EXCEPTION 'nope'; END IF; RETURN NEW; END $$";
+    let before = "PG:CREATE TRIGGER tb BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()";
+    let after_t = "PG:CREATE TRIGGER ta AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()";
+    let a = "INSERT INTO t (v) VALUES ('a')";
+    let z = "INSERT INTO t (v) VALUES ('z')";
+    let cases: [(&[&str], _); 4] = [
+        (
+            &[t, a, tf, before, "INSERT INTO t (v) VALUES ('b')", z],
+            want("1,2", "2", "3"),
+        ),
+        (
+            &[t, a, tf, before, "INSERT INTO t (v) VALUES ('b'), ('c')", z],
+            want("1,2", "2", "3"),
+        ),
+        (
+            &[t, a, tf, after_t, "INSERT INTO t (v) VALUES ('b')", z],
+            want("1,3", "3", "4"),
+        ),
+        (
+            &[
+                t,
+                a,
+                tf,
+                after_t,
+                "INSERT INTO t (v) VALUES ('b'), ('c')",
+                z,
             ],
             want("1,4", "4", "5"),
         ),

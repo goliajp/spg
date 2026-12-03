@@ -4265,8 +4265,6 @@ impl Engine {
             &minted,
             all_values.len(),
         )?;
-        let _ = table;
-        self.mysql_rows_begun(rows_begun, ());
         // v7.39 (round 712) — a constraint that is DEFERRED right now sits
         // out the statement-time check; the COMMIT sweep (or a SET
         // CONSTRAINTS … IMMEDIATE) runs it instead. This is the enforcement
@@ -4400,7 +4398,7 @@ impl Engine {
         // before FK / CHECK, matching PG's not-null-first ordering.
         let cfg = trigger_session_cfg.as_deref();
         all_values = self.before_insert_rows(
-            &stmt.table,
+            (&stmt.table, &key),
             &before_insert_triggers,
             column_meta,
             cfg,
@@ -4512,6 +4510,7 @@ impl Engine {
         } else {
             None
         };
+        self.mysql_keys_checked();
         crate::constraints::enforce_unique_keys_inserts(
             self.active_catalog(),
             &key,
@@ -4547,6 +4546,7 @@ impl Engine {
                 self.rely_on_fk_keys(found.relies_on)?;
             }
         }
+        self.mysql_first_row_in();
         // v7.39 (round 140) — DO ALSO INSERT rules: capture the post-image rows
         // (RETURNING is forced on so defaults / sequences are reflected) and run
         // each rule's command per inserted row after the write completes.

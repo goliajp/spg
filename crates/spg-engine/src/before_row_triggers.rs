@@ -23,14 +23,18 @@ impl Engine {
     /// queries see the table only for the first row.
     pub(crate) fn before_insert_rows(
         &mut self,
-        table: &str,
+        (table, key): (&str, &str),
         triggers: &[(spg_storage::FunctionDef, String, String)],
         columns: &[ColumnSchema],
         session_cfg: Option<&str>,
         rows: Vec<Vec<Value<'static>>>,
         (mysql, follow): (bool, bool),
     ) -> Result<Vec<Vec<Value<'static>>>, EngineError> {
+        // a one-row statement's row is in once it is written
+        let many = rows.len() > 1;
         if triggers.is_empty() {
+            let first = rows.first().filter(|_| many);
+            self.mysql_first_row_checked((table, key), columns, first, false)?;
             return Ok(rows);
         }
         let list: Vec<_> = (triggers.iter())
@@ -42,7 +46,7 @@ impl Engine {
         let mut reader = self
             .reader_for(table, list.iter().map(|(fd, ..)| fd))
             .map(TriggerReader::caught_up);
-        for values in rows {
+        for (i, values) in rows.into_iter().enumerate() {
             let fired = self.fire_row_trigger_list_in(
                 reader.as_ref(),
                 (table, columns, &list),
@@ -57,6 +61,12 @@ impl Engine {
                 _ => {}
             }
             out.extend(fired.map(|r| r.values));
+            if i == 0 && mysql && many {
+                // what the first row's triggers queued runs before the second row's triggers
+                let queued = core::mem::take(&mut deferred);
+                self.execute_deferred_trigger_stmts(queued, CancelToken::none())?;
+                self.mysql_first_row_checked((table, key), columns, out.first(), true)?;
+            }
         }
         // stored generated columns follow what the triggers made of the row
         apply_generated_stored_columns(self, columns, &mut out, mysql)?;
