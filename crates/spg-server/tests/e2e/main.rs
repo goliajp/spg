@@ -946,6 +946,7 @@ mod e2e_seq_scan_counts_920;
 mod e2e_sequence_bound_names_920;
 mod e2e_sequence_draws_kept_920;
 mod e2e_sequence_rename_draws_920;
+mod e2e_sequence_rename_in_body_920;
 mod e2e_sequence_restart_920;
 mod e2e_serial_sequence_rename_920;
 mod e2e_series_in_zone_920;

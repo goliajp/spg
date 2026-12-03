@@ -114,6 +114,7 @@ impl Engine {
             self.active_catalog_mut()
                 .rename_sequence(old, new)
                 .map_err(EngineError::Storage)?;
+            self.draws_renamed(old, new);
         }
         for (old, new) in &tables {
             let cat = self.active_catalog_mut();

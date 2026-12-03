@@ -26,7 +26,7 @@ pub(crate) fn held_key(name: &str) -> Option<String> {
             .get(name)
             .cloned()
             .unwrap_or_else(|| String::from(name));
-        d.slots.contains_key(&key).then_some(key)
+        d.slots.get(&key).is_some_and(|s| !s.gone).then_some(key)
     })
 }
 
@@ -40,7 +40,38 @@ pub(super) fn seed(key: &str, oid: Option<u32>, def: SequenceDef, session_currva
             session_currval,
             order: 0,
             touched: false,
+            gone: false,
         });
+    });
+}
+
+/// Copy again the sequences `other` says the name is another's of now; one
+/// that is gone is let go.
+pub(crate) fn copy_again(other: impl Fn(&str) -> bool, cat: &spg_storage::Catalog) {
+    with(|d| {
+        d.slots.retain(|key, slot| {
+            if !other(key) {
+                return true;
+            }
+            (slot.drawn, slot.touched, slot.gone) = (None, false, false);
+            let now = cat.sequence(key).map(|def| slot.def = def.clone());
+            now.is_some()
+        });
+    });
+}
+
+/// Sequence `old` is now `new`, which stands at `now`; what was drawn is
+/// written out. The old key holds nothing to write back over the sequence
+/// and draws nothing; one the sequence held before under `new` holds it again.
+pub(crate) fn renamed(old: &str, new: &str, now: &SequenceDef) {
+    with(|d| {
+        if let Some(slot) = d.slots.get_mut(old) {
+            (slot.touched, slot.gone) = (false, true);
+        }
+        if let Some(slot) = d.slots.get_mut(new) {
+            slot.def = now.clone();
+            (slot.drawn, slot.touched, slot.gone) = (None, false, false);
+        }
     });
 }
 
@@ -48,9 +79,19 @@ pub(super) fn seed(key: &str, oid: Option<u32>, def: SequenceDef, session_currva
 /// for the running statement: the error PostgreSQL answers it with.
 pub(crate) fn refusal(call: &str, name: &str) -> Option<crate::eval::EvalError> {
     let at = alloc::format!("{call}:{name}");
-    let (code, message) = with(|d| d.refused.get(&at).cloned())?;
+    let (code, message) = with(|d| {
+        let renamed = (d.written.get(name))
+            .and_then(|key| d.slots.get(key))
+            .is_some_and(|s| s.gone);
+        let gone = || (String::from("42P01"), relation_missing(name));
+        d.refused.get(&at).cloned().or_else(|| renamed.then(gone))
+    })?;
     let sqlstate = alloc::borrow::Cow::Owned(code);
     Some(crate::eval::EvalError::Raised { sqlstate, message })
+}
+
+fn relation_missing(name: &str) -> String {
+    alloc::format!("relation \"{name}\" does not exist")
 }
 
 /// Whether `text` calls a sequence function on a sequence it names.
@@ -81,6 +122,17 @@ pub(crate) fn calls_in(text: &str) -> Vec<(Op, String)> {
 }
 
 impl crate::Engine {
+    /// What the running statement holds of sequence `old` goes to `new`.
+    pub(crate) fn draws_renamed(&self, old: &str, new: &str) {
+        let now = match self.shared_sequence_key(new) {
+            Some(at) => self.world.catalog.sequence(&at),
+            None => self.active_catalog().sequence(new),
+        };
+        if let Some(now) = now {
+            renamed(old, new, now);
+        }
+    }
+
     /// Hold what `text` calls on for the running statement. A name that
     /// is no sequence, or not one the caller may use so, is left unheld:
     /// the call fails where the body reaches it, with [`refusal`].
@@ -109,10 +161,7 @@ impl crate::Engine {
                 with(|d| d.refused.insert(at, (code.into(), message)));
             };
             let Some(def) = def else {
-                refuse(
-                    "42P01",
-                    alloc::format!("relation \"{name}\" does not exist"),
-                );
+                refuse("42P01", relation_missing(&name));
                 continue;
             };
             if read_only {

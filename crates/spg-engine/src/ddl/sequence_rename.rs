@@ -206,6 +206,7 @@ impl Engine {
         self.active_catalog_mut()
             .rename_sequence(old, new)
             .map_err(EngineError::Storage)?;
+        self.draws_renamed(old, new);
         self.name_implied_sequence(old, new);
         keep_identity(&before, self.active_catalog_mut(), old, new);
         let renamed = Renamed {

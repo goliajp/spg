@@ -10,7 +10,7 @@ use spg_storage::{SequenceDef, StorageError};
 
 mod named;
 use named::seed;
-pub(crate) use named::{held_key, names_sequences, open, refusal};
+pub(crate) use named::{copy_again, held_key, names_sequences, open, refusal};
 
 #[cfg(not(feature = "std"))]
 use crate::sync::Lock;
@@ -33,6 +33,8 @@ pub(crate) struct Slot {
     pub(crate) order: u64,
     /// `nextval` or `setval` moved it.
     touched: bool,
+    /// The sequence was renamed away from the key: the name draws nothing.
+    gone: bool,
 }
 
 pub(crate) struct Draws {
@@ -162,21 +164,6 @@ pub(crate) fn last() -> Option<i64> {
             .and_then(|s| s.drawn)
             .or(d.session_lastval)
     })
-}
-
-/// Copy again the sequences `other` says the name is another's of now; one
-/// that is gone is let go.
-pub(crate) fn copy_again(other: impl Fn(&str) -> bool, cat: &spg_storage::Catalog) {
-    with(|d| {
-        d.slots.retain(|key, slot| {
-            if !other(key) {
-                return true;
-            }
-            (slot.drawn, slot.touched) = (None, false);
-            let now = cat.sequence(key).map(|def| slot.def = def.clone());
-            now.is_some()
-        });
-    });
 }
 
 /// The sequences this statement moved, taken back by the engine.
