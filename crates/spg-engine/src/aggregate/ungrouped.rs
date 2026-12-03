@@ -6,8 +6,10 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement};
+use spg_sql::ast::{ColumnName, CteBody, Expr, SelectItem, SelectStatement, TableRef};
 use spg_storage::ColumnSchema;
+
+use crate::from_names::{Item, Level, Names, Place, With};
 
 use super::outer_aggregates::{is_aggregate_call, reads_only};
 use super::{column_is_key_determined, column_ref_is_input, is_aggregate_name};
@@ -80,31 +82,32 @@ pub(super) fn first_ungrouped_column<'a>(
 pub(super) struct Scope {
     tables: Vec<String>,
     columns: Option<BTreeSet<String>>,
+    mysql: bool,
 }
 
 impl Scope {
-    pub(super) fn of(s: &SelectStatement, cat: &spg_storage::Catalog) -> Self {
-        let tables = s
-            .from
-            .iter()
-            .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
-            .map(|t| {
-                t.alias
-                    .clone()
-                    .unwrap_or_else(|| spg_sql::namespace::bare_of(&t.name).into())
-            })
-            .collect();
-        let columns = crate::subquery::inner_scope_column_names(s, cat);
-        Self { tables, columns }
+    pub(super) fn of(s: &SelectStatement, names: Names<'_>) -> Self {
+        let name = |t: &TableRef| {
+            let written = spg_sql::namespace::bare_of(&t.name);
+            t.alias.clone().unwrap_or_else(|| written.into())
+        };
+        let columns = crate::subquery::inner_scope_column_names(s, names.catalog);
+        Self {
+            tables: crate::from_names::tables(s).map(name).collect(),
+            columns: columns.or_else(|| names.all_of(s)),
+            mysql: names.mysql,
+        }
     }
 
     // a scope whose columns are not knowable supplies every bare name, so
     // nothing is refused on a guess
     pub(super) fn supplies(&self, c: &ColumnName) -> bool {
+        let folded = |n: &BTreeSet<String>| n.iter().any(|n| n.eq_ignore_ascii_case(&c.name));
         match &c.qualifier {
             Some(q) => self.tables.iter().any(|t| t.eq_ignore_ascii_case(q)),
             None if c.token.is_whole_row() => self.tables.contains(&c.name),
-            None => self.columns.as_ref().is_none_or(|n| n.contains(&c.name)),
+            None => (self.columns.as_ref())
+                .is_none_or(|n| n.contains(&c.name) || self.mysql && folded(n)),
         }
     }
 }
@@ -115,7 +118,7 @@ impl Scope {
 pub(super) fn subquery_ungrouped_column(
     e: &Expr,
     ungrouped: &dyn Fn(&ColumnName) -> bool,
-    cat: &spg_storage::Catalog,
+    names: Names<'_>,
 ) -> Option<ColumnName> {
     let mut subs = Vec::new();
     let _ = e.clone().for_each_node_mut::<()>(
@@ -133,54 +136,85 @@ pub(super) fn subquery_ungrouped_column(
     // the walk takes the right-hand side first
     subs.iter()
         .rev()
-        .find_map(|s| in_select(s, &mut Vec::new(), ungrouped, cat))
+        .find_map(|s| in_select(s, Place::default(), ungrouped, names))
 }
 
+/// The check of one subquery, which stands at `at`. A scope with a column
+/// that cannot be listed supplies every bare name, so nothing is refused on
+/// a guess.
 fn in_select(
     s: &SelectStatement,
-    scopes: &mut Vec<Scope>,
+    at: Place<'_>,
     ungrouped: &dyn Fn(&ColumnName) -> bool,
-    cat: &spg_storage::Catalog,
+    names: Names<'_>,
 ) -> Option<ColumnName> {
-    scopes.push(Scope::of(s, cat));
+    let queries = &names.with(&s.ctes, at.with);
+    let outer = Place {
+        with: Some(&With {
+            queries,
+            outer: at.with,
+        }),
+        ..at
+    };
+    let tables: Vec<&TableRef> = crate::from_names::tables(s).collect();
+    let from: Vec<Item> = (tables.iter()).map(|t| names.item(t, outer.with)).collect();
+    let level = Some(&Level {
+        from: &from,
+        outer: at.level,
+    });
+    let here = Place { level, ..outer };
+    let level = Some(&Level {
+        from: &[names.outputs(&s.items)],
+        outer: here.level,
+    });
+    let outputs = Place { level, ..outer };
+    let having = if names.mysql { outputs } else { here };
     let items = s.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,
     });
     let joins = s.from.iter().flat_map(|f| &f.joins);
-    let found = items
-        .chain(&s.where_)
-        .chain(s.group_by.iter().flatten())
-        .chain(&s.having)
-        .chain(s.order_by.iter().map(|o| &o.expr))
-        .chain(joins.clone().filter_map(|j| j.on.as_ref()))
-        .find_map(|e| in_expr(e, scopes, ungrouped, cat))
-        .or_else(|| {
-            let from = s.from.iter().flat_map(|f| core::iter::once(&f.primary));
-            from.chain(joins.map(|j| &j.table))
-                .filter_map(|t| t.lateral_subquery.as_deref())
-                .find_map(|body| in_select(body, scopes, ungrouped, cat))
+    let sorts = (s.order_by.iter().map(|o| &o.expr)).chain(&s.distinct_on);
+    let own = (items.chain(&s.where_).map(|e| (e, here)))
+        .chain((s.group_by.iter().flatten()).map(|e| (e, outputs)))
+        .chain(s.having.iter().map(|e| (e, having)))
+        .chain(sorts.map(|e| (e, outputs)))
+        .chain(joins.filter_map(|j| j.on.as_ref()).map(|e| (e, here)));
+    let mut bodies = tables.iter().enumerate().filter_map(|(i, t)| {
+        let level = Some(&Level {
+            from: &from[..i],
+            outer: at.level,
         });
-    scopes.pop();
-    found.or_else(|| {
-        s.unions
-            .iter()
-            .find_map(|(_, peer)| in_select(peer, scopes, ungrouped, cat))
-    })
+        let at = if t.lateral {
+            Place { level, ..outer }
+        } else {
+            outer
+        };
+        in_select(t.lateral_subquery.as_deref()?, at, ungrouped, names)
+    });
+    let ctes = s.ctes.iter().filter_map(|c| match &c.body {
+        CteBody::Select(body) => Some(body),
+        _ => None,
+    });
+    let mut beside = ctes.chain(s.unions.iter().map(|(_, peer)| peer));
+    own.chain(crate::from_call_args::all(s).map(|e| (e, here)))
+        .find_map(|(e, at)| in_expr(e, at, ungrouped, names))
+        .or_else(|| bodies.next())
+        .or_else(|| beside.find_map(|s| in_select(s, outer, ungrouped, names)))
 }
 
 fn in_expr(
     e: &Expr,
-    scopes: &mut Vec<Scope>,
+    at: Place<'_>,
     ungrouped: &dyn Fn(&ColumnName) -> bool,
-    cat: &spg_storage::Catalog,
+    names: Names<'_>,
 ) -> Option<ColumnName> {
-    let outer = |c: &ColumnName| !scopes.iter().any(|s| s.supplies(c));
+    let outer = |c: &ColumnName| !at.may_supply(names, c);
     let mut e = e.clone();
     // an aggregate of the grouped query's columns alone is that query's own
     let _ = e.for_each_node_mut::<()>(
         &mut |n| {
-            if is_aggregate_call(n) && reads_only(n, &outer, cat) {
+            if is_aggregate_call(n) && reads_only(n, &outer, names) {
                 *n = Expr::Literal(spg_sql::ast::Literal::Null);
             }
             Ok(())
@@ -209,7 +243,7 @@ fn in_expr(
         nested
             .iter()
             .rev()
-            .find_map(|s| in_select(s, scopes, ungrouped, cat))
+            .find_map(|s| in_select(s, at, ungrouped, names))
     })
 }
 
@@ -220,11 +254,12 @@ fn in_expr(
 pub(super) fn with_subquery_columns(
     stmt: &SelectStatement,
     mut group_exprs: Vec<Expr>,
-    cat: &spg_storage::Catalog,
+    spell: &dyn Fn(&ColumnName) -> ColumnName,
+    names: Names<'_>,
 ) -> Vec<Expr> {
     let read = core::cell::RefCell::new(Vec::new());
     let note = |c: &ColumnName| {
-        read.borrow_mut().push(Expr::Column(c.clone()));
+        read.borrow_mut().push(Expr::Column(spell(c)));
         false
     };
     let items = stmt.items.iter().filter_map(|i| match i {
@@ -235,7 +270,7 @@ pub(super) fn with_subquery_columns(
         .chain(stmt.order_by.iter().map(|o| &o.expr))
         .chain(&stmt.having)
     {
-        subquery_ungrouped_column(e, &note, cat);
+        subquery_ungrouped_column(e, &note, names);
     }
     group_exprs.extend(read.into_inner());
     group_exprs

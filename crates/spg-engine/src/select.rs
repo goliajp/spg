@@ -13636,7 +13636,14 @@ fn validate_aggregate_placement(
     // PostgreSQL's refusal is the column check's, which places the call
     if mysql
         && let Some(w) = &stmt.where_
-        && aggregate::outer_aggregates::has_own_aggregate(w, stmt, cat)
+        && aggregate::outer_aggregates::has_own_aggregate(
+            w,
+            stmt,
+            crate::from_names::Names {
+                catalog: cat,
+                mysql,
+            },
+        )
     {
         return Err(EngineError::Unsupported(
             "aggregate functions are not allowed in WHERE".into(),

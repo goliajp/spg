@@ -3599,6 +3599,9 @@ fn rename_qualifier(e: &mut Expr, from: &str, to: &str) {
 /// An inner SELECT that fails alone this way reads an outer column, and
 /// is left for row evaluation instead of materialised.
 fn is_correlation_error(e: &EngineError) -> bool {
+    if crate::column_check::reads_item_beside(e) {
+        return true;
+    }
     matches!(
         e.unhinted(),
         EngineError::Eval(
@@ -4793,14 +4796,18 @@ fn substitute_in_select(
     if let Some(w) = &mut stmt.where_ {
         substitute_in_expr(w, row, ctx, outer_alias, cat, visible);
     }
-    for e in (stmt.group_by.iter_mut().flatten()).chain(&mut stmt.distinct_on) {
+    for e in stmt.group_by.iter_mut().flatten() {
         substitute_in_expr(e, row, ctx, outer_alias, cat, visible);
     }
     if let Some(h) = &mut stmt.having {
         substitute_in_expr(h, row, ctx, outer_alias, cat, visible);
     }
-    for o in &mut stmt.order_by {
-        substitute_in_expr(&mut o.expr, row, ctx, outer_alias, cat, visible);
+    let orders = stmt.order_by.iter_mut().map(|o| &mut o.expr);
+    for e in orders.chain(&mut stmt.distinct_on) {
+        let mut splice = |e: &mut Expr| {
+            substitute_in_expr(e, row, ctx, outer_alias, cat, visible);
+        };
+        crate::substitute::in_sort_key(e, &mut splice);
     }
     for n in crate::limit_expr::open_counts_mut(stmt) {
         substitute_in_expr(n, row, ctx, outer_alias, cat, visible);
@@ -4857,7 +4864,7 @@ fn substitute_in_expr(
         && c.qualifier.is_none()
         && c.name != "*"
         && !is_synthetic_column_name(&c.name.to_ascii_lowercase())
-        && visible.names.as_ref().is_some_and(|v| !v.contains(&c.name))
+        && visible.lacks(&c.name, ctx.mysql_dialect)
     {
         // a joined outer row names its columns "alias.column": a bare
         // reference takes the one column with that suffix, if only one

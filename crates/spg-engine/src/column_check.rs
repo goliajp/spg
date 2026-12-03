@@ -9,9 +9,11 @@ use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 
 use crate::derived_qualifiers::Source;
 use crate::eval::EvalError;
+use crate::from_names::{Names, Place};
 use crate::{Engine, EngineError};
 
 mod lateral_refs;
+pub(crate) use lateral_refs::reads_item_beside;
 
 impl Engine {
     /// v7.40.11 — the same check against a NAMED catalog.
@@ -29,9 +31,11 @@ impl Engine {
         stmt: &SelectStatement,
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
-        if !self.sess().speaks_mysql {
-            lateral_refs::refuse_unmarked(stmt, cat)?;
-        }
+        let names = Names {
+            catalog: cat,
+            mysql: self.sess().speaks_mysql,
+        };
+        lateral_refs::refuse_unmarked(stmt, names, Place::default())?;
         self.columns_in_scope(stmt, cat, &[])
     }
 
@@ -50,7 +54,7 @@ impl Engine {
         }
         if !self.sess().speaks_mysql {
             crate::window::reject_window_in_row_clauses(stmt)?;
-            crate::aggregate::outer_aggregates::refuse_misplaced(stmt, cat)?;
+            crate::aggregate::outer_aggregates::refuse_misplaced(stmt, Names::postgres(cat))?;
         }
         crate::ambiguity::refuse_ambiguous_output_name(stmt, self.sess().speaks_mysql)?;
         let Some(from) = &stmt.from else {

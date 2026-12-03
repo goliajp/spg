@@ -14,6 +14,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, LimitExpr, Literal, SelectItem, SelectStatement, Statement};
 use spg_storage::Catalog;
 
+use crate::from_names::Names;
+
 mod ctes;
 mod inline_ctes;
 mod names;
@@ -104,7 +106,7 @@ fn only_rows_matter(cat: &Catalog, s: &SelectStatement) -> bool {
 
 /// Whether `e` aggregates, returns a set or is a window function.
 fn shapes_rows(cat: &Catalog, s: &SelectStatement, e: &Expr) -> bool {
-    if crate::aggregate::outer_aggregates::has_own_aggregate(e, s, cat)
+    if crate::aggregate::outer_aggregates::has_own_aggregate(e, s, Names::postgres(cat))
         || crate::select::expr_contains_builtin_srf(e)
     {
         return true;

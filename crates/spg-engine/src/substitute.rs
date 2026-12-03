@@ -53,6 +53,28 @@ pub(crate) fn correlated_declared_type(
     declared.filter(|d| !matches!(d, spg_storage::DataType::Text))
 }
 
+/// Splices the outer row into a sort key. A key that becomes an integer
+/// takes a cast, as written alone it would be a position of the select list.
+pub(crate) fn in_sort_key(e: &mut Expr, splice: &mut dyn FnMut(&mut Expr)) {
+    let position = |e: &Expr| {
+        let e = if let Expr::Unary { expr, .. } = e {
+            &**expr
+        } else {
+            e
+        };
+        matches!(e, Expr::Literal(Literal::Integer(_)))
+    };
+    let written = position(e);
+    splice(e);
+    if !written && position(e) {
+        let value = core::mem::replace(e, Expr::Literal(Literal::Null));
+        *e = Expr::Cast {
+            expr: alloc::boxed::Box::new(value),
+            target: spg_sql::ast::CastTarget::BigInt,
+        };
+    }
+}
+
 pub(crate) fn value_to_literal_expr_typed(
     v: Value,
     declared: Option<spg_storage::DataType>,

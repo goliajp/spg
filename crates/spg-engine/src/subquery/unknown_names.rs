@@ -8,7 +8,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement};
+use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, TableRef};
 use spg_storage::Catalog;
 
 use super::scope_names::Scope;
@@ -43,14 +43,24 @@ fn first_unknown<'a>(stmt: &'a SelectStatement, cat: &Catalog) -> Option<&'a Col
     let outer_names = outer.names.as_ref()?;
     let (_, subs) = split(stmt);
     subs.into_iter()
-        .filter_map(|sub| free_names(sub, cat))
+        .filter_map(|sub| free_names(sub, cat, &with_names(stmt, &[])))
         .flatten()
         .find(|c| !known(c, outer_names, &outer))
 }
 
 /// The bare names `s` and the subqueries inside it read that `s`'s own
 /// scope does not supply, or `None` when some scope cannot be read.
-fn free_names<'a>(s: &'a SelectStatement, cat: &Catalog) -> Option<Vec<&'a ColumnName>> {
+fn free_names<'a>(
+    s: &'a SelectStatement,
+    cat: &Catalog,
+    with: &[&str],
+) -> Option<Vec<&'a ColumnName>> {
+    // a WITH query of a statement around `s` is no table of the same name
+    let named = |t: &TableRef| !t.qualified && with.contains(&t.name.as_str());
+    if crate::from_names::tables(s).any(|t| t.names_a_relation() && named(t)) {
+        return None;
+    }
+    let with = &with_names(s, with);
     let scope = Scope::of(s, cat);
     let names = scope.names.as_ref()?;
     let (cols, subs) = split(s);
@@ -66,7 +76,7 @@ fn free_names<'a>(s: &'a SelectStatement, cat: &Catalog) -> Option<Vec<&'a Colum
     }
     for sub in subs {
         out.extend(
-            free_names(sub, cat)?
+            free_names(sub, cat, with)?
                 .into_iter()
                 .filter(|c| !known(c, names, &scope)),
         );
@@ -78,14 +88,19 @@ fn free_names<'a>(s: &'a SelectStatement, cat: &Catalog) -> Option<Vec<&'a Colum
         .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)));
     for t in from_items {
         if let Some(body) = &t.lateral_subquery {
-            let free = free_names(body, cat)?.into_iter();
+            let free = free_names(body, cat, with)?.into_iter();
             out.extend(free.filter(|c| !t.lateral || !known(c, names, &scope)));
         }
     }
     for (_, peer) in &s.unions {
-        out.extend(free_names(peer, cat)?);
+        out.extend(free_names(peer, cat, with)?);
     }
     Some(out)
+}
+
+fn with_names<'a>(s: &'a SelectStatement, outer: &[&'a str]) -> Vec<&'a str> {
+    let own = s.ctes.iter().map(|c| c.name.as_str());
+    own.chain(outer.iter().copied()).collect()
 }
 
 /// A name a scope supplies: one of its columns (a table's system columns

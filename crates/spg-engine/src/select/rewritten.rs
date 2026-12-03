@@ -22,7 +22,7 @@ impl Engine {
             return Ok(Some(counted));
         }
         let expanded = self.expand_aggregate_wildcard(stmt).or_else(|| {
-            crate::aggregate::outer_aggregates::grouped_by_subquery(stmt, self.active_catalog())
+            crate::aggregate::outer_aggregates::grouped_by_subquery(stmt, self.scope_names())
         });
         Ok(expanded.map(Box::new))
     }

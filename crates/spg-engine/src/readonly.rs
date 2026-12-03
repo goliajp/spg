@@ -240,7 +240,7 @@ impl Engine {
         self.validate_before_scan(s)?;
         // a subquery's aggregate of `s`'s columns aggregates `s` into one row
         if crate::scalarsq_streaming::is_scalarsq_streaming_shape(s)
-            && crate::aggregate::outer_aggregates::grouped_by_subquery(s, self.active_catalog())
+            && crate::aggregate::outer_aggregates::grouped_by_subquery(s, self.scope_names())
                 .is_none()
         {
             return self.exec_scalarsq_streaming(s, cancel, arena, emit);

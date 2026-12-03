@@ -1124,7 +1124,7 @@ impl Engine {
                     || (derived_is_plain_table_select(inner_box, self.active_catalog())
                         && !crate::aggregate::outer_aggregates::reads_outside(
                             inner_box,
-                            self.active_catalog(),
+                            self.scope_names(),
                         ))
                     || outer_reads::runs_once(inner_box, from, &outer)
                 {
@@ -2978,9 +2978,12 @@ impl Engine {
         &self,
         inner: &SelectStatement,
     ) -> Result<QueryResult, EngineError> {
-        // the bare path runs no WITH clause, subquery or row count to evaluate
-        let counts = crate::limit_expr::reads_open(inner);
-        if inner.ctes.is_empty() && !counts && !crate::subquery::expr_tree_has_subquery(inner) {
+        // the bare path runs no WITH clause, DISTINCT ON, subquery or row
+        // count to evaluate
+        let bare = inner.ctes.is_empty()
+            && inner.distinct_on.is_empty()
+            && !crate::limit_expr::reads_open(inner);
+        if bare && !crate::subquery::expr_tree_has_subquery(inner) {
             self.exec_bare_select_cancel(inner, CancelToken::none())
         } else {
             self.exec_select_cancel(inner, CancelToken::none())
@@ -4087,7 +4090,10 @@ fn substitute_outer_in_select(
         substitute_outer_in_expr(h, outer_row, outer_schema, bare, false);
     }
     for o in &mut stmt.order_by {
-        substitute_outer_in_expr(&mut o.expr, outer_row, outer_schema, bare, false);
+        let mut splice = |e: &mut Expr| {
+            substitute_outer_in_expr(e, outer_row, outer_schema, bare, false);
+        };
+        crate::substitute::in_sort_key(&mut o.expr, &mut splice);
     }
     // no row count reads a column of its own statement
     for n in crate::limit_expr::open_counts_mut(stmt) {

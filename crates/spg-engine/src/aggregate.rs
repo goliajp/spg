@@ -30,6 +30,7 @@ use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement};
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::eval::{self, EvalContext, EvalError};
+use crate::group_refs::Keys;
 use crate::join::AggRows;
 
 pub(crate) mod domain_args;
@@ -810,7 +811,11 @@ pub(crate) fn run(
     let group_exprs: Vec<Expr> = stmt.group_by.clone().unwrap_or_default();
     // v7.39 (round 528) — a GROUP BY name that is only an output ALIAS.
     let group_exprs = resolve_group_by_aliases(group_exprs, stmt, schema_cols)?;
-    let (aligned, group_exprs) = crate::group_refs::align(stmt, group_exprs, schema_cols);
+    let mysql = engine.is_some_and(|e| e.sess().speaks_mysql);
+    let named = |catalog| crate::from_names::Names { catalog, mysql };
+    let spelling = crate::group_refs::Spelling::of(stmt, schema_cols, mysql);
+    let spell = |c: &ColumnName| spelling.map_or_else(|| c.clone(), |s| s.spell(c));
+    let (aligned, group_exprs) = crate::group_refs::align(stmt, group_exprs, spelling);
     let stmt = aligned.as_ref().unwrap_or(stmt);
     // a whole row a grouped primary key determines, spelled as its columns
     let read_whole = whole_rows::read_whole(stmt, schema_cols);
@@ -854,8 +859,9 @@ pub(crate) fn run(
                 return None;
             }
             outside(e).map(|c| (c, false)).or_else(|| {
-                let refused = |c: &ColumnName| outside(&Expr::Column(c.clone())).is_some();
-                ungrouped::subquery_ungrouped_column(e, &refused, catalog?).map(|c| (c, true))
+                let refused = |c: &ColumnName| outside(&Expr::Column(spell(c))).is_some();
+                ungrouped::subquery_ungrouped_column(e, &refused, named(catalog?))
+                    .map(|c| (c, true))
             })
         };
         let offender = stmt
@@ -877,7 +883,10 @@ pub(crate) fn run(
                 let h = stmt.having.as_ref()?;
                 check(h).map(|(c, sub)| (c, sub, "HAVING clause", 1))
             });
-        if let Some((c, in_subquery, origin, position)) = offender {
+        if let Some((mut c, in_subquery, origin, position)) = offender {
+            if mysql {
+                c.name = spell(&c).name;
+            }
             domain_args::refuse_before_grouping(stmt, schema_cols, catalog, engine)?;
             // PG qualifies the column with the alias when there is one, and
             // with the table name otherwise.
@@ -951,7 +960,7 @@ pub(crate) fn run(
     // a column the grouped primary key determines that a subquery reads joins the keys
     let group_exprs = match catalog {
         Some(cat) if !licensed.is_empty() => {
-            ungrouped::with_subquery_columns(stmt, group_exprs, cat)
+            ungrouped::with_subquery_columns(stmt, group_exprs, &spell, named(cat))
         }
         _ => group_exprs,
     };
@@ -965,7 +974,6 @@ pub(crate) fn run(
         let claim: Option<&[alloc::string::String]> =
             if mysql_loose { None } else { Some(&licensed) };
         let mut s = stmt.clone();
-        let mysql = engine.is_some_and(|e| e.sess().speaks_mysql);
         for item in &mut s.items {
             if let SelectItem::Expr { expr, alias } = item {
                 let taken = core::mem::replace(expr, Expr::Literal(spg_sql::ast::Literal::Null));
@@ -1011,11 +1019,10 @@ pub(crate) fn run(
         collect_aggregates(h, &mut agg_specs);
     }
     // a subquery's aggregate of this query's columns alone is this query's
-    let lifted = catalog.and_then(|c| outer_aggregates::lift(stmt, &mut agg_specs, c));
+    let lifted = catalog.and_then(|c| outer_aggregates::lift(stmt, &mut agg_specs, named(c)));
     let stmt = lifted.as_ref().unwrap_or(stmt);
     let path = engine.and_then(|e| e.session_param("search_path"));
     user_first::claim(&mut agg_specs, schema_cols, catalog, path)?;
-    let mysql = engine.is_some_and(|e| e.sess().speaks_mysql);
     domain_args::refuse_specs(&agg_specs, schema_cols, catalog, mysql)?;
     // each built-in aggregate's argument count; a user one resolves by it
     validate_agg_arities(stmt, &agg_specs, schema_cols)?;
@@ -1170,7 +1177,12 @@ pub(crate) fn run(
     } = project_groups(
         synth_rows,
         stmt,
-        &group_exprs,
+        Keys {
+            exprs: &group_exprs,
+            spelling,
+            catalog,
+            mysql,
+        },
         &agg_specs,
         &synth_schema,
         correlated_eval,
@@ -4469,7 +4481,7 @@ fn finalize_one_group(
 fn project_groups(
     synth_rows: Vec<Row<'static>>,
     stmt: &SelectStatement,
-    group_exprs: &[Expr],
+    keys: Keys<'_>,
     agg_specs: &[AggSpec],
     synth_schema: &[ColumnSchema],
     correlated_eval: Option<CorrelatedEval<'_>>,
@@ -4491,7 +4503,7 @@ fn project_groups(
                 })
             }
             SelectItem::Expr { expr, alias } => {
-                let rewritten = rewrite_expr(expr, group_exprs, agg_specs);
+                let rewritten = rewrite_expr(expr, keys, agg_specs);
                 let name = alias
                     .clone()
                     .unwrap_or_else(|| crate::select::default_output_name(expr, mysql));
@@ -4560,7 +4572,7 @@ fn project_groups(
         } else {
             substitute_having_aliases(h.clone(), &having_aliases)
         };
-        rewrite_expr(&h, group_exprs, agg_specs)
+        rewrite_expr(&h, keys, agg_specs)
     });
     // v7.30 (phase 3e-1) - rewrite SELECT items ONCE. This ran per
     // GROUP (23.5k x 9 items of AST cloning = ~48% of the inbox
@@ -4571,7 +4583,7 @@ fn project_groups(
         .items
         .iter()
         .map(|item| match item {
-            SelectItem::Expr { expr, .. } => Some(rewrite_expr(expr, group_exprs, agg_specs)),
+            SelectItem::Expr { expr, .. } => Some(rewrite_expr(expr, keys, agg_specs)),
             SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => None,
         })
         .collect();
@@ -4582,7 +4594,7 @@ fn project_groups(
     let order_rewritten: Vec<Expr> = stmt
         .order_by
         .iter()
-        .map(|o| rewrite_expr(&o.expr, group_exprs, agg_specs))
+        .map(|o| rewrite_expr(&o.expr, keys, agg_specs))
         .collect();
     let defer_enabled = correlated_eval.is_some()
         && !stmt.distinct
@@ -7001,7 +7013,7 @@ fn substitute_having_aliases(e: Expr, aliases: &[(String, Expr)]) -> Expr {
     }
 }
 
-fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
+fn rewrite_expr(e: &Expr, keys: Keys<'_>, aggs: &[AggSpec]) -> Expr {
     // v7.33 (array_agg argmax) — `(array_agg(x ORDER BY y))[1]` rewrites
     // to its first_ordered synth column, consuming the subscript. Checked
     // before the AggregateOrdered/recursion arms (which would otherwise
@@ -7127,7 +7139,7 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
         }
     }
     // Match a group_by expression by AST equality.
-    for (i, g) in group_exprs.iter().enumerate() {
+    for (i, g) in keys.exprs.iter().enumerate() {
         if g == e {
             return Expr::Column(spg_sql::ast::ColumnName {
                 token: spg_sql::ast::SrcToken::NONE,
@@ -7147,31 +7159,29 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             collation,
             token,
         } => Expr::Collate {
-            expr: alloc::boxed::Box::new(rewrite_expr(expr, group_exprs, aggs)),
+            expr: alloc::boxed::Box::new(rewrite_expr(expr, keys, aggs)),
             collation: collation.clone(),
             token: *token,
         },
         Expr::NamedArg { name, expr } => Expr::NamedArg {
             name: name.clone(),
-            expr: alloc::boxed::Box::new(rewrite_expr(expr, group_exprs, aggs)),
+            expr: alloc::boxed::Box::new(rewrite_expr(expr, keys, aggs)),
         },
-        Expr::Variadic(expr) => Expr::Variadic(alloc::boxed::Box::new(rewrite_expr(
-            expr,
-            group_exprs,
-            aggs,
-        ))),
+        Expr::Variadic(expr) => {
+            Expr::Variadic(alloc::boxed::Box::new(rewrite_expr(expr, keys, aggs)))
+        }
         Expr::AggregateOrdered {
             call,
             order_by,
             distinct,
             filter,
         } => Expr::AggregateOrdered {
-            call: Box::new(rewrite_expr(call, group_exprs, aggs)),
+            call: Box::new(rewrite_expr(call, keys, aggs)),
             distinct: *distinct,
             order_by: order_by
                 .iter()
                 .map(|o| spg_sql::ast::OrderBy {
-                    expr: rewrite_expr(&o.expr, group_exprs, aggs),
+                    expr: rewrite_expr(&o.expr, keys, aggs),
                     desc: o.desc,
                     nulls_first: o.nulls_first,
                     collation: o.collation.clone(),
@@ -7182,31 +7192,31 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             filter: filter.clone(),
         },
         Expr::Binary { lhs, op, rhs } => Expr::Binary {
-            lhs: Box::new(rewrite_expr(lhs, group_exprs, aggs)),
+            lhs: Box::new(rewrite_expr(lhs, keys, aggs)),
             op: *op,
-            rhs: Box::new(rewrite_expr(rhs, group_exprs, aggs)),
+            rhs: Box::new(rewrite_expr(rhs, keys, aggs)),
         },
         Expr::UserOperator { name, left, right } => Expr::UserOperator {
             name: name.clone(),
             left: left
                 .as_deref()
-                .map(|l| Box::new(rewrite_expr(l, group_exprs, aggs))),
-            right: Box::new(rewrite_expr(right, group_exprs, aggs)),
+                .map(|l| Box::new(rewrite_expr(l, keys, aggs))),
+            right: Box::new(rewrite_expr(right, keys, aggs)),
         },
         Expr::Unary { op, expr } => Expr::Unary {
             op: *op,
-            expr: Box::new(rewrite_expr(expr, group_exprs, aggs)),
+            expr: Box::new(rewrite_expr(expr, keys, aggs)),
         },
         Expr::Cast { expr, target } => Expr::Cast {
-            expr: Box::new(rewrite_expr(expr, group_exprs, aggs)),
+            expr: Box::new(rewrite_expr(expr, keys, aggs)),
             target: target.clone(),
         },
         Expr::FieldAccess { base, field } => Expr::FieldAccess {
-            base: Box::new(rewrite_expr(base, group_exprs, aggs)),
+            base: Box::new(rewrite_expr(base, keys, aggs)),
             field: field.clone(),
         },
         Expr::IsNull { expr, negated } => Expr::IsNull {
-            expr: Box::new(rewrite_expr(expr, group_exprs, aggs)),
+            expr: Box::new(rewrite_expr(expr, keys, aggs)),
             negated: *negated,
         },
         Expr::BoolTest {
@@ -7214,7 +7224,7 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             value,
             negated,
         } => Expr::BoolTest {
-            expr: Box::new(rewrite_expr(expr, group_exprs, aggs)),
+            expr: Box::new(rewrite_expr(expr, keys, aggs)),
             value: *value,
             negated: *negated,
         },
@@ -7223,10 +7233,7 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
         } => Expr::FunctionCall {
             syntax: *syntax,
             name: name.clone(),
-            args: args
-                .iter()
-                .map(|a| rewrite_expr(a, group_exprs, aggs))
-                .collect(),
+            args: args.iter().map(|a| rewrite_expr(a, keys, aggs)).collect(),
         },
         Expr::Like {
             expr,
@@ -7234,25 +7241,20 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             negated,
             case_insensitive,
         } => Expr::Like {
-            expr: Box::new(rewrite_expr(expr, group_exprs, aggs)),
-            pattern: Box::new(rewrite_expr(pattern, group_exprs, aggs)),
+            expr: Box::new(rewrite_expr(expr, keys, aggs)),
+            pattern: Box::new(rewrite_expr(pattern, keys, aggs)),
             negated: *negated,
             case_insensitive: *case_insensitive,
         },
         Expr::Extract { field, source } => Expr::Extract {
             field: field.clone(),
-            source: Box::new(rewrite_expr(source, group_exprs, aggs)),
+            source: Box::new(rewrite_expr(source, keys, aggs)),
         },
-        // v7.25.2 (round-19 A) — subquery nodes: rewrite group-key
-        // references INSIDE the body to `__grp_N` so the correlated
-        // resolver can substitute them against the synthesised group
-        // row (aggs are NOT matched inside the body — a COUNT in the
-        // subquery is the subquery's own aggregate).
-        Expr::ScalarSubquery(s) => {
-            Expr::ScalarSubquery(Box::new(rewrite_group_keys_in_select(s, group_exprs)))
-        }
+        // a subquery reads the keys off the grouped row; an aggregate in it
+        // is its own, so `aggs` is not matched there
+        Expr::ScalarSubquery(s) => Expr::ScalarSubquery(keys.read_by(s)),
         Expr::Exists { subquery, negated } => Expr::Exists {
-            subquery: Box::new(rewrite_group_keys_in_select(subquery, group_exprs)),
+            subquery: keys.read_by(subquery),
             negated: *negated,
         },
         Expr::InSubquery {
@@ -7260,8 +7262,8 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             subquery,
             negated,
         } => Expr::InSubquery {
-            expr: Box::new(rewrite_expr(expr, group_exprs, aggs)),
-            subquery: Box::new(rewrite_group_keys_in_select(subquery, group_exprs)),
+            expr: Box::new(rewrite_expr(expr, keys, aggs)),
+            subquery: keys.read_by(subquery),
             negated: *negated,
         },
         Expr::RowInSubquery {
@@ -7269,20 +7271,14 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             subquery,
             negated,
         } => Expr::RowInSubquery {
-            row: row
-                .iter()
-                .map(|el| rewrite_expr(el, group_exprs, aggs))
-                .collect(),
-            subquery: Box::new(rewrite_group_keys_in_select(subquery, group_exprs)),
+            row: row.iter().map(|el| rewrite_expr(el, keys, aggs)).collect(),
+            subquery: keys.read_by(subquery),
             negated: *negated,
         },
         Expr::RowCmpSubquery { row, op, subquery } => Expr::RowCmpSubquery {
-            row: row
-                .iter()
-                .map(|el| rewrite_expr(el, group_exprs, aggs))
-                .collect(),
+            row: row.iter().map(|el| rewrite_expr(el, keys, aggs)).collect(),
             op: *op,
-            subquery: Box::new(rewrite_group_keys_in_select(subquery, group_exprs)),
+            subquery: keys.read_by(subquery),
         },
         // v4.12 window / Literal / Column — clone-pass (these don't
         // participate in aggregate rewrite).
@@ -7293,21 +7289,17 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
         Expr::Array(items) => Expr::Array(
             items
                 .iter()
-                .map(|elem| rewrite_expr(elem, group_exprs, aggs))
+                .map(|elem| rewrite_expr(elem, keys, aggs))
                 .collect(),
         ),
         Expr::ArraySubscript { target, index } => Expr::ArraySubscript {
-            target: Box::new(rewrite_expr(target, group_exprs, aggs)),
-            index: Box::new(rewrite_expr(index, group_exprs, aggs)),
+            target: Box::new(rewrite_expr(target, keys, aggs)),
+            index: Box::new(rewrite_expr(index, keys, aggs)),
         },
         Expr::ArraySlice { target, lo, hi } => Expr::ArraySlice {
-            target: Box::new(rewrite_expr(target, group_exprs, aggs)),
-            lo: lo
-                .as_ref()
-                .map(|b| Box::new(rewrite_expr(b, group_exprs, aggs))),
-            hi: hi
-                .as_ref()
-                .map(|b| Box::new(rewrite_expr(b, group_exprs, aggs))),
+            target: Box::new(rewrite_expr(target, keys, aggs)),
+            lo: lo.as_ref().map(|b| Box::new(rewrite_expr(b, keys, aggs))),
+            hi: hi.as_ref().map(|b| Box::new(rewrite_expr(b, keys, aggs))),
         },
         Expr::AnyAll {
             expr,
@@ -7315,9 +7307,9 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             array,
             is_any,
         } => Expr::AnyAll {
-            expr: Box::new(rewrite_expr(expr, group_exprs, aggs)),
+            expr: Box::new(rewrite_expr(expr, keys, aggs)),
             op: *op,
-            array: Box::new(rewrite_expr(array, group_exprs, aggs)),
+            array: Box::new(rewrite_expr(array, keys, aggs)),
             is_any: *is_any,
         },
         Expr::InList {
@@ -7325,10 +7317,10 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             list,
             negated,
         } => Expr::InList {
-            expr: Box::new(rewrite_expr(expr, group_exprs, aggs)),
+            expr: Box::new(rewrite_expr(expr, keys, aggs)),
             list: list
                 .iter()
-                .map(|item| rewrite_expr(item, group_exprs, aggs))
+                .map(|item| rewrite_expr(item, keys, aggs))
                 .collect(),
             negated: *negated,
         },
@@ -7339,37 +7331,16 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
         } => Expr::Case {
             operand: operand
                 .as_deref()
-                .map(|o| Box::new(rewrite_expr(o, group_exprs, aggs))),
+                .map(|o| Box::new(rewrite_expr(o, keys, aggs))),
             branches: branches
                 .iter()
-                .map(|(w, t)| {
-                    (
-                        rewrite_expr(w, group_exprs, aggs),
-                        rewrite_expr(t, group_exprs, aggs),
-                    )
-                })
+                .map(|(w, t)| (rewrite_expr(w, keys, aggs), rewrite_expr(t, keys, aggs)))
                 .collect(),
             else_branch: else_branch
                 .as_deref()
-                .map(|e| Box::new(rewrite_expr(e, group_exprs, aggs))),
+                .map(|e| Box::new(rewrite_expr(e, keys, aggs))),
         },
     }
-}
-
-/// v7.25.2 (round-19 A) — rewrite group-key references inside a
-/// subquery body to `__grp_N` synthetic columns (aggregates are
-/// not touched: empty spec list). Runs through the canonical
-/// Select walker so every expression slot is covered.
-fn rewrite_group_keys_in_select(
-    s: &spg_sql::ast::SelectStatement,
-    group_exprs: &[Expr],
-) -> spg_sql::ast::SelectStatement {
-    let mut out = s.clone();
-    let _ = crate::walk_select_exprs_mut(&mut out, &mut |e| {
-        *e = rewrite_expr(e, group_exprs, &[]);
-        Ok(())
-    });
-    out
 }
 
 /// Canonical string key for a tuple of group values. Used as map key.

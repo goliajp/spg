@@ -44,6 +44,13 @@ impl Scope {
         self.items.iter()
     }
 
+    /// Whether the scope is known to have no column `name`, which MySQL
+    /// compares without case.
+    pub(super) fn lacks(&self, name: &str, mysql: bool) -> bool {
+        let folds = |n: &String| mysql && n.eq_ignore_ascii_case(name);
+        (self.names.as_ref()).is_some_and(|v| !v.contains(name) && !v.iter().any(folds))
+    }
+
     pub(crate) fn hides(&self, qualifier: &str) -> bool {
         let q = bare_of(qualifier);
         self.items.iter().any(|i| i.eq_ignore_ascii_case(q))
