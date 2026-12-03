@@ -156,7 +156,9 @@ impl Engine {
             name_system_outputs(items, &schema_cols, qualifier, &system, &mut columns);
         }
         // a partition listing its columns in its own order shows the parent's
-        let shown = crate::partition::attach_columns::reordered(self.active_catalog(), table_name);
+        let cat = self.active_catalog();
+        let shown =
+            (cat.get(table_name)).and_then(|t| crate::partition::attach_columns::reordered(cat, t));
         let mut whole = false;
         for it in items_rw.iter_mut().filter(|_| shown.is_some()) {
             if let SelectItem::Expr { expr, .. } = it {

@@ -114,10 +114,12 @@ impl Engine {
                     && inherit_count(cat, t, &name, Some(&key)) == 0
             });
             if inherited_only {
+                let child = crate::bind_names::exact_name(cat, &child);
                 self.drop_column_from(&child, name.clone(), false, cascade, Reach::FromParent)?;
             }
         }
-        self.drop_column_and_its_stats(&key, name.clone(), false, cascade)?;
+        let exact = crate::bind_names::exact_name(self.active_catalog(), &key);
+        self.drop_column_and_its_stats(&exact, name.clone(), false, cascade)?;
         self.active_catalog_mut().shift_fk_parent_columns(&key, pos);
         Ok(())
     }
@@ -156,7 +158,7 @@ impl Engine {
             Some(PartitionRole::Inherits { parent_names })
                 if !inherited
                     && parent_names.iter().any(|p| {
-                        cat.get(p)
+                        crate::partition::keyed(cat, p)
                             .is_some_and(|pt| pt.schema().columns.iter().any(|c| c.name == name))
                     }) =>
             {

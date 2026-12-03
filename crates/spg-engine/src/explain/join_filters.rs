@@ -113,7 +113,7 @@ pub(super) fn item_plan(
     let Some(inner) = t.lateral_subquery.as_deref() else {
         return scan_node(
             engine,
-            &t.name,
+            &super::named::reached(engine, &t.name, t.qualified),
             t.alias.as_deref(),
             f,
             cte_names,

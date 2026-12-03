@@ -90,7 +90,7 @@ fn range_bound_list_sql_at(bounds: &[PartitionBound], types: &[DataType], at: In
 
 /// The types of `parent`'s key columns, in key order.
 pub(crate) fn key_types(cat: &Catalog, parent: &str) -> Vec<DataType> {
-    let Some(t) = cat.get(parent) else {
+    let Some(t) = crate::partition::keyed(cat, parent) else {
         return Vec::new();
     };
     match t.schema().partitioned_as() {
@@ -149,7 +149,7 @@ pub(crate) fn relpartbound_shown(
     oid: i64,
     ctx: &crate::eval::EvalContext<'_>,
 ) -> Option<String> {
-    let t = cat.get(&relation_key_for_oid(cat, oid)?)?;
+    let t = cat.get_by_key(&relation_key_for_oid(cat, oid)?)?;
     relpartbound_text(cat, t.schema().partition_role.as_ref()?, &|us| {
         shown_at(us, ctx)
     })
@@ -167,7 +167,7 @@ pub(crate) fn partition_constraint_shown(
 /// `pg_get_partkeydef(oid)`: `RANGE (a, b)` and the like; `None` when the
 /// oid names no partitioned table.
 pub(crate) fn partkey_def_text(cat: &Catalog, oid: i64) -> Option<String> {
-    let t = cat.get(&relation_key_for_oid(cat, oid)?)?;
+    let t = cat.get_by_key(&relation_key_for_oid(cat, oid)?)?;
     let PartitionRole::Parent {
         kind,
         key_column_positions,

@@ -889,11 +889,9 @@ impl Engine {
         use spg_storage::PartitionRole;
         // Parent gate.
         let (parent_kind, parent_columns, parent_uniqueness, index_template_sources) = {
-            let parent = self.active_catalog().get(parent_name).ok_or_else(|| {
-                EngineError::Storage(StorageError::TableNotFound {
-                    name: parent_name.into(),
-                })
-            })?;
+            let parent = crate::partition::keyed(self.active_catalog(), parent_name);
+            let name = || parent_name.into();
+            let parent = parent.ok_or_else(|| StorageError::TableNotFound { name: name() })?;
             match parent.schema().partitioned_as() {
                 Some(PartitionRole::Parent {
                     kind,
@@ -941,7 +939,7 @@ impl Engine {
         let role = self.partition_role_for(parent_name, &child_name, bounds)?;
         // every visible row of the child must fit the bound, refused in PG's
         // wording before anything changes
-        let key_positions = match (self.active_catalog().get(parent_name))
+        let key_positions = match crate::partition::keyed(self.active_catalog(), parent_name)
             .and_then(|p| p.schema().partitioned_as())
         {
             Some(PartitionRole::Parent {
@@ -976,7 +974,8 @@ impl Engine {
                         "partition constraint of relation \"{}\" is violated by some row",
                         spg_sql::namespace::relname(&child_name)
                     );
-                    return Err(crate::partition::raised("23514", msg).on_table(&child_name));
+                    let key = &t.schema().name;
+                    return Err(crate::partition::raised("23514", msg).on_table(key));
                 }
             }
         }
@@ -1114,7 +1113,7 @@ impl Engine {
         detach: bool,
     ) -> Result<(), EngineError> {
         use spg_storage::PartitionRole;
-        if self.active_catalog().get(parent).is_none() {
+        if crate::partition::keyed(self.active_catalog(), parent).is_none() {
             return Err(EngineError::Storage(
                 spg_storage::StorageError::TableNotFound {
                     name: parent.to_string(),
@@ -2461,6 +2460,7 @@ impl Engine {
         &mut self,
         mut stmt: CreateIndexStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.spell_exactly(&mut stmt.table, stmt.table_qualified);
         if let Some(t) = self
             .active_catalog()
             .get_written(&stmt.table, stmt.table_qualified)
@@ -2485,7 +2485,8 @@ impl Engine {
             stmt.name = self.choose_auto_index_name(&stmt);
         }
         // a partitioned parent's index fans out to every child, now and later
-        if crate::partition::is_partition_parent(self.active_catalog(), &stmt.table) {
+        let cat = self.active_catalog();
+        if let Some(parent) = crate::partition::parent_key(cat, &stmt.table, stmt.table_qualified) {
             // 9.0.0 — a UNIQUE index on a partitioned table is a unique constraint and answers to
             // the same rule, measured on PG 18.6: it must include every partition-key column.
             if stmt.is_unique
@@ -2506,7 +2507,7 @@ impl Engine {
                     &positions,
                 )?;
             }
-            return self.exec_create_index_on_partition_parent(stmt);
+            return self.exec_create_index_on_partition_parent(stmt, &parent);
         }
         // v7.36 — collect cold-tier rows BEFORE taking the mutable borrow on the table (the
         // duplicate-scan post-CREATE UNIQUE INDEX consumes them). `iter_cold_rows_of_parent`
@@ -2935,8 +2936,8 @@ impl Engine {
     fn exec_create_index_on_partition_parent(
         &mut self,
         stmt: CreateIndexStatement,
+        parent: &str,
     ) -> Result<QueryResult, EngineError> {
-        let parent_name = stmt.table.clone();
         // Display-form source (round-trips through fmt::Display)
         // → store on parent's PartitionRole::Parent template list.
         //
@@ -2946,6 +2947,8 @@ impl Engine {
         let template_source = {
             let mut child_form = stmt.clone();
             child_form.only = false;
+            // a child is put in the table's place
+            child_form.table = String::from(spg_sql::namespace::bare_of(parent));
             alloc::format!("{child_form}")
         };
         // 9.0.0 — `ON ONLY` declares the index on the parent and does
@@ -2955,24 +2958,17 @@ impl Engine {
         let children = if stmt.only {
             Vec::new()
         } else {
-            crate::partition::children_of_parent(self.active_catalog(), &parent_name)
+            crate::partition::children_of_parent(self.active_catalog(), parent)
         };
         // Append the template to the parent schema before fanning out, so a child whose CREATE
         // FAILS halfway through still records the template the user asked for. Idempotency is
         // handled at child-create time via `IF NOT EXISTS`.
         {
-            let parent = self
-                .active_catalog_mut()
-                .get_mut(&parent_name)
-                .ok_or_else(|| {
-                    EngineError::Storage(StorageError::TableNotFound {
-                        name: parent_name.clone(),
-                    })
-                })?;
+            let parent = self.active_catalog_mut().get_by_key_mut(parent);
             if let Some(PartitionRole::Parent {
                 index_template_sources,
                 ..
-            }) = parent.schema_mut().partitioned_as_mut()
+            }) = parent.and_then(|p| p.schema_mut().partitioned_as_mut())
             {
                 index_template_sources.push(template_source.clone());
             }
@@ -3423,9 +3419,7 @@ impl Engine {
             .expect("caller checked partition_of.is_some()");
         // the parent's columns, kind and index templates, read up front
         let (parent_columns, parent_kind, index_template_sources, parent_uniqueness) = {
-            let parent = self
-                .active_catalog()
-                .get(&spec.parent_name)
+            let parent = crate::partition::keyed(self.active_catalog(), &spec.parent_name)
                 .ok_or_else(|| {
                     EngineError::Storage(StorageError::TableNotFound {
                         name: spec.parent_name.clone(),
@@ -3457,7 +3451,8 @@ impl Engine {
         };
         // the name is taken before the bound is looked at, then the bound is
         // resolved before anything changes
-        if self.active_catalog().get(&stmt.name).is_some() {
+        let cat = self.active_catalog();
+        if cat.get_by_key(&cat.in_this_database(&stmt.name)).is_some() {
             let name = stmt.name.clone();
             return Err(EngineError::Storage(StorageError::DuplicateTable { name }));
         }
@@ -3482,10 +3477,11 @@ impl Engine {
         schema.unlogged = stmt.unlogged;
         self.active_catalog_mut().create_table(schema)?;
         self.note_fresh_table(&stmt.name, true);
-        self.install_partition_constraint_indexes(&stmt.name)?;
+        let child = crate::bind_names::exact_name(self.active_catalog(), &stmt.name);
+        self.install_partition_constraint_indexes(&child)?;
         // the parent's indexes, built on the new child now
         for tmpl in &index_template_sources {
-            self.execute_partition_index_template(&stmt.name, tmpl)?;
+            self.execute_partition_index_template(&child, tmpl)?;
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -3508,6 +3504,7 @@ impl Engine {
             )));
         };
         ci.table = child_name.to_string();
+        ci.table_qualified = true;
         // the child's index is named after the child and its columns, as on
         // PostgreSQL (`pt1_v_idx`), by the generator an unnamed CREATE INDEX
         // uses; replay regenerates the same name
@@ -3942,6 +3939,7 @@ impl Engine {
             return Ok(());
         };
         let ucs = table.schema().uniqueness_constraints.clone();
+        let child_name = table.schema().name.clone();
         for uc in &ucs {
             let Some(lead) = uc.columns.first().copied() else {
                 continue;

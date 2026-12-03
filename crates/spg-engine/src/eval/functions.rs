@@ -16959,66 +16959,17 @@ fn apply_builtin_arms(
                     .collect(),
             ))
         }
-        // v7.37.16 (16.12) — PG partition catalog scalar functions.
-        // `pg_partition_root(regclass)`: the top-most ancestor of a partition (a
-        // parent is its own root), NULL for a plain table (PG 18); taken as text,
-        // written as a client writes a relation (`sa.q1`)
         ids::pg_partition_root => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_partition_root"), types: arg_type_list(args) });
             }
-            let name = match &args[0] {
-                Value::Text(s) => spg_sql::namespace::key_from_text(s),
-                Value::Null => return Ok(Value::Null),
-                other => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "pg_partition_root() arg must be TEXT, got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
-            };
-            let Some(cat) = ctx.catalog else {
-                return Ok(Value::Null);
-            };
-            // Plain table (no partition role either way) → NULL.
-            if cat
-                .get(&name)
-                .is_some_and(|t| t.schema().partition_role.is_none())
-            {
-                return Ok(Value::Null);
-            }
-            Ok(crate::partition_walks::root_of(cat, &name).unwrap_or(Value::Null))
+            crate::partition_walks::pg_partition_root(ctx.catalog, &args[0])
         }
-        // the set-returning form is the table function's; this scalar one
-        // joins the chain, leaf to root, with commas
         ids::pg_partition_ancestors => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_partition_ancestors"), types: arg_type_list(args) });
             }
-            let name = match &args[0] {
-                Value::Text(s) => s.to_string(),
-                Value::Null => return Ok(Value::Null),
-                other => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "pg_partition_ancestors() arg must be TEXT, got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
-            };
-            let Some(cat) = ctx.catalog else {
-                return Ok(Value::Null);
-            };
-            let chain = crate::partition_walks::ancestors_of(cat, &name);
-            if chain.is_empty() {
-                return Ok(Value::Null);
-            }
-            let chain: alloc::vec::Vec<String> =
-                chain.iter().map(crate::eval::value_to_text).collect();
-            Ok(Value::text::<String>(chain.join(",")))
+            crate::partition_walks::pg_partition_ancestors(ctx.catalog, &args[0])
         }
         // v7.37.22 (22.4) — PG amcheck extension scalar surface.
         // PG ships `bt_index_check(regclass)` (validate BTree

@@ -1329,14 +1329,14 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     let all = catalog_indexes(cat);
     for parent_idx in all.iter().filter(|ci| ci.only) {
         for child_name in crate::partition::children_of_parent(cat, &parent_idx.table) {
-            let Some(child) = cat.get(&child_name) else {
+            let Some(child) = crate::partition::keyed(cat, &child_name) else {
                 continue;
             };
             let parent_cols: Vec<&str> = parent_idx
                 .columns
                 .iter()
                 .filter_map(|p| {
-                    cat.get(&parent_idx.table)
+                    cat.get_by_key(&parent_idx.table)
                         .and_then(|t| t.schema().columns.get(*p))
                         .map(|c| c.name.as_str())
                 })
@@ -3365,7 +3365,7 @@ pub(crate) fn synth_pg_class(
     let parents_with_children: alloc::collections::BTreeSet<alloc::string::String> = cat
         .visible_relation_keys()
         .iter()
-        .filter_map(|n| cat.get(n))
+        .filter_map(|n| cat.get_by_key(n))
         .flat_map(|c| match &c.schema().partition_role {
             Some(PartitionRole::Range { parent_name, .. })
             | Some(PartitionRole::List { parent_name, .. })
@@ -3785,7 +3785,7 @@ pub(crate) fn synth_pg_class(
     // walked the whole oid registry for every row
     let bounds: alloc::collections::BTreeMap<i64, Value<'static>> = (cat.table_names().iter())
         .filter_map(|key| {
-            let role = cat.get(key)?.schema().partition_role.as_ref()?;
+            let role = cat.get_by_key(key)?.schema().partition_role.as_ref()?;
             let text = relpartbound_text(cat, role, &crate::eval::format_timestamptz)?;
             Some((table_oid(cat, key), Value::text(text)))
         })

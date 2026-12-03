@@ -120,10 +120,8 @@ impl Engine {
         for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
             let (name, columns) = if t.names_a_relation() {
                 let table = cat.get_written(&t.name, t.qualified)?;
-                let name = t
-                    .alias
-                    .clone()
-                    .unwrap_or_else(|| String::from(spg_sql::namespace::relname(&t.name)));
+                // an unaliased `s.t` is read by its key
+                let name = t.alias.clone().unwrap_or_else(|| t.name.clone());
                 (
                     name,
                     table

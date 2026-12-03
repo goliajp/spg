@@ -2453,7 +2453,7 @@ impl Engine {
         // its header count is a real number, just not the answer. `SELECT count(*) FROM par`
         // returned 1 where PG returns 2, because this shortcut fired before the fan-out could. The
         // question is "does anything descend from this", not "was it declared a partition parent".
-        if crate::partition::has_children(self.active_catalog(), &from.primary.name) {
+        if crate::partition::ref_has_children(self.active_catalog(), &from.primary) {
             return Ok(None);
         }
         let SelectItem::Expr { expr, alias } = &stmt.items[0] else {
@@ -2528,7 +2528,7 @@ impl Engine {
         }
         // v7.39 (round 645) — see the note on the sibling shortcut above:
         // an inheritance parent's own header count is not the answer.
-        if crate::partition::has_children(self.active_catalog(), &from.primary.name) {
+        if crate::partition::ref_has_children(self.active_catalog(), &from.primary) {
             return None;
         }
         let SelectItem::Expr { expr, alias } = &stmt.items[0] else {
@@ -2593,7 +2593,7 @@ impl Engine {
             return Ok(None);
         }
         if let Some(from) = &stmt.from
-            && crate::partition::has_children(self.active_catalog(), &from.primary.name)
+            && crate::partition::ref_has_children(self.active_catalog(), &from.primary)
         {
             return Ok(None);
         }
@@ -2652,7 +2652,7 @@ impl Engine {
             return Ok(None);
         }
         if let Some(from) = &stmt.from
-            && crate::partition::has_children(self.active_catalog(), &from.primary.name)
+            && crate::partition::ref_has_children(self.active_catalog(), &from.primary)
         {
             return Ok(None);
         }
@@ -7464,7 +7464,7 @@ impl Engine {
         // the case that does not fan out, so it stays, which is the test
         // the FROM-clause fan-out itself makes.
         if !from.primary.only
-            && crate::partition::has_children(self.active_catalog(), &from.primary.name)
+            && crate::partition::ref_has_children(self.active_catalog(), &from.primary)
         {
             return Ok(None);
         }
@@ -7909,7 +7909,7 @@ impl Engine {
             return true;
         }
         !from.primary.only
-            && crate::partition::has_children(self.active_catalog(), &from.primary.name)
+            && crate::partition::ref_has_children(self.active_catalog(), &from.primary)
     }
 
     pub(crate) fn index_order_walk_target(
@@ -8483,7 +8483,7 @@ impl Engine {
             return Ok(None);
         }
         if !from.primary.only
-            && crate::partition::has_children(self.active_catalog(), &from.primary.name)
+            && crate::partition::ref_has_children(self.active_catalog(), &from.primary)
         {
             return Ok(None);
         }
@@ -8794,7 +8794,7 @@ impl Engine {
         // the case that does not fan out, so it stays, which is the test
         // the FROM-clause fan-out itself makes.
         if !from.primary.only
-            && crate::partition::has_children(self.active_catalog(), &from.primary.name)
+            && crate::partition::ref_has_children(self.active_catalog(), &from.primary)
         {
             return Ok(None);
         }
@@ -9335,11 +9335,11 @@ impl Engine {
         // while COUNT(*) — an aggregate, materialised below — said 3.
         // Caught by the perm-runner's server permutations; the
         // materialising fallback expands children correctly.
-        if crate::partition::has_children(self.active_catalog(), &from.primary.name)
+        if crate::partition::ref_has_children(self.active_catalog(), &from.primary)
             || from
                 .joins
                 .iter()
-                .any(|j| crate::partition::has_children(self.active_catalog(), &j.table.name))
+                .any(|j| crate::partition::ref_has_children(self.active_catalog(), &j.table))
         {
             return Ok(None);
         }
@@ -12306,21 +12306,19 @@ impl Engine {
             return Ok(None);
         };
         let mut parent_refs: Vec<String> = Vec::new();
-        collect_partition_parent_refs(&from.primary, cat, &mut parent_refs);
-        for j in &from.joins {
-            collect_partition_parent_refs(&j.table, cat, &mut parent_refs);
+        // a name a CTE of this SELECT has is the CTE
+        let is_cte = |t: &spg_sql::ast::TableRef| {
+            !t.qualified && (stmt.ctes.iter()).any(|c| c.name.eq_ignore_ascii_case(&t.name))
+        };
+        let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+        for t in items.filter(|t| !is_cte(t)) {
+            collect_partition_parent_refs(t, cat, &mut parent_refs);
         }
-        // Drop names shadowed by a CTE on the same SELECT(PG semantics
-        // — same as view expansion above).
-        parent_refs.retain(|n| !stmt.ctes.iter().any(|c| c.name.eq_ignore_ascii_case(n)));
         if parent_refs.is_empty() {
             return Ok(None);
         }
-        // Synthesise a CTE name per parent so the existing
-        // "CTE shadows a real table" guard doesn't fire (the parent
-        // IS a real table in the catalog, unlike VIEW expansion's
-        // case). The FROM-clause TableRef walker below rewrites
-        // every parent reference to point at the synthetic CTE.
+        // a name of its own: the "CTE shadows a real table" guard must not
+        // fire on the parent, a real table unlike an expanded view
         let synth_name = |p: &str| alloc::format!("__spg_partition_{p}");
         let mut new_ctes: Vec<spg_sql::ast::Cte> = Vec::with_capacity(parent_refs.len());
         let mut expanded_parents: Vec<alloc::string::String> = Vec::new();
@@ -12352,7 +12350,9 @@ impl Engine {
         let mut out = stmt.clone();
         if let Some(from) = out.from.as_mut() {
             let rewrite = |t: &mut spg_sql::ast::TableRef| {
-                rewrite_partition_parent_table_ref(cat, t, &expanded_parents, &synth_name);
+                if !is_cte(t) {
+                    rewrite_partition_parent_table_ref(cat, t, &expanded_parents, &synth_name);
+                }
             };
             rewrite(&mut from.primary);
             from.joins.iter_mut().for_each(|j| rewrite(&mut j.table));
@@ -12432,7 +12432,7 @@ impl Engine {
             // Answered from this match rather than a branch before it —
             // round 644 measured what an extra early return beside an
             // existing test costs in this file.
-            _ if crate::partition_walks::key_has_inheritance_children(cat, parent_name) => {
+            _ if crate::partition::has_inheritance_children(cat, parent_name) => {
                 let cols = parent
                     .schema()
                     .columns
@@ -12510,7 +12510,7 @@ impl Engine {
                 body.push_str(" UNION ALL ");
             }
             // a partition listing its columns in its own order is read in the parent's
-            match crate::partition::attach_columns::reordered(cat, child_name) {
+            match crate::partition::attach_columns::reordered_at(cat, child_name) {
                 Some(pc) => {
                     let cols: Vec<_> = pc.iter().map(|c| quote_ident_for_sql(&c.name)).collect();
                     body.push_str(&alloc::format!("SELECT {}", cols.join(", ")));
@@ -12547,8 +12547,8 @@ fn point_at_view_ctes(stmt: &mut SelectStatement, views: &[(String, bool)]) {
         let joins = from.joins.iter_mut().map(|j| &mut j.table);
         for t in core::iter::once(&mut from.primary).chain(joins) {
             if views.iter().any(|(n, _)| *n == t.name) {
-                t.alias
-                    .get_or_insert_with(|| String::from(spg_sql::namespace::bare_of(&t.name)));
+                // its columns are read by its key, as an unaliased table's are
+                t.alias.get_or_insert_with(|| t.name.clone());
                 t.name = view_cte_name(&t.name);
                 t.qualified = false;
             }
@@ -12576,7 +12576,7 @@ fn rewrite_partition_parent_table_ref(
         return;
     };
     if t.alias.is_none() {
-        t.alias = Some(String::from(spg_sql::namespace::bare_of(&t.name)));
+        t.alias = Some(t.name.clone());
     }
     t.name = synth_name(&key);
     t.qualified = false;
@@ -12597,7 +12597,7 @@ fn collect_partition_parent_refs(
     // the name as written, `public.` included, then known by its key
     if !t.only
         && let Some(table) = cat.get_written(&t.name, t.qualified)
-        && crate::partition_walks::key_has_children(cat, &table.schema().name)
+        && crate::partition::has_children(cat, &table.schema().name)
     {
         out.push(table.schema().name.clone());
     }

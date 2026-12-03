@@ -47,6 +47,15 @@ fn outputs(stmt: &SelectStatement) -> impl Iterator<Item = &Expr> {
         .chain(stmt.order_by.iter().map(|o| &o.expr))
 }
 
+/// The name a FROM item is read by: its alias, which is a relation's key
+/// where a parent's children are read for it, or the relation's own name.
+fn read_as(t: &spg_sql::ast::TableRef) -> &str {
+    match &t.alias {
+        Some(a) => spg_sql::namespace::bare_of(a),
+        None => spg_sql::namespace::relname(&t.name),
+    }
+}
+
 /// The FROM items of `stmt` an output reads whole (`to_json(b)`), each a
 /// name no column of the input has.
 pub(super) fn read_whole(stmt: &SelectStatement, columns: &[ColumnSchema]) -> Vec<String> {
@@ -54,9 +63,7 @@ pub(super) fn read_whole(stmt: &SelectStatement, columns: &[ColumnSchema]) -> Ve
         return Vec::new();
     };
     let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
-    let names: Vec<&str> = items
-        .map(|t| (t.alias.as_deref()).unwrap_or_else(|| spg_sql::namespace::relname(&t.name)))
-        .collect();
+    let names: Vec<&str> = items.map(read_as).collect();
     let mut read: Vec<String> = Vec::new();
     for e in outputs(stmt) {
         crate::describe::walk_expr(e, &mut |n| {
@@ -107,13 +114,7 @@ pub(super) fn spell_whole_rows(
     let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
     let rows: Vec<(String, String)> = items
         .filter(|t| t.names_a_relation())
-        .map(|t| {
-            let shown = t
-                .alias
-                .clone()
-                .unwrap_or_else(|| String::from(spg_sql::namespace::relname(&t.name)));
-            (shown, t.name.clone())
-        })
+        .map(|t| (String::from(read_as(t)), t.name.clone()))
         .filter(|(n, _)| !columns.iter().any(|c| c.name.eq_ignore_ascii_case(n)))
         .filter(|(n, _)| keyed.iter().any(|k| k.eq_ignore_ascii_case(n)))
         .collect();

@@ -23,7 +23,7 @@ struct Key<'a> {
 
 pub(crate) fn partition_constraint_def(cat: &Catalog, oid: i64, at: Instant) -> Option<String> {
     let key = relation_key_for_oid(cat, oid)?;
-    let role = cat.get(&key)?.schema().partition_role.clone()?;
+    let role = cat.get_by_key(&key)?.schema().partition_role.clone()?;
     let parent = match &role {
         PartitionRole::Range { parent_name, .. }
         | PartitionRole::List { parent_name, .. }
@@ -51,7 +51,7 @@ pub(crate) fn partition_constraint_def(cat: &Catalog, oid: i64, at: Instant) -> 
 }
 
 fn keys_of<'a>(cat: &Catalog, parent: &str, at: Instant<'a>) -> Vec<Key<'a>> {
-    let Some(t) = cat.get(parent) else {
+    let Some(t) = crate::partition::keyed(cat, parent) else {
         return Vec::new();
     };
     let Some(PartitionRole::Parent {
@@ -203,7 +203,7 @@ fn default_qual(cat: &Catalog, parent: &str, me: &str, keys: &[Key]) -> Option<S
     let mut ranges: Vec<(Vec<PartitionBound>, Vec<PartitionBound>)> = Vec::new();
     let mut values: Vec<PartitionBound> = Vec::new();
     for c in crate::partition::children_of_parent(cat, parent) {
-        match cat.get(&c).and_then(|t| t.schema().partition_role.clone()) {
+        match crate::partition::keyed(cat, &c).and_then(|t| t.schema().partition_role.clone()) {
             Some(PartitionRole::Range { lower, upper, .. }) if c != me => {
                 ranges.push((lower, upper));
             }

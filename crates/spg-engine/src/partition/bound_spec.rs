@@ -14,7 +14,7 @@ use spg_sql::namespace::relname;
 use spg_storage::{ColumnSchema, DataType, PartitionBound, PartitionKind, PartitionRole, Value};
 
 use super::range_bounds::{RangeRefusal, check_new_range, is_infinite, range_siblings};
-use super::{children_of_parent, role_holds};
+use super::{children_of_parent, keyed, role_holds};
 use crate::{Engine, EngineError};
 
 pub(crate) fn raised(code: &'static str, message: String) -> EngineError {
@@ -70,7 +70,7 @@ impl Engine {
         let default = (children_of_parent(cat, &p.key).into_iter())
             .filter(|c| c != child)
             .find(|c| {
-                cat.get(c).is_some_and(|t| {
+                keyed(cat, c).is_some_and(|t| {
                     matches!(
                         t.schema().partition_role,
                         Some(PartitionRole::Default { .. })
@@ -110,7 +110,7 @@ impl Engine {
     }
 
     fn parent_of_bound(&self, parent: &str) -> Result<Parent, EngineError> {
-        let t = self.active_catalog().get(parent).ok_or_else(|| {
+        let t = keyed(self.active_catalog(), parent).ok_or_else(|| {
             EngineError::Storage(spg_storage::StorageError::TableNotFound {
                 name: parent.into(),
             })
@@ -275,7 +275,7 @@ impl Engine {
         let siblings: Vec<(String, Vec<PartitionBound>)> = (children_of_parent(cat, &p.key))
             .into_iter()
             .filter(|c| c != child)
-            .filter_map(|c| match &cat.get(&c)?.schema().partition_role {
+            .filter_map(|c| match &keyed(cat, &c)?.schema().partition_role {
                 Some(PartitionRole::List { values, .. }) => Some((c, values.clone())),
                 _ => None,
             })
@@ -321,7 +321,7 @@ impl Engine {
         let cat = self.active_catalog();
         let siblings: Vec<(String, u32, u32)> = (children_of_parent(cat, &p.key).into_iter())
             .filter(|c| c != child)
-            .filter_map(|c| match cat.get(&c)?.schema().partition_role {
+            .filter_map(|c| match keyed(cat, &c)?.schema().partition_role {
                 Some(PartitionRole::Hash {
                     modulus, remainder, ..
                 }) => Some((String::from(relname(&c)), modulus, remainder)),
@@ -349,7 +349,7 @@ impl Engine {
         d: &str,
         role: &PartitionRole,
     ) -> Result<(), EngineError> {
-        let Some(t) = self.active_catalog().get(d) else {
+        let Some(t) = keyed(self.active_catalog(), d) else {
             return Ok(());
         };
         let positions: Vec<usize> = (p.key_columns.iter())

@@ -4,6 +4,7 @@
 
 mod function_cost;
 mod join_filters;
+mod named;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -683,11 +684,12 @@ fn scan_node(
         .unwrap_or_default();
     let typed = |w: &Expr| crate::explain_typed::cond(engine, &cols, w);
     let seek_shown = |w: &Expr| crate::explain_typed::index_cond(engine, &cols, w);
-    let members = if crate::partition::is_partition_parent(cat, name) {
-        engine.explain_partition_kept_children_by_where(name, where_)
-    } else if !only && crate::partition::has_inheritance_children(cat, name) {
-        let mut m = alloc::vec![String::from(name)];
-        m.extend(crate::partition::inheritance_descendants(cat, name));
+    let key = &engine.relation_key(name);
+    let members = if crate::partition::is_partition_parent(cat, key) {
+        engine.explain_partition_kept_children_by_where(key, where_)
+    } else if !only && crate::partition::has_inheritance_children(cat, key) {
+        let mut m = alloc::vec![key.clone()];
+        m.extend(crate::partition::inheritance_descendants(cat, key));
         Some(m)
     } else {
         None
@@ -1417,7 +1419,7 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                 Some(_) => item_plan(&from.primary, split.items[0].as_ref()),
                 None => scan_node(
                     engine,
-                    &from.primary.name,
+                    &named::reached(engine, &from.primary.name, from.primary.qualified),
                     from.primary.alias.as_deref(),
                     split.items[0].as_ref(),
                     &cte_names,
@@ -1686,31 +1688,19 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
         };
         let mut block = PlanNode::new(label);
         block.no_arrow = true;
-        match &cte.body {
+        let (verb, table) = match &cte.body {
             spg_sql::ast::CteBody::Select(s) => {
                 block.children.push(build_plan_tree(s, engine));
+                node.children.insert(0, block);
+                continue;
             }
-            spg_sql::ast::CteBody::Insert(s) => {
-                block
-                    .children
-                    .push(PlanNode::new(alloc::format!("Insert on {}", s.table)));
-            }
-            spg_sql::ast::CteBody::Update(s) => {
-                block
-                    .children
-                    .push(PlanNode::new(alloc::format!("Update on {}", s.table)));
-            }
-            spg_sql::ast::CteBody::Delete(s) => {
-                block
-                    .children
-                    .push(PlanNode::new(alloc::format!("Delete on {}", s.table)));
-            }
-            spg_sql::ast::CteBody::Merge(s) => {
-                block
-                    .children
-                    .push(PlanNode::new(alloc::format!("Merge on {}", s.target)));
-            }
-        }
+            spg_sql::ast::CteBody::Insert(s) => ("Insert", &s.table),
+            spg_sql::ast::CteBody::Update(s) => ("Update", &s.table),
+            spg_sql::ast::CteBody::Delete(s) => ("Delete", &s.table),
+            spg_sql::ast::CteBody::Merge(s) => ("Merge", &s.target),
+        };
+        let head = named::on_relation(verb, table);
+        block.children.push(PlanNode::new(head));
         node.children.insert(0, block);
     }
     node
@@ -1792,7 +1782,7 @@ impl Engine {
     fn dml_plan_tree(&self, inner: &spg_sql::ast::Statement) -> Option<PlanNode> {
         match inner {
             spg_sql::ast::Statement::Insert(i) => {
-                let mut root = PlanNode::new(alloc::format!("Insert on {}", i.table));
+                let mut root = PlanNode::new(named::on_relation("Insert", &i.table));
                 let child = match &i.select_source {
                     Some(src) => build_plan_tree(src, self),
                     None => {
@@ -1806,18 +1796,18 @@ impl Engine {
                 Some(root)
             }
             spg_sql::ast::Statement::Update(u) => {
-                let mut root = PlanNode::new(alloc::format!("Update on {}", u.table));
+                let mut root = PlanNode::new(named::on_relation("Update", &u.table));
                 let mut child =
-                    scan_node(self, &u.table, None, u.where_.as_ref(), &[], false, true);
+                    named::write_scan(self, &u.table, u.table_qualified, u.where_.as_ref());
                 current_of_scan(&mut child, u.where_.as_ref());
                 root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
                 root.children.push(child);
                 Some(root)
             }
             spg_sql::ast::Statement::Delete(d) => {
-                let mut root = PlanNode::new(alloc::format!("Delete on {}", d.table));
+                let mut root = PlanNode::new(named::on_relation("Delete", &d.table));
                 let mut child =
-                    scan_node(self, &d.table, None, d.where_.as_ref(), &[], false, true);
+                    named::write_scan(self, &d.table, d.table_qualified, d.where_.as_ref());
                 current_of_scan(&mut child, d.where_.as_ref());
                 root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
                 root.children.push(child);

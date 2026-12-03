@@ -269,7 +269,9 @@ fn view_redirect_checked(
     if from.primary.unnest_expr.is_some() || from.primary.as_of_segment.is_some() {
         return Err(ViewNotUpdatable::NotSingleTable);
     }
-    let primary_name = from.primary.name.clone();
+    let primary_name =
+        crate::bind_names::shadowed_target(catalog, &from.primary.name, from.primary.qualified)
+            .unwrap_or_else(|| from.primary.name.clone());
     let is_leaf = catalog.get(&primary_name).is_some();
     // each output column is a primary column (writable) or, at the leaf, a
     // computed one (readable only); named by the rename list, else the
@@ -590,6 +592,8 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let rewritten = self.assign_update(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
+        let exact = self.exact_update(stmt);
+        let stmt = exact.as_ref().unwrap_or(stmt);
         let table = stmt.table.clone();
         self.bump_table_change(&table);
         let key = self.target_key(&table, stmt.table_qualified);
@@ -1014,31 +1018,13 @@ impl Engine {
         // (`only` stops it), no row moving between them the extra test stays inside the branch:
         // hoisted to the top of the function it slowed unrelated queries through code layout
         if !stmt.only
-            && (crate::partition::is_partition_parent(self.active_catalog(), &stmt.table)
-                || crate::partition::has_inheritance_children(self.active_catalog(), &stmt.table))
+            && let Some((parent, inherit_fanout)) = crate::partition::fanned_out(
+                self.active_catalog(),
+                &stmt.table,
+                stmt.table_qualified,
+            )
         {
-            let inherit_fanout =
-                !crate::partition::is_partition_parent(self.active_catalog(), &stmt.table);
-            let key_cols: Vec<String> = {
-                let parent = self
-                    .active_catalog()
-                    .get_written(&stmt.table, stmt.table_qualified)
-                    .ok_or_else(|| {
-                        EngineError::Storage(StorageError::TableNotFound {
-                            name: stmt.table.clone(),
-                        })
-                    })?;
-                match parent.schema().partitioned_as() {
-                    Some(spg_storage::PartitionRole::Parent {
-                        key_column_positions,
-                        ..
-                    }) => key_column_positions
-                        .iter()
-                        .filter_map(|&p| parent.schema().columns.get(p).map(|c| c.name.clone()))
-                        .collect(),
-                    _ => Vec::new(),
-                }
-            };
+            let key_cols = crate::partition::key_columns(self.active_catalog(), &parent);
             let touches_key = stmt
                 .assignments
                 .iter()
@@ -1060,24 +1046,21 @@ impl Engine {
                 self.check_published_leaves(&stmt.table, crate::publications::Change::Update)?;
                 return self.exec_partition_key_update(stmt, cancel);
             }
-            let children = crate::partition::fanout_members(
-                self.active_catalog(),
-                &stmt.table,
-                inherit_fanout,
-            );
+            let children =
+                crate::partition::fanout_members(self.active_catalog(), &parent, inherit_fanout);
             let mut total_affected = 0usize;
             let mut ret_columns: Option<Vec<ColumnSchema>> = None;
             let mut ret_rows: Vec<Row<'static>> = Vec::new();
             for child in children {
                 let mut child_stmt = stmt.clone();
-                child_stmt.only = inherit_fanout || child == stmt.table;
+                child_stmt.only = inherit_fanout;
                 // a member is its stored key, read as exactly that
-                child_stmt.table_qualified |= child != stmt.table;
+                child_stmt.table_qualified = true;
                 // and its rows are still the named table's
                 let named = || spg_sql::namespace::bare_of(&stmt.table).into();
                 child_stmt.alias.get_or_insert_with(named);
                 let cat = self.active_catalog();
-                if let Some(pc) = crate::partition::attach_columns::reordered(cat, &child) {
+                if let Some(pc) = crate::partition::attach_columns::reordered_at(cat, &child) {
                     child_stmt.returning = crate::partition::attach_columns::in_parent_order(
                         child_stmt.returning.as_ref(),
                         pc,
@@ -2662,6 +2645,8 @@ impl Engine {
         stmt: &spg_sql::ast::DeleteStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        let exact = self.exact_delete(stmt);
+        let stmt = exact.as_ref().unwrap_or(stmt);
         let r = self.exec_delete_cancel_inner(stmt, cancel);
         // v7.38.16 — see the UPDATE path: a DELETE compacts `rows`, so
         // every position an expression index holds is stale and only an evaluator can rebuild it.
@@ -2809,29 +2794,27 @@ impl Engine {
         // the extra test stays inside the branch: hoisted to the top of the
         // function it slowed unrelated queries through code layout
         if !stmt.only
-            && (crate::partition::is_partition_parent(self.active_catalog(), &stmt.table)
-                || crate::partition::has_inheritance_children(self.active_catalog(), &stmt.table))
-        {
-            let inherit_fanout =
-                !crate::partition::is_partition_parent(self.active_catalog(), &stmt.table);
-            let children = crate::partition::fanout_members(
+            && let Some((parent, inherit_fanout)) = crate::partition::fanned_out(
                 self.active_catalog(),
                 &stmt.table,
-                inherit_fanout,
-            );
+                stmt.table_qualified,
+            )
+        {
+            let children =
+                crate::partition::fanout_members(self.active_catalog(), &parent, inherit_fanout);
             let mut total_affected = 0usize;
             let mut ret_columns: Option<Vec<ColumnSchema>> = None;
             let mut ret_rows: Vec<Row<'static>> = Vec::new();
             for child in children {
                 let mut child_stmt = stmt.clone();
-                child_stmt.only = inherit_fanout || child == stmt.table;
+                child_stmt.only = inherit_fanout;
                 // a member is its stored key, read as exactly that
-                child_stmt.table_qualified |= child != stmt.table;
+                child_stmt.table_qualified = true;
                 // and its rows are still the named table's
                 let named = || spg_sql::namespace::bare_of(&stmt.table).into();
                 child_stmt.alias.get_or_insert_with(named);
                 let cat = self.active_catalog();
-                if let Some(pc) = crate::partition::attach_columns::reordered(cat, &child) {
+                if let Some(pc) = crate::partition::attach_columns::reordered_at(cat, &child) {
                     child_stmt.returning = crate::partition::attach_columns::in_parent_order(
                         child_stmt.returning.as_ref(),
                         pc,
@@ -3563,7 +3546,7 @@ impl Engine {
                 .iter()
                 .enumerate()
                 .filter(|(_, col)| col.auto_increment)
-                .map(|(i, col)| (i, column_counter_sequence(cat, table_name, col)))
+                .map(|(i, col)| (i, column_counter_sequence(cat, &table.schema().name, col)))
                 .collect();
             (enum_label_lookup, set_variant_lookup, auto_sequences)
         };
@@ -3991,6 +3974,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         crate::insert_fields::fold(&mut stmt, self.active_catalog())?;
         self.assign_insert(&mut stmt)?;
+        self.spell_exactly(&mut stmt.table, stmt.table_qualified);
         // a NOT NULL rejection names the relation (the storage layer has
         // no table name), and a violation is reported on the table
         let table = stmt.table.clone();
@@ -4086,10 +4070,14 @@ impl Engine {
         // half-open hit, fall back to `Default`). Sequence-resolution
         // and INSERT…SELECT desugar above run first so the per-tuple
         // routing sees fully literal expressions.
-        if crate::partition::is_partition_parent(self.active_catalog(), &stmt.table)
-            && stmt.select_source.is_none()
+        if stmt.select_source.is_none()
+            && let Some(parent) = crate::partition::parent_key(
+                self.active_catalog(),
+                &stmt.table,
+                stmt.table_qualified,
+            )
         {
-            return self.exec_insert_route_partition_parent(stmt);
+            return self.exec_insert_route_partition_parent(stmt, parent);
         }
         // v7.13.0 — `INSERT INTO t [(cols)] SELECT …` (mailrs
         // round-5 G4). Execute the inner SELECT first, then route
@@ -4297,7 +4285,8 @@ impl Engine {
                     continue;
                 }
                 if let Some(col) = column_meta.get(*i) {
-                    let seq_name = column_counter_sequence(self.active_catalog(), &stmt.table, col);
+                    let key = self.target_key(&stmt.table, stmt.table_qualified);
+                    let seq_name = column_counter_sequence(self.active_catalog(), &key, col);
                     if self.active_catalog().has_sequence(&seq_name) {
                         self.advance_sequence(&seq_name, *next);
                         // the default's nextval sets currval and lastval, as a call would
@@ -5049,6 +5038,7 @@ impl Engine {
     pub(crate) fn exec_insert_route_partition_parent(
         &mut self,
         mut stmt: InsertStatement,
+        parent_name: String,
     ) -> Result<QueryResult, EngineError> {
         use spg_storage::PartitionRole;
         // 9.0.0 — `RETURNING` and `ON CONFLICT` used to be refused here
@@ -5065,9 +5055,9 @@ impl Engine {
         // Everything else keeps the bucketed path, which is one
         // statement per child rather than one per row.
         let per_row = stmt.returning.is_some() || stmt.on_conflict.is_some();
-        let parent_name = stmt.table.clone();
         let (parent_columns, key_positions): (Vec<spg_storage::ColumnSchema>, Vec<usize>) = {
-            let parent = self.active_catalog().get(&parent_name).ok_or_else(|| {
+            let parent = crate::partition::keyed(self.active_catalog(), &parent_name);
+            let parent = parent.ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
                     name: parent_name.clone(),
                 })
@@ -5190,9 +5180,9 @@ impl Engine {
             buckets.into_iter().collect()
         };
         for (child_name, rows) in batches {
+            let cat = self.active_catalog();
             let reordered =
-                crate::partition::attach_columns::reordered(self.active_catalog(), &child_name)
-                    .is_some();
+                crate::partition::attach_columns::reordered_at(cat, &child_name).is_some();
             let child_stmt = InsertStatement {
                 table_qualified: true,
                 ctes: Vec::new(),

@@ -11,7 +11,10 @@ use alloc::vec::Vec;
 
 use spg_storage::{Catalog, PartitionRole, Value};
 
-/// Return the top-most partition ancestor of `name`, as its regclass prints it. For a
+use crate::eval::EvalError;
+use crate::partition::keyed;
+
+/// Return the top-most partition ancestor of the table keyed `name`, as its regclass prints it. For a
 /// non-partition table, returns `Some(name.to_string())` — callers
 /// that need PG's `pg_partition_root` NULL-for-plain-tables rule
 /// (round 770: PG answers NULL there, the old note here claimed
@@ -29,7 +32,7 @@ pub(crate) fn root_key(catalog: &Catalog, name: &str) -> Option<String> {
     // Bounded loop guards against catalog cycles (none should
     // exist — DDL gates reject them — but defensive).
     while seen_depth < 256 {
-        let t = catalog.get(&cur)?;
+        let t = keyed(catalog, &cur)?;
         match &t.schema().partition_role {
             // Walk up via the partition's recorded parent_name.
             Some(PartitionRole::Range { parent_name, .. })
@@ -47,7 +50,7 @@ pub(crate) fn root_key(catalog: &Catalog, name: &str) -> Option<String> {
     Some(cur)
 }
 
-/// Return the leaf → root chain of partition ancestors of
+/// Return the leaf → root chain of partition ancestors of the table keyed
 /// `name`. The first element is `name`; the last is the root.
 /// Empty when `name` isn't in the catalog.
 #[must_use]
@@ -56,7 +59,7 @@ pub fn ancestors_of(catalog: &Catalog, name: &str) -> Vec<Value<'static>> {
     let mut cur: String = name.to_string();
     let mut seen_depth: u32 = 0;
     while seen_depth < 256 {
-        let Some(t) = catalog.get(&cur) else {
+        let Some(t) = keyed(catalog, &cur) else {
             return Vec::new();
         };
         out.push(regclass(catalog, &cur));
@@ -84,14 +87,14 @@ pub fn tree_of(
     catalog: &Catalog,
     name: &str,
 ) -> Vec<(Value<'static>, Option<Value<'static>>, bool, i64)> {
-    let Some(t) = catalog.get(name) else {
+    let Some(t) = keyed(catalog, name) else {
         return Vec::new();
     };
     if t.schema().partition_role.is_none() {
         return Vec::new();
     }
     let parent_of = |n: &str| -> Option<String> {
-        match &catalog.get(n)?.schema().partition_role {
+        match &keyed(catalog, n)?.schema().partition_role {
             Some(
                 PartitionRole::Range { parent_name, .. }
                 | PartitionRole::List { parent_name, .. }
@@ -102,9 +105,7 @@ pub fn tree_of(
         }
     };
     let is_leaf = |n: &str| -> bool {
-        catalog
-            .get(n)
-            .is_none_or(|t| t.schema().partitioned_as().is_none())
+        keyed(catalog, n).is_none_or(|t| t.schema().partitioned_as().is_none())
     };
     let all = catalog.table_names();
     let mut out: Vec<(String, Option<String>, bool, i64)> =
@@ -130,6 +131,57 @@ pub fn tree_of(
         .collect()
 }
 
+fn text_arg<'v>(f: &str, v: &'v Value<'_>) -> Result<Option<&'v str>, EvalError> {
+    match v {
+        Value::Text(s) => Ok(Some(s)),
+        Value::Null => Ok(None),
+        other => Err(EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "{f}() arg must be TEXT, got {}",
+                crate::conversions::pg_type_name_for_error_opt(other.data_type())
+            ),
+        }),
+    }
+}
+
+/// `pg_partition_root(regclass)`: the top-most ancestor of a partition (a
+/// parent is its own root), NULL for a plain table (PG 18); taken as text,
+/// written as a client writes a relation (`sa.q1`).
+pub(crate) fn pg_partition_root(
+    cat: Option<&Catalog>,
+    arg: &Value<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let (Some(text), Some(cat)) = (text_arg("pg_partition_root", arg)?, cat) else {
+        return Ok(Value::Null);
+    };
+    Ok(crate::bind_names::key_of_text(cat, text)
+        .filter(|key| keyed(cat, key).is_some_and(|t| t.schema().partition_role.is_some()))
+        .and_then(|key| root_of(cat, &key))
+        .unwrap_or(Value::Null))
+}
+
+/// `pg_partition_ancestors(regclass)` as a scalar: the chain, leaf to root,
+/// with commas. The set-returning form is the table function's.
+pub(crate) fn pg_partition_ancestors(
+    cat: Option<&Catalog>,
+    arg: &Value<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let (Some(text), Some(cat)) = (text_arg("pg_partition_ancestors", arg)?, cat) else {
+        return Ok(Value::Null);
+    };
+    let chain: Vec<String> = crate::bind_names::key_of_text(cat, text)
+        .map(|key| ancestors_of(cat, &key))
+        .unwrap_or_default()
+        .iter()
+        .map(crate::eval::value_to_text)
+        .collect();
+    Ok(if chain.is_empty() {
+        Value::Null
+    } else {
+        Value::text::<String>(chain.join(","))
+    })
+}
+
 /// A relation `key` names as its regclass prints it.
 pub(crate) fn shown(catalog: &Catalog, key: &str) -> String {
     match regclass(catalog, key) {
@@ -145,28 +197,6 @@ fn regclass(catalog: &Catalog, key: &str) -> Value<'static> {
     };
     let name = crate::system_catalog::relation_display_for_oid(catalog, oid);
     Value::RegClass(oid, name.unwrap_or_else(|| key.to_string()).into())
-}
-
-/// `partition::has_children` and `has_inheritance_children` of the relation
-/// whose catalog key is `key`, with no search path to resolve it along.
-pub(crate) fn key_has_children(catalog: &Catalog, key: &str) -> bool {
-    catalog
-        .get_by_key(key)
-        .is_some_and(|t| t.schema().partitioned_as().is_some())
-        || !crate::partition::children_of_parent(catalog, key).is_empty()
-}
-
-pub(crate) fn key_has_inheritance_children(catalog: &Catalog, key: &str) -> bool {
-    crate::partition::children_of_parent(catalog, key)
-        .iter()
-        .any(|c| {
-            catalog.get_by_key(c).is_some_and(|t| {
-                matches!(
-                    t.schema().partition_role,
-                    Some(PartitionRole::Inherits { .. })
-                )
-            })
-        })
 }
 
 impl crate::Engine {

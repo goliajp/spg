@@ -88,14 +88,21 @@ pub(crate) fn in_child(
     positions.iter().map(|&p| at(p).unwrap_or(p)).collect()
 }
 
-/// The parent's columns of partition `child`, when the child lists them
-/// in another order.
+/// [`reordered`] for the partition keyed `key`.
+pub(crate) fn reordered_at<'c>(
+    cat: &'c spg_storage::Catalog,
+    key: &str,
+) -> Option<&'c [ColumnSchema]> {
+    reordered(cat, super::keyed(cat, key)?)
+}
+
+/// The parent's columns of partition `c`, when it lists them in another
+/// order.
 pub(crate) fn reordered<'c>(
     cat: &'c spg_storage::Catalog,
-    child: &str,
+    c: &spg_storage::Table,
 ) -> Option<&'c [ColumnSchema]> {
     use spg_storage::PartitionRole as R;
-    let c = cat.get(child)?;
     let parent = match c.schema().partition_role.as_ref()? {
         R::Range { parent_name, .. }
         | R::List { parent_name, .. }
@@ -103,7 +110,7 @@ pub(crate) fn reordered<'c>(
         | R::Default { parent_name } => parent_name,
         _ => return None,
     };
-    let pc = &cat.get(parent)?.schema().columns;
+    let pc = &super::keyed(cat, parent)?.schema().columns;
     let cc = &c.schema().columns;
     let same = pc.len() == cc.len() && pc.iter().zip(cc).all(|(p, c)| p.name == c.name);
     (!same).then_some(pc.as_slice())

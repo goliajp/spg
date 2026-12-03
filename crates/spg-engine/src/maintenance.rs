@@ -171,9 +171,10 @@ impl Engine {
             for name in tables {
                 if only {
                     if crate::partition::is_partition_parent(self.active_catalog(), name) {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "cannot truncate only a partitioned table"
-                        )));
+                        return Err(EngineError::Raised {
+                            sqlstate: "42809".into(),
+                            message: "cannot truncate only a partitioned table\nHINT:  Do not specify the ONLY keyword, or use TRUNCATE ONLY on the partitions directly.".into(),
+                        });
                     }
                     continue;
                 }

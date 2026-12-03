@@ -7724,11 +7724,8 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::SetLogged(false) => f.write_str("SET UNLOGGED"),
         AlterTableTarget::ReplicaIdentity(r) => write!(f, "REPLICA IDENTITY {r}"),
         AlterTableTarget::Inherit { parent, detach } => {
-            if *detach {
-                write!(f, "NO INHERIT {parent}")
-            } else {
-                write!(f, "INHERIT {parent}")
-            }
+            let no = if *detach { "NO " } else { "" };
+            write!(f, "{no}INHERIT {}", quote_ident(parent))
         }
         AlterTableTarget::SetHotTierBytes(n) => {
             write!(f, "SET hot_tier_bytes = {n}")

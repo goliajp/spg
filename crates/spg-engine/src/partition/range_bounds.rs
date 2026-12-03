@@ -96,7 +96,7 @@ pub(crate) fn range_siblings(
 ) -> Vec<(String, Vec<PartitionBound>, Vec<PartitionBound>)> {
     (super::children_of_parent(cat, parent).into_iter())
         .filter(|c| c != except)
-        .filter_map(|c| match &cat.get(&c)?.schema().partition_role {
+        .filter_map(|c| match &super::keyed(cat, &c)?.schema().partition_role {
             Some(PartitionRole::Range { lower, upper, .. }) => {
                 Some((c, lower.clone(), upper.clone()))
             }

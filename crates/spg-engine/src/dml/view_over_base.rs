@@ -73,7 +73,7 @@ impl Engine {
             refs.items(items)?;
         }
         out.alias = Some(refs.name);
-        out.table.clone_from(&vr.base);
+        out.table = crate::bind_names::exact_name(self.active_catalog(), &vr.base);
         Ok(out)
     }
 
@@ -93,7 +93,7 @@ impl Engine {
             refs.items(items)?;
         }
         out.alias = Some(refs.name);
-        out.table.clone_from(&vr.base);
+        out.table = crate::bind_names::exact_name(self.active_catalog(), &vr.base);
         Ok(out)
     }
 

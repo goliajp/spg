@@ -81,7 +81,7 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
         let collation = |c: &&ColumnSchema| u32::try_from(attr_collation(cat, c)).unwrap_or(0);
         let default = (crate::partition::children_of_parent(cat, &key).iter())
             .find(|c| {
-                cat.get(c).is_some_and(|t| {
+                crate::partition::keyed(cat, c).is_some_and(|t| {
                     matches!(
                         t.schema().partition_role,
                         Some(PartitionRole::Default { .. })

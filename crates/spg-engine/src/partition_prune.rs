@@ -28,7 +28,7 @@ pub(crate) fn kept_leaves(
 
 /// The children of `parent` whose bounds `where_` leaves possible.
 fn kept_children(cat: &Catalog, parent: &str, where_: Option<&Expr>) -> Option<Vec<String>> {
-    let schema = cat.get_by_key(parent).or_else(|| cat.get(parent))?.schema();
+    let schema = crate::partition::keyed(cat, parent)?.schema();
     let Some(PartitionRole::Parent {
         kind,
         key_column_positions,

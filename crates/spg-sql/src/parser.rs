@@ -9053,7 +9053,7 @@ impl Parser {
             // v7.37.18 no-op said it did not have.
             Token::Ident(s) if s.eq_ignore_ascii_case("inherit") => {
                 self.advance();
-                let parent = self.expect_ident_like()?;
+                let parent = self.expect_relation_name()?;
                 self.consume_subaction();
                 Ok(alloc::vec![crate::ast::AlterTableTarget::Inherit {
                     parent,
@@ -9075,7 +9075,7 @@ impl Parser {
                     if k.eq_ignore_ascii_case("inherit"))
                 {
                     self.advance();
-                    let parent = self.expect_ident_like()?;
+                    let parent = self.expect_relation_name()?;
                     self.consume_subaction();
                     return Ok(alloc::vec![crate::ast::AlterTableTarget::Inherit {
                         parent,
@@ -10005,7 +10005,7 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                let (child, _) = self.expect_relation_ref()?;
+                let child = self.expect_relation_name()?;
                 let bounds = self.parse_partition_bounds_tail()?;
                 Ok(alloc::vec![
                     crate::ast::AlterTableTarget::AttachPartition { child, bounds }
@@ -10024,7 +10024,7 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                let (child, _) = self.expect_relation_ref()?;
+                let child = self.expect_relation_name()?;
                 let mut concurrently = false;
                 let mut finalize = false;
                 loop {

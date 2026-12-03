@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::Expr;
 use spg_storage::{Catalog, PartitionRole, Value};
 
-use super::{children_of_parent, pg_hash};
+use super::{children_of_parent, keyed, pg_hash};
 use crate::EngineError;
 
 /// Whether a HASH child holds a row whose key columns, in key order, are
@@ -88,9 +88,8 @@ pub(crate) fn refuse_misplaced_rows(
     table: &str,
     rows: &[Vec<Value<'static>>],
 ) -> Result<(), EngineError> {
-    let Some(role) = cat
-        .get(table)
-        .and_then(|t| t.schema().partition_role.clone())
+    let Some((t, role)) =
+        keyed(cat, table).and_then(|t| Some((t, t.schema().partition_role.clone()?)))
     else {
         return Ok(());
     };
@@ -101,26 +100,20 @@ pub(crate) fn refuse_misplaced_rows(
         | PartitionRole::Default { parent_name } => parent_name,
         _ => return Ok(()),
     };
-    let positions = match cat.get(parent).and_then(|p| p.schema().partitioned_as()) {
+    let positions = match keyed(cat, parent).and_then(|p| p.schema().partitioned_as()) {
         Some(PartitionRole::Parent {
             key_column_positions,
             ..
         }) => key_column_positions.clone(),
         _ => return Ok(()),
     };
-    let positions = match super::attach_columns::reordered(cat, table) {
-        Some(pc) => super::attach_columns::in_child(
-            pc,
-            &cat.get(table)
-                .map(|t| t.schema().columns.clone())
-                .unwrap_or_default(),
-            &positions,
-        ),
+    let positions = match super::attach_columns::reordered(cat, t) {
+        Some(pc) => super::attach_columns::in_child(pc, &t.schema().columns, &positions),
         None => positions,
     };
     let siblings: Vec<PartitionRole> = (children_of_parent(cat, parent).iter())
-        .filter(|c| c.as_str() != table)
-        .filter_map(|c| cat.get(c).and_then(|t| t.schema().partition_role.clone()))
+        .filter(|c| **c != t.schema().name)
+        .filter_map(|c| keyed(cat, c).and_then(|t| t.schema().partition_role.clone()))
         .collect();
     for row in rows {
         let keys: Vec<Value<'static>> = (positions.iter())
@@ -163,7 +156,7 @@ pub(crate) fn hash_role(
 /// unless a sibling was placed the old way, which all of them must share.
 pub(crate) fn new_hash_child_pg_placed(cat: &Catalog, parent: &str) -> bool {
     !children_of_parent(cat, parent).iter().any(|c| {
-        let role = cat.get(c).and_then(|t| t.schema().partition_role.clone());
+        let role = keyed(cat, c).and_then(|t| t.schema().partition_role.clone());
         matches!(
             role,
             Some(PartitionRole::Hash {

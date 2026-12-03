@@ -16,6 +16,7 @@ use super::Reach;
 use super::inherited_columns::{
     check_inherit_count, inherit_count, named_checks, not_null_conname, not_null_parents,
 };
+use crate::bind_names::exact_name;
 use crate::{Engine, EngineError};
 
 /// What a child does when its parent is altered.
@@ -91,7 +92,10 @@ impl Engine {
         }
         for (child, step) in steps {
             match step {
-                Step::Run(t) => self.alter_in_hierarchy(&child, *t, Reach::FromParent)?,
+                Step::Run(t) => {
+                    let child = exact_name(self.active_catalog(), &child);
+                    self.alter_in_hierarchy(&child, *t, Reach::FromParent)?;
+                }
                 Step::MergeColumn(name) => {
                     self.notice(alloc::format!(
                         "merging definition of column \"{name}\" for child \"{}\"",
@@ -362,7 +366,8 @@ impl Engine {
                         },
                         token: SrcToken::NONE,
                     };
-                    self.alter_in_hierarchy(child, add, Reach::FromParent)?;
+                    let child = exact_name(self.active_catalog(), child);
+                    self.alter_in_hierarchy(&child, add, Reach::FromParent)?;
                 }
             }
         }

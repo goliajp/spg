@@ -100,7 +100,7 @@ impl Engine {
             }
         }
         for (child, parent) in &found.keys {
-            if let Some(t) = self.active_catalog_mut().get_mut(child) {
+            if let Some(t) = self.active_catalog_mut().get_by_key_mut(child) {
                 let keys = &mut t.schema_mut().foreign_keys;
                 keys.retain(|fk| !fk.parent_table.eq_ignore_ascii_case(parent));
             }

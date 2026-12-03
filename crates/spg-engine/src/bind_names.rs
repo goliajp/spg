@@ -14,8 +14,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    AlterObjectKind, AlterPublicationAction, AlterTableTarget, GrantObject, PublicationObject,
-    PublicationScope, Statement,
+    AlterObjectKind, AlterPublicationAction, AlterTableTarget, CteBody, DeleteStatement,
+    GrantObject, PublicationObject, PublicationScope, Statement, UpdateStatement,
 };
 use spg_sql::namespace::{PUBLIC, SEP, is_qualified};
 use spg_storage::Catalog;
@@ -28,16 +28,7 @@ impl Engine {
             return;
         }
         let cat = self.active_catalog();
-        hidden_targets(stmt, &mut |target, alias| {
-            let key = cat.in_this_database(target).into_owned();
-            if is_qualified(target) || cat.path_key(target).is_none_or(|k| k == key) {
-                return;
-            }
-            // its columns are still written by its own name
-            alias.get_or_insert_with(|| target.clone());
-            *target = alloc::format!("{PUBLIC}{SEP}{target}");
-            bind(cat, target, true);
-        });
+        shadowed_dml(cat, stmt);
         // `COMMENT ON COLUMN t.c`: the table part is a relation name
         if let Statement::CommentOn { kind, name, .. } = stmt
             && kind == "column"
@@ -72,41 +63,29 @@ impl Engine {
     }
 }
 
-/// What an INSERT, UPDATE or DELETE writes under a schema it wrote out, in
-/// WITH queries too: the parser keeps a written `public.t` as `t` and a
-/// flag, and its triggers and rules are found by the name alone.
-fn hidden_targets(stmt: &mut Statement, f: &mut dyn FnMut(&mut String, &mut Option<String>)) {
-    use spg_sql::ast::CteBody;
-    let ctes = match stmt {
-        Statement::Select(s) => &mut s.ctes,
-        Statement::Insert(i) => {
-            if i.table_qualified {
-                f(&mut i.table, &mut i.alias);
-            }
-            &mut i.ctes
+/// A write the engine makes itself, such as a parent's on one child, names
+/// its target by a key no binding has read.
+impl Engine {
+    pub(crate) fn spell_exactly(&self, table: &mut String, qualified: bool) {
+        if let Some(exact) = shadowed_target(self.active_catalog(), table, qualified) {
+            *table = exact;
         }
-        Statement::Update(u) => {
-            if u.table_qualified {
-                f(&mut u.table, &mut u.alias);
-            }
-            &mut u.ctes
-        }
-        Statement::Delete(d) => {
-            if d.table_qualified {
-                f(&mut d.table, &mut d.alias);
-            }
-            &mut d.ctes
-        }
-        Statement::Merge(m) => &mut m.ctes,
-        _ => return,
-    };
-    for c in ctes {
-        match &mut c.body {
-            CteBody::Insert(i) if i.table_qualified => f(&mut i.table, &mut i.alias),
-            CteBody::Update(u) if u.table_qualified => f(&mut u.table, &mut u.alias),
-            CteBody::Delete(d) if d.table_qualified => f(&mut d.table, &mut d.alias),
-            _ => {}
-        }
+    }
+
+    pub(crate) fn exact_update(&self, stmt: &UpdateStatement) -> Option<UpdateStatement> {
+        let table = shadowed_target(self.active_catalog(), &stmt.table, stmt.table_qualified)?;
+        Some(UpdateStatement {
+            table,
+            ..stmt.clone()
+        })
+    }
+
+    pub(crate) fn exact_delete(&self, stmt: &DeleteStatement) -> Option<DeleteStatement> {
+        let table = shadowed_target(self.active_catalog(), &stmt.table, stmt.table_qualified)?;
+        Some(DeleteStatement {
+            table,
+            ..stmt.clone()
+        })
     }
 }
 
@@ -116,6 +95,77 @@ pub(crate) fn names_itself(written: &str, key: &str) -> bool {
     written == key
         || (!is_qualified(written) && written == bare)
         || (schema == PUBLIC && written_public(written) == Some(bare))
+}
+
+/// `key` as a name every lookup takes to that relation: a bare key, which
+/// is looked up along the path, gets its schema when the path takes it to
+/// a namesake.
+pub(crate) fn exact_name(cat: &Catalog, key: &str) -> String {
+    if !is_qualified(key)
+        && let Some(reached) = cat.path_key(key)
+        && reached != cat.in_this_database(key)
+    {
+        return alloc::format!("{SEP}{PUBLIC}{SEP}{key}");
+    }
+    String::from(key)
+}
+
+/// The target of a write as [`exact_name`] spells it, when `public` was
+/// written and the path takes the bare name elsewhere.
+pub(crate) fn shadowed_target(cat: &Catalog, table: &str, qualified: bool) -> Option<String> {
+    if !qualified || is_qualified(table) {
+        return None;
+    }
+    Some(exact_name(cat, table)).filter(|exact| exact != table)
+}
+
+/// The targets of `stmt` and of its WITH clause as [`shadowed_target`]
+/// spells them, still read by their own names.
+fn shadowed_dml(cat: &Catalog, stmt: &mut Statement) {
+    let spell = |table: &mut String, qualified: bool, alias: Option<&mut Option<String>>| {
+        let Some(exact) = shadowed_target(cat, table, qualified) else {
+            return;
+        };
+        let name = core::mem::replace(table, exact);
+        if let Some(alias) = alias {
+            alias.get_or_insert(name);
+        }
+    };
+    let ctes = match stmt {
+        Statement::CreateIndex(c) => return spell(&mut c.table, c.table_qualified, None),
+        Statement::Insert(i) => {
+            spell(&mut i.table, i.table_qualified, Some(&mut i.alias));
+            &mut i.ctes
+        }
+        Statement::Update(u) => {
+            spell(&mut u.table, u.table_qualified, Some(&mut u.alias));
+            &mut u.ctes
+        }
+        Statement::Delete(d) => {
+            spell(&mut d.table, d.table_qualified, Some(&mut d.alias));
+            &mut d.ctes
+        }
+        Statement::Select(s) => &mut s.ctes,
+        Statement::Merge(m) => &mut m.ctes,
+        Statement::Explain(e) => return shadowed_dml(cat, &mut e.inner),
+        Statement::Prepare { body, .. } => return shadowed_dml(cat, body),
+        _ => return,
+    };
+    for cte in ctes {
+        match &mut cte.body {
+            CteBody::Insert(i) => spell(&mut i.table, i.table_qualified, Some(&mut i.alias)),
+            CteBody::Update(u) => spell(&mut u.table, u.table_qualified, Some(&mut u.alias)),
+            CteBody::Delete(d) => spell(&mut d.table, d.table_qualified, Some(&mut d.alias)),
+            CteBody::Select(_) | CteBody::Merge(_) => {}
+        }
+    }
+}
+
+/// The key of the relation a string names, `public.t` included.
+pub(crate) fn key_of_text(cat: &Catalog, text: &str) -> Option<String> {
+    let mut name = spg_sql::namespace::written_key_from_text(text);
+    bind(cat, &mut name, true);
+    cat.get(&name).map(|t| t.schema().name.clone())
 }
 
 /// The bare name of a written `public.x`.
@@ -233,8 +283,12 @@ fn written_names<'a>(
         Statement::AlterTable(a) => {
             rel.push(&mut a.name);
             for t in &mut a.targets {
-                if let AlterTableTarget::AddForeignKey(fk) = t {
-                    kept.push(&mut fk.parent_table);
+                match t {
+                    AlterTableTarget::AddForeignKey(fk) => kept.push(&mut fk.parent_table),
+                    AlterTableTarget::Inherit { parent, .. } => kept.push(parent),
+                    AlterTableTarget::AttachPartition { child, .. }
+                    | AlterTableTarget::DetachPartition { child, .. } => rel.push(child),
+                    _ => {}
                 }
             }
         }

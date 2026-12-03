@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use spg_storage::{Catalog, ColumnSchema, DataType, PartitionRole, Table, TableSchema};
 
+use crate::partition::keyed;
 use crate::{Engine, EngineError};
 
 /// The parents `t` names: its partitioned table, or the tables it inherits from.
@@ -36,7 +37,7 @@ fn parents_where<'c>(
 ) -> impl Iterator<Item = &'c Table> {
     parents_of(t)
         .into_iter()
-        .filter_map(|p| cat.get(p))
+        .filter_map(|p| keyed(cat, p))
         .filter(move |p| except.is_none_or(|e| p.schema().name != e) && has(p))
         .collect::<Vec<_>>()
         .into_iter()
@@ -132,7 +133,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let mut merged: Vec<ColumnSchema> = Vec::new();
         for parent in parents {
-            let Some(p) = self.active_catalog().get(parent) else {
+            let Some(p) = keyed(self.active_catalog(), parent) else {
                 return Err(EngineError::Storage(
                     spg_storage::StorageError::TableNotFound {
                         name: parent.clone(),
@@ -207,7 +208,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let own = schema.checks.len();
         for parent in parents {
-            let Some(p) = self.active_catalog().get(parent) else {
+            let Some(p) = keyed(self.active_catalog(), parent) else {
                 continue;
             };
             let passed: Vec<(String, spg_storage::CheckConstraint)> = named_checks(p)
@@ -250,7 +251,7 @@ impl Engine {
     /// child that lacks what the parent would pass down.
     pub(super) fn refuse_adoption(&self, child: &str, parent: &str) -> Result<(), EngineError> {
         let cat = self.active_catalog();
-        let (Some(c), Some(p)) = (cat.get(child), cat.get(parent)) else {
+        let (Some(c), Some(p)) = (cat.get(child), keyed(cat, parent)) else {
             return Ok(());
         };
         let bare = spg_sql::namespace::bare_of(&c.schema().name);
@@ -297,7 +298,7 @@ impl Engine {
     /// After `INHERIT`: the child's columns, NOT NULLs and CHECKs that the
     /// parent also has stay the child's own.
     pub(super) fn adopt_parent(&mut self, child: &str, parent: &str) {
-        let Some(p) = self.active_catalog().get(parent) else {
+        let Some(p) = keyed(self.active_catalog(), parent) else {
             return;
         };
         let columns: Vec<(String, bool)> = p

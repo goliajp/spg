@@ -33,15 +33,16 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<Option<QueryResult>, EngineError> {
         let cat = self.active_catalog();
-        let parent = crate::partition::is_partition_parent(cat, &stmt.target);
-        if !parent && !crate::partition::has_inheritance_children(cat, &stmt.target) {
+        let key = self.relation_key(&stmt.target);
+        let parent = crate::partition::is_partition_parent(cat, &key);
+        if !parent && !crate::partition::has_inheritance_children(cat, &key) {
             return Ok(None);
         }
         let shown = (stmt.target_alias.clone())
             .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&stmt.target)));
         let (matched, unmatched): (Vec<_>, Vec<_>) = (stmt.clauses.iter().cloned())
             .partition(|c| !matches!(c.matched, MergeMatched::NotMatched));
-        let tables = holders(cat, &stmt.target);
+        let tables = holders(cat, &key);
         let unmatched_source = self.unmatched_source(stmt, &shown)?;
         // read before any of the statement's writes, kept as it was read
         let held = spg_sql::ast::Cte {
@@ -65,10 +66,10 @@ impl Engine {
                 if !matched.is_empty() {
                     for table in tables {
                         // a partition partitioned in turn reads its own partitions
-                        let nested = table != stmt.target
+                        let nested = table != key
                             && crate::partition::is_partition_parent(e.active_catalog(), &table);
                         let mut one = stmt.clone();
-                        one.target = table;
+                        one.target = crate::bind_names::exact_name(e.active_catalog(), &table);
                         one.target_alias = Some(shown.clone());
                         one.clauses = matched.clone();
                         let part = if nested {
@@ -110,7 +111,8 @@ impl Engine {
         if !partitioned {
             return self.exec_merge_filtered(one, None, None, cancel);
         }
-        let outer = self.sess_mut().merge_moves_from.replace(one.target.clone());
+        let key = self.relation_key(&one.target);
+        let outer = self.sess_mut().merge_moves_from.replace(key);
         let r = self.exec_merge_filtered(one, None, None, cancel);
         self.sess_mut().merge_moves_from = outer;
         let r = r?;
@@ -141,14 +143,14 @@ impl Engine {
         if misplaced.is_empty() {
             return Ok(());
         }
-        let Some(root) = crate::partition_walks::root_key(cat, table) else {
+        let Some(root) = crate::partition_walks::root_key(cat, &t.schema().name) else {
             return Ok(());
         };
         let tids: Vec<String> = misplaced
             .iter()
             .map(|p| alloc::format!("'(0,{})'", p + 1))
             .collect();
-        let key = crate::bind_names::key_sql(table);
+        let key = crate::bind_names::key_sql(&t.schema().name);
         let sql = alloc::format!(
             "WITH moved AS (DELETE FROM ONLY {key} WHERE ctid IN ({}) RETURNING *) \
              INSERT INTO {} SELECT * FROM moved",

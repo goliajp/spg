@@ -2934,8 +2934,7 @@ impl Engine {
         // table and an inheritance parent are read through the query
         let cat = self.active_catalog();
         if cat.get_written(&inner_table, inner_qualified).is_none()
-            || crate::partition::is_partition_parent(cat, &inner_table)
-            || crate::partition::has_inheritance_children(cat, &inner_table)
+            || crate::partition::ref_has_children(cat, &from.primary)
         {
             return None;
         }

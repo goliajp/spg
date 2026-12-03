@@ -124,6 +124,7 @@ fn rewrite_rule_pred_to_base(expr: &mut Expr, assignments: &[(String, Expr)]) {
 
 /// PG's 0A000 for RETURNING under a `DO INSTEAD NOTHING` rule; `op` is `INSERT` / `UPDATE` / `DELETE`.
 pub(crate) fn rule_returning_error(op: &str, table: &str) -> EngineError {
+    let table = spg_sql::namespace::bare_of(table);
     EngineError::Raised {
         sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
         message: alloc::format!(

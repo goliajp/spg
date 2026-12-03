@@ -191,14 +191,18 @@ impl Engine {
         let Some(t) = cat.get(name) else {
             return Ok(());
         };
-        let key = t.schema().name.clone();
-        if crate::partition::is_partition_parent(cat, &key) {
-            for child in crate::partition::children_of_parent(cat, &key) {
-                self.check_published_leaves(&child, change)?;
+        self.check_published_keyed(&t.schema().name, change)
+    }
+
+    fn check_published_keyed(&self, key: &str, change: Change) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        if crate::partition::is_partition_parent(cat, key) {
+            for child in crate::partition::children_of_parent(cat, key) {
+                self.check_published_keyed(&child, change)?;
             }
             return Ok(());
         }
-        self.check_published_change(&key, change)
+        self.check_published_change(key, change)
     }
 
     /// The changes a MERGE's actions make to its target.

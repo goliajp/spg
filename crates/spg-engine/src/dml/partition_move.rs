@@ -28,9 +28,10 @@ struct Taken {
     rows: Vec<Row<'static>>,
 }
 
+/// An INSERT into the table keyed `table`.
 fn insert(table: String, columns: Vec<String>, rows: Vec<Vec<Expr>>) -> InsertStatement {
     InsertStatement {
-        table_qualified: false,
+        table_qualified: true,
         ctes: Vec::new(),
         table,
         alias: None,
@@ -56,8 +57,8 @@ impl Engine {
         stmt: &UpdateStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let parent = stmt.table.clone();
-        let parent_cols = (self.active_catalog().get(&parent))
+        let parent = self.target_key(&stmt.table, stmt.table_qualified);
+        let parent_cols = crate::partition::keyed(self.active_catalog(), &parent)
             .map(|t| t.schema().columns.clone())
             .unwrap_or_default();
         let resolved = self.resolve_update_from_leaves(stmt, &parent_cols)?;
@@ -177,6 +178,7 @@ impl Engine {
             old_versions: (0..n).map(|i| Some((Version::unread(i), 0))).collect(),
             sources,
         };
+        let parent = crate::bind_names::exact_name(self.active_catalog(), &parent);
         self.build_returning(&parent, stmt.alias.as_deref(), items, post, images)
     }
 

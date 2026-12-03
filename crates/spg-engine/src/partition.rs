@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
-use spg_storage::{Catalog, PartitionBound, PartitionRole, Value};
+use spg_storage::{Catalog, PartitionBound, PartitionRole, Table, Value};
 
 use crate::EngineError;
 use crate::conversions::literal_expr_to_value;
@@ -30,16 +30,17 @@ pub(crate) use keys::{hash_child_holds, hash_role, key_as_column, key_value_of};
 pub(crate) use keys::{refuse_misplaced_rows, role_holds};
 pub(crate) use pg_hash::pg_compatible_hash;
 
-/// Whether a relation is a partition or an inheritance parent (only children record the latter).
-pub(crate) fn has_children(catalog: &Catalog, table_name: &str) -> bool {
-    is_partition_parent(catalog, table_name) || !children_of_parent(catalog, table_name).is_empty()
+/// Whether the relation keyed `key` is a partition or an inheritance parent
+/// (only children record the latter).
+pub(crate) fn has_children(catalog: &Catalog, key: &str) -> bool {
+    is_partition_parent(catalog, key) || has_inheritance_children(catalog, key)
 }
 
-/// Does this relation have INHERITANCE children? Unlike a partitioned
+/// Does the relation keyed `key` have INHERITANCE children? Unlike a partitioned
 /// table's, the parent holds rows, an INSERT into it does not route, and
 /// dropping it without CASCADE is refused.
-pub(crate) fn has_inheritance_children(catalog: &Catalog, table_name: &str) -> bool {
-    children_of_parent(catalog, table_name).iter().any(|c| {
+pub(crate) fn has_inheritance_children(catalog: &Catalog, key: &str) -> bool {
+    children_of_parent(catalog, key).iter().any(|c| {
         catalog.get_by_key(c).is_some_and(|t| {
             matches!(
                 t.schema().partition_role,
@@ -78,11 +79,60 @@ pub(crate) fn fanout_members(catalog: &Catalog, table: &str, inheritance: bool) 
     members
 }
 
-pub(crate) fn is_partition_parent(catalog: &Catalog, table_name: &str) -> bool {
+/// The table keyed `key`: a key in `public` is a bare name, which a lookup
+/// by name takes to a namesake earlier on the search path.
+pub(crate) fn keyed<'c>(catalog: &'c Catalog, key: &str) -> Option<&'c Table> {
     catalog
-        .get(table_name)
-        .map(|t| t.schema().partitioned_as().is_some())
-        .unwrap_or(false)
+        .get_by_key(&catalog.in_this_database(key))
+        .or_else(|| catalog.get(key))
+}
+
+/// Whether the table keyed `key` is partitioned.
+pub(crate) fn is_partition_parent(catalog: &Catalog, key: &str) -> bool {
+    keyed(catalog, key).is_some_and(|t| t.schema().partitioned_as().is_some())
+}
+
+/// [`has_children`] of the relation a FROM item names.
+pub(crate) fn ref_has_children(catalog: &Catalog, t: &spg_sql::ast::TableRef) -> bool {
+    catalog
+        .get_written(&t.name, t.qualified)
+        .is_some_and(|r| has_children(catalog, &r.schema().name))
+}
+
+/// The key of the table an UPDATE or DELETE names, when it reaches that
+/// table's children too, and whether those are inheritance ones.
+pub(crate) fn fanned_out(
+    catalog: &Catalog,
+    written: &str,
+    qualified: bool,
+) -> Option<(String, bool)> {
+    let t = catalog.get_written(written, qualified)?;
+    let key = &t.schema().name;
+    let partitioned = t.schema().partitioned_as().is_some();
+    (partitioned || has_inheritance_children(catalog, key)).then(|| (key.clone(), !partitioned))
+}
+
+/// The columns the table keyed `key` is partitioned by.
+pub(crate) fn key_columns(catalog: &Catalog, key: &str) -> Vec<String> {
+    let schema = keyed(catalog, key).map(|t| t.schema());
+    match schema.and_then(|s| Some((s, s.partitioned_as()?))) {
+        Some((
+            s,
+            PartitionRole::Parent {
+                key_column_positions,
+                ..
+            },
+        )) => (key_column_positions.iter())
+            .filter_map(|&p| s.columns.get(p).map(|c| c.name.clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The key of the partitioned table a write names, when it is one.
+pub(crate) fn parent_key(catalog: &Catalog, written: &str, qualified: bool) -> Option<String> {
+    let s = catalog.get_written(written, qualified)?.schema();
+    s.partitioned_as().map(|_| s.name.clone())
 }
 
 /// Every child of `parent`, in catalog insertion order.
