@@ -1481,6 +1481,7 @@ mod e2e_identity_kind_900;
 mod e2e_in_list_depth;
 mod e2e_in_list_index_seek;
 mod e2e_in_place_920;
+mod e2e_in_place_waits_920;
 mod e2e_include;
 mod e2e_index_advisor;
 mod e2e_inet_contains;
