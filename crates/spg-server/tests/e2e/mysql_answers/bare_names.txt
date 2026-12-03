@@ -1,0 +1,43 @@
+> create table nq (a int, b varchar(9))
+> insert into nq values (1, 'x'), (2, 'y')
+> create table nr (a int, c varchar(9))
+> insert into nr values (10, 'p'), (20, 'q')
+> select (select upper(b) from nr b limit 1) from nq
+X
+Y
+> select (select upper(B) from nr b limit 1) from nq b
+X
+Y
+> select (select max(a) as b from nr z group by a having b > 10 limit 1) from nq
+20
+20
+> select (select max(a) as b from nr z group by a having b > 10 limit 1) from nq b
+20
+20
+> select (select upper(`B`) from nr b limit 1) from nq
+X
+Y
+> create table nc (a int, `B` varchar(9))
+> insert into nc values (1, 'x')
+> select (select upper(b) from nr b limit 1) from nc
+X
+> select (select upper(`B`) from nr `B` limit 1) from nc `b`
+X
+> select (select a as b from nr b order by b desc limit 1) from nq
+20
+20
+> select count(*) from nr x join nr y on b = 'X' join nq z on true
+! 1054 Unknown column 'b' in 'on clause'
+> select count(*) from nr x join nr y on b = 'X' join nc z on true
+! 1054 Unknown column 'b' in 'on clause'
+> select count(*) from nr x join nr y on z.b = 'X' join nq z on true
+! 1054 Unknown column 'z.b' in 'on clause'
+> select count(*) from nr x, nr y join nr z on x.a = y.a
+! 1054 Unknown column 'x.a' in 'on clause'
+> select count(*) from nq x, nr y join nr z on b = 'x'
+! 1054 Unknown column 'b' in 'on clause'
+> create table up (a int primary key, b varchar(9))
+> insert into up values (1, 'q')
+> insert into up values (1, 'r') on duplicate key update b = (select concat(upper(b), 'd') from nr b order by a limit 1)
+> select * from up
+1 | Qd

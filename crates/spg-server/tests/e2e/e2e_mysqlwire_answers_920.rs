@@ -73,6 +73,7 @@ macro_rules! recorded {
 
 recorded! {
     alter_table
+    bare_names
     binary_reads
     databases
     division

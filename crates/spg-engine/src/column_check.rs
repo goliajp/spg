@@ -45,7 +45,9 @@ impl Engine {
         outer: &[(String, Source<'c>)],
     ) -> Result<(), EngineError> {
         // a refused qualifier is refused before any row is read
-        crate::select::refuse_marked_qualifier(stmt)?;
+        if let Some(c) = crate::implicit_alias::first_refused(stmt) {
+            return Err(crate::implicit_alias::refusal(c, self.sess().speaks_mysql));
+        }
         if !self.sess().speaks_mysql {
             crate::window::reject_window_in_row_clauses(stmt)?;
             crate::aggregate::outer_aggregates::refuse_misplaced(stmt, cat)?;

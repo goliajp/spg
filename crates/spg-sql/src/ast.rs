@@ -5241,6 +5241,12 @@ impl SrcToken {
         self.0 != u32::MAX && self.0 & Self::WHOLE_ROW != 0
     }
 
+    /// The same place, of a column: a `name.*` spread into its columns.
+    #[must_use]
+    pub fn of_a_column(self) -> Self {
+        self.index().map_or(Self::NONE, Self::at)
+    }
+
     const WHOLE_ROW: u32 = 1 << 31;
 
     /// The token index, or `None` when there is no place to point at.
@@ -8714,6 +8720,8 @@ impl fmt::Display for ColumnName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(q) = &self.qualifier {
             write!(f, "{}.{}", quote_ident(q), quote_ident(&self.name))
+        } else if self.token.is_whole_row() {
+            write!(f, "{}.*", quote_ident(&self.name))
         } else {
             write!(f, "{}", quote_ident(&self.name))
         }

@@ -25,6 +25,7 @@ pub(crate) mod sibling_type;
 mod srf_types;
 mod whole_row;
 mod wire_names;
+mod with_query;
 
 use crate::user_type_arrays::array_of;
 use alloc::string::{String, ToString};
@@ -34,6 +35,7 @@ use spg_sql::ast::{Expr, SelectItem, SelectStatement, Statement, UnOp};
 use spg_storage::{Catalog, ColumnSchema, DataType, Value};
 
 pub(crate) use crate::describe_sample::{Dialect, Typing};
+pub(crate) use with_query::with_query_columns;
 mod output_expr;
 pub(crate) use output_expr::describe_output_expr;
 
@@ -218,45 +220,18 @@ pub(crate) fn relation_columns(
 ) -> Option<Vec<ColumnSchema>> {
     // A derived table (`FROM (SELECT …) x`, LATERAL or not) rides the lateral_subquery channel.
     if let Some(sub) = &t.lateral_subquery {
-        let mut cols = describe_select_columns(sub, catalog, typing, &[], depth + 1);
+        let mut cols = describe_select_columns(sub, catalog, typing, ctes, depth + 1);
         // `AS v(a, b)` renames positionally
         for (c, name) in cols.iter_mut().zip(&t.unnest_column_aliases) {
             c.name.clone_from(name);
         }
         return (!cols.is_empty()).then_some(cols);
     }
+    if let Some(cte) = ctes.iter().find(|c| !t.qualified && c.name == t.name) {
+        return with_query_columns(cte, catalog, typing, depth);
+    }
     if let Some(table) = catalog.get_written(&t.name, t.qualified) {
         return Some(table.schema().columns.clone());
-    }
-    if let Some(cte) = ctes.iter().find(|c| c.name == t.name) {
-        // a data-modifying CTE is described by its RETURNING list, as the statement alone is
-        let mut cols = match &cte.body {
-            spg_sql::ast::CteBody::Select(body) => {
-                describe_select_columns(body, catalog, typing, &[], depth + 1)
-            }
-            spg_sql::ast::CteBody::Insert(i) => {
-                dml_returning_columns(&i.table, i.returning.as_ref()?, catalog, typing)
-            }
-            spg_sql::ast::CteBody::Update(u) => {
-                dml_returning_columns(&u.table, u.returning.as_ref()?, catalog, typing)
-            }
-            spg_sql::ast::CteBody::Delete(d) => {
-                dml_returning_columns(&d.table, d.returning.as_ref()?, catalog, typing)
-            }
-            // MERGE RETURNING may project merge_action() and both aliases; that shape has no
-            // describe path yet, and a wrong answer here is worse than NoData.
-            spg_sql::ast::CteBody::Merge(_) => return None,
-        };
-        if cols.is_empty() {
-            return None;
-        }
-        // `WITH name(a, b, c)` renames positionally.
-        if !cte.column_overrides.is_empty() && cte.column_overrides.len() == cols.len() {
-            for (slot, name) in cols.iter_mut().zip(cte.column_overrides.iter()) {
-                slot.name = name.clone();
-            }
-        }
-        return Some(cols);
     }
     if catalog.has_view(&t.name) {
         let cols = describe_view_columns_depth(catalog, &t.name, depth + 1);
@@ -1332,9 +1307,12 @@ fn function_return_shape(
         | "array_append"
         | "array_cat" => (DataType::TextArray, true),
         // JSON.
-        "to_json" | "json_build_object" | "json_build_array" | "json_object" | "json_path_query" => {
-            (DataType::Json, true)
-        }
+        "to_json"
+        | "row_to_json"
+        | "json_build_object"
+        | "json_build_array"
+        | "json_object"
+        | "json_path_query" => (DataType::Json, true),
         // 8.0.3 — the jsonb family is jsonb, not json (measured on 18.6).
         // The binary encoder writes jsonb's version byte from the declared
         // type, so this is also what a binary client needs to decode.

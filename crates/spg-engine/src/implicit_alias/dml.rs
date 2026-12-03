@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    FromClause, MergeAction, MergeStatement, OnConflictAction, SelectItem, SelectStatement,
+    Expr, FromClause, MergeAction, MergeStatement, OnConflictAction, SelectItem, SelectStatement,
     TableRef,
 };
 
@@ -16,10 +16,18 @@ use super::{
     Scope, Scopes, add, add_alias, add_from, add_target, ctes, expr, from_slots, items, select,
 };
 
+/// The values of a VALUES list that may hold a query.
+pub(super) fn values(rows: &mut [Vec<Expr>]) -> impl Iterator<Item = &mut Expr> {
+    (rows.iter_mut().flatten()).filter(|e| !matches!(e, Expr::Literal(_) | Expr::Placeholder(_)))
+}
+
 pub(super) fn insert(i: &mut spg_sql::ast::InsertStatement, scopes: &mut Scopes<'_>) {
     ctes(&mut i.ctes, scopes);
     if let Some(src) = &mut i.select_source {
         select(src, scopes);
+    }
+    for e in values(&mut i.rows) {
+        expr(e, scopes);
     }
     let mut level = Scope::new();
     add_target(&mut level, (&i.table, i.table_qualified), i.alias.as_ref());
@@ -136,6 +144,8 @@ pub(super) fn merge(m: &mut MergeStatement, scopes: &mut Scopes<'_>) {
     if let Some(src) = &mut m.source_select {
         select(src, scopes);
     }
+    // a WHEN clause does not see every row
+    scopes.item_named.set(true);
     scopes.levels.push(level);
     expr(&mut m.on, scopes);
     for clause in &mut m.clauses {

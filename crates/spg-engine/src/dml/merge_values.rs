@@ -31,7 +31,8 @@ pub(super) fn named<'a>(
     })
 }
 
-/// Refuse, before any row is read, a condition whose type is known without
+/// Refuse, before any row is read, a name that may not be read where it is,
+/// a condition whose type is known without
 /// a row and is no boolean, and an INSERT of more values than the target's
 /// `width` columns.
 pub(super) fn check_conditions(
@@ -39,6 +40,19 @@ pub(super) fn check_conditions(
     ctx: &EvalContext<'_>,
     width: usize,
 ) -> Result<(), EngineError> {
+    let actions = stmt.clauses.iter().flat_map(|c| match &c.action {
+        MergeAction::Insert { values, .. } => values.iter().collect(),
+        MergeAction::Update { assignments } => assignments.iter().map(|(_, e)| e).collect(),
+        _ => Vec::new(),
+    });
+    let when = stmt.clauses.iter().filter_map(|c| c.condition.as_ref());
+    let exprs: Vec<&Expr> = core::iter::once(&stmt.on)
+        .chain(when)
+        .chain(actions)
+        .collect();
+    if let Some(c) = crate::implicit_alias::first_refused_in(&exprs) {
+        return Err(crate::implicit_alias::refusal(c, false));
+    }
     let inserts = stmt.clauses.iter().filter_map(|c| match &c.action {
         MergeAction::Insert {
             columns, values, ..

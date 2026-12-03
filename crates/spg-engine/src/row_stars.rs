@@ -179,7 +179,7 @@ fn entry(a: Expr, scope: &[(String, Vec<String>)]) -> Vec<Expr> {
             .iter()
             .map(|col| {
                 Expr::Column(ColumnName {
-                    token: c.token,
+                    token: c.token.of_a_column(),
                     qualifier: Some(q.clone()),
                     name: col.clone(),
                 })

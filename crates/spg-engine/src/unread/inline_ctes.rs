@@ -5,7 +5,9 @@
 //! (SELECT 1/0 x) SELECT 1 WHERE EXISTS (SELECT * FROM c)` is 1.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use spg_sql::ast::{CteBody, Expr, SelectStatement, TableRef};
 use spg_storage::Catalog;
@@ -71,8 +73,37 @@ fn volatile(cat: &Catalog, body: &SelectStatement) -> bool {
     })
 }
 
+/// The WITH queries of `s` a name would change its meaning by: one before it
+/// reads the relation of its name, or it reads that of one after it.
+fn read_past(s: &SelectStatement) -> Vec<String> {
+    let mut past = Vec::new();
+    if s.ctes.len() < 2 || s.ctes[0].recursive {
+        return past;
+    }
+    for (i, c) in s.ctes.iter().enumerate() {
+        let Some(body) = c.body.as_select() else {
+            continue;
+        };
+        let mut read: BTreeSet<String> = BTreeSet::new();
+        each_select(&mut body.clone(), &mut |q| {
+            let from = q.from.iter();
+            let items = from
+                .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)));
+            let named = items.filter(|t| t.names_a_relation() && !t.qualified);
+            read.extend(named.map(|t| t.name.to_ascii_lowercase()));
+        });
+        for later in &s.ctes[i + 1..] {
+            if read.contains(&later.name.to_ascii_lowercase()) {
+                past.extend([c.name.clone(), later.name.clone()]);
+            }
+        }
+    }
+    past
+}
+
 /// Read in place each WITH query of `s` PostgreSQL would.
 pub(super) fn inline_ctes(cat: &Catalog, s: &mut SelectStatement) {
+    let past = read_past(s);
     let mut i = 0;
     while i < s.ctes.len() {
         let c = &s.ctes[i];
@@ -102,6 +133,7 @@ pub(super) fn inline_ctes(cat: &Catalog, s: &mut SelectStatement) {
         let mut reads_itself = 0;
         each_select(&mut own, &mut |q| reads_itself += refs_in(q, &name).count());
         let inline = reads_itself == 0
+            && !past.contains(&name)
             && c.materialized != Some(true)
             && (c.materialized == Some(false) || count == 1)
             && declared == 1

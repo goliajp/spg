@@ -19033,10 +19033,8 @@ impl Parser {
             && matches!(self.tokens.get(self.pos + 2), Some(Token::Star))
         {
             let token = crate::ast::SrcToken::whole_row_at(self.pos);
-            self.advance();
-            self.advance();
-            self.advance();
-            return Ok(Expr::Column(ColumnName {
+            (0..3).for_each(|_| _ = self.advance());
+            return self.finish_postfix_casts(Expr::Column(ColumnName {
                 qualifier: None,
                 name: q,
                 token,

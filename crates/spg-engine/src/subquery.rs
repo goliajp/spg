@@ -4793,10 +4793,8 @@ fn substitute_in_select(
     if let Some(w) = &mut stmt.where_ {
         substitute_in_expr(w, row, ctx, outer_alias, cat, visible);
     }
-    if let Some(gs) = &mut stmt.group_by {
-        for g in gs {
-            substitute_in_expr(g, row, ctx, outer_alias, cat, visible);
-        }
+    for e in (stmt.group_by.iter_mut().flatten()).chain(&mut stmt.distinct_on) {
+        substitute_in_expr(e, row, ctx, outer_alias, cat, visible);
     }
     if let Some(h) = &mut stmt.having {
         substitute_in_expr(h, row, ctx, outer_alias, cat, visible);
@@ -4878,7 +4876,8 @@ fn substitute_in_expr(
                     (Some((i, _)), None) => Some(i),
                     _ => None,
                 }
-            });
+            })
+            .filter(|_| !c.token.is_whole_row());
         if let Some(idx) = idx {
             let v = row.values.get(idx).cloned().unwrap_or(Value::Null);
             // the value keeps the outer column's type, as PostgreSQL's parameter does

@@ -450,17 +450,17 @@ impl Engine {
         let by_functions = self.resolve_attribute_calls(stmt)
             | crate::info_schema_calls::bind_statement(self.active_catalog(), stmt);
         self.cast_zone_free_operands(stmt);
-        if self.sess().speaks_mysql {
+        let mysql = self.sess().speaks_mysql;
+        if mysql {
             crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());
             crate::mysql_number_reads::rewrite(stmt, self.active_catalog());
         }
-        // the constant parts of every predicate are evaluated once, here: a cast on
-        // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)
+        // constants are folded once, here: a cast on one hides an index (`id = 7::int`)
         crate::row_stars::expand(self.active_catalog(), stmt);
         crate::unread::simplify(self.active_catalog(), stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
-        crate::constfold::fold_statement(stmt, self.sess().speaks_mysql);
-        crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), stmt);
+        crate::constfold::fold_statement(stmt, mysql);
+        crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), mysql, stmt);
         crate::nested_joins::rewrite(self.active_catalog(), stmt);
         crate::select::flatten_derived::pull_up(self.active_catalog(), stmt);
         if let Statement::Select(s) = stmt {

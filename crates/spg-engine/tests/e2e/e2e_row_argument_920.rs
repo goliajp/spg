@@ -44,7 +44,9 @@ fn a_row_no_function_takes_is_refused_by_its_type() {
             refused("nosuch(fa, integer)"),
         ),
         ("SELECT nosuch(fa) FROM fa", refused("nosuch(fa)")),
-        ("SELECT nosuch(v) FROM fv v", refused("nosuch(fv)")),
+        ("SELECT nosuch(w) FROM fv w", refused("nosuch(fv)")),
+        // a column named as the item is comes first
+        ("SELECT nosuch(v) FROM fv v", refused("nosuch(text)")),
         (
             "SELECT nosuch(x) FROM (SELECT 1 AS a) x",
             refused("nosuch(record)"),

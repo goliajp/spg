@@ -12792,10 +12792,12 @@ impl crate::Engine {
             if !sub.ctes.is_empty() {
                 continue;
             }
+            // the columns of a WITH query of the statement are not at hand
+            let with = |t: &TableRef| !t.qualified && stmt.ctes.iter().any(|c| c.name == t.name);
             let mut sources: Vec<(String, &spg_storage::Table)> = Vec::new();
             let mut plain = true;
             for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-                if !t.names_a_relation() {
+                if !t.names_a_relation() || with(t) {
                     plain = false;
                     break;
                 }
@@ -12828,12 +12830,8 @@ impl crate::Engine {
                 let Some((_, t)) = sources.iter().find(|(a, _)| a == q) else {
                     continue;
                 };
-                if !t
-                    .schema()
-                    .columns
-                    .iter()
-                    .any(|sc| self.col_name_eq(&sc.name, &c.name))
-                {
+                let cols = &t.schema().columns;
+                if !(cols.iter()).any(|sc| self.col_name_eq(&sc.name, &c.name)) {
                     return Err(EngineError::Eval(EvalError::QualifiedColumnNotFound {
                         qualifier: q.clone(),
                         column: c.name.clone(),
@@ -13082,71 +13080,6 @@ impl crate::Engine {
                 name,
                 types: types.join(", "),
             }));
-        }
-        Ok(())
-    }
-
-    /// A function name nothing answers to, refused before the scan, as PG
-    /// refuses it whether or not a row reaches the call. The name is judged
-    /// against `KNOWN_FUNCTION_NAMES`, derived from the dispatch itself
-    /// (`probe_knows_name`); only a call whose arguments all have a static
-    /// type is refused, since the message names the signature.
-    ///
-    /// # Errors
-    /// `function <name>(<types>) does not exist`, PostgreSQL's wording.
-    pub(crate) fn validate_function_names(
-        &self,
-        stmt: &SelectStatement,
-    ) -> Result<(), EngineError> {
-        self.validate_function_names_over(stmt, &[])
-    }
-
-    /// [`Self::validate_function_names`] of a subquery, whose bare names
-    /// may stand for the whole rows `outer` of the queries around it.
-    pub(crate) fn validate_function_names_over(
-        &self,
-        stmt: &SelectStatement,
-        outer: &[(alloc::string::String, alloc::string::String)],
-    ) -> Result<(), EngineError> {
-        crate::row_stars::refuse_nested(stmt)?;
-        let mut calls: Vec<(alloc::string::String, Vec<Expr>)> = Vec::new();
-        for it in &stmt.items {
-            if let spg_sql::ast::SelectItem::Expr { expr, .. } = it {
-                collect_function_calls(expr, &mut calls);
-            }
-        }
-        let order_by = stmt.order_by.iter().map(|o| &o.expr);
-        for e in stmt.where_.iter().chain(&stmt.having).chain(order_by) {
-            collect_function_calls(e, &mut calls);
-        }
-        let (cat, mysql) = (self.active_catalog(), self.sess().speaks_mysql);
-        crate::json_args::refuse_from(cat, stmt, mysql)?;
-        self.unresolved_from_call(stmt).map_or(Ok(()), Err)?;
-        let subs = subquery_calls::subqueries(stmt);
-        if calls.is_empty() && subs.is_empty() {
-            return Ok(());
-        }
-        let mut rows = crate::row_typeof::from_row_types(stmt, cat);
-        rows.extend(outer.iter().cloned());
-        for sub in subs {
-            self.validate_function_names_over(sub, &rows)?;
-        }
-        let cols = crate::describe::columns::named(cat, stmt);
-        for (name, args) in calls {
-            // a `(x).*` left unexpanded is of no record type
-            if name == "__record_expand" {
-                if let Some(ty) = args.first().and_then(|a| static_arg_type(a, &cols)) {
-                    return Err(EngineError::Eval(EvalError::TypeMismatch {
-                        detail: alloc::format!("type {ty} is not composite"),
-                    }));
-                }
-                continue;
-            }
-            let refused = crate::json_args::refuse(&name, &args, &cols, mysql);
-            let unresolved = || self.unresolved_call_in(&name, &args, &cols, &rows);
-            if let Some(e) = refused.or_else(unresolved) {
-                return Err(e);
-            }
         }
         Ok(())
     }
@@ -13517,6 +13450,7 @@ impl crate::Engine {
 pub(crate) fn static_arg_type(e: &Expr, cols: &[ColumnSchema]) -> Option<alloc::string::String> {
     use spg_sql::ast::Literal as L;
     match e {
+        Expr::Column(c) if c.token.is_whole_row() => None,
         Expr::Column(c) => crate::describe::columns::column(cols, c)
             .map(|s| crate::conversions::pg_type_name_for_error(s.ty)),
         // A bare literal has no type yet on PostgreSQL — it names it
@@ -13661,19 +13595,6 @@ fn collect_named_cast_targets(e: &Expr, out: &mut Vec<alloc::string::String>) {
         }
         // not into a subquery, whose scope and casts are its own
         _ => {}
-    }
-}
-
-/// A qualifier the alias rewrite marked as refused, raised before any row
-/// is read.
-pub(crate) fn refuse_marked_qualifier(stmt: &SelectStatement) -> Result<(), EngineError> {
-    match crate::implicit_alias::first_refused(stmt) {
-        Some(c) => Err(EngineError::Eval(EvalError::UnknownQualifier {
-            qualifier: c.qualifier.unwrap_or_default(),
-            column: c.name,
-            token: c.token,
-        })),
-        None => Ok(()),
     }
 }
 

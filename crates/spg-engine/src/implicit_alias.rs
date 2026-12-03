@@ -11,6 +11,7 @@ use spg_sql::ast::{
 use spg_sql::namespace::{bare_of, is_qualified};
 use spg_storage::Catalog;
 
+mod column_first;
 mod dml;
 mod refused;
 mod scalar_item;
@@ -18,7 +19,7 @@ mod scopes;
 mod whole_row;
 use dml::{delete, insert, merge, update};
 use refused::{ALIASED_REFERENCE, AMBIGUOUS_REFERENCE, INVALID_REFERENCE};
-pub(crate) use refused::{first_refused, refused_reference};
+pub(crate) use refused::{first_refused, first_refused_in, refusal, refused_reference};
 use scopes::Scopes;
 pub(crate) use whole_row::whole_row_item;
 
@@ -182,7 +183,10 @@ fn expr(e: &mut Expr, scopes: &Scopes<'_>) {
             if let Expr::Column(c) = n {
                 match &mut c.qualifier {
                     Some(q) => rewrite(q, scopes),
-                    None => scalar_item::read(c, scopes),
+                    None => {
+                        scalar_item::read(c, scopes);
+                        scopes.note_item_name(c);
+                    }
                 }
             }
             Ok(())
@@ -215,10 +219,25 @@ fn from_slots(from: &mut FromClause, scopes: &mut Scopes<'_>) {
         });
     };
     slots(&mut from.primary, scopes);
-    for j in &mut from.joins {
+    let named = |t: &TableRef| (t.alias.clone()).unwrap_or_else(|| String::from(bare_of(&t.name)));
+    let names: Vec<String> = match from.joins.len() {
+        0 | 1 => Vec::new(),
+        _ => core::iter::once(&from.primary)
+            .chain(from.joins.iter().map(|j| &j.table))
+            .map(named)
+            .collect(),
+    };
+    let mut start = 0;
+    for (n, j) in from.joins.iter_mut().enumerate() {
         slots(&mut j.table, scopes);
+        if j.comma {
+            start = n + 1;
+        }
         if let Some(on) = &mut j.on {
             expr(on, scopes);
+            if let Some(later) = names.get(n + 2..) {
+                scopes.note_unseen_reads(on, [&names[..start], later]);
+            }
         }
     }
 }
@@ -272,14 +291,24 @@ fn select(s: &mut SelectStatement, scopes: &mut Scopes<'_>) {
 /// [`bind_implicit_aliases`] for a MERGE, which a routine's body runs without it.
 pub(crate) fn bind_merge(cat: &Catalog, m: &mut spg_sql::ast::MergeStatement) {
     let levels = Vec::new();
-    merge(m, &mut Scopes { levels, cat });
+    let item_named = &core::cell::Cell::new(false);
+    merge(
+        m,
+        &mut Scopes {
+            levels,
+            cat,
+            item_named,
+        },
+    );
 }
 
 /// Write each bare-name qualifier of an unaliased `schema.table` item as its key.
-pub(crate) fn bind_implicit_aliases(cat: &Catalog, stmt: &mut Statement) {
+pub(crate) fn bind_implicit_aliases(cat: &Catalog, mysql: bool, stmt: &mut Statement) {
+    let item_named = core::cell::Cell::new(false);
     let scopes = &mut Scopes {
         levels: Vec::new(),
         cat,
+        item_named: &item_named,
     };
     match stmt {
         Statement::Select(s) => select(s, scopes),
@@ -288,7 +317,11 @@ pub(crate) fn bind_implicit_aliases(cat: &Catalog, stmt: &mut Statement) {
         Statement::Delete(d) => delete(d, scopes),
         Statement::Merge(m) => merge(m, scopes),
         Statement::CreateMaterializedView(v) => select(&mut v.body, scopes),
-        Statement::Explain(e) => bind_implicit_aliases(cat, &mut e.inner),
+        Statement::Explain(e) => bind_implicit_aliases(cat, mysql, &mut e.inner),
+        Statement::DeclareCursor { query, .. } => bind_implicit_aliases(cat, mysql, query),
         _ => {}
+    }
+    if item_named.get() {
+        column_first::bind(cat, mysql, stmt);
     }
 }

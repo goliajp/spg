@@ -499,6 +499,9 @@ pub(super) fn composite_eq(schema_name: &str, qualifier: &str, name: &str) -> bo
 /// resolve_column's happy paths: composite "alias.col", then the
 /// bare name.
 pub(crate) fn find_column_pos(c: &ColumnName, ctx: &EvalContext<'_>) -> Option<usize> {
+    if c.token.is_whole_row() && whole_row_owner(ctx, &c.name).is_some() {
+        return None;
+    }
     if let Some(q) = &c.qualifier {
         if let Some(pos) = ctx
             .columns
@@ -665,6 +668,10 @@ pub(crate) fn locate_column(
                 token: c.token,
             });
         }
+    }
+    // `t.*` is the row of `t` though a column is named `t` too
+    if c.token.is_whole_row() && whole_row_owner(ctx, &c.name).is_some() {
+        return Ok(None);
     }
     if let Some(pos) = ctx
         .columns

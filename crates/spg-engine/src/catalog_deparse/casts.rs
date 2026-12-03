@@ -63,7 +63,9 @@ pub(crate) fn canonical(target: &CastTarget) -> String {
 /// Whether casting `inner` to `ty` changes nothing PostgreSQL would keep:
 /// a column or a call already of exactly that type.
 fn changes_nothing(inner: &Expr, ty: &str, cx: &Ctx<'_>) -> bool {
-    matches!(inner, Expr::Column(_) | Expr::FunctionCall { .. })
+    let whole_row = matches!(inner, Expr::Column(c) if c.token.is_whole_row());
+    !whole_row
+        && matches!(inner, Expr::Column(_) | Expr::FunctionCall { .. })
         && !ty.contains(['(', '['])
         && crate::eval::cast::interval::typmod(ty).is_none()
         && crate::conversions::type_name_to_data_type(ty)
