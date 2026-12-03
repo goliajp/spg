@@ -173,7 +173,20 @@ impl Engine {
         if !open::own_open(s) || !s.ctes.is_empty() {
             return Ok(());
         }
-        for label in ["LIMIT", "OFFSET"] {
+        // OFFSET is read first, as PG18 does: its refusal is the one answered
+        // when both are refused, and its value is taken first
+        for label in ["OFFSET", "LIMIT"] {
+            let held = if label == "LIMIT" {
+                &s.limit
+            } else {
+                &s.offset
+            };
+            if let Some(LimitExpr::Expr(e)) = held
+                && !self.sess().speaks_mysql
+            {
+                let names = self.scope_names();
+                crate::aggregate::outer_aggregates::refuse_in_count(e, s, names, label)?;
+            }
             let slot = match label {
                 "LIMIT" => &mut s.limit,
                 _ => &mut s.offset,

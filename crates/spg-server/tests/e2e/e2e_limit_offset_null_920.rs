@@ -285,3 +285,117 @@ fn a_row_count_is_evaluated_in_a_stored_or_writing_body() {
         assert_eq!(one(&mut s, sql), want, "{sql}");
     }
 }
+
+#[test]
+fn an_aggregate_of_the_rows_counted_is_refused_in_a_row_count() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _child = ChildGuard(child);
+    ok(&mut s, "CREATE TABLE nq (a int, b int)");
+    ok(&mut s, "CREATE TABLE nr (c int)");
+    ok(&mut s, "INSERT INTO nq VALUES (1, 1), (2, 2)");
+    ok(&mut s, "INSERT INTO nr VALUES (1)");
+    let agg = |clause| format!("42803 aggregate functions are not allowed in {clause}");
+    let var = |clause| format!("42P10 argument of {clause} must not contain variables");
+    for (tail, want) in [
+        ("LIMIT (SELECT count(nq.b) FROM nr)", agg("LIMIT")),
+        ("OFFSET (SELECT count(nq.b) FROM nr)", agg("OFFSET")),
+        (
+            "FETCH FIRST (SELECT count(nq.b) FROM nr) ROWS ONLY",
+            agg("LIMIT"),
+        ),
+        ("LIMIT (SELECT count(nq.b) + nq.a FROM nr)", agg("LIMIT")),
+        (
+            "LIMIT (SELECT (SELECT count(nq.b) FROM nr x) FROM nr)",
+            agg("LIMIT"),
+        ),
+        (
+            "LIMIT (SELECT count(nq.b) FROM nr WHERE nq.a > 0)",
+            agg("LIMIT"),
+        ),
+        (
+            "LIMIT (SELECT count(1) FILTER (WHERE nq.a > 0) FROM nr)",
+            agg("LIMIT"),
+        ),
+        (
+            "LIMIT (SELECT 1 FROM nr HAVING count(nq.b) > 0)",
+            agg("LIMIT"),
+        ),
+        ("LIMIT count(*)", agg("LIMIT")),
+        ("OFFSET count(*)", agg("OFFSET")),
+        ("LIMIT (SELECT nq.b FROM nr)", var("LIMIT")),
+        ("OFFSET (SELECT nq.b FROM nr)", var("OFFSET")),
+        ("FETCH FIRST (SELECT nq.b FROM nr) ROWS ONLY", var("LIMIT")),
+        ("LIMIT (SELECT sum(nq.b + nr.c) FROM nr)", var("LIMIT")),
+        (
+            "LIMIT (SELECT max(nq.b) FILTER (WHERE nr.c > 0) FROM nr)",
+            var("LIMIT"),
+        ),
+        (
+            "LIMIT (SELECT count(nq.b ORDER BY nr.c) FROM nr)",
+            var("LIMIT"),
+        ),
+        ("LIMIT (SELECT count(nq.b) OVER () FROM nr)", var("LIMIT")),
+        (
+            "LIMIT (SELECT count(*) FROM nr WHERE nq.a > 0)",
+            var("LIMIT"),
+        ),
+        // OFFSET is read first
+        (
+            "LIMIT (SELECT max(nq.b) FROM nr) OFFSET (SELECT count(nq.b) FROM nr)",
+            agg("OFFSET"),
+        ),
+        ("LIMIT a OFFSET (SELECT count(nq.b) FROM nr)", agg("OFFSET")),
+        ("LIMIT (SELECT count(nq.b) FROM nr) OFFSET a", var("OFFSET")),
+    ] {
+        let sql = format!("SELECT a FROM nq {tail}");
+        assert_eq!(err(&mut s, &sql), want, "{sql}");
+        assert_eq!(one(&mut s, "SELECT 2"), "2", "after {sql}");
+    }
+    for sql in [
+        "WITH w AS (SELECT 1) SELECT a FROM nq LIMIT (SELECT count(nq.b) FROM nr)",
+        "SELECT a FROM (SELECT a FROM nq LIMIT (SELECT count(nq.b) FROM nr)) s",
+        "SELECT a FROM nq WHERE a IN (SELECT a FROM nq LIMIT (SELECT count(nq.b) FROM nr))",
+    ] {
+        assert_eq!(err(&mut s, sql), agg("LIMIT"), "{sql}");
+        assert_eq!(one(&mut s, "SELECT 2"), "2", "after {sql}");
+    }
+    ok(&mut s, "CREATE SEQUENCE sq");
+    for (sql, want) in [
+        (
+            "SELECT a FROM nq ORDER BY a LIMIT (SELECT count(nr.c) FROM nr)",
+            "1",
+        ),
+        (
+            "SELECT a FROM nq ORDER BY a LIMIT (SELECT count(x.b) FROM nq x WHERE x.a < 3)",
+            "1,2",
+        ),
+        (
+            "SELECT (SELECT a FROM nq ORDER BY a LIMIT (SELECT count(o.c) FROM nr)) FROM nr o",
+            "1",
+        ),
+        // the FILTER or ORDER BY of an aggregate reads the subquery's rows: it
+        // is the subquery's aggregate
+        (
+            "SELECT a FROM nq WHERE (SELECT max(nq.b) FILTER (WHERE nr.c > 0) FROM nr) > 0 \
+             ORDER BY a",
+            "1,2",
+        ),
+        (
+            "SELECT a FROM nq WHERE (SELECT count(nq.b ORDER BY nr.c) FROM nr) > 0 ORDER BY a",
+            "1,2",
+        ),
+        (
+            "SELECT (SELECT max(nq.b) FILTER (WHERE nr.c > 0) FROM nr) FROM nq ORDER BY 1",
+            "1,2",
+        ),
+        // OFFSET takes its value first
+        (
+            "SELECT a FROM nq ORDER BY a \
+             LIMIT (SELECT nextval('sq')) OFFSET (SELECT nextval('sq'))",
+            "2",
+        ),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+}

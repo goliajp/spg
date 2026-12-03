@@ -95,6 +95,26 @@ pub(crate) fn refuse_misplaced(
     }
 }
 
+/// PostgreSQL's refusal of an aggregate a subquery in `s`'s row count `e`
+/// computes over `s`'s columns alone (`limit (select count(t.v) from u)`):
+/// it is `s`'s, and `clause` takes none.
+pub(crate) fn refuse_in_count(
+    e: &Expr,
+    s: &SelectStatement,
+    names: Names<'_>,
+    clause: &str,
+) -> Result<(), crate::EngineError> {
+    match claims(subqueries(core::iter::once(e)), s, names) {
+        Some(token) => Err(crate::EngineError::At {
+            token,
+            inner: alloc::boxed::Box::new(crate::EngineError::Unsupported(alloc::format!(
+                "aggregate functions are not allowed in {clause}"
+            ))),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// `stmt` with each branch grouped by `()` that has no grouping or aggregate
 /// of its own but a subquery computing one over its columns: PostgreSQL then
 /// aggregates that branch into one row (`select (select max(t.v)) from t`).
@@ -275,12 +295,20 @@ impl Lift<'_, '_> {
     }
 
     fn expr(&self, e: &mut Expr) {
+        // the call under an aggregate's ORDER BY or FILTER is that aggregate,
+        // whose level those clauses' columns decide too
+        let mut wrapped: Vec<*const Expr> = Vec::new();
         let _ = e.for_each_node_mut::<()>(
             &mut |n| {
+                if wrapped.iter().any(|w| core::ptr::eq(*w, n)) {
+                    return Ok(());
+                }
                 let outer = |c: &ColumnName| !self.scopes.borrow().iter().any(|s| s.supplies(c));
                 if is_aggregate_call(n) && reads_only(n, &outer, self.names) {
                     *n = (self.place.borrow_mut())(n);
                     self.lifted.set(true);
+                } else if let Expr::AggregateOrdered { call, .. } = n {
+                    wrapped.push(&raw const **call);
                 }
                 Ok(())
             },
