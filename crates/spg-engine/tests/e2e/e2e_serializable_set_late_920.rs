@@ -8,6 +8,7 @@ use spg_engine::{Engine, EngineError, QueryResult, TxId};
 
 const AUTO: TxId = TxId(0);
 const A: TxId = TxId(41);
+const B: TxId = TxId(42);
 
 fn run(e: &mut Engine, sql: &str, tx: TxId) -> Vec<String> {
     let done = e
@@ -26,7 +27,9 @@ fn the_snapshot_holds_what_committed_before_the_level_was_set() {
     let mut e = Engine::new();
     run(&mut e, "CREATE TABLE wb (i int)", AUTO);
     run(&mut e, "BEGIN", A);
-    run(&mut e, "INSERT INTO wb VALUES (1)", AUTO);
+    run(&mut e, "BEGIN ISOLATION LEVEL SERIALIZABLE", B);
+    run(&mut e, "INSERT INTO wb VALUES (1)", B);
+    run(&mut e, "COMMIT", B);
     let level = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE";
     run(&mut e, level, A);
     run(&mut e, "INSERT INTO wb VALUES (2)", AUTO);

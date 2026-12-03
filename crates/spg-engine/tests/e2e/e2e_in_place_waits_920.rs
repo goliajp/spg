@@ -112,6 +112,34 @@ fn a_frozen_snapshot_keeps_its_savepoint_marks_and_unfired_keys() {
 }
 
 #[test]
+fn a_savepoints_marks_outlive_ddl_and_another_commit() {
+    for level in ["READ COMMITTED", "REPEATABLE READ"] {
+        let mut root = Engine::new();
+        root.detach_world();
+        let mut e = root.enter_write();
+        run(&mut e, "CREATE TABLE t (id int, x int)", AUTO);
+        run(&mut e, "INSERT INTO t VALUES (1, 0), (2, 0), (3, 0)", AUTO);
+        run(&mut e, &format!("BEGIN ISOLATION LEVEL {level}"), A);
+        e.begin_row_redo(A);
+        for sql in [
+            "INSERT INTO t VALUES (5, 0)",
+            "SAVEPOINT s",
+            "UPDATE t SET x = 1 WHERE id = 1",
+            "DELETE FROM t WHERE id = 3",
+            "CREATE TABLE made (a int)",
+            // on its copy of the database, the table written again
+            "UPDATE t SET x = 2 WHERE id = 2",
+        ] {
+            run(&mut e, sql, A);
+        }
+        run(&mut e, "INSERT INTO t VALUES (4, 0)", AUTO);
+        run(&mut e, "COMMIT", A);
+        let rows = "SELECT id || ':' || x FROM t ORDER BY 1";
+        assert_eq!(one(&mut e, rows), "1:1 2:2 4:0 5:0", "{level}");
+    }
+}
+
+#[test]
 fn a_cascade_keeps_an_expression_index_current() {
     let mut e = Engine::new();
     for sql in [
