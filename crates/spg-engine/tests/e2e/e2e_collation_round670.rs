@@ -28,10 +28,6 @@ fn one(e: &mut Engine, sql: &str) -> String {
     }
 }
 
-fn err(e: &mut Engine, sql: &str) -> String {
-    format!("{}", e.execute(sql).expect_err(sql))
-}
-
 /// SPG says C and means C. These three have to agree with each other, or
 /// the database is lying about itself in one of the places a client looks.
 #[test]
@@ -130,12 +126,10 @@ fn round670_a_locale_collation_is_carried_where_it_is_written() {
         "and byte order answers f, which absorbing the clause could not say"
     );
 
-    // The INDEX key is a different position and is unchanged: its
-    // collation rides a side channel the key itself owns, and a locale
-    // one there is still refused.
+    // An index key takes the locale too, as PG 18.6's does.
     e.execute("CREATE TABLE ct(name TEXT)").unwrap();
-    let msg = err(&mut e, "CREATE INDEX ON ct (name COLLATE \"en_US\")");
-    assert!(msg.contains("not supported in this position"), "{msg}");
+    e.execute("CREATE INDEX ON ct (name COLLATE \"en_US\")")
+        .unwrap();
 }
 
 /// The half the message now points at: declared on a column, a locale

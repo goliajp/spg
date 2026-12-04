@@ -174,8 +174,14 @@ fn collated_key(
         Value::BpChar(t) => t.as_ref(),
         _ => return None,
     };
+    Some(Value::Bytes(alloc::borrow::Cow::Owned(key_bytes(c, text))))
+}
+
+/// One entry's bytes under `c`: its ICU sort key, or the text itself under
+/// a byte-order collation (a key `COLLATE "C"` on a locale-collated column).
+pub(crate) fn key_bytes(c: &crate::collate::Collated, text: &str) -> Vec<u8> {
     c.sort_key_of(text)
-        .map(|k| Value::Bytes(alloc::borrow::Cow::Owned(k)))
+        .unwrap_or_else(|| text.as_bytes().to_vec())
 }
 
 /// 9.0.0 — a key part stored as an "expression" that is only its own

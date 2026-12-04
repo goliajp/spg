@@ -10264,18 +10264,7 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 })
                 .chain(ci.included.iter().map(attnum))
                 .collect();
-            // 9.0.0 — 100 (`default`) for a part whose type collates, 0
-            // otherwise; one entry per KEY part.
             let tschema = cat.get(&ci.table).map(|t| t.schema());
-            let collatable = |ty: spg_storage::DataType| {
-                matches!(
-                    ty,
-                    spg_storage::DataType::Text
-                        | spg_storage::DataType::Varchar(_)
-                        | spg_storage::DataType::Char(_)
-                        | spg_storage::DataType::Name
-                )
-            };
             // The type each key part indexes: the column's, or what the
             // expression evaluates to. `indcollation` and `indclass` both
             // answer from it.
@@ -10322,13 +10311,7 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 })
                 .collect();
             let indcollation: Vec<u32> = (0..n_key)
-                .map(|i| {
-                    if part_types.get(i).copied().flatten().is_some_and(collatable) {
-                        100
-                    } else {
-                        0
-                    }
-                })
+                .map(|i| indexes::part_collation_oid(cat, &ci, i, part_types[i]))
                 .collect();
             // 9.0.0 — PG's per-part option bits: DESC is 1, NULLS FIRST 2
             // (so a bare `DESC`, whose nulls default to first, is 3).

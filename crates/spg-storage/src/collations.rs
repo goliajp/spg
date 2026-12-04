@@ -1,6 +1,8 @@
 //! Collations `CREATE COLLATION` made (`pg_collation`), by their key
 //! (FILE_VERSION 112+). The built-in ones are not stored.
 
+pub(crate) mod index_key;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 

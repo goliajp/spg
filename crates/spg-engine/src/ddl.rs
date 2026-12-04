@@ -32,6 +32,7 @@ mod fk_index;
 mod fulltext_keys;
 mod function_deps;
 mod generated;
+mod index_key_collations;
 mod index_names;
 mod index_prefix;
 pub(crate) mod inherited_columns;
@@ -2444,6 +2445,7 @@ impl Engine {
         self.respell_index_columns(&mut stmt);
         self.apply_index_prefixes(&mut stmt)?;
         self.refuse_mutable_index(&stmt)?;
+        self.refuse_index_key_collations(&stmt)?;
         self.anchor_constant_keys(&mut stmt);
         crate::default_text::user_call_args::convert_index(&mut stmt, self.active_catalog())?;
         let parts = stmt
@@ -2776,10 +2778,9 @@ impl Engine {
             // for a GIN full-text index, whose own maintenance reads its column.
             crate::expr_index::refresh_seen(table, functions.as_ref(), Some(&seen))?;
         }
-        // v7.38.18 (S0) — and a locale-collated column index, for the same reason:
-        // `Table::add_index` deliberately leaves its tree EMPTY because only this crate can encode
-        // ICU sort keys, so without this the index would exist, be skipped by every seek
-        // (`Table::index_on` declines an incomplete one), and cost maintenance for nothing.
+        // v7.38.18 (S0) — and a locale-collated key, whose tree `Table::add_index` leaves EMPTY:
+        // only this crate encodes its keys, and every seek declines it until it is filled.
+        index_key_collations::set(table, &stmt);
         crate::expr_index::refresh(table, functions.as_ref())?;
         // `is_unique` with the predicate drives INSERT enforcement (a BTree:
         // the parser refuses UNIQUE on HNSW / BRIN); every index keeps all
@@ -2848,7 +2849,6 @@ impl Engine {
         if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == stmt.name) {
             idx.descending = stmt.key_order.descending;
             idx.nulls_first = stmt.key_order.nulls_first;
-            idx.collation.clone_from(&stmt.key_collation);
             idx.prefix_len = stmt.prefix_lengths.first().copied().flatten();
             idx.extra_prefix_lens = stmt.prefix_lengths.get(1..).unwrap_or_default().to_vec();
         }

@@ -100,15 +100,14 @@ fn round538_explicit_collate_on_the_key_prints() {
     assert_eq!(def(&mut e, "cz"), "(c)");
 }
 
-/// A locale collation is still refused rather than absorbed — SPG would
-/// sort differently from PG and says so.
+/// A locale collation on the key is taken and printed, as PG 18.6 does;
+/// the index then orders its entries by that collation.
 #[test]
-fn round538_locale_collation_is_still_refused() {
+fn round538_locale_collation_on_the_key_is_taken() {
     let mut e = engine();
-    assert!(
-        e.execute(r#"CREATE INDEX bad ON t (c COLLATE "en_US")"#)
-            .is_err()
-    );
+    e.execute(r#"CREATE INDEX ce ON t (c COLLATE "en_US")"#)
+        .unwrap();
+    assert_eq!(def(&mut e, "ce"), r#"(c COLLATE "en_US")"#);
 }
 
 /// It survives a reload, which is what the FILE_VERSION bump is for.

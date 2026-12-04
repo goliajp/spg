@@ -587,8 +587,9 @@ fn index_name_for_cond(engine: &Engine, table: &str, alias: &str, cond: &Expr) -
             continue;
         };
         if let Some(idx) = t.indices().iter().find(|i| {
-            // a composite B-tree leading on the column seeks it too
+            // a composite B-tree leading on the column seeks it too; a key collated unlike it does not
             i.column_position == pos
+                && t.index_key_follows_column(i)
                 && matches!(
                     i.kind,
                     spg_storage::IndexKind::BTree(_) | spg_storage::IndexKind::BTreeMulti(_)
@@ -596,12 +597,11 @@ fn index_name_for_cond(engine: &Engine, table: &str, alias: &str, cond: &Expr) -
         }) {
             return Some(idx.name.clone());
         }
-        // v7.38.14 — and the GIN kinds, for the same reason. Teaching the
-        // node to say `Index Scan` for a containment while leaving this
-        // function btree-only just moved the lie: the plan named the
-        // table's primary key as the index serving `j @> '…'`. A plan that
-        // names the wrong index is harder to argue with than one that says
-        // Seq Scan, because it looks like it was checked.
+        // v7.38.14 — and the GIN kinds, for the same reason. Teaching the node to say `Index Scan`
+        // for a containment while leaving this function btree-only just moved the lie: the plan
+        // named the table's primary key as the index serving `j @> '…'`. A plan that names the
+        // wrong index is harder to argue with than one that says Seq Scan, because it looks like it
+        // was checked.
         //
         // All FOUR variants, not the two whose names read like "GIN". The
         // first cut listed `Gin` and `GinFulltext` and still printed

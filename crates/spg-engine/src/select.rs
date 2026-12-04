@@ -7720,7 +7720,7 @@ impl Engine {
         }
         // One ORDER BY term for now: a second one would have to be the
         // next key column again, and the tree walks one direction.
-        if stmt.order_by.len() != 1 || stmt.distinct {
+        if stmt.order_by.len() != 1 || stmt.distinct || stmt.order_by[0].collation.is_some() {
             return None;
         }
         let table = self
@@ -8020,18 +8020,8 @@ impl Engine {
         // rows instead of raising. EXPLAIN is the first thing any
         // performance question opens, and an instrument that misnames
         // the access path is worse than one that says nothing.
-        let index = table
-            .index_on(order_pos)
-            .filter(|i| matches!(i.kind, spg_storage::IndexKind::BTree(_)))
-            .or_else(|| {
-                table.indices().iter().find(|i| {
-                    matches!(i.kind, spg_storage::IndexKind::BTreeMulti(_))
-                        && i.column_position == order_pos
-                })
-            })?;
-        if index.has_expression_part() || index.partial_predicate.is_some() {
-            return None;
-        }
+        let index =
+            crate::index_access::order_walk_index(table, order_pos, order.collation.as_deref())?;
         // more than one ORDER BY term walks a composite index that holds
         // exactly that ordering: the terms are its key columns from the
         // leading one, all one direction (the tree walks one way), and all
@@ -8063,7 +8053,7 @@ impl Engine {
                     return None;
                 }
                 let col = cols.get(pos)?;
-                if col.nullable {
+                if col.nullable || term.collation.is_some() {
                     return None;
                 }
                 let mysql = self.sess().speaks_mysql;
@@ -8128,15 +8118,7 @@ impl Engine {
                     && i.partial_predicate.is_none()
             })
         } else {
-            table
-                .index_on(order_pos)
-                .filter(|i| matches!(i.kind, spg_storage::IndexKind::BTree(_)))
-                .or_else(|| {
-                    table.indices().iter().find(|i| {
-                        matches!(i.kind, spg_storage::IndexKind::BTreeMulti(_))
-                            && i.column_position == order_pos
-                    })
-                })
+            crate::index_access::order_walk_index(table, order_pos, order.collation.as_deref())
         }) else {
             return Ok(None);
         };

@@ -438,6 +438,7 @@ mod e2e_in_type_mismatch_920;
 mod e2e_index;
 mod e2e_index_auto_names_920;
 mod e2e_index_functions_read_920;
+mod e2e_index_key_collation_920;
 mod e2e_index_key_name_position_920;
 mod e2e_index_only_stream_round564;
 mod e2e_info_schema_domains_920;

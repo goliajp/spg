@@ -3319,10 +3319,9 @@ impl Engine {
             .unwrap_or(from.primary.name.as_str())
             .to_string();
         // walker eligibility: one ORDER BY key, on an indexed primary column
-        if stmt.order_by.len() != 1 {
+        let [order] = stmt.order_by.as_slice() else {
             return Ok(None);
-        }
-        let order = &stmt.order_by[0];
+        };
         let Expr::Column(order_col) = &order.expr else {
             return Ok(None);
         };
@@ -3338,15 +3337,16 @@ impl Engine {
         else {
             return Ok(None);
         };
-        let Some(order_index) = primary_table.index_on(order_col_pos) else {
+        let walk = crate::index_access::order_walk_index;
+        let coll = order.collation.as_deref();
+        let Some(order_index) = walk(primary_table, order_col_pos, coll) else {
             return Ok(None);
         };
-        let mysql = self.sess().speaks_mysql;
         if !matches!(order_index.kind, spg_storage::IndexKind::BTree(_))
             || !crate::index_access::walk_gives_column_order(
                 &primary_cols[order_col_pos],
                 primary_table.db_collation(),
-                mysql,
+                self.sess().speaks_mysql,
             )
         {
             return Ok(None);

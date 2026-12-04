@@ -1509,7 +1509,8 @@ impl Table {
             // separate path (`try_expression_index_seek`) and keeps
             // working; this only stops the EXPRESSION index from
             // standing in for a COLUMN one.
-            if i.expression.is_some() {
+            // nor is a key whose own COLLATE orders differently from the column's
+            if i.expression.is_some() || !self.index_key_follows_column(i) {
                 return false;
             }
             Self::index_collation_in(&self.schema, i, self.db_collation.as_deref().unwrap_or("C"))
@@ -2226,21 +2227,12 @@ impl Table {
     /// key, and this crate stores the bytes it is handed. `None` means
     /// the index keys on its column's own value, which is the ordinary
     /// case and stays free.
-    pub fn index_collation(&self, idx: &Index) -> Option<&str> {
+    pub fn index_collation<'a>(&'a self, idx: &'a Index) -> Option<&'a str> {
         Self::index_collation_in(
             &self.schema,
             idx,
             self.db_collation.as_deref().unwrap_or("C"),
         )
-    }
-
-    /// The same question against a schema alone, for the callers that
-    /// already hold `self.indices` mutably.
-    pub(crate) fn index_collation_of<'a>(
-        schema: &'a crate::TableSchema,
-        idx: &Index,
-    ) -> Option<&'a str> {
-        Self::index_collation_in(schema, idx, "C")
     }
 
     /// v7.38.18 (S2) — the database collation in force for this table,
@@ -2264,64 +2256,16 @@ impl Table {
     /// such a column keys under it too.
     pub(crate) fn index_collation_in<'a>(
         schema: &'a crate::TableSchema,
-        idx: &Index,
+        idx: &'a Index,
         db: &'a str,
     ) -> Option<&'a str> {
-        if idx.expression.is_some() {
-            return None;
-        }
-        // v7.38.18 (S0) — a COMPOSITE index keys on a tuple built from
-        // raw cells, and this crate builds that tuple. It is not a
-        // supplied-key index, so it must not be reported as one: doing
-        // so would put its entries in one space and its probes in
-        // another, and `WHERE id = 7 AND s = 'row7'` answered 0 where
-        // PG 18.4 answers 1. The engine's composite seek declines such
-        // an index instead, which costs a scan.
-        if !idx.extra_column_positions.is_empty() {
-            return None;
-        }
-        // v7.39.4 — only a plain B-tree keys on the COLUMN'S OWN VALUE,
-        // which is the only key an ICU sort key can stand in for.
-        //
-        // A GIN keys on lexemes or trigrams the engine already derives —
-        // a different keyspace with a different key TYPE (`String`, not
-        // `IndexKey`) — and a locale collation has nothing to say about
-        // it. Reported as supplied-key, such an index took the ICU path
-        // and answered nothing: measured on the corpus under the
-        // collation the image ships with, MySQL `MATCH(body) AGAINST
-        // ('brown')` over a `FULLTEXT KEY` returned no rows where byte
-        // order returns one, and `LIKE '%own%'` over a `gin_trgm_ops`
-        // index did the same. Eight records across two files, none of
-        // which could have been about a locale.
-        //
-        // Same shape as the expression-index and composite exclusions
-        // above: an index whose keys live in another space must not be
-        // reported as one whose keys the collator supplies.
-        if !matches!(idx.kind, IndexKind::BTree(_)) {
-            return None;
-        }
-        let col = schema.columns.get(idx.column_position)?;
-        if !matches!(
-            col.ty,
-            crate::DataType::Text | crate::DataType::Varchar(_) | crate::DataType::Char(_)
-        ) {
-            return None;
-        }
-        // v7.38.18 (S2) — a MySQL column is not a candidate for
-        // inheritance. Its `Collation::CaseInsensitive` says the engine
-        // FOLDS it, which is MySQL's model and not a locale's, and the
-        // database collation is a PostgreSQL concept. A test server
-        // started with `LANG=en_US.UTF-8` — which is most of them —
-        // otherwise routed every MySQL text column into the ICU path,
-        // and an indexed `s = 'ALPHA'` answered nothing where MySQL
-        // 9.7.1 answers one row.
-        if matches!(col.collation, crate::Collation::CaseInsensitive) {
-            return None;
-        }
-        col.collation_name
-            .as_deref()
-            .or(Some(db))
-            .filter(|n| crate::collation_uses_sort_key(n))
+        crate::collations::index_key::supplied_key_collation(schema, idx, db)
+    }
+
+    /// Whether `idx` answers its column's comparisons: `false` for a key
+    /// whose own `COLLATE` orders differently from the column's.
+    pub fn index_key_follows_column(&self, idx: &Index) -> bool {
+        crate::collations::index_key::follows_column(&self.schema, idx, self.db_collation())
     }
 
     /// Does this index's key come from the caller rather than from the

@@ -37,9 +37,12 @@ pub(super) fn walk<'a>(
         if let Some(it) = it {
             return (it, true);
         }
-    } else if let Some((lo, hi)) = where_.and_then(|w| {
-        crate::index_access::walk_bounds(w, cols, alias, mysql, table.db_collation(), order_pos)
-    }) && let Some(it) = index.iter_range(lo, hi, desc)
+    } else if let Some((lo, hi)) = where_
+        .filter(|_| table.index_key_follows_column(index))
+        .and_then(|w| {
+            crate::index_access::walk_bounds(w, cols, alias, mysql, table.db_collation(), order_pos)
+        })
+        && let Some(it) = index.iter_range(lo, hi, desc)
     {
         return (Box::new(it.map(|(_, l)| l)), false);
     }

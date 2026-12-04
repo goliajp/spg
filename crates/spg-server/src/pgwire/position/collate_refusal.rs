@@ -1,6 +1,6 @@
 //! Where PostgreSQL points a COLLATE on a type that takes none: at the
-//! COLLATE, except in a CREATE TYPE's field list, which it refuses with no
-//! position.
+//! COLLATE, except in a CREATE TYPE's field list and a CREATE INDEX's key,
+//! which it refuses with no position.
 
 use super::PG;
 
@@ -9,7 +9,11 @@ pub(super) fn position(sql: &str) -> Option<usize> {
     let create_type = words
         .next()
         .is_some_and(|w| w.eq_ignore_ascii_case("create"))
-        && words.next().is_some_and(|w| w.eq_ignore_ascii_case("type"));
+        && words.next().is_some_and(|w| {
+            ["type", "index", "unique"]
+                .iter()
+                .any(|k| w.eq_ignore_ascii_case(k))
+        });
     if create_type {
         return None;
     }

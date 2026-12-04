@@ -81,6 +81,41 @@ pub(crate) struct CatalogIndex {
     /// aligned with `columns`; `None` where the index named none and
     /// PostgreSQL picks the type's default. `indclass` reads it.
     pub part_opclasses: Vec<Option<alloc::string::String>>,
+    /// Each key part's own `COLLATE`, aligned with `columns`, for `indcollation`.
+    pub part_collations: Vec<Option<alloc::string::String>>,
+}
+
+/// `pg_index.indcollation` for key part `i` of type `ty`: the collation the
+/// key names, else its column's, else its type's; 0 for a type that has none.
+pub(super) fn part_collation_oid(
+    cat: &Catalog,
+    ci: &CatalogIndex,
+    i: usize,
+    ty: Option<spg_storage::DataType>,
+) -> u32 {
+    let Some(ty) = ty.filter(|t| {
+        matches!(
+            t,
+            DataType::Text | DataType::Varchar(_) | DataType::Char(_) | DataType::Name
+        )
+    }) else {
+        return 0;
+    };
+    let named = ci.part_collations.get(i).and_then(Option::as_deref);
+    let column = || {
+        let expression = ci.part_expressions.get(i).is_some_and(Option::is_some);
+        let col = cat
+            .get(&ci.table)?
+            .schema()
+            .columns
+            .get(*ci.columns.get(i)?)?;
+        (!expression).then(|| attr_collation(cat, col))
+    };
+    let oid = match named {
+        Some(n) => pg_attr_collation_named(ty, Some(n)),
+        None => column().unwrap_or(100),
+    };
+    u32::try_from(oid).unwrap_or(0)
 }
 
 /// PostgreSQL's own name for a constraint's index.
@@ -284,6 +319,12 @@ fn enumerate_indexes(
                         .map(|i| declared.get(i).cloned().flatten())
                         .collect()
                 },
+                part_collations: core::iter::once(idx.collation.clone())
+                    .chain(
+                        (0..idx.extra_column_positions.len())
+                            .map(|i| idx.extra_collations.get(i).cloned().flatten()),
+                    )
+                    .collect(),
             });
         }
         // The constraints no storage index covers exactly. PostgreSQL
@@ -320,6 +361,7 @@ fn enumerate_indexes(
                 part_expressions: alloc::vec![None; uc.columns.len()],
                 part_orders: alloc::vec![spg_storage::KeyOrder::default(); uc.columns.len()],
                 part_opclasses: alloc::vec![None; uc.columns.len()],
+                part_collations: alloc::vec![None; uc.columns.len()],
             });
         }
         // 9.0.0 — a partitioned parent's index DECLARATION. SPG keeps it
@@ -359,6 +401,9 @@ fn enumerate_indexes(
                         positions.len()
                     ],
                     part_opclasses: alloc::vec![None; positions.len()],
+                    part_collations: core::iter::once(ci.key_collation.clone())
+                        .chain(ci.extra_collations.iter().cloned())
+                        .collect(),
                     columns: positions,
                     included: Vec::new(),
                     is_unique: ci.is_unique,

@@ -7,7 +7,7 @@ mod knn;
 mod seek_literal;
 mod walk_bounds;
 pub(crate) use knn::{ef_search, hnsw_metric, try_nsw_knn};
-pub(crate) use walk_bounds::{walk_bounds, walk_gives_column_order};
+pub(crate) use walk_bounds::{order_walk_index, walk_bounds, walk_gives_column_order};
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -104,20 +104,9 @@ pub(crate) fn try_pk_walk_top_n<'a>(
         return None;
     }
     // v7.38.1 (L12) — a composite B-tree leading on the ORDER BY column walks it too: keys sort by
-    // the whole tuple, so the leading component comes out in order (see `Index::iter_asc`). This
-    // keeps the walk on tables whose only index on the column IS the converted composite (a
-    // multi-column PK's leading column).
-    let index = table
-        .index_on(col_pos)
-        .filter(|i| matches!(i.kind, spg_storage::IndexKind::BTree(_)))
-        .or_else(|| {
-            table.indices().iter().find(|i| {
-                matches!(i.kind, spg_storage::IndexKind::BTreeMulti(_))
-                    && i.column_position == col_pos
-                    && !i.has_expression_part()
-                    && i.partial_predicate.is_none()
-            })
-        })?;
+    // the whole tuple, so the leading component comes out in order (see `Index::iter_asc`). A key
+    // COLLATE that orders unlike the column walks only an index whose key declares that order.
+    let index = order_walk_index(table, col_pos, order.collation.as_deref())?;
     // r1020 — a NULL key is not in the btree, so walking the btree cannot see the rows that carry
     // one. That is a silent wrong answer, in both directions, and it shipped:
     //
@@ -2963,7 +2952,8 @@ fn collated_probe(coll: &str, value: &Value<'_>) -> Option<IndexKey> {
         Value::BpChar(t) => t.as_ref(),
         _ => return None,
     };
-    crate::collate::sort_key(coll, text).map(IndexKey::Bytes)
+    let c = crate::collate::Collated::shared(coll)?;
+    Some(IndexKey::Bytes(crate::expr_index::key_bytes(&c, text)))
 }
 
 /// v7.40.11 — the ONE probe a caller outside this module should build.
@@ -3023,7 +3013,7 @@ pub(crate) enum ProbeSpace<'a> {
 /// See [`probe_key_for_index`].
 pub(crate) fn probe_space<'a>(
     table: &'a Table,
-    idx: &spg_storage::Index,
+    idx: &'a spg_storage::Index,
     col: &ColumnSchema,
     mysql: bool,
 ) -> Option<ProbeSpace<'a>> {

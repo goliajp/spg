@@ -114,7 +114,7 @@ mod view_column_acls;
 mod view_defaults;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
-pub use collations::CollationDef;
+pub use collations::{CollationDef, index_key::collations_order_alike};
 pub use comments::*;
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};

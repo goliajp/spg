@@ -13704,26 +13704,6 @@ impl Parser {
                 name: name.clone(),
             });
         }
-        // a key carries only the byte-order spellings (and MySQL's folding ones)
-        if let Some(name) = &collation {
-            let lc = name.to_ascii_lowercase();
-            let byte_order = matches!(
-                lc.as_str(),
-                "c" | "posix" | "default" | "ucs_basic" | "pg_c_utf8"
-            );
-            let mysql_ok = self.mysql_dialect
-                && (lc.ends_with("_ci")
-                    || lc.ends_with("_bin")
-                    || lc == "binary"
-                    || matches!(lc.as_str(), "case_insensitive" | "nocase"));
-            if !byte_order && !mysql_ok {
-                return Err(self.err(alloc::format!(
-                    "COLLATE {name:?} is not supported in this position: an index \
-                     key carries the byte-order spellings only. Declare it on the \
-                     column (`x text COLLATE {name:?}`) instead"
-                )));
-            }
-        }
         let opclass = match self.peek().clone() {
             Token::Ident(first) | Token::QuotedIdent(first)
                 if !first.eq_ignore_ascii_case("nulls") =>

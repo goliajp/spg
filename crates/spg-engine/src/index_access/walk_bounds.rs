@@ -75,3 +75,47 @@ fn every_value_is_keyed(ty: DataType) -> bool {
             | DataType::Money
     )
 }
+
+/// The B-tree an ORDER BY key on column `pos` can walk for its order: the
+/// column's own (or a composite leading on it) when the key's `COLLATE`, if
+/// any, orders as the column does; otherwise a filled single-column index
+/// whose key declares a collation that orders as the `COLLATE` asks. `None`
+/// when no index gives that order, which leaves the sort.
+pub(crate) fn order_walk_index<'t>(
+    table: &'t spg_storage::Table,
+    pos: usize,
+    written: Option<&str>,
+) -> Option<&'t spg_storage::Index> {
+    use spg_storage::{IndexKind, collations_order_alike as alike};
+    let col = table.schema().columns.get(pos)?;
+    let db = table.db_collation();
+    let column = crate::collate::column_implicit_collation(col);
+    let column = column.as_deref().unwrap_or(db);
+    let asked = written.map(|w| crate::collate::names::performed(w).into_owned());
+    let asked = asked.map(|w| {
+        if w.eq_ignore_ascii_case("default") {
+            db.into()
+        } else {
+            w
+        }
+    });
+    match asked {
+        Some(w) if !alike(&w, column) => table.indices().iter().find(|i| {
+            i.column_position == pos
+                && i.partial_predicate.is_none()
+                && !table.index_key_follows_column(i)
+                && table.index_collation(i).is_some_and(|k| alike(k, &w))
+                && table.expr_index_is_complete(&i.name)
+        }),
+        _ => (table.index_on(pos))
+            .filter(|i| matches!(i.kind, IndexKind::BTree(_)) && i.partial_predicate.is_none())
+            .or_else(|| {
+                table.indices().iter().find(|i| {
+                    matches!(i.kind, IndexKind::BTreeMulti(_))
+                        && i.column_position == pos
+                        && !i.has_expression_part()
+                        && i.partial_predicate.is_none()
+                })
+            }),
+    }
+}

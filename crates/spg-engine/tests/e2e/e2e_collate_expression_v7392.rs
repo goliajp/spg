@@ -133,21 +133,19 @@ fn a_schema_qualified_name_works_and_a_missing_schema_does_not() {
 }
 
 #[test]
-fn the_index_key_still_refuses_what_it_cannot_carry() {
-    // The negative control, and it is the one that matters: an index
-    // key's collation rides a side channel that holds the byte-order
-    // spellings only. Suppressing the node there without keeping this
-    // check made `CREATE INDEX … (name COLLATE "en_US")` succeed — a
-    // refusal that was doing real work, removed by a fix to something
-    // else.
+fn the_index_key_takes_any_collation_pg_has() {
+    // PG 18.6 builds `(name COLLATE "en_US")` and orders its entries by the
+    // locale; a name it does not have is refused as a column's would be.
     let mut e = Engine::new();
     e.execute("CREATE TABLE ix (name text)").unwrap();
-    assert!(
-        err(&mut e, r#"CREATE INDEX bad ON ix (name COLLATE "en_US")"#)
-            .contains("not supported in this position")
-    );
+    e.execute(r#"CREATE INDEX loc ON ix (name COLLATE "en_US")"#)
+        .expect("a locale the build has");
     e.execute(r#"CREATE INDEX ok ON ix (name COLLATE "C")"#)
-        .expect("the byte-order spelling is what the key can carry");
+        .expect("byte order");
+    assert!(
+        err(&mut e, r#"CREATE INDEX bad ON ix (name COLLATE "nosuch")"#)
+            .contains(r#"collation "nosuch" for encoding "UTF8" does not exist"#)
+    );
 }
 
 #[test]
