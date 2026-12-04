@@ -45,6 +45,13 @@ pub(crate) fn walk_gives_column_order(col: &ColumnSchema, db_coll: &str, mysql: 
             || crate::collate::column_key_is_bytewise(col, mysql))
 }
 
+/// Does walking a composite B-tree give `col`'s order? A composite key is
+/// a tuple of raw cells, which orders text by bytes: a column compared by a
+/// locale came out `A, B, a` from an `(a, b)` index where PG gives `a, A, b`.
+pub(crate) fn composite_order(col: &ColumnSchema, db_coll: &str, mysql: bool) -> bool {
+    walk_gives_column_order(col, db_coll, mysql) && super::collated_column(col, db_coll).is_none()
+}
+
 /// Whether every non-NULL value a column of type `ty` holds has a B-tree
 /// key. A value without one is not in the tree at all, so a walk never
 /// reaches its row: an index on a composite, jsonb, array, float or inet
@@ -77,7 +84,7 @@ fn every_value_is_keyed(ty: DataType) -> bool {
 }
 
 /// The B-tree an ORDER BY key on column `pos` can walk for its order: the
-/// column's own (or a composite leading on it) when the key's `COLLATE`, if
+/// column's own (or a composite leading on it, when its keys order alike) when the key's `COLLATE`, if
 /// any, orders as the column does; otherwise a filled single-column index
 /// whose key declares a collation that orders as the `COLLATE` asks. `None`
 /// when no index gives that order, which leaves the sort.
@@ -113,6 +120,7 @@ pub(crate) fn order_walk_index<'t>(
                 table.indices().iter().find(|i| {
                     matches!(i.kind, IndexKind::BTreeMulti(_))
                         && i.column_position == pos
+                        && super::collated_column(col, db).is_none()
                         && !i.has_expression_part()
                         && i.partial_predicate.is_none()
                 })

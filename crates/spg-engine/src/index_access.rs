@@ -5,7 +5,7 @@
 
 mod knn;
 mod seek_literal;
-mod walk_bounds;
+pub(crate) mod walk_bounds;
 pub(crate) use knn::{ef_search, hnsw_metric, try_nsw_knn};
 pub(crate) use walk_bounds::{order_walk_index, walk_bounds, walk_gives_column_order};
 

@@ -194,6 +194,7 @@ mod e2e_commit_disk_920;
 mod e2e_composite_collation_restart_920;
 mod e2e_composite_error_places_920;
 mod e2e_composite_fields_920;
+mod e2e_composite_index_locale_order_920;
 mod e2e_composite_index_order_920;
 mod e2e_composite_range_bounds_920;
 mod e2e_composite_returns_920;

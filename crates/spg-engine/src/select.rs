@@ -7748,8 +7748,8 @@ impl Engine {
         // ORDER BY whose order that IS — the same question the leading-
         // column gate asks, for the same reason.
         let order_col = cols.get(order_pos)?;
-        let mysql = self.sess().speaks_mysql;
-        if !crate::index_access::walk_gives_column_order(order_col, table.db_collation(), mysql) {
+        let (mysql, db) = (self.sess().speaks_mysql, table.db_collation());
+        if !crate::index_access::walk_bounds::composite_order(order_col, db, mysql) {
             return None;
         }
         // a nullable ordering column walks too: the stream both walks feed
@@ -8056,8 +8056,8 @@ impl Engine {
                 if col.nullable || term.collation.is_some() {
                     return None;
                 }
-                let mysql = self.sess().speaks_mysql;
-                if !crate::index_access::walk_gives_column_order(col, table.db_collation(), mysql) {
+                let (mysql, db) = (self.sess().speaks_mysql, table.db_collation());
+                if !crate::index_access::walk_bounds::composite_order(col, db, mysql) {
                     return None;
                 }
             }
