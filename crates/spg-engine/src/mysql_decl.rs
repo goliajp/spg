@@ -109,6 +109,7 @@ pub(crate) fn column(
     table: &str,
     warns: &mut Vec<MysqlWarning>,
 ) -> Result<(), EngineError> {
+    number_warnings(c, warns);
     let listed = c.inline_enum_variants.is_some() || c.inline_set_variants.is_some();
     let string = listed
         || (c.user_type_ref.is_none()
@@ -160,11 +161,52 @@ pub(crate) fn column(
     Ok(())
 }
 
+/// MySQL 9.7's warnings that what a number column says is deprecated: its
+/// ZEROFILL, then an integer's width or a `FLOAT(m,d)`'s digits, then
+/// UNSIGNED written on a DECIMAL or a floating point type.
+fn number_warnings(c: &ColumnDef, warns: &mut Vec<MysqlWarning>) {
+    let integer = matches!(
+        c.ty,
+        ColumnTypeName::SmallInt | ColumnTypeName::Int | ColumnTypeName::BigInt
+    );
+    let fractional = matches!(
+        c.ty,
+        ColumnTypeName::Numeric(..) | ColumnTypeName::Float | ColumnTypeName::Real
+    );
+    let said = [
+        (
+            c.mysql.zerofill.is_some(),
+            "The ZEROFILL attribute is deprecated and will be removed in a future release. Use the LPAD function to zero-pad numbers, or store the formatted numbers in a CHAR column.",
+        ),
+        (
+            integer && c.mysql.says_width,
+            "Integer display width is deprecated and will be removed in a future release.",
+        ),
+        (
+            c.mysql_float_md.is_some(),
+            "Specifying number of digits for floating point data types is deprecated and will be removed in a future release.",
+        ),
+        (
+            fractional && c.mysql.says_unsigned,
+            "UNSIGNED for decimal and floating point data types is deprecated and support for it will be removed in a future release.",
+        ),
+    ];
+    for (_, message) in said.into_iter().filter(|(on, _)| *on) {
+        warns.push(MysqlWarning {
+            level: "Warning",
+            code: 1681,
+            message: message.into(),
+        });
+    }
+}
+
 /// What a stored column keeps of `m`; nothing for one that says nothing.
 pub(crate) fn kept(mut m: MysqlColumn) -> Option<Box<MysqlColumn>> {
     m.charset = None;
     m.bin = false;
     m.says_null = false;
+    m.says_unsigned = false;
+    m.says_width = false;
     (m != MysqlColumn::default()).then(|| Box::new(m))
 }
 

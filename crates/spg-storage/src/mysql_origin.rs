@@ -20,6 +20,24 @@ pub struct MysqlOrigin {
     /// A DECIMAL column's precision and scale.
     pub decimal: Option<(u16, u16)>,
     pub members: Option<MysqlMembers>,
+    /// What a ZEROFILL source column pads its values to.
+    pub zerofill: Option<MysqlZerofill>,
+}
+
+/// A ZEROFILL column's display: the digits its text is padded to with
+/// leading zeros, and a `FLOAT(m,d)`'s `d`, the places it prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MysqlZerofill {
+    pub width: u8,
+    pub places: Option<u8>,
+}
+
+impl MysqlZerofill {
+    /// `text` padded to the width; a longer one stays whole.
+    #[must_use]
+    pub fn pad(self, text: &str) -> String {
+        alloc::format!("{text:0>width$}", width = usize::from(self.width))
+    }
 }
 
 /// The members an ENUM or SET column declares, whose places are its numbers.

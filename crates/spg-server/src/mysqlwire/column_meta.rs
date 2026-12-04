@@ -49,6 +49,9 @@ pub(super) fn mysql_column_length(c: &ColumnSchema) -> u32 {
     if let Some(b) = c.mysql_binary {
         return b.len;
     }
+    if let Some(z) = c.mysql_origin.as_deref().and_then(|o| o.zerofill) {
+        return u32::from(z.width);
+    }
     if let Some(len) = c.mysql_len {
         return len;
     }
@@ -217,4 +220,54 @@ pub(super) fn padded(v: &Value<'_>, c: &ColumnSchema) -> Option<Value<'static>> 
         scale: want,
         kind: spg_storage::NumericKind::Finite,
     })
+}
+
+/// A ZEROFILL column's value as MySQL prints it: a `FLOAT(m,d)` at its `d`
+/// places, then padded with leading zeros to the column's width.
+pub(super) fn zerofilled(v: &Value<'_>, text: &str, z: spg_storage::MysqlZerofill) -> String {
+    let places = z.places.map(usize::from);
+    match (v, places) {
+        (Value::Real(x), Some(p)) => z.pad(&format!("{x:.p$}")),
+        (Value::Float(x), Some(p)) => z.pad(&format!("{x:.p$}")),
+        _ => z.pad(text),
+    }
+}
+
+/// NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them, and the source column's key flags.
+pub(super) fn column_flags(
+    c: &ColumnSchema,
+    origin: Option<&spg_storage::MysqlOrigin>,
+    binary: bool,
+) -> u16 {
+    u16::from(!c.nullable)
+    | origin.map_or(0, |o| o.flags)
+    | if c.is_unsigned { 0x20 } else { 0 }
+    | if origin.is_some_and(|o| o.zerofill.is_some()) {
+        0x60
+    } else {
+        0
+    }
+    // a YEAR column is UNSIGNED ZEROFILL, `year(d)` only UNSIGNED
+    | match c.ty {
+        DataType::Year if c.result_kind.widens() => 0x20,
+        DataType::Year => 0x60,
+        _ => 0,
+    }
+    | if matches!(c.ty, DataType::Bytes) {
+        // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB
+        if c.mysql_binary.is_some() {
+            0x80
+        } else {
+            0x10 | 0x80
+        }
+    } else {
+        0
+    }
+    | if (temporal_column(c.ty) && c.ty != DataType::Year)
+        || (binary && c.result_kind.binary_number())
+    {
+        0x80
+    } else {
+        0
+    }
 }

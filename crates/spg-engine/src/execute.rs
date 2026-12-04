@@ -452,7 +452,7 @@ impl Engine {
         let mysql = self.sess().speaks_mysql;
         if mysql {
             crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());
-            crate::mysql_number_reads::rewrite(stmt, self.active_catalog());
+            crate::mysql_number_reads::rewrite(stmt, self.active_catalog(), self.sql_dialect());
         }
         // constants are folded once, here: a cast on one hides an index (`id = 7::int`)
         crate::row_stars::expand(self.active_catalog(), stmt);

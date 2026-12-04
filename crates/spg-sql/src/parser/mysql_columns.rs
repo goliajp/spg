@@ -40,6 +40,7 @@ impl Parser {
     /// column UNSIGNED, and shows the `(N)` that was before it.
     pub(super) fn number_attributes(&mut self) -> bool {
         let width = self.skipped_size.and_then(|n| u8::try_from(n).ok());
+        self.mysql_column.says_width = self.skipped_size.is_some();
         let mut unsigned = false;
         loop {
             let Token::Ident(s) = self.peek() else {
@@ -47,6 +48,7 @@ impl Parser {
             };
             if s.eq_ignore_ascii_case("unsigned") {
                 unsigned = true;
+                self.mysql_column.says_unsigned = true;
             } else if self.mysql_dialect && s.eq_ignore_ascii_case("zerofill") {
                 unsigned = true;
                 self.mysql_column.zerofill = Some(width.unwrap_or(0));

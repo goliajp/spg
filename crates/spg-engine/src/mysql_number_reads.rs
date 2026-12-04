@@ -13,6 +13,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{BinOp, CastTarget, Cte, CteBody, Expr, SelectItem, SelectStatement, UnOp};
+use spg_sql::lexer::Dialect;
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
 pub(crate) mod bytes;
@@ -23,9 +24,16 @@ mod picks;
 mod statements;
 mod truths;
 pub(crate) mod years;
+mod zerofill;
 
 pub(crate) use kind::{BYTES_SHOWN, QUIET_DOUBLE};
-pub(crate) use statements::rewrite;
+
+/// The pre-pass: ZEROFILL columns read as strings padded, then strings
+/// read as numbers cast.
+pub(crate) fn rewrite(stmt: &mut spg_sql::ast::Statement, cat: &Catalog, dialect: Dialect) {
+    zerofill::rewrite(stmt, cat, dialect);
+    statements::rewrite(stmt, cat);
+}
 
 use kind::{Kind, as_double, wrap};
 

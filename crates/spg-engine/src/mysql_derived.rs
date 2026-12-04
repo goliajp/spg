@@ -135,22 +135,23 @@ pub(crate) fn computed_column(
     crate::mysql_dec_type::apply(expr, c, &num_column);
     crate::mysql_window_type::apply(expr, c, &int_column, &num_column);
     // a grouped query reads MAX and MIN of a column back from a temporary
-    // table, whose column keeps the source's NO_DEFAULT_VALUE
+    // table, whose column keeps the source's NO_DEFAULT_VALUE and ZEROFILL
     let no_default = crate::mysql_origins::NO_DEFAULT_VALUE;
     if grouped(s)
         && matches!(expr, Expr::FunctionCall { .. })
         && let Some(o) = kept(expr, &items, cx)
-        && o.flags & no_default != 0
+        && (o.flags & no_default != 0 || o.zerofill.is_some())
     {
         c.mysql_origin = Some(Box::new(MysqlOrigin {
             db: String::new(),
             table: String::new(),
             org_table: String::new(),
             org_name: c.name.clone(),
-            flags: no_default,
+            flags: o.flags & no_default,
             int_width: None,
             decimal: None,
             members: None,
+            zerofill: o.zerofill,
         }));
     }
 }

@@ -91,6 +91,8 @@ pub(crate) fn read(cur: &mut Cursor<'_>, schema: &mut TableSchema) -> Result<(),
             invisible: flags & INVISIBLE != 0,
             zerofill: (flags & ZEROFILL != 0).then_some(width),
             is_virtual: flags & VIRTUAL != 0,
+            says_unsigned: false,
+            says_width: false,
         };
         let Some(col) = schema.columns.get_mut(pos) else {
             return Err(StorageError::Corrupt(format!(

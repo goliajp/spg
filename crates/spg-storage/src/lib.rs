@@ -76,7 +76,7 @@ mod relations;
 mod result_kind;
 pub use result_kind::ResultKind;
 mod mysql_origin;
-pub use mysql_origin::{MysqlMembers, MysqlOrigin};
+pub use mysql_origin::{MysqlMembers, MysqlOrigin, MysqlZerofill};
 mod replica_identity;
 mod role_names;
 mod role_revoke;

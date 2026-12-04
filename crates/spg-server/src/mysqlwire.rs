@@ -34,7 +34,7 @@ mod binary_time;
 mod column_meta;
 use binary_time::encode_binary_time;
 use column_meta::{
-    binary_column, mysql_column_length, mysql_column_type, temporal_column, wire_type,
+    binary_column, column_flags, mysql_column_length, mysql_column_type, temporal_column, wire_type,
 };
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -2599,33 +2599,7 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     // text representation of any value the engine could produce.
     buf.extend_from_slice(&mysql_column_length(c).to_le_bytes());
     buf.push(mysql_column_type(c));
-    // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them, and the source column's key flags
-    let flags: u16 = u16::from(!c.nullable)
-        | origin.map_or(0, |o| o.flags)
-        | if c.is_unsigned { 0x20 } else { 0 }
-        // a YEAR column is UNSIGNED ZEROFILL, `year(d)` only UNSIGNED
-        | match c.ty {
-            DataType::Year if c.result_kind.widens() => 0x20,
-            DataType::Year => 0x60,
-            _ => 0,
-        }
-        | if matches!(c.ty, DataType::Bytes) {
-            // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB
-            if c.mysql_binary.is_some() {
-                0x80
-            } else {
-                0x10 | 0x80
-            }
-        } else {
-            0
-        }
-        | if (temporal_column(c.ty) && c.ty != DataType::Year)
-            || (binary && c.result_kind.binary_number())
-        {
-            0x80
-        } else {
-            0
-        };
+    let flags = column_flags(c, origin, binary);
     buf.extend_from_slice(&flags.to_le_bytes());
     // decimals: 0x1f = "no fixed decimal point" for floats.
     let decimals: u8 = match ty {
@@ -2637,7 +2611,9 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
         _ if temporal_column(c.ty) => c.mysql_fsp.unwrap_or(0),
         _ => 0x00,
     };
-    buf.push(decimals);
+    // a ZEROFILL `FLOAT(m,d)` prints its `d` places
+    let zerofill = origin.and_then(|o| o.zerofill);
+    buf.push(zerofill.and_then(|z| z.places).unwrap_or(decimals));
     // 2-byte trailing filler.
     buf.extend_from_slice(&[0u8, 0u8]);
     buf
@@ -2665,6 +2641,13 @@ fn encode_text_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
                 let text = match columns.get(i).and_then(|c| c.mysql_fsp) {
                     Some(fsp) => spg_engine::eval::value_to_text_with_fsp(other, Some(fsp)),
                     None => value_to_mysql_text(other),
+                };
+                let zerofill = columns
+                    .get(i)
+                    .and_then(|c| c.mysql_origin.as_deref()?.zerofill);
+                let text = match zerofill {
+                    Some(z) => column_meta::zerofilled(other, &text, z),
+                    None => text,
                 };
                 encode_lenenc_string(&mut buf, text.as_bytes());
             }

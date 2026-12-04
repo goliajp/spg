@@ -194,6 +194,7 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
                 int_width: None,
                 decimal: None,
                 members: None,
+                zerofill: None,
             },
         };
         return Some(
@@ -235,6 +236,7 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
                             _ => None,
                         },
                         members: col.mysql_members(),
+                        zerofill: crate::show::column_text::zerofill(col),
                     };
                     (col.name.clone(), Some(origin))
                 })
@@ -265,6 +267,7 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
                     flags: o.as_ref().map_or(0, |o| o.flags),
                     int_width: o.as_ref().and_then(|o| o.int_width),
                     decimal: o.as_ref().and_then(|o| o.decimal),
+                    zerofill: o.as_ref().and_then(|o| o.zerofill),
                     members: o.and_then(|o| o.members),
                 };
                 (col.name, Some(origin))

@@ -81,6 +81,15 @@ pub(crate) fn zerofill_width(col: &ColumnSchema) -> Option<u8> {
     })
 }
 
+/// How a ZEROFILL column's values read: padded to its width, a
+/// `FLOAT(m,d)` at its `d` places.
+pub(crate) fn zerofill(col: &ColumnSchema) -> Option<spg_storage::MysqlZerofill> {
+    Some(spg_storage::MysqlZerofill {
+        width: zerofill_width(col)?,
+        places: col.mysql_float_md.map(|(_, d)| d),
+    })
+}
+
 /// The type as MySQL 9.7 writes it: `int unsigned`, `tinyint(1)`,
 /// `datetime(3)`, `enum('a','b')`, `mediumtext`, `int(5) unsigned zerofill`.
 pub(crate) fn mysql_type(col: &ColumnSchema) -> String {

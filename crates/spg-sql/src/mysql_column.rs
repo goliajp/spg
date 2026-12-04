@@ -74,6 +74,10 @@ pub struct MysqlColumn {
     pub zerofill: Option<u8>,
     /// A generated column that is not STORED.
     pub is_virtual: bool,
+    /// `UNSIGNED` was written; not kept.
+    pub says_unsigned: bool,
+    /// A width was written after the type, `int(11)`; not kept.
+    pub says_width: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
