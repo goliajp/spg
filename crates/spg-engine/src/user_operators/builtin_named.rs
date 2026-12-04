@@ -43,7 +43,7 @@ pub(crate) fn binary_symbol(op: BinOp) -> Option<String> {
         .then_some(s)
 }
 
-fn prefix_symbol(op: UnOp) -> Option<&'static str> {
+pub(crate) fn prefix_symbol(op: UnOp) -> Option<&'static str> {
     match op {
         UnOp::Neg => Some("-"),
         UnOp::Plus => Some("+"),
@@ -76,7 +76,7 @@ fn decide(sym: &str, left: Option<&Expr>, right: &Expr, ctx: &EvalContext<'_>) -
         Operand::Unknown => true,
         Operand::Known(g) => g == want,
     };
-    ops.iter().find(|((_, l, r), d)| {
+    let ((key, ..), _) = ops.iter().find(|((_, l, r), d)| {
         !d.function.is_empty()
             && fits(r, &rt)
             && match &lt {
@@ -84,6 +84,12 @@ fn decide(sym: &str, left: Option<&Expr>, right: &Expr, ctx: &EvalContext<'_>) -
                 None => l.is_empty(),
             }
     })?;
+    // a path listing pg_catalog after the operator's schema searches that
+    // schema first, so its operator answers before a built-in one
+    let schema = spg_sql::namespace::schema_of(key);
+    if (ctx.catalog?.schemas_before_catalog().iter()).any(|s| s.eq_ignore_ascii_case(schema)) {
+        return Some(());
+    }
     // pg_catalog is searched first: a built-in one over exactly these
     // types keeps the expression, an untyped operand taken as the other's
     let oid = |t: &Operand, other: Option<&Operand>| match (t, other) {

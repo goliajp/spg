@@ -130,23 +130,29 @@ fn each_scoped(
 
 /// A built-in operator's spelling a user operator answers, as that operator.
 fn claimed_spelling(n: &mut Expr, cat: &Catalog, ctx: &EvalContext<'_>) {
-    let Expr::Binary { lhs, op, rhs } = n else {
+    use crate::user_operators::builtin_named as named;
+    let (sym, mut left, mut right) = match n {
+        Expr::Binary { lhs, op, rhs } if named::binary_claimed(*op, lhs, rhs, ctx) => {
+            let Some(sym) = named::binary_symbol(*op) else {
+                return;
+            };
+            (sym, Some(lhs.clone()), rhs.clone())
+        }
+        Expr::Unary { op, expr } if named::prefix_claimed(*op, expr, ctx) => {
+            let Some(sym) = named::prefix_symbol(*op) else {
+                return;
+            };
+            (alloc::string::String::from(sym), None, expr.clone())
+        }
+        _ => return,
+    };
+    let Some(key) = reached(cat, &sym, left.as_deref(), &right, ctx) else {
         return;
     };
-    if !crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx) {
-        return;
-    }
-    let Some(sym) = crate::user_operators::builtin_named::binary_symbol(*op) else {
-        return;
-    };
-    let Some(key) = reached(cat, &sym, Some(lhs), rhs, ctx) else {
-        return;
-    };
-    let (mut left, mut right) = (lhs.clone(), rhs.clone());
-    type_literals(Some(&mut left), &mut right, key);
+    type_literals(left.as_deref_mut(), &mut right, key);
     *n = Expr::UserOperator {
         name: written_key(&qualified_key(schema_of(&key.0), &sym)),
-        left: Some(left),
+        left,
         right,
     };
 }
