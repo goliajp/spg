@@ -536,7 +536,7 @@ impl Engine {
                 }
                 let mut s = (**inner).clone();
                 substitute_outer_columns(&mut s, row, ctx, self.active_catalog());
-                let r = self.exec_select_cancel(&s, cancel)?;
+                let r = self.exec_substituted(&s, cancel)?;
                 let QueryResult::Rows { columns, rows, .. } = r else {
                     return Err(EngineError::Unsupported(
                         "scalar subquery: inner did not return rows".into(),
@@ -591,7 +591,7 @@ impl Engine {
                 }
                 let mut s = (**subquery).clone();
                 substitute_outer_columns(&mut s, row, ctx, self.active_catalog());
-                let r = self.exec_select_cancel(&s, cancel)?;
+                let r = self.exec_substituted(&s, cancel)?;
                 let exists = matches!(r, QueryResult::Rows { rows, .. } if !rows.is_empty());
                 let bit = if *negated { !exists } else { exists };
                 *e = Expr::Literal(Literal::Bool(bit));
@@ -605,7 +605,7 @@ impl Engine {
                 let lhs_val = eval::eval_expr(lhs, row, ctx).map_err(EngineError::Eval)?;
                 let mut s = (**subquery).clone();
                 substitute_outer_columns(&mut s, row, ctx, self.active_catalog());
-                let r = self.exec_select_cancel(&s, cancel)?;
+                let r = self.exec_substituted(&s, cancel)?;
                 let QueryResult::Rows { columns, rows, .. } = r else {
                     return Err(EngineError::Unsupported(
                         "IN-subquery: inner did not return rows".into(),
@@ -670,7 +670,7 @@ impl Engine {
                     .collect::<Result<_, _>>()?;
                 let mut s = (**subquery).clone();
                 substitute_outer_columns(&mut s, row, ctx, self.active_catalog());
-                let r = self.exec_select_cancel(&s, cancel)?;
+                let r = self.exec_substituted(&s, cancel)?;
                 let QueryResult::Rows { columns, rows, .. } = r else {
                     return Err(EngineError::Unsupported(
                         "row IN-subquery: inner did not return rows".into(),
@@ -718,7 +718,7 @@ impl Engine {
                 }
                 let mut s = (**subquery).clone();
                 substitute_outer_columns(&mut s, row, ctx, self.active_catalog());
-                let r = self.exec_select_cancel(&s, cancel)?;
+                let r = self.exec_substituted(&s, cancel)?;
                 let QueryResult::Rows {
                     columns, mut rows, ..
                 } = r

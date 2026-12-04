@@ -12,20 +12,25 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, LimitExpr, Literal, SelectItem, SelectStatement, Statement};
-use spg_storage::Catalog;
+use spg_storage::{Catalog, ColumnSchema};
 
 use crate::from_names::Names;
 
+mod calls;
 mod ctes;
 mod inline_ctes;
 mod names;
+mod outputs;
+mod types;
+pub(crate) use types::outer_checked;
 mod using;
 use ctes::drop_unread_ctes;
 pub(crate) use names::refuse_missing_names;
+use outputs::drop_unread_outputs;
 pub(crate) use using::refuse_bad_using;
 
 /// Simplify each EXISTS subquery of a SELECT, UPDATE or DELETE.
-pub(crate) fn simplify(cat: &Catalog, stmt: &mut Statement) {
+fn simplify(cat: &Catalog, stmt: &mut Statement) {
     let mut each = |e: &mut Expr| {
         walk(cat, e);
         Ok(())
@@ -94,6 +99,7 @@ fn only_rows_matter(cat: &Catalog, s: &SelectStatement) -> bool {
     });
     let ordered = s.order_by.iter().map(|o| &o.expr);
     let keys = (s.group_by.iter().flatten()).chain(&s.distinct_on);
+    let cols = crate::describe::columns::named(cat, s);
     let dropped: Vec<&Expr> = listed.chain(ordered).chain(keys).collect();
     // what is dropped must still be analysable, as PostgreSQL analyses it
     let Some(scope) = crate::row_stars::from_scope(cat, s, &crate::row_stars::ctes_of(s)) else {
@@ -101,7 +107,7 @@ fn only_rows_matter(cat: &Catalog, s: &SelectStatement) -> bool {
     };
     dropped
         .iter()
-        .all(|e| !shapes_rows(cat, s, e) && safe(e, &[&scope]))
+        .all(|e| !shapes_rows(cat, s, e) && safe(cat, e, &[&scope], &cols))
 }
 
 /// Whether `e` aggregates, returns a set or is a window function.
@@ -128,136 +134,33 @@ fn shapes_rows(cat: &Catalog, s: &SelectStatement, e: &Expr) -> bool {
     found
 }
 
-/// Each output of a FROM subquery of `s` that nothing outside it reads,
-/// as NULL: PostgreSQL drops such an output before it plans, so
-/// `SELECT count(*) FROM t, LATERAL (SELECT 1/0 AS y) l` counts. Only an
-/// output of plain arithmetic is dropped here (no call, no subquery), and
-/// any column name `s` mentions anywhere is taken as read.
-pub(crate) fn drop_unread_outputs(cat: &Catalog, s: &mut SelectStatement) {
-    if s.items
-        .iter()
-        .any(|i| !matches!(i, SelectItem::Expr { .. }))
-    {
-        return;
-    }
-    let mut named: Vec<String> = Vec::new();
-    let _ = crate::substitute::walk_select_exprs_mut(s, &mut |e| {
-        column_names(e, &mut named);
-        Ok(())
-    });
-    let outer =
-        crate::row_stars::from_scope(cat, s, &crate::row_stars::ctes_of(s)).unwrap_or_default();
-    let Some(from) = &mut s.from else {
-        return;
-    };
-    // a NATURAL join reads every name both sides share (USING is a condition by now); the
-    // walk above reaches the FROM items' subqueries, which may read another's outputs
-    if from.joins.iter().any(|j| j.natural) {
-        return;
-    }
-    let joined = from.joins.iter_mut().map(|j| &mut j.table);
-    for t in core::iter::once(&mut from.primary).chain(joined) {
-        let alias = t.alias.clone();
-        // `s (x)` names the outputs anew
-        let renamed = t.unnest_column_aliases.clone();
-        let Some(q) = t.lateral_subquery.as_deref_mut() else {
-            continue;
-        };
-        // a whole-row reference reads every output
-        let whole = alias.as_ref().is_some_and(|a| named.iter().any(|n| n == a));
-        // UNION ALL's branches each give the output; any other set operation compares them
-        let branches = || core::iter::once(&*q).chain(q.unions.iter().map(|(_, b)| b));
-        let shaped = branches().any(|b| {
-            b.distinct
-                || !b.distinct_on.is_empty()
-                || !b.order_by.is_empty()
-                || b.group_by.is_some()
-        }) || q
-            .unions
-            .iter()
-            .any(|(k, _)| *k != spg_sql::ast::UnionKind::All);
-        if whole || shaped {
-            continue;
-        }
-        // each branch's own FROM, then the outer one's other items, name what it may read
-        let others: crate::row_stars::Scope = (outer.iter())
-            .filter(|(n, _)| alias.as_deref() != Some(n.as_str()))
-            .cloned()
-            .collect();
-        let scopes: Vec<Option<crate::row_stars::Scope>> = branches()
-            .map(|b| crate::row_stars::from_scope(cat, b, &crate::row_stars::ctes_of(b)))
-            .collect();
-        let plain_in_all = |i: usize| {
-            branches()
-                .zip(&scopes)
-                .all(|(b, own)| match (b.items.get(i), own) {
-                    (Some(SelectItem::Expr { expr, .. }), Some(own)) => safe(expr, &[own, &others]),
-                    _ => false,
-                })
-        };
-        let unread: Vec<usize> = (0..q.items.len())
-            .filter(|&i| {
-                let SelectItem::Expr { expr, alias } = &q.items[i] else {
-                    return false;
-                };
-                let name = (renamed.get(i).cloned())
-                    .or_else(|| alias.clone())
-                    .or_else(|| spg_sql::ast::figure_column_name(expr));
-                // an output with no name of its own is PostgreSQL's `?column?`
-                let n = name.unwrap_or_else(|| String::from("?column?"));
-                let read = named.iter().any(|m| m.eq_ignore_ascii_case(&n));
-                !read && plain_in_all(i)
-            })
-            .collect();
-        let null_out = |b: &mut SelectStatement| {
-            for &i in &unread {
-                if let Some(SelectItem::Expr { expr, .. }) = b.items.get_mut(i) {
-                    *expr = Expr::Literal(Literal::Null);
-                }
-            }
-        };
-        null_out(q);
-        for (_, b) in &mut q.unions {
-            null_out(b);
-        }
-    }
-}
-
-fn column_names(e: &mut Expr, out: &mut Vec<String>) {
-    let out = core::cell::RefCell::new(out);
-    let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
-        &mut |n| {
-            if let Expr::Column(c) = n {
-                // `l.y` reads `y`; a bare `l` is the whole row `l`
-                out.borrow_mut().push(c.name.clone());
-            }
-            Ok(())
-        },
-        &mut |sub| {
-            let _ = crate::substitute::walk_select_exprs_mut(sub, &mut |e| {
-                column_names(e, &mut out.borrow_mut());
-                Ok(())
-            });
-            Ok(())
-        },
-    );
-}
-
 /// Whether computing `e` can raise no error PostgreSQL's analysis would:
 /// arithmetic over literals and columns `scope` names, cast to built-in
-/// types, nothing called (a missing function, column or type is refused
-/// even where nothing computes it).
-pub(super) fn safe(e: &Expr, scopes: &[&[(String, Vec<String>)]]) -> bool {
+/// types and domains, and [`calls::immutable`] calls over `cols` (a missing
+/// function, column or type is refused even where nothing computes it).
+pub(super) fn safe(
+    cat: &Catalog,
+    e: &Expr,
+    scopes: &[&[(String, Vec<String>)]],
+    cols: &[ColumnSchema],
+) -> bool {
     let mut ok = true;
     crate::describe::walk_expr(e, &mut |n| {
         ok &= match n {
-            Expr::Cast { target, .. } => !matches!(target, spg_sql::ast::CastTarget::Named(_)),
+            Expr::Cast { target, .. } => match target {
+                spg_sql::ast::CastTarget::Named(n) => {
+                    cat.domain_types().contains_key(n)
+                        || crate::conversions::type_name_to_data_type(n).is_some()
+                }
+                _ => true,
+            },
             Expr::Literal(_)
             | Expr::Column(_)
             | Expr::Binary { .. }
             | Expr::Unary { .. }
             | Expr::Case { .. }
             | Expr::IsNull { .. } => true,
+            Expr::FunctionCall { .. } => calls::immutable(cat, n, cols),
             _ => false,
         };
     });

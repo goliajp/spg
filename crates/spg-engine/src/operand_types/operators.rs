@@ -104,7 +104,7 @@ fn bare_null(e: &Expr) -> bool {
 }
 
 /// The string read as the operand type `p` it reaches.
-pub(super) fn read_as(text: &str, p: i64) -> Result<(), EngineError> {
+pub(crate) fn read_as(text: &str, p: i64) -> Result<(), EngineError> {
     // jsonpath travels as text, so its input function is called directly
     if p == 4072 {
         return (crate::json::jsonpath::canonical(text).map(|_| ())).map_err(EngineError::Eval);

@@ -292,7 +292,7 @@ fn a_null_of_a_declared_type_picks_the_overload() {
 
 /// A v3 auto-commit SQL record, as builds before this one logged a
 /// statement: `[len | v3 flags][crc32(type || sql)][type][sql]`.
-fn auto_commit_record(sql: &str) -> Vec<u8> {
+pub(crate) fn auto_commit_record(sql: &str) -> Vec<u8> {
     let mut tagged = vec![0x01];
     tagged.extend_from_slice(sql.as_bytes());
     let mut out = (u32::try_from(sql.len()).unwrap() | 0xC000_0000)

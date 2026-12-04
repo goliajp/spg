@@ -13095,61 +13095,6 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// A string literal that cannot be read as the type it is compared with,
-    /// or a string constant as the type it is cast to, refused before the
-    /// scan: PostgreSQL reads both when it analyses the statement, so
-    /// `r = 'abc'` on a `real` column fails on an empty table too. A literal
-    /// of another kind, or an operand whose type needs a row, is left to the
-    /// row-time path.
-    ///
-    /// # Errors
-    /// The input function's, in PostgreSQL 18.6's words.
-    pub(crate) fn validate_literal_coercions(
-        &self,
-        stmt: &SelectStatement,
-    ) -> Result<(), EngineError> {
-        let cols = crate::describe::columns::named(self.active_catalog(), stmt);
-        let (mut pairs, mut casts) = (Vec::new(), Vec::new());
-        let items = stmt.items.iter().filter_map(|it| match it {
-            spg_sql::ast::SelectItem::Expr { expr, .. } => Some(expr),
-            _ => None,
-        });
-        let clauses = stmt.where_.iter().chain(&stmt.having);
-        for e in items
-            .chain(clauses)
-            .chain(stmt.order_by.iter().map(|o| &o.expr))
-        {
-            literal_coercions::collect_literal_coercions(e, &cols, &mut pairs, &mut casts);
-        }
-        // a cast constant is evaluated as a row would evaluate it; the notices
-        // and MySQL warnings it raises are the run's to raise
-        let ctx = self.ev_ctx(&[], None);
-        let raised = self.eval_notices.lock().len();
-        let row = spg_storage::Row::new(Vec::new());
-        for c in &casts {
-            crate::mysql_div_zero::quietly(|| crate::eval::eval_expr(c, &row, &ctx))?;
-        }
-        self.eval_notices.lock().truncate(raised);
-        // MySQL reads such a literal by its leading number, with a warning
-        if cols.is_empty() || self.sess().speaks_mysql {
-            return Ok(());
-        }
-        for (ty, lit) in pairs {
-            // a relative word is read when the statement runs
-            if crate::eval::relative_dates::relative_word_target(&lit, ty).is_some()
-                || crate::reg_columns::reg_cast_target(&ty).is_some()
-            {
-                continue;
-            }
-            if let Err(EngineError::Eval(ev)) =
-                crate::conversions::coerce_value(spg_storage::Value::text(lit), ty, "", 0)
-            {
-                return Err(EngineError::Eval(ev));
-            }
-        }
-        Ok(())
-    }
-
     /// The DML half of [`Self::validate_from_relations`]. PostgreSQL analyses
     /// an INSERT / UPDATE / DELETE at PREPARE the same way it analyses a
     /// SELECT, and measured on 18.6 it refuses all of these:
@@ -14640,7 +14585,7 @@ impl Engine {
 /// v7.39 (round 232) — PG names the offending set operation in its
 /// arity / type-mismatch messages ("each UNION query must have the same
 /// number of columns"). `UNION ALL` is still spelled UNION there.
-fn set_op_name(kind: UnionKind) -> &'static str {
+pub(crate) fn set_op_name(kind: UnionKind) -> &'static str {
     match kind {
         UnionKind::All | UnionKind::Distinct => "UNION",
         UnionKind::Intersect | UnionKind::IntersectAll => "INTERSECT",

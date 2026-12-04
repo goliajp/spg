@@ -86,9 +86,10 @@ fn analysable(cat: &Catalog, q: &SelectStatement, siblings: &crate::row_stars::S
         let Some(scope) = crate::row_stars::from_scope(cat, b, siblings) else {
             return false;
         };
+        let cols = crate::describe::columns::named(cat, b);
         // `*` reads what the FROM lists; `t.*` needs `t` in it
         let listed = b.items.iter().all(|i| match i {
-            SelectItem::Expr { expr, .. } => safe(expr, &[&scope]),
+            SelectItem::Expr { expr, .. } => safe(cat, expr, &[&scope], &cols),
             SelectItem::Wildcard => true,
             SelectItem::QualifiedWildcard(t) => {
                 scope.iter().any(|(n, _)| n.eq_ignore_ascii_case(t))
@@ -98,6 +99,6 @@ fn analysable(cat: &Catalog, q: &SelectStatement, siblings: &crate::row_stars::S
             .chain(b.group_by.iter().flatten())
             .chain(b.order_by.iter().map(|o| &o.expr))
             .chain(&b.distinct_on);
-        b.ctes.is_empty() && listed && clauses.into_iter().all(|e| safe(e, &[&scope]))
+        b.ctes.is_empty() && listed && clauses.into_iter().all(|e| safe(cat, e, &[&scope], &cols))
     })
 }

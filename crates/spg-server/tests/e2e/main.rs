@@ -1097,6 +1097,7 @@ mod e2e_unknown_column_empty_v7392;
 mod e2e_unknown_literal_calls_920;
 mod e2e_unnamed_keys_920;
 mod e2e_unnest_user_types_920;
+mod e2e_unread_output_type_errors_920;
 mod e2e_untyped_operand_920;
 mod e2e_untyped_siblings_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]

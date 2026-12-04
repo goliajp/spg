@@ -241,8 +241,7 @@ impl Engine {
 
     /// Parse and pre-process a SQL string once, for [`Engine::execute_prepared`] to run again:
     /// ORDER BY positions are resolved, `$N` placeholders stay for each call to fill, and clock
-    /// calls stay so the statement reads the clock when it runs. Pgwire's `Parse` (P) message lands
-    /// here.
+    /// calls stay so the statement reads the clock when it runs. Pgwire's `Parse` lands here.
     pub fn prepare(&self, sql: &str) -> Result<Statement, ParseError> {
         self.prepare_noting(sql).map(|(stmt, _)| stmt)
     }
@@ -457,7 +456,7 @@ impl Engine {
         }
         // constants are folded once, here: a cast on one hides an index (`id = 7::int`)
         crate::row_stars::expand(self.active_catalog(), stmt);
-        crate::unread::simplify(self.active_catalog(), stmt);
+        self.drop_unread(stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt, mysql);
         crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), mysql, stmt);
@@ -1583,6 +1582,7 @@ impl Engine {
         // a SELECT is checked with the rest of `validate_before_scan`
         if !matches!(stmt, Statement::Select(_)) {
             crate::collate_assign::check_statement(self, &stmt)?;
+            self.refuse_nested_types(&stmt)?;
         }
         // in a read section a write of the committed database goes back unrun
         self.bind_written_relations(&mut stmt);

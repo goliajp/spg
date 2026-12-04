@@ -11,6 +11,7 @@ use crate::{EngineError, eval::EvalError};
 
 mod arithmetic;
 mod at_time_zone;
+mod constructs;
 mod enums;
 mod no_operators;
 mod operators;
@@ -18,6 +19,8 @@ mod regex_operands;
 mod subqueries;
 mod subquery_compare;
 mod user_calls;
+pub(crate) use constructs::made_here;
+pub(crate) use operators::read_as;
 
 /// Check every expression of `stmt` at its own level against `cols`, then
 /// each subquery in its own scope (see [`subqueries`]).
@@ -26,6 +29,20 @@ pub(crate) fn check(
     cols: &[ColumnSchema],
     cat: &Catalog,
     mysql: bool,
+) -> Result<(), EngineError> {
+    check_level(stmt, cols, cat, mysql, true)?;
+    subqueries::check(stmt, cat, mysql)
+}
+
+/// The same without the subqueries. A `$n` of a query inside another one
+/// is not typed from that query alone (`own_params` false): its declared
+/// type is the statement's.
+pub(crate) fn check_level(
+    stmt: &SelectStatement,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+    mysql: bool,
+    own_params: bool,
 ) -> Result<(), EngineError> {
     let cols = &*crate::describe::columns::with_copies(stmt, cols, cat);
     let pg = (!mysql).then_some(cat);
@@ -47,6 +64,9 @@ pub(crate) fn check(
         visit(e, cols, pg, &mut doubtful)
             .map_err(|err| user_calls::located(err, written.clone(), cols, cat))?;
         enums::check(e, cols, cat)?;
+        if !mysql {
+            constructs::check(e, cols, cat)?;
+        }
     }
     // a call no form takes, then the operators over their operand types, then
     // a comparison whose operand types do not plainly unify, asked of the
@@ -55,7 +75,11 @@ pub(crate) fn check(
         let doubtful = doubtful.iter().filter(move |(resolved, e)| {
             !resolved && matches!(e, Expr::FunctionCall { .. }) == call
         });
-        let params = crate::describe::params::select_data_types(stmt, cat);
+        let params = if own_params {
+            crate::describe::params::select_data_types(stmt, cat)
+        } else {
+            Vec::new()
+        };
         for (_, e) in doubtful {
             if let Some(err) = crate::describe_sample::operator_refusal(e, cols, &params) {
                 return Err(EngineError::Eval(err));
@@ -66,7 +90,6 @@ pub(crate) fn check(
     sampled(true)?;
     resolve_operators(&doubtful, cols, cat)?;
     sampled(false)?;
-    subqueries::check(stmt, cat, mysql)?;
     // an ORDER BY key carries its COLLATE beside the expression
     for o in stmt.order_by.iter().filter(|o| o.collation.is_some()) {
         collatable(&o.expr, cols, (!mysql).then_some(cat))?;
@@ -218,6 +241,12 @@ fn visit<'e>(
 /// The declared type of `e`; an untyped string literal or NULL has none yet.
 fn typed(e: &Expr, cols: &[ColumnSchema]) -> Option<DataType> {
     if matches!(e, Expr::Literal(Literal::String(_) | Literal::Null)) {
+        return None;
+    }
+    // a parameter's type is declared with the statement, not known here
+    let mut bound = false;
+    crate::describe::walk_expr(e, &mut |n| bound |= matches!(n, Expr::Placeholder(_)));
+    if bound {
         return None;
     }
     crate::describe::describe_expr_type(e, cols)

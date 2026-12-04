@@ -66,7 +66,8 @@ impl Engine {
 
     fn analyse(&self, stmt: &Statement) -> Result<(), EngineError> {
         let Statement::Select(s) = stmt else {
-            return self.validate_dml(stmt, self.active_catalog());
+            self.validate_dml(stmt, self.active_catalog())?;
+            return self.refuse_nested_types(stmt);
         };
         // The catalog `describe_prepared` will answer against, chosen the same way, so the
         // check and the shape are taken from one view of the world. A system view the engine

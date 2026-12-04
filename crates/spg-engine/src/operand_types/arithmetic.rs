@@ -61,6 +61,12 @@ fn shown(
         }
         _ => {}
     }
+    // `-$1` is of its parameter's type, which describes as text here
+    let mut bound = false;
+    crate::describe::walk_expr(e, &mut |n| bound |= matches!(n, Expr::Placeholder(_)));
+    if bound {
+        return None;
+    }
     let t = crate::describe::describe_expr_in(e, cols, Some(cat))?.ty;
     let name = match t {
         DataType::Vector {
@@ -132,6 +138,15 @@ pub(super) fn check_unary(
 ) -> Result<(), EngineError> {
     if op != UnOp::Neg || user_defined(cat, "-", true) {
         return Ok(());
+    }
+    // a bare NULL may be a typed parameter or variable substituted in
+    if matches!(e, Expr::Literal(Literal::String(_))) && !crate::replay_mode::active() {
+        return Err(EngineError::Eval(EvalError::TypeMismatch {
+            detail: alloc::string::String::from(
+                "operator is not unique: - unknown\nHINT:  Could not choose a best candidate \
+                 operator. You might need to add explicit type casts.",
+            ),
+        }));
     }
     match shown(e, cols, cat) {
         // money adds and subtracts but has no unary minus
