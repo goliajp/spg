@@ -1972,9 +1972,8 @@ impl Parser {
                 self.consume_until_statement_boundary();
                 return Ok(Statement::Empty);
             }
-            if lc == "unlock" && self.mysql_dialect {
-                self.advance();
-                return self.mysql_unlock_tables();
+            if (lc == "lock" || lc == "unlock") && self.mysql_dialect {
+                return self.mysql_lock_tables();
             }
             if is_dump_noise_statement(&lc) {
                 self.consume_until_statement_boundary();
@@ -3016,11 +3015,7 @@ impl Parser {
             // takes the lock (it used to only check the names exist).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("lock") => {
                 self.advance();
-                // MySQL's `LOCK TABLE[S] … READ|WRITE` is a session lock; outside a MySQL session
-                // `LOCK TABLES` stays the no-op a dump bracket needs.
-                if self.mysql_dialect {
-                    return self.mysql_lock_tables();
-                }
+                // outside a MySQL session `LOCK TABLES` stays the no-op a dump bracket needs
                 if matches!(self.peek(), Token::Tables) {
                     self.consume_until_statement_boundary();
                     return Ok(Statement::Empty);

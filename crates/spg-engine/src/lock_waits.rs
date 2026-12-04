@@ -126,6 +126,7 @@ impl crate::Engine {
         table_mode: TableLockMode,
     ) {
         let session = self.session_id();
+        self.shared.locks.lock().rekey_holds(session, node);
         let in_tx = self.locks_in_tx();
         // Outside a transaction, the table it waits in is locked first, for
         // the rest of the statement (its next try takes the others): once

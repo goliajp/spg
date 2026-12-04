@@ -196,6 +196,11 @@ impl Shared {
         self.session_images.lock().remove(&id);
         self.endpoints.lock().remove(&id);
         self.xact_stats.lock().remove(&id);
+        // and the tables it held by MySQL's LOCK TABLES
+        let mut locks = self.locks.lock();
+        locks.release_holds_of(id);
+        self.rel_strong
+            .store(locks.strong_relation_locks(), Ordering::Release);
     }
 
     pub(crate) fn new() -> Self {

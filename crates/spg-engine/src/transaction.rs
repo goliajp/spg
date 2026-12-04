@@ -101,6 +101,11 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         }
         Some(targets)
     };
+    // the statement's own target first, then those of its CTEs
+    let dml = |table: &String, ctes: &[spg_sql::ast::Cte]| match cte_targets(ctes) {
+        Some(more) => TxStmtClass::Dml(core::iter::once(table.clone()).chain(more).collect()),
+        None => TxStmtClass::Other,
+    };
     match stmt {
         S::Begin(_)
         | S::Commit
@@ -112,37 +117,15 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         // 9.2.0 — it takes locks and writes nothing; it runs alone, since
         // it may take a mode that holds back other statements.
         | S::LockTable { .. }
-        | S::MysqlLockTables(_)
-        | S::MysqlUnlockTables => TxStmtClass::TxControl,
+        | S::MysqlLockTables(_) => TxStmtClass::TxControl,
         S::Select(sel) => match cte_targets(&sel.ctes) {
             Some(t) if t.is_empty() => TxStmtClass::ReadOnly,
             Some(t) => TxStmtClass::Dml(t),
             None => TxStmtClass::Other,
         },
-        S::Insert(i) => {
-            let mut t = alloc::vec![i.table.clone()];
-            match cte_targets(&i.ctes) {
-                Some(more) => t.extend(more),
-                None => return TxStmtClass::Other,
-            }
-            TxStmtClass::Dml(t)
-        }
-        S::Update(u) => {
-            let mut t = alloc::vec![u.table.clone()];
-            match cte_targets(&u.ctes) {
-                Some(more) => t.extend(more),
-                None => return TxStmtClass::Other,
-            }
-            TxStmtClass::Dml(t)
-        }
-        S::Delete(d) => {
-            let mut t = alloc::vec![d.table.clone()];
-            match cte_targets(&d.ctes) {
-                Some(more) => t.extend(more),
-                None => return TxStmtClass::Other,
-            }
-            TxStmtClass::Dml(t)
-        }
+        S::Insert(i) => dml(&i.table, &i.ctes),
+        S::Update(u) => dml(&u.table, &u.ctes),
+        S::Delete(d) => dml(&d.table, &d.ctes),
         // 9.2.0 — row DML on its target, now that its DELETE branch
         // tombstones in place as a DELETE does. As `Other` it held no RowExclusive lock, was left
         // out of the tables a transaction wrote (so COMMIT checked no deferred constraint and
@@ -1523,7 +1506,6 @@ pub(crate) fn takes_a_snapshot(stmt: &spg_sql::ast::Statement) -> bool {
             | S::Notify { .. }
             | S::LockTable { .. }
             | S::MysqlLockTables(_)
-            | S::MysqlUnlockTables
             | S::ValidateOnly {
                 kind: K::SessionAuthorization,
                 ..

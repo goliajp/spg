@@ -23,6 +23,8 @@ use spg_storage::row_header::RelId;
 use crate::EngineError;
 use crate::locks::{LockOutcome, WaitPolicy};
 
+mod mysql_lock_tables;
+
 /// What an engine made for part of a statement keeps of the whole: what it
 /// sees, its session, and the version it locks under in a transaction.
 #[derive(Debug)]
@@ -43,7 +45,10 @@ pub(crate) enum Target {
 
 /// The table locks a statement other than a plain SELECT takes: its targets in its write or
 /// DDL mode, and what it reads (`read_tables`) in `AccessShare`.
-fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Target, TableLockMode)> {
+pub(crate) fn statement_table_locks(
+    stmt: &Statement,
+    read_tables: &[String],
+) -> Vec<(Target, TableLockMode)> {
     use TableLockMode as M;
     fn tables<'a>(
         out: &mut Vec<(Target, TableLockMode)>,
@@ -247,8 +252,24 @@ impl crate::Engine {
         }
     }
 
+    /// PostgreSQL's `LOCK TABLE` or MySQL's `LOCK TABLES` / `UNLOCK TABLES`.
+    pub(crate) fn exec_lock_statement(
+        &mut self,
+        stmt: &Statement,
+    ) -> Result<crate::QueryResult, EngineError> {
+        match stmt {
+            Statement::LockTable {
+                names,
+                mode,
+                nowait,
+            } => self.exec_lock_table(names, *mode, *nowait),
+            Statement::MysqlLockTables(tables) => self.exec_mysql_lock_tables(tables),
+            _ => unreachable!("not a LOCK statement"),
+        }
+    }
+
     /// `LOCK [TABLE] name [, …] [IN mode MODE] [NOWAIT]`, in a transaction or a body.
-    pub(crate) fn exec_lock_table(
+    fn exec_lock_table(
         &mut self,
         names: &[String],
         mode: TableLockMode,

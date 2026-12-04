@@ -1,6 +1,7 @@
 //! What other sessions see of the table locks, and the locks a session
 //! holds past its statements and transactions (MySQL's `LOCK TABLES`).
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::TableLockMode;
@@ -68,16 +69,20 @@ impl LockTable {
     }
 
     /// 9.2.0 — session `owner`'s granted `mode` on `rel` is held until
-    /// [`Self::release_holds_of`]; false when it holds no such lock.
-    pub fn hold_relation(&mut self, rel: RelId, mode: TableLockMode, owner: u32) -> bool {
-        let Some(e) = self.relations.get_mut(&rel) else {
-            return false;
-        };
-        let Some(h) = (e.granted.iter_mut()).find(|h| h.owner == owner && h.mode == mode) else {
-            return false;
-        };
-        h.held = true;
-        true
+    /// [`Self::release_holds_of`].
+    pub fn hold_relation(&mut self, rel: RelId, mode: TableLockMode, owner: u32) {
+        let held = (self.relations.get_mut(&rel).into_iter())
+            .flat_map(|e| e.granted.iter_mut())
+            .find(|h| h.owner == owner && h.mode == mode);
+        if let Some(h) = held {
+            h.held = true;
+        }
+    }
+
+    /// 9.2.0 — session `owner` holds `view` (by its catalog name) until
+    /// [`Self::release_holds_of`], for writing or not.
+    pub fn hold_view(&mut self, owner: u32, view: String, write: bool) {
+        self.held_views.push((owner, view, write));
     }
 
     /// 9.2.0 — the locks session `owner` holds past its statements.
@@ -92,11 +97,87 @@ impl LockTable {
         out
     }
 
+    /// 9.2.0 — the views session `owner` holds, each with whether for writing.
+    #[must_use]
+    pub fn held_views_of(&self, owner: u32) -> Vec<(String, bool)> {
+        (self.held_views.iter())
+            .filter(|(o, _, _)| *o == owner)
+            .map(|(_, v, w)| (v.clone(), *w))
+            .collect()
+    }
+
+    /// 9.2.0 — does session `owner` hold anything past its statements?
+    #[must_use]
+    pub fn holds_any(&self, owner: u32) -> bool {
+        self.held_views.iter().any(|(o, _, _)| *o == owner)
+            || (self.relations.values())
+                .any(|e| e.granted.iter().any(|h| h.held && h.owner == owner))
+    }
+
+    /// 9.2.0 — the locks session `owner` holds past its statements are known to the wait-for
+    /// graph by `version`, the identity it now waits under: a cycle through one of them and the
+    /// session's wait closes, where under the version of the statement that took it, which never
+    /// waits again, it never would.
+    pub fn rekey_holds(&mut self, owner: u32, version: u64) {
+        for e in self.relations.values_mut() {
+            for h in e.granted.iter_mut().filter(|h| h.held && h.owner == owner) {
+                h.version = version;
+            }
+        }
+    }
+
     /// 9.2.0 — session `owner` gives up the locks it holds past its statements.
     pub fn release_holds_of(&mut self, owner: u32) {
+        self.held_views.retain(|(o, _, _)| *o != owner);
         self.relations.retain(|_, e| {
             e.granted.retain(|h| !(h.held && h.owner == owner));
             !(e.granted.is_empty() && e.queue.is_empty())
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{LockOutcome, WaitPolicy};
+    use super::*;
+
+    const W: WaitPolicy = WaitPolicy::Wait;
+
+    /// Session 1 holds `READ` on table 1 (taken under version 10) and waits for session 2's table
+    /// 2; session 2 waits for table 1: a deadlock, though session 1's wait is under version 11.
+    #[test]
+    fn a_cycle_through_a_held_lock_is_a_deadlock() {
+        let (t1, t2) = (RelId(1), RelId(2));
+        let mut l = LockTable::new();
+        let granted = |o| matches!(o, LockOutcome::Granted);
+        assert!(granted(l.acquire_relation(
+            t1,
+            TableLockMode::Share,
+            1,
+            10,
+            W
+        )));
+        l.hold_relation(t1, TableLockMode::Share, 1);
+        l.release_all(10);
+        assert!(granted(l.acquire_relation(
+            t2,
+            TableLockMode::RowExclusive,
+            2,
+            20,
+            W
+        )));
+        let row_ex = TableLockMode::RowExclusive;
+        assert!(matches!(
+            l.acquire_relation(t1, row_ex, 2, 20, W),
+            LockOutcome::WouldBlock { .. }
+        ));
+        let excl = TableLockMode::AccessExclusive;
+        assert!(matches!(
+            l.acquire_relation(t2, excl, 1, 11, W),
+            LockOutcome::WouldBlock { .. }
+        ));
+        // session 2 tries again
+        let again = l.acquire_relation(t1, row_ex, 2, 20, W);
+        assert!(matches!(again, LockOutcome::Deadlock { .. }), "{again:?}");
     }
 }

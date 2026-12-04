@@ -198,6 +198,8 @@ pub struct LockTable {
     entries: BTreeMap<(RelId, RowId), LockEntry>,
     /// 9.2.0 — table-level locks.
     relations: BTreeMap<RelId, RelEntry>,
+    /// 9.2.0 — the views a session holds by `LOCK TABLES` (session, view, for writing).
+    held_views: Vec<(u32, alloc::string::String, bool)>,
     /// `waiter → versions it is blocked on`. Rebuilt as waits are
     /// added / released; the deadlock detector walks it.
     wait_for: BTreeMap<u64, BTreeSet<u64>>,
@@ -325,6 +327,7 @@ impl LockTable {
                         held: false,
                     }),
                 }
+                self.rekey_holds(owner, version);
                 self.wait_on_versions(version, &blockers)
             }
         }

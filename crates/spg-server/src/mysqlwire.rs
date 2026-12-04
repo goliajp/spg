@@ -44,6 +44,7 @@ use std::thread;
 use spg_engine::QueryResult;
 
 mod errno;
+mod lock_wait;
 use spg_storage::{ColumnSchema, DataType, Value};
 
 use crate::ServerState;
@@ -150,13 +151,6 @@ fn open_implicit_transaction(
             .tx_unlogged
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-}
-
-/// 9.2.0 — has a statement waiting since `from` waited long enough to give up (1205): the
-/// session's `innodb_lock_wait_timeout` for a row, `lock_wait_timeout` for a table (MySQL 9.7.4).
-fn mysql_wait_expired(state: &Arc<ServerState>, from: std::time::Instant) -> bool {
-    let secs = crate::handles::local(state).map_or(50, |e| e.mysql_lock_wait_timeout_secs());
-    from.elapsed() >= std::time::Duration::from_secs(secs)
 }
 
 /// 9.2.0 — MySQL rolls the whole transaction back when a statement in it
@@ -1616,8 +1610,8 @@ fn handle_com_query(
     // Run the SQL through the engine. Mirrors pgwire's 'Q' (simple query) path: dispatched into
     // this connection's own transaction slot so `BEGIN` / `COMMIT` / `ROLLBACK` bracket the
     // connection's statements and never collide with another connection (V22).
-    // 7.38.1 S2.2 — the row-lock wait loop, mysql-wire edition.
-    let mut waits = 0u32;
+    // 7.38.1 S2.2 — the lock wait loop, mysql-wire edition.
+    let mut wait = lock_wait::LockWait::begin(conn_state);
     // v8.0 — how long `pg_sleep` asked the host to sleep, taken under the engine guard and served
     // after it drops. The pgwire path has done this since the sleep became real; this one had not,
     // so the same statement slept over one wire and returned at once over the other.
@@ -1629,7 +1623,6 @@ fn handle_com_query(
     let in_tx = (!*autocommit && !is_tx_control(sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(sql, in_tx);
-    let waits_from = std::time::Instant::now();
     let (outcome, insert_id, logged) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
@@ -1678,22 +1671,10 @@ fn handle_com_query(
             (r, insert_id, logged)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
-            if mysql_wait_expired(state, waits_from) {
-                break (
-                    Err(crate::failed_wait(
-                        state,
-                        conn_tx_id,
-                        spg_engine::EngineError::Unsupported(
-                            "canceling statement due to lock timeout".into(),
-                        ),
-                    )),
-                    attempt.1,
-                    attempt.2,
-                );
+            match wait.again(state, conn_tx_id) {
+                Ok(()) => continue,
+                Err(e) => break (Err(e), attempt.1, attempt.2),
             }
-            crate::lock_wait_backoff(waits);
-            waits += 1;
-            continue;
         }
         break attempt;
     };
@@ -1984,13 +1965,12 @@ fn handle_com_stmt_execute(
     };
 
     // Bind + execute via engine.
-    // 7.38.1 S2.2 — row-lock wait loop (see handle_com_query).
-    let mut waits = 0u32;
+    // 7.38.1 S2.2 — lock wait loop (see handle_com_query).
+    let mut wait = lock_wait::LockWait::begin(conn_state);
     // 9.2.0 — read section first; see handle_com_query.
     let in_tx = (!*autocommit && !is_tx_control(&entry.sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(&entry.sql, in_tx);
-    let waits_from = std::time::Instant::now();
     let (outcome, insert_id, logged) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
@@ -2078,22 +2058,10 @@ fn handle_com_stmt_execute(
             (r, insert_id, logged)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
-            if mysql_wait_expired(state, waits_from) {
-                break (
-                    Err(crate::failed_wait(
-                        state,
-                        conn_tx_id,
-                        spg_engine::EngineError::Unsupported(
-                            "canceling statement due to lock timeout".into(),
-                        ),
-                    )),
-                    attempt.1,
-                    attempt.2,
-                );
+            match wait.again(state, conn_tx_id) {
+                Ok(()) => continue,
+                Err(e) => break (Err(e), attempt.1, attempt.2),
             }
-            crate::lock_wait_backoff(waits);
-            waits += 1;
-            continue;
         }
         break attempt;
     };

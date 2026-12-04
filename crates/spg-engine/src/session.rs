@@ -66,6 +66,8 @@ pub(crate) const BOOTSTRAP_ROLE: &str = "postgres";
 pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
     key.contains('.')
         || key.starts_with("__spg")
+        // every MySQL timeout SPG answers for
+        || (key.ends_with("_timeout") && crate::mysql_vars::constant(key).is_some())
         || matches!(
             key,
             "sql_mode"
@@ -83,13 +85,7 @@ pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
                 | "sql_safe_updates"
                 | "sql_select_limit"
                 | "innodb_strict_mode"
-                | "innodb_lock_wait_timeout"
-                | "lock_wait_timeout"
                 | "information_schema_stats_expiry"
-                | "net_write_timeout"
-                | "net_read_timeout"
-                | "wait_timeout"
-                | "interactive_timeout"
                 | "max_allowed_packet"
                 | "group_concat_max_len"
                 | "old_alter_table"

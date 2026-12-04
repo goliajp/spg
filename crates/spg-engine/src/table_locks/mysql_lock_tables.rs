@@ -6,11 +6,14 @@
 //! next `LOCK TABLES`, `START TRANSACTION` or the end of the session. Other
 //! sessions wait for them up to `lock_wait_timeout` (1205), not
 //! `innodb_lock_wait_timeout`. While it holds them the session may use only
-//! the tables it locked (1100) and may not write one it locked READ (1099).
+//! the tables it locked (1100) and may not change one it locked READ (1099),
+//! by DML or by DDL.
 //!
 //! They are table locks of the session in the same lock table as the
 //! others, `WRITE` as `AccessExclusive` and `READ` as `Share`, marked held
-//! so that the end of a statement or transaction does not release them.
+//! so that the end of a statement or transaction does not release them. A
+//! view is locked as itself, which a statement naming it needs, and as the
+//! tables it draws from, which the session may then also use directly.
 
 extern crate alloc;
 
@@ -19,10 +22,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-use spg_sql::ast::{SelectStatement, Statement, TableLockMode};
+use spg_sql::ast::{LockStrength, SelectStatement, Statement, TableLockMode};
 use spg_storage::row_header::RelId;
 
 use crate::locks::{LockOutcome, WaitPolicy};
+use crate::table_locks::Target;
 use crate::{EngineError, QueryResult};
 
 const fn mode_of(write: bool) -> TableLockMode {
@@ -39,6 +43,7 @@ fn shown(name: &str) -> &str {
 }
 
 impl crate::Engine {
+    /// `LOCK TABLES`, or `UNLOCK TABLES` for an empty list.
     pub(crate) fn exec_mysql_lock_tables(
         &mut self,
         tables: &[(String, bool)],
@@ -46,15 +51,10 @@ impl crate::Engine {
         let owner = self.session_id();
         self.release_mysql_holds_of(owner);
         let mut wanted: Vec<(RelId, TableLockMode)> = Vec::new();
+        let mut views: Vec<(String, bool)> = Vec::new();
         for (name, write) in tables {
-            let Some(t) = self.active_catalog().get(name) else {
-                return Err(EngineError::Storage(
-                    spg_storage::StorageError::TableNotFound { name: name.clone() },
-                ));
-            };
-            let rel = t.rel_id();
             self.require_lock_privilege(name, mode_of(*write))?;
-            wanted.push((rel, mode_of(*write)));
+            self.tables_to_lock(name, *write, &mut wanted, &mut views, 0)?;
         }
         // one lock per table, the stronger; in one order, so two sessions
         // locking the same tables cannot deadlock on the order alone
@@ -82,6 +82,9 @@ impl crate::Engine {
             for &(rel, mode) in &wanted {
                 locks.hold_relation(rel, mode, owner);
             }
+            for (view, write) in views {
+                locks.hold_view(owner, view, write);
+            }
             self.rel_lock_waiting.store(false, Ordering::Relaxed);
         }
         self.shared
@@ -93,12 +96,35 @@ impl crate::Engine {
         })
     }
 
-    pub(crate) fn exec_mysql_unlock_tables(&self) -> QueryResult {
-        self.release_mysql_holds_of(self.session_id());
-        QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: false,
+    /// The tables locking `name` locks: itself, or for a view the tables it
+    /// draws from, through the views it draws from.
+    fn tables_to_lock(
+        &self,
+        name: &str,
+        write: bool,
+        wanted: &mut Vec<(RelId, TableLockMode)>,
+        views: &mut Vec<(String, bool)>,
+        depth: usize,
+    ) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        if let Some(t) = cat.get(name) {
+            wanted.push((t.rel_id(), mode_of(write)));
+            return Ok(());
         }
+        let Some(view) = cat.view(name).filter(|_| depth < 32) else {
+            return Err(EngineError::Storage(
+                spg_storage::StorageError::TableNotFound {
+                    name: String::from(name),
+                },
+            ));
+        };
+        views.push((view.name.clone(), write));
+        if let Ok(Statement::Select(sel)) = spg_sql::parser::parse_statement(&view.body) {
+            for t in crate::transaction::read_tables_of_select(&sel) {
+                self.tables_to_lock(&t, write, wanted, views, depth + 1)?;
+            }
+        }
+        Ok(())
     }
 
     /// Session `owner`'s `LOCK TABLES` locks end.
@@ -116,30 +142,21 @@ impl crate::Engine {
         self.release_mysql_holds_of(self.session_id());
     }
 
-    /// The calling session's `LOCK TABLES` locks; none outside MySQL.
-    fn mysql_holds(&self) -> Vec<(RelId, TableLockMode)> {
-        if !self.sess().speaks_mysql || self.shared.rel_strong.load(Ordering::Acquire) == 0 {
-            return Vec::new();
-        }
-        self.shared.locks.lock().holds_of(self.session_id())
-    }
-
-    /// Does the session hold tables by `LOCK TABLES`?
+    /// Does the session hold tables by `LOCK TABLES`? Never outside MySQL.
     pub(crate) fn mysql_holds_tables(&self) -> bool {
-        !self.mysql_holds().is_empty()
+        self.sess().speaks_mysql
+            && self.shared.rel_strong.load(Ordering::Acquire) != 0
+            && self.shared.locks.lock().holds_any(self.session_id())
     }
 
     /// A statement of a session holding `LOCK TABLES` locks uses only the
-    /// tables it locked, and writes only those it locked `WRITE`.
+    /// tables it locked, and changes only those it locked `WRITE`.
     pub(crate) fn check_mysql_locked_statement(&self, stmt: &Statement) -> Result<(), EngineError> {
-        let holds = self.mysql_holds();
-        if holds.is_empty() {
+        if !self.mysql_holds_tables() {
             return Ok(());
         }
-        let writes = match stmt {
-            Statement::CreateTable(c) if !c.temporary => {
-                return Err(not_locked(&c.name));
-            }
+        match stmt {
+            Statement::CreateTable(c) if !c.temporary => return Err(not_locked(&c.name)),
             Statement::DropTable {
                 names,
                 temporary: false,
@@ -150,55 +167,71 @@ impl crate::Engine {
                 if let Some(n) = names.iter().find(|n| cat.get(n).is_none()) {
                     return Err(not_locked(n));
                 }
-                names.clone()
             }
-            _ => match crate::classify_stmt_for_tx(stmt) {
-                crate::TxStmtClass::Dml(written) => written,
-                _ => Vec::new(),
-            },
-        };
+            _ => {}
+        }
         let reads = crate::transaction::read_tables_of(stmt);
-        self.check_against(&holds, &reads, &writes)
+        self.check_against(crate::table_locks::statement_table_locks(stmt, &reads))
     }
 
     pub(crate) fn check_mysql_locked_select(&self, s: &SelectStatement) -> Result<(), EngineError> {
-        let holds = self.mysql_holds();
-        if holds.is_empty() {
+        if !self.mysql_holds_tables() {
             return Ok(());
         }
+        // FOR UPDATE changes rows as far as a READ lock is concerned (MySQL 9.7.4: 1099)
+        let mode = match s.locking.as_ref().map(|l| l.strength) {
+            Some(LockStrength::Update | LockStrength::NoKeyUpdate) => TableLockMode::RowExclusive,
+            _ => TableLockMode::AccessShare,
+        };
         let reads = crate::transaction::read_tables_of_select(s);
-        self.check_against(&holds, &reads, &[])
+        self.check_against(
+            reads
+                .into_iter()
+                .map(|t| (Target::Table(t), mode))
+                .collect(),
+        )
     }
 
-    fn check_against(
-        &self,
-        holds: &[(RelId, TableLockMode)],
-        reads: &[String],
-        writes: &[String],
-    ) -> Result<(), EngineError> {
+    /// Each target is held, and held `WRITE` unless it is only read.
+    fn check_against(&self, wanted: Vec<(Target, TableLockMode)>) -> Result<(), EngineError> {
+        let owner = self.session_id();
+        let (holds, views) = {
+            let locks = self.shared.locks.lock();
+            (locks.holds_of(owner), locks.held_views_of(owner))
+        };
         let cat = self.active_catalog();
         let temp = &self.sess().temp_tables;
-        for (name, write) in
-            (writes.iter().map(|n| (n, true))).chain(reads.iter().map(|n| (n, false)))
-        {
-            if temp.contains(name.as_str()) {
-                continue;
-            }
-            // a name that is no table here (a view of the system catalog)
-            // is the statement's to answer for
-            let Some(t) = cat.get(name) else {
-                continue;
+        for (target, mode) in wanted {
+            let write = mode != TableLockMode::AccessShare;
+            let named: Vec<(RelId, String)> = match target {
+                Target::Table(n) if temp.contains(n.as_str()) => continue,
+                Target::Table(n) => match cat.get(&n) {
+                    Some(t) => alloc::vec![(t.rel_id(), n)],
+                    None => {
+                        // a view is held as itself; any other name that is no table here (a
+                        // view of the system catalog, a CTE) is the statement's to answer for
+                        if let Some(v) = cat.view(&n) {
+                            match views.iter().find(|(h, _)| *h == v.name) {
+                                None => return Err(not_locked(&n)),
+                                Some((_, false)) if write => return Err(read_locked(&n)),
+                                Some(_) => {}
+                            }
+                        }
+                        continue;
+                    }
+                },
+                other => (self
+                    .resolve_table_targets(alloc::vec![(other, mode)])
+                    .into_iter())
+                .map(|(rel, key, _)| (rel, key))
+                .collect(),
             };
-            let rel = t.rel_id();
-            match holds.iter().find(|(r, _)| *r == rel) {
-                None => return Err(not_locked(name)),
-                Some((_, TableLockMode::Share)) if write => {
-                    return Err(EngineError::Unsupported(format!(
-                        "Table '{}' was locked with a READ lock and can't be updated",
-                        shown(name)
-                    )));
+            for (rel, name) in named {
+                match holds.iter().find(|(r, _)| *r == rel) {
+                    None => return Err(not_locked(&name)),
+                    Some((_, TableLockMode::Share)) if write => return Err(read_locked(&name)),
+                    Some(_) => {}
                 }
-                Some(_) => {}
             }
         }
         Ok(())
@@ -208,6 +241,13 @@ impl crate::Engine {
 fn not_locked(name: &str) -> EngineError {
     EngineError::Unsupported(format!(
         "Table '{}' was not locked with LOCK TABLES",
+        shown(name)
+    ))
+}
+
+fn read_locked(name: &str) -> EngineError {
+    EngineError::Unsupported(format!(
+        "Table '{}' was locked with a READ lock and can't be updated",
         shown(name)
     ))
 }

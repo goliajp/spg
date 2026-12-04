@@ -2124,13 +2124,9 @@ impl Engine {
                 if_exists,
                 actions,
             } => self.exec_alter_object_other(kind, (&name, args.as_deref()), if_exists, &actions),
-            Statement::LockTable {
-                names,
-                mode,
-                nowait,
-            } => self.exec_lock_table(&names, mode, nowait),
-            Statement::MysqlLockTables(tables) => self.exec_mysql_lock_tables(&tables),
-            Statement::MysqlUnlockTables => Ok(self.exec_mysql_unlock_tables()),
+            ref s @ (Statement::LockTable { .. } | Statement::MysqlLockTables(_)) => {
+                self.exec_lock_statement(s)
+            }
             ref s @ (Statement::CreateCollation { .. }
             | Statement::RefreshCollationVersion(_)
             | Statement::DropObjects {

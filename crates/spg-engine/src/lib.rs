@@ -250,7 +250,6 @@ mod mysql_info_databases;
 mod mysql_int_type;
 mod mysql_invisible;
 mod mysql_labels;
-mod mysql_lock_tables;
 mod mysql_names;
 mod mysql_not_null;
 mod mysql_number_reads;
@@ -2825,10 +2824,9 @@ impl Engine {
             !ids.is_empty()
         });
         self.shared.forget_session(id);
-        // 9.2.0 — and what its statements noted while they waited, and its LOCK TABLES.
+        // 9.2.0 — and what its statements noted while they waited.
         self.clear_epq_of_session(id);
         self.clear_wait_note_of(id);
-        self.release_mysql_holds_of(id);
         // v7.39 (round 436) — a TEMPORARY table dies with its session, in both PG and MySQL, and so
         // (round 469) do TEMPORARY sequences and views, which PG also drops at backend exit. Done
         // before the session's state goes, since that is what knows what it owns.

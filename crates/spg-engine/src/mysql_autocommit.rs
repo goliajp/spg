@@ -75,7 +75,8 @@ impl Engine {
             && self.current_tx.is_some_and(|t| self.is_tx_open(t))
             && (stmt.mysql_implicit_commit()
                 || (!self.mysql_autocommit() && turns_it_on(stmt))
-                || (matches!(stmt, Statement::MysqlUnlockTables) && self.mysql_holds_tables()))
+                // LOCK TABLES commits; UNLOCK TABLES only when it holds tables
+                || matches!(stmt, Statement::MysqlLockTables(t) if !t.is_empty() || self.mysql_holds_tables()))
     }
 
     pub(crate) fn commit_first(&mut self) -> Result<(), EngineError> {

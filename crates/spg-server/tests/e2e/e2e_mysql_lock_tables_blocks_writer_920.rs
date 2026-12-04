@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-fn unique_dir(tag: &str) -> PathBuf {
+pub(crate) fn unique_dir(tag: &str) -> PathBuf {
     let nanos = crate::common::unique_nanos();
     let p = common::tmp_base().join(format!("spg-mysql-lock-tables-{tag}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
@@ -40,7 +40,7 @@ fn write_packet(s: &mut TcpStream, seqno: u8, payload: &[u8]) {
 
 /// A connection whose reads give up after 20 s, so a statement that never
 /// returns fails the test instead of hanging it.
-fn connect(addr: &str) -> TcpStream {
+pub(crate) fn connect(addr: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let _greeting = read_packet(&mut s);
@@ -56,7 +56,7 @@ fn connect(addr: &str) -> TcpStream {
 }
 
 /// Run `sql`: `Ok(rows of the first column)` or `Err(errno)`.
-fn run(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, u16> {
+pub(crate) fn run(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, u16> {
     let mut p = vec![0x03];
     p.extend_from_slice(sql.as_bytes());
     write_packet(s, 0, &p);
@@ -81,15 +81,15 @@ fn run(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, u16> {
     }
 }
 
-fn ok(s: &mut TcpStream, sql: &str) -> Vec<String> {
+pub(crate) fn ok(s: &mut TcpStream, sql: &str) -> Vec<String> {
     run(s, sql).unwrap_or_else(|e| panic!("{sql}: errno {e}"))
 }
 
-type Answer = (Result<Vec<String>, u16>, Duration);
+pub(crate) type Answer = (Result<Vec<String>, u16>, Duration);
 
 /// Run `sql` on `s` in a thread; its answer and how long it took arrive on
 /// the channel.
-fn in_background(mut s: TcpStream, sql: &'static str) -> mpsc::Receiver<Answer> {
+pub(crate) fn in_background(mut s: TcpStream, sql: &'static str) -> mpsc::Receiver<Answer> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let t0 = Instant::now();
@@ -99,18 +99,18 @@ fn in_background(mut s: TcpStream, sql: &'static str) -> mpsc::Receiver<Answer> 
     rx
 }
 
-fn still_waiting(rx: &mpsc::Receiver<Answer>, what: &str) {
+pub(crate) fn still_waiting(rx: &mpsc::Receiver<Answer>, what: &str) {
     if let Ok(answer) = rx.recv_timeout(Duration::from_millis(1200)) {
         panic!("{what} should wait for the lock, but returned {answer:?}");
     }
 }
 
-fn answer(rx: &mpsc::Receiver<Answer>) -> Answer {
+pub(crate) fn answer(rx: &mpsc::Receiver<Answer>) -> Answer {
     rx.recv_timeout(Duration::from_secs(15))
         .expect("the waiting statement returns once the lock is gone")
 }
 
-fn spawn(dir: &std::path::Path) -> (common::ChildGuard, String) {
+pub(crate) fn spawn(dir: &std::path::Path) -> (common::ChildGuard, String) {
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
         .arg("-")
