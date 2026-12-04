@@ -1460,13 +1460,10 @@ impl Engine {
     ///     its own version and can still see rows deleted *after* it;
     ///   * `min(cached RR/SER reader snapshot versions)` — a held
     ///     REPEATABLE READ / SERIALIZABLE snapshot froze its view at
-    ///     capture and can still see rows deleted after that point.
+    ///     capture and can still see rows deleted after that point;
+    ///   * the floor each statement waiting to run again started waiting at.
     ///
-    /// Taking the minimum is deliberately conservative: any live reader
-    /// drags the floor down, leaving a row that *might* still be visible
-    /// in place. Under SPG's single-global-`current_tx` serialized model
-    /// there is at most one in-flight writer, so in the common quiescent
-    /// case this collapses to `current_version()`.
+    /// Any live reader drags the floor down: conservative on purpose.
     #[must_use]
     pub fn vacuum_oldest_active(&self) -> u64 {
         let mut floor = spg_storage::row_header::current_version();
@@ -1492,7 +1489,7 @@ impl Engine {
                 floor = floor.min(v);
             }
         }
-        floor
+        floor.min(self.epq_floor().unwrap_or(floor))
     }
 }
 

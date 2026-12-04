@@ -98,9 +98,13 @@ pub(crate) fn interleave(
         }
         r
     });
-    let is_waiting = format!("SELECT wait_event_type FROM pg_stat_activity WHERE pid = {b_pid}");
+    // a lock B waits for, not `wait_event_type = 'Lock'`: that one is
+    // also shown while B only waits to enter the engine, before its first
+    // run, and A's COMMIT landing then gave B a snapshot that saw it
+    let is_waiting =
+        format!("SELECT count(*) > 0 FROM pg_locks WHERE pid = {b_pid} AND NOT granted");
     let waited = common::wait_until(Duration::from_secs(30), || {
-        q(&mut s, &is_waiting).is_ok_and(|r| r == ["Lock"])
+        q(&mut s, &is_waiting).is_ok_and(|r| r == ["t"])
     });
     ok(&mut a, "COMMIT");
     let r = waiter.join().unwrap();

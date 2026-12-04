@@ -31,7 +31,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use spg_storage::Table;
-use spg_storage::row_header::RowId;
+use spg_storage::row_header::{NewerVersion, RowId};
 
 use crate::EngineError;
 
@@ -58,10 +58,16 @@ impl EpqRows {
         if self.table != table.schema().name {
             return;
         }
+        let links: hashbrown::HashMap<RowId, NewerVersion> = table.update_links().collect();
         let mut kept = self.rows.clone();
         for &rid in &self.rows {
             let mut at = rid;
-            while let Some(next) = table.newer_version(at) {
+            while let Some(&next) = links.get(&at) {
+                let NewerVersion::At(next) = next else {
+                    // too far on to follow: the plain re-run, as before rows
+                    // were followed at all
+                    return;
+                };
                 if !kept.insert(next) {
                     break;
                 }
@@ -105,10 +111,35 @@ impl crate::Engine {
         let name = t.schema().name.clone();
         let owner = self.epq_owner();
         self.epq.insert(owner, EpqRows { table: name, rows });
+        // the version an UPDATE replaced a matched row with is reclaimable
+        // once that transaction commits, before this statement runs again;
+        // measured with a VACUUM in between, the row was not updated at all
+        let floor = self.vacuum_oldest_active();
+        self.edit_epq_floors(|f| {
+            f.insert(owner, floor);
+        });
     }
 
-    /// A run after a wait: keep only the candidates of `table` whose key
-    /// the first run matched. `pos` gives each candidate's position.
+    fn any_epq_floor(&self) -> bool {
+        (self.shared.epq_floors_len).load(core::sync::atomic::Ordering::Acquire) != 0
+    }
+
+    /// The lowest vacuum floor a statement waiting to run again needs kept.
+    pub(crate) fn epq_floor(&self) -> Option<u64> {
+        if !self.any_epq_floor() {
+            return None;
+        }
+        self.shared.epq_floors.lock().values().min().copied()
+    }
+
+    fn edit_epq_floors(&self, edit: impl FnOnce(&mut alloc::collections::BTreeMap<EpqOwner, u64>)) {
+        let mut floors = self.shared.epq_floors.lock();
+        edit(&mut floors);
+        (self.shared.epq_floors_len).store(floors.len(), core::sync::atomic::Ordering::Release);
+    }
+
+    /// A run after a wait: keep only the candidates of `table` the first
+    /// run matched, or their newer versions. `pos` gives each one's position.
     pub(crate) fn epq_retain<T>(
         &self,
         table: &Table,
@@ -157,6 +188,13 @@ impl crate::Engine {
             let owner = self.epq_owner();
             self.epq.remove(&owner);
         }
+        // also when a run after the wait failed with the rows taken out
+        if self.any_epq_floor() {
+            let owner = self.epq_owner();
+            self.edit_epq_floors(|f| {
+                f.remove(&owner);
+            });
+        }
     }
 
     /// The statement of the calling session gave up waiting; `tx` is the
@@ -164,10 +202,14 @@ impl crate::Engine {
     pub(crate) fn clear_epq_after_failed_wait(&mut self, tx: Option<crate::TxId>) {
         let session = self.session_id();
         self.epq.remove(&(session, tx));
+        self.edit_epq_floors(|f| {
+            f.remove(&(session, tx));
+        });
     }
 
     /// The session is gone, and with it whatever its statements noted.
     pub(crate) fn clear_epq_of_session(&mut self, session: u32) {
         self.epq.retain(|(s, _), _| *s != session);
+        self.edit_epq_floors(|f| f.retain(|(s, _), _| *s != session));
     }
 }

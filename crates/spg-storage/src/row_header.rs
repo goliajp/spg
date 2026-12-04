@@ -110,10 +110,10 @@ pub struct RowHeader {
     /// xmax == 0` fast path.
     pub flags: u8,
     /// How many RowIds after this version's own the version an UPDATE
-    /// replaced it with sits; 0 when no UPDATE did, or the distance does
-    /// not fit. A READ COMMITTED statement that waited follows it from the
-    /// rows its first run matched. Not stored on disk: nothing waits across
-    /// a restart.
+    /// replaced it with sits; 0 when no UPDATE did, [`NEXT_UNKNOWN`] when
+    /// one did but the distance does not fit. A READ COMMITTED statement
+    /// that waited follows it from the rows its first run matched. Not
+    /// stored on disk: nothing waits across a restart.
     pub next: u32,
 }
 
@@ -172,6 +172,19 @@ impl RowHeader {
     }
 }
 
+/// [`RowHeader::next`] of a version an UPDATE replaced with one more than
+/// `u32::MAX - 1` RowIds later: RowIds are never reused and persist, so an
+/// old row of a table that has since taken billions of inserts gets here.
+pub const NEXT_UNKNOWN: u32 = u32::MAX;
+
+/// Where an UPDATE took a row version (see [`crate::Table::update_links`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewerVersion {
+    At(RowId),
+    /// Replaced, by a version too far on to say which.
+    Unknown,
+}
+
 impl crate::Table {
     /// The row at `old` was replaced by an UPDATE whose new version is the
     /// row appended last: link the two (see [`RowHeader::next`]). Returns
@@ -184,11 +197,26 @@ impl crate::Table {
     }
 
     /// [`Self::link_update`] for the `(old, new)` RowId pairs of version
-    /// `v`'s UPDATEs, where a replay re-stamped them; an old row another
-    /// version deleted first keeps that version's link.
+    /// `v`'s UPDATEs, after a replay stamped them here; an old row another
+    /// version deleted first keeps that version's link. The old rows are
+    /// found at the slots the replay recorded tombstoning them in: `rowids`
+    /// does not ascend once a replay has put earlier ids after later ones,
+    /// and a search by id then walks the whole relation for each pair.
     pub fn link_versions(&mut self, pairs: &[(RowId, RowId)], v: u64) {
+        if pairs.is_empty() {
+            return;
+        }
+        let Some(track) = self.tx_write_tracks.iter().find(|t| t.version == v) else {
+            return;
+        };
+        let slots: alloc::collections::BTreeMap<RowId, usize> = track
+            .tombstoned
+            .iter()
+            .map(|&(pos, rid)| (rid, pos))
+            .collect();
         for &(old, new) in pairs {
-            if let Some(pos) = self.rowid_position(old)
+            if let Some(&pos) = slots.get(&old)
+                && self.rowids.get(pos) == Some(&old)
                 && self.headers.get(pos).is_some_and(|h| h.xmax == v)
             {
                 self.link_at(pos, new);
@@ -202,16 +230,20 @@ impl crate::Table {
         };
         let next = new.0.checked_sub(old.0).and_then(|d| u32::try_from(d).ok());
         if let Some(h) = self.headers.get_mut(pos) {
-            h.next = next.unwrap_or(0);
+            h.next = next.filter(|&d| d != NEXT_UNKNOWN).unwrap_or(NEXT_UNKNOWN);
         }
     }
 
-    /// The RowId of the version an UPDATE replaced the row `rid` with, if
-    /// one did and the row is still here.
-    #[must_use]
-    pub fn newer_version(&self, rid: RowId) -> Option<RowId> {
-        let h = self.headers.get(self.rowid_position(rid)?)?;
-        (h.next != 0).then(|| RowId(rid.0 + u64::from(h.next)))
+    /// Every row version here that an UPDATE replaced, with where it went.
+    pub fn update_links(&self) -> impl Iterator<Item = (RowId, NewerVersion)> + '_ {
+        self.headers
+            .iter()
+            .zip(self.rowids.iter())
+            .filter(|(h, _)| h.next != 0)
+            .map(|(h, &rid)| match h.next {
+                NEXT_UNKNOWN => (rid, NewerVersion::Unknown),
+                d => (rid, NewerVersion::At(RowId(rid.0 + u64::from(d)))),
+            })
     }
 }
 
@@ -427,5 +459,85 @@ mod tests {
         // XMAX_ALIVE is the "not deleted" sentinel, not a version.
         observe_persisted_version(XMAX_ALIVE);
         assert!(current_version() < after + 1_000_000);
+    }
+
+    fn table() -> crate::Table {
+        crate::Table::new(crate::TableSchema::new(
+            alloc::string::String::from("t"),
+            alloc::vec![crate::ColumnSchema::new(
+                alloc::string::String::from("x"),
+                crate::DataType::Int,
+                false
+            )],
+        ))
+    }
+
+    fn row(x: i32) -> crate::Row<'static> {
+        crate::Row::new(alloc::vec![crate::Value::Int(x)])
+    }
+
+    /// UPDATE row 0 of `t` under version 9: tombstone it, append the new
+    /// version, link the two.
+    fn update_first(t: &mut crate::Table) -> (RowId, RowId) {
+        t.mark_row_updated(0, 9, false).unwrap();
+        t.insert_with_xmin(row(2), 9).unwrap();
+        t.link_update(0).unwrap()
+    }
+
+    #[test]
+    fn an_update_links_the_old_version_to_the_new() {
+        let mut t = table();
+        t.insert(row(1)).unwrap();
+        let (old, new) = update_first(&mut t);
+        let links: alloc::vec::Vec<_> = t.update_links().collect();
+        assert_eq!(links, alloc::vec![(old, NewerVersion::At(new))]);
+    }
+
+    #[test]
+    fn a_new_version_too_far_on_is_linked_as_unknown() {
+        for (gap, unknown) in [
+            (u64::from(u32::MAX) - 2, false),
+            (u64::from(u32::MAX) - 1, true),
+            (u64::from(u32::MAX), true),
+            (1 << 40, true),
+        ] {
+            let mut t = table();
+            t.insert(row(1)).unwrap();
+            t.next_rowid
+                .fetch_add(gap, core::sync::atomic::Ordering::Relaxed);
+            let (old, new) = update_first(&mut t);
+            assert_eq!(new.0 - old.0, gap + 1);
+            let links: alloc::vec::Vec<_> = t.update_links().collect();
+            let at = if unknown {
+                NewerVersion::Unknown
+            } else {
+                NewerVersion::At(new)
+            };
+            assert_eq!(links, alloc::vec![(old, at)], "gap {gap}");
+        }
+    }
+
+    #[test]
+    fn a_replay_links_at_the_slots_it_tombstoned() {
+        let mut base = table();
+        base.insert(row(1)).unwrap();
+        let mut shadow = base.clone();
+        let (old, new) = update_first(&mut shadow);
+        // another transaction's row lands first, so the replayed id sits
+        // after a later one
+        base.insert(row(3)).unwrap();
+        let ws = crate::TxWriteSet {
+            inserted: alloc::vec![(new, row(2))],
+            tombstoned: alloc::vec![(old, 0)],
+        };
+        assert_eq!(
+            base.replay_tx_writeset(&ws, 9),
+            alloc::vec::Vec::<RowId>::new()
+        );
+        let ids: alloc::vec::Vec<RowId> = base.rowids().iter().copied().collect();
+        assert!(ids.windows(2).any(|w| w[0] > w[1]), "{ids:?}");
+        base.link_versions(&[(old, new)], 9);
+        let links: alloc::vec::Vec<_> = base.update_links().collect();
+        assert_eq!(links, alloc::vec![(old, NewerVersion::At(new))]);
     }
 }

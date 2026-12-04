@@ -1427,6 +1427,7 @@ mod e2e_env_cfg_fixed_clock;
 mod e2e_env_cfg_plan_deterministic;
 mod e2e_env_cfg_random_seed;
 mod e2e_env_cfg_stats_frozen;
+mod e2e_epq_chain_920;
 mod e2e_exists_decorrelation;
 #[allow(
     clippy::cast_lossless,

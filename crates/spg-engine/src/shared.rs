@@ -134,6 +134,12 @@ pub(crate) struct Shared {
     /// How many there are, read without the lock by every statement that
     /// asks whether it is one of them.
     pub(crate) waits_len: core::sync::atomic::AtomicUsize,
+    /// 9.2.0 — for each statement that waits to run again after matching
+    /// rows ([`crate::epq`]), the vacuum floor when it started waiting: the
+    /// versions it matched must outlive the wait for it to follow them.
+    pub(crate) epq_floors: Lock<BTreeMap<crate::epq::EpqOwner, u64>>,
+    /// How many there are, read without the lock at every statement's end.
+    pub(crate) epq_floors_len: core::sync::atomic::AtomicUsize,
     /// 9.2.0 — the order transactions committed in, and when each table
     /// was last written by one (see [`CommitLog`]). It lived in the
     /// committed database, so a COMMIT held that database alone to count.

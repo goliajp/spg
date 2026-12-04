@@ -14,13 +14,11 @@
 //! ([`crate::Engine::end_row_redo`]) and goes on logging statements.
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_storage::keyed_redo::{KeyedChange, TableChanges};
 use spg_storage::{Catalog, Row, Table, Value};
-
-use alloc::string::ToString;
 
 use crate::{EngineError, TxId};
 
@@ -36,8 +34,7 @@ fn quoted(ident: &str) -> String {
 pub enum StatementUndo {
     /// Every row it wrote carries this version: undo the version.
     Version(u64),
-    /// It wrote more than rows (a sequence, a trigger's effects …): the
-    /// database from before it.
+    /// It wrote more than rows (a sequence, a trigger's effects …): the database before it.
     Catalog(alloc::boxed::Box<Catalog>),
 }
 
@@ -685,6 +682,9 @@ impl crate::Engine {
                     table
                         .insert_with_xmin_keyed(Row::new(row.clone()), v, keys.as_deref())
                         .map_err(EngineError::Storage)?;
+                    if let Some(pos) = pos {
+                        table.link_update(pos); // a statement waiting on the row follows it
+                    }
                 }
             }
         }
