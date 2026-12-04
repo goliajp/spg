@@ -180,3 +180,60 @@ fn new_objects_start_with_the_default_privileges() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn dropping_a_schema_drops_the_default_privileges_set_in_it() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE ROLE dx1",
+        "CREATE SCHEMA adp",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA adp GRANT USAGE ON SEQUENCES TO PUBLIC",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA adp GRANT SELECT ON TABLES TO PUBLIC",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA adp GRANT EXECUTE ON FUNCTIONS TO dx1",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA adp GRANT USAGE ON TYPES TO dx1",
+        "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO dx1",
+        "CREATE SEQUENCE adp.s1",
+        "DROP SCHEMA adp CASCADE",
+    ] {
+        ok(&mut s, sql);
+    }
+    let left = "SELECT coalesce(defaclnamespace::regnamespace::text, '-') || '|' || defaclobjtype::text \
+                FROM pg_default_acl ORDER BY 1";
+    assert_eq!(
+        one(&mut s, left),
+        "-|r",
+        "only the one for every schema stays"
+    );
+    // a schema made again under the name starts with no defaults of its own
+    for sql in [
+        "CREATE SCHEMA adp",
+        "CREATE SEQUENCE adp.s2",
+        "CREATE TABLE adp.t (a int)",
+        "CREATE FUNCTION adp.f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "CREATE TYPE adp.e AS ENUM ('a')",
+    ] {
+        ok(&mut s, sql);
+    }
+    let me = one(&mut s, "SELECT current_user");
+    let mut child = across_restarts(&dir, child, |s| {
+        assert_eq!(one(s, left), "-|r");
+        let acls = crate::e2e_table_locks_920::q(
+            s,
+            "SELECT relname || '|' || coalesce(relacl::text, 'NULL') FROM pg_class \
+             WHERE relnamespace = 'adp'::regnamespace \
+             UNION ALL SELECT proname || '|' || coalesce(proacl::text, 'NULL') FROM pg_proc \
+             WHERE pronamespace = 'adp'::regnamespace \
+             UNION ALL SELECT typname || '|' || coalesce(typacl::text, 'NULL') FROM pg_type \
+             WHERE typnamespace = 'adp'::regnamespace AND typname = 'e' ORDER BY 1",
+        )
+        .unwrap()
+        .join("\n");
+        assert_eq!(
+            acls,
+            format!("e|NULL\nf|NULL\ns2|NULL\nt|{{{me}=arwdDxtm/{me},dx1=r/{me}}}")
+        );
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

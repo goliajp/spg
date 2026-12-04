@@ -183,6 +183,7 @@ impl Catalog {
         let removed = self.schemas.make_mut().remove(&key);
         if removed {
             self.forget_schema(&key);
+            self.forget_default_acls(|schema| schema == key);
             self.forget_published_schema(name);
             self.forget_oid(OidClass::Schema, &key);
         }
