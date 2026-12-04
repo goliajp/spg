@@ -90,19 +90,21 @@ impl Engine {
                 if !names_a_relation(t) || (!t.qualified && ctes.iter().any(|c| *c == t.name)) {
                     continue;
                 }
-                if let Some((body, columns)) = self.view_body(&t.name)? {
+                if let Some((body, columns)) = self.view_body(&t.name, t.qualified)? {
                     t.lateral_subquery = Some(Box::new(body));
                     t.unnest_column_aliases = columns;
                     read_as(t, &shown);
                 } else if self.active_catalog().get(&t.name).is_some() {
                     refuse_nullable(&nullable, &shown, lock)?;
+                    let cat = self.active_catalog();
+                    let key = crate::bind_names::written_key(cat, t.name.clone(), t.qualified);
                     let n = exposed.fresh;
                     exposed.fresh += 1;
                     let inner = alloc::format!(
                         "SELECT *, ctid AS {ROW_ID}{n}, ctid, xmin, xmax, cmin, cmax, tableoid FROM {}",
                         spg_sql::namespace::written_sql(&t.name, t.qualified)
                     );
-                    exposed.keys.push(t.name.clone());
+                    exposed.keys.push(key);
                     t.lateral_subquery = Some(Box::new(parse_select(&inner)?));
                     read_as(t, &shown);
                     ids.push(column(&shown, n)?);
@@ -255,8 +257,12 @@ impl Engine {
 
     /// A view's body as the statement that reads it would run it, and its
     /// column-name list.
-    fn view_body(&self, name: &str) -> Result<Option<(SelectStatement, Vec<String>)>, EngineError> {
-        let Some(view) = self.active_catalog().view(name) else {
+    fn view_body(
+        &self,
+        name: &str,
+        qualified: bool,
+    ) -> Result<Option<(SelectStatement, Vec<String>)>, EngineError> {
+        let Some(view) = self.active_catalog().view_written(name, qualified) else {
             return Ok(None);
         };
         let columns = view.columns.clone();

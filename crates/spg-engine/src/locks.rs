@@ -488,25 +488,23 @@ impl crate::Engine {
         let Some(from) = &stmt.from else {
             return Ok(()); // `SELECT 1 FOR UPDATE` — no rows to lock.
         };
-        // One plain table is read here directly; anything else — a join, a
-        // derived table, a view, a function, a CTE — goes through the pass
-        // that asks the query which rows it returned.
-        let p = &from.primary;
+        // One plain table is read here directly; anything else — a join, a derived table, a view,
+        // a function, a CTE — goes through the pass that asks the query which rows it returned.
+        let (p, cat) = (&from.primary, self.active_catalog());
         let one_table = from.joins.is_empty()
             && p.names_a_relation()
             && (p.qualified || !stmt.ctes.iter().any(|c| c.name == p.name))
-            && self.active_catalog().view(&p.name).is_none();
+            && cat.view_written(&p.name, p.qualified).is_none();
         if !one_table {
             return self.lock_result_rows(stmt, lock);
         }
         let tname = from.primary.name.clone();
-        // Taken before the catalog borrow below: it may allocate this
-        // statement's writer version.
+        // taken before the catalog borrow below: it may allocate the statement's writer version
         let stmt_version = self
             .current_tx
             .and_then(|tx| self.tx_writer_versions.get(&tx).copied())
             .unwrap_or_else(|| self.writer_version_for_current_stmt());
-        let Some(table) = self.active_catalog().get(&tname) else {
+        let Some(table) = self.active_catalog().get_written(&tname, p.qualified) else {
             return Ok(()); // a missing relation is the SELECT's error to raise
         };
         let mode = match lock.strength {
@@ -680,7 +678,8 @@ impl crate::Engine {
                 }
             }
         }
-        self.lock_skip_rows.push((tname, skipped));
+        let key = crate::bind_names::written_key(self.active_catalog(), tname, p.qualified);
+        self.lock_skip_rows.push((key, skipped));
         Ok(())
     }
 

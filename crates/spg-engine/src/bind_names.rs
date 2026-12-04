@@ -119,6 +119,13 @@ pub(crate) fn shadowed_target(cat: &Catalog, table: &str, qualified: bool) -> Op
     Some(exact_name(cat, table)).filter(|exact| exact != table)
 }
 
+/// A relation read as written, as a name later lookups take to that same
+/// relation: a written `public.t` stays public's when the path finds
+/// another `t` first.
+pub(crate) fn written_key(cat: &Catalog, name: String, qualified: bool) -> String {
+    shadowed_target(cat, &name, qualified).unwrap_or(name)
+}
+
 /// The targets of `stmt` and of its WITH clause as [`shadowed_target`]
 /// spells them, still read by their own names.
 fn shadowed_dml(cat: &Catalog, stmt: &mut Statement) {
