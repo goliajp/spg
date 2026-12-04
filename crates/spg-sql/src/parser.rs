@@ -772,6 +772,7 @@ mod plpgsql_foreach;
 mod plpgsql_into;
 mod plpgsql_return_query;
 mod prefix_ops;
+mod primary_keys;
 mod publication;
 mod range_type;
 mod recursive_cte;
@@ -867,6 +868,8 @@ struct Parser {
     plpgsql_vars: Vec<(String, plpgsql_cursor::CursorVar)>,
     /// the session speaks MySQL; the two dialects disagree about, e.g., what `REAL` means
     mysql_dialect: bool,
+    /// where the last inline `PRIMARY KEY` of a column was written
+    inline_pk_at: usize,
     /// [`lexer::Dialect::older_release`]
     older_release: bool,
     /// Reading back a stored expression's text, which writes MySQL's integer
@@ -999,6 +1002,7 @@ impl Parser {
         Self {
             tokens,
             mysql_dialect,
+            inline_pk_at: 0,
             older_release: false,
             stored_text: false,
             in_order_by_key: false,
@@ -12390,6 +12394,7 @@ impl Parser {
         let mut table_constraints: Vec<crate::ast::TableConstraint> = Vec::new();
         let mut like_specs: Vec<crate::ast::LikeSpec> = Vec::new();
         let mut not_nulls: Vec<(Option<String>, String, bool)> = Vec::new();
+        let mut pk_seen = false;
         loop {
             // an empty column list: `CREATE TABLE c () INHERITS (p)`
             if columns.is_empty() && matches!(self.peek(), Token::RParen) {
@@ -12400,6 +12405,7 @@ impl Parser {
             if let Some(nn) = self.parse_not_null_constraint()? {
                 not_nulls.push(nn);
             } else if self.peek_table_level_pk_start() {
+                self.note_primary_key(self.pos, &mut pk_seen, &name)?;
                 table_constraints.push(self.parse_table_level_primary_key()?);
             } else if matches!(self.peek(), Token::Like) {
                 // `LIKE <table> [INCLUDING|EXCLUDING …]`, expanded by the engine
@@ -12420,6 +12426,9 @@ impl Parser {
                 }
             } else if let Some(kind) = self.peek_named_table_constraint_kind() {
                 // `CONSTRAINT <name> { CHECK | UNIQUE | PRIMARY KEY | EXCLUDE }`
+                if matches!(kind, NamedTableConstraintKind::PrimaryKey) {
+                    self.note_primary_key(self.pos, &mut pk_seen, &name)?;
+                }
                 self.advance(); // CONSTRAINT
                 let con_name = self.written_ident()?;
                 let mut tc = match kind {
@@ -12445,6 +12454,9 @@ impl Parser {
                 foreign_keys.push(self.parse_table_level_fk()?);
             } else {
                 let (col, col_level_fks) = self.parse_column_def_with_fk()?;
+                if col.is_primary_key {
+                    self.note_primary_key(self.inline_pk_at, &mut pk_seen, &name)?;
+                }
                 // inline UNIQUE and CHECKs become table constraints
                 if col.is_unique {
                     table_constraints.push(crate::ast::TableConstraint::Unique {
@@ -12502,34 +12514,7 @@ impl Parser {
         // v7.39 (round 621) — a table with NO columns is legal, as on PG.
         let _ = &like_specs;
         // v7.39 (round 645) — `INHERITS (p1, p2)`, before the MySQL options.
-        let mut inherits: Vec<String> = Vec::new();
-        if matches!(self.peek(), Token::Ident(k) | Token::QuotedIdent(k)
-            if k.eq_ignore_ascii_case("inherits"))
-        {
-            self.advance();
-            if !matches!(self.peek(), Token::LParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ( after INHERITS, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            loop {
-                inherits.push(self.expect_relation_name()?);
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    continue;
-                }
-                break;
-            }
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ) closing INHERITS, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-        }
+        let inherits = self.parse_inherits()?;
         let (engine, auto_increment, mysql_options) = self.mysql_table_options()?;
         // v7.38 (read01 P6.55) — PG storage parameters `WITH (opt=val, …)`.
         // SPG has no per-table reloptions, so accept and ignore them so a

@@ -164,6 +164,8 @@ impl Parser {
         seen: &mut bool,
     ) -> Result<(), ParseError> {
         let mut pending_name: Option<String> = None;
+        // the CONSTRAINT that names the next constraint, where an error about it points
+        let mut pending_at = self.pos;
         loop {
             // `CONSTRAINT name` names the constraint the next arm parses
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint")) {
@@ -176,6 +178,7 @@ impl Parser {
                 ) {
                     return Ok(());
                 }
+                pending_at = self.pos;
                 self.advance();
                 pending_name = Some(self.written_ident()?);
                 continue;
@@ -275,6 +278,11 @@ impl Parser {
                 continue;
             }
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("primary")) {
+                self.inline_pk_at = if pending_name.is_some() {
+                    pending_at
+                } else {
+                    self.pos
+                };
                 self.parse_inline_primary_key(col, seen, &mut pending_name)?;
                 continue;
             }

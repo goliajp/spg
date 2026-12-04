@@ -235,6 +235,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 "42704"
             } else if msg.ends_with(" for hash partition provided more than once") {
                 "42710"
+            } else if msg.contains("multiple primary keys for table") {
+                "42P16"
             } else {
                 "42601"
             };
@@ -655,8 +657,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     (alloc::borrow::Cow::Borrowed(code), msg)
 }
 
-/// An engine message split as a client receives it: the primary text, then
-/// the `DETAIL` and `HINT` (the wire's own fields; `SQLERRM` reads the first).
+/// A message split as the wire sends it: primary text, DETAIL, HINT (SQLERRM reads the first).
 pub fn split_detail_and_hint(msg: &str) -> (&str, Option<&str>, Option<&str>) {
     let (msg, hint) = match msg.split_once("\nHINT:  ") {
         Some((m, h)) => (m, Some(h)),
@@ -672,8 +673,7 @@ pub fn split_detail_and_hint(msg: &str) -> (&str, Option<&str>, Option<&str>) {
     }
 }
 
-/// 8.0.3 — PG's 23505 and 23P01 messages carry no table suffix; the table travels in its own
-/// field. The engine appends ` on table "t"` so it can be lifted; a client's message drops it here.
+/// PG's 23505 / 23P01 text has no ` on table "t"`; the engine appends it to lift the table field.
 pub fn without_table_suffix<'a>(sqlstate: &str, msg: &'a str) -> &'a str {
     match (sqlstate, msg.find(" on table \"")) {
         ("23505" | "23P01", Some(cut)) => &msg[..cut],
