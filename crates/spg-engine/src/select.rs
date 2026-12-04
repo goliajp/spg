@@ -14208,9 +14208,8 @@ fn srf_order_output_cols(
 }
 
 impl Engine {
-    /// The rows one target-list SRF yields for an input row. `None` from
-    /// `srf_target_idxs` means the expression is not set-returning at all.
-    fn srf_values(
+    /// The rows a call already known to return a set yields for an input row.
+    fn set_values(
         &self,
         expr: &spg_sql::ast::Expr,
         row: &Row<'static>,
@@ -14218,12 +14217,6 @@ impl Engine {
     ) -> Result<Vec<Value<'static>>, EngineError> {
         if top_level_srf_kind(expr).is_some() {
             return top_level_srf_output(expr, row, ctx);
-        }
-        // a user call the types of its arguments here resolve to one value
-        if self.srf_node_in(expr, ctx.columns) == Some(false) {
-            return Ok(alloc::vec![
-                eval::eval_expr(expr, row, ctx).map_err(EngineError::Eval)?
-            ]);
         }
         // A user set-returning function. Its body runs through the real
         // executor, like every function body since round 63.
@@ -14267,7 +14260,7 @@ impl Engine {
                     .is_some()
         };
         let record = cols.len() > 1 || (!builtin && user_record());
-        let strict = builtin && crate::table_fn_shape::strict_record(&name.to_ascii_lowercase());
+        let strict = builtin && crate::table_fn_shape::strict_record(name);
         Ok(rows
             .into_iter()
             .map(|r| {

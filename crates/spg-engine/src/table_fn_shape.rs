@@ -163,15 +163,17 @@ pub(crate) fn expandarray(
     Ok((rows, expandarray_columns(element)))
 }
 
-/// Whether `name` (lowercase) returns one record, NULL for a NULL argument.
+/// Whether `name`, in any case, returns one record, NULL for a NULL argument.
 pub(crate) fn strict_record(name: &str) -> bool {
-    matches!(name, "pg_walfile_name_offset" | "pg_split_walfile_name")
+    name.eq_ignore_ascii_case("pg_walfile_name_offset")
+        || name.eq_ignore_ascii_case("pg_split_walfile_name")
 }
 
-/// Whether `name` (lowercase) returns one record, which PG's catalog does
+/// Whether `name`, in any case, returns one record, which PG's catalog does
 /// not call a set: a predicate may read it (`(pg_get_sequence_data(s)).is_called`).
+/// Asked of every function call evaluated, so it does not allocate.
 pub(crate) fn one_record(name: &str) -> bool {
-    name == "pg_get_sequence_data" || strict_record(name)
+    name.eq_ignore_ascii_case("pg_get_sequence_data") || strict_record(name)
 }
 
 /// Whether `name` (lowercase) is one of these, each a set in a target list

@@ -2,8 +2,12 @@
 //! PostgreSQL 18.6's words: an aggregate, a window function, and, but for
 //! a single row of VALUES, a set-returning one.
 
+use alloc::borrow::Cow;
+use alloc::vec::Vec;
+
 use spg_sql::ast::{
-    Expr, InsertStatement, MergeAction, MergeStatement, OnConflictAction, SelectItem, Statement,
+    Expr, FromClause, InsertStatement, LimitExpr, MergeAction, MergeStatement, OnConflictAction,
+    SelectItem, Statement,
 };
 
 use spg_sql::element_position::Element;
@@ -11,6 +15,29 @@ use spg_sql::element_position::Element;
 use spg_storage::ColumnSchema;
 
 use crate::{Engine, EngineError};
+
+/// `e` as written: a source column the parser read through its correlated
+/// subquery over `from` (one item, LIMIT 1) is the column again.
+fn unlowered<'e>(e: &'e Expr, from: Option<&FromClause>) -> Cow<'e, Expr> {
+    let Some(from) = from else {
+        return Cow::Borrowed(e);
+    };
+    let mut e = e.clone();
+    crate::expr_analysis::rewrite_nodes_mut(&mut e, &mut |n| {
+        let Expr::ScalarSubquery(q) = &*n else {
+            return false;
+        };
+        if let ([SelectItem::Expr { expr, .. }], Some(LimitExpr::Literal(1))) =
+            (q.items.as_slice(), &q.limit)
+            && q.from.as_ref() == Some(from)
+        {
+            let leaf = expr.clone();
+            *n = leaf;
+        }
+        true
+    });
+    Cow::Owned(e)
+}
 
 impl Engine {
     /// Refuse `stmt` for such a call.
@@ -27,11 +54,24 @@ impl Engine {
             return Ok(());
         }
         // a call's overload is chosen by its arguments' types, the target's columns
-        let cols = match table {
+        let target = match table {
             Some((Some(t), _)) => t.schema().columns.as_slice(),
             _ => &[],
         };
-        let sets = Some(cols);
+        // an `UPDATE … FROM` or `DELETE … USING` reads its sources too, which
+        // the parser reads through correlated subqueries over them
+        let sources = match stmt {
+            Statement::Update(s) => s.from_sources.as_deref().map(|f| (&f.from, &s.ctes)),
+            Statement::Delete(s) => s.using.as_deref().map(|f| (&f.from, &s.ctes)),
+            _ => None,
+        };
+        let cols = match sources {
+            Some((from, ctes)) => Cow::Owned(self.sources_scope(stmt, target, from, ctes)),
+            None => Cow::Borrowed(target),
+        };
+        let sets = Some(&*cols);
+        let from = sources.map(|(f, _)| f);
+        let as_written = |e| unlowered(e, from);
         let returning = match stmt {
             Statement::Insert(s) => {
                 self.refuse_arity(s)?;
@@ -56,7 +96,7 @@ impl Engine {
             }
             Statement::Update(s) => {
                 for (_, e) in &s.assignments {
-                    self.refuse_calls(e, "UPDATE", sets)?;
+                    self.refuse_calls(&as_written(e), "UPDATE", sets)?;
                 }
                 &s.returning
             }
@@ -69,10 +109,52 @@ impl Engine {
         };
         for it in returning.iter().flatten() {
             if let SelectItem::Expr { expr, .. } = it {
-                self.refuse_calls(expr, "RETURNING", sets)?;
+                self.refuse_calls(&as_written(expr), "RETURNING", sets)?;
             }
         }
         Ok(())
+    }
+
+    /// The columns the target and the sources of an `UPDATE … FROM` or a
+    /// `DELETE … USING` have, a derived table's and a CTE's too, then each
+    /// as `q.c`.
+    fn sources_scope(
+        &self,
+        stmt: &Statement,
+        target: &[ColumnSchema],
+        from: &FromClause,
+        ctes: &[spg_sql::ast::Cte],
+    ) -> Vec<ColumnSchema> {
+        let cat = self.active_catalog();
+        let ctes: Vec<&spg_sql::ast::Cte> = ctes.iter().collect();
+        let (name, alias) = match stmt {
+            Statement::Update(s) => (s.table.as_str(), s.alias.as_deref()),
+            Statement::Delete(s) => (s.table.as_str(), s.alias.as_deref()),
+            _ => return target.to_vec(),
+        };
+        let mut items = alloc::vec![(
+            alias.unwrap_or(spg_sql::namespace::bare_of(name)),
+            target.to_vec()
+        )];
+        for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
+            let typing = crate::describe::Typing::Static;
+            let cols = crate::describe::relation_columns(t, cat, typing, &ctes, 0);
+            let q = t
+                .alias
+                .as_deref()
+                .unwrap_or(spg_sql::namespace::bare_of(&t.name));
+            items.push((q, cols.unwrap_or_default()));
+        }
+        let mut copies = Vec::new();
+        for (q, cols) in &items {
+            copies.extend(cols.iter().map(|c| ColumnSchema {
+                name: alloc::format!("{q}.{}", c.name),
+                ..c.clone()
+            }));
+        }
+        let mut all: Vec<ColumnSchema> = items.into_iter().flat_map(|(_, c)| c).collect();
+        all.extend(copies);
+        all
     }
 
     fn refuse_merge_calls(

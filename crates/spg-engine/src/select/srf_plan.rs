@@ -30,6 +30,10 @@ impl TargetItem for Expr {
 pub(crate) struct SrfPlan {
     /// The lifted SRF calls, in slot order.
     pub(super) nodes: alloc::vec::Vec<spg_sql::ast::Expr>,
+    /// Per slot, whether the call reaches an overload that returns one
+    /// value (`f(int) RETURNS int` beside `f(text) RETURNS SETOF int`),
+    /// decided once from the input's column types.
+    scalar: alloc::vec::Vec<bool>,
     /// Per projection position, the expression with its SRF calls replaced
     /// by `__srf_N` column references. `None` means the item has none.
     pub(super) rewritten: alloc::vec::Vec<Option<spg_sql::ast::Expr>>,
@@ -132,8 +136,12 @@ pub(crate) fn build_srf_plan(
             })
             .collect()
     };
+    let scalar = (nodes.iter())
+        .map(|n| engine.srf_node_in(n, ctx.columns) == Some(false))
+        .collect();
     Ok(SrfPlan {
         nodes,
+        scalar,
         rewritten,
         ext_cols,
         compiled,
@@ -150,8 +158,12 @@ pub(crate) fn expand_srf_row_with(
     ctx: &EvalContext<'_>,
 ) -> Result<Vec<Row<'static>>, EngineError> {
     let mut lists: Vec<Vec<Value<'static>>> = Vec::with_capacity(plan.nodes.len());
-    for n in &plan.nodes {
-        lists.push(engine.srf_values(n, row, ctx)?);
+    for (n, &scalar) in plan.nodes.iter().zip(&plan.scalar) {
+        lists.push(if scalar {
+            alloc::vec![eval::eval_expr(n, row, ctx).map_err(EngineError::Eval)?]
+        } else {
+            engine.set_values(n, row, ctx)?
+        });
     }
     let n_rows = lists.iter().map(Vec::len).max().unwrap_or(0);
     // Only the slots' element types depend on the row; the names and the

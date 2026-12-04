@@ -289,3 +289,139 @@ fn a_set_is_judged_by_its_overload_and_sorted_by_position() {
         assert_eq!(q(&mut s, sql), Err(want), "{sql}");
     }
 }
+
+/// A call's overload is chosen over the columns a derived table, a CTE or
+/// a view gives, and over the sources of an `UPDATE … FROM` or a `DELETE …
+/// USING`, as PostgreSQL 18.6 chooses it; an alias that reads like a
+/// position pinned by the server is still read by its name.
+#[test]
+fn a_set_is_judged_over_derived_sources() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = open(&addr);
+    for sql in [
+        "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$",
+        "CREATE FUNCTION f(text) RETURNS SETOF int LANGUAGE sql AS \
+         $$ SELECT 1 UNION ALL SELECT 2 $$",
+        "CREATE TABLE ti (id int, n int, t text)",
+        "INSERT INTO ti VALUES (1, 5, 'a')",
+        "CREATE TABLE tt (id int, t text, n int)",
+        "INSERT INTO tt VALUES (1, 'b', 7)",
+        "CREATE VIEW vt AS SELECT 'a'::text v, 3 w",
+    ] {
+        ok(&mut s, sql);
+    }
+    let refused = [
+        (
+            "SELECT * FROM (SELECT 'a'::text v) s WHERE f(v) > 0",
+            "WHERE",
+        ),
+        (
+            "SELECT * FROM (SELECT 'a'::text v) s WHERE f(s.v) > 0",
+            "WHERE",
+        ),
+        (
+            "WITH c AS (SELECT 'a'::text v) SELECT * FROM c WHERE f(v) > 0",
+            "WHERE",
+        ),
+        ("SELECT * FROM vt WHERE f(v) > 0", "WHERE"),
+        (
+            "SELECT * FROM ti JOIN (SELECT 'a'::text v) s ON true WHERE f(s.v) > 0",
+            "WHERE",
+        ),
+        (
+            "SELECT count(*) FROM (SELECT 'a'::text v) s GROUP BY v HAVING f(v) > 0",
+            "HAVING",
+        ),
+        (
+            "UPDATE ti SET n = 6 FROM tt WHERE ti.id = tt.id RETURNING f(tt.t)",
+            "RETURNING",
+        ),
+        (
+            "UPDATE ti SET n = f(tt.t) FROM tt WHERE ti.id = tt.id",
+            "UPDATE",
+        ),
+        (
+            "UPDATE ti SET n = 6 FROM (SELECT 1 id, 'z'::text t) o WHERE ti.id = o.id \
+             RETURNING f(o.t)",
+            "RETURNING",
+        ),
+        (
+            "WITH o AS (SELECT 1 id, 'z'::text t) UPDATE ti SET n = 6 FROM o \
+             WHERE ti.id = o.id RETURNING f(o.t)",
+            "RETURNING",
+        ),
+        (
+            "WITH o AS (SELECT 1 id, 'z'::text t) DELETE FROM ti USING o \
+             WHERE ti.id = o.id RETURNING f(o.t)",
+            "RETURNING",
+        ),
+        (
+            "DELETE FROM ti USING tt WHERE ti.id = tt.id RETURNING f(tt.t)",
+            "RETURNING",
+        ),
+        // a source's column, not the target's of the same name
+        (
+            "WITH o AS (SELECT 1 id, 'z'::text n) UPDATE ti SET n = 7 FROM o \
+             WHERE ti.id = o.id RETURNING f(o.n)",
+            "RETURNING",
+        ),
+        (
+            "WITH o AS (SELECT 1 id, 'z'::text n) DELETE FROM ti USING o \
+             WHERE ti.id = o.id RETURNING f(o.n)",
+            "RETURNING",
+        ),
+    ];
+    for (sql, clause) in refused {
+        let want = format!("0A000 set-returning functions are not allowed in {clause}");
+        assert_eq!(q(&mut s, sql), Err(want), "{sql}");
+    }
+    let cases: &[(&str, &[&str])] = &[
+        ("SELECT * FROM (SELECT 1 v) s WHERE f(v) > 0", &["1"]),
+        (
+            "WITH c AS (SELECT 1 v) SELECT * FROM c WHERE f(v) > 0",
+            &["1"],
+        ),
+        ("SELECT * FROM vt WHERE f(w) > 0", &["a|3"]),
+        (
+            "SELECT * FROM ti JOIN (SELECT 4 v) s ON true WHERE f(s.v) > 0",
+            &["1|5|a|4"],
+        ),
+        (
+            "SELECT count(*) FROM (SELECT 1 v) s GROUP BY v HAVING f(v) > 0",
+            &["1"],
+        ),
+        (
+            "UPDATE ti SET n = 6 FROM tt WHERE ti.id = tt.id RETURNING f(tt.n)",
+            &["7"],
+        ),
+        (
+            "WITH o AS (SELECT 1 id, 2 k) UPDATE ti SET n = 6 FROM o \
+             WHERE ti.id = o.id RETURNING f(o.k)",
+            &["2"],
+        ),
+        (
+            "UPDATE ti SET n = 6 FROM (SELECT 1 id, 2 t) o WHERE ti.id = o.id \
+             RETURNING f(o.t)",
+            &["2"],
+        ),
+        ("SELECT * FROM ti", &["1|6|a"]),
+        // an alias the server's own pinned keys could be taken for
+        (
+            "SELECT count(*), generate_series(1, 3) AS __out_g FROM ti ORDER BY __out_g DESC",
+            &["1|3", "1|2", "1|1"],
+        ),
+        (
+            "SELECT count(*), generate_series(1, 3) AS __out_0 FROM ti ORDER BY __out_0 DESC",
+            &["1|3", "1|2", "1|1"],
+        ),
+        (
+            "SELECT count(*), f('a') AS __out_0 FROM ti ORDER BY __out_0 DESC",
+            &["1|2", "1|1"],
+        ),
+    ];
+    for (sql, want) in cases {
+        assert_eq!(ok(&mut s, sql), *want, "{sql}");
+    }
+}

@@ -17,9 +17,10 @@ impl Engine {
             (&stmt.where_, "WHERE", stmt.where_token),
             (&stmt.having, "HAVING", stmt.having_token),
         ] {
-            let Some(e) = e else { continue };
-            let cols = from_columns(self.active_catalog(), stmt);
-            let Some(name) = self.set_call_in(e, &cols) else {
+            let Some(e) = e.as_ref().filter(|e| self.may_call_set(e)) else {
+                continue;
+            };
+            let Some(name) = self.set_call_in(e, &self.scope_columns(stmt)) else {
                 continue;
             };
             let refused = EngineError::Unsupported(alloc::format!(
@@ -39,5 +40,19 @@ impl Engine {
             });
         }
         Ok(())
+    }
+
+    /// The columns an expression of `stmt` reads: a derived table's, a
+    /// CTE's and a view's as well as a table's, each also as `q.c`.
+    fn scope_columns<'a>(
+        &'a self,
+        stmt: &SelectStatement,
+    ) -> alloc::borrow::Cow<'a, [ColumnSchema]> {
+        let cat = self.active_catalog();
+        let ctes: Vec<&spg_sql::ast::Cte> = stmt.ctes.iter().collect();
+        crate::describe::columns::in_scope(stmt, cat, &[], &|t| {
+            let typing = crate::describe::Typing::Static;
+            crate::describe::relation_columns(t, cat, typing, &ctes, 0).unwrap_or_default()
+        })
     }
 }

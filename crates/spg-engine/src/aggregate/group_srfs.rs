@@ -12,7 +12,10 @@ use crate::eval::{EvalContext, EvalError};
 use crate::plpgsql::errors::engine_to_eval;
 use crate::select::srf_plan::{SrfPlan, build_srf_plan, expand_srf_row_with};
 
-/// The name a sort key pinned to an output column by position is given.
+/// The qualifier of a sort key pinned to an output column by position, its
+/// name the position: a key the statement wrote names no such relation, as
+/// the checks before the scan have refused one that does, so an alias
+/// written `__out_0` is still read by its name.
 const OUT_COLUMN: &str = "__out_";
 
 pub(super) struct GroupSrfs<'e> {
@@ -78,8 +81,8 @@ impl<'e> GroupSrfs<'e> {
             if let Some(i) = at {
                 *key = Expr::Column(ColumnName {
                     token: SrcToken::NONE,
-                    qualifier: None,
-                    name: alloc::format!("{OUT_COLUMN}{i}"),
+                    qualifier: Some(alloc::string::String::from(OUT_COLUMN)),
+                    name: alloc::format!("{i}"),
                 });
             }
         }
@@ -123,8 +126,8 @@ pub(super) fn out_key_positions(
             let Expr::Column(c) = e else {
                 return None;
             };
-            if let Some(i) = c.name.strip_prefix(OUT_COLUMN) {
-                return i.parse().ok();
+            if c.qualifier.as_deref() == Some(OUT_COLUMN) {
+                return c.name.parse().ok();
             }
             if c.qualifier.is_some() || crate::eval::find_column_pos(c, synth_ctx).is_some() {
                 return None;

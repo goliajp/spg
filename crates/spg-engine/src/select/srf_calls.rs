@@ -73,7 +73,7 @@ impl Engine {
     /// or a call whose overload is not decided is not.
     pub(crate) fn refused_set_call(&self, n: &Expr, cols: &[ColumnSchema]) -> bool {
         matches!(n, Expr::FunctionCall { name, .. }
-            if !crate::table_fn_shape::one_record(&name.to_ascii_lowercase()))
+            if !crate::table_fn_shape::one_record(name))
             && self.srf_node_in(n, cols) == Some(true)
     }
 
@@ -92,6 +92,31 @@ impl Engine {
         });
         call
     }
+
+    /// The rows one call yields for an input row: one value for a user
+    /// call the types of its arguments here resolve to a scalar overload.
+    pub(super) fn srf_values(
+        &self,
+        expr: &Expr,
+        row: &Row<'static>,
+        ctx: &EvalContext<'_>,
+    ) -> Result<Vec<Value<'static>>, EngineError> {
+        if self.srf_node_in(expr, ctx.columns) == Some(false) {
+            let v = eval::eval_expr(expr, row, ctx).map_err(EngineError::Eval)?;
+            return Ok(alloc::vec![v]);
+        }
+        self.set_values(expr, row, ctx)
+    }
+
+    /// Whether `e` has a call that may return a set, its arguments' types
+    /// not yet known: only then are the columns in scope described.
+    pub(crate) fn may_call_set(&self, e: &Expr) -> bool {
+        let mut found = false;
+        crate::describe::walk_expr(e, &mut |n| {
+            found = found || self.srf_node_in(n, &[]) != Some(false);
+        });
+        found
+    }
 }
 
 /// A built-in that returns one record, where one value is wanted (a
@@ -102,10 +127,7 @@ pub(crate) fn one_record_value(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Option<Value<'static>>, EvalError> {
-    let (true, Some(engine)) = (
-        crate::table_fn_shape::one_record(&name.to_ascii_lowercase()),
-        ctx.engine,
-    ) else {
+    let (true, Some(engine)) = (crate::table_fn_shape::one_record(name), ctx.engine) else {
         return Ok(None);
     };
     let call = Expr::FunctionCall {
@@ -114,6 +136,6 @@ pub(crate) fn one_record_value(
         args: args.to_vec(),
     };
     let values =
-        (engine.srf_values(&call, row, ctx)).map_err(crate::plpgsql::errors::engine_to_eval)?;
+        (engine.set_values(&call, row, ctx)).map_err(crate::plpgsql::errors::engine_to_eval)?;
     Ok(Some(values.into_iter().next().unwrap_or(Value::Null)))
 }
