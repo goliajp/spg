@@ -18507,9 +18507,8 @@ impl Parser {
             }
             // v7.39 (round 380) — MySQL's REGEXP / RLIKE regex-match
             // operator (RLIKE is the alias). It is a keyword, not `~`, and
-            // matches case-insensitively under the default collation, so it
-            // lowers onto the same `regexp_like(expr, pattern, 'i')` the
-            // `~*` operator uses, wrapped in NOT when negated.
+            // lowers onto `regexp_like(expr, pattern)`, whose case follows
+            // the operands' collation, wrapped in NOT when negated.
             if self.mysql_dialect
                 && matches!(self.peek(), Token::Ident(s)
                     if s.eq_ignore_ascii_case("regexp") || s.eq_ignore_ascii_case("rlike"))
@@ -18519,11 +18518,7 @@ impl Parser {
                 let call = Expr::FunctionCall {
                     syntax: CallSyntax::Operator,
                     name: String::from("regexp_like"),
-                    args: alloc::vec![
-                        expr,
-                        pattern,
-                        Expr::Literal(Literal::String(String::from("i"))),
-                    ],
+                    args: alloc::vec![expr, pattern],
                 };
                 return Ok(Some(maybe_not(call, negated)));
             }

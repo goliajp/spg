@@ -976,7 +976,7 @@ pub(super) fn apply_builtin(
         return apply_builtin_arms(id, name, &args, ctx).map(mysql_binary_strings::answer);
     }
     if ctx.mysql_dialect
-        && let Some(v) = super::regexp::mysql::call(name, args)
+        && let Some(v) = super::regexp::mysql::by_session(name, args, ctx)
     {
         return v;
     }

@@ -1,6 +1,7 @@
 //! The MySQL functions that compare strings as `=` does, by the collation
 //! of their arguments: `instr('ab', 'B')` is 2, `strcmp('a', 'A')` 0, and
-//! `nullif('a', 'A')` NULL. Measured on MySQL 9.7.
+//! `nullif('a', 'A')` NULL, and the regexp functions ignore case by the
+//! same collation (`regexp_like('abc', 'B')` is 1). Measured on MySQL 9.7.
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -24,6 +25,10 @@ pub(super) fn is_one(name: &str, ctx: &EvalContext<'_>) -> bool {
             "locate",
             "nullif",
             "position",
+            "regexp_instr",
+            "regexp_like",
+            "regexp_replace",
+            "regexp_substr",
             "strcmp",
         ]
         .iter()
@@ -49,7 +54,15 @@ pub(super) fn call(
         values.push(eval_expr(a, row, ctx)?);
     }
     let by = super::resolve::text_compare_of(first, second, ctx);
-    let found = match name.to_ascii_lowercase().as_str() {
+    let lower = name.to_ascii_lowercase();
+    // a binary string takes the by-value path, which compares its bytes
+    if lower.starts_with("regexp_")
+        && !values.iter().any(|v| matches!(v, Value::Bytes(_)))
+        && let Some(v) = super::regexp::mysql::call(&lower, &values, by.fold_case)
+    {
+        return v.map(Some);
+    }
+    let found = match lower.as_str() {
         "strcmp" => strcmp(&values, &by),
         "field" => field(&values, &by),
         "find_in_set" if by.fold_case => find_in_set(&values),

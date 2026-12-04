@@ -4,7 +4,9 @@
 //! that regexp_replace's 0, its default, replaces every match; the match
 //! type is any run of `c`, `i`, `m`, `n`, `u`, the last of `c` and `i`
 //! winning; `.` stops at a newline unless `n` is given, and `^` and `$` see
-//! lines only under `m`; a replacement names a group as `$N`.
+//! lines only under `m`; a replacement names a group as `$N`. Without `c`
+//! or `i` the case follows the arguments' collation, so `regexp_like('abc',
+//! 'B')` is 1 under `utf8mb4_0900_ai_ci` and 0 over binary strings.
 
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -13,10 +15,30 @@ use alloc::vec::Vec;
 use spg_storage::Value;
 
 use super::{Caps, ClassMember, ReNode, fold_case, max_group, re_compile, re_find, re_find_caps};
-use crate::eval::{EvalError, mysql_number_of, text_arg, value_to_f64};
+use crate::eval::{EvalContext, EvalError, mysql_number_of, text_arg, value_to_f64};
 
-/// The answer of `name` when it is one of MySQL's regexp functions.
-pub(crate) fn call(name: &str, args: &[Value<'_>]) -> Option<Result<Value<'static>, EvalError>> {
+/// [`call`] where only the values are known: the session's collation
+/// decides the case, as it does for literals.
+pub(crate) fn by_session(
+    name: &str,
+    args: &[Value<'_>],
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    let session = crate::eval::resolve::session_collation_name(ctx);
+    call(
+        name,
+        args,
+        session.as_deref().is_none_or(crate::collate::folds_case),
+    )
+}
+
+/// The answer of `name` when it is one of MySQL's regexp functions, its
+/// character-string arguments ignoring case when `fold`.
+pub(crate) fn call(
+    name: &str,
+    args: &[Value<'_>],
+    fold: bool,
+) -> Option<Result<Value<'static>, EvalError>> {
     let (least, most) = match name {
         "regexp_like" => (2, 3),
         "regexp_instr" => (2, 6),
@@ -33,11 +55,11 @@ pub(crate) fn call(name: &str, args: &[Value<'_>]) -> Option<Result<Value<'stati
     if name == "regexp_like" && args.iter().any(|a| matches!(a, Value::Bytes(_))) {
         return Some(
             crate::eval::functions::mysql_binary_strings::regexp_arguments(args)
-                .and_then(|a| Call::new(name, &a))
+                .and_then(|a| Call::new(name, &a, false))
                 .and_then(|c| like(&c)),
         );
     }
-    Some(Call::new(name, args).and_then(|c| match name {
+    Some(Call::new(name, args, fold).and_then(|c| match name {
         "regexp_like" => like(&c),
         "regexp_instr" => instr(&c, args),
         "regexp_substr" => substr(&c),
@@ -55,7 +77,7 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn new(name: &'a str, args: &[Value<'_>]) -> Result<Self, EvalError> {
+    fn new(name: &'a str, args: &[Value<'_>], fold: bool) -> Result<Self, EvalError> {
         let (first, flags_at) = match name {
             // regexp_like takes neither; its third argument is the match type
             "regexp_like" => (3, 2),
@@ -63,7 +85,7 @@ impl<'a> Call<'a> {
             "regexp_instr" => (2, 5),
             _ => (3, 5),
         };
-        let (mut ci, mut lines, mut dot_all) = (false, false, false);
+        let (mut ci, mut lines, mut dot_all) = (fold, false, false);
         if let Some(flags) = args.get(flags_at) {
             for c in text(flags)?.chars() {
                 match c {

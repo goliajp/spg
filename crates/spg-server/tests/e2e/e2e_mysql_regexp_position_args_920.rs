@@ -6,7 +6,7 @@
 //! rules (first match only, `.` across newlines, `\N` groups, no NULL for a
 //! NULL position).
 
-use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, query_rows, spawn};
+use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, exec_ok, query_rows, spawn};
 
 #[test]
 fn mysql_regexp_functions_take_position_occurrence_and_match_type() {
@@ -195,4 +195,77 @@ fn mysql_regexp_replace_reads_the_replacement_as_icu() {
         let got = err_of(&mut s, &format!("select regexp_replace({sql})"));
         assert_eq!(&got, want, "{sql}");
     }
+}
+
+/// Without `c` or `i` the case follows the arguments' collation: the
+/// default `utf8mb4_0900_ai_ci` ignores it, a `_bin` or `_cs` column, a
+/// `COLLATE` clause or a byte-wise session keeps it.
+#[test]
+fn mysql_regexp_case_follows_collation() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    exec_ok(
+        &mut s,
+        "create table rc (a varchar(10), b varchar(10) collate utf8mb4_bin, \
+         c varchar(10) collate utf8mb4_0900_as_cs, f text collate utf8mb4_general_ci)",
+    );
+    exec_ok(&mut s, "insert into rc values ('abc','abc','abc','abc')");
+    let one = |s: &mut std::net::TcpStream, sql: &str| {
+        query_rows(s, sql)[0][0]
+            .clone()
+            .unwrap_or_else(|| "NULL".into())
+    };
+    for (sql, want) in [
+        ("select regexp_like('CamelCase','CAMELCASE')", "1"),
+        ("select regexp_replace('abcABC','b','X')", "aXcAXC"),
+        ("select regexp_instr('xB','b')", "2"),
+        ("select regexp_substr('xBy','b')", "B"),
+        ("select 'abc' regexp 'B'", "1"),
+        ("select 'abc' not rlike 'B'", "0"),
+        ("select regexp_like('abc','B','c')", "0"),
+        ("select regexp_like('abc','B','ic')", "0"),
+        ("select regexp_like('abc' collate utf8mb4_bin,'B')", "0"),
+        ("select regexp_like('abc','B' collate utf8mb4_bin)", "0"),
+        (
+            "select regexp_like('abc' collate utf8mb4_0900_as_cs,'B')",
+            "0",
+        ),
+        (
+            "select regexp_like('abc' collate utf8mb4_general_ci,'B')",
+            "1",
+        ),
+        ("select regexp_like('abc' collate utf8mb4_bin,'B','i')", "1"),
+        (
+            "select regexp_replace('abcABC' collate utf8mb4_bin,'b','X')",
+            "aXcABC",
+        ),
+        ("select 'abc' collate utf8mb4_bin regexp 'B'", "0"),
+        ("select regexp_like(a,'B') from rc", "1"),
+        ("select regexp_like(b,'B') from rc", "0"),
+        ("select regexp_like(c,'B') from rc", "0"),
+        ("select regexp_like(f,'B') from rc", "1"),
+        ("select a regexp 'B' from rc", "1"),
+        ("select b regexp 'B' from rc", "0"),
+        ("select c regexp 'B' from rc", "0"),
+        ("select regexp_replace(b,'b','X') from rc", "aXc"),
+        ("select regexp_instr(b,'B') from rc", "0"),
+        ("select regexp_substr(b,'B') from rc", "NULL"),
+        ("select regexp_replace(a,'B','X') from rc", "aXc"),
+        ("select regexp_like(b,'B','i') from rc", "1"),
+        ("select regexp_like(a,'B','c') from rc", "0"),
+        ("select regexp_like('ABC',b) from rc", "0"),
+        ("select regexp_like(a collate utf8mb4_bin,'B') from rc", "0"),
+        ("select regexp_like(upper(b),'b') from rc", "0"),
+        ("select regexp_like(concat(b,'x'),'B') from rc", "0"),
+        ("select count(*) from rc where a regexp 'B'", "1"),
+        ("select count(*) from rc where b regexp 'B'", "0"),
+        ("select count(*) from rc where regexp_like(b,'B')", "0"),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+    exec_ok(&mut s, "set names utf8mb4 collate utf8mb4_bin");
+    assert_eq!(one(&mut s, "select regexp_like('abc','B')"), "0");
+    assert_eq!(one(&mut s, "select 'abc' regexp 'B'"), "0");
+    exec_ok(&mut s, "set names utf8mb4");
+    assert_eq!(one(&mut s, "select regexp_like('abc','B')"), "1");
 }
