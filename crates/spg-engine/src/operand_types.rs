@@ -64,7 +64,9 @@ pub(crate) fn check_level(
         visit(e, cols, pg, &mut doubtful)
             .map_err(|err| user_calls::located(err, written.clone(), cols, cat))?;
         enums::check(e, cols, cat)?;
-        if !mysql {
+        let substituted = crate::unread::outer_checked::active();
+        // nor what a log replays, committed by builds that judged no construct before a row
+        if !mysql && !substituted && !crate::replay_mode::active() {
             constructs::check(e, cols, cat)?;
         }
     }

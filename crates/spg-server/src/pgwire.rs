@@ -4678,7 +4678,7 @@ fn handle_execute(
             let typed = stmt
                 .param_type_oids
                 .iter()
-                .any(|o| matches!(o, 1114 | 1184))
+                .any(|o| matches!(o, 19 | 25 | 1042 | 1043 | 1114 | 1184))
                 && spg_engine::substitute_placeholders_typed(
                     &mut ast,
                     &portal.params,

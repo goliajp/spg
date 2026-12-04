@@ -7,6 +7,8 @@ use spg_storage::DataType;
 use crate::describe::array_element_type;
 use crate::system_catalog::pg_type_oid;
 
+pub(crate) mod common_type;
+
 // PG's registered casts among the base types SPG has, with PG's context
 // and method; each row was probed against the engine. Type oids are PG's
 // own, as SPG's pg_type reports them. `castfunc` is 0 throughout: SPG has

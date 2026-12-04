@@ -34,6 +34,8 @@ pub(crate) fn during<R>(f: impl FnOnce() -> R) -> R {
 /// Run a function body `f`, on the maintenance path when an operation is
 /// running.
 pub(crate) fn body<R>(f: impl FnOnce() -> R) -> R {
+    // a body's statements are its own, analysed as any other
+    let f = || crate::unread::outer_checked::own(f);
     #[cfg(feature = "std")]
     // no schema at all: a user object in `public` shares its key with a
     // built-in's in `pg_catalog`, and the built-ins resolve off the path

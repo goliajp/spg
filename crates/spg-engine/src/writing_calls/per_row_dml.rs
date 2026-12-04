@@ -81,7 +81,7 @@ impl Engine {
                 self.active_catalog(),
             );
             bind_row(&mut call, row.0, row.1, row.2)?;
-            self.resolve_writing_calls_in(&mut call, &[])?;
+            crate::unread::outer_checked::run(|| self.resolve_writing_calls_in(&mut call, &[]))?;
             values.push(call);
         }
         crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
@@ -164,8 +164,11 @@ impl Engine {
                     self.active_catalog(),
                 );
                 bind_row(&mut e, alias, names, values)?;
-                self.resolve_writing_calls_in(&mut e, &[])?;
-                if !matches!(self.value_of(e, &[])?, Value::Bool(true)) {
+                let kept = crate::unread::outer_checked::run(|| {
+                    self.resolve_writing_calls_in(&mut e, &[])?;
+                    self.value_of(e, &[])
+                })?;
+                if !matches!(kept, Value::Bool(true)) {
                     continue;
                 }
             }

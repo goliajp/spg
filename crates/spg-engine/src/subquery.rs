@@ -802,12 +802,12 @@ impl Engine {
                 expr, op, array, ..
             } => {
                 self.resolve_correlated_in_expr(expr, row, ctx, cancel, memo.as_deref_mut())?;
-                // Quantified subquery — substitute the outer row's
-                // values and materialise all rows into an ARRAY.
+                // a quantified subquery's rows, the outer row substituted, as an ARRAY
                 if let Expr::ScalarSubquery(inner) = array.as_mut() {
                     let mut s = (**inner).clone();
                     substitute_outer_columns(&mut s, row, ctx, self.active_catalog());
-                    **array = self.materialize_quantified_rows(&s, (expr, op), cancel)?;
+                    let rows = || self.materialize_quantified_rows(&s, (expr, op), cancel);
+                    **array = crate::unread::outer_checked::run(rows)?;
                 } else {
                     self.resolve_correlated_in_expr(array, row, ctx, cancel, memo.as_deref_mut())?;
                 }

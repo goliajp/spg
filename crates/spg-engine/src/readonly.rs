@@ -101,7 +101,9 @@ impl Engine {
             max_query_rows: snapshot.max_query_rows,
             ..Engine::default()
         };
-        transient.execute_readonly_stmt_with_cancel(stmt, cancel)
+        crate::unread::outer_checked::run(|| {
+            transient.execute_readonly_stmt_with_cancel(stmt, cancel)
+        })
     }
 
     /// v7.18 — describe a prepared `Statement` against a

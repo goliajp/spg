@@ -22,8 +22,9 @@ const DEPTH: u32 = 128;
 impl crate::Engine {
     /// The first error computing a constant part of `s` raises.
     pub(crate) fn plan_errors(&self, s: &SelectStatement) -> Result<(), EvalError> {
-        // MySQL computes such a part when a row needs it, or never
-        if self.sess().speaks_mysql {
+        // MySQL computes such a part when a row needs it, or never; and an
+        // outer row's value substituted in is no constant PostgreSQL folds
+        if self.sess().speaks_mysql || crate::unread::outer_checked::active() {
             return Ok(());
         }
         Walk {

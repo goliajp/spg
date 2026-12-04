@@ -13,8 +13,7 @@ use alloc::string::{String, ToString};
 use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement};
 use spg_storage::Value;
 
-use crate::EngineError;
-use crate::eval::EvalError;
+use crate::{EngineError, describe_prepared::typed_text, eval::EvalError};
 
 /// An hstore as `'<its text>'::hstore`.
 fn hstore_literal(pairs: &[(alloc::string::String, Option<alloc::string::String>)]) -> Expr {
@@ -1192,6 +1191,7 @@ fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> 
                 micros: *t,
                 text: alloc::format!("{}+00", crate::eval::format_timestamp(*t)),
             }),
+            (Some(&o @ (19 | 25 | 1042 | 1043)), Value::Text(t)) => typed_text(o, t),
             _ => value_to_literal_expr_permissive(v.clone())?,
         };
         if let Some((_, ty)) = params.routine.get(idx).filter(|(_, t)| !t.is_empty()) {

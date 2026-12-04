@@ -169,7 +169,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let mut s = sources.select.clone();
         crate::subquery::substitute_outer_columns(&mut s, row, ctx, self.active_catalog());
-        let QueryResult::Rows { columns, rows, .. } = self.exec_select_cancel(&s, cancel)? else {
+        let QueryResult::Rows { columns, rows, .. } = self.exec_substituted(&s, cancel)? else {
             return Ok(());
         };
         sources.columns = columns;

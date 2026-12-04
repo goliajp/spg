@@ -22,11 +22,12 @@ impl Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
-        let cols = crate::describe::columns::named(self.active_catalog(), stmt);
-        self.check_literals(stmt, &cols)?;
-        if crate::unread::outer_checked::take() {
+        // analysed before its values were substituted in
+        if crate::unread::outer_checked::active() {
             return Ok(());
         }
+        let cols = crate::describe::columns::named(self.active_catalog(), stmt);
+        self.check_literals(stmt, &cols)?;
         self.refuse_nested_selects(stmt)
     }
 
@@ -42,9 +43,12 @@ impl Engine {
             _ => None,
         });
         let clauses = stmt.where_.iter().chain(&stmt.having);
+        // a log replays what builds that read no GROUP BY key here committed
+        let replay = crate::replay_mode::active();
+        let keys = stmt.group_by.iter().flatten().filter(|_| !replay);
         for e in items
             .chain(clauses)
-            .chain(stmt.group_by.iter().flatten())
+            .chain(keys)
             .chain(&stmt.distinct_on)
             .chain(stmt.order_by.iter().map(|o| &o.expr))
         {

@@ -156,6 +156,68 @@ pub(crate) fn type_null_arguments(
     };
 }
 
+/// `stmt` with each parameter EXECUTE binds to a string bound in as that
+/// string cast to the parameter's declared type: substituted bare it is an
+/// untyped constant, and `tags || $1` with `$1` text would read it as an
+/// array, as PostgreSQL 18.6 does not.
+pub(crate) fn type_text_parameters(
+    stmt: &mut Statement,
+    types: &[String],
+    values: &[spg_storage::Value<'_>],
+) {
+    let typed = |n: &mut Expr| {
+        if let Expr::Placeholder(p) = *n
+            && let i = usize::from(p).wrapping_sub(1)
+            && let Some(spg_storage::Value::Text(text)) = values.get(i)
+            && let Some(t) = types
+                .get(i)
+                .filter(|t| !matches!(t.as_str(), "" | "unknown"))
+        {
+            *n = Expr::Cast {
+                expr: Box::new(Expr::Literal(Literal::String(String::from(&**text)))),
+                target: CastTarget::Named(t.clone()),
+            };
+        }
+    };
+    let mut each = |e: &mut Expr| every_node(e, &typed);
+    let _ = match stmt {
+        Statement::Select(s) => walk_select_exprs_mut(s, &mut each),
+        Statement::Insert(i) => walk_insert_exprs_mut(i, &mut each).and_then(|()| {
+            i.select_source
+                .as_mut()
+                .map_or(Ok(()), |s| walk_select_exprs_mut(s, &mut each))
+        }),
+        Statement::Update(u) => walk_update_exprs_mut(u, &mut each),
+        Statement::Delete(d) => walk_delete_exprs_mut(d, &mut each),
+        _ => Ok(()),
+    };
+}
+
+/// A string bound to a parameter of oid `oid`, one of the string types, cast
+/// to it: bare it would be an untyped constant.
+pub(crate) fn typed_text(oid: u32, text: &str) -> Expr {
+    let name = match oid {
+        19 => "name",
+        25 => "text",
+        1042 => "bpchar",
+        _ => "varchar",
+    };
+    Expr::Cast {
+        expr: Box::new(Expr::Literal(Literal::String(String::from(text)))),
+        target: CastTarget::Named(String::from(name)),
+    }
+}
+
+fn every_node(e: &mut Expr, on: &dyn Fn(&mut Expr)) -> Result<(), EngineError> {
+    e.for_each_node_mut(
+        &mut |n| {
+            on(n);
+            Ok(())
+        },
+        &mut |sub: &mut SelectStatement| walk_select_exprs_mut(sub, &mut |e| every_node(e, on)),
+    )
+}
+
 fn in_expr(e: &mut Expr, arg: &dyn Fn(&mut Expr)) -> Result<(), EngineError> {
     e.for_each_node_mut(
         &mut |n| {

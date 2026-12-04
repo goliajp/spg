@@ -251,7 +251,7 @@ impl Engine {
             user_calls: &|b| user_calls::declared(engine_cell.borrow().active_catalog(), b),
         };
         engine_cell.borrow_mut().routine_entered(atomic, 1);
-        let outcome = run(&hooks);
+        let outcome = crate::unread::outer_checked::own(|| run(&hooks));
         engine_cell.borrow_mut().routine_entered(atomic, -1);
         engine_cell.borrow_mut().close_routine_cursors();
         // the notices the body raised come before its error, as PG sends them

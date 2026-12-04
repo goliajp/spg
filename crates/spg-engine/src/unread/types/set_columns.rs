@@ -75,14 +75,11 @@ fn column<'a>(branches: impl Iterator<Item = (UnionKind, &'a Output)>) -> Refuse
             (Output::Typed(t), Some(a)) if crate::conversions::types_unify(a, *t) => {
                 agreed = crate::describe::sibling_type::resolved(&[a, *t]);
             }
+            // as the statement's own branches are paired, when it runs
             (Output::Typed(t), Some(a)) => {
-                let name = crate::conversions::pg_type_name_for_error;
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "{} types {} and {} cannot be matched",
-                    crate::select::set_op_name(kind),
-                    name(a),
-                    name(*t)
-                )));
+                let construct = crate::select::set_op_name(kind);
+                let common = crate::casts::common_type::branches(construct, a, *t);
+                agreed = Some(common.map_err(EngineError::Unsupported)?);
             }
         }
     }

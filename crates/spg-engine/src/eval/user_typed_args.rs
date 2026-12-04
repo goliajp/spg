@@ -7,7 +7,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::Expr;
+use spg_sql::ast::{Expr, Literal};
 use spg_storage::{Catalog, FunctionDef};
 
 /// Each parameter's declared type where it is a user type, else empty.
@@ -49,6 +49,44 @@ pub(crate) fn typed(lit: Expr, ty: Option<&String>) -> Expr {
     Expr::Cast {
         expr: alloc::boxed::Box::new(lit),
         target: spg_sql::ast::CastTarget::Named(t.clone()),
+    }
+}
+
+/// The type a parameter's value is bound into a body as.
+pub(crate) enum Bound {
+    /// a user type's key, see [`declared`]: a value of it carries no type
+    User(String),
+    /// a built-in type, which a string or a NULL would not say it is
+    BuiltIn(String),
+}
+
+/// Each parameter's [`Bound`] type, `None` for a polymorphic one.
+pub(crate) fn binding(cat: &Catalog, def: &FunctionDef) -> Vec<Option<Bound>> {
+    let written =
+        spg_storage::function_arg_types(&spg_storage::signature::input_args(&def.args_repr));
+    let built_in = |t: &String| {
+        let lower = t.trim().to_ascii_lowercase();
+        let polymorphic = lower.starts_with("any") || lower == "record";
+        (!polymorphic && crate::conversions::type_name_to_data_type(&lower).is_some())
+            .then(|| Bound::BuiltIn(t.clone()))
+    };
+    let user = declared(cat, def)
+        .into_iter()
+        .map(|t| (!t.is_empty()).then_some(Bound::User(t)));
+    user.zip(&written)
+        .map(|(u, t)| u.or_else(|| built_in(t)))
+        .collect()
+}
+
+/// `lit`, an argument's value, cast to the type it is declared as where the
+/// constant alone would not say it: a user type's always, a built-in one's
+/// for an untyped string or NULL (`tags || x`, x text, is no array literal).
+pub(crate) fn bound(lit: Expr, ty: Option<&Option<Bound>>) -> Expr {
+    let untyped = matches!(lit, Expr::Literal(Literal::String(_) | Literal::Null));
+    match ty {
+        Some(Some(Bound::User(t))) => typed(lit, Some(t)),
+        Some(Some(Bound::BuiltIn(t))) if untyped => typed(lit, Some(t)),
+        _ => lit,
     }
 }
 

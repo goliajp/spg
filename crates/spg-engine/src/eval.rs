@@ -5622,7 +5622,7 @@ pub(crate) fn bind_user_fn_args(
         });
     };
     let declared = user_typed_args::declared(cat, def);
-    let binds = arg_binds(arg_names, args, &declared)?;
+    let binds = arg_binds(arg_names, args, &user_typed_args::binding(cat, def))?;
     substitute_arg_refs_in_select(cat, &mut bound, &binds);
     let routine: Vec<(alloc::string::String, alloc::string::String)> = declared
         .into_iter()
@@ -5647,7 +5647,7 @@ type ArgBinds = alloc::collections::BTreeMap<alloc::string::String, spg_sql::ast
 fn arg_binds(
     arg_names: &[alloc::string::String],
     args: &[Value<'static>],
-    declared: &[alloc::string::String],
+    declared: &[Option<user_typed_args::Bound>],
 ) -> Result<ArgBinds, EvalError> {
     let mut binds = ArgBinds::new();
     for (i, (name, v)) in arg_names
@@ -5663,7 +5663,7 @@ fn arg_binds(
         })?;
         binds.insert(
             name.to_ascii_lowercase(),
-            user_typed_args::typed(lit, declared.get(i)),
+            user_typed_args::bound(lit, declared.get(i)),
         );
     }
     Ok(binds)
@@ -5678,7 +5678,7 @@ pub(crate) fn bind_user_fn_args_expr(
     arg_names: &[alloc::string::String],
     args: &[Value<'static>],
 ) -> Result<(), EvalError> {
-    let declared = user_typed_args::declared(cat, def);
+    let declared = user_typed_args::binding(cat, def);
     let routine = spg_sql::namespace::relname(&def.name);
     crate::routine_qualified::unqualify_in_expr(e, routine, arg_names);
     substitute_arg_refs(cat, e, &arg_binds(arg_names, args, &declared)?);
@@ -6107,24 +6107,15 @@ pub(crate) fn unify_branch_types_static<'e>(
         let Some(ty) = crate::describe::describe_expr_type(e, ctx.columns) else {
             continue;
         };
+        let unify = crate::conversions::types_unify;
         match resolved {
             None => resolved = Some(ty),
-            Some(prev) if crate::conversions::types_unify(prev, ty) => {
-                if matches!(prev, DataType::Int | DataType::SmallInt) {
-                    resolved = Some(ty);
-                }
-            }
             // a binary string beside a character one is MySQL's binary string
-            Some(prev) if ctx.mysql_dialect && mysql_operands::mysql_strings(prev, ty) => {}
-            Some(prev) => {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "{construct} types {} and {} cannot be matched",
-                        crate::conversions::pg_type_name_for_error(prev),
-                        crate::conversions::pg_type_name_for_error(ty),
-                    ),
-                });
-            }
+            Some(prev)
+                if ctx.mysql_dialect
+                    && !unify(prev, ty)
+                    && mysql_operands::mysql_strings(prev, ty) => {}
+            Some(prev) => resolved = Some(crate::casts::common_type::pick(construct, prev, ty)?.0),
         }
     }
     // an untyped branch takes the type without its modifier: `'xyz'` beside a varchar(2) fits
@@ -6175,30 +6166,19 @@ pub(crate) fn unify_construct_values(
         )
     };
     // The type the typed elements agree on, if any.
-    let mut resolved: Option<DataType> = None;
+    let (mut resolved, mut widened): (Option<DataType>, bool) = (None, false);
     for (i, v) in materialised.iter().enumerate() {
         if items.get(i).is_some_and(untyped) {
             continue;
         }
         let Some(ty) = v.data_type() else { continue };
-        match resolved {
-            None => resolved = Some(ty),
-            Some(prev) if crate::conversions::types_unify(prev, ty) => {
-                // Keep the wider of the two so the coercion below targets it.
-                if matches!(prev, DataType::Int | DataType::SmallInt) {
-                    resolved = Some(ty);
-                }
-            }
-            Some(prev) => {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "{construct} types {} and {} cannot be matched",
-                        crate::conversions::pg_type_name_for_error(prev),
-                        crate::conversions::pg_type_name_for_error(ty),
-                    ),
-                });
-            }
-        }
+        let Some(prev) = resolved else {
+            resolved = Some(ty);
+            continue;
+        };
+        // the wider of the two, so the coercion below targets it
+        let (t, by_rule) = crate::casts::common_type::pick(construct, prev, ty)?;
+        (resolved, widened) = (Some(t), widened || by_rule);
     }
     // Untyped literals adopt that type, without its modifier (`'bb'` beside a char(3) is not
     // padded); a failure names the value, as PG does.
@@ -6208,8 +6188,11 @@ pub(crate) fn unify_construct_values(
     if matches!(target, DataType::Text) {
         return Ok(());
     }
+    let same = crate::casts::common_type::same;
     for (i, v) in materialised.iter_mut().enumerate() {
-        if !items.get(i).is_some_and(untyped) || matches!(v, Value::Null) {
+        // a typed value moves only to a type the category rule chose
+        let moves = widened && v.data_type().is_some_and(|t| !same(t, target));
+        if (!items.get(i).is_some_and(untyped) && !moves) || matches!(v, Value::Null) {
             continue;
         }
         *v = crate::conversions::coerce_value(v.clone(), target, "", i).map_err(|e| match e {

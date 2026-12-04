@@ -4815,7 +4815,7 @@ pub(crate) fn coerce_value(
             Some(Value::xml(s))
         }
         // the text form of a bpchar drops its padding
-        (Value::BpChar(s), DataType::Text | DataType::Varchar(_)) => {
+        (Value::BpChar(s), DataType::Text | DataType::Varchar(_) | DataType::Name) => {
             let text = Value::text(alloc::string::String::from(s.trim_end_matches(' ')));
             return coerce_value(text, expected, col_name, position);
         }

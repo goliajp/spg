@@ -3001,16 +3001,12 @@ impl Engine {
         substitute_outer_columns_multi(&mut substituted, outer_row, outer_schema);
         // a bare name the body's own scope does not supply, and one in a
         // nested subquery, read the left row too
-        let ctx = EvalContext::new(outer_schema, None);
-        crate::subquery::substitute_outer_columns(
-            &mut substituted,
-            outer_row,
-            &ctx,
-            self.active_catalog(),
-        );
+        let (ctx, cat) = (EvalContext::new(outer_schema, None), self.active_catalog());
+        crate::subquery::substitute_outer_columns(&mut substituted, outer_row, &ctx, cat);
         // last: a spliced item's name is no column of the body's
         outer_stars::splice_all(&mut substituted, outer_row, outer_schema);
-        match self.execute_readonly_select_for_lateral_probe(&substituted)? {
+        let rows = || self.execute_readonly_select_for_lateral_probe(&substituted);
+        match crate::unread::outer_checked::run(rows)? {
             QueryResult::Rows { rows, .. } => Ok(rows),
             _ => Err(EngineError::Unsupported(
                 "LATERAL subquery must be a SELECT (cannot be a write statement)".into(),

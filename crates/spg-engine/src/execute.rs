@@ -1289,13 +1289,13 @@ impl Engine {
         // `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`, which an index seeks
         crate::constfold::fold_statement(&mut stmt, self.sess().speaks_mysql);
         // the dispatch runs in this transaction's slot, as the simple path's does
-        let saved = self.current_tx;
-        self.current_tx = Some(tx_id);
-        // the extended protocol behind the simple path's `catch_unwind`: a
-        // panic rolls the transaction back and is an `EngineError::Internal`;
-        // the same window reaches `spg_stat_query` and the slow-query log
+        let saved = self.current_tx.replace(tx_id);
+        // behind the simple path's `catch_unwind` (a panic rolls the transaction back as an
+        // `EngineError::Internal`), in the window `spg_stat_query` and the slow-query log read,
+        // and analysed at PREPARE already, each parameter of its declared type
         let start_us = self.stat_window(sql);
-        let mut result = self.execute_stmt_catching(stmt, cancel);
+        let mut result =
+            crate::unread::outer_checked::run(|| self.execute_stmt_catching(stmt, cancel));
         if self.sess().speaks_mysql
             && let (Ok(QueryResult::Rows { columns, .. }), Some(sql)) = (&mut result, sql)
         {

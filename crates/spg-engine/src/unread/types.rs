@@ -101,7 +101,7 @@ impl Engine {
     /// Any other statement runs its SELECT through the same checks.
     pub(crate) fn refuse_nested_types(&self, stmt: &Statement) -> Refused {
         // a statement the log replays committed under a build that ran it
-        if self.sess().speaks_mysql || crate::replay_mode::active() {
+        if self.sess().speaks_mysql || crate::replay_mode::active() || outer_checked::active() {
             return Ok(());
         }
         let over = |ctes: &[Cte], table: &str, qualified, alias: Option<&str>, es: &[&Expr]| {
@@ -144,7 +144,8 @@ impl Engine {
             || !s.unions.is_empty()
             || tables(s).any(|t| t.lateral_subquery.is_some())
             || (crate::uncorrelated::own_exprs(s).into_iter()).any(has_query);
-        if !nested || self.sess().speaks_mysql || crate::replay_mode::active() {
+        let substituted = outer_checked::active();
+        if !nested || self.sess().speaks_mysql || crate::replay_mode::active() || substituted {
             return Ok(());
         }
         self.levels(Vec::from([Level::of(s, true)]))

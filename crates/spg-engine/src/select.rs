@@ -3052,17 +3052,17 @@ impl Engine {
                     continue;
                 }
                 match (hu, pu) {
-                    // Both sides carry a real type: they must share a category.
-                    (false, false) => {
-                        if !reg_dual && !crate::conversions::types_unify(ht, pt) {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "{} types {} and {} cannot be matched",
-                                set_op_name(*kind),
-                                crate::conversions::pg_type_name_for_error(ht),
-                                crate::conversions::pg_type_name_for_error(pt),
-                            )));
+                    // both typed: PG's category rule picks the type both are cast to
+                    (false, false) if !reg_dual => {
+                        let common = crate::casts::common_type::branch_type;
+                        let to = common(set_op_name(*kind), ht, pt);
+                        if let Some(to) = to.map_err(EngineError::Unsupported)? {
+                            coerce_branch_column(&mut rows, i, to, &columns[i].name)?;
+                            coerce_branch_column(&mut peer_rows, i, to, &columns[i].name)?;
+                            columns[i].ty = to;
                         }
                     }
+                    (false, false) => {}
                     // One side is an untyped literal: it takes the other's type, without its
                     // modifier as the result's is, and failing to convert is the error PG reports.
                     (true, false) => {
@@ -14420,7 +14420,7 @@ impl Engine {
             };
             record_fn::unqualify(&mut tref, ctx.table_alias);
             crate::join::substitute_outer_in_table_ref(&mut tref, row, ctx.columns);
-            self.table_fn_rows(&tref)?
+            crate::unread::outer_checked::run(|| self.table_fn_rows(&tref))?
         } else {
             let mut vals: alloc::vec::Vec<Value<'static>> = alloc::vec::Vec::new();
             for a in args {

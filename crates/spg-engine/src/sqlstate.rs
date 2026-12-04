@@ -191,8 +191,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         if msg.contains("invalid input syntax for type bigint") {
             return (alloc::borrow::Cow::Borrowed("22P02"), msg);
         }
-        // Set-operation branches with no common type: 42804.
         if (msg.contains(" types ") && msg.contains(" cannot be matched"))
+            || msg.contains(" could not convert type ")
             || msg.contains("cannot be cast automatically to type ")
             || msg.contains(" must be type bigint, not type ")
         {

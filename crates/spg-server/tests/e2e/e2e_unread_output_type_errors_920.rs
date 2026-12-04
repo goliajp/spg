@@ -15,6 +15,9 @@ use crate::e2e_drop_column_920::{err, one, start};
 use crate::e2e_error_position_900::{field, query};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
+mod set_types;
+mod substituted;
+
 fn tables(s: &mut std::net::TcpStream) {
     ok(s, "CREATE TABLE mt (a int, t text, d date, bo bool)");
     ok(
@@ -425,6 +428,9 @@ fn a_log_an_older_build_wrote_replays_what_it_committed() {
     let (mut child, mut s) = start(&dir);
     params_tables(&mut s);
     ok(&mut s, "INSERT INTO k VALUES (1, 'sub'), (2, 'sub')");
+    ok(&mut s, "CREATE TYPE m AS ENUM ('a')");
+    ok(&mut s, "CREATE TABLE e (id int, mood m)");
+    ok(&mut s, "INSERT INTO e VALUES (1, 'a')");
     child.kill().unwrap();
     child.wait().unwrap();
     // builds before this one committed these: nothing read the output its
@@ -435,6 +441,11 @@ fn a_log_an_older_build_wrote_replays_what_it_committed() {
         "DELETE FROM k WHERE a = 2 AND EXISTS (SELECT 1 FROM (SELECT a, a + 'x' b FROM t) s)",
         "CREATE VIEW vv AS SELECT count(*) c FROM (SELECT a + 'x' b FROM t) s",
         "INSERT INTO k SELECT -NULL, 'neg' FROM t",
+        // and what no row reached: a grouping key, a construct, a cast
+        "INSERT INTO k SELECT 7, 'g' FROM t GROUP BY CASE WHEN a < 0 THEN a + 'x' END",
+        "UPDATE k SET note = note || 'i' WHERE a = 1 OR (a < 0 AND a IN (5, 'x'))",
+        "UPDATE e SET id = 2 WHERE id = 1 OR (id < 0 AND mood = 'nope')",
+        "INSERT INTO k SELECT 9, 'c' FROM t WHERE id = 1 OR (id < 0 AND ts::int = 0)",
     ] {
         log.extend(crate::e2e_variadic_builtin_overload_920::auto_commit_record(sql));
     }
@@ -445,8 +456,9 @@ fn a_log_an_older_build_wrote_replays_what_it_committed() {
             &mut s,
             "SELECT coalesce(a::text, '-') || ':' || note FROM k ORDER BY a, note"
         ),
-        "1:sub!,-:neg,-:neg"
+        "1:sub!i,7:g,9:c,-:neg,-:neg"
     );
+    assert_eq!(one(&mut s, "SELECT id FROM e"), "2");
     assert_eq!(
         one(
             &mut s,

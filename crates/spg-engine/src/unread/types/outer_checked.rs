@@ -1,8 +1,10 @@
-//! A correlated subquery runs once per outer row, with that row's values
-//! substituted in, as a statement of its own. The statement around it
-//! already analysed its nested queries, before any value was substituted;
-//! analysing them again for every row cost a third of such a query's time,
-//! and read a substituted NULL as one written in the query.
+//! A statement run with values substituted in: a correlated subquery or a
+//! LATERAL query once per outer row, a prepared statement at EXECUTE. Its
+//! analysis was done before any value was substituted, the outer row's
+//! columns and the parameters each of its declared type; analysing it again
+//! per row cost a third of such a query's time, and read a substituted value
+//! as an untyped constant written in the query. A function body it calls is
+//! a statement of its own, analysed as any other.
 
 #[cfg(feature = "std")]
 mod imp {
@@ -11,26 +13,33 @@ mod imp {
     use core::cell::Cell;
 
     std::thread_local! {
-        static CHECKED: Cell<bool> = const { Cell::new(false) };
+        static SUBSTITUTED: Cell<bool> = const { Cell::new(false) };
     }
 
-    struct Restore(bool);
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            CHECKED.with(|c| c.set(self.0));
+    fn with<R>(on: bool, run: impl FnOnce() -> R) -> R {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SUBSTITUTED.with(|c| c.set(self.0));
+            }
         }
-    }
-
-    pub fn run<R>(run: impl FnOnce() -> R) -> R {
-        let _restore = Restore(CHECKED.with(|c| c.replace(true)));
+        let _restore = Restore(SUBSTITUTED.with(|c| c.replace(on)));
         run()
     }
 
-    /// Whether the statement about to be analysed is such a subquery; the
-    /// answer is given once, so a function its rows call analyses its own.
-    pub fn take() -> bool {
-        CHECKED.with(|c| c.replace(false))
+    /// `run` with values substituted in, [`active`] inside it.
+    pub fn run<R>(run: impl FnOnce() -> R) -> R {
+        with(true, run)
+    }
+
+    /// `run`, a routine body, analysed as any statement is.
+    pub fn own<R>(run: impl FnOnce() -> R) -> R {
+        with(false, run)
+    }
+
+    /// Whether the statement being analysed had values substituted in.
+    pub fn active() -> bool {
+        SUBSTITUTED.with(Cell::get)
     }
 }
 
@@ -40,16 +49,20 @@ mod imp {
         run()
     }
 
-    pub const fn take() -> bool {
+    pub fn own<R>(run: impl FnOnce() -> R) -> R {
+        run()
+    }
+
+    pub const fn active() -> bool {
         false
     }
 }
 
-pub(crate) use imp::{run, take};
+pub(crate) use imp::{active, own, run};
 
 impl crate::Engine {
     /// Run `s`, a correlated subquery with an outer row's values substituted
-    /// in, without analysing its nested queries again.
+    /// in, without analysing it again.
     pub(crate) fn exec_substituted(
         &self,
         s: &spg_sql::ast::SelectStatement,
