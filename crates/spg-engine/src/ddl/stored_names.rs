@@ -17,7 +17,7 @@ use super::{view_operators, view_routines};
 pub(crate) fn bind_expr(e: &mut Expr, cat: &Catalog) {
     walk(e, &mut |n| {
         view_routines::bind_node(n, cat);
-        view_operators::bind_node(n, cat);
+        view_operators::bind_node(n, cat, &[]);
     });
 }
 
@@ -27,7 +27,7 @@ pub(crate) fn bind_expr(e: &mut Expr, cat: &Catalog) {
 pub(crate) fn write_expr_for_path(e: &mut Expr, cat: &Catalog, cols: &[ColumnSchema]) {
     walk(e, &mut |n| {
         view_routines::write_node(n, cat);
-        view_operators::write_node(n, cat);
+        view_operators::write_node(n, cat, cols);
         super::extension_names::write_node(n, cat, cols);
     });
 }

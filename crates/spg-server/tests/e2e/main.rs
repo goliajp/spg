@@ -1171,6 +1171,7 @@ mod e2e_view_collations_920;
 mod e2e_view_column_grants_920;
 mod e2e_view_defaults_920;
 mod e2e_view_not_updatable_reasons_920;
+mod e2e_view_operator_binding_920;
 mod e2e_view_reads_as_owner_920;
 mod e2e_view_rename_column_920;
 mod e2e_view_replace_owner_920;
