@@ -197,11 +197,7 @@ impl Engine {
         let mut role: Option<String> = None;
         loop {
             if !self.acl_holds_as(&rel, wanted, role.as_deref()) {
-                return Err(if self.view_oid(&rel).is_some() {
-                    view_denied(&rel)
-                } else {
-                    crate::acl::table_denied(&rel)
-                });
+                return Err(self.relation_denied(&rel, wanted));
             }
             let Some(view) = self.active_catalog().view(&rel) else {
                 return Ok(());

@@ -364,15 +364,16 @@ fn complete_auth_and_command(
 ) -> std::io::Result<()> {
     let auth_outcome = verify_handshake_response(state, parsed, scramble);
     let reply_seqno = seqno_in.wrapping_add(1);
-    let ok = matches!(
-        auth_outcome,
-        AuthOutcome::Ok | AuthOutcome::CachingSha2FastAuthOk
-    );
+    let verified = match auth_outcome {
+        AuthOutcome::Ok(v) | AuthOutcome::CachingSha2FastAuthOk(v) => Some(v),
+        _ => None,
+    };
+    let ok = verified.is_some();
     if let Some(why) = crate::login_limits::mysql_refusal(state, &parsed.username).filter(|_| ok) {
         return write_packet(stream, reply_seqno, &why);
     }
     match auth_outcome {
-        AuthOutcome::Ok => {
+        AuthOutcome::Ok(_) => {
             // No statement has run yet, so no transaction can be open.
             write_packet(
                 stream,
@@ -380,7 +381,7 @@ fn complete_auth_and_command(
                 &encode_ok_packet(SERVER_STATUS_AUTOCOMMIT),
             )?;
         }
-        AuthOutcome::CachingSha2FastAuthOk => {
+        AuthOutcome::CachingSha2FastAuthOk(_) => {
             write_packet(stream, reply_seqno, &[0x01, 0x03])?;
             write_packet(
                 stream,
@@ -409,7 +410,7 @@ fn complete_auth_and_command(
         stream,
         state,
         conn_id,
-        &parsed.username,
+        (&parsed.username, verified == Some(true)),
         parsed.database.clone().unwrap_or_default(),
         sock,
         ClientCaps::new(parsed.client_capabilities),
@@ -632,7 +633,7 @@ fn command_loop(
     stream: &mut (dyn ReadWrite + '_),
     state: &Arc<ServerState>,
     conn_id: u32,
-    user: &str,
+    (user, verified): (&str, bool),
     database: String,
     sock: Option<TcpStream>,
     caps: ClientCaps,
@@ -657,21 +658,20 @@ fn command_loop(
             engine.set_current_session(session_id);
             // Sets both axes; see `Engine::set_mysql_wire_session`.
             engine.set_mysql_wire_session();
-            // v7.39.2 — the database this client named at handshake, in the same session GUC the
-            // PostgreSQL wire has used since v7.39. `DATABASE()` read a constant before this and
-            // answered `spg` in all three of MySQL's states: NULL with no database, the handshake
-            // name, and the name after `USE`.
+            // the account the handshake proved, judged by its own grants, row policies and
+            // attributes; an open-mode login is unverified and stays the superuser it was
+            if !user.is_empty() {
+                engine.set_session_user(user);
+            }
+            if verified {
+                engine.set_session_authenticated();
+            }
+            // the database this client named at handshake, for `DATABASE()`
             if !database.is_empty() {
                 engine.set_session_database(&database);
             }
-            // v7.40.11 — the server's own `-c name=value` and the
-            // recorded `ALTER DATABASE/ROLE SET`, in PostgreSQL's order of specificity.
-            //
-            // This host had NEITHER. The db/role defaults have been applied on the pgwire side
-            // since v7.39 round 547 and were never wired here, and the boot settings landed in
-            // v7.40.11 on that same one side — so an operator who set something for the whole
-            // deployment got it on one wire and not the other. Seeded through the shared function,
-            // after the identity and database this connection just installed.
+            // the server's own `-c name=value` and the recorded `ALTER DATABASE/ROLE SET`, in
+            // PostgreSQL's order of specificity, after the identity and database above
             engine.apply_server_defaults(&state.boot_gucs, &database, user);
             engine.alloc_tx_id()
         }
@@ -713,6 +713,7 @@ fn command_loop(
     // Stamp the id into the thread slot `pg_backend_pid()` /
     // `CONNECTION_ID()` read during evaluation on this thread.
     crate::set_conn(&conn_state);
+    crate::handles::install_endpoints(state, &conn_state);
     if let Ok(mut conns) = state.connections.write() {
         conns.push(Arc::clone(&conn_state));
     }
@@ -2734,11 +2735,10 @@ pub(crate) fn encode_lenenc_string(buf: &mut Vec<u8>, bytes: &[u8]) {
 /// Outcome of verifying a HandshakeResponse41 against the engine's user store.
 #[derive(Debug)]
 enum AuthOutcome {
-    Ok,
-    /// v7.17.0 Phase 3.P0-72 — caching_sha2_password fast-path success. Different from `Ok` because
-    /// the protocol requires an Auth More Data (0x01 0x03) packet ahead of the OK so the client
-    /// knows the cache hit happened without an RSA exchange.
-    CachingSha2FastAuthOk,
+    /// Accepted; `true` when a stored credential was checked (not open mode).
+    Ok(bool),
+    /// caching_sha2_password fast path: an Auth More Data (0x01 0x03) packet goes ahead of the OK.
+    CachingSha2FastAuthOk(bool),
     AccessDenied(String),
     PluginMismatch(String),
 }
@@ -2763,8 +2763,8 @@ fn verify_handshake_response(
     // Open mode — no users registered → accept any plugin.
     if engine.users().is_empty() {
         return match plugin {
-            AUTH_PLUGIN_NATIVE => AuthOutcome::Ok,
-            AUTH_PLUGIN_CACHING_SHA2 => AuthOutcome::CachingSha2FastAuthOk,
+            AUTH_PLUGIN_NATIVE => AuthOutcome::Ok(false),
+            AUTH_PLUGIN_CACHING_SHA2 => AuthOutcome::CachingSha2FastAuthOk(false),
             other => AuthOutcome::PluginMismatch(other.to_string()),
         };
     }
@@ -2780,7 +2780,7 @@ fn verify_handshake_response(
     match plugin {
         AUTH_PLUGIN_NATIVE => {
             if record.verify_mysql_native_password(scramble, &response.auth_response) {
-                AuthOutcome::Ok
+                AuthOutcome::Ok(true)
             } else {
                 AuthOutcome::AccessDenied(format!(
                     "Access denied for user '{user}' (using mysql_native_password)"
@@ -2789,7 +2789,7 @@ fn verify_handshake_response(
         }
         AUTH_PLUGIN_CACHING_SHA2 => {
             if record.verify_caching_sha2_password(scramble, &response.auth_response) {
-                AuthOutcome::CachingSha2FastAuthOk
+                AuthOutcome::CachingSha2FastAuthOk(true)
             } else {
                 // RSA full-auth fallback is a v7.18 carve-out —
                 // surface as Access Denied with a hint.

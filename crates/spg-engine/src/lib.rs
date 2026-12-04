@@ -238,6 +238,7 @@ mod mysql_database_ddl;
 mod mysql_databases;
 mod mysql_dec_type;
 mod mysql_decl;
+mod mysql_denial;
 mod mysql_derived;
 mod mysql_disallowed;
 mod mysql_div_zero;
@@ -395,9 +396,8 @@ pub const MYSQL_AUTHENTICATION_POLICY: &str = "*,,";
 /// Where MySQL 9.7.2 says its charsets live; SPG's are compiled in.
 pub const MYSQL_CHARACTER_SETS_DIR: &str = "/usr/share/mysql-9.7/charsets/";
 
-/// The engine names MySQL 9.7.2 accepts (its `information_schema.ENGINES`
-/// rows whose `support` is not `NO`, matched without case). SPG has one
-/// storage engine and substitutes for each, but rejects a name MySQL does.
+/// The engine names MySQL 9.7.2 accepts (its `information_schema.ENGINES` rows whose `support` is
+/// not `NO`, matched without case). SPG has one storage engine and substitutes for each, but rejects a name MySQL does.
 pub const MYSQL_KNOWN_ENGINES: &[&str] = &[
     "ARCHIVE",
     "BLACKHOLE",

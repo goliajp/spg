@@ -24,7 +24,6 @@ use spg_sql::ast::{
 use spg_storage::{TableSchema, priv_bits};
 
 use crate::session::LOGIN_ROLE;
-use crate::view_acl::view_denied;
 use crate::{Engine, EngineError};
 pub(crate) use words::{priv_from_word, priv_iter, priv_word, render_acl_list};
 
@@ -145,10 +144,8 @@ impl Engine {
         self.acl_require_usage(table)?;
         if self.acl_holds(table, wanted) {
             Ok(())
-        } else if self.view_oid(table).is_some() {
-            Err(view_denied(table))
         } else {
-            Err(table_denied(table))
+            Err(self.relation_denied(table, wanted))
         }
     }
 
@@ -762,13 +759,13 @@ impl Engine {
             return if held || self.view_columns_readable(table, read, &roles()) {
                 self.check_view_body(table, as_role)
             } else {
-                Err(view_denied(table))
+                Err(self.relation_denied(table, priv_bits::SELECT))
             };
         }
         if held {
             return Ok(());
         }
-        let denied = || table_denied(table);
+        let denied = || self.relation_denied(table, priv_bits::SELECT);
         let Some(t) = self.active_catalog().get(table) else {
             return Ok(());
         };
@@ -829,7 +826,7 @@ impl Engine {
         let roles = self.world.users.effective_roles(self.current_role());
         // every column, which only the (absent) table-wide privilege covers
         if columns.is_empty() {
-            return Err(table_denied(table));
+            return Err(self.relation_denied(table, wanted));
         }
         for name in columns {
             let Some(c) = t
@@ -841,7 +838,7 @@ impl Engine {
                 continue;
             };
             if column_privs(c, &roles) & wanted == 0 {
-                return Err(table_denied(table));
+                return Err(self.relation_denied(table, wanted));
             }
         }
         Ok(())

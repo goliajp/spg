@@ -30,6 +30,14 @@ impl Engine {
             .insert(id, Ends { client, server });
     }
 
+    /// The client's address as text, if the server recorded one.
+    pub(crate) fn client_address(&self) -> Option<String> {
+        let ends = self.shared.endpoints.lock();
+        ends.get(&self.session_id())
+            .and_then(|e| e.client.as_ref())
+            .map(|(addr, _)| addr.clone())
+    }
+
     /// What one of the four functions answers.
     pub(crate) fn connection_endpoint(&self, function: &str) -> Value<'static> {
         let ends = self

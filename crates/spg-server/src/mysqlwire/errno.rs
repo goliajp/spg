@@ -83,6 +83,10 @@ const SENTENCES: &[(&str, u16, &str)] = &[
 ];
 
 pub(super) fn of_sentence(msg: &str) -> Option<(u16, &'static str)> {
+    // `SELECT command denied to user 'a'@'h' for table 't'`
+    if msg.contains(" command denied to user '") {
+        return Some((1142, "42000"));
+    }
     if msg.ends_with(", hence column cannot be dropped or renamed.") {
         return Some((3959, "HY000"));
     }

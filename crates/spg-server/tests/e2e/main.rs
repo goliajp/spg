@@ -512,6 +512,7 @@ mod e2e_mysql_binary_literal_with_char_column_charset_920;
 mod e2e_mysql_bound_limit_920;
 mod e2e_mysql_ddl_crash_920;
 mod e2e_mysql_having_filter_920;
+mod e2e_mysql_identity_920;
 mod e2e_mysql_index_key_shape_920;
 mod e2e_mysql_index_prefix_920;
 mod e2e_mysql_key_names_920;
