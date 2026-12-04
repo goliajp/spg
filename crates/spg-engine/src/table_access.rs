@@ -44,8 +44,7 @@ impl Engine {
     /// rows + schema; UNNEST table refs evaluate their array
     /// expression once and synthesise a single-column row set
     /// using the same dispatch as `exec_select_unnest`. Used by
-    /// the joined-select path so UNNEST can appear in any FROM
-    /// position, not just as the primary.
+    /// the joined-select path so UNNEST can appear in any FROM position, not just as the primary.
     pub(crate) fn materialise_table_ref(
         &self,
         tref: &TableRef,
@@ -174,9 +173,12 @@ impl Engine {
                     }
                     return Ok((rows, cols));
                 }
+                // every other array value, as in the primary position
+                ref v if crate::eval::values::array_len(v).is_some() => {
+                    crate::select::unnest_zip::one(v)
+                }
                 other => {
-                    // the value's type is wrong, not unnest: 42883, as
-                    // PostgreSQL answers
+                    // the value's type is wrong, not unnest: 42883, as PostgreSQL answers
                     return Err(EngineError::Eval(EvalError::TypeMismatch {
                         detail: alloc::format!(
                             "function unnest({}) does not exist{NO_FUNCTION_HINT}",
@@ -185,6 +187,8 @@ impl Engine {
                     }));
                 }
             };
+            let elem_dtype =
+                crate::describe::srf_types::unnested_srf_type(expr).unwrap_or(elem_dtype);
             let alias = tref.alias.clone().unwrap_or_else(|| "unnest".to_string());
             let col_name = tref.unnest_column_aliases.first().cloned().unwrap_or(alias);
             let mut cols = alloc::vec![ColumnSchema::new(col_name, elem_dtype, true)];
@@ -302,8 +306,7 @@ impl Engine {
     ///
     /// A row's locator lives in exactly ONE index
     /// (`register_cold_locators` takes a single index name), so the
-    /// union over `cold_capable_indices` yields each row once and needs
-    /// no visited-set.
+    /// union over `cold_capable_indices` yields each row once and needs no visited-set.
     ///
     /// Restricting the union to indices with a declared UNIQUE key was
     /// tried and reverted: the freezer's own tests freeze tables whose
@@ -317,8 +320,7 @@ impl Engine {
         // BY k LIMIT 10` inside it, over a table where nothing had ever
         // been frozen. This gate was unsafe until this round, because
         // neither freeze path marked the count — with that fixed, the
-        // predicate is conservative again (stale reads as true) and the
-        // skip cannot lose a row.
+        // predicate is conservative again (stale reads as true) and the skip cannot lose a row.
         if !table.has_cold_rows_fast() {
             return Vec::new();
         }
@@ -487,8 +489,7 @@ impl Engine {
         // WHERE b.id < 100` put 32% of the connection thread inside
         // here, with `eval_expr` ~17% of it — 500k interpretive
         // evaluations to find 100 rows. `run_single_table_scan` has
-        // compiled its WHERE since v7.39 round 479; the join's side
-        // filter never learned to.
+        // compiled its WHERE since v7.39 round 479; the join's side filter never learned to.
         //
         // A conjunct that will not compile keeps the interpretive path,
         // so the answers are the ones this helper already gave.
@@ -503,8 +504,7 @@ impl Engine {
                 // The pred that seeded the index seek is already proven
                 // true for every row in the seeded set; skip the
                 // redundant per-row re-eval. Critical for large `IN`
-                // lists, where re-evaluating the list interpretively per
-                // row is O(rows × list).
+                // lists, where re-evaluating the list interpretively per row is O(rows × list).
                 if Some(i) == seeded_pred_idx {
                     continue;
                 }

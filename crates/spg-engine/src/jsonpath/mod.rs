@@ -205,7 +205,7 @@ pub(crate) fn call(
             .first()
             .map_or(Value::Null, |v| Value::json(v.text()))),
         "query_array" => Ok(array_value(&o.items)),
-        _ => Ok(Value::TextArray(
+        _ => Ok(Value::JsonbArray(
             o.items.iter().map(|v| Some(v.text())).collect(),
         )),
     }
@@ -223,7 +223,7 @@ pub(crate) fn query_rows(
     Ok(c.run(true)?
         .items
         .iter()
-        .map(|v| Value::text(v.text()))
+        .map(|v| Value::json(v.text()))
         .collect())
 }
 

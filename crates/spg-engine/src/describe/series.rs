@@ -52,6 +52,6 @@ pub(crate) fn srf_call_type(
         ("unnest", [a]) => {
             super::describe_expr(a, cols).and_then(|c| super::array_element_type(c.ty))
         }
-        _ => None,
+        _ => super::srf_types::unnested_srf_type(e),
     }
 }

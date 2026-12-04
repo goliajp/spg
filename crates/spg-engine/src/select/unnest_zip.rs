@@ -127,3 +127,14 @@ pub(crate) fn schema(
     crate::derived_names::rename(&mut out, t);
     out
 }
+
+/// One array's elements as one column's rows, typed by the first element that has a type.
+pub(crate) fn one(v: &Value<'_>) -> (DataType, Vec<Row<'static>>) {
+    let elems = eval::values::array_elements(v).unwrap_or_default();
+    let dt = elems.iter().find_map(Value::data_type);
+    let rows = elems
+        .into_iter()
+        .map(|e| Row::new(alloc::vec![e]))
+        .collect();
+    (dt.unwrap_or(DataType::Text), rows)
+}

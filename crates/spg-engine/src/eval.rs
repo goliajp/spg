@@ -3848,17 +3848,11 @@ fn eval_function_call_positional(
     {
         return Ok(Value::text(shown));
     }
-    // a bare string literal is `unknown` until a cast or a call types it
-    if args.len() == 1
-        && name.eq_ignore_ascii_case("pg_typeof")
-        && matches!(&args[0], Expr::Literal(spg_sql::ast::Literal::String(_)))
-    {
-        return Ok(Value::text::<alloc::string::String>("unknown".into()));
-    }
-    // pg_typeof of a NULL reports the column's static type; a bare NULL
-    // literal is unknown, a cast one what it was cast to
+    // pg_typeof of a NULL reports the column's static type; a bare NULL literal is unknown, a
+    // cast one what it was cast to, and a bare string literal unknown until a cast or call types it
     if args.len() == 1 && name.eq_ignore_ascii_case("pg_typeof") {
-        if matches!(&args[0], Expr::Literal(spg_sql::ast::Literal::Null)) {
+        use spg_sql::ast::Literal;
+        if matches!(&args[0], Expr::Literal(Literal::Null | Literal::String(_))) {
             return Ok(Value::text::<alloc::string::String>("unknown".into()));
         }
         let v = eval_expr(&args[0], row, ctx)?;
@@ -3883,6 +3877,7 @@ fn eval_function_call_positional(
                     | spg_storage::DataType::Oid
                     // one `Value::Json` holds json and jsonb alike
                     | spg_storage::DataType::Jsonb
+                    | spg_storage::DataType::JsonArray
             )
             && let Some(n) = pg_typeof_name_for_datatype(shape.ty)
         {

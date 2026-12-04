@@ -2606,7 +2606,11 @@ fn apply_builtin_arms(
             }
             let as_text = name.ends_with("_text");
             let items = crate::json::array_element_rows(&args[0], as_text, name)?;
-            Ok(Value::TextArray(items))
+            Ok(match name {
+                _ if as_text => Value::TextArray(items),
+                "json_array_elements" => Value::JsonArray(items),
+                _ => Value::JsonbArray(items),
+            })
         }
         // v7.37.17 (17.6 siblings) — pg_column_size(v) returns the storage size of a value in
         // bytes. Real implementation for the value types SPG carries in-line (int / bigint / float
@@ -8786,8 +8790,7 @@ fn apply_builtin_arms(
         //     for negative n).
         //   * Integer types passthrough unchanged.
         //   * NULL on any arg → NULL.
-        // PG `nullif(a, b)` — returns NULL if a = b, else a.
-        // Canonical use cases:
+        // PG `nullif(a, b)` — returns NULL if a = b, else a. Canonical use cases:
         //   * Divide-by-zero protection: `x / nullif(y, 0)`
         //   * Empty-string normalisation: `nullif(field, '')`
         // Edge: nullif(NULL, NULL) returns NULL. nullif(NULL, x)
@@ -8805,10 +8808,8 @@ fn apply_builtin_arms(
         // PG `power(x, y)` / `pow(x, y)` — x^y.
         // Integer exponent → exact via repeated multiplication
         // (no precision loss). Fractional exponent → exp(y*ln(x))
-        // via the no_std exp/ln series helpers.
-        // x=0 with negative y → error (1/0). NULL → NULL.
-        // PG `sqrt(x)` — square root. Negative input → error.
-        // PG `sign(x)` — -1 / 0 / 1.
+        // via the no_std exp/ln series helpers. x=0 with negative y → error (1/0). NULL → NULL.
+        // PG `sqrt(x)` — square root. Negative input → error. PG `sign(x)` — -1 / 0 / 1.
         // PG `random()` — uniform float in [0, 1). Per-row /
         // per-call: each evaluation returns a different value
         // even within the same statement. Backed by a xorshift64*
@@ -8971,8 +8972,7 @@ fn apply_builtin_arms(
         // v7.37.17 (17.6 siblings) — MySQL INSERT(str, pos, len,
         // newstr): replaces the len-char window starting at 1-based
         // pos with newstr. pos out of range → original string; len
-        // past the end → replace through the end. Char-based, so
-        // multi-byte text is safe.
+        // past the end → replace through the end. Char-based, so multi-byte text is safe.
         ids::insert => {
             if args.len() != 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("insert"), types: arg_type_list(args) });

@@ -48,8 +48,11 @@ impl Engine {
                     // an unnested array's element type, read against the outer columns
                     let elem_dtype = match (&t.generate_series_args, t.unnest_expr.as_deref()) {
                         (Some(a), _) => crate::describe::series::series_type(a, outer, cat),
-                        (None, Some(a)) => crate::describe::describe_expr_type(a, outer)
-                            .and_then(crate::describe::array_element_type)
+                        (None, Some(a)) => crate::describe::srf_types::unnested_srf_type(a)
+                            .or_else(|| {
+                                crate::describe::describe_expr_type(a, outer)
+                                    .and_then(crate::describe::array_element_type)
+                            })
                             .unwrap_or(DataType::Text),
                         (None, None) => DataType::Text,
                     };

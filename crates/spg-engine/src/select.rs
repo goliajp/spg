@@ -3532,18 +3532,7 @@ impl Engine {
                     // smallint[]" until this arm — the arms above name int / bigint / text / json
                     // and stop — and so did every catalog vector. Found while closing sentori's §4
                     // against 7.39.10.
-                    ref v if crate::eval::values::array_len(v).is_some() => {
-                        let elems = crate::eval::values::array_elements(v).unwrap_or_default();
-                        let dt = elems
-                            .iter()
-                            .find_map(spg_storage::Value::data_type)
-                            .unwrap_or(DataType::Text);
-                        let rows = elems
-                            .into_iter()
-                            .map(|e| Row::new(alloc::vec![e]))
-                            .collect();
-                        (dt, rows)
-                    }
+                    ref v if crate::eval::values::array_len(v).is_some() => unnest_zip::one(v),
                     other => {
                         // v7.39 (round 622, S05a) — see table_access.rs:
                         // the same sentence, and it is a type mismatch.
@@ -3558,6 +3547,9 @@ impl Engine {
                 if let Some(m) = return_multi {
                     m
                 } else {
+                    // json and jsonb elements share one value; the function names the type
+                    let elem_dtype =
+                        crate::describe::srf_types::unnested_srf_type(expr).unwrap_or(elem_dtype);
                     (alloc::vec![elem_dtype], rows)
                 }
             };
@@ -12049,9 +12041,14 @@ pub(crate) fn top_level_srf_output(
             }
             let items =
                 crate::json::array_element_rows(&arg, as_text, name).map_err(EngineError::Eval)?;
+            let wrap = if as_text {
+                Value::text::<String>
+            } else {
+                Value::json::<String>
+            };
             Ok(items
                 .into_iter()
-                .map(|opt| opt.map(Value::text).unwrap_or(Value::Null))
+                .map(|opt| opt.map(wrap).unwrap_or(Value::Null))
                 .collect())
         }
         // The scalar form already yields a TextArray of the keys (or errors on

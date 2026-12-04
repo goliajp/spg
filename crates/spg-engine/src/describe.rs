@@ -21,7 +21,7 @@ mod routine_shape;
 pub(crate) mod series;
 mod set_types;
 pub(crate) mod sibling_type;
-mod srf_types;
+pub(crate) mod srf_types;
 mod whole_row;
 mod wire_names;
 mod with_query;
@@ -267,6 +267,7 @@ pub(crate) fn relation_columns(
             DataType::XmlArray => DataType::Xml,
             _ => DataType::Text,
         });
+        let elem = srf_types::unnested_srf_type(arr).unwrap_or(elem);
         // The FROM-SRF rewrite resolves the column name into the alias list; a bare `unnest(a) AS
         // v` leaves it empty and carries the name on the item itself, which is also what the
         // executor projects.
@@ -278,11 +279,7 @@ pub(crate) fn relation_columns(
         let mut cols = alloc::vec![ColumnSchema::new(first, elem, true)];
         // WITH ORDINALITY appends a BIGINT counter, named by any second alias
         if t.with_ordinality {
-            let name = t
-                .unnest_column_aliases
-                .get(1)
-                .cloned()
-                .unwrap_or_else(|| "ordinality".to_string());
+            let name = srf_types::ordinality_name(t, 1);
             cols.push(ColumnSchema::new(name, DataType::BigInt, false));
         }
         return Some(cols);
@@ -299,11 +296,7 @@ pub(crate) fn relation_columns(
         let ty = series::series_type(args, &[], Some(catalog));
         let mut cols = alloc::vec![ColumnSchema::new(first, ty, true)];
         if t.with_ordinality {
-            let name = t
-                .unnest_column_aliases
-                .get(1)
-                .cloned()
-                .unwrap_or_else(|| "ordinality".to_string());
+            let name = srf_types::ordinality_name(t, 1);
             cols.push(ColumnSchema::new(name, DataType::BigInt, false));
         }
         return Some(cols);
@@ -330,11 +323,7 @@ pub(crate) fn relation_columns(
             })
             .collect();
         if t.with_ordinality {
-            let name = t
-                .unnest_column_aliases
-                .get(cols.len())
-                .cloned()
-                .unwrap_or_else(|| "ordinality".to_string());
+            let name = srf_types::ordinality_name(t, cols.len());
             cols.push(ColumnSchema::new(name, DataType::BigInt, false));
         }
         return (!cols.is_empty()).then_some(cols);
@@ -704,7 +693,7 @@ pub(crate) fn describe_expr_in(
                 .flatten()
         }
         Expr::Column(c) => {
-            let (ty, nullable) = columns::find(schema_cols, c)?;
+            let (ty, nullable) = srf_types::column_or_whole_row(schema_cols, c)?;
             Some(ExprShape {
                 name: c.name.clone(),
                 ty,
@@ -1124,6 +1113,7 @@ fn function_return_shape(
         .as_ref()
         .and_then(|f| bits::function(&lc, f.ty).or_else(|| range_bounds::function(&lc, f.ty)))
         .or_else(|| crate::eval::pgvector::result_type(&lc, args, schema_cols))
+        .or_else(|| srf_types::json_srf_type(&lc))
     {
         return Some(ExprShape {
             name: lc,
@@ -1311,7 +1301,6 @@ fn function_return_shape(
         | "jsonb_object"
         | "jsonb_set"
         | "jsonb_insert"
-        | "jsonb_path_query"
         | "jsonb_path_query_first"
         | "jsonb_path_query_array" => (DataType::Jsonb, true),
         // FTS types.

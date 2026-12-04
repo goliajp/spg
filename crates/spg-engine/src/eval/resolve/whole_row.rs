@@ -27,8 +27,8 @@ pub(super) fn whole_row_composite(
     // a function returning a base type has that scalar as its row type:
     // `SELECT j FROM jsonb_array_elements('[1,2]') j` is `1`, not `(1)`; a
     // one-column table or subquery does not collapse, hence the marker
-    if ctx.columns.len() == 1 && ctx.columns[0].scalar_row_source {
-        return rehydrate_cell(0, row, ctx);
+    if let Some(i) = crate::describe::srf_types::lone_scalar_row(ctx.columns) {
+        return rehydrate_cell(i, row, ctx);
     }
     if let Some((first, _)) = joined.first()
         && ctx
