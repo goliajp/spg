@@ -99,6 +99,23 @@ pub(crate) fn record_order(
     database::with(|c| c.order(x, y))
 }
 
+/// Hash a record so that records [`record_order`] finds equal hash alike,
+/// `field` hashing each field as it would alone. Equal records have equal
+/// fields: a collated text field breaks ties by its bytes. Every record in
+/// one bucket made `DISTINCT r` compare each row with every record kept so
+/// far, minutes for 300,000 rows of 5,200 distinct records.
+pub(crate) fn hash<H: core::hash::Hasher>(
+    x: &[(String, Value<'static>)],
+    h: &mut H,
+    field: fn(&Value<'static>, &mut H),
+) {
+    h.write_u8(0xfe);
+    h.write_usize(x.len());
+    for (_, v) in x {
+        field(v, h);
+    }
+}
+
 /// The sort key of a record, which orders as [`record_order`] does.
 pub(crate) fn record_key(
     x: &[(String, Value<'static>)],

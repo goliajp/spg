@@ -10542,9 +10542,8 @@ fn norm_hash_value<H: core::hash::Hasher>(v: &Value<'static>, h: &mut H) {
         // numeric domain: Real(1.5) must agree with Float(1.5)/Int/…
         // f32→f64 is exact, so equal-under-cmp implies equal bits here.
         Value::Real(x) => num_f64(h, f64::from(*x)),
-        // Json (structural equality), vector families (float rendering),
-        // arrays / geometry / net / ranges / composites (debug-format
-        // fallback): one constant bucket — exact linear within.
+        Value::Composite(fields) => crate::record_compare::hash(fields, h, norm_hash_value),
+        // Json, vectors, arrays, geometry, net, ranges: one constant bucket, exact linear within
         _ => h.write_u8(TAG_OPAQUE),
     }
 }
