@@ -3844,7 +3844,7 @@ fn range_step_up(kind: spg_storage::RangeKind, v: &Value<'_>) -> Option<Value<'s
 /// (int4/int8/date): an exclusive lower becomes inclusive lower+1, an
 /// inclusive upper becomes exclusive upper+1. Continuous kinds
 /// (num/ts/tstz) are returned unchanged, so `[1,5)` != `[1,5]`.
-fn range_canonical(
+pub(crate) fn range_canonical(
     kind: spg_storage::RangeKind,
     lower: &Option<alloc::boxed::Box<Value<'static>>>,
     upper: &Option<alloc::boxed::Box<Value<'static>>>,
@@ -3996,7 +3996,7 @@ fn range_cmp(a: RangeParts<'_>, b: RangeParts<'_>) -> core::cmp::Ordering {
 }
 
 /// A canonicalised range span: (lower, lower_inc, upper, upper_inc).
-type CanonSpan = (Option<Value<'static>>, bool, Option<Value<'static>>, bool);
+pub(crate) type CanonSpan = (Option<Value<'static>>, bool, Option<Value<'static>>, bool);
 
 /// Compare two range-element bound values of the same range kind.
 fn bound_cmp(a: &Value<'_>, b: &Value<'_>) -> core::cmp::Ordering {
@@ -4105,7 +4105,7 @@ fn upper_greater(
 /// Normalise a multirange's spans to PG's canonical form: canonicalise each
 /// (discrete `[)`), drop empties, sort by lower, then merge any overlapping
 /// or adjacent spans. Two multiranges are equal iff their normal forms match.
-fn normalize_multirange(
+pub(crate) fn normalize_multirange(
     kind: spg_storage::RangeKind,
     spans: &[spg_storage::RangeSpan],
 ) -> alloc::vec::Vec<CanonSpan> {

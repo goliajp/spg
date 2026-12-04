@@ -1186,6 +1186,7 @@ mod e2e_user_type_wire_920;
 mod e2e_user_variadic_920;
 mod e2e_using_join_star_920;
 mod e2e_utility_wire_shape_v7411;
+mod e2e_value_distinct_920;
 mod e2e_values_as_text_920;
 mod e2e_values_function_calls_920;
 mod e2e_values_session_zone_920;

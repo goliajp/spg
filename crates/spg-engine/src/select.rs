@@ -13,6 +13,7 @@ mod record_fn;
 pub(crate) mod record_unnest;
 mod rewritten;
 mod row_caps;
+mod set_hash;
 mod subquery_calls;
 mod sum_args;
 pub(crate) mod unnest_zip;
@@ -10301,8 +10302,8 @@ fn dedup_by_row<T>(
 /// family hashes an integer that fits i64 as that, the rest as the f64
 /// `value_cmp` uses (so an integer in [2^53, 2^63) against a float may miss
 /// a dedup, as PG's lossy int8/float8 comparison would); Text and BpChar
-/// hash blank-trimmed; exact families hash their fields; the debug-ordered
-/// rest share one bucket, a linear scan.
+/// hash blank-trimmed; exact families hash their fields; the rest hash in
+/// `set_hash`.
 fn norm_hash_row(
     row: &Row<'static>,
     bh: &hashbrown::DefaultHashBuilder,
@@ -10374,7 +10375,6 @@ fn norm_hash_value<H: core::hash::Hasher>(v: &Value<'static>, h: &mut H) {
     const TAG_UUID: u8 = 11;
     const TAG_MONEY: u8 = 12;
     const TAG_BYTES: u8 = 13;
-    const TAG_INTERVAL: u8 = 14;
     const TAG_CHAR1: u8 = 15;
     const TAG_OPAQUE: u8 = 255;
     // One shared writer for the numeric family: an integer value
@@ -10518,25 +10518,13 @@ fn norm_hash_value<H: core::hash::Hasher>(v: &Value<'static>, h: &mut H) {
             h.write_u8(TAG_BYTES);
             h.write(b.as_ref());
         }
-        Value::Interval {
-            months,
-            days,
-            micros,
-            kind,
-        } => {
-            h.write_u8(TAG_INTERVAL);
-            h.write_i32(*months);
-            h.write_i32(*days);
-            h.write_i64(*micros);
-        }
         // v7.37.16 — REAL joined the numeric value_cmp family (widened
         // to f64, same formulas as the arms), so it hashes in the shared
         // numeric domain: Real(1.5) must agree with Float(1.5)/Int/…
         // f32→f64 is exact, so equal-under-cmp implies equal bits here.
         Value::Real(x) => num_f64(h, f64::from(*x)),
         Value::Composite(fields) => crate::record_compare::hash(fields, h, norm_hash_value),
-        // Json, vectors, arrays, geometry, net, ranges: one constant bucket, exact linear within
-        _ => h.write_u8(TAG_OPAQUE),
+        _ => set_hash::hash(v, h),
     }
 }
 
