@@ -63,5 +63,6 @@ pub(crate) use imp::active;
 /// build added at analysis left out.
 pub use imp::replaying_committed;
 /// Whether the statement running on this thread is one a release before
-/// this one logged: a call resolves as that release resolved it.
+/// this one logged: a call resolves as that release resolved it, and no
+/// construct or GROUP BY key is judged before a row.
 pub(crate) use imp::{older_release, set_older_release};

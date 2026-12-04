@@ -65,8 +65,8 @@ pub(crate) fn check_level(
             .map_err(|err| user_calls::located(err, written.clone(), cols, cat))?;
         enums::check(e, cols, cat)?;
         let substituted = crate::unread::outer_checked::active();
-        // nor what a log replays, committed by builds that judged no construct before a row
-        if !mysql && !substituted && !crate::replay_mode::active() {
+        // nor what a log an older release wrote replays: it judged no construct before a row
+        if !mysql && !substituted && !crate::replay_mode::older_release() {
             constructs::check(e, cols, cat)?;
         }
     }

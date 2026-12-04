@@ -261,3 +261,25 @@ fn an_infinite_range_bound_is_written_as_postgresql_writes_it() {
         "not a panic"
     );
 }
+
+/// A string bound beside a timestamp, to a place whose type nothing infers,
+/// stays untyped: `jcol #> $1` reads it as text[], as PostgreSQL 18.6 does,
+/// not as the text the inference falls back to.
+#[test]
+fn a_string_bound_where_no_type_is_inferred_stays_untyped() {
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE j (jcol jsonb, ts timestamp)")
+        .unwrap();
+    e.execute("INSERT INTO j VALUES ('{\"a\": 1}', '2020-01-01')")
+        .unwrap();
+    let sql = "SELECT count(*) FROM j WHERE jcol #> $1 IS NOT NULL AND ts < $2";
+    let stmt = e.prepare(sql).unwrap();
+    let params = [
+        Value::Text("{a}".into()),
+        Value::Timestamp(4_000_000_000_000_000),
+    ];
+    let QueryResult::Rows { rows, .. } = e.execute_prepared(stmt, &params).unwrap() else {
+        panic!("{sql}: no rows");
+    };
+    assert_eq!(rows[0].values[0], Value::BigInt(1));
+}

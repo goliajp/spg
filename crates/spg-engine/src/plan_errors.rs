@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 
-use spg_sql::ast::{BinOp, Expr, SelectItem, SelectStatement};
+use spg_sql::ast::{BinOp, CteBody, Expr, SelectItem, SelectStatement};
 use spg_storage::{Row, Value};
 
 use crate::eval::{EvalContext, EvalError};
@@ -42,9 +42,12 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// A CTE no one reads is never planned, and a subquery in FROM loses
-    /// the outputs its reader does not use before it is; neither is
-    /// walked. `items` is false for an EXISTS, whose list is never computed.
+    /// `items` is false for an EXISTS, whose list is never computed. A
+    /// subquery in FROM loses the outputs its reader does not use before it
+    /// is planned, which was done before this walk. The FROM and WITH
+    /// queries of a top-level SELECT are analysed when they run; those of a
+    /// nested query, and a LATERAL query, run once per outer row with its
+    /// values substituted, so they are walked here, before any value is.
     fn select(&self, s: &SelectStatement, depth: u32, items: bool) -> Result<(), EvalError> {
         let listed = s.items.iter().filter(|_| items).filter_map(|i| match i {
             SelectItem::Expr { expr, .. } => Some(expr),
@@ -58,6 +61,20 @@ impl Walk<'_> {
         }
         for (_, q) in &s.unions {
             self.select(q, depth + 1, items)?;
+        }
+        let from = (s.from.iter())
+            .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)));
+        for t in from.filter(|t| depth > 0 || t.lateral) {
+            if let Some(q) = &t.lateral_subquery {
+                self.select(q, depth + 1, true)?;
+            }
+        }
+        // read in place, a WITH query computes only what its reader reads; written
+        // MATERIALIZED, all of it
+        for c in (s.ctes.iter()).filter(|c| depth > 0 && c.materialized == Some(true)) {
+            if let CteBody::Select(q) = &c.body {
+                self.select(q, depth + 1, true)?;
+            }
         }
         Ok(())
     }

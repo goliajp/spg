@@ -193,6 +193,18 @@ pub(crate) fn type_text_parameters(
     };
 }
 
+/// The types `oids` inferred for parameters no one declared, the string types
+/// left out: one is also what a place nothing types falls back to (`jcol @>
+/// $1` is jsonb to PostgreSQL), so a value bound there stays untyped.
+pub(crate) fn inferred_bind_oids(mut oids: Vec<u32>) -> Vec<u32> {
+    for o in &mut oids {
+        if matches!(o, 19 | 25 | 1042 | 1043) {
+            *o = 0;
+        }
+    }
+    oids
+}
+
 /// A string bound to a parameter of oid `oid`, one of the string types, cast
 /// to it: bare it would be an untyped constant.
 pub(crate) fn typed_text(oid: u32, text: &str) -> Expr {

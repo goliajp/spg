@@ -15,6 +15,7 @@ use crate::e2e_drop_column_920::{err, one, start};
 use crate::e2e_error_position_900::{field, query};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
+mod folded;
 mod set_types;
 mod substituted;
 
@@ -425,18 +426,19 @@ fn a_correlated_subquery_calls_a_function_that_checks_its_own() {
 #[test]
 fn a_log_an_older_build_wrote_replays_what_it_committed() {
     let dir = unique_dir();
-    let (mut child, mut s) = start(&dir);
-    params_tables(&mut s);
-    ok(&mut s, "INSERT INTO k VALUES (1, 'sub'), (2, 'sub')");
-    ok(&mut s, "CREATE TYPE m AS ENUM ('a')");
-    ok(&mut s, "CREATE TABLE e (id int, mood m)");
-    ok(&mut s, "INSERT INTO e VALUES (1, 'a')");
-    child.kill().unwrap();
-    child.wait().unwrap();
-    // builds before this one committed these: nothing read the output its
-    // types refuse, so it was dropped unread
+    // a log with no numbering record first is a release before 9.2.0's,
+    // which committed these: nothing read the output its types refuse, so
+    // it was dropped unread
     let mut log = Vec::new();
     for sql in [
+        "CREATE TABLE t (id int, a int, n numeric, ia int[], ts timestamp, bo bool)",
+        "INSERT INTO t VALUES (1, 1, 4, '{1}', '2020-01-01', true), \
+         (2, NULL, 5, '{2}', '2020-01-02', false)",
+        "CREATE TABLE k (a int, note text)",
+        "INSERT INTO k VALUES (1, 'sub'), (2, 'sub')",
+        "CREATE TYPE m AS ENUM ('a')",
+        "CREATE TABLE e (id int, mood m)",
+        "INSERT INTO e VALUES (1, 'a')",
         "UPDATE k SET note = note || '!' WHERE EXISTS (SELECT a + 'x' FROM t)",
         "DELETE FROM k WHERE a = 2 AND EXISTS (SELECT 1 FROM (SELECT a, a + 'x' b FROM t) s)",
         "CREATE VIEW vv AS SELECT count(*) c FROM (SELECT a + 'x' b FROM t) s",
@@ -449,7 +451,7 @@ fn a_log_an_older_build_wrote_replays_what_it_committed() {
     ] {
         log.extend(crate::e2e_variadic_builtin_overload_920::auto_commit_record(sql));
     }
-    crate::common::append_to_wal(&dir.join("d.wal"), &log);
+    std::fs::write(dir.join("d.wal"), &log).unwrap();
     let (mut child, mut s) = start(&dir);
     assert_eq!(
         one(

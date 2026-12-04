@@ -43,8 +43,8 @@ impl Engine {
             _ => None,
         });
         let clauses = stmt.where_.iter().chain(&stmt.having);
-        // a log replays what builds that read no GROUP BY key here committed
-        let replay = crate::replay_mode::active();
+        // a log an older release wrote replays what it committed reading no GROUP BY key here
+        let replay = crate::replay_mode::older_release();
         let keys = stmt.group_by.iter().flatten().filter(|_| !replay);
         for e in items
             .chain(clauses)

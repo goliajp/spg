@@ -1131,9 +1131,10 @@ impl Engine {
         F: FnMut(StreamItem<'_>) -> Result<(), EngineError>,
     {
         let stmt = &*self.counts_resolved(stmt, cancel)?;
-        // a joined projection of bound columns streams; a subquery or a structure that cannot
-        // (ORDER BY, DISTINCT, …) falls through to the materialising path
+        // a joined projection of bound columns streams, its constants computed first; a subquery
+        // or a structure that cannot (ORDER BY, DISTINCT, …) falls through to the materialising path
         if !crate::subquery::expr_tree_has_subquery(stmt) {
+            self.plan_errors(stmt).map_err(EngineError::Eval)?;
             if let Some(n) = self.try_exec_joined_streaming(stmt, cancel, emit)? {
                 return Ok(n);
             }
@@ -1278,7 +1279,8 @@ impl Engine {
         // implies, as PostgreSQL infers an unknown parameter's
         let inferred;
         let oids: &[u32] = if params.iter().any(|v| matches!(v, Value::Timestamp(_))) {
-            inferred = self.describe_prepared(&stmt).0;
+            inferred =
+                crate::describe_prepared::inferred_bind_oids(self.describe_prepared(&stmt).0);
             &inferred
         } else {
             &[]
@@ -1291,11 +1293,9 @@ impl Engine {
         // the dispatch runs in this transaction's slot, as the simple path's does
         let saved = self.current_tx.replace(tx_id);
         // behind the simple path's `catch_unwind` (a panic rolls the transaction back as an
-        // `EngineError::Internal`), in the window `spg_stat_query` and the slow-query log read,
-        // and analysed at PREPARE already, each parameter of its declared type
+        // `EngineError::Internal`), in the window `spg_stat_query` and the slow-query log read
         let start_us = self.stat_window(sql);
-        let mut result =
-            crate::unread::outer_checked::run(|| self.execute_stmt_catching(stmt, cancel));
+        let mut result = self.execute_stmt_catching(stmt, cancel);
         if self.sess().speaks_mysql
             && let (Ok(QueryResult::Rows { columns, .. }), Some(sql)) = (&mut result, sql)
         {

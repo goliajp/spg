@@ -2239,7 +2239,7 @@ fn log_prepared(
     let as_rows = engine.tx_row_redo(conn_state.tx_id) || engine.row_changes_pending();
     if wrote && !params.is_empty() && !as_rows {
         let mut bind_ast = stmt.ast.clone();
-        spg_engine::substitute_placeholders_typed(&mut bind_ast, params, &stmt.param_type_oids)
+        spg_engine::substitute_placeholders_typed(&mut bind_ast, params, &stmt.bind_oids)
             .map_err(|e| std::io::Error::other(format!("bind-final render failed: {e}")))?;
         return log_wire_statement(state, engine, &bind_ast.to_string(), result, conn_state);
     }
@@ -3462,11 +3462,11 @@ struct PreparedStmt {
     /// here so `Bind` can validate the client's parameter count
     /// before constructing the portal.
     placeholder_count: u16,
-    /// v6.3.4 — the client-declared OID for each parameter in the
-    /// Parse message. `0` means "not declared — Bind format must be
-    /// text". Used to dispatch binary-format Bind values to the
-    /// right decoder.
+    /// The OID the client declared for each parameter at Parse, else the one inferred: what a
+    /// binary-format Bind value is decoded as.
     param_type_oids: Vec<u32>,
+    /// What a bound value is substituted as: a string type only when the client declared it.
+    bind_oids: Vec<u32>,
     /// v7.37 (SPGS small-query bar) — the wire-encoded
     /// `RowDescription` body bytes (NOT including the `b'T'` type
     /// byte + length prefix). Computed at Parse time from the
@@ -3620,13 +3620,7 @@ fn handle_parse(
     })?;
     let ast = eng
         .prepare_cached(&sql)
-        // 8.0.2 — the parser's own sentence, not a stage label in front
-        // of it. PostgreSQL answers `syntax error at or near "$1"`; SPG
-        // answered `Parse: syntax error at end of input`, and the
-        // prefix names an internal step of ours that means nothing to a
-        // client. The wording after it is still narrower than PG's —
-        // that is the same gap as the missing error POSITION and needs
-        // the parser to carry spans, which is not a patch.
+        // 8.0.2 — the parser's own sentence, as PostgreSQL answers it, with no stage label
         .map_err(|e| {
             *error_position = parse_error_position(&EngineError::Parse(e.clone()), &sql);
             (std::borrow::Cow::Borrowed("42601"), format!("{e}"))
@@ -3666,17 +3660,21 @@ fn handle_parse(
     } else {
         count_placeholders(&sql)
     };
-    // v7.39 (binary results) — clients like tokio-postgres declare no
-    // param OIDs in Parse and rely on Describe's inference; fill the
-    // undeclared slots from the same inference so binary Bind values
-    // dispatch to the right decoder.
+    // v7.39 (binary results) — clients like tokio-postgres declare no param OIDs and rely on
+    // Describe's inference, which decodes their binary Bind values too
     let mut param_type_oids = param_type_oids;
     if param_type_oids.len() < inferred_oids.len() {
         param_type_oids.resize(inferred_oids.len(), 0);
     }
-    for (slot, inferred) in param_type_oids.iter_mut().zip(inferred_oids.iter()) {
+    let mut bind_oids = param_type_oids.clone();
+    for ((slot, bind), inferred) in
+        (param_type_oids.iter_mut().zip(&mut bind_oids)).zip(inferred_oids)
+    {
         if *slot == 0 {
-            *slot = *inferred;
+            *slot = inferred;
+            // a string type is also what a place nothing types falls back to
+            let string = matches!(inferred, 19 | 25 | 1042 | 1043);
+            *bind = if string { 0 } else { inferred };
         }
     }
     let reads_clock = spg_engine::statement_reads_the_clock(&ast, false);
@@ -3686,6 +3684,7 @@ fn handle_parse(
             ast,
             placeholder_count,
             param_type_oids,
+            bind_oids,
             row_desc_body,
             mutating_call: sql_has_sequence_mutator(sql.as_bytes()),
             reads_clock,
@@ -4591,7 +4590,7 @@ fn handle_execute(
             spg_engine::substitute_placeholders_typed(
                 &mut bind_ast,
                 &portal.params,
-                &stmt.param_type_oids,
+                &stmt.bind_oids,
             )
             .map_err(|e| proto(format!("Execute: bind-final render failed: {e}")))?;
             bind_ast.to_string()
@@ -4676,13 +4675,13 @@ fn handle_execute(
             // what a bound value is (a timestamptz is an instant)
             let mut ast = stmt.ast.clone();
             let typed = stmt
-                .param_type_oids
+                .bind_oids
                 .iter()
                 .any(|o| matches!(o, 19 | 25 | 1042 | 1043 | 1114 | 1184))
                 && spg_engine::substitute_placeholders_typed(
                     &mut ast,
                     &portal.params,
-                    &stmt.param_type_oids,
+                    &stmt.bind_oids,
                 )
                 .is_ok();
             let params: &[spg_storage::Value<'static>] = if typed { &[] } else { &portal.params };
