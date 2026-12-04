@@ -111,6 +111,60 @@ fn a_row_draws_its_defaults_before_the_next_source_row() {
         ],
     );
     assert_eq!(rows(&mut s, "tr", "a, b"), rows(&mut s, "tq", "a, b"));
+    // a counter the statement holds no copy of, with a routine that may
+    // draw from it, keeps every default of the row after the source,
+    // evaluated together in column order as INSERT … VALUES does;
+    // PostgreSQL stores (1,2), (3,4), (5,6) in each of these tables
+    for (n, cols, setup) in [
+        (
+            "t9",
+            "a, b",
+            "CREATE SEQUENCE s{n}; \
+             CREATE FUNCTION f{n}() RETURNS bigint LANGUAGE sql VOLATILE AS $$SELECT nextval('s{n}')$$; \
+             CREATE TABLE {n} (a bigint DEFAULT nextval('s{n}'), b bigint DEFAULT f{n}(), y int)",
+        ),
+        (
+            "t29",
+            "b, a",
+            "CREATE SEQUENCE s{n}; \
+             CREATE FUNCTION f{n}() RETURNS bigint LANGUAGE sql VOLATILE AS $$SELECT nextval('s{n}')$$; \
+             CREATE TABLE {n} (b bigint DEFAULT f{n}(), a bigint DEFAULT nextval('s{n}'), y int)",
+        ),
+        (
+            "t4",
+            "id, b",
+            "CREATE TABLE {n} (id serial, b bigint, y int); \
+             CREATE FUNCTION f{n}() RETURNS bigint LANGUAGE sql VOLATILE AS $$SELECT nextval('{n}_id_seq')$$; \
+             ALTER TABLE {n} ALTER COLUMN b SET DEFAULT f{n}()",
+        ),
+    ] {
+        for (t, insert) in [
+            (
+                n.to_string(),
+                "SELECT g FROM generate_series(1,3) g WHERE random() >= 0",
+            ),
+            (format!("{n}v"), "VALUES (1), (2), (3)"),
+        ] {
+            for sql in setup.replace("{n}", &t).split("; ") {
+                ok(&mut s, sql);
+            }
+            ok(&mut s, &format!("INSERT INTO {t} (y) {insert}"));
+        }
+        assert_eq!(
+            rows(&mut s, n, cols),
+            rows(&mut s, &format!("{n}v"), cols),
+            "{n}"
+        );
+    }
+    run(
+        &mut s,
+        &[
+            "CREATE SEQUENCE s15",
+            "CREATE TABLE t15 (id serial, a bigint DEFAULT nextval('s15'), y int)",
+            "INSERT INTO t15 (y) SELECT nextval('s15') FROM generate_series(1,3)",
+        ],
+    );
+    assert_eq!(rows(&mut s, "t15", "id, a, y"), "1:2:1,2:4:3,3:6:5");
     child.kill().unwrap();
     child.wait().unwrap();
 }

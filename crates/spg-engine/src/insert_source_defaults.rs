@@ -65,11 +65,27 @@ impl Engine {
         {
             return Ok(());
         }
-        let drawn: Vec<(&ColumnSchema, Expr)> = (schema.columns.iter())
-            .filter(|c| !listed(c))
-            .filter_map(|c| Some((c, self.volatile_default(cat, &schema.name, c)?)))
-            .collect();
+        let mut drawn: Vec<(&ColumnSchema, Expr)> = Vec::new();
+        let mut counter_stays = false;
+        for c in schema.columns.iter().filter(|c| !listed(c)) {
+            match self.volatile_default(cat, &schema.name, c) {
+                Draw::Fixed => {}
+                Draw::Moves(e) => drawn.push((c, e)),
+                // a row's defaults are evaluated together in column order:
+                // moving the others ahead of one that stays after the
+                // source would reorder the row's own draws
+                Draw::Stays => return Ok(()),
+                Draw::Counter => counter_stays = true,
+            }
+        }
         if drawn.is_empty() || !self.select_calls_volatile(sel) {
+            return Ok(());
+        }
+        // nothing the statement names draws from an unheld counter, but a
+        // routine it calls may
+        if counter_stays
+            && (self.select_calls_routine(sel) || drawn.iter().any(|(_, e)| self.calls_routine(e)))
+        {
             return Ok(());
         }
         if drawn.iter().any(|(c, _)| always(c)) {
@@ -88,32 +104,71 @@ impl Engine {
         Ok(())
     }
 
-    /// The default of `col` as an expression the select list can carry,
-    /// when it calls something volatile.
-    fn volatile_default(&self, cat: &Catalog, table: &str, col: &ColumnSchema) -> Option<Expr> {
+    /// Whether the default of `col` is volatile, and if so whether the
+    /// select list can carry it.
+    fn volatile_default(&self, cat: &Catalog, table: &str, col: &ColumnSchema) -> Draw {
         if col.generated_stored_expr.is_some() {
-            return None;
+            return Draw::Fixed;
         }
         if col.auto_increment {
-            // a restart floor is applied by the counter, not by the sequence
-            if col.auto_restart.is_some() {
-                return None;
-            }
             let key = crate::auto_counter::column_counter_sequence(cat, table, col);
+            // a restart floor is applied by the counter, not by the sequence;
             // held: the statement draws from it elsewhere, so the order shows
-            return crate::stmt_sequences::holds(&key).then(|| Expr::FunctionCall {
+            if col.auto_restart.is_some() || !crate::stmt_sequences::holds(&key) {
+                return Draw::Counter;
+            }
+            return Draw::Moves(Expr::FunctionCall {
                 syntax: CallSyntax::Written,
                 name: String::from(crate::stmt_sequences::NEXTVAL_DRAW),
                 args: alloc::vec![Expr::Literal(Literal::String(key))],
             });
         }
-        let mut e = spg_sql::parser::parse_expression(col.runtime_default.as_deref()?).ok()?;
+        let Some(text) = col.runtime_default.as_deref() else {
+            return Draw::Fixed;
+        };
+        let Ok(mut e) = spg_sql::parser::parse_expression(text) else {
+            return Draw::Stays;
+        };
         if !self.expr_calls_volatile(&e) {
-            return None;
+            return Draw::Fixed;
         }
         crate::stmt_sequences::rewrite_to_draws(&mut e);
         // a sequence call the statement holds no copy for cannot be drawn here
-        (!calls_sequence(&e)).then_some(e)
+        if calls_sequence(&e) {
+            Draw::Stays
+        } else {
+            Draw::Moves(e)
+        }
+    }
+
+    fn select_calls_routine(&self, sel: &SelectStatement) -> bool {
+        let mut sel = sel.clone();
+        let mut found = false;
+        let _ = crate::substitute::walk_select_exprs_mut(&mut sel, &mut |e| {
+            found |= self.calls_routine(e);
+            Ok(())
+        });
+        found
+    }
+
+    /// Whether `e`, its subqueries included, calls a routine the catalog
+    /// defines.
+    fn calls_routine(&self, e: &Expr) -> bool {
+        let cat = self.active_catalog();
+        let found = core::cell::Cell::new(false);
+        let _ = e.clone().for_each_node_mut::<EngineError>(
+            &mut |n| {
+                if let Expr::FunctionCall { name, .. } = n {
+                    found.set(found.get() | !cat.functions_on_path(name).is_empty());
+                }
+                Ok(())
+            },
+            &mut |sub| {
+                found.set(found.get() | self.select_calls_routine(sub));
+                Ok(())
+            },
+        );
+        found.get()
     }
 
     fn select_calls_volatile(&self, sel: &SelectStatement) -> bool {
@@ -153,6 +208,17 @@ impl Engine {
         );
         found.get()
     }
+}
+
+enum Draw {
+    /// not volatile: evaluating it after the source changes nothing
+    Fixed,
+    /// volatile, and the select list can carry it
+    Moves(Expr),
+    /// volatile, and only evaluated after the source
+    Stays,
+    /// a serial counter the statement holds no copy of
+    Counter,
 }
 
 fn is_draw(name: &str) -> bool {
