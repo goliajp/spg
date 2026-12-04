@@ -74,7 +74,7 @@ pub(crate) fn build_srf_plan(
                 _ => None,
             };
             if let Some(kind) = conditional
-                && engine.expr_contains_srf(n)
+                && engine.set_call_in(n, ctx.columns).is_some()
             {
                 reject = Some(EngineError::Unsupported(alloc::format!(
                     "set-returning functions are not allowed in {kind}"

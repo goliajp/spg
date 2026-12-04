@@ -4636,7 +4636,7 @@ fn project_groups(
         .collect();
     let mut srfs = group_srfs::GroupSrfs::of(&items_rewritten, engine, &synth_ctx)?;
     if let Some(g) = &srfs {
-        g.name_order_keys(&columns, &mut order_rewritten);
+        g.pin_order_keys(&stmt.order_by, &mut order_rewritten);
     }
     let mut kept_synth: Vec<Row<'static>> = Vec::new();
     let mut out_rows: Vec<Row<'static>> = Vec::new();
@@ -4805,20 +4805,7 @@ fn sort_synth_by_order_by(
     // `__agg_N` / `__grp_K` and no aliases, is read from the projected
     // row, where expansion put the per-row value; synthetic names keep
     // precedence.
-    let out_key_idx: Vec<Option<usize>> = order_rewritten
-        .iter()
-        .map(|e| {
-            let spg_sql::ast::Expr::Column(c) = e else {
-                return None;
-            };
-            if c.qualifier.is_some() || crate::eval::find_column_pos(c, &synth_ctx).is_some() {
-                return None;
-            }
-            out_columns
-                .iter()
-                .position(|oc| oc.name.eq_ignore_ascii_case(&c.name))
-        })
-        .collect();
+    let out_key_idx = group_srfs::out_key_positions(order_rewritten, &synth_ctx, out_columns);
     let mut keystack: Vec<Value<'static>> = Vec::new();
     let mut tagged: Vec<(Vec<Value<'static>>, Row, Row)> = Vec::with_capacity(kept_synth.len());
     for (s, o) in kept_synth.into_iter().zip(out_rows) {

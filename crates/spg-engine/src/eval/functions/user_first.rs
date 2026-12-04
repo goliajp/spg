@@ -32,6 +32,9 @@ pub(crate) fn eval(
     if super::info_schema_helpers::reached(ctx.catalog, name, args, ctx.columns).is_some() {
         return super::info_schema_helpers::eval(name, args, row, ctx);
     }
+    if let Some(v) = crate::select::one_record_value(name, args, row, ctx)? {
+        return Ok(v);
+    }
     if let Some(what) = crate::eval::collation_use::needed_by(name) {
         crate::eval::collation_use::check(what, args, ctx)?;
     }

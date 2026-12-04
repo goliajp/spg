@@ -27,6 +27,17 @@ pub(crate) fn refuse_ambiguous_output_name(
     }
 }
 
+/// Whether an item other than the one at `idx` carries the name `name`: a
+/// position at a set-returning item then stays a position, as the name
+/// would be ambiguous (`generate_series(1, 3) AS a, … AS a ORDER BY 2`).
+pub(crate) fn shared_alias(items: &[spg_sql::ast::SelectItem], idx: usize, name: &str) -> bool {
+    (items.iter().enumerate()).any(|(i, it)| {
+        i != idx
+            && matches!(it, spg_sql::ast::SelectItem::Expr { alias: Some(a), .. }
+                if a.eq_ignore_ascii_case(name))
+    })
+}
+
 impl Engine {
     /// A name two columns of this statement's own items have, or two of
     /// the item it is qualified by (a derived table's `(SELECT 1 AS a, 2 AS

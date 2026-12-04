@@ -143,3 +143,149 @@ fn a_set_in_where_or_having_is_refused_under_the_call() {
         ["3"]
     );
 }
+
+/// Where a set lands: an ORDER BY position names the output column at that
+/// position, though two share a name; a user call is a set by the overload
+/// its arguments' types reach, not by any overload of its name; a built-in
+/// returning one record is no set; a window is computed before the sets
+/// expand, so each expanded row carries its input row's window value.
+#[test]
+fn a_set_is_judged_by_its_overload_and_sorted_by_position() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = open(&addr);
+    for sql in SETUP.iter().copied().chain([
+        "CREATE FUNCTION s_rev(n int) RETURNS SETOF int LANGUAGE sql AS \
+         $$ SELECT generate_series(n, 1, -1) $$",
+        "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$",
+        "CREATE FUNCTION f(text) RETURNS SETOF int LANGUAGE sql AS $$ SELECT 1 $$",
+        "CREATE SEQUENCE sq",
+    ]) {
+        ok(&mut s, sql);
+    }
+    let by_position = ["3|3|1", "3|2|2", "3|1|3"];
+    let cases: &[(&str, &[&str])] = &[
+        // by position
+        (
+            "SELECT count(*), s_sql(3), s_rev(3) FROM st ORDER BY 3",
+            &by_position,
+        ),
+        (
+            "SELECT count(*), s_sql(3) AS a, s_rev(3) AS a FROM st ORDER BY 3",
+            &by_position,
+        ),
+        (
+            "SELECT count(*), generate_series(1, 3), generate_series(3, 1, -1) FROM st ORDER BY 3",
+            &by_position,
+        ),
+        (
+            "SELECT count(*), generate_series(1, 3) AS a, generate_series(3, 1, -1) AS a \
+             FROM st ORDER BY 3",
+            &by_position,
+        ),
+        (
+            "SELECT generate_series(1, 3) AS a, generate_series(3, 1, -1) AS a \
+             FROM st WHERE x = 1 ORDER BY 2",
+            &["3|1", "2|2", "1|3"],
+        ),
+        // by overload
+        (
+            "SELECT x FROM st WHERE f(x) > 0 ORDER BY 1",
+            &["1", "2", "3"],
+        ),
+        (
+            "SELECT count(*) FROM st HAVING f(count(*)::int) > 0",
+            &["3"],
+        ),
+        ("SELECT x, f(x) FROM st ORDER BY 1", &["1|1", "2|2", "3|3"]),
+        ("SELECT count(*), f(2) FROM st", &["3|2"]),
+        (
+            "SELECT coalesce(f(x), 0) FROM st ORDER BY 1",
+            &["1", "2", "3"],
+        ),
+        ("SELECT x FROM st ORDER BY 1 LIMIT f(2)", &["1", "2"]),
+        // one record
+        (
+            "SELECT 1 WHERE (pg_get_sequence_data('sq'::regclass)).is_called",
+            &[],
+        ),
+        (
+            "SELECT count(*) FROM st WHERE (pg_get_sequence_data('sq'::regclass)).last_value IS NOT NULL",
+            &["3"],
+        ),
+        (
+            "SELECT 1 WHERE (pg_split_walfile_name('000000010000000100000002')).segment_number > 0",
+            &["1"],
+        ),
+        // windows first
+        (
+            "SELECT count(*), s_sql(3), row_number() OVER () FROM st",
+            &["3|1|1", "3|2|1", "3|3|1"],
+        ),
+        (
+            "SELECT g, sum(x), s_sql(2), sum(sum(x)) OVER () FROM st GROUP BY g ORDER BY 1, 3",
+            &["1|3|1|6", "1|3|2|6", "2|3|1|6", "2|3|2|6"],
+        ),
+        (
+            "SELECT g, generate_series(1, 2), sum(count(*)) OVER (ORDER BY g) FROM st GROUP BY g ORDER BY 1, 2",
+            &["1|1|2", "1|2|2", "2|1|3", "2|2|3"],
+        ),
+        (
+            "SELECT row_number() OVER (ORDER BY x), s_pl(2) FROM st ORDER BY 1, 2",
+            &["1|1", "1|2", "2|1", "2|2", "3|1", "3|2"],
+        ),
+        // a wildcard is the input's columns, the window values not among them
+        (
+            "SELECT *, s_sql(2), row_number() OVER () FROM st ORDER BY 1, 2, 3",
+            &[
+                "1|1|1|1", "1|1|2|1", "1|2|1|2", "1|2|2|2", "2|3|1|3", "2|3|2|3",
+            ],
+        ),
+        (
+            "SELECT st.*, generate_series(1, 2), row_number() OVER () FROM st ORDER BY 1, 2, 3",
+            &[
+                "1|1|1|1", "1|1|2|1", "1|2|1|2", "1|2|2|2", "2|3|1|3", "2|3|2|3",
+            ],
+        ),
+        // distinct over the expanded rows
+        (
+            "SELECT DISTINCT s_sql(2), count(*) FROM st GROUP BY g ORDER BY 1, 2",
+            &["1|1", "1|2", "2|1", "2|2"],
+        ),
+        (
+            "SELECT DISTINCT s_sql(2), rank() OVER (ORDER BY g) FROM st ORDER BY 1, 2",
+            &["1|1", "1|3", "2|1", "2|3"],
+        ),
+    ];
+    for (sql, want) in cases {
+        assert_eq!(ok(&mut s, sql), *want, "{sql}");
+    }
+    assert_eq!(
+        ok(&mut s, "UPDATE st SET x = x WHERE f(x) > 0"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        ok(&mut s, "UPDATE st SET x = f(x) WHERE x > 100"),
+        Vec::<String>::new()
+    );
+    for sql in [
+        "SELECT x FROM st WHERE f('a'::text) > 0",
+        "SELECT x FROM st WHERE f('a') > 0",
+        "SELECT x FROM st WHERE f(NULL) > 0",
+        // a scan with no aggregate streams past the executor's own gate
+        "SELECT x FROM st WHERE s_sql(1) IS NOT NULL",
+        "SELECT x FROM st WHERE generate_series(1, 2) > 0",
+    ] {
+        let want = "0A000 set-returning functions are not allowed in WHERE";
+        assert_eq!(q(&mut s, sql), Err(want.to_string()), "{sql}");
+    }
+    // a call no overload takes does not exist, before it could be a set
+    for (sql, ty) in [
+        ("SELECT x FROM st WHERE f(1.5) > 0", "numeric"),
+        ("SELECT x FROM st WHERE f(x::bigint) > 0", "bigint"),
+    ] {
+        let want = format!("42883 function f({ty}) does not exist");
+        assert_eq!(q(&mut s, sql), Err(want), "{sql}");
+    }
+}

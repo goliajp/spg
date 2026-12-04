@@ -8,6 +8,8 @@ use spg_sql::ast::{
 
 use spg_sql::element_position::Element;
 
+use spg_storage::ColumnSchema;
+
 use crate::{Engine, EngineError};
 
 impl Engine {
@@ -17,18 +19,25 @@ impl Engine {
             return self.refuse_mysql_arity(stmt);
         }
         // a relation that is not there is refused first
-        if let Some((name, qualified)) = target(stmt)
-            && self.active_catalog().get_written(name, qualified).is_none()
-            && !self.active_catalog().has_view(name)
-        {
+        let table = target(stmt).map(|(name, qualified)| {
+            let found = self.active_catalog().get_written(name, qualified);
+            (found, self.active_catalog().has_view(name))
+        });
+        if let Some((None, false)) = table {
             return Ok(());
         }
+        // a call's overload is chosen by its arguments' types, the target's columns
+        let cols = match table {
+            Some((Some(t), _)) => t.schema().columns.as_slice(),
+            _ => &[],
+        };
+        let sets = Some(cols);
         let returning = match stmt {
             Statement::Insert(s) => {
                 self.refuse_arity(s)?;
                 let many = s.rows.len() > 1;
                 for e in s.rows.iter().flatten() {
-                    self.refuse_calls(e, "VALUES", many)?;
+                    self.refuse_calls(e, "VALUES", sets.filter(|_| many))?;
                 }
                 if let Some(oc) = &s.on_conflict
                     && let OnConflictAction::Update {
@@ -37,50 +46,54 @@ impl Engine {
                     } = &oc.action
                 {
                     for (_, e) in assignments {
-                        self.refuse_calls(e, "UPDATE", true)?;
+                        self.refuse_calls(e, "UPDATE", sets)?;
                     }
                     if let Some(w) = where_ {
-                        self.refuse_calls(w, "WHERE", true)?;
+                        self.refuse_calls(w, "WHERE", sets)?;
                     }
                 }
                 &s.returning
             }
             Statement::Update(s) => {
                 for (_, e) in &s.assignments {
-                    self.refuse_calls(e, "UPDATE", true)?;
+                    self.refuse_calls(e, "UPDATE", sets)?;
                 }
                 &s.returning
             }
             Statement::Delete(s) => &s.returning,
             Statement::Merge(s) => {
-                self.refuse_merge_calls(s)?;
+                self.refuse_merge_calls(s, sets)?;
                 &s.returning
             }
             _ => return Ok(()),
         };
         for it in returning.iter().flatten() {
             if let SelectItem::Expr { expr, .. } = it {
-                self.refuse_calls(expr, "RETURNING", true)?;
+                self.refuse_calls(expr, "RETURNING", sets)?;
             }
         }
         Ok(())
     }
 
-    fn refuse_merge_calls(&self, s: &MergeStatement) -> Result<(), EngineError> {
-        self.refuse_calls(&s.on, "JOIN conditions", true)?;
+    fn refuse_merge_calls(
+        &self,
+        s: &MergeStatement,
+        sets: Option<&[ColumnSchema]>,
+    ) -> Result<(), EngineError> {
+        self.refuse_calls(&s.on, "JOIN conditions", sets)?;
         for cl in &s.clauses {
             if let Some(c) = &cl.condition {
-                self.refuse_calls(c, "MERGE WHEN conditions", true)?;
+                self.refuse_calls(c, "MERGE WHEN conditions", sets)?;
             }
             match &cl.action {
                 MergeAction::Update { assignments } => {
                     for (_, e) in assignments {
-                        self.refuse_calls(e, "UPDATE", true)?;
+                        self.refuse_calls(e, "UPDATE", sets)?;
                     }
                 }
                 MergeAction::Insert { values, .. } => {
                     for e in values {
-                        self.refuse_calls(e, "VALUES", true)?;
+                        self.refuse_calls(e, "VALUES", sets)?;
                     }
                 }
                 MergeAction::Delete | MergeAction::DoNothing => {}
@@ -93,7 +106,7 @@ impl Engine {
         &self,
         e: &Expr,
         clause: &str,
-        sets: bool,
+        sets: Option<&[ColumnSchema]>,
     ) -> Result<(), EngineError> {
         let mut refused = None;
         crate::expr_analysis::rewrite_nodes_mut(&mut e.clone(), &mut |n| {
@@ -101,7 +114,7 @@ impl Engine {
                 _ if refused.is_some() => return true,
                 Expr::WindowFunction { .. } => Some("window"),
                 n if crate::aggregate::outer_aggregates::is_aggregate_call(n) => Some("aggregate"),
-                n if sets && self.is_srf_node(n) => Some("set-returning"),
+                n if sets.is_some_and(|c| self.refused_set_call(n, c)) => Some("set-returning"),
                 _ => None,
             };
             refused.is_some()

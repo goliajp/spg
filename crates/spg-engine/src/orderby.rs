@@ -941,14 +941,13 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                     {
                         // a set-returning item is named, not copied: copied, the
                         // key is the whole set, one value for every row it
-                        // expands to, and `ORDER BY 1` sorted nothing
+                        // expands to, and `ORDER BY 1` sorted nothing; a name
+                        // another item shares stays a position
                         if crate::select::expr_contains_builtin_srf(expr) {
-                            if let Some(name) = alias.clone() {
-                                order.expr = Expr::Column(ColumnName {
-                                    token: spg_sql::ast::SrcToken::NONE,
-                                    qualifier: None,
-                                    name,
-                                });
+                            if let Some(name) = alias.clone()
+                                && !crate::ambiguity::shared_alias(&s.items, idx, &name)
+                            {
+                                order.expr = Expr::Column(ColumnName::bare(name));
                             }
                             continue;
                         }

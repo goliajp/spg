@@ -230,7 +230,7 @@ impl Engine {
         by: By<'_>,
     ) -> Result<Option<LimitExpr>, EngineError> {
         if !self.sess().speaks_mysql {
-            self.refuse_calls(e, label, true)?;
+            self.refuse_calls(e, label, Some(&[]))?;
         }
         // Run it as a one-column, no-FROM SELECT so the whole existing
         // evaluator applies — scalar subqueries, functions, casts, and

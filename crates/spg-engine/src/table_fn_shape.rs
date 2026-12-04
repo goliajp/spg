@@ -168,6 +168,12 @@ pub(crate) fn strict_record(name: &str) -> bool {
     matches!(name, "pg_walfile_name_offset" | "pg_split_walfile_name")
 }
 
+/// Whether `name` (lowercase) returns one record, which PG's catalog does
+/// not call a set: a predicate may read it (`(pg_get_sequence_data(s)).is_called`).
+pub(crate) fn one_record(name: &str) -> bool {
+    name == "pg_get_sequence_data" || strict_record(name)
+}
+
 /// Whether `name` (lowercase) is one of these, each a set in a target list
 /// (`pg_get_sequence_data`'s always of one row).
 pub(crate) fn returns_set(name: &str) -> bool {

@@ -5,12 +5,15 @@
 
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, Expr, Literal, SrcToken};
+use spg_sql::ast::{ColumnName, Expr, Literal, OrderBy, SrcToken};
 use spg_storage::{ColumnSchema, Row, Value};
 
 use crate::eval::{EvalContext, EvalError};
 use crate::plpgsql::errors::engine_to_eval;
 use crate::select::srf_plan::{SrfPlan, build_srf_plan, expand_srf_row_with};
+
+/// The name a sort key pinned to an output column by position is given.
+const OUT_COLUMN: &str = "__out_";
 
 pub(super) struct GroupSrfs<'e> {
     engine: &'e crate::Engine,
@@ -57,16 +60,26 @@ impl<'e> GroupSrfs<'e> {
         self.idxs.contains(&i)
     }
 
-    /// A key that is a set-returning item (`ORDER BY 2`, or its alias, put
-    /// in place before any catalog could tell it a set) sorts by the output
-    /// column, one value per expanded row.
-    pub(super) fn name_order_keys(&self, columns: &[ColumnSchema], keys: &mut [Expr]) {
-        for key in keys {
-            if let Some(&i) = self.idxs.iter().find(|&&i| self.targets[i] == *key) {
+    /// A key that is a set-returning item sorts by that output column, one
+    /// value per expanded row: the item's expression (`ORDER BY 3` or its
+    /// alias, put in place before any catalog could tell it a set), or a
+    /// position a built-in set keeps. The column is named by its position,
+    /// as two outputs may share a name (`f(2), f(3) ORDER BY 3`).
+    pub(super) fn pin_order_keys(&self, order_by: &[OrderBy], keys: &mut [Expr]) {
+        for (key, written) in keys.iter_mut().zip(order_by) {
+            let at = match key {
+                // `3 COLLATE "C"` is a constant, not a position
+                Expr::Literal(Literal::Integer(n)) if written.collation.is_none() => {
+                    (usize::try_from(*n).ok().and_then(|n| n.checked_sub(1)))
+                        .filter(|i| self.idxs.contains(i))
+                }
+                _ => self.idxs.iter().copied().find(|&i| self.targets[i] == *key),
+            };
+            if let Some(i) = at {
                 *key = Expr::Column(ColumnName {
                     token: SrcToken::NONE,
                     qualifier: None,
-                    name: columns[i].name.clone(),
+                    name: alloc::format!("{OUT_COLUMN}{i}"),
                 });
             }
         }
@@ -94,4 +107,29 @@ impl<'e> GroupSrfs<'e> {
             })
             .collect())
     }
+}
+
+/// Per sort key, the output column it reads: one pinned by position, or a
+/// name (an alias over a set-returning item) nothing in the synthetic
+/// schema has, which carries `__agg_N` / `__grp_K` and no aliases; the
+/// expansion put one value per row there. Synthetic names keep precedence.
+pub(super) fn out_key_positions(
+    keys: &[Expr],
+    synth_ctx: &EvalContext<'_>,
+    out_columns: &[ColumnSchema],
+) -> Vec<Option<usize>> {
+    keys.iter()
+        .map(|e| {
+            let Expr::Column(c) = e else {
+                return None;
+            };
+            if let Some(i) = c.name.strip_prefix(OUT_COLUMN) {
+                return i.parse().ok();
+            }
+            if c.qualifier.is_some() || crate::eval::find_column_pos(c, synth_ctx).is_some() {
+                return None;
+            }
+            (out_columns.iter()).position(|oc| oc.name.eq_ignore_ascii_case(&c.name))
+        })
+        .collect()
 }

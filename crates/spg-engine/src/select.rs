@@ -25,8 +25,11 @@ pub(crate) use json_table::json_table_schema_pub;
 mod row_fields;
 mod series;
 mod setof;
+mod srf_calls;
+pub(crate) use srf_calls::one_record_value;
 mod srf_clauses;
 pub(crate) mod srf_plan;
+mod window_sets;
 use srf_plan::{build_srf_plan, expand_srf_row, expand_srf_row_with};
 mod union_arm;
 use agg_window::rewrite_agg_before_window;
@@ -718,7 +721,11 @@ impl Engine {
             };
             rewritten_items.push(new_item);
         }
-
+        if self.sets_after_windows(stmt) {
+            let state = (filtered.as_slice(), win_vals.as_slice());
+            let items = rewritten_items;
+            return self.window_sets(stmt, items, &window_nodes, state, ext_cols, alias, cancel);
+        }
         // 7) Project into final rows: a join without an alias, so a
         // qualified name falls to the `alias.col` lookup; through `ev_ctx`,
         // which carries the catalog an outer `ORDER BY <enum col>` needs
@@ -2919,7 +2926,6 @@ impl Engine {
         self.take_select_locks(stmt)?;
         self.acl_check_select_as(stmt, as_role)?;
         validate_aggregate_placement(stmt, self.active_catalog(), self.sess().speaks_mysql)?;
-        self.refuse_sets_in_predicates(stmt)?;
         // before the fast paths below, or the count fast path and the
         // index-only scan answer a statement a name in it should refuse
         self.validate_before_scan(stmt)?;
@@ -12861,6 +12867,7 @@ impl crate::Engine {
     /// Every semantic check a SELECT owes before a row is read, in the one
     /// list every route calls, the read-only streaming entry points too.
     pub(crate) fn validate_before_scan(&self, stmt: &SelectStatement) -> Result<(), EngineError> {
+        self.refuse_sets_in_predicates(stmt)?;
         record_unnest::defs_refused_by_type(stmt)?;
         self.validate_clause_columns(stmt)?;
         self.validate_function_names(stmt)?;
@@ -14212,6 +14219,12 @@ impl Engine {
         if top_level_srf_kind(expr).is_some() {
             return top_level_srf_output(expr, row, ctx);
         }
+        // a user call the types of its arguments here resolve to one value
+        if self.srf_node_in(expr, ctx.columns) == Some(false) {
+            return Ok(alloc::vec![
+                eval::eval_expr(expr, row, ctx).map_err(EngineError::Eval)?
+            ]);
+        }
         // A user set-returning function. Its body runs through the real
         // executor, like every function body since round 63.
         let spg_sql::ast::Expr::FunctionCall { name, args, .. } = expr else {
@@ -14270,39 +14283,6 @@ impl Engine {
                 }
             })
             .collect())
-    }
-
-    /// Is THIS node a set-returning call: one of the builtin kinds, or a user
-    /// function declared `RETURNS SETOF` / `RETURNS TABLE`.
-    pub(crate) fn is_srf_node(&self, e: &spg_sql::ast::Expr) -> bool {
-        if is_top_level_unnest(e) {
-            return true;
-        }
-        let spg_sql::ast::Expr::FunctionCall { name, .. } = e else {
-            return false;
-        };
-        if crate::table_fn_shape::returns_set(&name.to_ascii_lowercase()) {
-            return true;
-        }
-        let cat = self.active_catalog();
-        cat.functions_on_path(name).iter().any(|f| {
-            let r = f.returns.trim().to_ascii_uppercase();
-            r.starts_with("SETOF") || r.starts_with("TABLE(")
-        })
-    }
-
-    /// Does an SRF appear ANYWHERE in this expression (not only as its root)?
-    pub(crate) fn expr_contains_srf(&self, e: &spg_sql::ast::Expr) -> bool {
-        let mut found = false;
-        let mut probe = e.clone();
-        crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
-            if self.is_srf_node(n) {
-                found = true;
-                return true;
-            }
-            false
-        });
-        found
     }
 
     /// Which projection items CONTAIN a set-returning call. Before round 78 this
