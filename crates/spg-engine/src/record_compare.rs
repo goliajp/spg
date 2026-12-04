@@ -13,7 +13,9 @@ use spg_storage::Value;
 
 use crate::eval::EvalError;
 
+mod database;
 mod written;
+pub(crate) use database::set_statement;
 pub(crate) use written::{binary, check_any_all, rebuilt, refuse_constants, written};
 
 /// The type of each field an expression's records have, as far as it is known.
@@ -74,32 +76,34 @@ fn field_order<'a>(
     }
 }
 
-/// The order a sort or an aggregate puts two records in.
-pub(crate) fn fields_order(
+/// Two records by `cmp` of each pair of fields, given the field's place.
+fn fields_order(
     x: &[(String, Value<'static>)],
     y: &[(String, Value<'static>)],
-    cmp: impl Fn(&Value<'static>, &Value<'static>) -> Ordering,
+    cmp: impl Fn(usize, &Value<'static>, &Value<'static>) -> Ordering,
 ) -> Ordering {
-    (x.iter().zip(y))
-        .map(|((_, a), (_, b))| field_order(a, b, &cmp))
+    (x.iter().zip(y).enumerate())
+        .map(|(i, ((_, a), (_, b)))| field_order(a, b, |a, b| cmp(i, a, b)))
         .find(|o| o.is_ne())
         .unwrap_or_else(|| x.len().cmp(&y.len()))
 }
 
-/// Two records ordered with each text field under `collation`, as their
-/// fields carry the database's or their own.
-pub(crate) fn fields_order_under(
-    collation: &str,
+/// The order of two records everywhere one is compared — a sort, an
+/// aggregate, a range bound, `<`: field by field, a text field under the
+/// collation its type declares or else the database's, a NULL field after
+/// any value.
+pub(crate) fn record_order(
     x: &[(String, Value<'static>)],
     y: &[(String, Value<'static>)],
 ) -> Ordering {
-    let plain = crate::orderby::value_cmp;
-    fields_order(x, y, |a, b| match (a, b) {
-        (Value::Text(p), Value::Text(q)) => {
-            crate::collate::compare(collation, p, q).unwrap_or_else(|| plain(a, b))
-        }
-        _ => plain(a, b),
-    })
+    database::with(|c| c.order(x, y))
+}
+
+/// The sort key of a record, which orders as [`record_order`] does.
+pub(crate) fn record_key(
+    x: &[(String, Value<'static>)],
+) -> Result<crate::orderby::OrderKey, crate::EngineError> {
+    database::with(|c| c.key(x))
 }
 
 /// The order of two records, their field types `ta` and `tb` where an
@@ -138,7 +142,7 @@ fn records(
             (Value::Composite(p), Value::Composite(q)) => {
                 records(p, &Vec::new(), q, &Vec::new(), ordering)?
             }
-            _ => field_order(a, b, crate::orderby::value_cmp),
+            _ => database::with(|c| field_order(a, b, |a, b| c.field(c.declared_for(x), i, a, b))),
         };
         if ord != Ordering::Equal {
             return Ok(ord);

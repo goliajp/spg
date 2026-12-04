@@ -637,6 +637,7 @@ mod e2e_mysqlwire_union_types_920;
 mod e2e_mysqlwire_view_database_920;
 mod e2e_mysqlwire_window_types_920;
 mod e2e_name_arrays_920;
+mod e2e_named_composite_collation_920;
 mod e2e_native_error_text_920;
 mod e2e_native_pg_sleep_920;
 mod e2e_native_savepoint_rows_920;

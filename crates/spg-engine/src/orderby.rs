@@ -72,13 +72,9 @@ pub(crate) fn value_cmp_with(
         let ord = c.compare(x.as_ref(), y.as_ref());
         return if desc { ord.reverse() } else { ord };
     }
-    // A RECORD's fields carry the collation too — PostgreSQL compares
-    // each field under its own, and a whole-row key is the shape that reaches here.
-    if let (Some(c), Value::Composite(x), Value::Composite(y)) = (collation, a, b) {
-        let ord = crate::record_compare::fields_order(x, y, |xv, yv| match (xv, yv) {
-            (Value::Text(p), Value::Text(q)) => c.compare(p.as_ref(), q.as_ref()),
-            _ => value_cmp(xv, yv),
-        });
+    // a record compares each field under its own collation, whatever the key's
+    if let (Value::Composite(x), Value::Composite(y)) = (a, b) {
+        let ord = crate::record_compare::record_order(x, y);
         return if desc { ord.reverse() } else { ord };
     }
     order_by_value_cmp_in(desc, nulls_first, a, b, mysql)
@@ -95,8 +91,8 @@ pub(crate) fn order_by_value_cmp_coll(
 ) -> core::cmp::Ordering {
     let ord = match (a, b, collation) {
         (Value::Text(x), Value::Text(y), Some(c)) => crate::collate::compare(c, x, y),
-        (Value::Composite(x), Value::Composite(y), Some(c)) => {
-            Some(crate::record_compare::fields_order_under(c, x, y))
+        (Value::Composite(x), Value::Composite(y), _) => {
+            Some(crate::record_compare::record_order(x, y))
         }
         _ => None,
     };
@@ -639,9 +635,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         // It had no arm, so it fell through to the debug rendering
         // below — the Rust `Debug` spelling of the field, not the
         // field. Same family as the NUMERIC and TIMETZ arms above.
-        (Value::Composite(x), Value::Composite(y)) => {
-            crate::record_compare::fields_order(x, y, value_cmp)
-        }
+        (Value::Composite(x), Value::Composite(y)) => crate::record_compare::record_order(x, y),
         // a range by its bounds, as `<` orders it: the debug rendering below
         // put `[10,20)` before `[2,3)`
         (Value::Range { .. }, Value::Range { .. })

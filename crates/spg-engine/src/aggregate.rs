@@ -2282,11 +2282,16 @@ fn accumulate_groups(
         // single-table `GROUP BY g` / `avg(v)` ran the per-row
         // eval_expr tree-walk + Vec + encode_key String alloc — the
         // heavy.rs group_by / filter_agg residual loss vs PG18.
-        if let Expr::Column(c) = e {
-            eval::compile_column_pos(c, &ctx)
-        } else {
-            None
-        }
+        // a composite column is read through the evaluator, which rebuilds
+        // the record its cell stores
+        let Expr::Column(c) = e else {
+            return None;
+        };
+        eval::compile_column_pos(c, &ctx).filter(|&i| {
+            schema_cols
+                .get(i)
+                .is_none_or(|c| c.user_composite_type.is_none())
+        })
     };
     let group_pos: Vec<Option<usize>> = group_exprs.iter().map(col_pos).collect();
     let all_groups_bound = group_pos.iter().all(Option::is_some);
@@ -2323,14 +2328,6 @@ fn accumulate_groups(
     let arg_pos: Vec<Option<usize>> = agg_specs
         .iter()
         .map(|spec| spec.arg.as_ref().and_then(|e| col_pos(e)))
-        // a composite column is read through the evaluator, which rebuilds the record
-        .map(|p| {
-            p.filter(|&i| {
-                schema_cols
-                    .get(i)
-                    .is_none_or(|c| c.user_composite_type.is_none())
-            })
-        })
         .collect();
     // MySQL folds GROUP BY / DISTINCT text keys except over an explicit
     // `COLLATE utf8mb4_bin` column; a key mixing the two is taken byte-wise.
@@ -7827,10 +7824,8 @@ fn extreme_cmp_in(
         {
             return ord;
         }
-        (Value::Composite(x), Value::Composite(y), Some(c))
-            if c != crate::collate_derive::ABSENT =>
-        {
-            return crate::record_compare::fields_order_under(c, x, y);
+        (Value::Composite(x), Value::Composite(y), _) => {
+            return crate::record_compare::record_order(x, y);
         }
         _ => {}
     }

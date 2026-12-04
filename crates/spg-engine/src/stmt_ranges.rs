@@ -64,6 +64,7 @@ std::thread_local! {
 /// Every query asks, nested ones too, so the types are only gathered again
 /// when they or the search path that names them changed.
 pub(crate) fn set_statement(cat: &spg_storage::Catalog) {
+    crate::record_compare::set_statement(cat);
     #[cfg(feature = "std")]
     {
         let name = cat.db_collation();
