@@ -552,6 +552,7 @@ mod e2e_mysqlwire_binary_int_920;
 )]
 mod e2e_mysqlwire_binary_rows;
 mod e2e_mysqlwire_binary_strings_920;
+mod e2e_mysqlwire_binary_zerofill_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

@@ -233,6 +233,22 @@ pub(super) fn zerofilled(v: &Value<'_>, text: &str, z: spg_storage::MysqlZerofil
     }
 }
 
+/// A ZEROFILL DECIMAL in a binary-protocol row: its text, padded as the text
+/// protocol pads it. An integer or a float goes as its binary value, and the
+/// client pads it from the column's flags and length.
+pub(super) fn encode_zerofilled_decimal(
+    out: &mut Vec<u8>,
+    v: &Value<'_>,
+    c: &ColumnSchema,
+) -> bool {
+    let zerofill = c.mysql_origin.as_deref().and_then(|o| o.zerofill);
+    let (Some(z), Value::Numeric { .. }) = (zerofill, v) else {
+        return false;
+    };
+    super::encode_lenenc_string(out, z.pad(&super::value_to_mysql_text(v)).as_bytes());
+    true
+}
+
 /// NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them, and the source column's key flags.
 pub(super) fn column_flags(
     c: &ColumnSchema,

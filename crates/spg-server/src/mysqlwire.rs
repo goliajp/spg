@@ -2163,24 +2163,24 @@ fn encode_binary_result_set(
 }
 
 fn encode_binary_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
-    let n = values.len();
-    let bitmap_len = (n + 7 + 2) / 8;
+    let bitmap_len = (values.len() + 7 + 2) / 8;
     let mut out = Vec::with_capacity(1 + bitmap_len + values.len() * 8);
-    out.push(0x00); // packet header
-    // Reserve space for the NULL bitmap; we'll fill in shortly.
-    let bitmap_start = out.len();
+    out.push(0x00); // packet header, then the NULL bitmap
     out.extend(std::iter::repeat_n(0u8, bitmap_len));
     for (i, v) in values.iter().enumerate() {
         if matches!(v, Value::Null) {
             let bit_idx = i + 2; // first 2 bits reserved
-            out[bitmap_start + bit_idx / 8] |= 1 << (bit_idx % 8);
+            out[1 + bit_idx / 8] |= 1 << (bit_idx % 8);
             continue;
         }
-        let width = columns.get(i).and_then(column_meta::mysql_int).map(|m| m.2);
-        let p = columns.get(i).and_then(|c| column_meta::padded(v, c));
+        let c = columns.get(i);
+        let width = c.and_then(column_meta::mysql_int).map(|m| m.2);
+        let p = c.and_then(|c| column_meta::padded(v, c));
         let v = p.as_ref().unwrap_or(v);
-        if !width.is_some_and(|w| column_meta::encode_int_width(&mut out, v, w)) {
-            encode_binary_value(&mut out, v, columns.get(i).map(wire_type));
+        if !width.is_some_and(|w| column_meta::encode_int_width(&mut out, v, w))
+            && !c.is_some_and(|c| column_meta::encode_zerofilled_decimal(&mut out, v, c))
+        {
+            encode_binary_value(&mut out, v, c.map(wire_type));
         }
     }
     out
