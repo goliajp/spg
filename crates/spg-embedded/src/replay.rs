@@ -52,8 +52,10 @@ pub(crate) fn replay_chunks(
         if bytes.is_empty() {
             continue;
         }
+        let before = out.quarantined.len();
         let applied = replay_wal_filtered(&bytes, engine, floor, include, &mut out.quarantined)
             .map_err(|m| EngineError::Storage(spg_storage::StorageError::Corrupt(m)))?;
+        replay_statement::note(engine, chunk, &out.quarantined[before..]);
         out.applied = out.applied.saturating_add(applied);
         if let Ok(records) = parse_wal_records(&bytes) {
             if let Some(max) = records.iter().filter_map(|r| r.commit_lsn).max() {

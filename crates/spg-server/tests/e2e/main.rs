@@ -1190,6 +1190,7 @@ mod e2e_wal_fsync_global_tx_round304;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_wal_level;
 mod e2e_wal_lsn_round476;
+mod e2e_wal_quarantine_visible_920;
 mod e2e_wal_sessions_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_wal_tee;

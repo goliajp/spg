@@ -116,6 +116,8 @@ fn round24_prepared_on_conflict_no_op_survives_crash_replay() {
         quarantined.is_empty(),
         "upsert replay must apply cleanly, not via quarantine: {quarantined:?}"
     );
+    let seen = db.query("SELECT count(*) FROM spg_wal_quarantine").unwrap();
+    assert_eq!(seen[0][0], Value::BigInt(0));
 }
 
 /// DO UPDATE variant of the same path — the rendered clause carries
@@ -221,4 +223,15 @@ fn round24_unappliable_wal_record_quarantines_instead_of_bricking() {
         body.contains("INSERT INTO t (a, b) VALUES ('x', 'y')"),
         "quarantine log must carry the rejected statement: {body}"
     );
+    // and SQL can read it, with the chunk it came from
+    let seen = db
+        .query("SELECT kind, statement, wal_file FROM spg_wal_quarantine")
+        .unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0][0], Value::text("statement"));
+    assert_eq!(
+        seen[0][1],
+        Value::text("INSERT INTO t (a, b) VALUES ('x', 'y')")
+    );
+    assert_eq!(seen[0][2], Value::text(last.display().to_string()));
 }

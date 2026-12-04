@@ -14662,14 +14662,12 @@ fn try_count_over_const_unnest(
     out.where_ = counted.where_.clone();
     Some(out)
 }
-/// The meta views that never reach the catalog, each built by its own
-/// `exec_*`. One table rather than a `match`, because two questions are
-/// asked of this list and they must not be able to disagree. Describe
-/// needs "is this name a relation at all?" and answering it by
-/// re-listing the names is how a name gets added to one list and not the
-/// other; answering it by BUILDING the view would make a Describe of
-/// `pg_stat_activity` walk every session. Membership and dispatch now
-/// come from the same array.
+/// The meta views that never reach the catalog, each built by its own `exec_*`. One table
+/// rather than a `match`, because two questions are asked of this list and they must not be
+/// able to disagree. Describe needs "is this name a relation at all?" and answering it by
+/// re-listing the names is how a name gets added to one list and not the other; answering it
+/// by BUILDING the view would make a Describe of `pg_stat_activity` walk every session.
+/// Membership and dispatch now come from the same array.
 type MetaViewFn = fn(&Engine) -> QueryResult;
 static META_VIEWS: &[(&str, MetaViewFn)] = &[
     ("spg_statistic", Engine::exec_spg_statistic),
@@ -14683,6 +14681,7 @@ static META_VIEWS: &[(&str, MetaViewFn)] = &[
     ("pg_locks", Engine::exec_pg_locks),
     ("pg_statio_user_tables", Engine::exec_pg_statio_user_tables),
     ("spg_stat_mvcc", Engine::exec_spg_stat_mvcc),
+    ("spg_wal_quarantine", Engine::exec_spg_wal_quarantine),
     ("spg_partition_health", Engine::exec_spg_partition_health),
     ("spg_audit_chain", Engine::exec_spg_audit_chain),
     ("spg_audit_verify", Engine::exec_spg_audit_verify),

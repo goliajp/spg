@@ -17,6 +17,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+mod wal_quarantine;
 pub(crate) mod xact_stats;
 
 use crate::sync::Lock;
@@ -137,6 +138,9 @@ pub(crate) struct Shared {
     /// was last written by one (see [`CommitLog`]). It lived in the
     /// committed database, so a COMMIT held that database alone to count.
     pub(crate) commits: Lock<CommitLog>,
+    /// What crash recovery quarantined in this process
+    /// ([`wal_quarantine`]).
+    pub(crate) wal_quarantine: Lock<Vec<wal_quarantine::Quarantined>>,
 }
 
 /// v7.39 (round 552) — commit order, for SERIALIZABLE: a reader asks

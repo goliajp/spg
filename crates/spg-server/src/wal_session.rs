@@ -37,6 +37,8 @@ use spg_engine::{Engine, SessionImage, TxId};
 
 use crate::wal::encode_wal_v3_record;
 
+mod quarantine;
+pub(crate) use quarantine::Origin;
 mod subscription_unit;
 use subscription_unit::decode_subscription_unit;
 pub(crate) use subscription_unit::encode_subscription_unit;
@@ -296,6 +298,8 @@ pub(crate) struct ReplayState {
     /// applied: recovery rolled the transaction back, and skips what the
     /// log holds of it until it ends, so no part of it commits.
     quarantined: BTreeSet<u32>,
+    /// The file being replayed and where the replayed bytes start in it.
+    pub(crate) origin: quarantine::Origin,
 }
 
 impl ReplayState {
@@ -433,10 +437,7 @@ impl ReplayState {
                 Err(crate::numbering::Writer::refusal(sql, frame_off, &e))
             }
             (Err(e), ApplyMode::Quarantine) => {
-                eprintln!(
-                    "spg-server: WAL replay QUARANTINED statement at offset {frame_off} \
-                     (boot continues): {sql:?} rejected: {e:?}"
-                );
+                self.quarantine_statement(engine, sql, frame_off, &e);
                 Ok(())
             }
         }
@@ -481,10 +482,7 @@ impl ReplayState {
         };
         match self.mode {
             ApplyMode::Quarantine => {
-                eprintln!(
-                    "spg-server: WAL replay QUARANTINED a transaction's rows at offset \
-                     {frame_off} (boot continues; the transaction is rolled back): {e:?}"
-                );
+                self.quarantine_rows(engine, frame_off, &e);
                 rollback(engine, tx);
                 self.txs.remove(&session);
                 self.quarantined.insert(session);

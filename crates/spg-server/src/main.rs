@@ -2242,6 +2242,8 @@ fn run(
         baseline_past_end,
         replayed_older,
     } = replay_wal_into_engine(&mut engine, wal_path.as_deref(), manifest_wal_baseline)?;
+    let quarantined = engine.wal_quarantine_count();
+    eprintln!("spg-server: WAL recovery quarantined {quarantined} record(s) (spg_wal_quarantine)");
     // 9.2.0 — a checkpoint stopped after starting a new WAL file: the
     // manifest still names a baseline in the old one. It pairs the
     // snapshot on disk with the new file from its start, which is what
@@ -2781,10 +2783,9 @@ fn replay_wal_into_engine(
 ) -> std::io::Result<Recovered> {
     let follower = env::var("SPG_FOLLOW_OF").is_ok_and(|v| !v.is_empty());
     let mut replay_state = crate::wal_session::ReplayState::follower_boot();
-    // Truncated entries (server crash mid-fsync) abort the loop with a
-    // warning rather than fatal — the already-applied prefix wins, the
-    // trailing partial entry is dropped. An open TX at end-of-WAL is
-    // auto-rolled-back.
+    // Truncated entries (server crash mid-fsync) abort the loop with a warning rather than fatal —
+    // the already-applied prefix wins, the trailing partial entry is dropped. An open TX at
+    // end-of-WAL is auto-rolled-back.
     if let Some(p) = wal_path
         && p.exists()
     {
@@ -2792,11 +2793,10 @@ fn replay_wal_into_engine(
         let file_len = bytes.len();
         let mut pitr_capped = false;
         let mut baseline_past_end = false;
-        // v4.25 PITR: SPG_REPLAY_UPTO caps replay at a specific
-        // byte offset of the WAL. Anything past that offset is
-        // ignored on this boot — operator's restore mechanism.
-        // 0 is a meaningful value (= "snapshot only, skip all WAL"),
-        // so this parser doesn't reuse parse_env_u64's `n > 0` filter.
+        // v4.25 PITR: SPG_REPLAY_UPTO caps replay at a specific byte offset of the WAL. Anything
+        // past that offset is ignored on this boot — operator's restore mechanism. 0 is a
+        // meaningful value (= "snapshot only, skip all WAL"), so this parser doesn't reuse
+        // parse_env_u64's `n > 0` filter.
         if let Ok(s) = env::var("SPG_REPLAY_UPTO")
             && let Ok(upto) = s.trim().parse::<u64>()
         {
@@ -2811,12 +2811,10 @@ fn replay_wal_into_engine(
                 pitr_capped = true;
             }
         }
-        // v5.3.1: skip WAL bytes before the manifest's recorded
-        // baseline. Those bytes have already been incorporated into
-        // the snapshot we just restored — replaying them would
-        // double-insert. v5.3.2 physically truncates the WAL file
-        // up to the same offset for disk reclaim; v5.3.1 only
-        // optimises replay time.
+        // v5.3.1: skip WAL bytes before the manifest's recorded baseline. Those bytes have already
+        // been incorporated into the snapshot we just restored — replaying them would
+        // double-insert. v5.3.2 physically truncates the WAL file up to the same offset for disk
+        // reclaim; v5.3.1 only optimises replay time.
         let baseline_usize = usize::try_from(manifest_wal_baseline).unwrap_or(usize::MAX);
         // Where `bytes` starts inside the file once the drain below has
         // run: what the cut at the end has to add back.
@@ -2833,15 +2831,12 @@ fn replay_wal_into_engine(
             );
             bytes.drain(..baseline_usize);
         } else if baseline_usize > bytes.len() {
-            // Manifest baseline is past EOF — the WAL file shrank
-            // between checkpoint write and this boot. Defensive
-            // fallback: replay the whole file. Data isn't lost,
-            // just re-applied (and the auto-rollback at end-of-WAL
-            // handles any mid-TX leftover).
-            // 9.2.0 — a checkpoint that stopped after starting the new
-            // file leaves exactly this (see `perform_checkpoint`); the
-            // manifest is rewritten once recovery is done, before the
-            // file can grow past the stale baseline.
+            // Manifest baseline is past EOF — the WAL file shrank between checkpoint write and this
+            // boot. Defensive fallback: replay the whole file. Data isn't lost, just re-applied
+            // (and the auto-rollback at end-of-WAL handles any mid-TX leftover).
+            // 9.2.0 — a checkpoint that stopped after starting the new file leaves exactly this
+            // (see `perform_checkpoint`); the manifest is rewritten once recovery is done, before
+            // the file can grow past the stale baseline.
             baseline_past_end = true;
             eprintln!(
                 "spg-server: manifest WAL baseline {manifest_wal_baseline} exceeds file size {}; \
@@ -2850,11 +2845,16 @@ fn replay_wal_into_engine(
             );
         }
         let mut replayed_older = false;
+        let origin = || crate::wal_session::Origin {
+            file: Some(p.display().to_string()),
+            base: replay_from,
+        };
         let replay = if follower {
+            replay_state.origin = origin();
             crate::wal::replay_wal_bytes_with(&bytes, engine, &mut replay_state)?
         } else {
             let mut state = crate::wal_session::ReplayState::default();
-            state.writer = numbering::Writer::tracked();
+            (state.writer, state.origin) = (numbering::Writer::tracked(), origin());
             let replay = crate::wal::replay_wal_bytes_with(&bytes, engine, &mut state)?;
             // whatever the log left open ended with the process that wrote it
             state.finish(engine);

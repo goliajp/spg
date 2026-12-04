@@ -66,6 +66,15 @@ impl QuarantinedStmt {
     }
 }
 
+/// Note the statements `chunk` had rejected in the engine, where
+/// `spg_wal_quarantine` lists them.
+pub(crate) fn note(engine: &Engine, chunk: &Path, quarantined: &[QuarantinedStmt]) {
+    let file = chunk.display().to_string();
+    for q in quarantined {
+        engine.note_quarantined_statement(Some(&file), q.offset as u64, &q.sql, &q.error);
+    }
+}
+
 /// Persist the rejected statements beside the WAL chunks for forensics
 /// and say so loudly; the open continues with every other record applied.
 pub(crate) fn write_quarantine(wal_dir: &Path, quarantined: &[QuarantinedStmt]) {
