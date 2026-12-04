@@ -147,7 +147,7 @@ impl Engine {
             held.remove(&key);
         }
         drop(held);
-        crate::lock_waits::note_release();
+        crate::lock_waits::note_release_if(released);
         if !released {
             let mode = if shared { "ShareLock" } else { "ExclusiveLock" };
             self.eval_notices.lock().push((
@@ -158,25 +158,38 @@ impl Engine {
         released
     }
 
-    /// Drop this session's holds that `keep` rejects.
+    /// Drop this session's holds that `keep` rejects (after clearing what
+    /// it gives up); waiters are woken only when a hold changed its modes.
     fn advisory_drop(&self, keep: impl Fn(&AdvisoryKey, &mut Hold) -> bool) {
         let me = self.session_id();
         let mut held = self.shared.advisory_locks.lock();
+        let mut freed = false;
         for (k, holds) in held.iter_mut() {
-            holds.retain_mut(|h| h.owner != me || keep(k, h));
+            holds.retain_mut(|h| {
+                if h.owner != me {
+                    return true;
+                }
+                let modes = (h.exclusive(), h.shared());
+                let kept = keep(k, h);
+                freed |= modes != (h.exclusive(), h.shared());
+                kept
+            });
         }
         held.retain(|_, holds| !holds.is_empty());
-        crate::lock_waits::note_release();
+        crate::lock_waits::note_release_if(freed);
     }
 
     /// Session `id` ended: every hold it had goes.
     pub(crate) fn release_advisory_of(&self, id: u32) {
         let mut held = self.shared.advisory_locks.lock();
+        let mut freed = false;
         for holds in held.values_mut() {
+            let n = holds.len();
             holds.retain(|h| h.owner != id);
+            freed |= holds.len() != n;
         }
         held.retain(|_, holds| !holds.is_empty());
-        crate::lock_waits::note_release();
+        crate::lock_waits::note_release_if(freed);
     }
 
     /// `pg_advisory_unlock_all()`: every session-level hold of this session.
@@ -234,10 +247,12 @@ impl Engine {
         let _ = spg_storage::take_scan_tally();
         let me = self.session_id();
         let mut held = self.shared.advisory_locks.lock();
+        let mut freed = false;
         for (key, xact, shared) in drain_taken() {
             if let Some(holds) = held.get_mut(&key) {
                 if let Some(h) = holds.iter_mut().find(|h| h.owner == me) {
                     let n = h.count(xact, shared);
+                    freed |= *n > 0;
                     *n = n.saturating_sub(1);
                 }
                 holds.retain(|h| !h.empty());
@@ -246,6 +261,7 @@ impl Engine {
                 }
             }
         }
+        crate::lock_waits::note_release_if(freed);
     }
 
     /// A blocking take of `key` has to wait: its wait joins the wait-for
@@ -314,7 +330,7 @@ impl Engine {
             });
         }
         held.retain(|_, holds| !holds.is_empty());
-        crate::lock_waits::note_release();
+        crate::lock_waits::note_release_if(n > 0);
         n
     }
 

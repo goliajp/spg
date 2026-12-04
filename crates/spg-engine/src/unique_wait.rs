@@ -104,10 +104,12 @@ impl UniqueClaims {
 
     /// Every claim of `v`, at its transaction's end.
     pub(crate) fn release(&mut self, v: u64) {
-        for k in self.by_version.remove(&v).unwrap_or_default() {
+        let mine = self.by_version.remove(&v).unwrap_or_default();
+        let freed = !mine.is_empty();
+        for k in mine {
             self.held.remove(&k);
         }
-        crate::lock_waits::note_release();
+        crate::lock_waits::note_release_if(freed);
     }
 
     pub(crate) fn clear(&mut self) {

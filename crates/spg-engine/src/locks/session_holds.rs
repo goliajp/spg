@@ -129,11 +129,28 @@ impl LockTable {
     /// 9.2.0 — session `owner` gives up the locks it holds past its statements.
     pub fn release_holds_of(&mut self, owner: u32) {
         self.held_views.retain(|(o, _, _)| *o != owner);
+        let freed = self.drop_relation_locks(|h| !(h.held && h.owner == owner), |_| true);
+        crate::lock_waits::note_release_if(freed);
+    }
+
+    /// Drop the granted table locks and the queued requests the two tests
+    /// reject; whether a request still queued behind them may get its lock
+    /// now. Every table lock wait is a queued request, so a table nobody
+    /// queues for wakes no one.
+    pub(super) fn drop_relation_locks(
+        &mut self,
+        keep_granted: impl Fn(&RelLock) -> bool,
+        keep_queued: impl Fn(&RelLock) -> bool,
+    ) -> bool {
+        let mut freed = false;
         self.relations.retain(|_, e| {
-            e.granted.retain(|h| !(h.held && h.owner == owner));
+            let n = e.granted.len() + e.queue.len();
+            e.granted.retain(&keep_granted);
+            e.queue.retain(&keep_queued);
+            freed |= !e.queue.is_empty() && e.granted.len() + e.queue.len() != n;
             !(e.granted.is_empty() && e.queue.is_empty())
         });
-        crate::lock_waits::note_release();
+        freed
     }
 }
 

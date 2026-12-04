@@ -126,7 +126,9 @@ impl FkClaims {
 
     /// Every claim of `v`.
     pub(crate) fn release(&mut self, v: u64) {
-        for k in self.by_version.remove(&v).unwrap_or_default() {
+        let mine = self.by_version.remove(&v).unwrap_or_default();
+        let freed = !mine.is_empty();
+        for k in mine {
             if let Some(entry) = self.held.get_mut(&k) {
                 entry.retain(|&(w, _)| w != v);
                 if entry.is_empty() {
@@ -134,7 +136,7 @@ impl FkClaims {
                 }
             }
         }
-        crate::lock_waits::note_release();
+        crate::lock_waits::note_release_if(freed);
     }
 }
 

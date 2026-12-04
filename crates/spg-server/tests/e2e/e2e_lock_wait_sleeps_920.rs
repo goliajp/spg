@@ -30,7 +30,7 @@ const PROMPT: Duration = Duration::from_secs(3);
 /// How long a waiter's socket waits for an answer.
 const WAITER_READ: Duration = Duration::from_secs(20);
 
-fn pg_server(name: &str) -> (common::ChildGuard, String) {
+pub(crate) fn pg_server(name: &str) -> (common::ChildGuard, String) {
     let nanos = common::unique_nanos();
     let dir = common::tmp_base().join(format!("spg-e2e-{name}-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -92,11 +92,11 @@ fn outcome(s: &mut TcpStream) -> String {
     }
 }
 
-type Waiting = JoinHandle<(String, Instant, TcpStream)>;
+pub(crate) type Waiting = JoinHandle<(String, Instant, TcpStream)>;
 
 /// A connection that runs `setup`, then `sql` on a thread: its backend
 /// pid, and the thread, which hands back the outcome and when it came.
-fn waiter(addr: &str, setup: &[&str], sql: &str, extended: bool) -> (String, Waiting) {
+pub(crate) fn waiter(addr: &str, setup: &[&str], sql: &str, extended: bool) -> (String, Waiting) {
     let mut s = open(addr);
     for q in setup {
         ok(&mut s, q);
@@ -123,7 +123,7 @@ fn waiter(addr: &str, setup: &[&str], sql: &str, extended: bool) -> (String, Wai
 }
 
 /// Until `pid` is reported waiting for a lock.
-fn until_waiting(obs: &mut TcpStream, pid: &str) {
+pub(crate) fn until_waiting(obs: &mut TcpStream, pid: &str) {
     let q = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE pid = {pid} AND wait_event_type = 'Lock'"
     );
@@ -132,7 +132,7 @@ fn until_waiting(obs: &mut TcpStream, pid: &str) {
 }
 
 /// A table of `n` rows, every one locked by `a`'s open transaction.
-fn hold_rows(a: &mut TcpStream, n: u32) {
+pub(crate) fn hold_rows(a: &mut TcpStream, n: u32) {
     ok(a, "CREATE TABLE t (id int PRIMARY KEY, v int)");
     for i in 1..=n {
         ok(a, &format!("INSERT INTO t VALUES ({i}, 0)"));
@@ -141,7 +141,7 @@ fn hold_rows(a: &mut TcpStream, n: u32) {
     ok(a, "UPDATE t SET v = 1");
 }
 
-fn answered_promptly(what: &str, h: Waiting, since: Instant, want: &str) -> TcpStream {
+pub(crate) fn answered_promptly(what: &str, h: Waiting, since: Instant, want: &str) -> TcpStream {
     let (got, at, s) = h.join().expect("waiter thread");
     assert!(got.starts_with(want), "{what}: want {want:?}, got {got:?}");
     let took = at.duration_since(since);

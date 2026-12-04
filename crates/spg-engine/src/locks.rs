@@ -229,22 +229,22 @@ impl LockTable {
 
     /// Release every lock + wait held by `version` (transaction end: commit or abort).
     pub fn release_all(&mut self, version: u64) {
+        let mut freed = false;
         self.entries.retain(|_, e| {
+            let n = e.holders.len() + e.waiters.len();
             e.holders.retain(|&(hv, _)| hv != version);
             e.waiters.retain(|&w| w != version);
+            freed |= e.holders.len() + e.waiters.len() != n;
             !(e.holders.is_empty() && e.waiters.is_empty())
         });
         // Table locks taken under it; a session's place in a queue is its
         // own to give up (`withdraw_relation_requests`).
-        self.relations.retain(|_, e| {
-            e.granted.retain(|h| h.held || h.version != version);
-            !(e.granted.is_empty() && e.queue.is_empty())
-        });
+        freed |= self.drop_relation_locks(|h| h.held || h.version != version, |_| true);
         self.stop_waiting(version);
         for edges in self.wait_for.values_mut() {
             edges.remove(&version);
         }
-        crate::lock_waits::note_release();
+        crate::lock_waits::note_release_if(freed);
     }
 
     /// 9.2.0 — take `mode` on table `rel` for session `owner`, writing
@@ -334,22 +334,15 @@ impl LockTable {
     /// 9.2.0 — every table lock of session `owner`, held or asked for:
     /// its transaction, or the statement it ran outside one, has ended. Its holds stay.
     pub fn release_relations_of(&mut self, owner: u32) {
-        self.relations.retain(|_, e| {
-            e.granted.retain(|h| h.held || h.owner != owner);
-            e.queue.retain(|q| q.owner != owner);
-            !(e.granted.is_empty() && e.queue.is_empty())
-        });
-        crate::lock_waits::note_release();
+        let freed = self.drop_relation_locks(|h| h.held || h.owner != owner, |q| q.owner != owner);
+        crate::lock_waits::note_release_if(freed);
     }
 
     /// 9.2.0 — session `owner` stops waiting for table locks (its wait
     /// timed out or was cancelled); what it holds, it keeps.
     pub fn withdraw_relation_requests(&mut self, owner: u32) {
-        self.relations.retain(|_, e| {
-            e.queue.retain(|q| q.owner != owner);
-            !(e.granted.is_empty() && e.queue.is_empty())
-        });
-        crate::lock_waits::note_release();
+        let freed = self.drop_relation_locks(|_| true, |q| q.owner != owner);
+        crate::lock_waits::note_release_if(freed);
     }
 
     /// 9.2.0 — table locks in a strong mode ([`rel_mode_is_strong`]),

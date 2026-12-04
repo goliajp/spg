@@ -55,6 +55,14 @@ pub(crate) fn note_release() {
     RELEASES.fetch_add(1, Ordering::SeqCst);
 }
 
+/// [`note_release`] when something was given up: a statement that ends
+/// holding nothing must not send every waiter to run again.
+pub(crate) fn note_release_if(freed: bool) {
+    if freed {
+        note_release();
+    }
+}
+
 /// A session's statement that is waiting.
 #[derive(Debug, Clone)]
 pub(crate) struct Wait {
