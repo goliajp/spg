@@ -140,6 +140,7 @@ mod kept_commits;
 mod legacy_wal;
 mod replay;
 mod replay_statement;
+mod row_changes;
 pub use replay::{WalReplay, sorted_wal_chunks};
 mod tx_log;
 mod wal_parse;
@@ -256,11 +257,9 @@ const WAL_V4_TYPE_TX_COMMIT_SQL: u8 = 0x12;
 /// the mark its log was an older release's: upgrading moved every OID.
 const NUMBERED_MARK: &str = "numbering";
 
-/// v7.34 (crash-recovery P0 #2) — row-level physical redo record. Same v4
-/// envelope (lsn + ts + payload + CRC) but the payload is `encode_redo_log`
-/// bytes, not SQL. Replay applies the physical [`RowChange`]s via
-/// `Engine::apply_redo` instead of re-executing — O(changed rows), not the
-/// O(records × catalog_rows) statement-replay that hung the mailrs P0.
+/// v7.34 — a row record of releases before 9.2.0: `encode_redo_log`
+/// bytes, rows addressed by position and row id. Read only, so that their
+/// logs still open; this release logs rows as [`row_changes::RECORD`].
 const WAL_V5_TYPE_ROW_REDO: u8 = 0x13;
 
 // v7.37.13 (A1.2 / A1.3 / A1.6) — WAL record format v6.
@@ -293,20 +292,10 @@ const WAL_V6_BLAKE3_LEN: usize = 32;
 /// this many bytes, the next successful `execute()` call ends
 /// with a `checkpoint()` so the WAL stays bounded. Tunable via
 /// `SPG_EMBEDDED_CHECKPOINT_BYTES` env.
-/// v7.37.8 — **default ON**. v7.34 introduced row-level redo (0x13
-/// records, replayed via `apply_redo` in O(changed rows) instead of
-/// re-executing SQL in O(records × catalog_rows)). It shipped opt-in
-/// (`SPG_WAL_ROW_REDO=1`) "during bringup", but the only meaningful
-/// prod consumer (mailrs) never had a path to set the env var (per
-/// the dogfood "zero mailrs change" contract). The result was 4
-/// recurrences of crash-recovery lock-hang between v7.37.5 and
-/// v7.37.7 — every restart paid the V4 SQL replay tax. v7.37.8
-/// flips the default ON so an `spg-X.Y.Z` upgrade alone delivers
-/// the fix; `SPG_WAL_ROW_REDO=0` remains available as an explicit
-/// operator opt-out for any caller that needs the legacy V4 SQL
-/// path (e.g. for forensics / downgrade prep). DDL still logs as
-/// SQL (hybrid log) on both sides. When this returns true,
-/// `open_path` arms the engine's redo capture.
+/// Whether an autocommit write is logged as its rows (default) rather
+/// than its statement: replaying rows costs O(changed rows), re-running
+/// statements O(records × catalog rows). `SPG_WAL_ROW_REDO=0` logs every
+/// write as its statement.
 fn row_redo_enabled() -> bool {
     match std::env::var("SPG_WAL_ROW_REDO").ok() {
         Some(v) if v == "0" || v.eq_ignore_ascii_case("false") => false,
@@ -1575,14 +1564,6 @@ fn encode_v4_tx_commit(script: &str, commit_lsn: u64, commit_unix_us: i64) -> Ve
     )
 }
 
-/// v7.34 (crash-recovery P0 #2) — encode one row-level redo record. Same
-/// v4 envelope + CRC, type byte 0x13; the payload is the
-/// `encode_redo_log` bytes (physical changes) instead of SQL text, so
-/// replay applies them in place of re-executing the statement.
-fn encode_v5_row_redo(redo_bytes: &[u8], commit_lsn: u64, commit_unix_us: i64) -> Vec<u8> {
-    encode_v4_framed(WAL_V5_TYPE_ROW_REDO, redo_bytes, commit_lsn, commit_unix_us)
-}
-
 fn encode_v4_framed(
     type_byte: u8,
     payload: &[u8],
@@ -1710,21 +1691,6 @@ fn encode_v6_tx_commit(
     encode_v6_framed(
         WAL_V4_TYPE_TX_COMMIT_SQL,
         script.as_bytes(),
-        prev_lsn,
-        commit_lsn,
-        commit_unix_us,
-    )
-}
-
-fn encode_v6_row_redo(
-    redo_bytes: &[u8],
-    prev_lsn: u64,
-    commit_lsn: u64,
-    commit_unix_us: i64,
-) -> Vec<u8> {
-    encode_v6_framed(
-        WAL_V5_TYPE_ROW_REDO,
-        redo_bytes,
         prev_lsn,
         commit_lsn,
         commit_unix_us,
@@ -2676,12 +2642,6 @@ impl Database {
                 .map_err(io_err)?;
             (Some(shutdown), Some(handle))
         };
-        // v7.34 (crash-recovery P0 #2) — arm row-level redo capture for
-        // subsequent writes (AFTER replay, so re-executed SQL records
-        // don't capture; 0x13 records replay via apply_redo and never do).
-        if row_redo_enabled() {
-            engine.set_redo_capture(true);
-        }
         let mut db = Self {
             engine,
             commit_lsn: AtomicU64::new(initial_lsn),
@@ -3382,6 +3342,7 @@ impl Database {
         &mut self,
         sql: &str,
     ) -> Result<(QueryResult, Option<WalTicket>), EngineError> {
+        self.request_row_redo();
         let result = self.engine.execute(sql).or_else(|e| self.failed(sql, e))?;
         // v7.37 Epic Du — a bare `CHECKPOINT` forces an immediate,
         // synchronous checkpoint, matching PG where CHECKPOINT flushes
@@ -3404,6 +3365,14 @@ impl Database {
         let modified = wal_worthy(&result, sql);
         let ticket = self.wal_after_ok(sql, modified)?;
         Ok((result, ticket))
+    }
+
+    /// A durable database logs the next statement, when it runs outside a
+    /// transaction and writes only rows a key names, as those rows.
+    fn request_row_redo(&mut self) {
+        if self.persistence.is_some() && row_redo_enabled() {
+            self.engine.request_row_redo();
+        }
     }
 
     /// What the open transaction kept, as its commit record; the buffer
@@ -3458,6 +3427,7 @@ impl Database {
             return Ok(None);
         }
         let mut record = None;
+        let rows = self.engine.take_committed_row_changes();
         let logged_as = self.engine.statement_logged_as().map(String::from);
         let canonical = logged_as.as_deref().unwrap_or(canonical);
         let control = tx_log::control(canonical);
@@ -3512,28 +3482,14 @@ impl Database {
                     }
                 } else if modified_catalog && persistable(canonical) {
                     let lsn = self.commit_lsn.fetch_add(1, Ordering::SeqCst) + 1;
-                    // v7.34 (crash-recovery P0 #2) — hybrid log: when
-                    // row-level redo is on and this statement produced row
-                    // changes (DML), write a physical 0x13 redo record so
-                    // replay applies it directly. A statement with no row
-                    // changes (DDL: CREATE/ALTER, never goes through
-                    // Table::insert/update/delete) drains an empty redo and
-                    // keeps the SQL record so the schema still replays.
-                    let redo = if row_redo_enabled() {
-                        self.engine.take_redo()
-                    } else {
-                        Vec::new()
-                    };
                     let prev_lsn = lsn.saturating_sub(1);
-                    record = Some(if redo.is_empty() {
-                        encode_v6_auto_commit(canonical, prev_lsn, lsn, wall_clock_micros())
-                    } else {
-                        encode_v6_row_redo(
-                            &spg_storage::encode_redo_log(&redo),
-                            prev_lsn,
-                            lsn,
-                            wall_clock_micros(),
-                        )
+                    record = Some(match rows.filter(|r| !r.is_empty()) {
+                        Some(rows) => {
+                            row_changes::encode(&rows, prev_lsn, lsn, wall_clock_micros())
+                        }
+                        None => {
+                            encode_v6_auto_commit(canonical, prev_lsn, lsn, wall_clock_micros())
+                        }
                     });
                 }
             }
@@ -3838,6 +3794,7 @@ impl Database {
         stmt: &Statement,
         params: &[Value<'static>],
     ) -> Result<(QueryResult, Option<WalTicket>), EngineError> {
+        self.request_row_redo();
         let result = self.engine.execute_prepared(stmt.stmt.clone(), params);
         let result = result.inspect_err(|_| self.forget_ended_tx())?;
         // r180 — same wal_worthy shape as execute_buffered: RETURNING
@@ -4520,6 +4477,12 @@ pub fn revert_wal_to_seq(
                 )))
             })?;
             engine.apply_redo(&changes)?;
+            applied += 1;
+            continue;
+        }
+        if r.type_byte == row_changes::RECORD {
+            row_changes::apply(&mut engine, r.sql, r.offset)
+                .map_err(|m| EngineError::Storage(spg_storage::StorageError::Corrupt(m)))?;
             applied += 1;
             continue;
         }

@@ -10,7 +10,7 @@ use crate::replay_statement::{self, QuarantinedStmt};
 use crate::{
     Database, WAL_V3_TYPE_DURABILITY_CHECKPOINT, WAL_V4_TYPE_AUTO_COMMIT_SQL,
     WAL_V4_TYPE_CHECKPOINT_MARKER, WAL_V4_TYPE_TX_COMMIT_SQL, WAL_V5_TYPE_ROW_REDO, io_err,
-    kept_commits, parse_wal_records, split_statements,
+    kept_commits, parse_wal_records, row_changes, split_statements,
 };
 
 /// What replaying a log did.
@@ -175,6 +175,7 @@ fn replay_wal_filtered(
         if r.type_byte == WAL_V4_TYPE_AUTO_COMMIT_SQL
             || r.type_byte == WAL_V4_TYPE_TX_COMMIT_SQL
             || r.type_byte == WAL_V5_TYPE_ROW_REDO
+            || r.type_byte == row_changes::RECORD
             || r.type_byte == kept_commits::RECORD
         {
             if let Some(lsn) = r.commit_lsn {
@@ -189,13 +190,17 @@ fn replay_wal_filtered(
         // re-executing SQL (the O(records × rows) statement-replay that
         // hung the mailrs P0). The payload is `encode_redo_log` bytes, not
         // SQL, so it never enters the from_utf8 / split_statements path.
-        if r.type_byte == WAL_V5_TYPE_ROW_REDO {
+        if r.type_byte == WAL_V5_TYPE_ROW_REDO || r.type_byte == row_changes::RECORD {
             let t = std::time::Instant::now();
-            let changes = spg_storage::decode_redo_log(r.sql)
-                .map_err(|e| format!("redo decode at offset {}: {e:?}", r.offset))?;
-            engine
-                .apply_redo(&changes)
-                .map_err(|e| format!("redo apply at offset {}: {e:?}", r.offset))?;
+            if r.type_byte == row_changes::RECORD {
+                row_changes::apply(engine, r.sql, r.offset)?;
+            } else {
+                let changes = spg_storage::decode_redo_log(r.sql)
+                    .map_err(|e| format!("redo decode at offset {}: {e:?}", r.offset))?;
+                engine
+                    .apply_redo(&changes)
+                    .map_err(|e| format!("redo apply at offset {}: {e:?}", r.offset))?;
+            }
             redo_us += t.elapsed().as_micros();
             redo_count += 1;
             applied += 1;
