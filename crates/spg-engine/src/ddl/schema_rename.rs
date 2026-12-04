@@ -34,17 +34,19 @@ impl Engine {
         if !cat.schema_exists(schema) {
             return Err(schema_missing(schema));
         }
-        if to.len() >= 3 && to[..3].eq_ignore_ascii_case("pg_") {
-            return Err(EngineError::Unsupported(format!(
-                "unacceptable schema name \"{to}\"\nDETAIL:  The prefix \"pg_\" is reserved for system schemas."
-            )));
-        }
         if cat.schema_exists(to) {
             return Err(EngineError::Unsupported(format!(
                 "schema \"{to}\" already exists"
             )));
         }
         self.require_schema_owner(schema)?;
+        // the database's CREATE is asked before the new name is judged
+        self.acl_require_database_create()?;
+        if to.len() >= 3 && to[..3].eq_ignore_ascii_case("pg_") {
+            return Err(EngineError::Unsupported(format!(
+                "unacceptable schema name \"{to}\"\nDETAIL:  The prefix \"pg_\" is reserved for system schemas."
+            )));
+        }
         if spg_storage::is_builtin_schema(schema) {
             return Err(EngineError::Unsupported(format!(
                 "ALTER SCHEMA {schema} RENAME TO: renaming schema {schema} is not supported"

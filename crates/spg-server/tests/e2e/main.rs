@@ -20,6 +20,7 @@ mod e2e_alter_hierarchy_920;
 mod e2e_alter_operator_920;
 mod e2e_alter_rebuild;
 mod e2e_alter_relation_kind_920;
+mod e2e_alter_schema_db_create_920;
 mod e2e_alter_subscription_920;
 mod e2e_alter_type_dead_versions_920;
 mod e2e_ambiguous_columns_920;

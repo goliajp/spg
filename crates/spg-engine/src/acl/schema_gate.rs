@@ -210,7 +210,9 @@ impl Engine {
         )))
     }
 
-    fn acl_require_database_create(&self) -> Result<(), EngineError> {
+    /// CREATE on the connected database, as making, renaming or giving
+    /// away a schema needs it.
+    pub(crate) fn acl_require_database_create(&self) -> Result<(), EngineError> {
         if !self.acts_on_grants_alone() {
             return Ok(());
         }

@@ -144,11 +144,15 @@ impl Engine {
         if !cat.schema_exists(schema) {
             return Err(schema_missing(schema));
         }
+        let bootstrap = String::from(RoleDirectory::of(self).owner_name(None));
+        let old = String::from(schema_owner(cat, schema).unwrap_or(&bootstrap));
+        // giving a schema to the role that already owns it changes nothing and asks nothing
+        if old == role {
+            return Ok(());
+        }
         self.require_schema_owner(schema)?;
         self.require_can_set_role(role)?;
-        let bootstrap = String::from(RoleDirectory::of(self).owner_name(None));
-        let cat = self.active_catalog();
-        let old = String::from(schema_owner(cat, schema).unwrap_or(&bootstrap));
+        self.acl_require_database_create()?;
         let cat = self.active_catalog_mut();
         cat.set_schema_owner(schema, role);
         // With no list of its own the default follows the owner by itself.
