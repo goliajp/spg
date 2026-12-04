@@ -17,8 +17,8 @@ use spg_storage::StorageError;
 
 use crate::wal_scan::scan;
 use crate::{
-    LockRegistryGuard, WAL_V4_TYPE_CHECKPOINT_MARKER, acquire_path_lock, fsync_dir, io_err,
-    legacy_wal, snapshot_lsn, sorted_wal_chunks, wall_clock_micros,
+    LockRegistryGuard, WAL_V4_TYPE_CHECKPOINT_MARKER, acquire_path_lock, io_err, legacy_wal,
+    snapshot_lsn, sorted_wal_chunks, wall_clock_micros,
 };
 
 /// What [`salvage_wal`] cut.
@@ -80,6 +80,26 @@ pub fn salvage_wal(db_path: impl AsRef<Path>) -> Result<Option<WalSalvage>, Engi
     let out = salvage_locked(db_path);
     std::fs::remove_dir_all(&lock_path).map_err(io_err)?;
     out
+}
+
+/// Make the entries of `dir` durable.
+fn sync_dir(dir: &Path) -> Result<(), EngineError> {
+    std::fs::File::open(dir)
+        .and_then(|f| f.sync_all())
+        .map_err(io_err)
+}
+
+/// Rename `from` to `to`, refusing when `to` exists rather than
+/// replacing it.
+fn move_aside(from: &Path, to: &Path) -> Result<(), EngineError> {
+    if to.try_exists().map_err(io_err)? {
+        return Err(corrupt(format!(
+            "{} exists; refusing to move {} over it",
+            to.display(),
+            from.display()
+        )));
+    }
+    std::fs::rename(from, to).map_err(io_err)
 }
 
 /// A record of the log: (chunk index, offset, type, commit LSN).
@@ -155,19 +175,20 @@ fn salvage_locked(db_path: &Path) -> Result<Option<WalSalvage>, EngineError> {
             .expect("a chunk has a name")
             .to_string_lossy();
         let to = with_suffix(&wal_dir, &format!("{stamp}.{name}"));
-        std::fs::rename(later, &to).map_err(io_err)?;
+        move_aside(later, &to)?;
         moved.push((later.clone(), to));
     }
+    // the saved bytes, the snapshot's LSN and the moved chunks must all
+    // be on disk under their new names before the cut is
+    let parent = saved_to.parent().expect("the WAL directory has a parent");
+    sync_dir(parent)?;
+    sync_dir(&wal_dir)?;
     let f = OpenOptions::new()
         .write(true)
         .open(&chunk)
         .map_err(io_err)?;
     f.set_len(at as u64).map_err(io_err)?;
     f.sync_all().map_err(io_err)?;
-    fsync_dir(&wal_dir);
-    if let Some(parent) = saved_to.parent() {
-        fsync_dir(parent);
-    }
     Ok(Some(WalSalvage {
         chunk,
         cut_at: at as u64,
@@ -177,4 +198,22 @@ fn salvage_locked(db_path: &Path) -> Result<Option<WalSalvage>, EngineError> {
         snapshot_lsn,
         lost_commits,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_aside;
+
+    #[test]
+    fn move_aside_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("chunk.wal");
+        let to = dir.path().join("db.spg.wal.cut-1.chunk.wal");
+        std::fs::write(&from, b"later chunk").unwrap();
+        std::fs::write(&to, b"saved earlier").unwrap();
+        let err = move_aside(&from, &to).unwrap_err();
+        assert!(format!("{err}").contains("exists"), "{err}");
+        assert_eq!(std::fs::read(&to).unwrap(), b"saved earlier");
+        assert_eq!(std::fs::read(&from).unwrap(), b"later chunk");
+    }
 }

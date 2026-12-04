@@ -125,13 +125,6 @@ pub(crate) fn torn_or_corrupt(
     }
 }
 
-/// Did the release that wrote this unmarked chunk reopen it past `cur`?
-/// Every open that replayed records checkpointed, so an intact
-/// checkpoint marker after `cur` says so.
-pub(crate) fn reopened_after(b: &[u8], cur: usize) -> bool {
-    (cur + 1..b.len()).any(|at| intact_at(b, at) && b[at + 8] == WAL_V4_TYPE_CHECKPOINT_MARKER)
-}
-
 /// Check the v1 to v5 record at `cur` before it is replayed: `Ok(true)`
 /// when it is intact, `Ok(false)` at a torn tail.
 pub(crate) fn legacy_record_ok(b: &[u8], cur: usize, marked: bool) -> Result<bool, Damage> {

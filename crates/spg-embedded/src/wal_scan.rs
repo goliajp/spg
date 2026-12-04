@@ -1,9 +1,7 @@
 //! Reading a WAL chunk record by record, and where that stops: its end,
 //! a torn tail, or damage with intact records after it.
 
-use crate::wal_parse::{
-    Damage, legacy_record_ok, parse_v6_record_body, reopened_after, torn_or_corrupt,
-};
+use crate::wal_parse::{Damage, legacy_record_ok, parse_v6_record_body, torn_or_corrupt};
 use crate::{
     WAL_V2_SENTINEL, WAL_V3_FLAG, WAL_V3_TYPE_AUTO_COMMIT_SQL, WAL_V3_TYPE_DURABILITY_CHECKPOINT,
     WAL_V4_EXTRA_HEADER, WAL_V4_NO_CLOCK, WAL_V4_TYPE_AUTO_COMMIT_SQL,
@@ -54,17 +52,13 @@ pub(crate) fn scan(wal_bytes: &[u8], start: usize) -> Result<Scan<'_>, String> {
             break;
         }
         // with no mark, zeros are where an earlier release's last batch
-        // never reached the disk, and what follows them was never
-        // acknowledged; unless that release reopened over them, read
-        // them as empty records and checkpointed past them
+        // never reached the disk. Nothing intact after them: a torn tail.
+        // An intact record after them may be one that release acknowledged
+        // after reading the zeros as empty records, so open must not drop
+        // it silently
         if !marked && raw_len == 0 {
-            if !reopened_after(wal_bytes, cur) {
-                break;
-            }
-            while wal_bytes.len() - cur >= 4 && wal_bytes[cur..cur + 4] == [0; 4] {
-                cur += 4;
-            }
-            continue;
+            damage = torn_or_corrupt(wal_bytes, cur, "a zero length header", marked).err();
+            break;
         }
         // v7.37.13 (A1.2) — v6 envelope: parser dispatches on
         // V6_FLAG before falling through to the v3/v4/v5 paths.

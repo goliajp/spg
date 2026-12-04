@@ -146,22 +146,45 @@ fn torn_record_910_wrote_over_is_salvaged() {
 }
 
 #[test]
-fn zero_hole_910_reopened_over_replays_all() {
-    // 9.1.0 read the zeros as empty records and checkpointed past them;
-    // its rows 6 to 8 were acknowledged after that
+fn zero_hole_910_wrote_past_is_refused_then_salvaged() {
+    // 9.1.0 read the zeros as empty records, checkpointed past them and
+    // acknowledged rows 6 to 8 after that; the bytes cannot tell this
+    // from zeros followed by a record never acknowledged, so open drops
+    // nothing and names the salvage command
     let db = fixture("wal-910-zero-hole");
+    let chunks = sorted_wal_chunks(&with_suffix(&db, ".wal")).unwrap();
+    assert_eq!(chunks.len(), 2);
+    let first = fs::read(&chunks[0]).unwrap();
+    let second = fs::read(&chunks[1]).unwrap();
+    // row 5's record would start where row 4's ends
+    let hole = 410;
+    assert_eq!(first[hole..hole + 80], [0u8; 80]);
+    assert_refused_naming_salvage(&db);
+    assert_eq!(fs::read(&chunks[0]).unwrap(), first);
+    assert_eq!(fs::read(&chunks[1]).unwrap(), second);
+
+    let out = salvage(&db);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains(&format!("at byte {hole}")), "{stdout}");
+    assert_eq!(fs::read(&chunks[0]).unwrap(), &first[..hole]);
+    let saved = saved_file(&db);
+    assert_eq!(fs::read(&saved).unwrap(), &first[hole..]);
+    assert!(!chunks[1].exists());
+    let moved = with_suffix(
+        &saved,
+        &format!(".{}", chunks[1].file_name().unwrap().display()),
+    );
+    assert_eq!(fs::read(&moved).unwrap(), second);
+
     let mut h = Database::open_path(&db).unwrap();
     assert_eq!(
         rows(&mut h),
-        [
-            "1:before-1",
-            "2:before-2",
-            "3:before-3",
-            "4:before-4",
-            "6:after-6",
-            "7:after-7",
-            "8:after-8"
-        ]
+        ["1:before-1", "2:before-2", "3:before-3", "4:before-4"]
     );
 }
 
