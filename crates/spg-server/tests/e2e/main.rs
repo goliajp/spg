@@ -100,6 +100,7 @@ mod e2e_builtin_objects_920;
 mod e2e_builtin_type_usage_920;
 mod e2e_builtin_types_920;
 mod e2e_call_checks_920;
+mod e2e_call_privilege_920;
 mod e2e_call_refusals_920;
 mod e2e_canned_audit_round320;
 mod e2e_cascade;

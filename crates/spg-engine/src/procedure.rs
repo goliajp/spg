@@ -153,6 +153,24 @@ impl Engine {
             .collect();
         let args = crate::routine_defaults::in_declared_order(&routines, args);
         let args = outputs::without_out_arguments(&routines, args);
+        if let Some(detail) = self.call_schema_denied(name) {
+            return Err(EngineError::Eval(crate::eval::EvalError::TypeMismatch {
+                detail,
+            }));
+        }
+        let named = args.iter().any(|a| matches!(a, Expr::NamedArg { .. }));
+        // the refusal comes before the arguments are evaluated: `CALL p(1/0)`
+        // is refused, not divided, when the arity alone names the procedure
+        let by_arity: Vec<&FunctionDef> = routines
+            .iter()
+            .filter(|f| crate::routine_defaults::takes(f, args.len()))
+            .collect();
+        if let [one] = by_arity.as_slice()
+            && is_procedure(one)
+            && !named
+        {
+            self.require_execute(one)?;
+        }
         // a name no parameter has stays named: no procedure matches it
         let unnamed: Vec<Expr> = args
             .iter()
@@ -172,8 +190,7 @@ impl Engine {
                 _ => shown_type(u, v),
             })
             .collect();
-        let named_left = args.iter().any(|a| matches!(a, Expr::NamedArg { .. }));
-        let Some(def) = pick(&routines, &values).filter(|_| !named_left) else {
+        let Some(def) = pick(&routines, &values).filter(|_| !named) else {
             return Err(EngineError::Unsupported(alloc::format!(
                 "procedure {shown}({}) does not exist\nHINT:  No procedure matches the given \
                  name and argument types. You might need to add explicit type casts.",
@@ -186,6 +203,7 @@ impl Engine {
                 types.join(", ")
             )));
         }
+        self.require_execute(def)?;
         let def = def.clone();
         let declared = input_types(&def);
         let mut args = args;
@@ -208,6 +226,31 @@ impl Engine {
             return self.call_plpgsql_procedure(&def, values);
         }
         self.call_sql_procedure(&def, &names, &declared, &values)
+    }
+
+    /// A CALL whose name is written with a schema the role may not use.
+    fn call_schema_denied(&self, name: &str) -> Option<String> {
+        let schema = spg_sql::namespace::schema_of(name);
+        if schema.is_empty() || !self.active_catalog().schema_exists(schema) {
+            return None;
+        }
+        self.usage_denied(name)
+    }
+
+    /// A CALL of a procedure the role holds no EXECUTE on, directly or
+    /// through a role it belongs to.
+    fn require_execute(&self, def: &FunctionDef) -> Result<(), EngineError> {
+        if self.is_superuser() {
+            return Ok(());
+        }
+        let roles = self.effective_users().effective_roles(self.current_role());
+        if crate::acl::function_privs(def, &roles) & spg_storage::priv_bits::EXECUTE != 0 {
+            return Ok(());
+        }
+        Err(EngineError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("42501"),
+            message: alloc::format!("permission denied for procedure {}", def.bare_name()),
+        })
     }
 
     /// The arguments' values, through the whole evaluator: a no-FROM SELECT.
