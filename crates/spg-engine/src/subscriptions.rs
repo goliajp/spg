@@ -141,6 +141,8 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let options = options::Options::read(&s.name, &s.options)?;
         alter::check_conninfo(&s.conn_str)?;
+        // the subscriptions are not undone with a transaction: refused in one
+        self.require_no_transaction_block("CREATE SUBSCRIPTION")?;
         let sub = Subscription {
             conn_str: s.conn_str,
             publications: s.publications,
@@ -178,15 +180,19 @@ impl Engine {
         name: &str,
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
+        if self.world.subscriptions.contains(name) {
+            self.require_no_transaction_block("DROP SUBSCRIPTION")?;
+        }
         let removed = self.world.subscriptions.drop(name);
         if removed {
             let kind = spg_storage::NonTableKind::Subscription;
             self.active_catalog_mut().clear_object_owner(kind, name);
         }
         if !removed && !if_exists {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "subscription \"{name}\" does not exist"
-            )));
+            return Err(EngineError::Raised {
+                sqlstate: "42704".into(),
+                message: alloc::format!("subscription \"{name}\" does not exist"),
+            });
         }
         Ok(QueryResult::CommandOk {
             affected: usize::from(removed),

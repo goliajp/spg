@@ -1256,13 +1256,13 @@ fn v3_envelope_loads_with_empty_subscriptions() {
 }
 
 #[test]
-fn create_subscription_allowed_inside_transaction() {
+fn create_subscription_refused_inside_transaction() {
     let mut e = Engine::new();
     e.execute("BEGIN").unwrap();
-    e.execute("CREATE SUBSCRIPTION s CONNECTION 'h=x' PUBLICATION p")
-        .unwrap();
-    e.execute("COMMIT").unwrap();
-    assert!(e.subscriptions().contains("s"));
+    let r = e.execute("CREATE SUBSCRIPTION s CONNECTION 'h=x' PUBLICATION p");
+    assert!(r.is_err());
+    e.execute("ROLLBACK").unwrap();
+    assert!(!e.subscriptions().contains("s"));
 }
 
 // ── v6.2.0: ANALYZE + spg_statistic + envelope v5 ──────────
