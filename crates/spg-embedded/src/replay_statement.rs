@@ -57,6 +57,15 @@ pub(crate) struct QuarantinedStmt {
     pub(crate) error: String,
 }
 
+impl QuarantinedStmt {
+    pub(crate) fn line(&self) -> String {
+        format!(
+            "offset {}: {}\n  rejected: {}\n",
+            self.offset, self.sql, self.error
+        )
+    }
+}
+
 /// Persist the rejected statements beside the WAL chunks for forensics
 /// and say so loudly; the open continues with every other record applied.
 pub(crate) fn write_quarantine(wal_dir: &Path, quarantined: &[QuarantinedStmt]) {
@@ -65,10 +74,7 @@ pub(crate) fn write_quarantine(wal_dir: &Path, quarantined: &[QuarantinedStmt]) 
     }
     let mut body = String::new();
     for q in quarantined {
-        body.push_str(&format!(
-            "offset {}: {}\n  rejected: {}\n",
-            q.offset, q.sql, q.error
-        ));
+        body.push_str(&q.line());
     }
     let qpath = wal_dir.join(format!(
         "quarantine-{:016x}.log",

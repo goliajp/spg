@@ -137,8 +137,9 @@ mod checkpoint_worker;
 mod control;
 mod crash;
 mod kept_commits;
+mod replay;
 mod replay_statement;
-use replay_statement::QuarantinedStmt;
+pub use replay::WalReplay;
 mod tx_log;
 use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1177,173 +1178,6 @@ fn pitr_archive_cmd() -> Option<String> {
     std::env::var("SPG_PITR_ARCHIVE_CMD")
         .ok()
         .filter(|s| !s.is_empty())
-}
-
-/// v7.19 — replay every record from `wal_bytes` whose
-/// `commit_lsn` is strictly greater than `floor_lsn`. v3 records
-/// (no LSN) and v4 records with `commit_lsn <= floor_lsn` are
-/// skipped — the snapshot loaded ahead of this call already
-/// reflects them, and re-applying would DuplicateTable /
-/// double-insert. `floor_lsn` is `None` while no checkpoint marker
-/// exists: v3 records of the legacy migration chunk then apply, the
-/// pre-migration behaviour the migration preserves.
-///
-/// Returns the count of records successfully applied. Same
-/// torn-tail semantics as `replay_wal_into_engine`.
-fn replay_wal_filtered(
-    wal_bytes: &[u8],
-    engine: &mut Engine,
-    floor_lsn: Option<u64>,
-    quarantine: &mut Vec<QuarantinedStmt>,
-) -> Result<usize, String> {
-    let records = parse_wal_records(wal_bytes)?;
-    let total_records = records.len();
-    let mut applied = 0usize;
-    // v7.37.8 — periodic heartbeat. Operators / mailrs see in the
-    // container log that replay is making progress (or, if no line
-    // appears for 30+ s, that it isn't). The `SPG_REPLAY_HEARTBEAT_MS`
-    // env var tunes the cadence; 0 disables. Default 5 s — frequent
-    // enough that mailrs's 15 s pool retries see at least one beat,
-    // sparse enough not to flood normal startup logs.
-    let heartbeat_ms = std::env::var("SPG_REPLAY_HEARTBEAT_MS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(5_000);
-    let mut last_beat = std::time::Instant::now();
-    let replay_started = last_beat;
-    // v7.37.7 A.1 — per-record-type timing histogram gated on env var.
-    // Records mailrs prod snapshot's WAL has ~thousands of WAL_V5_ROW_REDO
-    // entries; v7.37.5 ack claimed batched apply_redo brought replay to
-    // ~500ms but fresh-extract measurement shows ~250s. This histogram
-    // splits ROW_REDO vs SQL re-execute time so the fix target is concrete.
-    let timing = std::env::var_os("SPG_OPEN_PATH_TIMING").is_some();
-    let mut redo_count = 0u64;
-    let mut redo_us = 0u128;
-    let mut sql_count = 0u64;
-    let mut sql_us = 0u128;
-    let mut marker_count = 0u64;
-    let mut skip_count = 0u64;
-    // a chunk's records are an older release's until it names this one
-    let mut older = true;
-    for r in &records {
-        // Skip markers + non-SQL records.
-        if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
-            || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
-            || r.type_byte == replay_statement::VERSION
-        {
-            older &= r.type_byte != replay_statement::VERSION;
-            marker_count += 1;
-            continue;
-        }
-        // v4 SQL records carry an LSN. Apply iff strictly above
-        // the snapshot floor.
-        if r.type_byte == WAL_V4_TYPE_AUTO_COMMIT_SQL
-            || r.type_byte == WAL_V4_TYPE_TX_COMMIT_SQL
-            || r.type_byte == WAL_V5_TYPE_ROW_REDO
-            || r.type_byte == kept_commits::RECORD
-        {
-            if let Some(lsn) = r.commit_lsn {
-                if lsn <= floor_lsn.unwrap_or(0) {
-                    skip_count += 1;
-                    continue;
-                }
-            }
-        }
-        // v7.34 (crash-recovery P0 #2) — row-level redo record: apply the
-        // physical changes directly (O(changed rows)) instead of
-        // re-executing SQL (the O(records × rows) statement-replay that
-        // hung the mailrs P0). The payload is `encode_redo_log` bytes, not
-        // SQL, so it never enters the from_utf8 / split_statements path.
-        if r.type_byte == WAL_V5_TYPE_ROW_REDO {
-            let t = std::time::Instant::now();
-            let changes = spg_storage::decode_redo_log(r.sql)
-                .map_err(|e| format!("redo decode at offset {}: {e:?}", r.offset))?;
-            engine
-                .apply_redo(&changes)
-                .map_err(|e| format!("redo apply at offset {}: {e:?}", r.offset))?;
-            redo_us += t.elapsed().as_micros();
-            redo_count += 1;
-            applied += 1;
-            // v7.37.8 — emit heartbeat (operator visibility — see
-            // CHANGELOG v7.37.8).
-            if heartbeat_ms > 0 && last_beat.elapsed().as_millis() as u64 >= heartbeat_ms {
-                eprintln!(
-                    "[spg replay heartbeat] applied={applied}/{total_records} \
-                     ({:.1}%, elapsed {:.1}s)",
-                    100.0 * applied as f64 / total_records.max(1) as f64,
-                    replay_started.elapsed().as_secs_f64()
-                );
-                last_beat = std::time::Instant::now();
-            }
-            continue;
-        }
-        // a record with no LSN is the migrated legacy log's, which any
-        // snapshot a marker names already holds
-        if floor_lsn.is_some() && r.commit_lsn.is_none() {
-            skip_count += 1;
-            continue;
-        }
-        let (limit, sql) = kept_commits::split(r.type_byte, r.sql, r.offset)?;
-        engine.set_replay_commit_limit(limit);
-        let sql = match std::str::from_utf8(sql) {
-            Ok(s) => s,
-            Err(e) => return Err(format!("non-UTF-8 SQL at offset {}: {e}", r.offset)),
-        };
-        // v7.21 — a tx-commit record carries the whole transaction
-        // as a `";\n"`-joined script; auto-commit records are a
-        // single statement, for which split_statements is a no-op.
-        //
-        // v7.30.1 (mailrs round-24 ask 2) — a statement the engine
-        // REJECTS is quarantined, not fatal: "one statement failed
-        // to replay" ≠ "the catalog is corrupt". Framing damage
-        // (parse_wal_records / non-UTF-8 above) still errors — that
-        // IS corruption. Subsequent statements of a tx script keep
-        // applying: the bricking class is a no-op-at-runtime
-        // statement that re-applies non-idempotently, and skipping
-        // just it reconstructs the runtime state.
-        let t = std::time::Instant::now();
-        for stmt in split_statements(sql) {
-            if let Err(e) = replay_statement::run(engine, stmt, older) {
-                if older {
-                    return Err(replay_statement::refusal(stmt, r.offset, &e));
-                }
-                quarantine.push(QuarantinedStmt {
-                    offset: r.offset,
-                    sql: stmt.to_string(),
-                    error: format!("{e:?}"),
-                });
-            }
-        }
-        sql_us += t.elapsed().as_micros();
-        sql_count += 1;
-        applied += 1;
-        // v7.37.8 — emit heartbeat. Duplicated against the V5
-        // ROW_REDO branch above; kept duplicated rather than
-        // factored so the hot loop stays readable.
-        if heartbeat_ms > 0 && last_beat.elapsed().as_millis() as u64 >= heartbeat_ms {
-            eprintln!(
-                "[spg replay heartbeat] applied={applied}/{total_records} \
-                 ({:.1}%, elapsed {:.1}s)",
-                100.0 * applied as f64 / total_records.max(1) as f64,
-                replay_started.elapsed().as_secs_f64()
-            );
-            last_beat = std::time::Instant::now();
-        }
-    }
-    if timing {
-        eprintln!(
-            "[replay_wal_filtered] total_records={} applied={} redo={} ({:.3}s) sql={} ({:.3}s) marker={} skip_lsn={}",
-            records.len(),
-            applied,
-            redo_count,
-            redo_us as f64 / 1_000_000.0,
-            sql_count,
-            sql_us as f64 / 1_000_000.0,
-            marker_count,
-            skip_count,
-        );
-    }
-    Ok(applied)
 }
 
 /// v7.19 — WAL chunk filename format. Zero-padded 16-digit
@@ -2903,43 +2737,15 @@ impl Database {
         // behaviour the migration is supposed to preserve.
         let chunk_paths = sorted_wal_chunks(&wal_dir).map_err(io_err)?;
         stage("wal::sorted_chunks", &mut last_stage);
-        let mut snapshot_lsn: Option<u64> = None;
-        for chunk in &chunk_paths {
-            let bytes = std::fs::read(chunk).map_err(io_err)?;
-            if let Ok(records) = parse_wal_records(&bytes) {
-                for r in &records {
-                    if r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER {
-                        let l = r.commit_lsn.unwrap_or(0);
-                        snapshot_lsn = Some(snapshot_lsn.map_or(l, |s| s.max(l)));
-                    }
-                }
-            }
-        }
-        stage("wal::snapshot_lsn_scan", &mut last_stage);
-        let mut quarantined: Vec<QuarantinedStmt> = Vec::new();
-        let mut total_replayed = 0usize;
-        for chunk in &chunk_paths {
-            let bytes = std::fs::read(chunk).map_err(io_err)?;
-            if bytes.is_empty() {
-                continue;
-            }
-            let applied = replay_wal_filtered(&bytes, &mut engine, snapshot_lsn, &mut quarantined)
-                .map_err(|m| EngineError::Storage(spg_storage::StorageError::Corrupt(m)))?;
-            total_replayed = total_replayed.saturating_add(applied);
-            if let Ok(records) = parse_wal_records(&bytes) {
-                if let Some(max) = records.iter().filter_map(|r| r.commit_lsn).max() {
-                    if max > initial_lsn {
-                        initial_lsn = max;
-                    }
-                }
-            }
-        }
+        let replayed = replay::replay_chunks(&chunk_paths, &mut engine, &|_, _| true)?;
+        let total_replayed = replayed.applied;
+        initial_lsn = initial_lsn.max(replayed.max_lsn);
         stage("wal::replay_filtered", &mut last_stage);
         // a log with no snapshot that a release before 9.2.0 started is
         // numbered by that release's rule, as its snapshot would be
         let numbered = had_snapshot || wal_dir.join(NUMBERED_MARK).exists();
         let renumbered = engine.renumber_legacy_oids_if(numbered);
-        replay_statement::write_quarantine(&wal_dir, &quarantined);
+        replay_statement::write_quarantine(&wal_dir, &replayed.quarantined);
         // Open the "current" chunk — either the last existing
         // chunk file (so subsequent appends extend it until the
         // size threshold rotates) or a fresh first chunk.
@@ -3064,7 +2870,7 @@ impl Database {
         // root-cause closure §"Open asks", ack §1) — if this boot
         // actually replayed any records, force a checkpoint right
         // here so the floor advances past them. Next restart skips
-        // them entirely via `snapshot_lsn_scan` + the marker the
+        // them entirely via the marker floor `replay_chunks` takes + the marker the
         // checkpoint emits. This is the in-place equivalent of an
         // explicit V4 → V5 migration without rewriting WAL records:
         // the post-replay catalog is snapshotted as the new

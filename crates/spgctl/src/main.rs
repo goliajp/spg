@@ -1292,9 +1292,9 @@ fn prune_pitr(
 /// v7.18 PITR P3 — point-in-time restore.
 ///
 /// Loads the catalog snapshot at `snapshot_path` into a fresh
-/// in-process database, parses the WAL at `wal_path`, replays
-/// every `auto_commit_sql` record whose (commit_lsn,
-/// commit_unix_us) falls at or before the target, then writes
+/// in-process database, replays the WAL at `wal_path` as recovery
+/// does, taking the records whose (commit_lsn, commit_unix_us) falls
+/// at or before the target, then writes
 /// the resulting catalog to `target_path`. Returns
 /// `(applied_count, human_target_descr)`.
 ///
@@ -1308,119 +1308,25 @@ fn pitr_restore(
     to_arg: &str,
     target_path: &str,
 ) -> Result<(u64, String), String> {
-    use spg_embedded::{Database, WalRecord, parse_wal_records};
+    use spg_embedded::Database;
 
     let target = parse_restore_target(to_arg)?;
     let snapshot_bytes =
         fs::read(snapshot_path).map_err(|e| format!("read snapshot {snapshot_path}: {e}"))?;
     let mut db =
         Database::restore(&snapshot_bytes).map_err(|e| format!("restore snapshot: {e:?}"))?;
-
-    // v7.19 P6 — `--wal` accepts a chunk DIRECTORY (the
-    // backup-pitr `wal/` subdir or a live `<db>.wal/` dir) as
-    // well as a single chunk file. Directory mode concatenates
-    // every chunk in sorted (= LSN) order so the restore walks
-    // the full record stream.
-    let wal_p = std::path::Path::new(wal_path);
-    let wal_bytes = if wal_p.is_dir() {
-        let mut entries: Vec<std::path::PathBuf> = fs::read_dir(wal_p)
-            .map_err(|e| format!("read wal dir {wal_path}: {e}"))?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("wal"))
-            .collect();
-        entries.sort();
-        let mut combined = Vec::new();
-        for chunk in entries {
-            let bytes =
-                fs::read(&chunk).map_err(|e| format!("read chunk {}: {e}", chunk.display()))?;
-            combined.extend_from_slice(&bytes);
-        }
-        combined
-    } else {
-        fs::read(wal_p).map_err(|e| format!("read wal {wal_path}: {e}"))?
-    };
-    let records: Vec<WalRecord<'_>> =
-        parse_wal_records(&wal_bytes).map_err(|e| format!("parse wal: {e}"))?;
-
-    // v7.19 — snapshot floor. checkpoint() rotates chunks instead
-    // of truncating, so the WAL stream may contain records the
-    // snapshot already reflects. The checkpoint markers (0x11)
-    // carry the LSN high-water mark of each snapshot write; records
-    // at or below the highest marker LSN are already inside
-    // snapshot.spg and must not re-apply (DuplicateTable /
-    // double-insert otherwise). Same logic open_path uses.
-    let snapshot_floor: u64 = records
-        .iter()
-        .filter(|r| r.type_byte == 0x11)
-        .filter_map(|r| r.commit_lsn)
-        .max()
-        .unwrap_or(0);
-
-    let mut applied: u64 = 0;
-    for r in records {
-        // Skip everything that doesn't carry SQL — durability (0x02),
-        // checkpoint (0x11) and release-version (0x15) markers don't
-        // replay; v3 SQL records (0x01) carry no LSN/ts and
-        // always apply (they pre-date PITR — replay them
-        // unconditionally so the pre-v7.18 history isn't lost).
-        match r.type_byte {
-            0x02 | 0x11 | 0x15 => continue,
-            0x01 => {
-                let sql = std::str::from_utf8(r.sql)
-                    .map_err(|e| format!("non-UTF-8 SQL at offset {}: {e}", r.offset))?;
-                db.execute(sql)
-                    .map_err(|e| format!("apply at offset {}: {e:?}", r.offset))?;
-                applied += 1;
-            }
-            0x10 | 0x12 => {
-                // v7.19 — skip records the snapshot already holds.
-                // 0x10 = V4 auto-commit SQL; 0x12 = V4 tx-commit SQL
-                // (whole-transaction payload, split + applied in order).
-                if let Some(lsn) = r.commit_lsn {
-                    if lsn <= snapshot_floor {
-                        continue;
-                    }
-                }
-                if !target.includes(r.commit_lsn, r.commit_unix_us) {
-                    continue;
-                }
-                let sql = std::str::from_utf8(r.sql)
-                    .map_err(|e| format!("non-UTF-8 SQL at offset {}: {e}", r.offset))?;
-                db.execute(sql)
-                    .map_err(|e| format!("apply at offset {}: {e:?}", r.offset))?;
-                applied += 1;
-            }
-            0x13 => {
-                // v7.34 / v7.37.8 — V5 row-redo. Payload is encoded
-                // RowChange bytes (not SQL); decode + apply via the
-                // engine's physical redo path. Same flow as
-                // spg-embedded's open_path replay loop. Pre-v7.37.9
-                // spgctl errored out here (`unknown WAL record type
-                // 0x13`), breaking PITR restore on any catalog that
-                // had logged after the V5 default-ON flip.
-                if let Some(lsn) = r.commit_lsn {
-                    if lsn <= snapshot_floor {
-                        continue;
-                    }
-                }
-                if !target.includes(r.commit_lsn, r.commit_unix_us) {
-                    continue;
-                }
-                let changes = spg_storage::decode_redo_log(r.sql)
-                    .map_err(|e| format!("redo decode at offset {}: {e:?}", r.offset))?;
-                db.apply_redo(&changes)
-                    .map_err(|e| format!("redo apply at offset {}: {e:?}", r.offset))?;
-                applied += 1;
-            }
-            other => {
-                return Err(format!(
-                    "unknown WAL record type {other:#04x} at offset {}",
-                    r.offset
-                ));
-            }
-        }
+    // `--wal` is a chunk directory (the backup-pitr `wal/` subdir or a
+    // live `<db>.wal/`) or one chunk file; it replays as recovery would
+    // replay it, up to the target
+    let replay = db
+        .replay_wal(std::path::Path::new(wal_path), &|lsn, ts| {
+            target.includes(Some(lsn), ts)
+        })
+        .map_err(|e| format!("replay {wal_path}: {e}"))?;
+    for q in &replay.quarantined {
+        eprint!("pitr-restore: skipped a statement that failed to replay: {q}");
     }
+    let applied = replay.applied as u64;
 
     let final_snapshot = db.snapshot();
     fs::write(target_path, &final_snapshot).map_err(|e| format!("write {target_path}: {e}"))?;
