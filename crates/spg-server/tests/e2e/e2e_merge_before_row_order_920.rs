@@ -245,3 +245,83 @@ fn merge_affects_a_row_once() {
     );
     assert_eq!(rows(&mut s, "select k, v from mt"), "1|10");
 }
+
+/// A row an earlier source row's triggers updated or deleted fails the
+/// statement (27000) instead of being written again: writing it revived a
+/// deleted row or left two live versions of one key.
+#[test]
+fn merge_refuses_a_row_a_trigger_already_changed() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "create table mt (k int primary key, v int)");
+    ok(&mut s, "create table src (ord int, k int)");
+    ok(&mut s, "insert into src values (1, 1), (2, 2)");
+    let fired = "27000 tuple to be updated was already modified by an operation triggered by \
+                 the current command";
+    let unfired = "27000 tuple to be updated or deleted was already modified by an operation \
+                   triggered by the current command";
+    let (del, upd) = (
+        "delete from mt where k = 2",
+        "update mt set v = 9 where k = 2",
+    );
+    let (set, both) = (
+        "then update set v = 1",
+        "and s.k = 1 then update set v = 1 when matched then delete",
+    );
+    let cases = [
+        ("update", del, "new", set, fired),
+        ("update", upd, "new", set, fired),
+        ("delete", del, "old", "then delete", fired),
+        ("delete", upd, "old", "then delete", fired),
+        // the second row's action fires no BEFORE trigger
+        ("update", del, "new", both, unfired),
+        ("update", upd, "new", both, unfired),
+    ];
+    for (event, change, keep, then, want) in cases {
+        ok(&mut s, "truncate mt");
+        ok(&mut s, "insert into mt values (1, 0), (2, 0)");
+        ok(
+            &mut s,
+            &format!(
+                "create or replace function tf() returns trigger language plpgsql as $$ begin \
+                 if old.k = 1 then {change}; end if; return {keep}; end $$"
+            ),
+        );
+        ok(
+            &mut s,
+            &format!("create trigger tf before {event} on mt for each row execute function tf()"),
+        );
+        let sql = format!("{MERGE} when matched {then}");
+        let e = err(&mut s, &sql);
+        assert_eq!(e, want, "{sql}");
+        assert_eq!(
+            rows(&mut s, "select k, v from mt order by k"),
+            "1|0 2|0",
+            "{sql}"
+        );
+        ok(&mut s, "drop trigger tf on mt");
+    }
+    // an INSERT action's trigger deletes a row a later source row updates
+    ok(&mut s, "truncate mt");
+    ok(&mut s, "insert into mt values (1, 0), (2, 0)");
+    ok(&mut s, "truncate src");
+    ok(&mut s, "insert into src values (1, 1), (2, 4), (3, 2)");
+    ok(
+        &mut s,
+        "create function ti() returns trigger language plpgsql as $$ begin \
+         if new.k = 4 then delete from mt where k = 2; end if; return new; end $$",
+    );
+    ok(
+        &mut s,
+        "create trigger ti before insert on mt for each row execute function ti()",
+    );
+    let e = err(
+        &mut s,
+        &format!(
+            "{MERGE} when matched then update set v = 1 \
+             when not matched then insert values (s.k, 7)"
+        ),
+    );
+    assert_eq!(e, unfired);
+    assert_eq!(rows(&mut s, "select k, v from mt order by k"), "1|0 2|0");
+}

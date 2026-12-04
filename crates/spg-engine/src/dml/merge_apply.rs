@@ -18,6 +18,9 @@ use super::{MergeRetRecord, child_rows, merge_hierarchy, returning};
 use crate::merge_after::MergeFired;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
+mod once;
+pub(super) use once::first_touch;
+
 /// One action a source row (or, for BY SOURCE, a target row) took.
 pub(super) enum MergeAct {
     Update {
@@ -60,18 +63,6 @@ pub(super) struct MergeTarget<'a> {
     pub(super) name: &'a str,
     pub(super) cols: &'a [ColumnSchema],
     pub(super) sess: &'a crate::eval::DmlSession,
-}
-
-/// A target row may take one UPDATE or DELETE action per statement.
-pub(super) fn first_touch(acted: &mut BTreeSet<usize>, pos: usize) -> Result<(), EngineError> {
-    if acted.insert(pos) {
-        return Ok(());
-    }
-    Err(EngineError::Unsupported(
-        "MERGE command cannot affect row a second time\nHINT:  Ensure that not more than one \
-         source row matches any one target row."
-            .into(),
-    ))
 }
 
 type Triggers = super::fk_row_triggers::TriggerList;
@@ -197,7 +188,8 @@ impl Engine {
             else {
                 continue;
             };
-            let old = self.merge_target_row(t.name, *pos)?;
+            let fires = !st.before_update.is_empty();
+            let old = self.merge_target_row(t.name, *pos, (xmin, fires))?;
             let row = self.merge_before(
                 t,
                 (&st.before_update, "UPDATE"),
@@ -302,7 +294,8 @@ impl Engine {
             let MergeAct::Delete { pos, ret: slot } = act else {
                 continue;
             };
-            let old = self.merge_target_row(t.name, *pos)?;
+            let fires = !st.before_delete.is_empty();
+            let old = self.merge_target_row(t.name, *pos, (xmin, fires))?;
             let fired = self.merge_before(
                 t,
                 (&st.before_delete, "DELETE"),
@@ -459,11 +452,19 @@ impl Engine {
         )
     }
 
-    fn merge_target_row(&self, name: &str, pos: usize) -> Result<Row<'static>, EngineError> {
+    /// The row an action is about to take, as long as no trigger has
+    /// updated or deleted it since the statement found it.
+    fn merge_target_row(
+        &self,
+        name: &str,
+        pos: usize,
+        (own, fires): (u64, bool),
+    ) -> Result<Row<'static>, EngineError> {
         let t = self
             .active_catalog()
             .get(name)
             .ok_or_else(|| missing(name))?;
+        once::unmodified_by_triggers(t, pos, own, fires)?;
         Ok(t.rows()[pos].clone())
     }
 
