@@ -3877,6 +3877,17 @@ fn dispatch(
     }
 }
 
+/// The byte budget of one statement's allocations on the native protocol.
+fn query_budget(state: &ServerState) -> usize {
+    usize::try_from(
+        state
+            .limits
+            .max_query_bytes
+            .unwrap_or(DEFAULT_MAX_QUERY_BYTES),
+    )
+    .unwrap_or(usize::MAX)
+}
+
 /// v7.33 (D) — the native-wire `Op::Query` handler, split out of
 /// `dispatch` (it was ~330 of its ~430 lines). Parses the SQL, runs
 /// the read fast path / write commit-barrier path, and applies WAL +
@@ -3950,13 +3961,7 @@ fn handle_query_op(
         // env-var SPG_QUERY_TIMEOUT_MS and session GUC.
         let session_timeout = engine.session_statement_timeout_ms();
         let watchdog = spawn_query_watchdog(state, &cancel_flag, session_timeout);
-        let budget = usize::try_from(
-            state
-                .limits
-                .max_query_bytes
-                .unwrap_or(DEFAULT_MAX_QUERY_BYTES),
-        )
-        .unwrap_or(usize::MAX);
+        let budget = query_budget(state);
         alloc_budget::reset_query_budget(budget, &cancel_flag);
         let result = engine
             .execute_readonly_with_cancel(&sql, spg_engine::CancelToken::from_flag(&cancel_flag));
@@ -4159,13 +4164,7 @@ fn handle_query_op(
             let mut engine = section
                 .enter(state)
                 .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
-            let budget = usize::try_from(
-                state
-                    .limits
-                    .max_query_bytes
-                    .unwrap_or(DEFAULT_MAX_QUERY_BYTES),
-            )
-            .unwrap_or(usize::MAX);
+            let budget = query_budget(state);
             alloc_budget::reset_query_budget(budget, &cancel_flag);
             // 7.38.1 S3.2 (D29 residual, ledger L3) — pre-image for the
             // audit barrier below: with an audit chain configured, this
