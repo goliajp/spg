@@ -88,14 +88,26 @@ pub(crate) fn unmodified_by_triggers(
     own: u64,
     has_before: bool,
 ) -> Result<(), crate::EngineError> {
-    if table.headers().get(pos).is_none_or(|h| h.xmax != own) {
-        return Ok(());
-    }
     let what = if has_before {
         "updated"
     } else {
         "updated or deleted"
     };
+    untouched(table, pos, own, what)
+}
+
+/// [`unmodified_by_triggers`] in the words of the write about to happen:
+/// "updated" as a BEFORE trigger meets the row or an UPDATE writes it,
+/// "deleted" as a DELETE removes it.
+pub(crate) fn untouched(
+    table: &spg_storage::Table,
+    pos: usize,
+    own: u64,
+    what: &str,
+) -> Result<(), crate::EngineError> {
+    if table.headers().get(pos).is_none_or(|h| h.xmax != own) {
+        return Ok(());
+    }
     Err(crate::EngineError::Raised {
         sqlstate: alloc::borrow::Cow::Borrowed("27000"),
         message: alloc::format!(

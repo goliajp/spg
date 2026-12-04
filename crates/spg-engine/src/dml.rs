@@ -11,6 +11,7 @@ use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
 mod assigned_value;
 mod auto_renumber;
+mod by_row;
 pub(crate) mod child_rows;
 pub(crate) mod conflict_scope;
 mod conflict_update;
@@ -32,6 +33,7 @@ pub(crate) mod returning;
 mod set_targets;
 mod source_leaves;
 mod source_rows;
+mod update_rows;
 mod view_instead;
 mod view_over_base;
 pub(crate) mod view_refs;
@@ -1510,6 +1512,43 @@ impl Engine {
             planned.retain(|(p, _)| !crate::read_view::changed_here(t, *p, own));
         }
         let (cfg, mysql) = (trigger_session_cfg.as_deref(), self.sess().speaks_mysql);
+        if self.writes_by_row(&before_update_triggers) {
+            #[cfg(feature = "std")]
+            if self.world.is_shared() && self.own_tx_in_place() {
+                // the row section runs it; nothing is written yet
+                let key = self.target_key(&stmt.table, stmt.table_qualified);
+                return Err(EngineError::NeedsRowSection(alloc::vec![key]));
+            }
+            drop(cat_for_ctx);
+            let how = update_rows::How {
+                returning: stmt.returning.is_some(),
+                after: !after_update_triggers.is_empty(),
+                collect: self.collects(&stmt.table),
+                inplace: true,
+                version: self.writer_version_for_current_stmt(),
+                prune_horizon: self.version_prune_horizon(),
+                key_functions: crate::expr_index::function_scope(
+                    self.active_catalog(),
+                    &stmt.table,
+                ),
+            };
+            let t = by_row::Target {
+                name: &stmt.table,
+                qualified: stmt.table_qualified,
+                cols: schema_cols,
+                cfg,
+            };
+            let mut w = update_rows::Written::default();
+            self.update_by_row(
+                &t,
+                (&set, &sess, view_check.as_ref()),
+                planned,
+                &how,
+                &mut w,
+            )?;
+            let after = (schema_cols, &after_update_triggers, cfg);
+            return self.finish_update(stmt, after, w, sources, cancel);
+        }
         let target = (stmt.table.as_str(), stmt.table_qualified);
         planned = self.before_update_rows(target, (schema_cols, &set), cfg, planned, mysql)?;
         let plan_with_old = self.check_update_plan(
@@ -1531,72 +1570,9 @@ impl Engine {
         // the old later. Default OFF → legacy in-place update_row, byte-for-byte unchanged.
         let inplace = self.mvcc_inplace();
         let v = self.writer_version_for_current_stmt();
-        // v7.39 (round 426) — read the dialect BEFORE the table mut-borrow
-        // opens; the affected-count rule below needs it.
-        let mysql_changed_count = self.sess().speaks_mysql;
-        // 7.38.1 S2.1 (MATRIX #20) — tuple locks on the UPDATE targets
-        // BEFORE anything mutates. PG's RC serialises same-row writers here; a conflict surfaces as
-        // LockWouldBlock and the server retries outside the engine guard, so no partial apply ever
-        // happens. Skip-gate: an autocommit writer with an empty lock table has nobody to conflict
-        // with — zero cost on the uncontended hot path.
-        let dml_in_tx = self
-            .current_tx
-            .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
-        if (dml_in_tx || self.shared.locks.lock().locked_row_count() > 0) && !planned.is_empty() {
-            let (rel, rids): (
-                spg_storage::row_header::RelId,
-                Vec<spg_storage::row_header::RowId>,
-            ) = {
-                let t = self
-                    .active_catalog()
-                    .get_written(&stmt.table, stmt.table_qualified)
-                    .ok_or_else(|| {
-                        EngineError::Storage(StorageError::TableNotFound {
-                            name: stmt.table.clone(),
-                        })
-                    })?;
-                (
-                    t.rel_id(),
-                    planned
-                        .iter()
-                        .filter_map(|(pos, _)| t.rowids().get(*pos).copied())
-                        .collect(),
-                )
-            };
-            let who = self.lock_identity(v);
-            if let Err(e) = self.lock_dml_rows(rel, &rids, crate::locks::LockMode::NoKeyUpdate, who)
-            {
-                // A failed AUTOCOMMIT statement is a failed implicit tx:
-                // drop everything it acquired (and its wait edges) — unless
-                // it waits, when it keeps them (see `lock_waits`).
-                if !dml_in_tx && !matches!(e, EngineError::LockWouldBlock) {
-                    self.shared.locks.lock().release_all(who);
-                }
-                self.note_epq_rows(
-                    &stmt.table,
-                    stmt.table_qualified,
-                    planned.iter().map(|(pos, _)| *pos),
-                    &e,
-                );
-                return Err(e);
-            }
-        }
-        if inplace
-            && let Err(e) = self.targets_unstamped(
-                &stmt.table,
-                stmt.table_qualified,
-                planned.iter().map(|(pos, _)| *pos),
-                v,
-            )
-        {
-            self.note_epq_rows(
-                &stmt.table,
-                stmt.table_qualified,
-                planned.iter().map(|(pos, _)| *pos),
-                &e,
-            );
-            return Err(e);
-        }
+        let positions = planned.iter().map(|(pos, _)| *pos);
+        let target = (stmt.table.as_str(), stmt.table_qualified);
+        self.lock_targets(target, positions, crate::locks::LockMode::NoKeyUpdate, v)?;
         self.sess_mut().mysql_stmt_warnings.append(&mut bent);
         // 9.0.3 — the function scope an expression index may call, read
         // before the table is borrowed for the apply (`ExprKeyPlan::row_keys`)
@@ -1677,164 +1653,26 @@ impl Engine {
                     .any(|(_, _, when, _)| !when.is_empty()))
                 .then(|| self.reader_always(&stmt.table))
             });
-        let table = self
-            .active_catalog_mut()
-            .get_written_mut(&stmt.table, stmt.table_qualified)
-            .ok_or_else(|| {
-                EngineError::Storage(StorageError::TableNotFound {
-                    name: stmt.table.clone(),
-                })
-            })?;
-        table.set_prune_horizon(prune_horizon);
-        let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
-        let key_columns = expr_plan.as_ref().map(|_| table.schema_shared());
-        // the rows as the BEFORE triggers left them (`before_update_rows`),
-        // each with its current version as OLD for the AFTER ones
-        let mut applied_after_before: Vec<(usize, Row, Row)> = Vec::with_capacity(planned.len());
-        // v7.12.7 — embedded SQL queue.
-        let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
-        let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
-        for (pos, new_vals) in &planned {
-            let old_row = table.rows()[*pos].clone();
-            applied_after_before.push((*pos, Row::new(new_vals.clone()), old_row));
-        }
-        // v7.9.4 — snapshot post-update values for RETURNING (post-
-        // BEFORE-trigger because triggers can rewrite cells).
-        let updated_for_returning: Vec<Vec<Value<'static>>> = if stmt.returning.is_some() {
-            applied_after_before
-                .iter()
-                .map(|(_pos, new_row, _old)| new_row.values.clone())
-                .collect()
-        } else {
-            Vec::new()
+        let how = update_rows::How {
+            returning: stmt.returning.is_some(),
+            after: !after_update_triggers.is_empty(),
+            collect,
+            inplace,
+            version: v,
+            prune_horizon,
+            key_functions,
         };
-        // v7.39 (read01 round 126) — pre-update snapshot for RETURNING OLD.*.
-        let old_for_returning: Vec<Vec<Value<'static>>> = if stmt.returning.is_some() {
-            applied_after_before
-                .iter()
-                .map(|(_pos, _new, old_row)| old_row.values.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // v7.39 (round 426) — MySQL reports rows CHANGED, not rows matched: `UPDATE t SET v = v`
-        // over three rows answers `Rows matched: 3 Changed: 0`, and ROW_COUNT() reads the 0. PG's
-        // UPDATE tag counts every matched row (each gets a new row version), so this is
-        // dialect-gated. The comparison is against the pre-image the apply loop already carries —
-        // no extra read.
-        let written = applied_after_before.len();
-        let affected = if mysql_changed_count {
-            applied_after_before
-                .iter()
-                .filter(|(_pos, new_row, old_row)| new_row.values != old_row.values)
-                .count()
-        } else {
-            applied_after_before.len()
-        };
-        // Apply, then fire AFTER triggers per row. AFTER runs read- only against the
-        // freshly-written row; v7.12.4-shape assignment errors with a clear message. v7.37.17
-        // (Phase E4 fix) — collect (old, new) RowId pairs for the in-place UPDATEs so the RC rebase
-        // keeps each UPDATE's tombstone+insert atomic under write-write conflicts.
-        let mut update_rid_pairs: Vec<(
-            spg_storage::row_header::RowId,
-            spg_storage::row_header::RowId,
-        )> = Vec::new();
-        let (mut versions, mut old_versions) = (Vec::new(), Vec::new());
-        let transition: Vec<_> = (applied_after_before.iter())
-            .filter(|_| collect)
-            .map(|(_, new, old)| (old.values.clone(), new.values.clone()))
-            .collect();
-        let indexed = crate::expr_index::indexed_columns(table);
-        let mut after_rows = Vec::new();
-        for (pos, new_row, old_row) in applied_after_before {
-            let was = stmt
-                .returning
-                .is_some()
-                .then(|| (returning::Version::at(table, pos), v));
-            if inplace {
-                // MVCC: tombstone the old version and append the new; appending
-                // shifts no earlier position, so later `pos` values stay valid.
-                not_updated_concurrently(table, pos, v)?;
-                let hot = crate::expr_index::heap_only(&indexed, &old_row.values, &new_row.values);
-                let _ = table.mark_row_updated(pos, v, hot);
-                let keys = match (&expr_plan, &key_columns) {
-                    (Some(plan), Some(cols)) => Some(plan.row_keys(
-                        &cols.columns,
-                        &new_row.values,
-                        key_functions.as_ref(),
-                    )?),
-                    _ => None,
-                };
-                table
-                    .insert_with_xmin_keyed(Row::new(new_row.values.clone()), v, keys.as_deref())
-                    .map_err(EngineError::Storage)?;
-                update_rid_pairs.extend(table.link_update(pos));
-            } else {
-                table.update_row(pos, new_row.values.clone())?;
-            }
-            if stmt.returning.is_some() {
-                let at = if inplace { table.rows().len() - 1 } else { pos };
-                versions.push(returning::Version::at(table, at));
-                old_versions.push(was);
-            }
-            if !after_update_triggers.is_empty() {
-                after_rows.push((new_row, old_row));
-            }
-        }
-        let _ = table;
-        self.record_update_pairs(&stmt.table, update_rid_pairs);
-        self.note_updated(&stmt.table, transition);
-        self.fire_fk_before(&stmt.table, &[], cancel)?;
-        // AFTER row triggers run once the statement and the keys' actions are done, live
-        for (new_row, old_row) in after_rows {
-            self.fire_row_trigger_list_in(
-                None,
-                (&stmt.table, schema_cols, &after_update_triggers),
-                ("UPDATE", Timing::AfterLive),
-                (Some(new_row), Some(&old_row)),
-                trigger_session_cfg.as_deref(),
-                (&mut deferred_embedded, &mut raised_notices),
-            )?;
-        }
-        self.queue_raised(raised_notices);
-        self.execute_deferred_trigger_stmts(deferred_embedded, cancel)?;
-        // v6.2.1 — auto-analyze modified-row tracking for UPDATE. This connection's slot, not the
-        // engine-wide predicate: with a shared engine the global one is true while ANY connection
-        // has a transaction open, and an autocommit write then went uncounted. The table never
-        // crosses the analyze threshold, its statistics stay stale, and the planner keeps choosing
-        // from them — measured in round 796, 200 autocommit inserts counted as none.
-        if self.catalog_change_is_committed() && affected > 0 {
-            self.count_modified_rows(&stmt.table, affected as u64);
-        }
-        self.count_writes(&stmt.table, 0, written, 0);
-        // v7.37.16 — autovacuum trigger: an in-place UPDATE tombstones
-        // the pre-update versions; reclaim when the dead-row meter
-        // crosses the threshold (no-op gate-off / in-tx / below it).
-        if affected > 0 {
-            self.maybe_autovacuum(&stmt.table);
-        }
-        // the NEW row is the default; its xmax is 0
-        if let Some(items) = &stmt.returning {
-            let images = returning::Images {
-                old: Some(old_for_returning),
-                new: Some(updated_for_returning.clone()),
-                xmax: alloc::vec![0i64; updated_for_returning.len()],
-                versions,
-                old_versions,
-                sources,
-            };
-            return self.build_returning(
-                &stmt.table,
-                stmt.alias.as_deref(),
-                items,
-                updated_for_returning,
-                images,
-            );
-        }
-        Ok(QueryResult::CommandOk {
-            affected,
-            modified_catalog: self.catalog_change_is_committed(),
-        })
+        let mut w = update_rows::Written::default();
+        self.write_update_rows((&stmt.table, stmt.table_qualified), &planned, &how, &mut w)?;
+        drop(trigger_reader);
+        let cfg = trigger_session_cfg.as_deref();
+        self.finish_update(
+            stmt,
+            (schema_cols, &after_update_triggers, cfg),
+            w,
+            sources,
+            cancel,
+        )
     }
 
     /// v4.4 `DELETE FROM <table> [WHERE cond]`. Collects matching
@@ -2886,15 +2724,30 @@ impl Engine {
         // the foreign keys that target this table, checked on the immutable
         // catalog: RESTRICT / NO ACTION refuse, CASCADE plans the child writes
         let _ = table;
+        // the copy shares every table: held while the table is written, the
+        // write copied the table's schema and indexes first
+        drop(cat_for_ctx);
         self.put_epq_rows(epq);
         // BEFORE DELETE row triggers, ahead of the foreign keys' plan: a row
         // returned as NULL stays, and so do the rows it would cascade to
         let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
+        let by_row = self.writes_by_row(&before_delete_triggers);
+        let mut by_row_deleted = 0;
+        if by_row {
+            let t = by_row::Target {
+                name: &stmt.table,
+                qualified: stmt.table_qualified,
+                cols: &schema_cols,
+                cfg: trigger_session_cfg.as_deref(),
+            };
+            let (at, olds) = (&mut positions, &mut to_delete_rows);
+            by_row_deleted = self.delete_by_row(&t, &before_delete_triggers, at, olds)?;
+        }
         let fired = before_delete_triggers.iter().chain(&after_delete_triggers);
         let reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
         let mut trigger_reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
-        if !before_delete_triggers.is_empty() {
+        if !before_delete_triggers.is_empty() && !by_row {
             let mut filtered_positions: Vec<usize> = Vec::with_capacity(positions.len());
             let mut filtered_old_rows: Vec<Vec<Value<'static>>> =
                 Vec::with_capacity(to_delete_rows.len());
@@ -2973,9 +2826,6 @@ impl Engine {
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        // the copy shares every table: held while the table is written, the
-        // write copied the table's schema and indexes first
-        drop(cat_for_ctx);
         self.note_deleted(&stmt.table, to_delete_rows.iter().cloned());
         // Stage 3a — the FK child steps before the parent goes
         // Stage 3b — actually delete the original target rows.
@@ -2985,60 +2835,12 @@ impl Engine {
         // the snapshots that still see them, and vacuum reclaims them later;
         // otherwise they are removed outright
         let inplace = self.mvcc_inplace();
-        // tuple locks on the targets before anything mutates, as UPDATE takes
-        let dml_in_tx = self
-            .current_tx
-            .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
-        if (dml_in_tx || self.shared.locks.lock().locked_row_count() > 0) && !positions.is_empty() {
-            let (rel, rids): (
-                spg_storage::row_header::RelId,
-                Vec<spg_storage::row_header::RowId>,
-            ) = {
-                let t = self
-                    .active_catalog()
-                    .get_written(&stmt.table, stmt.table_qualified)
-                    .ok_or_else(|| {
-                        EngineError::Storage(StorageError::TableNotFound {
-                            name: stmt.table.clone(),
-                        })
-                    })?;
-                (
-                    t.rel_id(),
-                    positions
-                        .iter()
-                        .filter_map(|pos| t.rowids().get(*pos).copied())
-                        .collect(),
-                )
-            };
-            let who = self.lock_identity(xmax);
-            if let Err(e) = self.lock_dml_rows(rel, &rids, crate::locks::LockMode::Exclusive, who) {
-                if !dml_in_tx && !matches!(e, EngineError::LockWouldBlock) {
-                    self.shared.locks.lock().release_all(who);
-                }
-                self.note_epq_rows(
-                    &stmt.table,
-                    stmt.table_qualified,
-                    positions.iter().copied(),
-                    &e,
-                );
-                return Err(e);
-            }
-        }
-        if inplace
-            && let Err(e) = self.targets_unstamped(
-                &stmt.table,
-                stmt.table_qualified,
-                positions.iter().copied(),
-                xmax,
-            )
-        {
-            self.note_epq_rows(
-                &stmt.table,
-                stmt.table_qualified,
-                positions.iter().copied(),
-                &e,
-            );
-            return Err(e);
+        // tuple locks on the targets before anything mutates, as UPDATE takes;
+        // row by row, each row's were taken before it was written
+        if !by_row {
+            let target = (stmt.table.as_str(), stmt.table_qualified);
+            let at = positions.iter().copied();
+            self.lock_targets(target, at, crate::locks::LockMode::Exclusive, xmax)?;
         }
         let table = self
             .active_catalog_mut()
@@ -3048,7 +2850,9 @@ impl Engine {
                     name: stmt.table.clone(),
                 })
             })?;
-        let affected = if inplace {
+        let affected = if by_row {
+            by_row_deleted + cold_shadow_count
+        } else if inplace {
             // xmax is stamped only on the in-place path (the other path's
             // `delete_rows` logs the delete itself), in one multi-row redo
             // record; the positions come from the visibility-gated scan, so
