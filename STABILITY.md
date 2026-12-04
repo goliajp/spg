@@ -1295,6 +1295,7 @@ WITH-options without breaking these forms.
 CREATE SUBSCRIPTION <name>
   CONNECTION '<keyword=value-string>'
   PUBLICATION <pub_name> [, <pub_name> ...]
+  [WITH (<option> [= <value>] [, ...])]   -- 9.2.0
 DROP SUBSCRIPTION <name>
 SHOW SUBSCRIPTIONS
 ```
@@ -1317,6 +1318,18 @@ SHOW SUBSCRIPTIONS
   PostgreSQL. `ALTER SUBSCRIPTION … REFRESH PUBLICATION`, and
   `SET` / `ADD` / `DROP PUBLICATION` with refresh, are refused the
   same way unless they say `copy_data = false` (or `refresh = false`).
+  Rows a published table holds before the subscription starts are
+  therefore never copied: copy them separately (for example with
+  `pg_dump --data-only` from the publisher) while the publisher takes
+  no writes to those tables, then create the subscription before
+  writes resume.
+- Other `WITH` options (9.2.0), checked as PostgreSQL 18.6 checks
+  them: `connect`, `enabled` and `slot_name` take effect;
+  `create_slot` is accepted with either value; `binary`, `two_phase`,
+  `disable_on_error`, `run_as_owner`, `failover`, `password_required`,
+  `streaming`, `origin` and `synchronous_commit` are accepted only at
+  PostgreSQL's default value and refused with SQLSTATE 0A000 at any
+  other; an unknown option is a syntax error (42601).
 - `SHOW SUBSCRIPTIONS` returns:
   `(name TEXT NOT NULL, conn_str TEXT NOT NULL, publications TEXT
   NOT NULL, enabled BOOL NOT NULL, last_received_pos BIGINT NOT

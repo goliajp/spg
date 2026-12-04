@@ -8,6 +8,31 @@ the current build; this file is a release-organized view.
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **No downgrade after upgrading.** This release writes WAL record
+  kinds that 9.1.0 and earlier releases cannot read, in server data
+  directories and in embedded database files alike. Once this release
+  has opened a database and written to it, an older release fails to
+  open it. To keep a way back, take a backup with the old release
+  (`spg backup`) before upgrading.
+- `CREATE SUBSCRIPTION` that connects must say `WITH (copy_data = false)`;
+  PostgreSQL's default `copy_data = true` is refused with SQLSTATE 0A000.
+  Earlier releases accepted it and silently did not copy the rows the
+  published tables already held. `ALTER SUBSCRIPTION … REFRESH
+  PUBLICATION` is refused the same way unless it says
+  `copy_data = false`.
+
+### Added
+
+- `spg wal-salvage --db <path>`: lets an embedded database open again
+  when a release before 9.2.0 left its WAL with a torn record
+  followed by later records. It cuts the WAL at the last intact record
+  and keeps every cut byte in files beside it; the cut records are not
+  replayed. See `docs/WAL-QUARANTINE-RECOVERY.md`.
+
 ## [9.1.0] — 2026-09-24
 
 A transaction that writes nothing now costs nothing, and the two

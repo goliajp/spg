@@ -248,6 +248,60 @@ where 4 MiB accumulates quickly.
 
 ---
 
+## Cutting a damaged WAL: `spg wal-salvage` (9.2.0)
+
+From 9.2.0 an embedded database refuses to open when its WAL holds a
+damaged record with intact records after it, and the error names
+`spg wal-salvage`. Releases before 9.2.0 could leave this shape: after
+a crash tore the last record, they appended new records behind the
+torn bytes. Run the command with the process stopped:
+
+```bash
+spg wal-salvage --db /data/spg/mailrs.spg
+```
+
+It cuts the damaged WAL chunk at the end of its last intact record,
+and prints what it cut and where the bytes went:
+
+- `<db>.wal.cut-<stamp>` holds every byte cut from the damaged chunk,
+  unchanged, starting at the damaged record.
+- `<db>.wal.cut-<stamp>.<chunk name>` is each later chunk, moved out
+  of the WAL directory whole.
+- The commit count it prints is the number of commits among those
+  bytes that the database no longer replays.
+
+These files are written and flushed before the WAL is cut, and nothing
+is deleted. The next open replays the WAL up to the cut and stops
+there.
+
+### The cut records are never replayed automatically
+
+There is no option to replay the moved chunks after the cut. The
+damaged record's write is lost, and a later write may depend on it (a
+row it inserted, a table it created); applying the later writes on top
+of the gap could produce a state the application never had, without
+any error. What to bring back is for you to decide after reading the
+cut records.
+
+### Inspecting the cut records
+
+The cut and moved files are raw WAL bytes. Each record starts with a
+4-byte little-endian length word whose top bits give the frame version,
+then a checksum, a type byte, a few header fields and the payload. The
+first record of `<db>.wal.cut-<stamp>` is the damaged one, so its
+length or checksum does not check out.
+
+- The SQL records (`WAL_V4_TYPE_AUTO_COMMIT_SQL` `0x10` and
+  `WAL_V4_TYPE_TX_COMMIT_SQL` `0x12`, see Step 6b) carry the statement
+  text uncompressed, so `strings <file>` lists the statements in the
+  order they were written; `xxd <file> | less` shows the framing.
+  Row-redo records (`0x13`) are binary.
+- To re-apply a write, read its statement from the file, check that
+  what it depends on exists in the opened database, and run it
+  yourself.
+- Keep the files until you no longer need them; they are not read by
+  any SPG process.
+
 ## Known limits
 
 - **PITR replay needs the original base**, not the current one. If
