@@ -26,8 +26,8 @@ fn empty(t: DataType) -> Result<Value<'static>, EvalError> {
         .map_err(crate::plpgsql::errors::engine_to_eval)
 }
 
-/// A cast to a row type, `record` or a composite type: `Some(true)` for
-/// an array of one.
+/// A cast to a row type, `record`, a composite type or a table's row
+/// type: `Some(true)` for an array of one.
 fn row_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<bool> {
     let Expr::Cast {
         target: spg_sql::ast::CastTarget::Named(n),
@@ -38,10 +38,9 @@ fn row_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<bool> {
     };
     let row = |name: &str| {
         name.eq_ignore_ascii_case("record")
-            || ctx.catalog.is_some_and(|cat| {
-                cat.user_type_key(name)
-                    .is_some_and(|k| cat.composite_types().contains_key(&k))
-            })
+            || ctx
+                .catalog
+                .is_some_and(|cat| crate::plpgsql::row_types::row_type(cat, name).is_some())
     };
     // the parser writes `t[]` as `t_array`
     if row(n) {
