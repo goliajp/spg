@@ -49,7 +49,8 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let list = self.update_triggers(t.name, "BEFORE", set);
         let own = how.version;
-        let with = self.changed_by_with(t, planned.iter().map(|(p, _)| *p), own)?;
+        let matched: Vec<usize> = planned.iter().map(|(p, _)| *p).collect();
+        let with = self.changed_by_with(t, matched.iter().copied(), own)?;
         for (pos, new) in planned {
             let mine = !with.contains(&pos);
             let old = self.untouched_row(t, pos, own, mine.then_some("updated"))?;
@@ -71,7 +72,8 @@ impl Engine {
                 &mut Default::default(),
             )?;
             let at = one.iter().map(|(p, _)| *p);
-            self.lock_targets((t.name, t.qualified), at, LockMode::NoKeyUpdate, own)?;
+            let all = matched.iter().copied();
+            self.lock_targets_of((t.name, t.qualified), at, all, LockMode::NoKeyUpdate, own)?;
             self.write_update_rows((t.name, t.qualified), &one, how, w)?;
         }
         Ok(())
@@ -95,7 +97,8 @@ impl Engine {
             .map(|(fd, when, name)| (fd.clone(), Vec::new(), when.clone(), name.clone()))
             .collect();
         let own = self.writer_version_for_current_stmt();
-        let with = self.changed_by_with(t, positions.iter().copied(), own)?;
+        let matched = positions.clone();
+        let with = self.changed_by_with(t, matched.iter().copied(), own)?;
         let (mut kept, mut kept_olds, mut deleted) = (Vec::new(), Vec::new(), 0);
         for (pos, old_vals) in positions.drain(..).zip(olds.drain(..)) {
             let mine = !with.contains(&pos);
@@ -109,7 +112,8 @@ impl Engine {
             if mine {
                 self.untouched_row(t, pos, own, Some("deleted"))?;
             }
-            self.lock_targets((t.name, t.qualified), [pos], LockMode::Exclusive, own)?;
+            let all = matched.iter().copied();
+            self.lock_targets_of((t.name, t.qualified), [pos], all, LockMode::Exclusive, own)?;
             let table = (self
                 .active_catalog_mut()
                 .get_written_mut(t.name, t.qualified))

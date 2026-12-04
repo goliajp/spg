@@ -1100,6 +1100,7 @@ mod e2e_trigger_changes_written_row_920;
 mod e2e_trigger_errors_920;
 mod e2e_trigger_notice_order_920;
 mod e2e_trigger_queries_920;
+mod e2e_trigger_row_waits_920;
 mod e2e_trigger_upgrade_920;
 mod e2e_trigger_when_920;
 mod e2e_trigger_when_functions_920;

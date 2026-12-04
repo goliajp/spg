@@ -49,8 +49,22 @@ impl Engine {
     /// and, in place, no other writer's stamp on them.
     pub(super) fn lock_targets(
         &mut self,
+        target: (&str, bool),
+        positions: impl IntoIterator<Item = usize> + Clone,
+        mode: crate::locks::LockMode,
+        version: u64,
+    ) -> Result<(), EngineError> {
+        self.lock_targets_of(target, positions.clone(), positions, mode, version)
+    }
+
+    /// [`Self::lock_targets`] for some of the rows the statement matched,
+    /// `matched`: the run after a wait takes up all of them again, not
+    /// only the ones being locked when it had to wait.
+    pub(super) fn lock_targets_of(
+        &mut self,
         (name, qualified): (&str, bool),
         positions: impl IntoIterator<Item = usize> + Clone,
+        matched: impl IntoIterator<Item = usize>,
         mode: crate::locks::LockMode,
         version: u64,
     ) -> Result<(), EngineError> {
@@ -73,14 +87,14 @@ impl Engine {
                 if !dml_in_tx && !matches!(e, EngineError::LockWouldBlock) {
                     self.shared.locks.lock().release_all(who);
                 }
-                self.note_epq_rows(name, qualified, positions, &e);
+                self.note_epq_rows(name, qualified, matched, &e);
                 return Err(e);
             }
         }
         if self.mvcc_inplace()
-            && let Err(e) = self.targets_unstamped(name, qualified, positions.clone(), version)
+            && let Err(e) = self.targets_unstamped(name, qualified, positions, version)
         {
-            self.note_epq_rows(name, qualified, positions, &e);
+            self.note_epq_rows(name, qualified, matched, &e);
             return Err(e);
         }
         Ok(())
