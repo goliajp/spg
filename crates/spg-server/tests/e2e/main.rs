@@ -907,6 +907,7 @@ mod e2e_record_unnest_describe_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_recursive_cte;
 mod e2e_recursive_refusals_920;
+mod e2e_reg_array_mixed_920;
 mod e2e_reg_arrays_920;
 mod e2e_reg_columns_920;
 mod e2e_reg_input_caret_920;

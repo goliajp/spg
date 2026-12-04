@@ -2702,8 +2702,7 @@ fn eval_cast_arm(
     crate::eval::cast::cast_value_ref_in(v, target, ctx.mysql_dialect)
 }
 
-/// Out-of-lined `eval_expr` arm — keeps the recursive frame small
-/// (stack-depth guard budget); body unchanged.
+/// Out-of-lined `eval_expr` arm: keeps the recursive frame small.
 #[inline(never)]
 fn eval_array_arm(
     items: &[Expr],
@@ -2714,6 +2713,9 @@ fn eval_array_arm(
     for elem in items {
         materialised.push(eval_expr(elem, row, ctx)?);
     }
+    reg_arrays::integers_as_reg(items, &mut materialised, |l, to| {
+        eval_cast_arm(&Expr::Literal(l), to, row, ctx)
+    })?;
     if let Some(v) = datetime_array::constructor(items, &materialised, row, ctx)? {
         return Ok(v);
     }
@@ -5987,11 +5989,8 @@ fn with_positional(
 /// PG does. Typed elements must share a type category; a bare string or NULL
 /// literal is untyped and converts to whatever the typed elements resolved
 /// to, reporting the value (not a type mismatch) when it will not convert.
-fn unify_array_elements(
-    items: &[Expr],
-    materialised: &mut [Value<'static>],
-) -> Result<(), EvalError> {
-    unify_construct_values("ARRAY", items, materialised)
+fn unify_array_elements(items: &[Expr], vals: &mut [Value<'static>]) -> Result<(), EvalError> {
+    unify_construct_values("ARRAY", items, vals)
 }
 
 /// v7.39 (round 238) — an `IN (...)` list must be comparable with its needle. Reports the operator

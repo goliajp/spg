@@ -236,3 +236,55 @@ pub(crate) fn cast_arm(
     let to = element_target(elem);
     Some(cast(elem, v.clone(), |l| scalar(l, &to)))
 }
+
+/// `ARRAY[r, 5]` beside a reg* value reads an integer element as that
+/// type's oid, as PostgreSQL's implicit cast from an integer does, and an
+/// untyped string as a name; `ARRAY[ARRAY[r], ARRAY[5]]` an integer array
+/// beside a reg* array. A reg* value of another type is refused.
+pub(crate) fn integers_as_reg(
+    items: &[spg_sql::ast::Expr],
+    vals: &mut [Value<'static>],
+    mut scalar: impl FnMut(
+        spg_sql::ast::Literal,
+        &spg_sql::ast::CastTarget,
+    ) -> Result<Value<'static>, super::EvalError>,
+) -> Result<(), super::EvalError> {
+    use spg_sql::ast::Literal;
+    if let Some((elem, ..)) = vals.iter().find_map(RegElem::of) {
+        let to = element_target(elem);
+        for (v, e) in vals.iter_mut().zip(items) {
+            let lit = match &*v {
+                Value::Int(n) => Literal::Integer(i64::from(*n)),
+                Value::SmallInt(n) => Literal::Integer(i64::from(*n)),
+                Value::BigInt(n) => Literal::Integer(*n),
+                Value::Text(s) if super::is_unknown_string_literal(e) => {
+                    Literal::String(String::from(s.as_ref()))
+                }
+                v => match RegElem::of(v) {
+                    Some((other, ..)) if other != elem => {
+                        return Err(super::EvalError::TypeMismatch {
+                            detail: alloc::format!(
+                                "ARRAY could not convert type {} to {}",
+                                other.type_name(),
+                                elem.type_name()
+                            ),
+                        });
+                    }
+                    _ => continue,
+                },
+            };
+            *v = scalar(lit, &to)?;
+        }
+    } else if let Some(elem) = vals.iter().find_map(|v| match v {
+        Value::RegArray(e, _) => Some(*e),
+        _ => None,
+    }) {
+        let to = element_target(elem);
+        for v in vals.iter_mut() {
+            if matches!(v, Value::IntArray(_) | Value::BigIntArray(_)) {
+                *v = cast(elem, core::mem::replace(v, Value::Null), |l| scalar(l, &to))?;
+            }
+        }
+    }
+    Ok(())
+}
