@@ -449,6 +449,9 @@ impl Engine {
     pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) -> bool {
         let by_functions = self.resolve_attribute_calls(stmt)
             | crate::info_schema_calls::bind_statement(self.active_catalog(), stmt);
+        // a row comparison is expanded before the casts its pairs take
+        crate::row_stars::expand(self.active_catalog(), stmt);
+        crate::row_compare::expand_statement(self.active_catalog(), stmt);
         self.cast_zone_free_operands(stmt);
         let mysql = self.sess().speaks_mysql;
         if mysql {
@@ -456,8 +459,6 @@ impl Engine {
             crate::mysql_number_reads::rewrite(stmt, self.active_catalog(), self.sql_dialect());
         }
         // constants are folded once, here: a cast on one hides an index (`id = 7::int`)
-        crate::row_stars::expand(self.active_catalog(), stmt);
-        crate::row_compare::expand_statement(self.active_catalog(), stmt);
         self.drop_unread(stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt, mysql);

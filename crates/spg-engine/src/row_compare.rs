@@ -23,6 +23,22 @@ pub(crate) fn kept<'a>(op: BinOp, lhs: &'a Expr, rhs: &'a Expr) -> Option<Rows<'
     spg_sql::ast::row_comparison_sides(lhs, op, rhs)
 }
 
+/// The pairs of a kept row comparison `lhs op rhs`, each to take the casts
+/// it would as a comparison of its own.
+pub(crate) fn pairs_mut<'a>(
+    op: BinOp,
+    lhs: &'a mut Expr,
+    rhs: &'a mut Expr,
+) -> Option<impl Iterator<Item = (&'a mut Expr, &'a mut Expr)>> {
+    kept(op, lhs, rhs)?;
+    match (lhs, rhs) {
+        (Expr::FunctionCall { args: l, .. }, Expr::FunctionCall { args: r, .. }) => {
+            Some(l.iter_mut().zip(r.iter_mut()))
+        }
+        _ => None,
+    }
+}
+
 /// Whether evaluating `e` twice could be seen: it calls a volatile
 /// function (a user function by its declaration) or holds a subquery.
 fn read_once(e: &Expr, cat: Option<&Catalog>) -> bool {

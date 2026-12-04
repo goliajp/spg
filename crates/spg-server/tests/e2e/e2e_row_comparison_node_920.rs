@@ -153,3 +153,103 @@ fn a_row_comparison_is_written_back_whole() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// Each pair takes the casts it takes as a comparison of its own: an
+/// untyped literal against a timestamptz is read in the session zone, also
+/// where the comparison is kept whole for a subquery entry. A built-in
+/// written with its schema is the same function, read once.
+#[test]
+fn each_pair_of_a_row_comparison_is_cast_as_its_own_comparison() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "SET timezone = 'Asia/Tokyo'",
+        "CREATE TABLE z (t timestamptz, id int)",
+        "INSERT INTO z VALUES ('2026-01-01 05:00+09', 1)",
+        "CREATE SEQUENCE s3",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, want) in [
+        (
+            "SELECT count(*) FROM z WHERE (t, id) > ('2026-01-01 00:00', 0)",
+            "1\n",
+        ),
+        (
+            "SELECT count(*) FROM z WHERE (t, id) >= ('2026-01-01 05:00', 1)",
+            "1\n",
+        ),
+        ("SELECT (t, id) < ('2026-01-01 05:00:01', 0) FROM z", "t\n"),
+        (
+            "SELECT count(*) FROM z WHERE (t, id) > ('2026-01-01 00:00', (SELECT 0))",
+            "1\n",
+        ),
+        (
+            "SELECT (t, id) < ('2026-01-01 05:00:01', (SELECT 0)) FROM z",
+            "t\n",
+        ),
+        (
+            "SELECT count(*) FROM z WHERE (t, nextval('s3')) > ('2026-01-01 00:00', 0)",
+            "1\n",
+        ),
+        (
+            "SELECT (pg_catalog.pg_advisory_lock(1)::text, 1) > ('', 0)",
+            "t\n",
+        ),
+        (
+            "SELECT pg_advisory_unlock(1), pg_advisory_unlock(1)",
+            "t|f\n",
+        ),
+    ] {
+        assert_eq!(rows(&mut s, sql), want, "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// MySQL 9.7.4 reads a string against a number as a DOUBLE in each pair,
+/// with one 1292 warning for `'1abc'`; a YEAR equal to a two-digit number
+/// reads the number as a year, while an order comparison of two rows
+/// compares the YEAR with the number as it is.
+#[test]
+fn a_mysql_row_comparison_reads_each_pair_as_mysql_does() {
+    use crate::e2e_mysqlwire_query::{auth_open_mode, exec_ok, query_rows, spawn};
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    exec_ok(&mut s, "create table m (v varchar(10), b int)");
+    exec_ok(&mut s, "insert into m values ('1abc', 1), ('01', 1)");
+    exec_ok(&mut s, "create table y (y year, b int)");
+    exec_ok(&mut s, "insert into y values (2026, 1), (1999, 1)");
+    for (sql, want) in [
+        ("select count(*) from m where (v, b) = (1, 1)", "2"),
+        ("select count(*) from m where (v, b) = (1, (select 1))", "2"),
+        ("select count(*) from m where (v, b) > (0, (select 1))", "2"),
+        (
+            "select count(*) from m where (v, b) >= (1, (select 1))",
+            "2",
+        ),
+        ("select count(*) from y where (y, b) = (26, 1)", "1"),
+        (
+            "select count(*) from y where (y, b) = (26, (select 1))",
+            "1",
+        ),
+        (
+            "select count(*) from y where (y, b) >= (26, (select 1))",
+            "2",
+        ),
+        (
+            "select count(*) from y where (y, b) < (26, (select 1))",
+            "0",
+        ),
+    ] {
+        assert_eq!(
+            query_rows(&mut s, sql),
+            [[Some(String::from(want))]],
+            "{sql}"
+        );
+    }
+    query_rows(&mut s, "select count(*) from m where (v, b) = (1, 1)");
+    let warned = query_rows(&mut s, "show warnings");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(warned[0][1].as_deref(), Some("1292"), "{warned:?}");
+}

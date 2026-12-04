@@ -55,7 +55,7 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], scope: Scope<'_>) {
             Expr::Binary {
                 lhs,
                 op:
-                    BinOp::Eq
+                    op @ (BinOp::Eq
                     | BinOp::NotEq
                     | BinOp::Lt
                     | BinOp::LtEq
@@ -63,10 +63,14 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], scope: Scope<'_>) {
                     | BinOp::GtEq
                     | BinOp::IsDistinctFrom
                     | BinOp::IsNotDistinctFrom
-                    | BinOp::Sub,
+                    | BinOp::Sub),
                 rhs,
             } => {
-                widen(alloc::vec![&mut **lhs, &mut **rhs], cols);
+                if let Some(pairs) = crate::row_compare::pairs_mut(*op, lhs, rhs) {
+                    pairs.for_each(|(l, r)| widen(alloc::vec![l, r], cols));
+                } else {
+                    widen(alloc::vec![&mut **lhs, &mut **rhs], cols);
+                }
             }
             Expr::InList { expr, list, .. } => {
                 widen(

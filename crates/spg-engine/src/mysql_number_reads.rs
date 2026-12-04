@@ -110,6 +110,13 @@ impl Scope<'_> {
     }
 
     fn binary(&self, lhs: &mut Expr, op: BinOp, rhs: &mut Expr) {
+        // MySQL 9.7.4 reads each pair of two rows' `=` as its own `=`; an
+        // order comparison of two rows compares a YEAR with a number as it is
+        if op == BinOp::Eq
+            && let Some(pairs) = crate::row_compare::pairs_mut(op, lhs, rhs)
+        {
+            return pairs.for_each(|(l, r)| self.binary(l, op, r));
+        }
         self.read_dates(lhs, rhs);
         self.years(lhs, op, rhs);
         // arithmetic reads an ENUM or SET column itself
