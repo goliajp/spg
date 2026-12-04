@@ -103,6 +103,38 @@ fn an_older_release_log_replays_built_ins_to_what_it_committed() {
     child.wait().unwrap();
 }
 
+/// A start that `SPG_REPLAY_UPTO` stops short of the log's end holds the
+/// rest back for a later start; the checkpoint after an older release's
+/// statements, taken at the file's end, cut that rest away.
+#[test]
+fn a_pitr_capped_start_keeps_the_held_back_tail() {
+    let dir = log_910();
+    // where the record in front of `CREATE TABLE u` starts
+    let upto = 0x185;
+    assert_eq!(
+        std::fs::read(dir.join("d.wal")).unwrap()[upto..upto + 4],
+        [0x10, 0, 0, 0xc0]
+    );
+    let (child, addrs) = crate::common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .arg("-")
+        .arg_path(&dir.join("d.wal"))
+        .env("SPG_REPLAY_UPTO", upto.to_string())
+        .with_pgwire()
+        .spawn();
+    let mut child = crate::common::ChildGuard(child);
+    let mut s = crate::e2e_table_locks_920::connect(&addrs.pgwire.expect("pgwire"));
+    assert_eq!(one(&mut s, T), "1:0,2:0,3:10");
+    err(&mut s, U);
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    let (mut child, mut s) = start(&dir);
+    assert_eq!(one(&mut s, T), "1:0,2:0,3:10");
+    assert_eq!(one(&mut s, U), "1x,2z");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// A v3 auto-commit SQL record.
 fn sql_record(sql: &str) -> Vec<u8> {
     let mut body = vec![0x01];

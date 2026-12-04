@@ -2858,7 +2858,8 @@ fn replay_wal_into_engine(
             let replay = crate::wal::replay_wal_bytes_with(&bytes, engine, &mut state)?;
             // whatever the log left open ended with the process that wrote it
             state.finish(engine);
-            replayed_older = state.writer.replayed_older;
+            // a checkpoint now would cut the tail PITR holds back
+            replayed_older = state.writer.replayed_older && !pitr_capped;
             replay
         };
         let applied = replay.applied;
