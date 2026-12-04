@@ -4292,70 +4292,6 @@ fn eval_case_arm(
     }
 }
 
-/// Out of `eval_expr`'s frame, which the stack-depth guard budgets.
-#[inline(never)]
-fn eval_array_slice_arm(
-    target: &Expr,
-    lo: &Option<alloc::boxed::Box<Expr>>,
-    hi: &Option<alloc::boxed::Box<Expr>>,
-    row: &Row<'static>,
-    ctx: &EvalContext<'_>,
-) -> Result<Value<'static>, EvalError> {
-    let target_v = eval_expr(target, row, ctx)?;
-    if matches!(target_v, Value::Null) {
-        return Ok(Value::Null);
-    }
-    let bound = |e: Option<&Expr>| -> Result<Option<i64>, EvalError> {
-        match e {
-            None => Ok(None),
-            Some(b) => match eval_expr(b, row, ctx)? {
-                Value::Null => Ok(None),
-                Value::Int(n) => Ok(Some(i64::from(n))),
-                Value::BigInt(n) => Ok(Some(n)),
-                Value::SmallInt(n) => Ok(Some(i64::from(n))),
-                other => Err(EvalError::TypeMismatch {
-                    detail: format!(
-                        "array slice bound must be integer, got {}",
-                        crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                    ),
-                }),
-            },
-        }
-    };
-    let (target_v, lo_b, hi_b) =
-        array_slices::from_vector(target_v, bound(lo.as_deref())?, bound(hi.as_deref())?);
-    fn window(len: usize, lo: Option<i64>, hi: Option<i64>) -> (usize, usize) {
-        let start = lo.map_or(0, |l| (l.max(1) - 1) as usize).min(len);
-        let end = hi.map_or(len, |h| h.max(0) as usize).min(len);
-        (start, end.max(start))
-    }
-    match target_v {
-        Value::TextArray(items) => {
-            let (s, e) = window(items.len(), lo_b, hi_b);
-            Ok(Value::TextArray(items[s..e].to_vec()))
-        }
-        Value::ElemArray(el, items) => {
-            let (s, e) = window(items.len(), lo_b, hi_b);
-            Ok(Value::ElemArray(el, items[s..e].to_vec()))
-        }
-        Value::IntArray(items) => {
-            let (s, e) = window(items.len(), lo_b, hi_b);
-            Ok(Value::IntArray(items[s..e].to_vec()))
-        }
-        Value::BigIntArray(items) => {
-            let (s, e) = window(items.len(), lo_b, hi_b);
-            Ok(Value::BigIntArray(items[s..e].to_vec()))
-        }
-        other if let Some(v) = array_slices::slice(&other, |n| window(n, lo_b, hi_b)) => Ok(v),
-        other => Err(EvalError::TypeMismatch {
-            detail: format!(
-                "slice target must be an array, got {}",
-                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-            ),
-        }),
-    }
-}
-
 /// Out-of-lined `eval_expr` arm — keeps the recursive frame small
 /// (stack-depth guard budget); body unchanged.
 #[inline(never)]
@@ -4621,6 +4557,9 @@ fn eval_array_subscript_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if array_slices::has_slice(expr) {
+        return array_slices::eval(expr, row, ctx);
+    }
     // the whole chain: `arr[1][2]` indexes a matrix in one step, and a
     // partial subscript of one (`arr[1]`) is NULL
     let mut idx_exprs: Vec<&Expr> = Vec::new();
@@ -5126,7 +5065,7 @@ pub fn eval_expr(
         // Array slice `arr[lo:hi]` — PG 1-based, both ends inclusive, out-of-range bounds clamp,
         // missing bounds extend to the array's ends. Result keeps the element type; an empty window
         // yields an empty array.
-        Expr::ArraySlice { target, lo, hi } => eval_array_slice_arm(target, lo, hi, row, ctx),
+        Expr::ArraySlice { .. } => array_slices::eval(expr, row, ctx),
         // `x op ANY(arr)` / `x op ALL(arr)`. PG 3VL: ANY → true if any element compares-true; NULL
         // if no true but some NULL; false otherwise. ALL: false if any compares-false; NULL if no
         // false but some NULL; true otherwise.
