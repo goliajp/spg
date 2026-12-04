@@ -1116,7 +1116,7 @@ fn for_list_scopes_persist_across_snapshot() {
 #[test]
 fn create_subscription_lands_in_catalog_with_defaults() {
     let mut e = Engine::new();
-    e.execute("CREATE SUBSCRIPTION sub_a CONNECTION 'host=127.0.0.1 port=20002' PUBLICATION pub_a")
+    e.execute("CREATE SUBSCRIPTION sub_a CONNECTION 'host=127.0.0.1 port=20002' PUBLICATION pub_a WITH (copy_data = false)")
         .unwrap();
     let s = e.subscriptions().get("sub_a").cloned().expect("present");
     assert_eq!(s.conn_str, "host=127.0.0.1 port=20002");
@@ -1128,10 +1128,10 @@ fn create_subscription_lands_in_catalog_with_defaults() {
 #[test]
 fn create_subscription_duplicate_name_errors() {
     let mut e = Engine::new();
-    e.execute("CREATE SUBSCRIPTION s CONNECTION 'host=x' PUBLICATION p")
+    e.execute("CREATE SUBSCRIPTION s CONNECTION 'host=x' PUBLICATION p WITH (copy_data = false)")
         .unwrap();
     let err = e
-        .execute("CREATE SUBSCRIPTION s CONNECTION 'host=y' PUBLICATION p")
+        .execute("CREATE SUBSCRIPTION s CONNECTION 'host=y' PUBLICATION p WITH (copy_data = false)")
         .unwrap_err();
     assert!(
         alloc::format!("{err:?}").contains("DuplicateName"),
@@ -1159,7 +1159,7 @@ fn drop_subscription_absent_refuses_if_exists_skips() {
 #[test]
 fn subscription_advance_updates_last_pos_monotone() {
     let mut e = Engine::new();
-    e.execute("CREATE SUBSCRIPTION s CONNECTION 'h=x' PUBLICATION p")
+    e.execute("CREATE SUBSCRIPTION s CONNECTION 'h=x' PUBLICATION p WITH (copy_data = false)")
         .unwrap();
     assert!(e.subscription_advance("s", 100));
     assert_eq!(e.subscriptions().get("s").unwrap().last_received_pos, 100);
@@ -1173,9 +1173,11 @@ fn subscription_advance_updates_last_pos_monotone() {
 #[test]
 fn show_subscriptions_returns_rows_ordered_by_name() {
     let mut e = Engine::new();
-    e.execute("CREATE SUBSCRIPTION z_sub CONNECTION 'h=x' PUBLICATION p1, p2")
-        .unwrap();
-    e.execute("CREATE SUBSCRIPTION a_sub CONNECTION 'h=y' PUBLICATION p3")
+    e.execute(
+        "CREATE SUBSCRIPTION z_sub CONNECTION 'h=x' PUBLICATION p1, p2 WITH (copy_data = false)",
+    )
+    .unwrap();
+    e.execute("CREATE SUBSCRIPTION a_sub CONNECTION 'h=y' PUBLICATION p3 WITH (copy_data = false)")
         .unwrap();
     let r = e.execute_readonly("SHOW SUBSCRIPTIONS").unwrap();
     let QueryResult::Rows { rows, columns } = r else {
@@ -1209,9 +1211,11 @@ fn show_subscriptions_returns_rows_ordered_by_name() {
 #[test]
 fn subscriptions_persist_across_snapshot_envelope_v4() {
     let mut e = Engine::new();
-    e.execute("CREATE SUBSCRIPTION s1 CONNECTION 'h=A' PUBLICATION p1, p2")
-        .unwrap();
-    e.execute("CREATE SUBSCRIPTION s2 CONNECTION 'h=B' PUBLICATION p3")
+    e.execute(
+        "CREATE SUBSCRIPTION s1 CONNECTION 'h=A' PUBLICATION p1, p2 WITH (copy_data = false)",
+    )
+    .unwrap();
+    e.execute("CREATE SUBSCRIPTION s2 CONNECTION 'h=B' PUBLICATION p3 WITH (copy_data = false)")
         .unwrap();
     e.subscription_advance("s2", 42);
     let snap = e.snapshot();
@@ -1259,7 +1263,8 @@ fn v3_envelope_loads_with_empty_subscriptions() {
 fn create_subscription_refused_inside_transaction() {
     let mut e = Engine::new();
     e.execute("BEGIN").unwrap();
-    let r = e.execute("CREATE SUBSCRIPTION s CONNECTION 'h=x' PUBLICATION p");
+    let r =
+        e.execute("CREATE SUBSCRIPTION s CONNECTION 'h=x' PUBLICATION p WITH (copy_data = false)");
     assert!(r.is_err());
     e.execute("ROLLBACK").unwrap();
     assert!(!e.subscriptions().contains("s"));

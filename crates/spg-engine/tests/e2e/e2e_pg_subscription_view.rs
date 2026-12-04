@@ -76,7 +76,7 @@ fn pg_subscription_subconninfo_is_the_connection_string_for_a_superuser() {
     e.execute(
         "CREATE SUBSCRIPTION sub_a \
          CONNECTION 'host=upstream port=5432 user=postgres password=secret123' \
-         PUBLICATION p_all",
+         PUBLICATION p_all WITH (copy_data = false)",
     )
     .unwrap_or_else(|err| panic!("CREATE SUBSCRIPTION: {err:?}"));
     let rs = rows(&mut e, "SELECT subconninfo FROM pg_catalog.pg_subscription");

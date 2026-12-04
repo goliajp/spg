@@ -143,7 +143,9 @@ fn pair(tag: &str, ddl: &[&str], tables: &str) -> Pair {
     let (host, port) = repl.split_once(':').expect("host:port");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
+        ),
     );
     std::thread::sleep(Duration::from_millis(500));
     Pair {
@@ -262,7 +264,7 @@ fn two_publishers_sessions_stay_apart_on_the_subscriber() {
         ok(
             &mut s,
             &format!(
-                "CREATE SUBSCRIPTION {sub} CONNECTION 'host={host} port={port}' PUBLICATION pb"
+                "CREATE SUBSCRIPTION {sub} CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
             ),
         );
     }
@@ -315,7 +317,9 @@ fn a_publication_covers_its_table_however_a_write_spells_it() {
     let (host, port) = repl.split_once(':').expect("host:port");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
+        ),
     );
     std::thread::sleep(Duration::from_millis(500));
     ok(&mut p, "INSERT INTO t VALUES (1)");
@@ -361,7 +365,9 @@ fn what_a_subscriber_applied_survives_its_restart() {
     let (host, port) = repl.split_once(':').expect("host:port");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
+        ),
     );
     std::thread::sleep(Duration::from_millis(500));
     ok(&mut p, "INSERT INTO t VALUES (1)");
@@ -419,7 +425,9 @@ fn a_subscriber_recovers_units_logged_after_its_own_checkpoint() {
     let (host, port) = repl.split_once(':').expect("host:port");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
+        ),
     );
     std::thread::sleep(Duration::from_millis(500));
     ok(&mut p, "SET search_path = a");
@@ -470,7 +478,9 @@ fn a_row_written_right_after_create_subscription_arrives() {
     let (host, port) = repl.split_once(':').expect("host:port");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
+        ),
     );
     ok(&mut p, "INSERT INTO t VALUES (1)");
     assert_eq!(converged(&mut s, "SELECT id FROM t ORDER BY id", "1"), "1");

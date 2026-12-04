@@ -212,7 +212,9 @@ fn replica_mode_rejects_subscription_traffic() {
     let (h, p) = repl.split_once(':').unwrap();
     exec_ok(
         &mut s_client,
-        &format!("CREATE SUBSCRIPTION sub_a CONNECTION 'host={h} port={p}' PUBLICATION pub_a"),
+        &format!(
+            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={h} port={p}' PUBLICATION pub_a WITH (copy_data = false)"
+        ),
     );
     // Give multiple handshake attempts time to fail.
     std::thread::sleep(Duration::from_millis(1500));
@@ -253,7 +255,9 @@ fn flip_to_logical_unblocks_existing_subscription() {
     let (h, port) = repl.split_once(':').unwrap();
     exec_ok(
         &mut s_client,
-        &format!("CREATE SUBSCRIPTION sub_a CONNECTION 'host={h} port={port}' PUBLICATION pub_a"),
+        &format!(
+            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={h} port={port}' PUBLICATION pub_a WITH (copy_data = false)"
+        ),
     );
     std::thread::sleep(Duration::from_millis(500));
 

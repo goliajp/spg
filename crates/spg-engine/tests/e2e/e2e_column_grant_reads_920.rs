@@ -48,7 +48,7 @@ fn a_column_grant_reaches_no_other_column() {
 fn a_subscriptions_connection_is_the_superusers_to_read() {
     let mut e = Engine::new();
     for sql in [
-        "CREATE SUBSCRIPTION s9 CONNECTION 'host=up user=postgres password=secret123' PUBLICATION p",
+        "CREATE SUBSCRIPTION s9 CONNECTION 'host=up user=postgres password=secret123' PUBLICATION p WITH (copy_data = false)",
         "CREATE ROLE sr LOGIN",
     ] {
         assert_eq!(run(&mut e, sql), "", "{sql}");

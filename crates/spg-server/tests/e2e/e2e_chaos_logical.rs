@@ -276,7 +276,9 @@ fn subscription_survives_netsplit_heal_cycle() {
     let (h, port) = proxy_addr.split_once(':').unwrap();
     exec_ok(
         &mut s_client,
-        &format!("CREATE SUBSCRIPTION sub_t CONNECTION 'host={h} port={port}' PUBLICATION pub_t"),
+        &format!(
+            "CREATE SUBSCRIPTION sub_t CONNECTION 'host={h} port={port}' PUBLICATION pub_t WITH (copy_data = false)"
+        ),
     );
     // v7.37 (round 827) — the fixed sleep this replaces was load-
     // bearing: rows published before the worker connects never
@@ -390,7 +392,9 @@ fn subscription_survives_two_split_heal_cycles() {
     let (h, port) = proxy_addr.split_once(':').unwrap();
     exec_ok(
         &mut s_client,
-        &format!("CREATE SUBSCRIPTION sub_t CONNECTION 'host={h} port={port}' PUBLICATION pub_t"),
+        &format!(
+            "CREATE SUBSCRIPTION sub_t CONNECTION 'host={h} port={port}' PUBLICATION pub_t WITH (copy_data = false)"
+        ),
     );
     // v7.37 (round 827) — same load-bearing handshake as the test
     // above, same repeated-probe conversion (see there for why one

@@ -295,7 +295,7 @@ fn three_node_chain_replays_correctly() {
     exec_ok(
         &mut c_client,
         &format!(
-            "CREATE SUBSCRIPTION sub_to_b CONNECTION 'host={b_host} port={b_port}' PUBLICATION pub_t"
+            "CREATE SUBSCRIPTION sub_to_b CONNECTION 'host={b_host} port={b_port}' PUBLICATION pub_t WITH (copy_data = false)"
         ),
     );
     std::thread::sleep(Duration::from_millis(500));
@@ -345,7 +345,7 @@ fn cycle_detection_aborts_loop() {
     exec_ok(
         &mut client,
         &format!(
-            "CREATE SUBSCRIPTION sub_self CONNECTION 'host={host} port={port}' PUBLICATION pub_t"
+            "CREATE SUBSCRIPTION sub_self CONNECTION 'host={host} port={port}' PUBLICATION pub_t WITH (copy_data = false)"
         ),
     );
     // Give the worker time to attempt + fail multiple handshakes.
@@ -428,7 +428,7 @@ fn cluster_id_persists_across_restart() {
         exec_ok(
             &mut client,
             &format!(
-                "CREATE SUBSCRIPTION sub_self CONNECTION 'host={h} port={p}' PUBLICATION pub_t"
+                "CREATE SUBSCRIPTION sub_self CONNECTION 'host={h} port={p}' PUBLICATION pub_t WITH (copy_data = false)"
             ),
         );
     }

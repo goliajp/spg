@@ -181,7 +181,7 @@ fn subscription_replicates_inserts_from_publisher() {
     exec_ok(
         &mut sub_client,
         &format!(
-            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_a"
+            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_a WITH (copy_data = false)"
         ),
     );
 
@@ -233,7 +233,7 @@ fn drop_subscription_stops_the_worker() {
     exec_ok(
         &mut sub_client,
         &format!(
-            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_a"
+            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_a WITH (copy_data = false)"
         ),
     );
 
@@ -302,7 +302,7 @@ fn subscription_survives_publisher_restart() {
     exec_ok(
         &mut sub_client,
         &format!(
-            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_a"
+            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_a WITH (copy_data = false)"
         ),
     );
 

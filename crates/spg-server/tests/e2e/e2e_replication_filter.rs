@@ -201,7 +201,7 @@ fn for_table_filter_propagates_only_published_tables() {
     exec_ok(
         &mut sub_client,
         &format!(
-            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_t1"
+            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_t1 WITH (copy_data = false)"
         ),
     );
     std::thread::sleep(Duration::from_millis(500));
@@ -266,7 +266,7 @@ fn for_all_tables_except_blocks_only_excepted() {
     exec_ok(
         &mut sub_client,
         &format!(
-            "CREATE SUBSCRIPTION sub_x CONNECTION 'host={host} port={port}' PUBLICATION pub_x"
+            "CREATE SUBSCRIPTION sub_x CONNECTION 'host={host} port={port}' PUBLICATION pub_x WITH (copy_data = false)"
         ),
     );
     std::thread::sleep(Duration::from_millis(500));
@@ -339,7 +339,7 @@ fn filtered_records_still_advance_the_subscriber_position() {
     exec_ok(
         &mut sub_client,
         &format!(
-            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_only"
+            "CREATE SUBSCRIPTION sub_a CONNECTION 'host={host} port={port}' PUBLICATION pub_only WITH (copy_data = false)"
         ),
     );
     std::thread::sleep(Duration::from_millis(500));

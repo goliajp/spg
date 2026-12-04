@@ -105,7 +105,7 @@ fn a_subscriber_gets_a_listed_schema_and_not_a_filtered_table() {
             &mut subscriber,
             &format!(
                 "CREATE SUBSCRIPTION {name} CONNECTION 'host={host} port={port}' \
-                 PUBLICATION {publication}"
+                 PUBLICATION {publication} WITH (copy_data = false)"
             ),
         );
     }

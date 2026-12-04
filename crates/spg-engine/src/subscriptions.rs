@@ -143,6 +143,12 @@ impl Engine {
         alter::check_conninfo(&s.conn_str)?;
         // the subscriptions are not undone with a transaction: refused in one
         self.require_no_transaction_block("CREATE SUBSCRIPTION")?;
+        if options.copies {
+            return Err(options::copy_refused(
+                "Pass copy_data = false to start from the publisher's current position; \
+                 rows the publisher already has are not copied.",
+            ));
+        }
         let sub = Subscription {
             conn_str: s.conn_str,
             publications: s.publications,

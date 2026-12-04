@@ -1,7 +1,9 @@
 //! `ALTER SUBSCRIPTION`'s forms but OWNER TO, as PostgreSQL 18.6 takes them.
 //! A subscription follows its publications whole, so a refresh has nothing
-//! to fetch; an option SPG does not implement is refused at any value but
-//! its default, as CREATE SUBSCRIPTION refuses it.
+//! to fetch but the rows a newly published table already has, which SPG
+//! does not copy: a refresh is refused unless `copy_data = false`. An
+//! option SPG does not implement is refused at any value but its default,
+//! as CREATE SUBSCRIPTION refuses it.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -10,7 +12,7 @@ use spg_sql::ast::{
     AlterSubscriptionAction as A, AlterSubscriptionStatement, PublicationOption, PublicationVerb,
 };
 
-use super::options::{Options, boolean, hinted, raised, slot_name};
+use super::options::{Options, boolean, copy_refused, hinted, raised, slot_name};
 use super::{Subscription, Subscriptions};
 use crate::{Engine, EngineError, QueryResult};
 
@@ -42,12 +44,13 @@ pub(super) fn check_conninfo(conn: &str) -> Result<(), EngineError> {
 }
 
 /// The options a refresh takes, `copy_data` and (but for REFRESH) `refresh`;
-/// whether it refreshes.
+/// whether it refreshes, and whether that refresh would copy rows.
 fn refresh_options(
     written: &[PublicationOption],
     takes_refresh: bool,
-) -> Result<bool, EngineError> {
+) -> Result<(bool, bool), EngineError> {
     let mut refresh = true;
+    let mut copy = true;
     let mut seen: Vec<&str> = Vec::new();
     for o in written {
         if seen.contains(&o.name.as_str()) {
@@ -56,9 +59,7 @@ fn refresh_options(
         seen.push(&o.name);
         match o.name.as_str() {
             "refresh" if takes_refresh => refresh = boolean(o)?,
-            "copy_data" => {
-                boolean(o)?;
-            }
+            "copy_data" => copy = boolean(o)?,
             other => {
                 return Err(raised(
                     "42601",
@@ -67,7 +68,7 @@ fn refresh_options(
             }
         }
     }
-    Ok(refresh)
+    Ok((refresh, copy))
 }
 
 /// What `SET (…)` does to the slot name.
@@ -199,7 +200,7 @@ impl Engine {
                         alloc::format!("publication name \"{n}\" used more than once"),
                     ));
                 }
-                let refresh = refresh_options(&options, true)?;
+                let (refresh, copy) = refresh_options(&options, true)?;
                 let word = match verb {
                     PublicationVerb::Set => "SET",
                     PublicationVerb::Add => "ADD",
@@ -242,11 +243,23 @@ impl Engine {
                     );
                     return Err(disabled("ALTER SUBSCRIPTION with refresh", Some(hint)));
                 }
+                if refresh && copy {
+                    return Err(copy_refused(
+                        "Pass copy_data = false, or refresh = false; rows the newly published \
+                         tables already have are not copied.",
+                    ));
+                }
             }
             A::Refresh(options) => {
-                refresh_options(&options, false)?;
+                let (_, copy) = refresh_options(&options, false)?;
                 if !sub.enabled {
                     return Err(disabled("ALTER SUBSCRIPTION ... REFRESH", None));
+                }
+                if copy {
+                    return Err(copy_refused(
+                        "Pass copy_data = false; rows the newly published tables already have \
+                         are not copied.",
+                    ));
                 }
             }
             A::Options(options) => {

@@ -212,7 +212,9 @@ fn a_subscriber_keeps_streaming_across_a_publisher_checkpoint() {
     ok(&mut p, "CREATE PUBLICATION pb FOR TABLE t");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
+        ),
     );
     // Its worker has connected (a write before that is not streamed:
     // `e2e_logical_tx_920`).
@@ -306,7 +308,9 @@ fn a_subscriber_restarted_across_a_publisher_checkpoint_resumes() {
     let (host, port) = repl.split_once(':').expect("host:port");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
+        ),
     );
     std::thread::sleep(Duration::from_millis(500));
     for i in 5..=8 {

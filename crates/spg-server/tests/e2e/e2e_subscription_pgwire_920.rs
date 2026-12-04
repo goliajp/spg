@@ -129,7 +129,9 @@ fn a_subscription_created_over_pgwire_streams() {
     let (host, port) = repl.split_once(':').expect("host:port");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb WITH (copy_data = false)"
+        ),
     );
     std::thread::sleep(Duration::from_millis(500));
     ok(&mut p, "INSERT INTO t VALUES (2)");
@@ -203,7 +205,9 @@ fn alter_subscription_reaches_its_worker() {
     let (host, port) = repl.split_once(':').expect("host:port");
     ok(
         &mut s,
-        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pt"),
+        &format!(
+            "CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pt WITH (copy_data = false)"
+        ),
     );
     std::thread::sleep(Duration::from_millis(500));
     let (t, u) = (
@@ -222,7 +226,10 @@ fn alter_subscription_reaches_its_worker() {
     );
     ok(&mut s, "ALTER SUBSCRIPTION sb ENABLE");
     assert_eq!(eventually(&mut s, t, "1 2"), "1 2");
-    ok(&mut s, "ALTER SUBSCRIPTION sb SET PUBLICATION pu");
+    ok(
+        &mut s,
+        "ALTER SUBSCRIPTION sb SET PUBLICATION pu WITH (copy_data = false)",
+    );
     std::thread::sleep(Duration::from_millis(500));
     ok(&mut p, "INSERT INTO u VALUES (7)");
     ok(&mut p, "INSERT INTO t VALUES (3)");

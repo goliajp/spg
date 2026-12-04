@@ -1308,6 +1308,15 @@ SHOW SUBSCRIPTIONS
   the publisher.
 - Duplicate `CREATE` errors; `DROP` of an absent subscription
   is a silent no-op.
+- Since 9.2.0 a subscription that connects must be created
+  `WITH (copy_data = false)`. PostgreSQL's default, `copy_data = true`,
+  copies the rows a published table already has before streaming; SPG
+  has no initial copy and starts at the publisher's current position,
+  so the default is refused with SQLSTATE 0A000 rather than accepted
+  and ignored. `connect = false` defaults `copy_data` to false, as in
+  PostgreSQL. `ALTER SUBSCRIPTION … REFRESH PUBLICATION`, and
+  `SET` / `ADD` / `DROP PUBLICATION` with refresh, are refused the
+  same way unless they say `copy_data = false` (or `refresh = false`).
 - `SHOW SUBSCRIPTIONS` returns:
   `(name TEXT NOT NULL, conn_str TEXT NOT NULL, publications TEXT
   NOT NULL, enabled BOOL NOT NULL, last_received_pos BIGINT NOT
