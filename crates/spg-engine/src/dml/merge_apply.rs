@@ -213,7 +213,7 @@ impl Engine {
                 t.sess,
                 None,
                 None,
-                &mut moved,
+                Some(&mut moved),
             )?;
             // a row a later action takes may be one their cascade wrote again
             let unread = ret.iter_mut().filter(|r| r.old_version.is_none());

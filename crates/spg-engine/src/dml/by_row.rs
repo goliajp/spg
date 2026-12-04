@@ -11,7 +11,9 @@
 
 use alloc::vec::Vec;
 
-use spg_storage::{ColumnSchema, Row, Value};
+use spg_storage::{ColumnSchema, ExclusionConstraint, Row, Value};
+
+use super::child_rows::Moved;
 
 use super::fk_row_triggers::TriggerList;
 use super::update_rows::{How, Written, missing};
@@ -19,6 +21,8 @@ use crate::locks::LockMode;
 use crate::row_trigger_list::Timing;
 use crate::trigger_reads::TriggerReader;
 use crate::{CancelToken, Engine, EngineError};
+
+type Plan = [(usize, Vec<Value<'static>>, Vec<Value<'static>>)];
 
 /// The table an UPDATE or DELETE writes row by row.
 pub(super) struct Target<'a> {
@@ -51,6 +55,7 @@ impl Engine {
         let own = how.version;
         let matched: Vec<usize> = planned.iter().map(|(p, _)| *p).collect();
         let with = self.changed_by_with(t, matched.iter().copied(), own)?;
+        let mut plan = Vec::new();
         for (pos, new) in planned {
             let mine = !with.contains(&pos);
             let old = self.untouched_row(t, pos, own, mine.then_some("updated"))?;
@@ -62,21 +67,82 @@ impl Engine {
                 self.untouched_row(t, pos, own, Some("updated"))?;
             }
             let mut one = alloc::vec![(pos, row.values)];
-            self.check_update_plan(
+            let checked = self.check_update_plan(
                 (t.name, t.qualified),
                 t.cols,
                 &mut one,
                 sess,
                 view_check,
                 None,
-                &mut Default::default(),
+                None,
             )?;
             let at = one.iter().map(|(p, _)| *p);
             let all = matched.iter().copied();
             self.lock_targets_of((t.name, t.qualified), at, all, LockMode::NoKeyUpdate, own)?;
             self.write_update_rows((t.name, t.qualified), &one, how, w)?;
+            plan.extend(checked);
         }
-        Ok(())
+        self.update_ends(t, &plan, own)
+    }
+
+    /// What PostgreSQL 18.6 checks once every row is written, not row by
+    /// row: the deferrable keys not deferred, which a row may break on the
+    /// way (`SET k = k + 1`), and the foreign keys, whose NO ACTION lets a
+    /// key go that another row takes over, and whose actions rewrite rows
+    /// the statement already wrote.
+    fn update_ends(&mut self, t: &Target<'_>, plan: &Plan, own: u64) -> Result<(), EngineError> {
+        let key = self.target_key(t.name, t.qualified);
+        let deferred = self.uniques_deferred_now(t.name);
+        let schema = (self.active_catalog().get_written(t.name, t.qualified))
+            .ok_or_else(|| missing(t.name))?
+            .schema_shared();
+        let live = self.check_snapshot();
+        for (i, uc) in schema.uniqueness_constraints.iter().enumerate() {
+            if uc.deferrable && !deferred.get(i).copied().unwrap_or(false) {
+                let cat = self.active_catalog();
+                crate::constraints::validate_uniqueness_whole_table(cat, &key, uc, false, &live)?;
+            }
+        }
+        let exclusions: Vec<ExclusionConstraint> = (self
+            .exclusions_checked_now(&schema.exclusion_constraints))
+        .into_iter()
+        .filter(|ex| ex.deferrable)
+        .collect();
+        if !exclusions.is_empty() {
+            let table = (self.active_catalog().get_written(t.name, t.qualified))
+                .ok_or_else(|| missing(t.name))?;
+            let headers = table.headers();
+            let written: Vec<(usize, Vec<Value<'static>>)> = (table.rows().iter().enumerate())
+                .filter(|(i, _)| {
+                    table.is_row_visible(*i, &live)
+                        && headers.get(*i).is_some_and(|h| h.xmin == own)
+                })
+                .map(|(i, r)| (i, r.values.clone()))
+                .collect();
+            let cat = self.active_catalog();
+            crate::constraints::enforce_exclusion_updates(cat, &key, &exclusions, &written, &live)?;
+        }
+        let fks = schema.foreign_keys.clone();
+        self.update_fk_checks(t.name, fks, plan, &mut Moved::default())
+    }
+
+    /// One row's checks leave to [`Self::update_ends`] the keys a
+    /// statement may break on the way: the deferrable ones.
+    pub(super) fn leave_deferrable_keys(
+        &self,
+        key: &str,
+        deferred: &mut Vec<bool>,
+        exclusions: &mut Vec<ExclusionConstraint>,
+    ) {
+        exclusions.retain(|ex| !ex.deferrable);
+        let Some(t) = self.active_catalog().get_by_key(key) else {
+            return;
+        };
+        let ucs = &t.schema().uniqueness_constraints;
+        deferred.resize(ucs.len(), false);
+        for (d, uc) in deferred.iter_mut().zip(ucs) {
+            *d |= uc.deferrable;
+        }
     }
 
     /// A DELETE's rows at `positions` (their values in `olds`), row by row:

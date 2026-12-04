@@ -724,7 +724,9 @@ impl Engine {
         // the order MySQL's ORDER BY writes the rows in, which decides the
         // first to meet a duplicate key; position order otherwise
         order: Option<&[usize]>,
-        moved: &mut child_rows::Moved,
+        // none: one row of a statement written row by row, whose foreign
+        // keys and deferrable keys wait for its end (`by_row`)
+        moved: Option<&mut child_rows::Moved>,
     ) -> Result<Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>, EngineError> {
         // v7.37.7(sentori Epic 3 P1)— recompute stored generated columns against each post-UPDATE
         // candidate row, BEFORE FK / CHECK / trigger passes so guards reason about the computed
@@ -805,7 +807,14 @@ impl Engine {
         // pre-image of each updated row is excluded from the existing-key set (see
         // enforce_unique_updates), and only keys whose columns actually changed are scanned.
         {
-            let deferred = self.uniques_deferred_now(table_name);
+            let mut deferred = self.uniques_deferred_now(table_name);
+            let exclusions = (self.active_catalog().get_written(table_name, qualified))
+                .map(|t| t.schema().exclusion_constraints.clone())
+                .unwrap_or_default();
+            let mut exclusions = self.exclusions_checked_now(&exclusions);
+            if moved.is_none() {
+                self.leave_deferrable_keys(&key, &mut deferred, &mut exclusions);
+            }
             crate::constraints::enforce_unique_keys_updates(
                 self.active_catalog(),
                 &key,
@@ -817,58 +826,18 @@ impl Engine {
             )?;
             // v7.39 (round 210) — EXCLUDE constraints on the post-update rows;
             // each updated row's pre-image is excluded from the scan.
-            let exclusions = self
-                .active_catalog()
-                .get_written(table_name, qualified)
-                .map(|t| t.schema().exclusion_constraints.clone())
-                .unwrap_or_default();
             crate::constraints::enforce_exclusion_updates(
                 self.active_catalog(),
                 &key,
-                &self.exclusions_checked_now(&exclusions),
+                &exclusions,
                 planned,
                 &self.check_snapshot(),
             )?;
         }
-        // Stage 2a: a changed key must exist in its parent; checked after
-        // CHECK, row security and uniqueness, once the row is in, as on PG
-        let self_fks = self.firing_checks(table_name, self_fks, 1);
-        if !self_fks.is_empty() {
-            // 9.2.0 — each key checks only the rows whose key columns the
-            // UPDATE changes, as PostgreSQL 18 does: a row that broke a key
-            // added NOT VALID could not have any other column updated.
-            let changed = |fk: &spg_storage::ForeignKeyConstraint| -> Vec<Vec<Value<'static>>> {
-                (plan_with_old.iter())
-                    .filter(|(_, old, new)| {
-                        fk.local_columns.iter().any(|&c| old.get(c) != new.get(c))
-                    })
-                    .map(|(_, _, new)| new.clone())
-                    .collect()
-            };
-            // a DEFERRED key is checked at COMMIT or SET CONSTRAINTS IMMEDIATE
-            let now = self.immediate_fks(&self_fks);
-            for fk in &self_fks {
-                self.note_deferred_fk_rows(table_name, core::slice::from_ref(fk), &changed(fk));
-            }
-            for fk in &now {
-                let changed = changed(fk);
-                if changed.is_empty() {
-                    continue;
-                }
-                let found = enforce_fk_inserts(
-                    self.active_catalog(),
-                    table_name,
-                    core::slice::from_ref(fk),
-                    &changed,
-                    self.sess().speaks_mysql,
-                    &self.check_snapshot(),
-                )?;
-                self.wait_for_versions(&found.waits.0)?;
-                self.rely_on_fk_keys(found.relies_on)?;
-            }
-        }
-        // Stage 2b: each changed key some other table references acts per its `on_update`
-        self.cascade_fk_updates(table_name, &plan_with_old, moved)?;
+        let Some(moved) = moved else {
+            return Ok(plan_with_old);
+        };
+        self.update_fk_checks(table_name, self_fks, &plan_with_old, moved)?;
         if let Some(t) = self.active_catalog().get_by_key(&key) {
             moved.carry_into(t, planned, &mut plan_with_old);
         }
@@ -1558,7 +1527,7 @@ impl Engine {
             &sess,
             view_check.as_ref(),
             order.as_deref(),
-            &mut Default::default(),
+            Some(&mut Default::default()),
         )?;
         // the copy shares every table: held while the table is written, the
         // write copied the table's schema and indexes first
@@ -3913,7 +3882,7 @@ impl Engine {
                 &sess,
                 check,
                 None,
-                &mut Default::default(),
+                Some(&mut Default::default()),
             )?;
             for ((pos, new_vals, _), checked) in pending_updates.iter_mut().zip(planned) {
                 (*pos, *new_vals) = checked;
