@@ -31,31 +31,32 @@ pub(crate) fn same_type_cmp(a: &Value, b: &Value) -> Option<core::cmp::Ordering>
 /// `v`'s key, `None` for a type keyed elsewhere.
 pub(super) fn key(v: &Value) -> Option<OrderKey> {
     Some(match v {
-        Value::Bytes(b) => OrderKey::Bytes(b.as_ref().to_vec()),
+        Value::Bytes(b) => OrderKey::Bytes(b.as_ref().into()),
         // arbitrary-precision NUMERIC sorts by exact value
         Value::NumericBig(b) => {
             OrderKey::Numeric(alloc::boxed::Box::new(spg_storage::NumericKey::from_big(b)))
         }
         Value::TsVector(l) => crate::fts::tsvector_order_key(l),
         Value::TsQuery(q) => crate::fts::tsquery_order::order_key(q),
-        Value::Uuid(u) => OrderKey::Bytes(u.to_vec()),
-        Value::Macaddr(m) => OrderKey::Bytes(m.to_vec()),
-        Value::Macaddr8(m) => OrderKey::Bytes(m.to_vec()),
-        Value::PgLsn(l) => OrderKey::Bytes(l.to_be_bytes().to_vec()),
+        Value::Uuid(u) => OrderKey::Bytes(u[..].into()),
+        Value::Macaddr(m) => OrderKey::Bytes(m[..].into()),
+        Value::Macaddr8(m) => OrderKey::Bytes(m[..].into()),
+        Value::PgLsn(l) => OrderKey::Bytes(l.to_be_bytes()[..].into()),
         // the family, then the address, then the mask
         Value::Inet { family, bits, addr } | Value::Cidr { family, bits, addr } => {
             let mut key = alloc::vec::Vec::with_capacity(18);
             key.push(*family);
             key.extend_from_slice(addr);
             key.push(*bits);
-            OrderKey::Bytes(key)
+            OrderKey::Bytes(key.into())
         }
         // bit by bit, a string that is a prefix of another first: the
         // order of its digits as text
         Value::BitString { nbits, bytes } => OrderKey::Bytes(
             (0..*nbits as usize)
                 .map(|i| b'0' + ((bytes[i / 8] >> (7 - i % 8)) & 1))
-                .collect(),
+                .collect::<alloc::vec::Vec<u8>>()
+                .into(),
         ),
         Value::Tid(block, offset) => OrderKey::Array(alloc::vec![
             OrderKey::Int(i128::from(*block)),

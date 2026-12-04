@@ -203,7 +203,7 @@ pub(crate) fn order_key(pairs: &[Pair]) -> crate::orderby::OrderKey {
         parts.push(len(v.as_ref().map_or(0, alloc::string::String::len)));
         parts.push(K::Int(i128::from(v.is_none())));
     }
-    parts.insert(0, K::Bytes(run));
+    parts.insert(0, K::Bytes(run.into()));
     K::Array(parts)
 }
 

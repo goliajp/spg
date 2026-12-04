@@ -9,8 +9,10 @@
 //! / `canonical_value_repr`) shared with the statistics path. Free
 //! functions; the SELECT / aggregate / window / statistics paths drive them.
 
+mod compact_bytes;
 use alloc::string::ToString;
 use alloc::vec::Vec;
+pub(crate) use compact_bytes::CompactBytes;
 
 use spg_sql::ast::{ColumnName, Expr, Literal, OrderBy, SelectItem, SelectStatement};
 use spg_storage::{ColumnSchema, Row, Value};
@@ -1182,11 +1184,9 @@ pub(crate) enum OrderKey {
     /// giving a wrong ORDER BY. i128 holds every such value exactly.
     Int(i128),
     Text(CompactText),
-    /// v7.37 — byte-orderable key for types PG sorts byte-wise but that
-    /// have no meaningful f64 projection: bytea, uuid, macaddr(8), inet/cidr
-    /// (encoded `[family, addr.., bits]`). Sorts after finite Num / Text in
-    /// the rare heterogeneous case; same-type is the load-bearing path.
-    Bytes(alloc::vec::Vec<u8>),
+    /// bytea, uuid, macaddr, inet, a collation key: ordered as bytes, after
+    /// finite Num / Text in the rare heterogeneous case
+    Bytes(CompactBytes),
     /// v7.38 (read01 P6.24) — jsonb sorted by PG's type-aware total order
     /// (`crate::json::jsonb_compare`), not its text spelling.
     Json(crate::json::JsonValue),
@@ -2551,7 +2551,7 @@ fn build_order_keys_in(
             // carry ICU's own key, a NUL, and the original string, so
             // ties still order deterministically; that is the same
             // tiebreak `Collated::compare` applies.
-            keys.push(OrderKey::Bytes(k));
+            keys.push(OrderKey::Bytes(k.into()));
         } else if let Some(t) = alnum_text {
             keys.push(OrderKey::Text(t));
         } else {

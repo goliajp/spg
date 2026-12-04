@@ -40,7 +40,12 @@ fn nodes(ast: &Q, out: &mut alloc::vec::Vec<OrderKey>, bytes: &mut usize) {
             *bytes += word.len();
             let crc = i128::from(crc32(word.as_bytes()).cast_signed());
             let w = word.as_bytes().to_vec();
-            out.push(Array(alloc::vec![Int(1), Int(crc), int(w.len()), Bytes(w)]));
+            out.push(Array(alloc::vec![
+                Int(1),
+                Int(crc),
+                int(w.len()),
+                Bytes(w.into())
+            ]));
         }
         Q::Not(x) => {
             out.push(op(3, 0));

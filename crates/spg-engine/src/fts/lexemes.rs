@@ -85,7 +85,7 @@ pub(crate) fn tsvector_order_key(v: &[TsLexeme]) -> crate::orderby::OrderKey {
     let mut key = alloc::vec![n(stored_size(v)), n(v.len())];
     for l in v {
         key.push(Int(i128::from(l.positions.is_empty())));
-        key.push(Bytes(l.word.as_bytes().to_vec()));
+        key.push(Bytes(l.word.as_bytes().into()));
         key.push(Int(-i128::from(
             u16::try_from(l.positions.len()).unwrap_or(u16::MAX),
         )));

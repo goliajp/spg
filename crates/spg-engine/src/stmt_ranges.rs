@@ -242,7 +242,8 @@ pub(crate) fn bound_key(
     if let Some(k) = labels::key(s).or_else(|| records::key(s)) {
         return Some(k);
     }
-    with_collation(|c| crate::collate::sort_key(c, s)).map(crate::orderby::OrderKey::Bytes)
+    with_collation(|c| crate::collate::sort_key(c, s))
+        .map(|k| crate::orderby::OrderKey::Bytes(k.into()))
 }
 
 /// `name` kept for the life of the process, once however often it is
