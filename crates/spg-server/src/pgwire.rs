@@ -1242,7 +1242,7 @@ fn run_pg_session(
     // 9.2.0 — this connection's engine handle, for its whole life: its
     // session and transaction live there. Declared first so it is dropped
     // last, after the connection guard has ended the session on it.
-    let _handle = crate::handles::for_this_thread(state);
+    let _handle = crate::handles::for_client_thread(state);
     // v7.38.18 — the peer address, taken BEFORE `sock` is handed on.
     // The hba rules need it and the socket does not survive that far.
     let peer_ip = sock
@@ -1545,7 +1545,7 @@ fn run_pg_session(
     send_parameter_status(stream, "IntervalStyle", "postgres")?;
     send_parameter_status(stream, "integer_datetimes", "on")?;
     send_parameter_status(stream, "standard_conforming_strings", "on")?;
-    send_parameter_status(stream, "in_hot_standby", "off")?;
+    send_parameter_status(stream, "in_hot_standby", crate::handles::standby(state))?;
     send_parameter_status(stream, "default_transaction_read_only", "off")?;
     send_parameter_status(stream, "scram_iterations", "4096")?;
     {

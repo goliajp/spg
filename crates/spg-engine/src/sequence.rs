@@ -686,12 +686,7 @@ impl Engine {
         // The statement-level check cannot see these: they arrive inside a
         // plain SELECT, which writes nothing by itself. `currval` and
         // `lastval` only read the session's last value and are allowed.
-        if matches!(op, "nextval" | "setval")
-            && self.sess().current_tx_read_only
-            && self
-                .current_tx
-                .is_some_and(|id| self.tx_catalogs.contains_key(&id))
-        {
+        if matches!(op, "nextval" | "setval") && self.transaction_read_only() {
             return Err(EngineError::Unsupported(alloc::format!(
                 "cannot execute {op}() in a read-only transaction"
             )));

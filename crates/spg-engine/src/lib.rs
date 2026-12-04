@@ -337,6 +337,7 @@ mod spg_admin;
 mod sqljson;
 pub mod sqlstate;
 pub mod stack_depth;
+mod standby;
 mod statement_calls;
 mod statement_triggers;
 pub mod statistics;
@@ -1637,6 +1638,8 @@ pub struct Engine {
     /// them via [`Engine::take_redo`] to write the WAL in place of the SQL text. Off (default) =
     /// zero capture overhead.
     redo_capture: bool,
+    /// A follower's client session, read-only; see `standby.rs`.
+    in_recovery: bool,
     /// 9.2.0 (S1) — what the last COMMIT of a row-redo transaction
     /// committed, for the host to log (`take_committed_row_changes`).
     committed_row_changes: Option<alloc::vec::Vec<spg_storage::keyed_redo::TableChanges>>,
@@ -1874,6 +1877,7 @@ impl Engine {
                 crate::testkit::injection::InjectionStore::default(),
             ),
             redo_capture: false,
+            in_recovery: false,
             committed_row_changes: None,
             row_redo_handover: None,
             implicit_commit: None,
@@ -2346,6 +2350,7 @@ impl Engine {
                 crate::testkit::injection::InjectionStore::default(),
             ),
             redo_capture: false,
+            in_recovery: false,
             committed_row_changes: None,
             row_redo_handover: None,
             implicit_commit: None,
@@ -2538,6 +2543,7 @@ impl Engine {
                         crate::testkit::injection::InjectionStore::default(),
                     ),
                     redo_capture: false,
+                    in_recovery: false,
                     committed_row_changes: None,
                     row_redo_handover: None,
                     implicit_commit: None,
@@ -3030,13 +3036,11 @@ impl Engine {
     /// v7.40.12 — take the microseconds this statement's `pg_sleep`
     /// calls asked for, and clear the request.
     ///
-    /// The HOST does the sleeping, after it has dropped the engine
-    /// guard. Sleeping inside the engine would hold the shared lock for
-    /// the whole duration and stall every writer; PG's `pg_sleep`
-    /// stalls nobody. The result does not depend on the sleep — PG's
-    /// `pg_sleep` returns void whatever happens — so deferring it to
-    /// the host changes only WHEN the client is answered, which is the
-    /// entire observable point of the function.
+    /// The HOST does the sleeping, after it has dropped the engine guard. Sleeping inside the
+    /// engine would hold the shared lock for the whole duration and stall every writer; PG's
+    /// `pg_sleep` stalls nobody. The result does not depend on the sleep — PG's `pg_sleep` returns
+    /// void whatever happens — so deferring it to the host changes only WHEN the client is
+    /// answered, which is the entire observable point of the function.
     pub fn take_pending_sleep_us(&mut self) -> u64 {
         self.take_booked_sleep_us()
     }
@@ -3547,19 +3551,17 @@ impl Engine {
         }
     }
 
-    /// v7.34 (crash-recovery P0 #2) — turn row-level redo capture on/off.
-    /// The embedding layer enables it when persistence is on so each
-    /// mutating `execute` records the physical [`RowChange`]s it applied
-    /// (drained via [`Engine::take_redo`]). Off = zero capture overhead.
+    /// v7.34 (crash-recovery P0 #2) — turn row-level redo capture on/off. The embedding layer
+    /// enables it when persistence is on so each mutating `execute` records the physical
+    /// [`RowChange`]s it applied (drained via [`Engine::take_redo`]). Off = zero capture overhead.
     pub fn set_redo_capture(&mut self, on: bool) {
         self.redo_capture = on;
     }
 
-    /// v7.39 (round 735, S14/B3) — record that `table`'s rows (or shape)
-    /// changed. Cheap (one BTreeMap bump), called from every write entry;
-    /// the materialized-view refresh watermark reads it.
-    /// v7.39 (round 736) — per-view buffered-delta ceiling. Past this,
-    /// the view's next REFRESH is a full one (the buffer is the optimisation, not the truth).
+    /// v7.39 (round 735, S14/B3) — record that `table`'s rows (or shape) changed. Cheap (one
+    /// BTreeMap bump), called from every write entry; the materialized-view refresh watermark reads
+    /// it. v7.39 (round 736) — per-view buffered-delta ceiling. Past this, the view's next REFRESH
+    /// is a full one (the buffer is the optimisation, not the truth).
     pub(crate) const MATVIEW_DELTA_CEILING: usize = 65_536;
 
     /// v7.39 (round 736) — fan the drained redo out to every
@@ -3627,12 +3629,10 @@ impl Engine {
         }
     }
 
-    /// v7.39 — whether a transaction that does not say defaults to
-    /// read-only. Measured on PG 18.6: `SET default_transaction_read_only
-    /// = on` makes the next plain `BEGIN` refuse writes, exactly as
-    /// `BEGIN READ ONLY` does. SPG had the GUC in its inventory and no
-    /// enforcement anywhere, so a session could set it, read it back, and
-    /// be told it held a guarantee nothing was keeping.
+    /// v7.39 — whether a transaction that does not say defaults to read-only. Measured on PG 18.6:
+    /// `SET default_transaction_read_only = on` makes the next plain `BEGIN` refuse writes, exactly
+    /// as `BEGIN READ ONLY` does. SPG had the GUC in its inventory and no enforcement anywhere, so
+    /// a session could set it, read it back, and be told it held a guarantee nothing was keeping.
     #[must_use]
     pub fn default_read_only(&self) -> bool {
         self.sess()
@@ -3688,7 +3688,7 @@ impl Engine {
         {
             self.sess().current_tx_read_only
         } else {
-            self.default_read_only()
+            self.tx_default_read_only()
         }
     }
 

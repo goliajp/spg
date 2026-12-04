@@ -38,6 +38,8 @@ const SENTENCES: &[(&str, u16, &str)] = &[
         "HY000",
     ),
     ("Referencing column '", 3780, "HY000"),
+    // a follower's write, worded as MySQL 9.7.4 with super_read_only words it
+    ("The MySQL server is running with the ", 1290, "HY000"),
     ("Check constraint '", 3818, "HY000"),
     ("Column '", 3108, "HY000"),
     ("Expression of generated column '", 3763, "HY000"),

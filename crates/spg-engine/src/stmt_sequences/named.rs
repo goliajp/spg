@@ -149,7 +149,7 @@ impl crate::Engine {
                 .and_then(|at| self.world.catalog.sequence(&at))
                 .or_else(|| self.active_catalog().sequence(&key))
                 .cloned();
-            let read_only = matches!(op, Op::Next | Op::Set) && self.sess().current_tx_read_only;
+            let read_only = matches!(op, Op::Next | Op::Set) && self.transaction_read_only();
             let call = match op {
                 Op::Next => "nextval",
                 Op::Set => "setval",

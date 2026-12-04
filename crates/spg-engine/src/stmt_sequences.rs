@@ -318,12 +318,7 @@ impl crate::Engine {
             Op::Set => ("setval", pb::UPDATE),
             _ => ("currval", pb::USAGE | pb::SELECT),
         };
-        if matches!(op, Op::Next | Op::Set)
-            && self.sess().current_tx_read_only
-            && self
-                .current_tx
-                .is_some_and(|id| self.tx_catalogs.contains_key(&id))
-        {
+        if matches!(op, Op::Next | Op::Set) && self.transaction_read_only() {
             return Err(crate::EngineError::Unsupported(alloc::format!(
                 "cannot execute {verb}() in a read-only transaction"
             )));

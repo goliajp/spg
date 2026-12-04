@@ -4490,11 +4490,10 @@ fn apply_builtin_arms(
             }
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                // v7.39 (round 521) — the padding does NOT count. This read
-                // the stored bpchar form, so `bit_length('ab'::char(5))` was
-                // 40 where PG gives 16. Measured: `length` and `bit_length`
-                // both ignore a bpchar's trailing blanks and `octet_length`
-                // does not, which is why only this arm changed.
+                // v7.39 (round 521) — the padding does NOT count. This read the stored bpchar form,
+                // so `bit_length('ab'::char(5))` was 40 where PG gives 16. Measured: `length` and
+                // `bit_length` both ignore a bpchar's trailing blanks and `octet_length` does not,
+                // which is why only this arm changed.
                 Value::BpChar(s) => {
                     let bytes = s.trim_end_matches(' ').len();
                     let bits = bytes.saturating_mul(8);
@@ -13674,13 +13673,15 @@ fn apply_builtin_arms(
                     e.current_isolation_level().as_pg_str(),
                 )));
             }
-            // v7.39 — its sibling, live for the same reason.
-            if lname == "transaction_read_only"
-                && let Some(e) = ctx.engine
+            // v7.39 — its sibling, live for the same reason; and a follower's in_hot_standby
+            if let Some(e) = ctx.engine
+                && let Some(on) = match lname.as_str() {
+                    "transaction_read_only" => Some(e.transaction_read_only()),
+                    "in_hot_standby" => Some(e.in_recovery()),
+                    _ => None,
+                }
             {
-                return Ok(Value::text(alloc::string::String::from(
-                    if e.transaction_read_only() { "on" } else { "off" },
-                )));
+                return Ok(Value::text(alloc::string::String::from(if on { "on" } else { "off" })));
             }
             let val = match lname.as_str() {
                 "server_version" => crate::PG_SERVER_VERSION,
@@ -15706,10 +15707,9 @@ fn apply_builtin_arms(
         }
         // pg_client_encoding — SPG always speaks UTF8.
         ids::pg_client_encoding => Ok(Value::text::<String>("UTF8".into())),
-        // pg_is_in_recovery / pg_is_wal_replay_paused — replication /
-        // recovery status probes. SPG is primary-only in the drop-in
-        // model.
-        ids::pg_is_in_recovery | ids::pg_is_wal_replay_paused => Ok(Value::Bool(false)),
+        // true on a follower's sessions, as on a PG hot standby; replay is never paused
+        ids::pg_is_in_recovery => Ok(Value::Bool(ctx.engine.is_some_and(crate::Engine::in_recovery))),
+        ids::pg_is_wal_replay_paused => Ok(Value::Bool(false)),
         // v7.37.17 (17.6 siblings) — PG 13+ normalize(text [, form])
         // + is_normalized(text [, form]). Real Unicode normalization
         // via the unicode-normalization crate. Forms: NFC (default),

@@ -197,6 +197,31 @@ pub(crate) fn for_this_thread(state: &ServerState) -> ThreadHandle {
     ThreadHandle(())
 }
 
+/// [`for_this_thread`] for a client connection, whose session is read-only
+/// on a follower: only the primary's log may write there.
+pub(crate) fn for_client_thread(state: &ServerState) -> ThreadHandle {
+    let mut engine = temporary(state);
+    engine.set_in_recovery(is_follower(state));
+    install(engine);
+    ThreadHandle(())
+}
+
+/// Whether this server follows a primary: `SPG_FOLLOW_OF` with both files,
+/// the condition the follower thread starts on.
+pub(crate) fn is_follower(state: &ServerState) -> bool {
+    static FOLLOWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOLLOWER.get_or_init(|| {
+        std::env::var("SPG_FOLLOW_OF").is_ok_and(|v| !v.is_empty())
+            && state.db_path.is_some()
+            && state.wal_path.is_some()
+    })
+}
+
+/// The `in_hot_standby` a PostgreSQL client is told at startup.
+pub(crate) fn standby(state: &ServerState) -> &'static str {
+    if is_follower(state) { "on" } else { "off" }
+}
+
 /// [`for_this_thread`], the handle taking over the root's sessions and open
 /// transactions: a follower's replay goes on from where recovery stopped.
 pub(crate) fn inheriting_root_for_this_thread(state: &ServerState) -> ThreadHandle {

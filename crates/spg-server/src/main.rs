@@ -3327,7 +3327,7 @@ fn handle(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Result<()
     // 9.2.0 — this connection's engine handle, for its whole life: its
     // session and transaction live there. Declared first so it is dropped
     // last, after the connection guard has ended the session on it.
-    let _handle = crate::handles::for_this_thread(state);
+    let _handle = crate::handles::for_client_thread(state);
     let _ = stream.set_nodelay(true);
     // v4.5 idle timeout: when set, OS-level read timeout closes the
     // connection automatically. read() will return WouldBlock /

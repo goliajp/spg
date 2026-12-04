@@ -669,16 +669,14 @@ impl Engine {
         self.execute_prepared_with_cancel(stmt, params, CancelToken::none())
     }
 
-    /// 9.1.0 — open the wall-clock window `spg_stat_query` and the
-    /// slow-query log are recorded from. `None` when there is no text
-    /// to record under, or no clock to read.
+    /// 9.1.0 — open the wall-clock window `spg_stat_query` and the slow-query log are recorded
+    /// from. `None` when there is no text to record under, or no clock to read.
     fn stat_window(&self, sql: Option<&str>) -> Option<i64> {
         sql.and(self.clock).map(|f| f())
     }
 
-    /// 9.1.0 — close it. One place, so the three statement entry paths
-    /// record the same way: the simple-query one, the extended
-    /// protocol's, and the read-only prepared-SELECT fast paths.
+    /// 9.1.0 — close it. One place, so the three statement entry paths record the same way: the
+    /// simple-query one, the extended protocol's, and the read-only prepared-SELECT fast paths.
     fn stat_record(&mut self, sql: Option<&str>, t0: Option<i64>, row_count: u64) {
         let (Some(text), Some(t0)) = (sql, t0) else {
             return;
@@ -835,6 +833,7 @@ impl Engine {
                 ));
             }
         }
+        self.refuse_read_write_in_recovery(modes.read_only)?;
         if let Some(isolation) = modes.isolation {
             self.sess_mut().current_isolation_level = isolation;
         }
@@ -1001,6 +1000,7 @@ impl Engine {
                     "off"
                 })
             }
+            "in_hot_standby" => (if self.in_recovery { "on" } else { "off" }).into(),
             // v7.40.12 — the DEFERRABLE sibling of the two above, and wrong for the same reason:
             // the clause was parsed and dropped. Measured on PG 18.6: `off` by default, `on` inside
             // `BEGIN DEFERRABLE`, `off` again after it ends.
@@ -1407,9 +1407,8 @@ impl Engine {
         self.execute_top_level(stmt, cancel)
     }
 
-    /// 9.2.0 (S1/S2) — a statement a host asked the engine to run, as
-    /// opposed to one a trigger, a function or a cursor runs inside it:
-    /// what it leaves for the host's log is set here, once.
+    /// 9.2.0 (S1/S2) — a statement a host asked the engine to run, as opposed to one a trigger, a
+    /// function or a cursor runs inside it: what it leaves for the host's log is set here, once.
     fn execute_top_level(
         &mut self,
         mut stmt: Statement,
@@ -1718,9 +1717,8 @@ impl Engine {
                     | Statement::Savepoint(_)
                     | Statement::ReleaseSavepoint(_)
                     | Statement::RollbackToSavepoint(_)
-                    // 9.2.0 — a setting is session state, never the
-                    // catalog; the clone was 1.9% of a transaction that
-                    // opens with `SET synchronous_commit = off`.
+                    // 9.2.0 — a setting is session state, never the catalog; the clone was 1.9% of
+                    // a transaction that opens with `SET synchronous_commit = off`.
                     | Statement::SetParameter { .. }
                     | Statement::SetParameterList(_)
                     | Statement::ResetParameter(_)
@@ -1789,11 +1787,10 @@ impl Engine {
             // Rolling back to a savepoint recovers the transaction.
             self.set_current_tx_aborted(false);
         } else if matches!(result, Err(EngineError::LockWouldBlock)) {
-            // not a failure: the server drops the engine lock and retries;
-            // marking the block aborted would make the retry hit the abort
-            // firewall, and the waiter lose a deadlock it should win. What it
-            // wrote before it found whom to wait for (a parent's delete, then
-            // a child another transaction holds) goes: it runs again whole
+            // not a failure: the server drops the engine lock and retries; marking the block
+            // aborted would make the retry hit the abort firewall, and the waiter lose a deadlock
+            // it should win. What it wrote before it found whom to wait for (a parent's delete,
+            // then a child another transaction holds) goes: it runs again whole
             if let Some(image) = statement_image {
                 self.restore_statement_image(image);
             }
@@ -1883,7 +1880,8 @@ impl Engine {
         // reason). `EXECUTE` and `DO` reach it again for their inner statement, which is how PG
         // gets `DO $$ … INSERT … $$` to fail with `cannot execute INSERT` rather than something
         // about DO. outside a block, a statement is its own transaction of the session's default
-        // mode (`default_transaction_read_only`)
+        // mode (`default_transaction_read_only`); a follower refuses first, in its own words
+        self.recovery_refusal(&stmt)?;
         if let Some(tag) = stmt.read_only_violation_tag()
             && if self
                 .current_tx
@@ -1891,7 +1889,7 @@ impl Engine {
             {
                 self.sess().current_tx_read_only
             } else {
-                self.default_read_only()
+                self.tx_default_read_only()
             }
         {
             return Err(EngineError::Unsupported(alloc::format!(
@@ -2512,10 +2510,9 @@ impl Engine {
             // SUCCEEDS. Measured on both oracles: PG18 answers `WARNING: there is no transaction in
             // progress` and still reports COMMIT / ROLLBACK; MariaDB 11 succeeds silently. SPG
             // answered "no active transaction" as an ERROR to both dialects — a divergence from
-            // each of them.
-            // 9.2.0 — THIS connection's transaction: asked of any, another
-            // connection's open transaction turned a trailing COMMIT into
-            // an error ("no active transaction").
+            // each of them. 9.2.0 — THIS connection's transaction: asked of any, another
+            // connection's open transaction turned a trailing COMMIT into an error ("no active
+            // transaction").
             Statement::CommitAndChain => self.end_and_chain(true, cancel),
             Statement::RollbackAndChain => self.end_and_chain(false, cancel),
             Statement::Commit | Statement::Rollback if self.own_open_tx().is_none() => {
@@ -3023,6 +3020,7 @@ impl Engine {
         qualified: bool,
         columns: Option<&[alloc::string::String]>,
     ) -> Result<crate::copy_from::CopyTarget, EngineError> {
+        self.refuse_copy_from_in_recovery()?;
         let shown = spg_sql::namespace::display_key(table);
         let table_ref = self
             .catalog_of_tx(tx_id)

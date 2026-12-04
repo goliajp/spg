@@ -167,7 +167,7 @@ pub(crate) fn enumvals(name: &str) -> spg_storage::Value<'static> {
 /// PostgreSQL's boolean spellings: any leading part of `true`, `false`,
 /// `yes` or `no`, two letters at least of `on` or `off`, `1` or `0`, in
 /// any case.
-fn parse_bool(value: &str) -> Option<bool> {
+pub(crate) fn parse_bool(value: &str) -> Option<bool> {
     let v = value.to_ascii_lowercase();
     let starts = |word: &str, min: usize| v.len() >= min && word.starts_with(v.as_str());
     if starts("true", 1) || starts("yes", 1) || starts("on", 2) || v == "1" {

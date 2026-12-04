@@ -641,7 +641,7 @@ fn command_loop(
     // 9.2.0 — this connection's engine handle, for its whole life: its
     // session and transaction live there. Declared first so it is dropped
     // last, after the connection guard has ended the session on it.
-    let _handle = crate::handles::for_this_thread(state);
+    let _handle = crate::handles::for_client_thread(state);
     let session_id = conn_id;
     // Install this connection's session and default it to MySQL string semantics (backslash is an
     // escape). A mysql/mariadb client that never sends `SET sql_mode` must still get MySQL string

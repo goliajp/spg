@@ -126,11 +126,10 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         S::Insert(i) => dml(&i.table, &i.ctes),
         S::Update(u) => dml(&u.table, &u.ctes),
         S::Delete(d) => dml(&d.table, &d.ctes),
-        // 9.2.0 — row DML on its target, now that its DELETE branch
-        // tombstones in place as a DELETE does. As `Other` it held no RowExclusive lock, was left
-        // out of the tables a transaction wrote (so COMMIT checked no deferred constraint and
-        // stamped no SERIALIZABLE conflict for it), and moved an in-place transaction onto a copy,
-        // losing its savepoints.
+        // 9.2.0 — row DML on its target, now that its DELETE branch tombstones in place as a DELETE
+        // does. As `Other` it held no RowExclusive lock, was left out of the tables a transaction
+        // wrote (so COMMIT checked no deferred constraint and stamped no SERIALIZABLE conflict for
+        // it), and moved an in-place transaction onto a copy, losing its savepoints.
         S::Merge(m) => match cte_targets(&m.ctes) {
             Some(mut t) => {
                 t.push(m.target.clone());
@@ -343,11 +342,10 @@ impl Engine {
         let Some(state) = self.tx_catalogs.get(&tx_id) else {
             return Ok(());
         };
-        // 7.38.1 S2.1 — no `stmts_run == 0` early-out: the base can move
-        // between BEGIN and the first statement (a row-lock wait makes that
-        // routine), and the epoch gate below answers that exactly.
-        // 9.2.0 (N4) — an in-place transaction has no copy to rebase: it
-        // reads the committed database itself.
+        // 7.38.1 S2.1 — no `stmts_run == 0` early-out: the base can move between BEGIN and the
+        // first statement (a row-lock wait makes that routine), and the epoch gate below answers
+        // that exactly. 9.2.0 (N4) — an in-place transaction has no copy to rebase: it reads the
+        // committed database itself.
         if state.cached_snapshot.is_some() || state.in_place {
             return Ok(());
         }
@@ -524,12 +522,14 @@ impl Engine {
         // the level this BEGIN names, else the session default; set before the snapshot below is
         // cached (and MySQL's `SET TRANSACTION`, given for this one)
         let next = self.take_next_tx_modes();
+        let read_only = modes.read_only.or(next.read_only);
+        self.refuse_read_write_in_recovery(read_only)?;
         self.sess_mut().current_isolation_level =
             (isolation.or(next.isolation)).unwrap_or_else(|| self.default_isolation_level());
         // v7.39 — same rule for the read/write mode: what the statement
         // named, else the session default.
         self.sess_mut().current_tx_read_only =
-            (modes.read_only.or(next.read_only)).unwrap_or_else(|| self.default_read_only());
+            read_only.unwrap_or_else(|| self.tx_default_read_only());
         // v7.40.12 — and the DEFERRABLE property, which the same clause
         // carries and which was dropped on the floor here.
         self.sess_mut().current_tx_deferrable = modes
@@ -634,7 +634,7 @@ impl Engine {
             self.rollback_tx_gucs(tx_id);
             // v7.39 (read01 round 118, B3) — a failed COMMIT ends the tx too.
             self.sess_mut().current_isolation_level = self.default_isolation_level();
-            self.sess_mut().current_tx_read_only = self.default_read_only();
+            self.sess_mut().current_tx_read_only = self.tx_default_read_only();
             self.sess_mut().current_tx_deferrable = self.default_deferrable();
             // v7.39 (pg_stat knife A) — a failed COMMIT rolls back.
             self.shared
@@ -1140,7 +1140,7 @@ impl Engine {
         // v7.39 (read01 round 118, B3) — a transaction's isolation level is
         // scoped to the block; PG reverts to the default at COMMIT/ROLLBACK.
         self.sess_mut().current_isolation_level = self.default_isolation_level();
-        self.sess_mut().current_tx_read_only = self.default_read_only();
+        self.sess_mut().current_tx_read_only = self.tx_default_read_only();
         self.sess_mut().current_tx_deferrable = self.default_deferrable();
         // stamped again as it ends (first as it passed its check): a
         // SERIALIZABLE tx begun while this one was being logged read
@@ -1237,7 +1237,7 @@ impl Engine {
         // v7.39 (read01 round 118, B3) — isolation reverts to the default at
         // transaction end (see exec_commit).
         self.sess_mut().current_isolation_level = self.default_isolation_level();
-        self.sess_mut().current_tx_read_only = self.default_read_only();
+        self.sess_mut().current_tx_read_only = self.tx_default_read_only();
         self.sess_mut().current_tx_deferrable = self.default_deferrable();
         // v7.39 (pg_stat knife A) — one rolled-back transaction (a
         // COMMIT inside an aborted tx dispatches here too, like PG).
