@@ -758,6 +758,7 @@ mod mysql_database;
 mod mysql_lock_tables;
 mod mysql_show;
 mod mysql_table_options;
+mod mysql_view_prefix;
 mod nested_joins;
 mod not_null;
 mod object_grants;
@@ -3851,28 +3852,9 @@ impl Parser {
                 self.parse_create_view_after_keyword(false, false, false)
             }
             // MySQL's view prefix clauses (`ALGORITHM = …`, `DEFINER = …`,
-            // `SQL SECURITY …`, any order), which every mysqldump view carries:
-            // planner and permission hints SPG's view rewrite does not need
-            Token::Ident(s) | Token::QuotedIdent(s)
-                if s.eq_ignore_ascii_case("algorithm")
-                    || s.eq_ignore_ascii_case("definer")
-                    || s.eq_ignore_ascii_case("sql") =>
-            {
-                self.consume_mysql_view_prefix()?;
-                // After absorbing ALGORITHM / DEFINER / SQL SECURITY (in any order, in any
-                // combination), the next keyword must be VIEW. mysqldump never emits these prefixes
-                // on non-view statements.
-                let next = self.peek().clone();
-                if matches!(&next, Token::Ident(s2) | Token::QuotedIdent(s2)
-                    if s2.eq_ignore_ascii_case("view"))
-                {
-                    self.advance();
-                    self.parse_create_view_after_keyword(false, false, false)
-                } else {
-                    Err(self.err(alloc::format!(
-                        "expected VIEW after MySQL view prefix (ALGORITHM/DEFINER/SQL SECURITY), got {next:?}"
-                    )))
-                }
+            // `SQL SECURITY …`, any order), which every mysqldump view carries
+            Token::Ident(s) | Token::QuotedIdent(s) if Self::starts_mysql_view_prefix(s) => {
+                self.parse_mysql_prefixed_view(false)
             }
             // v7.17.0 Phase 1.4 — CREATE TYPE name AS ENUM (…).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("type") => {
@@ -4065,6 +4047,8 @@ impl Parser {
             // v7.17.0 Phase 1.2 — CREATE OR REPLACE VIEW name AS SELECT …
             self.advance();
             self.parse_create_view_after_keyword(or_replace, false, false)
+        } else if self.mysql_dialect && Self::starts_mysql_view_prefix(s) {
+            self.parse_mysql_prefixed_view(or_replace)
         } else if s.eq_ignore_ascii_case("temporary") || s.eq_ignore_ascii_case("temp") {
             // CREATE OR REPLACE TEMPORARY VIEW … (rare but legal).
             self.advance();
@@ -5151,86 +5135,6 @@ impl Parser {
                 _ => {
                     self.advance();
                 }
-            }
-        }
-    }
-
-    /// v7.17.0 Phase 2.6 — absorb the MySQL view-prefix clauses
-    /// that appear between `CREATE` and `VIEW` in mysqldump output:
-    ///
-    /// * `ALGORITHM = {UNDEFINED|MERGE|TEMPTABLE}`
-    /// * `DEFINER = <user>`  (user may be a quoted string, a bare
-    ///   ident, or `ident @ ident-or-quoted-string` host form)
-    /// * `SQL SECURITY {DEFINER|INVOKER}`
-    ///
-    /// Each clause may appear at most once but in any order. The hints are pure planner /
-    /// permission metadata that SPG's view-rewrite engine handles uniformly; we accept and discard.
-    /// Returns `Ok(())` once a non-clause token is peeked (the caller then checks for the `VIEW`
-    /// keyword).
-    fn consume_mysql_view_prefix(&mut self) -> Result<(), ParseError> {
-        loop {
-            match self.peek().clone() {
-                Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("algorithm") => {
-                    self.advance(); // ALGORITHM
-                    // Optional `=`. MySQL spec requires it but be generous.
-                    if matches!(self.peek(), Token::Eq) {
-                        self.advance();
-                    }
-                    // UNDEFINED / MERGE / TEMPTABLE — accept any
-                    // bare ident; unknown values still parse so future MySQL versions don't break.
-                    if matches!(
-                        self.peek(),
-                        Token::Ident(_) | Token::QuotedIdent(_) | Token::String(_)
-                    ) {
-                        self.advance();
-                    }
-                }
-                Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("definer") => {
-                    self.advance(); // DEFINER
-                    if matches!(self.peek(), Token::Eq) {
-                        self.advance();
-                    }
-                    // User: quoted string, ident, OR ident @ host
-                    // (host may itself be quoted or bare).
-                    match self.peek().clone() {
-                        Token::String(_) | Token::Ident(_) | Token::QuotedIdent(_) => {
-                            self.advance();
-                            // Optional `@host`.
-                            if matches!(self.peek(), Token::At) {
-                                self.advance();
-                                if matches!(
-                                    self.peek(),
-                                    Token::Ident(_) | Token::QuotedIdent(_) | Token::String(_)
-                                ) {
-                                    self.advance();
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("sql") => {
-                    // `SQL SECURITY {DEFINER|INVOKER}`. Only honoured
-                    // when followed by SECURITY — the dispatcher must
-                    // not consume a bare `SQL` token (it's not a legal CREATE prefix on its own).
-                    let save = self.pos;
-                    self.advance(); // SQL
-                    if matches!(self.peek(), Token::Ident(s2) | Token::QuotedIdent(s2)
-                        if s2.eq_ignore_ascii_case("security"))
-                    {
-                        self.advance(); // SECURITY
-                        // DEFINER / INVOKER trailing ident.
-                        if matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_)) {
-                            self.advance();
-                        }
-                    } else {
-                        // Not a SQL SECURITY clause — roll back and
-                        // bail; the caller will error out cleanly.
-                        self.pos = save;
-                        return Ok(());
-                    }
-                }
-                _ => return Ok(()),
             }
         }
     }

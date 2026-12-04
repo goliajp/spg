@@ -13,18 +13,19 @@ impl Parser {
         if !self.mysql_dialect {
             return Ok(None);
         }
-        let prefixed = matches!(self.peek(), Token::Ident(s)
-            if ["algorithm", "definer", "sql"].iter().any(|w| s.eq_ignore_ascii_case(w)));
+        let prefixed = matches!(self.peek(), Token::Ident(s) if Self::starts_mysql_view_prefix(s));
+        let mut security = None;
         if prefixed {
-            self.consume_mysql_view_prefix()?;
+            security = self.consume_mysql_view_prefix()?;
             self.expect_keyword_ident("view")?;
         } else if self.peek_keyword_ident("view") && self.defines_view_next() {
             self.advance();
         } else {
             return Ok(None);
         }
+        let parsed = self.parse_create_view_after_keyword(true, false, false)?;
         let Statement::CreateView(mut view) =
-            self.parse_create_view_after_keyword(true, false, false)?
+            super::mysql_view_prefix::with_security(parsed, security)
         else {
             unreachable!("CREATE VIEW's clauses make a view")
         };

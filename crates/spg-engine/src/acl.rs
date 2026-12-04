@@ -517,7 +517,7 @@ impl Engine {
             | Statement::CreateType(_)
             | Statement::CreateDomain(_)
             | Statement::CreateFunction(_)
-            | Statement::CreateSchema(_) => self.acl_require_create(stmt)?,
+            | Statement::CreateSchema(_) => self.acl_require_create_or_replace(stmt)?,
             _ => self.acl_require_relation_owner(stmt)?,
         }
         for (t, read) in &reads {

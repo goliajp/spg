@@ -96,6 +96,32 @@ impl Engine {
         }
     }
 
+    /// CREATE on the schema a statement makes its object in, then, for
+    /// `CREATE OR REPLACE VIEW` (and MySQL's `ALTER VIEW`) over a relation
+    /// that is there, being its owner: the replaced view keeps its owner and
+    /// reads with the owner's privileges. Nothing there, or a schema that is
+    /// not there, is the statement's own business.
+    pub(super) fn acl_require_create_or_replace(
+        &self,
+        stmt: &Statement,
+    ) -> Result<(), EngineError> {
+        self.acl_require_create(stmt)?;
+        let Statement::CreateView(v) = stmt else {
+            return Ok(());
+        };
+        if !v.or_replace || v.temporary {
+            return Ok(());
+        }
+        let Ok(key) = self.active_catalog().function_create_key(&v.name) else {
+            return Ok(());
+        };
+        self.require_found(
+            self.view_found(&key)
+                .or_else(|| self.matview_found(&key))
+                .or_else(|| self.table_found("table", &key)),
+        )
+    }
+
     /// What hangs off table `name` (a constraint, a trigger) is changed by
     /// its owner; no table there is left to the caller.
     pub(crate) fn require_table_owner_named(&self, name: &str) -> Result<(), EngineError> {

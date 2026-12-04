@@ -1160,6 +1160,7 @@ mod e2e_view_defaults_920;
 mod e2e_view_not_updatable_reasons_920;
 mod e2e_view_reads_as_owner_920;
 mod e2e_view_rename_column_920;
+mod e2e_view_replace_owner_920;
 mod e2e_view_return_rules_920;
 mod e2e_view_routine_binding_920;
 mod e2e_view_star_920;

@@ -85,6 +85,14 @@ impl Engine {
             opts.retain(|(n, _)| n != "check_option");
             s.check_option = Some(ViewCheckOption::Cascaded);
         }
+        // MySQL's ALTER VIEW keeps the SQL SECURITY it does not write; its
+        // CREATE OR REPLACE goes back to DEFINER
+        if s.alter
+            && !opts.iter().any(|(n, _)| n == "security_invoker")
+            && self.view_is_security_invoker(&self.active_catalog().view_key(&s.name))
+        {
+            opts.push(("security_invoker".into(), "true".into()));
+        }
         Ok((checked(&opts, &mut s.check_option)?, bad))
     }
 
