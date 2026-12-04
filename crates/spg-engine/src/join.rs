@@ -16,6 +16,7 @@ use spg_storage::{ColumnSchema, DataType, Row, Table, Value};
 mod lateral_probe;
 mod outer_reads;
 mod outer_stars;
+mod record_keys;
 
 use crate::eval::EvalContext;
 use crate::{
@@ -2121,6 +2122,7 @@ impl Engine {
             ..ctx.clone()
         };
         let mut keybuf: Vec<&Value> = Vec::with_capacity(eq_pairs.len());
+        let (build_types, probe_types) = record_keys::sides(eq_pairs, combined_schema, &peer.cols);
         let mut pred_stack: Vec<Value<'static>> = Vec::new();
         // v7.31 (perf 3e) — scratch key buffer: build inserts allocate
         // only on vacant, probes never allocate.
@@ -2428,9 +2430,8 @@ impl Engine {
                     _ => continue 'build,
                 }
             }
-            // v7.38.14 — the BUILD half of the fold. Its twin is the probe
-            // side below; they must read the same `eq_modes` or the hash stops matching altogether.
-            aggregate::encode_join_key_refs(&keybuf, &mut keystr, eq_modes);
+            // the BUILD half; the probe below must encode its key the same way, `eq_modes` too
+            record_keys::encode(&keybuf, &mut keystr, eq_modes, &build_types, ctx);
             // v7.39 (round 590) — then the computed components, in the order
             // the probe will read them. A NULL never matches under `=`, so a
             // row whose key expression is NULL joins nothing and is left out of the table entirely.
@@ -2566,8 +2567,7 @@ impl Engine {
                     }
                 }
                 if !left_has_null {
-                    // v7.38.14 — the PROBE half; same mask as the build side.
-                    aggregate::encode_join_key_refs(&probebuf, &mut keystr, eq_modes);
+                    record_keys::encode(&probebuf, &mut keystr, eq_modes, &probe_types, ctx);
                     for (lpos, _, _) in eq_exprs {
                         match tuple_value(&pipe.sources, &pipe.offsets, tuple, *lpos) {
                             Some(v) if !matches!(v, Value::Null) => {

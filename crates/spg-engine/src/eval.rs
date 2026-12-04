@@ -91,7 +91,7 @@ mod regproc_text;
 mod regtype_input;
 pub mod relation_name;
 pub(crate) mod relative_dates;
-mod resolve;
+pub(crate) mod resolve;
 mod sequence_fns;
 mod session_calls;
 pub(crate) mod strings;
