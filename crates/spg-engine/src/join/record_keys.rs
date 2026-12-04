@@ -4,7 +4,9 @@
 //! table, a function or a row constructor hands the join a record. Both
 //! halves of the join have to encode the same record the same way, so a
 //! composite key position is read as a record on both sides and encoded
-//! by its field values alone: field names do not take part in `=`.
+//! by its field values alone: field names do not take part in `=`. An
+//! array of a composite type is stored as the text of each record and is
+//! read back as records the same way.
 
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -49,7 +51,11 @@ pub(super) fn encode(
     types: &Types<'_>,
     ctx: &EvalContext<'_>,
 ) {
-    if types.is_none() && !vals.iter().any(|v| matches!(v, Value::Composite(_))) {
+    if types.is_none()
+        && !vals
+            .iter()
+            .any(|v| matches!(v, Value::Composite(_) | Value::RecordArray(_)))
+    {
         aggregate::encode_join_key_refs(vals, out, modes);
         return;
     }
@@ -62,10 +68,26 @@ pub(super) fn encode(
                 crate::eval::resolve::json_to_composite(v, t, ctx)
                     .map_or(Cow::Borrowed(*v), Cow::Owned)
             }
+            (Some(t), Value::TextArray(items)) => {
+                records(items, t, ctx).map_or(Cow::Borrowed(*v), Cow::Owned)
+            }
             _ => Cow::Borrowed(*v),
         };
         match v.as_ref() {
             Value::Composite(fields) => push_record(out, fields, &mut one),
+            Value::RecordArray(items) => {
+                out.push('[');
+                for item in items {
+                    match item {
+                        Value::Composite(fields) => push_record(out, fields, &mut one),
+                        item => {
+                            aggregate::encode_join_key_refs(&[item], &mut one, &[]);
+                            out.push_str(&one);
+                        }
+                    }
+                }
+                out.push(']');
+            }
             v => {
                 let mode = modes.get(i).copied().unwrap_or_default();
                 aggregate::encode_join_key_refs(&[v], &mut one, &[mode]);
@@ -73,6 +95,17 @@ pub(super) fn encode(
             }
         }
     }
+}
+
+/// A stored array of composites, its elements' texts, read as records.
+fn records(
+    items: &[Option<String>],
+    type_name: &str,
+    ctx: &EvalContext<'_>,
+) -> Option<Value<'static>> {
+    let cat = ctx.catalog?;
+    let def = crate::plpgsql::row_types::composite_def(cat, type_name)?;
+    crate::record_array::of_type(items.to_vec(), &def, cat).ok()
 }
 
 fn push_record(out: &mut String, fields: &[(String, Value<'static>)], one: &mut String) {
