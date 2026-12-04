@@ -14,6 +14,7 @@ mod e2e_aggregate_arg_correlated_subquery_920;
 mod e2e_aggregate_over_no_rows_920;
 mod e2e_aggregate_support_functions_920;
 mod e2e_aliased_table_reference_920;
+mod e2e_all_procedures_grant_920;
 mod e2e_alter_function_overloads_920;
 mod e2e_alter_hierarchy_920;
 mod e2e_alter_operator_920;

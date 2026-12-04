@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{AllInSchemaKind, GrantStatement};
 use spg_sql::namespace::schema_of;
-use spg_storage::{AggregateDef, priv_bits};
+use spg_storage::{AggregateDef, FunctionDef, priv_bits};
 
 use super::list::Change;
 use crate::{Engine, EngineError};
@@ -104,17 +104,23 @@ impl Engine {
                     self.acl_apply_sequence(s, &change)?;
                 }
             }
-            // SPG keeps no procedures: every routine here is a function
-            K::Functions | K::Routines => {
+            // FUNCTIONS are the routines that are not procedures, aggregates
+            // among them; PROCEDURES only the procedures; ROUTINES all of them
+            K::Functions | K::Procedures | K::Routines => {
+                let reaches = |f: &FunctionDef| match kind {
+                    K::Functions => !crate::procedure::is_procedure(f),
+                    K::Procedures => crate::procedure::is_procedure(f),
+                    _ => true,
+                };
                 let keys: Vec<String> = cat
                     .functions()
                     .iter()
-                    .filter(|(_, f)| within(&f.name))
+                    .filter(|(_, f)| within(&f.name) && reaches(f))
                     .map(|(k, _)| k.clone())
                     .collect();
                 let aggregates: Vec<String> = cat
                     .aggregates()
-                    .filter(|a| within(&a.name))
+                    .filter(|a| kind != K::Procedures && within(&a.name))
                     .map(AggregateDef::key)
                     .collect();
                 for k in &keys {
@@ -124,7 +130,6 @@ impl Engine {
                     self.acl_apply_aggregate(k, &change)?;
                 }
             }
-            K::Procedures => {}
         }
         Ok(crate::QueryResult::CommandOk {
             affected: 0,
