@@ -294,9 +294,9 @@ pub(crate) struct ReplayState {
     txs: BTreeMap<u32, TxId>,
     /// Sessions recovery has opened.
     sessions: BTreeSet<u32>,
-    /// 9.2.0 (S1) — sessions whose transaction's rows could not be
-    /// applied: recovery rolled the transaction back, and skips what the
-    /// log holds of it until it ends, so no part of it commits.
+    /// 9.2.0 (S1) — sessions whose transaction's rows could not be applied: recovery rolled
+    /// the transaction back, and skips what the log holds of it until it ends, so no part of
+    /// it commits.
     quarantined: BTreeSet<u32>,
     /// The file being replayed and where the replayed bytes start in it.
     pub(crate) origin: quarantine::Origin,
@@ -317,11 +317,10 @@ impl ReplayState {
         }
     }
 
-    /// The state a follower's own recovery replays its copy of the
-    /// primary's log with: the primary's sessions kept apart from the
-    /// follower's clients, as streaming keeps them, and a statement that
-    /// fails quarantined as any recovery does. Streaming then takes it
-    /// over with [`ReplayState::streaming`].
+    /// The state a follower's own recovery replays its copy of the primary's log with: the
+    /// primary's sessions kept apart from the follower's clients, as streaming keeps them, and a
+    /// statement that fails quarantined as any recovery does. Streaming then takes it over with
+    /// [`ReplayState::streaming`].
     pub(crate) fn follower_boot() -> Self {
         Self {
             foreign: true,
@@ -394,6 +393,7 @@ impl ReplayState {
             }
             WAL_V3_TYPE_SUBSCRIPTION_UNIT => {
                 let (name, lsn, unit) = decode_subscription_unit(payload, frame_off)?;
+                let origin = self.origin.nested(frame_off, payload.len() - unit.len());
                 let mode = self.mode;
                 let sub = self
                     .subscriptions
@@ -402,6 +402,7 @@ impl ReplayState {
                         mode,
                         ..ReplayState::follower_boot()
                     });
+                sub.origin = origin;
                 apply_records(unit, engine, sub)?;
                 engine.subscription_advance(name, lsn);
             }
@@ -410,10 +411,9 @@ impl ReplayState {
         Ok(true)
     }
 
-    /// Apply one statement from the log. An engine REJECT is quarantined
-    /// during recovery (loud stderr line, replay continues), as it always
-    /// was (v7.30.1): one statement failing to replay is not a corrupt
-    /// log. A follower refuses instead.
+    /// Apply one statement from the log. An engine REJECT is quarantined during recovery (loud
+    /// stderr line, replay continues), as it always was (v7.30.1): one statement failing to replay
+    /// is not a corrupt log. A follower refuses instead.
     ///
     /// `mysql` — the record says the statement was written in the MySQL
     /// dialect (v7.39.2), which it is parsed in whatever its session says.
@@ -443,10 +443,9 @@ impl ReplayState {
         }
     }
 
-    /// Apply a transaction's rows inside its session's transaction. Rows
-    /// that do not apply mean the log and the data have parted: a follower
-    /// refuses; recovery rolls the whole transaction back and says so,
-    /// rather than committing the part that did.
+    /// Apply a transaction's rows inside its session's transaction. Rows that do not apply mean
+    /// the log and the data have parted: a follower refuses; recovery rolls the whole transaction
+    /// back and says so, rather than committing the part that did.
     fn apply_rows(
         &mut self,
         engine: &mut Engine,

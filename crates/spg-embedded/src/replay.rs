@@ -246,6 +246,7 @@ fn replay_wal_filtered(
                     offset: r.offset,
                     sql: stmt.to_string(),
                     error: format!("{e:?}"),
+                    message: e.to_string(),
                 });
             }
         }

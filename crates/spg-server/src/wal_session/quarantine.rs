@@ -15,6 +15,18 @@ pub(crate) struct Origin {
     pub(crate) base: usize,
 }
 
+impl Origin {
+    /// The origin of records nested in the payload of the v3 frame at
+    /// `frame_off`, starting `at` bytes into that payload (past the frame's
+    /// 9-byte header): their offsets then name their own place in the file.
+    pub(crate) fn nested(&self, frame_off: usize, at: usize) -> Self {
+        Self {
+            file: self.file.clone(),
+            base: self.base + frame_off + 9 + at,
+        }
+    }
+}
+
 impl ReplayState {
     /// Skip one statement the engine refused.
     pub(super) fn quarantine_statement(

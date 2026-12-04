@@ -113,6 +113,14 @@ impl Engine {
         })
     }
 
+    /// Whether the session's current role may read every session's and
+    /// recovery's statement text: a superuser, or a role with the privileges
+    /// of `pg_read_all_stats` (`pg_monitor` is a member of it).
+    pub(crate) fn may_read_all_stats(&self) -> bool {
+        let roles = self.effective_users().effective_roles(self.current_role());
+        self.is_superuser() || holds(&roles, "pg_read_all_stats") || holds(&roles, "pg_monitor")
+    }
+
     /// Whether the session's current role may CHECKPOINT.
     #[must_use]
     pub fn may_checkpoint(&self) -> bool {

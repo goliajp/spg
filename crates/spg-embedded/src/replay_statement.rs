@@ -54,7 +54,10 @@ pub(crate) fn refusal(stmt: &str, offset: usize, e: &EngineError) -> String {
 pub(crate) struct QuarantinedStmt {
     pub(crate) offset: usize,
     pub(crate) sql: String,
+    /// The refusal as the `quarantine-*.log` has always written it (`Debug`).
     pub(crate) error: String,
+    /// The refusal as `spg_wal_quarantine` shows it, the server's wording.
+    pub(crate) message: String,
 }
 
 impl QuarantinedStmt {
@@ -71,7 +74,7 @@ impl QuarantinedStmt {
 pub(crate) fn note(engine: &Engine, chunk: &Path, quarantined: &[QuarantinedStmt]) {
     let file = chunk.display().to_string();
     for q in quarantined {
-        engine.note_quarantined_statement(Some(&file), q.offset as u64, &q.sql, &q.error);
+        engine.note_quarantined_statement(Some(&file), q.offset as u64, &q.sql, &q.message);
     }
 }
 

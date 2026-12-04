@@ -76,7 +76,9 @@ impl Engine {
     }
 
     /// `spg_wal_quarantine`: one row per quarantined record, in the order
-    /// recovery met them.
+    /// recovery met them. A role that may not read all statistics sees the
+    /// rows with `statement` and `error` hidden, as `pg_stat_activity` hides
+    /// another role's query.
     pub(crate) fn exec_spg_wal_quarantine(&self) -> QueryResult {
         let columns = alloc::vec![
             ColumnSchema::new("seq", DataType::BigInt, false),
@@ -87,6 +89,8 @@ impl Engine {
             ColumnSchema::new("error", DataType::Text, false),
         ];
         let held = self.shared.wal_quarantine.lock().clone();
+        let shown = self.may_read_all_stats();
+        let hidden = || Value::text(String::from("<insufficient privilege>"));
         let rows: Vec<Row<'static>> = held
             .into_iter()
             .zip(1i64..)
@@ -96,8 +100,15 @@ impl Engine {
                     q.wal_file.map_or(Value::Null, Value::text),
                     Value::BigInt(i64::try_from(q.wal_offset).unwrap_or(i64::MAX)),
                     Value::text(String::from(q.kind)),
-                    q.statement.map_or(Value::Null, Value::text),
-                    Value::text(q.error),
+                    match q.statement {
+                        Some(_) if !shown => hidden(),
+                        s => s.map_or(Value::Null, Value::text),
+                    },
+                    if shown {
+                        Value::text(q.error)
+                    } else {
+                        hidden()
+                    },
                 ])
             })
             .collect();

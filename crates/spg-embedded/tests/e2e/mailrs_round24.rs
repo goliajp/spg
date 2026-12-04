@@ -234,4 +234,11 @@ fn round24_unappliable_wal_record_quarantines_instead_of_bricking() {
         Value::text("INSERT INTO t (a, b) VALUES ('x', 'y')")
     );
     assert_eq!(seen[0][2], Value::text(last.display().to_string()));
+    // the error in the engine's own words, as a caller is told it
+    let error = db.query("SELECT error FROM spg_wal_quarantine").unwrap();
+    let live = db
+        .query("INSERT INTO t (a, b) VALUES ('x', 'y')")
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error[0][0], Value::text(live));
 }
