@@ -532,10 +532,10 @@ impl Engine {
                     } else {
                         Value::text(alloc::string::String::from(state))
                     },
-                    Value::Null,                // backend_xid
-                    Value::Null,                // backend_xmin
-                    Value::Null,                // query_id
-                    Value::text(r.current_sql), // query
+                    Value::Null,          // backend_xid
+                    Value::Null,          // backend_xmin
+                    Value::Null,          // query_id
+                    Value::text(r.query), // query
                     // v7.39 (round 474) — the row's own backend_type, so a
                     // background worker reports as itself rather than as a
                     // client connection.

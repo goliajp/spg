@@ -737,17 +737,10 @@ pub(crate) fn signal_backend(pid: u32, terminate: bool) -> bool {
 pub(crate) static BACKGROUND_WORKERS: std::sync::OnceLock<Vec<&'static str>> =
     std::sync::OnceLock::new();
 
-/// v7.39 (round 317, V36) — publish what this connection is running,
-/// and stop publishing it when the statement ends.
-///
-/// 9.0.4 — used by BOTH wires. It lived in `mysqlwire` and its doc said
-/// a pgwire connection kept these honest "the way a pgwire connection
-/// does"; the PostgreSQL wire set `current_sql` and never cleared it, so
-/// every live connection read `active` for as long as it stayed open and
-/// no connection could ever be `idle` or `idle in transaction`.
-/// Measured against PostgreSQL 18.6, which reports both.
-///
-/// RAII, so an error return clears the slot too.
+/// Publish what this connection runs, on both wires, and end it when the statement ends, so
+/// another connection can read `idle` / `idle in transaction` as on PostgreSQL 18.6. The text
+/// stays: PG shows an idle connection's last message as its `query`. A statement runs while
+/// `last_query_start_us` is set. RAII, so an error return ends it.
 pub(crate) struct StatementScope<'a> {
     conn: &'a std::sync::Arc<ConnState>,
 }
@@ -763,18 +756,10 @@ impl<'a> StatementScope<'a> {
         Self { conn }
     }
 
-    /// 9.2.0 — the statement is over as far as anyone can observe: called
-    /// before its answer goes to the client. PostgreSQL reports a backend
-    /// idle before it sends ReadyForQuery, so a client that reads the
-    /// answer and then asks `pg_stat_activity` from another connection
-    /// sees `idle` / `idle in transaction`. Ending only when the scope
-    /// dropped — after the write — let that other connection still read
-    /// `active`. Idempotent; the drop does it again for every path that
-    /// returns without answering.
+    /// Called before the answer goes out: PG reports a backend idle before ReadyForQuery, so a
+    /// client that reads the answer and asks from another connection sees it idle. Idempotent;
+    /// the drop does it again for every path that returns without answering.
     pub(crate) fn finish(&self) {
-        if let Ok(mut g) = self.conn.current_sql.write() {
-            g.clear();
-        }
         self.conn.last_query_start_us.store(0, Ordering::Relaxed);
     }
 }
@@ -795,7 +780,9 @@ pub(crate) fn activity_snapshot() -> Vec<spg_engine::ActivityRow> {
     let mut out: Vec<spg_engine::ActivityRow> = conns
         .iter()
         .map(|c| {
-            let current_sql = c.current_sql.read().map(|g| g.clone()).unwrap_or_default();
+            let query = c.current_sql.read().map(|g| g.clone()).unwrap_or_default();
+            let running =
+                (c.last_query_start_us.load(Ordering::Relaxed) != 0).then(|| query.clone());
             let application_name = c
                 .application_name
                 .read()
@@ -813,13 +800,13 @@ pub(crate) fn activity_snapshot() -> Vec<spg_engine::ActivityRow> {
                 client_port: c.client_addr.map_or(-1, |a| i32::from(a.port())),
                 database: c.database.read().map(|g| g.clone()).unwrap_or_default(),
                 started_at_us: c.started_at_us,
-                current_sql,
+                current_sql: running.unwrap_or_default(),
+                query,
                 wait_event_type: c.wait_event_type_str().to_string(),
                 wait_event: c.wait_event_str().to_string(),
                 elapsed_us: c.elapsed_us(),
-                // 9.0.4 — the slot, so the engine can say whether this
-                // connection is in a transaction and when it began. The
-                // flag below is only ever written by the MySQL wire.
+                // the slot, so the engine can say whether this connection is in a transaction and
+                // when it began; the flag below is only ever written by the MySQL wire
                 tx_id: Some(c.tx_id),
                 in_transaction: c.in_transaction.load(Ordering::Relaxed),
                 application_name,
@@ -2158,6 +2145,7 @@ fn run(
     // pg_stat_database.numbackends reads the live connection count
     engine.set_backend_count_fn(live_backend_count);
     engine.set_backend_pid_fn(current_backend_pid);
+    engine.set_client_query_fn(client_query);
     engine.set_backend_signal_fn(signal_backend);
     engine.set_backend_role_fn(backend_role);
     engine.set_cancel_requested_fn(cancel_requested);
@@ -3181,6 +3169,16 @@ fn live_backend_count() -> u32 {
 }
 
 /// The `BackendRoleFn`: the role live connection `pid` logged in as.
+/// What this thread's connection's client sent for what runs now.
+fn client_query() -> String {
+    CONN_STATE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|c| c.current_sql.read().ok().map(|g| g.clone()))
+            .unwrap_or_default()
+    })
+}
+
 fn backend_role(pid: u32) -> Option<String> {
     let conns = ACTIVITY_STATE.get()?.connections.read().ok()?;
     conns.iter().find(|c| c.pid == pid).map(|c| c.user.clone())

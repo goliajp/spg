@@ -1696,34 +1696,26 @@ pub struct ActivityRow {
     /// `pg_stat_activity.datname` and `SHOW PROCESSLIST.db` report that as NULL.
     pub database: String,
     pub started_at_us: i64,
+    /// The statement running; empty when the connection is idle.
     pub current_sql: String,
+    /// The last message the client sent, kept while idle (`pg_stat_activity.query`).
+    pub query: String,
     /// v7.37.14 (B6.3) — PG-style wait-event categorisation ("Lock", "LWLock", "IPC", "IO",
     /// "Timeout", "Client", "BufferPin", "Extension", ""). Empty string means idle. Pair with
     /// `wait_event` to identify "what specifically is the backend waiting on" the same way PG does.
     pub wait_event_type: String,
     pub wait_event: String,
     pub elapsed_us: i64,
-    /// 9.0.4 — the connection's transaction slot, so the engine can
-    /// answer `state` and `xact_start` from the transaction ITSELF.
-    ///
-    /// `in_transaction` below is a flag the host keeps, and on the PostgreSQL wire nothing ever
-    /// wrote it: every connection read `idle` however long it had been sitting in an open
-    /// transaction, and `xact_start` was NULL for all of them. `idle in transaction` is the state
-    /// an operator goes looking for.
-    ///
+    /// 9.0.4 — the connection's transaction slot, so the engine answers `state` and `xact_start`
+    /// from the transaction itself; `in_transaction` below is a flag only the MySQL wire writes.
     /// `None` for a background process, which has no slot.
     pub tx_id: Option<TxId>,
     pub in_transaction: bool,
     /// v7.17 Phase 2.4 — startup-param `application_name` (or the last value the client sent via
     /// `SET application_name = '...'`). Empty when the client never declared one.
     pub application_name: String,
-    /// v7.39 (round 474) — PG's `backend_type`: `client backend` for a
-    /// connection, or the worker's own name for a background process.
-    ///
-    /// pg_stat_activity used to hardcode `client backend`, so SPG's own background workers — the
-    /// ones that hold the engine write lock and are exactly what an operator is looking for when a
-    /// statement stalls — did not appear at all. PG18 lists eight of them beside the single client
-    /// backend on an idle server.
+    /// v7.39 (round 474) — PG's `backend_type`: `client backend` for a connection, or the
+    /// worker's own name for a background process (PG18 lists eight beside an idle client).
     pub backend_type: String,
 }
 
@@ -1740,6 +1732,7 @@ impl ActivityRow {
             database: String::new(),
             started_at_us: 0,
             current_sql: String::new(),
+            query: String::new(),
             wait_event_type: String::new(),
             wait_event: String::new(),
             elapsed_us: 0,
@@ -2164,6 +2157,11 @@ impl Engine {
 
     pub fn set_backend_pid_fn(&mut self, f: BackendPidFn) {
         crate::host::set_backend_pid(f);
+    }
+
+    /// Inject what the calling connection's client sent, for `current_query()`.
+    pub fn set_client_query_fn(&mut self, f: fn() -> String) {
+        crate::host::set_client_query(f);
     }
 
     /// Inject the host's hook that `pg_cancel_backend` / `pg_terminate_backend` / `KILL` act through.

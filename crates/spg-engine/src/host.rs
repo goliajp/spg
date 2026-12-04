@@ -28,6 +28,7 @@ struct Hooks {
     tz_localize: Option<crate::TzLocalizeFn>,
     server_setting: Option<ServerSettingFn>,
     cancel_requested: Option<fn() -> bool>,
+    client_query: Option<fn() -> alloc::string::String>,
 }
 
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
@@ -43,6 +44,7 @@ static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     tz_localize: None,
     server_setting: None,
     cancel_requested: None,
+    client_query: None,
 });
 
 pub(crate) fn set_backend_pid(f: BackendPidFn) {
@@ -87,6 +89,17 @@ pub(crate) fn set_disk_bytes(f: DiskBytesFn) {
 pub(crate) fn disk_bytes() -> Option<u64> {
     let f = HOOKS.lock().disk_bytes;
     f.map(|f| f())
+}
+
+pub(crate) fn set_client_query(f: fn() -> alloc::string::String) {
+    HOOKS.lock().client_query = Some(f);
+}
+
+/// The whole message the calling connection's client sent for what runs
+/// now (`current_query()`); empty with no host.
+pub(crate) fn client_query() -> alloc::string::String {
+    let f = HOOKS.lock().client_query;
+    f.map(|f| f()).unwrap_or_default()
 }
 
 /// The calling connection's id; 1 with no host (one logical connection).

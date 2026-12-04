@@ -14964,13 +14964,9 @@ fn apply_builtin_arms(
             "trust:{}",
             session_user_from_ctx(ctx)
         ))),
-        // current_query() / pg_stat_get_backend_activity — the SQL
-        // string of the currently-executing query. SPG doesn't
-        // expose the executing text back to itself; return empty
-        // text. pg_dump/pg_dumpall probe this for lockcheck info.
-        ids::current_query | ids::pg_current_query => {
-            Ok(Value::text::<String>(String::new()))
-        }
+        // the whole message the client sent, all its statements, as PG 18 answers; also from a
+        // trigger the statement fires
+        ids::current_query | ids::pg_current_query => Ok(Value::text(crate::host::client_query())),
         // pg_column_summary — pg_stats-family helper. Return NULL
         // until real per-column stats land with the statistics epic.
         ids::pg_column_summary => Ok(Value::Null),

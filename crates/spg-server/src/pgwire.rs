@@ -852,11 +852,8 @@ fn handle_pg_simple_query_one_into_wbuf(
     settings: &mut std::collections::HashMap<String, String>,
     wbuf: &mut Vec<u8>,
 ) -> std::io::Result<()> {
-    // Mirror the activity registry update from the single-stmt path
-    // so spg_stat_activity surfaces the current substatement.
+    // the activity slot is the whole message's, published by the caller
     let now_us = wallclock_unix_micros();
-    // the slot empties when the statement ends
-    let _scope = crate::StatementScope::begin(conn_state, &String::from_utf8_lossy(sql_bytes));
     let Ok(sql_str) = std::str::from_utf8(sql_bytes) else {
         send_error(wbuf, "22021", "invalid UTF-8 in query")?;
         return Ok(());
@@ -1022,14 +1019,9 @@ fn handle_pg_simple_query_one_into_wbuf(
     Ok(())
 }
 
-/// v7.37.43-T4 — drive a multi-statement `sqlx::migrate!()` script
-/// through `handle_pg_simple_query_one_into_wbuf` per statement,
-/// then emit exactly one ReadyForQuery + one TCP flush per PG protocol §53.2.2.
-///
-/// PG's behavior on error in a mid-script statement (when the client did NOT wrap the script in
-/// BEGIN…COMMIT itself) is to stop processing further statements and let the client see the error
-/// frame followed by RFQ in error state. We mirror that: if any sub-stmt's wbuf encoding ended in
-/// an Error frame (tx_state went to 'E'), stop dispatching the remainder.
+/// Run a multi-statement message one statement at a time through
+/// `handle_pg_simple_query_one_into_wbuf`, then send one ReadyForQuery and flush once. As on PG,
+/// the first statement that ends in an Error frame stops the rest.
 #[allow(clippy::too_many_arguments)]
 fn dispatch_pg_simple_query_multi(
     stream: &mut dyn ReadWrite,
@@ -1054,6 +1046,8 @@ fn dispatch_pg_simple_query_multi(
     // `gen_random_uuid()` again: measured, `BEGIN; INSERT …; COMMIT;` in one message came back with
     // `now()` half a second later and every random value different.
     let arrived = crate::wall_clock_micros();
+    // what runs is the whole message, as PG reports it, until the answer goes out
+    let scope = crate::StatementScope::begin(conn_state, &String::from_utf8_lossy(sql_bytes));
     for (i, stmt) in stmts.iter().enumerate() {
         if script && !implicit_tx && *tx_state == b'I' {
             let mut discard = Vec::new();
@@ -1145,6 +1139,7 @@ fn dispatch_pg_simple_query_multi(
             &mut discard,
         )?;
     }
+    scope.finish();
     send_ready(wbuf, state, conn_state, tx_state)?;
     stream.write_all(wbuf)?;
     wbuf.clear();
@@ -1927,6 +1922,8 @@ fn run_pg_session(
                 let _stmt_clock = crate::handles::local(state)
                     .ok()
                     .map(|e| e.begin_statement());
+                let text = executed_text(body, &portals, &prepared);
+                let _scope = crate::StatementScope::begin(&conn_state, text);
                 let describe = pending_describe.take();
                 let mark = wbuf.len();
                 let mut described = None;
@@ -3447,33 +3444,20 @@ fn send_canned(stream: &mut dyn Write, c: &CannedResponse) -> std::io::Result<()
 
 #[derive(Debug, Clone)]
 struct PreparedStmt {
-    /// Pre-parsed AST. `Engine::prepare` returns this; we clone it
-    /// per Execute (cheap — `Statement` is mostly small owned
-    /// String / Vec fields).
+    /// Pre-parsed AST, cloned per Execute.
     ast: spg_sql::ast::Statement,
-    /// Number of `$N` placeholders the parsed AST contains. Cached
-    /// here so `Bind` can validate the client's parameter count
-    /// before constructing the portal.
+    /// Number of `$N` placeholders, so `Bind` can check the client's parameter count.
     placeholder_count: u16,
     /// The OID the client declared for each parameter at Parse, else the one inferred: what a
     /// binary-format Bind value is decoded as.
     param_type_oids: Vec<u32>,
     /// What a bound value is substituted as: a string type only when the client declared it.
     bind_oids: Vec<u32>,
-    /// v7.37 (SPGS small-query bar) — the wire-encoded
-    /// `RowDescription` body bytes (NOT including the `b'T'` type
-    /// byte + length prefix). Computed at Parse time from the
-    /// describe-prepared column list and reused verbatim on every
-    /// Execute. Skips per-Execute column reconstruction +
-    /// `pg_type_oid` / `pg_type_len` dispatch + Vec growth.
-    /// `None` when the prepared statement isn't a SELECT (or
-    /// describe_prepared couldn't infer columns).
+    /// The wire-encoded `RowDescription` body (without type byte and length), computed at Parse
+    /// and reused on every Execute; `None` when the statement is not a SELECT or has no columns.
     row_desc_body: Option<Vec<u8>>,
-    /// v7.39 (round 198) — the Parse message's original SQL text.
-    /// For a parameterless statement the bind-final SQL IS this
-    /// text, so the commit-queue route reuses it instead of deep-
-    /// cloning the AST + re-rendering it (~2 ms on a 1000-row
-    /// VALUES batch — the r198 zoom's extended-vs-simple gap).
+    /// The Parse text, trimmed: for a parameterless statement the commit-queue route reuses it
+    /// instead of cloning the AST and rendering it again (~2 ms on a 1000-row VALUES batch).
     sql: String,
     /// 9.2.0 — whether the text calls a state-changing function
     /// (`sql_has_sequence_mutator`): decided once here, not by scanning
@@ -3485,6 +3469,21 @@ struct PreparedStmt {
     /// the streaming SELECT entry, which takes the statement as it is,
     /// cannot read the clock for it.
     reads_clock: bool,
+    /// The SQL as the client sent it, for `current_query()` and `pg_stat_activity.query`.
+    text: String,
+}
+
+/// What the client sent for the statement the Execute in `body` runs.
+fn executed_text<'a>(
+    body: &[u8],
+    portals: &std::collections::HashMap<String, Portal>,
+    prepared: &'a std::collections::HashMap<String, PreparedStmt>,
+) -> &'a str {
+    let mut cur = 0;
+    read_cstring(body, &mut cur)
+        .and_then(|n| portals.get(n))
+        .and_then(|p| prepared.get(&p.stmt_name))
+        .map_or("", |s| s.text.as_str())
 }
 
 #[derive(Debug, Clone)]
@@ -3568,14 +3567,12 @@ fn handle_parse(
             "Parse: name not null-terminated UTF-8".to_string(),
         ))?
         .to_string();
-    let sql = read_cstring(body, &mut cur)
-        .ok_or((
-            std::borrow::Cow::Borrowed("42601"),
-            "Parse: SQL not null-terminated UTF-8".to_string(),
-        ))?
-        .trim_end_matches(';')
-        .trim()
-        .to_string();
+    let text = read_cstring(body, &mut cur).ok_or((
+        std::borrow::Cow::Borrowed("42601"),
+        "Parse: SQL not null-terminated UTF-8".to_string(),
+    ))?;
+    let sql = text.trim_end_matches(';').trim().to_string();
+    let text = text.to_string();
     // Trailing u16 = param-type count, then that many u32 OIDs.
     // v6.3.4 — these are stored on PreparedStmt so binary-format
     // Bind parameters can be decoded by the right type's wire
@@ -3682,6 +3679,7 @@ fn handle_parse(
             mutating_call: sql_has_sequence_mutator(sql.as_bytes()),
             reads_clock,
             sql,
+            text,
         },
     );
     Ok(())
