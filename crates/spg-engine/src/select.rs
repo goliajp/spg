@@ -1545,10 +1545,9 @@ impl Engine {
                         crate::system_catalog::synth_empty_pg_catalog(other).expect("just checked");
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // The views built by their own `exec_*` from live state (`pg_locks`,
-                // `pg_stat_activity`, …). They used to be staged only when they were the whole FROM
-                // clause, so a join — how every lock monitor reads them — answered that the
-                // relation does not exist.
+                // Views built by their own `exec_*` from live state (`pg_locks`, the processlist).
+                // Once staged only as the whole FROM clause, so a join — how every lock monitor
+                // reads them — answered that the relation does not exist.
                 other if meta_view_named(other).is_some() => {
                     let (_, build) = meta_view_named(other).expect("just checked");
                     let QueryResult::Rows { columns, rows } = build(self) else {
@@ -14688,6 +14687,7 @@ static META_VIEWS: &[(&str, MetaViewFn)] = &[
     ("spg_table_ddl", Engine::exec_spg_table_ddl),
     ("spg_role_ddl", Engine::exec_spg_role_ddl),
     ("spg_database_ddl", Engine::exec_spg_database_ddl),
+    ("__spg_info_processlist", Engine::exec_info_processlist),
 ];
 
 /// The entry of [`META_VIEWS`] this relation name reads, in any case.
