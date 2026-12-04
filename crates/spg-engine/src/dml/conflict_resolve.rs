@@ -9,12 +9,26 @@ use spg_storage::{Row, Value};
 use super::{auto_renumber, conflict_update, returning};
 use crate::{Engine, EngineError, lookup_row_position_by_keys};
 
+/// 21000, as PG words it.
+pub(super) const AFFECTED_TWICE: &str = "ON CONFLICT DO UPDATE command cannot affect row a \
+     second time\nHINT:  Ensure that no rows proposed for insertion within the same command \
+     have duplicate constrained values.";
+
+type Resolved = (
+    Vec<Vec<Value<'static>>>,
+    // (target_pos, new_row, old_row) — the pre-update row is the OLD
+    // image for `RETURNING OLD.*` on the DO UPDATE path (v7.39 r129).
+    Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
+    // the rows kept before each of those, by its target_pos
+    BTreeMap<usize, usize>,
+    usize,
+);
+
 impl Engine {
     /// (ON CONFLICT) Resolve a `DO NOTHING` / `DO UPDATE` clause against
     /// the post-parse row set: drop or reroute conflicting rows, queue
     /// updates for the existing rows they collide with, and return the
     /// rows that survive to be inserted plus those queued updates.
-    #[allow(clippy::type_complexity)]
     pub(super) fn resolve_insert_on_conflict(
         &self,
         table_name: &str,
@@ -22,19 +36,21 @@ impl Engine {
         target: &str,
         clause: &spg_sql::ast::OnConflictClause,
         all_values: Vec<Vec<Value<'static>>>,
+        renumber: Option<&mut auto_renumber::AutoRenumber>,
+    ) -> Result<Resolved, EngineError> {
+        let rows = (table_name, target, clause);
+        self.resolve_on_conflict_from(rows, all_values, renumber, usize::MAX)
+    }
+
+    /// As `resolve_insert_on_conflict`, where the rows at or past
+    /// `ours_from` are ones the statement itself wrote.
+    pub(super) fn resolve_on_conflict_from(
+        &self,
+        (table_name, target, clause): (&str, &str, &spg_sql::ast::OnConflictClause),
+        all_values: Vec<Vec<Value<'static>>>,
         mut renumber: Option<&mut auto_renumber::AutoRenumber>,
-    ) -> Result<
-        (
-            Vec<Vec<Value<'static>>>,
-            // (target_pos, new_row, old_row) — the pre-update row is the OLD
-            // image for `RETURNING OLD.*` on the DO UPDATE path (v7.39 r129).
-            Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
-            // the rows kept before each of those, by its target_pos
-            BTreeMap<usize, usize>,
-            usize,
-        ),
-        EngineError,
-    > {
+        ours_from: usize,
+    ) -> Result<Resolved, EngineError> {
         let mut pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)> =
             Vec::new();
         let (mut skipped_count, mut turns) = (0usize, BTreeMap::new());
@@ -248,9 +264,7 @@ impl Engine {
                     // v7.38 (read01 sweep) — PG refuses to touch a row twice in
                     // one command (21000).
                     if collides_with_batch {
-                        return Err(EngineError::Unsupported(
-                            "ON CONFLICT DO UPDATE command cannot affect row a second time".into(),
-                        ));
+                        return Err(EngineError::Unsupported(AFFECTED_TWICE.into()));
                     }
                     let key_tuple_owned = key_of(hit_arbiter, &values)?;
                     let target_pos = match (&arbiters[hit_arbiter].key, hit_row) {
@@ -274,6 +288,11 @@ impl Engine {
                                 .into(),
                         )
                     })?;
+                    // a row the statement wrote is never updated again, and
+                    // PG says so before it weighs the WHERE or the SET
+                    if target_pos >= ours_from {
+                        return Err(EngineError::Unsupported(AFFECTED_TWICE.into()));
+                    }
                     // Claim this key so a later duplicate in the same batch is
                     // caught above, on the arbiter that produced the hit.
                     seen_keys[hit_arbiter].push(key_tuple_owned);

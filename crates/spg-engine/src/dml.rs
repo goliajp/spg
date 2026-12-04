@@ -3798,12 +3798,7 @@ impl Engine {
             });
         }
         if let Some(clause) = &stmt.on_conflict
-            && self.upserts_by_row(
-                &stmt.table,
-                clause,
-                &before_insert_triggers,
-                all_values.len(),
-            )
+            && self.upserts_by_row(&stmt.table, clause, &before_insert_triggers)
         {
             let u = upsert_by_row::Upsert {
                 target: InsertTarget {
@@ -4286,7 +4281,7 @@ impl Engine {
                     let Some(key) = key else { continue };
                     if seen.contains(&key) {
                         return Err(EngineError::Unsupported(alloc::string::String::from(
-                            "ON CONFLICT DO UPDATE command cannot affect row a second time",
+                            conflict_resolve::AFFECTED_TWICE,
                         )));
                     }
                     seen.push(key);

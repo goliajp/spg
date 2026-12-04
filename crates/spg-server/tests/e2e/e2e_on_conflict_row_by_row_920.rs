@@ -213,3 +213,113 @@ fn keys_are_checked_once_every_row_is_written() {
     );
     assert_eq!(rows(s, "select * from d order by k"), "1|2 2|3");
 }
+
+/// PG meets the row the statement wrote before it weighs the update's
+/// WHERE or computes its SET, so neither can turn 21000 into a skip or
+/// into another error.
+#[test]
+fn a_row_the_statement_wrote_is_refused_before_where_and_set() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    let s = &mut s;
+    ok(
+        s,
+        "create function keep() returns trigger language plpgsql as $$ begin return new; end $$",
+    );
+    for t in ["m", "b"] {
+        ok(s, &format!("create table {t} (k int primary key, v int)"));
+    }
+    ok(
+        s,
+        "create trigger m before insert on m for each row execute function keep()",
+    );
+    for t in ["m", "b"] {
+        for set in [
+            "v = excluded.v where false",
+            "v = excluded.v where excluded.v > 5",
+            "v = excluded.v / (excluded.v - 2)",
+        ] {
+            let sql = format!(
+                "insert into {t} values (1, 1), (1, 2) on conflict (k) do update set {set}"
+            );
+            assert_eq!(refused(s, &sql), ("21000".into(), TWICE.into()), "{sql}");
+            assert_eq!(rows(s, &format!("select * from {t}")), "", "{sql}");
+        }
+    }
+    // a row that was there before the statement is still skipped
+    ok(s, "insert into m values (3, 3)");
+    let got = rows(
+        s,
+        "insert into m values (3, 4), (4, 4) on conflict (k) \
+         do update set v = excluded.v where false returning k, v",
+    );
+    assert_eq!(got, "4|4");
+    let (code, _) = refused(
+        s,
+        "insert into m values (3, 2) on conflict (k) do update set v = excluded.v / (excluded.v - 2)",
+    );
+    assert_eq!(code, "22012");
+    assert_eq!(rows(s, "select * from m order by k"), "3|3 4|4");
+}
+
+/// One row goes through the same steps: a BEFORE UPDATE trigger that
+/// changes the row its upsert is about to update fails the statement
+/// (27000) and leaves one version of the row, as on PG.
+#[test]
+fn a_single_row_upsert_refuses_a_trigger_that_moved_its_row() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    let s = &mut s;
+    ok(s, "create table e (k int primary key, v int)");
+    ok(
+        s,
+        "create function eb() returns trigger language plpgsql as $$ begin \
+         update e set v = -1 where k = new.k; return new; end $$",
+    );
+    ok(
+        s,
+        "create trigger eb before update on e for each row when (new.v >= 0) \
+         execute function eb()",
+    );
+    ok(s, "insert into e values (1, 0)");
+    for sql in [
+        "insert into e values (1, 1) on conflict (k) do update set v = excluded.v",
+        "insert into e values (1, 2) on conflict (k) do update set v = excluded.v returning k, v",
+    ] {
+        let (code, msg) = refused(s, sql);
+        assert_eq!(code, "27000", "{sql}");
+        assert!(
+            msg.starts_with("tuple to be updated was already modified"),
+            "{msg}"
+        );
+        assert_eq!(rows(s, "select * from e"), "1|0", "{sql}");
+    }
+    // a single row whose triggers only read the table
+    ok(s, "create table n (k int primary key, v int, c int)");
+    ok(
+        s,
+        "create function nb() returns trigger language plpgsql as $$ begin \
+         new.c := (select count(*) from n); return new; end $$",
+    );
+    ok(
+        s,
+        "create trigger nb before insert or update on n for each row execute function nb()",
+    );
+    let upsert = "on conflict (k) do update set v = excluded.v returning *";
+    assert_eq!(
+        rows(s, &format!("insert into n values (1, 1, null) {upsert}")),
+        "1|1|0"
+    );
+    assert_eq!(
+        rows(s, &format!("insert into n values (1, 2, null) {upsert}")),
+        "1|2|1"
+    );
+    assert_eq!(
+        rows(
+            s,
+            "insert into n values (1, 3, null) on conflict (k) do nothing returning *"
+        ),
+        ""
+    );
+    assert_eq!(rows(s, "select * from n"), "1|2|1");
+}

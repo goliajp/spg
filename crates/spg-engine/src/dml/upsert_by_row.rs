@@ -1,5 +1,5 @@
-//! A multi-row `INSERT … ON CONFLICT` whose target has BEFORE row triggers
-//! decides one row at a time, as PostgreSQL 18.6 does: a row's BEFORE
+//! An `INSERT … ON CONFLICT` whose target has BEFORE row triggers decides
+//! one row at a time, as PostgreSQL 18.6 does: a row's BEFORE
 //! INSERT triggers fire, the statements they ran take effect, the row is
 //! matched against the table as the statement has left it, and it is
 //! inserted, or its BEFORE UPDATE triggers fire and the row it collides
@@ -48,10 +48,6 @@ fn upsert_set(clause: &OnConflictClause) -> Vec<String> {
     }
 }
 
-fn affected_twice() -> EngineError {
-    EngineError::Unsupported("ON CONFLICT DO UPDATE command cannot affect row a second time".into())
-}
-
 fn missing(name: &str) -> EngineError {
     EngineError::Storage(StorageError::TableNotFound { name: name.into() })
 }
@@ -68,18 +64,19 @@ fn append(all: &mut InsertApplied, one: InsertApplied) {
 }
 
 impl Engine {
-    /// Whether `rows` rows of an INSERT with `clause` go in one at a time.
+    /// Whether the rows of an INSERT with `clause` go in one at a time:
+    /// even a single row, whose BEFORE UPDATE trigger may touch the very
+    /// row it is about to update (27000).
     pub(super) fn upserts_by_row(
         &self,
         table: &str,
         clause: &OnConflictClause,
         before: &TriggerDefs,
-        rows: usize,
     ) -> bool {
         let updates = (!matches!(clause.action, OnConflictAction::Nothing))
             .then(|| self.update_triggers(table, "BEFORE", &upsert_set(clause)));
         let fires = !before.is_empty() || updates.is_some_and(|t| !t.is_empty());
-        rows > 1 && fires && self.mvcc_inplace() && !self.sess().speaks_mysql
+        fires && self.mvcc_inplace() && !self.sess().speaks_mysql
     }
 
     pub(super) fn upsert_by_row(
@@ -136,11 +133,8 @@ impl Engine {
                 self.enforce_view_check(check, &one, u.cols, table)?;
             }
             self.wait_for_uncommitted_unique_keys(u.key, &one, None)?;
-            let (kept, pending, ..) =
-                self.resolve_insert_on_conflict(u.key, alias, u.clause, one, None)?;
-            if pending.iter().any(|(pos, ..)| *pos >= start) {
-                return Err(affected_twice());
-            }
+            let rows = (u.key, alias, u.clause);
+            let (kept, pending, ..) = self.resolve_on_conflict_from(rows, one, None, start)?;
             let mut pending =
                 self.before_upsert_updates(table, (u.cols, &set), u.cfg, pending, (false, true))?;
             for (pos, new, _) in &mut pending {
