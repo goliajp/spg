@@ -2252,8 +2252,10 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         // v7.11.12: BIGINT[] dense body — [u16 count][per element:
-        // u8 null + (when non-null) i64 LE].
-        (Value::BigIntArray(items), DataType::BigIntArray) => {
+        // u8 null + (when non-null) i64 LE]. An `oid[]` value is a
+        // BigIntArray (the column type alone names it) and decodes from the
+        // same body, so it must encode here too.
+        (Value::BigIntArray(items), DataType::BigIntArray | DataType::OidArray) => {
             write_elem_count(out, items.len());
             for item in items {
                 match item {
