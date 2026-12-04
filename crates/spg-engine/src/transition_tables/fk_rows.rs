@@ -14,6 +14,17 @@ use crate::dml::fk_row_triggers::event_of;
 use crate::triggers::DeferredEmbeddedStmt;
 use crate::{CancelToken, Engine, EngineError, NoticeSeverity};
 
+/// A child's AFTER row triggers for the rows one action wrote there: each
+/// row's old values and new ones, none for a row it deleted.
+#[derive(Debug)]
+pub(crate) struct FkAfterRows {
+    pub(crate) table: String,
+    pub(crate) columns: Vec<spg_storage::ColumnSchema>,
+    pub(crate) list: crate::dml::fk_row_triggers::TriggerList,
+    pub(crate) event: &'static str,
+    pub(crate) rows: Vec<(spg_storage::Row<'static>, Option<spg_storage::Row<'static>>)>,
+}
+
 /// What one statement's foreign-key actions wrote below it.
 #[derive(Debug, Default)]
 pub(crate) struct FkWritten {
@@ -21,12 +32,11 @@ pub(crate) struct FkWritten {
     pub(crate) children: Vec<(String, &'static str)>,
     /// The children whose BEFORE statement triggers have fired.
     pub(crate) before_fired: Vec<(String, &'static str)>,
-    /// What the children's BEFORE row triggers ran and raised, and their
-    /// AFTER ones.
+    /// What the children's BEFORE row triggers ran and raised.
     pub(crate) row_before: Vec<DeferredEmbeddedStmt>,
-    pub(crate) row_after: Vec<DeferredEmbeddedStmt>,
     pub(crate) notices: Vec<(NoticeSeverity, String)>,
-    pub(crate) after_notices: Vec<(NoticeSeverity, String)>,
+    /// The children's AFTER row triggers, run live once the statement is done.
+    pub(crate) row_after: Vec<FkAfterRows>,
     /// The rows written in children with a trigger reading transition tables.
     frames: Vec<Frame>,
 }

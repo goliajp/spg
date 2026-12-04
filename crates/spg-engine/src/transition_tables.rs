@@ -13,7 +13,7 @@ use crate::{CancelToken, Engine, EngineError, triggers};
 
 mod fk_rows;
 mod held;
-pub(crate) use fk_rows::FkWritten;
+pub(crate) use fk_rows::{FkAfterRows, FkWritten};
 
 fn refused(sqlstate: &'static str, message: &str) -> EngineError {
     EngineError::Raised {

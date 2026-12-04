@@ -201,9 +201,8 @@ impl Engine {
         events.reverse();
         self.finish_transitions(&table, &events, collecting, cancel)?;
         // the children's AFTER row triggers, then their AFTER statement ones
-        self.queue_raised(core::mem::take(&mut written.after_notices));
-        let ran = core::mem::take(&mut written.row_after);
-        self.execute_deferred_trigger_stmts(ran, cancel)?;
+        let after = core::mem::take(&mut written.row_after);
+        self.fire_fk_after_rows(after, cancel)?;
         for (child, event) in &children {
             self.fire_fk_after(child, event, &written, cancel)?;
         }

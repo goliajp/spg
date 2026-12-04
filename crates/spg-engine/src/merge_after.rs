@@ -51,17 +51,14 @@ impl Engine {
                 MergeFired::Delete(old) => (&deleted, "DELETE", None, Some(old)),
                 MergeFired::Insert(new) => (&inserted, "INSERT", Some(Row::new(new.clone())), None),
             };
-            self.fire_row_trigger_list(
-                table,
-                columns,
-                list,
-                op,
-                true,
-                new,
-                old,
+            // once every action is written, live, as an UPDATE's are
+            self.fire_row_trigger_list_in(
+                None,
+                (table, columns, list),
+                (op, crate::row_trigger_list::Timing::AfterLive),
+                (new, old),
                 session_cfg,
-                &mut deferred,
-                &mut notices,
+                (&mut deferred, &mut notices),
             )?;
         }
         self.queue_raised(notices);

@@ -2,7 +2,9 @@
 //! writes take effect as it runs, as in PostgreSQL 18.6: the query after a
 //! write sees it, a later trigger sees an earlier one's, an EXCEPTION block
 //! takes its writes back, and an error takes back the statement and every
-//! trigger's writes. SPG queued a trigger's writes behind it.
+//! trigger's writes. SPG queued a trigger's writes behind it; MERGE's AFTER
+//! row triggers, and those a foreign key's ON DELETE action fires in a child
+//! table, kept doing so after the other statements' ran live.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -55,6 +57,41 @@ select id from kb order by id	7
 select count(*) from ka	0
 drop table ka, kb	
 drop function ka_a	
+drop table if exists ma, mb, ml	
+create table ma (id int primary key, v int)	
+create table mb (n bigint, note text)	
+create table ml (seq serial, what text, n bigint)	
+insert into ma values (1, 1), (2, 2)	
+create function ma_a() returns trigger language plpgsql as $$ declare c bigint; begin insert into mb values (coalesce(new.id, old.id), tg_op); select count(*) into c from mb; insert into ml (what, n) values (tg_op || ' ' || coalesce(new.id, old.id), c); return null; end $$	
+create function ma_b() returns trigger language plpgsql as $$ declare c bigint; begin select count(*) into c from mb; insert into ml (what, n) values ('b sees mb', c); return null; end $$	
+create trigger m1 after insert or update or delete on ma for each row execute function ma_a()	
+create trigger m2 after insert on ma for each row execute function ma_b()	
+merge into ma using (values (1, 10), (3, 3), (2, 0), (4, 4)) s(id, v) on ma.id = s.id when matched and s.v = 0 then delete when matched then update set v = s.v when not matched then insert values (s.id, s.v)	
+select seq, what, n from ml order by seq	1|UPDATE 1|1\n2|INSERT 3|2\n3|b sees mb|2\n4|DELETE 2|3\n5|INSERT 4|4\n6|b sees mb|4
+select n, note from mb order by n, note	1|UPDATE\n2|DELETE\n3|INSERT\n4|INSERT
+select id, v from ma order by id	1|10\n3|3\n4|4
+drop table ma, mb, ml	
+drop function ma_a, ma_b	
+drop table if exists kc, kn, kp, kw, kl	
+create table kp (id int primary key)	
+create table kn (id int primary key, p int references kp(id) on delete set null)	
+create table kc (id int primary key, p int references kp(id) on delete cascade)	
+create table kw (n int)	
+create table kl (seq serial, what text, n bigint)	
+insert into kp values (1), (2)	
+insert into kc values (10, 1), (11, 1), (12, 2)	
+insert into kn values (20, 1)	
+create function kc_a() returns trigger language plpgsql as $$ declare c bigint; begin insert into kw values (old.id); select count(*) into c from kw; insert into kl (what, n) values (tg_table_name || ' ' || tg_op || ' ' || old.id, c); return null; end $$	
+create trigger c1 after delete on kc for each row execute function kc_a()	
+create trigger n1 after update on kn for each row execute function kc_a()	
+delete from kp where id = 1	
+select seq, what, n from kl order by seq	1|kn UPDATE 20|1\n2|kc DELETE 10|2\n3|kc DELETE 11|3
+merge into kp using (values (2)) s(id) on kp.id = s.id when matched then delete	
+select seq, what, n from kl order by seq	1|kn UPDATE 20|1\n2|kc DELETE 10|2\n3|kc DELETE 11|3\n4|kc DELETE 12|4
+select id, p from kn order by id	20|
+select count(*) from kc	0
+drop table kc, kn, kp, kw, kl	
+drop function kc_a	
 "#;
 
 fn answer(e: &mut Engine, sql: &str) -> String {

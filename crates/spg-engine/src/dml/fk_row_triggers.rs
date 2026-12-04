@@ -12,6 +12,7 @@ use spg_storage::{FunctionDef, Row, Value};
 
 use super::child_rows::Moved;
 use crate::constraints::{FkChildAction, FkChildStep, RowImages};
+use crate::transition_tables::FkAfterRows;
 use crate::{Engine, EngineError, StorageError};
 
 /// A table's row triggers for one event and timing, as the firing loop takes them.
@@ -153,26 +154,46 @@ impl Engine {
                 Some(new) => images.push((at, old.values.clone(), new.values.clone())),
             }
         }
-        let (mut after_deferred, mut after_notices) = (Vec::new(), Vec::new());
-        for (_, old, new) in kept.into_iter().filter(|_| !after.is_empty()) {
-            self.fire_row_trigger_list(
-                table,
-                &columns,
-                &after,
-                event,
-                true,
-                new,
-                Some(&old),
-                cfg.as_deref(),
-                &mut after_deferred,
-                &mut after_notices,
-            )?;
-        }
         let w = &mut self.sess_mut().fk_written;
         w.row_before.extend(deferred);
-        w.row_after.extend(after_deferred);
         w.notices.extend(notices);
-        w.after_notices.extend(after_notices);
+        if !after.is_empty() {
+            w.row_after.push(FkAfterRows {
+                table: String::from(table),
+                columns,
+                list: after,
+                event,
+                rows: kept.into_iter().map(|(_, old, new)| (old, new)).collect(),
+            });
+        }
         Ok((removed, images))
+    }
+
+    /// The children's AFTER row triggers once the statement is done, run
+    /// live as the statement's own are: a write in one is seen by the query
+    /// after it, and by the next trigger.
+    pub(crate) fn fire_fk_after_rows(
+        &mut self,
+        fired: Vec<FkAfterRows>,
+        cancel: crate::CancelToken<'_>,
+    ) -> Result<(), EngineError> {
+        let cfg = (self.sess().session_params)
+            .get("default_text_search_config")
+            .cloned();
+        let (mut deferred, mut notices) = (Vec::new(), Vec::new());
+        for f in fired {
+            for (old, new) in f.rows {
+                self.fire_row_trigger_list_in(
+                    None,
+                    (&f.table, &f.columns, &f.list),
+                    (f.event, crate::row_trigger_list::Timing::AfterLive),
+                    (new, Some(&old)),
+                    cfg.as_deref(),
+                    (&mut deferred, &mut notices),
+                )?;
+            }
+        }
+        self.queue_raised(notices);
+        self.execute_deferred_trigger_stmts(deferred, cancel)
     }
 }
