@@ -369,7 +369,8 @@ fn complete_auth_and_command(
         _ => None,
     };
     let ok = verified.is_some();
-    if let Some(why) = crate::login_limits::mysql_refusal(state, &parsed.username).filter(|_| ok) {
+    let refused = crate::login_limits::mysql_refusal(state, parsed, verified == Some(true));
+    if let Some(why) = refused.filter(|_| ok) {
         return write_packet(stream, reply_seqno, &why);
     }
     match auth_outcome {
@@ -831,7 +832,7 @@ fn run_command_loop(
                         engine.use_mysql_database(db_name)
                     });
                     let reply = match used {
-                        Ok(Err(e)) => encode_err_packet(1049, "42000", &e.to_string()),
+                        Ok(Err(e)) => errno::err_packet(&e, db_name),
                         _ => {
                             // SHOW PROCESSLIST's `db`
                             if let Ok(mut g) = conn_state.database.write() {
@@ -1962,8 +1963,7 @@ fn handle_com_stmt_execute(
         }
     };
 
-    // Bind + execute via engine.
-    // 7.38.1 S2.2 — lock wait loop (see handle_com_query).
+    // Bind + execute via engine; 7.38.1 S2.2 — lock wait loop (see handle_com_query).
     let mut wait = lock_wait::LockWait::begin(conn_state);
     // 9.2.0 — read section first; see handle_com_query.
     let in_tx = (!*autocommit && !is_tx_control(&entry.sql))

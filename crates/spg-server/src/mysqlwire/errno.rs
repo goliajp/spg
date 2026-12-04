@@ -27,6 +27,8 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Can't drop database '", 1008, "HY000"),
     ("Database '", 3503, "42Y07"),
     ("No database selected", 1046, "3D000"),
+    // USE of a database the account holds no privilege in
+    ("Access denied for user '", 1044, "42000"),
     ("Invalid use of NULL value", 1138, "22004"),
     ("All parts of a PRIMARY KEY must be NOT NULL", 1171, "42000"),
     ("The value specified for generated column '", 3105, "HY000"),
@@ -112,6 +114,13 @@ pub(super) fn of_sentence(msg: &str) -> Option<(u16, &'static str)> {
         .iter()
         .find(|(lead, ..)| msg.starts_with(lead))
         .map(|&(_, errno, state)| (errno, state))
+}
+
+/// The ERR packet for an engine error outside a statement (COM_INIT_DB of
+/// `arg`), worded and numbered as a statement's would be.
+pub(super) fn err_packet(e: &spg_engine::EngineError, arg: &str) -> Vec<u8> {
+    let (errno, state, msg) = super::mysql_error_parts(e, "", arg);
+    super::encode_err_packet(errno, state, &msg)
 }
 
 /// A statement the parser refuses: a syntax error, but for a character set

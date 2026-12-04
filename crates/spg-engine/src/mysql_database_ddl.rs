@@ -107,6 +107,12 @@ impl Engine {
     pub fn use_mysql_database(&mut self, name: &str) -> Result<(), EngineError> {
         if self.sess().speaks_mysql {
             crate::mysql_names::check(name)?;
+            if !self.mysql_may_use_database(name) {
+                let user = self.session_user();
+                return Err(EngineError::Unsupported(Self::mysql_database_denied(
+                    user, name,
+                )));
+            }
         }
         let cat = self.active_catalog();
         // a datadir that was given no name is `spg`, and any name until it has another

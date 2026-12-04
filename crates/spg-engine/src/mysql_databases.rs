@@ -8,6 +8,8 @@ use alloc::string::String;
 
 use crate::{Engine, EngineError};
 
+mod access;
+
 impl Engine {
     /// Whether `db` is a database here: one CREATE DATABASE made, or the
     /// datadir's own.

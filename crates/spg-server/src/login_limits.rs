@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use crate::mysqlwire::encode_err_packet;
+use spg_engine::Engine;
+
+use crate::mysqlwire::{HandshakeResponse41, encode_err_packet};
 use crate::{ConnState, ServerState};
 
 pub(crate) enum Refusal {
@@ -49,10 +51,20 @@ pub(crate) fn refusal(
 }
 
 /// The error packet for a role that authenticated but may not log in:
-/// NOLOGIN as a locked account, CONNECTION LIMIT as `max_user_connections`.
-pub(crate) fn mysql_refusal(state: &ServerState, user: &str) -> Option<Vec<u8>> {
+/// NOLOGIN as a locked account, CONNECTION LIMIT as `max_user_connections`,
+/// a database it named without a privilege in it (asked of a `verified`
+/// login only) as 1044.
+pub(crate) fn mysql_refusal(
+    state: &ServerState,
+    login: &HandshakeResponse41,
+    verified: bool,
+) -> Option<Vec<u8>> {
+    let (user, db) = (login.username.as_str(), login.database.as_deref());
     // a role on record means a password was asked for
-    Some(match refusal(state, user, None, true)? {
+    let Some(why) = refusal(state, user, None, true) else {
+        return mysql_database_refusal(state, user, db, verified);
+    };
+    Some(match why {
         Refusal::Expired => {
             encode_err_packet(1045, "28000", &format!("Access denied for user '{user}'"))
         }
@@ -69,6 +81,20 @@ pub(crate) fn mysql_refusal(state: &ServerState, user: &str) -> Option<Vec<u8>> 
             ),
         ),
     })
+}
+
+/// A database named at a MySQL login that the account holds no privilege
+/// in: MySQL's 1044. An unverified (open-mode) login is the superuser.
+fn mysql_database_refusal(
+    state: &ServerState,
+    user: &str,
+    db: Option<&str>,
+    verified: bool,
+) -> Option<Vec<u8>> {
+    let db = db.filter(|d| verified && !d.is_empty())?;
+    let engine = crate::handles::read(state).ok()?;
+    let refused = !engine.mysql_database_open_to(user, db);
+    refused.then(|| encode_err_packet(1044, "42000", &Engine::mysql_database_denied(user, db)))
 }
 
 /// The PostgreSQL wire's SQLSTATE and sentence for a refusal.

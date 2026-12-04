@@ -6,14 +6,17 @@
 //! A table it may not use is refused with 1142 whether or not it exists,
 //! so the refusal does not tell it which tables exist; 1146 is for an
 //! account holding the privilege on every table of the database (here a
-//! superuser, or `pg_read_all_data` for SELECT).
+//! superuser, or `pg_read_all_data` for SELECT). `USE db`, COM_INIT_DB and
+//! a database named at login are refused with 1044 to an account holding
+//! no privilege in `db`, whether or not it exists; `information_schema` is
+//! open to all.
 
 use std::collections::BTreeSet;
 use std::net::TcpStream;
 use std::time::Duration;
 
 use crate::e2e_mysqlwire_caching_sha2 as my;
-use crate::e2e_mysqlwire_query::{err_of, exec_ok, query_rows, query_scalar};
+use crate::e2e_mysqlwire_query::{err_of, err_parts, exec_ok, query_rows, query_scalar};
 use crate::e2e_table_locks_920::{connect, ok, unique_dir};
 
 /// A server on both wires with password roles: `a` and `b` plain, `p` in
@@ -196,4 +199,67 @@ fn a_missing_table_is_refused_like_one_the_account_may_not_use() {
         missing("t.nosuch")
     );
     assert_eq!(err_of(&mut su, "SELECT * FROM nodb.x").0, 1049);
+}
+
+fn no_database(user: &str, db: &str) -> (u16, String, String) {
+    (
+        1044,
+        "42000".to_string(),
+        format!("Access denied for user '{user}'@'%' to database '{db}'"),
+    )
+}
+
+/// COM_INIT_DB, what a client's `use` sends.
+fn init_db(s: &mut TcpStream, db: &str) -> Vec<u8> {
+    let mut payload = vec![0x02];
+    payload.extend_from_slice(db.as_bytes());
+    my::write_packet(s, 0, &payload);
+    my::read_packet(s).1
+}
+
+#[test]
+fn a_database_is_refused_to_an_account_without_a_privilege_in_it() {
+    let (_child, addr) = server();
+    let mut su = login(&addr, "su");
+    for sql in [
+        "CREATE DATABASE t",
+        "CREATE TABLE t.t1 (a int)",
+        "CREATE DATABASE u",
+    ] {
+        exec_ok(&mut su, sql);
+    }
+
+    let mut a = login(&addr, "a");
+    for db in ["t", "nodb", "mysql"] {
+        assert_eq!(
+            err_of(&mut a, &format!("USE {db}")),
+            no_database("a", db),
+            "USE {db}"
+        );
+        assert_eq!(err_parts(&init_db(&mut a, db)), no_database("a", db));
+        let (_, reply) = handshake(&addr, "a", db);
+        assert_eq!(err_parts(&reply), no_database("a", db), "login to {db}");
+    }
+    exec_ok(&mut a, "USE information_schema");
+    assert_eq!(query_scalar(&mut a, "SELECT 1"), "1");
+
+    // a privilege on one table of t, or CREATE on u, lets a in
+    exec_ok(&mut su, "GRANT SELECT ON t.t1 TO a");
+    exec_ok(&mut su, "GRANT CREATE ON DATABASE u TO a");
+    exec_ok(&mut a, "USE t");
+    assert_eq!(query_scalar(&mut a, "SELECT DATABASE()"), "t");
+    assert_eq!(init_db(&mut a, "u")[0], 0x00);
+    let (mut a_t, reply) = handshake(&addr, "a", "t");
+    assert_eq!(reply[0], 0x00, "{reply:?}");
+    assert_eq!(query_scalar(&mut a_t, "SELECT DATABASE()"), "t");
+    let mut b = login(&addr, "b");
+    assert_eq!(err_of(&mut b, "USE u"), no_database("b", "u"));
+
+    // a privilege on every table is one in every database; then a missing
+    // database is missing
+    let mut r = login(&addr, "r");
+    exec_ok(&mut r, "USE u");
+    assert_eq!(err_of(&mut r, "USE nodb").0, 1049);
+    assert_eq!(err_of(&mut su, "USE nodb").0, 1049);
+    exec_ok(&mut su, "USE t");
 }
