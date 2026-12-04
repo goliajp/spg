@@ -4229,6 +4229,7 @@ pub(crate) fn synth_pg_attribute(
             let attndims = match (def.field_ndims.get(i).copied().flatten(), fty) {
                 (Some(n), _) => i16::from(n),
                 _ if def.field_user_types.get(i).is_some_and(Option::is_some) => 0,
+                (None, DataType::IntArray2D | DataType::BigIntArray2D | DataType::TextArray2D) => 2,
                 (None, t) => i16::from(crate::conversions::array_element_type(*t).is_some()),
             };
             rows.push(Row::new(alloc::vec![
@@ -7612,6 +7613,10 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         let check_names = pg_check_connames(t, bare, &t.schema().checks);
         for (conname, check_src) in check_names.into_iter().zip(t.schema().checks.iter()) {
             let inh = crate::ddl::inherited_columns::check_inherit_count(cat, t, &conname, None);
+            let (src, cols) = (&check_src.expr, &t.schema().columns);
+            let conbin =
+                crate::catalog_deparse::predicate_text_view(src, cols, None, false, Some(cat));
+            let conbin = conbin.unwrap_or_else(|| check_src.expr.clone());
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(0), // oid, from the register below
                 Value::text(conname),
@@ -7646,20 +7651,10 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Null, /* confdelsetcols */
                 Value::Null, /* conexclop */
                 // the analysed form pg_get_expr prints (SPG keeps no node tree)
-                Value::text(
-                    crate::catalog_deparse::predicate_text_view(
-                        &check_src.expr,
-                        &t.schema().columns,
-                        None,
-                        false,
-                        Some(cat)
-                    )
-                    .unwrap_or_else(|| check_src.expr.clone()),
-                ), /* conbin */
+                Value::text(conbin), /* conbin */
             ]));
         }
-        // v7.39 (round 210, EXCLUDE Phase 1) — exclusion constraints
-        // (contype 'x'): conkey the constrained columns' attnums, the operators in
+        // exclusion constraints (contype 'x'): conkey the constrained columns' attnums, the operators in
         // pg_get_constraintdef; conindid 0 like the uniqueness rows above (no backing index)
         for ex in t.schema().exclusion_constraints.iter() {
             let positions: Vec<usize> = ex.elements.iter().map(|(p, _)| *p).collect();

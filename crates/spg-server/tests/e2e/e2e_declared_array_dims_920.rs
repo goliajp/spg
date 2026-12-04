@@ -64,3 +64,25 @@ fn attndims_counts_the_declared_dimensions() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+// a field a CASCADE drops takes its count and its collation with it, as on PostgreSQL 18.6
+#[test]
+fn a_field_dropped_by_cascade_takes_its_dimensions_and_collation() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TYPE e AS ENUM ('a')",
+        "CREATE TYPE c AS (x e, y int[][], z int, w text COLLATE \"C\", v text)",
+        "CHECKPOINT",
+        "DROP TYPE e CASCADE",
+    ] {
+        ok(&mut s, sql);
+    }
+    let fields = "SELECT string_agg(attname || '=' || attndims || ':' || \
+                  attcollation::regcollation::text, ' ' ORDER BY attnum) FROM pg_attribute \
+                  WHERE attrelid = 'c'::regclass AND attnum > 0 AND NOT attisdropped";
+    let want = "y=2:- z=0:- w=0:\"C\" v=0:\"default\"";
+    let mut child = across_restarts(&dir, child, |s| assert_eq!(one(s, fields), want));
+    let _ = child.kill();
+    let _ = child.wait();
+}

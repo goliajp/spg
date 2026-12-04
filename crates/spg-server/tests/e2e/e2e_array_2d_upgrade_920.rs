@@ -73,3 +73,21 @@ fn a_matrix_column_an_older_release_made_still_serves() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+// a composite field 9.1.0 stored with the two-dimensional type, which recorded no count: 9.1.0's
+// own directory, checkpointed, after `CREATE TYPE c2 AS (f int[][], g text[], b bigint[][],
+// t text[][], n int)`; PostgreSQL 18.6 reads 2, 1, 2, 2, 0
+#[test]
+fn a_matrix_field_an_older_release_made_reads_two_dimensions() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/array-2d/910-composite-checkpoint");
+    let dir = unique_dir();
+    copy_dir(&fixture, &dir);
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    let dims = "SELECT string_agg(attname || '=' || attndims, ' ' ORDER BY attnum) \
+                FROM pg_attribute WHERE attrelid = 'c2'::regclass AND attnum > 0";
+    assert_eq!(one(&mut s, dims), "f=2 g=1 b=2 t=2 n=0");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

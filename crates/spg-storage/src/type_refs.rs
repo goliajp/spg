@@ -173,8 +173,14 @@ impl Catalog {
         if let Some(def) = self.composite_types.make_mut().get_mut(composite)
             && let Some(at) = def.fields.iter().position(|(f, _)| f == field)
         {
+            // the parallel lists an older image left short are padded first
+            let n = def.fields.len();
+            def.field_collations.resize(n, None);
+            def.field_ndims.resize(n, None);
             def.fields.remove(at);
             def.field_user_types.remove(at);
+            def.field_collations.remove(at);
+            def.field_ndims.remove(at);
         }
     }
 }
