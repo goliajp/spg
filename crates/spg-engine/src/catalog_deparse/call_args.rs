@@ -51,8 +51,11 @@ fn arg_type(e: &Expr, cx: &Ctx<'_>) -> Option<Arg> {
         {
             return None;
         }
+        // a user function's call by its declared return type
         _ => Arg::Known(crate::system_catalog::pg_type_oid(
-            crate::describe::describe_expr_type(e, cx.cols)?,
+            crate::describe::describe_expr_type(e, cx.cols).or_else(|| {
+                crate::describe::describe_expr_in(e, cx.cols, cx.cat.or(cx.view)).map(|s| s.ty)
+            })?,
         )),
     })
 }

@@ -79,3 +79,36 @@ fn a_literal_beside_a_user_function_is_typed_as_its_result() {
         ["CHECK ((s.chkfun(t) <> 'x'::text))"]
     );
 }
+
+// beside an overloaded function, the literal takes the type of the overload the call reaches:
+// an integer one coerces it to a number, as PostgreSQL 18.6 prints
+#[test]
+fn a_literal_beside_an_overload_takes_that_overloads_result() {
+    let mut e = Engine::new();
+    ok(
+        &mut e,
+        "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'select $1'",
+    );
+    ok(
+        &mut e,
+        "CREATE FUNCTION f(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'select $1'",
+    );
+    ok(
+        &mut e,
+        "CREATE TABLE ot (s text, n int, CHECK (f('a') <> 'x'), CHECK (f(s) <> 'y'), \
+         CHECK (f(n) <> '3'), CHECK (f(length(s)) <> '4'), CHECK (f(n + 1) <> '5'), \
+         CHECK (f(s::int) <> '6'), CHECK (f(lower(s)) || 'k' <> 'g'))",
+    );
+    let want = [
+        "CHECK ((f('a'::text) <> 'x'::text))",
+        "CHECK ((f(s) <> 'y'::text))",
+        "CHECK ((f(n) <> 3))",
+        "CHECK ((f(length(s)) <> 4))",
+        "CHECK ((f((n + 1)) <> 5))",
+        "CHECK ((f((s)::integer) <> 6))",
+        "CHECK (((f(lower(s)) || 'k'::text) <> 'g'::text))",
+    ];
+    let defs = "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+                WHERE conrelid = 'ot'::regclass ORDER BY oid";
+    assert_eq!(rows(&mut e, defs), want);
+}
