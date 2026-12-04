@@ -117,3 +117,28 @@ fn mysql_regexp_functions_take_position_occurrence_and_match_type() {
         assert_eq!(err_of(&mut s, &format!("select {sql}")), want, "{sql}");
     }
 }
+
+/// Over two binary strings regexp_like still reads its match type.
+#[test]
+fn mysql_binary_regexp_like_keeps_match_type() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for (sql, want) in [
+        ("regexp_like(_binary'a\\nb', _binary'a.b', 'n')", "1"),
+        ("regexp_like(_binary'a\\nb', _binary'a.b')", "0"),
+        ("regexp_like(_binary'a\\nb', _binary'^b$', 'm')", "1"),
+        ("regexp_like(_binary'abc', _binary'B', 'i')", "1"),
+        ("regexp_like(_binary'abc', _binary'B')", "0"),
+    ] {
+        let rows = query_rows(&mut s, &format!("select {sql}"));
+        assert_eq!(rows[0][0].as_deref(), Some(want), "{sql}");
+    }
+    assert_eq!(
+        err_of(&mut s, "select regexp_like(_binary'a', _binary'a', 'q')"),
+        (
+            1210,
+            "HY000".to_string(),
+            "Incorrect arguments to regexp_like".to_string()
+        ),
+    );
+}
