@@ -784,6 +784,7 @@ mod routine;
 mod routine_actions;
 mod routine_body;
 mod row_distinct;
+mod row_overlaps;
 mod row_source;
 mod schema;
 mod script;
@@ -19732,7 +19733,7 @@ impl Parser {
     /// RHS) errors honestly — SPG has no composite runtime value.
     fn parse_row_comparison_tail(&mut self, row: Vec<Expr>) -> Result<Expr, ParseError> {
         let row_eq = |lhs: &[Expr], rhs: &[Expr]| {
-            crate::ast::row_expanded(lhs, BinOp::Eq, rhs).expect("rows of one length")
+            crate::ast::row_compare::row_expanded(lhs, BinOp::Eq, rhs).expect("rows of one length")
         };
         let negated_in = if matches!(self.peek(), Token::Not)
             && matches!(self.tokens.get(self.pos + 1), Some(Token::In))
@@ -19818,47 +19819,8 @@ impl Parser {
             });
             return Ok(maybe_not(combined, negated_in));
         }
-        // `(S1, E1) OVERLAPS (S2, E2)`: true when the two periods share a time point
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("overlaps")) {
-            if row.len() != 2 {
-                return Err(self.err(alloc::format!(
-                    "OVERLAPS needs (start, end) pairs; left side has {} elements",
-                    row.len()
-                )));
-            }
-            self.advance();
-            if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("row"))
-                && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen))
-            {
-                self.advance();
-            }
-            if !matches!(self.peek(), Token::LParen) {
-                return Err(self.err(alloc::format!(
-                    "expected '(' after OVERLAPS, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let r0 = self.parse_expr(0)?;
-            if !matches!(self.peek(), Token::Comma) {
-                return Err(self.err(alloc::format!(
-                    "OVERLAPS needs (start, end) on the right, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let r1 = self.parse_expr(0)?;
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ')' after OVERLAPS pair, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            // the function form, whose evaluation reads an interval end
-            let args = alloc::vec![row[0].clone(), row[1].clone(), r0, r1];
-            let (name, syntax) = (String::from("overlaps"), CallSyntax::Written);
-            return Ok(Expr::FunctionCall { name, args, syntax });
+            return self.parse_row_overlaps(&row);
         }
         // `(a, b, …) IS [NOT] NULL` — the SQL row null predicate. Per
         // PG, `IS NULL` is true only when EVERY field is NULL, and

@@ -12,10 +12,10 @@ use spg_sql::ast::{BinOp, Expr};
 use super::{Ctx, Parent, literal_type, render_at, side, wrap};
 
 pub(super) fn render(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> Option<String> {
-    let (l, op, r) = spg_sql::ast::row_comparison_parts(e)?;
+    let (l, op, r) = spg_sql::ast::row_compare::row_comparison_parts(e)?;
     if op == BinOp::Eq {
         return Some(render_at(
-            &spg_sql::ast::row_expanded(l, op, r)?,
+            &spg_sql::ast::row_compare::row_expanded(l, op, r)?,
             cx,
             parent,
         ));

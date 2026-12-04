@@ -20,7 +20,7 @@ type Rows<'a> = (&'a [Expr], BinOp, &'a [Expr]);
 
 /// The rows and operator of `lhs op rhs` when it is a kept row comparison.
 pub(crate) fn kept<'a>(op: BinOp, lhs: &'a Expr, rhs: &'a Expr) -> Option<Rows<'a>> {
-    spg_sql::ast::row_comparison_sides(lhs, op, rhs)
+    spg_sql::ast::row_compare::row_comparison_sides(lhs, op, rhs)
 }
 
 /// The pairs of a kept row comparison `lhs op rhs`, each to take the casts
@@ -93,9 +93,9 @@ pub(crate) fn expand_statement(cat: &Catalog, stmt: &mut Statement) {
 fn expand(cat: &Catalog, e: &mut Expr) {
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |n| {
-            if let Some((l, _, r)) = spg_sql::ast::row_comparison_parts(n)
+            if let Some((l, _, r)) = spg_sql::ast::row_compare::row_comparison_parts(n)
                 && !l.iter().chain(r).any(|x| read_once(x, Some(cat)))
-                && let Some(each) = spg_sql::ast::row_comparison_expanded(n)
+                && let Some(each) = spg_sql::ast::row_compare::row_comparison_expanded(n)
             {
                 *n = each;
             }
@@ -151,7 +151,7 @@ pub(crate) fn eval(
 ) -> Result<Value<'static>, EvalError> {
     // each entry appears once among the equalities
     if op == BinOp::Eq {
-        let each = spg_sql::ast::row_expanded(l, op, r).expect("rows of one length");
+        let each = spg_sql::ast::row_compare::row_expanded(l, op, r).expect("rows of one length");
         return eval_expr(&each, row, ctx);
     }
     let strict = if matches!(op, BinOp::Lt | BinOp::LtEq) {

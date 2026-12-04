@@ -41,7 +41,7 @@ pub(super) fn comparisons(
             let rhs: Vec<Expr> = (r.values.iter())
                 .map(|v| super::value_to_literal_expr(v.clone()))
                 .collect::<Result<_, _>>()?;
-            Ok(spg_sql::ast::row_expanded(&row, *op, &rhs)
+            Ok(spg_sql::ast::row_compare::row_expanded(&row, *op, &rhs)
                 .expect("a comparison of rows of one length"))
         })
         .collect();
