@@ -61,15 +61,22 @@ pub(crate) fn canonical(target: &CastTarget) -> String {
 }
 
 /// Whether casting `inner` to `ty` changes nothing PostgreSQL would keep:
-/// a column or a call already of exactly that type.
+/// a column or a call already of exactly that type. An enum column is held
+/// as `text`, so its cast to `text` still converts (`(m)::text`).
 fn changes_nothing(inner: &Expr, ty: &str, cx: &Ctx<'_>) -> bool {
     let whole_row = matches!(inner, Expr::Column(c) if c.token.is_whole_row());
     !whole_row
+        && !enum_column(inner, cx)
         && matches!(inner, Expr::Column(_) | Expr::FunctionCall { .. })
         && !ty.contains(['(', '['])
         && crate::eval::cast::interval::typmod(ty).is_none()
         && crate::conversions::type_name_to_data_type(ty)
             .is_some_and(|t| crate::describe::describe_expr_type(inner, cx.cols) == Some(t))
+}
+
+fn enum_column(inner: &Expr, cx: &Ctx<'_>) -> bool {
+    let Expr::Column(c) = inner else { return false };
+    (cx.cols.iter()).any(|k| k.name == c.name && k.user_enum_type.is_some())
 }
 
 /// A string constant cast to `ty`, as PostgreSQL's analysis leaves it: an
