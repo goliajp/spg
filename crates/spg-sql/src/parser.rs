@@ -902,9 +902,10 @@ struct Parser {
     time_precision: Option<u8>,
     /// The fields an `interval` column type keeps, beside `time_precision`.
     interval_fields: Option<crate::interval_typmod::IntervalFields>,
-    /// The element length of the `char(n)[]` / `varchar(n)[]`, and the
-    /// MySQL `BINARY(n)` / `VARBINARY(n)`, it read.
+    /// The element length of the `char(n)[]` / `varchar(n)[]`, and the MySQL `BINARY(n)` /
+    /// `VARBINARY(n)`, it read; the `[]`s it counted, which `pg_attribute.attndims` reports.
     elem_len: Option<u32>,
+    array_ndims: u8,
     mysql_binary: Option<(u32, bool)>,
     mysql_column: MysqlColumn,
     /// The number in the parentheses last skipped after a type.
@@ -1011,6 +1012,7 @@ impl Parser {
             time_precision: None,
             interval_fields: None,
             elem_len: None,
+            array_ndims: 0,
             mysql_binary: None,
             mysql_column: MysqlColumn::default(),
             skipped_size: None,
@@ -4585,10 +4587,8 @@ impl Parser {
             self.advance();
             let mut fields: Vec<(String, ColumnTypeName)> = Vec::new();
             let mut field_user_types: Vec<Option<String>> = Vec::new();
-            let mut field_collations: Vec<Option<String>> = Vec::new();
-            // v7.39 (round 769, F31 tranche 5 #140) — `CREATE TYPE x AS ()`
-            // is legal PG (an attribute-less composite; measured — the old
-            // e2e note claimed PG requires at least one attribute).
+            let (mut field_collations, mut field_ndims) = (Vec::new(), Vec::new());
+            // `CREATE TYPE x AS ()` is legal PG, an attribute-less composite
             if matches!(self.peek(), Token::RParen) {
                 self.advance();
                 return Ok(Statement::CreateType(crate::ast::CreateTypeStatement {
@@ -4597,18 +4597,19 @@ impl Parser {
                         fields,
                         field_user_types,
                         field_collations,
+                        field_ndims,
                     },
                 }));
             }
             loop {
                 let field_name = self.expect_ident_like()?;
-                // v7.39 (round 264) — keep the raw type name when it is not
-                // a builtin: that is how a NESTED composite field records which composite it holds.
+                // a type name that is no builtin's is how a nested composite field names its type
                 let (field_type, _, _, field_user_ref, _, explicit, written, ..) =
                     self.parse_type_with_implied_flags()?;
                 fields.push((field_name, field_type));
                 field_user_types.push(field_user_ref);
                 field_collations.push(written.filter(|_| explicit));
+                field_ndims.push(self.array_ndims);
                 if matches!(self.peek(), Token::Comma) {
                     self.advance();
                     continue;
@@ -4631,6 +4632,7 @@ impl Parser {
                     fields,
                     field_user_types,
                     field_collations,
+                    field_ndims,
                 },
             }));
         }
@@ -9514,16 +9516,12 @@ impl Parser {
                         )));
                     }
                 }
-                // v7.39 (round 713) — the type parser has consumed a
-                // trailing `COLLATE <name>` since Phase 2.5, and
-                // `parse_column_type_name` discarded it: `ALTER COLUMN t
-                // TYPE text COLLATE "C"` parsed clean and changed
-                // nothing. Keep the clause; the engine re-collates.
+                // the type's trailing `COLLATE <name>` is kept: the engine re-collates
                 let (new_type, _, _, user_type, coll, coll_explicit, coll_name, _, _, _, _, _, _, _) =
                     self.parse_type_with_implied_flags()?;
-                let time_precision = self.time_precision.take();
-                let interval_fields = self.interval_fields.take();
-                let elem_len = self.elem_len.take();
+                let (time_precision, interval_fields) =
+                    (self.time_precision.take(), self.interval_fields.take());
+                let (elem_len, array_ndims) = (self.elem_len.take(), self.array_ndims);
                 let collation = if coll_explicit {
                     coll_name.map(|n| (coll, n))
                 } else {
@@ -9546,6 +9544,7 @@ impl Parser {
                     time_precision,
                     interval_fields,
                     elem_len,
+                    array_ndims,
                 }])
             }
             // v7.15.0 — `ALTER TABLE t RENAME [COLUMN] old TO new`.
@@ -14229,7 +14228,7 @@ impl Parser {
         let mut mysql_fsp: Option<u8> = None;
         self.time_precision = None;
         self.interval_fields = None;
-        self.elem_len = None;
+        (self.elem_len, self.array_ndims) = (None, 0);
         self.mysql_binary = None;
         self.mysql_column = MysqlColumn::default();
         self.skipped_size = None;

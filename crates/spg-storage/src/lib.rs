@@ -9,6 +9,7 @@ extern crate std;
 
 mod aggregates;
 mod arg_defaults;
+mod array_dims;
 mod array_types;
 mod attnums;
 pub mod bignum;
@@ -1748,6 +1749,9 @@ pub struct ColumnSchema {
     pub interval_fields: Option<spg_sql::interval_typmod::IntervalFields>,
     /// The element length a `char(n)[]` / `varchar(n)[]` column declares.
     pub elem_len: Option<u32>,
+    /// The `[]`s its type was declared with (`int[][]` 2), which a column made otherwise has none
+    /// of; `None` where an image before FILE_VERSION 153 did not record them.
+    pub array_ndims: Option<u8>,
     /// MySQL's `BINARY(n)` / `VARBINARY(n)`, for a column stored as bytes.
     pub mysql_binary: Option<MysqlBinary>,
     /// v7.39.2 — this column was DECLARED `TIMESTAMP` in a MySQL session. MySQL keeps `timestamp`
@@ -1789,15 +1793,9 @@ pub struct ColumnSchema {
     pub row_name: Option<String>,
 }
 
-/// v7.17.0 Phase 2.5 — column-level text collation. Drives the engine's WHERE / GROUP BY equality
-/// routing for `Value::Text`. Only two variants are modelled in v7.17:
-///   * `Binary`  — byte-wise comparison (the SPG default;
-///                 matches PG `COLLATE "C"` / `pg_catalog.default` and MySQL `*_bin`).
-///   * `CaseInsensitive` — ASCII case-folded comparison (like
-///                 MySQL `*_ci` collations; PG has NO built-in
-///                 collation of this name — round-761 audit: a
-///                 nondeterministic ICU collation must be CREATEd there first). Non-ASCII bytes
-///                 still compare byte-wise; full ICU folding is out of v7.17 scope.
+/// Column-level text collation, which routes the engine's WHERE / GROUP BY equality for
+/// `Value::Text`: `Binary` compares bytes (PG `COLLATE "C"` / `pg_catalog.default`, MySQL
+/// `*_bin`); `CaseInsensitive` folds ASCII case (MySQL `*_ci`), other bytes compare as bytes.
 /// New variants append at the end — older catalogs read missing columns as `Binary`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Collation {
@@ -1872,13 +1870,8 @@ pub fn mysql_ci_fold(s: &str) -> String {
 /// a join all keep them apart. `CHAR(n)` ignores its trailing spaces in
 /// both engines, a property of the type: see [`mysql_compare_fold_char`].
 /// Only spaces pad (a tab is significant), and `LIKE` uses neither fold.
-/// Whether a collation of this NAME orders by bytes.
-///
-/// v7.38.18 (S0) — pure string classification, and it lives here because
-/// storage has to ask it: an index whose column collates by a locale
-/// cannot key on the raw text, and the write path is here. The engine's
-/// `collate::is_byte_wise` delegates to this one, for the reason the SQL
-/// type spellings have one owner.
+/// Whether a collation of this NAME orders by bytes. It lives here because an index whose column
+/// collates by a locale cannot key on the raw text; the engine's `collate::is_byte_wise` delegates.
 ///
 /// `C`, `POSIX`, MySQL's `binary` and every `_bin` family member. The
 /// encoding suffix rides along: PG publishes `C.utf8` beside `C`.
@@ -5815,23 +5808,17 @@ pub struct EnumDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompositeDef {
     pub name: String,
-    /// Ordered `(field_name, field_type)` pairs. PG composite
-    /// literals are positional, so order is part of the type's
-    /// identity.
+    /// Ordered `(field_name, field_type)` pairs: a composite literal is positional.
     pub fields: Vec<(String, DataType)>,
-    /// v7.39 (round 264) — parallel to `fields`: the USER type name of
-    /// each field when it is itself a composite (or another named user
-    /// type). `DataType` has no room for one, so a nested composite
-    /// field resolved to the parser's Text placeholder and the inner
-    /// record stayed TEXT — `(x).inner.street` errored, `pg_typeof`
-    /// said text, and `row_to_json` nested a string instead of an
-    /// object. Same shape as `ColumnSchema.user_composite_type` and
-    /// `DomainDef.base_domain`. Catalog FILE_VERSION 76+; an older
-    /// catalog reads all-None, which is what it meant.
+    /// Parallel to `fields`: the USER type name of each field that is itself a composite (or
+    /// another named user type), which `DataType` has no room for. FILE_VERSION 76+.
     pub field_user_types: Vec<Option<String>>,
     /// Parallel to `fields`: the collation each field declares (FILE_VERSION
     /// 149+; an older catalog declared none).
     pub field_collations: Vec<Option<String>>,
+    /// Parallel to `fields`: the `[]`s each field's type was declared with, as
+    /// `ColumnSchema.array_ndims` (FILE_VERSION 153+).
+    pub field_ndims: Vec<Option<u8>>,
 }
 
 /// v7.17.0 Phase 1.2 — catalogued VIEW. The body is stored as the
@@ -8944,6 +8931,7 @@ impl ColumnSchema {
             time_precision: None,
             interval_fields: None,
             elem_len: None,
+            array_ndims: Some(0),
             mysql_binary: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
@@ -9281,8 +9269,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v148 the user type (an enum) a range type's bounds are of.
 /// v149 the collation each composite field declares.
 /// v150 the prefix of each index key part after the first; v151 the order MySQL lists the keys in;
-/// v152 what MySQL declared of a column and a table beside their types.
-const FILE_VERSION: u8 = 152;
+/// v152 what MySQL declared of a column and a table beside their types; v153 the `[]`s of an
+/// array column's and a composite field's declared type.
+const FILE_VERSION: u8 = 153;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10452,6 +10441,9 @@ impl Catalog {
             if version >= 152 {
                 mysql_decl::write(&t.schema, &mut out);
             }
+            if version >= 153 {
+                array_dims::write(&t.schema.columns, &mut out);
+            }
         }
         // the catalog-wide functions then triggers (FILE_VERSION 22+).
         // Function entry layout:
@@ -10949,6 +10941,9 @@ impl Catalog {
         if version >= 152 {
             self.write_mysql_collations(&mut out);
         }
+        if version >= 153 {
+            self.write_field_ndims(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11328,6 +11323,7 @@ impl Catalog {
                     CompositeDef {
                         name,
                         field_collations: alloc::vec![None; fields.len()],
+                        field_ndims: alloc::vec![None; fields.len()],
                         fields,
                         field_user_types,
                     },
@@ -11649,6 +11645,9 @@ impl Catalog {
         }
         if version >= 152 {
             cat.read_mysql_collations(&mut cur)?;
+        }
+        if version >= 153 {
+            cat.read_field_ndims(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

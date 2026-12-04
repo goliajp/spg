@@ -62,11 +62,9 @@ impl Engine {
                 fields,
                 field_user_types,
                 field_collations,
+                field_ndims,
             } => {
-                // v7.39 (round 769, F31 tranche 5 #140) — an attribute-less
-                // composite is legal PG (`CREATE TYPE x AS ()`, measured); the
-                // old engine-side guard doubled the parser's former refusal.
-                // Reject duplicate field names per PG.
+                // an attribute-less composite is legal PG; duplicate field names are not
                 for i in 0..fields.len() {
                     for j in (i + 1)..fields.len() {
                         if fields[i].0.eq_ignore_ascii_case(&fields[j].0) {
@@ -96,6 +94,7 @@ impl Engine {
                     fields: resolved_fields,
                     field_user_types,
                     field_collations: collations,
+                    field_ndims: field_ndims.into_iter().map(Some).collect(),
                 };
                 self.active_catalog_mut()
                     .create_composite_type(def)

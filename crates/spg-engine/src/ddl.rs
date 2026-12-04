@@ -428,11 +428,12 @@ impl Engine {
                 time_precision: tp,
                 interval_fields: iv,
                 elem_len,
+                array_ndims,
                 ..
             } => self.alter_column_type(
                 tbl,
                 column,
-                (new_type, user_type, (tp, iv), elem_len),
+                (new_type, user_type, (tp, iv), (elem_len, array_ndims)),
                 using,
                 collation,
             ),
@@ -3421,8 +3422,7 @@ impl Engine {
                 }
             }
         };
-        // the name is taken before the bound is looked at, then the bound is
-        // resolved before anything changes
+        // the name is checked, then the bound resolved, before anything changes
         let cat = self.active_catalog();
         if cat.get_by_key(&cat.in_this_database(&stmt.name)).is_some() {
             let name = stmt.name.clone();
@@ -3430,11 +3430,13 @@ impl Engine {
         }
         let role = self.partition_role_for(&spec.parent_name, &stmt.name, spec.bounds)?;
         let mut schema = TableSchema::new(stmt.name.clone(), parent_columns);
-        // v7.39 (read01 round 57) — whoever runs CREATE TABLE owns it.
+        // a partition's columns declare no `[]`s, as on PG; whoever runs CREATE TABLE owns it
+        for c in &mut schema.columns {
+            c.array_ndims = Some(0);
+        }
         schema.owner = Some(alloc::string::String::from(self.current_role()));
         schema.acl = self.initial_acl_for(b'r', &stmt.name);
-        // The parent's PRIMARY KEY / UNIQUE constraints: the child enforces them, as its rows live
-        // there. Names are synthesised (`pt1_pkey`), so two children do not collide on one.
+        // the child enforces the parent's keys over its rows, under names of its own (`pt1_pkey`)
         schema.uniqueness_constraints = parent_uniqueness
             .into_iter()
             .map(|mut uc| {
@@ -3523,6 +3525,8 @@ impl Engine {
             let mut copied: Vec<spg_storage::ColumnSchema> = Vec::new();
             for c in &src_schema.columns {
                 let mut col = c.clone();
+                // a copy's type is named without the `[]`s the source declared, as on PG
+                col.array_ndims = Some(0);
                 if !o.defaults {
                     col.default = None;
                     col.default_text = None;
@@ -3557,11 +3561,8 @@ impl Engine {
             // INCLUDING INDEXES rebuilds each from its definition, as a
             // written CREATE INDEX would be, named after the new table
             if o.indexes {
-                // v7.40.0 — the uniqueness constraints too. Measured on both engines: `CREATE TABLE
-                // b (LIKE a INCLUDING ALL)` on PostgreSQL 18.6 and `CREATE TABLE b LIKE a` on MySQL
-                // 9.7.2 each give the copy the source's PRIMARY KEY. SPG copied the plain indexes
-                // and left the key behind, so the copy of a keyed table had no key — which is the
-                // shape that looks right until a duplicate goes in.
+                // the uniqueness constraints too: both engines give the copy the source's
+                // PRIMARY KEY (PostgreSQL 18.6 `INCLUDING ALL`, MySQL 9.7.2 `CREATE TABLE b LIKE a`)
                 for uc in &src_schema.uniqueness_constraints {
                     let mut copy = uc.clone();
                     if !spec.keep_index_names {
@@ -6154,9 +6155,8 @@ pub(crate) fn column_def_to_schema_in(
             | spg_storage::DataType::Varchar(_)
             | spg_storage::DataType::Char(_)
     );
-    // v7.39 (round 676) — carry the collation NAME as written, which `Collation` below cannot: it
-    // folds C / POSIX / en_US / default into one value. `pg_attribute.attcollation` reads this to
-    // answer 950 for a column declared `COLLATE "C"` instead of the type's default 100.
+    // the collation NAME as written, which `Collation` folds away: `pg_attribute.attcollation`
+    // answers 950 for a column declared `COLLATE "C"`, not the type's default 100
     schema.collation_name = c.collation_name.clone();
     schema.collation = if mysql && is_text_col && !c.collation_explicit {
         spg_storage::Collation::CaseInsensitive
@@ -6171,7 +6171,7 @@ pub(crate) fn column_def_to_schema_in(
     schema.mysql_fsp = c.mysql_fsp;
     schema.time_precision = c.time_precision;
     schema.interval_fields = c.interval_fields;
-    schema.elem_len = c.elem_len;
+    (schema.elem_len, schema.array_ndims) = (c.elem_len, Some(c.array_ndims));
     schema.mysql_binary = c
         .mysql_binary
         .map(|(len, fixed)| spg_storage::MysqlBinary { len, fixed });

@@ -70,6 +70,7 @@ impl Parser {
                     ty,
                     user_type,
                     collation,
+                    ndims: self.array_ndims,
                 }
             }
             "drop" => {
@@ -90,6 +91,7 @@ impl Parser {
                     ty,
                     user_type,
                     collation,
+                    ndims: self.array_ndims,
                 }
             }
             _ => {

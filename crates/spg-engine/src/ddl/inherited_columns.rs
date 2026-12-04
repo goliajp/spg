@@ -169,6 +169,8 @@ impl Engine {
                     not_null_no_inherit: false,
                     stattarget: None,
                     record_fields: None,
+                    // a child's column declares no `[]`s, as on PG
+                    array_ndims: Some(0),
                     ..col
                 });
             }

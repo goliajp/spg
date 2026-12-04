@@ -34,8 +34,9 @@ impl Parser {
         }))
     }
 
-    /// `[]` or `[n]` after an array's element type: the size is ignored.
+    /// `[]` or `[n]` after an array's element type: the size is ignored, the dimension counted.
     pub(super) fn array_bound(&mut self) -> Result<(), ParseError> {
+        self.array_ndims = self.array_ndims.saturating_add(1);
         self.advance();
         if matches!(self.peek(), Token::Integer(_)) {
             self.advance();

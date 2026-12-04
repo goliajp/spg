@@ -4073,22 +4073,21 @@ pub(crate) fn synth_pg_attribute(
             // for it.
             let atttypid = attr_type_oid(cat, col);
             let (typlen, byval, attalign, attstorage) = layout_of_oid(cat, atttypid);
-            // attndims — number of array dimensions. Most array types are 1-D in SPG; jagged / 2-D
-            // arrays report 2. v7.39.11 — `smallint`, which is what PostgreSQL declares it.
-            // Reported by sentori against 7.39.10, where it was `integer`: a client that binds the
-            // column by its declared width reads two bytes and gets the wrong number. A column of a
-            // domain over an array type has none, as on PG.
-            let attndims: i16 = match col.ty {
-                _ if matches!(
-                    crate::user_type_arrays::column_user_type(cat, col),
-                    Some((_, false))
-                ) =>
-                {
-                    0
-                }
-                DataType::IntArray2D | DataType::BigIntArray2D | DataType::TextArray2D => 2,
-                other => i16::from(crate::conversions::array_element_type(other).is_some()),
-            };
+            // attndims (a `smallint`, as PG declares it): the `[]`s the type was declared with; an
+            // image that did not record them answers by the type, a domain over an array none
+            let attndims = col.array_ndims.map_or_else(
+                || match col.ty {
+                    _ if matches!(
+                        crate::user_type_arrays::column_user_type(cat, col),
+                        Some((_, false))
+                    ) =>
+                    {
+                        0
+                    }
+                    other => i16::from(crate::conversions::array_element_type(other).is_some()),
+                },
+                i16::from,
+            );
             let has_default = col.default.is_some()
                 || col.runtime_default.is_some()
                 || col.default_text.is_some()
@@ -4226,10 +4225,11 @@ pub(crate) fn synth_pg_attribute(
                 })
                 .unwrap_or_else(|| pg_type_oid(*fty));
             let (typlen, byval, align, storage) = layout_of_oid(cat, type_oid);
-            let attndims = match fty {
+            // the `[]`s the field was declared with, or by its type where they went unrecorded
+            let attndims = match (def.field_ndims.get(i).copied().flatten(), fty) {
+                (Some(n), _) => i16::from(n),
                 _ if def.field_user_types.get(i).is_some_and(Option::is_some) => 0,
-                DataType::IntArray2D | DataType::BigIntArray2D | DataType::TextArray2D => 2,
-                other => i16::from(crate::conversions::array_element_type(*other).is_some()),
+                (None, t) => i16::from(crate::conversions::array_element_type(*t).is_some()),
             };
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(comp_oid),
@@ -7657,11 +7657,8 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             ]));
         }
         // v7.39 (round 210, EXCLUDE Phase 1) — exclusion constraints
-        // (contype 'x'). PG's conkey is the constrained columns' attnums
-        // (1-based); the operator list rides pg_get_constraintdef, not
-        // pg_constraint's columns. conindid points at the backing index
-        // (PG creates a real GiST index); SPG has no real index yet
-        // (Phase 3), so 0 like the uniqueness rows above.
+        // (contype 'x'): conkey the constrained columns' attnums, the operators in
+        // pg_get_constraintdef; conindid 0 like the uniqueness rows above (no backing index)
         for ex in t.schema().exclusion_constraints.iter() {
             let positions: Vec<usize> = ex.elements.iter().map(|(p, _)| *p).collect();
             let conkey_display = conkey_vec(&positions);

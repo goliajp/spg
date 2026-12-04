@@ -1267,13 +1267,12 @@ pub enum TypeKind {
     /// `AS (field_name field_type, …)`. Order matters; PG composite literals are positional.
     Composite {
         fields: Vec<(String, ColumnTypeName)>,
-        /// v7.39 (round 264) — parallel to `fields`: the raw type NAME when a field's type is not a
-        /// builtin (i.e. another composite). The parser already captures it; without carrying it
-        /// here a nested composite field resolved to the Text placeholder and the inner record
-        /// never became a record.
+        /// Parallel to `fields`: the raw type NAME when a field's type is not a builtin (another
+        /// composite), which a nested composite field needs to become a record.
         field_user_types: Vec<Option<String>>,
-        /// Parallel to `fields`: the collation a field declares, as written.
+        /// Parallel to `fields`: the collation a field declares, as written, and its `[]`s.
         field_collations: Vec<Option<String>>,
+        field_ndims: Vec<u8>,
     },
     /// `AS RANGE (subtype = …, …)`.
     Range(RangeTypeOptions),
@@ -1613,8 +1612,9 @@ pub enum AlterTableTarget {
         /// The `(n)` of a time type or interval, and an interval's fields.
         time_precision: Option<u8>,
         interval_fields: Option<crate::interval_typmod::IntervalFields>,
-        /// The element length of a `char(n)[]` / `varchar(n)[]`.
+        /// The element length of a `char(n)[]` / `varchar(n)[]`, and the `[]`s the type wrote.
         elem_len: Option<u32>,
+        array_ndims: u8,
     },
     /// `ALTER TABLE t DROP [COLUMN] [IF EXISTS] <col> [CASCADE | RESTRICT]` (mailrs round-7 S8).
     /// The column + every row's value at that position is removed; any index on the column is
@@ -2870,14 +2870,14 @@ pub struct ColumnDef {
     pub time_precision: Option<u8>,
     /// The fields an `interval` column keeps (`HOUR TO MINUTE`).
     pub interval_fields: Option<crate::interval_typmod::IntervalFields>,
-    /// The element length of a `char(n)[]` / `varchar(n)[]` column.
+    /// The element length of a `char(n)[]` / `varchar(n)[]` column, and the `[]`s its type wrote.
     pub elem_len: Option<u32>,
+    pub array_ndims: u8,
     /// MySQL's `BINARY(n)` / `VARBINARY(n)`: the length, and whether fixed.
     pub mysql_binary: Option<(u32, bool)>,
     /// The column was written `TIMESTAMP` rather than `DATETIME` in a MySQL session.
     pub mysql_declared_timestamp: bool,
-    /// v7.39.3 — a MySQL `FLOAT(m,d)` / `DOUBLE(m,d)` pair, copied to
-    /// `ColumnSchema.mysql_float_md` at CREATE TABLE.
+    /// A MySQL `FLOAT(m,d)` / `DOUBLE(m,d)` pair, copied to `ColumnSchema.mysql_float_md`.
     pub mysql_float_md: Option<(u8, u8)>,
     pub mysql: crate::mysql_column::MysqlColumn,
 }

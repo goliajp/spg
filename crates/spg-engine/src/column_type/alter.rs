@@ -7,11 +7,11 @@ impl Engine {
         &mut self,
         tbl: &str,
         column: String,
-        (new_type, user_type, (time_precision, interval_fields), elem_len): (
+        (new_type, user_type, (time_precision, interval_fields), (elem_len, array_ndims)): (
             spg_sql::ast::ColumnTypeName,
             Option<String>,
             (Option<u8>, Option<spg_sql::interval_typmod::IntervalFields>),
-            Option<u32>,
+            (Option<u32>, u8),
         ),
         using: Option<Expr>,
         collation: Option<(spg_sql::ast::Collation, alloc::string::String)>,
@@ -237,7 +237,7 @@ impl Engine {
             sc.ty = new_data_type;
             sc.time_precision = time_precision;
             sc.interval_fields = interval_fields;
-            sc.elem_len = elem_len;
+            (sc.elem_len, sc.array_ndims) = (elem_len, Some(array_ndims));
             spg_storage::note_reg_type(new_data_type);
             sc.user_enum_type = target.as_ref().and_then(|c| c.user_enum_type.clone());
             sc.user_domain_type = target.as_ref().and_then(|c| c.user_domain_type.clone());

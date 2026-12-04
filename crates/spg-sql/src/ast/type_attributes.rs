@@ -15,8 +15,9 @@ pub enum AttributeAction {
         name: String,
         ty: ColumnTypeName,
         user_type: Option<String>,
-        /// the collation it declares, as written
+        /// the collation it declares, as written, and the `[]`s its type wrote
         collation: Option<String>,
+        ndims: u8,
     },
     /// `DROP ATTRIBUTE [IF EXISTS] name`.
     Drop { name: String, if_exists: bool },
@@ -26,6 +27,7 @@ pub enum AttributeAction {
         ty: ColumnTypeName,
         user_type: Option<String>,
         collation: Option<String>,
+        ndims: u8,
     },
     /// `RENAME ATTRIBUTE from TO to`.
     Rename { from: String, to: String },
@@ -48,6 +50,7 @@ impl fmt::Display for AttributeAction {
                 ty,
                 user_type,
                 collation,
+                ..
             } => write!(
                 f,
                 "ADD ATTRIBUTE {} {}{}",
@@ -66,6 +69,7 @@ impl fmt::Display for AttributeAction {
                 ty,
                 user_type,
                 collation,
+                ..
             } => write!(
                 f,
                 "ALTER ATTRIBUTE {} TYPE {}{}",

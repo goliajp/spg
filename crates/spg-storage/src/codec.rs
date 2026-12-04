@@ -76,6 +76,7 @@ pub(crate) fn deserialize_table(
             time_precision: None,
             interval_fields: None,
             elem_len: None,
+            array_ndims: None,
             mysql_binary: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
@@ -715,7 +716,7 @@ pub(crate) fn deserialize_table(
     if version >= 152 {
         crate::mysql_decl::read(cur, t.schema_mut())?;
     }
-    let _ = table_name;
+    crate::array_dims::read(version, cur, &mut t.schema_mut().columns, &table_name)?;
     Ok(())
 }
 
@@ -1235,8 +1236,6 @@ fn read_gin_map(
     }
     Ok(map)
 }
-
-// --- low-level binary helpers ---------------------------------------------
 
 /// Serialize an HNSW graph after the `[kind=1][u16 M]` header (v7):
 /// - `[u16 m_max_0]`

@@ -111,7 +111,7 @@ impl Parser {
         ) = self.parse_type_with_implied_flags()?;
         let time_precision = self.time_precision.take();
         let interval_fields = self.interval_fields.take();
-        let elem_len = self.elem_len.take();
+        let (elem_len, array_ndims) = (self.elem_len.take(), self.array_ndims);
         let mysql_binary = self.mysql_binary.take();
         let mysql = core::mem::take(&mut self.mysql_column);
         let col = ColumnDef {
@@ -144,6 +144,7 @@ impl Parser {
             time_precision,
             interval_fields,
             elem_len,
+            array_ndims,
             mysql_binary,
             mysql_declared_timestamp,
             mysql_float_md,

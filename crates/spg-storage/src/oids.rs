@@ -340,6 +340,7 @@ mod tests {
             fields: Vec::new(),
             field_user_types: Vec::new(),
             field_collations: Vec::new(),
+            field_ndims: Vec::new(),
         })
         .unwrap();
         c.number_legacy();

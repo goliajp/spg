@@ -1,5 +1,4 @@
-//! v6.3.3 — Describe statement pre-Execute: a prepared statement's
-//! parameter types and output columns, without running it.
+//! Describe before Execute: a prepared statement's parameter types and output columns.
 //!
 //! Execute sends no RowDescription (Describe owns it), so a shape Describe cannot resolve reaches
 //! an extended-protocol client as rows with no column metadata. The FROM namespace — table, view,
@@ -494,6 +493,7 @@ fn describe_select_items(
                     time_precision: sibling_type::time_precision(expr, schema_cols),
                     interval_fields: sibling_type::interval_fields(expr, schema_cols),
                     elem_len: None,
+                    array_ndims: Some(0),
                     mysql_binary: None,
                 });
             }

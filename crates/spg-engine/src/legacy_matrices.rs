@@ -39,6 +39,8 @@ pub(crate) fn convert(cat: &mut Catalog) -> bool {
         for &p in &positions {
             let sc = &mut table.schema_mut().columns[p];
             sc.ty = plain(sc.ty).expect("filtered above");
+            // declared with two `[]`s, which `attndims` still reports
+            sc.array_ndims = Some(2);
         }
         for i in 0..table.rows().len() {
             let mut values = table.rows()[i].values.clone();

@@ -34,6 +34,10 @@ fn a_matrix_column_an_older_release_made_still_serves() {
         ),
         "integer[],bigint[],text[],boolean[]"
     );
+    // each was declared with two `[]`s, which attndims reports, before and after the restart
+    let dims = "SELECT string_agg(attndims::text, ',' ORDER BY attnum) FROM pg_attribute \
+                WHERE attrelid = 'g'::regclass AND attnum > 0";
+    assert_eq!(one(&mut s, dims), "0,2,2,2,2");
     ok(
         &mut s,
         "INSERT INTO g VALUES (3, '{{5}}', ARRAY[[7,8]], '{{y,z}}', '{{t},{f}}')",
@@ -65,6 +69,7 @@ fn a_matrix_column_an_older_release_made_still_serves() {
         ),
         "bigint[]|t"
     );
+    assert_eq!(one(&mut s, dims), "0,2,2,2,2");
     child.kill().unwrap();
     child.wait().unwrap();
 }
