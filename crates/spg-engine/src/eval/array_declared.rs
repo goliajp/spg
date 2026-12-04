@@ -1,7 +1,8 @@
 //! `ARRAY[…]` of elements whose values do not say their type: a varchar,
 //! a json and a jsonb, a bit string, an oid. PostgreSQL 18.6 types the
 //! array by its elements' type (`ARRAY['x'::varchar]` is `character
-//! varying[]`), which here is the elements' declared one.
+//! varying[]`), which here is the elements' declared one; so is an array
+//! of typed NULLs (`ARRAY[NULL::int]` is `integer[]`).
 
 use spg_sql::ast::{Expr, Literal};
 use spg_storage::{DataType, Row, Value};
@@ -40,7 +41,9 @@ fn declared(
     if !typed.all(|t| t == Some(first)) {
         return Ok(v);
     }
-    // only an array that holds its elements as text, as this one does
+    // only an array that holds its elements as text, as this one does, or
+    // one of NULLs alone, which fell to text for want of a value to type it
+    let all_null = matches!(&v, Value::TextArray(items) if items.iter().all(Option::is_none));
     match crate::user_type_arrays::array_of(first) {
         Some(
             array @ (DataType::VarcharArray
@@ -49,6 +52,12 @@ fn declared(
             | DataType::ElemArray(_)),
         ) => {
             crate::conversions::coerce_value(v, array, "", 0).map_err(crate::range_user::eval_error)
+        }
+        // read back from its text form, the way a stored `'{NULL}'` is
+        Some(array) if all_null => {
+            let text = Value::text(super::value_to_text(&v));
+            crate::conversions::coerce_value(text, array, "", 0)
+                .map_err(crate::range_user::eval_error)
         }
         _ => Ok(v),
     }

@@ -1161,6 +1161,7 @@ mod e2e_unique_index_existing_rows_920;
 mod e2e_unknown_column_empty_v7392;
 mod e2e_unknown_literal_calls_920;
 mod e2e_unnamed_keys_920;
+mod e2e_unnest_null_array_type_920;
 mod e2e_unnest_user_types_920;
 mod e2e_unread_output_type_errors_920;
 mod e2e_untyped_operand_920;

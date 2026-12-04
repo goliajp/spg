@@ -131,7 +131,9 @@ pub(crate) fn schema(
 /// One array's elements as one column's rows, typed by the first element that has a type.
 pub(crate) fn one(v: &Value<'_>) -> (DataType, Vec<Row<'static>>) {
     let elems = eval::values::array_elements(v).unwrap_or_default();
-    let dt = elems.iter().find_map(Value::data_type);
+    // with no element to tell, the array's own type (an empty `date[]`)
+    let dt = (elems.iter().find_map(Value::data_type))
+        .or_else(|| v.data_type().and_then(crate::describe::array_element_type));
     let rows = elems
         .into_iter()
         .map(|e| Row::new(alloc::vec![e]))
