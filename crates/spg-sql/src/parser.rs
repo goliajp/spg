@@ -3152,10 +3152,6 @@ impl Parser {
                 if s.eq_ignore_ascii_case("analyze") || s.eq_ignore_ascii_case("analyse") =>
             {
                 self.advance();
-                // MySQL spells it `ANALYZE TABLE t`; the executor answers it MySQL's way
-                if matches!(self.peek(), Token::Table) {
-                    self.advance();
-                }
                 self.parse_analyze()
             }
             // v7.12.1 — `SET <name> [TO|=] <value>`. The `default_text_search_config` parameter is

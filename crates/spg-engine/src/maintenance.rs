@@ -88,6 +88,10 @@ impl Engine {
                 modified_catalog: false,
             });
         }
+        // MySQL answers `ANALYZE TABLE` with a result set, one verdict per written name
+        if self.sess().speaks_mysql && !targets.is_empty() {
+            return self.mysql_analyze(targets);
+        }
         // the active catalog: the tables this transaction created count
         let tables = if targets.is_empty() {
             self.warn_system_tables("analyze");
@@ -96,37 +100,7 @@ impl Engine {
         } else {
             self.maintained_tables(targets, "analyze")?
         };
-        let names: Vec<String> = tables.iter().map(|(k, _)| k.clone()).collect();
         let analysed = self.analyze_tables(&tables, targets.is_empty())?;
-        // v7.39.9 — MySQL answers `ANALYZE TABLE` with a RESULT SET, not
-        // a command tag: measured on 9.7.2, one row per table carrying
-        // `bench.m1  analyze  status  OK`. A client reading those rows
-        // gets nothing from a command tag, so the shape follows the
-        // dialect.
-        if self.sess().speaks_mysql {
-            let cols = alloc::vec![
-                spg_storage::ColumnSchema::new("Table", spg_storage::DataType::Text, false),
-                spg_storage::ColumnSchema::new("Op", spg_storage::DataType::Text, false),
-                spg_storage::ColumnSchema::new("Msg_type", spg_storage::DataType::Text, false),
-                spg_storage::ColumnSchema::new("Msg_text", spg_storage::DataType::Text, false),
-            ];
-            let db = self.session_param("spg.database").unwrap_or("spg");
-            let rows = names
-                .iter()
-                .map(|n| {
-                    spg_storage::Row::new(alloc::vec![
-                        spg_storage::Value::text(alloc::format!("{db}.{n}")),
-                        spg_storage::Value::text("analyze"),
-                        spg_storage::Value::text("status"),
-                        spg_storage::Value::text("OK"),
-                    ])
-                })
-                .collect();
-            return Ok(QueryResult::Rows {
-                columns: cols,
-                rows,
-            });
-        }
         Ok(QueryResult::CommandOk {
             affected: analysed,
             modified_catalog: true,

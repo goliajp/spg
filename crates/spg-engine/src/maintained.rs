@@ -8,9 +8,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::MaintainedRelation;
-use spg_storage::StorageError;
+use spg_sql::namespace::{bare_of, database_of, is_qualified, schema_of};
+use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
 
-use crate::{Engine, EngineError};
+use crate::{Engine, EngineError, QueryResult};
 
 impl Engine {
     /// Each named table's key, a partitioned one's partitions before it,
@@ -103,5 +104,71 @@ impl Engine {
             }
         }
         Ok(tables.len())
+    }
+
+    /// MySQL 9.7.4's `ANALYZE TABLE`: a result set with one verdict per
+    /// written name, labelled `db.name` as written, the session's database
+    /// for a bare one. A missing table, a view or an unknown database is a
+    /// verdict row, not an error, and the other names are analysed.
+    pub(crate) fn mysql_analyze(
+        &mut self,
+        targets: &[MaintainedRelation],
+    ) -> Result<QueryResult, EngineError> {
+        let session_db = String::from(self.session_param("spg.database").unwrap_or("spg"));
+        let mut tables = Vec::new();
+        let mut rows = Vec::new();
+        for r in targets {
+            // a written `db.t` reaches here keyed `db<NUL>public<NUL>t`
+            let db = match database_of(&r.name) {
+                Some(d) if !d.is_empty() => d,
+                _ if is_qualified(&r.name) => schema_of(&r.name),
+                _ => &session_db,
+            };
+            let label = alloc::format!("{db}.{}", bare_of(&r.name));
+            let verdict = match self.maintained_tables(core::slice::from_ref(r), "analyze") {
+                Ok(found) => {
+                    tables.extend(found);
+                    None
+                }
+                Err(EngineError::Storage(StorageError::TableNotFound { .. })) => {
+                    Some(if db != session_db && !self.mysql_database_exists(db) {
+                        (
+                            alloc::format!("Unknown database '{db}'"),
+                            "error",
+                            "Corrupt",
+                        )
+                    } else if self.active_catalog().view(&r.name).is_some() {
+                        let text = alloc::format!("'{label}' is not BASE TABLE");
+                        (text, "status", "Operation failed")
+                    } else {
+                        let text = alloc::format!("Table '{label}' doesn't exist");
+                        (text, "status", "Operation failed")
+                    })
+                }
+                Err(e) => return Err(e),
+            };
+            let row = |kind: &str, text: &str| {
+                let cells = [label.as_str(), "analyze", kind, text];
+                Row::new(
+                    cells
+                        .iter()
+                        .map(|c| Value::text(String::from(*c)))
+                        .collect(),
+                )
+            };
+            match verdict {
+                None => rows.push(row("status", "OK")),
+                Some((error, kind, text)) => {
+                    rows.push(row("Error", &error));
+                    rows.push(row(kind, text));
+                }
+            }
+        }
+        self.analyze_tables(&tables, false)?;
+        let columns = ["Table", "Op", "Msg_type", "Msg_text"]
+            .iter()
+            .map(|n| ColumnSchema::new(*n, DataType::Text, false))
+            .collect();
+        Ok(QueryResult::Rows { columns, rows })
     }
 }

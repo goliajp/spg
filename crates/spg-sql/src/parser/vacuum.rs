@@ -104,6 +104,15 @@ impl Parser {
 
     /// After the `ANALYZE` keyword (and MySQL's `TABLE`).
     pub(super) fn parse_analyze(&mut self) -> Result<Statement, ParseError> {
+        // MySQL spells it `ANALYZE [LOCAL | NO_WRITE_TO_BINLOG] TABLE t`; the executor answers it
+        // MySQL's way. A bare `local` is PostgreSQL's table of that name.
+        let binlog_word = |t: &Token| matches!(t, Token::Ident(w) if w.eq_ignore_ascii_case("local") || w.eq_ignore_ascii_case("no_write_to_binlog"));
+        if binlog_word(self.peek()) && matches!(self.tokens.get(self.pos + 1), Some(Token::Table)) {
+            self.advance();
+        }
+        if matches!(self.peek(), Token::Table) {
+            self.advance();
+        }
         if matches!(self.peek(), Token::LParen) {
             self.advance();
             loop {
