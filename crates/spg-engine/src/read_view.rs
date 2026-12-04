@@ -78,6 +78,63 @@ pub(crate) fn changed_here(table: &spg_storage::Table, pos: usize, own: Option<u
     own.is_some_and(|v| table.headers().get(pos).is_some_and(|h| h.xmax == v))
 }
 
+/// A row a trigger's statement updated or deleted carries the statement's
+/// own version, which no write of the statement itself left there; writing
+/// it again would revive or fork it, so PostgreSQL fails the statement.
+/// `has_before`: the write fires BEFORE row triggers, which meet the row first.
+pub(crate) fn unmodified_by_triggers(
+    table: &spg_storage::Table,
+    pos: usize,
+    own: u64,
+    has_before: bool,
+) -> Result<(), crate::EngineError> {
+    if table.headers().get(pos).is_none_or(|h| h.xmax != own) {
+        return Ok(());
+    }
+    let what = if has_before {
+        "updated"
+    } else {
+        "updated or deleted"
+    };
+    Err(crate::EngineError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed("27000"),
+        message: alloc::format!(
+            "tuple to be {what} was already modified by an operation triggered by the current \
+             command\nHINT:  Consider using an AFTER trigger instead of a BEFORE trigger to \
+             propagate changes to other rows."
+        ),
+    })
+}
+
+impl Engine {
+    /// `run` (what an UPDATE's or DELETE's BEFORE row triggers queued),
+    /// refused when it updated or deleted a row at `positions` the
+    /// statement is about to write. A row the statement had already changed
+    /// (its WITH query's) is not the triggers' doing.
+    pub(crate) fn refusing_trigger_writes<T>(
+        &mut self,
+        (table, qualified): (&str, bool),
+        positions: &[usize],
+        run: impl FnOnce(&mut Self) -> Result<T, crate::EngineError>,
+    ) -> Result<T, crate::EngineError> {
+        let own = self.writer_version_for_current_stmt();
+        let before: alloc::vec::Vec<usize> =
+            match self.active_catalog().get_written(table, qualified) {
+                Some(t) => (positions.iter().copied())
+                    .filter(|p| changed_here(t, *p, Some(own)))
+                    .collect(),
+                None => alloc::vec::Vec::new(),
+            };
+        let out = run(self)?;
+        if let Some(t) = self.active_catalog().get_written(table, qualified) {
+            for &pos in positions.iter().filter(|p| !before.contains(p)) {
+                unmodified_by_triggers(t, pos, own, true)?;
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl crate::TxState {
     /// The tables a transaction wrote: those its statements named, and those
     /// its copy of the database changed besides (a view's base, a cascade's

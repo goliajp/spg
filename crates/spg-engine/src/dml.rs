@@ -2942,8 +2942,10 @@ impl Engine {
             positions = filtered_positions;
             to_delete_rows = filtered_old_rows;
             // what the triggers ran happens before the keys are checked
-            let ran = core::mem::take(&mut deferred_embedded);
-            self.execute_deferred_trigger_stmts(ran, CancelToken::none())?;
+            let (ran, at) = (core::mem::take(&mut deferred_embedded), &positions);
+            self.refusing_trigger_writes((&stmt.table, stmt.table_qualified), at, |e| {
+                e.execute_deferred_trigger_stmts(ran, CancelToken::none())
+            })?;
         }
         if crate::mysql_ignore::ignoring() && to_delete_rows.len() == positions.len() {
             self.keep_referenced_rows(&stmt.table, &mut positions, &mut to_delete_rows)?;
@@ -2977,10 +2979,8 @@ impl Engine {
         self.note_deleted(&stmt.table, to_delete_rows.iter().cloned());
         // Stage 3a — the FK child steps before the parent goes
         // Stage 3b — actually delete the original target rows.
-        // xmax for every row's header, one version for the whole statement,
-        // fetched before the table is borrowed mutably
+        // one xmax for every deleted row, fetched before the table is borrowed mutably
         let xmax = self.writer_version_for_current_stmt();
-        let _ = xmax; // pre-fetched; consumed below
         // in place, the rows are tombstoned (xmax stamped, kept present) for
         // the snapshots that still see them, and vacuum reclaims them later;
         // otherwise they are removed outright

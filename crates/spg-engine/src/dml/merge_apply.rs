@@ -464,7 +464,7 @@ impl Engine {
             .active_catalog()
             .get(name)
             .ok_or_else(|| missing(name))?;
-        once::unmodified_by_triggers(t, pos, own, fires)?;
+        crate::read_view::unmodified_by_triggers(t, pos, own, fires)?;
         Ok(t.rows()[pos].clone())
     }
 

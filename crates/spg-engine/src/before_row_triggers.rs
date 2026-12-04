@@ -96,13 +96,15 @@ impl Engine {
                     .collect(),
                 None => return Ok(planned),
             };
+        let positions: Vec<usize> = planned.iter().map(|(pos, _)| *pos).collect();
         let pending = planned
             .into_iter()
             .zip(olds)
             .map(|((p, n), o)| (p, n, o))
             .collect();
-        let kept =
-            self.before_updates(table, (columns, set), session_cfg, pending, (mysql, true))?;
+        let kept = self.refusing_trigger_writes((table, qualified), &positions, |e| {
+            e.before_updates(table, (columns, set), session_cfg, pending, (mysql, true))
+        })?;
         Ok(kept.into_iter().map(|(pos, new, _)| (pos, new)).collect())
     }
 
