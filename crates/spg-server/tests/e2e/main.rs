@@ -386,6 +386,7 @@ mod e2e_from_function_rights_920;
 mod e2e_from_item_describe_wire_v7410;
 mod e2e_fromless_correlated_subquery_920;
 mod e2e_fsync_fail_round190;
+mod e2e_fts_english_stem_920;
 mod e2e_function_index_upgrade_920;
 mod e2e_function_notices_920;
 mod e2e_function_sequences_920;

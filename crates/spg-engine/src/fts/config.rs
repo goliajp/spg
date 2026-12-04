@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::{TokenType, is_english_stopword, porter_stem, tokenize_typed};
+use super::{TokenType, is_english_stopword, tokenize_typed};
 
 /// A Snowball stemmer's language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,9 +44,13 @@ impl Lang {
         }
     }
 
+    /// A word over 1000 bytes is no word in any language and is kept whole.
     fn stem(self, w: &str) -> String {
+        if w.len() > 1000 {
+            return String::from(w);
+        }
         match self {
-            Self::English => porter_stem(w),
+            Self::English => crate::fts_en::stem_en(w),
             Self::Spanish => crate::fts_es::stem_es(w),
             Self::French => crate::fts_fr::stem_fr(w),
             Self::German => crate::fts_de::stem_de(w),
