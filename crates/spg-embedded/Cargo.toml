@@ -31,6 +31,8 @@ spg-tzif     = { workspace = true }
 criterion = { workspace = true }
 # v7.18 PITR integration tests need scratch directories.
 tempfile  = "3"
+# tests attach actions to the injection points open_path passes
+spg-engine = { workspace = true, features = ["injection-points"] }
 
 [[bench]]
 name    = "embedded"

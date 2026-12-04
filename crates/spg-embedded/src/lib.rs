@@ -137,6 +137,7 @@ mod checkpoint_worker;
 mod control;
 mod crash;
 mod kept_commits;
+mod legacy_wal;
 mod replay;
 mod replay_statement;
 pub use replay::{WalReplay, sorted_wal_chunks};
@@ -1397,14 +1398,6 @@ pub static WAL_FSYNC_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 fn chunk_filename(unix_us: i64, leading_lsn: u64) -> String {
     let us = unix_us.max(0) as u64;
     format!("{us:016x}_{leading_lsn:016x}.wal")
-}
-
-/// v7.19 — filename used for the legacy single-file WAL when
-/// `open_path` migrates a v7.18-layout database into the new
-/// chunk directory. Lexicographically smallest possible value
-/// so subsequent chunks sort after it.
-fn legacy_chunk_filename() -> String {
-    chunk_filename(0, 0)
 }
 
 /// CoW-4 (v7.34) — D10 fallback: read one cold-segment file and
@@ -2672,22 +2665,14 @@ impl Database {
         //    max commit_lsn seen.
         //
         // 2. wal_path exists as a FILE → legacy v7.18 layout.
-        //    Migrate it: create `wal_dir/`, move the single file
-        //    inside as `0000000000000000_0000000000000000.wal`,
-        //    then fall through to case 1's replay loop.
+        //    `legacy_wal::upgrade` turns it into the directory with
+        //    the file's content as the first chunk, crash-safely,
+        //    then case 1's replay loop runs.
         //
         // 3. Neither exists → fresh database; create wal_dir.
         let mut initial_lsn: u64 = 0;
-        if wal_path.is_file() {
-            // Case 2: legacy single-file WAL migration.
-            let legacy_bytes = std::fs::read(&wal_path).map_err(io_err)?;
-            std::fs::remove_file(&wal_path).map_err(io_err)?;
-            std::fs::create_dir_all(&wal_dir).map_err(io_err)?;
-            if !legacy_bytes.is_empty() {
-                let migrated = wal_dir.join(legacy_chunk_filename());
-                std::fs::write(&migrated, &legacy_bytes).map_err(io_err)?;
-            }
-        } else if !wal_dir.exists() {
+        legacy_wal::upgrade(&wal_path)?;
+        if !wal_dir.exists() {
             // Case 3: fresh database, numbered from the OID counter.
             std::fs::create_dir_all(&wal_dir).map_err(io_err)?;
             std::fs::write(wal_dir.join(NUMBERED_MARK), b"").map_err(io_err)?;
