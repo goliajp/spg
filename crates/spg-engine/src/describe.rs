@@ -953,6 +953,7 @@ pub(crate) fn describe_expr_in(
                 }),
                 // The predicate forms are BOOLEAN, same measurement.
                 B::JsonContains
+                | B::TsMatch
                 | B::JsonContainedBy
                 | B::JsonPathExists
                 | B::JsonKeyExists
