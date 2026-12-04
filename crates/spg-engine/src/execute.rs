@@ -176,10 +176,9 @@ impl Engine {
             .store(0, core::sync::atomic::Ordering::Relaxed);
         let mut result = self.execute_inner_catching(sql, cancel);
         if self.sess().speaks_mysql
-            && let Ok(QueryResult::Rows { columns, rows }) = &mut result
+            && let Ok(QueryResult::Rows { columns, .. }) = &mut result
         {
             self.mysql_columns(columns, sql);
-            self.apply_mysql_select_limit(rows, sql);
         }
         let result = result.map_err(|e| self.as_written(e, sql));
         // ROW_COUNT() reads the last successful statement: rows a DML
@@ -201,7 +200,8 @@ impl Engine {
             ctr.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
         // a statement outside its own open tx slot may have moved the committed base: bump the epoch
-        // so other open txs rebase (asked of THIS statement, not `in_transaction()`; reads bump too)
+        // so other open txs rebase (asked of THIS statement, not `in_transaction()`; reads bump
+        // too, harmlessly)
         if !self.tx_catalogs.contains_key(&tx_id) {
             // In a read section the statement moved nothing.
             if !self.world.is_shared() {
@@ -1297,10 +1297,9 @@ impl Engine {
         let start_us = self.stat_window(sql);
         let mut result = self.execute_stmt_catching(stmt, cancel);
         if self.sess().speaks_mysql
-            && let (Ok(QueryResult::Rows { columns, rows }), Some(sql)) = (&mut result, sql)
+            && let (Ok(QueryResult::Rows { columns, .. }), Some(sql)) = (&mut result, sql)
         {
             self.mysql_columns(columns, sql);
-            self.apply_mysql_select_limit(rows, sql);
         }
         if let Ok(ok) = &result {
             let row_count: u64 = match ok {
@@ -1970,51 +1969,9 @@ impl Engine {
                     modified_catalog: true,
                 })
             }
-            // v7.39 (round 430) — MySQL USER variables. The value is an arbitrary expression,
-            // evaluated against an empty row (a user-variable assignment is a statement, not a
-            // per-row thing), and stored in the session's own namespace.
-            //
-            // Every right-hand side sees the state as it was BEFORE the statement — the assignments
-            // do NOT become visible to each other. Measured on MariaDB 11: with both fresh, `SET @p
-            // = 1, @q = @p + 1` leaves @q NULL; with @r already 100, `SET @r = 1, @s = @r + 1`
-            // leaves @s at 101, i.e. @r's OLD value. (Separate statements do chain, as you would
-            // expect.) So: evaluate them all, THEN apply them all.
+            // MySQL user variables, and the settings written in the same SET
             Statement::SetUserVars(assigns, settings) => {
-                let mut resolved: Vec<(String, spg_storage::Value<'static>)> =
-                    Vec::with_capacity(assigns.len());
-                for (name, mut expr) in assigns {
-                    // `SET @total = (SELECT SUM(v) FROM t)` is ordinary MySQL,
-                    // so the scalar subqueries have to be materialised the way
-                    // every other statement's do — eval_expr itself refuses to meet one.
-                    self.resolve_expr_subqueries(&mut expr, cancel)?;
-                    let cols: Vec<ColumnSchema> = Vec::new();
-                    let value = {
-                        let ctx = self.ev_ctx(&cols, None);
-                        let empty = spg_storage::Row::new(Vec::new());
-                        crate::eval::eval_expr(&expr, &empty, &ctx).map_err(EngineError::Eval)?
-                    };
-                    resolved.push((name, value.into_owned()));
-                }
-                for (name, value) in resolved {
-                    self.sess_mut().user_vars.insert(name, value);
-                }
-                // v7.39 (round 554) — the session settings written in the same statement, applied
-                // after the saves. Routed through the ordinary SET path so `SQL_MODE` still flips
-                // strictness and the rest land where a plain `SET x = y` puts them.
-                for (name, value) in settings {
-                    let rendered = match crate::conversions::literal_expr_to_value_in(
-                        value.clone(),
-                        Some(self.active_catalog()),
-                    ) {
-                        Ok(v) => crate::eval::value_to_text(&v),
-                        Err(_) => alloc::format!("{value}"),
-                    };
-                    let _ = self.execute(&alloc::format!("SET {name} = '{rendered}'"));
-                }
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: false,
-                })
+                self.exec_set_user_vars(assigns, settings, cancel)
             }
             // v7.39 (round 277) — SQL-level prepared statements.
             Statement::Prepare {

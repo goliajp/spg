@@ -1650,7 +1650,8 @@ fn handle_com_query(
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
-            let r = engine.execute_in(sql, conn_tx_id);
+            let mut r = engine.execute_in(sql, conn_tx_id);
+            engine.cut_to_mysql_select_limit(&mut r, sql);
             if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
                 alone = true;
                 continue;
@@ -1658,8 +1659,7 @@ fn handle_com_query(
             let insert_id = engine.statement_insert_id();
             *autocommit = engine.mysql_autocommit();
             pending_sleep_us = engine.take_pending_sleep_us();
-            // 9.2.0 — logged under the guard it ran under; see
-            // `log_wire_statement`.
+            // 9.2.0 — logged under the guard it ran under; see `log_wire_statement`.
             let logged = if matches!(r, Err(spg_engine::EngineError::LockWouldBlock)) {
                 crate::pgwire::implicit_commit::log_now(state, &mut engine, conn_state)
             } else {
@@ -2031,22 +2031,22 @@ fn handle_com_stmt_execute(
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
-            let r = engine.execute_prepared_in_as(
+            let mut r = engine.execute_prepared_in_as(
                 stmt,
                 &params,
                 conn_tx_id,
                 spg_engine::CancelToken::none(),
                 Some(entry_sql.as_str()),
             );
+            engine.cut_to_mysql_select_limit(&mut r, &entry_sql);
             if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
                 alone = true;
                 continue;
             }
             let insert_id = engine.statement_insert_id();
             *autocommit = engine.mysql_autocommit();
-            // 9.2.0 — logged under the guard it ran under; see
-            // `log_wire_statement`. A write whose bind-final text could not
-            // be rendered used to run and go unlogged; it is an error now.
+            // 9.2.0 — logged under the guard it ran under; see `log_wire_statement`. A write whose
+            // bind-final text could not be rendered used to run and go unlogged; it is an error now.
             let logged = match &render {
                 _ if matches!(r, Err(spg_engine::EngineError::LockWouldBlock)) => {
                     crate::pgwire::implicit_commit::log_now(state, &mut engine, conn_state)

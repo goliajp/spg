@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{CallSyntax, Expr, Literal, SelectStatement, SetValue, Statement};
 use spg_storage::{ColumnSchema, Row, Value};
 
-use crate::{Engine, EngineError};
+use crate::{CancelToken, Engine, EngineError, QueryResult};
 
 const NAME: &str = "sql_select_limit";
 
@@ -98,13 +98,18 @@ impl Engine {
         (limit != u64::MAX).then(|| usize::try_from(limit).unwrap_or(usize::MAX))
     }
 
-    /// Cut the rows `sql` answered to the session's `sql_select_limit`,
-    /// when `sql` is a top-level SELECT with no LIMIT of its own.
-    pub(crate) fn apply_mysql_select_limit(&self, rows: &mut Vec<Row<'static>>, sql: &str) {
-        if !self.sess().speaks_mysql {
-            return;
-        }
-        let Some(limit) = self.mysql_select_limit() else {
+    /// Cut the rows a MySQL client's statement `sql` answered to the
+    /// session's `sql_select_limit`, when `sql` is a top-level SELECT with no
+    /// LIMIT of its own. The wire calls this for the client's statement only:
+    /// a SELECT the engine runs for itself (the rows an `UPDATE pg_settings`
+    /// applies, a dump's table data) is not the client's and is never cut.
+    pub fn cut_to_mysql_select_limit(
+        &self,
+        result: &mut Result<QueryResult, EngineError>,
+        sql: &str,
+    ) {
+        let (Ok(QueryResult::Rows { rows, .. }), Some(limit)) = (result, self.mysql_select_limit())
+        else {
             return;
         };
         let unlimited_select = matches!(
@@ -114,6 +119,80 @@ impl Engine {
         if unlimited_select {
             rows.truncate(limit);
         }
+    }
+
+    /// `SET @x = <expr>, name = <expr>, …`. Measured on MySQL 9.7.4, every
+    /// right-hand side reads the state from before the statement
+    /// (`SET @x = 5, sql_select_limit = @x` with @x at 1 sets the limit to 1;
+    /// `SET @r = 1, @s = @r + 1` with @r at 100 sets @s to 101), and the
+    /// statement is all or nothing: when one assignment fails (a bad value)
+    /// none of the others is left set, user variables included. So: evaluate all, then apply all, putting back the settings
+    /// already applied when a later one is refused.
+    pub(crate) fn exec_set_user_vars(
+        &mut self,
+        assigns: Vec<(String, Expr)>,
+        settings: Vec<(String, Expr)>,
+        cancel: CancelToken<'_>,
+    ) -> Result<QueryResult, EngineError> {
+        let mut resolved: Vec<(String, Value<'static>)> = Vec::with_capacity(assigns.len());
+        for (name, mut expr) in assigns {
+            // `SET @total = (SELECT SUM(v) FROM t)` is ordinary MySQL, and
+            // eval_expr refuses to meet a subquery
+            self.resolve_expr_subqueries(&mut expr, cancel)?;
+            let cols: Vec<ColumnSchema> = Vec::new();
+            let ctx = self.ev_ctx(&cols, None);
+            let value = crate::eval::eval_expr(&expr, &Row::new(Vec::new()), &ctx)
+                .map_err(EngineError::Eval)?;
+            resolved.push((name, value.into_owned()));
+        }
+        let mut limit = None;
+        let mut values: Vec<(String, SetValue)> = Vec::with_capacity(settings.len());
+        for (name, expr) in settings {
+            // a bare word (`character_set_client = utf8mb4`) is no expression
+            // to evaluate: it is the value as written
+            let value = (self.set_value_of(&expr, false))
+                .unwrap_or_else(|_| SetValue::Ident(alloc::format!("{expr}")));
+            // a name SPG does not set is skipped, as it always was here: the
+            // mariadb-dump preamble writes `@OLD_NOTE_VERBOSITY=@@NOTE_VERBOSITY,
+            // NOTE_VERBOSITY=0`, and a restore must get past it
+            if names_it(&name) {
+                limit = Some(select_limit_value(&value)?);
+            } else if crate::session::guc_name_known(&name) {
+                values.push((name, value));
+            }
+        }
+        // the other settings run as a plain SET does, so `sql_mode` still
+        // flips strictness and the rest land where `SET x = y` puts them
+        let before: Vec<Option<String>> = (values.iter())
+            .map(|(n, _)| self.session_param(n).map(String::from))
+            .collect();
+        for (at, (name, value)) in values.iter().enumerate() {
+            let sql = match value {
+                SetValue::Number(n) => alloc::format!("SET {name} = {n}"),
+                SetValue::Null => alloc::format!("SET {name} = NULL"),
+                SetValue::Default => alloc::format!("SET {name} = DEFAULT"),
+                SetValue::String(t) | SetValue::Ident(t) => {
+                    alloc::format!("SET {name} = '{}'", t.replace('\'', "''"))
+                }
+            };
+            if let Err(e) = self.execute(&sql) {
+                for ((name, _), old) in values.iter().zip(&before).take(at) {
+                    let old = old.clone().map_or(SetValue::Default, SetValue::String);
+                    self.set_param_in_session(name.clone(), old);
+                }
+                return Err(e);
+            }
+        }
+        for (name, value) in resolved {
+            self.sess_mut().user_vars.insert(name, value);
+        }
+        if let Some(limit) = limit {
+            self.set_param_in_session(String::from(NAME), limit);
+        }
+        Ok(QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: false,
+        })
     }
 
     /// A MySQL SET's values, before it runs: one that names a variable
@@ -131,18 +210,6 @@ impl Engine {
             Statement::SetParameter { name, value, .. } => alloc::vec![(name.as_str(), value)],
             Statement::SetParameterList(pairs) => {
                 pairs.iter_mut().map(|(n, v)| (n.as_str(), v)).collect()
-            }
-            // `SET @x = 1, sql_select_limit = 4`: the settings of this form are run again as
-            // quoted text, which would make the number a string, so this one is stored here
-            Statement::SetUserVars(_, settings) => {
-                let Some(at) = settings.iter().position(|(n, _)| names_it(n)) else {
-                    return Ok(());
-                };
-                let (_, expr) = settings.remove(at);
-                let value = self.set_value_of(&expr, false)?;
-                let value = select_limit_value(&value)?;
-                self.set_param_in_session(String::from(NAME), value);
-                return Ok(());
             }
             _ => return Ok(()),
         };
@@ -189,6 +256,8 @@ impl Engine {
             }
             Value::Text(t) => SetValue::String(t.into_owned()),
             Value::Bool(b) => SetValue::Number(String::from(if b { "1" } else { "0" })),
+            // not a Number: an integer variable refuses a float (1232), which
+            // it could not tell from an integer once 10.0 reads as "10"
             v @ (Value::Float(_) | Value::Real(_)) => {
                 SetValue::Ident(crate::eval::value_to_text(&v))
             }
