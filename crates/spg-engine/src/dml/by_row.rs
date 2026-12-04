@@ -90,7 +90,12 @@ impl Engine {
     /// way (`SET k = k + 1`), and the foreign keys, whose NO ACTION lets a
     /// key go that another row takes over, and whose actions rewrite rows
     /// the statement already wrote.
-    fn update_ends(&mut self, t: &Target<'_>, plan: &Plan, own: u64) -> Result<(), EngineError> {
+    pub(super) fn update_ends(
+        &mut self,
+        t: &Target<'_>,
+        plan: &Plan,
+        own: u64,
+    ) -> Result<(), EngineError> {
         let key = self.target_key(t.name, t.qualified);
         let deferred = self.uniques_deferred_now(t.name);
         let schema = (self.active_catalog().get_written(t.name, t.qualified))

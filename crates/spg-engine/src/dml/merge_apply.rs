@@ -80,6 +80,11 @@ struct Applied {
     after_update: bool,
     after_delete: bool,
     after_insert: bool,
+    /// The UPDATE actions' rows (position, old, new), whose foreign keys
+    /// and deferrable keys are checked once every action is written, as
+    /// PostgreSQL 18.6 checks them at the end of the statement; `None`
+    /// without in-place versions, where each run checks its own.
+    at_end: Option<Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>>,
 }
 
 impl Engine {
@@ -128,6 +133,7 @@ impl Engine {
             after_update: !self.update_triggers(t.name, "AFTER", &set).is_empty(),
             after_delete: !row_list(self, "DELETE", "AFTER").is_empty(),
             after_insert: !row_list(self, "INSERT", "AFTER").is_empty(),
+            at_end: self.mvcc_inplace().then(Vec::new),
             set,
         };
         let by_row = !st.before_update.is_empty()
@@ -148,6 +154,15 @@ impl Engine {
                 _ => self.merge_inserts(t, seg, ret, &mut st)?,
             }
             rest = later;
+        }
+        if let Some(plan) = st.at_end.take().filter(|p| !p.is_empty()) {
+            let target = super::by_row::Target {
+                name: t.name,
+                qualified: false,
+                cols: t.cols,
+                cfg: st.cfg.as_deref(),
+            };
+            self.update_ends(&target, &plan, xmin)?;
         }
         // the referencing keys take their actions once every action is
         // written, as PostgreSQL's run at the end of the statement: a row a
@@ -206,23 +221,27 @@ impl Engine {
         if !updates.is_empty() {
             // every check an UPDATE makes, on what the BEFORE triggers left
             let mut moved = child_rows::Moved::default();
-            self.check_update_plan(
+            let checked = self.check_update_plan(
                 (t.name, false),
                 t.cols,
                 &mut updates,
                 t.sess,
                 None,
                 None,
-                Some(&mut moved),
+                st.at_end.is_none().then_some(&mut moved),
             )?;
-            // a row a later action takes may be one their cascade wrote again
-            let unread = ret.iter_mut().filter(|r| r.old_version.is_none());
-            let positions = later.iter_mut().filter_map(MergeAct::pos_mut);
-            moved.follow(
-                self,
-                t.name,
-                positions.chain(unread.filter_map(|r| r.old_pos.as_mut())),
-            );
+            if let Some(plan) = st.at_end.as_mut() {
+                plan.extend(checked);
+            } else {
+                // a row a later action takes may be one their cascade wrote again
+                let unread = ret.iter_mut().filter(|r| r.old_version.is_none());
+                let positions = later.iter_mut().filter_map(MergeAct::pos_mut);
+                moved.follow(
+                    self,
+                    t.name,
+                    positions.chain(unread.filter_map(|r| r.old_pos.as_mut())),
+                );
+            }
         }
         self.note_merge_rows(t.name, &updates, &[]);
         self.count_writes(t.name, 0, updates.len(), 0);
@@ -388,7 +407,8 @@ impl Engine {
                 on_conflict: None,
                 // Its RETURNING is the row as stored, for MERGE's own
                 // RETURNING and AFTER triggers, and where it was written.
-                returning: (slot.is_some() || st.after_insert).then(stored_and_where),
+                returning: (slot.is_some() || st.after_insert)
+                    .then(super::merge_returning::stored_and_where),
                 overriding: *overriding,
                 mysql_ignore: false,
             };
@@ -475,19 +495,4 @@ impl Engine {
 
 fn missing(name: &str) -> EngineError {
     EngineError::Storage(StorageError::TableNotFound { name: name.into() })
-}
-
-/// `RETURNING *, ctid, xmin, tableoid`.
-fn stored_and_where() -> Vec<spg_sql::ast::SelectItem> {
-    let sys = |n: &str| spg_sql::ast::SelectItem::Expr {
-        expr: Expr::Column(spg_sql::ast::ColumnName {
-            token: spg_sql::ast::SrcToken::NONE,
-            qualifier: None,
-            name: String::from(n),
-        }),
-        alias: None,
-    };
-    core::iter::once(spg_sql::ast::SelectItem::Wildcard)
-        .chain([sys("ctid"), sys("xmin"), sys("tableoid")])
-        .collect()
 }

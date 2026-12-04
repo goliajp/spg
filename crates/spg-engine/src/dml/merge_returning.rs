@@ -118,3 +118,18 @@ impl Engine {
         })
     }
 }
+
+/// `RETURNING *, ctid, xmin, tableoid`.
+pub(super) fn stored_and_where() -> Vec<SelectItem> {
+    let sys = |n: &str| SelectItem::Expr {
+        expr: spg_sql::ast::Expr::Column(spg_sql::ast::ColumnName {
+            token: spg_sql::ast::SrcToken::NONE,
+            qualifier: None,
+            name: alloc::string::String::from(n),
+        }),
+        alias: None,
+    };
+    core::iter::once(SelectItem::Wildcard)
+        .chain([sys("ctid"), sys("xmin"), sys("tableoid")])
+        .collect()
+}

@@ -13,24 +13,24 @@ use crate::e2e_drop_column_920::start;
 use crate::e2e_error_position_900::{field, query};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
-fn rows(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn rows(s: &mut TcpStream, sql: &str) -> String {
     ok(s, sql).join(" ")
 }
 
-fn refused(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn refused(s: &mut TcpStream, sql: &str) -> String {
     let msgs = query(s, sql);
     let e = msgs.iter().find(|m| m.ty == b'E').expect("refused");
     field(&e.body, b'C').unwrap_or_default()
 }
 
-fn trigger_on(s: &mut TcpStream, table: &str) {
+pub(crate) fn trigger_on(s: &mut TcpStream, table: &str) {
     ok(
         s,
         &format!("create trigger b before update on {table} for each row execute function f()"),
     );
 }
 
-fn function(s: &mut TcpStream) {
+pub(crate) fn function(s: &mut TcpStream) {
     ok(s, "create table lg (n serial, s text)");
     ok(
         s,
