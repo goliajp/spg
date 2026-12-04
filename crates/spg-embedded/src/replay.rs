@@ -18,16 +18,20 @@ pub(crate) struct Replayed {
     pub(crate) applied: usize,
     /// The highest commit LSN any chunk carries, applied or not.
     pub(crate) max_lsn: u64,
+    /// The LSN the snapshot already held, below which nothing applied.
+    pub(crate) floor: Option<u64>,
     pub(crate) quarantined: Vec<QuarantinedStmt>,
 }
 
 /// Replay `chunks`, in order, onto `engine`: the records above the
-/// highest checkpoint marker any of them carries (the snapshot loaded
-/// before already holds the rest) that `include` accepts.
+/// snapshot's LSN (the snapshot loaded before already holds the rest)
+/// that `include` accepts. `snapshot_floor` is handed the highest
+/// checkpoint marker any chunk carries and answers the snapshot's LSN.
 pub(crate) fn replay_chunks(
     chunks: &[PathBuf],
     engine: &mut Engine,
     include: &dyn Fn(u64, Option<i64>) -> bool,
+    snapshot_floor: &dyn Fn(Option<u64>) -> Result<Option<u64>, EngineError>,
 ) -> Result<Replayed, EngineError> {
     let mut floor: Option<u64> = None;
     for chunk in chunks {
@@ -42,9 +46,11 @@ pub(crate) fn replay_chunks(
             }
         }
     }
+    let floor = snapshot_floor(floor)?;
     let mut out = Replayed {
         applied: 0,
         max_lsn: 0,
+        floor,
         quarantined: Vec::new(),
     };
     for chunk in chunks {
@@ -96,7 +102,7 @@ impl Database {
         } else {
             vec![wal.to_path_buf()]
         };
-        let replayed = replay_chunks(&chunks, &mut db.engine, include)?;
+        let replayed = replay_chunks(&chunks, &mut db.engine, include, &|f| Ok(f))?;
         let report = WalReplay {
             applied: replayed.applied,
             quarantined: replayed
@@ -160,7 +166,15 @@ fn replay_wal_filtered(
     let mut skip_count = 0u64;
     // a chunk's records are an older release's until it names this one
     let mut older = true;
+    // what the record after an inputs record drew on; any other record
+    // after it, applied or skipped, ends it
+    let mut inputs = None;
     for r in &records {
+        if r.type_byte == replay_statement::INPUTS {
+            inputs = Some(replay_statement::decode_inputs(r.sql, r.offset)?);
+            continue;
+        }
+        let mut drew = inputs.take();
         // Skip markers + non-SQL records.
         if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
             || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
@@ -243,7 +257,7 @@ fn replay_wal_filtered(
         // just it reconstructs the runtime state.
         let t = std::time::Instant::now();
         for stmt in split_statements(sql) {
-            if let Err(e) = replay_statement::run(engine, stmt, older) {
+            if let Err(e) = replay_statement::run(engine, stmt, older, drew.take()) {
                 if older {
                     return Err(replay_statement::refusal(stmt, r.offset, &e));
                 }
@@ -284,6 +298,121 @@ fn replay_wal_filtered(
             skip_count,
         );
     }
+    Ok(applied)
+}
+
+/// v7.7.6 — replay the first `to_seq` records of the WAL at
+/// `wal_path` into a fresh engine and write the resulting
+/// catalog snapshot to `out_db_path`. Same semantics as
+/// `spg revert --wal … --to-seq N --out …` from the CLI:
+///
+///   - `to_seq == 0` → snapshot is the empty catalog
+///   - WAL records beyond `to_seq` are not applied
+///   - durability-checkpoint markers (v3 type 0x02) are
+///     consumed without counting against the budget
+///
+/// Returns the number of statements actually applied
+/// (`≤ to_seq`). The output snapshot is byte-identical to
+/// what `Database::open_path(out_db_path)` would consume on
+/// a subsequent open.
+///
+/// This is the "rewind" operator for an embedded database
+/// that has been corrupted by a poison statement or a
+/// half-applied migration. Pair with `cold_segment_paths`
+/// preservation if your cold-tier files are still on disk.
+///
+/// # Errors
+///
+/// - `wal_path` unreadable or truncated mid-record
+/// - WAL record decodes to invalid UTF-8 SQL
+/// - WAL record's SQL is rejected by the engine
+/// - `out_db_path` unwritable
+pub fn revert_wal_to_seq(
+    wal_path: impl AsRef<Path>,
+    to_seq: u64,
+    out_db_path: impl AsRef<Path>,
+) -> Result<u64, EngineError> {
+    // v7.19 — accept either a single-file legacy WAL (v7.18 and
+    // earlier layout) or a chunked WAL directory (v7.19+). For a
+    // directory, concatenate every `.wal` chunk in sorted order
+    // — the same order open_path replays them in — so revert
+    // sees the full record stream.
+    let path = wal_path.as_ref();
+    let wal_bytes = if path.is_dir() {
+        let mut combined = Vec::new();
+        let chunks = sorted_wal_chunks(path).map_err(io_err)?;
+        for chunk in chunks {
+            let bytes = std::fs::read(&chunk).map_err(io_err)?;
+            combined.extend_from_slice(&bytes);
+        }
+        combined
+    } else {
+        std::fs::read(path).map_err(io_err)?
+    };
+    // v7.37.8 — switched from `decode_wal_record` (V1-V3 SQL-only) to
+    // `parse_wal_records` + per-type dispatch, mirroring
+    // `replay_wal_filtered`. The pre-v7.37.8 path silently mis-parsed
+    // V4/V5 framed records as "truncated" because their length
+    // headers carry the V2_SENTINEL / V3_FLAG bits that
+    // `decode_wal_record`'s legacy header-decode never strips. v7.37.8
+    // flips `SPG_WAL_ROW_REDO` default ON, so freshly written WALs
+    // are V5 ROW_REDO; the PITR utility must understand them too.
+    let mut engine = Engine::new();
+    let mut applied = 0u64;
+    let mut inputs = None;
+    let records = parse_wal_records(&wal_bytes)
+        .map_err(|m| EngineError::Storage(spg_storage::StorageError::Corrupt(m)))?;
+    for r in &records {
+        if applied >= to_seq {
+            break;
+        }
+        if r.type_byte == replay_statement::INPUTS {
+            inputs = Some(
+                replay_statement::decode_inputs(r.sql, r.offset)
+                    .map_err(|m| EngineError::Storage(spg_storage::StorageError::Corrupt(m)))?,
+            );
+            continue;
+        }
+        let mut drew = inputs.take();
+        // Markers don't count toward the seq budget — they're metadata.
+        if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
+            || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
+            || r.type_byte == replay_statement::VERSION
+        {
+            continue;
+        }
+        if r.type_byte == WAL_V5_TYPE_ROW_REDO {
+            let changes = spg_storage::decode_redo_log(r.sql).map_err(|e| {
+                EngineError::Storage(spg_storage::StorageError::Corrupt(format!(
+                    "PITR: redo decode at offset {}: {e:?}",
+                    r.offset
+                )))
+            })?;
+            engine.apply_redo(&changes)?;
+            applied += 1;
+            continue;
+        }
+        if r.type_byte == row_changes::RECORD {
+            row_changes::apply(&mut engine, r.sql, r.offset)
+                .map_err(|m| EngineError::Storage(spg_storage::StorageError::Corrupt(m)))?;
+            applied += 1;
+            continue;
+        }
+        // V1-V3 (legacy SQL) and V4 AUTO_COMMIT_SQL / TX_COMMIT_SQL —
+        // re-execute the SQL payload.
+        let sql = core::str::from_utf8(r.sql).map_err(|e| {
+            EngineError::Storage(spg_storage::StorageError::Corrupt(format!(
+                "PITR: WAL record at offset {}: non-UTF-8 SQL: {e}",
+                r.offset
+            )))
+        })?;
+        for stmt in split_statements(sql) {
+            replay_statement::execute(&mut engine, stmt, drew.take())?;
+        }
+        applied += 1;
+    }
+    let snapshot = engine.snapshot();
+    std::fs::write(out_db_path.as_ref(), &snapshot).map_err(io_err)?;
     Ok(applied)
 }
 

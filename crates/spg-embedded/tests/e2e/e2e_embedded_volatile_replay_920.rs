@@ -1,0 +1,100 @@
+//! A write the log can only hold as its statement (here: a table numbered
+//! by a sequence) is replayed by running the statement again. Its clock
+//! and random readings must be the ones it first drew on, or every
+//! `now()`, `random()` and `clock_timestamp()` default comes back with
+//! the moment and state of the replay.
+
+use spg_embedded::{Database, parse_wal_records, revert_wal_to_seq, sorted_wal_chunks};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new(label: &str) -> Self {
+        let p = std::env::temp_dir().join("spg-tests").join(format!(
+            "spg-embedded-volatile-{label}-{}-{}",
+            crate::common::unique_nanos(),
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wal_dir_of(db_path: &Path) -> PathBuf {
+    let mut name = db_path.file_name().unwrap().to_os_string();
+    name.push(".wal");
+    db_path.with_file_name(name)
+}
+
+const SELECT: &str = "SELECT id, created_at::text, r::text, w::text, note FROM t ORDER BY id";
+
+fn rows(db: &mut Database) -> String {
+    format!("{:?}", db.query(SELECT).unwrap())
+}
+
+/// A crashed database whose log holds the writes as statements; the
+/// rows as they were before the crash.
+fn crashed(db_path: &Path) -> String {
+    let mut db = Database::open_path(db_path).unwrap();
+    db.set_checkpoint_threshold_bytes(u64::MAX);
+    db.execute(
+        "CREATE TABLE t (id serial PRIMARY KEY, created_at timestamptz DEFAULT now(), \
+         r float8 DEFAULT random(), w timestamptz DEFAULT clock_timestamp(), note text)",
+    )
+    .unwrap();
+    db.execute("INSERT INTO t (note) VALUES ('a'), ('b')")
+        .unwrap();
+    db.execute("INSERT INTO t DEFAULT VALUES").unwrap();
+    db.execute(
+        "INSERT INTO t (note) SELECT (random() * 1e9)::bigint::text || ' ' || clock_timestamp()::text",
+    )
+    .unwrap();
+    let before = rows(&mut db);
+    db.simulate_crash();
+    Database::force_unlock(db_path).unwrap();
+    before
+}
+
+/// The writes reached the log as statement text, the case this covers.
+fn assert_logged_as_text(db_path: &Path) {
+    let mut text = 0;
+    for chunk in sorted_wal_chunks(&wal_dir_of(db_path)).unwrap() {
+        let bytes = std::fs::read(chunk).unwrap();
+        text += parse_wal_records(&bytes)
+            .unwrap()
+            .iter()
+            .filter(|r| r.type_byte == 0x10 && r.sql.starts_with(b"INSERT"))
+            .count();
+    }
+    assert_eq!(text, 3, "the inserts were not logged as statements");
+}
+
+#[test]
+fn recovery_replays_a_statement_on_the_clock_and_random_state_it_drew() {
+    let s = Scratch::new("open");
+    let db_path = s.0.join("app.db");
+    let before = crashed(&db_path);
+    assert_logged_as_text(&db_path);
+    // a replay that read the clock again would see a later instant
+    std::thread::sleep(Duration::from_millis(50));
+    let mut db = Database::open_path(&db_path).unwrap();
+    assert_eq!(rows(&mut db), before);
+}
+
+#[test]
+fn revert_replays_a_statement_on_the_clock_and_random_state_it_drew() {
+    let s = Scratch::new("revert");
+    let db_path = s.0.join("app.db");
+    let before = crashed(&db_path);
+    std::thread::sleep(Duration::from_millis(50));
+    let out = s.0.join("reverted.db");
+    revert_wal_to_seq(wal_dir_of(&db_path), u64::MAX, &out).unwrap();
+    let mut db = Database::restore(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(rows(&mut db), before);
+}

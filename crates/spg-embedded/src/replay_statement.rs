@@ -13,7 +13,7 @@
 
 use std::path::Path;
 
-use spg_engine::{Engine, EngineError, QueryResult};
+use spg_engine::{Engine, EngineError, QueryResult, StatementInputs};
 
 use crate::{encode_v6_framed, wall_clock_micros};
 
@@ -26,17 +26,61 @@ pub(crate) fn version(lsn: u64) -> Vec<u8> {
     encode_v6_framed(VERSION, v, lsn, lsn, wall_clock_micros())
 }
 
+/// The record in front of a statement logged as text: what it drew on
+/// besides its text (`StatementInputs::encode`), the type and payload the
+/// server writes for it. Without it a replayed `now()`, `random()` or
+/// `clock_timestamp()` answers the moment and state of the replay.
+pub(crate) const INPUTS: u8 = 0x05;
+
+/// The inputs record for the statement running now, framed as the
+/// statement's own record at `lsn` will be; empty when no clock runs.
+pub(crate) fn inputs(prev_lsn: u64, lsn: u64, at: i64) -> Vec<u8> {
+    StatementInputs::recorded()
+        .map(|p| encode_v6_framed(INPUTS, &p, prev_lsn, lsn, at))
+        .unwrap_or_default()
+}
+
+/// An inputs record's payload read back.
+pub(crate) fn decode_inputs(
+    payload: &[u8],
+    at: usize,
+) -> Result<(StatementInputs, Vec<i64>), String> {
+    StatementInputs::decode(payload).ok_or_else(|| {
+        format!(
+            "WAL statement inputs at offset {at} has {}-byte payload",
+            payload.len()
+        )
+    })
+}
+
 /// Run `stmt` as recovery does: it committed where it first ran, perhaps
-/// under a build that refused less; with `older`, one before 9.2.0.
+/// under a build that refused less; with `older`, one before 9.2.0; with
+/// `inputs`, on the clock and random state it first drew on.
 pub(crate) fn run(
     engine: &mut Engine,
     stmt: &str,
     older: bool,
+    inputs: Option<(StatementInputs, Vec<i64>)>,
 ) -> Result<QueryResult, EngineError> {
     engine.replay_as_older_release(older);
-    let outcome = spg_engine::replaying_committed(|| engine.execute(stmt));
+    let outcome = spg_engine::replaying_committed(|| execute(engine, stmt, inputs));
     engine.replay_as_older_release(false);
     outcome
+}
+
+/// Run `stmt`, with `inputs` on the clock and random state it first drew on.
+pub(crate) fn execute(
+    engine: &mut Engine,
+    stmt: &str,
+    inputs: Option<(StatementInputs, Vec<i64>)>,
+) -> Result<QueryResult, EngineError> {
+    match inputs {
+        Some((inputs, wall)) => {
+            spg_engine::replay_wall_readings(wall);
+            engine.replay_statement(inputs, stmt)
+        }
+        None => engine.execute(stmt),
+    }
 }
 
 /// What stops an open at an older release's statement that fails here.

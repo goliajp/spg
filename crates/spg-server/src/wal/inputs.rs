@@ -20,14 +20,7 @@ pub(crate) fn encode_wal_volatile_inputs(
     let Some(v) = volatiles else {
         return Ok(Vec::new());
     };
-    let mut payload = Vec::with_capacity(24 + 8 * wall.len());
-    payload.extend_from_slice(&v.at.to_le_bytes());
-    payload.extend_from_slice(&v.random.to_le_bytes());
-    payload.extend_from_slice(&v.uuid_floor.to_le_bytes());
-    for r in wall {
-        payload.extend_from_slice(&r.to_le_bytes());
-    }
-    encode_wal_v3_record(WAL_V3_TYPE_VOLATILE_INPUTS, &payload)
+    encode_wal_v3_record(WAL_V3_TYPE_VOLATILE_INPUTS, &v.encode(wall))
 }
 
 /// A volatile-inputs record read back: what the statement after it ran
@@ -36,27 +29,13 @@ pub(super) fn decode(
     payload: &[u8],
     frame_off: usize,
 ) -> std::io::Result<(Option<spg_engine::StatementInputs>, Vec<i64>)> {
-    if payload.len() != 16 && (payload.len() < 24 || payload.len() % 8 != 0) {
-        return Err(std::io::Error::other(format!(
+    let (inputs, wall) = spg_engine::StatementInputs::decode(payload).ok_or_else(|| {
+        std::io::Error::other(format!(
             "WAL volatile_inputs at offset {frame_off} has {}-byte payload \
              (expected 16, or 24 and 8 per clock reading)",
             payload.len()
-        )));
-    }
-    let word = |at: usize| <[u8; 8]>::try_from(&payload[at..at + 8]).expect("length checked above");
-    let inputs = spg_engine::StatementInputs {
-        at: i64::from_le_bytes(word(0)),
-        random: u64::from_le_bytes(word(8)),
-        uuid_floor: if payload.len() >= 24 {
-            u64::from_le_bytes(word(16))
-        } else {
-            0
-        },
-    };
-    let wall = (24..payload.len())
-        .step_by(8)
-        .map(|at| i64::from_le_bytes(word(at)))
-        .collect();
+        ))
+    })?;
     Ok((Some(inputs), wall))
 }
 

@@ -93,7 +93,8 @@ mod tests {
         std::fs::write(&chunk, record).unwrap();
         let mut reader = Engine::new();
         reader.execute(create).unwrap();
-        let replayed = replay::replay_chunks(&[chunk], &mut reader, &|_, _| true).unwrap();
+        let replayed =
+            replay::replay_chunks(&[chunk], &mut reader, &|_, _| true, &|f| Ok(f)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(replayed.applied, 1);
         assert_eq!(ids(&mut reader), ids(&mut writer));

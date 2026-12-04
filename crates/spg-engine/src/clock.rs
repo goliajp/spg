@@ -13,7 +13,10 @@ use spg_storage::Value;
 use crate::eval;
 use crate::substitute::walk_select_exprs_mut;
 
+mod inputs;
 pub(crate) mod wall_readings;
+
+pub use inputs::StatementInputs;
 
 pub(crate) fn value_to_literal(v: Value) -> Literal {
     match v {
@@ -958,21 +961,6 @@ pub fn statement_volatiles() -> Option<StatementInputs> {
         random: stmt_random_state()?,
         uuid_floor: stmt_uuid_floor(),
     })
-}
-
-/// 9.2.0 — what a statement drew on besides its SQL: the instant it
-/// started, the random state it started from, and the last `uuidv7` its
-/// backend had minted. A host that logs statements as text records these
-/// with each one and hands them back on replay
-/// ([`crate::Engine::replay_statement`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatementInputs {
-    /// Microseconds since the Unix epoch.
-    pub at: i64,
-    /// The session PRNG's state.
-    pub random: u64,
-    /// The backend's last `uuidv7` time field, packed.
-    pub uuid_floor: u64,
 }
 
 /// 9.0.0 — a running statement, for the length of one.
