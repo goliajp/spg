@@ -81,12 +81,18 @@ fn mysql_regexp_replays_an_older_release_ignoring_case() {
     let mut e = mysql();
     e.execute("DELETE FROM rc WHERE b REGEXP 'B'").unwrap();
     assert_eq!(ids(&mut e, "SELECT id FROM rc ORDER BY id"), "1,3,4");
-    // one text read both ways: the older reading is not answered from the
-    // plan cache the newer one filled, nor the other way round
     let sql = "SELECT id FROM rc WHERE b REGEXP 'B' ORDER BY id";
     assert_eq!(ids(&mut e, sql), "");
     e.replay_as_older_release(true);
     assert_eq!(ids(&mut e, sql), "1,3");
     e.replay_as_older_release(false);
     assert_eq!(ids(&mut e, sql), "");
+    // one text prepared both ways: the older reading is not answered from
+    // the plan cache the newer one filled, nor the other way round
+    let newer = e.prepare_cached(sql).unwrap();
+    e.replay_as_older_release(true);
+    let older = e.prepare_cached(sql).unwrap();
+    e.replay_as_older_release(false);
+    assert_ne!(older, newer, "{sql}: the older reading came from the cache");
+    assert_eq!(e.prepare_cached(sql).unwrap(), newer, "{sql}");
 }
