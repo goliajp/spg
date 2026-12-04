@@ -16,7 +16,7 @@ fn col0_texts(r: QueryResult) -> Vec<Option<String>> {
     rows(r)
         .iter()
         .map(|row| match &row[0] {
-            Value::Text(s) => Some(s.to_string()),
+            Value::Text(s) | Value::Json(s) => Some(s.to_string()),
             Value::Null => None,
             other => panic!("expected Text/Null, got {other:?}"),
         })

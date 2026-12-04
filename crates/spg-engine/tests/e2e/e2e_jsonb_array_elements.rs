@@ -19,7 +19,7 @@ fn rows(e: &mut Engine, sql: &str) -> Vec<Vec<spg_storage::Value<'static>>> {
 fn texts(got: &[Vec<spg_storage::Value<'static>>]) -> Vec<Option<String>> {
     got.iter()
         .map(|r| match &r[0] {
-            spg_storage::Value::Text(s) => Some(s.to_string()),
+            spg_storage::Value::Text(s) | spg_storage::Value::Json(s) => Some(s.to_string()),
             spg_storage::Value::Null => None,
             other => panic!("expected Text/Null, got {other:?}"),
         })
@@ -120,7 +120,7 @@ fn select_list_expands_per_element() {
     let got = rows(&mut e, "SELECT 'x', jsonb_array_elements('[7, 8]'::jsonb)");
     assert_eq!(got.len(), 2);
     assert_eq!(got[0][0], spg_storage::Value::Text("x".into()));
-    assert_eq!(got[1][1], spg_storage::Value::Text("8".into()));
+    assert_eq!(got[1][1], spg_storage::Value::Json("8".into()));
     // Over a real table: one element-row per source row, in order.
     e.execute("CREATE TABLE jt(j jsonb)").unwrap();
     e.execute("INSERT INTO jt VALUES ('[10, 20]'), ('[30]')")
