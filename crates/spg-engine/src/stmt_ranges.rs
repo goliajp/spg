@@ -19,6 +19,7 @@ use spg_storage::{RangeKind, RangeSub};
 
 mod labels;
 mod names;
+mod records;
 pub(crate) use labels::{is_label, subtype_name};
 pub(crate) use names::{constructor_subtype, type_name, type_oid, user_oid, value_type_name};
 
@@ -37,6 +38,8 @@ struct Declared {
     /// the labels of the enum its bounds are of, in their order, and its name
     labels: alloc::vec::Vec<String>,
     subtype_name: Option<&'static str>,
+    /// the fields of the composite type its bounds are of
+    record: Option<records::Fields>,
 }
 
 /// How the text bounds of the range being compared order.
@@ -46,6 +49,7 @@ enum Mode {
     Database,
     Declared(u16),
     Labels(u16),
+    Record(u16),
 }
 
 #[cfg(feature = "std")]
@@ -80,6 +84,7 @@ pub(crate) fn set_statement(cat: &spg_storage::Catalog) {
                 .filter(|c| !c.eq_ignore_ascii_case("default"))
                 .map(String::from)
         };
+        let record = |d: &spg_storage::RangeTypeDef| records::of(cat, d);
         let labels = |d: &spg_storage::RangeTypeDef| {
             (d.subtype_type.as_ref())
                 .and_then(|k| cat.enum_types().get(k).map(|e| e.labels.clone()))
@@ -98,6 +103,7 @@ pub(crate) fn set_statement(cat: &spg_storage::Catalog) {
                         && h.keys[1] == d.multirange
                         && h.collation == declared(d)
                         && h.labels == labels(d)
+                        && h.record == record(d)
                 })
                 && PATH.with(|p| *p.borrow() == path);
             if same {
@@ -131,6 +137,7 @@ pub(crate) fn set_statement(cat: &spg_storage::Catalog) {
                 collation: declared(d),
                 labels: labels(d),
                 subtype_name: (d.subtype_type.as_deref()).map(|k| intern(shown(k))),
+                record: record(d),
             }));
         });
     }
@@ -144,6 +151,11 @@ pub(crate) struct Entered(Mode);
 pub(crate) fn enter(kind: RangeKind) -> Entered {
     let mode = match kind {
         RangeKind::Sub(RangeSub::Enum, n) => Mode::Labels(n),
+        RangeKind::Sub(RangeSub::Text, n)
+            if with_declared(n, |d| d.record.is_some()) == Some(true) =>
+        {
+            Mode::Record(n)
+        }
         RangeKind::Sub(RangeSub::Text | RangeSub::Varchar, n) => {
             if with_declared(n, |d| d.collation.is_some()) == Some(true) {
                 Mode::Declared(n)
@@ -191,7 +203,7 @@ fn with_declared<R>(n: u16, f: impl FnOnce(&Declared) -> R) -> Option<R> {
 fn with_collation<R>(f: impl FnOnce(&str) -> Option<R>) -> Option<R> {
     #[cfg(feature = "std")]
     return match COMPARING.with(core::cell::Cell::get) {
-        Mode::Bytes | Mode::Labels(_) => None,
+        Mode::Bytes | Mode::Labels(_) | Mode::Record(_) => None,
         Mode::Database => DATABASE.with(|d| f(d.borrow().as_deref()?)),
         Mode::Declared(n) => with_declared(n, |d| f(d.collation.as_deref()?)).flatten(),
     };
@@ -204,11 +216,17 @@ fn with_collation<R>(f: impl FnOnce(&str) -> Option<R>) -> Option<R> {
 
 /// Two text bounds of the range being compared.
 pub(crate) fn cmp(a: &str, b: &str) -> Ordering {
-    if let Some(o) = labels::cmp(a, b) {
+    if let Some(o) = labels::cmp(a, b).or_else(|| records::cmp(a, b)) {
         return o;
     }
     with_collation(|c| crate::collate::compare(c, a, b))
         .unwrap_or_else(|| a.as_bytes().cmp(b.as_bytes()))
+}
+
+/// A bound or an element of the range being compared, of a user range's
+/// subtype: a record and a bound kept as a record's text compare as records.
+pub(crate) fn element_cmp(a: &spg_storage::Value<'_>, b: &spg_storage::Value<'_>) -> Ordering {
+    records::element_cmp(a, b).unwrap_or_else(|| crate::orderby::value_cmp(a, b))
 }
 
 /// The sort key of a bound of a range of `kind`: a collated text bound
@@ -221,7 +239,7 @@ pub(crate) fn bound_key(
         return None;
     };
     let _entered = enter(kind);
-    if let Some(k) = labels::key(s) {
+    if let Some(k) = labels::key(s).or_else(|| records::key(s)) {
         return Some(k);
     }
     with_collation(|c| crate::collate::sort_key(c, s)).map(crate::orderby::OrderKey::Bytes)

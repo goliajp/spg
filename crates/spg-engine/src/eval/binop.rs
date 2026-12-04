@@ -4024,8 +4024,8 @@ fn bound_cmp(a: &Value<'_>, b: &Value<'_>) -> core::cmp::Ordering {
         // compare as f64 so containment doesn't silently fall through to Equal.
         _ => match (num_as_f64(a), num_as_f64(b)) {
             (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            // a user range's subtype: text, time, uuid, …
-            _ => crate::orderby::value_cmp(a, b),
+            // a user range's subtype: text, time, uuid, a record …
+            _ => crate::stmt_ranges::element_cmp(a, b),
         },
     }
 }

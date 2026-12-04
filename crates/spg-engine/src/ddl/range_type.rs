@@ -31,6 +31,11 @@ fn byte_order(name: &str) -> bool {
     name.eq_ignore_ascii_case("C") || name.eq_ignore_ascii_case("POSIX")
 }
 
+/// Whether the bounds of range type `def` are of a composite type.
+pub(crate) fn is_record(def: &RangeTypeDef) -> bool {
+    def.subtype_type.is_some() && def.subtype == DataType::Jsonb
+}
+
 /// The kind of a range type `def`'s values: its subtype and its number.
 pub(crate) fn range_kind(def: &RangeTypeDef) -> Option<spg_storage::RangeKind> {
     Some(spg_storage::RangeKind::Sub(range_sub(def)?, def.number))
@@ -39,7 +44,11 @@ pub(crate) fn range_kind(def: &RangeTypeDef) -> Option<spg_storage::RangeKind> {
 /// The subtype a range type `def` holds its bounds as.
 pub(crate) fn range_sub(def: &RangeTypeDef) -> Option<RangeSub> {
     if def.subtype_type.is_some() {
-        return Some(RangeSub::Enum);
+        return Some(if is_record(def) {
+            RangeSub::Text
+        } else {
+            RangeSub::Enum
+        });
     }
     RangeSub::of(
         def.subtype,
@@ -101,7 +110,14 @@ impl Engine {
             ));
         };
         let (subtype, user) = self.resolve_field_type(written, o.subtype_user.as_deref())?;
-        let subtype_type = user.filter(|k| self.active_catalog().enum_types().contains_key(k));
+        let cat = self.active_catalog();
+        let record = user
+            .as_ref()
+            .is_some_and(|k| cat.composite_types().contains_key(k));
+        let subtype_type = user.filter(|k| record || cat.enum_types().contains_key(k));
+        // a record's bounds are kept as its text, and a record subtype is
+        // stored as one is
+        let subtype = if record { DataType::Jsonb } else { subtype };
         let name = |parts: &Option<alloc::vec::Vec<String>>| {
             parts.as_ref().and_then(|p| p.last().cloned())
         };

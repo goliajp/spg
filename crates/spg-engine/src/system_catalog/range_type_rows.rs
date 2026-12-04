@@ -72,12 +72,13 @@ pub(super) fn push_type_rows(
 }
 
 /// The btree operator class a range type orders its subtype by: the one
-/// it names, else the subtype's default; an enum's is anyenum's.
+/// it names, else the subtype's default; an enum's is anyenum's, a
+/// record's record's.
 fn subtype_opclass(def: &RangeTypeDef, sub: i64) -> i64 {
-    let sub = if def.subtype_type.is_some() {
-        3500
-    } else {
-        sub
+    let sub = match def.subtype_type {
+        Some(_) if crate::ddl::range_type::is_record(def) => 2249,
+        Some(_) => 3500,
+        None => sub,
     };
     let named = |n: &str| {
         def.subtype_opclass
