@@ -1753,7 +1753,6 @@ impl Engine {
             if inplace {
                 // MVCC: tombstone the old version and append the new; appending
                 // shifts no earlier position, so later `pos` values stay valid.
-                let old_rid = table.rowids().get(pos).copied();
                 not_updated_concurrently(table, pos, v)?;
                 let hot = crate::expr_index::heap_only(&indexed, &old_row.values, &new_row.values);
                 let _ = table.mark_row_updated(pos, v, hot);
@@ -1768,15 +1767,7 @@ impl Engine {
                 table
                     .insert_with_xmin_keyed(Row::new(new_row.values.clone()), v, keys.as_deref())
                     .map_err(EngineError::Storage)?;
-                if let (Some(o), Some(n)) = (
-                    old_rid,
-                    table
-                        .rowids()
-                        .get(table.rowids().len().wrapping_sub(1))
-                        .copied(),
-                ) {
-                    update_rid_pairs.push((o, n));
-                }
+                update_rid_pairs.extend(table.link_update(pos));
             } else {
                 table.update_row(pos, new_row.values.clone())?;
             }
@@ -2512,6 +2503,7 @@ impl Engine {
                 table
                     .insert_with_xmin_keyed(Row::new(new_vals.clone()), xmin, keys.as_deref())
                     .map_err(EngineError::Storage)?;
+                table.link_update(*idx);
             } else {
                 table
                     .update_row(*idx, new_vals.clone())
@@ -6723,7 +6715,6 @@ fn insert_parsed_rows(
         }
         if inplace {
             // MVCC: tombstone the conflicting version, append the DO UPDATE result
-            let old_rid = table.rowids().get(pos).copied();
             not_updated_concurrently(table, pos, xmin)?;
             let _ = table.mark_row_updated(pos, xmin, hot);
             // 9.0.3 — the new version carries the keys the fresh rows
@@ -6738,15 +6729,7 @@ fn insert_parsed_rows(
             table
                 .insert_with_xmin_keyed(Row::new(new_row), xmin, keys.as_deref())
                 .map_err(EngineError::Storage)?;
-            if let (Some(o), Some(n)) = (
-                old_rid,
-                table
-                    .rowids()
-                    .get(table.rowids().len().wrapping_sub(1))
-                    .copied(),
-            ) {
-                oc_pairs.push((o, n));
-            }
+            oc_pairs.extend(table.link_update(pos));
         } else {
             table.update_row(pos, new_row)?;
         }

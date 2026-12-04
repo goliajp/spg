@@ -755,7 +755,7 @@ fn read_mvcc_header_appendix(cur: &mut Cursor<'_>, t: &mut Table) -> Result<(), 
         // previous process committed after the first one silently disappears.
         crate::row_header::observe_persisted_version(xmin);
         crate::row_header::observe_persisted_version(xmax);
-        headers.push_mut(crate::row_header::RowHeader { xmin, xmax, flags });
+        headers.push_mut(crate::row_header::RowHeader::stored(xmin, xmax, flags));
         rowids.push_mut(crate::row_header::RowId(rowid));
         if rowid > max_id {
             max_id = rowid;

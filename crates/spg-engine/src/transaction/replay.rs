@@ -196,6 +196,7 @@ impl Engine {
         };
         let leftover = new_t.replay_tx_writeset_keyed(&phase2, v, keys.as_deref());
         debug_assert!(leftover.is_empty(), "insert replay must be clean");
+        new_t.link_versions(pairs.map_or(&[], |p| p), v);
         Ok(true)
     }
 

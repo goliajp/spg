@@ -160,8 +160,8 @@ impl Engine {
                 None => None,
             };
             t.insert_with_xmin_keyed(new.clone(), v, keys.as_deref())?;
+            pairs.extend(t.link_update(*pos));
             let last = t.rows().len() - 1;
-            pairs.push((t.rowids()[*pos], t.rowids()[last]));
             (moved.to.entry(String::from(table)).or_default()).insert(*pos, last);
             at.push(last);
         }

@@ -321,6 +321,8 @@ mod e2e_enum_join_order_920;
 mod e2e_enum_operator_errors_920;
 mod e2e_enum_range_restart_920;
 mod e2e_enum_type_oid_920;
+mod e2e_epq_keyless_table_920;
+mod e2e_epq_reinserted_key_920;
 mod e2e_error_caret_900;
 mod e2e_error_position_900;
 mod e2e_error_position_round95;

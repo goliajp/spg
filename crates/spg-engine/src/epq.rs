@@ -12,10 +12,13 @@
 //! PostgreSQL re-checks only the rows the statement's own snapshot
 //! matched: each one another transaction changed is taken at its newest
 //! version and tested again; a row the snapshot never saw is not a
-//! candidate. Here the first run notes the keys (the table's replica
-//! identity) of the rows it matched, and a run after the wait keeps only
-//! rows with those keys — at their newest version, tested by the same
-//! WHERE. A table without such a key keeps the plain re-run.
+//! candidate. Here the first run notes the RowIds of the row versions it
+//! matched, and a run after the wait keeps only those versions and the
+//! ones UPDATEs replaced them with (`RowHeader::next`), tested by the same
+//! WHERE. A row the other transaction deleted has no newer version, so a
+//! row it then inserted with the same key is not taken for it: measured
+//! with A deleting and re-inserting key 0, PostgreSQL ends `UPDATE 1`,
+//! `0:50 2:102`, and keys alone gave `UPDATE 2`, `0:150 2:102`.
 //!
 //! What a statement noted belongs to its session, and within it to the
 //! transaction block it runs in: the engine is shared, and another
@@ -28,6 +31,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use spg_storage::Table;
+use spg_storage::row_header::RowId;
 
 use crate::EngineError;
 
@@ -35,15 +39,16 @@ use crate::EngineError;
 /// it runs in (`None` outside one).
 pub(crate) type EpqOwner = (u32, Option<crate::TxId>);
 
-/// The keys the first run of this statement matched, on one table.
+/// The row versions the first run of this statement matched, on one table.
 #[derive(Debug)]
 pub(crate) struct EpqRows {
     table: String,
-    keys: hashbrown::HashSet<String>,
+    rows: hashbrown::HashSet<RowId>,
 }
 
 impl EpqRows {
-    /// Keep the candidates of `table` whose key the first run matched.
+    /// Keep the candidates of `table` that are a version the first run
+    /// matched, or one an UPDATE replaced such a version with.
     pub(crate) fn retain<T>(
         &self,
         table: &Table,
@@ -53,23 +58,19 @@ impl EpqRows {
         if self.table != table.schema().name {
             return;
         }
-        let Some(key_cols) = crate::row_redo::replica_identity(table) else {
-            return;
-        };
-        candidates
-            .retain(|c| row_key(table, &key_cols, pos(c)).is_some_and(|k| self.keys.contains(&k)));
+        let mut kept = self.rows.clone();
+        for &rid in &self.rows {
+            let mut at = rid;
+            while let Some(next) = table.newer_version(at) {
+                if !kept.insert(next) {
+                    break;
+                }
+                at = next;
+            }
+        }
+        let rowids = table.rowids();
+        candidates.retain(|c| rowids.get(pos(c)).is_some_and(|r| kept.contains(r)));
     }
-}
-
-/// The key the row at `pos` carries in `table`, as the aggregate encoder
-/// spells a tuple; `None` for a table without a replica identity.
-fn row_key(table: &Table, key_cols: &[usize], pos: usize) -> Option<String> {
-    let values = table.row_values_at(pos)?;
-    let key: alloc::vec::Vec<spg_storage::Value<'static>> = key_cols
-        .iter()
-        .map(|&c| values.get(c).cloned().unwrap_or(spg_storage::Value::Null))
-        .collect();
-    Some(crate::aggregate::encode_key(&key))
 }
 
 impl crate::Engine {
@@ -96,16 +97,14 @@ impl crate::Engine {
         let Some(t) = self.active_catalog().get_written(table, qualified) else {
             return;
         };
-        let Some(key_cols) = crate::row_redo::replica_identity(t) else {
-            return;
-        };
-        let keys = positions
+        let rowids = t.rowids();
+        let rows = positions
             .into_iter()
-            .filter_map(|p| row_key(t, &key_cols, p))
+            .filter_map(|p| rowids.get(p).copied())
             .collect();
         let name = t.schema().name.clone();
         let owner = self.epq_owner();
-        self.epq.insert(owner, EpqRows { table: name, keys });
+        self.epq.insert(owner, EpqRows { table: name, rows });
     }
 
     /// A run after a wait: keep only the candidates of `table` whose key

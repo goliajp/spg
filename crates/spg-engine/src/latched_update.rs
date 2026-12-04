@@ -281,7 +281,7 @@ fn write_rows(
         crate::expr_index::indexed_columns(table),
     );
     for (pos, old, new) in rows {
-        let (old_rid, was) = (table.rowids().get(*pos).copied(), Version::at(table, *pos));
+        let was = Version::at(table, *pos);
         let hot = crate::expr_index::heap_only(&indexed, old, new);
         table
             .mark_row_updated(*pos, v, hot)
@@ -293,10 +293,8 @@ fn write_rows(
         table
             .insert_with_xmin_keyed(Row::new(new.clone()), v, keys.as_deref())
             .map_err(EngineError::Storage)?;
+        pairs.extend(table.link_update(*pos));
         versions.push((was, Version::last(table)));
-        if let (Some(o), Some(&n)) = (old_rid, table.rowids().get(table.rowids().len() - 1)) {
-            pairs.push((o, n));
-        }
     }
     if !table.stale_expression_indices().is_empty() || !table.stale_collated_indices().is_empty() {
         crate::expr_index::refresh(table, key_functions)?;

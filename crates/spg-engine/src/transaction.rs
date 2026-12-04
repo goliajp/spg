@@ -728,7 +728,6 @@ impl Engine {
                 };
                 let leftover = new_t.replay_tx_writeset(&phase1, v);
                 debug_assert!(leftover.is_empty(), "hard conflicts pre-checked");
-                let _ = new_t;
                 // v7.39 (read01 round 85) — exclude own insert-then-tombstone
                 // phantoms from the uniqueness pre-check (see the RC-rebase site
                 // above): an INSERT-then-UPDATE of the same key in one tx staged
@@ -815,6 +814,7 @@ impl Engine {
                 };
                 let leftover = new_t.replay_tx_writeset_keyed(&phase2, v, keys.as_deref());
                 debug_assert!(leftover.is_empty(), "insert replay must be clean");
+                new_t.link_versions(st.update_pairs.get(tname).map_or(&[], |p| p), v);
             }
             match conflict {
                 Some(detail) => {

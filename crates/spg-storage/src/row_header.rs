@@ -85,7 +85,7 @@ pub const XMIN_FROZEN: u64 = 1;
 
 /// Per-row MVCC visibility header.
 ///
-/// 24 bytes after alignment (8 + 8 + 1 + 7 padding). The padding
+/// 24 bytes after alignment (8 + 8 + 1 + 3 padding + 4). The padding
 /// is intentional: a power-of-two stride keeps array indexing
 /// cheap and matches the cache-line layout PG uses for
 /// `HeapTupleHeaderData`.
@@ -109,6 +109,12 @@ pub struct RowHeader {
     /// on the `flags & HEAP_XMIN_FROZEN == HEAP_XMIN_FROZEN &&
     /// xmax == 0` fast path.
     pub flags: u8,
+    /// How many RowIds after this version's own the version an UPDATE
+    /// replaced it with sits; 0 when no UPDATE did, or the distance does
+    /// not fit. A READ COMMITTED statement that waited follows it from the
+    /// rows its first run matched. Not stored on disk: nothing waits across
+    /// a restart.
+    pub next: u32,
 }
 
 impl RowHeader {
@@ -121,6 +127,7 @@ impl RowHeader {
             xmin: XMIN_FROZEN,
             xmax: XMAX_ALIVE,
             flags: HEAP_XMIN_FROZEN,
+            next: 0,
         }
     }
 
@@ -132,6 +139,7 @@ impl RowHeader {
             xmin,
             xmax: XMAX_ALIVE,
             flags: 0,
+            next: 0,
         }
     }
 
@@ -148,6 +156,62 @@ impl RowHeader {
     #[must_use]
     pub const fn is_deleted(&self) -> bool {
         self.xmax != XMAX_ALIVE
+    }
+}
+
+impl RowHeader {
+    /// A header as the catalog file stores it; [`Self::next`] is not stored.
+    #[must_use]
+    pub const fn stored(xmin: u64, xmax: u64, flags: u8) -> Self {
+        Self {
+            xmin,
+            xmax,
+            flags,
+            next: 0,
+        }
+    }
+}
+
+impl crate::Table {
+    /// The row at `old` was replaced by an UPDATE whose new version is the
+    /// row appended last: link the two (see [`RowHeader::next`]). Returns
+    /// their `(old, new)` RowIds.
+    pub fn link_update(&mut self, old: usize) -> Option<(RowId, RowId)> {
+        let new = *self.rowids.get(self.rowids.len().checked_sub(1)?)?;
+        let old_rid = *self.rowids.get(old)?;
+        self.link_at(old, new);
+        Some((old_rid, new))
+    }
+
+    /// [`Self::link_update`] for the `(old, new)` RowId pairs of version
+    /// `v`'s UPDATEs, where a replay re-stamped them; an old row another
+    /// version deleted first keeps that version's link.
+    pub fn link_versions(&mut self, pairs: &[(RowId, RowId)], v: u64) {
+        for &(old, new) in pairs {
+            if let Some(pos) = self.rowid_position(old)
+                && self.headers.get(pos).is_some_and(|h| h.xmax == v)
+            {
+                self.link_at(pos, new);
+            }
+        }
+    }
+
+    fn link_at(&mut self, pos: usize, new: RowId) {
+        let Some(&old) = self.rowids.get(pos) else {
+            return;
+        };
+        let next = new.0.checked_sub(old.0).and_then(|d| u32::try_from(d).ok());
+        if let Some(h) = self.headers.get_mut(pos) {
+            h.next = next.unwrap_or(0);
+        }
+    }
+
+    /// The RowId of the version an UPDATE replaced the row `rid` with, if
+    /// one did and the row is still here.
+    #[must_use]
+    pub fn newer_version(&self, rid: RowId) -> Option<RowId> {
+        let h = self.headers.get(self.rowid_position(rid)?)?;
+        (h.next != 0).then(|| RowId(rid.0 + u64::from(h.next)))
     }
 }
 

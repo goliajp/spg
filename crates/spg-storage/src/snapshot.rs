@@ -396,6 +396,7 @@ mod tests {
             xmin: 50,
             xmax: 100,
             flags: 0,
+            next: 0,
         };
         assert!(!s.visible(&inserted));
         assert!(s.visible(&deleted));
@@ -419,6 +420,7 @@ mod tests {
             xmin: 50,
             xmax: 100, // deleted before our snapshot
             flags: 0,
+            next: 0,
         };
         assert!(!s.visible(&row));
     }
@@ -430,6 +432,7 @@ mod tests {
             xmin: 50,
             xmax: 150, // delete by an in-flight tx
             flags: 0,
+            next: 0,
         };
         assert!(s.visible(&row));
     }
@@ -446,6 +449,7 @@ mod tests {
             xmin: 42,
             xmax: 42,
             flags: 0,
+            next: 0,
         };
         assert!(!s.visible(&own_insert_then_delete));
         // A committed row I deleted (xmin other, xmax me): invisible.
@@ -453,6 +457,7 @@ mod tests {
             xmin: 7,
             xmax: 42,
             flags: 0,
+            next: 0,
         };
         assert!(!s.visible(&other_insert_i_deleted));
     }
@@ -466,6 +471,7 @@ mod tests {
             xmin: 30,
             xmax: 150,
             flags: 0,
+            next: 0,
         };
         assert!(s.visible(&row));
     }
@@ -497,16 +503,19 @@ mod tests {
                 xmin: 50,
                 xmax: 100,
                 flags: 0,
+                next: 0,
             },
             RowHeader {
                 xmin: 50,
                 xmax: 150,
                 flags: 0,
+                next: 0,
             },
             RowHeader {
                 xmin: 42,
                 xmax: XMAX_ALIVE,
                 flags: 0,
+                next: 0,
             },
         ];
         for h in &headers {
@@ -541,6 +550,7 @@ mod tests {
             xmin: 50,
             xmax: 90,
             flags: 0,
+            next: 0,
         };
         assert!(
             !s.visible(&row),

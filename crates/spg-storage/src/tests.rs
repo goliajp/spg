@@ -1463,11 +1463,13 @@ fn v53_roundtrip_preserves_mixed_headers_and_rowids() {
             xmin: 5,
             xmax: 99,
             flags: 0,
+            next: 0,
         };
         *headers.get_mut(2).unwrap() = RowHeader {
             xmin: 42,
             xmax: XMAX_ALIVE,
             flags: HEAP_XMIN_FROZEN,
+            next: 0,
         };
     }
     let want_headers: Vec<RowHeader> = c.get("t").unwrap().headers().iter().copied().collect();
@@ -1576,12 +1578,14 @@ fn restored_rows_are_visible_to_a_fresh_snapshot() {
             xmin: RESTORED_XMIN,
             xmax: XMAX_ALIVE,
             flags: 0,
+            next: 0,
         };
         // Row 1: deleted by that process at an even higher version.
         *headers.get_mut(1).unwrap() = RowHeader {
             xmin: RESTORED_XMIN,
             xmax: RESTORED_XMAX,
             flags: 0,
+            next: 0,
         };
     }
 
@@ -4070,6 +4074,7 @@ fn v7_37_15_phase_b_scan_visible_filters_correctly() {
             xmin: 50,
             xmax: crate::row_header::XMAX_ALIVE,
             flags: 0,
+            next: 0,
         };
         let _ = header; // currently frozen
         // PersistentVec's `set` returns a fresh persistent vec
