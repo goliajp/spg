@@ -7647,10 +7647,12 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Null, /* conexclop */
                 // the analysed form pg_get_expr prints (SPG keeps no node tree)
                 Value::text(
-                    crate::catalog_deparse::predicate_text(
+                    crate::catalog_deparse::predicate_text_view(
                         &check_src.expr,
                         &t.schema().columns,
-                        None
+                        None,
+                        false,
+                        Some(cat)
                     )
                     .unwrap_or_else(|| check_src.expr.clone()),
                 ), /* conbin */
