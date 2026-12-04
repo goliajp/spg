@@ -37,12 +37,17 @@ pub(crate) fn by_session(
 }
 
 /// The answer of `name` when it is one of MySQL's regexp functions, its
-/// character-string arguments ignoring case when `fold`.
+/// character-string arguments ignoring case when `fold`. A statement a
+/// release before 9.2.0 logged gets none: those releases answered these
+/// calls as PostgreSQL's functions, and its replay commits what they did.
 pub(crate) fn call(
     name: &str,
     args: &[Value<'_>],
     fold: bool,
 ) -> Option<Result<Value<'static>, EvalError>> {
+    if crate::replay_mode::older_release() {
+        return None;
+    }
     let (least, most) = match name {
         "regexp_like" => (2, 3),
         "regexp_instr" => (2, 6),
@@ -183,7 +188,10 @@ fn build(pattern: &str, (ci, lines, dot_all): (bool, bool, bool)) -> Result<ReNo
 /// row. `None` for any other call, and for one whose compile fails, which
 /// the call per row raises in its own words.
 pub(crate) fn literal_like(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Option<CompiledRe> {
-    if !ctx.mysql_dialect || !name.eq_ignore_ascii_case("regexp_like") {
+    if !ctx.mysql_dialect
+        || !name.eq_ignore_ascii_case("regexp_like")
+        || crate::replay_mode::older_release()
+    {
         return None;
     }
     let flags = match args {

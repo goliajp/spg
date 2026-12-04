@@ -103,6 +103,69 @@ fn an_older_release_log_replays_built_ins_to_what_it_committed() {
     child.wait().unwrap();
 }
 
+/// MySQL's regexp functions replay as 9.1.0 ran them, as PostgreSQL's:
+/// three-argument regexp_replace replaces the first match, case counts,
+/// `.` matches a newline, `m` does not make `^` see lines, and `$1` is
+/// text. This release answers them as MySQL does. The fixture is the log
+/// 9.1.0 left, in a MySQL session, after:
+///
+/// ```text
+///   create table t (id int, c varchar(20), f int)
+///   insert into t values (1,'banana',0),(2,'ABC',0),(3,'abc',0),(4,'a\nb',0)
+///   update t set c = regexp_replace(c,'a','X')
+///   update t set f = 1 where regexp_like(c,'B')
+///   update t set f = f + 2 where regexp_like(c,'x','i')
+///   update t set f = f + 4 where regexp_like(c,'X.b')
+///   delete from t where regexp_like(c,'^b','m')
+///   create table r (id int, v text, n int)
+///   insert into r values (1, regexp_replace('abcABC','B','X'), regexp_instr('abcABC','B'))
+///   insert into r values (2, regexp_replace('abcabc','b','X',3), regexp_instr('abcabc','b',3))
+///   insert into r values (3, regexp_replace('abcabc','b','X','g'), regexp_instr('abcabc','b',1,2))
+///   insert into r values (4, regexp_replace('abcabc','b','X',1,2), regexp_instr('abcabc','b',1,2,1))
+///   insert into r values (5, regexp_replace('abcABC','B','X',1,0,'c'), regexp_instr('abcABC','b',1,1,0,'c'))
+///   insert into r values (6, regexp_replace('abc','(b)','[$1]'), regexp_instr('aBc','b',1,1,0,'i'))
+///   insert into r values (7, regexp_substr('abcABC','B'), 0)
+///   insert into r values (8, regexp_substr('abcabc','b.',1,2), 0)
+///   insert into r values (9, regexp_substr('abcABC','B.',1,1,'i'), 0)
+///   insert into r values (10, regexp_replace('abc','(b)','[\\1]'), 0)
+///   create table s (id int)
+///   insert into s select id from t where regexp_like(c,'B')
+///   insert into s select id + 10 from t where regexp_like(c,'X.b')
+/// ```
+///
+/// The last two take the compiled filter a literal pattern gets.
+#[test]
+fn an_older_release_log_replays_mysql_regexp_calls_to_what_it_committed() {
+    let dir = fixture("910-wal-mysql-regexp");
+    let (mut child, mut s) = start(&dir);
+    // what 9.1.0 answered before it was killed
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(id || ':' || replace(c, chr(10), '~') || ':' || f, ',' \
+             ORDER BY id) FROM t"
+        ),
+        "2:ABC:1,3:Xbc:2,4:X~b:6"
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(id || ':' || v || ':' || n, ',' ORDER BY id) FROM r"
+        ),
+        "1:abcAXC:5,2:abcaXc:5,3:aXcaXc:5,4:abcaXc:6,5:abcAXC:2,6:a[$1]c:2,\
+         7:B:0,8:bc:0,9:bc:0,10:a[b]c:0"
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(id::text, ',' ORDER BY id) FROM s"
+        ),
+        "2,14"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// A start that `SPG_REPLAY_UPTO` stops short of the log's end holds the
 /// rest back for a later start; the checkpoint after an older release's
 /// statements, taken at the file's end, cut that rest away.
