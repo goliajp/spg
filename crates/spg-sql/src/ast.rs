@@ -3258,8 +3258,8 @@ pub struct UpdateFromSources {
     pub from: FromClause,
     pub sub_where: Option<Expr>,
     /// an UPDATE's SET and RETURNING as written, before the lowering, which
-    /// the text a bound statement runs as is printed from; `None` for a
-    /// DELETE, whose lowered form reads the same, and for MySQL's forms
+    /// the text a bound statement runs as is printed from; a DELETE's
+    /// RETURNING alone, its lowered form printing the same; `None` for MySQL's
     pub written: Option<Box<WrittenDml>>,
 }
 

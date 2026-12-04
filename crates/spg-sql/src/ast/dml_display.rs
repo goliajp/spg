@@ -1,14 +1,27 @@
 //! INSERT, UPDATE and DELETE printed back as SQL that runs as the same
 //! statement: a bound statement is executed, and logged, as this text.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
 use super::table_ref_display::write_target;
 use super::{
-    DeleteStatement, DmlOrderLimit, Expr, InsertStatement, Overriding, UpdateFromSources,
-    UpdateStatement, fmt_with_clause, quote_ident, write_returning,
+    DeleteStatement, DmlOrderLimit, Expr, InsertStatement, Overriding, SelectItem,
+    UpdateFromSources, UpdateStatement, WrittenDml, fmt_with_clause, quote_ident, write_returning,
 };
+
+impl WrittenDml {
+    /// A DELETE's RETURNING as written, kept for PG's form only.
+    pub(crate) fn returning(pg: bool, returning: &Option<Vec<SelectItem>>) -> Option<Box<Self>> {
+        pg.then(|| {
+            Box::new(Self {
+                assignments: Vec::new(),
+                returning: returning.clone(),
+            })
+        })
+    }
+}
 
 impl fmt::Display for InsertStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

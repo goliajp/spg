@@ -7688,7 +7688,7 @@ impl Parser {
             alloc::boxed::Box::new(crate::ast::UpdateFromSources {
                 from: fc.clone(),
                 sub_where: where_.clone(),
-                written: None,
+                written: crate::ast::WrittenDml::returning(!self.mysql_dialect, &returning),
             })
         });
         let where_ = if let Some(fc) = using_clause {

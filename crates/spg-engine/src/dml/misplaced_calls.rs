@@ -61,8 +61,8 @@ impl Engine {
             _ => &[],
         };
         // an `UPDATE … FROM` or `DELETE … USING` reads its sources too, which
-        // the parser reads through correlated subqueries over them; an UPDATE
-        // keeps its SET and RETURNING as written
+        // the parser reads through correlated subqueries over them; PG's forms
+        // keep their SET and RETURNING as written
         let (src, ctes) = match stmt {
             Statement::Update(s) => (s.from_sources.as_deref(), s.ctes.as_slice()),
             Statement::Delete(s) => (s.using.as_deref(), s.ctes.as_slice()),

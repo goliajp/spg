@@ -102,6 +102,15 @@ fn a_written_subquery_over_a_source_may_return_a_set() {
              RETURNING (SELECT f(tt.t) FROM tt LIMIT 1)",
             Ok(&["1"]),
         ),
+        ("INSERT INTO ti VALUES (1, 5, 'a')", Ok(&[])),
+        (
+            "DELETE FROM ti USING tt RETURNING f(tt.t)",
+            Err("RETURNING"),
+        ),
+        (
+            "DELETE FROM ti USING tt RETURNING (SELECT f(tt.t) FROM tt LIMIT 1)",
+            Ok(&["1"]),
+        ),
         ("UPDATE ti SET n = f(tt.t) FROM tt", Err("UPDATE")),
     ]);
 }
