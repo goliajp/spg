@@ -75,7 +75,7 @@ impl Parser {
         }
     }
 
-    fn at_word(&self, word: &str) -> bool {
+    pub(super) fn at_word(&self, word: &str) -> bool {
         match self.peek() {
             Token::Ident(w) => w.eq_ignore_ascii_case(word),
             _ => false,

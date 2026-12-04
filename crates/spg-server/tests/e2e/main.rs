@@ -511,6 +511,7 @@ mod e2e_mysql_index_key_shape_920;
 mod e2e_mysql_index_prefix_920;
 mod e2e_mysql_key_names_920;
 mod e2e_mysql_label_case_920;
+mod e2e_mysql_lock_tables_blocks_writer_920;
 mod e2e_mysql_long_names_920;
 mod e2e_mysql_mixed_case_key_920;
 mod e2e_mysql_regexp_position_args_920;

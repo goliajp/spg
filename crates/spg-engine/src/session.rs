@@ -84,6 +84,7 @@ pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
                 | "sql_select_limit"
                 | "innodb_strict_mode"
                 | "innodb_lock_wait_timeout"
+                | "lock_wait_timeout"
                 | "information_schema_stats_expiry"
                 | "net_write_timeout"
                 | "net_read_timeout"

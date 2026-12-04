@@ -73,7 +73,9 @@ impl Engine {
     pub(crate) fn commits_first(&self, stmt: &Statement) -> bool {
         self.sess().speaks_mysql
             && self.current_tx.is_some_and(|t| self.is_tx_open(t))
-            && (stmt.mysql_implicit_commit() || (!self.mysql_autocommit() && turns_it_on(stmt)))
+            && (stmt.mysql_implicit_commit()
+                || (!self.mysql_autocommit() && turns_it_on(stmt))
+                || (matches!(stmt, Statement::MysqlUnlockTables) && self.mysql_holds_tables()))
     }
 
     pub(crate) fn commit_first(&mut self) -> Result<(), EngineError> {

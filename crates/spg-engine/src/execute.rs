@@ -2129,6 +2129,8 @@ impl Engine {
                 mode,
                 nowait,
             } => self.exec_lock_table(&names, mode, nowait),
+            Statement::MysqlLockTables(tables) => self.exec_mysql_lock_tables(&tables),
+            Statement::MysqlUnlockTables => Ok(self.exec_mysql_unlock_tables()),
             ref s @ (Statement::CreateCollation { .. }
             | Statement::RefreshCollationVersion(_)
             | Statement::DropObjects {

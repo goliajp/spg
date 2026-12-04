@@ -33,6 +33,7 @@ mod kin;
 mod merge;
 mod nested;
 mod relations;
+mod session_holds;
 mod validate;
 mod wait_order;
 
@@ -86,6 +87,9 @@ struct RelLock {
     /// A request's: when it began to wait (the host's clock), kept across
     /// the retries it keeps its place through.
     since_us: Option<i64>,
+    /// Held by the session past its statements and transactions (MySQL's
+    /// `LOCK TABLES`), until [`LockTable::release_holds_of`].
+    held: bool,
 }
 
 /// 9.2.0 — a table lock as `pg_locks` lists it.
@@ -234,7 +238,7 @@ impl LockTable {
         // Table locks taken under it; a session's place in a queue is its
         // own to give up (`withdraw_relation_requests`).
         self.relations.retain(|_, e| {
-            e.granted.retain(|h| h.version != version);
+            e.granted.retain(|h| h.held || h.version != version);
             !(e.granted.is_empty() && e.queue.is_empty())
         });
         self.stop_waiting(version);
@@ -294,6 +298,7 @@ impl LockTable {
                 version,
                 mode,
                 since_us: None,
+                held: false,
             });
             // the wait ends only if it was this one: a statement takes its
             // table lock while it waits for a row
@@ -317,6 +322,7 @@ impl LockTable {
                         version,
                         mode,
                         since_us: None,
+                        held: false,
                     }),
                 }
                 self.wait_on_versions(version, &blockers)
@@ -325,10 +331,10 @@ impl LockTable {
     }
 
     /// 9.2.0 — every table lock of session `owner`, held or asked for:
-    /// its transaction, or the statement it ran outside one, has ended.
+    /// its transaction, or the statement it ran outside one, has ended. Its holds stay.
     pub fn release_relations_of(&mut self, owner: u32) {
         self.relations.retain(|_, e| {
-            e.granted.retain(|h| h.owner != owner);
+            e.granted.retain(|h| h.held || h.owner != owner);
             e.queue.retain(|q| q.owner != owner);
             !(e.granted.is_empty() && e.queue.is_empty())
         });
@@ -352,64 +358,6 @@ impl LockTable {
             .flat_map(|e| e.granted.iter().chain(e.queue.iter()))
             .filter(|l| rel_mode_is_strong(l.mode))
             .count()
-    }
-
-    /// 9.2.0 — every table lock, held or asked for, for `pg_locks`.
-    #[must_use]
-    pub fn enumerate_relations(&self) -> Vec<RelLockRow> {
-        let mut out = Vec::new();
-        for (&rel, e) in &self.relations {
-            for (l, granted) in e
-                .granted
-                .iter()
-                .map(|h| (h, true))
-                .chain(e.queue.iter().map(|q| (q, false)))
-            {
-                out.push(RelLockRow {
-                    rel,
-                    owner: l.owner,
-                    version: l.version,
-                    mode: l.mode,
-                    granted,
-                    since_us: l.since_us,
-                });
-            }
-        }
-        out
-    }
-
-    /// 9.2.0 — session `owner`'s requests began to wait at `now`, unless
-    /// they already had.
-    pub fn mark_relation_wait(&mut self, owner: u32, now: Option<i64>) {
-        for e in self.relations.values_mut() {
-            for q in &mut e.queue {
-                if q.owner == owner && q.since_us.is_none() {
-                    q.since_us = now;
-                }
-            }
-        }
-    }
-
-    /// 9.2.0 — the sessions a table-lock request of `owner` waits behind:
-    /// those holding a conflicting mode, and those asking for one ahead of it in the queue — what
-    /// `pg_blocking_pids` counts, and the same question [`Self::acquire_relation`] asks.
-    #[must_use]
-    pub fn relation_blockers_of(&self, owner: u32) -> Vec<u32> {
-        let mut out = Vec::new();
-        for e in self.relations.values() {
-            let Some(at) = e.queue.iter().position(|q| q.owner == owner) else {
-                continue;
-            };
-            let mode = e.queue[at].mode;
-            let holds_any = e.granted.iter().any(|h| h.owner == owner);
-            let ahead: &[RelLock] = if holds_any { &[] } else { &e.queue[..at] };
-            for l in e.granted.iter().chain(ahead) {
-                if l.owner != owner && rel_modes_conflict(l.mode, mode) && !out.contains(&l.owner) {
-                    out.push(l.owner);
-                }
-            }
-        }
-        out
     }
 
     /// 8.0.3 — park `waiter` behind whole transactions rather than a

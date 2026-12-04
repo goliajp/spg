@@ -617,6 +617,12 @@ pub enum Statement {
         mode: TableLockMode,
         nowait: bool,
     },
+    /// 9.2.0 — MySQL's `LOCK TABLES name READ [LOCAL] | WRITE, …`, each
+    /// table with whether it is locked for writing: held by the session
+    /// until `UNLOCK TABLES`, `START TRANSACTION`, another `LOCK TABLES` or its end.
+    MysqlLockTables(Vec<(String, bool)>),
+    /// 9.2.0 — MySQL's `UNLOCK TABLES`.
+    MysqlUnlockTables,
     /// `REASSIGN OWNED BY r, … TO n` and `DROP OWNED BY r, … [CASCADE]`.
     OwnedBy {
         roles: Vec<RoleSpec>,
@@ -3560,7 +3566,7 @@ impl Statement {
             Self::RenameTables(_) => Some("RENAME TABLE"),
             // 9.2.0 — a read-only transaction may take any mode: measured
             // on PostgreSQL 18, `BEGIN READ ONLY; LOCK TABLE t` succeeds.
-            Self::LockTable { .. } => None,
+            Self::LockTable { .. } | Self::MysqlLockTables(_) | Self::MysqlUnlockTables => None,
             // ---- writes rows -------------------------------------------
             Self::Insert { .. } => Some("INSERT"),
             Self::Update { .. } => Some("UPDATE"),
@@ -5486,6 +5492,7 @@ impl Statement {
             Self::CreateMaterializedView(c) => !c.temporary,
             // MySQL commits the open transaction and opens a fresh one.
             Self::Begin { .. }
+            | Self::MysqlLockTables(_)
             | Self::DropTable {
                 temporary: false, ..
             }
@@ -5564,7 +5571,9 @@ impl Statement {
             Statement::NoOpPreventedInTransaction { .. } | Statement::MysqlDatabase(_) => false,
             Statement::DropDatabase { .. } => false,
             Statement::ValidateOnly { .. } | Statement::OwnedBy { .. } => false,
-            Statement::LockTable { .. } => true,
+            Statement::LockTable { .. }
+            | Statement::MysqlLockTables(_)
+            | Statement::MysqlUnlockTables => true,
             Statement::AlterObjectOwner { .. }
             | Statement::AlterObjectRename { .. }
             | Statement::AlterObjectOther { .. }
@@ -5919,6 +5928,13 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
+            Self::MysqlLockTables(tables) => {
+                let each: Vec<String> = (tables.iter())
+                    .map(|(t, w)| alloc::format!("{t} {}", if *w { "WRITE" } else { "READ" }))
+                    .collect();
+                write!(f, "LOCK TABLES {}", each.join(", "))
+            }
+            Self::MysqlUnlockTables => f.write_str("UNLOCK TABLES"),
             Self::OwnedBy { roles, action } => {
                 let roles: Vec<String> = roles.iter().map(ToString::to_string).collect();
                 match action {

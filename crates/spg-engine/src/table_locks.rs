@@ -197,6 +197,7 @@ impl crate::Engine {
         if matches!(stmt, Statement::Select(_) | Statement::LockTable { .. }) {
             return Ok(Vec::new());
         }
+        self.check_mysql_locked_statement(stmt)?;
         if !self.table_locks_needed() && !takes_a_strong_lock(stmt) && !self.statement_waits() {
             if let crate::TxStmtClass::Dml(written) = crate::classify_stmt_for_tx(stmt) {
                 let wants = written
@@ -220,6 +221,7 @@ impl crate::Engine {
     /// 9.2.0 — `AccessShare` on every table a SELECT reads; `RowShare`
     /// for one with a locking clause.
     pub(crate) fn take_select_locks(&self, s: &SelectStatement) -> Result<(), EngineError> {
+        self.check_mysql_locked_select(s)?;
         if !self.table_locks_needed() && (s.locking.is_none() || !self.statement_waits()) {
             self.end_met_request();
             return Ok(());

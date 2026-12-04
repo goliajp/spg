@@ -755,6 +755,7 @@ mod merge_insert;
 mod mysql_alter_view;
 mod mysql_columns;
 mod mysql_database;
+mod mysql_lock_tables;
 mod mysql_show;
 mod mysql_table_options;
 mod nested_joins;
@@ -1971,6 +1972,10 @@ impl Parser {
                 self.consume_until_statement_boundary();
                 return Ok(Statement::Empty);
             }
+            if lc == "unlock" && self.mysql_dialect {
+                self.advance();
+                return self.mysql_unlock_tables();
+            }
             if is_dump_noise_statement(&lc) {
                 self.consume_until_statement_boundary();
                 return Ok(Statement::Empty);
@@ -3011,12 +3016,12 @@ impl Parser {
             // takes the lock (it used to only check the names exist).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("lock") => {
                 self.advance();
-                // MySQL's `LOCK TABLES … READ|WRITE` is a different statement with the same first
-                // word; it stays a no-op, because a MySQL dump's bracket names tables it is about
-                // to create. MySQL spells it `LOCK TABLE` too, and there it is a session lock
-                // outside any transaction.
-                let mysql_tables = self.mysql_dialect || matches!(self.peek(), Token::Tables);
-                if mysql_tables {
+                // MySQL's `LOCK TABLE[S] … READ|WRITE` is a session lock; outside a MySQL session
+                // `LOCK TABLES` stays the no-op a dump bracket needs.
+                if self.mysql_dialect {
+                    return self.mysql_lock_tables();
+                }
+                if matches!(self.peek(), Token::Tables) {
                     self.consume_until_statement_boundary();
                     return Ok(Statement::Empty);
                 }

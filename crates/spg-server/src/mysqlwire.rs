@@ -152,12 +152,11 @@ fn open_implicit_transaction(
     }
 }
 
-/// 9.2.0 — when a statement waiting for a row lock gives up: the session's
-/// `innodb_lock_wait_timeout` from now (MySQL 9.7.2: 50 s by default,
-/// then 1205). The MySQL wire waited forever.
-fn mysql_lock_deadline(state: &Arc<ServerState>) -> std::time::Instant {
+/// 9.2.0 — has a statement waiting since `from` waited long enough to give up (1205): the
+/// session's `innodb_lock_wait_timeout` for a row, `lock_wait_timeout` for a table (MySQL 9.7.4).
+fn mysql_wait_expired(state: &Arc<ServerState>, from: std::time::Instant) -> bool {
     let secs = crate::handles::local(state).map_or(50, |e| e.mysql_lock_wait_timeout_secs());
-    std::time::Instant::now() + std::time::Duration::from_secs(secs)
+    from.elapsed() >= std::time::Duration::from_secs(secs)
 }
 
 /// 9.2.0 — MySQL rolls the whole transaction back when a statement in it
@@ -1106,8 +1105,16 @@ fn mysql_error_parts_inner(
                 "Cannot execute statement in a READ ONLY transaction.".to_string(),
             )
         }
-        // `SET <name> = NULL`: MySQL 9.7.2 answers 1231 (42000); the engine
-        // words the message, as only it knows the name.
+        // LOCK TABLES: the engine words both in MySQL 9.7.4's terms
+        spg_engine::EngineError::Unsupported(m) if m.ends_with("not locked with LOCK TABLES") => {
+            (1100, "HY000", m.clone())
+        }
+        spg_engine::EngineError::Unsupported(m)
+            if m.ends_with("READ lock and can't be updated") =>
+        {
+            (1099, "HY000", m.clone())
+        }
+        // `SET <name> = NULL`: 1231 (42000); the engine words it, as only it knows the name.
         spg_engine::EngineError::Unsupported(m)
             if m.starts_with("Variable '") && m.contains("' can't be set to the value of '") =>
         {
@@ -1622,7 +1629,7 @@ fn handle_com_query(
     let in_tx = (!*autocommit && !is_tx_control(sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(sql, in_tx);
-    let lock_deadline = mysql_lock_deadline(state);
+    let waits_from = std::time::Instant::now();
     let (outcome, insert_id, logged) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
@@ -1656,6 +1663,9 @@ fn handle_com_query(
                 alone = true;
                 continue;
             }
+            if r.is_ok() && crate::tx_control(sql) == Some(crate::TxControl::Begin) {
+                engine.release_mysql_table_locks();
+            }
             let insert_id = engine.statement_insert_id();
             *autocommit = engine.mysql_autocommit();
             pending_sleep_us = engine.take_pending_sleep_us();
@@ -1668,7 +1678,7 @@ fn handle_com_query(
             (r, insert_id, logged)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
-            if std::time::Instant::now() >= lock_deadline {
+            if mysql_wait_expired(state, waits_from) {
                 break (
                     Err(crate::failed_wait(
                         state,
@@ -1980,7 +1990,7 @@ fn handle_com_stmt_execute(
     let in_tx = (!*autocommit && !is_tx_control(&entry.sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(&entry.sql, in_tx);
-    let lock_deadline = mysql_lock_deadline(state);
+    let waits_from = std::time::Instant::now();
     let (outcome, insert_id, logged) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
@@ -2068,7 +2078,7 @@ fn handle_com_stmt_execute(
             (r, insert_id, logged)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
-            if std::time::Instant::now() >= lock_deadline {
+            if mysql_wait_expired(state, waits_from) {
                 break (
                     Err(crate::failed_wait(
                         state,

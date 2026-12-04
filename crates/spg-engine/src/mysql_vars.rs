@@ -161,6 +161,8 @@ pub(crate) const CONSTANT: &[(&str, VarValue)] = &[
     // promise SPG does not keep in either direction.
     ("interactive_timeout", VarValue::Text("0")),
     ("license", VarValue::Text(SPG_LICENSE)),
+    // 9.2.0 — seconds a statement waits for a table lock (MySQL 9.7.4: a year)
+    ("lock_wait_timeout", VarValue::Text("31536000")),
     // Measured on MySQL 9.7.2: 67108864 on both surfaces.
     ("max_allowed_packet", VarValue::Text("67108864")),
     // Neither wire host sets a socket read or write timeout at all;
@@ -236,12 +238,20 @@ pub(crate) fn constant(name: &str) -> Option<VarValue> {
 }
 
 impl crate::Engine {
-    /// 9.2.0 — the session's `innodb_lock_wait_timeout` in seconds: what
-    /// it set, else the server's.
+    /// 9.2.0 — seconds the session's waiting statement may wait, what it set, else the server's:
+    /// `lock_wait_timeout` for a table lock, `innodb_lock_wait_timeout` for a row.
     #[must_use]
     pub fn mysql_lock_wait_timeout_secs(&self) -> u64 {
-        let default = constant("innodb_lock_wait_timeout").map_or("50", VarValue::show);
-        self.session_param("innodb_lock_wait_timeout")
+        let table = self
+            .rel_lock_waiting
+            .load(core::sync::atomic::Ordering::Relaxed);
+        let name = if table {
+            "lock_wait_timeout"
+        } else {
+            "innodb_lock_wait_timeout"
+        };
+        let default = constant(name).map_or("50", VarValue::show);
+        self.session_param(name)
             .unwrap_or(default)
             .trim()
             .parse()

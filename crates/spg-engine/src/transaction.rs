@@ -111,7 +111,9 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         | S::SetTransaction { .. }
         // 9.2.0 — it takes locks and writes nothing; it runs alone, since
         // it may take a mode that holds back other statements.
-        | S::LockTable { .. } => TxStmtClass::TxControl,
+        | S::LockTable { .. }
+        | S::MysqlLockTables(_)
+        | S::MysqlUnlockTables => TxStmtClass::TxControl,
         S::Select(sel) => match cte_targets(&sel.ctes) {
             Some(t) if t.is_empty() => TxStmtClass::ReadOnly,
             Some(t) => TxStmtClass::Dml(t),
@@ -1520,6 +1522,8 @@ pub(crate) fn takes_a_snapshot(stmt: &spg_sql::ast::Statement) -> bool {
             | S::Unlisten(_)
             | S::Notify { .. }
             | S::LockTable { .. }
+            | S::MysqlLockTables(_)
+            | S::MysqlUnlockTables
             | S::ValidateOnly {
                 kind: K::SessionAuthorization,
                 ..
