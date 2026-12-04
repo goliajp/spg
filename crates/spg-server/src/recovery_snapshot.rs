@@ -52,7 +52,7 @@ pub(crate) fn checkpoint_after_older_release(
 ) -> std::io::Result<()> {
     let snapshot = engine.snapshot();
     let mut wal = crate::wal_file::WalFile::open_append(wal_path)?;
-    crate::commands::snapshot_and_new_file(
+    crate::commands::checkpoint_file::snapshot_and_new_file(
         db_path,
         wal_path,
         &mut wal,
