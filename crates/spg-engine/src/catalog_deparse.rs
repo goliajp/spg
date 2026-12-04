@@ -25,6 +25,7 @@ use parens::{Parent, wrap};
 mod call_args;
 mod entries;
 mod promote;
+mod rows;
 mod sql_syntax;
 mod subqueries;
 mod subscript;
@@ -108,6 +109,9 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
     }
     if let Some((body, node)) = operators::render_node(e, cx) {
         return wrap(body, cx, node, parent);
+    }
+    if let Some(text) = rows::render(e, cx, parent) {
+        return text;
     }
     match e {
         Expr::Binary { lhs, op, rhs } if matches!(op, BinOp::And | BinOp::Or) => {

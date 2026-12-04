@@ -959,6 +959,7 @@ mod e2e_routine_defaults_920;
 mod e2e_routine_pseudo_types_920;
 mod e2e_routine_settings_920;
 mod e2e_row_any_all_920;
+mod e2e_row_comparison_node_920;
 mod e2e_row_expansion_920;
 mod e2e_row_locks_round297;
 mod e2e_row_redo_920;

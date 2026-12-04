@@ -457,6 +457,7 @@ impl Engine {
         }
         // constants are folded once, here: a cast on one hides an index (`id = 7::int`)
         crate::row_stars::expand(self.active_catalog(), stmt);
+        crate::row_compare::expand_statement(self.active_catalog(), stmt);
         self.drop_unread(stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt, mysql);

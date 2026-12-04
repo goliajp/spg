@@ -200,7 +200,8 @@ fn expr(cat: &Catalog, e: &mut Expr, scope: &[(String, Vec<String>)]) {
 }
 
 /// The entries of a `ROW(...)` call; `None` for anything else. Two rows
-/// left compared are ones a `t.*` was in: the parser compared the others.
+/// left compared are ones a `t.*` was in, or a comparison the parser kept
+/// whole, which comparing again keeps as it is.
 fn row_args(e: &Expr) -> Option<&[Expr]> {
     match e {
         Expr::FunctionCall { name, args, .. }

@@ -119,64 +119,6 @@ fn scalar_subquery_arity(ncols: usize) -> Result<(), EngineError> {
     }
 }
 
-fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> Expr {
-    use alloc::boxed::Box;
-    use spg_sql::ast::{BinOp, UnOp};
-    fn row_eq(lhs: &[Expr], rhs: &[Expr]) -> Expr {
-        let mut it = lhs.iter().zip(rhs.iter()).map(|(l, r)| Expr::Binary {
-            lhs: Box::new(l.clone()),
-            op: BinOp::Eq,
-            rhs: Box::new(r.clone()),
-        });
-        let first = it.next().expect("row has >= 1 element");
-        it.fold(first, |acc, e| Expr::Binary {
-            lhs: Box::new(acc),
-            op: BinOp::And,
-            rhs: Box::new(e),
-        })
-    }
-    fn row_lex(lhs: &[Expr], rhs: &[Expr], strict: BinOp, last: BinOp) -> Expr {
-        if lhs.len() == 1 {
-            return Expr::Binary {
-                lhs: Box::new(lhs[0].clone()),
-                op: last,
-                rhs: Box::new(rhs[0].clone()),
-            };
-        }
-        let head_strict = Expr::Binary {
-            lhs: Box::new(lhs[0].clone()),
-            op: strict,
-            rhs: Box::new(rhs[0].clone()),
-        };
-        let head_eq = Expr::Binary {
-            lhs: Box::new(lhs[0].clone()),
-            op: BinOp::Eq,
-            rhs: Box::new(rhs[0].clone()),
-        };
-        Expr::Binary {
-            lhs: Box::new(head_strict),
-            op: BinOp::Or,
-            rhs: Box::new(Expr::Binary {
-                lhs: Box::new(head_eq),
-                op: BinOp::And,
-                rhs: Box::new(row_lex(&lhs[1..], &rhs[1..], strict, last)),
-            }),
-        }
-    }
-    match op {
-        BinOp::Eq => row_eq(row, rhs),
-        BinOp::NotEq => Expr::Unary {
-            op: UnOp::Not,
-            expr: Box::new(row_eq(row, rhs)),
-        },
-        BinOp::Lt => row_lex(row, rhs, BinOp::Lt, BinOp::Lt),
-        BinOp::LtEq => row_lex(row, rhs, BinOp::Lt, BinOp::LtEq),
-        BinOp::Gt => row_lex(row, rhs, BinOp::Gt, BinOp::Gt),
-        BinOp::GtEq => row_lex(row, rhs, BinOp::Gt, BinOp::GtEq),
-        _ => Expr::Literal(Literal::Bool(false)), // parser restricts op to the six above
-    }
-}
-
 pub(crate) mod array_literal;
 mod correlation_key;
 mod empty_answer;
@@ -743,7 +685,8 @@ impl Engine {
                     .into_iter()
                     .map(value_to_literal_expr)
                     .collect::<Result<_, _>>()?;
-                let cmp = build_row_comparison(row_exprs, *op, &rhs);
+                let cmp = crate::row_compare::compare(self.active_catalog(), row_exprs, *op, &rhs)
+                    .expect("rows of one length");
                 let v = eval::eval_expr(&cmp, row, ctx).map_err(EngineError::Eval)?;
                 *e = value_to_literal_expr(v)?;
             }
@@ -895,7 +838,12 @@ impl Engine {
             .collect::<Result<_, _>>()?;
         // Defer the left row's evaluation to the row loop by returning
         // the built comparison expression (its 3VL is correct).
-        Ok(Some(build_row_comparison(row, *op, &rhs)))
+        Ok(crate::row_compare::compare(
+            self.active_catalog(),
+            row,
+            *op,
+            &rhs,
+        ))
     }
 
     /// The `Expr::RowInSubquery` arm of `subquery_replacement`, lifted out.

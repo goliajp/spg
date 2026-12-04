@@ -89,6 +89,9 @@ pub(crate) fn binary(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if let Some(e) = crate::row_compare::kept(op, lhs, rhs) {
+        return crate::row_compare::eval(e, row, ctx);
+    }
     let (l, r) = (eval_expr(lhs, row, ctx)?, eval_expr(rhs, row, ctx)?);
     match apply(op, (&l, &types(lhs, ctx)), (&r, &types(rhs, ctx))) {
         Some(done) => done,
@@ -119,7 +122,11 @@ pub(crate) fn check_any_all(
 
 /// Two written constants are compared while planning, before a row is read.
 pub(crate) fn refuse_constants(op: BinOp, lhs: &Expr, rhs: &Expr) -> Result<(), EvalError> {
-    if !written(op, lhs, rhs) || !constant(lhs) || !constant(rhs) {
+    if !written(op, lhs, rhs)
+        || crate::row_compare::kept(op, lhs, rhs).is_some()
+        || !constant(lhs)
+        || !constant(rhs)
+    {
         return Ok(());
     }
     let ctx = EvalContext::new(&[], None);

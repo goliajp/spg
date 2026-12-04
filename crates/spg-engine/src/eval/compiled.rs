@@ -601,9 +601,11 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
         } if super::null_array_concat::involves_array(lhs, rhs, ctx) => {
             steps.push(Step::Subtree(e.clone()));
         }
-        // a built-in spelling a user operator answers is the interpreter's
+        // a built-in spelling a user operator answers is the interpreter's,
+        // and so is a comparison of two rows
         Expr::Binary { lhs, op, rhs }
-            if crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx) =>
+            if crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx)
+                || crate::row_compare::kept(*op, lhs, rhs).is_some() =>
         {
             steps.push(Step::Subtree(e.clone()));
         }

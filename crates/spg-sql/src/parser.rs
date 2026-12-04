@@ -19732,7 +19732,7 @@ impl Parser {
     /// RHS) errors honestly — SPG has no composite runtime value.
     fn parse_row_comparison_tail(&mut self, row: Vec<Expr>) -> Result<Expr, ParseError> {
         let row_eq = |lhs: &[Expr], rhs: &[Expr]| {
-            crate::ast::row_comparison(lhs, BinOp::Eq, rhs).expect("rows of one length")
+            crate::ast::row_expanded(lhs, BinOp::Eq, rhs).expect("rows of one length")
         };
         let negated_in = if matches!(self.peek(), Token::Not)
             && matches!(self.tokens.get(self.pos + 1), Some(Token::In))
@@ -19969,8 +19969,11 @@ impl Parser {
             });
         }
         if rhs.len() != row.len() {
-            // v7.39 (round 239) — PG's wording (42601).
-            return Err(self.err("unequal number of entries in row expressions".to_string()));
+            // v7.39 (round 239) — PG's wording (42601), at the operator as there
+            return Err(self.err_at(
+                operator,
+                "unequal number of entries in row expressions".to_string(),
+            ));
         }
         Ok(crate::ast::row_comparison(&row, op, &rhs).expect("op restricted above"))
     }
