@@ -1,0 +1,119 @@
+//! 9.2.0 — under MySQL the regexp functions take a position, an
+//! occurrence, a return option and a match type, and answer as MySQL 9.7.4
+//! does: `regexp_replace('abcabc','b','X',1,2)` is `abcaXc`. A number
+//! argument was read as text, so every call with a position failed with
+//! `integer arg required`; the functions also answered with PostgreSQL's
+//! rules (first match only, `.` across newlines, `\N` groups, no NULL for a
+//! NULL position).
+
+use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, query_rows, spawn};
+
+#[test]
+fn mysql_regexp_functions_take_position_occurrence_and_match_type() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for (sql, want) in [
+        ("regexp_replace('abcabc','b','X')", Some("aXcaXc")),
+        ("regexp_replace('abcabc','b','X',3)", Some("abcaXc")),
+        ("regexp_replace('abcabc','b','X',1,2)", Some("abcaXc")),
+        ("regexp_replace('abcabc','b','X',1,0)", Some("aXcaXc")),
+        ("regexp_replace('abcabc','b','X',1,-1)", Some("aXcabc")),
+        ("regexp_replace('abcabc','b','X',1,5)", Some("abcabc")),
+        ("regexp_replace('abcabc','b','X',7)", Some("abcabc")),
+        ("regexp_replace('abcabc','B','X',1,0,'i')", Some("aXcaXc")),
+        ("regexp_replace('abcabc','B','X',1,0,'c')", Some("abcabc")),
+        ("regexp_replace('AbAb','a','x',1,2,'i')", Some("Abxb")),
+        ("regexp_replace('abcabc','b','X',null)", None),
+        ("regexp_replace('abcabc','b','X',1,null)", None),
+        ("regexp_replace('abcabc','b','X',1,1,null)", None),
+        ("regexp_replace(12321,2,9,1,2)", Some("12391")),
+        ("regexp_replace('abc','(a)(b)','$2$1')", Some("bac")),
+        ("regexp_replace('aaa','a*','X')", Some("XX")),
+        ("regexp_replace('abc','x*','-')", Some("-a-b-c-")),
+        ("regexp_instr('abcabc','b')", Some("2")),
+        ("regexp_instr('abcabc','b',3)", Some("5")),
+        ("regexp_instr('abcabc','b',1,2)", Some("5")),
+        ("regexp_instr('abcabc','b',1,2,1)", Some("6")),
+        ("regexp_instr('AbcAbc','a',1,2,0,'i')", Some("4")),
+        ("regexp_instr('abcabc','b',1,3)", Some("0")),
+        ("regexp_instr('abcabc','b',1,0)", Some("2")),
+        ("regexp_instr('abcabc','b',6)", Some("0")),
+        ("regexp_instr('abcabc','b','3')", Some("5")),
+        ("regexp_instr('abcabc','b',2.5)", Some("5")),
+        ("regexp_instr('','b',2)", Some("0")),
+        ("regexp_instr('abcabc','b',1,null)", None),
+        ("regexp_instr(12321,2,1,2)", Some("4")),
+        ("regexp_substr('abcabc','b.',1,2)", Some("bc")),
+        ("regexp_substr('AbcAbc','a.',1,2,'i')", Some("Ab")),
+        ("regexp_substr('abcabc','b.',1,3)", None),
+        ("regexp_substr('abcabc','b.',1,0)", Some("bc")),
+        ("regexp_substr('abcabc','b.',7)", None),
+        ("regexp_substr('abcabc','b.',null)", None),
+        ("regexp_substr(12321,2,1,2)", Some("2")),
+        ("regexp_like('AbA','^a','i')", Some("1")),
+        ("regexp_like('AbA','^a','c')", Some("0")),
+        ("regexp_like('a\\nb','^b$')", Some("0")),
+        ("regexp_like('a\\nb','^b$','m')", Some("1")),
+        ("regexp_like('a\\nb','a.b')", Some("0")),
+        ("regexp_like('a\\nb','a.b','n')", Some("1")),
+    ] {
+        let rows = query_rows(&mut s, &format!("select {sql}"));
+        assert_eq!(rows[0][0].as_deref(), want, "{sql}");
+        // no argument is read as a number it is not
+        assert!(query_rows(&mut s, "show warnings").is_empty(), "{sql}");
+    }
+    let bounds = "Index out of bounds in regular expression search.";
+    let native = |f: &str| {
+        (
+            1583,
+            "42000".to_string(),
+            format!("Incorrect parameters in the call to native function '{f}'"),
+        )
+    };
+    let refused = |m: &str| (1210, "HY000".to_string(), m.to_string());
+    for (sql, want) in [
+        (
+            "regexp_replace('abcabc','b','X',0)",
+            native("regexp_replace"),
+        ),
+        (
+            "regexp_replace('abcabc','b','X',8)",
+            (3686, "HY000".into(), bounds.into()),
+        ),
+        (
+            "regexp_instr('abcabc','b',0)",
+            (3686, "HY000".into(), bounds.into()),
+        ),
+        (
+            "regexp_instr('abcabc','b',7)",
+            (3686, "HY000".into(), bounds.into()),
+        ),
+        ("regexp_substr('abcabc','b.',0)", native("regexp_substr")),
+        (
+            "regexp_substr('abcabc','b.',8)",
+            (3686, "HY000".into(), bounds.into()),
+        ),
+        (
+            "regexp_instr('abcabc','b',1,1,2)",
+            refused("Incorrect arguments to regexp_instr: return_option must be 1 or 0."),
+        ),
+        (
+            "regexp_replace('abc','b','X',1,0,'q')",
+            refused("Incorrect arguments to regexp_replace"),
+        ),
+        (
+            "regexp_like('abc','a b c','x')",
+            refused("Incorrect arguments to regexp_like"),
+        ),
+        (
+            "regexp_replace('abc','','X')",
+            (
+                3685,
+                "HY000".into(),
+                "Illegal argument to a regular expression.".into(),
+            ),
+        ),
+    ] {
+        assert_eq!(err_of(&mut s, &format!("select {sql}")), want, "{sql}");
+    }
+}

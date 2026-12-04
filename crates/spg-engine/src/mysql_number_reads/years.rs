@@ -54,9 +54,15 @@ impl Scope<'_> {
             | "find_in_set" | "str_to_date" => CastTarget::Text,
             _ => return,
         };
-        let number = |e: &Expr| name.starts_with("regexp") && self.is_number(e);
-        for e in args.iter_mut().filter(|e| self.is_year(e) || number(e)) {
-            wrap(e, to.clone());
+        let regexp = name.starts_with("regexp");
+        for (i, e) in args.iter_mut().enumerate() {
+            // a regexp's position, occurrence and return option stay numbers
+            if regexp && !regexp_takes_string(name, i) {
+                continue;
+            }
+            if self.is_year(e) || (regexp && self.is_number(e)) {
+                wrap(e, to.clone());
+            }
         }
     }
 
@@ -98,6 +104,18 @@ impl Scope<'_> {
             self.read_string(other);
         }
     }
+}
+
+/// Whether argument `i` of a regexp function is a string: the subject, the
+/// pattern, regexp_replace's replacement and the trailing match type.
+fn regexp_takes_string(name: &str, i: usize) -> bool {
+    let (replacement, match_type) = match name {
+        "regexp_replace" => (true, 5),
+        "regexp_instr" => (false, 5),
+        "regexp_substr" => (false, 4),
+        _ => (false, 2),
+    };
+    i < 2 || (replacement && i == 2) || i == match_type
 }
 
 fn literal(l: &Literal) -> Option<Value<'static>> {

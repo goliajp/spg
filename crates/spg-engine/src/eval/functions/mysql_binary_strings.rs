@@ -125,7 +125,7 @@ pub(super) fn date_arguments(name: &str, args: &[Value<'_>]) -> Option<Vec<Value
 
 /// A match over two binary strings compares bytes; over one, it is error
 /// 3995.
-pub(super) fn regexp_arguments(args: &[Value<'_>]) -> Result<Vec<Value<'static>>, EvalError> {
+pub(crate) fn regexp_arguments(args: &[Value<'_>]) -> Result<Vec<Value<'static>>, EvalError> {
     let charset = |v: &Value<'_>| match v {
         Value::Bytes(_) => "binary",
         _ => "utf8mb4_0900_ai_ci",

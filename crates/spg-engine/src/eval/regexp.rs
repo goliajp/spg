@@ -14,12 +14,11 @@ use spg_storage::Value;
 
 use super::{EvalError, text_arg};
 
+pub(super) mod mysql;
 mod similar;
 pub(crate) use similar::similar_to_regex;
 use similar::similar_to_regex_mode;
 
-// ─── v7.17.0 Phase 3.7 — minimal POSIX-ERE-shaped regex matcher ───────
-//
 // SPG-engine is `#![no_std]` and has no external regex dependency, so
 // this module hand-implements the subset of PG's regex needed by the
 // dominant customer patterns. Supported syntax:

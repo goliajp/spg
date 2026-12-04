@@ -60,6 +60,17 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("BLOB/TEXT column '", 1170, "42000"),
     ("In definition of view, derived table", 1353, "HY000"),
     ("You cannot use the alias '", 3594, "HY000"),
+    (
+        "Incorrect parameters in the call to native function '",
+        1583,
+        "42000",
+    ),
+    (
+        "Index out of bounds in regular expression search.",
+        3686,
+        "HY000",
+    ),
+    ("Illegal argument to a regular expression.", 3685, "HY000"),
     // DROP PRIMARY KEY under an AUTO_INCREMENT column no other key covers
     (
         "Incorrect table definition; there can be only one auto column",

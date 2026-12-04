@@ -976,10 +976,9 @@ pub(super) fn apply_builtin(
         return apply_builtin_arms(id, name, &args, ctx).map(mysql_binary_strings::answer);
     }
     if ctx.mysql_dialect
-        && name == "regexp_like"
-        && args.iter().any(|a| matches!(a, Value::Bytes(_)))
+        && let Some(v) = super::regexp::mysql::call(name, args)
     {
-        return super::regexp::regexp_like(&mysql_binary_strings::regexp_arguments(args)?);
+        return v;
     }
     let mut v = apply_builtin_arms(id, name, args, ctx)?;
     if ctx.mysql_dialect {
