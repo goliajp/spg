@@ -17,16 +17,7 @@ impl Engine {
         v: Value<'static>,
         ty: &str,
     ) -> Result<Value<'static>, EngineError> {
-        let mut bare = String::new();
-        let mut depth = 0u32;
-        for c in ty.chars() {
-            match c {
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
-                c if depth == 0 => bare.push(c),
-                _ => {}
-            }
-        }
+        let bare = without_modifier(ty);
         let cast = spg_sql::parser::parse_expression(&alloc::format!("$1::{bare}"));
         let Ok(cast @ Expr::Cast { .. }) = cast else {
             return Ok(v);
@@ -38,4 +29,19 @@ impl Engine {
         crate::eval::eval_expr(&cast, &Row::new(alloc::vec::Vec::new()), &ctx)
             .map_err(EngineError::Eval)
     }
+}
+
+/// The declared type name `ty` without its modifier: `varchar(3)` is `varchar`.
+pub(crate) fn without_modifier(ty: &str) -> String {
+    let mut bare = String::new();
+    let mut depth = 0u32;
+    for c in ty.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if depth == 0 => bare.push(c),
+            _ => {}
+        }
+    }
+    bare
 }

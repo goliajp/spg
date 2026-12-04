@@ -157,7 +157,8 @@ pub(crate) fn type_null_arguments(
 }
 
 /// `stmt` with each parameter EXECUTE binds to a string bound in as that
-/// string cast to the parameter's declared type: substituted bare it is an
+/// string cast to the parameter's declared type, less any modifier as PostgreSQL
+/// drops it (`varchar(3)` keeps all of `'abcdef'`): substituted bare it is an
 /// untyped constant, and `tags || $1` with `$1` text would read it as an
 /// array, as PostgreSQL 18.6 does not.
 pub(crate) fn type_text_parameters(
@@ -175,7 +176,7 @@ pub(crate) fn type_text_parameters(
         {
             *n = Expr::Cast {
                 expr: Box::new(Expr::Literal(Literal::String(String::from(&**text)))),
-                target: CastTarget::Named(t.clone()),
+                target: CastTarget::Named(crate::prepared_params::without_modifier(t)),
             };
         }
     };
