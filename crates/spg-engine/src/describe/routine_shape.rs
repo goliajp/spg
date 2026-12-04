@@ -81,7 +81,11 @@ pub(super) fn user_function_shape(
 fn declared_shape(name: &str, declared: &str) -> Option<ExprShape> {
     let declared = declared.trim();
     let lower = declared.to_ascii_lowercase();
-    if lower.starts_with("setof") || lower.starts_with("table") {
+    // in a target list a set of a scalar type is a column of that type
+    if let Some(elem) = lower.strip_prefix("setof ") {
+        return declared_shape(name, &declared[declared.len() - elem.len()..]);
+    }
+    if lower.starts_with("table") {
         return None;
     }
     // a void column is never NULL: PG sends a zero-length value

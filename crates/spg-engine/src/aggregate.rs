@@ -36,6 +36,7 @@ use crate::join::AggRows;
 pub(crate) mod domain_args;
 pub(crate) mod extreme_order;
 mod float_accum;
+mod group_srfs;
 mod int_key;
 mod json_oid;
 pub(crate) mod outer_aggregates;
@@ -1153,7 +1154,7 @@ pub(crate) fn run(
     // group schema, never a projected item. A set-returning item cannot defer: the deferred
     // completion evaluates items scalarly.
     let any_srf_item = stmt.items.iter().any(|i| match i {
-        SelectItem::Expr { expr, .. } => crate::select::top_level_srf_kind(expr).is_some(),
+        SelectItem::Expr { expr, .. } => engine.is_some_and(|e| e.expr_contains_srf(expr)),
         _ => false,
     });
     let defer_projection = !stmt.order_by.is_empty()
@@ -4591,7 +4592,7 @@ fn project_groups(
     // deferred to post-LIMIT, when no sort/filter key can observe
     // them. ORDER BY rewrites are hoisted here so the safety check
     // and the sort below share one rewrite pass.
-    let order_rewritten: Vec<Expr> = stmt
+    let mut order_rewritten: Vec<Expr> = stmt
         .order_by
         .iter()
         .map(|o| rewrite_expr(&o.expr, keys, agg_specs))
@@ -4633,19 +4634,10 @@ fn project_groups(
                 .map(|e| eval::compile_expr(e, &synth_ctx))
         })
         .collect();
-    // v7.39 (round 621) — which items are set-returning, after the rewrite
-    // (so `unnest(array_agg(x))` is seen as the SRF it is, over a synthetic
-    // aggregate column). Only the builtin SRFs are recognised here; a user
-    // `RETURNS SETOF` function inside an aggregate query keeps the old error,
-    // because running its body needs the executor and this is not it.
-    let srf_items: Vec<bool> = items_rewritten
-        .iter()
-        .map(|r| {
-            r.as_ref()
-                .is_some_and(|e| crate::select::top_level_srf_kind(e).is_some())
-        })
-        .collect();
-    let any_srf = srf_items.iter().any(|b| *b);
+    let mut srfs = group_srfs::GroupSrfs::of(&items_rewritten, engine, &synth_ctx)?;
+    if let Some(g) = &srfs {
+        g.name_order_keys(&columns, &mut order_rewritten);
+    }
     let mut kept_synth: Vec<Row<'static>> = Vec::new();
     let mut out_rows: Vec<Row<'static>> = Vec::new();
     let mut stack: Vec<Value<'static>> = Vec::new();
@@ -4681,7 +4673,7 @@ fn project_groups(
             }
             // v7.39 (round 621) — a SET-RETURNING item is collected as its
             // whole list; the rows it makes are built after the loop.
-            if srf_items[i] {
+            if srfs.as_ref().is_some_and(|g| g.is_set(i)) {
                 values.push(Value::Null);
                 continue;
             }
@@ -4696,47 +4688,10 @@ fn project_groups(
                 }
             });
         }
-        if any_srf {
-            // v7.39 (round 621) — the aggregate's own output row is what a
-            // target-list SRF expands over. `SELECT unnest(ARRAY[1,2]),
-            // count(*) FROM t` answered `function unnest(integer[]) does not
-            // exist`, because this projection evaluates each item scalarly and
-            // there is exactly one row per group to put it in. PG answers two
-            // rows, both carrying the same count — and the shape that matters
-            // most is `unnest(array_agg(x))`, where the SRF's ARGUMENT is the aggregate.
-            //
-            // Several SRFs in one list expand in LOCKSTEP with the shorter
-            // padded to NULL, which is round 67's rule for every other path.
-            let mut lists: Vec<Vec<Value<'static>>> = Vec::with_capacity(items_rewritten.len());
-            for (i, rewritten) in items_rewritten.iter().enumerate() {
-                match (srf_items[i], rewritten) {
-                    (true, Some(r)) => {
-                        lists.push(
-                            crate::select::top_level_srf_output(r, &srow, &synth_ctx).map_err(
-                                |e| match e {
-                                    crate::EngineError::Eval(ev) => ev,
-                                    other => EvalError::TypeMismatch {
-                                        detail: alloc::format!("{other}"),
-                                    },
-                                },
-                            )?,
-                        );
-                    }
-                    _ => lists.push(Vec::new()),
-                }
-            }
-            let n = lists.iter().map(Vec::len).max().unwrap_or(0);
-            for k in 0..n {
-                let mut vals = values.clone();
-                for (i, list) in lists.iter().enumerate() {
-                    if srf_items[i]
-                        && let Some(slot) = vals.get_mut(i)
-                    {
-                        *slot = list.get(k).cloned().unwrap_or(Value::Null);
-                    }
-                }
+        if let Some(g) = &mut srfs {
+            for row in g.expand(&values, &srow, &synth_ctx)? {
                 kept_synth.push(srow.clone());
-                out_rows.push(Row::new(vals));
+                out_rows.push(row);
             }
             continue;
         }
