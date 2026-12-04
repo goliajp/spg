@@ -82,7 +82,9 @@ pub(crate) fn check_level(
         } else {
             Vec::new()
         };
-        for (_, e) in doubtful {
+        // a `$n` of a nested query is of the statement's declared type, not known here
+        let known = |e: &&Expr| own_params || !has_placeholder(e);
+        for (_, e) in doubtful.filter(|(_, e)| known(e)) {
             if let Some(err) = crate::describe_sample::operator_refusal(e, cols, &params) {
                 return Err(EngineError::Eval(err));
             }
@@ -168,7 +170,7 @@ fn visit<'e>(
             }
             if comparison
                 && pg.is_some()
-                && let (Some(l), Some(r)) = (typed(lhs, cols), typed(rhs, cols))
+                && let (Some(l), Some(r)) = (inferred(lhs, cols), inferred(rhs, cols))
                 && !crate::conversions::types_unify(l, r)
             {
                 doubtful.push((false, e));
@@ -242,16 +244,26 @@ fn visit<'e>(
 
 /// The declared type of `e`; an untyped string literal or NULL has none yet.
 fn typed(e: &Expr, cols: &[ColumnSchema]) -> Option<DataType> {
+    // a parameter's type is declared with the statement, not known here
+    if has_placeholder(e) {
+        return None;
+    }
+    inferred(e, cols)
+}
+
+/// The type of `e` with each `$n` of the type its use infers (`$1 - 1` is an
+/// integer); the evaluator judges it against the declared types.
+fn inferred(e: &Expr, cols: &[ColumnSchema]) -> Option<DataType> {
     if matches!(e, Expr::Literal(Literal::String(_) | Literal::Null)) {
         return None;
     }
-    // a parameter's type is declared with the statement, not known here
+    crate::describe::describe_expr_type(e, cols)
+}
+
+fn has_placeholder(e: &Expr) -> bool {
     let mut bound = false;
     crate::describe::walk_expr(e, &mut |n| bound |= matches!(n, Expr::Placeholder(_)));
-    if bound {
-        return None;
-    }
-    crate::describe::describe_expr_type(e, cols)
+    bound
 }
 
 /// `"char" || <string>` matches both `anynonarray || text` and
