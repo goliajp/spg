@@ -254,6 +254,7 @@ mod mysql_names;
 mod mysql_not_null;
 mod mysql_number_reads;
 mod mysql_origins;
+mod mysql_select_limit;
 mod mysql_store;
 mod mysql_table_rules;
 mod mysql_time;
@@ -3761,13 +3762,11 @@ impl Engine {
     }
 }
 
-/// v7.31 (memory campaign — ceiling-first / never-die, design v1) —
-/// per-table slice of the engine's resident-memory accounting.
-/// `hot_encoded_bytes` is the storage layer's maintained meter (what
-/// the rows encode to); `approx_resident_bytes` is what they COST in
-/// RAM (per-cell enum slots + heap payloads via `approx_row_bytes`)
-/// — the gap between the two is the representation multiplier the
-/// round-26 report measured at ~11× end-to-end.
+/// v7.31 (memory campaign — ceiling-first / never-die, design v1) — per-table slice of the
+/// engine's resident-memory accounting. `hot_encoded_bytes` is the storage layer's maintained
+/// meter (what the rows encode to); `approx_resident_bytes` is what they COST in RAM (per-cell
+/// enum slots + heap payloads via `approx_row_bytes`) — the gap between the two is the
+/// representation multiplier the round-26 report measured at ~11× end-to-end.
 #[derive(Debug, Clone)]
 pub struct TableMemoryStats {
     pub name: String,

@@ -105,6 +105,15 @@ pub(crate) fn note_warning(code: u16, message: &str) {
     let _ = (code, message);
 }
 
+/// A warning a MySQL statement gives before it is dispatched, which is
+/// when its diagnostics area is cleared; published with the others.
+pub(crate) fn note_warning_before_dispatch(code: u16, message: String) {
+    #[cfg(feature = "std")]
+    WARNED.with(|w| w.borrow_mut().push((code, message)));
+    #[cfg(not(feature = "std"))]
+    let _ = (code, message);
+}
+
 /// The error for a truncation this statement noted, when it raises.
 pub(crate) fn check() -> Result<(), EvalError> {
     #[cfg(feature = "std")]

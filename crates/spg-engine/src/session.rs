@@ -60,9 +60,8 @@ pub(crate) const BOOTSTRAP_ROLE: &str = "postgres";
 ///
 /// * anything containing a dot — PG treats `myapp.thing` as a
 ///   customised option and accepts it, and extensions rely on that;
-/// * the MySQL-dialect names SPG honours (`sql_mode`,
-///   `foreign_key_checks`, …), which PG has no concept of and which
-///   `mysqldump` preambles emit;
+/// * the MySQL-dialect names SPG honours (`sql_mode`, `foreign_key_checks`, …), which PG has no
+///   concept of and which `mysqldump` preambles emit;
 /// * SPG's own internal keys.
 pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
     key.contains('.')
@@ -82,6 +81,7 @@ pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
                 | "sql_notes"
                 | "time_zone"
                 | "sql_safe_updates"
+                | "sql_select_limit"
                 | "innodb_strict_mode"
                 | "innodb_lock_wait_timeout"
                 | "information_schema_stats_expiry"

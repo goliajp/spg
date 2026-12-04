@@ -6489,12 +6489,12 @@ impl Parser {
                 Ok(crate::ast::SetValue::Ident(accum))
             }
             Token::Integer(n) => Ok(crate::ast::SetValue::Number(n.to_string())),
-            Token::Float(f) => Ok(crate::ast::SetValue::Number(f.to_string())),
-            // 9.0.0 — a literal with a decimal point or an exponent lexes
-            // as NUMERIC, not Float, so every fractional setting was a
-            // syntax error: `SET seq_page_cost = 0.7`, `SET
-            // cpu_tuple_cost = 0.02`, `SET pg_trgm.similarity_threshold =
-            // 0.7`. Only the quoted spelling parsed.
+            // only MySQL lexes an exponent as a double; it stays a decimal (`1e1` is `10.0`)
+            Token::Float(f) => Ok(crate::ast::SetValue::Number(alloc::format!("{f:?}"))),
+            // 9.0.0 — a literal with a decimal point or an exponent lexes as NUMERIC, not Float, so
+            // every fractional setting was a syntax error: `SET seq_page_cost = 0.7`, `SET
+            // cpu_tuple_cost = 0.02`, `SET pg_trgm.similarity_threshold = 0.7`. Only the quoted
+            // spelling parsed.
             Token::Numeric(n) => Ok(crate::ast::SetValue::Number(n)),
             // v7.22 (mailrs round-13 gap 2) — PG boolean parameter spellings that lex as keyword
             // tokens, not idents: `SET standard_conforming_strings = on` is in every pg_dump

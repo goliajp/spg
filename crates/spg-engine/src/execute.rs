@@ -176,9 +176,10 @@ impl Engine {
             .store(0, core::sync::atomic::Ordering::Relaxed);
         let mut result = self.execute_inner_catching(sql, cancel);
         if self.sess().speaks_mysql
-            && let Ok(QueryResult::Rows { columns, .. }) = &mut result
+            && let Ok(QueryResult::Rows { columns, rows }) = &mut result
         {
             self.mysql_columns(columns, sql);
+            self.apply_mysql_select_limit(rows, sql);
         }
         let result = result.map_err(|e| self.as_written(e, sql));
         // ROW_COUNT() reads the last successful statement: rows a DML
@@ -199,9 +200,8 @@ impl Engine {
             };
             ctr.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
-        // a statement outside its own open tx slot may have moved the
-        // committed base: bump the epoch so other open txs rebase (asked of
-        // THIS statement, not `in_transaction()`; reads bump too, harmlessly)
+        // a statement outside its own open tx slot may have moved the committed base: bump the epoch
+        // so other open txs rebase (asked of THIS statement, not `in_transaction()`; reads bump too)
         if !self.tx_catalogs.contains_key(&tx_id) {
             // In a read section the statement moved nothing.
             if !self.world.is_shared() {
@@ -1297,9 +1297,10 @@ impl Engine {
         let start_us = self.stat_window(sql);
         let mut result = self.execute_stmt_catching(stmt, cancel);
         if self.sess().speaks_mysql
-            && let (Ok(QueryResult::Rows { columns, .. }), Some(sql)) = (&mut result, sql)
+            && let (Ok(QueryResult::Rows { columns, rows }), Some(sql)) = (&mut result, sql)
         {
             self.mysql_columns(columns, sql);
+            self.apply_mysql_select_limit(rows, sql);
         }
         if let Ok(ok) = &result {
             let row_count: u64 = match ok {
@@ -1685,17 +1686,16 @@ impl Engine {
         // MySQL commits an open transaction before it runs DDL (and before
         // a nested START TRANSACTION), where PG keeps the DDL inside it. Ahead
         // of the undo, which the DDL then has as an autocommit statement does.
+        self.settle_mysql_set_values(&mut stmt)?;
         self.check_autocommit(&stmt)?;
         if self.commits_first(&stmt) {
             self.commit_first()?;
         }
-        // A statement is all-or-nothing in autocommit too, as on PG 18.6: the
-        // catalog from before it (a clone sharing structure) is put back.
-        // 9.2.0 (N1) — a write that only stamps rows is taken back by its
-        // version (`undo_version_in_world`), not by a copy of the whole database from before it:
-        // the copy shared every table with the statement, so each write path-copied what it could
-        // have changed in place, and the superseded nodes were freed after it.
-        let mut stmt = stmt;
+        // A statement is all-or-nothing in autocommit too, as on PG 18.6: the catalog from before it
+        // (a clone sharing structure) is put back. 9.2.0 (N1) — a write that only stamps rows is
+        // taken back by its version (`undo_version_in_world`), not by a copy of the whole database
+        // from before it: the copy shared every table with the statement, so each write
+        // path-copied what it could have changed in place, and the superseded nodes were freed.
         let stamp_undo = self.mvcc_inplace
             && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
             && self.writes_only_stamped_rows_with(

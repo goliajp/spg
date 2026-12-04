@@ -175,6 +175,11 @@ pub(crate) const CONSTANT: &[(&str, VarValue)] = &[
     ("sql_mode", VarValue::Text(crate::MYSQL_DEFAULT_SQL_MODE)),
     ("sql_notes", VarValue::Bool(true)),
     ("sql_quote_show_create", VarValue::Bool(true)),
+    // the most rows a top-level SELECT without a LIMIT answers; this is "no limit"
+    (
+        "sql_select_limit",
+        VarValue::Text(crate::mysql_select_limit::UNLIMITED),
+    ),
     ("system_time_zone", VarValue::Text("UTC")),
     ("unique_checks", VarValue::Bool(true)),
     ("version", VarValue::Text(crate::MYSQL_SERVER_VERSION)),
