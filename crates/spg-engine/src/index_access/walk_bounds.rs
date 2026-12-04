@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::ops::Bound;
 
 use spg_sql::ast::Expr;
-use spg_storage::{ColumnSchema, IndexKey};
+use spg_storage::{ColumnSchema, DataType, IndexKey};
 
 /// The bounds the WHERE's top-level conjuncts put on column `col`, in the
 /// key space of that column's single-column B-tree, or `None` when they
@@ -40,6 +40,38 @@ pub(crate) fn walk_bounds(
 /// `aaa` first.
 pub(crate) fn walk_gives_column_order(col: &ColumnSchema, db_coll: &str, mysql: bool) -> bool {
     col.user_enum_type.is_none()
+        && every_value_is_keyed(col.ty)
         && (super::collated_column(col, db_coll).is_some()
             || crate::collate::column_key_is_bytewise(col, mysql))
+}
+
+/// Whether every non-NULL value a column of type `ty` holds has a B-tree
+/// key. A value without one is not in the tree at all, so a walk never
+/// reaches its row: an index on a composite, jsonb, array, float or inet
+/// column made `ORDER BY` over it return only the NULL rows. The list is
+/// the types whose stored values `IndexKey::from_value` keys; a type left
+/// off it is sorted instead, which is slower but never short.
+fn every_value_is_keyed(ty: DataType) -> bool {
+    matches!(
+        ty,
+        DataType::SmallInt
+            | DataType::Int
+            | DataType::BigInt
+            | DataType::Oid
+            | DataType::Numeric { .. }
+            | DataType::Text
+            | DataType::Varchar(_)
+            | DataType::Char(_)
+            | DataType::Name
+            | DataType::Bool
+            | DataType::Bytes
+            | DataType::Uuid
+            | DataType::Date
+            | DataType::Time
+            | DataType::TimeTz
+            | DataType::Timestamp
+            | DataType::Timestamptz
+            | DataType::Year
+            | DataType::Money
+    )
 }
