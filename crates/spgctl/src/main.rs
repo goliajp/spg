@@ -1,12 +1,6 @@
-//! SPG CLI.
-//!
-//! Subcommands:
-//! - `spg ping [addr]`                  — sanity check the daemon is reachable.
-//! - `spg query <sql> [addr]`           — send SQL, print the result or error.
-//! - `spg stats [addr]`                 — fetch server stats.
-//! - `spg backup <src> <dst>`           — copy a `.spgdb` file with validation.
-//! - `spg restore <src> <dst>`          — alias of backup (file-level symmetry).
-//! - `spg version`                      — print CLI version.
+//! SPG CLI; the subcommands are listed in `USAGE`.
+
+mod wal_salvage;
 
 use std::env;
 use std::fs;
@@ -49,6 +43,8 @@ Database files (offline, no server):
   spg restore <src> <db>              restore a snapshot
   spg revert <db> --to-seq <n>        replay the WAL's first n records
   spg wal-lint <wal> --against-schema <db>
+  spg wal-salvage --db <path>         cut a damaged WAL at its last intact
+                                      record; the cut bytes are kept beside it
 
 PITR:
   spg backup-pitr | verify-pitr | prune-pitr | pitr-restore ...
@@ -608,6 +604,7 @@ fn main() {
                 Err(msg) => die(&format!("revert failed: {msg}"), 1),
             }
         }
+        Some("wal-salvage") => wal_salvage::run(args),
         // v6.10.5 — WAL schema lint. `spg wal-lint <wal_path>
         // --against-schema <db_path>` parses every record in
         // the WAL file + checks each SQL statement against the

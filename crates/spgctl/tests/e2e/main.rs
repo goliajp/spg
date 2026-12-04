@@ -11,3 +11,4 @@ mod e2e_revert;
 mod e2e_wal_lint;
 mod pitr_e2e;
 mod pitr_replays_as_recovery_920;
+mod wal_salvage_920;

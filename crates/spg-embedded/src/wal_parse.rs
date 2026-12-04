@@ -12,8 +12,19 @@ use crate::{
     WAL_V2_SENTINEL, WAL_V3_FLAG, WAL_V3_TYPE_AUTO_COMMIT_SQL, WAL_V3_TYPE_DURABILITY_CHECKPOINT,
     WAL_V4_EXTRA_HEADER, WAL_V4_TYPE_AUTO_COMMIT_SQL, WAL_V4_TYPE_CHECKPOINT_MARKER,
     WAL_V4_TYPE_TX_COMMIT_SQL, WAL_V5_TYPE_ROW_REDO, WAL_V6_BLAKE3_LEN, WAL_V6_EXTRA_HEADER,
-    WAL_V6_FLAG, WAL_V6_HASH_SCHEME_BLAKE3, WAL_V6_HASH_SCHEME_CRC32C, io_err, parse_wal_prefix,
+    WAL_V6_FLAG, WAL_V6_HASH_SCHEME_BLAKE3, WAL_V6_HASH_SCHEME_CRC32C, io_err,
+    wal_scan::parse_wal_prefix,
 };
+
+/// A record that fails with intact records after it.
+#[derive(Debug)]
+pub(crate) struct Damage {
+    /// Offset of the failing record.
+    pub(crate) at: usize,
+    /// Offset of the first intact record after it.
+    pub(crate) next: usize,
+    pub(crate) msg: String,
+}
 
 /// Bytes a v3-envelope record of `type_byte` spans after its type byte,
 /// `None` for a type this release does not know.
@@ -93,7 +104,7 @@ pub(crate) fn torn_or_corrupt(
     cur: usize,
     problem: &str,
     marked: bool,
-) -> Result<(), String> {
+) -> Result<(), Damage> {
     let proves = |at: usize| {
         if marked {
             crate::wal_synced::mark_at(b, at)
@@ -103,16 +114,27 @@ pub(crate) fn torn_or_corrupt(
     };
     match (cur + 1..b.len()).find(|&at| proves(at)) {
         None => Ok(()),
-        Some(next) => Err(format!(
-            "WAL corrupt: the record at offset {cur} fails ({problem}) but an intact record \
-             follows at offset {next}; refusing to drop the records after it"
-        )),
+        Some(next) => Err(Damage {
+            at: cur,
+            next,
+            msg: format!(
+                "WAL corrupt: the record at offset {cur} fails ({problem}) but an intact record \
+                 follows at offset {next}; refusing to drop the records after it"
+            ),
+        }),
     }
+}
+
+/// Did the release that wrote this unmarked chunk reopen it past `cur`?
+/// Every open that replayed records checkpointed, so an intact
+/// checkpoint marker after `cur` says so.
+pub(crate) fn reopened_after(b: &[u8], cur: usize) -> bool {
+    (cur + 1..b.len()).any(|at| intact_at(b, at) && b[at + 8] == WAL_V4_TYPE_CHECKPOINT_MARKER)
 }
 
 /// Check the v1 to v5 record at `cur` before it is replayed: `Ok(true)`
 /// when it is intact, `Ok(false)` at a torn tail.
-pub(crate) fn legacy_record_ok(b: &[u8], cur: usize, marked: bool) -> Result<bool, String> {
+pub(crate) fn legacy_record_ok(b: &[u8], cur: usize, marked: bool) -> Result<bool, Damage> {
     match legacy_problem(b, cur) {
         None => Ok(true),
         Some(problem) => torn_or_corrupt(b, cur, &problem, marked).map(|()| false),
