@@ -1359,13 +1359,13 @@ fn pitr_restore(
 
     let mut applied: u64 = 0;
     for r in records {
-        // Skip everything that doesn't carry SQL — durability
-        // markers (0x02) and checkpoint markers (0x11) don't
+        // Skip everything that doesn't carry SQL — durability (0x02),
+        // checkpoint (0x11) and release-version (0x15) markers don't
         // replay; v3 SQL records (0x01) carry no LSN/ts and
         // always apply (they pre-date PITR — replay them
         // unconditionally so the pre-v7.18 history isn't lost).
         match r.type_byte {
-            0x02 | 0x11 => continue,
+            0x02 | 0x11 | 0x15 => continue,
             0x01 => {
                 let sql = std::str::from_utf8(r.sql)
                     .map_err(|e| format!("non-UTF-8 SQL at offset {}: {e}", r.offset))?;
