@@ -77,6 +77,26 @@ pub(super) fn beside_array(
     }
 }
 
+/// An element of an IN list or IN subquery beside a text needle: a bpchar
+/// one is cast to text, so the needle's own trailing blanks count.
+pub(crate) fn beside_text_needle(
+    needle_expr: &Expr,
+    needle: &Value<'_>,
+    item: Value<'static>,
+    ctx: &EvalContext<'_>,
+) -> Value<'static> {
+    match &item {
+        Value::BpChar(s)
+            if !ctx.mysql_dialect
+                && matches!(needle, Value::Text(_))
+                && text_typed(needle_expr, ctx) =>
+        {
+            unpadded(s)
+        }
+        _ => item,
+    }
+}
+
 fn unpadded(s: &str) -> Value<'static> {
     Value::text(alloc::string::ToString::to_string(s.trim_end_matches(' ')))
 }

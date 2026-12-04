@@ -2131,6 +2131,7 @@ impl Engine {
         stmt: &mut SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
+        self.bpchar_needles_as_text(stmt);
         for item in &mut stmt.items {
             if let SelectItem::Expr { expr, alias } = item {
                 // a subquery becomes its value here: name it first (`exists`)
@@ -2172,8 +2173,7 @@ impl Engine {
             self.resolve_expr_subqueries(h, cancel)?;
         }
         for o in &mut stmt.order_by {
-            // a written integer is a position (a subquery binds its own
-            // later); one a subquery became is a constant, which orders nothing
+            // a written integer is a position; one a subquery became is a constant, ordering nothing
             let written = matches!(o.expr, Expr::Literal(_));
             self.resolve_expr_subqueries(&mut o.expr, cancel)?;
             if !written && matches!(o.expr, Expr::Literal(spg_sql::ast::Literal::Integer(_))) {

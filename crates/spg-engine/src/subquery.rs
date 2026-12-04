@@ -120,6 +120,7 @@ fn scalar_subquery_arity(ncols: usize) -> Result<(), EngineError> {
 }
 
 pub(crate) mod array_literal;
+mod bpchar_needle;
 mod correlation_key;
 mod empty_answer;
 mod no_outer_row;
@@ -555,8 +556,7 @@ impl Engine {
                 };
                 if columns.len() != 1 {
                     // PG's two wordings, measured on 18.4: `subquery has too few columns` /
-                    // `subquery has too many columns`. SPG named its own internal shape
-                    // ("IN-subquery must project exactly one column; got 0").
+                    // `subquery has too many columns`
                     return Err(EngineError::Unsupported(
                         if columns.is_empty() {
                             "subquery has too few columns"
@@ -574,6 +574,7 @@ impl Engine {
                         any_null = true;
                         continue;
                     }
+                    let v = eval::bpchar_text::beside_text_needle(lhs, &lhs_val, v, ctx);
                     if value_cmp(&v, &lhs_val) == core::cmp::Ordering::Equal {
                         found = true;
                         break;
@@ -892,11 +893,9 @@ impl Engine {
         if columns.len() != row.len() {
             return Err(row_quantified::refused(columns.len(), row.len()));
         }
-        // Uncorrelated: the subquery's rows are now constants, so fold
-        // to `(a=r1c1 AND …) OR (a=r2c1 AND …) …`. This defers the
-        // left row's evaluation to the per-row loop and reproduces
-        // PG's row-IN three-valued logic for free (`=` / AND / OR all
-        // propagate NULL). An empty result is `false`.
+        // Uncorrelated: the subquery's rows are now constants, so fold to `(a=r1c1 AND …) OR
+        // (a=r2c1 AND …) …`, evaluated per row with PG's row-IN three-valued logic (`=` / AND /
+        // OR all propagate NULL). An empty result is `false`.
         let mut alts: Vec<Expr> = Vec::with_capacity(rows.len());
         for r0 in rows {
             let mut conj: Option<Expr> = None;

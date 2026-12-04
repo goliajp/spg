@@ -2352,14 +2352,14 @@ impl Engine {
             }
             Statement::Update(mut s) => {
                 self.validate_update(&s, self.active_catalog())?;
-                // Materialise uncorrelated subqueries in SET / WHERE before the row walk — the
-                // SELECT path has done this since v4.10; UPDATE gained it for mailrs's `UPDATE …
-                // WHERE id IN (SELECT … FOR UPDATE SKIP LOCKED)` claim pattern (embed round-12).
+                // Materialise uncorrelated subqueries in SET / WHERE before the row walk, as the
+                // SELECT path does (mailrs's `UPDATE … WHERE id IN (SELECT … SKIP LOCKED)` claim).
                 // v7.39 (round 157) — NOT with a WITH clause: the CTE temps aren't installed yet
                 // here, so a subquery reading a CTE either failed ("relation does not exist") or —
                 // when a same-named real table existed — silently read THAT. exec_update_with_ctes
                 // resolves after the temps install instead.
                 if s.ctes.is_empty() {
+                    self.bpchar_needles_in_dml(&s.table, s.table_qualified, s.where_.as_mut());
                     for (_, e) in &mut s.assignments {
                         self.resolve_expr_subqueries(e, cancel)?;
                     }
@@ -2374,10 +2374,11 @@ impl Engine {
                 self.validate_delete(&s, self.active_catalog())?;
                 // v7.39 (round 157) — see the Update arm: with a WITH
                 // clause the resolve runs after the CTE temps install.
-                if s.ctes.is_empty()
-                    && let Some(w) = &mut s.where_
-                {
-                    self.resolve_expr_subqueries(w, cancel)?;
+                if s.ctes.is_empty() {
+                    self.bpchar_needles_in_dml(&s.table, s.table_qualified, s.where_.as_mut());
+                    s.where_
+                        .iter_mut()
+                        .try_for_each(|w| self.resolve_expr_subqueries(w, cancel))?;
                 }
                 let pin = self.returning_reads(s.returning.as_ref());
                 self.reading_as_of_now(pin, |e| e.exec_delete_cancel(&s, cancel))

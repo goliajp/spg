@@ -10,7 +10,7 @@ use spg_sql::ast::{BinOp, CastTarget, ColumnName, Expr, Literal};
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 pub(crate) mod arity;
-mod bpchar_text;
+pub(crate) mod bpchar_text;
 mod coalesce_hint;
 pub(crate) mod enum_calls;
 pub(crate) mod hstore_ops;
@@ -4299,9 +4299,8 @@ fn eval_in_list_arm(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     // PG resolves the whole list's type BEFORE comparing anything, so `1 IN (1, 'a'::text)` is
-    // refused. SPG compared item by item and broke on the first match, so the offending element was
-    // never reached and the predicate quietly answered true. Checked statically, like round 237:
-    // evaluating the rest of the list to inspect it would change when side effects fire.
+    // refused, where comparing item by item stops at the first match and answers true. Checked
+    // statically: evaluating the rest of the list to inspect it would change when side effects fire.
     require_in_list_comparable(expr, list, ctx)?;
     collation_use::check("string comparison", core::iter::once(expr).chain(list), ctx)?;
     // a MySQL session folds text before the membership test, so `t IN ('FOO')` matches 'Foo'.
@@ -4329,6 +4328,7 @@ fn eval_in_list_arm(
     if !needle_null {
         for item in list {
             let v = mysql_collation_key(eval_expr(item, row, ctx)?, in_fold, in_pads);
+            let v = bpchar_text::beside_text_needle(expr, &needle, v, ctx);
             if matches!(v, Value::Null) {
                 saw_null = true;
                 continue;
