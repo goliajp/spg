@@ -42,6 +42,7 @@
 #
 # Env:
 #   SPG_TESTBED=<device>  use this runner, no pick
+#   SPG_TESTBED_MAX_WAIT  seconds to wait for a macOS runner (default 300)
 #   SPG_NO_OFFLOAD=1      run locally, no questions
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -125,6 +126,8 @@ try_testbed() {
     exit $?
 }
 
+# a commit waits at most five minutes for a macOS runner, then takes Linux
+export SPG_TESTBED_MAX_WAIT=${SPG_TESTBED_MAX_WAIT:-300}
 try_testbed macos-arm64 ||
     { [ -z "${SPG_TESTBED:-}" ] && try_testbed linux-x86_64; } || {
     echo "precommit: no testbed could grade this commit — running here"
