@@ -11,12 +11,16 @@
 //! that gathers its rows before projecting them (an aggregate, DISTINCT,
 //! a window, ORDER BY, OFFSET, a set operation, a set-returning item) is
 //! left alone: there PostgreSQL also reads every source row first.
+//!
+//! The clock family is folded to literals before a statement runs, so a
+//! moved default gets the same folding; `clock_timestamp()` reads the
+//! wall clock per row, which the select list cannot, and keeps its place.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CallSyntax, Expr, IdentityKind, InsertStatement, Literal, Overriding};
-use spg_sql::ast::{SelectItem, SelectStatement};
+use spg_sql::ast::{SelectItem, SelectStatement, Statement};
 use spg_storage::{Catalog, ColumnSchema};
 
 use crate::{Engine, EngineError};
@@ -126,12 +130,33 @@ impl Engine {
         let Some(text) = col.runtime_default.as_deref() else {
             return Draw::Fixed;
         };
-        let Ok(mut e) = spg_sql::parser::parse_expression(text) else {
+        let Ok(mut stmt) = spg_sql::parser::parse_statement(&alloc::format!("SELECT {text}"))
+        else {
             return Draw::Stays;
         };
-        if !self.expr_calls_volatile(&e) {
+        let Some(e) = only_item(&mut stmt) else {
+            return Draw::Stays;
+        };
+        if !self.expr_calls_volatile(e) {
             return Draw::Fixed;
         }
+        // the select list reads the wall clock once per statement, and a
+        // default reads it once per row
+        let mut rest = e.clone();
+        if self.blank_wall_clock_calls(&mut rest) {
+            return if self.expr_calls_volatile(&rest) {
+                Draw::Stays
+            } else {
+                Draw::Fixed
+            };
+        }
+        // the rest of the clock family folds to the statement's readings, as
+        // the source's own calls already have
+        self.fold_clock_calls(&mut stmt);
+        let Some(e) = only_item(&mut stmt) else {
+            return Draw::Stays;
+        };
+        let mut e = core::mem::replace(e, Expr::Literal(Literal::Null));
         crate::stmt_sequences::rewrite_to_draws(&mut e);
         // a sequence call the statement holds no copy for cannot be drawn here
         if calls_sequence(&e) {
@@ -139,6 +164,28 @@ impl Engine {
         } else {
             Draw::Moves(e)
         }
+    }
+
+    /// Replace each `clock_timestamp()` call in `e` with NULL; whether
+    /// there was one.
+    fn blank_wall_clock_calls(&self, e: &mut Expr) -> bool {
+        let cat = self.active_catalog();
+        let mut found = false;
+        let _ = e.for_each_node_mut::<()>(
+            &mut |n| {
+                if let Expr::FunctionCall { name, .. } = n
+                    && name.eq_ignore_ascii_case("clock_timestamp")
+                    && cat.functions_on_path(name).is_empty()
+                    && crate::clock::folds_clock_call(n, false)
+                {
+                    *n = Expr::Literal(Literal::Null);
+                    found = true;
+                }
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        );
+        found
     }
 
     fn select_calls_routine(&self, sel: &SelectStatement) -> bool {
@@ -219,6 +266,16 @@ enum Draw {
     Stays,
     /// a serial counter the statement holds no copy of
     Counter,
+}
+
+fn only_item(stmt: &mut Statement) -> Option<&mut Expr> {
+    match stmt {
+        Statement::Select(sel) if sel.items.len() == 1 => match sel.items.first_mut() {
+            Some(SelectItem::Expr { expr, .. }) => Some(expr),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn is_draw(name: &str) -> bool {

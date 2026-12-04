@@ -151,6 +151,37 @@ fn clock_and_random_readings_survive_a_crash() {
     assert_eq!(ok(&mut s, "SELECT * FROM v ORDER BY n"), live);
 }
 
+/// Clock and random defaults beside a source that draws too: the defaults
+/// that move into the source and the ones read after it come back from
+/// the log as they were written.
+#[test]
+fn insert_select_clock_defaults_survive_a_crash() {
+    let dir = unique_dir();
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    ok(
+        &mut s,
+        "CREATE TABLE t (id serial PRIMARY KEY, created_at timestamptz DEFAULT now(), \
+         r float8 DEFAULT random(), w timestamptz DEFAULT clock_timestamp(), \
+         d timestamptz DEFAULT now() + interval '1 second' * random(), note text)",
+    );
+    let insert = "INSERT INTO t (note) SELECT random()::text || ' ' || clock_timestamp()::text \
+                  FROM generate_series(1,5)";
+    ok(&mut s, insert);
+    ext(&mut s, insert);
+    let select = "SELECT id, created_at::text, r::text, w::text, d::text, note FROM t ORDER BY id";
+    let live = ok(&mut s, select);
+    assert_eq!(live.len(), 10, "{live:?}");
+    drop(s);
+    child.kill().expect("kill -9");
+    let _ = child.wait();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = connect(&addr);
+    assert_eq!(ok(&mut s, select), live);
+}
+
 /// Inside a transaction `now()` is the transaction's start, however the
 /// statement arrives: a statement parsed after BEGIN read the moment it
 /// was PARSED (measured: the stored value sat between BEGIN and the

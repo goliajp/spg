@@ -168,3 +168,50 @@ fn a_row_draws_its_defaults_before_the_next_source_row() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A default that reads the clock, with a source that draws. The clock
+/// family is folded to literals before a statement runs, so `now()` moved
+/// into the source has to be folded too, and `clock_timestamp()`, read
+/// once per row, stays after it: either one moved bare was refused as
+/// "function ... does not exist".
+#[test]
+fn a_clock_default_beside_a_drawing_source() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    run(
+        &mut s,
+        &[
+            "CREATE TABLE t (id serial PRIMARY KEY, created_at timestamptz DEFAULT now(), \
+             r float8 DEFAULT random(), w timestamptz DEFAULT clock_timestamp(), note text)",
+            "INSERT INTO t (note) SELECT (random() * 1e9)::bigint::text || ' ' || clock_timestamp()::text",
+            "INSERT INTO t (note) SELECT random()::text FROM generate_series(1,3)",
+            "CREATE TABLE u (y int, d timestamptz DEFAULT now() + interval '999 milliseconds' * random(), \
+             e timestamptz DEFAULT now())",
+            "BEGIN",
+            "INSERT INTO u (y) SELECT (random() * 0)::int + g FROM generate_series(1,3) g",
+        ],
+    );
+    let in_tx = "SELECT concat_ws(':', count(*), \
+                 bool_and(d >= now() AND d < now() + interval '1 second'), bool_and(e = now())) FROM u";
+    assert_eq!(one(&mut s, in_tx), "3:t:t");
+    run(
+        &mut s,
+        &[
+            "COMMIT",
+            "CREATE TABLE v (y int, d timestamptz DEFAULT clock_timestamp() + interval '999 milliseconds' * random())",
+            "INSERT INTO v (y) SELECT (random() * 0)::int + g FROM generate_series(1,3) g",
+            "CREATE TABLE z (y float8, w timestamptz DEFAULT clock_timestamp())",
+            "INSERT INTO z (y) SELECT random() FROM generate_series(1,50)",
+        ],
+    );
+    // read once per row, not once for the statement
+    let z = "SELECT count(DISTINCT w) > 1 FROM z";
+    assert_eq!(one(&mut s, z), "t");
+    let t = "SELECT concat_ws(':', count(*), count(r), bool_and(w >= created_at), \
+             bool_and(r >= 0 AND r < 1)) FROM t";
+    assert_eq!(one(&mut s, t), "4:4:t:t");
+    let v = "SELECT concat_ws(':', count(*), bool_and(d >= now() - interval '1 hour')) FROM v";
+    assert_eq!(one(&mut s, v), "3:t");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
