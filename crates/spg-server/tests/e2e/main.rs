@@ -175,6 +175,7 @@ mod e2e_checkpoint_wire_v7411;
 mod e2e_clause_refusals_920;
 mod e2e_clock_keyword_function_920;
 mod e2e_clock_replay_920;
+mod e2e_collate_en_us_symbols_920;
 mod e2e_collate_operand_types_920;
 mod e2e_collation_identity_920;
 mod e2e_collation_positions_920;

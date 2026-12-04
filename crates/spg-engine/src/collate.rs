@@ -3,6 +3,7 @@
 //! as PostgreSQL's ICU and glibc locales do; `C`, `POSIX` and MySQL's
 //! byte-order collations compare bytes.
 
+mod libc_secondary;
 pub(crate) mod names;
 
 use alloc::string::String;
@@ -53,15 +54,11 @@ pub(crate) fn compare(collation: &str, a: &str, b: &str) -> Option<Ordering> {
     let prefs = icu_collator::CollatorPreferences::from(&locale);
     let collator = icu_collator::Collator::try_new(prefs, pg_options()).ok()?;
     // v7.39 (round 690) — the deterministic tiebreak. PG18's `en_US.utf8`
-    // has `collisdeterministic = t`, which means a collation tie is broken
-    // by the bytes, and it is observable: `e` + U+0301 and U+00E9 are
-    // canonically equivalent, so ICU calls them Equal, but PG18 orders the
-    // decomposed form FIRST (0x65 < 0xC3) and reports `=` as false.
-    // Without this, two such values would sort in whatever order the sort
-    // happened to leave them in.
+    // has `collisdeterministic = t`: a collation tie is broken by the
+    // bytes, and `e` + U+0301 sorts before U+00E9, which ICU calls Equal.
+    let libc = libc_secondary::is_libc_name(name);
     Some(
-        collator
-            .compare(a, b)
+        libc_secondary::compare(&collator, libc, a, b)
             .then_with(|| variable_tiebreak(a, b))
             .then_with(|| a.as_bytes().cmp(b.as_bytes())),
     )
@@ -151,6 +148,8 @@ pub(crate) struct Collated {
     /// every language in the second column above must NOT — an allowlist
     /// nothing falls outside is not a check.
     ascii_byte_order: bool,
+    /// A libc collation: see [`libc_secondary`].
+    libc: bool,
 }
 
 impl Collated {
@@ -162,6 +161,7 @@ impl Collated {
             return Some(Self {
                 collator: None,
                 ascii_byte_order: true,
+                libc: false,
             });
         }
         let normalised = normalise(name);
@@ -171,6 +171,7 @@ impl Collated {
         Some(Self {
             collator: Some(collator),
             ascii_byte_order: ascii_alnum_is_byte_order(&normalised),
+            libc: libc_secondary::is_libc_name(name),
         })
     }
 
@@ -210,8 +211,12 @@ impl Collated {
     /// be a copy that changes nothing.
     pub(crate) fn sort_key_of(&self, s: &str) -> Option<alloc::vec::Vec<u8>> {
         let c = self.collator.as_ref()?;
-        let mut key: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-        c.write_sort_key_to(s, &mut key).ok()?;
+        let view = if self.libc {
+            libc_secondary::secondary_view(s)
+        } else {
+            None
+        };
+        let mut key = libc_secondary::sort_key(c, s, view.as_deref());
         key.push(0);
         // 9.0.2 — the punctuation level, between the collation and the
         // bytes, exactly as `compare` orders; see `variable_tiebreak`.
@@ -240,15 +245,10 @@ impl Collated {
                 if self.ascii_byte_order && is_ascii_alnum_lower(a) && is_ascii_alnum_lower(b) {
                     return a.as_bytes().cmp(b.as_bytes());
                 }
-                // NOTE: this test walks both strings, so it belongs
-                // where a value is seen ONCE. `build_order_keys_bound`
-                // asks it per value; a sort asks this function per
-                // COMPARISON, n·log₂n of them, and on 192-character
-                // values that scanning was itself the cost. See
-                // `is_ascii_alnum_lower`'s own note.
-                // PG's locale collations are deterministic, so a collation
-                // tie is broken by the bytes — see `compare`.
-                c.compare(a, b)
+                // NOTE: a sort calls this per COMPARISON, n·log₂n times, so
+                // a walk over both strings here is paid that often; see
+                // `is_ascii_alnum_lower`. Ties are broken as `compare` does.
+                libc_secondary::compare(c, self.libc, a, b)
                     .then_with(|| variable_tiebreak(a, b))
                     .then_with(|| a.as_bytes().cmp(b.as_bytes()))
             }
