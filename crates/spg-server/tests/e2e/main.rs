@@ -912,6 +912,7 @@ mod e2e_replay_only;
 mod e2e_replication;
 mod e2e_replication_filter;
 mod e2e_restore_drill;
+mod e2e_returning_call_locks_920;
 mod e2e_returning_command_tag_round131;
 mod e2e_returning_old_new_920;
 mod e2e_returning_source_columns_920;

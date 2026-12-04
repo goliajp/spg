@@ -29,6 +29,7 @@ extern crate alloc;
 
 mod correlated;
 mod find;
+mod kin;
 mod merge;
 mod nested;
 mod relations;
@@ -219,58 +220,7 @@ impl LockTable {
         version: u64,
         policy: WaitPolicy,
     ) -> LockOutcome {
-        let entry = self.entries.entry((rel, row)).or_default();
-
-        // Collect the distinct conflicting holders (never conflict with
-        // your own held lock — self-conflict would deadlock trivially).
-        let mut blockers: Vec<u64> = Vec::new();
-        for &(hv, hmode) in &entry.holders {
-            if hv != version && hmode.conflicts_with(mode) && !blockers.contains(&hv) {
-                blockers.push(hv);
-            }
-        }
-
-        if blockers.is_empty() {
-            // Grant: record the holder if not already present.
-            if !entry
-                .holders
-                .iter()
-                .any(|&(hv, hm)| hv == version && hm == mode)
-            {
-                entry.holders.push((version, mode));
-            }
-            // A previously-parked waiter that now gets in drops its
-            // wait edges; its wait is over only if it waited on this row,
-            // not on one a later step of the same statement still wants.
-            let waited_here = entry.waiters.contains(&version);
-            entry.waiters.retain(|&w| w != version);
-            self.wait_for.remove(&version);
-            if waited_here {
-                self.wait_order.remove(&version);
-            }
-            return LockOutcome::Granted;
-        }
-
-        match policy {
-            WaitPolicy::NoWait => LockOutcome::NotAvailable,
-            WaitPolicy::SkipLocked => LockOutcome::Skip,
-            WaitPolicy::Wait => {
-                if !entry.waiters.contains(&version) {
-                    entry.waiters.push(version);
-                }
-                self.start_waiting(version);
-                let edges = self.wait_for.entry(version).or_default();
-                for &b in &blockers {
-                    edges.insert(b);
-                }
-                // Deadlock check: does following wait-for edges from `version` return to `version`?
-                if let Some(cycle) = self.find_cycle(version) {
-                    let victim = self.longest_waiting(cycle, version);
-                    return LockOutcome::Deadlock { victim };
-                }
-                LockOutcome::WouldBlock { on: blockers }
-            }
-        }
+        self.acquire_among(rel, row, mode, version, policy, &[])
     }
 
     /// Release every lock + wait held by `version` (transaction end: commit or abort). Removes it
@@ -809,14 +759,18 @@ impl crate::Engine {
         mode: LockMode,
         version: u64,
     ) -> Result<(), crate::EngineError> {
+        let kin = self.lock_kin();
         for rid in rids {
             // Bound first: the arms below note the wait, which takes the
             // lock table again.
-            let outcome =
-                self.shared
-                    .locks
-                    .lock()
-                    .acquire(rel, *rid, mode, version, WaitPolicy::Wait);
+            let outcome = self.shared.locks.lock().acquire_among(
+                rel,
+                *rid,
+                mode,
+                version,
+                WaitPolicy::Wait,
+                &kin,
+            );
             match outcome {
                 LockOutcome::Granted => {}
                 LockOutcome::WouldBlock { on } => {

@@ -37,13 +37,19 @@ impl Engine {
     }
 
     /// The rows the statement's version `v` stamped, the transaction's from
-    /// here; `v` ends.
+    /// here, and the locks and claims it took, the savepoint's it is nested
+    /// in or the transaction's: nothing releases `v` once it has ended, and
+    /// a row it kept locked stopped every later writer of it for good; `v` ends.
     fn hand_back(&mut self, (tx, v): (TxId, u64)) {
         let own = self.tx_writer_versions.get(&tx).copied();
         if let (Some(own), Some(st)) = (own, self.tx_catalogs.get_mut(&tx)) {
+            let mut parent = own;
             if let Some(at) = st.place_savepoints.iter().rposition(|(_, s)| *s == v) {
                 st.place_savepoints.remove(at);
+                parent = at.checked_sub(1).map_or(own, |i| st.place_savepoints[i].1);
             }
+            self.shared.locks.lock().hand_over(v, parent);
+            self.shared.fk_claims.lock().hand_over(v, parent);
             // a statement's own tables are on record only after it
             for name in &st.written_tables() {
                 if let Some(t) = st.catalog.get_mut(name) {

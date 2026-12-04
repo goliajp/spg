@@ -2065,36 +2065,6 @@ impl Engine {
         crate::eval::XactView::new(None, &self.shared.tx_versions).status(v)
     }
 
-    /// v7.37.15 (Phase C.4) — acquire a tuple lock on a stable `(RelId, RowId)` for writer
-    /// `version`. The in-place write path (C.3) calls this before stamping xmax; `SELECT ... FOR
-    /// UPDATE` wires here via the parser's lock-strength clause (C.4). Returns the
-    /// [`LockOutcome`](crate::locks::LockOutcome) the caller acts on (grant / park / skip / fail /
-    /// deadlock-abort).
-    pub fn acquire_row_lock(
-        &mut self,
-        rel: spg_storage::row_header::RelId,
-        row: spg_storage::row_header::RowId,
-        mode: crate::locks::LockMode,
-        version: u64,
-        policy: crate::locks::WaitPolicy,
-    ) -> crate::locks::LockOutcome {
-        let outcome = self
-            .shared
-            .locks
-            .lock()
-            .acquire(rel, row, mode, version, policy);
-        match &outcome {
-            crate::locks::LockOutcome::WouldBlock { on } => {
-                self.note_locking_read_wait(on, Some((rel, row, mode)), version);
-            }
-            crate::locks::LockOutcome::Deadlock { victim } if *victim != version => {
-                self.note_locking_read_wait(&[], Some((rel, row, mode)), version);
-            }
-            _ => {}
-        }
-        outcome
-    }
-
     /// v7.37.15 (Phase C.4) — release every lock + wait held by `version` at transaction end, and
     /// (9.2.0) the unique keys it claimed. Called from `exec_commit` / `exec_rollback` alongside
     /// the writer-version bookkeeping.

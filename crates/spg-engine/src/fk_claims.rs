@@ -67,21 +67,23 @@ pub(crate) struct FkClaims {
 impl FkClaims {
     /// Claim `keys` for a child written under `v`, unless another writer
     /// is removing one of them: then those writers, and nothing claimed.
-    pub(crate) fn share(&mut self, v: u64, keys: Vec<RefKey>) -> Vec<u64> {
-        self.claim(v, keys, Mode::Share)
+    /// The versions of `v`'s own transaction (`kin`) are no other writer.
+    pub(crate) fn share(&mut self, v: u64, keys: Vec<RefKey>, kin: &[u64]) -> Vec<u64> {
+        self.claim(v, keys, Mode::Share, kin)
     }
 
     /// Claim `keys` for a parent write under `v` that removes them, unless
     /// another writer relies on or removes one: then those writers.
-    pub(crate) fn exclusive(&mut self, v: u64, keys: Vec<RefKey>) -> Vec<u64> {
-        self.claim(v, keys, Mode::Exclusive)
+    pub(crate) fn exclusive(&mut self, v: u64, keys: Vec<RefKey>, kin: &[u64]) -> Vec<u64> {
+        self.claim(v, keys, Mode::Exclusive, kin)
     }
 
-    fn claim(&mut self, v: u64, keys: Vec<RefKey>, mode: Mode) -> Vec<u64> {
+    fn claim(&mut self, v: u64, keys: Vec<RefKey>, mode: Mode, kin: &[u64]) -> Vec<u64> {
         let mut holders: Vec<u64> = Vec::new();
         for k in &keys {
             for &(w, m) in self.held.get(k).map_or(&[][..], Vec::as_slice) {
-                let conflicts = w != v && (mode == Mode::Exclusive || m == Mode::Exclusive);
+                let other = w != v && !kin.contains(&w);
+                let conflicts = other && (mode == Mode::Exclusive || m == Mode::Exclusive);
                 if conflicts && !holders.contains(&w) {
                     holders.push(w);
                 }
@@ -98,6 +100,28 @@ impl FkClaims {
             }
         }
         holders
+    }
+
+    /// The claims of `from`, which ends inside `to`, are `to`'s.
+    pub(crate) fn hand_over(&mut self, from: u64, to: u64) {
+        let Some(keys) = self.by_version.remove(&from) else {
+            return;
+        };
+        for k in keys {
+            let Some(entry) = self.held.get_mut(&k) else {
+                continue;
+            };
+            for (w, m) in core::mem::take(entry) {
+                let w = if w == from { to } else { w };
+                if !entry.contains(&(w, m)) {
+                    entry.push((w, m));
+                }
+            }
+            let mine = self.by_version.entry(to).or_default();
+            if !mine.contains(&k) {
+                mine.push(k);
+            }
+        }
     }
 
     /// Every claim of `v`.
@@ -121,7 +145,8 @@ impl crate::Engine {
             return Ok(());
         }
         let v = self.statement_claim_version();
-        let holders = self.shared.fk_claims.lock().share(v, keys);
+        let kin = self.lock_kin();
+        let holders = self.shared.fk_claims.lock().share(v, keys, &kin);
         self.wait_for_versions(&holders)
     }
 
@@ -132,7 +157,8 @@ impl crate::Engine {
             return Ok(());
         }
         let v = self.statement_claim_version();
-        let holders = self.shared.fk_claims.lock().exclusive(v, keys);
+        let kin = self.lock_kin();
+        let holders = self.shared.fk_claims.lock().exclusive(v, keys, &kin);
         self.wait_for_versions(&holders)
     }
 
@@ -172,22 +198,28 @@ mod tests {
     #[test]
     fn children_share_a_key_and_a_remover_waits_for_them() {
         let mut c = FkClaims::default();
-        assert_eq!(c.share(10, alloc::vec![k("1")]).len(), 0);
-        assert_eq!(c.share(11, alloc::vec![k("1")]).len(), 0);
-        assert_eq!(c.exclusive(20, alloc::vec![k("1")]), alloc::vec![10, 11]);
+        assert_eq!(c.share(10, alloc::vec![k("1")], &[]).len(), 0);
+        assert_eq!(c.share(11, alloc::vec![k("1")], &[]).len(), 0);
+        assert_eq!(
+            c.exclusive(20, alloc::vec![k("1")], &[]),
+            alloc::vec![10, 11]
+        );
         c.release(10);
         c.release(11);
-        assert_eq!(c.exclusive(20, alloc::vec![k("1")]).len(), 0);
-        assert_eq!(c.share(12, alloc::vec![k("1")]), alloc::vec![20]);
-        assert!(c.share(12, alloc::vec![k("2")]).is_empty(), "another key");
+        assert_eq!(c.exclusive(20, alloc::vec![k("1")], &[]).len(), 0);
+        assert_eq!(c.share(12, alloc::vec![k("1")], &[]), alloc::vec![20]);
+        assert!(
+            c.share(12, alloc::vec![k("2")], &[]).is_empty(),
+            "another key"
+        );
         c.release(20);
-        assert_eq!(c.share(12, alloc::vec![k("1")]).len(), 0);
+        assert_eq!(c.share(12, alloc::vec![k("1")], &[]).len(), 0);
     }
 
     #[test]
     fn a_writer_does_not_wait_for_itself() {
         let mut c = FkClaims::default();
-        assert_eq!(c.share(10, alloc::vec![k("1")]).len(), 0);
-        assert_eq!(c.exclusive(10, alloc::vec![k("1")]).len(), 0);
+        assert_eq!(c.share(10, alloc::vec![k("1")], &[]).len(), 0);
+        assert_eq!(c.exclusive(10, alloc::vec![k("1")], &[]).len(), 0);
     }
 }
