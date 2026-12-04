@@ -316,6 +316,7 @@ mod e2e_empty_target_list_round341;
 )]
 mod e2e_empty_transaction_is_free_905;
 mod e2e_empty_tsquery_920;
+mod e2e_en_us_index_upgrade_920;
 mod e2e_enum_array_order_920;
 mod e2e_enum_arrays_920;
 mod e2e_enum_cast_deparse_920;

@@ -26,6 +26,7 @@ mod created_database_views_920;
 mod deparse_operators_920;
 mod deparse_subscript_920;
 mod dml_crash_matrix_round183;
+mod en_us_index_upgrade_920;
 mod fk_created_database_920;
 mod fk_update_statement_triggers_920;
 mod function_arg_types_920;
