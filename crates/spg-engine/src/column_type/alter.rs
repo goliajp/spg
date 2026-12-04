@@ -227,6 +227,12 @@ impl Engine {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
         let key = table.schema().name.clone();
+        let key_collations = |t: &spg_storage::Table| -> alloc::vec::Vec<Option<String>> {
+            let idx = t.indices().iter();
+            idx.map(|i| t.index_collation(i).map(String::from))
+                .collect()
+        };
+        let collations_before = key_collations(table);
         let rewrites = using.is_some()
             || crate::rel_estimates::type_change_rewrites(
                 table.schema().columns[col_pos].ty,
@@ -283,6 +289,12 @@ impl Engine {
                 .clone();
             row_values[col_pos] = v;
             table.update_row(i, row_values)?;
+        }
+        // a key encoded under the old collation is not found by a probe under the new one
+        let rekey = key_collations(table) != collations_before;
+        if rekey {
+            table.rebuild_indices_pub();
+            crate::expr_index::refresh_named(self.active_catalog_mut(), &key)?;
         }
         // PostgreSQL writes the table out again and builds its indexes anew
         if rewrites {

@@ -11,11 +11,11 @@ use spg_storage::StorageError;
 use crate::{Engine, EngineError, QueryResult};
 
 impl Engine {
-    /// SPG has neither index bloat to rebuild nor a clustering order to
-    /// impose, so REINDEX and CLUSTER do no work on the data; what they
-    /// owe is PostgreSQL's check of the target (a maintenance script that
-    /// misspells a table must be told) and the measurement a rebuild
-    /// leaves in `pg_class`.
+    /// REINDEX builds the target table's indexes again from its rows,
+    /// which repairs keys encoded under a collation the column no longer
+    /// has. CLUSTER imposes no order; it owes PostgreSQL's check of the
+    /// target (a maintenance script that misspells a table must be told)
+    /// and the measurement a rebuild leaves in `pg_class`.
     pub(crate) fn exec_maintain(
         &mut self,
         kind: MaintainKind,
@@ -80,12 +80,17 @@ impl Engine {
         for (key, index) in &rebuilt {
             if clusters {
                 self.note_fresh_table(key, false);
+            } else if let Some(t) = self.active_catalog_mut().get_mut(key) {
+                t.rebuild_indices_pub();
+                crate::expr_index::refresh_named(self.active_catalog_mut(), key)?;
             }
             self.measure_rebuilt(key, index.as_deref(), clusters);
         }
+        // logged, so a replay after a crash builds the keys again too
+        let reindexed = !clusters && !rebuilt.is_empty();
         Ok(QueryResult::CommandOk {
             affected: 0,
-            modified_catalog: false,
+            modified_catalog: reindexed && self.catalog_change_is_committed(),
         })
     }
 
