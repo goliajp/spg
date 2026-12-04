@@ -190,9 +190,7 @@ struct LockEntry {
 /// The row-lock table. Keyed on stable `(RelId, RowId)`; carries the
 /// wait-for graph used for deadlock detection.
 ///
-/// `Clone` to match the engine's other transient concurrency state (`active_writer_versions`) that
-/// rides on `Engine`; the shared (non-cloned) lock manager is Phase C.5, when the single engine
-/// lock is split.
+/// `Clone` to match the engine's other transient concurrency state that rides on `Engine`.
 #[derive(Debug, Default, Clone)]
 pub struct LockTable {
     entries: BTreeMap<(RelId, RowId), LockEntry>,
@@ -229,8 +227,7 @@ impl LockTable {
         self.acquire_among(rel, row, mode, version, policy, &[])
     }
 
-    /// Release every lock + wait held by `version` (transaction end: commit or abort). Removes it
-    /// from all entries and the wait-for graph, and drops now-empty entries.
+    /// Release every lock + wait held by `version` (transaction end: commit or abort).
     pub fn release_all(&mut self, version: u64) {
         self.entries.retain(|_, e| {
             e.holders.retain(|&(hv, _)| hv != version);
@@ -247,6 +244,7 @@ impl LockTable {
         for edges in self.wait_for.values_mut() {
             edges.remove(&version);
         }
+        crate::lock_waits::note_release();
     }
 
     /// 9.2.0 — take `mode` on table `rel` for session `owner`, writing
@@ -341,6 +339,7 @@ impl LockTable {
             e.queue.retain(|q| q.owner != owner);
             !(e.granted.is_empty() && e.queue.is_empty())
         });
+        crate::lock_waits::note_release();
     }
 
     /// 9.2.0 — session `owner` stops waiting for table locks (its wait
@@ -350,6 +349,7 @@ impl LockTable {
             e.queue.retain(|q| q.owner != owner);
             !(e.granted.is_empty() && e.queue.is_empty())
         });
+        crate::lock_waits::note_release();
     }
 
     /// 9.2.0 — table locks in a strong mode ([`rel_mode_is_strong`]),
@@ -381,6 +381,7 @@ impl LockTable {
         }
         if let Some(cycle) = self.find_cycle(waiter) {
             let victim = self.longest_waiting(cycle, waiter);
+            crate::lock_waits::note_release(); // a parked victim must try again to learn it
             return LockOutcome::Deadlock { victim };
         }
         LockOutcome::WouldBlock {
@@ -388,16 +389,14 @@ impl LockTable {
         }
     }
 
-    /// 8.0.3 — `waiter` is no longer blocked: drop its wait-for edges.
-    /// A stale edge would let a later, unrelated wait close a cycle that no longer exists and abort
-    /// a transaction that was never at fault. (Its place in the wait order stays: each try of a
-    /// statement clears its edges before it waits again, and it has waited since its first.)
+    /// 8.0.3 — `waiter` is no longer blocked: drop its wait-for edges, or a later wait could close
+    /// a cycle that no longer exists. (Its place in the wait order stays: each try of a statement
+    /// clears its edges before it waits again, and it has waited since its first.)
     pub fn clear_wait(&mut self, waiter: u64) {
         self.wait_for.remove(&waiter);
     }
 
-    /// Number of rows with at least one holder or waiter. For
-    /// `pg_locks` enumeration (Phase C.4) and tests.
+    /// Number of rows with at least one holder or waiter, for `pg_locks` and tests.
     #[must_use]
     pub fn locked_row_count(&self) -> usize {
         self.entries.len()

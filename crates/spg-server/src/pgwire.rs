@@ -1196,6 +1196,7 @@ fn handle_conn(
                 {
                     c.cancel_flag
                         .store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::lock_wake::wake_all();
                 }
                 return Ok(());
             }
@@ -2357,7 +2358,6 @@ fn execute_with_role(
         // 9.2.0 — a read waits out a lock on a table it reads (`LOCK
         // TABLE`, a DDL waiting), retried outside the engine lock
         let deadline = lock_wait_deadline(settings);
-        let mut waits = 0u32;
         let (r, booked) = loop {
             let (r, booked) = {
                 let engine = crate::handles::read(state)
@@ -2368,9 +2368,6 @@ fn execute_with_role(
             if !matches!(r, Err(EngineError::LockWouldBlock)) {
                 break (r, booked);
             }
-            if cancel.is_cancelled() {
-                return Err(crate::failed_wait(state, tx_id, EngineError::Cancelled));
-            }
             if let Some(d) = deadline
                 && std::time::Instant::now() >= d
             {
@@ -2380,8 +2377,9 @@ fn execute_with_role(
                     EngineError::Unsupported("canceling statement due to lock timeout".into()),
                 ));
             }
-            crate::lock_wait_backoff(waits);
-            waits += 1;
+            if let Err(e) = crate::lock_wait(deadline, cancel) {
+                return Err(crate::failed_wait(state, tx_id, e));
+            }
         };
         // a PL/pgSQL body that writes runs on the write path below
         let writes = matches!(
@@ -2413,7 +2411,6 @@ fn execute_with_role(
     // lets the lock manager's cycle detector fire: two transactions
     // waiting on each other resolve to 40P01 instead of spinning.
     let deadline = lock_wait_deadline(settings);
-    let mut waits = 0u32;
     let since = std::time::Instant::now();
     // 9.2.0 — a statement first runs next to other connections' (a
     // read section); the engine sends back, before it does anything,
@@ -2485,18 +2482,13 @@ fn execute_with_role(
             // PG 18.6, `statement_timeout` cancels this wait and
             // `lock_timeout` does not, so the cancel token (which
             // carries statement_timeout) is the judge here.
+            // 9.0.4 — `Cancelled`, not a message: the token trips for two
+            // reasons, and only the variant reaches the mapping that tells
+            // them apart (a message lands on the catch-all 42000).
             Err(EngineError::DeferrableWouldBlock) => {
-                if cancel.is_cancelled() {
-                    // 9.0.4 — `Cancelled`, not a message. The token
-                    // trips for two reasons, and only the variant
-                    // reaches the mapping that tells them apart: a
-                    // spelled-out message lands on the catch-all
-                    // 42000, so a client waiting for 57014 sees a
-                    // class it reads as a programming error.
-                    return Err(crate::failed_wait(state, tx_id, EngineError::Cancelled));
+                if let Err(e) = crate::lock_wait(None, cancel) {
+                    return Err(crate::failed_wait(state, tx_id, e));
                 }
-                crate::lock_wait_backoff(waits);
-                waits += 1;
             }
             Err(EngineError::LockWouldBlock) => {
                 if let Some(d) = deadline
@@ -2508,8 +2500,9 @@ fn execute_with_role(
                         EngineError::Unsupported("canceling statement due to lock timeout".into()),
                     ));
                 }
-                crate::lock_wait_backoff(waits);
-                waits += 1;
+                if let Err(e) = crate::lock_wait(deadline, cancel) {
+                    return Err(crate::failed_wait(state, tx_id, e));
+                }
             }
             Err(EngineError::LockDeadlock) => {
                 deadlock_wait::hold(since, settings, cancel)?;
@@ -4469,7 +4462,6 @@ fn handle_execute(
         // emits anything and runs again alone.
         let mut alone = false;
         let lock_deadline = lock_wait_deadline(settings);
-        let mut waits = 0u32;
         let stream_emit_result = loop {
             let mut eng = if alone {
                 crate::handles::write(state)
@@ -4522,13 +4514,6 @@ fn handle_execute(
             // is emitted): retried with the guard dropped.
             if matches!(r, Err(EngineError::LockWouldBlock)) {
                 drop(eng);
-                if cancel.is_cancelled() {
-                    break Err(crate::failed_wait(
-                        state,
-                        conn_state.tx_id,
-                        EngineError::Cancelled,
-                    ));
-                }
                 if let Some(d) = lock_deadline
                     && std::time::Instant::now() >= d
                 {
@@ -4538,8 +4523,9 @@ fn handle_execute(
                         EngineError::Unsupported("canceling statement due to lock timeout".into()),
                     ));
                 }
-                crate::lock_wait_backoff(waits);
-                waits += 1;
+                if let Err(e) = crate::lock_wait(lock_deadline, cancel) {
+                    break Err(crate::failed_wait(state, conn_state.tx_id, e));
+                }
                 continue;
             }
             break r;
@@ -4708,23 +4694,19 @@ fn handle_execute(
         // COMMIT frees the row (deadlocks resolve via the
         // engine's detector on each re-registered wait edge).
         let lock_deadline = lock_wait_deadline(settings);
-        let mut waits = 0u32;
         let since = std::time::Instant::now();
         while matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
-            if let Some(d) = lock_deadline
-                && std::time::Instant::now() >= d
-            {
-                result = Err(crate::failed_wait(
-                    state,
-                    conn_state.tx_id,
-                    spg_engine::EngineError::Unsupported(
-                        "canceling statement due to lock timeout".into(),
-                    ),
-                ));
+            let failed = if lock_deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                Some(spg_engine::EngineError::Unsupported(
+                    "canceling statement due to lock timeout".into(),
+                ))
+            } else {
+                crate::lock_wait(lock_deadline, cancel).err()
+            };
+            if let Some(e) = failed {
+                result = Err(crate::failed_wait(state, conn_state.tx_id, e));
                 break;
             }
-            crate::lock_wait_backoff(waits);
-            waits += 1;
             (result, logged) = run(&section)?;
             while let Some(next) = crate::handles::Section::retry(&result) {
                 section = next;

@@ -84,6 +84,7 @@ impl Drop for EngineUse {
         if self.installed {
             put_back(engine);
         }
+        crate::lock_wake::section_ended();
     }
 }
 
@@ -105,6 +106,7 @@ pub(crate) fn write(state: &ServerState) -> Result<EngineUse, Unavailable> {
     crate::conn_waits(1);
     let token = engine.begin_write();
     crate::conn_waits(0);
+    crate::lock_wake::section_begins();
     Ok(EngineUse {
         engine: Some(engine),
         token: Some(token),
@@ -119,6 +121,7 @@ pub(crate) fn rows(state: &ServerState, tables: Vec<String>) -> Result<EngineUse
     crate::conn_waits(1);
     let token = engine.begin_rows(tables);
     crate::conn_waits(0);
+    crate::lock_wake::section_begins();
     Ok(EngineUse {
         engine: Some(engine),
         token: Some(token),
@@ -169,6 +172,7 @@ pub(crate) fn read(state: &ServerState) -> Result<EngineUse, Unavailable> {
     crate::conn_waits(1);
     let token = engine.begin_read();
     crate::conn_waits(0);
+    crate::lock_wake::section_begins();
     Ok(EngineUse {
         engine: Some(engine),
         token: Some(token),

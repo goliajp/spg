@@ -73,6 +73,21 @@ impl<'a> CancelToken<'a> {
         self.deadline.map(|d| (d.now_fn, d.deadline_us))
     }
 
+    /// Whether the flag was raised, the deadline left out: unlike
+    /// [`Self::is_cancelled`] it records nothing, so it can be polled.
+    #[must_use]
+    pub fn flag_raised(self) -> bool {
+        self.flag
+            .is_some_and(|f| f.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Microseconds until the deadline, when there is one (0 once passed).
+    #[must_use]
+    pub fn micros_left(self) -> Option<u64> {
+        self.deadline
+            .map(|d| d.deadline_us.saturating_sub((d.now_fn)()))
+    }
+
     #[must_use]
     pub fn is_cancelled(self) -> bool {
         if self

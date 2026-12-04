@@ -768,10 +768,8 @@ fn run_command_loop(
     // ON; `SET autocommit=0` makes the connection accumulate changes until COMMIT / ROLLBACK.
     let mut autocommit = true;
     loop {
-        // v7.39 (round 318, V51) — `KILL CONNECTION` on this connection. Measured against MariaDB
-        // 11: a killed connection is simply dropped — the victim gets no ERR packet, its client
-        // reports a transport error. So close, don't write. (The killer's own connection reaches
-        // here right after being told 1927.)
+        // v7.39 (round 318, V51) — `KILL CONNECTION` on this connection: a killed connection is
+        // dropped with no ERR packet, its client reports a transport error (MariaDB 11, MySQL 9.7.4).
         if conn_state
             .terminate
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -1703,11 +1701,10 @@ fn handle_com_query(
         std::sync::atomic::Ordering::Relaxed,
     );
     match outcome {
+        Err(e) if lock_wait::killed(conn_state, &e) => {} // dropped with no reply, as in MySQL
         Err(e) => {
-            // v7.39.2 — the session's database has ONE home, and it is the engine's `spg.database`
-            // GUC: `USE` writes there and the wire's own `conn_state.database` copy is only written
-            // by COM_INIT_DB, so reading that copy answered `spg` for a connection that had said
-            // `USE testdb`.
+            // v7.39.2 — the session's database has ONE home, the engine's `spg.database` GUC
+            // (`USE` writes there; the wire's `conn_state.database` copy only COM_INIT_DB writes).
             let db = {
                 let eng = crate::handles::local(state).expect("engine");
                 eng.session_param("spg.database")
@@ -2077,11 +2074,10 @@ fn handle_com_stmt_execute(
     // (it was non-durable pre-7.33, lost on crash).
     let outcome = crate::pgwire::settle(state, outcome, logged);
     match outcome {
+        Err(e) if lock_wait::killed(conn_state, &e) => {} // dropped with no reply, as in MySQL
         Err(e) => {
-            // v7.39.2 — the session's database has ONE home, and it is the engine's `spg.database`
-            // GUC: `USE` writes there and the wire's own `conn_state.database` copy is only written
-            // by COM_INIT_DB, so reading that copy answered `spg` for a connection that had said
-            // `USE testdb`.
+            // v7.39.2 — the session's database has ONE home, the engine's `spg.database` GUC
+            // (`USE` writes there; the wire's `conn_state.database` copy only COM_INIT_DB writes).
             let db = {
                 let eng = crate::handles::local(state).expect("engine");
                 eng.session_param("spg.database")

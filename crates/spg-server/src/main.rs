@@ -16,6 +16,7 @@ mod backup;
 mod flusher;
 mod freezer;
 mod handles;
+mod lock_wake;
 mod manifest;
 mod native_sleep;
 mod numbering;
@@ -175,21 +176,7 @@ struct ChaosKnobs {
     disable_wal_preflight: bool,
 }
 
-/// Lock-wait retry counters, always on: `RETRIES` counts backoff sleeps
-/// (exponential from 100 µs to a 5 ms ceiling; a flat 5 ms nap held pgbench
-/// tellers to ~350-580 tps against PG18's 1000+), `RETRY_SLEEP_US` their time.
-pub(crate) static LOCK_WAIT_RETRIES: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub(crate) static LOCK_WAIT_SLEEP_US: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-pub(crate) fn lock_wait_backoff(attempt: u32) {
-    let us = 100u64.saturating_mul(1u64 << attempt.min(6)); // 100µs..6.4ms
-    let us = us.min(5_000);
-    LOCK_WAIT_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    LOCK_WAIT_SLEEP_US.fetch_add(us, std::sync::atomic::Ordering::Relaxed);
-    std::thread::sleep(std::time::Duration::from_micros(us));
-}
+pub(crate) use lock_wake::{LOCK_WAIT_RETRIES, LOCK_WAIT_SLEEP_US, lock_wait};
 
 /// 9.2.0 — COMMIT / END / ABORT / PREPARE and a ROLLBACK that is not
 /// `ROLLBACK TO`, by their words: statements that end a transaction and always need the committed
@@ -255,29 +242,27 @@ pub(crate) fn commit_queue_execute(
     cancel_flag: &Arc<AtomicBool>,
     lock_deadline: Option<std::time::Instant>,
 ) -> (Result<QueryResult, EngineError>, std::io::Result<()>, bool) {
-    // 7.38.1 S2.2 — an autocommit writer that hit another transaction's tuple lock waits here,
-    // outside every engine section, and runs again (PG waits forever at lock_timeout=0; a wait-for
-    // cycle terminates via the engine's deadlock detector, which answers the victim).
-    let mut waits = 0u32;
+    // an autocommit writer that hit another transaction's lock waits outside every section and
+    // runs again; a wait-for cycle ends through the engine's deadlock detector
     loop {
         let (result, wal_outcome, audited, logged) =
             crate::wal::run_autocommit(state, conn.is_some(), &sql, cancel_flag);
         if matches!(result, Err(EngineError::LockWouldBlock)) {
-            if let Some(d) = lock_deadline
-                && std::time::Instant::now() >= d
-            {
-                // what its tries noted (the rows they matched, its wait) goes
-                // with it, or the connection's next statement reads them
-                let e = EngineError::Unsupported("canceling statement due to lock timeout".into());
-                let e = match conn {
-                    Some(c) => failed_wait(state, c.tx_id, e),
-                    None => e,
-                };
-                return (Err(e), Ok(()), false);
-            }
-            lock_wait_backoff(waits);
-            waits += 1;
-            continue;
+            let token = spg_engine::CancelToken::from_flag(cancel_flag);
+            let e = if lock_deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                EngineError::Unsupported("canceling statement due to lock timeout".into())
+            } else if let Err(e) = lock_wait(lock_deadline, token) {
+                e
+            } else {
+                continue;
+            };
+            // what its tries noted (the rows they matched, its wait) goes
+            // with it, or the connection's next statement reads them
+            let e = match conn {
+                Some(c) => failed_wait(state, c.tx_id, e),
+                None => e,
+            };
+            return (Err(e), Ok(()), false);
         }
         // 9.2.0 — the statement's record carried this connection's SESSION_OPEN in front of it.
         if let Some(c) = conn
@@ -730,6 +715,7 @@ pub(crate) fn signal_backend(pid: u32, terminate: bool) -> bool {
             let _ = sock.shutdown(std::net::Shutdown::Read);
         }
     }
+    lock_wake::wake_all();
     true
 }
 
@@ -3151,7 +3137,7 @@ fn drain_connections(state: &ServerState) {
 /// deliberately NOT set: a statement already under way finishes, and
 /// the session says its FATAL at the next message boundary — a drain
 /// that interrupts a COMMIT would be trading one defect for a worse
-/// one.
+/// one. A statement waiting for a lock has done nothing yet and leaves its wait at once.
 fn tell_connections_we_are_stopping(state: &ServerState) {
     let Ok(conns) = state.connections.read() else {
         return;
@@ -3162,13 +3148,11 @@ fn tell_connections_we_are_stopping(state: &ServerState) {
             let _ = sock.shutdown(std::net::Shutdown::Read);
         }
     }
+    lock_wake::wake_all();
 }
 
-/// v4.33: register SIGTERM/SIGINT handlers that flip the global
-/// shutdown flag. Async-signal-safe: the handler does nothing but a
-/// single relaxed atomic store. `libc::signal` returns the previous
-/// handler; we ignore the result because we deliberately replace the
-/// default `terminate` behavior with a graceful drain.
+/// v4.33: register SIGTERM/SIGINT handlers that flip the global shutdown flag (a single atomic
+/// store, async-signal-safe), replacing the default `terminate` with a graceful drain.
 #[allow(unsafe_code)]
 fn install_shutdown_handlers() {
     extern "C" fn handler(_sig: libc::c_int) {
@@ -3242,6 +3226,15 @@ pub(crate) fn strip_layer_prefixes_keeping_unsupported(msg: &str) -> &str {
 
 fn strip_layer_prefixes(msg: &str, peel_unsupported: bool) -> &str {
     spg_engine::error_fields::strip_layer_prefixes(msg, peel_unsupported)
+}
+
+/// Whether the connection this thread serves was cancelled or told to end.
+pub(crate) fn conn_interrupted() -> bool {
+    CONN_STATE.with(|c| {
+        c.borrow().as_ref().is_some_and(|c| {
+            c.cancel_flag.load(Ordering::Relaxed) || c.terminate.load(Ordering::Relaxed)
+        })
+    })
 }
 
 /// This thread serves `conn` from now on.
@@ -4153,7 +4146,6 @@ fn handle_query_op(
         // 7.38.1 S2.2 — the row-lock wait loop, native edition: a
         // statement that would-blocks retries after the guard drops
         // (the holder needs the engine to COMMIT).
-        let mut waits = 0u32;
         // 9.2.0 — a statement of a transaction first runs next to other
         // connections' (see `execute_with_role`). Not with an audit chain
         // (its failure puts back the committed catalog) nor in snapshot
@@ -4198,8 +4190,13 @@ fn handle_query_op(
             }
             if matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
                 drop(engine);
-                lock_wait_backoff(waits);
-                waits += 1;
+                if let Err(e) = lock_wait(None, spg_engine::CancelToken::from_flag(&cancel_flag)) {
+                    let e = failed_wait(state, conn.tx_id, e);
+                    let engine = section
+                        .enter(state)
+                        .map_err(|_| std::io::Error::other("poisoned"))?;
+                    break (engine, Err(e), None);
+                }
                 continue;
             }
             break (engine, result, pre_image);
@@ -4654,6 +4651,7 @@ fn spawn_query_watchdog(
             thread::sleep(slice);
         }
         cancel_flag.store(true, Ordering::Release);
+        lock_wake::wake_all();
     });
     Watchdog { completed }
 }

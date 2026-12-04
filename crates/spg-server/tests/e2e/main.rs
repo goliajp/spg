@@ -473,6 +473,7 @@ mod e2e_limit_offset_null_920;
 mod e2e_limits;
 mod e2e_lock_timeout_next_statement_920;
 mod e2e_lock_wait_context_920;
+mod e2e_lock_wait_sleeps_920;
 mod e2e_logical_tx_920;
 mod e2e_login_limits_920;
 mod e2e_lone_literal_call_920;

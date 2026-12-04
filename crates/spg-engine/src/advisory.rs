@@ -147,6 +147,7 @@ impl Engine {
             held.remove(&key);
         }
         drop(held);
+        crate::lock_waits::note_release();
         if !released {
             let mode = if shared { "ShareLock" } else { "ExclusiveLock" };
             self.eval_notices.lock().push((
@@ -165,6 +166,7 @@ impl Engine {
             holds.retain_mut(|h| h.owner != me || keep(k, h));
         }
         held.retain(|_, holds| !holds.is_empty());
+        crate::lock_waits::note_release();
     }
 
     /// Session `id` ended: every hold it had goes.
@@ -174,6 +176,7 @@ impl Engine {
             holds.retain(|h| h.owner != id);
         }
         held.retain(|_, holds| !holds.is_empty());
+        crate::lock_waits::note_release();
     }
 
     /// `pg_advisory_unlock_all()`: every session-level hold of this session.
@@ -311,6 +314,7 @@ impl Engine {
             });
         }
         held.retain(|_, holds| !holds.is_empty());
+        crate::lock_waits::note_release();
         n
     }
 

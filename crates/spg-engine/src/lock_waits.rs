@@ -40,6 +40,21 @@ use spg_storage::row_header::{RelId, RowId};
 use crate::locks::{LockMode, WaitPolicy};
 use crate::shared::Shared;
 
+static RELEASES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Moves on each time a lock, a claim or an advisory hold is given up, or
+/// a wait-for cycle names a victim: a host that parks a waiting statement
+/// runs it again once this differs from what it read before the try.
+#[must_use]
+pub fn lock_release_epoch() -> u64 {
+    RELEASES.load(Ordering::SeqCst)
+}
+
+/// Something a statement may be waiting for ended; called after the change.
+pub(crate) fn note_release() {
+    RELEASES.fetch_add(1, Ordering::SeqCst);
+}
+
 /// A session's statement that is waiting.
 #[derive(Debug, Clone)]
 pub(crate) struct Wait {

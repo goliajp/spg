@@ -219,7 +219,7 @@ mod languages;
 mod large_object_acl;
 pub mod largeobject;
 mod limit_expr;
-mod lock_waits;
+pub mod lock_waits;
 pub mod locks;
 mod lru_map;
 mod maintain;

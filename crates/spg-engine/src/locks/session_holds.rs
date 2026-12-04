@@ -133,6 +133,7 @@ impl LockTable {
             e.granted.retain(|h| !(h.held && h.owner == owner));
             !(e.granted.is_empty() && e.queue.is_empty())
         });
+        crate::lock_waits::note_release();
     }
 }
 

@@ -107,6 +107,7 @@ impl UniqueClaims {
         for k in self.by_version.remove(&v).unwrap_or_default() {
             self.held.remove(&k);
         }
+        crate::lock_waits::note_release();
     }
 
     pub(crate) fn clear(&mut self) {

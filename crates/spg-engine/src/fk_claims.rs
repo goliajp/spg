@@ -134,6 +134,7 @@ impl FkClaims {
                 }
             }
         }
+        crate::lock_waits::note_release();
     }
 }
 

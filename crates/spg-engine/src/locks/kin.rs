@@ -72,6 +72,7 @@ impl LockTable {
                 }
                 if let Some(cycle) = self.find_cycle(version) {
                     let victim = self.longest_waiting(cycle, version);
+                    crate::lock_waits::note_release(); // wakes a parked victim
                     return LockOutcome::Deadlock { victim };
                 }
                 LockOutcome::WouldBlock { on: blockers }
