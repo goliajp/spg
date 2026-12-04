@@ -192,7 +192,7 @@ fn replace(c: &Call<'_>, args: &[Value<'_>]) -> Result<Value<'static>, EvalError
         out.extend(&s[at..a]);
         at = b;
         if target == 0 || seen == target {
-            expand(&with, s, (a, b), &caps, &mut out);
+            expand(&with, s, (a, b), &caps, groups, &mut out)?;
             if target != 0 {
                 break;
             }
@@ -210,14 +210,46 @@ fn replace(c: &Call<'_>, args: &[Value<'_>]) -> Result<Value<'static>, EvalError
     Ok(Value::text(out))
 }
 
-/// `$N` is group N (`$0` the match), a backslash takes the next character
-/// as it is.
-fn expand(with: &[char], s: &[char], whole: (usize, usize), caps: &Caps, out: &mut String) {
+/// ICU's replacement: `$` and a digit name a group (`$0` the match), more
+/// digits joining while the number stays a group, so `$10` beside one group
+/// is group 1 and a `0`; a group past the last is error 3686, and `$`
+/// before anything else 3887. A backslash takes the next character as it
+/// is; a lone one at the end is dropped.
+fn expand(
+    with: &[char],
+    s: &[char],
+    whole: (usize, usize),
+    caps: &Caps,
+    groups: usize,
+    out: &mut String,
+) -> Result<(), EvalError> {
+    let digit = |at: usize| {
+        with.get(at)
+            .and_then(|c| c.to_digit(10))
+            .map(|d| d as usize)
+    };
     let mut i = 0;
     while i < with.len() {
-        match (with[i], with.get(i + 1).copied()) {
-            ('$', Some(d)) if d.is_ascii_digit() => {
-                let g = d as usize - '0' as usize;
+        match with[i] {
+            '\\' => {
+                out.extend(with.get(i + 1));
+                i += 2;
+            }
+            '$' => {
+                let Some(mut g) = digit(i + 1) else {
+                    return Err(raised(
+                        "HY000",
+                        "A capture group has an invalid name.".into(),
+                    ));
+                };
+                i += 2;
+                while let Some(d) = digit(i).filter(|d| g * 10 + d <= groups) {
+                    g = g * 10 + d;
+                    i += 1;
+                }
+                if g > groups {
+                    return Err(out_of_bounds());
+                }
                 let span = if g == 0 {
                     Some(whole)
                 } else {
@@ -226,18 +258,14 @@ fn expand(with: &[char], s: &[char], whole: (usize, usize), caps: &Caps, out: &m
                 if let Some((a, b)) = span {
                     out.extend(&s[a..b]);
                 }
-                i += 2;
             }
-            ('\\', Some(next)) => {
-                out.push(next);
-                i += 2;
-            }
-            (ch, _) => {
+            ch => {
                 out.push(ch);
                 i += 1;
             }
         }
     }
+    Ok(())
 }
 
 /// ICU's lines: `.` stops at a newline unless `dot_stops` is off, and `^`

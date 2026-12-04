@@ -71,6 +71,7 @@ const SENTENCES: &[(&str, u16, &str)] = &[
         "HY000",
     ),
     ("Illegal argument to a regular expression.", 3685, "HY000"),
+    ("A capture group has an invalid name.", 3887, "HY000"),
     // DROP PRIMARY KEY under an AUTO_INCREMENT column no other key covers
     (
         "Incorrect table definition; there can be only one auto column",

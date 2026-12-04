@@ -142,3 +142,57 @@ fn mysql_binary_regexp_like_keeps_match_type() {
         ),
     );
 }
+
+/// A replacement reads as ICU reads it, as MySQL 9.7.4 answers.
+#[test]
+fn mysql_regexp_replace_reads_the_replacement_as_icu() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    let eleven = "'abcdefghijk','(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)'";
+    let ten = "'abcdefghij','(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)'";
+    for (sql, want) in [
+        ("'abc','(b)','$10'".to_string(), "ab0c"),
+        ("'abc','(b)','$01'".to_string(), "abc"),
+        ("'abc','(b)','$0$0'".to_string(), "abbc"),
+        (format!("{eleven},'$10'"), "j"),
+        (format!("{eleven},'$11'"), "k"),
+        (format!("{eleven},'$12'"), "a2"),
+        (format!("{eleven},'$111'"), "k1"),
+        (format!("{ten},'$100'"), "j0"),
+        ("'abc','b','x\\\\'".to_string(), "axc"),
+        ("'abc','b','\\\\'".to_string(), "ac"),
+        ("'abc','b','\\\\$1'".to_string(), "a$1c"),
+        ("'abc','b','\\\\\\\\'".to_string(), "a\\c"),
+        ("'abc','b','\\\\n'".to_string(), "anc"),
+        ("'abc','(x)?b','[$1]'".to_string(), "a[]c"),
+        // no match, so nothing names the missing group
+        ("'ac','b','$1'".to_string(), "ac"),
+        ("'abc','b','$1',3".to_string(), "abc"),
+    ] {
+        let rows = query_rows(&mut s, &format!("select regexp_replace({sql})"));
+        assert_eq!(rows[0][0].as_deref(), Some(want), "{sql}");
+    }
+    let bounds = (
+        3686,
+        "HY000".to_string(),
+        "Index out of bounds in regular expression search.".to_string(),
+    );
+    let name = (
+        3887,
+        "HY000".to_string(),
+        "A capture group has an invalid name.".to_string(),
+    );
+    for (sql, want) in [
+        ("'abc','b','$1'", &bounds),
+        ("'abc','(b)','$2'", &bounds),
+        ("'abcb','b','$1',1,2", &bounds),
+        ("'abc','b','$x'", &name),
+        ("'abc','b','$'", &name),
+        ("'abc','b','x$'", &name),
+        ("'abc','b','$$'", &name),
+        ("'abc','(b)','${1}'", &name),
+    ] {
+        let got = err_of(&mut s, &format!("select regexp_replace({sql})"));
+        assert_eq!(&got, want, "{sql}");
+    }
+}
