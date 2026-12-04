@@ -131,6 +131,34 @@ fn a_transaction_does_not_wait_for_its_own_row_locks() {
 }
 
 #[test]
+fn a_returning_call_through_a_foreign_key() {
+    let (_child, addr) = server("retcall-fk");
+    let mut c = conn(&addr);
+    setup(&mut c);
+    ok(&mut c, "CREATE TABLE p (id int PRIMARY KEY)");
+    ok(
+        &mut c,
+        "CREATE TABLE ch (id int, pid int REFERENCES p (id) ON DELETE CASCADE)",
+    );
+    ok(&mut c, "INSERT INTO p VALUES (1)");
+    // the child this transaction wrote is no other writer's
+    ok(&mut c, "BEGIN");
+    ok(&mut c, "INSERT INTO ch VALUES (1, 1)");
+    let del = "DELETE FROM p WHERE id = 1 RETURNING f(id)";
+    assert_eq!(done(&mut c, del), ("1\n".into(), "DELETE 1".into()));
+    ok(&mut c, "ROLLBACK");
+    // and a child written under the statement's version leaves no claim
+    ok(&mut c, "BEGIN");
+    let ins = "INSERT INTO ch VALUES (2, 1) RETURNING f(pid)";
+    assert_eq!(done(&mut c, ins).0, "1\n");
+    ok(&mut c, "ROLLBACK");
+    let mut d = conn(&addr);
+    let got = done(&mut d, "DELETE FROM p RETURNING id");
+    assert_eq!(got, ("1\n".into(), "DELETE 1".into()));
+    assert_eq!(rows(&mut d, "SELECT count(*) FROM ch"), "0\n");
+}
+
+#[test]
 fn the_mysql_wire_releases_the_rows_of_a_returning_subquery() {
     let (_guard, addr) = my::spawn();
     let mut s = my::auth_open_mode(&addr);
