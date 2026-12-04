@@ -84,10 +84,10 @@ pub(crate) fn reach<'c>(
     Some((kinds, reached))
 }
 
-/// A release before 9.2.0 ran the built-in for any unqualified call of a
-/// built-in's name, whatever user function shared it; a statement it logged
-/// replays to what it committed (`num_nulls(1, 'abc')` is 0 there, an error
-/// now).
+/// A release before 9.2.0 ran an unqualified call of a built-in's name
+/// through the built-in dispatch, whatever user function shared it and past
+/// the handling added since: what it logged replays to what it committed
+/// (`num_nulls(1, 'abc')` 0, an OVERLAPS with an interval end false).
 pub(crate) fn older_release_runs_builtin(name: &str) -> bool {
     crate::replay_mode::older_release()
         && !spg_sql::namespace::is_qualified(name)

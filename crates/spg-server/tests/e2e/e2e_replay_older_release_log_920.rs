@@ -31,8 +31,13 @@ const T: &str = "SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM t";
 const U: &str = "SELECT string_agg(a || b, ',' ORDER BY a) FROM u";
 
 fn log_910() -> PathBuf {
+    fixture("910-wal")
+}
+
+fn fixture(name: &str) -> PathBuf {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../xtests/upgrade-fixtures/replay-resolution/910-wal");
+        .join("../../xtests/upgrade-fixtures/replay-resolution")
+        .join(name);
     let dir = unique_dir();
     copy_dir(&fixture, &dir);
     dir
@@ -63,6 +68,37 @@ fn an_older_release_log_replays_to_what_it_committed() {
     let (mut child, mut s) = start(&dir);
     assert_eq!(one(&mut s, T), "1:0,2:0,3:10,4:42");
     assert_eq!(one(&mut s, U), "1w,2z");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A call of a built-in replays to what 9.1.0 committed, including where
+/// this release, like PostgreSQL 18.6, answers otherwise. The fixture is
+/// the log 9.1.0 left after:
+///
+/// ```text
+///   CREATE TABLE o (id int, v bool)
+///   INSERT INTO o VALUES (1, (date '2020-01-01', date '2020-02-01')
+///       OVERLAPS (date '2020-01-15', date '2020-03-01'))           true
+///   INSERT INTO o VALUES (2, (timestamp '2020-01-01', interval '1 day')
+///       OVERLAPS (timestamp '2020-01-03', timestamp '2020-01-04'))  false
+///   INSERT INTO o VALUES (3, true)
+///   INSERT INTO o VALUES (4, (timestamp '2020-01-01', interval '10 days')
+///       OVERLAPS (timestamp '2020-01-05', timestamp '2020-01-06'))  false (PG: true)
+///   CREATE TABLE z (id int, v text)
+///   INSERT INTO z VALUES (1, (date '2020-01-01' AT TIME ZONE 'UTC')::text)
+///   INSERT INTO z VALUES (2, (timetz '10:00+02' AT TIME ZONE 'UTC')::text)
+/// ```
+#[test]
+fn an_older_release_log_replays_built_ins_to_what_it_committed() {
+    let dir = fixture("910-wal-builtins");
+    let (mut child, mut s) = start(&dir);
+    let all = |t: &str| format!("SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM {t}");
+    assert_eq!(one(&mut s, &all("o")), "1:true,2:false,3:true,4:false");
+    assert_eq!(
+        one(&mut s, &all("z")),
+        "1:2020-01-01 00:00:00,2:08:00:00+00"
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }
