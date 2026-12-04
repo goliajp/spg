@@ -10,6 +10,7 @@ use spg_sql::ast::{BinOp, CastTarget, ColumnName, Expr, Literal};
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 pub(crate) mod arity;
+mod bpchar_text;
 mod coalesce_hint;
 pub(crate) mod enum_calls;
 pub(crate) mod hstore_ops;
@@ -170,12 +171,12 @@ use math::{
 };
 pub(crate) use regexp::{CompiledRe, compile_re, compiled_is_match, regexp_matches_rows};
 use regexp::{regexp_matches, regexp_replace, regexp_split_to_array};
-use resolve::{
-    collation_fold_for_compare, compare_is_case_insensitive, composite_eq, eval_expr_cow,
-    is_owned_compare_value, resolve_column, resolve_column_borrowed, text_prefix_chars,
-};
 pub(crate) use resolve::{
     column_at, column_collation, find_column_pos, is_binary_coerced, locate_column,
+};
+use resolve::{
+    compare_is_case_insensitive, composite_eq, eval_expr_cow, is_owned_compare_value,
+    resolve_column, resolve_column_borrowed, text_prefix_chars,
 };
 use strings::{
     TrimSide, format_string, pg_quote_ident, pg_quote_literal, pg_typeof_name, string_left_right,
@@ -946,9 +947,8 @@ const fn mysql_arith(op: BinOp) -> bool {
     )
 }
 
-/// Does this comparison need the owned path — because a value's type
-/// wants it, because a CI collation folds it, or (MySQL) because a mixed
-/// string/number pair compares NUMERICALLY there while two strings compare as strings.
+/// Does this comparison need the owned path — a value's type wants it, a CI collation folds it,
+/// a bpchar beside text, or (MySQL) a string/number pair, which compares NUMERICALLY there.
 #[inline(never)]
 fn needs_owned_compare(
     lc: &Value<'_>,
@@ -961,6 +961,7 @@ fn needs_owned_compare(
         || is_owned_compare_value(rc)
         || compare_is_case_insensitive(lhs, rhs, ctx)
         || (ctx.mysql_dialect && mysql_mixed_pair(lc, rc))
+        || bpchar_text::pair(lc, rc)
 }
 
 /// Does this type take part in MySQL's numeric coercion?
@@ -4066,7 +4067,7 @@ fn eval_any_all_arm(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     collation_use::check("string comparison", [expr, array], ctx)?;
-    let lhs = eval_expr(expr, row, ctx)?;
+    let lhs = bpchar_text::beside_array(array, eval_expr(expr, row, ctx)?, ctx);
     let arr = eval_expr(array, row, ctx)?;
     if crate::record_compare::written(*op, expr, array) {
         crate::record_compare::check_any_all(*op, (expr, &lhs), (array, &arr), ctx)?;
@@ -4937,9 +4938,8 @@ pub fn eval_expr(
                         return r;
                     }
                 }
-                // the three conditions fold into ONE call. Adding a fourth as another `||` here
-                // tipped the 768 KiB stack guard on its own (measured — this is the hottest
-                // recursive frame there is); one call is cheaper than the three it replaces.
+                // the conditions fold into ONE call: another `||` here tipped the 768 KiB stack
+                // guard on its own (measured — this is the hottest recursive frame there is)
                 let owned_path = needs_owned_compare(lc.as_ref(), rc.as_ref(), lhs, rhs, ctx);
                 if !owned_path {
                     if lc.as_ref().is_null() || rc.as_ref().is_null() {
@@ -4958,7 +4958,7 @@ pub fn eval_expr(
                             })
                     });
                 }
-                let (l, r) = collation_fold_for_compare(
+                let (l, r) = bpchar_text::fold_for_compare(
                     *op,
                     lhs,
                     rhs,
@@ -4977,7 +4977,7 @@ pub fn eval_expr(
             let l = eval_expr(lhs, row, ctx)?;
             let r = eval_expr(rhs, row, ctx)?;
             // a case-insensitive collation folds both sides of a comparison
-            let (l, r) = collation_fold_for_compare(*op, lhs, rhs, l, r, ctx);
+            let (l, r) = bpchar_text::fold_for_compare(*op, lhs, rhs, l, r, ctx);
             // pg_trgm's `%`, `<->` and eight more over two texts
             if let Some(fname) = trgm_operator_hook(*op, &l, &r, ctx) {
                 return functions::apply_function(fname, &[l, r], ctx);

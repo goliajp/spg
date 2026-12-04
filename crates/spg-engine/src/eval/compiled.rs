@@ -737,9 +737,8 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // for type integer: "abc"`); the VM's value-level compare can only say "operator does
             // not exist", so this shape leaves for the tree evaluator, whose Binary arm has the
             // Exprs and rewrites the error. Compile-time and failure-only: a literal that parses
-            // stays on the VM path and costs nothing.
-            // and a relative word (`d = 'today'`), which only the tree
-            // evaluator reads against the clock
+            // stays on the VM path and costs nothing. And a relative word (`d = 'today'`), which
+            // only the tree evaluator reads against the clock, and a char(n) beside text.
             let relative = |l: &Expr| {
                 matches!(l, Expr::Literal(spg_sql::ast::Literal::String(w))
                     if crate::eval::relative_dates::is_relative_word(w))
@@ -748,6 +747,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 && (unparseable_numeric_literal_cmp(lhs, rhs, ctx)
                     || relative(lhs)
                     || relative(rhs))
+                || super::bpchar_text::casts(*op, lhs, rhs, ctx)
             {
                 steps.push(Step::Subtree(e.clone()));
                 return;
@@ -1022,13 +1022,13 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 Err(_) => steps.push(Step::Subtree(e.clone())),
             }
         }
-        // v7.39 (round 597) — `x = ANY (ARRAY[literals])` is `x IN (…)` and
-        // `x <> ALL (…)` is `x NOT IN (…)`, down to the three-valued
-        // treatment of a NULL element, so they take the membership set the
-        // IN list already builds at compile time: 40.9 ms for a ten-element
-        // array against 2.1 for the IN spelling of the same question. Folding
-        // the array (below) alone left the per-row cost growing with the
-        // array's length; a set does not.
+        // a char(n) against a text array compares as text, in the tree evaluator
+        Expr::AnyAll { expr, array, .. } if super::bpchar_text::any_casts(expr, array, ctx) => {
+            steps.push(Step::Subtree(e.clone()));
+        }
+        // v7.39 (round 597) — `x = ANY (ARRAY[literals])` is `x IN (…)` and `x <> ALL (…)` is
+        // `x NOT IN (…)`, NULL elements included, so they take the IN list's compile-time set:
+        // 40.9 ms for ten elements against 2.1, a cost that grew with the array's length.
         Expr::AnyAll {
             expr,
             op,
