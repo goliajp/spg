@@ -3,10 +3,16 @@
 //! 1142. It names the privilege that is missing (a JOIN refused on its
 //! second table says SELECT for that table), the login with the client's
 //! host, and the table without its database.
+//!
+//! The privilege is checked before the table's existence: a table that does
+//! not exist is refused the same way, so an account cannot learn which
+//! tables exist (`Table 't.nosuch' doesn't exist`, 1146, only for an
+//! account that holds the privilege for the whole database).
 
 use alloc::string::String;
 
-use spg_storage::priv_bits;
+use spg_sql::ast::Statement;
+use spg_storage::{StorageError, priv_bits};
 
 use crate::{Engine, EngineError};
 
@@ -28,6 +34,48 @@ impl Engine {
             self.client_host(),
             spg_sql::namespace::relname(table)
         ))
+    }
+
+    /// A missing table refused as if it existed, unless the session holds
+    /// the privilege `stmt` wants of it for every table there may be.
+    pub(crate) fn mysql_hide_missing(&self, e: EngineError, stmt: Option<&Wants>) -> EngineError {
+        let (EngineError::Storage(StorageError::TableNotFound { name }), Some(w)) = (&e, stmt)
+        else {
+            return e;
+        };
+        let bare = spg_sql::namespace::relname(name);
+        let wanted = match &w.target {
+            Some(t) if spg_sql::namespace::relname(t).eq_ignore_ascii_case(bare) => w.verb,
+            _ => priv_bits::SELECT,
+        };
+        if self.mysql_sees_missing(name, wanted) {
+            return e;
+        }
+        self.relation_denied(name, wanted)
+    }
+
+    /// Whether `wanted` on any table under `key`'s database and schema is
+    /// held without a grant on the table: a superuser's, an account tier's
+    /// or a predefined role's, or the database's or the schema's owner's
+    /// (MySQL's privilege on `db.*`).
+    fn mysql_sees_missing(&self, key: &str, wanted: u16) -> bool {
+        let roles = self.effective_users().effective_roles(self.current_role());
+        let baseline = self.coarse_tier_privs() | crate::predefined_roles::table_privs(&roles);
+        if self.is_superuser() || baseline & wanted == wanted {
+            return true;
+        }
+        let db = spg_sql::namespace::database_of(key).filter(|d| !d.is_empty());
+        if db.is_some_and(|d| {
+            self.mysql_database_exists(d)
+                && self
+                    .require_owner(self.database_owner(d), String::new)
+                    .is_ok()
+        }) {
+            return true;
+        }
+        let schema = spg_sql::namespace::schema_of(key);
+        crate::schema_acl::schema_owner(self.active_catalog(), schema)
+            .is_some_and(|o| self.acts_as_owner(o))
     }
 
     /// The host part MySQL gives the login: the client's address, or
@@ -52,4 +100,28 @@ fn privilege_name(wanted: u16) -> &'static str {
     .iter()
     .find(|(bit, _)| wanted & bit != 0)
     .map_or("SELECT", |(_, name)| name)
+}
+
+/// The privilege a MySQL statement wants of its target table, and the
+/// target; any other table it names is read.
+pub(crate) struct Wants {
+    target: Option<String>,
+    verb: u16,
+}
+
+impl Wants {
+    /// What `stmt` wants, on a MySQL session.
+    pub(crate) fn of(engine: &Engine, stmt: &Statement) -> Option<Self> {
+        if !engine.sess().speaks_mysql {
+            return None;
+        }
+        let (target, verb) = match stmt {
+            Statement::Select(_) => (None, priv_bits::SELECT),
+            Statement::Insert(i) => (Some(i.table.clone()), priv_bits::INSERT),
+            Statement::Update(u) => (Some(u.table.clone()), priv_bits::UPDATE),
+            Statement::Delete(d) => (Some(d.table.clone()), priv_bits::DELETE),
+            _ => return None,
+        };
+        Some(Self { target, verb })
+    }
 }

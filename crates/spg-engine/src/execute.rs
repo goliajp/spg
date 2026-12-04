@@ -1840,6 +1840,7 @@ impl Engine {
         let ddl = matches!(classify_stmt_for_tx(&stmt), TxStmtClass::Other);
         let fills = crate::database_owner::fills_database(&stmt);
         let keys = self.mysql_keys_before(&stmt);
+        let wants = crate::mysql_denial::Wants::of(self, &stmt);
         let result =
             self.with_statement_triggers(fires, cancel, |e| e.dispatch_stmt_body(stmt, cancel));
         self.restore_after_ignore(strict);
@@ -1860,6 +1861,7 @@ impl Engine {
         }
         match result {
             Err(e) if self.sess().speaks_mysql => {
+                let e = self.mysql_hide_missing(e, wants.as_ref());
                 Err(self.mysql_missing_table(self.mysql_fk_error(e)))
             }
             other => other,
@@ -2511,8 +2513,7 @@ impl Engine {
             // progress` and still reports COMMIT / ROLLBACK; MariaDB 11 succeeds silently. SPG
             // answered "no active transaction" as an ERROR to both dialects — a divergence from
             // each of them. 9.2.0 — THIS connection's transaction: asked of any, another
-            // connection's open transaction turned a trailing COMMIT into an error ("no active
-            // transaction").
+            // connection's open transaction turned a trailing COMMIT into an error.
             Statement::CommitAndChain => self.end_and_chain(true, cancel),
             Statement::RollbackAndChain => self.end_and_chain(false, cancel),
             Statement::Commit | Statement::Rollback if self.own_open_tx().is_none() => {

@@ -3,17 +3,21 @@
 //! grants: `SHOW PROCESSLIST` and `information_schema.PROCESSLIST` list
 //! only the threads of its own account unless it holds PROCESS (here a
 //! superuser or a `pg_read_all_stats` member, as for `pg_stat_activity`).
+//! A table it may not use is refused with 1142 whether or not it exists,
+//! so the refusal does not tell it which tables exist; 1146 is for an
+//! account holding the privilege on every table of the database (here a
+//! superuser, or `pg_read_all_data` for SELECT).
 
 use std::collections::BTreeSet;
 use std::net::TcpStream;
 use std::time::Duration;
 
 use crate::e2e_mysqlwire_caching_sha2 as my;
-use crate::e2e_mysqlwire_query::{query_rows, query_scalar};
+use crate::e2e_mysqlwire_query::{err_of, exec_ok, query_rows, query_scalar};
 use crate::e2e_table_locks_920::{connect, ok, unique_dir};
 
 /// A server on both wires with password roles: `a` and `b` plain, `p` in
-/// `pg_read_all_stats`, `su` a superuser.
+/// `pg_read_all_stats`, `r` in `pg_read_all_data`, `su` a superuser.
 fn server() -> (crate::common::ChildGuard, String) {
     let dir = unique_dir();
     let (child, addrs) = crate::common::ServerBuilder::new()
@@ -26,8 +30,10 @@ fn server() -> (crate::common::ChildGuard, String) {
         "CREATE ROLE a LOGIN PASSWORD 'pw'",
         "CREATE ROLE b LOGIN PASSWORD 'pw'",
         "CREATE ROLE p LOGIN PASSWORD 'pw'",
+        "CREATE ROLE r LOGIN PASSWORD 'pw'",
         "CREATE ROLE su SUPERUSER LOGIN PASSWORD 'pw'",
         "GRANT pg_read_all_stats TO p",
+        "GRANT pg_read_all_data TO r",
     ] {
         ok(&mut s, sql);
     }
@@ -127,4 +133,67 @@ fn an_account_without_process_lists_only_its_own_threads() {
             );
         }
     }
+}
+
+fn denied(user: &str, verb: &str, table: &str) -> (u16, String, String) {
+    (
+        1142,
+        "42000".to_string(),
+        format!("{verb} command denied to user '{user}'@'127.0.0.1' for table '{table}'"),
+    )
+}
+
+fn missing(table: &str) -> (u16, String, String) {
+    (
+        1146,
+        "42S02".to_string(),
+        format!("Table '{table}' doesn't exist"),
+    )
+}
+
+#[test]
+fn a_missing_table_is_refused_like_one_the_account_may_not_use() {
+    let (_child, addr) = server();
+    let mut su = login(&addr, "su");
+    exec_ok(&mut su, "CREATE DATABASE t");
+    exec_ok(&mut su, "CREATE TABLE t.t1 (a int)");
+    exec_ok(&mut su, "GRANT SELECT, INSERT ON t.t1 TO a");
+
+    let mut a = login(&addr, "a");
+    assert_eq!(query_scalar(&mut a, "SELECT count(*) FROM t.t1"), "0");
+    for (sql, verb, table) in [
+        ("SELECT * FROM t.nosuch", "SELECT", "nosuch"),
+        ("SELECT * FROM nodb.x", "SELECT", "x"),
+        ("INSERT INTO t.nosuch VALUES (1)", "INSERT", "nosuch"),
+        (
+            "INSERT INTO t.t1 SELECT * FROM t.nosuch",
+            "SELECT",
+            "nosuch",
+        ),
+        ("UPDATE t.nosuch SET a = 1", "UPDATE", "nosuch"),
+        ("DELETE FROM t.nosuch", "DELETE", "nosuch"),
+    ] {
+        assert_eq!(err_of(&mut a, sql), denied("a", verb, table), "a: {sql}");
+    }
+    exec_ok(&mut a, "USE t");
+    assert_eq!(
+        err_of(&mut a, "SELECT * FROM nosuch"),
+        denied("a", "SELECT", "nosuch")
+    );
+
+    // SELECT on every table: a missing one is missing, writing it is refused
+    let mut r = login(&addr, "r");
+    assert_eq!(
+        err_of(&mut r, "SELECT * FROM t.nosuch"),
+        missing("t.nosuch")
+    );
+    assert_eq!(
+        err_of(&mut r, "INSERT INTO t.nosuch VALUES (1)"),
+        denied("r", "INSERT", "nosuch")
+    );
+    assert_eq!(
+        err_of(&mut su, "SELECT * FROM t.nosuch"),
+        missing("t.nosuch")
+    );
+    assert_eq!(err_of(&mut su, "SELECT * FROM nodb.x").0, 1049);
 }
