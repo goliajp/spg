@@ -17,3 +17,6 @@ references/
 # carries only what a user of SPG needs; everything else lives here and
 # is not tracked.
 /tmp/
+
+# Marker remote-sync writes into the copy it makes on a test runner
+/.remote-sync

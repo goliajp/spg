@@ -20,8 +20,11 @@ cd "$(dirname "$0")/.."
 # this particular lie to point -- it invites killing a healthy run and
 # starting it over. Caught during the 7.38.13 release, on a run whose
 # clippy was visibly still going.
-HOST="${SPG_MINI_HOST:-mini.local}"
-RDIR="${SPG_MINI_DIR:-workspace/goliajp/spg-ci}"
+# The testbed is a macOS runner picked per run (scripts/lib/testbed.sh);
+# `--result` reads the one the last `--on-mini` went to.
+# shellcheck source=lib/testbed.sh
+. scripts/lib/testbed.sh
+RDIR=$TESTBED_DIR
 
 # 8.0.1 — bring the evidence back to the machine that will be asked for it.
 #
@@ -62,6 +65,8 @@ fetch_reports() {
 }
 
 if [[ "${1:-}" == "--result" ]]; then
+    testbed_last
+    HOST=$TESTBED_HOST
     set +e
     out=$(ssh "$HOST" '
         if [ -f /tmp/spg-suite.done ]; then
@@ -133,18 +138,20 @@ if [[ "${1:-}" == "--on-mini" ]]; then
     # That is where the tier's time went. Hashing 1,600 small files on
     # both sides costs seconds; rebuilding the workspace three times
     # costs most of an hour.
+    # remote-sync compares content and does not carry mtimes, so a file
+    # that changed arrives newer than anything built from it there.
+    testbed_pick macos-arm64 || {
+        echo "suite: no macOS runner was named" >&2
+        exit 3
+    }
+    HOST=$TESTBED_HOST
+    also=()
+    [ ! -d tmp/docs ] || also=(--also tmp/docs)
+    testbed_sync ${also[@]+"${also[@]}"}
+    # remote-sync never sends .git; the witness below needs a repository
+    ssh -n "$HOST" "cd '$RDIR' && { [ -d .git ] || git init -q; }"
     # shellcheck source=lib/git-excludes.sh
     . scripts/lib/git-excludes.sh
-    global_excludes=$(global_excludes_rsync_args)
-    rsync -azc --delete --filter='P /target/' \
-        --filter='+ /tmp/' --filter='+ /tmp/docs/***' --filter='- /tmp/*' \
-        --filter=':- .gitignore' ${global_excludes:+"$global_excludes"} \
-        --out-format='%n' ./ "$HOST:$RDIR/" | grep -E '\.(rs|toml)$' > /tmp/spg-synced.txt || true
-    if [ -s /tmp/spg-synced.txt ]; then
-        # shellcheck disable=SC2016
-        ssh "$HOST" "cd '$RDIR' && xargs -I{} touch {} 2>/dev/null" < /tmp/spg-synced.txt
-        echo "suite: refreshed mtimes on $(wc -l < /tmp/spg-synced.txt | tr -d ' ') synced source files"
-    fi
     # v7.40.12 — witness the bytes, the way `precommit-tier.sh` has since
     # r1035. Without it a compile failure on the testbed has two possible
     # causes and no way to tell them apart, and this cost three full-tier

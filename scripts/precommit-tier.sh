@@ -36,15 +36,17 @@
 # passed as SPG_CHANGED_FILES: a testbed's own HEAD is wherever it was
 # last left and says nothing about this commit.
 #
+# The testbed is a macOS runner `devops runner pick` names, staying on
+# the one used last time while it has room (scripts/lib/testbed.sh); a
+# Linux runner when no macOS one can take it. The copy is ~/work/spg-ci.
+#
 # Env:
-#   SPG_TESTBED       first host (default mini.local)
-#   SPG_TESTBED_PATH  repo path there (default workspace/goliajp/spg-ci)
-#   SPG_TESTBED2      second host, used while the first is busy or down
-#                     (default root@lx64)
-#   SPG_TESTBED2_PATH repo path there (default /root/work/spg-ci)
-#   SPG_NO_OFFLOAD=1  run locally, no questions
+#   SPG_TESTBED=<device>  use this runner, no pick
+#   SPG_NO_OFFLOAD=1      run locally, no questions
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=lib/testbed.sh
+. scripts/lib/testbed.sh
 
 run_local() { exec scripts/suite.sh precommit; }
 
@@ -66,9 +68,13 @@ if [ -d tmp/docs ]; then
     mkdir -p "$stage/tmp" && cp -R tmp/docs "$stage/tmp/"
 fi
 
-# Grade on HOST:PATH, or return 1 when that is not possible there.
+# Grade on a runner of PLATFORM, or return 1 when that is not possible.
 try_testbed() {
-    local host=$1 path=$2
+    testbed_pick "$1" || {
+        echo "precommit: no $1 runner was named"
+        return 1
+    }
+    local host=$TESTBED_HOST path=$TESTBED_DIR
     ssh -n -o BatchMode=yes -o ConnectTimeout=4 "$host" true 2>/dev/null || {
         echo "precommit: ${host} not reachable"
         return 1
@@ -86,9 +92,15 @@ try_testbed() {
         echo "precommit: ${host} is running a tier of its own"
         return 1
     fi
-    ssh -n "$host" "mkdir -p ${path} && cd ${path} && { [ -d .git ] || git init -q; }" || return 1
+    # remote-sync makes and registers the copy; the second pass below
+    # then makes it exactly the index being committed
+    testbed_sync >&2 || {
+        echo "precommit: remote-sync to ${TESTBED_DEVICE} failed"
+        return 1
+    }
+    ssh -n "$host" "cd ${path} && { [ -d .git ] || git init -q; }" || return 1
     rsync -rlpcz --delete --filter='P /target/' --filter='P /.git/' \
-        "$stage/" "${host}:${path}/" || {
+        --filter='P /.remote-sync' "$stage/" "${host}:${path}/" || {
         echo "precommit: rsync to ${host} failed"
         return 1
     }
@@ -113,8 +125,8 @@ try_testbed() {
     exit $?
 }
 
-try_testbed "${SPG_TESTBED:-mini.local}" "${SPG_TESTBED_PATH:-workspace/goliajp/spg-ci}" ||
-    try_testbed "${SPG_TESTBED2:-root@lx64}" "${SPG_TESTBED2_PATH:-/root/work/spg-ci}" || {
+try_testbed macos-arm64 ||
+    { [ -z "${SPG_TESTBED:-}" ] && try_testbed linux-x86_64; } || {
     echo "precommit: no testbed could grade this commit — running here"
     run_local
 }

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# test-on-mini.sh — run scripts/gate.sh on the mini.local testbed
+# test-on-mini.sh — run scripts/gate.sh on a macOS testbed runner
 # instead of the dev machine, so local builds/sessions and the
 # test sweep stop fighting over CPU and the cargo build lock.
 #
-# Syncs the working tree (gitignore-filtered, so ignored files such as
-# target/ never travel) to $SPG_MINI_HOST:$SPG_MINI_DIR and execs
-# gate.sh there. The remote keeps its own target/ between runs, so
-# repeat runs build incrementally — see the `P /target/` protect rule
-# at the rsync below for why the gitignore filter alone did not do it.
+# The runner is picked per run, staying on the one used last time while
+# it has room (scripts/lib/testbed.sh). remote-sync copies the working
+# tree (ignored files such as target/ never travel) to ~/work/spg-ci
+# there and gate.sh runs in it. The remote keeps its own target/ between
+# runs, so repeat runs build incrementally.
 #
 # Usage: scripts/test-on-mini.sh <gate.sh args...>
 #   scripts/test-on-mini.sh e2e
@@ -31,17 +31,16 @@
 # runner. `--result` refuses to guess: it reports "still running" rather
 # than an empty log, because an empty log and a clean pass look alike.
 #
-# Mini.local has OrbStack docker (per `feedback-offload-heavy-to-mini`
-# memory + verified during v7.37 ship cycle running docker-fair bench).
-# We export the OrbStack PATH so the remote shell finds `docker`, and
-# we sync .git so `git rev-parse` etc work in biz harness paths.
+# We export the OrbStack PATH so a runner with OrbStack finds `docker`,
+# and we sync .git so `git rev-parse` etc work in biz harness paths.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=lib/git-excludes.sh
 . scripts/lib/git-excludes.sh
 
-HOST="${SPG_MINI_HOST:-mini.local}"
-RDIR="${SPG_MINI_DIR:-workspace/goliajp/spg-ci}"
+# shellcheck source=lib/testbed.sh
+. scripts/lib/testbed.sh
+RDIR=$TESTBED_DIR
 
 [[ $# -ge 1 ]] || { echo "usage: $0 [--detach|--result] <gate.sh args...>" >&2; exit 2; }
 
@@ -49,6 +48,11 @@ REMOTE_LOG=/tmp/spg-gate.log
 REMOTE_DONE=/tmp/spg-gate.done
 
 # `--prev` reads the log the run before this one left behind.
+if [[ "$1" == "--prev" || "$1" == "--result" ]]; then
+    testbed_last
+    HOST=$TESTBED_HOST
+fi
+
 if [[ "$1" == "--prev" ]]; then
     ssh "$HOST" "tail -40 '$REMOTE_LOG.prev' 2>/dev/null || echo 'no previous log'"
     exit $?
@@ -76,30 +80,16 @@ if [[ "$1" == "--detach" ]]; then
     [[ $# -ge 1 ]] || { echo "usage: $0 --detach <gate.sh args...>" >&2; exit 2; }
 fi
 
-ssh "$HOST" "mkdir -p '$RDIR'"
-# Sync .git so biz / sqllogictest harnesses that call `git rev-parse`
-# don't fail with "not a git repository". target/ stays via gitignore
-# (rsync's --filter ignores .gitignore'd paths).
-# r1022 — `P /target/` PROTECTS the remote build directory from --delete.
-#
-# The line above used to be the two filters without it, and the comment
-# below it said the gitignore filter kept the remote `target/` between
-# runs. It did not. Tested directly: drop a marker file in the remote
-# `target/`, run this rsync, and the marker — and the whole directory — is
-# gone. An exclude keeps rsync from SENDING a path; it does not, through a
-# per-directory merge file, keep --delete from removing it on the receiver.
-#
-# So every run here was a cold rebuild. That is where this session's
-# 1200-1500 s gate runs and two-minute single-crate builds came from.
-# `P` is a protect rule, which is the receiver-side half the exclude was
-# assumed to carry.
-# v7.39.12 — `-c`: "changed" means the content changed. rsync's default
-# is size-and-mtime, and a `git stash` / `git checkout` / `cargo fmt`
-# rewrites mtimes on byte-identical files, which makes cargo rebuild
-# them on the far side. Measured: 1,618 files by mtime, 1 by content.
-global_excludes=$(global_excludes_rsync_args)
-rsync -azc --delete --filter='P /target/' --filter=':- .gitignore' \
-    ${global_excludes:+"$global_excludes"} ./ "$HOST:$RDIR/"
+testbed_pick macos-arm64 || { echo "no macOS runner was named" >&2; exit 3; }
+HOST=$TESTBED_HOST
+testbed_sync
+# remote-sync never sends .git. The biz / sqllogictest harnesses call
+# `git rev-parse`, so the main checkout's .git goes along on its own.
+if [ -d .git ]; then
+    rsync -azc --delete .git/ "$HOST:$RDIR/.git/"
+else
+    ssh -n "$HOST" "cd '$RDIR' && { [ -d .git ] || git init -q; }"
+fi
 mirror_global_excludes "$HOST" "$RDIR" || true
 
 # Stage what just arrived, because the selectors here are diffs.
