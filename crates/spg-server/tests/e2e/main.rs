@@ -1113,6 +1113,7 @@ mod e2e_user_fn_in_select_920;
 mod e2e_user_function_over_builtin_920;
 mod e2e_user_operators_920;
 mod e2e_user_range_types_920;
+mod e2e_user_srf_overloads_920;
 mod e2e_user_srf_with_aggregate_920;
 mod e2e_user_type_defaults_920;
 mod e2e_user_type_overloads_920;

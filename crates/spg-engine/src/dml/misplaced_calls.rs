@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{
     Expr, FromClause, InsertStatement, LimitExpr, MergeAction, MergeStatement, OnConflictAction,
-    SelectItem, Statement,
+    SelectItem, Statement, UpdateFromSources,
 };
 
 use spg_sql::element_position::Element;
@@ -17,11 +17,12 @@ use spg_storage::ColumnSchema;
 use crate::{Engine, EngineError};
 
 /// `e` as written: a source column the parser read through its correlated
-/// subquery over `from` (one item, LIMIT 1) is the column again.
-fn unlowered<'e>(e: &'e Expr, from: Option<&FromClause>) -> Cow<'e, Expr> {
-    let Some(from) = from else {
+/// subquery over `src` (one item, LIMIT 1, the statement's own WHERE) is the
+/// column again; only a call that may return a set needs it so.
+fn unlowered<'e>(engine: &Engine, e: &'e Expr, src: &UpdateFromSources) -> Cow<'e, Expr> {
+    if !engine.may_call_set(e) {
         return Cow::Borrowed(e);
-    };
+    }
     let mut e = e.clone();
     crate::expr_analysis::rewrite_nodes_mut(&mut e, &mut |n| {
         let Expr::ScalarSubquery(q) = &*n else {
@@ -29,7 +30,8 @@ fn unlowered<'e>(e: &'e Expr, from: Option<&FromClause>) -> Cow<'e, Expr> {
         };
         if let ([SelectItem::Expr { expr, .. }], Some(LimitExpr::Literal(1))) =
             (q.items.as_slice(), &q.limit)
-            && q.from.as_ref() == Some(from)
+            && q.from.as_ref() == Some(&src.from)
+            && q.where_ == src.sub_where
         {
             let leaf = expr.clone();
             *n = leaf;
@@ -59,20 +61,38 @@ impl Engine {
             _ => &[],
         };
         // an `UPDATE … FROM` or `DELETE … USING` reads its sources too, which
-        // the parser reads through correlated subqueries over them
-        let sources = match stmt {
-            Statement::Update(s) => s.from_sources.as_deref().map(|f| (&f.from, &s.ctes)),
-            Statement::Delete(s) => s.using.as_deref().map(|f| (&f.from, &s.ctes)),
-            _ => None,
+        // the parser reads through correlated subqueries over them; an UPDATE
+        // keeps its SET and RETURNING as written
+        let (src, ctes) = match stmt {
+            Statement::Update(s) => (s.from_sources.as_deref(), s.ctes.as_slice()),
+            Statement::Delete(s) => (s.using.as_deref(), s.ctes.as_slice()),
+            _ => (None, &[][..]),
         };
-        let cols = match sources {
-            Some((from, ctes)) => Cow::Owned(self.sources_scope(stmt, target, from, ctes)),
-            None => Cow::Borrowed(target),
+        let written = src.and_then(|f| f.written.as_deref());
+        let as_written = |e| match src {
+            Some(src) if written.is_none() => unlowered(self, e, src),
+            _ => Cow::Borrowed(e),
+        };
+        let (assignments, returning) = match (stmt, written) {
+            (_, Some(w)) => (w.assignments.as_slice(), &w.returning),
+            (Statement::Update(s), None) => (s.assignments.as_slice(), &s.returning),
+            (Statement::Delete(s), None) => (&[][..], &s.returning),
+            _ => (&[][..], &None),
+        };
+        let returned = returning.iter().flatten().filter_map(|i| match i {
+            SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        });
+        let mut read = assignments.iter().map(|(_, e)| e).chain(returned);
+        // the sources are described only for a call that may return a set
+        let cols = match src {
+            Some(src) if read.any(|e| self.may_call_set(e)) => {
+                Cow::Owned(self.sources_scope(stmt, target, &src.from, ctes))
+            }
+            _ => Cow::Borrowed(target),
         };
         let sets = Some(&*cols);
-        let from = sources.map(|(f, _)| f);
-        let as_written = |e| unlowered(e, from);
-        let returning = match stmt {
+        match stmt {
             Statement::Insert(s) => {
                 self.refuse_arity(s)?;
                 let many = s.rows.len() > 1;
@@ -92,20 +112,19 @@ impl Engine {
                         self.refuse_calls(w, "WHERE", sets)?;
                     }
                 }
-                &s.returning
             }
-            Statement::Update(s) => {
-                for (_, e) in &s.assignments {
+            Statement::Update(_) | Statement::Delete(_) => {
+                for (_, e) in assignments {
                     self.refuse_calls(&as_written(e), "UPDATE", sets)?;
                 }
-                &s.returning
             }
-            Statement::Delete(s) => &s.returning,
-            Statement::Merge(s) => {
-                self.refuse_merge_calls(s, sets)?;
-                &s.returning
-            }
+            Statement::Merge(s) => self.refuse_merge_calls(s, sets)?,
             _ => return Ok(()),
+        }
+        let returning = match stmt {
+            Statement::Insert(s) => &s.returning,
+            Statement::Merge(s) => &s.returning,
+            _ => returning,
         };
         for it in returning.iter().flatten() {
             if let SelectItem::Expr { expr, .. } = it {
@@ -132,18 +151,15 @@ impl Engine {
             Statement::Delete(s) => (s.table.as_str(), s.alias.as_deref()),
             _ => return target.to_vec(),
         };
-        let mut items = alloc::vec![(
-            alias.unwrap_or(spg_sql::namespace::bare_of(name)),
-            target.to_vec()
-        )];
+        let q = alias.unwrap_or(spg_sql::namespace::bare_of(name));
+        let mut items = alloc::vec![(q, target.to_vec())];
+        // a LATERAL source reads the sources before it
+        let mut before = Vec::new();
         for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-            let typing = crate::describe::Typing::Static;
-            let cols = crate::describe::relation_columns(t, cat, typing, &ctes, 0);
-            let q = t
-                .alias
-                .as_deref()
-                .unwrap_or(spg_sql::namespace::bare_of(&t.name));
-            items.push((q, cols.unwrap_or_default()));
+            let cols = crate::select::srf_clauses::typed_columns(t, cat, &ctes, &before);
+            before.extend(crate::select::srf_clauses::qualified(t, &cols));
+            let q = (t.alias.as_deref()).unwrap_or(spg_sql::namespace::bare_of(&t.name));
+            items.push((q, cols));
         }
         let mut copies = Vec::new();
         for (q, cols) in &items {

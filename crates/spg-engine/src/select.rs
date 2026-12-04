@@ -27,7 +27,7 @@ mod series;
 mod setof;
 mod srf_calls;
 pub(crate) use srf_calls::one_record_value;
-mod srf_clauses;
+pub(crate) mod srf_clauses;
 pub(crate) mod srf_plan;
 mod window_sets;
 use srf_plan::{build_srf_plan, expand_srf_row, expand_srf_row_with};
