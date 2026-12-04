@@ -374,7 +374,7 @@ impl Engine {
         };
         // a joined projection of bound columns streams; any shape that
         // needs the whole result falls back to the materialising path
-        self.validate_before_scan(&s)?;
+        self.gate_streamed_select(&s)?;
         if !crate::expr_tree_has_subquery(&s)
             && let Some(n) = self.try_exec_joined_streaming(&s, cancel, &mut emit)?
         {
