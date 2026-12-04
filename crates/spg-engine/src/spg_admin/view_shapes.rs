@@ -60,7 +60,7 @@ pub(crate) fn pg_stat_activity_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("backend_xmin", DataType::Xid, true),
         ColumnSchema::new("query_id", DataType::BigInt, true),
         ColumnSchema::new("query", DataType::Text, false),
-        ColumnSchema::new("backend_type", DataType::Text, false),
+        ColumnSchema::new("backend_type", DataType::Text, true),
     ]
 }
 

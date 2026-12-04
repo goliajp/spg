@@ -18,6 +18,7 @@ use crate::{
 };
 use crate::{query_stats, statistics};
 
+mod stats_privacy;
 mod view_shapes;
 pub(crate) use view_shapes::{
     pg_locks_schema, pg_stat_activity_schema, pg_statio_user_tables_schema,
@@ -262,11 +263,8 @@ impl Engine {
         QueryResult::Rows { columns, rows }
     }
 
-    /// v6.5.1 — materialise `spg_stat_query` rows. One row per
-    /// distinct SQL text recorded since the engine booted, capped
-    /// at `QUERY_STATS_MAX` (1024). Columns:
-    ///   sql, exec_count, total_us, mean_us, max_us, last_seen_us
-    /// mean_us = total_us / exec_count (saturating).
+    /// `spg_stat_query`: one row per distinct normalised SQL text recorded
+    /// since the engine booted, capped at `QUERY_STATS_MAX` (1024).
     pub(crate) fn exec_spg_stat_query(&self) -> QueryResult {
         let columns = alloc::vec![
             ColumnSchema::new("sql", DataType::Text, false),
@@ -276,6 +274,7 @@ impl Engine {
             ColumnSchema::new("max_us", DataType::BigInt, false),
             ColumnSchema::new("last_seen_us", DataType::BigInt, false),
         ];
+        let may_see = self.stats_reader();
         let rows: Vec<Row<'static>> = self
             .shared
             .query_stats
@@ -283,13 +282,10 @@ impl Engine {
             .snapshot()
             .into_iter()
             .map(|(sql, s)| {
-                let mean = if s.exec_count == 0 {
-                    0
-                } else {
-                    s.total_us / s.exec_count
-                };
+                let mean = s.total_us.checked_div(s.exec_count).unwrap_or(0);
+                let shown = stats_privacy::statement_shown(&may_see, &s.ran_by);
                 Row::new(alloc::vec![
-                    Value::text(sql),
+                    Value::text(stats_privacy::statement_text(shown, sql)),
                     Value::BigInt(i64::try_from(s.exec_count).unwrap_or(i64::MAX)),
                     Value::BigInt(i64::try_from(s.total_us).unwrap_or(i64::MAX)),
                     Value::BigInt(i64::try_from(mean).unwrap_or(i64::MAX)),
@@ -389,7 +385,7 @@ impl Engine {
             ColumnSchema::new("in_transaction", DataType::Bool, false),
             ColumnSchema::new("application_name", DataType::Text, false),
         ];
-        let rows: Vec<Row<'static>> = self
+        let mut rows: Vec<Row<'static>> = self
             .activity_provider
             .map(|f| f())
             .unwrap_or_default()
@@ -408,6 +404,7 @@ impl Engine {
                 ])
             })
             .collect();
+        self.mask_spg_stat_activity(&mut rows);
         QueryResult::Rows { columns, rows }
     }
 
@@ -438,24 +435,18 @@ impl Engine {
             .filter(|l| !l.granted)
             .map(|l| l.owner)
             .collect();
-        let rows: Vec<Row<'static>> = self
+        let mut rows: Vec<Row<'static>> = self
             .activity_provider
             .map(|f| f())
             .unwrap_or_default()
             .into_iter()
             .map(|r| {
-                // PG `state`: a running query is 'active'; otherwise
-                // 'idle in transaction' inside a txn, else 'idle'.
-                // v7.39 (round 474) — PG reports NULL state for a background
-                // process; only a client backend is idle or active.
-                // 9.0.4 — the transaction is asked of the ENGINE, which
-                // is the one thing that knows. The host's flag is still
-                // read (the MySQL wire sets it), but on the PostgreSQL
-                // wire nothing ever did, so `idle in transaction` was a
-                // state no connection could reach and `xact_start` was
-                // NULL for every row.
-                // 9.2.0 — another connection's transaction lives in its own
-                // engine handle; what is visible of it is its summary.
+                // PG `state`: a running query is 'active'; otherwise 'idle in
+                // transaction' inside a txn, else 'idle'; NULL for a background
+                // process. The transaction is asked of the engine (the host's
+                // flag is only set by the MySQL wire): another connection's
+                // lives in its own handle, and what is visible of it is its
+                // summary.
                 let summary = r
                     .tx_id
                     .and_then(|tx| self.shared.open_txs.lock().get(&tx).copied());
@@ -552,6 +543,7 @@ impl Engine {
                 ])
             })
             .collect();
+        self.mask_pg_stat_activity(&mut rows);
         QueryResult::Rows { columns, rows }
     }
 
@@ -732,7 +724,7 @@ impl Engine {
             ColumnSchema::new("userid", DataType::BigInt, false),
             ColumnSchema::new("dbid", DataType::BigInt, false),
             ColumnSchema::new("toplevel", DataType::Bool, false),
-            ColumnSchema::new("queryid", DataType::BigInt, false),
+            ColumnSchema::new("queryid", DataType::BigInt, true),
             ColumnSchema::new("query", DataType::Text, false),
             ColumnSchema::new("plans", DataType::BigInt, false),
             ColumnSchema::new("total_plan_time", DataType::Float, false),
@@ -768,6 +760,7 @@ impl Engine {
             ColumnSchema::new("jit_inlining_time", DataType::Float, false),
             ColumnSchema::new("jit_emission_count", DataType::BigInt, false),
         ];
+        let may_see = self.stats_reader();
         let rows: Vec<Row<'static>> = self
             .shared
             .query_stats
@@ -791,12 +784,18 @@ impl Engine {
                 let queryid = crate::partition::pg_compatible_hash(&spg_storage::Value::Text(
                     alloc::borrow::Cow::Borrowed(&sql),
                 )) as i64;
+                // a statement the reader may not see has no queryid either, as in PG
+                let shown = stats_privacy::statement_shown(&may_see, &s.ran_by);
                 Row::new(alloc::vec![
                     Value::BigInt(10),    // userid (PG superuser)
                     Value::BigInt(16384), // dbid
                     Value::Bool(true),    // toplevel
-                    Value::BigInt(queryid),
-                    Value::Text(alloc::borrow::Cow::Owned(sql)),
+                    if shown {
+                        Value::BigInt(queryid)
+                    } else {
+                        Value::Null
+                    },
+                    Value::text(stats_privacy::statement_text(shown, sql)),
                     Value::BigInt(calls), // plans
                     Value::Float(0.0),    // total_plan_time
                     Value::Float(0.0),    // min_plan_time

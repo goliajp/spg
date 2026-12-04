@@ -39,6 +39,9 @@ pub struct QueryStat {
     /// scan (e.g. a SELECT that usually returns 10 rows but
     /// occasionally pulls 10M).
     pub max_rows: u64,
+    /// The roles that ran it (the current role at the time), so a reader
+    /// that may not see those roles' statements is not shown its text.
+    pub ran_by: alloc::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -217,14 +220,28 @@ impl QueryStats {
     /// affected). Aggregates over the normalised template into
     /// `total_rows` (cumulative) and `max_rows` (per-call peak).
     pub fn record_with_rows(&mut self, sql: &str, elapsed_us: u64, now_us: u64, rows: u64) {
-        self.record_normalized(&Self::normalize_sql(sql), elapsed_us, now_us, rows);
+        self.record_normalized(&Self::normalize_sql(sql), "", elapsed_us, now_us, rows);
     }
 
     /// 9.2.0 — [`Self::record_with_rows`] for a `sql` already put through
     /// [`Self::normalize_sql`], so a caller can normalise a text once
-    /// and outside the lock the table sits behind.
-    pub fn record_normalized(&mut self, sql: &str, elapsed_us: u64, now_us: u64, rows: u64) {
+    /// and outside the lock the table sits behind, as run by `role`
+    /// (none when empty).
+    pub fn record_normalized(
+        &mut self,
+        sql: &str,
+        role: &str,
+        elapsed_us: u64,
+        now_us: u64,
+        rows: u64,
+    ) {
+        let note = |stat: &mut QueryStat| {
+            if !role.is_empty() && !stat.ran_by.contains(role) {
+                stat.ran_by.insert(String::from(role));
+            }
+        };
         if let Some(stat) = self.entries.touch(sql) {
+            note(stat);
             stat.exec_count = stat.exec_count.saturating_add(1);
             stat.total_us = stat.total_us.saturating_add(elapsed_us);
             stat.max_us = stat.max_us.max(elapsed_us);
@@ -233,18 +250,18 @@ impl QueryStats {
             stat.max_rows = stat.max_rows.max(rows);
             return;
         }
-        self.entries.insert(
-            String::from(sql),
-            QueryStat {
-                exec_count: 1,
-                total_us: elapsed_us,
-                max_us: elapsed_us,
-                last_seen_us: now_us,
-                total_rows: rows,
-                max_rows: rows,
-            },
-            QUERY_STATS_MAX,
-        );
+        let mut stat = QueryStat {
+            exec_count: 1,
+            total_us: elapsed_us,
+            max_us: elapsed_us,
+            last_seen_us: now_us,
+            total_rows: rows,
+            max_rows: rows,
+            ran_by: alloc::collections::BTreeSet::new(),
+        };
+        note(&mut stat);
+        self.entries
+            .insert(String::from(sql), stat, QUERY_STATS_MAX);
     }
 
     /// v6.5.6 — operator-controlled clear (e.g. for ops resets).

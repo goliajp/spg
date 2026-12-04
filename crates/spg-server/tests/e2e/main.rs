@@ -1030,6 +1030,7 @@ mod e2e_srf_alias_value_920;
 mod e2e_ssi_write_skew_other_db_920;
 mod e2e_ssi_write_skew_round832;
 mod e2e_stat_query_sees_prepared_910;
+mod e2e_stat_text_privacy_920;
 mod e2e_statement_clock_900;
 mod e2e_statement_timeout;
 mod e2e_statement_timeout_body_920;

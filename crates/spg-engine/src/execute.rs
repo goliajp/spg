@@ -16,6 +16,7 @@ use spg_storage::{ColumnSchema, Value};
 
 use crate::ddl::mysql_drop::Dropped;
 use crate::describe;
+use crate::query_stats::QueryStats;
 use crate::{
     CancelToken, Engine, EngineError, IMPLICIT_TX, QueryResult, TxId, TxStmtClass,
     classify_stmt_for_tx, expand_group_by_all, plan_cache, reorder, resolve_order_by_position,
@@ -697,10 +698,9 @@ impl Engine {
                 key
             }
         };
-        self.shared
-            .query_stats
-            .lock()
-            .record_normalized(&key, elapsed, now as u64, row_count);
+        let role = self.current_role();
+        (self.shared.query_stats.lock())
+            .record_normalized(&key, role, elapsed, now as u64, row_count);
         if let (Some(threshold), Some(logger)) =
             (self.slow_query_threshold_us(), self.slow_query_logger)
             && elapsed >= threshold
@@ -1507,10 +1507,9 @@ impl Engine {
                 QueryResult::Rows { rows, .. } => rows.len() as u64,
                 QueryResult::CommandOk { affected, .. } => *affected as u64,
             };
-            self.shared
-                .query_stats
-                .lock()
-                .record_with_rows(sql, elapsed, now as u64, row_count);
+            let (key, role) = (QueryStats::normalize_sql(sql), self.current_role());
+            (self.shared.query_stats.lock())
+                .record_normalized(&key, role, elapsed, now as u64, row_count);
             // v6.5.6 — slow-query log: fire callback when elapsed exceeds the configured floor.
             if let (Some(threshold), Some(logger)) =
                 (self.slow_query_threshold_us(), self.slow_query_logger)

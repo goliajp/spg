@@ -121,6 +121,16 @@ impl Engine {
         self.is_superuser() || holds(&roles, "pg_read_all_stats") || holds(&roles, "pg_monitor")
     }
 
+    /// Whether the session's current role may see what a session or
+    /// statement of a given role ran, as `pg_stat_activity` decides it: it
+    /// may read all statistics, or it holds that role's privileges (itself,
+    /// or a role it is an inheriting member of).
+    pub(crate) fn stats_reader(&self) -> impl Fn(&str) -> bool + use<> {
+        let all = self.may_read_all_stats();
+        let roles = self.effective_users().effective_roles(self.current_role());
+        move |role| all || holds(&roles, role)
+    }
+
     /// Whether the session's current role may CHECKPOINT.
     #[must_use]
     pub fn may_checkpoint(&self) -> bool {
