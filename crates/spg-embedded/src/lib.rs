@@ -142,9 +142,11 @@ mod replay;
 mod replay_statement;
 pub use replay::{WalReplay, sorted_wal_chunks};
 mod tx_log;
+mod wal_parse;
 use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tx_log::{TxLogEvent, TxWalBuffer};
+use wal_parse::parse_v6_record_body;
 
 /// v7.11.3 — wall-clock provider injected into every embedded
 /// `Engine`. Microseconds since the Unix epoch; clamps to
@@ -1752,114 +1754,6 @@ fn encode_v6_checkpoint_marker(
     )
 }
 
-/// v7.37.13 (A1.2) — parsed view of a v6 record body. Returned by
-/// [`parse_v6_record_body`] for use by both the replay loop and the
-/// public `parse_wal_records` iterator. The caller has already
-/// validated CRC, so all bytes here are trusted.
-#[derive(Debug)]
-struct V6RecordView<'a> {
-    type_byte: u8,
-    #[allow(dead_code)]
-    prev_lsn: u64,
-    commit_lsn: u64,
-    commit_unix_us: i64,
-    payload: &'a [u8],
-}
-
-/// v7.37.13 (A1.2 + A1.3 + A1.6) — decode one v6 record from the
-/// raw byte stream at offset `cur`. On success returns the parsed
-/// view + the total number of bytes consumed (including the 8-byte
-/// frame header). Errors on:
-///   - truncated header / body (short record)
-///   - CRC mismatch (= corruption / bit flip)
-///   - unknown hash_scheme
-///   - BLAKE3 mismatch (if scheme=BLAKE3 and payload digest differs)
-fn parse_v6_record_body<'a>(
-    wal_bytes: &'a [u8],
-    cur: usize,
-    rec_len: usize,
-) -> Result<(V6RecordView<'a>, usize), String> {
-    // After the 4-byte length header and 4-byte CRC:
-    //   1 type + 8 prev + 8 lsn + 8 ts + 1 scheme + [32 blake3] + payload
-    let min_body = 1 + WAL_V6_EXTRA_HEADER + rec_len;
-    if wal_bytes.len() < cur + 4 + 4 + min_body {
-        return Err(format!(
-            "WAL parse: v6 record at offset {cur} truncated header"
-        ));
-    }
-    let stored_crc = u32::from_le_bytes(wal_bytes[cur + 4..cur + 8].try_into().unwrap());
-    let body_start = cur + 8;
-    let type_byte = wal_bytes[body_start];
-    let prev_lsn = u64::from_le_bytes(
-        wal_bytes[body_start + 1..body_start + 9]
-            .try_into()
-            .unwrap(),
-    );
-    let commit_lsn = u64::from_le_bytes(
-        wal_bytes[body_start + 9..body_start + 17]
-            .try_into()
-            .unwrap(),
-    );
-    let commit_unix_us = i64::from_le_bytes(
-        wal_bytes[body_start + 17..body_start + 25]
-            .try_into()
-            .unwrap(),
-    );
-    let scheme = wal_bytes[body_start + 25];
-    let (blake3_extra, blake3_slice) = if scheme == WAL_V6_HASH_SCHEME_BLAKE3 {
-        let start = body_start + 26;
-        let end = start + WAL_V6_BLAKE3_LEN;
-        if wal_bytes.len() < end + rec_len {
-            return Err(format!(
-                "WAL parse: v6 BLAKE3 record at offset {cur} truncated"
-            ));
-        }
-        (WAL_V6_BLAKE3_LEN, Some(&wal_bytes[start..end]))
-    } else if scheme == WAL_V6_HASH_SCHEME_CRC32C {
-        (0usize, None)
-    } else {
-        return Err(format!(
-            "WAL parse: v6 record at offset {cur} has unknown hash_scheme {scheme:#04x}"
-        ));
-    };
-    let payload_start = body_start + 26 + blake3_extra;
-    let payload_end = payload_start + rec_len;
-    if wal_bytes.len() < payload_end {
-        return Err(format!(
-            "WAL parse: v6 record at offset {cur} truncated payload"
-        ));
-    }
-    let body_end = payload_end;
-    let body = &wal_bytes[body_start..body_end];
-    let computed_crc = spg_crypto::crc32c::crc32c(body);
-    if computed_crc != stored_crc {
-        return Err(format!(
-            "WAL parse: v6 CRC32C mismatch at offset {cur} (stored {stored_crc:#010x}, \
-             computed {computed_crc:#010x}) — record corrupted by bit flip or torn write"
-        ));
-    }
-    let payload = &wal_bytes[payload_start..payload_end];
-    if let Some(blake3_bytes) = blake3_slice {
-        let computed_b3 = spg_crypto::hash(payload);
-        if computed_b3.as_slice() != blake3_bytes {
-            return Err(format!(
-                "WAL parse: v6 BLAKE3 mismatch at offset {cur} (payload digest differs)"
-            ));
-        }
-    }
-    let total = 4 + 4 + 1 + WAL_V6_EXTRA_HEADER + blake3_extra + rec_len;
-    Ok((
-        V6RecordView {
-            type_byte,
-            prev_lsn,
-            commit_lsn,
-            commit_unix_us,
-            payload,
-        },
-        total,
-    ))
-}
-
 /// v7.1 — decode + apply every record in `wal_bytes` to `engine`.
 /// Returns the count of records successfully applied. A truncated
 /// trailing record (mid-write torn) is dropped silently — the
@@ -2034,11 +1928,16 @@ pub struct WalRecord<'a> {
 }
 
 /// v7.18 PITR — iterate over `wal_bytes` yielding one `WalRecord`
-/// per intact record. Torn-tail records terminate iteration
-/// silently (same recovery story as `replay_wal_into_engine`).
-/// Unknown type bytes inside a v3 envelope return `Err` so the
-/// caller knows the WAL was written by a newer SPG.
+/// per intact record. A torn tail (a failing record with no intact
+/// record after it) ends iteration; a failing record with intact
+/// records after it returns `Err`, as do unknown type bytes inside a
+/// v3 envelope (the WAL was written by a newer SPG).
 pub fn parse_wal_records(wal_bytes: &[u8]) -> Result<Vec<WalRecord<'_>>, String> {
+    parse_wal_prefix(wal_bytes).map(|(records, _)| records)
+}
+
+/// [`parse_wal_records`], plus the length of the intact prefix.
+pub(crate) fn parse_wal_prefix(wal_bytes: &[u8]) -> Result<(Vec<WalRecord<'_>>, usize), String> {
     let mut out = Vec::new();
     let mut cur = 0usize;
     while cur < wal_bytes.len() {
@@ -2055,10 +1954,8 @@ pub fn parse_wal_records(wal_bytes: &[u8]) -> Result<Vec<WalRecord<'_>>, String>
             let len_mask = !(WAL_V2_SENTINEL | WAL_V3_FLAG | WAL_V6_FLAG);
             let rec_len = (raw_len & len_mask) as usize;
             match parse_v6_record_body(wal_bytes, cur, rec_len) {
-                Err(_) => {
-                    // Torn / corrupt tail — same recovery story as
-                    // the v3/v4/v5 paths: stop iterating, the caller
-                    // sees an intact prefix.
+                Err(e) => {
+                    wal_parse::torn_or_corrupt(wal_bytes, cur, &e)?;
                     break;
                 }
                 Ok((view, total)) => {
@@ -2092,7 +1989,7 @@ pub fn parse_wal_records(wal_bytes: &[u8]) -> Result<Vec<WalRecord<'_>>, String>
         } else {
             4
         };
-        if wal_bytes.len() - cur < header_len + rec_len {
+        if !wal_parse::legacy_record_ok(wal_bytes, cur)? {
             break;
         }
         if !is_v3 {
@@ -2222,7 +2119,7 @@ pub fn parse_wal_records(wal_bytes: &[u8]) -> Result<Vec<WalRecord<'_>>, String>
             }
         }
     }
-    Ok(out)
+    Ok((out, cur))
 }
 
 /// v7.1 — predicate for "should the next `execute()` mutate the
@@ -2695,6 +2592,9 @@ impl Database {
         // is 0 and every record applies — exactly the v7.18
         // behaviour the migration is supposed to preserve.
         let chunk_paths = sorted_wal_chunks(&wal_dir).map_err(io_err)?;
+        if let Some(last) = chunk_paths.last() {
+            wal_parse::drop_torn_tail(last)?;
+        }
         stage("wal::sorted_chunks", &mut last_stage);
         let replayed = replay::replay_chunks(&chunk_paths, &mut engine, &|_, _| true)?;
         let total_replayed = replayed.applied;

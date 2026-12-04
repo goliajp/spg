@@ -17,6 +17,7 @@ mod e2e_cold_tier_manifest;
 mod e2e_explain_hook;
 mod e2e_file_lock;
 mod e2e_freeze_visible;
+mod e2e_legacy_wal_crc_920;
 mod e2e_metrics;
 mod e2e_open_path;
 mod e2e_persistence;
