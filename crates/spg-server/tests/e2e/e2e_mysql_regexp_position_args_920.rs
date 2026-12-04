@@ -129,18 +129,31 @@ fn mysql_binary_regexp_like_keeps_match_type() {
         ("regexp_like(_binary'a\\nb', _binary'^b$', 'm')", "1"),
         ("regexp_like(_binary'abc', _binary'B', 'i')", "1"),
         ("regexp_like(_binary'abc', _binary'B')", "0"),
+        ("regexp_like(binary 'a\\nb', binary 'a.b', 'n')", "1"),
+        ("regexp_like(binary 'a\\nb', binary 'a.b')", "0"),
+        ("regexp_like(x'610a62', x'612e62', 'n')", "1"),
+        ("regexp_like(x'610a62', x'5e6224', 'm')", "1"),
+        ("regexp_like(binary 'abc', binary 'B', 'i')", "1"),
+        ("regexp_like(x'616263', x'42', 'i')", "1"),
+        ("regexp_like(x'616263', x'42')", "0"),
     ] {
         let rows = query_rows(&mut s, &format!("select {sql}"));
         assert_eq!(rows[0][0].as_deref(), Some(want), "{sql}");
     }
-    assert_eq!(
-        err_of(&mut s, "select regexp_like(_binary'a', _binary'a', 'q')"),
-        (
-            1210,
-            "HY000".to_string(),
-            "Incorrect arguments to regexp_like".to_string()
-        ),
-    );
+    for sql in [
+        "select regexp_like(_binary'a', _binary'a', 'q')",
+        "select regexp_like(binary 'a', binary 'a', 'q')",
+    ] {
+        assert_eq!(
+            err_of(&mut s, sql),
+            (
+                1210,
+                "HY000".to_string(),
+                "Incorrect arguments to regexp_like".to_string()
+            ),
+            "{sql}"
+        );
+    }
 }
 
 /// A replacement reads as ICU reads it, as MySQL 9.7.4 answers.
