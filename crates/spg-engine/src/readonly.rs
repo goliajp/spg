@@ -28,6 +28,18 @@ pub struct PreparedSelect {
 }
 
 impl Engine {
+    /// What a streamed SELECT owes before its first row — its table locks,
+    /// its privileges, then `validate_before_scan` — in one list for every
+    /// entry point whose shortcuts run below `exec_select_cancel` and its gate.
+    pub(crate) fn gate_streamed_select(
+        &self,
+        s: &spg_sql::ast::SelectStatement,
+    ) -> Result<(), EngineError> {
+        self.take_select_locks(s)?;
+        self.acl_check_select(s)?;
+        self.validate_before_scan(s)
+    }
+
     /// `execute_readonly` against a `CatalogSnapshot`, without an `Engine`
     /// borrow alongside it; DDL and DML are refused the same way.
     pub fn execute_readonly_on_snapshot(
@@ -231,13 +243,8 @@ impl Engine {
         let _stmt_clock = self.begin_statement();
         let s = &*self.run_ready(s);
         let s = &*self.counts_resolved(s, cancel)?;
-        // v7.39 (read01 round 57) — this path can short-circuit STRAIGHT into the scalarsq
-        // streaming executor, below `exec_select_cancel` and its gate. Check here too.
-        self.take_select_locks(s)?;
-        self.acl_check_select(s)?;
-        // and the unknown-column checks: over an empty table this path
-        // answered zero rows where the others raise
-        self.validate_before_scan(s)?;
+        // this path can short-circuit straight into the scalarsq streaming executor
+        self.gate_streamed_select(s)?;
         // a subquery's aggregate of `s`'s columns aggregates `s` into one row
         if crate::scalarsq_streaming::is_scalarsq_streaming_shape(s)
             && crate::aggregate::outer_aggregates::grouped_by_subquery(s, self.scope_names())
@@ -299,13 +306,9 @@ impl Engine {
             return Err(EngineError::NeedsWriteSection);
         }
         let s = &*self.counts_resolved(s, cancel)?;
-        // v7.39 (read01 round 57) — same story: the joined-streaming shortcut
-        // runs below `exec_select_cancel`.
-        self.take_select_locks(s)?;
-        self.acl_check_select(s)?;
-        // the unknown-column checks too: this is how an autocommit SELECT
-        // comes over the PostgreSQL wire (`Engine::validate_before_scan`)
-        self.validate_before_scan(s)?;
+        // the joined-streaming shortcut runs below `exec_select_cancel`; this
+        // is how an autocommit SELECT comes over the PostgreSQL wire
+        self.gate_streamed_select(s)?;
         if !crate::expr_tree_has_subquery(s)
             && let Some(n) = self.try_exec_joined_streaming(s, cancel, &mut emit)?
         {

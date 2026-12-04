@@ -1131,13 +1131,15 @@ impl Engine {
         F: FnMut(StreamItem<'_>) -> Result<(), EngineError>,
     {
         let stmt = &*self.counts_resolved(stmt, cancel)?;
+        // the joined-streaming shortcut below reads rows without passing
+        // `exec_select_cancel`'s privilege gate, so the same checks come first
+        self.gate_streamed_select(stmt)?;
         // a joined projection of bound columns streams, its constants computed first; a subquery
         // or a structure that cannot (ORDER BY, DISTINCT, …) falls through to the materialising path
-        if !crate::subquery::expr_tree_has_subquery(stmt) {
-            self.plan_errors(stmt).map_err(EngineError::Eval)?;
-            if let Some(n) = self.try_exec_joined_streaming(stmt, cancel, emit)? {
-                return Ok(n);
-            }
+        if !crate::subquery::expr_tree_has_subquery(stmt)
+            && let Some(n) = self.try_exec_joined_streaming(stmt, cancel, emit)?
+        {
+            return Ok(n);
         }
         // Fall-back: materialise then iterate.
         self.arm_row_marks(stmt);

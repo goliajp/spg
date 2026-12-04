@@ -66,6 +66,12 @@ fn q_full(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, (String, String)>
     out.extend_from_slice(&((b.len() + 4) as u32).to_be_bytes());
     out.extend_from_slice(&b);
     s.write_all(&out).unwrap();
+    read_reply(s)
+}
+
+/// The rows up to ReadyForQuery as `a|b|…`, or the error as `CODE message`
+/// and its DETAIL.
+pub(crate) fn read_reply(s: &mut TcpStream) -> Result<Vec<String>, (String, String)> {
     let (mut rows, mut err) = (Vec::new(), None);
     loop {
         let (ty, body) = msg(s);
