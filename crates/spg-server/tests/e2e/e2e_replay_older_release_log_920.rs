@@ -1,0 +1,127 @@
+//! A log a release before 9.2.0 wrote, replayed by this one: its
+//! statements run as they ran there, they are replayed once, and one this
+//! release cannot run at all stops the start instead of being skipped.
+//!
+//! The fixture is the log the published 9.1.0 server left when killed
+//! after these statements, before any checkpoint:
+//!
+//! ```text
+//!   CREATE FUNCTION num_nulls(a int, b int) RETURNS int LANGUAGE sql AS 'SELECT 42'
+//!   CREATE TABLE t (id int, v int)
+//!   INSERT INTO t VALUES (1, num_nulls(1,'abc'))    9.1.0 ran the built-in: 0
+//!   INSERT INTO t VALUES (2, num_nulls(1,2))        9.1.0 ran the built-in: 0
+//!   INSERT INTO t VALUES (3, 10)
+//!   CREATE TABLE u (a int PRIMARY KEY, b text)
+//!   INSERT INTO u VALUES (1, 'x'), (2, 'y')
+//!   UPDATE u SET b = 'z' WHERE a = 2
+//! ```
+//!
+//! PostgreSQL 18.6, and this release, call the user's `num_nulls` for both
+//! calls: the first fails to read 'abc' as an integer, the second gives 42.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::e2e_comments_920::copy_dir;
+use crate::e2e_drop_column_920::{err, one, start};
+use crate::e2e_table_locks_920::{ok, unique_dir};
+
+const T: &str = "SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM t";
+const U: &str = "SELECT string_agg(a || b, ',' ORDER BY a) FROM u";
+
+fn log_910() -> PathBuf {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/replay-resolution/910-wal");
+    let dir = unique_dir();
+    copy_dir(&fixture, &dir);
+    dir
+}
+
+#[test]
+fn an_older_release_log_replays_to_what_it_committed() {
+    let dir = log_910();
+    let (mut child, mut s) = start(&dir);
+    // what 9.1.0 answered before it was killed
+    assert_eq!(one(&mut s, T), "1:0,2:0,3:10");
+    assert_eq!(one(&mut s, U), "1x,2z");
+    // replayed once: the start checkpointed, and the log no longer holds
+    // the statements 9.1.0 wrote, for a later start to replay again
+    let log = std::fs::read(dir.join("d.wal")).unwrap();
+    assert!(
+        !log.windows(9).any(|w| w == b"num_nulls"),
+        "9.1.0's statements are still in the log"
+    );
+    assert!(dir.join("d.spgdb").exists());
+    // what this release writes runs by its own rule, after a crash too
+    ok(&mut s, "INSERT INTO t VALUES (4, num_nulls(1, 2))");
+    err(&mut s, "INSERT INTO t VALUES (5, num_nulls(1, 'abc'))");
+    ok(&mut s, "UPDATE u SET b = 'w' WHERE a = 1");
+    assert_eq!(one(&mut s, T), "1:0,2:0,3:10,4:42");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (mut child, mut s) = start(&dir);
+    assert_eq!(one(&mut s, T), "1:0,2:0,3:10,4:42");
+    assert_eq!(one(&mut s, U), "1w,2z");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A v3 auto-commit SQL record.
+fn sql_record(sql: &str) -> Vec<u8> {
+    let mut body = vec![0x01];
+    body.extend_from_slice(sql.as_bytes());
+    let mut rec = (u32::try_from(sql.len()).unwrap() | 0xC000_0000)
+        .to_le_bytes()
+        .to_vec();
+    rec.extend_from_slice(&spg_crypto::crc32::crc32(&body).to_le_bytes());
+    rec.extend_from_slice(&body);
+    rec
+}
+
+/// A statement in an older release's log that fails here even as that
+/// release ran it (made up: no release logs a statement that failed)
+/// stops the start, names itself, and leaves the files as they were,
+/// for the release that wrote them to open.
+#[test]
+fn an_older_release_statement_that_fails_here_stops_the_start() {
+    let dir = log_910();
+    let wal = dir.join("d.wal");
+    let at = crate::common::wal_log_bytes(&wal).len();
+    crate::common::append_to_wal(&wal, &sql_record("INSERT INTO no_such_table VALUES (1)"));
+    let before = std::fs::read(&wal).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spg-server"))
+        .arg("127.0.0.1:0")
+        .arg(dir.join("d.spgdb"))
+        .arg("-")
+        .arg(&wal)
+        .env("SPG_PG_ADDR", "127.0.0.1:0")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the server started on a log it cannot replay");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(!status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!("WAL replay stopped at offset {at}"))
+            && stderr.contains("INSERT INTO no_such_table VALUES (1)")
+            && stderr.contains("before 9.2.0")
+            && !stderr.contains("QUARANTINED"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&wal).unwrap(), before);
+    assert!(!dir.join("d.spgdb").exists());
+}

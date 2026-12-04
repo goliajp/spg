@@ -37,6 +37,10 @@ use spg_engine::{Engine, SessionImage, TxId};
 
 use crate::wal::encode_wal_v3_record;
 
+mod subscription_unit;
+use subscription_unit::decode_subscription_unit;
+pub(crate) use subscription_unit::encode_subscription_unit;
+
 pub(crate) const WAL_V3_TYPE_SESSION_OPEN: u8 = 0x06;
 pub(crate) const WAL_V3_TYPE_SESSION: u8 = 0x07;
 pub(crate) const WAL_V3_TYPE_SESSION_CLOSE: u8 = 0x08;
@@ -125,40 +129,6 @@ fn encode_table_changes(
         encode_table_changes(session, &part, out)?;
     }
     Ok(())
-}
-
-pub(crate) fn encode_subscription_unit(
-    name: &str,
-    lsn: u64,
-    unit: &[u8],
-) -> std::io::Result<Vec<u8>> {
-    let len = u16::try_from(name.len())
-        .map_err(|_| std::io::Error::other("subscription name too long"))?;
-    let mut payload = Vec::with_capacity(2 + name.len() + 8 + unit.len());
-    payload.extend_from_slice(&len.to_le_bytes());
-    payload.extend_from_slice(name.as_bytes());
-    payload.extend_from_slice(&lsn.to_le_bytes());
-    payload.extend_from_slice(unit);
-    encode_wal_v3_record(WAL_V3_TYPE_SUBSCRIPTION_UNIT, &payload)
-}
-
-fn decode_subscription_unit(
-    payload: &[u8],
-    frame_off: usize,
-) -> std::io::Result<(&str, u64, &[u8])> {
-    let len = payload
-        .get(..2)
-        .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
-        .ok_or_else(|| bad(frame_off, "subscription_unit"))?;
-    let name = payload
-        .get(2..2 + len)
-        .and_then(|b| core::str::from_utf8(b).ok())
-        .ok_or_else(|| bad(frame_off, "subscription_unit"))?;
-    let lsn = payload
-        .get(2 + len..10 + len)
-        .map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes")))
-        .ok_or_else(|| bad(frame_off, "subscription_unit"))?;
-    Ok((name, lsn, &payload[10 + len..]))
 }
 
 const FLAG_MYSQL: u8 = 1;
@@ -316,9 +286,8 @@ pub(crate) struct ReplayState {
     pub(crate) commit_limit: Option<(u32, Vec<u8>)>,
     /// What the last `SESSION` prefix said, waiting for its statement.
     prefix: Option<(u32, bool)>,
-    /// The log was started by a release before 9.2.0, whose statements
-    /// carry no `SESSION` prefix.
-    pub(crate) older_release_log: bool,
+    /// Which release wrote the run being replayed.
+    pub(crate) writer: crate::numbering::Writer,
     /// Each session's open transaction, in recovery's own slots.
     txs: BTreeMap<u32, TxId>,
     /// Sessions recovery has opened.
@@ -360,6 +329,7 @@ impl ReplayState {
     pub(crate) fn streaming(self) -> Self {
         Self {
             mode: ApplyMode::Refuse,
+            writer: crate::numbering::Writer::default(),
             ..self
         }
     }
@@ -409,7 +379,9 @@ impl ReplayState {
                     return Err(bad(frame_off, "run_start"));
                 }
                 self.finish(engine);
+                self.writer.run_started();
             }
+            crate::numbering::WAL_V3_TYPE_VERSION => self.writer.versioned(payload, frame_off)?,
             WAL_V3_TYPE_ROW_CHANGES => {
                 let tables = spg_storage::keyed_redo::decode_keyed_changes(payload)
                     .map_err(|_| bad(frame_off, "row changes"))?;
@@ -456,6 +428,9 @@ impl ReplayState {
             (Err(e), ApplyMode::Refuse | ApplyMode::TolerateDuplicates) => Err(
                 std::io::Error::other(format!("apply rejected {sql:?} at offset {frame_off}: {e}")),
             ),
+            (Err(e), ApplyMode::Quarantine) if self.writer.older() => {
+                Err(crate::numbering::Writer::refusal(sql, frame_off, &e))
+            }
             (Err(e), ApplyMode::Quarantine) => {
                 eprintln!(
                     "spg-server: WAL replay QUARANTINED statement at offset {frame_off} \
@@ -528,11 +503,11 @@ impl ReplayState {
         mysql: bool,
     ) -> Result<spg_engine::QueryResult, spg_engine::EngineError> {
         let volatiles = self.volatiles.take();
-        let older = self.older_release_log && self.prefix.is_none();
+        let older = self.writer.older();
+        self.writer.replayed_older |= older;
         let tx = match self.prefix.take() {
             None => {
                 engine.set_current_session(0);
-                engine.replay_as_older_release(older);
                 None
             }
             Some((session, in_tx)) => {
@@ -552,6 +527,7 @@ impl ReplayState {
                 in_tx.then(|| self.transaction_for(engine, session, sql))
             }
         };
+        engine.replay_as_older_release(older);
         let dialect_was = engine.in_mysql_dialect();
         if mysql {
             engine.set_mysql_dialect(true);

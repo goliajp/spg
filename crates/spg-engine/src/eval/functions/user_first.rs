@@ -35,6 +35,9 @@ pub(crate) fn eval(
     if let Some(what) = crate::eval::collation_use::needed_by(name) {
         crate::eval::collation_use::check(what, args, ctx)?;
     }
+    if user_call_args::older_release_runs_builtin(name) {
+        return crate::eval::eval_function_call_arm(name, args, row, ctx);
+    }
     if let Some(v) = super::user_typed_call::call(name, syntax, args, row, ctx)? {
         return Ok(v);
     }
@@ -188,6 +191,7 @@ pub(crate) fn picks_user(
             spg_sql::ast::CallSyntax::Catalog | spg_sql::ast::CallSyntax::Sql
         ) && !spg_sql::namespace::is_qualified(name)
             && cat.path_has_function(name)
+            && !user_call_args::older_release_runs_builtin(name)
             && match user_call_args::reach(cat, name, args, ctx.columns) {
                 Some((_, reached)) => matches!(reached, Ok(Reached::User(..))),
                 None => user_first(cat, name, args, ctx),

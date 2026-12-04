@@ -246,18 +246,16 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     let mut wal = wal_mutex
         .lock()
         .map_err(|_| String::from("WAL mutex poisoned"))?;
-    let old_len = wal.end_offset();
-    let end = wal.lsn_at(old_len);
-    crate::try_write_manifest(db_path, &snapshot_bytes, &cold_paths, old_len)
-        .map_err(|e| format!("CHECKPOINT manifest write failed: {e}"))?;
-    crash_here(state, 1);
-    write_atomic(db_path, &snapshot_bytes)
-        .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
-    crash_here(state, 2);
+    let crash = |step| crash_here(state, step);
+    snapshot_and_new_file(
+        db_path,
+        wal_path,
+        &mut wal,
+        &snapshot_bytes,
+        &cold_paths,
+        crash,
+    )?;
     crate::control::note_checkpoint(counters);
-    wal.start_new_file(wal_path, end)
-        .map_err(|e| format!("CHECKPOINT could not start a new WAL file: {e}"))?;
-    crash_here(state, 3);
     *state
         .wal_sync_clone
         .write()
@@ -280,6 +278,10 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
             .store(true, std::sync::atomic::Ordering::Release);
         return Err(format!("CHECKPOINT manifest write failed: {e}"));
     }
+    // what the new file holds is this release's
+    let version = crate::numbering::version_record().map_err(|e| e.to_string())?;
+    wal.append(&version)
+        .map_err(|e| format!("CHECKPOINT could not write the WAL's version: {e}"))?;
     drop(wal);
     drop(durable);
     // 9.2.0 — the sessions' descriptions went with the old file; each
@@ -293,6 +295,31 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         .wal_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     drop(engine);
+    Ok(())
+}
+
+/// Checkpoint steps 1 to 3 (see `perform_checkpoint`): the manifest pairing
+/// `snapshot` with none of `wal`, the snapshot, and a new WAL file starting
+/// where `wal` ends. `after` runs after each step.
+pub(crate) fn snapshot_and_new_file(
+    db_path: &Path,
+    wal_path: &Path,
+    wal: &mut crate::wal_file::WalFile,
+    snapshot: &[u8],
+    cold_paths: &std::collections::BTreeMap<u32, PathBuf>,
+    after: impl Fn(u64),
+) -> Result<(), String> {
+    let old_len = wal.end_offset();
+    let end = wal.lsn_at(old_len);
+    crate::try_write_manifest(db_path, snapshot, cold_paths, old_len)
+        .map_err(|e| format!("CHECKPOINT manifest write failed: {e}"))?;
+    after(1);
+    write_atomic(db_path, snapshot)
+        .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
+    after(2);
+    wal.start_new_file(wal_path, end)
+        .map_err(|e| format!("CHECKPOINT could not start a new WAL file: {e}"))?;
+    after(3);
     Ok(())
 }
 

@@ -22,6 +22,7 @@ mod numbering;
 mod observability;
 mod prefetch;
 mod pubsub;
+mod recovery_snapshot;
 mod statfile;
 mod tempstore;
 
@@ -2239,6 +2240,7 @@ fn run(
         follower_replay,
         folded_to,
         baseline_past_end,
+        replayed_older,
     } = replay_wal_into_engine(&mut engine, wal_path.as_deref(), manifest_wal_baseline)?;
     // 9.2.0 — a checkpoint stopped after starting a new WAL file: the
     // manifest still names a baseline in the old one. It pairs the
@@ -2265,7 +2267,7 @@ fn run(
     if engine.renumber_legacy_oids_if(numbered)
         && let Some(db) = db_path.as_deref()
     {
-        persist_recovered(&engine, db, folded_to, &cold_segment_paths);
+        recovery_snapshot::persist_recovered(&engine, db, folded_to, &cold_segment_paths);
     }
 
     // v7.39.4 — and record whatever is now in force, so the next start
@@ -2286,7 +2288,7 @@ fn run(
     let pg_db = env::var("POSTGRES_DB").unwrap_or_default();
     if !pg_db.is_empty() && engine.name_home_database(&pg_db) {
         if let Some(p) = db_path.as_deref() {
-            persist_recovered(&engine, p, folded_to, &cold_segment_paths);
+            recovery_snapshot::persist_recovered(&engine, p, folded_to, &cold_segment_paths);
         }
     }
     bootstrap_admin_from_env(
@@ -2311,6 +2313,9 @@ fn run(
         }
     }
 
+    if replayed_older && let (Some(db), Some(w)) = (db_path.as_deref(), wal_path.as_deref()) {
+        recovery_snapshot::checkpoint_after_older_release(&engine, db, w, &cold_segment_paths)?;
+    }
     let (wal, wal_sync_clone) = open_wal_for_append(wal_path.as_deref())?;
     // Recovery read what was on disk: durable up to the end.
     let wal_len_at_boot = match wal.as_ref() {
@@ -2776,7 +2781,6 @@ fn replay_wal_into_engine(
 ) -> std::io::Result<Recovered> {
     let follower = env::var("SPG_FOLLOW_OF").is_ok_and(|v| !v.is_empty());
     let mut replay_state = crate::wal_session::ReplayState::follower_boot();
-    replay_state.older_release_log = !numbering::log_is_numbered(wal_path)?;
     // Truncated entries (server crash mid-fsync) abort the loop with a
     // warning rather than fatal — the already-applied prefix wins, the
     // trailing partial entry is dropped. An open TX at end-of-WAL is
@@ -2845,14 +2849,16 @@ fn replay_wal_into_engine(
                 bytes.len()
             );
         }
+        let mut replayed_older = false;
         let replay = if follower {
             crate::wal::replay_wal_bytes_with(&bytes, engine, &mut replay_state)?
         } else {
             let mut state = crate::wal_session::ReplayState::default();
-            state.older_release_log = replay_state.older_release_log;
+            state.writer = numbering::Writer::tracked();
             let replay = crate::wal::replay_wal_bytes_with(&bytes, engine, &mut state)?;
             // whatever the log left open ended with the process that wrote it
             state.finish(engine);
+            replayed_older = state.writer.replayed_older;
             replay
         };
         let applied = replay.applied;
@@ -2899,6 +2905,7 @@ fn replay_wal_into_engine(
                 follower_replay: Some(replay_state),
                 folded_to: None,
                 baseline_past_end,
+                replayed_older: false,
             });
         }
         if engine.in_transaction() {
@@ -2911,6 +2918,7 @@ fn replay_wal_into_engine(
             follower_replay: None,
             folded_to: Some((replay_from + replay.valid_bytes) as u64),
             baseline_past_end,
+            replayed_older,
         });
     } else if let Some(p) = wal_path {
         // Create empty WAL file ahead of time so OpenOptions::append
@@ -2922,6 +2930,7 @@ fn replay_wal_into_engine(
         follower_replay: None,
         folded_to: Some(0),
         baseline_past_end: false,
+        replayed_older: false,
     })
 }
 
@@ -2937,6 +2946,8 @@ struct Recovered {
     /// The manifest's baseline was past the end of the WAL, so the whole
     /// file was replayed and the manifest has to say so.
     baseline_past_end: bool,
+    /// Statements a release before 9.2.0 logged were replayed.
+    replayed_older: bool,
 }
 
 /// v7.33 (D) — open the WAL file for append + clone its handle for the
@@ -4504,39 +4515,9 @@ fn bootstrap_admin_from_env(
     // a follower's does not (its primary's open transactions), and it
     // bootstraps the admin again at its next start.
     if let Some(p) = db_path {
-        persist_recovered(engine, p, folded_to, cold_segment_paths);
+        recovery_snapshot::persist_recovered(engine, p, folded_to, cold_segment_paths);
     }
     Ok(())
-}
-
-/// Write the recovered engine as the snapshot, paired with where recovery
-/// stopped reading the WAL. Nothing for a follower, whose engine pairs
-/// with no point of the log it can name (its primary's open transactions).
-fn persist_recovered(
-    engine: &Engine,
-    p: &Path,
-    folded_to: Option<u64>,
-    cold_segment_paths: &BTreeMap<u32, PathBuf>,
-) {
-    let Some(wal_baseline) = folded_to else {
-        return;
-    };
-    let snapshot = engine.snapshot();
-    if let Err(e) = write_atomic(p, &snapshot) {
-        eprintln!("spg-server: warning — failed to persist the recovered catalog: {e}");
-    } else {
-        // v5.3.1 — sidecar manifest. Best-effort.
-        //
-        // 9.2.0 — this runs after the WAL was replayed, so the
-        // snapshot holds what the WAL does up to where recovery read:
-        // that is the baseline. It was written as 0 (while this
-        // comment said "current WAL length"), and the next start
-        // replayed the whole log on top of rows the snapshot already
-        // had (measured: `1` came back `1 1`). And the segments the
-        // manifest listed are still the database's; an empty
-        // registry dropped them.
-        write_manifest_alongside(p, &snapshot, cold_segment_paths, wal_baseline);
-    }
 }
 
 /// v4.33 slow-query log scope. Records the dispatch start `Instant`

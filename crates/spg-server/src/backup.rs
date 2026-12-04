@@ -16,7 +16,8 @@
 //! wal_pos:  8 bytes  WAL byte offset *at capture* (the end-marker
 //!                    a subsequent incremental can use as `since`)
 //! wal_len:  8 bytes  length of WAL bytes shipped in this bundle
-//! wal:      wal_len bytes  (for a full backup: the records the WAL
+//! wal:      wal_len bytes  (for a full backup: the record naming the
+//!                           release, then the records the WAL
 //!                           after wal_pos needs in front of it — the
 //!                           transactions open at capture and their
 //!                           sessions, 9.2.0; for an incremental:
@@ -121,7 +122,9 @@ pub fn take_full_backup(state: &ServerState, dest: &Path) -> Result<u64, BackupE
         let mut guard = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         let snap = guard.snapshot();
-        let preamble = crate::wal_session::handoff_preamble(state, &mut guard)?;
+        // the restored log is this release's, not an older one's
+        let mut preamble = crate::numbering::version_record()?;
+        preamble.extend(crate::wal_session::handoff_preamble(state, &mut guard)?);
         let pos = wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?

@@ -732,13 +732,21 @@ pub fn append_to_wal(path: &std::path::Path, extra: &[u8]) {
 
 /// 9.2.0 — bytes of records in the WAL at `path`: its length, less the
 /// `ORIGIN` header a checkpoint writes at the start of the file it starts
-/// (a v3 record of type 0x0A with an 8-byte payload; see `wal_file`).
+/// (a v3 record of type 0x0A with an 8-byte payload; see `wal_file`) and
+/// the `VERSION` record after it (type 0x11, see `numbering`).
 #[allow(dead_code)]
 pub fn wal_record_bytes(path: &std::path::Path) -> u64 {
-    const ORIGIN_RECORD_BYTES: u64 = 9 + 8;
+    const ORIGIN_RECORD_BYTES: usize = 9 + 8;
     let bytes = wal_log_bytes(path);
-    let has_header = bytes.len() >= ORIGIN_RECORD_BYTES as usize && bytes[8] == 0x0A;
-    bytes.len() as u64 - if has_header { ORIGIN_RECORD_BYTES } else { 0 }
+    if bytes.len() < ORIGIN_RECORD_BYTES || bytes[8] != 0x0A {
+        return bytes.len() as u64;
+    }
+    let mut header = ORIGIN_RECORD_BYTES;
+    if bytes.get(header + 8) == Some(&0x11) {
+        let raw = u32::from_le_bytes(bytes[header..header + 4].try_into().unwrap());
+        header += 9 + (raw & 0x3FFF_FFFF) as usize;
+    }
+    (bytes.len() - header) as u64
 }
 
 #[cfg(test)]

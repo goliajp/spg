@@ -162,7 +162,16 @@ fn the_cluster_and_its_last_checkpoint_come_through_a_restart() {
             checkpoint, "0/0",
             "a checkpoint after writes moves the redo point"
         );
-        assert_eq!(one(&mut s, "SELECT pg_current_wal_lsn()"), checkpoint);
+        // the log goes on past the checkpoint's LSN, as on PostgreSQL 18.6:
+        // there with the checkpoint record, here with the record naming the
+        // release that writes the new file
+        assert_eq!(
+            one(
+                &mut s,
+                "SELECT pg_current_wal_lsn() > checkpoint_lsn FROM pg_control_checkpoint()"
+            ),
+            "t"
+        );
         (id, checkpoint)
     };
     let (raw, addrs) = spawn(&dir);

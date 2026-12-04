@@ -137,6 +137,8 @@ mod checkpoint_worker;
 mod control;
 mod crash;
 mod kept_commits;
+mod replay_statement;
+use replay_statement::QuarantinedStmt;
 mod tx_log;
 use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -703,11 +705,12 @@ impl WalGroup {
 
     /// Swap the active chunk handle (rotation). Caller flushes
     /// first; both locks taken in canonical order.
-    fn rotate_file(&self, new_file: File) {
+    fn rotate_file(&self, new_file: File, head: &[u8]) {
         let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
         *f = new_file;
         g.written_len = 0;
+        g.buf.splice(0..0, head.iter().copied());
     }
 
     fn written_len(&self) -> u64 {
@@ -956,7 +959,8 @@ fn execute_checkpoint_job(job: CheckpointJob) -> Result<(), EngineError> {
             .unwrap_or_else(|e| e.into_inner());
         *p = new_chunk_path;
     }
-    job.wal.rotate_file(new_handle);
+    job.wal
+        .rotate_file(new_handle, &replay_statement::version(job.marker_lsn));
     files_synced += 1; // WAL dir fsync (chunk rotation)
 
     // v7.37.13 (A1.9) — publish per-checkpoint stats to the shared
@@ -1180,18 +1184,16 @@ fn pitr_archive_cmd() -> Option<String> {
 /// (no LSN) and v4 records with `commit_lsn <= floor_lsn` are
 /// skipped — the snapshot loaded ahead of this call already
 /// reflects them, and re-applying would DuplicateTable /
-/// double-insert. v3 records inside the legacy migration chunk
-/// always apply because the migration sets `floor_lsn = 0` and
-/// v3 records carry no LSN to compare; the pre-migration
-/// behaviour (every record replays) is what the migration
-/// preserves.
+/// double-insert. `floor_lsn` is `None` while no checkpoint marker
+/// exists: v3 records of the legacy migration chunk then apply, the
+/// pre-migration behaviour the migration preserves.
 ///
 /// Returns the count of records successfully applied. Same
 /// torn-tail semantics as `replay_wal_into_engine`.
 fn replay_wal_filtered(
     wal_bytes: &[u8],
     engine: &mut Engine,
-    floor_lsn: u64,
+    floor_lsn: Option<u64>,
     quarantine: &mut Vec<QuarantinedStmt>,
 ) -> Result<usize, String> {
     let records = parse_wal_records(wal_bytes)?;
@@ -1221,11 +1223,15 @@ fn replay_wal_filtered(
     let mut sql_us = 0u128;
     let mut marker_count = 0u64;
     let mut skip_count = 0u64;
+    // a chunk's records are an older release's until it names this one
+    let mut older = true;
     for r in &records {
         // Skip markers + non-SQL records.
         if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
             || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
+            || r.type_byte == replay_statement::VERSION
         {
+            older &= r.type_byte != replay_statement::VERSION;
             marker_count += 1;
             continue;
         }
@@ -1237,7 +1243,7 @@ fn replay_wal_filtered(
             || r.type_byte == kept_commits::RECORD
         {
             if let Some(lsn) = r.commit_lsn {
-                if lsn <= floor_lsn {
+                if lsn <= floor_lsn.unwrap_or(0) {
                     skip_count += 1;
                     continue;
                 }
@@ -1271,11 +1277,14 @@ fn replay_wal_filtered(
             }
             continue;
         }
+        // a record with no LSN is the migrated legacy log's, which any
+        // snapshot a marker names already holds
+        if floor_lsn.is_some() && r.commit_lsn.is_none() {
+            skip_count += 1;
+            continue;
+        }
         let (limit, sql) = kept_commits::split(r.type_byte, r.sql, r.offset)?;
         engine.set_replay_commit_limit(limit);
-        // v3 records (type 0x01, no LSN) always apply — the
-        // legacy migration path is the only place they appear,
-        // and floor_lsn=0 there.
         let sql = match std::str::from_utf8(sql) {
             Ok(s) => s,
             Err(e) => return Err(format!("non-UTF-8 SQL at offset {}: {e}", r.offset)),
@@ -1294,7 +1303,10 @@ fn replay_wal_filtered(
         // just it reconstructs the runtime state.
         let t = std::time::Instant::now();
         for stmt in split_statements(sql) {
-            if let Err(e) = engine.execute(stmt) {
+            if let Err(e) = replay_statement::run(engine, stmt, older) {
+                if older {
+                    return Err(replay_statement::refusal(stmt, r.offset, &e));
+                }
                 quarantine.push(QuarantinedStmt {
                     offset: r.offset,
                     sql: stmt.to_string(),
@@ -1332,19 +1344,6 @@ fn replay_wal_filtered(
         );
     }
     Ok(applied)
-}
-
-/// v7.30.1 (mailrs round-24 ask 2) — one statement that failed to
-/// re-apply during boot replay. Kept for forensics in a
-/// `quarantine-*.log` beside the WAL chunks; the boot continues.
-struct QuarantinedStmt {
-    offset: usize,
-    sql: String,
-    error: String,
-}
-
-fn format_quarantine_line(q: &QuarantinedStmt) -> String {
-    format!("offset {}: {}\n  rejected: {}\n", q.offset, q.sql, q.error)
 }
 
 /// v7.19 — WAL chunk filename format. Zero-padded 16-digit
@@ -2904,17 +2903,14 @@ impl Database {
         // behaviour the migration is supposed to preserve.
         let chunk_paths = sorted_wal_chunks(&wal_dir).map_err(io_err)?;
         stage("wal::sorted_chunks", &mut last_stage);
-        let mut snapshot_lsn: u64 = 0;
+        let mut snapshot_lsn: Option<u64> = None;
         for chunk in &chunk_paths {
             let bytes = std::fs::read(chunk).map_err(io_err)?;
             if let Ok(records) = parse_wal_records(&bytes) {
                 for r in &records {
                     if r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER {
-                        if let Some(l) = r.commit_lsn {
-                            if l > snapshot_lsn {
-                                snapshot_lsn = l;
-                            }
-                        }
+                        let l = r.commit_lsn.unwrap_or(0);
+                        snapshot_lsn = Some(snapshot_lsn.map_or(l, |s| s.max(l)));
                     }
                 }
             }
@@ -2943,33 +2939,7 @@ impl Database {
         // numbered by that release's rule, as its snapshot would be
         let numbered = had_snapshot || wal_dir.join(NUMBERED_MARK).exists();
         let renumbered = engine.renumber_legacy_oids_if(numbered);
-        // v7.30.1 (mailrs round-24 ask 2) — replay rejects no longer
-        // brick the open. Persist the rejected statements beside the
-        // WAL chunks for forensics and say so loudly; the boot
-        // continues with every other record applied.
-        if !quarantined.is_empty() {
-            let mut body = String::new();
-            for q in &quarantined {
-                body.push_str(&format_quarantine_line(q));
-            }
-            let qpath = wal_dir.join(format!(
-                "quarantine-{:016x}.log",
-                wall_clock_micros().max(0) as u64
-            ));
-            match std::fs::write(&qpath, &body) {
-                Ok(()) => eprintln!(
-                    "spg-embedded: WAL replay quarantined {} statement(s) — boot continues; \
-                     forensics at {}",
-                    quarantined.len(),
-                    qpath.display()
-                ),
-                Err(e) => eprintln!(
-                    "spg-embedded: WAL replay quarantined {} statement(s) — boot continues; \
-                     quarantine file write FAILED ({e}), entries follow:\n{body}",
-                    quarantined.len()
-                ),
-            }
-        }
+        replay_statement::write_quarantine(&wal_dir, &quarantined);
         // Open the "current" chunk — either the last existing
         // chunk file (so subsequent appends extend it until the
         // size threshold rotates) or a fresh first chunk.
@@ -2989,6 +2959,7 @@ impl Database {
         fsync_dir(&wal_dir);
         let wal_len = wal_file.metadata().map_err(io_err)?.len();
         let wal = Arc::new(WalGroup::new(wal_file, wal_len));
+        wal.enqueue(&replay_statement::version(initial_lsn));
         // v7.19 P3 — spawn retention sweep thread when the
         // operator opted in via SPG_PITR_RETENTION_HOURS > 0.
         // Otherwise stay on the v7.18 behaviour (chunks accumulate
@@ -4871,6 +4842,7 @@ pub fn revert_wal_to_seq(
         // Markers don't count toward the seq budget — they're metadata.
         if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
             || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
+            || r.type_byte == replay_statement::VERSION
         {
             continue;
         }

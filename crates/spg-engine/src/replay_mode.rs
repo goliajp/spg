@@ -12,6 +12,7 @@ mod imp {
 
     std::thread_local! {
         static REPLAYING: Cell<bool> = const { Cell::new(false) };
+        static OLDER: Cell<bool> = const { Cell::new(false) };
     }
 
     struct Restore(bool);
@@ -30,6 +31,14 @@ mod imp {
     pub(crate) fn active() -> bool {
         REPLAYING.with(Cell::get)
     }
+
+    pub(crate) fn set_older_release(on: bool) {
+        OLDER.with(|o| o.set(on));
+    }
+
+    pub(crate) fn older_release() -> bool {
+        OLDER.with(Cell::get)
+    }
 }
 
 #[cfg(not(feature = "std"))]
@@ -41,9 +50,18 @@ mod imp {
     pub(crate) const fn active() -> bool {
         false
     }
+
+    pub(crate) fn set_older_release(_on: bool) {}
+
+    pub(crate) const fn older_release() -> bool {
+        false
+    }
 }
 
 pub(crate) use imp::active;
 /// Run `run`, a statement the log replays, with the refusals a newer
 /// build added at analysis left out.
 pub use imp::replaying_committed;
+/// Whether the statement running on this thread is one a release before
+/// this one logged: a call resolves as that release resolved it.
+pub(crate) use imp::{older_release, set_older_release};

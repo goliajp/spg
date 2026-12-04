@@ -71,7 +71,9 @@ pub(crate) fn reach<'c>(
         return None;
     }
     let bare = spg_sql::namespace::bare_of(name);
-    if !(cat.path_has_function(bare) || spg_sql::namespace::is_qualified(name)) {
+    if !(cat.path_has_function(bare) || spg_sql::namespace::is_qualified(name))
+        || older_release_runs_builtin(name)
+    {
         return None;
     }
     let kinds = (args.iter())
@@ -80,6 +82,16 @@ pub(crate) fn reach<'c>(
     let gathered = matches!(args.last(), Some(Expr::Variadic(_)));
     let reached = reach_call(cat, name, &kinds, gathered)?;
     Some((kinds, reached))
+}
+
+/// A release before 9.2.0 ran the built-in for any unqualified call of a
+/// built-in's name, whatever user function shared it; a statement it logged
+/// replays to what it committed (`num_nulls(1, 'abc')` is 0 there, an error
+/// now).
+pub(crate) fn older_release_runs_builtin(name: &str) -> bool {
+    crate::replay_mode::older_release()
+        && !spg_sql::namespace::is_qualified(name)
+        && !users_only(name)
 }
 
 /// Whether a name no built-in has: only then is a call that reaches no

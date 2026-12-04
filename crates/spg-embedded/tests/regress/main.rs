@@ -42,6 +42,7 @@ mod pg_lsn_column_920;
 mod range_columns_920;
 mod redo_tombstone_recovery;
 mod redo_typed_values_920;
+mod replay_older_release_log_920;
 mod returning_durability_round180;
 mod routine_commit_crash_920;
 mod srf_nested_types_920;
