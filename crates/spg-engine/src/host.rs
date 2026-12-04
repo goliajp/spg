@@ -11,13 +11,14 @@
 
 use crate::sync::Lock;
 use crate::{
-    BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, PgConfigFn, ServerSettingFn,
-    TzAbbrevMeaningFn, TzZoneAbbrevsFn, WalLsnFn,
+    BackendPidFn, BackendRoleFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, PgConfigFn,
+    ServerSettingFn, TzAbbrevMeaningFn, TzZoneAbbrevsFn, WalLsnFn,
 };
 
 struct Hooks {
     backend_pid: Option<BackendPidFn>,
     backend_signal: Option<BackendSignalFn>,
+    backend_role: Option<BackendRoleFn>,
     wal_lsn: Option<WalLsnFn>,
     disk_bytes: Option<DiskBytesFn>,
     control: Option<ControlFn>,
@@ -32,6 +33,7 @@ struct Hooks {
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     backend_pid: None,
     backend_signal: None,
+    backend_role: None,
     wal_lsn: None,
     disk_bytes: None,
     control: None,
@@ -49,6 +51,17 @@ pub(crate) fn set_backend_pid(f: BackendPidFn) {
 
 pub(crate) fn set_backend_signal(f: BackendSignalFn) {
     HOOKS.lock().backend_signal = Some(f);
+}
+
+pub(crate) fn set_backend_role(f: BackendRoleFn) {
+    HOOKS.lock().backend_role = Some(f);
+}
+
+/// The role connection `pid` logged in as; `None` when no live connection
+/// carries that id, or with no host.
+pub(crate) fn backend_role(pid: u32) -> Option<alloc::string::String> {
+    let f = HOOKS.lock().backend_role;
+    f.and_then(|f| f(pid))
 }
 
 pub(crate) fn set_cancel_requested(f: fn() -> bool) {

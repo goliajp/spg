@@ -1059,9 +1059,9 @@ fn mysql_error_parts_inner(
         // PostgreSQL's with a MySQL errno stapled on.
         spg_engine::EngineError::Parse(p) => errno::of_parse_error(sql, p),
         spg_engine::EngineError::UnknownThreadId(_) => (1094, "HY000", e.to_string()),
+        spg_engine::EngineError::NotThreadOwner(_) => (1095, "HY000", e.to_string()),
         spg_engine::EngineError::ConnectionKilled => (1927, "70100", e.to_string()),
-        // Measured: a MariaDB statement stopped by `KILL QUERY` reports `ERROR 1317 (70100) Query
-        // execution was interrupted` — its own wording, not the engine's internal cancel text.
+        // a statement stopped by `KILL QUERY` is MySQL's 1317, in its own words
         spg_engine::EngineError::Cancelled => {
             (1317, "70100", "Query execution was interrupted".to_string())
         }

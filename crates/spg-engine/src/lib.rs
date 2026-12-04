@@ -331,6 +331,7 @@ mod session;
 mod session_auth;
 mod settings_update;
 mod show;
+mod signal_privilege;
 mod spg_admin;
 mod sqljson;
 pub mod sqlstate;
@@ -604,14 +605,13 @@ pub enum EngineError {
     /// A SELECT's materialised rows would pass `max_query_bytes` (the cap):
     /// bytes, since one row can be a multi-MB body.
     QueryBytesExceeded(usize),
-    /// The host set the cancel flag while a statement was scanning rows;
-    /// its partial work is discarded, and the client sees a timeout.
+    /// The host set the cancel flag mid-statement; its partial work is discarded.
     Cancelled,
-    /// v7.39 (round 318, V51) — MySQL `KILL <id>` naming an id no live
-    /// connection carries. MariaDB 11: `ERROR 1094 (HY000) Unknown thread id: N`.
+    /// MySQL `KILL <id>` naming an id no live connection carries (1094).
     UnknownThreadId(u32),
-    /// v7.39 (round 318, V51) — MySQL `KILL <own id>`. The connection really is killed; MariaDB
-    /// reports it to the victim as `ERROR 1927 (70100) Connection was killed` and closes.
+    /// MySQL `KILL <id>` of another account's thread, without the privilege (1095).
+    NotThreadOwner(u32),
+    /// MySQL `KILL <own id>`: the connection is killed and told so (1927, 70100).
     ConnectionKilled,
     /// A panic caught at the `execute_*` boundary: the transaction's
     /// shadow was discarded and the engine left consistent. Under a
@@ -711,6 +711,7 @@ impl fmt::Display for EngineError {
             }
             Self::Cancelled => f.write_str("query cancelled (timeout or client request)"),
             Self::UnknownThreadId(id) => write!(f, "Unknown thread id: {id}"),
+            Self::NotThreadOwner(id) => write!(f, "You are not owner of thread {id}"),
             Self::ConnectionKilled => f.write_str("Connection was killed"),
             Self::Internal(s) => write!(f, "internal error: {s}"),
             Self::NeedsWriteSection => {
@@ -799,12 +800,11 @@ pub type TzAbbrevMeaningFn = fn(&str, &str, i64, bool) -> Option<(i64, bool)>;
 /// The abbreviations a zone has used.
 pub type TzZoneAbbrevsFn = fn(&str) -> Vec<String>;
 
-/// v7.39 (round 318, V51) — host-provided connection control. `terminate` false = cancel the
-/// target's running statement (PG `pg_cancel_backend`, MySQL `KILL QUERY`); true = also close the
-/// connection (PG `pg_terminate_backend`, MySQL `KILL CONNECTION`). Returns whether a connection
-/// with that id exists — the engine has no registry of its own, so the answer has to come from the
-/// host that accepted the sockets. `None` (embedded, no connections) ⇒ nothing to signal.
+/// Host-provided connection control: cancel the target's statement, or with `terminate` also
+/// close it. Returns whether a connection with that id exists; only the host knows.
 pub type BackendSignalFn = fn(pid: u32, terminate: bool) -> bool;
+/// The role a live connection logged in as, for who may signal it.
+pub type BackendRoleFn = fn(pid: u32) -> Option<String>;
 
 pub use tempstore::{SpillStats, TempRun, TempRunFactory, TempStoreError};
 
@@ -2166,8 +2166,7 @@ impl Engine {
         crate::host::set_backend_pid(f);
     }
 
-    /// v7.39 (round 318, V51) — inject the host's connection-control hook, so `pg_cancel_backend` /
-    /// `pg_terminate_backend` / `KILL` act instead of answering a constant.
+    /// Inject the host's hook that `pg_cancel_backend` / `pg_terminate_backend` / `KILL` act through.
     pub fn set_backend_signal_fn(&mut self, f: BackendSignalFn) {
         crate::host::set_backend_signal(f);
     }

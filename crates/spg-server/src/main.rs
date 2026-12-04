@@ -2169,11 +2169,11 @@ fn run(
     {
         engine.set_parallel_runner(std::sync::Arc::new(ScopedThreadRunner));
     }
-    // v7.39 (pg_stat knife A) — pg_stat_database.numbackends reads the
-    // live connection count.
+    // pg_stat_database.numbackends reads the live connection count
     engine.set_backend_count_fn(live_backend_count);
     engine.set_backend_pid_fn(current_backend_pid);
     engine.set_backend_signal_fn(signal_backend);
+    engine.set_backend_role_fn(backend_role);
     engine.set_cancel_requested_fn(cancel_requested);
     // v7.39 (round 786, T35 Phase A) — spill storage. Sweep any runs a
     // previous process was killed before dropping, then hand the engine
@@ -3186,28 +3186,27 @@ fn install_shutdown_handlers() {
     }
 }
 
-/// RAII slot in the `active_connections` counter. `try_claim`
-/// returns `None` when the configured `max_connections` cap is
-/// already reached; otherwise it bumps the counter and the slot
-/// frees on drop.
-/// v7.39 (pg_stat knife A) — process-wide mirror of
-/// `ServerState.active_connections` for the engine's
-/// `BackendCountFn` slot (a plain fn pointer can't capture the Arc).
-/// Kept in lock-step by ConnectionGuard claim/drop.
+/// RAII slot in the `active_connections` counter: `try_claim` is `None` at the
+/// `max_connections` cap, else it bumps the counter until the slot drops.
+/// `ServerState.active_connections` mirrored for the engine's `BackendCountFn`
+/// (a fn pointer cannot capture the Arc); ConnectionGuard keeps it in step.
 static BACKEND_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn live_backend_count() -> u32 {
     BACKEND_COUNT.load(Ordering::Relaxed)
 }
 
-// v7.39 (read01 pgstatfuncs.c) — per-connection identity for
-// pg_backend_pid(). Each pgwire connection runs on its own thread and
-// stamps its ConnState.pid here at session start; the engine's
-// BackendPidFn slot reads it back during evaluation on that thread.
+/// The `BackendRoleFn`: the role live connection `pid` logged in as.
+fn backend_role(pid: u32) -> Option<String> {
+    let conns = ACTIVITY_STATE.get()?.connections.read().ok()?;
+    conns.iter().find(|c| c.pid == pid).map(|c| c.user.clone())
+}
+
+// pg_backend_pid(): each connection's thread stamps its pid here at session
+// start, and the engine's BackendPidFn reads it back on that thread.
 thread_local! {
     static CONN_PID: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
-    /// 9.2.0 — the connection this thread serves, so what it waits for can
-    /// be said where the wait happens.
+    /// The connection this thread serves, so a wait can be reported where it happens.
     static CONN_STATE: std::cell::RefCell<Option<Arc<ConnState>>> =
         const { std::cell::RefCell::new(None) };
 }

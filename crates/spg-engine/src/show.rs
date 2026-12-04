@@ -301,9 +301,8 @@ impl Engine {
         QueryResult::Rows { columns, rows }
     }
 
-    /// v7.39 (round 318, V51) — MySQL `KILL [CONNECTION | QUERY] <id>`. The statement did not exist
-    /// at all before this, so a MySQL client (or a DBA following MariaDB's own advice for dropping
-    /// a runaway connection) got a syntax error.
+    /// MySQL `KILL [CONNECTION | QUERY] <id>`, by the thread's owner or a role allowed to kill
+    /// another account's thread (`signal_privilege`).
     ///
     /// MariaDB 11 measured: an id no connection carries is `ERROR 1094 (HY000) Unknown thread id:
     /// N`; killing your own connection succeeds and then reports `ERROR 1927 (70100) Connection was
@@ -335,6 +334,7 @@ impl Engine {
         let Ok(target) = u32::try_from(target) else {
             return Err(crate::EngineError::UnknownThreadId(u32::MAX));
         };
+        self.require_may_kill(target)?;
         let signalled = crate::host::signal_backend(target, !query_only);
         if !signalled {
             return Err(crate::EngineError::UnknownThreadId(target));

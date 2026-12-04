@@ -15134,17 +15134,8 @@ fn apply_builtin_arms(
         | ids::pg_event_trigger_table_rewrite_reason => {
             crate::event_triggers::value(ctx, name)
         }
-        // v7.39 (round 318, V51) — pg_cancel_backend / pg_terminate_backend
-        // really signal the named connection through the host's registry.
-        // They used to return `true` unconditionally WITHOUT doing anything,
-        // so an operator (or a supervisor script) was told a runaway
-        // connection had been cancelled while it kept running.
-        //
-        // PG 18.4 measured: an id that is not a live backend answers `f`
-        // with `WARNING: PID N is not a PostgreSQL backend process`; the
-        // host raises that warning, since it is the side that knows.
-        // Cancel stops the target's current statement; terminate also
-        // closes it. Signalling yourself is legal and hits you.
+        // signal the named connection through the host, once the caller may;
+        // an id that is no live backend is `f` with the host's WARNING (PG 18.6)
         ids::pg_cancel_backend | ids::pg_terminate_backend => {
             let pid = match args.first() {
                 Some(Value::Int(n)) => i64::from(*n),
@@ -15156,6 +15147,13 @@ fn apply_builtin_arms(
                 return Ok(Value::Bool(false));
             };
             let terminate = name == "pg_terminate_backend";
+            if let Some(Err(crate::EngineError::Raised { sqlstate, message })) = ctx
+                .engine
+                .filter(|_| !ctx.typing_only)
+                .map(|e| e.require_may_signal(pid, terminate))
+            {
+                return Err(EvalError::Raised { sqlstate, message });
+            }
             Ok(Value::Bool(
                 !ctx.typing_only && crate::host::signal_backend(pid, terminate),
             ))

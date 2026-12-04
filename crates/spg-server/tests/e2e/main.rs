@@ -989,6 +989,7 @@ mod e2e_shared_comments_920;
 mod e2e_show_isolation_round118;
 mod e2e_shutdown_tells_904;
 mod e2e_sibling_typmods_920;
+mod e2e_signal_backend_privileges_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
