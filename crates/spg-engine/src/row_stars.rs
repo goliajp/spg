@@ -107,8 +107,59 @@ fn select(cat: &Catalog, s: &mut SelectStatement, outer: &[(String, Vec<String>)
     }
     // a name the statement's own FROM gives hides an outer one
     scope.extend(outer.iter().cloned());
-    let _ = crate::substitute::walk_select_exprs_mut(s, &mut |e| {
+    // a WITH query, a FROM subquery and a set operation's other arm each
+    // name their own `t`: expanded against their own FROM, not this one
+    for cte in &mut s.ctes {
+        let mut f = |e: &mut Expr| {
+            expr(cat, e, outer);
+            Ok(())
+        };
+        let _ = match &mut cte.body {
+            spg_sql::ast::CteBody::Select(q) => {
+                select(cat, q, outer);
+                Ok(())
+            }
+            spg_sql::ast::CteBody::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, &mut f),
+            spg_sql::ast::CteBody::Update(u) => crate::substitute::walk_update_exprs_mut(u, &mut f),
+            spg_sql::ast::CteBody::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, &mut f),
+            spg_sql::ast::CteBody::Merge(m) => crate::substitute::walk_merge_exprs_mut(m, &mut f),
+        };
+    }
+    for item in &mut s.items {
+        if let spg_sql::ast::SelectItem::Expr { expr: e, .. } = item {
+            expr(cat, e, &scope);
+        }
+    }
+    if let Some(from) = &mut s.from {
+        from_item(cat, &mut from.primary, &scope);
+        for j in &mut from.joins {
+            from_item(cat, &mut j.table, &scope);
+            if let Some(on) = &mut j.on {
+                expr(cat, on, &scope);
+            }
+        }
+    }
+    let clauses = (s.where_.iter_mut())
+        .chain(s.group_by.iter_mut().flatten())
+        .chain(s.having.iter_mut())
+        .chain(s.order_by.iter_mut().map(|o| &mut o.expr));
+    for e in clauses {
         expr(cat, e, &scope);
+    }
+    for n in crate::limit_expr::open_counts_mut(s) {
+        expr(cat, n, &scope);
+    }
+    for (_, peer) in &mut s.unions {
+        select(cat, peer, outer);
+    }
+}
+
+fn from_item(cat: &Catalog, t: &mut TableRef, scope: &[(String, Vec<String>)]) {
+    let Ok(()) = t.try_for_each_slot_mut::<core::convert::Infallible>(&mut |slot| {
+        match slot {
+            spg_sql::ast::FromSlot::Expr(e) => expr(cat, e, scope),
+            spg_sql::ast::FromSlot::Select(sub) => select(cat, sub, scope),
+        }
         Ok(())
     });
 }
