@@ -1559,6 +1559,7 @@ mod e2e_mysql_inline_enum;
 mod e2e_mysql_inline_set;
 mod e2e_mysql_integer_arithmetic_920;
 mod e2e_mysql_procedure;
+mod e2e_mysql_regexp_compiled_920;
 mod e2e_mysql_regexp_operand_920;
 mod e2e_mysql_rename_auto_increment_920;
 mod e2e_mysql_time_alias;

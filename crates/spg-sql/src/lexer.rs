@@ -463,14 +463,13 @@ pub struct Dialect {
     /// PostgreSQL, always. MySQL only when `ANSI_QUOTES` is in
     /// `sql_mode`, which its default list does not carry.
     pub double_quoted_identifiers: bool,
-    /// v7.39.2 — does the session speak MySQL at all?
-    ///
-    /// The parser asked `backslash_escapes` this, which is a different
-    /// question: `SET sql_mode='NO_BACKSLASH_ESCAPES'` turned the
-    /// escapes off and took the whole grammar with it, so `7 DIV 2`
-    /// stopped parsing and `'a' || 'b'` went back to concatenating
-    /// where MySQL 9.7.2 answers 0.
+    /// Does the session speak MySQL at all? Not `backslash_escapes`:
+    /// `NO_BACKSLASH_ESCAPES` turns those off and leaves the grammar MySQL's.
     pub speaks_mysql: bool,
+    /// The statement is one a release before 9.2.0 logged, which recovery
+    /// reads as that release did: MySQL's `REGEXP` ignoring case whatever
+    /// the operands' collation.
+    pub older_release: bool,
 }
 
 impl Dialect {
@@ -479,6 +478,7 @@ impl Dialect {
         backslash_escapes: false,
         double_quoted_identifiers: true,
         speaks_mysql: false,
+        older_release: false,
     };
 }
 

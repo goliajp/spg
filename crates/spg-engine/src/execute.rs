@@ -516,10 +516,10 @@ impl Engine {
     /// v6.3.0 — `prepare`, through the plan cache: a hit skips the parse and the join
     /// reordering. The statement is a clone, each session owning its prepared statements.
     pub fn prepare_cached(&mut self, sql: &str) -> Result<Statement, ParseError> {
-        // a large statement is not cached: the clone into the cache costs
-        // more than the re-parse a hit would save (24 KB: 640 µs vs 190 µs)
+        // a large statement is not cached (cloning 24 KB costs 640 µs, parsing
+        // 190), nor one recovery reads as an older release, which parses apart
         const PLAN_CACHE_MAX_SQL_BYTES: usize = 4096;
-        if sql.len() > PLAN_CACHE_MAX_SQL_BYTES {
+        if sql.len() > PLAN_CACHE_MAX_SQL_BYTES || self.sess().older_release_statement {
             let (stmt, notices) = self.prepare_noting(sql)?;
             self.queue_parse_notices(notices);
             return Ok(stmt);

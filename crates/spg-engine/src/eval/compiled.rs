@@ -125,8 +125,9 @@ pub(crate) enum Step {
         /// owns whatever coercion or error that is, and this step must not
         /// invent one. Same escape `Step::InSet` takes, evaluated cold.
         fallback: Expr,
-        /// a char(n) operand is matched padded (the operators), else stripped
-        padded: bool,
+        /// a char(n) operand is matched padded (the operators), else stripped;
+        /// `None` (MySQL) matches only text here
+        padded: Option<bool>,
     },
     LikeSubstring {
         needle: alloc::string::String,
@@ -891,7 +892,22 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             if crate::catalog_named::interpreted(name, *syntax, args, ctx)
                 || super::mysql_collated::is_one(name, ctx) =>
         {
-            steps.push(Step::Subtree(e.clone()));
+            // MySQL's regexp_like over a literal pattern compiles here too
+            let re = (!crate::catalog_named::interpreted(name, *syntax, args, ctx)
+                && args.first().is_some_and(fully_compilable))
+            .then(|| super::regexp::mysql::literal_like(name, args, ctx))
+            .flatten();
+            if let Some(re) = re {
+                compile_into(&args[0], ctx, steps);
+                let fallback = e.clone();
+                steps.push(Step::Regex {
+                    re,
+                    fallback,
+                    padded: None,
+                });
+            } else {
+                steps.push(Step::Subtree(e.clone()));
+            }
         }
         // a literal-pattern regex compiles here instead of once per row, for
         // `regexp_like` and the `~` / `~*` operators that lower onto it; any
@@ -909,7 +925,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                     steps.push(Step::Regex {
                         re,
                         fallback: e.clone(),
-                        padded: super::regex_operator::keeps_padding(name, *syntax, ctx),
+                        padded: Some(super::regex_operator::keeps_padding(name, *syntax, ctx)),
                     });
                 }
                 // An invalid pattern is an error the interpreter words; let
@@ -1383,23 +1399,9 @@ fn cast_is_identity_for(v: &Value<'_>, target: &spg_sql::ast::CastTarget) -> boo
 pub(crate) fn fully_compilable(e: &Expr) -> bool {
     match e {
         Expr::Literal(_) | Expr::Column(_) => true,
-        // v7.38.19 — an all-literal array folds to one `Step::Lit` at
-        // compile time (the constant arm in `compile_expr`), so it costs
-        // nothing per row. Leaving it off this list kept the WHOLE
-        // predicate containing it off the compiled path, and the
-        // interpreter rebuilt the array -- a `Vec` and a `String` per
-        // element -- for every row.
-        //
-        // Measured on 200,000 rows of sentori's `events`:
-        //
-        //     traits ?  'plan'                 10.103 ms
-        //     traits ?| 'plan'                 10.388     (bare TEXT, same)
-        //     traits ?| ARRAY['plan']          26.227     (one element)
-        //     traits ?| ARRAY['x','plan']      39.626
-        //     traits ?| ARRAY['x','y','plan']  45.403
-        //
-        // 35-65 ns per ELEMENT per row, and the second line is what says
-        // the operator was never the cost.
+        // an all-literal array folds to one `Step::Lit` at compile time (the
+        // constant arm in `compile_expr`); off this list, the whole predicate
+        // left the compiled path and the interpreter rebuilt the array per row
         Expr::Array(items) if items.iter().all(constant_expr) => true,
         Expr::Binary { lhs, rhs, .. } => fully_compilable(lhs) && fully_compilable(rhs),
         Expr::Unary { expr, .. } | Expr::IsNull { expr, .. } => fully_compilable(expr),
@@ -1919,12 +1921,12 @@ fn regex_literal_parts(args: &[Expr]) -> Option<(&str, bool)> {
 fn regex_verdict(
     cell: &Value<'_>,
     re: &crate::eval::CompiledRe,
-    padded: bool,
+    padded: Option<bool>,
 ) -> Option<Result<Value<'static>, EvalError>> {
-    let text = match cell {
-        Value::Null => return Some(Ok(Value::Null)),
-        Value::BpChar(t) if !padded => t.trim_end_matches(' '),
-        Value::Text(t) | Value::BpChar(t) => t.as_ref(),
+    let text = match (cell, padded) {
+        (Value::Null, _) => return Some(Ok(Value::Null)),
+        (Value::BpChar(t), Some(false)) => t.trim_end_matches(' '),
+        (Value::Text(t), _) | (Value::BpChar(t), Some(true)) => t.as_ref(),
         _ => return None,
     };
     Some(crate::eval::compiled_is_match(re, text).map(Value::Bool))
@@ -2351,17 +2353,8 @@ where
                 }
             }
             step @ (Step::Like { .. } | Step::LikeSubstring { .. }) => {
-                // v7.39 (round 489) — one arm for both pattern steps,
-                // sharing `like_verdict` with the fast predicate.
-                //
-                // The matching itself was already out of line: v7.37.16
-                // borrowed the operand instead of paying `.into_owned()`
-                // plus a per-row `Vec<char>` collect (~90 ns/row of
-                // allocator traffic on a LIKE table scan), and round 484
-                // replaced `str::find`'s two-way searcher — whose SETUP
-                // was 14.6 % of self time, rebuilt every row for a
-                // two-byte constant needle — with an ASCII byte scan.
-                // ILIKE still lowercases; plain LIKE allocates nothing.
+                // one arm for both pattern steps, sharing `like_verdict` with
+                // the fast predicate; the operand is borrowed, not owned
                 let v = stack.pop().unwrap_or(Value::Null);
                 match like_verdict(&v, step) {
                     Some(r) => stack.push(r?),

@@ -14,7 +14,11 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
-use super::{Caps, ClassMember, ReNode, fold_case, max_group, re_compile, re_find, re_find_caps};
+use spg_sql::ast::{Expr, Literal};
+
+use super::{
+    Caps, ClassMember, CompiledRe, ReNode, fold_case, max_group, re_compile, re_find, re_find_caps,
+};
 use crate::eval::{EvalContext, EvalError, mysql_number_of, text_arg, value_to_f64};
 
 /// [`call`] where only the values are known: the session's collation
@@ -85,40 +89,12 @@ impl<'a> Call<'a> {
             "regexp_instr" => (2, 5),
             _ => (3, 5),
         };
-        let (mut ci, mut lines, mut dot_all) = (fold, false, false);
-        if let Some(flags) = args.get(flags_at) {
-            for c in text(flags)?.chars() {
-                match c {
-                    'c' => ci = false,
-                    'i' => ci = true,
-                    'm' => lines = true,
-                    'n' => dot_all = true,
-                    'u' => {}
-                    _ => {
-                        return Err(raised(
-                            "HY000",
-                            alloc::format!("Incorrect arguments to {name}"),
-                        ));
-                    }
-                }
-            }
-        }
-        let pattern = text(&args[1])?;
-        if pattern.is_empty() {
-            return Err(raised(
-                "HY000",
-                "Illegal argument to a regular expression.".into(),
-            ));
-        }
-        let mut node = re_compile(&pattern)?;
-        if ci {
-            fold_case(&mut node);
-        }
-        icu_lines(&mut node, !dot_all, lines);
+        let flags = args.get(flags_at).map(text).transpose()?;
+        let mode = match_type(name, flags.as_deref(), fold)?;
         Ok(Self {
             name,
+            node: build(&text(&args[1])?, mode)?,
             subject: text(&args[0])?.chars().collect(),
-            node,
             pos: args.get(first).map_or(1, int),
             occurrence: args.get(first + 1).map_or(0, int),
         })
@@ -157,6 +133,71 @@ impl<'a> Call<'a> {
         }
         Ok(None)
     }
+}
+
+/// What a match type asks for: ignore case, `^` and `$` at lines, `.`
+/// matching a newline.
+fn match_type(
+    name: &str,
+    flags: Option<&str>,
+    fold: bool,
+) -> Result<(bool, bool, bool), EvalError> {
+    let (mut ci, mut lines, mut dot_all) = (fold, false, false);
+    for c in flags.unwrap_or_default().chars() {
+        match c {
+            'c' => ci = false,
+            'i' => ci = true,
+            'm' => lines = true,
+            'n' => dot_all = true,
+            'u' => {}
+            _ => {
+                return Err(raised(
+                    "HY000",
+                    alloc::format!("Incorrect arguments to {name}"),
+                ));
+            }
+        }
+    }
+    Ok((ci, lines, dot_all))
+}
+
+fn build(pattern: &str, (ci, lines, dot_all): (bool, bool, bool)) -> Result<ReNode, EvalError> {
+    crate::bump_counter!(crate::cost_counters::MYSQL_REGEX_COMPILES);
+    if pattern.is_empty() {
+        return Err(raised(
+            "HY000",
+            "Illegal argument to a regular expression.".into(),
+        ));
+    }
+    let mut node = re_compile(pattern)?;
+    if ci {
+        fold_case(&mut node);
+    }
+    icu_lines(&mut node, !dot_all, lines);
+    Ok(node)
+}
+
+/// `regexp_like(subject, pattern[, match type])` in a MySQL session with a
+/// literal pattern and match type, compiled once for the statement: the
+/// collation that decides the case is the expressions', known before any
+/// row. `None` for any other call, and for one whose compile fails, which
+/// the call per row raises in its own words.
+pub(crate) fn literal_like(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Option<CompiledRe> {
+    if !ctx.mysql_dialect || !name.eq_ignore_ascii_case("regexp_like") {
+        return None;
+    }
+    let flags = match args {
+        [_, _] => None,
+        [_, _, Expr::Literal(Literal::String(f))] => Some(f.as_str()),
+        _ => return None,
+    };
+    let Expr::Literal(Literal::String(pattern)) = &args[1] else {
+        return None;
+    };
+    let fold = crate::eval::resolve::text_compare_of(&args[0], &args[1], ctx).fold_case;
+    let node = build(pattern, match_type(name, flags, fold).ok()?).ok()?;
+    let matchall = super::matchall_length_bounds(&node);
+    Some(CompiledRe { node, matchall })
 }
 
 fn like(c: &Call<'_>) -> Result<Value<'static>, EvalError> {

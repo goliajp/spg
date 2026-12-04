@@ -10,6 +10,7 @@ const MYSQL: Dialect = Dialect {
     backslash_escapes: true,
     double_quoted_identifiers: false,
     speaks_mysql: true,
+    older_release: false,
 };
 
 /// The one projected expression of `SELECT <expr> FROM t`.

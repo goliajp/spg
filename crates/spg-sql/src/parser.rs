@@ -503,6 +503,7 @@ pub fn parse_statement_noting(
     let mut p = Parser::new_with_dialect(tokens, dialect.speaks_mysql)
         .with_source(input, &offsets)
         .with_merges(merges);
+    p.older_release = dialect.older_release;
     let stmt = (|| {
         let stmt = p.parse_one_statement()?;
         if matches!(p.peek(), Token::Semicolon) {
@@ -861,11 +862,10 @@ struct Parser {
     body_src: Option<(String, Vec<usize>)>,
     /// the PL/pgSQL variables in scope, as a cursor statement sees them
     plpgsql_vars: Vec<(String, plpgsql_cursor::CursorVar)>,
-    /// v7.39 (round 274) — the session's dialect, carried by the same signal that drives
-    /// string-literal escaping: `SET sql_mode` (only MySQL clients and mysqldump preambles emit it)
-    /// turns it on, `SET standard_conforming_strings` (every pg_dump preamble) turns it off. Needed
-    /// here because the two dialects disagree about what `REAL` means — see the type mapping below.
+    /// the session speaks MySQL; the two dialects disagree about, e.g., what `REAL` means
     mysql_dialect: bool,
+    /// [`lexer::Dialect::older_release`]
+    older_release: bool,
     /// Reading back a stored expression's text, which writes MySQL's integer
     /// division and exclusive-or as `DIV` and `xor` whatever the dialect.
     stored_text: bool,
@@ -996,6 +996,7 @@ impl Parser {
         Self {
             tokens,
             mysql_dialect,
+            older_release: false,
             stored_text: false,
             in_order_by_key: false,
             order_key_collation: None,
@@ -18501,24 +18502,23 @@ impl Parser {
                     negated,
                     case_insensitive: true,
                 };
-                {
-                    return Ok(Some(expr));
-                }
+                return Ok(Some(expr));
             }
-            // v7.39 (round 380) — MySQL's REGEXP / RLIKE regex-match
-            // operator (RLIKE is the alias). It is a keyword, not `~`, and
-            // lowers onto `regexp_like(expr, pattern)`, whose case follows
-            // the operands' collation, wrapped in NOT when negated.
+            // MySQL's REGEXP / RLIKE lowers onto `regexp_like(expr, pattern)`,
+            // whose case follows the operands' collation, wrapped in NOT when
+            // negated; a release before 9.2.0 passed 'i', ignoring case always
             if self.mysql_dialect
                 && matches!(self.peek(), Token::Ident(s)
                     if s.eq_ignore_ascii_case("regexp") || s.eq_ignore_ascii_case("rlike"))
             {
                 self.advance();
-                let pattern = self.parse_expr(6)?;
+                let mut args = alloc::vec![expr, self.parse_expr(6)?];
+                let i = Expr::Literal(Literal::String(String::from("i")));
+                args.extend(self.older_release.then_some(i));
                 let call = Expr::FunctionCall {
                     syntax: CallSyntax::Operator,
                     name: String::from("regexp_like"),
-                    args: alloc::vec![expr, pattern],
+                    args,
                 };
                 return Ok(Some(maybe_not(call, negated)));
             }

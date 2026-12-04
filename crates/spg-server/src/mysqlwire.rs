@@ -969,12 +969,12 @@ fn now_micros() -> i64 {
 /// errno on it: a client or a test matching what MySQL says found nothing, and every MySQL syntax
 /// error looked like a different product's.
 fn mysql_syntax_error_text(sql: &str, token_pos: usize) -> String {
-    // The lexer has to be asked in the dialect the statement was parsed
-    // in, or the token index maps to the wrong byte.
+    // lexed in the dialect it was parsed in, or the token index maps elsewhere
     let dialect = spg_sql::lexer::Dialect {
         backslash_escapes: true,
         double_quoted_identifiers: false,
         speaks_mysql: true,
+        older_release: false,
     };
     let skip = spg_sql::parser::syntax_error_position(sql, dialect, token_pos)
         .unwrap_or(1)

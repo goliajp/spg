@@ -2928,11 +2928,11 @@ impl Engine {
     pub fn sql_dialect(&self) -> spg_sql::lexer::Dialect {
         spg_sql::lexer::Dialect {
             backslash_escapes: self.sess().backslash_escapes,
-            // A PG session is never in ANSI_QUOTES' scope: `"…"` is an identifier there. Keyed on
-            // `speaks_mysql`, not on the escapes flag — `NO_BACKSLASH_ESCAPES` turns the latter off
-            // without making the session any less MySQL.
+            // `"…"` is an identifier in PG; keyed on `speaks_mysql`, which
+            // `NO_BACKSLASH_ESCAPES` leaves on, not on the escapes flag
             double_quoted_identifiers: !self.sess().speaks_mysql || self.sess().mysql_ansi_quotes,
             speaks_mysql: self.sess().speaks_mysql,
+            older_release: self.sess().older_release_statement,
         }
     }
 
