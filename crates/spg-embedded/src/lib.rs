@@ -139,7 +139,7 @@ mod crash;
 mod kept_commits;
 mod replay;
 mod replay_statement;
-pub use replay::WalReplay;
+pub use replay::{WalReplay, sorted_wal_chunks};
 mod tx_log;
 use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1180,10 +1180,6 @@ fn pitr_archive_cmd() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// v7.19 — WAL chunk filename format. Zero-padded 16-digit
-/// hex on both parts so default lexicographic sort matches
-/// numeric order, with the unix_us prefix coming first so
-/// the on-disk listing is chronological too.
 /// v7.34 (crash-recovery P0 #2) — fsync a directory so a newly created
 /// file's entry is durable. `sync_data` on a chunk file persists its
 /// bytes but NOT the parent directory entry that names it; a power loss
@@ -1396,10 +1392,9 @@ fn wal_sync_data(f: &mut File) -> std::io::Result<()> {
 /// spg-engine, and the chokepoint above was kept for exactly this.
 pub static WAL_FSYNC_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// `<unix_us>_<leading_lsn>.wal`, zero-padded hex; replay orders
+/// chunks by the LSN part (see `sorted_wal_chunks`), never the clock.
 fn chunk_filename(unix_us: i64, leading_lsn: u64) -> String {
-    // Negative timestamps shouldn't happen in practice (we sit
-    // post-1970), but clamp to 0 so the zero-padded
-    // representation stays sortable.
     let us = unix_us.max(0) as u64;
     format!("{us:016x}_{leading_lsn:016x}.wal")
 }
@@ -1505,27 +1500,6 @@ fn scan_cold_segments_dir(
             cold_segment_paths.insert(segment_id, path);
         }
     }
-}
-
-/// v7.19 — list every `.wal` file in `wal_dir` in
-/// lexicographic order (which doubles as chunk-creation
-/// order thanks to the zero-padded filename format).
-fn sorted_wal_chunks(wal_dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
-    let read_dir = match std::fs::read_dir(wal_dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
-        Err(e) => return Err(e),
-    };
-    for entry in read_dir {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) == Some("wal") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    Ok(paths)
 }
 
 /// v7.18 PITR — encode one v4 `checkpoint_marker` record. Layout:

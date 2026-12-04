@@ -745,7 +745,7 @@ impl VerifyReport {
 }
 
 fn verify_pitr(dir: &str, write_missing_checksums: bool) -> Result<VerifyReport, String> {
-    use spg_embedded::{Database, parse_wal_records};
+    use spg_embedded::{Database, parse_wal_records, sorted_wal_chunks};
 
     let dir_path = std::path::PathBuf::from(dir);
     let snap_path = dir_path.join("snapshot.spg");
@@ -765,17 +765,8 @@ fn verify_pitr(dir: &str, write_missing_checksums: bool) -> Result<VerifyReport,
     };
 
     // ---- chunks ----
-    let mut chunks_meta: Vec<std::path::PathBuf> = Vec::new();
-    if wal_dir.exists() {
-        for entry in fs::read_dir(&wal_dir).map_err(|e| format!("read wal dir: {e}"))? {
-            let entry = entry.map_err(|e| format!("read dir entry: {e}"))?;
-            let p = entry.path();
-            if p.extension().and_then(|s| s.to_str()) == Some("wal") {
-                chunks_meta.push(p);
-            }
-        }
-    }
-    chunks_meta.sort();
+    // the order recovery and pitr-restore replay them in
+    let chunks_meta = sorted_wal_chunks(&wal_dir).map_err(|e| format!("read wal dir: {e}"))?;
 
     let mut chunks: Vec<ChunkReport> = Vec::new();
     let mut replay_chunks: Vec<Vec<u8>> = Vec::new();

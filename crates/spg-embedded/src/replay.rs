@@ -10,7 +10,7 @@ use crate::replay_statement::{self, QuarantinedStmt};
 use crate::{
     Database, WAL_V3_TYPE_DURABILITY_CHECKPOINT, WAL_V4_TYPE_AUTO_COMMIT_SQL,
     WAL_V4_TYPE_CHECKPOINT_MARKER, WAL_V4_TYPE_TX_COMMIT_SQL, WAL_V5_TYPE_ROW_REDO, io_err,
-    kept_commits, parse_wal_records, sorted_wal_chunks, split_statements,
+    kept_commits, parse_wal_records, split_statements,
 };
 
 /// What replaying a log did.
@@ -280,4 +280,35 @@ fn replay_wal_filtered(
         );
     }
     Ok(applied)
+}
+
+/// Every `.wal` chunk in `wal_dir`, in the order recovery replays
+/// them: by the leading LSN in the `<unix_us>_<leading_lsn>.wal` name.
+/// The LSN only grows, while the wall clock can step back between two
+/// rotations. A name without a readable LSN sorts first; equal LSNs
+/// fall back to the whole name.
+pub fn sorted_wal_chunks(wal_dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    let read_dir = match std::fs::read_dir(wal_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        Err(e) => return Err(e),
+    };
+    for entry in read_dir {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("wal") {
+            paths.push(path);
+        }
+    }
+    paths.sort_by_cached_key(|p| (leading_lsn(p), p.file_name().map(|n| n.to_os_string())));
+    Ok(paths)
+}
+
+fn leading_lsn(chunk: &Path) -> u64 {
+    chunk
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.split_once('_'))
+        .and_then(|(_, lsn)| u64::from_str_radix(lsn, 16).ok())
+        .unwrap_or(0)
 }
