@@ -64,7 +64,7 @@ pub(crate) fn replay_chunks(
     Ok(out)
 }
 
-/// What [`Database::replay_wal`] did.
+/// What [`Database::restore_from_wal`] replayed.
 #[derive(Debug)]
 pub struct WalReplay {
     /// The records it applied.
@@ -75,31 +75,35 @@ pub struct WalReplay {
 }
 
 impl Database {
-    /// Replay the WAL at `wal` (a chunk directory, or one chunk file)
-    /// onto this database as recovery replays it, taking only the
-    /// records `include(commit_lsn, commit_unix_us)` accepts. A
-    /// statement a release before 9.2.0 logged runs as it ran there and
-    /// stops the replay if it fails; one this release logged that fails
-    /// is skipped and reported.
-    pub fn replay_wal(
-        &mut self,
+    /// Restore `snapshot` (as [`Database::restore`] does) and replay
+    /// the WAL at `wal` (a chunk directory, or one chunk file) onto it
+    /// as recovery replays it, taking only the records
+    /// `include(commit_lsn, commit_unix_us)` accepts. A statement a
+    /// release before 9.2.0 logged runs as it ran there and stops the
+    /// replay if it fails; one this release logged that fails is
+    /// skipped and reported. The database returned has no persistence:
+    /// replayed rows never bypass a durable database's own WAL.
+    pub fn restore_from_wal(
+        snapshot: &[u8],
         wal: &Path,
         include: &dyn Fn(u64, Option<i64>) -> bool,
-    ) -> Result<WalReplay, EngineError> {
+    ) -> Result<(Database, WalReplay), EngineError> {
+        let mut db = Database::restore(snapshot)?;
         let chunks = if wal.is_dir() {
             sorted_wal_chunks(wal).map_err(io_err)?
         } else {
             vec![wal.to_path_buf()]
         };
-        let replayed = replay_chunks(&chunks, &mut self.engine, include)?;
-        Ok(WalReplay {
+        let replayed = replay_chunks(&chunks, &mut db.engine, include)?;
+        let report = WalReplay {
             applied: replayed.applied,
             quarantined: replayed
                 .quarantined
                 .iter()
                 .map(QuarantinedStmt::line)
                 .collect(),
-        })
+        };
+        Ok((db, report))
     }
 }
 

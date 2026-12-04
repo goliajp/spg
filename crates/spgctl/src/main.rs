@@ -1313,18 +1313,23 @@ fn pitr_restore(
     let target = parse_restore_target(to_arg)?;
     let snapshot_bytes =
         fs::read(snapshot_path).map_err(|e| format!("read snapshot {snapshot_path}: {e}"))?;
-    let mut db =
-        Database::restore(&snapshot_bytes).map_err(|e| format!("restore snapshot: {e:?}"))?;
     // `--wal` is a chunk directory (the backup-pitr `wal/` subdir or a
     // live `<db>.wal/`) or one chunk file; it replays as recovery would
     // replay it, up to the target
-    let replay = db
-        .replay_wal(std::path::Path::new(wal_path), &|lsn, ts| {
-            target.includes(Some(lsn), ts)
-        })
-        .map_err(|e| format!("replay {wal_path}: {e}"))?;
+    let (db, replay) = Database::restore_from_wal(
+        &snapshot_bytes,
+        std::path::Path::new(wal_path),
+        &|lsn, ts| target.includes(Some(lsn), ts),
+    )
+    .map_err(|e| format!("restore {snapshot_path} + replay {wal_path}: {e}"))?;
     for q in &replay.quarantined {
         eprint!("pitr-restore: skipped a statement that failed to replay: {q}");
+    }
+    if !replay.quarantined.is_empty() {
+        eprintln!(
+            "pitr-restore: skipped {} statement(s) that failed to replay",
+            replay.quarantined.len()
+        );
     }
     let applied = replay.applied as u64;
 

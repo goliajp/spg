@@ -2869,9 +2869,10 @@ impl Database {
         // v7.37.8 + v7.38 followup (mailrs lock-hang 4th-recurrence
         // root-cause closure §"Open asks", ack §1) — if this boot
         // actually replayed any records, force a checkpoint right
-        // here so the floor advances past them. Next restart skips
-        // them entirely via the marker floor `replay_chunks` takes + the marker the
-        // checkpoint emits. This is the in-place equivalent of an
+        // here so the floor advances past them: the checkpoint
+        // writes a marker, and on the next restart `replay_chunks`
+        // takes that marker as its floor and skips every record at
+        // or below it. This is the in-place equivalent of an
         // explicit V4 → V5 migration without rewriting WAL records:
         // the post-replay catalog is snapshotted as the new
         // authoritative image, and stale V4 records become
