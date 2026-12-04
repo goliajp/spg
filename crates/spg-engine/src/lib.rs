@@ -139,6 +139,7 @@ mod info_schema_calls;
 mod info_schema_columns;
 mod info_schema_domains;
 mod insert_fields;
+mod insert_source_defaults;
 mod insert_subqueries;
 mod int_input;
 mod lock_context;

@@ -3503,10 +3503,10 @@ impl Engine {
         {
             return self.exec_insert_route_partition_parent(stmt, parent);
         }
-        // v7.13.0 — `INSERT INTO t [(cols)] SELECT …` (mailrs
-        // round-5 G4). Execute the inner SELECT first, then route
-        // back through the regular VALUES code path with the materialised rows.
+        // `INSERT … SELECT`: run the SELECT, then insert its rows as VALUES
+        // rows. Volatile defaults travel in the select list, row by row.
         self.values_of_sets(&mut stmt);
+        self.draw_defaults_with_source(&mut stmt)?;
         if let Some(select) = stmt.select_source.clone() {
             let select_result = self.exec_select_cancel(&select, CancelToken::none())?;
             let (rows, src_cols) = match select_result {
