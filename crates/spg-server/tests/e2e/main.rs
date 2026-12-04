@@ -671,6 +671,7 @@ mod e2e_null_array_concat_920;
 mod e2e_numeric_array_casts_920;
 mod e2e_numeric_arrays_920;
 mod e2e_numeric_column_big_920;
+mod e2e_numeric_equal_group_keys_920;
 mod e2e_numeric_promotion_deparse_920;
 mod e2e_numeric_specials_920;
 mod e2e_object_address_920;

@@ -39,6 +39,7 @@ mod float_accum;
 mod group_srfs;
 mod int_key;
 mod json_oid;
+mod nested_key;
 pub(crate) mod outer_aggregates;
 pub(crate) mod result_type;
 mod ungrouped;
@@ -7448,6 +7449,7 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             let _ = write!(out, "M{m}|");
         }
         v if crate::eval::reg_arrays::group_key(v, out) => {}
+        v if nested_key::push(v, out) => {}
         Value::TsQuery(q) => crate::fts::tsquery_order::group_key(q, out),
         // a variant without an arm keys by its debug form, observably wrong
         _ => {
@@ -7480,11 +7482,9 @@ pub(crate) fn encode_key_refs(vals: &[&Value]) -> String {
 
 /// v7.31 (perf 3e) — encode into a caller-owned scratch buffer.
 /// The per-row key paths (group hash, DISTINCT set, join build/
-/// probe) ran 24k+ String allocations per query through the
-/// allocator just to LOOK UP a map; the scratch form allocates
+/// probe) ran 24k+ String allocations per query through the allocator just to LOOK UP a map; the scratch form allocates
 /// only when a map actually has to take ownership (vacant insert).
-/// v7.39 (round 590) — append ONE value's encoding, for the join key that
-/// mixes stored cells with computed ones and so cannot clear as it goes.
+/// v7.39 (round 590) — append ONE value's encoding, for the join key that mixes stored cells with computed ones and so cannot clear as it goes.
 /// v7.39 (round 590, moved here round 593+) — one component of a key with a COMPUTED side.
 ///
 /// The whole requirement is that two values SQL calls equal encode the same,
