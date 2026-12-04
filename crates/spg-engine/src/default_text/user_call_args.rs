@@ -26,18 +26,23 @@ fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<Arg> {
         Expr::Literal(Literal::String(_) | Literal::Null) => Some(Arg::Unknown),
         Expr::Variadic(inner) => arg_kind(inner, cols, cat),
         Expr::Placeholder(_) => None,
+        // not the first overload's result: the call's type cannot be told
+        Expr::FunctionCall {
+            name,
+            args,
+            syntax: CallSyntax::Written,
+        } if return_unknown(cat, name, args, cols) => None,
         Expr::Column(c) => {
             let col = crate::describe::columns::column(cols, c);
             match col.and_then(|k| k.user_enum_type.as_ref().or(k.user_domain_type.as_ref())) {
                 Some(key) => user(key),
-                // a row type's column is stored as jsonb, which is not its type
-                None => match col.filter(|k| k.user_composite_type.is_some()) {
-                    Some(k) => crate::user_type_arrays::column_user_type(cat, k)
-                        .and_then(|(key, array)| {
-                            crate::user_type_arrays::type_identity(cat, key, array)
-                        })
-                        .map(|(oid, _)| Arg::Known(oid)),
-                    None => known(e, cols, cat),
+                // a row type's column is stored as jsonb, which is not its type;
+                // an array of one keeps the built-in array type anyarray reaches
+                None => match (col.filter(|k| k.user_composite_type.is_some()))
+                    .and_then(|k| crate::user_type_arrays::column_user_type(cat, k))
+                {
+                    Some((key, false)) => user(key),
+                    _ => known(e, cols, cat),
                 },
             }
         }
@@ -264,6 +269,11 @@ fn convert_args(
     }
     for ((a, k), p) in args.iter_mut().zip(kinds).zip(params) {
         if k == Arg::Known(p) && !(matches!(a, Expr::Column(_)) && is_domain(cat, p)) {
+            continue;
+        }
+        // a polymorphic parameter takes the argument as its own type: no
+        // value is of type anyarray, so a cast to it could never run
+        if super::polymorphic(p) {
             continue;
         }
         let Some(target) = cast_target(cat, p) else {

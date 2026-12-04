@@ -60,28 +60,42 @@ fn arg_type(e: &Expr, cx: &Ctx<'_>) -> Option<Arg> {
 }
 
 /// The type of `e` with a user function's call in it typed by the declared
-/// return type of the overload it reaches; `None` when a call reaches none
-/// and its overloads return different types, where the first one's could
-/// type a literal beside it as the wrong one (`'x'::integer`).
+/// return type of the overload it reaches; `None` when `e`'s own type is such
+/// a call's and the call reaches none while its overloads return different
+/// types, where the first one's could type a literal beside it as the wrong
+/// one (`'x'::integer`).
 pub(super) fn catalog_type(e: &Expr, cx: &Ctx<'_>) -> Option<DataType> {
     let cat = cx.cat.or(cx.view);
-    if let Some(cat) = cat {
-        let mut unknown = false;
-        crate::describe::walk_expr(e, &mut |n| {
-            if let Expr::FunctionCall {
-                name,
-                args,
-                syntax: CallSyntax::Written,
-            } = n
-            {
-                unknown = unknown || return_unknown(cat, name, args, cx.cols);
-            }
-        });
-        if unknown {
-            return None;
-        }
+    if cat.is_some_and(|cat| result_unreached(e, cat, cx)) {
+        return None;
     }
     crate::describe::describe_expr_in(e, cx.cols, cat).map(|s| s.ty)
+}
+
+/// Whether `e`'s result is an unreached user call's: the call itself, or one
+/// a `COALESCE`-like call or a `CASE` hands back; a call whose own type is
+/// fixed (`length(h(x))`, `h(x)::text`) is not.
+fn result_unreached(e: &Expr, cat: &spg_storage::Catalog, cx: &Ctx<'_>) -> bool {
+    match e {
+        Expr::FunctionCall { name, args, .. }
+            if matches!(name.as_str(), "coalesce" | "nullif" | "greatest" | "least") =>
+        {
+            args.iter().any(|a| result_unreached(a, cat, cx))
+        }
+        Expr::FunctionCall {
+            name,
+            args,
+            syntax: CallSyntax::Written,
+        } => return_unknown(cat, name, args, cx.cols),
+        Expr::Case {
+            branches,
+            else_branch,
+            ..
+        } => (branches.iter().map(|(_, r)| r))
+            .chain(else_branch.as_deref())
+            .any(|r| result_unreached(r, cat, cx)),
+        _ => false,
+    }
 }
 
 /// The argument types of a built-in call and the overload they reach.

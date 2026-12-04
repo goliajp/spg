@@ -147,13 +147,80 @@ fn a_literal_beside_an_unreached_overload_is_not_typed_by_another() {
         &mut e,
         "ALTER TABLE ct ADD CONSTRAINT k CHECK (h(md5(s)) <> 'x')",
     );
+    // a call of a fixed type around the unreached one still types its literal as PostgreSQL
+    // 18.6 prints it (which also drops the cast, as it knows h(text) returns text); one that
+    // hands the unreached call's result back does not
+    ok(
+        &mut e,
+        "ALTER TABLE ct ADD CONSTRAINT m1 CHECK (length(h(md5(s))) > '3'), \
+         ADD CONSTRAINT m2 CHECK (h(md5(s))::text <> 'x'), \
+         ADD CONSTRAINT m3 CHECK (coalesce(h(md5(s)), 'a') <> 'x')",
+    );
+    // a user function taking the unreached call is left to run as the one its name has, not
+    // refused as taking h's first overload's result; its own result types the literal
+    ok(
+        &mut e,
+        "CREATE FUNCTION uf(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'select $1'",
+    );
+    ok(
+        &mut e,
+        "CREATE FUNCTION un(text) RETURNS int LANGUAGE sql IMMUTABLE AS 'select length($1)'",
+    );
+    ok(
+        &mut e,
+        "ALTER TABLE ct ADD CONSTRAINT n1 CHECK (uf(h(md5(s))) <> 'x'), \
+         ADD CONSTRAINT n2 CHECK (un(h(md5(s))) > '3')",
+    );
     let defs = "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
                 WHERE conrelid = 'ct'::regclass ORDER BY oid";
     assert_eq!(
         rows(&mut e, defs),
-        ["CHECK ((f(c) <> 'y'::text))", "CHECK ((h(md5(s)) <> 'x'))"]
+        [
+            "CHECK ((f(c) <> 'y'::text))",
+            "CHECK ((h(md5(s)) <> 'x'))",
+            "CHECK ((length(h(md5(s))) > 3))",
+            "CHECK (((h(md5(s)))::text <> 'x'::text))",
+            "CHECK ((COALESCE(h(md5(s)), 'a') <> 'x'))",
+            "CHECK ((uf(h(md5(s))) <> 'x'::text))",
+            "CHECK ((un(h(md5(s))) > 3))",
+        ]
     );
     ok(&mut e, "INSERT INTO ct VALUES (ROW(1, 'x'), 'a')");
     let err = e.execute("INSERT INTO ct VALUES (ROW(1, 'y'), 'a')");
     assert!(format!("{err:?}").contains("ct_c_check"), "{err:?}");
+}
+
+// a column of an array of a row type reaches a polymorphic array parameter, as PostgreSQL 18.6
+// takes it
+#[test]
+fn a_row_type_array_column_reaches_a_polymorphic_array_parameter() {
+    let mut e = Engine::new();
+    ok(&mut e, "CREATE TYPE comp AS (a int, b text)");
+    ok(
+        &mut e,
+        "CREATE FUNCTION g(anyarray) RETURNS int LANGUAGE sql IMMUTABLE AS 'select cardinality($1)'",
+    );
+    ok(&mut e, "CREATE TABLE cb (cs comp[])");
+    ok(
+        &mut e,
+        "INSERT INTO cb VALUES (ARRAY[ROW(1, 'x')::comp, ROW(2, 'y')::comp])",
+    );
+    assert_eq!(rows(&mut e, "SELECT g(cs)::text FROM cb"), ["2"]);
+    // stored in a CHECK, the argument is kept as it is: a cast to anyarray could never run
+    ok(
+        &mut e,
+        "CREATE TABLE ca (cs comp[], a int[], CHECK (g(cs) > 0), CHECK (g(a) > 1))",
+    );
+    let defs = "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+                WHERE conrelid = 'ca'::regclass ORDER BY oid";
+    assert_eq!(
+        rows(&mut e, defs),
+        ["CHECK ((g(cs) > 0))", "CHECK ((g(a) > 1))"]
+    );
+    ok(
+        &mut e,
+        "INSERT INTO ca VALUES (ARRAY[ROW(1, 'x')::comp], '{1,2}')",
+    );
+    let err = e.execute("INSERT INTO ca VALUES ('{}', '{1,2}')");
+    assert!(format!("{err:?}").contains("ca_cs_check"), "{err:?}");
 }
