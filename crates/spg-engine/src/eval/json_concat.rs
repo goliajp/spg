@@ -60,10 +60,12 @@ pub(super) fn as_text(
     ))))
 }
 
-/// An untyped literal beside an array is read as that array, as PG
-/// resolves `anycompatiblearray || anycompatiblearray`; any other pair
-/// comes back as it went in.
-pub(super) fn literal_as_array(
+/// An untyped literal beside an array, a tsvector, a bytea or a bit string
+/// is read as the other side's type, as PG resolves the `||` that type has
+/// (`anycompatiblearray || anycompatiblearray`, `tsvector || tsvector`,
+/// `bytea || bytea`, `varbit || varbit`); any other pair comes back as it
+/// went in.
+pub(super) fn literal_as_typed_side(
     lhs: &Expr,
     rhs: &Expr,
     l: Value<'static>,
@@ -75,13 +77,19 @@ pub(super) fn literal_as_array(
         return Ok((l, r));
     }
     let ty = |e: &Expr| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty);
-    let array = |e: &Expr| ty(e).filter(|t| crate::conversions::array_element_type(*t).is_some());
+    let typed = |e: &Expr| {
+        ty(e).and_then(|t| match t {
+            DataType::TsVector | DataType::Bytes => Some(t),
+            DataType::Bit(_) | DataType::BitVarying(_) => Some(DataType::BitVarying(0)),
+            t => crate::conversions::array_element_type(t).map(|_| t),
+        })
+    };
     let read = |v: Value<'static>, t: DataType| {
         crate::conversions::coerce_value(v, t, "", 0).map_err(|e| EvalError::TypeMismatch {
             detail: alloc::format!("{e}"),
         })
     };
-    match (array(lhs), array(rhs)) {
+    match (typed(lhs), typed(rhs)) {
         (None, Some(t)) if untyped(lhs) => Ok((read(l, t)?, r)),
         (Some(t), None) if untyped(rhs) => Ok((l, read(r, t)?)),
         _ => Ok((l, r)),

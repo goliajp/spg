@@ -3093,7 +3093,7 @@ fn eval_concat_arm(
     if let Some(v) = json_concat::as_text(lhs, rhs, &l, &r, ctx) {
         return v;
     }
-    let (l, r) = json_concat::literal_as_array(lhs, rhs, l, r, ctx)?;
+    let (l, r) = json_concat::literal_as_typed_side(lhs, rhs, l, r, ctx)?;
     // a refused `||` names an untyped `unknown` literal
     let untyped = is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs);
     binop::apply_binary(BinOp::Concat, l, r).map_err(|e| {
