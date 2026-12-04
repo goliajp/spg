@@ -122,9 +122,7 @@ pub fn take_full_backup(state: &ServerState, dest: &Path) -> Result<u64, BackupE
         let mut guard = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         let snap = guard.snapshot();
-        // the restored log is this release's, not an older one's
-        let mut preamble = crate::numbering::version_record()?;
-        preamble.extend(crate::wal_session::handoff_preamble(state, &mut guard)?);
+        let preamble = crate::wal_session::handoff_preamble(state, &mut guard)?;
         let pos = wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?

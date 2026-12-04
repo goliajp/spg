@@ -67,8 +67,10 @@ pub(crate) fn version_record() -> std::io::Result<Vec<u8>> {
 pub(crate) struct Writer {
     /// The log is this server's own, not a stream it follows.
     tracked: bool,
-    /// What the current run's `VERSION` record named.
-    version: Option<String>,
+    /// A record no release before 9.2.0 writes was seen: a `VERSION`, a
+    /// `RUN_START` or a statement's `SESSION` prefix. Such a release
+    /// refuses a log holding one, so it wrote nothing after it.
+    this_release: bool,
     /// A statement of an older release's run was replayed.
     pub(crate) replayed_older: bool,
 }
@@ -81,23 +83,14 @@ impl Writer {
         }
     }
 
-    pub(crate) fn run_started(&mut self) {
-        self.version = None;
-    }
-
-    pub(crate) fn versioned(&mut self, payload: &[u8], frame_off: usize) -> std::io::Result<()> {
-        let v = core::str::from_utf8(payload).map_err(|_| {
-            std::io::Error::other(format!(
-                "WAL version record at offset {frame_off}: not UTF-8"
-            ))
-        })?;
-        self.version = Some(v.to_string());
-        Ok(())
+    /// A record only this release writes was replayed.
+    pub(crate) fn this_release(&mut self) {
+        self.this_release = true;
     }
 
     /// The record being replayed was written by a release before 9.2.0.
     pub(crate) fn older(&self) -> bool {
-        self.tracked && self.version.is_none()
+        self.tracked && !self.this_release
     }
 
     /// What stops a start at an older release's statement that fails here.
@@ -113,3 +106,6 @@ impl Writer {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests;

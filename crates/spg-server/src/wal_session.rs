@@ -364,6 +364,7 @@ impl ReplayState {
                 };
                 let session = self.local(u32::from_le_bytes([*a, *b, *c, *d]));
                 self.prefix = Some((session, *t != 0));
+                self.writer.this_release();
             }
             WAL_V3_TYPE_SESSION_CLOSE => {
                 let id: [u8; 4] = payload
@@ -379,9 +380,9 @@ impl ReplayState {
                     return Err(bad(frame_off, "run_start"));
                 }
                 self.finish(engine);
-                self.writer.run_started();
+                self.writer.this_release();
             }
-            crate::numbering::WAL_V3_TYPE_VERSION => self.writer.versioned(payload, frame_off)?,
+            crate::numbering::WAL_V3_TYPE_VERSION => self.writer.this_release(),
             WAL_V3_TYPE_ROW_CHANGES => {
                 let tables = spg_storage::keyed_redo::decode_keyed_changes(payload)
                     .map_err(|_| bad(frame_off, "row changes"))?;
@@ -897,6 +898,8 @@ pub(crate) fn handoff_preamble(
     let (Some(wal), Some(path)) = (state.wal.as_ref(), state.wal_path.as_ref()) else {
         return Ok(Vec::new());
     };
+    // the copy's log starts here, mid-run, past the run's own VERSION
+    let mut out = crate::numbering::version_record()?;
     let log = {
         let w = wal
             .lock()
@@ -919,7 +922,6 @@ pub(crate) fn handoff_preamble(
         .wal_sessions_here
         .lock()
         .map_err(|_| std::io::Error::other("WAL session set poisoned"))?;
-    let mut out = Vec::new();
     for (pid, tx) in conns {
         match open.remove(&pid) {
             Some(records) => {
