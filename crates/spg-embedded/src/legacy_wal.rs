@@ -50,6 +50,7 @@ pub(crate) fn upgrade(wal_path: &Path) -> Result<(), EngineError> {
         }
         let bytes = std::fs::read(wal_path).map_err(io_err)?;
         std::fs::create_dir(&staging).map_err(io_err)?;
+        spg_engine::injection_point!("legacy_wal_upgrade_staging_created", &staging);
         if !bytes.is_empty() {
             let mut f = File::create(staging.join(legacy_chunk_filename())).map_err(io_err)?;
             f.write_all(&bytes).map_err(io_err)?;

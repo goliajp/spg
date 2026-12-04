@@ -7,20 +7,20 @@ use spg_engine::testkit::injection::{Action, InjectionStore, enter_scope};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn scratch(label: &str) -> tempfile::TempDir {
+pub(crate) fn scratch(label: &str) -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix(&format!("spg-wal-upgrade-{label}-"))
         .tempdir()
         .unwrap()
 }
 
-fn wal_path(db: &Path) -> PathBuf {
+pub(crate) fn wal_path(db: &Path) -> PathBuf {
     let mut s = db.as_os_str().to_os_string();
     s.push(".wal");
     PathBuf::from(s)
 }
 
-fn count(db: &mut Database) -> i64 {
+pub(crate) fn count(db: &mut Database) -> i64 {
     match &db.query("SELECT count(*) FROM t").unwrap()[0][0] {
         Value::BigInt(n) => *n,
         other => panic!("count(*) gave {other:?}"),
@@ -29,7 +29,7 @@ fn count(db: &mut Database) -> i64 {
 
 /// Leave `db` as an old release left it: a snapshot holding 3 rows and a
 /// single WAL file holding 5 more rows committed after that snapshot.
-fn make_single_file_layout(db: &Path) {
+pub(crate) fn make_single_file_layout(db: &Path) {
     let mut h = Database::open_path(db).unwrap();
     h.execute("CREATE TABLE t (id INT NOT NULL PRIMARY KEY, n INT)")
         .unwrap();
