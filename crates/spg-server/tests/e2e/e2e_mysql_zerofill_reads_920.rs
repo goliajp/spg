@@ -216,3 +216,87 @@ fn deprecated_number_attributes_warn_as_mysql_warns() {
         assert_eq!(warned(&mut s, sql), want, "{sql}");
     }
 }
+
+/// Every statement reads a ZEROFILL column as a string padded, as MySQL
+/// 9.7.4 does: an UPDATE's SET and WHERE, a DELETE's WHERE, a VALUES row,
+/// ON DUPLICATE KEY UPDATE and CREATE TABLE … AS. SPG padded only SELECT and
+/// INSERT … SELECT: `delete … where concat(z) = '00007'` deleted nothing and
+/// `set c = concat(z)` wrote 7. The column itself stored in a string column
+/// is its number, and a name in HAVING that an item aliases reads the item.
+#[test]
+fn zerofill_reads_as_a_string_in_every_statement() {
+    let dir = crate::e2e_table_locks_920::unique_dir();
+    let (_guard, addrs) = spawn(&dir);
+    let mut s = auth_open_mode_with_db(&addrs.mysqlwire.clone().expect("mysql"), "zfdb");
+    for sql in [
+        "create table zs (id int primary key, z int(5) zerofill, c varchar(20), k int)",
+        "insert into zs values (1, 7, null, 0), (2, 123456, null, 0), (3, 42, null, 0)",
+        "create table t (id int primary key auto_increment, c varchar(20))",
+        "create table g (g float(7,3) zerofill)",
+        "insert into g values (1234.567), (1.5)",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    let s = &mut s;
+    exec_ok(s, "update zs set c = concat(z) where id = 1");
+    assert_eq!(one(s, "select c from zs where id = 1"), ["00007"]);
+    exec_ok(s, "update zs set k = 1 where concat(z) = '00042'");
+    assert_eq!(column(s, "select id from zs where k = 1"), ["3"]);
+    exec_ok(s, "delete from zs where concat(z) = '00007'");
+    assert_eq!(column(s, "select id from zs order by id"), ["2", "3"]);
+    exec_ok(s, "insert into zs values (1, 7, null, 0)");
+    exec_ok(
+        s,
+        "insert into t(c) values ((select concat(z) from zs where id = 1))",
+    );
+    assert_eq!(column(s, "select c from t"), ["00007"]);
+    exec_ok(
+        s,
+        "insert into zs (id, z) values (1, 9) on duplicate key update c = concat(z)",
+    );
+    assert_eq!(
+        one(s, "select z, c from zs where id = 1"),
+        ["00007", "00007"]
+    );
+    exec_ok(
+        s,
+        "create table ct as select concat(z) cz from zs where id = 3",
+    );
+    assert_eq!(column(s, "select cz from ct"), ["00042"]);
+    exec_ok(s, "create view v as select concat(z) c from zs");
+    assert_eq!(
+        column(s, "select c from v order by c"),
+        ["00007", "00042", "123456"]
+    );
+    // stored in a string column, the column is its number
+    exec_ok(s, "update zs set c = z where id = 3");
+    exec_ok(s, "insert into t(c) select z from zs where id = 3");
+    assert_eq!(one(s, "select c from zs where id = 3"), ["42"]);
+    assert_eq!(column(s, "select c from t order by id"), ["00007", "42"]);
+    // a FLOAT(m,d) reads its d places, directly or as a string
+    assert_eq!(
+        column(s, "select concat(g, '|', length(g)) from g order by g"),
+        ["001.500|7", "1234.567|8"]
+    );
+    assert_eq!(
+        column(s, "select g from g order by g"),
+        ["001.500", "1234.567"]
+    );
+    // HAVING reads the item `z` aliases; a function in ORDER BY the column
+    assert_eq!(
+        column(s, "select z + 0 as z from zs having concat(z) = '42'"),
+        ["42"]
+    );
+    // grouped by the column, HAVING reads the column (MySQL warns 1052)
+    assert_eq!(
+        column(
+            s,
+            "select z + 1 as z from zs group by z having length(z) = 2"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        column(s, "select z + 0 as z from zs order by concat(z)"),
+        ["7", "42", "123456"]
+    );
+}

@@ -185,11 +185,12 @@ impl crate::Engine {
                 names.iter().filter_map(named).cloned().collect()
             }
         };
+        let ctes: Vec<&spg_sql::ast::Cte> = q.ctes.iter().collect();
         let cx = crate::mysql_origins::Ctx {
             cat,
             db: self.session_param("spg.database").unwrap_or("spg"),
             dialect: self.sql_dialect(),
-            ctes: &q.ctes,
+            ctes: &ctes,
         };
         let read = crate::mysql_origins::of_select(q, &cx, 0).unwrap_or_default();
         let mut members = read.into_iter().map(|(_, o)| o.and_then(|o| o.members));

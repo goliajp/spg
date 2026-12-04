@@ -30,7 +30,7 @@ pub(crate) struct Ctx<'a> {
     pub(crate) db: &'a str,
     pub(crate) dialect: spg_sql::lexer::Dialect,
     /// The statement's WITH queries, which name FROM items before tables do.
-    pub(crate) ctes: &'a [spg_sql::ast::Cte],
+    pub(crate) ctes: &'a [&'a spg_sql::ast::Cte],
 }
 
 /// Each column of `columns`, the result of `sql`, given its origin.
@@ -44,11 +44,12 @@ pub(crate) fn fill(
     let Ok(Statement::Select(s)) = spg_sql::parser::parse_statement_with(sql, dialect) else {
         return;
     };
+    let ctes: Vec<&spg_sql::ast::Cte> = s.ctes.iter().collect();
     let cx = Ctx {
         cat,
         db,
         dialect,
-        ctes: &s.ctes,
+        ctes: &ctes,
     };
     if !s.unions.is_empty() {
         return crate::mysql_union::fill(columns, &s, &cx);
