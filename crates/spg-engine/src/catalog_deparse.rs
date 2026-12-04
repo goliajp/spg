@@ -67,7 +67,7 @@ fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
         Expr::Collate { expr, .. } => return literal_type(expr, cx),
         // a call or a cast typed by its own signature (`lower(s)`, `(i)::numeric`), a user
         // function's by its declared return type
-        other => crate::describe::describe_expr_in(other, cx.cols, cx.cat.or(cx.view))?.ty,
+        other => call_args::catalog_type(other, cx)?,
     };
     literals::pg_literal_type_name(ty)
 }

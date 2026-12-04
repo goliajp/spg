@@ -112,3 +112,48 @@ fn a_literal_beside_an_overload_takes_that_overloads_result() {
                 WHERE conrelid = 'ot'::regclass ORDER BY oid";
     assert_eq!(rows(&mut e, defs), want);
 }
+
+// a row type's column reaches the overload taking that row type, whose result types the literal
+// as PostgreSQL 18.6 prints it; where SPG cannot tell which overload a call reaches and they
+// return different types, the literal stays untyped (PostgreSQL writes `'x'::text` and reads the
+// untyped one back the same), never typed as the first overload's result (`'x'::integer`, which
+// a restore refuses)
+#[test]
+fn a_literal_beside_an_unreached_overload_is_not_typed_by_another() {
+    let mut e = Engine::new();
+    ok(&mut e, "CREATE TYPE comp AS (a int, b text)");
+    ok(
+        &mut e,
+        "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'select $1'",
+    );
+    ok(
+        &mut e,
+        "CREATE FUNCTION f(comp) RETURNS text LANGUAGE sql IMMUTABLE AS 'select ($1).b'",
+    );
+    ok(
+        &mut e,
+        "CREATE FUNCTION h(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'select $1'",
+    );
+    ok(
+        &mut e,
+        "CREATE FUNCTION h(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'select $1'",
+    );
+    ok(
+        &mut e,
+        "CREATE TABLE ct (c comp, s text, CHECK (f(c) <> 'y'))",
+    );
+    // SPG does not know md5's type here, so h's overload is not told
+    ok(
+        &mut e,
+        "ALTER TABLE ct ADD CONSTRAINT k CHECK (h(md5(s)) <> 'x')",
+    );
+    let defs = "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+                WHERE conrelid = 'ct'::regclass ORDER BY oid";
+    assert_eq!(
+        rows(&mut e, defs),
+        ["CHECK ((f(c) <> 'y'::text))", "CHECK ((h(md5(s)) <> 'x'))"]
+    );
+    ok(&mut e, "INSERT INTO ct VALUES (ROW(1, 'x'), 'a')");
+    let err = e.execute("INSERT INTO ct VALUES (ROW(1, 'y'), 'a')");
+    assert!(format!("{err:?}").contains("ct_c_check"), "{err:?}");
+}

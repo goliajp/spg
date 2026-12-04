@@ -1061,10 +1061,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // a `[u16 count]` of zero when every CHECK constraint is validated,
     // which is every catalog that has no NOT VALID one.
     const EMPTY_CHECK_VALIDATED_APPENDIX: usize = 2;
-    // v7.39 (round 677) — the per-column collation appendix (FILE_VERSION
-    // 88+): a `u16` count of 0 when no column was declared with an explicit
-    // COLLATE, which is this fixture's case.
-    const EMPTY_COLLATION_APPENDIX: usize = 2;
+    const EMPTY_COLLATION_APPENDIX: usize = 2; // 88+: a u16 0, no explicit COLLATE here
     const EMPTY_UNIQUE_TIMING_APPENDIX: usize = 2; // 89+: a u16 0, no PK or UNIQUE here
     const EMPTY_MYSQL_DECLARED_TS_APPENDIX: usize = 2; // 93+
     // v7.39.3 — the FLOAT/DOUBLE (m,d) appendix (94+): a u16 0. THIRTEENTH.

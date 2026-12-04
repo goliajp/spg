@@ -30,7 +30,15 @@ fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<Arg> {
             let col = crate::describe::columns::column(cols, c);
             match col.and_then(|k| k.user_enum_type.as_ref().or(k.user_domain_type.as_ref())) {
                 Some(key) => user(key),
-                None => known(e, cols, cat),
+                // a row type's column is stored as jsonb, which is not its type
+                None => match col.filter(|k| k.user_composite_type.is_some()) {
+                    Some(k) => crate::user_type_arrays::column_user_type(cat, k)
+                        .and_then(|(key, array)| {
+                            crate::user_type_arrays::type_identity(cat, key, array)
+                        })
+                        .map(|(oid, _)| Arg::Known(oid)),
+                    None => known(e, cols, cat),
+                },
             }
         }
         Expr::Cast {
@@ -171,6 +179,22 @@ pub(crate) fn returns<'c>(
     defs.iter()
         .all(|d| d.returns.trim() == declared)
         .then_some(declared)
+}
+
+/// Whether a call of a user function's name reaches no overload by its
+/// arguments' declared types while the overloads disagree on what they
+/// return, so the call's type cannot be told.
+pub(crate) fn return_unknown(
+    cat: &Catalog,
+    name: &str,
+    args: &[Expr],
+    cols: &[ColumnSchema],
+) -> bool {
+    let builtin = matches!(
+        reach(cat, name, args, cols),
+        Some((_, Ok(Reached::Builtin | Reached::Helper)))
+    );
+    !builtin && !cat.functions_on_path(name).is_empty() && returns(cat, name, args, cols).is_none()
 }
 
 /// The user function a call reaches by the declared types of its arguments

@@ -6,9 +6,11 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{BinOp, Expr, Literal};
+use spg_sql::ast::{BinOp, CallSyntax, Expr, Literal};
+use spg_storage::DataType;
 
 use super::{Ctx, Parent, literal_type, literals, promote, side};
+use crate::default_text::user_call_args::return_unknown;
 use crate::default_text::{Arg, polymorphic, resolve, resolve_operator};
 
 pub(super) fn render(name: &str, args: &[Expr], cx: &Ctx<'_>) -> Vec<String> {
@@ -51,13 +53,35 @@ fn arg_type(e: &Expr, cx: &Ctx<'_>) -> Option<Arg> {
         {
             return None;
         }
-        // a user function's call by its declared return type
         _ => Arg::Known(crate::system_catalog::pg_type_oid(
-            crate::describe::describe_expr_type(e, cx.cols).or_else(|| {
-                crate::describe::describe_expr_in(e, cx.cols, cx.cat.or(cx.view)).map(|s| s.ty)
-            })?,
+            crate::describe::describe_expr_type(e, cx.cols).or_else(|| catalog_type(e, cx))?,
         )),
     })
+}
+
+/// The type of `e` with a user function's call in it typed by the declared
+/// return type of the overload it reaches; `None` when a call reaches none
+/// and its overloads return different types, where the first one's could
+/// type a literal beside it as the wrong one (`'x'::integer`).
+pub(super) fn catalog_type(e: &Expr, cx: &Ctx<'_>) -> Option<DataType> {
+    let cat = cx.cat.or(cx.view);
+    if let Some(cat) = cat {
+        let mut unknown = false;
+        crate::describe::walk_expr(e, &mut |n| {
+            if let Expr::FunctionCall {
+                name,
+                args,
+                syntax: CallSyntax::Written,
+            } = n
+            {
+                unknown = unknown || return_unknown(cat, name, args, cx.cols);
+            }
+        });
+        if unknown {
+            return None;
+        }
+    }
+    crate::describe::describe_expr_in(e, cx.cols, cat).map(|s| s.ty)
 }
 
 /// The argument types of a built-in call and the overload they reach.
