@@ -127,7 +127,6 @@ fn wal_render_with_params(stmt: &mut ParsedStatement, params: &[Value<'static>])
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -144,10 +143,17 @@ mod row_changes;
 pub use replay::{WalReplay, revert_wal_to_seq, sorted_wal_chunks};
 mod snapshot_lsn;
 mod tx_log;
+mod wal_fsync;
 mod wal_parse;
+mod wal_synced;
+
 use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tx_log::{TxLogEvent, TxWalBuffer};
+pub use wal_fsync::WAL_FSYNC_COUNT;
+#[cfg(test)]
+use wal_fsync::{FSYNC_PANIC_OBSERVED, FSYNC_RETRY_OVERRIDE};
+use wal_fsync::{handle_wal_fsync_fail, wal_sync_data};
 use wal_parse::parse_v6_record_body;
 
 /// v7.11.3 — wall-clock provider injected into every embedded
@@ -452,7 +458,7 @@ struct WalGroup {
     /// Active chunk file handle. Separate lock from `state` so
     /// the leader's write+fsync doesn't block concurrent
     /// enqueues. Swapped by `checkpoint()` at rotation.
-    file: Mutex<File>,
+    file: Mutex<wal_synced::WalFile>,
     /// v7.37.13 (A1.4 / A1.5 TDD) — per-instance fsync-failure
     /// inject for tests. Was process-wide; cross-test contention
     /// armed it in one test and consumed it in another's worker
@@ -516,8 +522,10 @@ impl Drop for LeaderGuard<'_> {
 }
 
 impl WalGroup {
-    fn new(file: File, initial_len: u64) -> Self {
-        Self {
+    fn new(file: File, initial_len: u64) -> std::io::Result<Self> {
+        let file = wal_synced::WalFile::open(file, initial_len)?;
+        let initial_len = initial_len + wal_synced::mark(initial_len).len() as u64;
+        Ok(Self {
             state: Mutex::new(WalGroupState {
                 buf: Vec::new(),
                 enqueued_seq: 0,
@@ -530,7 +538,7 @@ impl WalGroup {
             file: Mutex::new(file),
             #[cfg(test)]
             fsync_fail_inject: std::sync::atomic::AtomicBool::new(false),
-        }
+        })
     }
 
     /// v7.37.13 (A1.4 / A1.5 TDD) — arm the next sync_data on this
@@ -603,35 +611,36 @@ impl WalGroup {
                     let mut g2 = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     (core::mem::take(&mut g2.buf), g2.enqueued_seq)
                 };
-                let io_result: std::io::Result<()> = (|| {
-                    let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
-                    f.write_all(&batch)?;
-                    let r = wal_sync_data(&mut f);
-                    // v7.37.13 — per-instance inject after the
-                    // actual sync (we still WANT the real sync to
-                    // happen first so kernel state is consistent
-                    // before the simulated failure).
-                    #[cfg(test)]
-                    if self.take_fsync_fail_inject() {
-                        return Err(std::io::Error::other("injected fsync fail (per-instance)"));
-                    }
-                    r
-                })();
+                let io_result = self
+                    .file
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .write_synced(&batch);
+                // v7.37.13 — per-instance inject after the
+                // actual sync (we still WANT the real sync to
+                // happen first so kernel state is consistent
+                // before the simulated failure).
+                #[cfg(test)]
+                let io_result = if self.take_fsync_fail_inject() {
+                    Err(std::io::Error::other("injected fsync fail (per-instance)"))
+                } else {
+                    io_result
+                };
                 // v7.37.13 (A1.4) — apply the configured fsync-fail
                 // policy. The handler aborts on the default path
                 // (durability invariant) or returns Err only when
                 // SPG_DATA_SYNC_RETRY=on lets the caller see it.
                 let io_result = match io_result {
-                    Ok(()) => Ok(()),
-                    Err(e) => handle_wal_fsync_fail(e),
+                    Ok(n) => Ok(n),
+                    Err(e) => handle_wal_fsync_fail(e).map(|()| 0),
                 };
                 g = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 g.leader_active = false;
                 leader_guard.armed = false; // normal completion — disarm
                 match io_result {
-                    Ok(()) => {
+                    Ok(n) => {
                         g.flushed_seq = flush_to;
-                        g.written_len = g.written_len.saturating_add(batch.len() as u64);
+                        g.written_len = g.written_len.saturating_add(n);
                     }
                     Err(e) => {
                         g.failed = Some(e.to_string());
@@ -666,26 +675,27 @@ impl WalGroup {
             return Ok(());
         }
         drop(g);
-        let io: std::io::Result<()> = (|| {
-            let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
-            f.write_all(&batch)?;
-            let r = wal_sync_data(&mut f);
-            #[cfg(test)]
-            if self.take_fsync_fail_inject() {
-                return Err(std::io::Error::other("injected fsync fail (per-instance)"));
-            }
-            r
-        })();
+        let io = self
+            .file
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write_synced(&batch);
+        #[cfg(test)]
+        let io = if self.take_fsync_fail_inject() {
+            Err(std::io::Error::other("injected fsync fail (per-instance)"))
+        } else {
+            io
+        };
         // v7.37.13 (A1.4) — same policy gate as the leader path.
         let io = match io {
-            Ok(()) => Ok(()),
-            Err(e) => handle_wal_fsync_fail(e),
+            Ok(n) => Ok(n),
+            Err(e) => handle_wal_fsync_fail(e).map(|()| 0),
         };
         let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match io {
-            Ok(()) => {
+            Ok(n) => {
                 g.flushed_seq = flush_to;
-                g.written_len = g.written_len.saturating_add(batch.len() as u64);
+                g.written_len = g.written_len.saturating_add(n);
                 self.cond.notify_all();
                 Ok(())
             }
@@ -698,13 +708,30 @@ impl WalGroup {
     }
 
     /// Swap the active chunk handle (rotation). Caller flushes
-    /// first; both locks taken in canonical order.
-    fn rotate_file(&self, new_file: File, head: &[u8]) {
+    /// first. The old chunk is sealed with a synced mark, so its last
+    /// batch counts as synced, and the new one starts with one.
+    fn rotate_file(&self, new_file: File, head: &[u8]) -> Result<(), EngineError> {
+        let io = (|| {
+            let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+            f.write_synced(&[])?;
+            let new = wal_synced::WalFile::open(new_file, 0)?;
+            *f = new;
+            Ok(wal_synced::mark(0).len() as u64)
+        })()
+        .or_else(|e| handle_wal_fsync_fail(e).map(|()| 0));
         let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        *f = new_file;
-        g.written_len = 0;
-        g.buf.splice(0..0, head.iter().copied());
+        match io {
+            Ok(n) => {
+                g.written_len = n;
+                g.buf.splice(0..0, head.iter().copied());
+                Ok(())
+            }
+            Err(e) => {
+                g.failed = Some(e.to_string());
+                self.cond.notify_all();
+                Err(io_err(e))
+            }
+        }
     }
 
     fn written_len(&self) -> u64 {
@@ -955,7 +982,7 @@ fn execute_checkpoint_job(job: CheckpointJob) -> Result<(), EngineError> {
         *p = new_chunk_path;
     }
     job.wal
-        .rotate_file(new_handle, &replay_statement::version(job.marker_lsn));
+        .rotate_file(new_handle, &replay_statement::version(job.marker_lsn))?;
     files_synced += 1; // WAL dir fsync (chunk rotation)
 
     // v7.37.13 (A1.9) — publish per-checkpoint stats to the shared
@@ -1271,120 +1298,6 @@ fn fadvise_dontneed_file(_path: &Path) {
         FADVISE_DONTNEED_CALL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
-
-// v7.37.13 (A1.4 / A1.5) — fsync-failure policy.
-//
-// Default behaviour: a WAL fsync failure is a durability invariant
-// violation. The honest answer is to stop the process so the
-// supervisor restarts and replay re-establishes a consistent state
-// from the last good WAL boundary. Continuing on a poisoned WAL
-// (the pre-v7.37.13 behaviour) leaves every subsequent commit
-// claiming durability it does not have.
-//
-// Opt-out (A1.5): `SPG_DATA_SYNC_RETRY=on` keeps the old behaviour
-// (poison the WAL + surface Err on every later call). Operators
-// who already have a higher-level supervisor or who specifically
-// want a graceful failure path can flip this.
-//
-// Implementation notes:
-//   * The env var is read once and cached (OnceLock). Re-export of
-//     the var after process start is intentionally ignored — the
-//     durability policy is a process-lifetime invariant, not a
-//     runtime tunable.
-//   * The `#[cfg(test)] FSYNC_RETRY_OVERRIDE` atomic lets the test
-//     suite drive the policy without touching the env (which is
-//     not thread-safe across parallel tests on modern stdlib).
-//   * `FSYNC_FAIL_INJECT` is a one-shot test-only switch that
-//     forces the next WAL `sync_data` to return EIO so the retry
-//     path can be exercised without a real disk failure. Always
-//     consumed via `swap(false, ...)` so one injection fires once.
-
-/// v7.37.13 (A1.4) — true when the operator opted into the
-/// pre-v7.37.13 poison-and-return-Err behaviour. False (default)
-/// causes [`handle_wal_fsync_fail`] to `std::process::abort()`
-/// after logging.
-fn data_sync_retry_on() -> bool {
-    #[cfg(test)]
-    {
-        let v = FSYNC_RETRY_OVERRIDE.load(std::sync::atomic::Ordering::Acquire);
-        if v == 1 {
-            return true;
-        }
-        if v == 0 {
-            return false;
-        }
-        // v < 0 → fall through to env-based reading.
-    }
-    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| std::env::var("SPG_DATA_SYNC_RETRY").as_deref() == Ok("on"))
-}
-
-/// v7.37.13 (A1.4) — central fsync-failure handler. Returns `Err`
-/// only when the operator opted in to the legacy retry path; the
-/// default aborts the process so durability invariants stay honest.
-fn handle_wal_fsync_fail(err: std::io::Error) -> std::io::Result<()> {
-    if data_sync_retry_on() {
-        return Err(err);
-    }
-    eprintln!(
-        "[spg] FATAL: WAL fsync failed: {err}. Aborting to honor durability \
-         invariant. Set SPG_DATA_SYNC_RETRY=on to disable this and continue \
-         on a poisoned WAL (caller will see Err on every subsequent commit)."
-    );
-    #[cfg(test)]
-    {
-        // Tests don't want the runner to die. Record the would-be
-        // abort and panic so catch_unwind / assert_panics can pick
-        // it up. Production callers never reach this branch (they
-        // hit the abort below).
-        FSYNC_PANIC_OBSERVED.store(true, std::sync::atomic::Ordering::Release);
-        panic!("test-mode wal-fsync abort: {err}");
-    }
-    #[cfg(not(test))]
-    {
-        std::process::abort();
-    }
-}
-
-/// v7.37.13 (A1.4) — `#[cfg(test)]` override for [`data_sync_retry_on`].
-///   -1 = use env (default, production path)
-///    0 = force OFF (= default policy, PANIC on fsync fail)
-///    1 = force ON  (= legacy retry path)
-#[cfg(test)]
-pub(crate) static FSYNC_RETRY_OVERRIDE: std::sync::atomic::AtomicI8 =
-    std::sync::atomic::AtomicI8::new(-1);
-
-/// v7.37.13 (A1.4) — `#[cfg(test)]` witness: set to `true` when the
-/// default (PANIC) branch fires inside a test (we panic instead of
-/// abort under test cfg so the runner survives, then assert this).
-#[cfg(test)]
-pub(crate) static FSYNC_PANIC_OBSERVED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// v7.37.13 (A1.4) — thin alias for `File::sync_data`. Was a wrapper
-/// for #[cfg(test)] global inject in earlier drafts; injection is
-/// now per-WalGroup (see `WalGroup::arm_fsync_fail`) so this helper
-/// is straight-through on every build. Kept as a named helper so
-/// future fsync-related policies (e.g. SPG_WAL_BARRIER mode) have
-/// a single chokepoint to hook.
-#[inline]
-fn wal_sync_data(f: &mut File) -> std::io::Result<()> {
-    WAL_FSYNC_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    f.sync_data()
-}
-
-/// How many times the WAL has been fsynced, for tests that need to say
-/// what group-commit actually promises: N concurrent writes cost far
-/// fewer than N durable syncs.
-///
-/// Round 858 — `group_commit.rs` asserted that instead through the
-/// clock, "64 inserts in under 128 ms, since serial would be ~256". A
-/// wall-clock stand-in for batching answers the machine rather than the
-/// engine: it fails on a busy box that batches perfectly, and passes on
-/// a fast disk that batches nothing. The count does not move when the
-/// machine does. Same shape as `MATVIEW_DELTA_APPLIED` next door in
-/// spg-engine, and the chokepoint above was kept for exactly this.
-pub static WAL_FSYNC_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// `<unix_us>_<leading_lsn>.wal`, zero-padded hex; replay orders
 /// chunks by the LSN part (see `sorted_wal_chunks`), never the clock.
@@ -1908,6 +1821,8 @@ pub fn parse_wal_records(wal_bytes: &[u8]) -> Result<Vec<WalRecord<'_>>, String>
 pub(crate) fn parse_wal_prefix(wal_bytes: &[u8]) -> Result<(Vec<WalRecord<'_>>, usize), String> {
     let mut out = Vec::new();
     let mut cur = 0usize;
+    // a synced mark seen: this release writes the rest of the chunk
+    let mut marked = false;
     while cur < wal_bytes.len() {
         if wal_bytes.len() - cur < 4 {
             break;
@@ -1916,6 +1831,12 @@ pub(crate) fn parse_wal_prefix(wal_bytes: &[u8]) -> Result<(Vec<WalRecord<'_>>, 
         let is_v2 = raw_len & WAL_V2_SENTINEL != 0;
         let is_v3 = is_v2 && (raw_len & WAL_V3_FLAG != 0);
         let is_v6 = is_v3 && (raw_len & WAL_V6_FLAG != 0);
+        // zeroed bytes pass as empty v1 records; nothing since v2 is
+        // written without a checksum
+        if marked && !is_v2 {
+            wal_parse::torn_or_corrupt(wal_bytes, cur, "a v1 record after a synced mark", marked)?;
+            break;
+        }
         // v7.37.13 (A1.2) — v6 envelope: parser dispatches on
         // V6_FLAG before falling through to the v3/v4/v5 paths.
         if is_v6 {
@@ -1923,8 +1844,13 @@ pub(crate) fn parse_wal_prefix(wal_bytes: &[u8]) -> Result<(Vec<WalRecord<'_>>, 
             let rec_len = (raw_len & len_mask) as usize;
             match parse_v6_record_body(wal_bytes, cur, rec_len) {
                 Err(e) => {
-                    wal_parse::torn_or_corrupt(wal_bytes, cur, &e)?;
+                    wal_parse::torn_or_corrupt(wal_bytes, cur, &e, marked)?;
                     break;
+                }
+                Ok((view, total)) if view.type_byte == wal_synced::SYNCED => {
+                    marked = true;
+                    cur += total;
+                    continue;
                 }
                 Ok((view, total)) => {
                     out.push(WalRecord {
@@ -1957,7 +1883,7 @@ pub(crate) fn parse_wal_prefix(wal_bytes: &[u8]) -> Result<(Vec<WalRecord<'_>>, 
         } else {
             4
         };
-        if !wal_parse::legacy_record_ok(wal_bytes, cur)? {
+        if !wal_parse::legacy_record_ok(wal_bytes, cur, marked)? {
             break;
         }
         if !is_v3 {
@@ -2595,7 +2521,7 @@ impl Database {
         // Persist the (possibly freshly created) chunk's directory entry.
         fsync_dir(&wal_dir);
         let wal_len = wal_file.metadata().map_err(io_err)?.len();
-        let wal = Arc::new(WalGroup::new(wal_file, wal_len));
+        let wal = Arc::new(WalGroup::new(wal_file, wal_len).map_err(io_err)?);
         wal.enqueue(&replay_statement::version(initial_lsn));
         // v7.19 P3 — spawn retention sweep thread when the
         // operator opted in via SPG_PITR_RETENTION_HOURS > 0.

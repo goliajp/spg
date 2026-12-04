@@ -82,12 +82,26 @@ fn intact_at(b: &[u8], at: usize) -> bool {
     v3_body_len(b[at + 8], 0).is_some() && legacy_problem(b, at).is_none()
 }
 
-/// The record at `cur` failed with `problem`. With nothing intact after
-/// it, it is a torn tail and the caller keeps the records before it;
-/// with an intact record after it, it is corruption, and dropping the
-/// rest of the chunk would lose committed data silently.
-pub(crate) fn torn_or_corrupt(b: &[u8], cur: usize, problem: &str) -> Result<(), String> {
-    match (cur + 1..b.len()).find(|&at| intact_at(b, at)) {
+/// The record at `cur` failed with `problem`. With nothing after it
+/// proving it was synced, it is a torn tail and the caller keeps the
+/// records before it; otherwise it is corruption, and dropping the rest
+/// of the chunk would lose committed data silently. Past a synced mark
+/// (`marked`) only a later mark is proof; in a chunk an earlier release
+/// wrote, any intact record is.
+pub(crate) fn torn_or_corrupt(
+    b: &[u8],
+    cur: usize,
+    problem: &str,
+    marked: bool,
+) -> Result<(), String> {
+    let proves = |at: usize| {
+        if marked {
+            crate::wal_synced::mark_at(b, at)
+        } else {
+            intact_at(b, at)
+        }
+    };
+    match (cur + 1..b.len()).find(|&at| proves(at)) {
         None => Ok(()),
         Some(next) => Err(format!(
             "WAL corrupt: the record at offset {cur} fails ({problem}) but an intact record \
@@ -98,10 +112,10 @@ pub(crate) fn torn_or_corrupt(b: &[u8], cur: usize, problem: &str) -> Result<(),
 
 /// Check the v1 to v5 record at `cur` before it is replayed: `Ok(true)`
 /// when it is intact, `Ok(false)` at a torn tail.
-pub(crate) fn legacy_record_ok(b: &[u8], cur: usize) -> Result<bool, String> {
+pub(crate) fn legacy_record_ok(b: &[u8], cur: usize, marked: bool) -> Result<bool, String> {
     match legacy_problem(b, cur) {
         None => Ok(true),
-        Some(problem) => torn_or_corrupt(b, cur, &problem).map(|()| false),
+        Some(problem) => torn_or_corrupt(b, cur, &problem, marked).map(|()| false),
     }
 }
 

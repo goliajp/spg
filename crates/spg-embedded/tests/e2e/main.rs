@@ -33,6 +33,7 @@ mod e2e_single_file_wal_upgrade_kill9_920;
 mod e2e_typed_query;
 mod e2e_vector;
 mod e2e_wal_chunk_order_clock_rollback_920;
+mod e2e_wal_unsynced_tail_920;
 mod e2e_wal_v4_pitr;
 mod e2e_warm_up;
 mod e2e_with_transaction;
