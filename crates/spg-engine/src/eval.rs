@@ -11,7 +11,7 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 pub(crate) mod arity;
 mod coalesce_hint;
-mod enum_calls;
+pub(crate) mod enum_calls;
 pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
@@ -1841,10 +1841,8 @@ fn mysql_int_operand(v: &Value<'_>) -> Option<i128> {
 
 fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e str> {
     match e {
-        // an element of an array of the enum is the enum
+        // an array element, or a CASE with an enum branch, is that enum; calls in `enum_calls`
         Expr::ArraySubscript { target, .. } => expr_enum_type_name(target, columns),
-        // a CASE or COALESCE with an enum branch, and a max or min (over a window too) of
-        // an enum, is that enum
         Expr::Case {
             branches,
             else_branch,
@@ -1854,7 +1852,9 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
             .map(|(_, t)| t)
             .chain(else_branch.as_deref())
             .find_map(|b| expr_enum_type_name(b, columns)),
-        e @ (Expr::FunctionCall { .. } | Expr::WindowFunction { .. }) => enum_calls::of(e, columns),
+        e @ (Expr::FunctionCall { .. } | Expr::WindowFunction { .. } | Expr::ScalarSubquery(_)) => {
+            enum_calls::of(e, columns)
+        }
         Expr::Cast {
             target: CastTarget::Named(n),
             ..

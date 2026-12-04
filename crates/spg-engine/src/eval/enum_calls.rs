@@ -1,19 +1,57 @@
-//! The enum a call's value is of: `coalesce`'s, `max`'s and `min`'s
-//! argument's, over a window too.
+//! The enum a call's value is of: the argument's for `coalesce`, `nullif`,
+//! `greatest`, `least`, `max` and `min`, over a window too; and a bare
+//! `(select m)` with no FROM of its own, which is the outer column it reads.
 
-use spg_sql::ast::Expr;
+use alloc::string::String;
+use spg_sql::ast::{Expr, SelectItem};
 use spg_storage::ColumnSchema;
 
 pub(super) fn of<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e str> {
+    if let Expr::ScalarSubquery(s) = e {
+        return match (s.from.is_none(), s.items.as_slice()) {
+            (true, [SelectItem::Expr { expr, .. }]) => super::expr_enum_type_name(expr, columns),
+            _ => None,
+        };
+    }
     let (Expr::FunctionCall { name, args, .. } | Expr::WindowFunction { name, args, .. }) = e
     else {
         return None;
     };
-    let keeps = ["coalesce", "max", "min"]
+    let keeps = ["coalesce", "nullif", "greatest", "least", "max", "min"]
         .iter()
         .any(|n| name.eq_ignore_ascii_case(n));
     keeps.then(|| {
         args.iter()
             .find_map(|a| super::expr_enum_type_name(a, columns))
     })?
+}
+
+/// The rank of `label` in the declaration order of the enum `expr` is of,
+/// as an ORDER BY key; `None` when `expr` is of no enum or `label` is not
+/// one of its labels.
+pub(crate) fn rank(
+    expr: &Expr,
+    label: &str,
+    columns: &[ColumnSchema],
+    catalog: Option<&spg_storage::Catalog>,
+) -> Option<spg_storage::Value<'static>> {
+    let labels = super::expr_enum_labels(expr, columns, catalog)
+        .or_else(|| subquery_labels(expr, catalog?))?;
+    let ord = labels.iter().position(|l| l.as_str() == label)?;
+    #[allow(clippy::cast_precision_loss)]
+    Some(spg_storage::Value::Float(ord as f64))
+}
+
+/// The labels of the enum a scalar subquery over a FROM of its own answers
+/// in, as its one output column is described.
+fn subquery_labels<'c>(expr: &Expr, cat: &'c spg_storage::Catalog) -> Option<&'c [String]> {
+    let Expr::ScalarSubquery(s) = expr else {
+        return None;
+    };
+    let typing = crate::describe_sample::Typing::Static;
+    let cols = crate::describe::describe_select_columns(s, cat, typing, &[], 0);
+    let col = cols.first()?;
+    let key = (col.user_enum_type.as_deref())
+        .or_else(|| cat.domain_enum_base(col.user_domain_type.as_deref()?))?;
+    cat.enum_types().get(key).map(|en| en.labels.as_slice())
 }

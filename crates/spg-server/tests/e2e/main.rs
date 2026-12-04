@@ -325,6 +325,7 @@ mod e2e_empty_tsquery_920;
 mod e2e_en_us_index_upgrade_920;
 mod e2e_enum_array_order_920;
 mod e2e_enum_arrays_920;
+mod e2e_enum_case_order_920;
 mod e2e_enum_cast_deparse_920;
 mod e2e_enum_cast_order_920;
 mod e2e_enum_default_path_920;

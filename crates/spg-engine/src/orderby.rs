@@ -2103,12 +2103,8 @@ pub(crate) fn cmp_multi_key_in(
     Ordering::Equal
 }
 
-/// v6.4.0 — eval every ORDER BY expression for a row and pack the
-/// resulting keys into a `Vec<f64>`. NULL → `f64::INFINITY`.
-/// When the ORDER BY item is a bare reference to an enum column, or a cast
-/// to an enum, and the value is one of the type's labels, return its 0-based ordinal in the
-/// enum's declaration order — the key PG sorts by (enumsortorder). Else
-/// `None`, so the caller falls back to the normal value key.
+/// When the ORDER BY item's value is of an enum and is one of its labels, its 0-based
+/// ordinal in declaration order (PG's enumsortorder); else `None`, the plain value key.
 pub(crate) fn enum_order_value(
     expr: &Expr,
     v: &Value,
@@ -2138,7 +2134,9 @@ pub(crate) fn enum_order_value(
         #[allow(clippy::cast_precision_loss)]
         return Some(Value::Float(ord as f64));
     }
-    let Expr::Column(c) = expr else { return None };
+    let Expr::Column(c) = expr else {
+        return eval::enum_calls::rank(expr, label.as_ref(), ctx.columns, ctx.catalog);
+    };
     let pos = eval::find_column_pos(c, ctx)?;
     let col = ctx.columns.get(pos)?;
     // v7.39 (round 401) — an inline MySQL `ENUM('a','b',…)` column sorts by

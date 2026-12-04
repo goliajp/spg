@@ -153,8 +153,8 @@ impl Engine {
             }
             let v = self.eval_expr_with_correlated(&o.expr, row, ctx, cancel, None)?;
             let mut o2 = o.clone();
-            // The same materialisation a resolved subquery takes, so a key keeps the type its inner
-            // SELECT declared — see `value_to_literal_expr_typed`.
+            // an enum key becomes its rank: the literal standing in for it no longer knows its type
+            let v = crate::orderby::enum_order_value(&o.expr, &v, ctx).unwrap_or(v);
             o2.expr = crate::substitute::value_to_literal_expr(v)?;
             out.push(o2);
         }
