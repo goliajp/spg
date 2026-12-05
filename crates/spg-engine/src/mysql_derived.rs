@@ -224,7 +224,10 @@ fn binary_width(e: &Expr, s: &SelectStatement, cx: &Ctx<'_>) -> Option<u32> {
     }
 }
 
-fn source_columns<'a>(s: &SelectStatement, cx: &Ctx<'a>) -> alloc::borrow::Cow<'a, [ColumnSchema]> {
+pub(crate) fn source_columns<'a>(
+    s: &SelectStatement,
+    cx: &Ctx<'a>,
+) -> alloc::borrow::Cow<'a, [ColumnSchema]> {
     crate::describe::columns::in_scope(s, cx.cat, &[], &|t| {
         crate::describe::relation_columns(
             t,

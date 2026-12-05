@@ -41,6 +41,7 @@ mod key_names;
 mod modify_column;
 mod mysql_alter_view;
 mod mysql_check_names;
+mod mysql_ctas;
 pub(crate) mod mysql_drop;
 mod mysql_widths;
 mod not_null_inherit;
@@ -5367,12 +5368,13 @@ impl Engine {
         crate::row_stars::expand_select(self.active_catalog(), &mut mat_body);
         self.bind_ts_configs(&mut mat_body);
         view_routines::bind_routines(&mut mat_body, self.active_catalog());
-        let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(mat_body));
+        let body_repr = alloc::format!("{mat_body}");
+        let mysql_ctas = s.as_plain_table && self.sess().speaks_mysql;
         // the body runs, simplified, to learn the columns (and, WITH DATA, the rows)
         let coll = (!self.sess().speaks_mysql).then(|| self.database_collation());
         let body = ctas_simplify::query(&s, coll);
         let result = self.exec_select_cancel(&body, CancelToken::none())?;
-        let (mut cols, rows) = match result {
+        let (mut cols, mut rows) = match result {
             QueryResult::Rows { columns, rows } => (columns, rows),
             other => {
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -5408,8 +5410,13 @@ impl Engine {
         cols = infer_column_types(&cols, &rows); // synthetic Text takes the observed types
         // a result column's nullability is a fact about the query, not a constraint on the table
         // made from it: PG 18.6 gives `count(*) AS n` attnotnull f in a CTAS or materialized view
-        for c in &mut cols {
-            c.nullable = true;
+        if mysql_ctas {
+            mysql_ctas::columns(self, &mat_body, &mut cols)?;
+            mysql_ctas::coerce_rows(&mut rows, &cols)?;
+        } else {
+            for c in &mut cols {
+                c.nullable = true;
+            }
         }
         // `CREATE TABLE t AS SELECT 1 AS a, 2 AS a` is refused, on the resolved names: `SELECT *`
         // has none until the body has run, which is also where PostgreSQL checks it. Before

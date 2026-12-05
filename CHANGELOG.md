@@ -45,6 +45,12 @@ the current build; this file is a release-organized view.
 - MySQL's `UNIX_TIMESTAMP` returns zero for dates outside its supported
   range. Invalid datetime strings return zero with a conversion warning in
   SELECT. Fractional seconds retain their decimal precision.
+- MySQL decimal `AVG` retains intermediate digits when another expression
+  uses it. For inputs 2, 2, and 3, `AVG(x) * 3` returns `7.0000`.
+- MySQL generated columns can read earlier generated columns in the same
+  row. Updating the original input recomputes the dependent columns.
+- MySQL `CREATE TABLE … AS SELECT` preserves column defaults and nullability
+  from source tables and infers the types and lengths of computed columns.
 
 ## [9.1.0] — 2026-09-24
 
