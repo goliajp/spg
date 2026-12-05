@@ -268,11 +268,14 @@ fn auto_commit_write_emits_single_v3_record() {
         // whose connections have sessions of their own since 9.2.0, writes
         // the session's identity once and a prefix naming it in front of
         // each statement: 2 + 1 + 3 x 3. A new database's log begins with
-        // the record saying how it numbers its objects: one more.
+        // the record saying how it numbers its objects: one more. An INSERT
+        // is logged as its rows since 9.2.0, keyed table or not, so the two
+        // writes here are ones still logged as their text: an UPDATE and a
+        // DELETE of a table without a key.
         for sql in [
             "CREATE TABLE t (v INT NOT NULL)",
-            "INSERT INTO t VALUES (1)",
-            "INSERT INTO t VALUES (2)",
+            "UPDATE t SET v = 1",
+            "DELETE FROM t WHERE v = 2",
         ] {
             send_query(&mut s, sql);
             expect_cc(&mut s);
