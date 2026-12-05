@@ -2,13 +2,14 @@
 //! 18.6 writes every type it does not count as a number; SPG holds an oid as
 //! an integer, so the argument's static type decides. `json_agg` quotes its
 //! elements, `json_object_agg` its values (its keys are strings already).
+//! A record's timestamptz fields are written in the session's zone.
 
 use alloc::string::ToString;
 
 use spg_storage::{DataType, Value};
 
 use super::{AggSpec, AggState, finalize};
-use crate::eval::{EvalContext, EvalError};
+use crate::eval::{EvalContext, EvalError, record_tz};
 
 fn is_oid(e: Option<&spg_sql::ast::Expr>, ctx: &EvalContext<'_>) -> bool {
     e.and_then(|e| crate::describe::describe_expr(e, ctx.columns))
@@ -40,6 +41,14 @@ pub(super) fn finalized(
     } else if values && is_oid(spec.arg2.as_ref(), ctx) {
         let mut st = st.clone();
         as_text(&mut st.aux_items);
+        Some(st)
+    } else if elements && st.items.iter().any(record_tz::holds_zoned) {
+        let mut st = st.clone();
+        (st.items.iter_mut()).for_each(|v| record_tz::json_record(v, ctx));
+        Some(st)
+    } else if values && st.aux_items.iter().any(record_tz::holds_zoned) {
+        let mut st = st.clone();
+        (st.aux_items.iter_mut()).for_each(|v| record_tz::json_record(v, ctx));
         Some(st)
     } else {
         None

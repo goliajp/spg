@@ -915,7 +915,7 @@ pub(crate) fn describe_expr_in(
                     nullable: true,
                 });
             }
-            let inner = function_return_shape(name, args, schema_cols)?;
+            let inner = function_return_shape(name, args, schema_cols, cat)?;
             Some(ExprShape {
                 name: lower,
                 ty: inner.ty,
@@ -1100,6 +1100,7 @@ fn function_return_shape(
     name: &str,
     args: &[Expr],
     schema_cols: &[ColumnSchema],
+    cat: Option<&Catalog>,
 ) -> Option<ExprShape> {
     if let Some(helper) = crate::eval::functions::info_schema_helpers::qualified(name) {
         return Some(ExprShape {
@@ -1109,7 +1110,9 @@ fn function_return_shape(
         });
     }
     let lc = name.to_ascii_lowercase();
-    let first = args.first().and_then(|a| describe_expr(a, schema_cols));
+    let first = args
+        .first()
+        .and_then(|a| describe_expr_in(a, schema_cols, cat));
     if let Some(ty) = first
         .as_ref()
         .and_then(|f| bits::function(&lc, f.ty).or_else(|| range_bounds::function(&lc, f.ty)))
@@ -1135,7 +1138,7 @@ fn function_return_shape(
         // a series of instants has its bounds' type
         "generate_series"
             if let ty @ (DataType::Timestamp | DataType::Timestamptz) =
-                series::series_type(args, schema_cols, None) =>
+                series::series_type(args, schema_cols, cat) =>
         {
             (ty, true)
         }
@@ -1165,7 +1168,7 @@ fn function_return_shape(
             // a date or an untyped literal is read as a timestamptz
             let src_is_tstz = args.get(1).is_some_and(|a| {
                 crate::eval::is_unknown_string_literal(a)
-                    || describe_expr(a, schema_cols)
+                    || describe_expr_in(a, schema_cols, cat)
                         .is_some_and(|s| matches!(s.ty, DataType::Timestamptz | DataType::Date))
             });
             (
@@ -1264,10 +1267,10 @@ fn function_return_shape(
         "starts_with" | "regexp_like" | "__similar_to" | "__xml_is_document" => (DataType::Bool, true),
         "xmlelement" | "xmlforest" | "__xmlparse" | "__xmlpi" | "__xmlroot" => (DataType::Xml, true),
         // XMLSERIALIZE's type travels as a cast of NULL
-        "__xmlserialize" => return args.get(2).and_then(|t| describe_expr(t, schema_cols)),
+        "__xmlserialize" => return args.get(2).and_then(|t| describe_expr_in(t, schema_cols, cat)),
         // a SQL/JSON query call's RETURNING type travels the same way
         "__json_value" | "__json_query" => match args.get(2) {
-            Some(t @ Expr::Cast { .. }) => return describe_expr(t, schema_cols),
+            Some(t @ Expr::Cast { .. }) => return describe_expr_in(t, schema_cols, cat),
             _ if name == "__json_value" => (DataType::Text, true),
             _ => (DataType::Jsonb, true),
         },
@@ -1329,7 +1332,7 @@ fn function_return_shape(
                 (s, _) => Some(s),
             };
             let ty = src.map_or(Some(DataType::Timestamptz), |src| {
-                describe_expr(src, schema_cols).map(|s| s.ty)
+                describe_expr_in(src, schema_cols, cat).map(|s| s.ty)
             });
             let ty = ty.map_or(DataType::Timestamp, |t| match t {
                 DataType::Timestamptz | DataType::Date => DataType::Timestamptz,
@@ -1337,17 +1340,12 @@ fn function_return_shape(
             });
             (ty, true)
         }
-        // v7.39 (round 522) — PG's `date_add` / `date_subtract` are declared over timestamptz and
-        // answer timestamptz; the parser writes the coercion PG performs, so the first argument
-        // carries the answer. MySQL's DATE_ADD gets no such cast and keeps its own DATE / DATETIME
-        // result.
+        // PG's `date_add` / `date_subtract` take and answer timestamptz: the parser writes the
+        // coercion on the first argument. MySQL's DATE_ADD gets no such cast and keeps its typing.
         "date_add" | "date_subtract" => {
-            // Only the PG-dialect form is typed here — the one whose
-            // first argument the parser lifted to timestamptz. MySQL's
-            // DATE_ADD gets no such cast and keeps the typing it had.
             let src = args.first()?;
             if !matches!(
-                describe_expr(src, schema_cols).map(|s| s.ty),
+                describe_expr_in(src, schema_cols, cat).map(|s| s.ty),
                 Some(DataType::Timestamptz)
             ) {
                 return None;
@@ -1378,7 +1376,7 @@ fn function_return_shape(
         "array_agg" => {
             let elem = args
                 .first()
-                .and_then(|a| describe_expr(a, schema_cols))
+                .and_then(|a| describe_expr_in(a, schema_cols, cat))
                 .map(|s| s.ty);
             // the element type's own array, which a typed client decodes by
             // its OID; text[] only for a type with no array here
@@ -1412,11 +1410,11 @@ fn function_return_shape(
             return Some(shape);
         }
         "coalesce" | "greatest" | "least" | "ifnull" | "isnull" | "nullif" => {
-            return sibling_type::shape_of(args.iter(), schema_cols, None, "?column?");
+            return sibling_type::shape_of(args.iter(), schema_cols, cat, "?column?");
         }
         // sum / avg promote (sum(int) is bigint), as the values they send
         "sum" => {
-            let inner = describe_expr(args.first()?, schema_cols)?;
+            let inner = describe_expr_in(args.first()?, schema_cols, cat)?;
             let ty = match inner.ty {
                 DataType::SmallInt | DataType::Int => DataType::BigInt,
                 DataType::BigInt => DataType::Numeric {
@@ -1436,7 +1434,7 @@ fn function_return_shape(
         // and against SPG's own values: an integer or numeric argument gives numeric, a float one
         // double precision; json_agg is json and jsonb_agg jsonb.
         "stddev" | "stddev_samp" | "stddev_pop" | "variance" | "var_samp" | "var_pop" => {
-            let inner = describe_expr(args.first()?, schema_cols)?;
+            let inner = describe_expr_in(args.first()?, schema_cols, cat)?;
             let ty = match inner.ty {
                 DataType::Float | DataType::Real => DataType::Float,
                 _ => DataType::Numeric {
@@ -1465,7 +1463,7 @@ fn function_return_shape(
             });
         }
         "avg" => {
-            let inner = describe_expr(args.first()?, schema_cols)?;
+            let inner = describe_expr_in(args.first()?, schema_cols, cat)?;
             let ty = match inner.ty {
                 DataType::SmallInt | DataType::Int | DataType::BigInt => DataType::Numeric {
                     precision: 0,
@@ -1487,7 +1485,7 @@ fn function_return_shape(
             // the first argument's shape: `mod(2, 3)` stays an integer, and INSERT's coercion
             // promotes where a column needs it
             let first = args.first()?;
-            let inner = describe_expr(first, schema_cols)?;
+            let inner = describe_expr_in(first, schema_cols, cat)?;
             let aggregate = matches!(lc.as_str(), "max" | "min");
             return Some(ExprShape {
                 name: "?column?".to_string(),

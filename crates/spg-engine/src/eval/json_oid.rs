@@ -40,7 +40,7 @@ pub(super) fn quoted(
             }
             continue;
         }
-        if crate::describe::describe_expr(arg, ctx.columns).is_some_and(|s| s.ty == DataType::Oid) {
+        if ctx.describe(arg).is_some_and(|s| s.ty == DataType::Oid) {
             as_text(v);
         }
     }

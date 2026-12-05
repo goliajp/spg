@@ -292,7 +292,7 @@ fn arg_oids(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Vec<i64>> {
             if crate::eval::is_unknown_string_literal(a) {
                 Some(UNKNOWN)
             } else {
-                crate::describe::describe_expr(a, ctx.columns)
+                ctx.describe(a)
                     .map(|s| crate::system_catalog::pg_type_oid(s.ty))
             }
         })

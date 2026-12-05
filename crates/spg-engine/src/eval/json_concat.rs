@@ -25,7 +25,7 @@ pub(super) fn as_text(
     if !matches!(l, Value::Json(_)) && !matches!(r, Value::Json(_)) {
         return None;
     }
-    let ty = |e: &Expr| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty);
+    let ty = |e: &Expr| ctx.describe(e).map(|s| s.ty);
     let untyped = |e: &Expr| super::is_unknown_string_literal(e);
     for (json, other, v) in [(lhs, rhs, r), (rhs, lhs, l)] {
         if untyped(other) && ty(json) == Some(DataType::Jsonb) {
@@ -76,7 +76,7 @@ pub(super) fn literal_as_typed_side(
     if !untyped(lhs) && !untyped(rhs) {
         return Ok((l, r));
     }
-    let ty = |e: &Expr| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty);
+    let ty = |e: &Expr| ctx.describe(e).map(|s| s.ty);
     let typed = |e: &Expr| {
         ty(e).and_then(|t| match t {
             DataType::TsVector | DataType::Bytes => Some(t),

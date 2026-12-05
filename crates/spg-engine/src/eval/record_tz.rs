@@ -12,6 +12,20 @@ use spg_storage::{DataType, Value};
 
 use super::EvalContext;
 
+impl EvalContext<'_> {
+    /// The static shape of `e` over this row; the catalog types the fields
+    /// of a composite column (`(c).t` is a timestamptz where `t` is one).
+    pub(crate) fn describe(&self, e: &Expr) -> Option<crate::describe::ExprShape> {
+        crate::describe::describe_expr_in(e, self.columns, self.catalog)
+    }
+
+    /// Whether `e` is a timestamptz, which its value alone cannot tell.
+    pub(crate) fn is_timestamptz(&self, e: &Expr) -> bool {
+        self.describe(e)
+            .is_some_and(|s| s.ty == DataType::Timestamptz)
+    }
+}
+
 /// `v` as a record field of type `ty`.
 pub(crate) fn tag(v: Value<'static>, ty: DataType) -> Value<'static> {
     match v {
@@ -43,10 +57,7 @@ pub(crate) fn row_of(v: Value<'static>, args: &[Expr], ctx: &EvalContext<'_>) ->
         return v;
     };
     for ((_, f), arg) in fields.iter_mut().zip(args) {
-        if matches!(f, Value::Timestamp(_))
-            && crate::describe::describe_expr(arg, ctx.columns)
-                .is_some_and(|s| s.ty == DataType::Timestamptz)
-        {
+        if matches!(f, Value::Timestamp(_)) && ctx.is_timestamptz(arg) {
             *f = tag(core::mem::replace(f, Value::Null), DataType::Timestamptz);
         }
     }
@@ -155,6 +166,14 @@ pub(crate) fn session_text(v: &Value<'_>, ctx: &EvalContext<'_>) -> String {
 /// finds it in the row's schema by its name, when one column alone has it.
 pub(super) fn json_fields(fields: &mut [(String, Value<'static>)], ctx: &EvalContext<'_>) {
     json_fields_at(fields, ctx, true);
+}
+
+/// [`json_fields`] of a record a JSON aggregate collected: its fields' own
+/// types alone decide.
+pub(crate) fn json_record(v: &mut Value<'static>, ctx: &EvalContext<'_>) {
+    if let Value::Composite(fields) = v {
+        json_fields_at(fields, ctx, false);
+    }
 }
 
 fn json_fields_at(fields: &mut [(String, Value<'static>)], ctx: &EvalContext<'_>, top: bool) {

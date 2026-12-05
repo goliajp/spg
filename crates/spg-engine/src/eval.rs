@@ -2617,7 +2617,7 @@ fn eval_cast_arm(
     if matches!(target, CastTarget::Timestamptz)
         && let Some(wall) = &wall
         && !matches!(
-            crate::describe::describe_expr(expr, ctx.columns).map(|s| s.ty),
+            ctx.describe(expr).map(|s| s.ty),
             Some(spg_storage::DataType::Timestamptz)
         )
         && let Some(zone) = ctx.session_gucs.and_then(|g| g.get("timezone"))
@@ -2637,8 +2637,7 @@ fn eval_cast_arm(
     let to_ts = named == Some(spg_storage::DataType::Timestamp);
     if (to_time || to_ts || matches!(target, CastTarget::Timestamp | CastTarget::Date))
         && let Value::Timestamp(t) = &v
-        && crate::describe::describe_expr(expr, ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
+        && ctx.is_timestamptz(expr)
     {
         let local = t.saturating_add(ctx.session_tz_offset_at(*t));
         let local = match target {
@@ -3045,10 +3044,7 @@ fn timestamptz_args_as_text(name: &str, args: &[Expr], ctx: &EvalContext<'_>) ->
     ) {
         return None;
     }
-    let is_tstz = |a: &Expr| {
-        crate::describe::describe_expr(a, ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
-    };
+    let is_tstz = |a: &Expr| ctx.is_timestamptz(a);
     args.iter().any(is_tstz).then(|| {
         args.iter()
             .map(|a| {
@@ -3124,23 +3120,21 @@ fn timestamptz_text(
     let Value::Timestamp(t) = v else {
         return None;
     };
-    crate::describe::describe_expr(expr, ctx.columns)
-        .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
-        .then(|| {
-            // MySQL has no offset to show
-            if ctx.mysql_dialect {
-                let off = ctx.session_tz_offset_at(*t);
-                return Value::text(value_to_text(&Value::Timestamp(*t + off)));
-            }
-            let abbr = ctx.session_tz_abbrev_at(*t);
+    ctx.is_timestamptz(expr).then(|| {
+        // MySQL has no offset to show
+        if ctx.mysql_dialect {
             let off = ctx.session_tz_offset_at(*t);
-            Value::text(format::format_timestamptz_tz(
-                *t,
-                &ctx.render_style,
-                off,
-                abbr.as_deref(),
-            ))
-        })
+            return Value::text(value_to_text(&Value::Timestamp(*t + off)));
+        }
+        let abbr = ctx.session_tz_abbrev_at(*t);
+        let off = ctx.session_tz_offset_at(*t);
+        Value::text(format::format_timestamptz_tz(
+            *t,
+            &ctx.render_style,
+            off,
+            abbr.as_deref(),
+        ))
+    })
 }
 
 /// What a call answers, finished where the argument EXPRESSIONS matter:
@@ -3214,11 +3208,11 @@ fn eval_function_call_arm(
     };
     if name.eq_ignore_ascii_case("pg_typeof") {
         let fixed = |a: &Expr| {
-            crate::describe::describe_expr(a, ctx.columns)
+            ctx.describe(a)
                 .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Bit(_)))
         };
         let varchar_array = |a: &Expr| {
-            crate::describe::describe_expr(a, ctx.columns)
+            ctx.describe(a)
                 .is_some_and(|s| s.ty == spg_storage::DataType::VarcharArray)
         };
         // a text value of a narrower string type, resolved where it was described
@@ -3304,7 +3298,7 @@ pub(crate) fn name_the_call_pg_s_way(
             types.push(t);
             continue;
         }
-        match crate::describe::describe_expr(a, ctx.columns).map(|s| s.ty) {
+        match ctx.describe(a).map(|s| s.ty) {
             Some(ty) => types.push(crate::conversions::pg_type_name_for_error(ty)),
             // One argument, and the message already named its type.
             None if args.len() == 1 => match ours {
@@ -3403,7 +3397,7 @@ fn populate_record_as_composite(
             Some(v) => v,
             None => base_fields.get(i).map_or(Value::Null, |(_, v)| v.clone()),
         };
-        out.push((fname.clone(), v));
+        out.push((fname.clone(), record_tz::tag(v, *ty)));
     }
     Ok(Some(Value::Composite(out)))
 }
@@ -3469,7 +3463,7 @@ fn eval_function_call_inner(
             "timezone" | "timezone_hour" | "timezone_minute"
         )
         && matches!(&args[1], Expr::Cast { .. } | Expr::Column(_))
-        && let Some(sch) = crate::describe::describe_expr(&args[1], ctx.columns)
+        && let Some(sch) = ctx.describe(&args[1])
         && matches!(sch.ty, spg_storage::DataType::Timestamp)
     {
         return Err(EvalError::TypeMismatch {
@@ -3729,8 +3723,7 @@ fn eval_function_call_positional(
         && let Some(zone) = ctx.session_gucs.and_then(|g| g.get("timezone"))
         && !zone.eq_ignore_ascii_case("utc")
         && !zone.eq_ignore_ascii_case("gmt")
-        && crate::describe::describe_expr(&args[0], ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
+        && ctx.is_timestamptz(&args[0])
         && let Value::Timestamp(t) = eval_expr(&args[0], row, ctx)?
     {
         let off = ctx.session_tz_offset_at(t);
@@ -3750,8 +3743,7 @@ fn eval_function_call_positional(
         && let Some(zone) = ctx.session_gucs.and_then(|g| g.get("timezone"))
         && !zone.eq_ignore_ascii_case("utc")
         && !zone.eq_ignore_ascii_case("gmt")
-        && crate::describe::describe_expr(&args[1], ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
+        && ctx.is_timestamptz(&args[1])
     {
         let vals = [
             eval_expr(&args[0], row, ctx)?,
@@ -3794,11 +3786,7 @@ fn eval_function_call_positional(
         return Ok(Value::text::<alloc::string::String>("bit".into()));
     }
     // a timestamptz value is a tz-less Timestamp; only the static type knows
-    if args.len() == 1
-        && name.eq_ignore_ascii_case("pg_typeof")
-        && crate::describe::describe_expr(&args[0], ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
-    {
+    if args.len() == 1 && name.eq_ignore_ascii_case("pg_typeof") && ctx.is_timestamptz(&args[0]) {
         return Ok(Value::text::<alloc::string::String>(
             "timestamp with time zone".into(),
         ));
@@ -3807,14 +3795,13 @@ fn eval_function_call_positional(
     // text-typed kind is text; the type is the expression's
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
-        && let Some(shown) =
-            crate::describe::describe_expr(&args[0], ctx.columns).and_then(|s| match s.ty {
-                spg_storage::DataType::OidArray => Some("oid[]"),
-                spg_storage::DataType::TextTyped(kind) => Some(kind.type_name()),
-                spg_storage::DataType::PgNodeTree => Some("pg_node_tree"),
-                spg_storage::DataType::Name if matches!(args[0], Expr::Column(_)) => Some("name"),
-                _ => None,
-            })
+        && let Some(shown) = ctx.describe(&args[0]).and_then(|s| match s.ty {
+            spg_storage::DataType::OidArray => Some("oid[]"),
+            spg_storage::DataType::TextTyped(kind) => Some(kind.type_name()),
+            spg_storage::DataType::PgNodeTree => Some("pg_node_tree"),
+            spg_storage::DataType::Name if matches!(args[0], Expr::Column(_)) => Some("name"),
+            _ => None,
+        })
     {
         return Ok(Value::text::<alloc::string::String>(shown.into()));
     }
@@ -3836,11 +3823,10 @@ fn eval_function_call_positional(
     // a varchar is text in the value; its type is the expression's
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
-        && let Some(shown) =
-            crate::describe::describe_expr(&args[0], ctx.columns).and_then(|s| match s.ty {
-                spg_storage::DataType::Varchar(_) => Some("character varying"),
-                _ => None,
-            })
+        && let Some(shown) = ctx.describe(&args[0]).and_then(|s| match s.ty {
+            spg_storage::DataType::Varchar(_) => Some("character varying"),
+            _ => None,
+        })
     {
         return Ok(Value::text::<alloc::string::String>(shown.into()));
     }
@@ -3869,7 +3855,7 @@ fn eval_function_call_positional(
         }
         let v = eval_expr(&args[0], row, ctx)?;
         if matches!(v, Value::Null)
-            && let Some(shape) = crate::describe::describe_expr(&args[0], ctx.columns)
+            && let Some(shape) = ctx.describe(&args[0])
             && let Some(n) = pg_typeof_name_for_datatype(shape.ty)
         {
             return Ok(Value::text(n));
@@ -3881,7 +3867,7 @@ fn eval_function_call_positional(
         // another: an `xid8`, `xid` or `oid` cell is a `Value::BigInt`, so
         // the expression's shape names it (`pg_typeof(1::oid)` is oid)
         if !matches!(v, Value::Null)
-            && let Some(shape) = crate::describe::describe_expr(&args[0], ctx.columns)
+            && let Some(shape) = ctx.describe(&args[0])
             && matches!(
                 shape.ty,
                 spg_storage::DataType::Xid
@@ -3919,7 +3905,7 @@ fn eval_function_call_positional(
             // (`coalesce(1::int, NULL::float8)` is double precision): ask the expression
             let branch_ty = match v.data_type() {
                 Some(t) => Some(t),
-                None => crate::describe::describe_expr(a, ctx.columns).map(|sh| sh.ty),
+                None => ctx.describe(a).map(|sh| sh.ty),
             };
             if let Some(t) = branch_ty {
                 if ntypes < tbuf.len() {
@@ -3969,10 +3955,7 @@ fn eval_function_call_positional(
             }
             match v {
                 Value::Timestamp(t) => {
-                    if args.get(i).is_some_and(|a| {
-                        crate::describe::describe_expr(a, ctx.columns)
-                            .is_some_and(|sh| matches!(sh.ty, spg_storage::DataType::Timestamptz))
-                    }) {
+                    if args.get(i).is_some_and(|a| ctx.is_timestamptz(a)) {
                         let txt = json_timestamptz_text(*t, ctx);
                         *v = Value::json(alloc::format!("\"{txt}\""));
                     }
@@ -4469,8 +4452,7 @@ pub(crate) fn extract_from_value(
             | spg_sql::ast::ExtractField::TimezoneHour
             | spg_sql::ast::ExtractField::TimezoneMinute
     ) && let Value::Timestamp(t) = &v
-        && crate::describe::describe_expr(source, ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
+        && ctx.is_timestamptz(source)
     {
         let off_secs = ctx.session_tz_offset_at(*t) / 1_000_000;
         let n = match field {
@@ -4496,8 +4478,7 @@ pub(crate) fn extract_from_value(
                     | spg_sql::ast::ExtractField::Timezone
                     | spg_sql::ast::ExtractField::TimezoneHour
                     | spg_sql::ast::ExtractField::TimezoneMinute
-            ) && crate::describe::describe_expr(source, ctx.columns)
-                .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz)) =>
+            ) && ctx.is_timestamptz(source) =>
         {
             Value::Timestamp(t.saturating_add(ctx.session_tz_offset_at(*t)))
         }
@@ -4507,7 +4488,7 @@ pub(crate) fn extract_from_value(
     // known (a tstz VALUE is indistinguishable from a timestamp). Only a cast / column is trusted
     // (the r237 lesson: describe_expr reports a binary operator as its left operand's type).
     let static_declared = matches!(source, Expr::Cast { .. } | Expr::Column(_))
-        .then(|| crate::describe::describe_expr(source, ctx.columns))
+        .then(|| ctx.describe(source))
         .flatten()
         .map(|sch| sch.ty);
     let src_name = match static_declared {
@@ -4565,7 +4546,8 @@ fn eval_array_subscript_arm(
     let base_v = eval_expr(base, row, ctx)?;
     // a `name` subscripts its bytes from 0, as "char" (pg_dump's `typname[0]`)
     if let ([ix], Value::Text(t)) = (idx_exprs.as_slice(), &base_v)
-        && crate::describe::describe_expr(base, ctx.columns)
+        && ctx
+            .describe(base)
             .is_some_and(|c| c.ty == spg_storage::DataType::Name)
     {
         let at = match eval_expr(ix, row, ctx)? {
@@ -5938,7 +5920,7 @@ fn require_in_list_comparable(
     }
     let known_ty = |e: &Expr| {
         matches!(e, Expr::Cast { .. } | Expr::Literal(_) | Expr::Column(_))
-            .then(|| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty))
+            .then(|| ctx.describe(e).map(|s| s.ty))
             .flatten()
     };
     // An untyped literal adopts the needle's type, so it never conflicts,

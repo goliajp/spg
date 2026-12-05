@@ -19,10 +19,15 @@ impl Engine {
         let def = self.called_function(name, args, arg_values)?;
         // from here on the name is what a column is called after
         let name = spg_sql::namespace::bare_of(name);
-        match self.body_engine(def) {
+        let (mut rows, cols) = match self.body_engine(def) {
             Some(e) => e.set_rows(def, name, arg_values, alias),
             None => self.set_rows(def, name, arg_values, alias),
+        }?;
+        // a row's fields are each a value of its own once out of the row
+        for v in rows.iter_mut().flat_map(|r| r.values.iter_mut()) {
+            *v = eval::record_tz::untag(core::mem::replace(v, Value::Null));
         }
+        Ok((rows, cols))
     }
 
     /// The user function a call of `name` in FROM reaches with the arguments
@@ -249,7 +254,10 @@ impl Engine {
         let (cols, values) = match v {
             Value::Composite(fields) => (
                 fields.iter().map(|(n, v)| column(n, v)).collect(),
-                fields.into_iter().map(|(_, v)| v).collect(),
+                fields
+                    .into_iter()
+                    .map(|(_, v)| eval::record_tz::untag(v))
+                    .collect(),
             ),
             v => {
                 let n = alias.unwrap_or_else(|| spg_sql::namespace::bare_of(name));

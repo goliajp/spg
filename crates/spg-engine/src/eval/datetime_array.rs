@@ -122,8 +122,7 @@ fn scalar(e: &Expr, v: &Value<'_>, ctx: &EvalContext<'_>) -> Option<(Kind, i64)>
     match v {
         Value::Date(d) => Some((Kind::Date, i64::from(*d))),
         Value::Timestamp(t) => {
-            let tz = crate::describe::describe_expr(e, ctx.columns)
-                .is_some_and(|s| s.ty == DataType::Timestamptz);
+            let tz = ctx.is_timestamptz(e);
             Some((
                 if tz {
                     Kind::Timestamptz

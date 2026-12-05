@@ -24,6 +24,10 @@ pub(super) fn field_type(
         let arg = args.get(i.checked_sub(1)?)?;
         return super::describe_expr_in(arg, cols, cat).map(|s| s.ty);
     }
+    // an element of an array of rows is a row: `(array_agg(c))[1]`
+    if let Expr::ArraySubscript { target, .. } = base {
+        return field_type(row_element(target)?, field, cols, cat);
+    }
     if let Expr::FunctionCall { name, args, .. } = base {
         let cols = crate::table_fn_shape::record_columns(name, args, cat?, cols)?;
         return cols.into_iter().find(|c| c.name == field).map(|c| c.ty);
@@ -50,6 +54,20 @@ pub(super) fn field_type(
         .iter()
         .find(|k| k.name == field)
         .map(|k| k.ty)
+}
+
+/// The row an array of rows is built from: `ARRAY[r, …]`, `array_agg(r)`.
+fn row_element(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::Array(items) => items.first(),
+        Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("array_agg") => {
+            args.first()
+        }
+        Expr::AggregateOrdered { call, .. } => row_element(call),
+        // a column of an array of a row type types its elements by that type
+        Expr::Column(_) => Some(e),
+        _ => None,
+    }
 }
 
 /// A bare item naming the one table of the FROM as a whole row: its row

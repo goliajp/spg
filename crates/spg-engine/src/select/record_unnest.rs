@@ -225,7 +225,7 @@ fn defined(
                 )));
             }
         }
-        rows.push(Row::new(fields.iter().map(|(_, f)| f.clone()).collect()));
+        rows.push(Row::new(cells(fields)));
     }
     Ok((names, types, rows))
 }
@@ -261,18 +261,27 @@ pub(super) fn expand(
         }));
     }
     let width = names.len();
+    let field_type = |i: usize| {
+        items.iter().find_map(|v| match v {
+            Value::Composite(fields) => fields.get(i).and_then(|(_, f)| f.data_type()),
+            _ => None,
+        })
+    };
+    let types = (0..width)
+        .map(|i| field_type(i).unwrap_or(DataType::Text))
+        .collect();
     let rows: Vec<Row<'static>> = (items.iter())
         .map(|v| match v {
-            Value::Composite(fields) => Row::new(fields.iter().map(|(_, f)| f.clone()).collect()),
+            Value::Composite(fields) => Row::new(cells(fields)),
             _ => Row::new(alloc::vec![Value::Null; width]),
         })
         .collect();
-    let types = (0..width)
-        .map(|i| {
-            (rows.iter())
-                .find_map(|r| r.values.get(i).and_then(Value::data_type))
-                .unwrap_or(DataType::Text)
-        })
-        .collect();
     Some(Ok((names, types, rows)))
+}
+
+/// A record's fields as a row's cells, each as it is once out of the record.
+fn cells(fields: &[(String, Value<'static>)]) -> Vec<Value<'static>> {
+    (fields.iter())
+        .map(|(_, f)| crate::eval::record_tz::untag(f.clone()))
+        .collect()
 }

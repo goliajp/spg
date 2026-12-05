@@ -26,10 +26,10 @@ fn cast(e: &mut Expr) {
 }
 
 /// Cast each zone-free or untyped operand of `ops` when one is a timestamptz.
-fn widen(ops: Vec<&mut Expr>, cols: &[ColumnSchema]) {
-    let types: Vec<_> = ops
-        .iter()
-        .map(|e| crate::describe::describe_expr_type(e, cols))
+fn widen(ops: Vec<&mut Expr>, cols: &[ColumnSchema], scope: Scope<'_>) {
+    let cat = scope.map(|s| s.0);
+    let types: Vec<_> = (ops.iter())
+        .map(|e| crate::describe::describe_expr_in(e, cols, cat).map(|s| s.ty))
         .collect();
     if !types.contains(&Some(DataType::Timestamptz)) {
         return;
@@ -67,9 +67,9 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], scope: Scope<'_>) {
                 rhs,
             } => {
                 if let Some(pairs) = crate::row_compare::pairs_mut(*op, lhs, rhs) {
-                    pairs.for_each(|(l, r)| widen(alloc::vec![l, r], cols));
+                    pairs.for_each(|(l, r)| widen(alloc::vec![l, r], cols, scope));
                 } else {
-                    widen(alloc::vec![&mut **lhs, &mut **rhs], cols);
+                    widen(alloc::vec![&mut **lhs, &mut **rhs], cols, scope);
                 }
             }
             Expr::InList { expr, list, .. } => {
@@ -78,11 +78,12 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], scope: Scope<'_>) {
                         .chain(list.iter_mut())
                         .collect(),
                     cols,
+                    scope,
                 );
             }
             Expr::FunctionCall { name, args, syntax } => match name.to_ascii_lowercase().as_str() {
                 "greatest" | "least" | "coalesce" | "nullif" => {
-                    widen(args.iter_mut().collect(), cols)
+                    widen(args.iter_mut().collect(), cols, scope)
                 }
                 // any other call's arguments as the overload it reaches takes them
                 _ => crate::default_text::widen_call(name, *syntax, args, cols, scope.map(|s| s.0)),
@@ -94,6 +95,7 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], scope: Scope<'_>) {
                             .chain(items.iter_mut())
                             .collect(),
                         cols,
+                        scope,
                     );
                 }
             }

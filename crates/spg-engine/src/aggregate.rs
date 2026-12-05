@@ -4035,7 +4035,6 @@ fn build_synth_schema(
     engine: Option<&crate::Engine>,
 ) -> Result<Vec<ColumnSchema>, EvalError> {
     let ctx = with_catalog(EvalContext::new(schema_cols, table_alias), catalog, engine);
-    // Build synthetic schema: __grp_0..K then __agg_0..N.
     let group_types: Vec<DataType> = if rows.is_empty() {
         // no row to read a key from, so its declared type: a UNION checks it
         let declared = |g| crate::describe::describe_expr_in(g, schema_cols, catalog);
@@ -4056,13 +4055,13 @@ fn build_synth_schema(
                         .map_err(crate::plpgsql::errors::engine_to_eval),
                     _ => eval::eval_expr(g, probe, &ctx),
                 };
-                v.map(|v| v.data_type().unwrap_or(DataType::Text))
+                v.map(|v| result_type::zoned_key(v.data_type(), g, schema_cols, catalog))
             })
             .collect::<Result<_, _>>()?
     };
     let agg_types: Vec<DataType> = agg_specs
         .iter()
-        .map(|spec| result_type::infer_agg_type(spec, schema_cols))
+        .map(|spec| result_type::infer_agg_type(spec, schema_cols, catalog))
         .collect();
     let mut synth_schema: Vec<ColumnSchema> = Vec::new();
     for (i, ty) in group_types.iter().enumerate() {

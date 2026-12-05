@@ -16,7 +16,7 @@ pub(super) fn call_shape(
     };
     reached_user_shape(name, *syntax, args, cols, cat)
         .or_else(|| {
-            let mut sh = super::function_return_shape(name, args, cols)?;
+            let mut sh = super::function_return_shape(name, args, cols, cat)?;
             if sh.name == "?column?" {
                 sh.name = super::pg_select_item_name(e, cols);
             }

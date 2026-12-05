@@ -15,7 +15,7 @@ pub(super) fn retyped(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Optio
             if is_unknown_string_literal(a) {
                 return Some(alloc::string::String::from("unknown"));
             }
-            let ty = crate::describe::describe_expr(a, ctx.columns)?.ty;
+            let ty = ctx.describe(a)?.ty;
             Some(crate::conversions::pg_type_name_for_error(ty))
         })
         .collect::<Option<alloc::vec::Vec<_>>>()?;

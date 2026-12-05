@@ -452,7 +452,7 @@ fn unparseable_numeric_literal_cmp(lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>
         let Expr::Literal(spg_sql::ast::Literal::String(text)) = lit else {
             return false;
         };
-        let Some(desc) = crate::describe::describe_expr(other, ctx.columns) else {
+        let Some(desc) = ctx.describe(other) else {
             return false;
         };
         if !matches!(
@@ -947,10 +947,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             if (is_session_deterministic_function(name)
                 || name.eq_ignore_ascii_case("concat")
                 || name.eq_ignore_ascii_case("concat_ws"))
-                && args.iter().any(|a| {
-                    crate::describe::describe_expr(a, ctx.columns)
-                        .is_some_and(|s| s.ty == spg_storage::DataType::Timestamptz)
-                }) =>
+                && args.iter().any(|a| ctx.is_timestamptz(a)) =>
         {
             steps.push(Step::Subtree(e.clone()));
         }
@@ -1114,7 +1111,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                     target,
                     spg_sql::ast::CastTarget::Json | spg_sql::ast::CastTarget::Jsonb
                 );
-            if json || zone_dependent_cast(expr, target, ctx.columns) {
+            if json || zone_dependent_cast(expr, target, ctx) {
                 steps.push(Step::Subtree(e.clone()));
                 return;
             }
@@ -1157,8 +1154,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // lives in the static type, which the value-only `Step::Cast`
             // cannot see (`string_agg(x::text, ',')`, `min(x)::text`)
             if (matches!(target, spg_sql::ast::CastTarget::Text) || named_text_family)
-                && crate::describe::describe_expr(expr, ctx.columns)
-                    .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
+                && ctx.is_timestamptz(expr)
             {
                 steps.push(Step::Subtree(e.clone()));
                 return;
@@ -1268,7 +1264,7 @@ fn varchar_limit(n: &str) -> Option<usize> {
 fn zone_dependent_cast(
     expr: &Expr,
     target: &spg_sql::ast::CastTarget,
-    cols: &[spg_storage::ColumnSchema],
+    ctx: &EvalContext<'_>,
 ) -> bool {
     use spg_sql::ast::CastTarget as T;
     use spg_storage::DataType as D;
@@ -1282,8 +1278,7 @@ fn zone_dependent_cast(
         },
         _ => return false,
     };
-    let from_tz =
-        crate::describe::describe_expr(expr, cols).is_some_and(|s| matches!(s.ty, D::Timestamptz));
+    let from_tz = ctx.is_timestamptz(expr);
     match to {
         D::Timestamptz => !from_tz,
         D::Timestamp | D::Date => from_tz,

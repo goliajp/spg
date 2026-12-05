@@ -6,12 +6,12 @@
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CastTarget, Expr, Literal};
-use spg_storage::{DataType, Row, Value};
+use spg_storage::{Row, Value};
 
 use super::{EvalContext, EvalError, eval_expr};
 
 fn is_tstz(e: &Expr, ctx: &EvalContext<'_>) -> bool {
-    crate::describe::describe_expr(e, ctx.columns).is_some_and(|s| s.ty == DataType::Timestamptz)
+    ctx.is_timestamptz(e)
 }
 
 /// The answer to `name(args)` when a timestamptz argument decides it; none

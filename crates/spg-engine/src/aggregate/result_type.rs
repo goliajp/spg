@@ -5,7 +5,11 @@ use spg_storage::{ColumnSchema, DataType, Value};
 
 use super::AggSpec;
 
-pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> DataType {
+pub(super) fn infer_agg_type(
+    spec: &AggSpec,
+    schema_cols: &[ColumnSchema],
+    cat: Option<&spg_storage::Catalog>,
+) -> DataType {
     if let Some(u) = &spec.user {
         return u.result_type();
     }
@@ -15,7 +19,7 @@ pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> Da
     let arg_ty = spec
         .arg
         .as_ref()
-        .and_then(|a| crate::describe::describe_expr(a, schema_cols))
+        .and_then(|a| crate::describe::describe_expr_in(a, schema_cols, cat))
         .map(|shape| shape.ty);
     // v7.33 (array_agg argmax) — `(array_agg(x ORDER BY y))[1]` yields the
     // ELEMENT type (x), not the array type.
@@ -203,5 +207,24 @@ pub(crate) fn mysql_window_avg(
             crate::numeric::numeric_rescale(scaled, scale, 0, to, "").unwrap_or(v)
         }
         v => v,
+    }
+}
+
+/// A group key's type from its first value; a timestamp is a timestamptz
+/// where the key is one, as a field of a composite column can be.
+pub(super) fn zoned_key(
+    ty: Option<DataType>,
+    g: &spg_sql::ast::Expr,
+    cols: &[ColumnSchema],
+    cat: Option<&spg_storage::Catalog>,
+) -> DataType {
+    match ty {
+        Some(DataType::Timestamp)
+            if crate::describe::describe_expr_in(g, cols, cat)
+                .is_some_and(|s| s.ty == DataType::Timestamptz) =>
+        {
+            DataType::Timestamptz
+        }
+        t => t.unwrap_or(DataType::Text),
     }
 }

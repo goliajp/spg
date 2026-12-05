@@ -56,6 +56,18 @@ impl Engine {
         }
     }
 
+    /// `s` with its `(x).*` items as the value's fields, when it has one: a
+    /// statement a routine runs reaches the read core without the pre-pass.
+    pub(crate) fn row_fields_expanded(&self, s: &SelectStatement) -> Option<SelectStatement> {
+        let marked = |i: &SelectItem| matches!(i, SelectItem::Expr { expr: Expr::FunctionCall { name, .. }, .. } if name == "__record_expand");
+        if !s.items.iter().any(marked) {
+            return None;
+        }
+        let mut out = s.clone();
+        self.expand_row_fields(&mut out);
+        (!out.items.iter().any(marked)).then_some(out)
+    }
+
     /// `row`'s fields as select items, refused when `row` is of no
     /// composite type.
     pub(crate) fn row_fields_of(
