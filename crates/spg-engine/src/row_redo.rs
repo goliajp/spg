@@ -3,15 +3,14 @@
 //! A statement run again at recovery is a different statement (`now()`,
 //! `random()` and a sequence answer anew), so rows are logged instead.
 //!
-//! A transaction in row-redo mode logs nothing until it commits; its
-//! COMMIT logs the rows it left behind, addressed by key
-//! ([`spg_storage::keyed_redo`]). What cannot be said that way — a
-//! statement that has to run in a write section (DDL, a sequence, a
-//! trigger, a cascade, a logged call) or one that updates or deletes in a
-//! table with no replica identity, or writes one with cold-tier rows — is found before it runs: the
-//! host is told [`crate::EngineError::NeedsWriteSection`], logs the rows
-//! so far ([`crate::Engine::row_changes_so_far`]), leaves row-redo mode
-//! ([`crate::Engine::end_row_redo`]) and goes on logging statements.
+//! A transaction in row-redo mode logs nothing until it commits; its COMMIT logs the rows it left
+//! behind, addressed by key ([`spg_storage::keyed_redo`]). What cannot be said that way — a
+//! statement that has to run in a write section (DDL, a sequence, a trigger, a cascade, a logged
+//! call) or one that updates or deletes in a table with no replica identity, or writes one with
+//! cold-tier rows — is found before it runs: the host is told
+//! [`crate::EngineError::NeedsWriteSection`], logs the rows so far
+//! ([`crate::Engine::row_changes_so_far`]), leaves row-redo mode ([`crate::Engine::end_row_redo`])
+//! and goes on logging statements.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -241,8 +240,7 @@ impl crate::Engine {
         self.row_redo_requested = true;
     }
 
-    /// At the start of a host's statement that asked for row redo: will
-    /// its rows be captured?
+    /// At the start of a host's statement that asked for row redo: will its rows be captured?
     pub(crate) fn autocommit_logs_rows(&mut self, stmt: &mut spg_sql::ast::Statement) -> bool {
         // A write outside a transaction runs in a write section; in a read
         // section it is about to be sent there (and asked for again).
@@ -456,8 +454,7 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// Whether the last statement left rows for the host to log (so its
-    /// text will not be).
+    /// Whether the last statement left rows for the host to log (so its text will not be).
     #[must_use]
     pub fn row_changes_pending(&self) -> bool {
         self.committed_row_changes
@@ -465,15 +462,13 @@ impl crate::Engine {
             .is_some_and(|rows| !rows.is_empty())
     }
 
-    /// The row changes of the row-redo transaction the last COMMIT
-    /// committed, once.
+    /// The row changes of the row-redo transaction the last COMMIT committed, once.
     pub fn take_committed_row_changes(&mut self) -> Option<Vec<TableChanges>> {
         self.committed_row_changes.take()
     }
 
-    /// Replay: apply `tables` inside transaction `tx`, or as a transaction
-    /// of their own when it is `None`. A change whose row is not there is
-    /// refused, never skipped: the log and the data have parted.
+    /// Replay: apply `tables` inside transaction `tx`, or as one of their own when it is `None`. A
+    /// change whose row is not there is refused, never skipped: the log and the data have parted.
     ///
     /// # Errors
     /// `Unsupported` for a missing table or row; whatever storage raises.
@@ -513,7 +508,7 @@ impl crate::Engine {
             .get(&tx)
             .ok_or(EngineError::NoActiveTransaction)?;
         for tc in tables {
-            let (plan, columns) = {
+            let (plan, columns, name) = {
                 let t = self.active_catalog().get_by_key(&tc.table).ok_or_else(|| {
                     EngineError::Unsupported(alloc::format!(
                         "row redo: table \"{}\" does not exist",
@@ -523,10 +518,13 @@ impl crate::Engine {
                 (
                     crate::expr_index::ExprKeyPlan::for_table(t)?,
                     t.schema().columns.clone(),
+                    t.schema().name.clone(),
                 )
             };
             if let Some(st) = self.tx_catalogs.get_mut(&tx) {
                 st.touched_tables.insert(tc.table.clone());
+                // committed past keys its session did not fire: not checked again
+                st.unchecked_fk_tables.insert(name);
             }
             for change in &tc.changes {
                 let (target, row) = match change {

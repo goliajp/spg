@@ -16,6 +16,11 @@ fn check(s: &mut TcpStream) {
         one(s, "SELECT string_agg(pid::text, ',' ORDER BY pid) FROM c"),
         "7,99"
     );
+    // a keyed table's rows are logged by key, a keyless one's as inserts
+    assert_eq!(
+        one(s, "SELECT string_agg(id || ':' || pid, ',') FROM ck"),
+        "5:98"
+    );
     assert_eq!(
         one(s, "SELECT string_agg(msg, ',' ORDER BY msg) FROM audit"),
         "t_a,t_a,t_o,t_r"
@@ -39,6 +44,7 @@ fn a_replica_sessions_writes_replay_as_they_ran() {
     for sql in [
         "CREATE TABLE p (id int PRIMARY KEY)",
         "CREATE TABLE c (pid int REFERENCES p(id))",
+        "CREATE TABLE ck (id int PRIMARY KEY, pid int REFERENCES p(id))",
         "CREATE TABLE audit (msg text)",
         "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
          INSERT INTO audit VALUES (TG_NAME); RETURN NEW; END $$",
@@ -52,6 +58,7 @@ fn a_replica_sessions_writes_replay_as_they_ran() {
     }
     ok(&mut a, "SET session_replication_role = replica");
     ok(&mut a, "INSERT INTO c VALUES (99)");
+    ok(&mut a, "INSERT INTO ck VALUES (5, 98)");
     ok(&mut a, "INSERT INTO p VALUES (1)");
     ok(&mut b, "INSERT INTO p VALUES (7)");
     ok(&mut b, "INSERT INTO c VALUES (7)");
