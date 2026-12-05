@@ -171,7 +171,8 @@ fn collated_key(
 ) -> Option<Value<'static>> {
     let text = match v? {
         Value::Text(t) => t.as_ref(),
-        Value::BpChar(t) => t.as_ref(),
+        // a char(n) entry keys by its trimmed text, as the byte space does
+        Value::BpChar(t) => t.trim_end_matches(' '),
         _ => return None,
     };
     Some(Value::Bytes(alloc::borrow::Cow::Owned(key_bytes(c, text))))

@@ -3,6 +3,7 @@
 //! them. Pure planners over (WHERE/ORDER expr, schema, catalog, table):
 //! they return candidate row indices/locators or `None` to scan.
 
+pub(crate) mod char_probe;
 mod knn;
 mod seek_literal;
 pub(crate) mod walk_bounds;
@@ -2891,25 +2892,18 @@ fn probe_key(
 ) -> Option<IndexKey> {
     let col = schema_cols.get(col_pos)?;
     // v7.38.18 (S0) — a locale-collated column's tree holds ICU sort
-    // keys, so the probe is encoded the same way and the seek answers
-    // the same question the scan would. This is the ONE funnel for both
-    // equality probes and range bounds, so encoding it here is what
-    // makes `x = 'apple'` and `x > 'b'` agree with each other.
-    //
-    // The tree being COMPLETE is the caller's question, not this one's:
-    // see `index_is_usable`. An empty tree reads as no rows, which is
-    // the failure this whole layer exists to prevent.
-    if let Some(coll) = collated_column(col, db_coll) {
-        return collated_probe(&coll, value);
-    }
-    // The one place a probe is built is the one place to ask whether a
-    // byte probe can answer the question at all. Under MySQL a text
-    // comparison folds case and this B-tree does not, so declining here
-    // sends every seek that would have dropped rows back to the scan.
-    if !crate::collate::column_key_is_bytewise(col, mysql) {
-        return None;
-    }
-    IndexKey::from_value_for_column(value, col.ty)
+    // keys, so the probe is encoded the same way; this is the ONE funnel
+    // for equality probes and range bounds alike. Whether the tree is
+    // COMPLETE is the caller's question: see `index_is_usable`.
+    // Under MySQL a text comparison folds case and a byte tree does not,
+    // so a column whose key is not bytewise declines to the scan.
+    let coll = collated_column(col, db_coll);
+    let space = match &coll {
+        Some(c) => ProbeSpace::Collated(c),
+        None if crate::collate::column_key_is_bytewise(col, mysql) => ProbeSpace::Bytewise,
+        None => return None,
+    };
+    char_probe::seek_in_space(&space, col, value)
 }
 
 /// v7.38.18 (S0) — this column's collation when its index keys under
@@ -2986,7 +2980,7 @@ pub(crate) fn probe_key_for_index(
     mysql: bool,
 ) -> Option<IndexKey> {
     let space = probe_space(table, idx, col, mysql)?;
-    probe_in_space(&space, col, value)
+    char_probe::seek_in_space(&space, col, value)
 }
 
 /// 9.0.3 — full-tuple equality probes of a composite B-tree.
@@ -3035,6 +3029,7 @@ pub(crate) fn probe_in_space(
     col: &ColumnSchema,
     value: &Value<'_>,
 ) -> Option<IndexKey> {
+    let value = &*char_probe::trimmed(col, value);
     match space {
         ProbeSpace::Collated(coll) => collated_probe(coll, value),
         ProbeSpace::Bytewise => IndexKey::from_value_for_column(value, col.ty),

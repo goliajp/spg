@@ -1755,17 +1755,16 @@ impl Engine {
         for tuple in pipe.working.chunks(pipe.stride) {
             cancel.check()?;
             let mut left_matched = false;
-            // r1036 — a key this index cannot represent is NOT a miss: an
-            // inner join silently dropped every such row. Hand the stage
-            // back to the hash join, which compares values. r1039 gave
-            // bytea and numeric key spaces, so this declines only for
-            // types with none (float, arrays, geometry).
+            // r1036 — a value this index cannot key (or a seek cannot judge)
+            // is NOT a miss: the stage goes back to the hash join.
             let probe_key = match tuple_value(&pipe.sources, &pipe.offsets, tuple, lpos0) {
                 Some(Value::Null) => None,
-                Some(kv) => match crate::index_access::probe_in_space(&space, &peer_col, kv) {
-                    Some(k) => Some(k),
-                    None => return Ok(false),
-                },
+                Some(kv) => {
+                    match crate::index_access::char_probe::seek_in_space(&space, &peer_col, kv) {
+                        Some(k) => Some(k),
+                        None => return Ok(false),
+                    }
+                }
                 None => None,
             };
             if let Some(key) = probe_key {
