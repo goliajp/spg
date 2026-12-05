@@ -13,6 +13,7 @@ use spg_storage::snapshot::Snapshot;
 use spg_storage::{ForeignKeyConstraint, Table, Value};
 
 use crate::aggregate::encode_key_refs_into_in;
+use crate::constraints::partition_fks::{referenced_columns, referenced_tables};
 use crate::constraints::{enforce_fk_inserts, fk_deferred_in, lookup_row_position_in};
 use crate::{Engine, TxId};
 
@@ -27,6 +28,7 @@ impl Engine {
             let Some(parent) = st.catalog.get_by_key(&name) else {
                 continue;
             };
+            let targets = referenced_tables(&st.catalog, &name);
             for child in st.catalog.iter_tables() {
                 let on = &child.schema().name;
                 if st.unchecked_fk_tables.contains(on) {
@@ -35,9 +37,12 @@ impl Engine {
                 // a key that did not fire left its children on purpose
                 let unfired = |fk| st.unfired_fks.iter().any(|(t, f)| t == on && f == fk);
                 let keys = (child.schema().foreign_keys.iter())
-                    .filter(|fk| fk.parent_table == name && !fk_deferred_in(st, fk));
-                for fk in keys.filter(|fk| !unfired(*fk)) {
-                    let lost = lost_keys(parent, fk, versions, &live, mysql);
+                    .filter(|fk| !fk_deferred_in(st, fk) && !unfired(*fk));
+                for fk in keys {
+                    let Some(columns) = referenced_columns(&st.catalog, &targets, fk) else {
+                        continue;
+                    };
+                    let lost = lost_keys(parent, &columns, versions, &live, mysql);
                     if lost.is_empty() {
                         continue;
                     }
@@ -72,17 +77,19 @@ impl Engine {
         &mut self,
         table: &str,
         which: usize,
-        takes: &dyn Fn(&ForeignKeyConstraint) -> bool,
+        takes: &dyn Fn(&[usize]) -> bool,
     ) {
         let Some(tx) = self.current_tx else { return };
         let cat = self.active_catalog();
         let Some(key) = cat.get(table).map(|t| t.schema().name.as_str()) else {
             return;
         };
+        let targets = referenced_tables(cat, key);
         let mut unfired: Vec<(String, ForeignKeyConstraint)> = Vec::new();
         for child in cat.iter_tables().map(spg_storage::Table::schema) {
             let keys = child.foreign_keys.iter().filter(|fk| {
-                fk.parent_table == key && !self.fires_now(fk.ri_enabled[which]) && takes(fk)
+                !self.fires_now(fk.ri_enabled[which])
+                    && referenced_columns(cat, &targets, fk).is_some_and(|cols| takes(&cols))
             });
             unfired.extend(keys.map(|fk| (child.name.clone(), fk.clone())));
         }
@@ -109,11 +116,11 @@ fn key_of(row: &[Value<'static>], cols: &[usize], mysql: bool) -> String {
     out
 }
 
-/// The keys `fk` refers to that `versions` took out of `parent`, as
+/// The referenced keys that `versions` took out of `parent`, as
 /// [`key_of`] writes them.
 fn lost_keys(
     parent: &Table,
-    fk: &ForeignKeyConstraint,
+    columns: &[usize],
     versions: &[u64],
     live: &Snapshot,
     mysql: bool,
@@ -121,11 +128,11 @@ fn lost_keys(
     let gone = (versions.iter()).flat_map(|&v| parent.extract_tx_writeset(v).tombstoned);
     let mut keys: BTreeMap<String, &[Value<'static>]> = BTreeMap::new();
     for row in gone.filter_map(|(_, pos)| parent.rows().get(pos as usize)) {
-        keys.insert(key_of(&row.values, &fk.parent_columns, mysql), &row.values);
+        keys.insert(key_of(&row.values, columns, mysql), &row.values);
     }
     keys.retain(|_, row| {
-        let key: Vec<&Value> = fk.parent_columns.iter().map(|&c| &row[c]).collect();
-        lookup_row_position_in(parent, &fk.parent_columns, &key, live).is_none()
+        let key: Vec<&Value> = columns.iter().map(|&c| &row[c]).collect();
+        lookup_row_position_in(parent, columns, &key, live).is_none()
     });
     keys.into_keys().collect()
 }

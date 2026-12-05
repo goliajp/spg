@@ -1084,6 +1084,11 @@ impl Engine {
                      not {parent_name:?}"
                 )));
             }
+            crate::constraints::partition_fks::refuse_referenced_detach(
+                self.active_catalog(),
+                &child.schema().name,
+                &self.check_snapshot(),
+            )?;
         }
         // Clear role; the NOT NULL names the partition had from its parent stay.
         if let Some(key) = self

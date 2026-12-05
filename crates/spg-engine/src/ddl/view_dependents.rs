@@ -62,6 +62,7 @@ impl Engine {
         target: &str,
     ) -> Vec<(alloc::string::String, alloc::string::String)> {
         let cat = self.active_catalog();
+        let targets = crate::constraints::partition_fks::referenced_tables(cat, target);
         let mut out = Vec::new();
         for tname in cat.table_names() {
             if tname.eq_ignore_ascii_case(target) {
@@ -71,7 +72,10 @@ impl Engine {
                 continue;
             };
             for fk in &t.schema().foreign_keys {
-                if fk.parent_table.eq_ignore_ascii_case(target) {
+                if targets
+                    .iter()
+                    .any(|p| fk.parent_table.eq_ignore_ascii_case(p))
+                {
                     out.push((
                         tname.clone(),
                         crate::system_catalog::pg_fk_conname(t, fk, &tname),

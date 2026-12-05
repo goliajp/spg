@@ -25,6 +25,7 @@ mod conflict_key_exists;
 use conflict_key_exists::on_conflict_key_exists;
 mod deferred_exclusions;
 mod exclusion_ops;
+pub(crate) mod partition_fks;
 mod record_cells;
 pub(crate) use record_cells::{conflict_key, same_key};
 mod reported_key;
@@ -1924,8 +1925,8 @@ fn fk_restrict_message(
     parent_key: &[&Value<'_>],
     action: spg_storage::FkAction,
 ) -> String {
-    let conname = crate::system_catalog::pg_fk_conname(child, fk, child_name);
-    let pcols = match catalog.get(parent_name) {
+    let conname = partition_fks::action_name(catalog, child, fk, parent_name);
+    let pcols = match catalog.get_by_key(&fk.parent_table) {
         Some(parent) => fk
             .parent_columns
             .iter()
@@ -3309,12 +3310,16 @@ pub(crate) fn enforce_fk_inserts(
                 })
             })?
         };
+        let partition_leaves = parent
+            .schema()
+            .partitioned_as()
+            .map(|_| partition_fks::leaves(catalog, parent, &fk.parent_columns));
         // the composite check scans the parent's rows, cold ones included;
         // the single-column one probes an index in the space its entries
         // live in (ICU sort keys under a locale collation), once per FK, and
         // without such an index compares values as the composite form does
         let single_probe: Option<(&spg_storage::Index, crate::index_access::ProbeSpace<'_>)> =
-            if fk.local_columns.len() == 1 {
+            if fk.local_columns.len() == 1 && partition_leaves.is_none() {
                 let parent_col = fk.parent_columns[0];
                 parent.schema().columns.get(parent_col).and_then(|col| {
                     parent
@@ -3350,11 +3355,12 @@ pub(crate) fn enforce_fk_inserts(
                 None
             };
         let takes_fast_path = fk.local_columns.len() == 1 && single_probe.is_some();
-        let cold_parent_rows: alloc::vec::Vec<Row<'static>> = if takes_fast_path {
-            Vec::new()
-        } else {
-            iter_cold_rows_of_parent(catalog, parent)
-        };
+        let cold_parent_rows: alloc::vec::Vec<Row<'static>> =
+            if takes_fast_path || partition_leaves.is_some() {
+                Vec::new()
+            } else {
+                iter_cold_rows_of_parent(catalog, parent)
+            };
         for (batch_idx, row_values) in rows.iter().enumerate() {
             // Single-column FK fast path: try the parent's BTree
             // index for an O(log n) lookup. Composite FKs fall back
@@ -3450,6 +3456,24 @@ pub(crate) fn enforce_fk_inserts(
                     }
                 }
                 let local: Vec<&Value> = fk.local_columns.iter().map(|&i| &row_values[i]).collect();
+                if let Some(leaves) = &partition_leaves {
+                    let (there, claim) = partition_fks::find(leaves, &local, live, &mut pending);
+                    relies_on.extend(claim);
+                    if there == KeyThere::No {
+                        let child = catalog.get(child_table).ok_or_else(|| {
+                            EngineError::Storage(StorageError::TableNotFound {
+                                name: child_table.into(),
+                            })
+                        })?;
+                        return Err(EngineError::Unsupported(fk_violation_message(
+                            child,
+                            child_table,
+                            fk,
+                            &local,
+                        )));
+                    }
+                    continue;
+                }
                 let matches_parent_row = |prow: &Row<'static>| {
                     fk.parent_columns
                         .iter()
@@ -3564,13 +3588,13 @@ pub(crate) enum FkChildAction {
 /// (and no trigger / RETURNING) will ever read them.
 pub(crate) fn any_fk_child_references(catalog: &Catalog, table_name: &str) -> bool {
     let table_name = stored_key(catalog, table_name);
-    let table_name = table_name.as_str();
+    let parents = partition_fks::referenced_tables(catalog, &table_name);
     catalog.table_names().into_iter().any(|child_name| {
         catalog.get(&child_name).is_some_and(|c| {
             c.schema()
                 .foreign_keys
                 .iter()
-                .any(|fk| fk.parent_table == table_name)
+                .any(|fk| parents.contains(&fk.parent_table.as_str()))
         })
     })
 }
@@ -3640,6 +3664,7 @@ pub(crate) fn plan_fk_parent_deletions(
         .map(|r| (parent_table_name.to_string(), r.clone()))
         .collect();
     while let Some((cur_parent, parent_row)) = work.pop() {
+        let parents = partition_fks::referenced_tables(catalog, &cur_parent);
         // 9.1.1 — see `plan_fk_parent_updates`: once per deleted row,
         // so the name list was an allocation and a resolution per table
         // per row.
@@ -3648,29 +3673,24 @@ pub(crate) fn plan_fk_parent_deletions(
                 .schema()
                 .foreign_keys
                 .iter()
-                .any(|fk| fk.parent_table == cur_parent)
+                .any(|fk| parents.contains(&fk.parent_table.as_str()))
             {
                 continue;
             }
             let child_name = child.schema().name.clone();
             for fk in &child.schema().foreign_keys {
-                if fk.parent_table != cur_parent || !fires(fk.ri_enabled[2]) {
+                let Some(columns) = partition_fks::referenced_columns(catalog, &parents, fk) else {
+                    continue;
+                };
+                if !fires(fk.ri_enabled[2]) {
                     continue;
                 }
-                let parent_key: Vec<&Value> = fk
-                    .parent_columns
-                    .iter()
-                    .map(|&pi| &parent_row[pi])
-                    .collect();
+                let parent_key: Vec<&Value> = columns.iter().map(|&pi| &parent_row[pi]).collect();
                 if parent_key.iter().any(|v| matches!(v, Value::Null)) {
                     continue;
                 }
-                if let Some(parent) = catalog.get(&cur_parent) {
-                    removes.push(crate::fk_claims::ref_key(
-                        parent,
-                        &fk.parent_columns,
-                        &parent_row,
-                    ));
+                if let Some(parent) = catalog.get_by_key(&cur_parent) {
+                    removes.push(crate::fk_claims::ref_key(parent, &columns, &parent_row));
                 }
                 // this planner cannot write cold rows: a cold child referencing
                 // the parent is refused rather than left orphaned or unchecked
@@ -3855,6 +3875,7 @@ pub(crate) fn plan_fk_parent_updates(
     }
     let parent_table_name = stored_key(catalog, parent_table_name);
     let parent_table_name = parent_table_name.as_str();
+    let parents = partition_fks::referenced_tables(catalog, parent_table_name);
     let mut waits = InFlight::default();
     let mut removes = Vec::new();
     // per-child steps; UPDATE never deletes a child, so `delete_plan` stays empty
@@ -3871,7 +3892,7 @@ pub(crate) fn plan_fk_parent_updates(
             .schema()
             .foreign_keys
             .iter()
-            .any(|fk| fk.parent_table == parent_table_name)
+            .any(|fk| parents.contains(&fk.parent_table.as_str()))
         {
             continue;
         }
@@ -3883,35 +3904,29 @@ pub(crate) fn plan_fk_parent_updates(
             .map(|(pos, _, new)| (*pos, new))
             .collect();
         for fk in &child.schema().foreign_keys {
-            if fk.parent_table != parent_table_name || !fires(fk.ri_enabled[3]) {
+            let Some(columns) = partition_fks::referenced_columns(catalog, &parents, fk) else {
+                continue;
+            };
+            if !fires(fk.ri_enabled[3]) {
                 continue;
             }
             let mut taken: Option<alloc::collections::BTreeSet<String>> = None;
             for (_pos, old_row, new_row) in plan_with_old {
                 // Did any parent FK column change?
-                let key_changed = fk
-                    .parent_columns
-                    .iter()
-                    .any(|&pi| old_row.get(pi) != new_row.get(pi));
+                let key_changed = columns.iter().any(|&pi| old_row.get(pi) != new_row.get(pi));
                 if !key_changed {
                     continue;
                 }
                 // The OLD parent key — used to find referring children.
-                let old_key: Vec<&Value> =
-                    fk.parent_columns.iter().map(|&pi| &old_row[pi]).collect();
+                let old_key: Vec<&Value> = columns.iter().map(|&pi| &old_row[pi]).collect();
                 if old_key.iter().any(|v| matches!(v, Value::Null)) {
                     // NULL parent has no children — skip.
                     continue;
                 }
-                if let Some(parent) = catalog.get(parent_table_name) {
-                    removes.push(crate::fk_claims::ref_key(
-                        parent,
-                        &fk.parent_columns,
-                        old_row,
-                    ));
+                if let Some(parent) = catalog.get_by_key(parent_table_name) {
+                    removes.push(crate::fk_claims::ref_key(parent, &columns, old_row));
                 }
-                let new_key: Vec<&Value> =
-                    fk.parent_columns.iter().map(|&pi| &new_row[pi]).collect();
+                let new_key: Vec<&Value> = columns.iter().map(|&pi| &new_row[pi]).collect();
                 // v7.36 (cold-tier coverage) — UPDATE-cascade FK
                 // planner mirrors DELETE: any cold child referencing
                 // the OLD parent key would be silently skipped, so
@@ -3935,10 +3950,9 @@ pub(crate) fn plan_fk_parent_updates(
                     && taken
                         .get_or_insert_with(|| {
                             let keys = plan_with_old.iter();
-                            keys.map(|(_, _, new)| fk_key(new, &fk.parent_columns))
-                                .collect()
+                            keys.map(|(_, _, new)| fk_key(new, &columns)).collect()
                         })
-                        .contains(&fk_key(old_row, &fk.parent_columns))
+                        .contains(&fk_key(old_row, &columns))
                 {
                     continue;
                 }

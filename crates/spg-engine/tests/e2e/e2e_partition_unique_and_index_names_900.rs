@@ -127,3 +127,49 @@ fn e2e_partition_add_pk_null_920() {
     assert!(e.execute("INSERT INTO qrd VALUES (2, NULL)").is_err());
     assert!(e.execute("INSERT INTO qr VALUES (1, 5)").is_err());
 }
+
+#[test]
+fn e2e_fk_references_partitioned_920() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE SCHEMA refs",
+        "CREATE TABLE refs.pk2 (id int, k int, PRIMARY KEY (id, k)) PARTITION BY RANGE (k)",
+        "CREATE TABLE refs.pk2_1 PARTITION OF refs.pk2 FOR VALUES FROM (0) TO (100)",
+        "INSERT INTO refs.pk2 VALUES (1, 5)",
+        "CREATE TABLE refs.fkc (id int, k int, FOREIGN KEY (id,k) REFERENCES refs.pk2(id,k))",
+        "INSERT INTO refs.fkc VALUES (1, 5)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    assert!(err(&mut e, "INSERT INTO refs.fkc VALUES (2, 5)").contains("is not present"));
+    assert!(err(&mut e, "DELETE FROM refs.pk2 WHERE id = 1").contains("foreign key constraint"));
+    assert!(err(&mut e, "DELETE FROM refs.pk2_1 WHERE id = 1").contains("foreign key constraint"));
+    assert_eq!(col(&mut e, "SELECT count(*) FROM refs.pk2"), ["1"]);
+    assert!(err(&mut e, "TRUNCATE refs.pk2_1").contains("foreign key constraint"));
+    assert!(
+        err(&mut e, "ALTER TABLE refs.pk2 DETACH PARTITION refs.pk2_1")
+            .contains("removing partition \"pk2_1\" violates foreign key constraint")
+    );
+    assert!(err(&mut e, "DROP TABLE refs.pk2_1").contains("depends on table"));
+    e.execute("DROP TABLE refs.pk2_1 CASCADE").unwrap();
+    e.execute("INSERT INTO refs.fkc VALUES (2, 5)").unwrap();
+}
+
+#[test]
+fn a_referencing_key_uses_the_attached_partitions_column_order() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE p (id int, k int, PRIMARY KEY (id, k)) PARTITION BY RANGE (k)",
+        "CREATE TABLE leaf (k int NOT NULL, id int NOT NULL)",
+        "ALTER TABLE p ATTACH PARTITION leaf FOR VALUES FROM (0) TO (100)",
+        "INSERT INTO leaf VALUES (5, 1)",
+        "CREATE TABLE c (id int, k int, FOREIGN KEY (id, k) REFERENCES p (id, k) ON UPDATE CASCADE ON DELETE CASCADE)",
+        "INSERT INTO c VALUES (1, 5)",
+        "UPDATE leaf SET id = 2",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    assert_eq!(col(&mut e, "SELECT id FROM c"), ["2"]);
+    e.execute("DELETE FROM leaf").unwrap();
+    assert_eq!(col(&mut e, "SELECT count(*) FROM c"), ["0"]);
+}

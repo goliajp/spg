@@ -27,7 +27,7 @@ struct Found {
     /// the views that go, one over a view before it
     views: Vec<String>,
     walked: Vec<String>,
-    /// the child tables of the keys that go, and the parents
+    /// the child tables and names of the keys that go
     keys: Vec<(String, String)>,
     /// each dependent, and the object it depends on
     told: Vec<(String, String)>,
@@ -99,12 +99,7 @@ impl Engine {
                 self.active_catalog_mut().drop_view(v);
             }
         }
-        for (child, parent) in &found.keys {
-            if let Some(t) = self.active_catalog_mut().get_by_key_mut(child) {
-                let keys = &mut t.schema_mut().foreign_keys;
-                keys.retain(|fk| !fk.parent_table.eq_ignore_ascii_case(parent));
-            }
-        }
+        self.remove_foreign_keys(&found.keys);
         for key in found.tables.iter().rev() {
             self.drop_one_table(key);
         }
@@ -201,13 +196,18 @@ impl Engine {
                     found.views.push(view);
                 }
                 Dependent::Key(child, con) => {
-                    if found.tables.contains(&child) {
+                    if found.tables.contains(&child)
+                        || found
+                            .keys
+                            .iter()
+                            .any(|(table, name)| *table == child && *name == con)
+                    {
                         continue;
                     }
                     let table = shown_relation(cat, &child);
                     let shown = format!("constraint {con} on table {table}");
                     found.told.push((shown, on.clone()));
-                    found.keys.push((child, String::from(key)));
+                    found.keys.push((child, con));
                 }
             }
         }

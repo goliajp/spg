@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Engine;
+use crate::constraints::partition_fks::{referenced_columns, referenced_tables};
 
 impl Engine {
     /// Note the tables an UPDATE of `table` writes through its referencing keys'
@@ -24,18 +25,21 @@ impl Engine {
         let Some(key) = cat.get(table).map(|t| t.schema().name.clone()) else {
             return;
         };
+        let targets = referenced_tables(cat, &key);
         let mut found: Vec<String> = Vec::new();
         for t in cat.iter_tables() {
             for fk in t.schema().foreign_keys.iter().filter(|fk| {
-                fk.parent_table == key
-                    && self.fires_now(fk.ri_enabled[3])
+                self.fires_now(fk.ri_enabled[3])
                     && matches!(
                         fk.on_update,
                         FkAction::Cascade | FkAction::SetNull | FkAction::SetDefault
                     )
             }) {
+                let Some(columns) = referenced_columns(cat, &targets, fk) else {
+                    continue;
+                };
                 let moved = plan.iter().any(|(_, old, new)| {
-                    let cols = || fk.parent_columns.iter();
+                    let cols = || columns.iter();
                     cols().any(|&p| old.get(p) != new.get(p))
                         && cols().all(|&p| !matches!(old.get(p), Some(Value::Null) | None))
                 });
@@ -116,14 +120,12 @@ impl Engine {
         if !events.contains(&"DELETE") {
             return Vec::new();
         }
+        let targets = referenced_tables(cat, &key);
         let mut out: Vec<(String, &'static str)> = Vec::new();
         for t in cat.iter_tables() {
-            for fk in t
-                .schema()
-                .foreign_keys
-                .iter()
-                .filter(|fk| fk.parent_table == key && self.fires_now(fk.ri_enabled[2]))
-            {
+            for fk in t.schema().foreign_keys.iter().filter(|fk| {
+                targets.contains(&fk.parent_table.as_str()) && self.fires_now(fk.ri_enabled[2])
+            }) {
                 let written = match fk.on_delete {
                     FkAction::Cascade => "DELETE",
                     FkAction::SetNull | FkAction::SetDefault => "UPDATE",

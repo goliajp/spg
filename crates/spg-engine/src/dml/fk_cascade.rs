@@ -77,9 +77,9 @@ impl Engine {
         plan: &Plan,
         moved: &mut Moved,
     ) -> Result<(), EngineError> {
-        self.note_unfired_actions(table, 3, &|fk| {
+        self.note_unfired_actions(table, 3, &|columns| {
             let moved = |c: &usize| plan.iter().any(|(_, old, new)| old.get(*c) != new.get(*c));
-            fk.parent_columns.iter().any(moved)
+            columns.iter().any(moved)
         });
         self.note_fk_update_children(table, plan);
         let steps = match plan_fk_parent_updates(
