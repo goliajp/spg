@@ -939,15 +939,13 @@ impl Engine {
 
     /// The `Expr::InSubquery` arm of `subquery_replacement`, lifted out.
     ///
-    /// `#[inline(never)]`: `subquery_replacement` recurses, and a debug
-    /// build keeps EVERY arm's locals — each of these clones a
-    /// `SelectStatement`, 800 bytes before its contents — in the frame
-    /// whichever arm runs. The frame measured 32,928 bytes and the
-    /// deepest descent of one nested query holds two of them.
+    /// `#[inline(never)]`: `subquery_replacement` recurses, and a debug build keeps EVERY arm's
+    /// locals — each of these clones a `SelectStatement`, 800 bytes before its contents — in the
+    /// frame whichever arm runs. The frame measured 32,928 bytes and the deepest descent of one
+    /// nested query holds two of them.
     ///
-    /// Taking `e` whole and re-binding here keeps the original
-    /// bindings and their types exactly; the `else` arm cannot happen,
-    /// since the caller dispatches on this variant.
+    /// Taking `e` whole and re-binding here keeps the original bindings and their types exactly;
+    /// the `else` arm cannot happen, since the caller dispatches on this variant.
     #[inline(never)]
     fn arm_in_subquery(
         &self,
@@ -979,9 +977,7 @@ impl Engine {
             ));
         };
         if columns.len() != 1 {
-            // PG's two wordings, measured on 18.4: `subquery has too few columns` / `subquery has
-            // too many columns`. SPG named its own internal shape ("IN-subquery must project
-            // exactly one column; got 0").
+            // PG's two wordings, measured on 18.4, not an internal shape of SPG's own
             return Err(EngineError::Unsupported(
                 if columns.is_empty() {
                     "subquery has too few columns"
@@ -992,12 +988,16 @@ impl Engine {
             ));
         }
         // flat InList, NOT an OR-Eq chain: chain depth scaled with the inner result's ROW COUNT, so
-        // one 24k-match search overflowed the worker stack (recursive eval + recursive Box drop)
-        // and aborted the embedding host process.
-        let mut list: Vec<Expr> = Vec::with_capacity(rows.len());
+        // one 24k-match search overflowed the worker stack and aborted the embedding host process.
+        // An array of records is typed by the declared column, as `{}` has no element to say.
+        let cat = self.active_catalog();
+        let typed = |v| array_literal::uncorrelated_literal(v, columns.first(), &s, cat);
+        let mut list = Vec::with_capacity(rows.len());
         for row in rows {
-            let v = row.values.into_iter().next().unwrap_or(Value::Null);
-            list.push(value_to_literal_expr(v)?);
+            list.push(match row.values.into_iter().next().unwrap_or(Value::Null) {
+                v @ Value::RecordArray(_) => typed(v)?,
+                v => value_to_literal_expr(v)?,
+            });
         }
         Ok(Some(Expr::InList {
             expr: expr.clone(),
