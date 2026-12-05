@@ -2816,12 +2816,15 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             out.push(32);
             out.extend_from_slice(&x.to_le_bytes());
         }
-        // v4.9: JSON shares the tag-4 (Text) on-disk encoding —
-        // schema decides which variant comes back on read. The
-        // bodies are byte-identical so collapsing the match keeps
-        // clippy::match_same_arms quiet.
-        Value::Text(s) | Value::Json(s) | Value::BpChar(s) => {
+        // JSON shares tag 4 with text; the column's schema decides which comes back
+        Value::Text(s) | Value::Json(s) => {
             out.push(4);
+            write_str(out, s);
+        }
+        // under tag 4 it would read back as text, trailing blanks significant
+        Value::BpChar(s) => {
+            out.push(TYPED_BODY_TAG);
+            write_data_type(out, DataType::Char(0));
             write_str(out, s);
         }
         Value::Bool(b) => {
@@ -2836,10 +2839,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
                 out.extend_from_slice(&x.to_le_bytes());
             }
         }
-        // v6.0.1: new tag 11 for an SQ8 cell carried with its full
-        // header. Layout matches the dense row body shape so a
-        // round-trip through write_value → read_value bit-equals
-        // the original `Value::Sq8Vector`.
+        // tag 11: an SQ8 cell with its full header, laid out as the dense row body
         Value::Sq8Vector(q) => {
             out.push(11);
             let dim = u32::try_from(q.bytes.len()).expect("vector dim fits in u32");
@@ -2848,10 +2848,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             out.extend_from_slice(&q.max.to_le_bytes());
             out.extend_from_slice(&q.bytes);
         }
-        // v6.0.3: tag 12 for a HalfVector cell.
-        // Layout: `[u32 dim][u16 LE × dim]` — bit-identical to the
-        // dense row body so `write_value` / `read_value` bit-equal
-        // the original `Value::HalfVector`.
+        // tag 12: a halfvec cell, `[u32 dim][u16 LE × dim]` as in the dense row body
         Value::HalfVector(h) => {
             out.push(12);
             let dim = u32::try_from(h.dim()).expect("vector dim fits in u32");

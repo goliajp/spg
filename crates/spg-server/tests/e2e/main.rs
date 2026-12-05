@@ -96,6 +96,7 @@ mod e2e_boot_and_startup_settings_v7411;
 mod e2e_bound_write_text_920;
 mod e2e_bpchar_in_subquery_920;
 mod e2e_bpchar_index_lookup_920;
+mod e2e_bpchar_redo_920;
 mod e2e_bpchar_regex_920;
 mod e2e_bpchar_text_compare_920;
 mod e2e_builtin_descriptions_920;

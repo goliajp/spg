@@ -100,3 +100,26 @@ fn every_value_reads_back_from_the_redo_log() {
         assert_eq!(back, vec![change], "{v:?}");
     }
 }
+
+/// A `char(n)` value comes back as `char(n)`, not as text: text compares
+/// and concatenates with the trailing blanks.
+#[test]
+fn a_char_value_reads_back_as_char() {
+    let change = RowChange::Insert {
+        table: String::from("t"),
+        row: Row {
+            values: vec![Value::BpChar("a   ".into())],
+        },
+        rowid: RowId(9),
+        writer_version: 3,
+    };
+    let back = decode_redo_log(&encode_redo_log(core::slice::from_ref(&change))).unwrap();
+    let [RowChange::Insert { row, .. }] = back.as_slice() else {
+        panic!("{back:?}");
+    };
+    assert!(
+        matches!(&row.values[0], Value::BpChar(s) if s == "a   "),
+        "{:?}",
+        row.values[0]
+    );
+}
