@@ -67,7 +67,7 @@ pub(crate) fn synth_information_schema_columns(
         }
     }
     // view columns; a body that does not fully resolve contributes nothing
-    for (vkey, _) in cat.views_all() {
+    for (vkey, view) in cat.views_all() {
         // another session's temporary view is not listed; a view has a schema of its own
         if !cat.in_current_database(vkey) {
             continue;
@@ -80,8 +80,8 @@ pub(crate) fn synth_information_schema_columns(
         let cols = crate::describe::describe_view_key_columns(cat, vkey);
         // writable when the view is auto-updatable and the column a plain
         // base column, as the write path asks
-        let updatable = crate::dml::view_is_auto_updatable(cat, vkey);
-        let simple = crate::dml::view_simple_column_names(cat, vkey);
+        let updatable = crate::dml::view_is_auto_updatable(cat, view);
+        let simple = crate::dml::view_simple_column_names(cat, view);
         for (i, col) in cols.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;

@@ -67,3 +67,64 @@ fn view_and_cascade_writes_survive_commit_and_kill() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn e2e_view_unqualified_name_920() {
+    let dir = unique_dir();
+    let (child, mut home) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    check(&mut home, &[("CREATE DATABASE view_test", "")]);
+    let addr = std::fs::read_to_string(dir.join("addr")).unwrap();
+    let mut created = crate::e2e_database_names_920::login(&addr, Some("view_test")).unwrap();
+
+    for conn in [&mut home, &mut created] {
+        check(conn, &[("CREATE SCHEMA reports", "")]);
+        for schema in ["public", "reports"] {
+            check(conn, &[(&format!("SET search_path = {schema}"), "")]);
+            check(
+                conn,
+                &[
+                    (
+                        "CREATE TABLE base_rows (id integer PRIMARY KEY, label text)",
+                        "",
+                    ),
+                    (
+                        "CREATE VIEW writable AS SELECT id, label FROM base_rows",
+                        "",
+                    ),
+                    ("INSERT INTO writable VALUES (1, 'one')", ""),
+                    ("INSERT INTO writable (id) VALUES (2)", ""),
+                    ("INSERT INTO writable SELECT 3, 'three'", ""),
+                    ("UPDATE writable SET label = 'updated' WHERE id = 1", ""),
+                    ("DELETE FROM writable WHERE id = 2", ""),
+                    (
+                        "SELECT tableoid::regclass, id, label FROM base_rows ORDER BY id",
+                        "base_rows|1|updated\nbase_rows|3|three",
+                    ),
+                    (
+                        "SELECT tableoid = format('%I.base_rows', current_schema())::regclass FROM base_rows WHERE id = 1",
+                        "t",
+                    ),
+                    (
+                        "SELECT is_insertable_into FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'writable'",
+                        "YES",
+                    ),
+                    (
+                        "CREATE VIEW joined AS SELECT x.id, y.label FROM base_rows AS x JOIN base_rows AS y ON x.id = y.id",
+                        "",
+                    ),
+                    (
+                        "CREATE FUNCTION insert_joined() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO base_rows VALUES (NEW.id, NEW.label); RETURN NEW; END $$",
+                        "",
+                    ),
+                    (
+                        "CREATE TRIGGER insert_joined INSTEAD OF INSERT ON joined FOR EACH ROW EXECUTE FUNCTION insert_joined()",
+                        "",
+                    ),
+                    ("INSERT INTO joined VALUES (4, 'trigger')", ""),
+                    ("SELECT label FROM base_rows WHERE id = 4", "trigger"),
+                ],
+            );
+        }
+    }
+}

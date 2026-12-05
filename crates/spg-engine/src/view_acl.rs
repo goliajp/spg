@@ -193,13 +193,16 @@ impl Engine {
     /// on the view, and each view's owner on the relation that view writes
     /// into, down to the table.
     pub(crate) fn require_view_write(&self, key: &str, wanted: u16) -> Result<(), EngineError> {
+        let catalog = self.active_catalog();
         let mut rel = String::from(key);
         let mut role: Option<String> = None;
         loop {
-            if !self.acl_holds_as(&rel, wanted, role.as_deref()) {
-                return Err(self.relation_denied(&rel, wanted));
+            let view = catalog.view(&rel);
+            let name = view.map_or(rel.as_str(), |definition| definition.name.as_str());
+            if !self.acl_holds_as(name, wanted, role.as_deref()) {
+                return Err(self.relation_denied(name, wanted));
             }
-            let Some(view) = self.active_catalog().view(&rel) else {
+            let Some(view) = view else {
                 return Ok(());
             };
             let Ok(spg_sql::ast::Statement::Select(body)) =
@@ -210,10 +213,14 @@ impl Engine {
             let Some(from) = &body.from else {
                 return Ok(());
             };
-            if !self.view_is_security_invoker(&rel) {
-                role = Some(self.view_owner(&rel));
+            if !self.view_is_security_invoker(name) {
+                role = Some(self.view_owner(name));
             }
-            rel = from.primary.name.clone();
+            rel = crate::bind_names::written_key(
+                catalog,
+                from.primary.name.clone(),
+                from.primary.qualified,
+            );
         }
     }
 

@@ -1,7 +1,13 @@
 //! Why a view is not automatically updatable, in PostgreSQL 18.6's words
 //! and order of precedence.
 
-use spg_sql::ast::{Expr, SelectItem};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, FromClause, SelectItem, SelectStatement};
+use spg_storage::{Catalog, Table, ViewDef};
+
+use super::{ComputedViewCol, ViewRedirect, and_optional_predicates, compose_view_maps, view_refs};
 
 /// Why a view is not auto-updatable: one reason, by PG's precedence
 /// set-op > DISTINCT > GROUP BY > HAVING > WITH > LIMIT/OFFSET >
@@ -54,10 +60,7 @@ impl ViewNotUpdatable {
 
 /// What the view's output columns make it: one returning an aggregate, a
 /// window function or a set-returning call is not updatable.
-pub(super) fn item_reason(
-    cat: &spg_storage::Catalog,
-    items: &[SelectItem],
-) -> Option<ViewNotUpdatable> {
+fn item_reason(cat: &spg_storage::Catalog, items: &[SelectItem]) -> Option<ViewNotUpdatable> {
     let exprs = || {
         items.iter().filter_map(|i| match i {
             SelectItem::Expr { expr, .. } => Some(expr),
@@ -93,11 +96,280 @@ fn any_node(e: &Expr, f: &dyn Fn(&Expr) -> bool) -> bool {
     found
 }
 
-/// The view stored under `key`, a key as a statement names it, in the
-/// session's database.
-pub(super) fn keyed<'c>(
-    cat: &'c spg_storage::Catalog,
-    key: &str,
-) -> Option<&'c spg_storage::ViewDef> {
-    cat.views_all().get(cat.in_this_database(key).as_ref())
+pub(super) fn view_redirect_checked(
+    catalog: &Catalog,
+    view_name: &str,
+) -> Result<ViewRedirect, ViewNotUpdatable> {
+    let view = catalog
+        .view(view_name)
+        .ok_or(ViewNotUpdatable::Unsupported)?;
+    view_redirect_for_definition(catalog, view)
+}
+
+pub(super) fn view_redirect_for_definition(
+    catalog: &Catalog,
+    view: &ViewDef,
+) -> Result<ViewRedirect, ViewNotUpdatable> {
+    let view_name = view.name.as_str();
+    let this_check = view.check_option;
+    let stmt =
+        spg_sql::parser::parse_statement(&view.body).map_err(|_| ViewNotUpdatable::Unsupported)?;
+    let select = match stmt {
+        spg_sql::ast::Statement::Select(s) => s,
+        _ => return Err(ViewNotUpdatable::Unsupported),
+    };
+    let from = checked_from(catalog, &select)?;
+    let primary_name =
+        crate::bind_names::shadowed_target(catalog, &from.primary.name, from.primary.qualified)
+            .unwrap_or_else(|| from.primary.name.clone());
+    let base = catalog.get(&primary_name);
+    let is_leaf = base.is_some();
+    let out_cols = projected_columns(&select.items, &view.columns, base)?;
+    let mut computed: Vec<ComputedViewCol> = out_cols
+        .iter()
+        .filter_map(|(n, _, e)| {
+            e.clone().map(|def| ComputedViewCol {
+                name: n.clone(),
+                def,
+                origin_view: String::from(view_name),
+                origin_col: n.clone(),
+            })
+        })
+        .collect();
+    // The simple view→base pairs. `col_map` stays EMPTY on the pure
+    // identity shape (no rename, no alias, no computed column) so the
+    // established fast path — no rewriting at all — is byte-identical.
+    let all_simple: Vec<(String, String)> = out_cols
+        .iter()
+        .filter_map(|(n, b, _)| b.clone().map(|b| (n.clone(), b)))
+        .collect();
+    // what the primary has, in its own order
+    let primary_cols: Vec<String> = if is_leaf {
+        let base = catalog.get(&primary_name);
+        base.map(|t| t.schema().columns.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default()
+    } else {
+        let cols = crate::describe::describe_view_key_columns(catalog, &primary_name);
+        cols.into_iter().map(|c| c.name).collect()
+    };
+    let adopts = out_cols.is_empty();
+    let identity = adopts
+        || computed.is_empty()
+            && out_cols.len() == primary_cols.len()
+            && (out_cols.iter().zip(&primary_cols))
+                .all(|((v, b, _), p)| v == p && b.as_ref() == Some(p));
+    let this_map: Vec<(String, String)> = if identity { Vec::new() } else { all_simple };
+    let view_cols: Vec<(String, Option<String>)> = if computed.is_empty() {
+        Vec::new()
+    } else {
+        out_cols
+            .iter()
+            .map(|(n, b, _)| (n.clone(), b.clone()))
+            .collect()
+    };
+    let known = (from.primary.alias.clone())
+        .unwrap_or_else(|| spg_sql::namespace::bare_of(&primary_name).into());
+    let mut this_where = select.where_;
+
+    // Leaf: the primary is a real base table.
+    if catalog.get(&primary_name).is_some() {
+        let refs = view_refs::ViewRefs::of_base(catalog, &primary_name, &known);
+        for e in (this_where.iter_mut()).chain(computed.iter_mut().map(|c| &mut c.def)) {
+            refs.mark(e).map_err(|_| ViewNotUpdatable::Unsupported)?;
+        }
+        let mut chain = Vec::new();
+        if let Some(w) = &this_where {
+            chain.push((
+                alloc::string::String::from(view_name),
+                w.clone(),
+                this_check,
+            ));
+        }
+        return Ok(ViewRedirect {
+            base: primary_name,
+            where_at_base: this_where,
+            col_map: this_map,
+            computed,
+            view_cols,
+            check_chain: chain,
+        });
+    }
+    // Nested: the primary is itself an auto-updatable view — recurse and compose.
+    if catalog.has_view(&primary_name) {
+        let inner = view_redirect_checked(catalog, &primary_name)?;
+        // this view's WHERE names the inner view's columns
+        let refs = view_refs::ViewRefs::of_view(catalog, &primary_name, &inner, &known);
+        if let Some(w) = &mut this_where {
+            refs.mark(w).map_err(|_| ViewNotUpdatable::Unsupported)?;
+        }
+        let this_where_at_base = this_where;
+        let mut chain = Vec::new();
+        if let Some(w) = &this_where_at_base {
+            chain.push((
+                alloc::string::String::from(view_name),
+                w.clone(),
+                this_check,
+            ));
+        }
+        chain.extend(inner.check_chain);
+        if inner.computed.is_empty() {
+            return Ok(ViewRedirect {
+                base: inner.base,
+                where_at_base: and_optional_predicates(this_where_at_base, inner.where_at_base),
+                col_map: compose_view_maps(&this_map, &inner.col_map),
+                computed: Vec::new(),
+                view_cols: Vec::new(),
+                check_chain: chain,
+            });
+        }
+        // over a computed inner view each column resolves through the inner's
+        // (a computed one keeps its origin; a wildcard adopts them unchanged)
+        let inner_by_name: alloc::collections::BTreeMap<&str, &Option<String>> = inner
+            .view_cols
+            .iter()
+            .map(|(n, b)| (n.as_str(), b))
+            .collect();
+        let mut composed: Vec<(String, Option<String>, Option<&ComputedViewCol>)> = Vec::new();
+        if out_cols.is_empty() {
+            for (n, b) in &inner.view_cols {
+                let c = inner.computed.iter().find(|c| c.name == *n);
+                composed.push((n.clone(), b.clone(), c));
+            }
+        } else {
+            for (name, inner_ref, _) in &out_cols {
+                let inner_ref = inner_ref.as_ref().ok_or(ViewNotUpdatable::Unsupported)?; // all-simple here
+                if let Some(c) = inner.computed.iter().find(|c| c.name == *inner_ref) {
+                    composed.push((name.clone(), None, Some(c)));
+                } else {
+                    let base = inner_by_name
+                        .get(inner_ref.as_str())
+                        .ok_or(ViewNotUpdatable::Unsupported)?;
+                    // A simple inner column — its base name is right there.
+                    composed.push((name.clone(), (*base).clone(), None));
+                }
+            }
+        }
+        let computed: Vec<ComputedViewCol> = composed
+            .iter()
+            .filter_map(|(n, _, c)| {
+                c.map(|c| ComputedViewCol {
+                    name: n.clone(),
+                    def: c.def.clone(),
+                    origin_view: c.origin_view.clone(),
+                    origin_col: c.origin_col.clone(),
+                })
+            })
+            .collect();
+        let col_map: Vec<(String, String)> = composed
+            .iter()
+            .filter_map(|(n, b, _)| b.clone().map(|b| (n.clone(), b)))
+            .collect();
+        let view_cols: Vec<(String, Option<String>)> = composed
+            .iter()
+            .map(|(n, b, _)| (n.clone(), b.clone()))
+            .collect();
+        return Ok(ViewRedirect {
+            base: inner.base,
+            where_at_base: and_optional_predicates(this_where_at_base, inner.where_at_base),
+            col_map,
+            computed,
+            view_cols,
+            check_chain: chain,
+        });
+    }
+    Err(ViewNotUpdatable::Unsupported)
+}
+
+fn checked_from<'a>(
+    catalog: &Catalog,
+    select: &'a SelectStatement,
+) -> Result<&'a FromClause, ViewNotUpdatable> {
+    // a WHERE and an ORDER BY are allowed, as PG auto-updates them; the
+    // checks run in PG's reporting order (views breaking two rules at once)
+    if !select.unions.is_empty() {
+        return Err(ViewNotUpdatable::SetOp);
+    }
+    if select.distinct {
+        return Err(ViewNotUpdatable::Distinct);
+    }
+    if select.group_by.is_some() || select.group_by_all {
+        return Err(ViewNotUpdatable::GroupBy);
+    }
+    if select.having.is_some() {
+        return Err(ViewNotUpdatable::Having);
+    }
+    if !select.ctes.is_empty() {
+        return Err(ViewNotUpdatable::With);
+    }
+    if select.limit.is_some() || select.offset.is_some() {
+        return Err(ViewNotUpdatable::LimitOffset);
+    }
+    if let Some(why) = item_reason(catalog, &select.items) {
+        return Err(why);
+    }
+    let from = select
+        .from
+        .as_ref()
+        .ok_or(ViewNotUpdatable::NotSingleTable)?;
+    if !from.joins.is_empty() {
+        return Err(ViewNotUpdatable::NotSingleTable);
+    }
+    if from.primary.unnest_expr.is_some() || from.primary.as_of_segment.is_some() {
+        return Err(ViewNotUpdatable::NotSingleTable);
+    }
+    Ok(from)
+}
+
+// View column name, base column when writable, and expression for a computed column.
+type ProjectedColumn = (String, Option<String>, Option<Expr>);
+
+fn projected_columns(
+    items: &[SelectItem],
+    rename_cols: &[String],
+    base: Option<&Table>,
+) -> Result<Vec<ProjectedColumn>, ViewNotUpdatable> {
+    // each output column is a primary column (writable) or, at the leaf, a
+    // computed one (readable only); named by the rename list, else the
+    // alias, else the column's own name; `*` projects declaration order
+    let mut out_cols = Vec::new();
+    for item in items {
+        match item {
+            spg_sql::ast::SelectItem::Wildcard | spg_sql::ast::SelectItem::QualifiedWildcard(_) => {
+                // Leaf: resolve the primary's output columns (a base table's schema). Over a nested
+                // view the wildcard is the identity pass-through (no per-column info needed) —
+                // renamed-wildcard-over-nested-view bails at the rename length check below, as
+                // before.
+                if let Some(base) = base {
+                    for c in &base.schema().columns {
+                        out_cols.push((c.name.clone(), Some(c.name.clone()), None));
+                    }
+                }
+            }
+            spg_sql::ast::SelectItem::Expr { expr, alias } => match expr {
+                spg_sql::ast::Expr::Column(c) => {
+                    let name = alias.clone().unwrap_or_else(|| c.name.clone());
+                    out_cols.push((name, Some(c.name.clone()), None));
+                }
+                other => {
+                    // a computed column keeps the view updatable at the leaf
+                    // level; over a nested view SPG cannot redirect it yet
+                    if base.is_none() {
+                        return Err(ViewNotUpdatable::Unsupported);
+                    }
+                    let name = alias.clone().unwrap_or_else(|| String::from("?column?"));
+                    out_cols.push((name, None, Some(other.clone())));
+                }
+            },
+        }
+    }
+    // A rename list overrides every view-side name positionally.
+    if !rename_cols.is_empty() {
+        if rename_cols.len() != out_cols.len() {
+            return Err(ViewNotUpdatable::Unsupported);
+        }
+        for (slot, name) in out_cols.iter_mut().zip(rename_cols) {
+            slot.0.clone_from(name);
+        }
+    }
+    Ok(out_cols)
 }

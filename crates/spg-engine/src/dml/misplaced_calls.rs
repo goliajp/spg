@@ -227,11 +227,14 @@ impl Engine {
 
     /// As many expressions as columns to take them.
     fn refuse_arity(&self, s: &InsertStatement) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
         let want = match &s.columns {
             Some(c) => c.len(),
-            None => match (self.active_catalog()).get_written(&s.table, s.table_qualified) {
+            None => match cat.get_written(&s.table, s.table_qualified) {
                 Some(t) => t.schema().columns.len(),
-                None => self.view_column_names(&s.table).len(),
+                None => cat
+                    .view_written(&s.table, s.table_qualified)
+                    .map_or(0, |view| self.view_column_names(&view.name).len()),
             },
         };
         let width = s.rows.first().map_or(0, alloc::vec::Vec::len);

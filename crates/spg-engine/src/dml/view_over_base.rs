@@ -47,7 +47,7 @@ impl Engine {
     }
 
     fn view_columns(&self, view: &str) -> Vec<ColumnSchema> {
-        crate::describe::describe_view_key_columns(self.active_catalog(), view)
+        crate::describe::describe_view_columns(self.active_catalog(), view)
     }
 
     /// `stmt` over the base of the view it names; the view's own condition

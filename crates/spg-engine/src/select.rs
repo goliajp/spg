@@ -4382,7 +4382,6 @@ impl Engine {
     fn try_ctid_projection(
         &self,
         stmt: &SelectStatement,
-        primary: &spg_sql::ast::TableRef,
         table: &spg_storage::Table,
         schema_cols: &[spg_storage::ColumnSchema],
         alias: &str,
@@ -4397,8 +4396,7 @@ impl Engine {
                 ext_cols.push(ColumnSchema::new(name.to_string(), ty, false));
             }
             let table_oid =
-                crate::system_catalog::relation_oid(self.active_catalog(), &primary.name)
-                    .unwrap_or(0);
+                crate::system_catalog::table_oid(self.active_catalog(), &table.schema().name);
             let headers = table.headers();
             let rows: Vec<Row<'static>> = table
                 .scan_visible(&snapshot)
@@ -4577,9 +4575,7 @@ impl Engine {
         // also routes the query down the general path, past the index fast
         // paths below — they hand back rows without positions, and a ctid
         // that was sometimes right would be worse than none.
-        if let Some(done) =
-            self.try_ctid_projection(stmt, primary, table, schema_cols, alias, cancel)?
-        {
+        if let Some(done) = self.try_ctid_projection(stmt, table, schema_cols, alias, cancel)? {
             return Ok(done);
         }
         let ctx = self.ev_ctx(schema_cols, Some(alias));

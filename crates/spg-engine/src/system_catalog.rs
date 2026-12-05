@@ -991,7 +991,7 @@ pub(crate) fn synth_information_schema_tables(
     // v7.39 (round 267) — views. The view was table-only, so every reflection tool saw a database
     // with no views in it. table_type is VIEW and is_insertable_into follows the same
     // auto-updatability judgement the write path uses.
-    for (key, _) in cat.views_all() {
+    for (key, view) in cat.views_all() {
         // 9.0.0 (C9) — a view belongs to its schema, like a table. It was listed in `public`
         // whatever the key said, so `pg_class` and this view disagreed about the same view.
         if !cat.in_current_database(key) {
@@ -1001,7 +1001,7 @@ pub(crate) fn synth_information_schema_tables(
         let Some(name) = cat.listed_name(key) else {
             continue;
         };
-        let insertable = crate::dml::view_is_auto_updatable(cat, name);
+        let insertable = crate::dml::view_is_auto_updatable(cat, view);
         rows.push(Row::new(alloc::vec![
             Value::text("spg"),
             Value::text(nsp),
@@ -1206,12 +1206,12 @@ pub(crate) fn synth_information_schema_views(
                 // These read NO for every view until this round, while INSERT/UPDATE/DELETE through
                 // a simple view had worked since 19.13: the catalog was telling every reflection
                 // tool the engine could not do something it does.
-                Value::text::<&str>(if crate::dml::view_is_auto_updatable(cat, &v.name) {
+                Value::text::<&str>(if crate::dml::view_is_auto_updatable(cat, v) {
                     "YES"
                 } else {
                     "NO"
                 }),
-                Value::text::<&str>(if crate::dml::view_is_auto_updatable(cat, &v.name) {
+                Value::text::<&str>(if crate::dml::view_is_auto_updatable(cat, v) {
                     "YES"
                 } else {
                     "NO"
