@@ -63,7 +63,7 @@ pub(super) fn fts_ts_rank_cd(args: &[Value<'_>]) -> Result<Value<'static>, EvalE
     match (vec, query) {
         (None, _) | (_, None) => Ok(Value::Null),
         (Some(v), Some(q)) => {
-            let r = crate::fts::apply_rank_norm(crate::fts::ts_rank_cd(&weights, &v, &q), norm, &v);
+            let r = crate::fts::ts_rank_cd_normalized(&weights, &v, &q, norm);
             Ok(Value::Real(r))
         }
     }

@@ -147,3 +147,26 @@ fn ts_rank_matches_pg() {
             .is_err()
     );
 }
+
+#[test]
+fn e2e_ts_rank_float_digits_920() {
+    let mut engine = Engine::new();
+    let result = engine
+        .execute(
+            "SELECT ts_rank(to_tsvector('english', 'a fat cat sat on a mat and ate a fat rat'), \
+                            to_tsquery('english', 'fat & rat')), \
+                    ts_rank_cd(to_tsvector('simple', 'cat dog bird cat fish dog'), \
+                               to_tsquery('simple', 'cat & dog'), 32)",
+        )
+        .unwrap();
+    let QueryResult::Rows { rows, .. } = result else {
+        panic!("expected a row of scores");
+    };
+    assert_eq!(
+        rows[0].values.as_slice(),
+        &[
+            spg_storage::Value::Real(0.134_932_92),
+            spg_storage::Value::Real(0.166_666_67),
+        ]
+    );
+}
