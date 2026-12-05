@@ -1150,7 +1150,9 @@ fn mysql_bit_not(expr: &Expr, v: &Value<'_>) -> Option<Value<'static>> {
         && !crate::mysql_number_reads::bytes::is_literal(expr)
         && !crate::replay_mode::older_release()
     {
-        return Some(Value::bytes(bytes.iter().map(|byte| !byte).collect::<Vec<_>>()));
+        return Some(Value::bytes(
+            bytes.iter().map(|byte| !byte).collect::<Vec<_>>(),
+        ));
     }
     Some(u64_as_value(!mysql_bit_u64(v)?))
 }

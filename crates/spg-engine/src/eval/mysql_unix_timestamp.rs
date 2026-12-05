@@ -4,7 +4,8 @@ use spg_storage::{ColumnSchema, DataType, Value};
 use super::{EvalContext, EvalError, mysql_dates, value_to_text};
 
 const SECOND: i64 = 1_000_000;
-const LAST_SECOND: i64 = 32_536_771_199;
+const DAY: i64 = 86_400 * SECOND;
+const LAST_MICROSECOND: i64 = 32_536_771_199_999_999;
 const MAX_FSP: u16 = 6;
 
 pub(super) fn evaluate(
@@ -16,7 +17,7 @@ pub(super) fn evaluate(
     };
     let (micros, scale) = match value {
         Value::Null => return Ok(Value::Null),
-        Value::Date(days) => (Some(i64::from(*days) * 86_400 * SECOND), 0),
+        Value::Date(days) => (i64::from(*days).checked_mul(DAY), 0),
         Value::Timestamp(micros) | Value::Timestamptz(micros) => {
             (Some(*micros), micros_scale(*micros))
         }
@@ -29,11 +30,13 @@ pub(super) fn evaluate(
         _ => return super::unix_timestamp_of(args),
     };
     let micros = micros
+        // a wall clock this far outside the range cannot enter it after a timezone shift
+        .filter(|&us| (-DAY..=LAST_MICROSECOND + DAY).contains(&us))
         .map(|wall| match value {
             Value::Timestamptz(_) => wall,
             _ => ctx.session_localize(wall).unwrap_or(wall),
         })
-        .filter(|&us| (SECOND..=(LAST_SECOND + 1) * SECOND - 1).contains(&us))
+        .filter(|&us| (SECOND..=LAST_MICROSECOND).contains(&us))
         .unwrap_or(0);
     if scale == 0 {
         Ok(Value::BigInt(micros / SECOND))
@@ -52,7 +55,7 @@ fn read(s: &str, scale: u16, ctx: &EvalContext<'_>) -> Result<(Option<i64>, u16)
         crate::mysql_truncation::check()?;
     }
     let micros = date.and_then(|(v, _)| match v {
-        Value::Date(days) => Some(i64::from(days) * 86_400 * SECOND),
+        Value::Date(days) => i64::from(days).checked_mul(DAY),
         Value::Timestamp(us) => Some(us),
         _ => None,
     });
@@ -118,5 +121,20 @@ pub(crate) fn result_scale(arg: &Expr, cols: &[ColumnSchema]) -> u16 {
             }
         }
         _ => MAX_FSP,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_and_infinite_timestamps_from_postgres_are_out_of_range() {
+        let gucs = alloc::collections::BTreeMap::from([("timezone".into(), "-01:00".into())]);
+        let mut ctx = EvalContext::new(&[], None);
+        ctx.session_gucs = Some(&gucs);
+        for value in [Value::Date(i32::MAX), Value::Timestamp(i64::MAX)] {
+            assert_eq!(evaluate(&[value], &ctx).unwrap(), Value::BigInt(0));
+        }
     }
 }

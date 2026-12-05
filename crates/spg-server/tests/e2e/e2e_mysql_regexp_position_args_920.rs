@@ -63,6 +63,11 @@ fn mysql_regexp_functions_take_position_occurrence_and_match_type() {
             "regexp_replace('a\\r\\nb','^','X',1,0,'m')",
             Some("Xa\r\nXb"),
         ),
+        ("regexp_like('a\u{b}b','^b$','m')", Some("1")),
+        ("regexp_like('a\u{c}b','a.b')", Some("0")),
+        ("regexp_like('a\u{85}b','^b$','m')", Some("1")),
+        ("regexp_replace('a\\n','^','X',1,0,'m')", Some("Xa\n")),
+        ("regexp_replace('a\\n','^','X',1,0,'mu')", Some("Xa\n")),
     ] {
         let rows = query_rows(&mut s, &format!("select {sql}"));
         assert_eq!(rows[0][0].as_deref(), want, "{sql}");

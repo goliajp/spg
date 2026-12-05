@@ -361,13 +361,7 @@ fn icu_lines(node: &mut ReNode, dot_stops: bool, lines: bool, unix_lines: bool) 
                 negated: true,
             };
         }
-        ReNode::Start if lines => {
-            *node = if unix_lines {
-                ReNode::LineStart
-            } else {
-                ReNode::MysqlLineStart
-            }
-        }
+        ReNode::Start if lines => *node = ReNode::MysqlLineStart { unix_lines },
         ReNode::End if lines => {
             *node = if unix_lines {
                 ReNode::LineEnd
@@ -388,13 +382,18 @@ fn icu_lines(node: &mut ReNode, dot_stops: bool, lines: bool, unix_lines: bool) 
     }
 }
 
-const LINE_TERMINATORS: &[char] = &['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+const LINE_TERMINATORS: &[char] = &[
+    '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
+];
 
-// CRLF is one line terminator, so neither anchor matches between its bytes
-pub(super) fn line_start(s: &[char], pos: usize) -> bool {
+// CRLF is one line terminator and a final terminator does not start a line
+pub(super) fn line_start(s: &[char], pos: usize, unix_lines: bool) -> bool {
     pos == 0
-        || (LINE_TERMINATORS.contains(&s[pos - 1])
-            && !(s[pos - 1] == '\r' && s.get(pos) == Some(&'\n')))
+        || (pos < s.len()
+            && (s[pos - 1] == '\n'
+                || (!unix_lines
+                    && LINE_TERMINATORS.contains(&s[pos - 1])
+                    && !(s[pos - 1] == '\r' && s[pos] == '\n'))))
 }
 
 pub(super) fn line_end(s: &[char], pos: usize) -> bool {
