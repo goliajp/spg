@@ -130,6 +130,7 @@ impl Engine {
                     op: event,
                     name,
                     level: "STATEMENT",
+                    depth: self.firing_depth(),
                 };
                 let fired = triggers::fire_row_trigger_reading(
                     function,

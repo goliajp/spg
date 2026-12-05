@@ -1,6 +1,8 @@
 //! Firing one row-level trigger: its TG_* variables, DECLARE block and
 //! body, with NEW and OLD in scope.
 
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use super::*;
 
 /// Fire one row-level trigger; an AFTER trigger's (`is_after`) outcome
@@ -174,6 +176,13 @@ fn fire_with(
         );
     }
     locals.insert("tg_nargs".into(), Value::Int(0));
+    let depth = tg.depth;
+    locals.insert(
+        crate::plpgsql::TRIGGER_DEPTH.into(),
+        Value::Int(depth as i32),
+    );
+    // a routine the body calls through the engine runs this deep too
+    let _depth = reader.map(|r| DepthGuard::enter(&r.engine().sess().trigger_depth, depth));
     let label = crate::plpgsql::routine_label(function);
     use crate::plpgsql::conflicts::{Conflicts, IsVariable};
     let find = reader.map(|r| move |s: &_, v: &IsVariable<'_>| r.conflicts(s, v));
@@ -292,4 +301,66 @@ fn returned_row(
         fields.into_iter().map(|(_, v)| v).collect()
     };
     Ok(TriggerOutcome::Row(Row::new(values)))
+}
+
+impl crate::Engine {
+    /// The `pg_trigger_depth()` of a trigger this session fires now.
+    pub(crate) fn firing_depth(&self) -> u32 {
+        self.sess().trigger_depth.load(Relaxed) + 1
+    }
+
+    /// How many triggers the running statement is nested in.
+    pub(crate) fn trigger_depth(&self) -> i32 {
+        self.sess().trigger_depth.load(Relaxed) as i32
+    }
+
+    /// `run` one trigger deeper: a trigger's statements are nested in it.
+    pub(crate) fn trigger_deeper<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.sess().trigger_depth.fetch_add(1, Relaxed);
+        let out = run(self);
+        self.sess().trigger_depth.fetch_sub(1, Relaxed);
+        out
+    }
+
+    /// Run the SQL triggers queued during a write, after its row loop; past
+    /// [`crate::MAX_TRIGGER_RECURSION`] deep a trigger cycle fails the query.
+    pub(crate) fn execute_deferred_trigger_stmts(
+        &mut self,
+        deferred: Vec<DeferredEmbeddedStmt>,
+        cancel: CancelToken<'_>,
+    ) -> Result<(), EngineError> {
+        self.trigger_deeper(|e| {
+            (deferred.into_iter()).try_for_each(|d| {
+                e.execute_deferred_one(&d.function, d.stmt, cancel)
+                    .map(drop)
+            })
+        })
+    }
+}
+
+/// The session's trigger depth set for as long as a body runs, then put back.
+struct DepthGuard<'a>(&'a AtomicU32, u32);
+
+impl<'a> DepthGuard<'a> {
+    fn enter(at: &'a AtomicU32, depth: u32) -> Self {
+        Self(at, at.swap(depth, Relaxed))
+    }
+}
+
+impl Drop for DepthGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(self.1, Relaxed);
+    }
+}
+
+/// `pg_trigger_depth()` as the depth the body's locals hold, when they hold one.
+pub(super) fn depth_call(expr: &Expr, locals: &BTreeMap<String, Value>) -> Option<Expr> {
+    let Expr::FunctionCall { name, args, .. } = expr else {
+        return None;
+    };
+    if !args.is_empty() || !name.eq_ignore_ascii_case("pg_trigger_depth") {
+        return None;
+    }
+    let v = locals.get(crate::plpgsql::TRIGGER_DEPTH)?;
+    Some(value_to_literal_expr(&[], 0, v.clone()))
 }

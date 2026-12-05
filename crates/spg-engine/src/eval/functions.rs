@@ -15116,9 +15116,7 @@ fn apply_builtin_arms(
             }
             Ok(Value::ElemArray(spg_storage::ArrayElem::Name, schemas))
         }
-        // pg_trigger_depth() — nesting level of trigger execution.
-        // SPG's trigger surface doesn't re-enter; top level = 0.
-        ids::pg_trigger_depth => Ok(Value::Int(0)),
+        ids::pg_trigger_depth => Ok(Value::Int(ctx.engine.map_or(0, crate::Engine::trigger_depth))),
         // pg_jit_available() — SPG has no LLVM JIT.
         ids::pg_jit_available => Ok(Value::Bool(false)),
         // pg_listening_channels() — LISTEN registrations (SRF).

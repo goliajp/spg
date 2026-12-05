@@ -2741,6 +2741,7 @@ impl Engine {
                             op: "DELETE",
                             name: tgname,
                             level: "ROW",
+                            depth: self.firing_depth(),
                         },
                         Some(&raise_sink),
                         trigger_reader.as_ref(),
@@ -3286,6 +3287,7 @@ impl Engine {
                             op: "UPDATE",
                             name: tgname,
                             level: "ROW",
+                            depth: self.firing_depth(),
                         },
                         Some(&raise_sink),
                         trigger_reader.as_ref(),
@@ -3361,6 +3363,7 @@ impl Engine {
                         op: "DELETE",
                         name: tgname,
                         level: "ROW",
+                        depth: self.firing_depth(),
                     },
                     Some(&raise_sink),
                     trigger_reader.as_ref(),
@@ -6016,9 +6019,7 @@ pub(crate) fn collect_merge_reads(
     crate::acl::collect_read_tables(&sub, into);
 }
 
-// ---------------------------------------------------------------------------
-// v7.39 (round 157) — write-path CTE-shadows-table support. The write-path
-// CTE machinery installs temps on the LIVE catalog, so a CTE that shadows a
+// The write-path CTE machinery installs temps on the LIVE catalog, so a CTE that shadows a
 // real table gets a renamed temp (`__cte_shadow_<name>`) and every READ
 // reference to the name is rewritten to it, honouring PG's WITH scoping:
 //   * the shadowing CTE's own (non-recursive) body still sees the real
@@ -6027,9 +6028,8 @@ pub(crate) fn collect_merge_reads(
 //   * DML TARGETS are never renamed — they resolve to real relations only
 //     (probe P6/P7: `INSERT INTO t … FROM t` writes the table, reads the CTE);
 //   * a nested WITH that REDEFINES the name owns it for its whole subtree.
-// After rewriting, the caller re-collects the statement's read set: any
-// surviving reference to the old name means the rewriter missed a spot —
-// fail with the historic honest error instead of silently reading the table.
+// After rewriting, the caller re-collects the statement's read set: a surviving reference to the
+// old name means the rewriter missed a spot, which fails rather than silently reads the table.
 
 /// The historic honest error for an unsupported shadow shape.
 fn cte_shadow_err(name: &str) -> EngineError {

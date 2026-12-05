@@ -31,6 +31,9 @@ pub(crate) const DB_COLLATION: &str = "\0db collation";
 /// The local holding the running routine's oid, 0 for a DO block.
 pub(crate) const ROUTINE_OID: &str = "\0routine oid";
 
+/// The local holding how many triggers the body runs nested in: `pg_trigger_depth()`.
+pub(crate) const TRIGGER_DEPTH: &str = "\0trigger depth";
+
 /// The local holding the session's time zone, which a body's timestamptz
 /// values are read and written in.
 pub(crate) const TIME_ZONE: &str = "\0timezone";
@@ -83,6 +86,22 @@ impl Engine {
     ) {
         let zone = self.session_param("timezone");
         with_catalog_facts(self.active_catalog(), routine, zone, body);
+        let depth = self.trigger_depth();
+        body.declarations.insert(
+            0,
+            PlPgSqlDeclare {
+                name: String::from(TRIGGER_DEPTH),
+                ty: spg_sql::ast::FunctionArgType::Raw("integer".into()),
+                default: Some(spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::Integer(
+                    depth.into(),
+                ))),
+                constant: false,
+                not_null: false,
+                collation: None,
+                line: 0,
+                default_text: None,
+            },
+        );
     }
 }
 

@@ -157,6 +157,8 @@ pub struct TgMeta<'a> {
     pub op: &'a str,
     pub name: &'a str,
     pub level: &'a str,
+    /// how many triggers deep the body runs: `pg_trigger_depth()`
+    pub depth: u32,
 }
 
 pub use fire::fire_row_trigger;
@@ -1749,6 +1751,10 @@ fn substitute_locals_visiting(
     visit: &mut dyn FnMut(&mut Expr),
 ) {
     visit(expr);
+    if let Some(depth) = fire::depth_call(expr, locals) {
+        *expr = depth;
+        return;
+    }
     // a routine's `$n` is its n-th argument, declared as the local `$n`
     if let Expr::Placeholder(n) = expr
         && let Some(v) = locals.get(&format!("${n}"))
@@ -2216,18 +2222,5 @@ impl Engine {
                 })
             })
             .collect()
-    }
-
-    /// Run the SQL triggers queued during a write, after its row loop; past
-    /// [`MAX_TRIGGER_RECURSION`] deep a trigger cycle fails the query.
-    pub(crate) fn execute_deferred_trigger_stmts(
-        &mut self,
-        deferred: Vec<DeferredEmbeddedStmt>,
-        cancel: CancelToken<'_>,
-    ) -> Result<(), EngineError> {
-        (deferred.into_iter()).try_for_each(|d| {
-            self.execute_deferred_one(&d.function, d.stmt, cancel)
-                .map(drop)
-        })
     }
 }

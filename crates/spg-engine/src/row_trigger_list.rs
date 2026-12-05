@@ -48,6 +48,7 @@ impl Engine {
                 op,
                 name: tgname,
                 level: "ROW",
+                depth: self.firing_depth(),
             };
             if timing == Timing::AfterLive {
                 // the notices raised before it come first
@@ -56,9 +57,12 @@ impl Engine {
                 let at = (table_name, schema_cols, trigger_session_cfg);
                 // reading the statement's writes, a data-modifying WITH query's too
                 let rows = (row.clone(), old_row);
-                self.reading_latest(|e| {
-                    e.run_plpgsql_live((&label, true), |h| {
-                        triggers::fire_row_trigger_live(fd, rows, at, &meta, h)
+                // the body, and what it writes, run one trigger deeper
+                self.trigger_deeper(|e| {
+                    e.reading_latest(|e| {
+                        e.run_plpgsql_live((&label, true), |h| {
+                            triggers::fire_row_trigger_live(fd, rows, at, &meta, h)
+                        })
                     })
                 })?;
                 continue;

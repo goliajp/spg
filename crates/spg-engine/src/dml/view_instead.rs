@@ -156,6 +156,7 @@ impl Engine {
                         op: "INSERT",
                         name: tgname,
                         level: "ROW",
+                        depth: self.firing_depth(),
                     },
                     Some(&raise_sink),
                     trigger_reader.as_ref(),

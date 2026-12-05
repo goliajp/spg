@@ -1199,6 +1199,8 @@ pub(crate) struct SessionBag {
     pub(crate) pending_error_context: Option<String>,
     /// How many PL/pgSQL bodies are running: their statements are not top-level.
     pub(crate) routine_depth: u32,
+    /// How many triggers the running statement is nested in: `pg_trigger_depth()`.
+    pub(crate) trigger_depth: core::sync::atomic::AtomicU32,
     pub(crate) routine_tx: crate::routine_tx::RoutineTx,
     /// how many cursors the session has named itself
     pub(crate) unnamed_portals: u64,
@@ -1319,6 +1321,7 @@ impl Default for SessionBag {
             older_release_statement: false,
             pending_error_context: None,
             routine_depth: 0,
+            trigger_depth: core::sync::atomic::AtomicU32::new(0),
             routine_tx: Default::default(),
             unnamed_portals: 0,
             moved_rows: Vec::new(),
@@ -1612,11 +1615,8 @@ pub struct Engine {
     /// leave, one pair per open savepoint. Keyed by `TxId`, since the values live in each
     /// connection's own session, and it outlives the slot's `TxState`.
     pub(crate) tx_gucs: BTreeMap<TxId, crate::transaction::TxGucs>,
-    /// v7.12.7 — depth counter for trigger-emitted embedded SQL. Each time the engine executes a
-    /// `DeferredEmbeddedStmt` it increments this; the recursive `execute_stmt_with_cancel` inside
-    /// that path checks against [`MAX_TRIGGER_RECURSION`] to bound runaway cascades (trigger A's
-    /// UPDATE on table B fires trigger B which UPDATEs table A which fires trigger A again…). Reset
-    /// to 0 once the original DML returns.
+    /// How deep trigger-emitted (and rule) statements are nested, capped at
+    /// [`MAX_TRIGGER_RECURSION`] so a trigger cycle fails rather than runs away.
     trigger_recursion_depth: u32,
     /// v7.39 (round 140) — set while a DELETE / UPDATE is being re-run by the DO ALSO rule wrapper
     /// so the wrapper's inner call does not re-enter the rule-rewrite path (which would recurse
