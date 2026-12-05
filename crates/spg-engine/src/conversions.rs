@@ -5934,6 +5934,9 @@ pub(crate) fn coerce_value(
 /// v7.38 (read01, T3.C3) — a lexer-validated big decimal literal → NumericBig,
 /// demoted to a plain Numeric if its mantissa happens to fit i128.
 pub(crate) fn big_literal_to_value(s: &str) -> Value<'static> {
+    if let Some(value) = crate::aggregate::mysql_avg::read_literal(s) {
+        return value;
+    }
     let b = spg_storage::bignum::BigNumeric::from_decimal_str(s).expect("lexer-validated decimal");
     match b.to_i128() {
         Some(scaled) => Value::Numeric {

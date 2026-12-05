@@ -165,12 +165,16 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<(Vec<ColumnSchema>, Vec<Row<'static>>), EngineError> {
         if inner.order_by.is_empty() {
-            let QueryResult::Rows { mut columns, rows } = self.exec_select_cancel(inner, cancel)?
+            let QueryResult::Rows {
+                mut columns,
+                mut rows,
+            } = self.exec_select_cancel(inner, cancel)?
             else {
                 return Err(EngineError::Unsupported(
                     "derived table subquery must return rows".into(),
                 ));
             };
+            crate::aggregate::mysql_avg::materialize_rows(&mut rows, self.sess().speaks_mysql);
             crate::derived_names::make_unique(&mut columns);
             return Ok((columns, rows));
         }
@@ -193,6 +197,7 @@ impl Engine {
             Ok(())
         })?;
         crate::derived_names::make_unique(&mut cols);
+        crate::aggregate::mysql_avg::materialize_rows(&mut out, self.sess().speaks_mysql);
         Ok((cols, out))
     }
 }
@@ -1698,7 +1703,7 @@ impl Engine {
             // later CTEs, while a non-recursive body still sees the relation:
             // the body runs on the untouched clone, then the namesakes go. A
             // recursive self-reference is the CTE itself, so there they go first.
-            let (columns, rows) = if cte.recursive && select_refers_to(body_select, &cte.name) {
+            let (columns, mut rows) = if cte.recursive && select_refers_to(body_select, &cte.name) {
                 let synthetic = spg_sql::ast::Cte {
                     name: cte.name.clone(),
                     body: spg_sql::ast::CteBody::Select(body_select.clone()),
@@ -1723,6 +1728,7 @@ impl Engine {
                 };
                 (columns, rows)
             };
+            crate::aggregate::mysql_avg::materialize_rows(&mut rows, self.sess().speaks_mysql);
             let inferred = infer_column_types(&columns, &rows);
             let mut columns = inferred;
             if !cte.column_overrides.is_empty() {

@@ -227,6 +227,7 @@ pub(crate) fn value_is_zero(v: &Value<'_>) -> bool {
         Value::Float(x) => *x == 0.0,
         Value::Real(x) => *x == 0.0,
         Value::Numeric { scaled, .. } => *scaled == 0,
+        Value::NumericBig(decimal) => decimal.is_zero(),
         _ => false,
     }
 }

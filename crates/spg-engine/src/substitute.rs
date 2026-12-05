@@ -177,6 +177,9 @@ pub(crate) fn value_to_literal_expr_typed(
         Value::Float(x) => Literal::Float(x),
         // v7.38 (read01) — a scalar subquery returning NUMERIC (common now that
         // decimal literals are numeric) materialises back through Literal::Numeric.
+        Value::NumericBig(b) if b.mysql_avg_scale().is_some() => {
+            return Ok(crate::aggregate::mysql_avg::literal(&b));
+        }
         Value::Numeric { scaled, scale, .. } => Literal::Numeric {
             unscaled: scaled,
             scale,
@@ -486,6 +489,9 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
             scale,
             kind,
         } => Literal::String(crate::eval::format_numeric_kind(kind, scaled, scale)),
+        Value::NumericBig(b) if b.mysql_avg_scale().is_some() => {
+            return Ok(crate::aggregate::mysql_avg::literal(&b));
+        }
         // a uuid through its 8-4-4-4-12 text, which a uuid column parses back
         Value::Uuid(bytes) => Literal::String(spg_storage::format_uuid(&bytes)),
         // a row as its constructor; the type it is cast or returned to names the fields

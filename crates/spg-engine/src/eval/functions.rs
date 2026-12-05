@@ -980,6 +980,23 @@ pub(super) fn apply_builtin(
     {
         return v;
     }
+    let materialized;
+    let args = if ctx.mysql_dialect
+        && args
+            .iter()
+            .any(|v| crate::aggregate::mysql_avg::average_scale(v).is_some())
+    {
+        if let Some(value) = crate::aggregate::mysql_avg::rounding(name, args) {
+            return Ok(value);
+        }
+        materialized = args
+            .iter()
+            .map(|v| crate::aggregate::mysql_avg::materialize(v.clone().into_owned()))
+            .collect::<alloc::vec::Vec<_>>();
+        materialized.as_slice()
+    } else {
+        args
+    };
     let mut v = apply_builtin_arms(id, name, args, ctx)?;
     if ctx.mysql_dialect {
         v = super::mysql_numbers::exact_rounding(name, args, v);

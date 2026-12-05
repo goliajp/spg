@@ -204,7 +204,10 @@ pub(crate) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
         }
         // v7.40.0 — a numeric too wide for the i128 fast path: `SELECT
         // -1e308` failed with "operator does not exist: - numeric".
-        (UnOp::Neg, Value::NumericBig(b)) => Ok(Value::NumericBig(alloc::boxed::Box::new(b.neg()))),
+        (UnOp::Neg, Value::NumericBig(b)) => {
+            let value = Value::NumericBig(alloc::boxed::Box::new(b.neg()));
+            Ok(crate::aggregate::mysql_avg::materialize(value))
+        }
         // NOTE: PG has no `- money` operator (unary minus on money is an
         // error there), so money is intentionally NOT handled here.
         (

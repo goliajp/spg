@@ -107,3 +107,47 @@ fn coalesce_pads_its_values_to_its_scale() {
         [(0xf6, b"\x043.00".to_vec())]
     );
 }
+
+#[test]
+fn e2e_mysql_avg_keeps_unrounded_value_920() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "il");
+    const AVERAGES: &str = "create table averages (x int, d decimal(5,2))";
+    const DATA: &str = "insert into averages values (2,1.10),(2,2.20),(3,3.35)";
+    exec_ok(&mut s, AVERAGES);
+    exec_ok(&mut s, DATA);
+    let rows = query_rows(
+        &mut s,
+        "select avg(x), avg(x)/3, avg(x)*3, avg(x)+0, avg(d), avg(d)/3, \
+         round(avg(x),2)/3, (select avg(x) from averages)/3 from averages",
+    );
+    let got: Vec<&str> = rows[0].iter().map(|v| v.as_deref().unwrap()).collect();
+    assert_eq!(
+        got,
+        [
+            "2.3333",
+            "0.77777778",
+            "7.0000",
+            "2.3333",
+            "2.216667",
+            "0.7388888887",
+            "0.776667",
+            "0.77777778",
+        ]
+    );
+    for source in [
+        "select q, q*3 from (select avg(x) q from averages) t",
+        "with t as (select avg(x) q from averages) select q, q*3 from t",
+        "select distinct avg(x) over (), avg(x) over ()*3 from averages",
+    ] {
+        assert_eq!(
+            query_rows(&mut s, source),
+            [[Some("2.3333".into()), Some("6.9999".into())]],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        raw_row(&[AVERAGES, DATA], "select avg(x)/3 from averages"),
+        [(0xf6, b"\x0a0.77777778".to_vec())],
+    );
+}

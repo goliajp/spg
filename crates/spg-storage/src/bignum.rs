@@ -27,6 +27,7 @@ pub struct BigNumeric {
     neg: bool,
     limbs: Vec<u32>,
     scale: u16,
+    mysql_avg_scale: Option<u16>,
 }
 
 impl BigNumeric {
@@ -41,6 +42,18 @@ impl BigNumeric {
         self.scale
     }
 
+    /// Mark the declared scale of a MySQL average carrying extra precision.
+    #[must_use]
+    pub fn with_mysql_avg_scale(mut self, scale: u16) -> Self {
+        self.mysql_avg_scale = Some(scale);
+        self
+    }
+
+    #[must_use]
+    pub fn mysql_avg_scale(&self) -> Option<u16> {
+        self.mysql_avg_scale
+    }
+
     /// v7.38 (read01, T3.C3) — expose the on-disk parts (sign, base-10^9 limbs
     /// little-endian, scale) for the codec.
     #[must_use]
@@ -52,7 +65,12 @@ impl BigNumeric {
     /// mantissa that fits `i128` — the caller collapses those to `Numeric`).
     #[must_use]
     pub fn from_parts(neg: bool, limbs: Vec<u32>, scale: u16) -> Self {
-        let mut out = BigNumeric { neg, limbs, scale };
+        let mut out = BigNumeric {
+            neg,
+            limbs,
+            scale,
+            mysql_avg_scale: None,
+        };
         out.normalize();
         out
     }
@@ -79,7 +97,12 @@ impl BigNumeric {
             limbs.push((mag % u128::from(BASE)) as u32);
             mag /= u128::from(BASE);
         }
-        let mut out = BigNumeric { neg, limbs, scale };
+        let mut out = BigNumeric {
+            neg,
+            limbs,
+            scale,
+            mysql_avg_scale: None,
+        };
         out.normalize();
         out
     }
@@ -252,6 +275,7 @@ impl BigNumeric {
             BigNumeric {
                 neg: self.neg,
                 limbs: Self::add_mag(&a, &b),
+                mysql_avg_scale: None,
                 scale,
             }
         } else {
@@ -260,11 +284,13 @@ impl BigNumeric {
                 core::cmp::Ordering::Less => BigNumeric {
                     neg: other.neg,
                     limbs: Self::sub_mag(&b, &a),
+                    mysql_avg_scale: None,
                     scale,
                 },
                 _ => BigNumeric {
                     neg: self.neg,
                     limbs: Self::sub_mag(&a, &b),
+                    mysql_avg_scale: None,
                     scale,
                 },
             }
@@ -294,6 +320,7 @@ impl BigNumeric {
             return BigNumeric {
                 neg: false,
                 limbs: Vec::new(),
+                mysql_avg_scale: None,
                 scale: self.scale + other.scale,
             };
         }
@@ -322,6 +349,7 @@ impl BigNumeric {
         let mut out = BigNumeric {
             neg: self.neg != other.neg,
             limbs,
+            mysql_avg_scale: None,
             scale: self.scale + other.scale,
         };
         out.normalize();
@@ -461,11 +489,13 @@ impl BigNumeric {
         let mut quo = BigNumeric {
             neg: self.neg != other.neg,
             limbs: q,
+            mysql_avg_scale: None,
             scale: 0,
         };
         let mut rem = BigNumeric {
             neg: self.neg,
             limbs: r,
+            mysql_avg_scale: None,
             scale: 0,
         };
         quo.normalize();
@@ -505,6 +535,7 @@ impl BigNumeric {
         let mut out = BigNumeric {
             neg: self.neg != other.neg,
             limbs: q,
+            mysql_avg_scale: None,
             scale: result_scale,
         };
         out.normalize();
@@ -520,12 +551,14 @@ impl BigNumeric {
         let n = BigNumeric {
             neg: false,
             limbs: self.limbs.clone(),
+            mysql_avg_scale: None,
             scale: 0,
         };
         if n.is_zero() {
             return BigNumeric {
                 neg: false,
                 limbs: Vec::new(),
+                mysql_avg_scale: None,
                 scale: 0,
             };
         }
@@ -548,6 +581,7 @@ impl BigNumeric {
         let mut x = BigNumeric {
             neg: false,
             limbs: Self::mul_pow10(&start.limbs, (e / 2) as u32),
+            mysql_avg_scale: None,
             scale: 0,
         };
         // Newton: x_{k+1} = (x + n/x) / 2, monotonically descending to the floor.
@@ -582,6 +616,7 @@ impl BigNumeric {
             return Some(BigNumeric {
                 neg: false,
                 limbs: Vec::new(),
+                mysql_avg_scale: None,
                 scale: result_scale,
             });
         }
@@ -592,12 +627,14 @@ impl BigNumeric {
         let mant = BigNumeric {
             neg: false,
             limbs: self.limbs.clone(),
+            mysql_avg_scale: None,
             scale: 0,
         };
         let radicand = if shift >= 0 {
             BigNumeric {
                 neg: false,
                 limbs: Self::mul_pow10(&mant.limbs, shift as u32),
+                mysql_avg_scale: None,
                 scale: 0,
             }
         } else {
@@ -605,6 +642,7 @@ impl BigNumeric {
             BigNumeric {
                 neg: false,
                 limbs: q,
+                mysql_avg_scale: None,
                 scale: 0,
             }
         };
@@ -630,12 +668,16 @@ impl BigNumeric {
     pub fn round_to(&self, target_scale: u16) -> Self {
         use core::cmp::Ordering;
         match self.scale.cmp(&target_scale) {
-            Ordering::Equal => self.clone(),
+            Ordering::Equal => Self {
+                mysql_avg_scale: None,
+                ..self.clone()
+            },
             Ordering::Less => {
                 let k = u32::from(target_scale - self.scale);
                 let mut out = BigNumeric {
                     neg: self.neg,
                     limbs: Self::mul_pow10(&self.limbs, k),
+                    mysql_avg_scale: None,
                     scale: target_scale,
                 };
                 out.normalize();
@@ -663,6 +705,7 @@ impl BigNumeric {
                 let mut out = BigNumeric {
                     neg: self.neg,
                     limbs: q,
+                    mysql_avg_scale: None,
                     scale: target_scale,
                 };
                 out.normalize();
@@ -674,6 +717,15 @@ impl BigNumeric {
     /// Render as a decimal string (`-123.4500` style), inserting the scale point.
     #[must_use]
     pub fn to_decimal_str(&self) -> String {
+        if let Some(scale) = self.mysql_avg_scale {
+            return self.round_to(scale).to_decimal_str();
+        }
+        self.exact_decimal_str()
+    }
+
+    /// Render all held digits, including a MySQL average's guard digits.
+    #[must_use]
+    pub fn exact_decimal_str(&self) -> String {
         if self.is_zero() {
             if self.scale == 0 {
                 return String::from("0");
@@ -749,7 +801,12 @@ impl BigNumeric {
             limbs.push(chunk.parse::<u32>().ok()?);
             i = start;
         }
-        let mut out = BigNumeric { neg, limbs, scale };
+        let mut out = BigNumeric {
+            neg,
+            limbs,
+            scale,
+            mysql_avg_scale: None,
+        };
         out.normalize();
         Some(out)
     }

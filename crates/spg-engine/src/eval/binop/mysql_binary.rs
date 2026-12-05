@@ -34,6 +34,9 @@ pub(super) fn mysql_binary(
     {
         return crate::mysql_div_zero::answer();
     }
+    if let Some(v) = crate::aggregate::mysql_avg::arithmetic(op, &l, &r) {
+        return Ok(v);
+    }
     if let Some(v) = super::super::mysql_true_division(op, &l, &r, div_text_operand) {
         return Ok(v);
     }

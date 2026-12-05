@@ -40,6 +40,7 @@ mod float_accum;
 mod group_srfs;
 mod int_key;
 mod json_oid;
+pub(crate) mod mysql_avg;
 mod nested_key;
 pub(crate) mod outer_aggregates;
 pub(crate) mod result_type;
@@ -1275,6 +1276,7 @@ pub(crate) fn run(
     // sort keys) and before the caller's LIMIT, as PG dedups then counts;
     // `deferred` is empty whenever DISTINCT is set
     if stmt.distinct {
+        mysql_avg::materialize_rows(&mut out_rows, mysql);
         // v7.38.14 — masked, not dialect-only: folding every text position ignored what the
         // column declared (3b494b6e on the main scan path); the output schema carries the collation.
         out_rows = crate::select::dedup_rows(
@@ -5895,6 +5897,11 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
                 let q =
                     (st.num.sum_money * 2 + if st.num.sum_money >= 0 { n } else { -n }) / (2 * n);
                 Value::Money(q as i64)
+            } else if mysql
+                && !st.num.use_float
+                && st.num.sum_num_kind == spg_storage::NumericKind::Finite
+            {
+                mysql_avg::exact(&st.num)
             } else if st.num.use_numeric {
                 // v7.38 (read01, T6.P3) — avg of a special is that special
                 // (NaN→NaN, ±Inf→±Inf); PG matches.
@@ -5918,20 +5925,11 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
                         i128::from(st.num.sum_int),
                         0,
                     );
-                    // v7.40.0 — MySQL's AVG has the argument's scale plus
-                    // four; PostgreSQL picks a display scale. Measured on
-                    // 9.7.2: DECIMAL(10,2) averages to six decimals,
-                    // where SPG answered PostgreSQL's sixteen.
-                    let (scaled, scale) = if mysql {
-                        crate::numeric::numeric_avg_at(
-                            sum_scaled,
-                            sum_scale,
-                            i128::from(st.num.count),
-                            sum_scale.saturating_add(4),
-                        )
-                    } else {
-                        crate::numeric::numeric_avg(sum_scaled, sum_scale, i128::from(st.num.count))
-                    };
+                    let (scaled, scale) = crate::numeric::numeric_avg(
+                        sum_scaled,
+                        sum_scale,
+                        i128::from(st.num.count),
+                    );
                     Value::Numeric {
                         scaled,
                         scale,
@@ -5944,22 +5942,11 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
                 // v7.38 (read01, T4) — avg over integer input is exact NUMERIC
                 // (PG: avg(int)/avg(bigint) → numeric), at PG's division display
                 // scale. sum(int) is unaffected (it reads sum_int as BigInt).
-                // v7.40.0 — MySQL gives an integer average four decimals
-                // (`1.5000`), PostgreSQL sixteen.
-                let (scaled, scale) = if mysql {
-                    crate::numeric::numeric_avg_at(
-                        i128::from(st.num.sum_int),
-                        0,
-                        i128::from(st.num.count),
-                        4,
-                    )
-                } else {
-                    crate::numeric::numeric_avg(
-                        i128::from(st.num.sum_int),
-                        0,
-                        i128::from(st.num.count),
-                    )
-                };
+                let (scaled, scale) = crate::numeric::numeric_avg(
+                    i128::from(st.num.sum_int),
+                    0,
+                    i128::from(st.num.count),
+                );
                 Value::Numeric {
                     scaled,
                     scale,

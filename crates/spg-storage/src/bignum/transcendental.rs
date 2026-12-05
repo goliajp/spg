@@ -90,12 +90,14 @@ impl BigNumeric {
             return BigNumeric {
                 neg: self.neg,
                 limbs: self.limbs.clone(),
+                mysql_avg_scale: None,
                 scale: scale as u16,
             };
         }
         let mut out = BigNumeric {
             neg: self.neg,
             limbs: Self::mul_pow10(&self.limbs, (-scale) as u32),
+            mysql_avg_scale: None,
             scale: 0,
         };
         out.normalize();
@@ -133,6 +135,7 @@ impl BigNumeric {
         let mut out = BigNumeric {
             neg: self.neg,
             limbs,
+            mysql_avg_scale: None,
             scale: self.scale,
         };
         out.normalize();
