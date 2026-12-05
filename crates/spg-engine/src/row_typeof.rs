@@ -7,7 +7,7 @@ use alloc::string::String;
 #[cfg(feature = "std")]
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, SelectStatement};
+use spg_sql::ast::{Expr, Literal, SelectStatement};
 use spg_storage::Value;
 
 use crate::eval::{EvalContext, EvalError};
@@ -171,8 +171,14 @@ pub(crate) fn relation_of(name: &str) -> Option<String> {
 
 /// `pg_typeof(<item>)` when the item is a table or view the statement
 /// reads and no column takes the name, or an `ARRAY[…]` of such items
-/// (its row type's array type); `None` otherwise.
+/// (its row type's array type); `None` otherwise. A string or NULL
+/// literal stays `unknown` under a COLLATE clause.
 pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'static>> {
+    if let [arg @ Expr::Collate { .. }] = args
+        && untyped_under_collate(arg)
+    {
+        return Some(Value::RegType(705, "unknown".into()));
+    }
     let cat = ctx.catalog?;
     match args {
         [Expr::Column(c)] => row_type(cat, &whole_row(c, ctx)?, false),
@@ -185,6 +191,16 @@ pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'stat
             row_type(cat, &same_rows(items, ctx)?, false)
         }
         _ => None,
+    }
+}
+
+/// An unknown collation is left to the evaluation, which refuses it.
+fn untyped_under_collate(e: &Expr) -> bool {
+    match e {
+        Expr::Collate {
+            expr, collation, ..
+        } => crate::collate::is_known(collation) && untyped_under_collate(expr),
+        _ => matches!(e, Expr::Literal(Literal::String(_) | Literal::Null)),
     }
 }
 

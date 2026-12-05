@@ -184,6 +184,7 @@ mod e2e_clock_keyword_function_920;
 mod e2e_clock_replay_920;
 mod e2e_collate_en_us_symbols_920;
 mod e2e_collate_operand_types_920;
+mod e2e_collated_literal_type_920;
 mod e2e_collated_text_no_pad_920;
 mod e2e_collation_identity_920;
 mod e2e_collation_positions_920;
