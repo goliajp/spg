@@ -109,6 +109,11 @@ impl CompoundUnit {
         !matches!(self.fields.last(), Some(Field::Month))
     }
 
+    #[must_use]
+    pub fn has_calendar(self) -> bool {
+        matches!(self.fields.first(), Some(Field::Year | Field::Day))
+    }
+
     /// Abbreviated intervals omit the leading fields. Excess groups or arithmetic overflow give no interval.
     pub fn read(self, s: &str) -> Option<(i32, i32, i64)> {
         const SECOND: i64 = 1_000_000;

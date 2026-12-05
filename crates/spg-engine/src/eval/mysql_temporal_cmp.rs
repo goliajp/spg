@@ -78,7 +78,7 @@ fn text<'a>(v: &'a Value<'_>) -> Option<&'a str> {
     }
 }
 
-fn on_current_date(time: i64, ctx: &EvalContext<'_>) -> Value<'static> {
+pub(super) fn on_current_date(time: i64, ctx: &EvalContext<'_>) -> Value<'static> {
     let now = crate::clock::stmt_start_micros()
         .or_else(|| ctx.clock.map(|f| f()))
         .unwrap_or(0);

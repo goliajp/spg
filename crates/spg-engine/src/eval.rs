@@ -18,6 +18,7 @@ pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
 mod json_oid;
 mod mysql_collated;
+mod mysql_compound_interval;
 pub(crate) mod mysql_dates;
 mod mysql_json_cast;
 pub(crate) mod mysql_numbers;
@@ -3683,21 +3684,35 @@ fn expr_is_fixed_width_bit(e: &Expr) -> bool {
     lower == "__bit_literal" || lower == "bit" || lower.starts_with("bit(")
 }
 
-fn promote_mysql_compound_interval_date(
+fn mysql_compound_date_call(
     name: &str,
     args: &[Expr],
     values: &mut [Value<'static>],
-    mysql: bool,
-) {
-    if mysql
-        && ["date_add", "date_sub", "adddate", "subdate"]
-            .iter()
-            .any(|f| name.eq_ignore_ascii_case(f))
-        && let [_, interval] = args
-        && let [base, _] = values
-    {
-        mysql_operands::promote_for_compound_interval(base, interval);
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    if !ctx.mysql_dialect {
+        return None;
     }
+    let [base, interval] = args else {
+        return None;
+    };
+    let [base_value, interval_value] = values else {
+        return None;
+    };
+    let op = if ["date_add", "adddate"]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
+    {
+        BinOp::Add
+    } else if ["date_sub", "subdate"]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
+    {
+        BinOp::Sub
+    } else {
+        return None;
+    };
+    mysql_compound_interval::apply(op, base, interval, base_value, interval_value, ctx)
 }
 
 fn eval_function_call_positional(
@@ -3965,7 +3980,9 @@ fn eval_function_call_positional(
     let evaluated: Result<Vec<Value<'static>>, _> =
         args.iter().map(|a| eval_expr(a, row, ctx)).collect();
     let mut evaluated = evaluated?;
-    promote_mysql_compound_interval_date(name, args, &mut evaluated, ctx.mysql_dialect);
+    if let Some(result) = mysql_compound_date_call(name, args, &mut evaluated, ctx) {
+        return result;
+    }
     // A timestamptz in JSON is ISO 8601 with the session-zone offset. A value carries no tz tag, so
     // the argument's static type decides, and the value is rewritten ahead of the dispatch so every
     // builder (scalar, composite, object) renders it the same way.

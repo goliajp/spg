@@ -252,25 +252,16 @@ pub(super) fn interval_apply(
     if interval_operand(op, &mut l, &mut r) {
         return Ok(Value::Null);
     }
-    match op {
+    let compound = match op {
         BinOp::Add | BinOp::Sub if matches!(r, Value::Interval { .. }) => {
-            promote_for_compound_interval(&mut l, rhs);
+            super::mysql_compound_interval::apply(op, lhs, rhs, &mut l, &r, ctx)
         }
         BinOp::Add if matches!(l, Value::Interval { .. }) => {
-            promote_for_compound_interval(&mut r, lhs);
+            super::mysql_compound_interval::apply(op, rhs, lhs, &mut r, &l, ctx)
         }
-        _ => {}
-    }
-    super::apply_binary_mysql_unsigned(op, lhs, rhs, l, r, ctx)
-}
-
-pub(super) fn promote_for_compound_interval(v: &mut Value<'static>, expr: &spg_sql::ast::Expr) {
-    if let Value::Date(days) = v
-        && spg_sql::mysql_interval::CompoundUnit::in_expr(expr)
-            .is_some_and(spg_sql::mysql_interval::CompoundUnit::has_clock)
-    {
-        *v = Value::Timestamp(crate::conversions::date_days_to_micros(*days));
-    }
+        _ => None,
+    };
+    compound.unwrap_or_else(|| super::apply_binary_mysql_unsigned(op, lhs, rhs, l, r, ctx))
 }
 
 /// A MySQL binary string (a `0x…` / `X'…'` / `b'…'` literal, backed by `Value::Bytes`) reads as its
