@@ -3,7 +3,8 @@
 //! in PostgreSQL 18.6. Each maintenance tick used to wait for the database
 //! as a writer; a waiting writer keeps new readers out, so every statement
 //! of every other connection, `pg_cancel_backend` included, waited for the
-//! long read to end.
+//! long read to end. A connection's start and end waited the same way, so
+//! no new client could connect while the read ran.
 
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -64,8 +65,9 @@ fn answered(s: &mut TcpStream, sql: &str) -> String {
     r
 }
 
-#[test]
-fn other_connections_go_on_during_a_long_read() {
+/// A server with its maintenance ticking every few milliseconds, and a
+/// connection running a read of several seconds on it.
+fn long_read() -> (ChildGuard, String, TcpStream, u32) {
     let dir = unique_tmpdir("maintyield");
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("spg.db"))
@@ -76,7 +78,7 @@ fn other_connections_go_on_during_a_long_read() {
         .env("SPG_FREEZER_TICK_MS", "50")
         .env("SPG_AUTO_ANALYZE_INTERVAL_MS", "200")
         .spawn();
-    let _child = ChildGuard(raw);
+    let child = ChildGuard(raw);
     let addr = addrs.pgwire.expect("pgwire addr");
 
     let (mut long, long_pid) = connect(&addr, Duration::from_secs(300));
@@ -90,21 +92,23 @@ fn other_connections_go_on_during_a_long_read() {
     ] {
         run(&mut long, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
-    let (mut other, _) = connect(&addr, ANSWER_WITHIN);
+    (child, addr, long, long_pid)
+}
 
+fn start(long: &mut TcpStream) {
     send_query(
-        &mut long,
+        long,
         "SELECT count(*) FROM (SELECT s FROM t UNION SELECT s FROM u \
          UNION SELECT s || 'x' FROM t UNION SELECT s || 'y' FROM u \
          UNION SELECT s || 'z' FROM t) x",
     );
     // many maintenance ticks come due while it runs
     std::thread::sleep(Duration::from_secs(1));
+}
 
-    assert_eq!(answered(&mut other, "SELECT 1"), "1");
-    answered(&mut other, "INSERT INTO w VALUES (1)");
-    assert_eq!(answered(&mut other, "SELECT count(*) FROM w"), "1");
-
+/// Cancel the long read from `other`, once sure it ran past what was asked
+/// next to it.
+fn cancel(long: &mut TcpStream, long_pid: u32, other: &mut TcpStream) {
     long.set_nonblocking(true).unwrap();
     let mut probe = [0u8; 1];
     let still_running = matches!(
@@ -114,14 +118,48 @@ fn other_connections_go_on_during_a_long_read() {
     long.set_nonblocking(false).unwrap();
     assert!(
         still_running,
-        "the long read ended before the other connection's statements: the fixture is too small"
+        "the long read ended before the statements next to it: the fixture is too small"
     );
-
     let cancel = format!("SELECT pg_cancel_backend({long_pid})");
-    assert_eq!(answered(&mut other, &cancel), "t");
+    assert_eq!(answered(other, &cancel), "t");
     // cancelled, or run to its end where the read cannot be interrupted
-    match until_ready(&mut long) {
+    match until_ready(long) {
         Ok(_) => {}
         Err(e) => assert!(e.contains("57014"), "{e}"),
     }
+}
+
+#[test]
+fn other_connections_go_on_during_a_long_read() {
+    let (_child, addr, mut long, long_pid) = long_read();
+    let (mut other, _) = connect(&addr, ANSWER_WITHIN);
+    start(&mut long);
+
+    assert_eq!(answered(&mut other, "SELECT 1"), "1");
+    answered(&mut other, "INSERT INTO w VALUES (1)");
+    assert_eq!(answered(&mut other, "SELECT count(*) FROM w"), "1");
+    cancel(&mut long, long_pid, &mut other);
+}
+
+#[test]
+fn connections_open_and_close_during_a_long_read() {
+    let (_child, addr, mut long, long_pid) = long_read();
+    start(&mut long);
+
+    // each one's end runs before the next one's start
+    for _ in 0..3 {
+        let t = Instant::now();
+        eprintln!("connecting");
+        let (mut c, _) = connect(&addr, ANSWER_WITHIN);
+        assert!(
+            t.elapsed() < ANSWER_WITHIN,
+            "connecting took {:?}",
+            t.elapsed()
+        );
+        assert_eq!(answered(&mut c, "SELECT 1"), "1");
+        drop(c);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let (mut c, _) = connect(&addr, ANSWER_WITHIN);
+    cancel(&mut long, long_pid, &mut c);
 }

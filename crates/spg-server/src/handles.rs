@@ -139,6 +139,22 @@ pub(crate) fn write_for_maintenance(state: &ServerState) -> Option<EngineUse> {
     })
 }
 
+/// The section a connection's end runs in: alone when it has a transaction
+/// to take back or temporary relations to drop, else next to readers. Had
+/// every end waited as a writer, a client leaving during a long read would
+/// hold back every new statement until that read ended.
+pub(crate) fn for_session_end(
+    state: &ServerState,
+    tx: spg_engine::TxId,
+    session: u32,
+) -> Result<EngineUse, Unavailable> {
+    let alone = {
+        let e = local(state)?;
+        e.is_tx_open(tx) || e.session_owns_temp_relations(session)
+    };
+    if alone { write(state) } else { read(state) }
+}
+
 /// 9.2.0 (N3) — write rows of `tables` (catalog keys) next to readers and
 /// to writers of other tables; see `Engine::enter_rows`.
 pub(crate) fn rows(state: &ServerState, tables: Vec<String>) -> Result<EngineUse, Unavailable> {

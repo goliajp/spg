@@ -29,6 +29,25 @@ impl Engine {
         self.temp_number_of(crate::session_scope::current().id)
     }
 
+    /// Whether session `id` owns temporary relations, which `end_session`
+    /// drops from the committed database: ending it then writes there.
+    #[must_use]
+    pub fn session_owns_temp_relations(&self, id: u32) -> bool {
+        let bag = if id == 0 {
+            &self.session0
+        } else {
+            match self
+                .session_slots
+                .get(&id)
+                .and_then(|&s| self.sessions.get(s))
+            {
+                Some(Some(e)) => &e.bag,
+                _ => return false,
+            }
+        };
+        !(bag.temp_tables.is_empty() && bag.temp_sequences.is_empty() && bag.temp_views.is_empty())
+    }
+
     /// The session's `pg_temp_N`, once it has made one.
     pub(crate) fn made_temp_namespace(&self) -> Option<alloc::string::String> {
         let made = self.sess().temp_namespace_made;

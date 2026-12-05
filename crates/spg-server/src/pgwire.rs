@@ -1349,9 +1349,9 @@ fn run_pg_session(
         tx_wrote: std::sync::atomic::AtomicBool::new(false),
     });
 
-    // this connection's session first: the identity and database seeded
-    // below are its state, not whichever connection's was installed
-    if let Ok(mut e) = crate::handles::write(state) {
+    // this connection's session first (its identity and database, not the last installed one's);
+    // only session state, so next to readers: as a writer it waited for any long read running
+    if let Ok(mut e) = crate::handles::read(state) {
         e.set_current_session(conn_state.pid);
         if !user.is_empty() {
             e.set_session_user(&user);
@@ -1403,14 +1403,12 @@ fn run_pg_session(
             if let Ok(mut conns) = self.state.connections.write() {
                 conns.retain(|x| !Arc::ptr_eq(x, &self.conn));
             }
-            // v7.39 (round 279) — drop this connection's parked session state and release every
-            // advisory lock it still holds, the way PG does at backend exit. Without it a crashed
-            // client would hold a lock forever in the shared engine.
-            if let Ok(mut e) = crate::handles::write(&self.state) {
-                // v7.39 (round 283) — a connection that vanishes mid transaction must not leave its
-                // shadow slot behind. PG aborts the backend's transaction at exit; without this the
-                // slot (and its uncommitted writes) would sit in `tx_catalogs` for the life of the
-                // process.
+            // v7.39 (round 279) — drop this connection's session state and release every advisory
+            // lock it holds, as PG does at backend exit, or a crashed client holds one forever.
+            let end = crate::handles::for_session_end(&self.state, self.conn.tx_id, self.conn.pid);
+            if let Ok(mut e) = end {
+                // v7.39 (round 283) — PG aborts a vanished connection's transaction at exit; else
+                // its slot and uncommitted writes sit in `tx_catalogs` for the process's life.
                 if e.is_tx_open(self.conn.tx_id) {
                     let _ = e.execute_in("ROLLBACK", self.conn.tx_id);
                 }
