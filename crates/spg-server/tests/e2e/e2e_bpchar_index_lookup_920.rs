@@ -6,7 +6,8 @@
 //! `CREATE INDEX` the lookup `c = 'ab'` found no row, and neither did IN
 //! lists, `= ANY`, range bounds, a primary key, UPDATE, DELETE or a join
 //! driven into the index. Each case runs on a byte-order database and on
-//! a locale one. Expected values are PostgreSQL 18.6's.
+//! a locale one, and the locale database's lookups again after a
+//! checkpoint and a restart. Expected values are PostgreSQL 18.6's.
 
 use crate::e2e_collations_920::start_locale;
 use crate::e2e_drop_column_920::{err, one, start};
@@ -92,6 +93,30 @@ fn lookups(s: &mut TcpStream, locale: bool) {
         "{tag}: ON CONFLICT"
     );
     assert_eq!(one(s, "SELECT count(*) FROM cu"), "2", "{tag}");
+    assert_eq!(one(s, "SELECT v FROM cu WHERE c = 'a   '"), "9", "{tag}");
+    assert_eq!(
+        one(s, "SELECT v FROM cu WHERE c = 'a'::char(4)"),
+        "9",
+        "{tag}"
+    );
+
+    // a unique index, a plain one and none, each found by the literal as
+    // written and padded
+    for (t, index) in [
+        ("cq", "CREATE UNIQUE INDEX cq_c ON cq (c)"),
+        ("cx", "CREATE INDEX cx_c ON cx (c)"),
+        ("cn", ""),
+    ] {
+        ok(s, &format!("CREATE TABLE {t} (c char(4), v int)"));
+        if !index.is_empty() {
+            ok(s, index);
+        }
+        ok(s, &format!("INSERT INTO {t} VALUES ('a', 9), ('b', 1)"));
+        for w in ["c = 'a'", "c = 'a   '"] {
+            let sql = format!("SELECT count(*) FROM {t} WHERE {w}");
+            assert_eq!(one(s, &sql), "1", "{tag}: {sql}");
+        }
+    }
 
     // an index made before its rows, and one with a char(n) part
     ok(s, "CREATE TABLE cm (k int, a int, c char(5))");
@@ -151,6 +176,12 @@ fn an_index_on_a_char_column_finds_what_a_scan_finds() {
         "9",
         "after restart"
     );
+    for t in ["cq", "cx", "cn"] {
+        for w in ["c = 'a'", "c = 'a   '"] {
+            let sql = format!("SELECT count(*) FROM {t} WHERE {w}");
+            assert_eq!(one(&mut s, &sql), "1", "after restart: {sql}");
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
