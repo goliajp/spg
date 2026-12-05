@@ -290,6 +290,7 @@ mod e2e_discard_temp_920;
     unused_variables
 )]
 mod e2e_disk_watermark;
+mod e2e_distinct_aggregate_collation_920;
 mod e2e_dml_function_calls_920;
 mod e2e_dml_kill_restart_matrix_round179;
 mod e2e_domain_check_functions_920;

@@ -33,6 +33,7 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::group_refs::Keys;
 use crate::join::AggRows;
 
+mod distinct_order;
 pub(crate) mod domain_args;
 pub(crate) mod extreme_order;
 mod float_accum;
@@ -599,7 +600,7 @@ struct AggSpec {
     /// Enriched once per query in `run` (spec collection is AST-only and has no catalog).
     enum_labels: Option<Vec<String>>,
     /// v7.39 (round 690) — the argument column's declared collation, for
-    /// `min`/`max`. Resolved beside `enum_labels` and for the same reason:
+    /// `min`/`max` and a DISTINCT aggregate's dedup sort. Resolved beside `enum_labels` and for the same reason:
     /// both are facts about the ARGUMENT that the comparison needs and cannot look up for itself.
     arg_collation: Option<alloc::string::String>,
     /// v7.39 (enum order knife) — per-ORDER-BY-key member labels for the
@@ -1049,9 +1050,9 @@ pub(crate) fn run(
     let db_collation: Option<&str> = catalog
         .map(spg_storage::Catalog::db_collation)
         .filter(|d| !crate::collate::is_byte_wise(d));
-    // the collation `min`/`max` compare their argument by
+    // the collation `min`/`max` compare their argument by, and a DISTINCT aggregate sorts it by
     for spec in &mut agg_specs {
-        if matches!(spec.kind, AggKind::Min | AggKind::Max)
+        if (matches!(spec.kind, AggKind::Min | AggKind::Max) || spec.distinct)
             && let Some(arg) = &spec.arg
         {
             spec.arg_collation = extreme_order::collation(arg, schema_cols, catalog, db_collation);
@@ -4346,16 +4347,12 @@ fn finalize_synth_rows(
                 // alone; per-row separators cannot follow, so the
                 // constant-separator path applies (the last row's).
                 sorted.item_seps.clear();
-                sorted.items.sort_by(|a, b| {
-                    if let Some(labels) = labels
-                        && !matches!(a, Value::Null)
-                        && !matches!(b, Value::Null)
-                        && let Some(ord) = crate::eval::enum_ord_cmp(labels, a, b)
-                    {
-                        return ord;
-                    }
-                    crate::order_by_value_cmp_in(false, Some(false), a, b, ctx.mysql_dialect)
-                });
+                distinct_order::sort(
+                    &mut sorted.items,
+                    labels,
+                    agg_specs[i].arg_collation.as_deref(),
+                    ctx.mysql_dialect,
+                );
                 st_sorted = sorted;
                 &st_sorted
             } else {
@@ -4444,16 +4441,12 @@ fn finalize_one_group(
             let mut sorted = st.clone();
             // v7.39 (round 762, F31-C2) — see the sibling branch above.
             sorted.item_seps.clear();
-            sorted.items.sort_by(|a, b| {
-                if let Some(labels) = labels
-                    && !matches!(a, Value::Null)
-                    && !matches!(b, Value::Null)
-                    && let Some(ord) = crate::eval::enum_ord_cmp(labels, a, b)
-                {
-                    return ord;
-                }
-                crate::order_by_value_cmp_in(false, Some(false), a, b, ctx.mysql_dialect)
-            });
+            distinct_order::sort(
+                &mut sorted.items,
+                labels,
+                agg_specs[i].arg_collation.as_deref(),
+                ctx.mysql_dialect,
+            );
             st_sorted = sorted;
             &st_sorted
         } else {
