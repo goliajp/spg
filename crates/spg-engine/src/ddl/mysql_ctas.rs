@@ -45,9 +45,7 @@ pub(super) fn columns(
             if crate::mysql_number_reads::bytes::is_literal(expr) {
                 column.nullable = false;
             }
-            if let Expr::Literal(Literal::Integer(value)) = expr
-                && i32::try_from(*value).is_ok()
-            {
+            if int_literal(expr) || int_coalesce(expr, &source) {
                 column.ty = DataType::Int;
                 column.mysql_int_width = None;
                 column.is_unsigned = false;
@@ -59,6 +57,29 @@ pub(super) fn columns(
         }
     }
     Ok(())
+}
+
+fn int_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Literal(Literal::Integer(value)) if i32::try_from(*value).is_ok())
+}
+
+fn int_coalesce<'a>(
+    expr: &Expr,
+    source: &impl Fn(&spg_sql::ast::ColumnName) -> Option<&'a ColumnSchema>,
+) -> bool {
+    let Expr::FunctionCall { name, args, .. } = expr else {
+        return false;
+    };
+    // COALESCE aggregates its argument field types when used to create a table.
+    name.eq_ignore_ascii_case("coalesce")
+        && args.iter().any(int_literal)
+        && args.iter().all(|arg| match arg {
+            Expr::Column(name) => source(name).is_some_and(|c| {
+                !c.is_unsigned && matches!(c.ty, DataType::SmallInt | DataType::Int)
+            }),
+            Expr::Literal(Literal::Null) => true,
+            arg => int_literal(arg),
+        })
 }
 
 fn copied(column: &mut ColumnSchema, source: &ColumnSchema, nullable: bool) {
