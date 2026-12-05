@@ -38,6 +38,7 @@ use crate::eval::EvalError;
 
 #[path = "jsonpath/mod.rs"]
 pub(crate) mod jsonpath;
+mod verbatim;
 
 /// The message `text` is refused with as jsonpath input, if it is refused.
 pub fn jsonpath_input_error(text: &str) -> Option<String> {
@@ -308,8 +309,6 @@ fn accessor_result(v: &JsonValue, as_text: bool) -> Value<'static> {
 // `{ "b" : 1 }`, `2e2` stays `2e2`, and `{"k":1,"k":2}` keeps both members.
 // `jsonb` needs no special case — its stored text is already canonical, so
 // slicing that text yields canonical text, exactly as before.
-//
-// Only containers were wrong: SPG already passed scalars through verbatim.
 
 /// First index at or after `i` that is not JSON whitespace.
 fn skip_ws_at(b: &[u8], mut i: usize) -> usize {
@@ -709,17 +708,17 @@ pub fn each_rows(
         detail: alloc::format!("{fn_name}: invalid JSON: {e}"),
     })?;
     match parsed {
+        JsonValue::Object(_) if fn_name.starts_with("json_") => verbatim::members(src, as_text)
+            .ok_or_else(|| EvalError::TypeMismatch {
+                detail: alloc::format!("{fn_name}: invalid JSON"),
+            }),
         JsonValue::Object(entries) => {
             let mut out: Vec<(String, Option<String>)> = Vec::with_capacity(entries.len());
             for (k, v) in entries {
                 let text = if as_text {
                     match &v {
                         JsonValue::Null => None,
-                        JsonValue::Bool(b) => Some(if *b {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        }),
+                        JsonValue::Bool(b) => Some(b.to_string()),
                         JsonValue::Number(_) | JsonValue::NumberText(_) | JsonValue::String(_) => {
                             Some(v.as_text())
                         }
@@ -770,17 +769,17 @@ pub fn array_element_rows(
         detail: alloc::format!("{fn_name}: invalid JSON: {e}"),
     })?;
     match parsed {
+        JsonValue::Array(_) if fn_name.starts_with("json_") => verbatim::elements(src, as_text)
+            .ok_or_else(|| EvalError::TypeMismatch {
+                detail: alloc::format!("{fn_name}: invalid JSON"),
+            }),
         JsonValue::Array(items) => {
             let mut out: Vec<Option<String>> = Vec::with_capacity(items.len());
             for v in items {
                 let text = if as_text {
                     match &v {
                         JsonValue::Null => None,
-                        JsonValue::Bool(b) => Some(if *b {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        }),
+                        JsonValue::Bool(b) => Some(b.to_string()),
                         JsonValue::Number(_) | JsonValue::NumberText(_) | JsonValue::String(_) => {
                             Some(v.as_text())
                         }
