@@ -1870,20 +1870,15 @@ pub fn mysql_ci_fold(s: &str) -> String {
 /// a join all keep them apart. `CHAR(n)` ignores its trailing spaces in
 /// both engines, a property of the type: see [`mysql_compare_fold_char`].
 /// Only spaces pad (a tab is significant), and `LIKE` uses neither fold.
-/// Whether a collation of this NAME orders by bytes. It lives here because an index whose column
-/// collates by a locale cannot key on the raw text; the engine's `collate::is_byte_wise` delegates.
-///
-/// `C`, `POSIX`, MySQL's `binary` and every `_bin` family member. The
-/// encoding suffix rides along: PG publishes `C.utf8` beside `C`.
+/// Whether a collation of this NAME orders by bytes: `C`, `POSIX`, PG's builtin provider (code
+/// point order, which UTF-8 bytes keep), MySQL's `binary` and every `_bin`; `C.utf8` is `C`. It
+/// lives here because an index whose column collates by a locale cannot key on the raw text.
 pub fn collation_is_byte_wise(collation: &str) -> bool {
     let name = collation.trim();
     let base = name.split(['.', '@']).next().unwrap_or(name);
-    base.eq_ignore_ascii_case("C")
-        || base.eq_ignore_ascii_case("POSIX")
-        || base.eq_ignore_ascii_case("binary")
-        || base
-            .rsplit_once('_')
-            .is_some_and(|(_, tail)| tail.eq_ignore_ascii_case("bin"))
+    let mut bytes = "C POSIX binary ucs_basic pg_c_utf8 pg_unicode_fast".split(' ');
+    bytes.any(|b| base.eq_ignore_ascii_case(b))
+        || (base.rsplit_once('_')).is_some_and(|(_, tail)| tail.eq_ignore_ascii_case("bin"))
 }
 
 /// v7.38.18 (S0/S2) — does an index on a column of this collation key

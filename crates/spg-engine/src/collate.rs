@@ -30,7 +30,9 @@ pub(crate) fn compare(collation: &str, a: &str, b: &str) -> Option<Ordering> {
     // collation names found it among only three this build could not
     // perform.
     let base = name.split(['.', '@']).next().unwrap_or(name);
-    if base.eq_ignore_ascii_case("C") || base.eq_ignore_ascii_case("POSIX") {
+    // PG's builtin provider (`ucs_basic`, `pg_c_utf8`, `pg_unicode_fast`)
+    // orders by code point, as `C` does: `B|_x|a|z|é` on 18.6.
+    if spg_storage::collation_is_byte_wise(name) {
         return Some(a.as_bytes().cmp(b.as_bytes()));
     }
     // v7.38.13 — MySQL's byte-order collations, for the same reason `C` is
@@ -96,14 +98,7 @@ fn tiebreak(icu: bool, a: &str, b: &str) -> Ordering {
 pub(crate) fn sort_key(collation: &str, s: &str) -> Option<alloc::vec::Vec<u8>> {
     let performed = crate::collate::names::performed(collation);
     let name = performed.trim();
-    let base = name.split(['.', '@']).next().unwrap_or(name);
-    if base.eq_ignore_ascii_case("C")
-        || base.eq_ignore_ascii_case("POSIX")
-        || base.eq_ignore_ascii_case("binary")
-        || base
-            .rsplit_once('_')
-            .is_some_and(|(_, tail)| tail.eq_ignore_ascii_case("bin"))
-    {
+    if spg_storage::collation_is_byte_wise(name) {
         return None;
     }
     // v7.38.19 — resolve through `Collated`, which is where the collator
@@ -699,15 +694,9 @@ fn ascii_alnum_is_byte_order(normalised: &str) -> bool {
 
 fn normalise(name: &str) -> String {
     // PG's own names for the root collation. `default` is whatever the
-    // database was created with, which for SPG is C; `unicode` and
-    // `pg_unicode_fast` are PG18's spellings of the UCA root, which is ICU's
-    // `und`. The round-680 survey found these two the last of PG's 880 that
-    // this build did not answer.
-    if name.eq_ignore_ascii_case("default")
-        || name.eq_ignore_ascii_case("unicode")
-        || name.eq_ignore_ascii_case("pg_unicode_fast")
-        || name.eq_ignore_ascii_case("ucs_basic")
-    {
+    // database was created with, which for SPG is C; `unicode` is PG18's
+    // spelling of the UCA root, which is ICU's `und`.
+    if name.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("unicode") {
         return String::from("und");
     }
     let head = name.split(['.', '@']).next().unwrap_or(name);

@@ -99,6 +99,7 @@ mod e2e_bpchar_index_lookup_920;
 mod e2e_bpchar_redo_920;
 mod e2e_bpchar_regex_920;
 mod e2e_bpchar_text_compare_920;
+mod e2e_builtin_collation_order_920;
 mod e2e_builtin_descriptions_920;
 mod e2e_builtin_function_takeover_920;
 mod e2e_builtin_functions_pinned_920;
