@@ -86,11 +86,13 @@ fn delete_array_index() {
 fn concat_delete_null_passthrough() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, "SELECT jsonb_concat(NULL::text, '[1]')"),
+        first(&mut e, "SELECT jsonb_concat(NULL::jsonb, '[1]')"),
         spg_storage::Value::Null
     ));
     assert!(matches!(
         first(&mut e, r#"SELECT jsonb_delete('{"a": 1}', NULL::text)"#),
         spg_storage::Value::Null
     ));
+    // jsonb_concat takes no text, as in PG
+    assert!(e.execute("SELECT jsonb_concat(NULL::text, '[1]')").is_err());
 }

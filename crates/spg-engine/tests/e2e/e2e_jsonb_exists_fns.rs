@@ -81,14 +81,21 @@ fn contains_and_contained() {
 fn exists_null_passthrough() {
     let mut e = Engine::new();
     for f in &[
-        r#"jsonb_exists(NULL::text, 'a')"#,
-        r#"jsonb_contains(NULL::text, '{}')"#,
-        r#"jsonb_contained('{}', NULL::text)"#,
+        r#"jsonb_exists(NULL::jsonb, 'a')"#,
+        r#"jsonb_contains(NULL::jsonb, '{}')"#,
+        r#"jsonb_contained('{}', NULL::jsonb)"#,
     ] {
         let sql = format!("SELECT {f}");
         assert!(
             matches!(first(&mut e, &sql), spg_storage::Value::Null),
             "SELECT {f} should be NULL"
         );
+    }
+    // neither takes text, as in PG
+    for f in &[
+        "jsonb_exists(NULL::text, 'a')",
+        "jsonb_contains(NULL::text, '{}')",
+    ] {
+        assert!(e.execute(&format!("SELECT {f}")).is_err(), "SELECT {f}");
     }
 }

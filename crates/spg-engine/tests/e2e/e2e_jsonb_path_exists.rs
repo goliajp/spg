@@ -79,14 +79,19 @@ fn json_variants_work() {
 fn path_exists_null_passthrough() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, "SELECT jsonb_path_exists(NULL::text, '$.a')"),
+        first(&mut e, "SELECT jsonb_path_exists(NULL::jsonb, '$.a')"),
         spg_storage::Value::Null
     ));
     assert!(matches!(
         first(
             &mut e,
-            r#"SELECT jsonb_path_exists('{"a": 1}', NULL::text)"#
+            r#"SELECT jsonb_path_exists('{"a": 1}', NULL::jsonpath)"#
         ),
         spg_storage::Value::Null
     ));
+    // jsonb_path_exists takes no text target, as in PG
+    assert!(
+        e.execute("SELECT jsonb_path_exists(NULL::text, '$.a')")
+            .is_err()
+    );
 }

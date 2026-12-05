@@ -80,14 +80,19 @@ fn delete_path_top_level() {
 fn delete_path_null_passthrough() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, "SELECT jsonb_delete_path(NULL::text, '{a}')"),
+        first(&mut e, "SELECT jsonb_delete_path(NULL::jsonb, '{a}')"),
         spg_storage::Value::Null
     ));
     assert!(matches!(
         first(
             &mut e,
-            r#"SELECT jsonb_delete_path('{"a": 1}', NULL::text)"#
+            r#"SELECT jsonb_delete_path('{"a": 1}', NULL::text[])"#
         ),
         spg_storage::Value::Null
     ));
+    // jsonb_delete_path takes no text target, as in PG
+    assert!(
+        e.execute("SELECT jsonb_delete_path(NULL::text, '{a}')")
+            .is_err()
+    );
 }

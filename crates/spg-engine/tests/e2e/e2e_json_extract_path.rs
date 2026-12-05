@@ -80,7 +80,7 @@ fn jsonb_variants_work() {
 fn extract_path_null_passthrough() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, "SELECT json_extract_path(NULL::text, 'a')"),
+        first(&mut e, "SELECT json_extract_path(NULL::json, 'a')"),
         spg_storage::Value::Null
     ));
     assert!(matches!(
@@ -90,4 +90,9 @@ fn extract_path_null_passthrough() {
         ),
         spg_storage::Value::Null
     ));
+    // no json_extract_path takes text, as in PG
+    assert!(
+        e.execute("SELECT json_extract_path(NULL::text, 'a')")
+            .is_err()
+    );
 }

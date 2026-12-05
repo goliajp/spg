@@ -64,8 +64,13 @@ fn jsonb_object_keys_null_returns_no_rows() {
 fn json_object_keys_synonym_works() {
     let mut e = Engine::new();
     assert_eq!(
-        key_rows(&mut e, "SELECT json_object_keys('{\"x\":1}'::jsonb)"),
+        key_rows(&mut e, "SELECT json_object_keys('{\"x\":1}'::json)"),
         ["x"]
+    );
+    // json_object_keys takes no jsonb, as in PG
+    assert!(
+        e.execute("SELECT json_object_keys('{\"x\":1}'::jsonb)")
+            .is_err()
     );
 }
 

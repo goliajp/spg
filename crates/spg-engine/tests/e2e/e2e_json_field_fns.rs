@@ -75,14 +75,21 @@ fn array_element_json_and_text() {
 fn field_fns_null_passthrough() {
     let mut e = Engine::new();
     for f in &[
-        r#"json_object_field(NULL::text, 'a')"#,
+        r#"json_object_field(NULL::json, 'a')"#,
         r#"json_object_field('{"a":1}', NULL::text)"#,
-        r#"json_array_element(NULL::text, 0)"#,
+        r#"json_array_element(NULL::json, 0)"#,
     ] {
         let sql = format!("SELECT {f}");
         assert!(
             matches!(first(&mut e, &sql), spg_storage::Value::Null),
             "SELECT {f} should be NULL"
         );
+    }
+    // neither takes text, as in PG
+    for f in &[
+        "json_object_field(NULL::text, 'a')",
+        "json_array_element(NULL::text, 0)",
+    ] {
+        assert!(e.execute(&format!("SELECT {f}")).is_err(), "SELECT {f}");
     }
 }

@@ -137,11 +137,16 @@ fn pg_collation_for_text_default() {
 fn set_lax_null_passthrough() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, r#"SELECT jsonb_set_lax(NULL::text, '{a}', '1')"#),
+        first(&mut e, r#"SELECT jsonb_set_lax(NULL::jsonb, '{a}', '1')"#),
         spg_storage::Value::Null
     ));
     assert!(matches!(
-        first(&mut e, "SELECT jsonb_to_tsvector(NULL::text, '\"all\"')"),
+        first(&mut e, "SELECT jsonb_to_tsvector(NULL::jsonb, '\"all\"')"),
         spg_storage::Value::Null
     ));
+    // jsonb_set_lax takes no text target, as in PG
+    assert!(
+        e.execute("SELECT jsonb_set_lax(NULL::text, '{a}', '1')")
+            .is_err()
+    );
 }

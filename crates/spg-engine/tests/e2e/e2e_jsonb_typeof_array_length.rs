@@ -79,12 +79,19 @@ fn jsonb_array_length_errors_on_non_array() {
 #[test]
 fn json_typeof_length_synonyms_work() {
     let mut e = Engine::new();
-    match first(&mut e, "SELECT json_typeof('{\"a\": 1}'::jsonb)") {
+    match first(&mut e, "SELECT json_typeof('{\"a\": 1}'::json)") {
         spg_storage::Value::Text(s) => assert_eq!(s.as_ref(), "object"),
         other => panic!("got {other:?}"),
     }
-    match first(&mut e, "SELECT json_array_length('[1, 2]'::jsonb)") {
+    match first(&mut e, "SELECT json_array_length('[1, 2]'::json)") {
         spg_storage::Value::Int(2) => {}
         other => panic!("got {other:?}"),
+    }
+    // the json forms take no jsonb, as in PG
+    for f in &[
+        "json_typeof('{\"a\": 1}'::jsonb)",
+        "json_array_length('[1, 2]'::jsonb)",
+    ] {
+        assert!(e.execute(&format!("SELECT {f}")).is_err(), "SELECT {f}");
     }
 }
