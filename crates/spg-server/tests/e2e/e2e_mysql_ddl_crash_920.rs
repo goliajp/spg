@@ -207,3 +207,37 @@ fn rows_a_ddl_commits_survive_a_crash_whatever_their_table() {
     let after: Vec<_> = reads.iter().map(|q| query_rows(&mut s, q)).collect();
     assert_eq!(after, live);
 }
+
+#[test]
+fn e2e_mysql_generated_column_reads_generated_column_920() {
+    let (_guard, address) = crate::e2e_mysqlwire_query::spawn();
+    let mut s = crate::e2e_mysqlwire_query::auth_open_mode_with_db(&address, "il");
+    exec_ok(
+        &mut s,
+        "create table generated_chain (a varchar(5), e int as (length(a)), \
+         k varchar(20) as (cast(e as char)) stored, n int as (length(k) + e))",
+    );
+    exec_ok(
+        &mut s,
+        "insert into generated_chain (a) values ('x'), ('xyz'), (null)",
+    );
+    let get = |s: &mut TcpStream| {
+        query_rows(
+            s,
+            "select e, k, n from generated_chain order by a is null, a",
+        )
+    };
+    assert_eq!(
+        get(&mut s),
+        [
+            [Some("1".into()), Some("1".into()), Some("2".into())],
+            [Some("3".into()), Some("3".into()), Some("4".into())],
+            [None, None, None],
+        ]
+    );
+    exec_ok(&mut s, "update generated_chain set a = 'xy' where a = 'x'");
+    assert_eq!(
+        get(&mut s)[0],
+        [Some("2".into()), Some("2".into()), Some("3".into())]
+    );
+}

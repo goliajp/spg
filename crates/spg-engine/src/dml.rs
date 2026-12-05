@@ -4608,7 +4608,7 @@ pub(crate) fn apply_generated_stored_columns(
         return Ok(());
     }
     for (row_no, row_values) in rows.iter_mut().enumerate() {
-        let row = spg_storage::Row::new(row_values.clone());
+        let mut row = spg_storage::Row::new(row_values.clone());
         for (idx, slot) in parsed.iter().enumerate() {
             let Some(pe) = slot else {
                 continue;
@@ -4619,11 +4619,14 @@ pub(crate) fn apply_generated_stored_columns(
                 .with_engine_session(engine);
             ctx.mysql_dialect = mysql_dialect;
             let value = crate::eval::eval_expr(&pe.expr, &row, &ctx).map_err(EngineError::Eval)?;
-            row_values[idx] = if mysql_dialect {
-                mysql_assign::generated(value, &pe.expr, &column_meta[idx], row_no + 1, &ctx)?
+            if mysql_dialect {
+                let value =
+                    mysql_assign::generated(value, &pe.expr, &column_meta[idx], row_no + 1, &ctx)?;
+                row.values[idx] = value.clone();
+                row_values[idx] = value;
             } else {
-                crate::coerce_value(value, pe.ty, &pe.col_name, idx)?
-            };
+                row_values[idx] = crate::coerce_value(value, pe.ty, &pe.col_name, idx)?;
+            }
         }
     }
     Ok(())
