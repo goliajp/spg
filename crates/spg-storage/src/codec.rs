@@ -2777,7 +2777,7 @@ macro_rules! tagless_values {
 
 /// A value with no tag of its own, written outside a column (a row in the
 /// redo log): its data type, then its body.
-const TYPED_BODY_TAG: u8 = 72;
+pub(crate) const TYPED_BODY_TAG: u8 = 72;
 
 pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
     match v {

@@ -180,7 +180,16 @@ fn write_len(out: &mut Vec<u8>, n: usize) {
 fn write_values(out: &mut Vec<u8>, values: &[Value<'static>]) {
     write_len(out, values.len());
     for v in values {
-        codec::write_value(out, v);
+        match v {
+            // under text's tag it would read back as text, and a value
+            // stored as a table's row type is rewritten only as JSON
+            Value::Json(s) => {
+                out.push(codec::TYPED_BODY_TAG);
+                codec::write_data_type(out, crate::DataType::Json);
+                codec::write_str(out, s);
+            }
+            _ => codec::write_value(out, v),
+        }
     }
 }
 
@@ -202,7 +211,7 @@ mod tests {
     fn sample() -> Vec<TableChanges> {
         vec![TableChanges {
             table: "public.issues".into(),
-            columns: vec!["id".into(), "title".into(), "n".into()],
+            columns: vec!["id".into(), "title".into(), "n".into(), "j".into()],
             key: vec![0],
             changes: vec![
                 KeyedChange::Insert {
@@ -210,6 +219,7 @@ mod tests {
                         Value::BigInt(1),
                         Value::Text(Cow::Owned("a".into())),
                         Value::Null,
+                        Value::Json(Cow::Owned("{\"b\": 1}".into())),
                     ],
                 },
                 KeyedChange::Update {
