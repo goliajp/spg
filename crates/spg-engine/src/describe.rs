@@ -242,6 +242,11 @@ pub(crate) fn relation_columns(
         return Some(cols);
     }
     if let Some(arr) = &t.unnest_expr {
+        if t.from_target_list && srf_types::is_tsvector(arr, &[], Some(catalog)) {
+            let mut column = ColumnSchema::new(t.name.clone(), DataType::Jsonb, true);
+            column.record_fields = Some(crate::fts::unnest_record_fields());
+            return Some(alloc::vec![column]);
+        }
         let elem = describe_expr_type(arr, &[]).map_or(DataType::Text, |ty| match ty {
             DataType::IntArray => DataType::Int,
             DataType::SmallIntArray => DataType::SmallInt,
@@ -1135,6 +1140,9 @@ fn function_return_shape(
         });
     }
     let (ty, nullable) = match lc.as_str() {
+        "unnest" if args.len() == 1 && first.as_ref().is_some_and(|f| f.ty == DataType::TsVector) => {
+            (DataType::Jsonb, true)
+        }
         // a series of instants has its bounds' type
         "generate_series"
             if let ty @ (DataType::Timestamp | DataType::Timestamptz) =
@@ -1308,7 +1316,8 @@ fn function_return_shape(
         | "jsonb_path_query_first"
         | "jsonb_path_query_array" => (DataType::Jsonb, true),
         // FTS types.
-        "to_tsvector" => (DataType::TsVector, true),
+        "to_tsvector" | "array_to_tsvector" | "json_to_tsvector" | "jsonb_to_tsvector"
+        | "setweight" | "strip" | "ts_delete" | "ts_filter" => (DataType::TsVector, true),
         "to_tsquery" | "plainto_tsquery" | "phraseto_tsquery" | "websearch_to_tsquery" => {
             (DataType::TsQuery, true)
         }

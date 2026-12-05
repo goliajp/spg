@@ -79,3 +79,11 @@ pub(super) fn column_or_whole_row(
     };
     Some((col.ty, true))
 }
+
+pub(crate) fn is_tsvector(
+    expr: &spg_sql::ast::Expr,
+    cols: &[ColumnSchema],
+    cat: Option<&spg_storage::Catalog>,
+) -> bool {
+    super::describe_expr_in(expr, cols, cat).is_some_and(|shape| shape.ty == DataType::TsVector)
+}

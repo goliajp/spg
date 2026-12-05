@@ -37,6 +37,27 @@ pub(crate) fn unnest_columns(
     )
 }
 
+/// The fields in the anonymous record returned by a target-list unnest.
+pub(crate) fn unnest_record_fields() -> Vec<(u32, spg_storage::DataType)> {
+    use spg_storage::DataType;
+    alloc::vec![
+        (25, DataType::Text),
+        (1005, DataType::SmallIntArray),
+        (1009, DataType::TextArray),
+    ]
+}
+
+pub(crate) fn unnest_record(lexeme: &TsLexeme) -> spg_storage::Value<'static> {
+    use alloc::string::ToString;
+    use spg_storage::Value;
+    let (positions, weights) = unnest_columns(lexeme);
+    Value::Composite(alloc::vec![
+        ("lexeme".to_string(), Value::text(lexeme.word.clone())),
+        ("positions".to_string(), positions),
+        ("weights".to_string(), weights),
+    ])
+}
+
 /// The size PG stores a tsvector in: a header, an entry per lexeme, the
 /// words, and each one's positions after a count at an even offset.
 fn stored_size(v: &[TsLexeme]) -> usize {

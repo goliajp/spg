@@ -66,6 +66,12 @@ pub(crate) fn of(cat: Option<&Catalog>, expr: &Expr, cols: &[ColumnSchema]) -> O
             "array_agg" | "array_append" | "array_prepend" => any(args).map(|(r, _)| (r, true)),
             "array_cat" | "array_remove" | "array_replace" | "trim_array" | "coalesce"
             | "nullif" | "greatest" | "least" | "max" | "min" => any(args),
+            "unnest"
+                if let [arg] = args.as_slice()
+                    && crate::describe::srf_types::is_tsvector(arg, cols, cat) =>
+            {
+                Some((Of::Fields(crate::fts::unnest_record_fields()), false))
+            }
             "unnest" => any(args).map(|(r, _)| (r, false)),
             _ => None,
         },

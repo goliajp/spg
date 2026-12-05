@@ -3421,6 +3421,7 @@ impl Engine {
         // below.
         let mut composite_names: Option<&[&str]> = None;
         let mut field_names: Option<alloc::vec::Vec<String>> = None;
+        let mut record_fields = None;
         let (dtypes, rows): (alloc::vec::Vec<DataType>, alloc::vec::Vec<Row<'static>>) =
             if let Some((names, types, rows)) = multi {
                 field_names = Some(names);
@@ -3442,6 +3443,17 @@ impl Engine {
                 )> = None;
                 let (elem_dtype, rows): (DataType, alloc::vec::Vec<Row<'static>>) = match unnest_src
                 {
+                    Value::Null
+                        if primary.from_target_list
+                            && describe::srf_types::is_tsvector(
+                                expr,
+                                &[],
+                                Some(self.active_catalog()),
+                            ) =>
+                    {
+                        record_fields = Some(crate::fts::unnest_record_fields());
+                        (DataType::Jsonb, alloc::vec::Vec::new())
+                    }
                     Value::Null => (DataType::Text, alloc::vec::Vec::new()),
                     Value::TextArray(items) => {
                         let rows = items
@@ -3498,6 +3510,14 @@ impl Engine {
                     // v7.39 (round 758, F31-B8a) — unnest(tsvector): one row per lexeme,
                     // PG18-measured columns lexeme | positions | weights (`a | {1,3} | {D,D}`); a
                     // position-less lexeme (a stripped vector) reads NULL in both array columns.
+                    Value::TsVector(lexemes) if primary.from_target_list => {
+                        record_fields = Some(crate::fts::unnest_record_fields());
+                        let rows = lexemes
+                            .iter()
+                            .map(|lexeme| Row::new(alloc::vec![crate::fts::unnest_record(lexeme)]))
+                            .collect();
+                        (DataType::Jsonb, rows)
+                    }
                     Value::TsVector(lexemes) => {
                         composite_names = Some(&["lexeme", "positions", "weights"]);
                         let rows = lexemes
@@ -3588,6 +3608,9 @@ impl Engine {
                 ColumnSchema::new(name, *dt, true)
             })
             .collect();
+        if let Some(fields) = record_fields {
+            schema_cols[0].record_fields = Some(fields);
+        }
         // v7.39 (read01 round 78) — the item's row type IS this scalar when the parser desugared a
         // base-type-returning function here (see TableRef::scalar_fn_item); the marker rides the
         // column so it survives every EvalContext an inner stage rebuilds.
@@ -11849,7 +11872,12 @@ pub(crate) fn top_level_srf_output(
                     .collect();
             }
             let arr = eval::eval_expr(&args[0], row, ctx).map_err(EngineError::Eval)?;
-            array_value_to_elements(&arr)
+            match arr {
+                Value::TsVector(lexemes) => {
+                    Ok(lexemes.iter().map(crate::fts::unnest_record).collect())
+                }
+                _ => array_value_to_elements(&arr),
+            }
         }
         SrfKind::GenerateSeries => {
             // v7.39 (read01 round 96) — evaluate the args against the actual

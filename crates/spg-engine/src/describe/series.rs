@@ -50,7 +50,12 @@ pub(crate) fn srf_call_type(
     match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
         ("generate_series", _) => Some(series_type(args, cols, cat)),
         ("unnest", [a]) => {
-            super::describe_expr(a, cols).and_then(|c| super::array_element_type(c.ty))
+            let ty = super::describe_expr_in(a, cols, cat)?.ty;
+            if ty == DataType::TsVector {
+                Some(DataType::Jsonb)
+            } else {
+                super::array_element_type(ty)
+            }
         }
         _ => super::srf_types::unnested_srf_type(e),
     }

@@ -11,7 +11,8 @@ use spg_storage::{TsLexeme, TsPos, TsQueryAst};
 
 use lexemes::matching_lexemes;
 pub(crate) use lexemes::{
-    tidy_positions, tsvector_cmp, tsvector_order_key, unnest_columns, weighs,
+    tidy_positions, tsvector_cmp, tsvector_order_key, unnest_columns, unnest_record,
+    unnest_record_fields, weighs,
 };
 
 use crate::eval::EvalError;
