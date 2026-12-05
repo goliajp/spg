@@ -32,14 +32,23 @@ fn compares(op: BinOp) -> bool {
     )
 }
 
+/// `x COLLATE c` has the type of `x`; an untyped literal stays untyped
+fn uncollated(e: &Expr) -> &Expr {
+    match e {
+        Expr::Collate { expr, .. } => uncollated(expr),
+        _ => e,
+    }
+}
+
 fn text_typed(e: &Expr, ctx: &EvalContext<'_>) -> bool {
+    let e = uncollated(e);
     !super::is_unknown_string_literal(e)
         && crate::describe::describe_expr_type(e, ctx.columns) == Some(DataType::Text)
 }
 
 fn char_typed(e: &Expr, ctx: &EvalContext<'_>) -> bool {
     matches!(
-        crate::describe::describe_expr_type(e, ctx.columns),
+        crate::describe::describe_expr_type(uncollated(e), ctx.columns),
         Some(DataType::Char(_))
     )
 }

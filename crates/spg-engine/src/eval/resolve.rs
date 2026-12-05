@@ -181,15 +181,14 @@ pub(crate) fn text_compare_of(
         .or_else(|| column_ordering_collation(rhs, ctx))
         .filter(|n| !crate::collate::is_byte_wise(n) && crate::collate::is_supported(n));
     crate::collate::TextCompare {
-        // v7.39.3 — the session's collation NAME decides whether to fold, not the dialect alone.
-        // `SET NAMES utf8mb4 COLLATE utf8mb4_bin` is in the first packet of a client that wants
-        // byte comparison, and two literals under it still compared case-insensitively here while
-        // MySQL 9.7.2 answers 0 (measured). `name` already falls back to the session value for
-        // padding; this asks the same name the other question.
+        // the collation NAME decides whether to fold, not the dialect alone: under
+        // `SET NAMES utf8mb4 COLLATE utf8mb4_bin` two literals compare by bytes (MySQL 9.7.2)
         fold_case: !byte_wise
             && (ci
                 || (ctx.mysql_dialect && name.as_deref().is_none_or(crate::collate::folds_case))),
-        pads: crate::collate::pads_space(name.as_deref()),
+        // padding is a MySQL collation's property: PostgreSQL's text never pads under any
+        // collation (`'a' COLLATE "C" = 'a '` is false); a char(n) side drops its blanks by type
+        pads: ctx.mysql_dialect && crate::collate::pads_space(name.as_deref()),
         // v7.38.18 (S2) — `byte_wise` must NOT zero this. It is true whenever a column carries
         // `Collation::Binary`, which is the struct's DEFAULT and means "nothing was said about
         // folding", not "compare me by bytes" — the same reading that made `column_key_is_bytewise`
