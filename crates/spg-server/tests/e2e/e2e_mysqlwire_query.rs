@@ -48,14 +48,14 @@ fn write_query(stream: &mut TcpStream, sql: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn write_packet(stream: &mut TcpStream, seqno: u8, payload: &[u8]) {
+pub(crate) fn write_packet(stream: &mut TcpStream, seqno: u8, payload: &[u8]) {
     let len = payload.len() as u32;
     let hdr = [len as u8, (len >> 8) as u8, (len >> 16) as u8, seqno];
     stream.write_all(&hdr).expect("write hdr");
     stream.write_all(payload).expect("write payload");
 }
 
-fn build_handshake_response(username: &str) -> Vec<u8> {
+pub(crate) fn build_handshake_response(username: &str) -> Vec<u8> {
     let caps: u32 = 0x0000_0200 | 0x0000_8000 | 0x0008_0000;
     let mut payload = Vec::new();
     payload.extend_from_slice(&caps.to_le_bytes());

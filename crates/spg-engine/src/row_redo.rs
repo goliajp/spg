@@ -7,14 +7,14 @@
 //! COMMIT logs the rows it left behind, addressed by key
 //! ([`spg_storage::keyed_redo`]). What cannot be said that way — a
 //! statement that has to run in a write section (DDL, a sequence, a
-//! trigger, a cascade, a logged call) or one that writes a table with no
-//! replica identity or with cold-tier rows — is found before it runs: the
+//! trigger, a cascade, a logged call) or one that updates or deletes in a
+//! table with no replica identity, or writes one with cold-tier rows — is found before it runs: the
 //! host is told [`crate::EngineError::NeedsWriteSection`], logs the rows
 //! so far ([`crate::Engine::row_changes_so_far`]), leaves row-redo mode
 //! ([`crate::Engine::end_row_redo`]) and goes on logging statements.
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_storage::keyed_redo::{KeyedChange, TableChanges};
@@ -22,10 +22,7 @@ use spg_storage::{Catalog, Row, Table, Value};
 
 use crate::{EngineError, TxId};
 
-/// An identifier as SQL writes it, quoted whatever it is.
-fn quoted(ident: &str) -> String {
-    alloc::format!("\"{}\"", ident.replace('"', "\"\""))
-}
+mod subscriber;
 
 /// 9.2.0 (N1) — how an autocommit write is taken back after it succeeded,
 /// when its log record could not be written or made durable.
@@ -57,12 +54,14 @@ pub(crate) fn replica_identity(t: &Table) -> Option<Vec<usize>> {
 }
 
 /// Can a row-redo transaction's writes to `t` be logged as row changes?
-pub(crate) fn table_is_row_expressible(t: &Table) -> bool {
+/// An inserted row needs no key, so `inserts_only` writes to a table
+/// without a replica identity can.
+pub(crate) fn table_is_row_expressible(t: &Table, inserts_only: bool) -> bool {
     // A cold-tier row has no header to stamp and leaves no trace in the
     // write-set: a DELETE of one edits its locator instead. A temporary
     // (or internal) table's key carries its session's namespace, which the
     // session that reads the log back does not share.
-    replica_identity(t).is_some()
+    (inserts_only || replica_identity(t).is_some())
         && !t.has_cold_rows_fast()
         && !t.schema().name.starts_with(Catalog::INTERNAL_NAME_MARKER)
 }
@@ -112,11 +111,8 @@ fn net_changes<'a>(
         if ws.inserted.is_empty() && ws.tombstoned.is_empty() {
             continue;
         }
-        let key = replica_identity(t).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!(
-                "row redo: table {name:?} has no replica identity"
-            ))
-        })?;
+        // a table without one is written here by inserts alone
+        let key = replica_identity(t).unwrap_or_default();
         let project = |row: &[Value<'static>]| -> Vec<Value<'static>> {
             key.iter()
                 .map(|&c| row.get(c).cloned().unwrap_or(Value::Null))
@@ -129,6 +125,11 @@ fn net_changes<'a>(
         for &(rid, hint) in &ws.tombstoned {
             if inserted_rids.contains(&rid) {
                 continue;
+            }
+            if key.is_empty() {
+                return Err(EngineError::Unsupported(alloc::format!(
+                    "row redo: table {name:?} has no replica identity"
+                )));
             }
             let row = t.row_of_rowid(rid, hint).ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
@@ -468,102 +469,6 @@ impl crate::Engine {
     /// committed, once.
     pub fn take_committed_row_changes(&mut self) -> Option<Vec<TableChanges>> {
         self.committed_row_changes.take()
-    }
-
-    /// A subscriber's view of `tables`: one statement per change, naming
-    /// columns by name and each table by its schema and name, for the
-    /// subscriber to run under its own constraints — its tables are its
-    /// own, and may hold rows the publisher never sent.
-    ///
-    /// # Errors
-    /// `Unsupported` for a table or column the subscriber does not have;
-    /// a value its column's type cannot render.
-    pub fn row_change_statements(
-        &self,
-        tables: &[TableChanges],
-    ) -> Result<Vec<String>, EngineError> {
-        let mut out = Vec::new();
-        for tc in tables {
-            let t = self.active_catalog().get_by_key(&tc.table).ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "relation \"{}\" does not exist on the subscriber",
-                    spg_sql::namespace::display_key(&tc.table)
-                ))
-            })?;
-            let cols = &t.schema().columns;
-            let local = |name: &str| {
-                cols.iter().find(|c| c.name == name).ok_or_else(|| {
-                    EngineError::Unsupported(alloc::format!(
-                        "column \"{name}\" of \"{}\" does not exist on the subscriber",
-                        spg_sql::namespace::display_key(&tc.table)
-                    ))
-                })
-            };
-            let lit = |name: &str, v: &Value<'static>| -> Result<String, EngineError> {
-                let ty = local(name)?.ty;
-                Ok(
-                    crate::substitute::value_to_literal_expr_typed(v.clone(), Some(ty))?
-                        .to_string(),
-                )
-            };
-            let (schema, bare) = spg_sql::namespace::split_key(&tc.table);
-            let target = alloc::format!("{}.{}", quoted(schema), quoted(bare));
-            // The subscriber computes its own generated columns.
-            let written: Vec<usize> = (0..tc.columns.len())
-                .filter(|&i| local(&tc.columns[i]).is_ok_and(|c| c.generated_stored_expr.is_none()))
-                .collect();
-            let key_match = |key: &[Value<'static>]| -> Result<String, EngineError> {
-                let mut parts = Vec::new();
-                for (&pos, v) in tc.key.iter().zip(key) {
-                    let name = &tc.columns[pos];
-                    parts.push(alloc::format!("{} = {}", quoted(name), lit(name, v)?));
-                }
-                Ok(parts.join(" AND "))
-            };
-            for change in &tc.changes {
-                out.push(match change {
-                    KeyedChange::Insert { row } => {
-                        let names: Vec<String> =
-                            written.iter().map(|&i| quoted(&tc.columns[i])).collect();
-                        let values = written
-                            .iter()
-                            .map(|&i| lit(&tc.columns[i], &row[i]))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        alloc::format!(
-                            "INSERT INTO {target} ({}) VALUES ({})",
-                            names.join(", "),
-                            values.join(", ")
-                        )
-                    }
-                    KeyedChange::Update { key, row } => {
-                        let sets = written
-                            .iter()
-                            .map(|&i| {
-                                Ok(alloc::format!(
-                                    "{} = {}",
-                                    quoted(&tc.columns[i]),
-                                    lit(&tc.columns[i], &row[i])?
-                                ))
-                            })
-                            .collect::<Result<Vec<_>, EngineError>>()?;
-                        alloc::format!(
-                            "UPDATE {target} SET {} WHERE {}",
-                            sets.join(", "),
-                            key_match(key)?
-                        )
-                    }
-                    KeyedChange::Delete { key } => {
-                        alloc::format!("DELETE FROM {target} WHERE {}", key_match(key)?)
-                    }
-                    _ => {
-                        return Err(EngineError::Unsupported(
-                            "row redo: a change of an unknown kind".into(),
-                        ));
-                    }
-                });
-            }
-        }
-        Ok(out)
     }
 
     /// Replay: apply `tables` inside transaction `tx`, or as a transaction

@@ -167,10 +167,10 @@ fn a_table_without_a_replica_identity_leaves_row_redo() {
     assert!(a.tx_row_redo(tx), "a keyed write stays in row redo");
     {
         let mut w = a.enter_write();
-        w.execute_in("INSERT INTO k VALUES (1)", tx).unwrap();
+        w.execute_in("UPDATE k SET x = 2", tx).unwrap();
         assert!(w.take_row_redo_handover().is_some());
     }
-    assert!(!a.tx_row_redo(tx), "a keyless write leaves row redo");
+    assert!(!a.tx_row_redo(tx), "a keyless update leaves row redo");
     a.enter_write().execute_in("COMMIT", tx).unwrap();
 }
 
@@ -197,7 +197,7 @@ fn a_statement_run_alone_hands_over_the_rows_so_far() {
     assert!(a.take_row_redo_handover().is_none());
     {
         let mut w = a.enter_write();
-        w.execute_in("INSERT INTO k VALUES (1)", tx).unwrap();
+        w.execute_in("UPDATE k SET x = 2", tx).unwrap();
         let rows = w
             .take_row_redo_handover()
             .expect("the write section hands the rows over");

@@ -650,11 +650,10 @@ fn command_loop(
     // standard_conforming_strings=on rules, so `'\n'` silently arrived as two bytes instead of a
     // newline (V15).
     //
-    // v7.39 (round 303, V22) — also allocate this connection's own transaction slot. The mysql-wire
-    // path used to run every statement through `engine.execute()` (= IMPLICIT_TX, slot 0), so a
-    // second mysql client's `BEGIN` collided with `a transaction is already open`. pgwire has kept
-    // per-connection slots since r283; mysql-wire now matches.
-    let conn_tx_id = match crate::handles::write(state) {
+    // v7.39 (round 303, V22) — also allocate this connection's own transaction slot, or a second
+    // client's `BEGIN` collides with `a transaction is already open` on the shared slot 0. Only
+    // session state, so next to readers: as a writer it waited for any long read running.
+    let conn_tx_id = match crate::handles::read(state) {
         Ok(mut engine) => {
             engine.set_current_session(session_id);
             // Sets both axes; see `Engine::set_mysql_wire_session`.
@@ -734,10 +733,10 @@ fn command_loop(
                 conns.retain(|x| !Arc::ptr_eq(x, &self.conn));
             }
             crate::backend_count_decr();
-            // Roll back a transaction the client left open, then drop this
-            // session's parked state + advisory locks — matching pgwire's
-            // disconnect cleanup (rollback then end_session on backend exit).
-            if let Ok(mut engine) = crate::handles::write(self.state) {
+            // Roll back a transaction the client left open, then drop this session's parked state
+            // and advisory locks, as pgwire does; alone only when there is something to take back.
+            let end = crate::handles::for_session_end(self.state, self.conn_tx_id, self.session_id);
+            if let Ok(mut engine) = end {
                 if engine.is_tx_open(self.conn_tx_id) {
                     let _ = engine.execute_in("ROLLBACK", self.conn_tx_id);
                 }

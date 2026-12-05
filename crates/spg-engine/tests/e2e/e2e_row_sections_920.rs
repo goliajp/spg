@@ -110,7 +110,7 @@ fn refuses_what_it_did_not_latch(company: bool) {
     let mut w = a.enter_rows(vec!["p".into()]);
     for sql in [
         "INSERT INTO q VALUES (1, 'q')",
-        "INSERT INTO k VALUES (1)",
+        "UPDATE k SET x = 2",
         "SELECT nextval('s')",
     ] {
         assert!(
@@ -126,10 +126,17 @@ fn refuses_what_it_did_not_latch(company: bool) {
     drop(w);
     assert_eq!(
         a.enter_read()
-            .row_section_targets("INSERT INTO k VALUES (1)")
+            .row_section_targets("UPDATE k SET x = 2")
             .unwrap(),
         None,
-        "a table without a key needs a write section"
+        "an update of a table without a key needs a write section"
+    );
+    assert!(
+        a.enter_read()
+            .row_section_targets("INSERT INTO k VALUES (1)")
+            .unwrap()
+            .is_some(),
+        "an inserted row needs no key"
     );
     drop(reading);
 }

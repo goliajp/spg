@@ -56,6 +56,8 @@ pub(crate) struct SectionFacts {
     locks_rows: bool,
     /// For DML: it changes nothing but the rows of the tables it names.
     only_its_tables: bool,
+    /// For DML: every table it names it only inserts into.
+    inserts_only: bool,
 }
 
 impl crate::Engine {
@@ -92,6 +94,16 @@ impl crate::Engine {
     }
 }
 
+/// Whether `stmt` only inserts into each of `tables`: no update, delete
+/// or upsert of any of them, in itself or in a data-modifying CTE.
+fn inserts_only(stmt: &Statement, tables: &[String]) -> bool {
+    let kinds = write_kinds(stmt);
+    tables.iter().all(|t| {
+        let kind = (kinds.iter().filter(|(name, _)| name == t)).fold(0, |acc, (_, k)| acc | k);
+        kind == INSERTS
+    })
+}
+
 /// Whether a key's action writes the child table.
 fn reaches(a: FkAction) -> bool {
     !matches!(a, FkAction::NoAction | FkAction::Restrict)
@@ -115,11 +127,13 @@ impl crate::Engine {
             }
             _ => false,
         };
+        let inserts_only = matches!(&class, TxStmtClass::Dml(tables) if inserts_only(stmt, tables));
         SectionFacts {
             class,
             calls_writer,
             locks_rows,
             only_its_tables,
+            inserts_only,
         }
     }
 
@@ -196,7 +210,8 @@ impl crate::Engine {
         } else {
             f.only_its_tables
         };
-        stays && (!self.own_tx_row_redo() || self.tables_are_row_expressible(tables))
+        stays
+            && (!self.own_tx_row_redo() || self.tables_are_row_expressible(tables, f.inserts_only))
     }
 
     /// 9.2.0 (S2) — does `stmt`, run outside a transaction, write nothing
@@ -211,7 +226,9 @@ impl crate::Engine {
         let TxStmtClass::Dml(tables) = &f.class else {
             return false;
         };
-        !tables.is_empty() && f.only_its_tables && self.tables_are_row_expressible(tables)
+        !tables.is_empty()
+            && f.only_its_tables
+            && self.tables_are_row_expressible(tables, f.inserts_only)
     }
 
     /// 9.2.0 (S1) — must `stmt`, run in a transaction logged as its rows,
@@ -293,11 +310,11 @@ impl crate::Engine {
             .is_some_and(|keys| keys.iter().all(|k| latched.contains(k)))
     }
 
-    fn tables_are_row_expressible(&self, tables: &[String]) -> bool {
+    fn tables_are_row_expressible(&self, tables: &[String], inserts_only: bool) -> bool {
         let cat = self.active_catalog();
         tables.iter().all(|t| {
             cat.get(t)
-                .is_some_and(crate::row_redo::table_is_row_expressible)
+                .is_some_and(|t| crate::row_redo::table_is_row_expressible(t, inserts_only))
         })
     }
 

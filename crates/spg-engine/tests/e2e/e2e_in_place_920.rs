@@ -249,7 +249,7 @@ fn a_write_of_rows_it_stamps_asks_only_for_its_tables() {
     assert!(ask(&mut a, tx, "INSERT INTO p VALUES (4, 'four')").is_ok());
     // What its rows cannot say, or what no stamp takes back, needs the
     // database.
-    for sql in ["INSERT INTO nokey VALUES (1)", "CREATE TABLE z (i int)"] {
+    for sql in ["UPDATE nokey SET v = 2", "CREATE TABLE z (i int)"] {
         assert!(
             matches!(ask(&mut a, tx, sql), Err(EngineError::NeedsWriteSection)),
             "{sql}"

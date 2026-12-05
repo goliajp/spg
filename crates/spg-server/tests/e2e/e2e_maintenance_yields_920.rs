@@ -7,6 +7,7 @@
 //! no new client could connect while the read ran.
 
 use std::net::TcpStream;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::common::{self, ChildGuard};
@@ -65,34 +66,50 @@ fn answered(s: &mut TcpStream, sql: &str) -> String {
     r
 }
 
-/// A server with its maintenance ticking every few milliseconds, and a
-/// connection running a read of several seconds on it.
-fn long_read() -> (ChildGuard, String, TcpStream, u32) {
-    let dir = unique_tmpdir("maintyield");
+/// A server on `dir` with its maintenance ticking every few milliseconds:
+/// its pgwire and mysql-wire addresses.
+fn server(dir: &Path) -> (ChildGuard, String, String) {
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("spg.db"))
         .arg("-")
         .arg_path(&dir.join("spg.wal"))
         .with_pgwire()
+        .with_mysqlwire()
         .env("SPG_AUTOVACUUM_NAPTIME_MS", "50")
         .env("SPG_FREEZER_TICK_MS", "50")
         .env("SPG_AUTO_ANALYZE_INTERVAL_MS", "200")
         .spawn();
-    let child = ChildGuard(raw);
-    let addr = addrs.pgwire.expect("pgwire addr");
+    let pg = addrs.pgwire.expect("pgwire addr");
+    (
+        ChildGuard(raw),
+        pg,
+        addrs.mysqlwire.expect("mysql-wire addr"),
+    )
+}
 
-    let (mut long, long_pid) = connect(&addr, Duration::from_secs(300));
+/// A server with its maintenance ticking, and a connection ready to run a
+/// read of several seconds on it.
+fn long_read() -> (ChildGuard, String, TcpStream, u32) {
+    let (child, addr, _) = server(&unique_tmpdir("maintyield"));
+    let (long, long_pid) = tables(&addr);
+    (child, addr, long, long_pid)
+}
+
+/// The tables the tests use, and the connection the long read runs on.
+fn tables(addr: &str) -> (TcpStream, u32) {
+    let (mut long, long_pid) = connect(addr, Duration::from_secs(300));
     for sql in [
         "CREATE TABLE t(a int, s text)",
         "INSERT INTO t SELECT g, md5(g::text) FROM generate_series(1, 300000) g",
         "CREATE TABLE u AS SELECT * FROM t",
-        // keyed: a write to a table without a key still takes the whole
-        // database, which is a question of its own
         "CREATE TABLE w(a int PRIMARY KEY)",
+        // no key: its writes waited for the whole database, and while
+        // queued held back every new statement, the cancel included
+        "CREATE TABLE wk(a int, at timestamptz)",
     ] {
         run(&mut long, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
-    (child, addr, long, long_pid)
+    (long, long_pid)
 }
 
 fn start(long: &mut TcpStream) {
@@ -142,6 +159,24 @@ fn other_connections_go_on_during_a_long_read() {
 }
 
 #[test]
+fn writes_to_a_table_without_a_key_go_on_during_a_long_read() {
+    let (_child, addr, mut long, long_pid) = long_read();
+    let (mut other, _) = connect(&addr, ANSWER_WITHIN);
+    start(&mut long);
+
+    answered(&mut other, "INSERT INTO wk VALUES (1, now())");
+    answered(
+        &mut other,
+        "INSERT INTO wk SELECT g, now() FROM generate_series(2, 3) g",
+    );
+    answered(&mut other, "BEGIN");
+    answered(&mut other, "INSERT INTO wk VALUES (4, now())");
+    answered(&mut other, "COMMIT");
+    assert_eq!(answered(&mut other, "SELECT count(*) FROM wk"), "4");
+    cancel(&mut long, long_pid, &mut other);
+}
+
+#[test]
 fn connections_open_and_close_during_a_long_read() {
     let (_child, addr, mut long, long_pid) = long_read();
     start(&mut long);
@@ -162,4 +197,110 @@ fn connections_open_and_close_during_a_long_read() {
     }
     let (mut c, _) = connect(&addr, ANSWER_WITHIN);
     cancel(&mut long, long_pid, &mut c);
+}
+
+/// The keyless rows written beside a long read are logged as rows; a
+/// `kill -9` brings back exactly what the live server answered, with a
+/// serial column and a transaction that goes on as statements after it.
+#[test]
+fn keyless_rows_written_during_a_long_read_survive_a_crash() {
+    let dir = unique_tmpdir("maintyield-crash");
+    let (mut child, addr, _) = server(&dir);
+    let (mut long, long_pid) = connect(&addr, Duration::from_secs(300));
+    let (mut a, _) = connect(&addr, ANSWER_WITHIN);
+    for sql in [
+        "CREATE TABLE w(a int PRIMARY KEY)",
+        "CREATE TABLE wk(a int, at timestamptz)",
+        "CREATE TABLE ws(id serial, a int)",
+        "INSERT INTO wk VALUES (0, now()), (2, now())",
+    ] {
+        answered(&mut a, sql);
+    }
+    // a long read with no large table behind it, which the restart would
+    // take longer to load than the server is given to start
+    send_query(
+        &mut long,
+        "SELECT count(*) FROM generate_series(1, 6000) a, generate_series(1, 6000) b",
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    answered(&mut a, "INSERT INTO wk VALUES (1, now()), (1, now())");
+    answered(
+        &mut a,
+        "INSERT INTO wk SELECT g, clock_timestamp() FROM generate_series(3, 4) g",
+    );
+    answered(&mut a, "BEGIN");
+    answered(&mut a, "INSERT INTO wk VALUES (5, now())");
+    answered(&mut a, "INSERT INTO w VALUES (5)");
+    let (mut b, _) = connect(&addr, ANSWER_WITHIN);
+    answered(&mut b, "INSERT INTO wk VALUES (6, now())");
+    answered(&mut a, "COMMIT");
+    answered(&mut b, "BEGIN");
+    answered(&mut b, "INSERT INTO wk VALUES (99, now())");
+    cancel(&mut long, long_pid, &mut a);
+    // a ROLLBACK still runs alone, so only once the read is over
+    answered(&mut b, "ROLLBACK");
+    // a transaction that inserts and then updates a row it did not write
+    // goes on as statements, its rows so far logged first
+    for sql in [
+        "BEGIN",
+        "INSERT INTO wk VALUES (7, now())",
+        "UPDATE wk SET a = 10 WHERE a = 0",
+        "INSERT INTO ws(a) VALUES (1), (2)",
+        "COMMIT",
+        "INSERT INTO ws(a) VALUES (3)",
+        "DELETE FROM wk WHERE a = 2",
+    ] {
+        answered(&mut a, sql);
+    }
+    let reads = [
+        "SELECT string_agg(a || '|' || at, ',' ORDER BY a, at) FROM wk",
+        "SELECT string_agg(id || '|' || a, ',' ORDER BY id) FROM ws",
+        "SELECT string_agg(a::text, ',' ORDER BY a) FROM w",
+    ];
+    let live: Vec<String> = reads.iter().map(|r| answered(&mut a, r)).collect();
+    assert_eq!(live[0].split(',').count(), 8, "{live:?}");
+    drop((a, b, long));
+    child.0.kill().expect("kill -9");
+    let _ = child.0.wait();
+    let (_child, addr, _) = server(&dir);
+    let (mut c, _) = connect(&addr, Duration::from_secs(30));
+    let after: Vec<String> = reads.iter().map(|r| answered(&mut c, r)).collect();
+    assert_eq!(after, live);
+}
+
+/// A MySQL client starts and ends next to a long read too: as writers,
+/// its connection's start waited for the read and its end held back every
+/// new statement until the read ended. MySQL 9.7.4 answers at once.
+#[test]
+fn mysql_connections_open_and_close_during_a_long_read() {
+    let (_child, addr, my) = server(&unique_tmpdir("maintyield-my"));
+    let (mut long, long_pid) = tables(&addr);
+    start(&mut long);
+    for _ in 0..3 {
+        let t = Instant::now();
+        eprintln!("connecting over mysql-wire");
+        let mut c = mysql_connect(&my);
+        assert_eq!(
+            crate::e2e_mysqlwire_query::query_scalar(&mut c, "SELECT 1"),
+            "1"
+        );
+        let took = t.elapsed();
+        assert!(took < ANSWER_WITHIN, "connecting took {took:?}");
+        drop(c);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let (mut c, _) = connect(&addr, ANSWER_WITHIN);
+    cancel(&mut long, long_pid, &mut c);
+}
+
+/// A mysql-wire handshake whose every read gives up after [`ANSWER_WITHIN`].
+fn mysql_connect(addr: &str) -> TcpStream {
+    use crate::e2e_mysqlwire_query::{build_handshake_response, read_packet, write_packet};
+    let mut s = common::connect_to(addr);
+    s.set_read_timeout(Some(ANSWER_WITHIN)).unwrap();
+    let _greeting = read_packet(&mut s);
+    write_packet(&mut s, 1, &build_handshake_response("anyone"));
+    let (_seq, ok) = read_packet(&mut s);
+    assert_eq!(ok[0], 0x00, "expected OK after auth, got {:#x}", ok[0]);
+    s
 }

@@ -4,8 +4,8 @@
 //! came back as whatever its statements computed the second time. A
 //! transaction on tables whose rows can be named by key now logs nothing
 //! until it commits, and then its rows; one that has to be logged as
-//! statements after all (a table without a key, COPY, a sequence) logs its
-//! rows so far first and goes on as statements. Each shape here is checked
+//! statements after all (an update of a table without a key, a sequence)
+//! logs its rows so far first and goes on as statements. Each shape here is checked
 //! against what the live server answered, after a `kill -9`.
 
 use crate::common;
@@ -203,6 +203,7 @@ fn a_transaction_that_leaves_row_redo_recovers_its_rows_and_its_statements() {
     let mut s = connect(&addr);
     ok(&mut s, SCHEMA);
     ok(&mut s, "CREATE TABLE k (x int, at timestamptz)");
+    ok(&mut s, "INSERT INTO k VALUES (0, NULL)");
     ok(
         &mut s,
         "INSERT INTO p VALUES (1, 'one', NULL, 0, NULL, NULL)",
@@ -212,11 +213,16 @@ fn a_transaction_that_leaves_row_redo_recovers_its_rows_and_its_statements() {
         &mut s,
         "/* s1-marker-rows */ UPDATE p SET v = 'uno', r = random() WHERE id = 1",
     );
-    // `k` has no key: its rows cannot be named, so the transaction is
-    // logged as statements from here — with the rows so far ahead of them.
+    // `k` has no key: a row it inserts needs none, but one it updates
+    // cannot be named, so the transaction is logged as statements from
+    // here — with the rows so far ahead of them.
     ok(
         &mut s,
-        "/* s1-marker-text */ INSERT INTO k VALUES (1, now())",
+        "/* s1-marker-rows2 */ INSERT INTO k VALUES (1, now())",
+    );
+    ok(
+        &mut s,
+        "/* s1-marker-text */ UPDATE k SET at = now() WHERE x = 0",
     );
     ok(&mut s, "UPDATE p SET v = v || '?' WHERE id = 1");
     ok(
@@ -228,6 +234,7 @@ fn a_transaction_that_leaves_row_redo_recovers_its_rows_and_its_statements() {
     let live: Vec<_> = reads.iter().map(|r| ok(&mut s, r)).collect();
     drop(s);
     assert!(!wal_holds(&dir, "s1-marker-rows"));
+    assert!(!wal_holds(&dir, "s1-marker-rows2"));
     assert!(
         wal_holds(&dir, "s1-marker-text"),
         "a transaction that left row redo is logged as its statements"
@@ -293,8 +300,8 @@ fn a_rolled_back_row_redo_transaction_leaves_nothing() {
 }
 
 /// 9.2.0 (S2) — a statement outside a transaction that writes only rows a
-/// log reader can name is logged as them; one on a table without a key is
-/// logged as its text, as before.
+/// log reader can name is logged as them, an insert into a table without a
+/// key included; an update of one is logged as its text, as before.
 #[test]
 fn an_autocommit_write_is_logged_as_its_rows() {
     let dir = unique_dir();
@@ -337,9 +344,10 @@ fn an_autocommit_write_is_logged_as_its_rows() {
         "/* s2-marker-g */ UPDATE p SET id = 40, v = 'forty' WHERE id = 4",
     );
     ok(&mut s, "RESET statement_timeout");
+    ok(&mut s, "/* s2-marker-h */ INSERT INTO k VALUES (1, now())");
     ok(
         &mut s,
-        "/* s2-marker-text */ INSERT INTO k VALUES (1, now())",
+        "/* s2-marker-text */ UPDATE k SET at = now() WHERE x = 1",
     );
     let reads = ["SELECT * FROM p ORDER BY id", "SELECT * FROM k"];
     let live: Vec<_> = reads.iter().map(|r| ok(&mut s, r)).collect();
@@ -353,12 +361,13 @@ fn an_autocommit_write_is_logged_as_its_rows() {
         "s2-marker-e",
         "s2-marker-f",
         "s2-marker-g",
+        "s2-marker-h",
     ] {
         assert!(!wal_holds(&dir, marker), "{marker}: logged as text");
     }
     assert!(
         wal_holds(&dir, "s2-marker-text"),
-        "a keyless table's write is logged as text"
+        "a keyless table's update is logged as text"
     );
     let (after, _guard) = after_a_crash(&dir, child, &reads);
     assert_eq!(after, live);

@@ -2,9 +2,9 @@
 //! its table's key (`spg_storage::keyed_redo`, the payload the server logs
 //! too), never by position or row id: positions move under vacuum, a
 //! cold-tier row has none, and a snapshot's ids need not be the ones the
-//! writer saw. A write the engine cannot say that way (a table without a
-//! primary key or a NOT NULL unique key, a sequence, a trigger, DDL) is
-//! logged as its statement.
+//! writer saw. A write the engine cannot say that way (an update or delete
+//! in a table without a primary key or a NOT NULL unique key, a sequence, a
+//! trigger, DDL) is logged as its statement.
 //!
 //! Replay applies a record's rows as one transaction and refuses a change
 //! whose row is not there: the log and the data have parted, and going on
