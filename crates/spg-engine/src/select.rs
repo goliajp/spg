@@ -16,6 +16,7 @@ mod row_caps;
 mod set_hash;
 mod subquery_calls;
 mod sum_args;
+pub(crate) mod tsvector_unnest;
 pub(crate) mod unnest_zip;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
 mod agg_window;
@@ -3443,16 +3444,12 @@ impl Engine {
                 )> = None;
                 let (elem_dtype, rows): (DataType, alloc::vec::Vec<Row<'static>>) = match unnest_src
                 {
-                    Value::Null
-                        if primary.from_target_list
-                            && describe::srf_types::is_tsvector(
-                                expr,
-                                &[],
-                                Some(self.active_catalog()),
-                            ) =>
+                    ref value
+                        if let Some((col, rows)) =
+                            tsvector_unnest::target(primary, value, self.active_catalog()) =>
                     {
-                        record_fields = Some(crate::fts::unnest_record_fields());
-                        (DataType::Jsonb, alloc::vec::Vec::new())
+                        record_fields = col.record_fields;
+                        (col.ty, rows)
                     }
                     Value::Null => (DataType::Text, alloc::vec::Vec::new()),
                     Value::TextArray(items) => {
@@ -3510,14 +3507,6 @@ impl Engine {
                     // v7.39 (round 758, F31-B8a) — unnest(tsvector): one row per lexeme,
                     // PG18-measured columns lexeme | positions | weights (`a | {1,3} | {D,D}`); a
                     // position-less lexeme (a stripped vector) reads NULL in both array columns.
-                    Value::TsVector(lexemes) if primary.from_target_list => {
-                        record_fields = Some(crate::fts::unnest_record_fields());
-                        let rows = lexemes
-                            .iter()
-                            .map(|lexeme| Row::new(alloc::vec![crate::fts::unnest_record(lexeme)]))
-                            .collect();
-                        (DataType::Jsonb, rows)
-                    }
                     Value::TsVector(lexemes) => {
                         composite_names = Some(&["lexeme", "positions", "weights"]);
                         let rows = lexemes

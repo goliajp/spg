@@ -100,6 +100,11 @@ impl Engine {
                 let v = eval::eval_expr(expr, &dummy_row, &ctx).map_err(EngineError::Eval)?;
                 crate::eval::values::flatten_2d(&v).unwrap_or(v)
             };
+            if let Some(result) =
+                crate::select::tsvector_unnest::source(tref, &unnest_src, self.active_catalog())
+            {
+                return Ok(result);
+            }
             let (elem_dtype, rows) = match unnest_src {
                 Value::Null => (DataType::Text, Vec::new()),
                 Value::TextArray(items) => (
@@ -138,41 +143,6 @@ impl Engine {
                         })
                         .collect(),
                 ),
-                // unnest(tsvector) in a joined FROM list: lexeme |
-                // positions | weights, as in the primary position
-                Value::TsVector(lexemes) => {
-                    let mut cols = alloc::vec![
-                        ColumnSchema::new("lexeme".to_string(), DataType::Text, true),
-                        ColumnSchema::new("positions".to_string(), DataType::SmallIntArray, true),
-                        ColumnSchema::new("weights".to_string(), DataType::TextArray, true),
-                    ];
-                    crate::derived_names::rename(&mut cols, tref);
-                    let mut rows: Vec<Row<'static>> = lexemes
-                        .iter()
-                        .map(|l| {
-                            let (pos, wts) = crate::fts::unnest_columns(l);
-                            Row::new(alloc::vec![Value::text(l.word.clone()), pos, wts])
-                        })
-                        .collect();
-                    if tref.with_ordinality {
-                        let ord_name = tref
-                            .unnest_column_aliases
-                            .get(3)
-                            .cloned()
-                            .unwrap_or_else(|| alloc::string::String::from("ordinality"));
-                        cols.push(ColumnSchema::new(ord_name, DataType::BigInt, false));
-                        rows = rows
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, row)| {
-                                let mut vals = row.values;
-                                vals.push(Value::BigInt(i as i64 + 1));
-                                Row::new(vals)
-                            })
-                            .collect();
-                    }
-                    return Ok((rows, cols));
-                }
                 // every other array value, as in the primary position
                 ref v if crate::eval::values::array_len(v).is_some() => {
                     crate::select::unnest_zip::one(v)

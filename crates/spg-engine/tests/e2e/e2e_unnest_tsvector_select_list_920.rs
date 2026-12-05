@@ -55,3 +55,43 @@ fn e2e_unnest_tsvector_select_list_920() {
         );
     }
 }
+
+#[test]
+fn target_list_unnest_streams_records() {
+    use spg_engine::{CancelToken, StreamItem};
+
+    let engine = Engine::new();
+    for (sql, expected) in [
+        (
+            "SELECT unnest(to_tsvector('simple','a b a')) AS entry",
+            &["(a,\"{1,3}\",\"{D,D}\")", "(b,{2},{D})"][..],
+        ),
+        ("SELECT unnest(NULL::tsvector) AS entry", &[][..]),
+    ] {
+        let prepared = engine.prepare_select_streaming(sql).unwrap();
+        let mut header = false;
+        let mut rows = Vec::new();
+        engine
+            .execute_readonly_select_streaming_prepared(
+                &prepared.stmt,
+                CancelToken::none(),
+                |item| {
+                    match item {
+                        StreamItem::Header(columns) => {
+                            assert_eq!(columns.len(), 1, "{sql}");
+                            assert_eq!(columns[0].name, "entry", "{sql}");
+                            assert!(columns[0].record_fields.is_some(), "{sql}");
+                            header = true;
+                        }
+                        StreamItem::Row(cells) => {
+                            rows.push(spg_engine::eval::value_to_text(cells.get(0).unwrap()));
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(header, "{sql}");
+        assert_eq!(rows, expected, "{sql}");
+    }
+}
