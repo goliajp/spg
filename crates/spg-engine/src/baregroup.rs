@@ -74,11 +74,12 @@ pub(crate) fn as_distinct(stmt: &SelectStatement) -> Option<SelectStatement> {
         return None;
     }
     // ORDER BY may only name a group key (or a position); anything else
-    // is not a column this query can order by at all.
+    // is not a column this query can order by at all. A key with its own
+    // COLLATE is a grouped expression, but not a DISTINCT one.
     if !stmt
         .order_by
         .iter()
-        .all(|o| is_ordinal(&o.expr) || keys.contains(&o.expr))
+        .all(|o| o.collation.is_none() && (is_ordinal(&o.expr) || keys.contains(&o.expr)))
     {
         return None;
     }

@@ -4467,7 +4467,7 @@ impl Engine {
         // v7.39 (round 232) — the ORDER BY legality rules (positional
         // bounds, DISTINCT, DISTINCT ON). Same placement as the window
         // check: before anything scans.
-        crate::orderby::check_order_by_legality(stmt, &from_columns(self.active_catalog(), stmt))?;
+        self.check_order_by_legal(stmt)?;
         // v7.37.16 — resolve `USING` column-merge + `NATURAL JOIN` into an
         // equivalent statement the regular executor handles (merged join
         // columns collapse to a single unqualified output column; NATURAL
@@ -7933,7 +7933,7 @@ impl Engine {
         // `EXPLAIN` answers the same question. What stays here is the
         // part that RAISES (an illegal ORDER BY has to keep erroring
         // from where it did) and the bindings the walk needs.
-        crate::orderby::check_order_by_legality(stmt, &from_columns(self.active_catalog(), stmt))?;
+        self.check_order_by_legal(stmt)?;
         crate::orderby::check_order_by_positions(stmt)?;
         crate::window::reject_window_in_row_clauses(stmt)?;
         // v7.39.13 — the prefix walk first: it serves a shape the
@@ -8308,7 +8308,7 @@ impl Engine {
         {
             return Ok(None);
         }
-        crate::orderby::check_order_by_legality(stmt, &from_columns(self.active_catalog(), stmt))?;
+        self.check_order_by_legal(stmt)?;
         crate::orderby::check_order_by_positions(stmt)?;
         crate::window::reject_window_in_row_clauses(stmt)?;
         let Some(table) = self
@@ -8621,7 +8621,7 @@ impl Engine {
         // so the message and SQLSTATE are the ones the fall-back gives —
         // `select_has_window` above reads the select list and ORDER BY but
         // not WHERE, which is the case the third one covers.
-        crate::orderby::check_order_by_legality(stmt, &from_columns(self.active_catalog(), stmt))?;
+        self.check_order_by_legal(stmt)?;
         crate::orderby::check_order_by_positions(stmt)?;
         crate::window::reject_window_in_row_clauses(stmt)?;
         // A parent's rows are its children's. These walks scan the named
