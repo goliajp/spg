@@ -135,16 +135,19 @@ pub(crate) fn rule_returning_error(op: &str, table: &str) -> EngineError {
 }
 
 impl Engine {
-    /// This database's rules for `(table, event)`, cloned to free the catalog.
+    /// This database's rules for `(table, event)` in name order (the order
+    /// they fire in), cloned to free the catalog.
     pub(crate) fn snapshot_rules(&self, table: &str, event: &str) -> Vec<RuleDef> {
         let cat = self.active_catalog();
         let key = cat.stored_relation_key(table);
-        (cat.rules().iter())
+        let mut rules: Vec<RuleDef> = (cat.rules().iter())
             .filter(|r| r.event.eq_ignore_ascii_case(event) && self.fires_now(r.enabled))
             .filter(|r| cat.in_current_database(&r.table))
             .filter(|r| r.table == key)
             .cloned()
-            .collect()
+            .collect();
+        rules.sort_by(|a, b| a.name.cmp(&b.name));
+        rules
     }
 
     /// True when an unconditional `DO INSTEAD NOTHING` rule suppresses the

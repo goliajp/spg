@@ -30,7 +30,7 @@ impl Engine {
     /// Run `rules`' commands over `rows`, their `(NEW, OLD)` images: each
     /// command over the rows its rule's WHERE holds for, a rule-to-rule
     /// cycle caught by the trigger cascade's recursion guard. The count of
-    /// the last command of the rules' own event.
+    /// the last INSTEAD rule command of the rules' own event.
     pub(crate) fn run_also_rules(
         &mut self,
         rules: &[RuleDef],
@@ -75,7 +75,7 @@ impl Engine {
                         QueryResult::CommandOk { affected, .. } => n += affected,
                     }
                 }
-                if same_kind(&parsed, &rule.event) {
+                if rule.instead && same_kind(&parsed, &rule.event) {
                     count = n;
                 }
                 if top && matches!(parsed, Statement::Select(_)) {

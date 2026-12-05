@@ -30,6 +30,7 @@ pub(crate) mod mysql_auto;
 mod not_null_name;
 mod partition_move;
 pub(crate) mod returning;
+mod rule_actions;
 mod set_targets;
 mod source_leaves;
 mod source_rows;
@@ -910,31 +911,17 @@ impl Engine {
         } else {
             stmt
         };
-        // v7.39 (round 140/142) — rule-command forms. DO INSTEAD <command>
-        // replaces the UPDATE (original op never runs, tag `UPDATE 0`); DO ALSO
-        // runs the real update first, then the commands. Both bind OLD + derived
-        // NEW per matching row. The guard bounds a rule → update cycle.
+        // rules with commands run before the update, over the rows as written
         if !self.rule_rewrite_active {
-            let instead_upd = self.instead_command_rules(&stmt.table, "UPDATE");
-            // v7.39 (round 333, V59) — an UNCONDITIONAL instead-command rule replaces the
-            // statement; a CONDITIONAL one only claims the rows its WHERE holds for, and the rest
-            // still run the original (the block predicate above has already removed them from it).
-            let (uncond, cond): (Vec<_>, Vec<_>) = instead_upd
-                .into_iter()
-                .partition(|r| r.when_condition.is_empty());
-            if !uncond.is_empty() {
-                let mut all = uncond;
-                all.extend(cond);
-                return self.exec_update_instead_command(unnarrowed_upd, all, cancel);
-            }
-            if !cond.is_empty() {
-                // The actions must see the rows the CALLER asked for, not the
-                // narrowed set — those are exactly the rows they replace.
-                self.run_update_instead_actions(unnarrowed_upd, &cond, cancel)?;
-            }
-            let also_upd = self.also_rules(&stmt.table, "UPDATE");
-            if !also_upd.is_empty() {
-                return self.exec_update_with_also(stmt, also_upd, view_check, cancel);
+            let actions = self.rule_actions(&stmt.table, "UPDATE");
+            if !actions.is_empty() {
+                return self.exec_update_with_rules(
+                    unnarrowed_upd,
+                    stmt,
+                    &actions,
+                    view_check,
+                    cancel,
+                );
             }
         }
         // v7.39 (round 137, Phase 2) — INSTEAD OF UPDATE trigger on the target view fires per
@@ -2177,31 +2164,11 @@ impl Engine {
         } else {
             stmt
         };
-        // v7.39 (round 140/142) — rule-command forms. DO INSTEAD <command> replaces the DELETE
-        // (original op never runs, tag `DELETE 0`); DO ALSO runs the real delete first, then the
-        // commands. Both bind OLD per matching row. The guard bounds a rule → delete cycle.
+        // rules with commands run before the delete, over the rows as written
         if !self.rule_rewrite_active {
-            let instead_del = self.instead_command_rules(&stmt.table, "DELETE");
-            // v7.39 (round 333, V59) — see the UPDATE path: unconditional
-            // replaces the statement, conditional only claims its own rows.
-            let (uncond, cond): (Vec<_>, Vec<_>) = instead_del
-                .into_iter()
-                .partition(|r| r.when_condition.is_empty());
-            if !uncond.is_empty() {
-                let mut all = uncond;
-                all.extend(cond);
-                return self.exec_delete_instead_command(unnarrowed_del, all, cancel);
-            }
-            if !cond.is_empty() {
-                let (columns, old_rows) =
-                    self.scan_relation_rows(&unnarrowed_del.table, &unnarrowed_del.where_, cancel)?;
-                let rows: Vec<(Option<Row<'static>>, Option<Row<'static>>)> =
-                    old_rows.into_iter().map(|r| (None, Some(r))).collect();
-                self.run_also_rules(&cond, &columns, &rows, cancel)?;
-            }
-            let also_del = self.also_rules(&stmt.table, "DELETE");
-            if !also_del.is_empty() {
-                return self.exec_delete_with_also(stmt, also_del, cancel);
+            let actions = self.rule_actions(&stmt.table, "DELETE");
+            if !actions.is_empty() {
+                return self.exec_delete_with_rules(unnarrowed_del, stmt, &actions, cancel);
             }
         }
         // v7.39 (round 137, Phase 2) — INSTEAD OF DELETE trigger on the target
@@ -3072,164 +3039,6 @@ impl Engine {
         }
     }
 
-    /// v7.39 (round 142) — a DELETE replaced by DO INSTEAD <command> rules: the
-    /// matching rows are scanned only to bind OLD; the delete itself never runs.
-    /// PG reports `DELETE 0` and rejects an outer RETURNING. The commands are
-    /// full statements (they may themselves hit rules; the trigger-cascade
-    /// recursion guard bounds a cycle).
-    fn exec_delete_instead_command(
-        &mut self,
-        stmt: &spg_sql::ast::DeleteStatement,
-        rules: Vec<spg_storage::RuleDef>,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        if stmt.returning.is_some() {
-            return Err(crate::rules::rule_returning_error("DELETE", &stmt.table));
-        }
-        let (columns, old_rows) = self.scan_relation_rows(&stmt.table, &stmt.where_, cancel)?;
-        let rows: Vec<(Option<Row<'static>>, Option<Row<'static>>)> =
-            old_rows.into_iter().map(|r| (None, Some(r))).collect();
-        let affected = self.run_also_rules(&rules, &columns, &rows, cancel)?;
-        Ok(QueryResult::CommandOk {
-            affected,
-            modified_catalog: self.catalog_change_is_committed(),
-        })
-    }
-
-    /// v7.39 (round 142) — an UPDATE replaced by DO INSTEAD <command> rules:
-    /// scan the matching rows for OLD, derive NEW from the SET assignments, and
-    /// run the commands per row. The update itself never runs; PG reports
-    /// `UPDATE 0` and rejects an outer RETURNING.
-    fn exec_update_instead_command(
-        &mut self,
-        stmt: &spg_sql::ast::UpdateStatement,
-        rules: Vec<spg_storage::RuleDef>,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        if stmt.returning.is_some() {
-            return Err(crate::rules::rule_returning_error("UPDATE", &stmt.table));
-        }
-        let (columns, old_rows) = self.scan_relation_rows(&stmt.table, &stmt.where_, cancel)?;
-        let mut pairs: Vec<(Option<Row<'static>>, Option<Row<'static>>)> =
-            Vec::with_capacity(old_rows.len());
-        {
-            let ctx = self.ev_ctx(&columns, Some(&stmt.table));
-            for old in &old_rows {
-                let mut new_vals = old.values.clone();
-                for (col, expr) in &stmt.assignments {
-                    let pos = columns.iter().position(|c| &c.name == col).ok_or_else(|| {
-                        EngineError::Eval(EvalError::ColumnNotFound {
-                            token: spg_sql::ast::SrcToken::NONE,
-                            name: col.clone(),
-                        })
-                    })?;
-                    new_vals[pos] =
-                        self.eval_expr_with_correlated(expr, old, &ctx, cancel, None)?;
-                }
-                pairs.push((Some(Row::new(new_vals)), Some(old.clone())));
-            }
-        }
-        let affected = self.run_also_rules(&rules, &columns, &pairs, cancel)?;
-        Ok(QueryResult::CommandOk {
-            affected,
-            modified_catalog: self.catalog_change_is_committed(),
-        })
-    }
-
-    /// v7.39 (round 333, V59) — run a conditional `DO INSTEAD <command>`
-    /// rule's action for the rows it claims, WITHOUT suppressing the
-    /// original statement. `build_also_rule_stmts` applies each rule's own
-    /// WHERE per row, so a row the condition misses contributes nothing
-    /// here and is left to the (already narrowed) original.
-    fn run_update_instead_actions(
-        &mut self,
-        stmt: &spg_sql::ast::UpdateStatement,
-        rules: &[spg_storage::RuleDef],
-        cancel: CancelToken<'_>,
-    ) -> Result<(), EngineError> {
-        let (columns, old_rows) = self.scan_relation_rows(&stmt.table, &stmt.where_, cancel)?;
-        let mut pairs: Vec<(Option<Row<'static>>, Option<Row<'static>>)> =
-            Vec::with_capacity(old_rows.len());
-        {
-            let ctx = self.ev_ctx(&columns, Some(&stmt.table));
-            for old in &old_rows {
-                let mut new_vals = old.values.clone();
-                for (col, expr) in &stmt.assignments {
-                    let pos = columns.iter().position(|c| &c.name == col).ok_or_else(|| {
-                        EngineError::Eval(EvalError::ColumnNotFound {
-                            token: spg_sql::ast::SrcToken::NONE,
-                            name: col.clone(),
-                        })
-                    })?;
-                    new_vals[pos] =
-                        self.eval_expr_with_correlated(expr, old, &ctx, cancel, None)?;
-                }
-                pairs.push((Some(Row::new(new_vals)), Some(old.clone())));
-            }
-        }
-        self.run_also_rules(rules, &columns, &pairs, cancel)
-            .map(drop)
-    }
-
-    /// v7.39 (round 140) — a DELETE carrying DO ALSO rules: capture the OLD rows
-    /// first, run the real delete with rule rewrite suppressed, then fire each
-    /// rule's command once per deleted row (OLD bound, no NEW).
-    fn exec_delete_with_also(
-        &mut self,
-        stmt: &spg_sql::ast::DeleteStatement,
-        also: Vec<spg_storage::RuleDef>,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        let (columns, old_rows) = self.scan_relation_rows(&stmt.table, &stmt.where_, cancel)?;
-        self.rule_rewrite_active = true;
-        let res = self.exec_delete_cancel(stmt, cancel);
-        self.rule_rewrite_active = false;
-        let res = res?;
-        let rows: Vec<(Option<Row<'static>>, Option<Row<'static>>)> =
-            old_rows.into_iter().map(|r| (None, Some(r))).collect();
-        self.run_also_rules(&also, &columns, &rows, cancel)?;
-        Ok(res)
-    }
-
-    /// v7.39 (round 140) — an UPDATE carrying DO ALSO rules: capture OLD, derive
-    /// NEW per row by applying the SET assignments (mirroring the INSTEAD OF view
-    /// path), run the real update with rule rewrite suppressed, then fire each
-    /// rule's command once per updated row (OLD + NEW bound).
-    fn exec_update_with_also(
-        &mut self,
-        stmt: &spg_sql::ast::UpdateStatement,
-        also: Vec<spg_storage::RuleDef>,
-        view_check: Option<ViewCheck>,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        let (columns, old_rows) = self.scan_relation_rows(&stmt.table, &stmt.where_, cancel)?;
-        let mut pairs: Vec<(Option<Row<'static>>, Option<Row<'static>>)> =
-            Vec::with_capacity(old_rows.len());
-        {
-            let ctx = self.ev_ctx(&columns, Some(&stmt.table));
-            for old in &old_rows {
-                let mut new_vals = old.values.clone();
-                for (col, expr) in &stmt.assignments {
-                    let pos = columns.iter().position(|c| &c.name == col).ok_or_else(|| {
-                        EngineError::Eval(EvalError::ColumnNotFound {
-                            token: spg_sql::ast::SrcToken::NONE,
-                            name: col.clone(),
-                        })
-                    })?;
-                    new_vals[pos] =
-                        self.eval_expr_with_correlated(expr, old, &ctx, cancel, None)?;
-                }
-                pairs.push((Some(Row::new(new_vals)), Some(old.clone())));
-            }
-        }
-        self.rule_rewrite_active = true;
-        let res = self.exec_update_cancel_inner(stmt, view_check, cancel);
-        self.rule_rewrite_active = false;
-        let res = res?;
-        self.run_also_rules(&also, &columns, &pairs, cancel)?;
-        Ok(res)
-    }
-
     /// v7.39 (round 137, Phase 2) — UPDATE through a view with an INSTEAD OF
     /// UPDATE trigger: scan the view for matching OLD rows, derive NEW per row by
     /// applying the SET assignments, and fire the trigger(s). The function body
@@ -3436,13 +3245,18 @@ impl Engine {
         // v7.39 (round 139) — unconditional DO INSTEAD NOTHING rule blocks the
         // INSERT. PG rejects a RETURNING on a suppressed statement; otherwise
         // drop every source row so the normal path inserts nothing (the
-        // `INSERT 0 0` tag stays byte-identical).
+        // `INSERT 0 0` tag stays byte-identical), unless a table's rule
+        // commands still need them (they run where the INSTEAD commands do).
         if self.rule_blocks_statement(&stmt.table, "INSERT") {
             if stmt.returning.is_some() {
                 return Err(crate::rules::rule_returning_error("INSERT", &stmt.table));
             }
-            stmt.rows.clear();
-            stmt.select_source = None;
+            if self.rule_actions(&stmt.table, "INSERT").is_empty()
+                || self.active_catalog().has_view(&stmt.table)
+            {
+                stmt.rows.clear();
+                stmt.select_source = None;
+            }
         }
         // v7.39 (round 137) — INSTEAD OF INSERT trigger on the target view: fire
         // the trigger per row instead of the auto-updatable redirect. The
@@ -3731,6 +3545,25 @@ impl Engine {
         // v7.39 (round 141) — conditional DO INSTEAD NOTHING: drop the proposed
         // rows a rule's WHERE (over NEW = the post-default row) blocks, before any
         // constraint check, matching PG's query-rewrite ordering.
+        // An unconditional INSTEAD rule (NOTHING or a command) replaces the
+        // INSERT: every rule command, ALSO or INSTEAD, runs in name order over
+        // the proposed rows (NEW the post-default tuple), and the count is the
+        // last INSTEAD command's of the INSERT kind.
+        if self.statement_replaced(&stmt.table, "INSERT") {
+            if stmt.returning.is_some() {
+                return Err(crate::rules::rule_returning_error("INSERT", &stmt.table));
+            }
+            let actions = self.rule_actions(&stmt.table, "INSERT");
+            let rows: Vec<(Option<Row<'static>>, Option<Row<'static>>)> = all_values
+                .into_iter()
+                .map(|v| (Some(Row::new(v)), None))
+                .collect();
+            let n = self.run_also_rules(&actions, column_meta, &rows, CancelToken::none())?;
+            return Ok(QueryResult::CommandOk {
+                affected: n,
+                modified_catalog: self.catalog_change_is_committed(),
+            });
+        }
         let cond_ins = self.conditional_instead_nothing_rules(&stmt.table, "INSERT");
         // v7.39 (round 333, V59) — a conditional INSTEAD rule that carries a
         // COMMAND runs it for the rows it claims, and those rows are then
@@ -3773,32 +3606,6 @@ impl Engine {
                 }
             }
             all_values = kept;
-        }
-        // v7.39 (round 142) — DO INSTEAD <command>: the original INSERT is
-        // suppressed entirely (no constraint checks against this table — nothing
-        // lands in it); the command runs once per proposed row with NEW = the
-        // post-default tuple. PG reports the count of the rule's last INSERT
-        // (`INSERT 0 n`) and rejects an outer RETURNING.
-        let instead_ins: Vec<spg_storage::RuleDef> = self
-            .instead_command_rules(&stmt.table, "INSERT")
-            .into_iter()
-            // v7.39 (round 333, V59) — only the UNCONDITIONAL ones replace
-            // the statement; the conditional ones were handled above.
-            .filter(|r| r.when_condition.is_empty())
-            .collect();
-        if !instead_ins.is_empty() {
-            if stmt.returning.is_some() {
-                return Err(crate::rules::rule_returning_error("INSERT", &stmt.table));
-            }
-            let rows: Vec<(Option<Row<'static>>, Option<Row<'static>>)> = all_values
-                .into_iter()
-                .map(|v| (Some(Row::new(v)), None))
-                .collect();
-            let n = self.run_also_rules(&instead_ins, column_meta, &rows, CancelToken::none())?;
-            return Ok(QueryResult::CommandOk {
-                affected: n,
-                modified_catalog: self.catalog_change_is_committed(),
-            });
         }
         if let Some(clause) = &stmt.on_conflict
             && self.upserts_by_row(&stmt.table, clause, &before_insert_triggers)
