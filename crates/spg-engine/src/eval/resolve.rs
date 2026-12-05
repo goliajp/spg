@@ -741,10 +741,10 @@ fn rehydrate_cell(
     row: &Row<'_>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    let v = row.values[pos].clone().into_owned();
+    let cell = &row.values[pos];
     // MySQL reads a CHAR without its trailing spaces
     if ctx.mysql_dialect
-        && let Value::BpChar(s) = &v
+        && let Value::BpChar(s) = cell
     {
         return Ok(Value::text(alloc::string::String::from(
             s.trim_end_matches(' '),
@@ -755,16 +755,19 @@ fn rehydrate_cell(
         .get(pos)
         .and_then(|c| c.user_composite_type.as_deref())
     else {
-        return Ok(v);
+        return Ok(cell.clone().into_owned());
     };
-    if let Value::TextArray(items) = v {
+    if let Value::TextArray(items) = cell {
+        let items = items.clone();
         let def = (ctx.catalog).and_then(|c| crate::plpgsql::row_types::composite_def(c, cname));
         return match (def, ctx.catalog) {
             (Some(def), Some(cat)) => crate::record_array::of_type(items, &def, cat),
             _ => Ok(Value::TextArray(items)),
         };
     }
-    Ok(json_to_composite(&v, cname, ctx).unwrap_or(v))
+    // the stored JSON is parsed where it lies: copying it first cost an
+    // allocation and a copy per row of every composite column read
+    Ok(json_to_composite(cell, cname, ctx).unwrap_or_else(|| cell.clone().into_owned()))
 }
 
 /// v7.39 (read01 round 56) — rebuild a `Value::Composite` from a stored JSON
