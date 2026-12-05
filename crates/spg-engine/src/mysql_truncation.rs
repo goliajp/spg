@@ -23,7 +23,8 @@ std::thread_local! {
     /// 0: no MySQL statement; 1: warn; 2: raise.
     static MODE: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
     static PENDING: core::cell::RefCell<Option<(&'static str, String)>> = const { core::cell::RefCell::new(None) };
-    static WARNED: core::cell::RefCell<Vec<(u16, String)>> = const { core::cell::RefCell::new(Vec::new()) };
+    static WARNED: core::cell::RefCell<Vec<crate::MysqlWarning>> = const { core::cell::RefCell::new(Vec::new()) };
+    static ROW: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
 }
 
 /// While it lives, a truncated string answers as the statement makes it.
@@ -87,7 +88,7 @@ pub(crate) fn note_coded(code: u16, state: &'static str, message: String) {
             p.borrow_mut().get_or_insert((state, message));
         }),
         1 if !crate::mysql_div_zero::is_quiet() => {
-            WARNED.with(|w| w.borrow_mut().push((code, message)));
+            record("Warning", code, message);
         }
         _ => {}
     }
@@ -99,17 +100,63 @@ pub(crate) fn note_coded(code: u16, state: &'static str, message: String) {
 pub(crate) fn note_warning(code: u16, message: &str) {
     #[cfg(feature = "std")]
     if MODE.with(core::cell::Cell::get) != 0 && !crate::mysql_div_zero::is_quiet() {
-        WARNED.with(|w| w.borrow_mut().push((code, String::from(message))));
+        record("Warning", code, String::from(message));
     }
     #[cfg(not(feature = "std"))]
     let _ = (code, message);
+}
+
+pub(crate) fn note_error(code: u16, message: &str) {
+    #[cfg(feature = "std")]
+    if MODE.with(core::cell::Cell::get) != 0 && !crate::mysql_div_zero::is_quiet() {
+        record("Error", code, String::from(message));
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = (code, message);
+}
+
+#[cfg(feature = "std")]
+fn record(level: &'static str, code: u16, message: String) {
+    WARNED.with(|w| {
+        w.borrow_mut().push(crate::MysqlWarning {
+            level,
+            code,
+            message,
+        })
+    });
+}
+
+pub(crate) fn row() -> usize {
+    #[cfg(feature = "std")]
+    return ROW.with(core::cell::Cell::get);
+    #[cfg(not(feature = "std"))]
+    1
+}
+
+pub(crate) struct RowNumber(#[allow(dead_code)] usize);
+
+impl Drop for RowNumber {
+    fn drop(&mut self) {
+        #[cfg(feature = "std")]
+        ROW.with(|row| row.set(self.0));
+    }
+}
+
+pub(crate) fn at_row(number: usize) -> RowNumber {
+    #[cfg(feature = "std")]
+    return RowNumber(ROW.with(|row| row.replace(number)));
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = number;
+        RowNumber(1)
+    }
 }
 
 /// A warning a MySQL statement gives before it is dispatched, which is
 /// when its diagnostics area is cleared; published with the others.
 pub(crate) fn note_warning_before_dispatch(code: u16, message: String) {
     #[cfg(feature = "std")]
-    WARNED.with(|w| w.borrow_mut().push((code, message)));
+    record("Warning", code, message);
     #[cfg(not(feature = "std"))]
     let _ = (code, message);
 }
@@ -129,16 +176,10 @@ pub(crate) fn check() -> Result<(), EvalError> {
 /// The statement's truncation warnings, into its diagnostics.
 pub(crate) fn publish(engine: &mut crate::Engine) {
     #[cfg(feature = "std")]
-    for (code, message) in WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())) {
-        engine
-            .sess_mut()
-            .mysql_stmt_warnings
-            .push(crate::MysqlWarning {
-                level: "Warning",
-                code,
-                message,
-            });
-    }
+    engine
+        .sess_mut()
+        .mysql_stmt_warnings
+        .append(&mut WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())));
     #[cfg(not(feature = "std"))]
     let _ = engine;
 }

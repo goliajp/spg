@@ -70,6 +70,9 @@ impl Engine {
                     continue;
                 }
             }
+            let _mysql_row = ctx
+                .mysql_dialect
+                .then(|| crate::mysql_truncation::at_row(projected.len() + 1));
             let mut vals = Vec::with_capacity(projection.len());
             for (p, c) in projection.iter().zip(&consts) {
                 vals.push(match c {

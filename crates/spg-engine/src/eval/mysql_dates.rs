@@ -7,8 +7,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::ExtractField;
-use spg_storage::Value;
+use spg_sql::ast::{CastTarget, ExtractField};
+use spg_storage::{DataType, Value};
 
 use super::EvalError;
 use crate::mysql_time::Read;
@@ -75,7 +75,11 @@ fn read(s: &str) -> Option<Parts> {
         }
         (parts, (micros, rest)) = (pairs, fraction(after));
     } else {
-        y = full_year(number(run), run.len());
+        y = if run.len() == 1 {
+            number(run).cast_signed()
+        } else {
+            full_year(number(run), run.len())
+        };
         let (mut found, mut at) = (Vec::new(), after);
         for i in 0..5 {
             let after = match i {
@@ -133,6 +137,71 @@ pub(crate) fn whole(s: &str) -> Option<(Value<'static>, bool)> {
         None => Value::Date(days),
     };
     Some((v, r.cut))
+}
+
+pub(super) fn note_bad_date(text: &str, date: bool) {
+    if date {
+        crate::mysql_truncation::note_message(alloc::format!(
+            "Truncated incorrect date value: '{text}'"
+        ));
+    } else {
+        crate::mysql_truncation::note_datetime(text);
+    }
+}
+
+// the first nonstandard separator between the year, month and day
+pub(super) fn note_delimiter(text: &str) {
+    let start = text.len() - text.trim_start().len();
+    let mut offset = start;
+    for _ in 0..2 {
+        let (part, rest) = digits(&text[offset..], usize::MAX);
+        offset += part.len();
+        let Some(separator) = rest.chars().next().filter(char::is_ascii_punctuation) else {
+            break;
+        };
+        if separator != '-' {
+            let row = crate::mysql_truncation::row();
+            crate::mysql_truncation::note_warning(
+                4095,
+                &alloc::format!(
+                    "Delimiter '{separator}' in position {offset} in datetime value '{text}' at row {row} is deprecated. Prefer the standard '-'."
+                ),
+            );
+            break;
+        }
+        offset += 1;
+    }
+}
+
+pub(super) fn cast_target(target: &CastTarget) -> bool {
+    match target {
+        CastTarget::Date | CastTarget::Timestamp => true,
+        CastTarget::Named(n) => matches!(
+            crate::conversions::type_name_to_data_type(n),
+            Some(DataType::Date | DataType::Timestamp)
+        ),
+        _ => false,
+    }
+}
+
+pub(super) fn cast_string(
+    v: Value<'static>,
+    target: DataType,
+) -> Result<Value<'static>, EvalError> {
+    let Value::Text(s) = &v else {
+        return Ok(v);
+    };
+    let date = target == DataType::Date;
+    let read = whole(s);
+    if read.as_ref().is_none_or(|(_, cut)| *cut) {
+        note_bad_date(s, date || read.is_some());
+        crate::mysql_truncation::check()?;
+    }
+    let Some((value, _)) = read else {
+        return Ok(Value::Null);
+    };
+    note_delimiter(s);
+    Ok(value)
 }
 
 /// What EXTRACT takes `field` from: a time of day for one of its parts,

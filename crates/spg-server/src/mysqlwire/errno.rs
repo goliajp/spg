@@ -19,6 +19,8 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Invalid default value for", 1067, "42000"),
     ("Incorrect date value:", 1292, "22007"),
     ("Incorrect datetime value:", 1292, "22007"),
+    ("Incorrect DATE value:", 1525, "HY000"),
+    ("Incorrect DATETIME value:", 1525, "HY000"),
     ("Unknown character set: ", 1115, "42000"),
     // an integer variable given a string, decimal, ON or NULL (measured on 9.7.4)
     ("Incorrect argument type to variable '", 1232, "42000"),

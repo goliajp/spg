@@ -63,7 +63,7 @@ fn hms(h: u64, m: u64, s: u64, frac: i64) -> Option<i64> {
     Some(h.saturating_mul(HOUR).saturating_add(rest))
 }
 
-fn read_text(s: &str) -> Read {
+pub(crate) fn read_text(s: &str) -> Read {
     let t = s.trim();
     let (neg, body) = t.strip_prefix('-').map_or((false, t), |r| (true, r));
     // a datetime gives its time of day

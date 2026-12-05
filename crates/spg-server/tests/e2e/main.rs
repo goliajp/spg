@@ -579,6 +579,7 @@ mod e2e_mysql_reported_values_920;
 mod e2e_mysql_show_create_table_other_db_920;
 mod e2e_mysql_sql_select_limit_920;
 mod e2e_mysql_statement_rollback_920;
+mod e2e_mysql_temporal_compare_and_cast_920;
 mod e2e_mysql_text_key_920;
 mod e2e_mysql_time_literal_fraction_920;
 mod e2e_mysql_unix_timestamp_edges_920;

@@ -1771,7 +1771,12 @@ fn array_literal_items(e: &Expr) -> Option<&[Expr]> {
 /// that fails to evaluate — the latter so its error still comes from the row
 /// loop, in the interpreter's own wording, rather than from planning.
 pub(crate) fn constant_projection_value(e: &Expr, ctx: &EvalContext<'_>) -> Option<Value<'static>> {
-    if matches!(e, Expr::Literal(_)) || !constant_expr(e) {
+    // temporal casts can warn on each row, in the order projection evaluates the items
+    if matches!(e, Expr::Literal(_))
+        || !constant_expr(e)
+        || (ctx.mysql_dialect
+            && matches!(e, Expr::Cast { target, .. } if super::mysql_dates::cast_target(target)))
+    {
         return None;
     }
     eval_expr(e, &Row::new(alloc::vec::Vec::new()), ctx).ok()

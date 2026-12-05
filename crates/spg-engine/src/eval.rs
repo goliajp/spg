@@ -4313,7 +4313,14 @@ fn eval_in_list_arm(
                 saw_null = true;
                 continue;
             }
-            match apply_binary(BinOp::Eq, needle.clone(), v)? {
+            let mysql_temporal = if ctx.mysql_dialect {
+                mysql_temporal_cmp::compare(BinOp::Eq, expr, item, &needle, &v, ctx)
+            } else {
+                None
+            };
+            let equal =
+                mysql_temporal.unwrap_or_else(|| apply_binary(BinOp::Eq, needle.clone(), v))?;
+            match equal {
                 Value::Bool(true) => {
                     matched = true;
                     break;

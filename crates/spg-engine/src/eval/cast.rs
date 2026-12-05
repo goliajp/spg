@@ -390,10 +390,28 @@ pub fn cast_value_ref_in(
         // is not a date. Measured on 9.7.2: `SELECT CAST('2020-99-99' AS DATE)` is NULL. The same
         // value in an INSERT is `ERROR 1292` under STRICT_TRANS_TABLES, and that is a different
         // path. PostgreSQL raises for both.
-        CastTarget::Date => mysql_null_on_bad_temporal(cast_to_date(v), mysql),
+        CastTarget::Date => {
+            let v = if mysql {
+                super::mysql_dates::cast_string(v, spg_storage::DataType::Date)?
+            } else {
+                v
+            };
+            if v.is_null() {
+                return Ok(v);
+            }
+            mysql_null_on_bad_temporal(cast_to_date(v), mysql)
+        }
         // `::timestamp` keeps a literal's wall clock, `::timestamptz` converts by its offset; under
         // MySQL a bare DATETIME drops the fraction
         CastTarget::Timestamp => {
+            let v = if mysql {
+                super::mysql_dates::cast_string(v, spg_storage::DataType::Timestamp)?
+            } else {
+                v
+            };
+            if v.is_null() {
+                return Ok(v);
+            }
             let out = mysql_null_on_bad_temporal(cast_to_timestamp(v), mysql)?;
             Ok(if mysql && !matches!(out, Value::Null) {
                 round_temporal_to_precision(out, 0)
@@ -1157,6 +1175,14 @@ fn finish_named_cast(
             | spg_storage::DataType::Timestamptz
     );
     if mysql && temporal_target {
+        let v = if matches!(
+            dt,
+            spg_storage::DataType::Date | spg_storage::DataType::Timestamp
+        ) {
+            super::mysql_dates::cast_string(v, dt)?
+        } else {
+            v
+        };
         let Ok(ok) = crate::conversions::coerce_value(v, dt, resolve_name, 0) else {
             return Ok(Value::Null);
         };
