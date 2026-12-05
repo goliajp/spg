@@ -108,3 +108,22 @@ fn a_partitions_index_is_named_after_the_child() {
         vec!["pt2_v_idx".to_string()]
     );
 }
+
+#[test]
+fn e2e_partition_add_pk_null_920() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE qr(id int, k int) PARTITION BY RANGE (k)",
+        "CREATE TABLE qr1 PARTITION OF qr FOR VALUES FROM (0) TO (10)",
+        "CREATE TABLE qrd PARTITION OF qr DEFAULT",
+        "INSERT INTO qr VALUES (1, 5), (2, NULL)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    let add = "ALTER TABLE qr ADD PRIMARY KEY (id, k)";
+    assert!(err(&mut e, add).contains("column \"k\" of relation \"qrd\" contains null values"));
+    e.execute("DELETE FROM qrd WHERE id = 2").unwrap();
+    e.execute(add).unwrap();
+    assert!(e.execute("INSERT INTO qrd VALUES (2, NULL)").is_err());
+    assert!(e.execute("INSERT INTO qr VALUES (1, 5)").is_err());
+}

@@ -1678,11 +1678,11 @@ impl Engine {
                 };
                 // PostgreSQL reports the NULL first: a PRIMARY KEY implies NOT NULL, and it is
                 // checked while the rows are rewritten, ahead of the index build.
+                let live = self.check_snapshot();
                 if is_pk {
                     for (&pos, name) in positions.iter().zip(cols_for_check.iter()) {
-                        let has_null = t.rows().iter().enumerate().any(|(i, row)| {
-                            !t.headers().get(i).is_some_and(|h| h.is_deleted())
-                                && row.values.get(pos).is_none_or(spg_storage::Value::is_null)
+                        let has_null = t.scan_visible(&live).any(|(_, row)| {
+                            row.values.get(pos).is_none_or(spg_storage::Value::is_null)
                         });
                         if has_null {
                             return Err(EngineError::Unsupported(alloc::format!(
@@ -1697,7 +1697,7 @@ impl Engine {
                     tbl,
                     &probe,
                     self.sess().speaks_mysql,
-                    &self.check_snapshot(),
+                    &live,
                 ) {
                     return Err(dup.refusal(tbl, self.sess().speaks_mysql));
                 }

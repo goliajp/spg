@@ -93,8 +93,9 @@ impl Engine {
         for (child, step) in steps {
             match step {
                 Step::Run(t) => {
-                    let child = exact_name(self.active_catalog(), &child);
-                    self.alter_in_hierarchy(&child, *t, Reach::FromParent)?;
+                    let target_name = exact_name(self.active_catalog(), &child);
+                    self.alter_in_hierarchy(&target_name, *t, Reach::FromParent)
+                        .map_err(|err| err.on_table(&child))?;
                 }
                 Step::MergeColumn(name) => {
                     self.notice(alloc::format!(
@@ -166,7 +167,11 @@ impl Engine {
             T::AlterColumnType { column: c, .. } if only && child_has(c) => refuse(alloc::format!(
                 "type of inherited column \"{c}\" must be changed in child tables too"
             )),
-            T::AlterColumnSetNotNull { .. } if only && partitioned => refuse(String::from(
+            T::AlterColumnSetNotNull { .. }
+            | T::AddTableConstraint {
+                constraint: TableConstraint::PrimaryKey { .. },
+                ..
+            } if only && partitioned => refuse(String::from(
                 "constraint must be added to child tables too\nHINT:  Do not specify the ONLY keyword.",
             )),
             T::AlterColumnDropNotNull { column: c } => {
@@ -255,6 +260,19 @@ impl Engine {
                         && not_null_parents(cat, t, &col.name, Some(parent)).is_empty()
                 })
                 .map(|_| Step::Run(Box::new(target.clone()))),
+            T::AddTableConstraint {
+                constraint: key @ TableConstraint::PrimaryKey { .. },
+                token,
+            } if crate::partition::is_partition_parent(cat, parent) => {
+                let mut constraint = key.clone();
+                if let TableConstraint::PrimaryKey { name, .. } = &mut constraint {
+                    *name = None;
+                }
+                Some(Step::Run(Box::new(T::AddTableConstraint {
+                    constraint,
+                    token: *token,
+                })))
+            }
             T::DropForeignKey { name, .. } => named_checks(t)
                 .iter()
                 .any(|(n, c)| {
