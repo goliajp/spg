@@ -205,6 +205,7 @@ mod e2e_composite_join_keys_920;
 mod e2e_composite_range_bounds_920;
 mod e2e_composite_returns_920;
 mod e2e_composite_targets_920;
+mod e2e_composite_unique_keys_920;
 #[allow(unsafe_code)]
 mod e2e_compression_metrics;
 mod e2e_concat_types_920;

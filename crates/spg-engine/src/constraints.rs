@@ -21,8 +21,12 @@ use crate::reg_names::{domain_check_error, domain_null_error};
 use crate::{Engine, EngineError};
 
 mod batch_keys;
+mod conflict_key_exists;
+use conflict_key_exists::on_conflict_key_exists;
 mod deferred_exclusions;
 mod exclusion_ops;
+mod record_cells;
+pub(crate) use record_cells::{conflict_key, same_key};
 mod reported_key;
 use exclusion_ops::excl_rows_conflict;
 pub(crate) use reported_key::{enforce_unique_keys_inserts, enforce_unique_keys_updates};
@@ -716,133 +720,6 @@ fn parent_key_stands(
     KeyThere::Undecided
 }
 
-/// v7.9.8 — check whether the BTree index on `column_pos` of
-/// `table_name` already has a row with this key.
-fn on_conflict_key_exists(
-    catalog: &Catalog,
-    table_name: &str,
-    column_pos: usize,
-    key: &Value,
-    live: &spg_storage::snapshot::Snapshot,
-) -> bool {
-    let Some(table) = catalog.get_by_key(table_name) else {
-        return false;
-    };
-    let Some(idx_key) = spg_storage::IndexKey::from_value(key) else {
-        return false;
-    };
-    let probed = table.indices().iter().any(|idx| {
-        matches!(idx.kind, spg_storage::IndexKind::BTree(_))
-            && idx.column_position == column_pos
-            && idx.partial_predicate.is_none()
-            // 8.0.3 — and not an EXPRESSION index on this column.
-            //
-            // `CREATE UNIQUE INDEX ON t (LOWER(a))` records `column_position` = a's position and an
-            // `expression`. Every other filter in this file excludes it; this one did not, so a
-            // tree keyed by `lower(a)` answered a question about `a`. Probed with the RAW value it
-            // hits whenever the value is already lower-case:
-            //
-            //   one row ('X'), INSERT ('x') ON CONFLICT (a) DO NOTHING
-            //     PG 18.6   ERROR: there is no unique or exclusion
-            //               constraint matching the ON CONFLICT
-            //               specification
-            //     SPG       INSERT 0 0        -- the row is GONE
-            //
-            // `SELECT count(*) FROM t WHERE a = 'x'` is 0 on both engines, so nothing about the
-            // data said they should collide. The recorded divergence above says SPG's laxness "only
-            // ACCEPTS more"; here it accepted the statement and then silently dropped the row,
-            // which is the opposite.
-            && idx.expression.is_none()
-            // v7.40.11 / 9.0.3 — asked in the tree's own key space: a locale-collated tree is keyed
-            // by sort keys, and `lookup_eq` of the RAW value answered "no locators" whatever was
-            // stored. `unique_probe_key` declines a tree it cannot ask. v7.37.15 (Phase C.3) — a
-            // tombstoned index hit is not a live conflict: the key was freed by a gate-on DELETE,
-            // so re-inserting it must NOT trip ON CONFLICT. Gate-off has no tombstones → every
-            // locator counts → unchanged.
-            && unique_probe_key(table, idx, column_pos, false, key).is_some_and(|ik| {
-                idx.lookup_eq(&ik)
-                    .iter()
-                    .any(|loc| !locator_is_tombstoned(table, loc, live))
-            })
-    });
-    if probed {
-        return true;
-    }
-    // v7.40.11 — and if no index could answer, ASK THE ROWS.
-    //
-    // 7.40.10 taught the INSERT-time uniqueness check to decline a locale-collated index and fold
-    // the table; this arbiter kept probing, found nothing, and let the row through to be refused by
-    // the check that had just been fixed:
-    //
-    //   INSERT … ON CONFLICT (email) DO UPDATE …
-    //     ERROR:  duplicate key value violates unique constraint
-    //
-    // Caught by the drop-in panel against the published 7.40.10 image.
-    // Before that release the second row was simply stored, so the case
-    // passed for the wrong reason and neither half was visible.
-    //
-    // Only when a unique index on this column exists but could not be probed — an unindexed column
-    // has no arbiter and no conflict, and must keep answering false. 8.0.2 — a PRIMARY KEY and a
-    // UNIQUE constraint are uniqueness rules too, and their index does not carry `is_unique`.
-    //
-    // Both install an implicit B-tree on the leading column (`ddl.rs`, the two `add_index` sites)
-    // and record the rule as a `UniquenessConstraint`; only `CREATE UNIQUE INDEX` sets the flag on
-    // the index itself. So this test found nothing for the two ways a schema usually declares
-    // uniqueness, the fallback below never ran, the arbiter answered "no such key", and the row
-    // went on to be refused by the uniqueness check — the exact failure v7.40.11 wrote this
-    // fallback to stop, still open for `PRIMARY KEY` and `UNIQUE`.
-    //
-    // Measured on the candidate image under `en_US.utf8`, one row
-    // present, `INSERT … ON CONFLICT (k) DO NOTHING`:
-    //
-    //   k text PRIMARY KEY        ERROR: duplicate key value …
-    //   k text UNIQUE             ERROR: duplicate key value …
-    //   CREATE UNIQUE INDEX (k)   INSERT 0 0
-    //
-    // Three spellings of one rule, and only the third worked. PG answers `INSERT 0 0` to all three.
-    // Reported by sentori as §3.22 at a fifth site; this is what made that site different from the
-    // four v8.0.1 taught. 9.0.3 — "could not be probed" means exactly that: a collated tree that
-    // `unique_probe_key` can ask has answered above, and reading every row after a miss made each
-    // non-conflicting insert O(table).
-    let unprobable = |idx: &spg_storage::Index| {
-        table.index_collation(idx).is_some()
-            && unique_probe_key(table, idx, column_pos, false, key).is_none()
-    };
-    let collated_btree_on_col = |pos: usize| {
-        table.indices().iter().any(|idx| {
-            idx.column_position == pos
-                && idx.extra_column_positions.is_empty()
-                && idx.partial_predicate.is_none()
-                && idx.expression.is_none()
-                && unprobable(idx)
-        })
-    };
-    let has_unprobable_unique = table.indices().iter().any(|idx| {
-        idx.is_unique
-            && idx.column_position == column_pos
-            && idx.extra_column_positions.is_empty()
-            && idx.partial_predicate.is_none()
-            && idx.expression.is_none()
-            && unprobable(idx)
-    }) || table
-        .schema()
-        .uniqueness_constraints
-        .iter()
-        .any(|uc| uc.columns.as_slice() == [column_pos] && collated_btree_on_col(column_pos));
-    if !has_unprobable_unique {
-        return false;
-    }
-    crate::bump_counter!(crate::constraints::ON_CONFLICT_ROW_SCANS);
-    let schema = table.schema();
-    let want = collated_key_cell(key, column_pos, schema, false);
-    table.rows().iter().enumerate().any(|(row_idx, r)| {
-        table.is_row_visible(row_idx, live)
-            && r.values
-                .get(column_pos)
-                .is_some_and(|v| collated_key_cell(v, column_pos, schema, false) == want)
-    })
-}
-
 /// 9.0.3 — the live hot rows whose `columns` hold exactly `key`, found
 /// through an index. `None` when no index on these columns can answer,
 /// and the caller reads the rows.
@@ -936,7 +813,12 @@ pub(crate) fn lookup_row_position_by_keys(
     key: &[&Value],
     live: &spg_storage::snapshot::Snapshot,
 ) -> Option<usize> {
-    lookup_row_position_in(catalog.get_by_key(table_name)?, column_positions, key, live)
+    let table = catalog.get_by_key(table_name)?;
+    if record_cells::any_composite(table, column_positions) {
+        let any = |_: &Row<'static>| true;
+        return record_cells::first_row_with_key(catalog, table, column_positions, key, &any, live);
+    }
+    lookup_row_position_in(table, column_positions, key, live)
 }
 
 /// [`lookup_row_position_by_keys`] in a table already in hand.
@@ -1046,6 +928,16 @@ pub(crate) fn on_conflict_keys_exist_where(
     predicate: Option<&str>,
     live: &spg_storage::snapshot::Snapshot,
 ) -> bool {
+    let keep = |r: &Row<'static>| {
+        predicate.is_none_or(|p| row_satisfies_index_predicate(catalog, table_name, p, r))
+    };
+    if let Some(table) = catalog.get_by_key(table_name)
+        && record_cells::any_composite(table, column_positions)
+    {
+        let hit =
+            record_cells::first_row_with_key(catalog, table, column_positions, key, &keep, live);
+        return hit.is_some();
+    }
     let Some(pred) = predicate else {
         return on_conflict_keys_exist(catalog, table_name, column_positions, key, live);
     };
@@ -1390,7 +1282,7 @@ fn probe_key_conflict(
         let Some(prow) = table.rows().get(*ri) else {
             continue;
         };
-        if fold(&prow.values) == key {
+        if record_cells::same_key(&fold(&prow.values), key) {
             return Some(*ri);
         }
     }
@@ -1425,8 +1317,9 @@ pub(crate) fn enforce_uniqueness_inserts(
     // DISTINCT semantics are unchanged: keys fold via collated_key_cell before encoding,
     // NULL-bearing keys skip the set unless nulls_not_distinct.
     for uc in constraints {
-        let fold_key =
-            |values: &[Value<'static>]| uniqueness_constraint_fold(uc, schema, mysql, values);
+        let fold_key = |values: &[Value<'static>]| {
+            uniqueness_constraint_fold(uc, schema, mysql, Some(catalog), values)
+        };
         // v7.39 (round 166, attack A1) — btree probe instead of the per-statement O(table) fold
         // when the constraint qualifies. The implicit PK/UNIQUE leading-column btree (create-table
         // installs it) is maintained incrementally on every write, so a probe is O(log n) per row —
@@ -2075,7 +1968,11 @@ fn collated_key_cell(
     column_position: usize,
     schema: &spg_storage::TableSchema,
     mysql: bool,
+    cat: Option<&Catalog>,
 ) -> spg_storage::Value<'static> {
+    if let Some(record) = record_cells::record_cell(v, column_position, schema, cat) {
+        return record;
+    }
     // v7.39 (round 364/365, M4 P2/P3) — the MySQL dialect's default collation folds case AND
     // accent, so its UNIQUE / index keys must fold the same way the read path (P2) does, or a value
     // the read path treats as a duplicate could still be inserted. A binary-typed column stores
@@ -2270,7 +2167,7 @@ pub(crate) fn enforce_unique_index_inserts_of(
                             .iter()
                             .map(|&p| {
                                 let v = values.get(p).cloned().unwrap_or(spg_storage::Value::Null);
-                                collated_key_cell(&v, p, schema, mysql)
+                                collated_key_cell(&v, p, schema, mysql, Some(catalog))
                             })
                             .collect()
                     };
@@ -2537,7 +2434,7 @@ impl<'a> UniqueIndexKeyer<'a> {
                 KeyerPart::Column(p) => {
                     let v = values.get(*p).cloned().unwrap_or(spg_storage::Value::Null);
                     if collated {
-                        collated_key_cell(&v, *p, self.schema, self.mysql)
+                        collated_key_cell(&v, *p, self.schema, self.mysql, self.ctx.catalog)
                     } else {
                         v
                     }
@@ -2617,13 +2514,14 @@ pub(crate) fn uniqueness_constraint_fold(
     uc: &spg_storage::UniquenessConstraint,
     schema: &spg_storage::TableSchema,
     mysql: bool,
+    cat: Option<&Catalog>,
     values: &[Value<'static>],
 ) -> Vec<Value<'static>> {
     uc.columns
         .iter()
         .map(|&i| {
             let v = values.get(i).cloned().unwrap_or(Value::Null);
-            collated_key_cell(&v, i, schema, mysql)
+            collated_key_cell(&v, i, schema, mysql, cat)
         })
         .collect()
 }
@@ -2635,9 +2533,10 @@ pub(crate) fn uniqueness_constraint_claimed_key(
     uc: &spg_storage::UniquenessConstraint,
     schema: &spg_storage::TableSchema,
     mysql: bool,
+    cat: Option<&Catalog>,
     values: &[Value<'static>],
 ) -> Option<alloc::string::String> {
-    let key = uniqueness_constraint_fold(uc, schema, mysql, values);
+    let key = uniqueness_constraint_fold(uc, schema, mysql, cat, values);
     if key.iter().any(|v| matches!(v, Value::Null)) && !uc.nulls_not_distinct {
         return None;
     }
@@ -2675,6 +2574,7 @@ pub(crate) fn uniqueness_constraint_claimed_key(
 /// onto the fold path.
 #[allow(clippy::too_many_lines)]
 fn probe_replay(
+    catalog: &Catalog,
     table: &spg_storage::Table,
     idx: &spg_storage::Index,
     // r1018 — the key column the caller's chooser settled on. Not
@@ -2693,7 +2593,7 @@ fn probe_replay(
             .iter()
             .map(|&i| {
                 let v = values.get(i).cloned().unwrap_or(Value::Null);
-                collated_key_cell(&v, i, schema, mysql)
+                collated_key_cell(&v, i, schema, mysql, Some(catalog))
             })
             .collect()
     };
@@ -2842,7 +2742,7 @@ pub(crate) fn enforce_unique_updates_of(
                 .iter()
                 .map(|&i| {
                     let v = values.get(i).cloned().unwrap_or(Value::Null);
-                    collated_key_cell(&v, i, schema, mysql)
+                    collated_key_cell(&v, i, schema, mysql, Some(catalog))
                 })
                 .collect();
             if key.iter().any(|v| matches!(v, Value::Null)) && !uc.nulls_not_distinct {
@@ -2867,9 +2767,8 @@ pub(crate) fn enforce_unique_updates_of(
                 .iter()
                 .find(|(p, _)| *p == pos)
                 .map(|(_, v)| {
-                    uc.columns
-                        .iter()
-                        .map(|&i| v.get(i).cloned().unwrap_or(Value::Null))
+                    (uc.columns.iter())
+                        .map(|&i| record_cells::shown_cell(v, i, schema, catalog))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2891,6 +2790,7 @@ pub(crate) fn enforce_unique_updates_of(
             sample,
             planned.len(),
         ) && probe_replay(
+            catalog,
             table,
             pidx,
             probe_col,
@@ -2962,6 +2862,7 @@ pub(crate) fn enforce_unique_updates_of(
                 planned.len(),
             )
             && probe_replay(
+                catalog,
                 table,
                 pidx,
                 probe_col,

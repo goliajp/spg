@@ -2881,7 +2881,7 @@ impl Engine {
                 &snapshot_schema,
                 &snapshot_rows,
                 self.sess().speaks_mysql,
-                functions.as_ref(),
+                Some(functions.as_ref().unwrap_or(self.active_catalog())),
             ) {
                 let name = stmt.name.clone();
                 self.active_catalog_mut().drop_named_index(&name);

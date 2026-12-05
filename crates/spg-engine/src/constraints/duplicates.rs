@@ -53,7 +53,7 @@ fn in_primary_key_order(
     };
     let pk_of = |at: usize| -> Vec<Value<'static>> {
         (pk.columns.iter())
-            .map(|&c| collated_key_cell(&cell(at, c), c, schema, true))
+            .map(|&c| collated_key_cell(&cell(at, c), c, schema, true, None))
             .collect()
     };
     let mut ranked: Vec<_> = keys.iter().map(|(at, _)| (pk_of(*at), *at)).collect();
@@ -168,7 +168,7 @@ pub(crate) fn first_duplicate_key(
         .filter(|&at| table.is_row_visible(at, live))
         .filter_map(|at| {
             let key: Vec<Value<'static>> = (uc.columns.iter())
-                .map(|&ci| collated_key_cell(&cell(at, ci), ci, schema, mysql))
+                .map(|&ci| collated_key_cell(&cell(at, ci), ci, schema, mysql, Some(catalog)))
                 .collect();
             // NULL keys pass each other unless NULLS NOT DISTINCT
             (uc.nulls_not_distinct || !key.iter().any(Value::is_null)).then_some((at, key))

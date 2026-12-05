@@ -59,7 +59,7 @@ pub(crate) fn err_detail(s: &mut TcpStream, sql: &str) -> (String, String) {
     q_full(s, sql).expect_err(sql)
 }
 
-fn q_full(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, (String, String)> {
+pub(crate) fn q_full(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, (String, String)> {
     let mut b = sql.as_bytes().to_vec();
     b.push(0);
     let mut out = vec![b'Q'];

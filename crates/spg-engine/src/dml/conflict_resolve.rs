@@ -136,9 +136,9 @@ impl Engine {
         let key_of =
             |ai: usize, values: &[Value<'static>]| -> Result<Vec<Value<'static>>, EngineError> {
                 match (&arbiters[ai].key, &keyers[ai]) {
-                    (crate::constraints::ArbiterKey::Columns(cols), _) => {
-                        Ok(cols.iter().map(|&c| values[c].clone()).collect())
-                    }
+                    (crate::constraints::ArbiterKey::Columns(cols), _) => Ok(
+                        crate::constraints::conflict_key(catalog, table, cols, values),
+                    ),
                     (crate::constraints::ArbiterKey::Index(_), Some((_, keyer))) => {
                         keyer.key_of(values)
                     }
@@ -230,7 +230,10 @@ impl Engine {
                     }
                     (crate::constraints::ArbiterKey::Index(_), None) => {}
                 }
-                if seen_keys[ai].iter().any(|k| k == &kt) {
+                if seen_keys[ai]
+                    .iter()
+                    .any(|k| crate::constraints::same_key(k, &kt))
+                {
                     if !collides_with_table && !collides_with_batch {
                         hit_arbiter = ai;
                     }

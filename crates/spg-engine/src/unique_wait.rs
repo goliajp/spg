@@ -246,9 +246,13 @@ impl crate::Engine {
         for values in rows {
             let mut rule = 0;
             for uc in &ucs {
-                if let Some(k) =
-                    crate::constraints::uniqueness_constraint_claimed_key(uc, schema, mysql, values)
-                {
+                if let Some(k) = crate::constraints::uniqueness_constraint_claimed_key(
+                    uc,
+                    schema,
+                    mysql,
+                    Some(self.active_catalog()),
+                    values,
+                ) {
                     out.push((schema.name.clone(), rule_names[rule].clone(), k));
                 }
                 rule += 1;
