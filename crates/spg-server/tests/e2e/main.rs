@@ -1159,6 +1159,7 @@ mod e2e_ts_blank_tokens_920;
 mod e2e_ts_config_binding_920;
 mod e2e_ts_configs_920;
 mod e2e_ts_dictionaries_920;
+mod e2e_ts_headline_maxwords_920;
 mod e2e_ts_hyphen_numbers_920;
 mod e2e_ts_rewrite_order_920;
 mod e2e_tsvector_concat_unknown_920;

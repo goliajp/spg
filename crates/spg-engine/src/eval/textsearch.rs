@@ -16,6 +16,7 @@ use super::{EvalContext, EvalError};
 pub(crate) mod arrays;
 pub(crate) mod debug;
 mod empty;
+mod headline;
 mod indexed;
 mod rewrite;
 pub(crate) mod vector_input;
@@ -1002,12 +1003,7 @@ pub(super) fn fts_ts_headline(
     // Tokenise the document into (word, trailing-separator) pairs,
     // marking query matches. Word runs follow the same
     // alphanumeric-or-underscore rule as crate::fts::tokenize so headline matches agree with @@.
-    struct HlToken {
-        word: String,
-        lex: String,
-        sep_after: String,
-        is_match: bool,
-    }
+    use headline::HlToken;
     let mut tokens: Vec<HlToken> = Vec::new();
     let mut leading_sep = String::new();
     let mut word = String::new();
@@ -1071,11 +1067,11 @@ pub(super) fn fts_ts_headline(
         }
         return Ok(Value::text(out));
     }
-    // a document with no match shows its first MinWords words
-    if match_pos.is_empty() {
-        return Ok(Value::text(render(0, min_words.max(1).min(n))));
-    }
     if max_fragments > 0 {
+        // a document with no match shows its first MinWords words
+        if match_pos.is_empty() {
+            return Ok(Value::text(render(0, min_words.max(1).min(n))));
+        }
         // v7.39 — PG's MaxFragments selection (behaviour of wparser_def.c's
         // mark_hl_fragments): covers holding every top-level AND branch split
         // into fragments of at most MaxWords ending on query words; greedy picks
@@ -1305,21 +1301,18 @@ pub(super) fn fts_ts_headline(
         let parts: Vec<String> = chosen.iter().map(|&(st, en)| render(st, en + 1)).collect();
         return Ok(Value::text(parts.join(&frag_delim)));
     }
-    // Window mode: the cover is the smallest span holding every
-    // matched position (capped at MaxWords from its start), then
-    // extended to MinWords — rightward first, leftward for the
-    // remainder (differential-locked against PG18).
-    let first = match_pos[0];
-    let last = *match_pos.last().expect("non-empty");
-    let mut lo = first;
-    let mut hi = (last + 1).min(lo + max_words.max(1)).min(n);
-    while hi - lo < min_words.max(1) && hi < n {
-        hi += 1;
-    }
-    while hi - lo < min_words.max(1) && lo > 0 {
-        lo -= 1;
-    }
-    Ok(Value::text(render(lo, hi)))
+    let lim = headline::Limits {
+        max_words,
+        min_words,
+        short_word,
+        sel: [&start_sel, &stop_sel],
+    };
+    Ok(Value::text(headline::excerpt(
+        &tokens,
+        &leading_sep,
+        &query,
+        &lim,
+    )))
 }
 
 /// `ts_rewrite(query, target, substitute)`; the form that reads its pairs from a
