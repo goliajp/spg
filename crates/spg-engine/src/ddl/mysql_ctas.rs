@@ -19,6 +19,13 @@ pub(super) fn columns(
         dialect: engine.sql_dialect(),
         ctes: &ctes,
     };
+    if !select.unions.is_empty() {
+        crate::mysql_union::fill(columns, select, &cx);
+        for column in columns {
+            column.default = implicit_default(column)?;
+        }
+        return Ok(());
+    }
     let scope = crate::mysql_derived::source_columns(select, &cx);
     let source = |name: &spg_sql::ast::ColumnName| crate::describe::columns::column(&scope, name);
     let connection = engine

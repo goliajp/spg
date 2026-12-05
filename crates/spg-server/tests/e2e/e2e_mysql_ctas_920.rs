@@ -60,3 +60,33 @@ fn e2e_mysql_ctas_column_definitions_920() {
         1264
     );
 }
+
+#[test]
+fn mysql_ctas_takes_types_from_all_union_branches() {
+    let (_guard, address) = spawn();
+    let mut s = auth_open_mode_with_db(&address, "il");
+    let cases = [
+        (
+            "create table tc as select null as n union all select 1",
+            "tc",
+            "`n` bigint DEFAULT NULL",
+            None,
+            "1",
+        ),
+        (
+            "create table td as select 1 as n union all select 3000000000",
+            "td",
+            "`n` bigint NOT NULL DEFAULT '0'",
+            Some("1"),
+            "3000000000",
+        ),
+    ];
+    for (create, table, definition, first, second) in cases {
+        exec_ok(&mut s, create);
+        let ddl = query_rows(&mut s, &format!("show create table {table}"));
+        let ddl = ddl[0][1].as_deref().unwrap();
+        assert!(ddl.contains(definition), "{ddl}");
+        let data = query_rows(&mut s, &format!("select n from {table} order by n"));
+        assert_eq!(data, [[first.map(str::to_string)], [Some(second.into())]]);
+    }
+}
