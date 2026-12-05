@@ -38,7 +38,8 @@ pub(crate) fn rows(
         let (ty, items) = if v.is_null() {
             (DataType::Text, Vec::new())
         } else if let Some(items) = crate::eval::values::array_elements(&v) {
-            let ty = v.data_type().and_then(crate::describe::array_element_type);
+            let ty = (crate::describe::srf_types::unnested_srf_type(a))
+                .or_else(|| v.data_type().and_then(crate::describe::array_element_type));
             (ty.unwrap_or(DataType::Text), items)
         } else {
             return Err(EngineError::Unsupported(alloc::format!(

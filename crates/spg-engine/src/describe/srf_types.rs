@@ -45,8 +45,12 @@ pub(crate) fn lone_scalar_row(cols: &[ColumnSchema]) -> Option<usize> {
 }
 
 /// The column type of a FROM item the parser rewrote into `unnest(<srf>(…))`, whose element
-/// type the array alone cannot tell: json and jsonb elements share one value.
+/// type the array alone cannot tell: json and jsonb elements share one value, and an `oid[]`
+/// holds its elements as bigints.
 pub(crate) fn unnested_srf_type(arr: &spg_sql::ast::Expr) -> Option<DataType> {
+    if super::describe_expr_type(arr, &[]) == Some(DataType::OidArray) {
+        return Some(DataType::Oid);
+    }
     let spg_sql::ast::Expr::FunctionCall { name, .. } = arr else {
         return None;
     };
