@@ -117,11 +117,6 @@ pub(crate) fn texts(items: &[Value<'static>]) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Its text: each record's text as an array element, `{"(1,x)","(2,y)"}`.
-pub(crate) fn text(items: &[Value<'static>]) -> String {
-    crate::eval::format_text_array(&texts(items))
-}
-
 /// The rows of `ARRAY[ROW(…), …]` written with no type: every element a `ROW(…)` or NULL, one
 /// at least a `ROW(…)`. Its records' fields have no names a query can select, and an untyped
 /// string among them stays `unknown`, which has no equality.

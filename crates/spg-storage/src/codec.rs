@@ -1723,7 +1723,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         Value::Int(_) | Value::Date(_) => 4,
         // 8-byte body: i64 / f64 / Timestamp.
         Value::Real(_) => 4,
-        Value::BigInt(_) | Value::Float(_) | Value::Timestamp(_) => 8,
+        Value::BigInt(_) | Value::Float(_) | Value::Timestamp(_) | Value::Timestamptz(_) => 8,
         Value::Bool(_) => 1,
         // Text/Varchar/Char/Json share the [u16 len][utf-8] layout;
         // v7.23 — texts >= 64 KiB take the 6-byte escape header
@@ -2191,11 +2191,11 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             crate::numeric_cell::write_numeric(out, v);
         }
         (Value::Date(d), DataType::Date) => out.extend_from_slice(&d.to_le_bytes()),
-        (Value::Timestamp(t), DataType::Timestamp | DataType::Timestamptz) => {
-            out.extend_from_slice(&t.to_le_bytes())
-        }
-        // 16 bytes, PG's binary field order (i64 micros, i32 days, i32
-        // months) but little-endian; the wire layer swaps
+        (
+            Value::Timestamp(t) | Value::Timestamptz(t),
+            DataType::Timestamp | DataType::Timestamptz,
+        ) => out.extend_from_slice(&t.to_le_bytes()),
+        // 16 bytes, PG's field order (i64 micros, i32 days, i32 months) little-endian; wire swaps
         (
             Value::Interval {
                 months,
@@ -2674,6 +2674,7 @@ fn write_value_encoded_len(v: &Value<'_>) -> usize {
         Value::BigInt(_)
         | Value::Float(_)
         | Value::Timestamp(_)
+        | Value::Timestamptz(_)
         | Value::Time(_)
         | Value::Money(_) => 1 + 8,
         Value::Bool(_) => 1 + 1,
@@ -2882,12 +2883,11 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             out.push(9);
             out.extend_from_slice(&d.to_le_bytes());
         }
-        Value::Timestamp(t) => {
+        Value::Timestamp(t) | Value::Timestamptz(t) => {
             out.push(10);
             out.extend_from_slice(&t.to_le_bytes());
         }
-        // schema-less Interval: tag 30 + the 16-byte body (i64 micros,
-        // i32 days, i32 months, LE)
+        // schema-less Interval: tag 30 + 16-byte body (i64 micros, i32 days, i32 months, LE)
         Value::Interval {
             months,
             days,

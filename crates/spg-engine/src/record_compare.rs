@@ -112,7 +112,7 @@ pub(crate) fn hash<H: core::hash::Hasher>(
     h.write_u8(0xfe);
     h.write_usize(x.len());
     for (_, v) in x {
-        field(v, h);
+        field(&crate::eval::record_tz::untagged(v), h);
     }
 }
 

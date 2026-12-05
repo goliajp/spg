@@ -17,6 +17,7 @@ use core::cmp::Ordering;
 use spg_storage::Value;
 
 use crate::collate::Collated;
+use crate::eval::record_tz::untagged;
 
 type Declared = Vec<Option<Arc<Collated>>>;
 
@@ -123,7 +124,7 @@ impl Collations {
                 }
             }
             (Value::Composite(x), Value::Composite(y)) => self.order(x, y),
-            _ => crate::orderby::value_cmp(a, b),
+            _ => crate::orderby::value_cmp(&untagged(a), &untagged(b)),
         }
     }
 
@@ -147,7 +148,7 @@ impl Collations {
                 ))
             }
             Value::Composite(f) => self.key(f),
-            v => crate::value_to_order_key(v),
+            v => crate::value_to_order_key(&untagged(v)),
         };
         Ok(OrderKey::Array(
             x.iter().enumerate().map(field).collect::<Result<_, _>>()?,

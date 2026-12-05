@@ -83,6 +83,7 @@ mod inet;
 mod json_concat;
 pub(crate) mod math;
 pub(crate) mod pgvector;
+pub mod record_tz;
 pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
 mod regclass_cast;
@@ -1503,14 +1504,14 @@ fn coerce_composite_field(
     {
         return apply_composite_cast_in(val, &inner, cat);
     }
-    let val = field_assign::into_string_field(val, fty);
+    let val = field_assign::into_string_field(record_tz::untag(val), fty);
     let v = crate::conversions::coerce_value(val, fty, fname, 0).map_err(|e| {
         EvalError::TypeMismatch {
             detail: alloc::format!("{e}"),
         }
     })?;
     // A field of an enum or a domain holds what a value of that type may.
-    match (user_ty, cat) {
+    let checked = match (user_ty, cat) {
         (Some(tn), Some(c)) => {
             if let Some(en) = c.enum_types().get(tn) {
                 user_types::apply_enum_cast(v, en, tn)
@@ -1526,7 +1527,8 @@ fn coerce_composite_field(
             }
         }
         _ => Ok(v),
-    }
+    };
+    checked.map(|v| record_tz::tag(v, fty))
 }
 
 fn apply_composite_cast(
@@ -3116,6 +3118,9 @@ fn timestamptz_text(
     v: &Value<'static>,
     ctx: &EvalContext<'_>,
 ) -> Option<Value<'static>> {
+    if !ctx.mysql_dialect && record_tz::holds_zoned(v) {
+        return Some(Value::text(record_tz::session_text(v, ctx)));
+    }
     let Value::Timestamp(t) = v else {
         return None;
     };
@@ -3545,7 +3550,11 @@ fn eval_function_call_inner(
         let positional = resolve_named_args(name, args, ctx)?;
         return eval_function_call_arm(name, &positional, row, ctx);
     }
-    eval_function_call_positional(name, args, row, ctx)
+    let v = eval_function_call_positional(name, args, row, ctx);
+    if name == "row" {
+        return v.map(|v| record_tz::row_of(v, args, ctx));
+    }
+    v
 }
 
 /// A call's arguments with each `VARIADIC <array>` spread into its elements
@@ -3968,21 +3977,7 @@ fn eval_function_call_positional(
                         *v = Value::json(alloc::format!("\"{txt}\""));
                     }
                 }
-                // a whole-row composite's fields carry no types: the field name
-                // finds one in the row's schema, when only one column has it
-                Value::Composite(fields) => {
-                    for (fname, fv) in fields.iter_mut() {
-                        let Value::Timestamp(t) = fv else { continue };
-                        let mut matches = ctx.columns.iter().filter(|c| &c.name == fname);
-                        let (Some(c), None) = (matches.next(), matches.next()) else {
-                            continue;
-                        };
-                        if matches!(c.ty, spg_storage::DataType::Timestamptz) {
-                            let txt = json_timestamptz_text(*t, ctx);
-                            *fv = Value::json(alloc::format!("\"{txt}\""));
-                        }
-                    }
-                }
+                Value::Composite(fields) => record_tz::json_fields(fields, ctx),
                 _ => {}
             }
         }
@@ -4637,7 +4632,7 @@ fn eval_field_access_arm(
         Value::Composite(fields) => fields
             .into_iter()
             .find(|(name, _)| name == field)
-            .map(|(_, val)| val)
+            .map(|(_, val)| record_tz::untag(val))
             .ok_or_else(|| missing_field_error(base, field, ctx)),
         _ => Err(not_a_composite_error(base, field, ctx)),
     }

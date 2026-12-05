@@ -14,6 +14,16 @@ pub(super) fn field_type(
     cols: &[ColumnSchema],
     cat: Option<&Catalog>,
 ) -> Option<DataType> {
+    // `(row(a, b)).f2` is of the type of `b`
+    if let Expr::FunctionCall { name, args, .. } = base
+        && name.eq_ignore_ascii_case("row")
+        && let Some(i) = field
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<usize>().ok())
+    {
+        let arg = args.get(i.checked_sub(1)?)?;
+        return super::describe_expr_in(arg, cols, cat).map(|s| s.ty);
+    }
     if let Expr::FunctionCall { name, args, .. } = base {
         let cols = crate::table_fn_shape::record_columns(name, args, cat?, cols)?;
         return cols.into_iter().find(|c| c.name == field).map(|c| c.ty);

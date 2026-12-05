@@ -807,7 +807,7 @@ pub(crate) fn json_to_composite(
                 json_to_composite(&Value::Json(alloc::borrow::Cow::Owned(inner_text)), tn, ctx)
                     .unwrap_or(Value::Null)
             }
-            (Some((_, jv)), None) => json_cell_to_value(jv, *fty),
+            (Some((_, jv)), None) => super::record_tz::tag(json_cell_to_value(jv, *fty), *fty),
         };
         fields.push((fname.clone(), cell));
     }

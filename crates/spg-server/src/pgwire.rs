@@ -7630,7 +7630,7 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
         Value::Bytes(b) => put(b),
         Value::Uuid(u) => put(&u[..]),
         Value::Date(days) => put(&(days - PG_EPOCH_DAYS).to_be_bytes()),
-        Value::Timestamp(us) => put(&(us - PG_EPOCH_MICROS).to_be_bytes()),
+        Value::Timestamp(us) | Value::Timestamptz(us) => put(&(us - PG_EPOCH_MICROS).to_be_bytes()),
         Value::Time(us) => put(&us.to_be_bytes()),
         Value::Interval {
             months,
@@ -8436,6 +8436,11 @@ fn value_to_pg_text<'a>(
     use core::fmt::Write;
 
     let into_arena = |s: &str| -> &'a str { BumpString::from_str_in(s, arena).into_bump_str() };
+    // a timestamptz at its own offset: a DST zone is -05 in January and -04 in July in one session
+    let zoned = |t: i64| {
+        let abbr = tz.abbrev_at(t);
+        spg_engine::eval::format_timestamptz_tz(t, style, tz.offset_at(t), abbr.as_deref())
+    };
 
     // Single-arg format helper — `bumpalo::format!` requires at least
     // one explicit `,arg` after the format string, so we use a manual
@@ -8476,16 +8481,10 @@ fn value_to_pg_text<'a>(
         // must round-trip to a literal pg_dump would emit (i.e.
         // include the `+00` UTC offset).
         Value::Timestamp(micros) if matches!(ty, Some(DataType::Timestamptz)) => {
-            // v7.39 (tz epic) — per-VALUE offset: a DST zone renders
-            // -05 in January and -04 in July within one session.
-            let off = tz.offset_at(*micros);
-            let abbr = tz.abbrev_at(*micros);
-            into_arena(&spg_engine::eval::format_timestamptz_tz(
-                *micros,
-                style,
-                off,
-                abbr.as_deref(),
-            ))
+            into_arena(&zoned(*micros))
+        }
+        Value::Composite(_) | Value::RecordArray(_) | Value::Timestamptz(_) => {
+            into_arena(&spg_engine::eval::record_tz::zoned_text(v, &zoned))
         }
         Value::Timestamp(micros) => {
             into_arena(&spg_engine::eval::format_timestamp_styled(*micros, style))
@@ -8575,16 +8574,7 @@ fn value_to_pg_text<'a>(
                 }
                 match item {
                     None => out.push_str("NULL"),
-                    Some(t) => {
-                        let abbr = tz.abbrev_at(*t);
-                        let text = spg_engine::eval::format_timestamptz_tz(
-                            *t,
-                            style,
-                            tz.offset_at(*t),
-                            abbr.as_deref(),
-                        );
-                        spg_engine::eval::push_array_element(&mut out, &text);
-                    }
+                    Some(t) => spg_engine::eval::push_array_element(&mut out, &zoned(*t)),
                 }
             }
             out.push('}');

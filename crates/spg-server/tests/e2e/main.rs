@@ -1141,6 +1141,7 @@ mod e2e_temp_schema_and_acl_arrays_920;
 mod e2e_tempstore_round786;
 mod e2e_three_part_references_920;
 mod e2e_timeouts;
+mod e2e_timestamptz_in_row_920;
 mod e2e_timestamptz_mixed_920;
 mod e2e_timestamptz_seek_920;
 mod e2e_timestamptz_text_920;

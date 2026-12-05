@@ -869,15 +869,14 @@ pub enum Value<'arena> {
     NumericBig(alloc::boxed::Box<crate::bignum::BigNumeric>),
     /// Days since the Unix epoch (1970-01-01). Negative for earlier dates.
     Date(i32),
-    /// v8.0 — SQL `void`: the value a void-returning function answers with. NOT `Null`, which is
-    /// the difference a client can see: measured on PG 18.6, `SELECT pg_sleep(0.001) IS NULL` is
-    /// FALSE and `pg_typeof(pg_sleep(0.001))` is `void`, while SPG answered `t` and `unknown` for
-    /// the whole void-returning family.
-    ///
-    /// Transient: never persisted, never a sort or index key.
+    /// SQL `void`, what a void-returning function answers: not `Null` (PG 18.6: `pg_sleep(0.001)
+    /// IS NULL` is false, `pg_typeof` says `void`). Transient: never persisted, never a sort key.
     Void,
     /// Microseconds since the Unix epoch (1970-01-01T00:00:00Z).
     Timestamp(i64),
+    /// A `timestamptz` field of a [`Value::Composite`], which has no column type to say what
+    /// its `Timestamp` is. Anywhere else a timestamptz is a `Timestamp` whose column says so.
+    Timestamptz(i64),
     /// Calendar span: `months` + `days` + `micros`. Three fields are required for PG byte-equal:
     /// `'1 day'` ≠ `'24 hours'` (DST, month-boundary, and the on-wire `pg_type` `interval` are all
     /// `i64 micros + i32 days + i32 months`). v7.37.5 β widened from `{months, micros}`; column
@@ -1135,10 +1134,8 @@ pub enum Value<'arena> {
         upper_inc: bool,
         empty: bool,
     },
-    /// v7.38 (read01, T9) — a composite / record value (a `row(...)` constructor or a whole-row
-    /// reference). Fields are `(name, value)`; the names are `f1..fN` for an anonymous `row(...)`
-    /// or the source column names for a table row. Transient — flows through row_to_json / to_json
-    /// and the composite text form `(a,b)`; not a storable column type here.
+    /// A record (`row(...)` or a whole-row reference): `(name, value)` fields, named `f1..fN` for
+    /// an anonymous `row(...)`, else by the source columns. Transient, stored only as JSON.
     Composite(alloc::vec::Vec<(alloc::string::String, Value<'static>)>),
     /// An array of anonymous records (`ARRAY[ROW(1, 'x')]`, `record[]`): each
     /// element a [`Value::Composite`] or NULL. Transient, like a record.
@@ -1231,6 +1228,7 @@ impl<'arena> Value<'arena> {
             }),
             Self::Date(_) => Some(DataType::Date),
             Self::Timestamp(_) => Some(DataType::Timestamp),
+            Self::Timestamptz(_) => Some(DataType::Timestamptz),
             Self::Interval { .. } => Some(DataType::Interval),
             Self::Json(_) => Some(DataType::Json),
             Self::Bytes(_) => Some(DataType::Bytes),
@@ -1353,6 +1351,7 @@ impl<'arena> Value<'arena> {
             Value::NumericBig(b) => Value::NumericBig(b),
             Value::Date(d) => Value::Date(d),
             Value::Timestamp(t) => Value::Timestamp(t),
+            Value::Timestamptz(t) => Value::Timestamptz(t),
             Value::Interval {
                 months,
                 days,
@@ -2956,7 +2955,7 @@ impl IndexKey {
             // Date/Timestamp use their integer storage repr as the
             // index key — same order semantics, same comparison.
             Value::Date(d) => Some(Self::Int(i64::from(*d))),
-            Value::Timestamp(t) => Some(Self::Int(*t)),
+            Value::Timestamp(t) | Value::Timestamptz(t) => Some(Self::Int(*t)),
             // v7.17.0: UUID indexable via byte-wise ordering. Lookup on `id = '...'::uuid` resolves
             // through the secondary index rather than full-scan.
             Value::Uuid(b) => Some(Self::Uuid(*b)),

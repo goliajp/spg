@@ -2006,11 +2006,11 @@ fn encode_value_into(v: &Value, out: &mut String) {
             }
             out.push(']');
         }
-        // PG's to_json spells a timestamp in ISO 8601 with a `T`
-        // separator (`2020-01-15T10:30:00`), unlike the space-separated
-        // text-out form, so it needs its own arm ahead of the catch-all.
-        Value::Timestamp(_) => {
-            let txt = crate::eval::values::value_to_text(v).replacen(' ', "T", 1);
+        // PG's to_json spells a timestamp in ISO 8601 with a `T` separator, unlike the text-out
+        // form; a record's timestamptz field is stored so too, its UTC clock with no offset
+        Value::Timestamp(t) | Value::Timestamptz(t) => {
+            let txt =
+                crate::eval::values::value_to_text(&Value::Timestamp(*t)).replacen(' ', "T", 1);
             write_json(&JsonValue::String(txt), out);
         }
         // Fall-through: every other type (Date / Interval / Uuid / Bytea /

@@ -594,6 +594,10 @@ pub fn copy_cell_text(
     tz: &crate::SessionTz,
 ) -> Option<String> {
     use spg_storage::Value;
+    let zoned = |t: i64| {
+        let abbr = tz.abbrev_at(t);
+        crate::eval::format_timestamptz_tz(t, style, tz.offset_at(t), abbr.as_deref())
+    };
     let s = match v {
         Value::Null => return None,
         Value::Bool(b) => if *b { "t" } else { "f" }.to_string(),
@@ -614,13 +618,10 @@ pub fn copy_cell_text(
             kind,
         } => crate::eval::format_numeric_kind(*kind, *scaled, *scale),
         Value::Date(d) => crate::eval::format_date_styled(*d, style),
-        Value::Timestamp(t) => {
-            if matches!(ty, Some(spg_storage::DataType::Timestamptz)) {
-                let abbr = tz.abbrev_at(*t);
-                crate::eval::format_timestamptz_tz(*t, style, tz.offset_at(*t), abbr.as_deref())
-            } else {
-                crate::eval::format_timestamp_styled(*t, style)
-            }
+        Value::Timestamp(t) if matches!(ty, Some(spg_storage::DataType::Timestamptz)) => zoned(*t),
+        Value::Timestamp(t) => crate::eval::format_timestamp_styled(*t, style),
+        Value::Composite(_) | Value::RecordArray(_) | Value::Timestamptz(_) => {
+            crate::eval::record_tz::zoned_text(v, &zoned)
         }
         Value::Interval {
             months,
@@ -631,7 +632,6 @@ pub fn copy_cell_text(
             crate::eval::format_interval_styled(*months, *days, *micros, style)
         }
         Value::Interval { kind, .. } => crate::eval::format_interval_kinded(0, 0, 0, *kind),
-        // v7.5.0 — Value is #[non_exhaustive].
         other => crate::eval::value_to_text(other),
     };
     Some(s)

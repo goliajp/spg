@@ -53,12 +53,7 @@ pub(super) fn whole_row_composite(
     let fields: Vec<(String, Value<'static>)> = if joined.is_empty() {
         (0..ctx.own_columns.unwrap_or(ctx.columns.len()))
             .filter(kept)
-            .map(|i| {
-                Ok((
-                    row_name(&ctx.columns[i]).to_string(),
-                    rehydrate_cell(i, row, ctx)?,
-                ))
-            })
+            .map(|i| Ok((row_name(&ctx.columns[i]).to_string(), field(i, row, ctx)?)))
             .collect::<Result<_, EvalError>>()?
     } else {
         joined
@@ -66,11 +61,17 @@ pub(super) fn whole_row_composite(
             .filter(|(i, _)| kept(i))
             .map(|(i, bare)| {
                 let name = ctx.columns[i].row_name.as_deref().unwrap_or(bare);
-                Ok((name.to_string(), rehydrate_cell(i, row, ctx)?))
+                Ok((name.to_string(), field(i, row, ctx)?))
             })
             .collect::<Result<_, EvalError>>()?
     };
     Ok(Value::Composite(fields))
+}
+
+/// Column `i` as a field of the row, carrying its type where the value cannot.
+fn field(i: usize, row: &Row<'_>, ctx: &EvalContext<'_>) -> Result<Value<'static>, EvalError> {
+    let v = rehydrate_cell(i, row, ctx)?;
+    Ok(crate::eval::record_tz::tag(v, ctx.columns[i].ty))
 }
 
 /// A column's name as a whole-row reference names its field.

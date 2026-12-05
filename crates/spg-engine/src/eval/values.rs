@@ -283,7 +283,6 @@ pub fn value_to_text_typed_styled(
 pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> String {
     match v {
         Value::Shaped(a) => crate::array_shape::text(a, style),
-        Value::RecordArray(items) => crate::record_array::text(items),
         Value::SmallInt(n) => format!("{n}"),
         Value::Int(n) => format!("{n}"),
         Value::BigInt(n) => format!("{n}"),
@@ -300,38 +299,9 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         Value::Bool(b) => (if *b { "true" } else { "false" }).into(),
         // v7.38 (read01, T3.C3) — arbitrary-precision NUMERIC renders its exact decimal string.
         Value::NumericBig(b) => b.to_decimal_str(),
-        // v7.38 (read01, T9) — PG record_out: `(f1,f2,...)`, NULL fields empty,
-        // fields with special characters double-quoted (`\` and `"` escaped).
-        Value::Composite(fields) => {
-            let mut out = String::from("(");
-            for (i, (_, fv)) in fields.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                if matches!(fv, Value::Null) {
-                    continue;
-                }
-                let field = super::strings::value_to_format_text(fv);
-                let needs_quote = field.is_empty()
-                    || field
-                        .chars()
-                        .any(|c| matches!(c, ',' | '(' | ')' | '"' | '\\') || c.is_whitespace());
-                if needs_quote {
-                    out.push('"');
-                    for c in field.chars() {
-                        match c {
-                            '"' => out.push_str("\"\""),
-                            '\\' => out.push_str("\\\\"),
-                            other => out.push(other),
-                        }
-                    }
-                    out.push('"');
-                } else {
-                    out.push_str(&field);
-                }
-            }
-            out.push(')');
-            out
+        // PG record_out; a timestamptz field shows the UTC offset, having no session here
+        Value::Composite(_) | Value::RecordArray(_) | Value::Timestamptz(_) => {
+            super::record_tz::zoned_text(v, &|t| crate::eval::format_timestamptz_styled(t, style))
         }
         Value::Vector(v) => super::vector_text::format_vector(v),
         // v6.0.1: render SQ8 cells dequantised, so SELECT output
