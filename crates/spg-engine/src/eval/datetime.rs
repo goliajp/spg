@@ -130,35 +130,6 @@ pub(super) fn extract_field(
         let mons = months % 12;
         let secs_total = micros / 1_000_000;
         let frac = micros % 1_000_000;
-        // v7.38 (read01 sweep) — the fraction-bearing fields keep sub-second
-        // precision as NUMERIC (PG), instead of truncating to an integer.
-        // Epoch / Second render microseconds (scale 6); Millisecond scale 3.
-        match field {
-            F::Epoch => {
-                let total_secs =
-                    i64::from(months) * 30 * 86_400 + i64::from(days) * 86_400 + secs_total;
-                return Ok(Value::Numeric {
-                    scaled: i128::from(total_secs) * 1_000_000 + i128::from(frac),
-                    scale: 6,
-                    kind: spg_storage::NumericKind::Finite,
-                });
-            }
-            F::Second => {
-                return Ok(Value::Numeric {
-                    scaled: i128::from(secs_total % 60) * 1_000_000 + i128::from(frac),
-                    scale: 6,
-                    kind: spg_storage::NumericKind::Finite,
-                });
-            }
-            F::Millisecond => {
-                return Ok(Value::Numeric {
-                    scaled: i128::from(secs_total % 60) * 1_000_000 + i128::from(frac),
-                    scale: 3,
-                    kind: spg_storage::NumericKind::Finite,
-                });
-            }
-            _ => {}
-        }
         let result = match field {
             F::Year => i64::from(years),
             F::Month => i64::from(mons),
@@ -170,16 +141,32 @@ pub(super) fn extract_field(
             // because the HH:MM:SS time component keeps MM / SS < 60 while HH is unbounded.
             F::Hour => secs_total / 3600,
             F::Minute => (secs_total / 60) % 60,
-            F::Second => secs_total % 60,
+            F::Second | F::Millisecond => {
+                return Ok(Value::Numeric {
+                    scaled: i128::from(secs_total % 60) * 1_000_000 + i128::from(frac),
+                    scale: if *field == F::Second { 6 } else { 3 },
+                    kind: spg_storage::NumericKind::Finite,
+                });
+            }
             F::Microsecond => (secs_total % 60) * 1_000_000 + frac,
-            // total seconds in the interval (months count as 30 days, days count their own 86_400,
-            // PG's justify_interval convention).
-            F::Epoch => i64::from(months) * 30 * 86_400 + i64::from(days) * 86_400 + secs_total,
+            F::Epoch => {
+                // A whole year is 365.25 days. Only leftover months count as 30 days.
+                let calendar_secs = if crate::replay_mode::older_release() {
+                    i64::from(months) * 2_592_000
+                } else {
+                    i64::from(years) * 31_557_600 + i64::from(mons) * 2_592_000
+                };
+                return Ok(Value::Numeric {
+                    scaled: i128::from(calendar_secs + i64::from(days) * 86_400) * 1_000_000
+                        + i128::from(micros),
+                    scale: 6,
+                    kind: spg_storage::NumericKind::Finite,
+                });
+            }
             F::Quarter => i64::from(mons) / 3 + 1,
             F::Decade => i64::from(years) / 10,
             F::Century => i64::from(years) / 100,
             F::Millennium => i64::from(years) / 1000,
-            F::Millisecond => (secs_total % 60) * 1_000 + frac / 1_000,
             // v7.39 (round 253) — probed live: WEEK on an interval is
             // days/7 (truncating toward zero: 13d -> 1, -8d -> -1).
             F::Week => i64::from(days) / 7,
