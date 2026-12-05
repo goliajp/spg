@@ -298,4 +298,23 @@ impl Engine {
         }
         out
     }
+
+    /// Each partition's partitioned table, as `(partition, parent)` catalog
+    /// keys.
+    #[must_use]
+    pub fn partition_parents(&self) -> Vec<(String, String)> {
+        use spg_storage::PartitionRole as R;
+        let cat = self.active_catalog();
+        cat.iter_tables()
+            .filter_map(|t| match &t.schema().partition_role {
+                Some(
+                    R::Range { parent_name, .. }
+                    | R::List { parent_name, .. }
+                    | R::Hash { parent_name, .. }
+                    | R::Default { parent_name },
+                ) => Some((t.schema().name.clone(), parent_name.clone())),
+                _ => None,
+            })
+            .collect()
+    }
 }

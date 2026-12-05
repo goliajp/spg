@@ -1,6 +1,10 @@
 //! Which writes a subscription stream carries: those to tables the
 //! requested publications cover and, for a subscription that knows its
-//! tables, only to those.
+//! tables, only to those. A write names the table it was made to, and a
+//! partitioned table is published and subscribed by its leaves (or its
+//! root), so a write matches by partition family: a write to a partition
+//! is covered when a table above it is, and one through a partitioned
+//! table reaches a subscriber of its partitions.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -24,6 +28,10 @@ pub(crate) struct PublicationFilter {
     /// Its tables whose rows it copied past where its stream resumes, by
     /// key and by spelling, with the position of the copy.
     late: HashMap<String, u64>,
+    /// The same for the partitioned tables above such a table.
+    late_below: HashMap<String, u64>,
+    /// Each partition's partitioned table, by key and by spelling.
+    parents: HashMap<String, String>,
 }
 
 impl PublicationFilter {
@@ -36,6 +44,8 @@ impl PublicationFilter {
             deny_sets: Vec::new(),
             subscribed: None,
             late: HashMap::new(),
+            late_below: HashMap::new(),
+            parents: HashMap::new(),
         }
     }
 
@@ -51,38 +61,61 @@ impl PublicationFilter {
     /// copied) and resumes at `resume`.
     pub(super) fn subscribe(&mut self, tables: &BTreeMap<String, u64>, resume: u64) {
         let mut subscribed = HashSet::new();
-        self.late.clear();
+        let (mut late, mut late_below) = (HashMap::new(), HashMap::new());
         for (key, &at) in tables {
-            for k in key_and_spelling(key) {
-                if at > resume {
-                    self.late.insert(k.clone(), at);
+            for (i, table) in self.lineage(key).into_iter().enumerate() {
+                for k in key_and_spelling(table) {
+                    if at > resume {
+                        let into = if i == 0 { &mut late } else { &mut late_below };
+                        let was = into.entry(k.clone()).or_insert(at);
+                        *was = (*was).max(at);
+                    }
+                    subscribed.insert(k);
                 }
-                subscribed.insert(k);
             }
         }
+        (self.late, self.late_below) = (late, late_below);
         self.subscribed = Some(subscribed);
     }
 
+    /// `owner` and the partitioned tables above it, nearest first.
+    fn lineage<'a>(&'a self, owner: &'a str) -> Vec<&'a str> {
+        let mut out = vec![owner];
+        while let Some(parent) = out.last().and_then(|k| self.parents.get(*k)) {
+            out.push(parent);
+        }
+        out
+    }
+
     pub(crate) fn accepts_owner(&self, owner: &str) -> bool {
-        self.subscribed.as_ref().is_none_or(|s| s.contains(owner)) && self.publishes(owner)
+        let lineage = self.lineage(owner);
+        self.subscribed
+            .as_ref()
+            .is_none_or(|s| lineage.iter().any(|k| s.contains(*k)))
+            && self.publishes(&lineage)
     }
 
     /// Where the subscriber copied `owner`'s rows, when that is past where
     /// its stream resumed: a transaction that committed there or before is
     /// in the copy.
     pub(crate) fn late_at(&self, owner: &str) -> Option<u64> {
-        self.late.get(owner).copied()
+        self.late_below.get(owner).copied().or_else(|| {
+            let lineage = self.lineage(owner);
+            lineage.iter().find_map(|k| self.late.get(*k).copied())
+        })
     }
 
-    fn publishes(&self, owner: &str) -> bool {
-        if self.any_all_tables || self.allow.contains(owner) {
+    /// Whether a write to the first table of `lineage` is published.
+    fn publishes(&self, lineage: &[&str]) -> bool {
+        if self.any_all_tables || lineage.iter().any(|k| self.allow.contains(*k)) {
             return true;
         }
-        let schema = match owner.split_once(['\0', '.']) {
-            Some((s, _)) => s,
-            None => "public",
+        let schema = |k: &str| match k.split_once(['\0', '.']) {
+            Some((s, _)) => s.to_string(),
+            None => "public".to_string(),
         };
-        self.schemas.contains(schema) || self.deny_sets.iter().any(|deny| !deny.contains(owner))
+        lineage.iter().any(|k| self.schemas.contains(&schema(k)))
+            || (self.deny_sets.iter()).any(|deny| lineage.iter().all(|k| !deny.contains(*k)))
     }
 }
 
@@ -94,14 +127,23 @@ pub(super) fn build_publication_filter(
     state: &ServerState,
     names: &[String],
 ) -> Result<PublicationFilter, String> {
-    if names.is_empty() {
-        return Ok(PublicationFilter::accept_all());
-    }
     let eng = match crate::handles::read(state) {
         Ok(e) => e,
         Err(_) => return Ok(PublicationFilter::accept_all()),
     };
-    let mut filter = PublicationFilter::none();
+    let parents = (eng.partition_parents().into_iter())
+        .flat_map(|(child, parent)| key_and_spelling(&child).map(|c| (c, parent.clone())))
+        .collect();
+    if names.is_empty() {
+        return Ok(PublicationFilter {
+            parents,
+            ..PublicationFilter::accept_all()
+        });
+    }
+    let mut filter = PublicationFilter {
+        parents,
+        ..PublicationFilter::none()
+    };
     for n in names {
         let Some(p) = eng.publication(n) else {
             eprintln!(
@@ -226,5 +268,32 @@ mod tests {
             None,
             "copied at the position it resumes from"
         );
+    }
+
+    #[test]
+    fn a_partition_family_matches_writes_through_the_parent_and_to_a_leaf() {
+        let parents = HashMap::from([
+            ("m1".to_string(), "m".to_string()),
+            ("m2".to_string(), "m".to_string()),
+        ]);
+        let mut allow = HashSet::new();
+        allow.insert("m".to_string());
+        let mut f = PublicationFilter {
+            allow,
+            parents,
+            ..PublicationFilter::none()
+        };
+        assert!(f.accepts_owner("m2"), "a partition of a published table");
+        // subscribed by its leaves, one of them copied late
+        f.subscribe(&BTreeMap::from([("m1".into(), 90), ("m2".into(), 0)]), 50);
+        assert!(f.accepts_owner("m") && f.accepts_owner("m1") && f.accepts_owner("m2"));
+        assert_eq!(f.late_at("m1"), Some(90));
+        assert_eq!(f.late_at("m2"), None, "its sibling's copy is not its own");
+        assert_eq!(f.late_at("m"), Some(90));
+        // subscribed through the root
+        f.subscribe(&BTreeMap::from([("m".into(), 90)]), 50);
+        assert!(f.accepts_owner("m1"));
+        assert_eq!(f.late_at("m1"), Some(90));
+        assert!(!f.accepts_owner("t"));
     }
 }
