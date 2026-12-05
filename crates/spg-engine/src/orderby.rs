@@ -1470,8 +1470,8 @@ pub(crate) fn partial_sort_tagged(
     tagged: &mut Vec<(Vec<OrderKey>, Row)>,
     keep: Option<usize>,
     descs: &[bool],
-) {
-    partial_sort_tagged_in(tagged, keep, descs, &[], crate::parsort::Workers::serial());
+) -> Result<(), EngineError> {
+    partial_sort_tagged_in(tagged, keep, descs, &[], crate::parsort::Workers::serial())
 }
 
 /// The `i128` that orders an integer key against other integer keys, or
@@ -1538,7 +1538,7 @@ pub(crate) fn partial_sort_tagged_in(
     descs: &[bool],
     collations: &[Option<crate::collate::Collated>],
     workers: crate::parsort::Workers,
-) {
+) -> Result<(), EngineError> {
     let cmp = |a: &(Vec<OrderKey>, Row), b: &(Vec<OrderKey>, Row)| {
         cmp_multi_key_in(&a.0, &b.0, descs, collations)
     };
@@ -1550,15 +1550,11 @@ pub(crate) fn partial_sort_tagged_in(
             tagged.truncate(k);
         }
         _ => {
-            if sort_tagged_by_inline_int_key(tagged, descs, collations, workers) {
-                return;
+            if sort_tagged_by_inline_int_key(tagged, descs, collations, workers)? {
+                return Ok(());
             }
-            // v7.40.4 — across threads, and STABLE, because
-            // `cmp_multi_key_in` carries no tie-break on position: two
-            // rows with equal keys compare `Equal` and the answer is
-            // whichever order they arrived in. `sort_by` gave that for
-            // free and the parallel one has to keep giving it, which is
-            // why this is the stable entry point and not the other one.
+            // v7.40.4 — across threads, and STABLE: `cmp_multi_key_in` has no tie-break on
+            // position, so equal keys must keep their arrival order, as `sort_by` kept it.
             *tagged = crate::parsort::sort_total_stable(
                 core::mem::take(tagged),
                 workers,
@@ -1568,6 +1564,7 @@ pub(crate) fn partial_sort_tagged_in(
             );
         }
     }
+    crate::stmt_deadline::check_now()
 }
 
 /// Sort by an integer key carried beside the row's index, rather than by
@@ -1594,9 +1591,9 @@ fn sort_tagged_by_inline_int_key(
     descs: &[bool],
     collations: &[Option<crate::collate::Collated>],
     workers: crate::parsort::Workers,
-) -> bool {
+) -> Result<bool, EngineError> {
     if tagged.len() < 2 {
-        return true;
+        return Ok(true);
     }
     // v7.38.20 — a SECOND key no longer sends this to the general path.
     //
@@ -1614,7 +1611,7 @@ fn sort_tagged_by_inline_int_key(
     // `cmp_multi_key_in`, 23% in the allocator.
     let multi = tagged.iter().any(|(k, _)| k.len() != 1);
     if tagged.iter().any(|(k, _)| k.is_empty()) {
-        return false;
+        return Ok(false);
     }
     // v7.38.22 — a collation makes the byte prefix the wrong question
     // unless it is one of the collations that ORDER by bytes.
@@ -1640,7 +1637,7 @@ fn sort_tagged_by_inline_int_key(
             .flatten()
             .all(crate::collate::Collated::ascii_byte_order)
     {
-        return false;
+        return Ok(false);
     }
     let mut order: Vec<(i128, u32)> = Vec::with_capacity(tagged.len());
     // v7.38.22 — a TEXT first key travels as its leading eight bytes, so
@@ -1656,7 +1653,7 @@ fn sort_tagged_by_inline_int_key(
         match inline_sort_key(&keys[0]) {
             Some((v, is_exact, byte_ordered)) => {
                 if collated && !byte_ordered {
-                    return false;
+                    return Ok(false);
                 }
                 match &keys[0] {
                     OrderKey::Text(_) => saw_text = true,
@@ -1666,11 +1663,11 @@ fn sort_tagged_by_inline_int_key(
                 exact &= is_exact;
                 order.push((v, i as u32));
             }
-            None => return false,
+            None => return Ok(false),
         }
     }
     if saw_int && saw_text {
-        return false;
+        return Ok(false);
     }
     // Stable, as `sort_by` is: equal keys keep the order they arrived in,
     // which is the order the scan produced and what DISTINCT's
@@ -1682,16 +1679,15 @@ fn sort_tagged_by_inline_int_key(
         let c = if desc { b.0.cmp(&a.0) } else { a.0.cmp(&b.0) };
         c.then_with(|| a.1.cmp(&b.1))
     });
+    crate::stmt_deadline::check_now()?;
     if multi || !exact {
-        // Settle each run of equal first keys with the full comparator,
-        // which reads every key including this one. A run of one — the
-        // whole of `two keys` — is already placed.
-        //
-        // v7.38.22 — `!exact` brings the text prefix here: eight equal
-        // bytes are not an equal string, so those runs are exactly the
-        // comparisons the prefix could not decide, and no others.
+        // Settle each run of equal first keys with the full comparator, which reads every key
+        // including this one; a run of one is already placed. v7.38.22 — `!exact` brings the
+        // text prefix here: eight equal bytes are not an equal string, so those runs are
+        // exactly the comparisons the prefix could not decide.
         let mut lo = 0;
         while lo < order.len() {
+            crate::stmt_deadline::poll()?;
             let mut hi = lo + 1;
             while hi < order.len() && order[hi].0 == order[lo].0 {
                 hi += 1;
@@ -1722,7 +1718,7 @@ fn sort_tagged_by_inline_int_key(
             .expect("a permutation names each row once");
         tagged.push(taken);
     }
-    true
+    Ok(true)
 }
 
 /// v7.39 (round 683) — sort by prebuilt keys, honouring one collation
@@ -1738,7 +1734,7 @@ pub(crate) fn sort_by_keys_in(
     descs: &[bool],
     collations: &[Option<crate::collate::Collated>],
     workers: crate::parsort::Workers,
-) {
+) -> Result<(), EngineError> {
     // Stable for the same reason `partial_sort_tagged_in` is: this
     // comparator has no tie-break on position.
     *tagged = crate::parsort::sort_total_stable(core::mem::take(tagged), workers, &|a: &(
@@ -1751,6 +1747,7 @@ pub(crate) fn sort_by_keys_in(
     )| {
         cmp_multi_key_in(&a.0, &b.0, descs, collations)
     });
+    crate::stmt_deadline::check_now()
 }
 
 /// v7.39 (round 683) — the collation for each ORDER BY position.
@@ -2424,6 +2421,7 @@ fn build_order_keys_in(
     keys: &mut Vec<OrderKey>,
     mark_only: bool,
 ) -> Result<(), EngineError> {
+    crate::stmt_deadline::poll()?;
     keys.clear();
     keys.reserve(order_by.len());
     // v7.38.19 — set by the collated branch when the value carries the
@@ -2911,7 +2909,8 @@ mod inline_int_key_sort_tests {
             descs,
             &[],
             crate::parsort::Workers::serial(),
-        );
+        )
+        .unwrap();
 
         let mut general = build();
         general.sort_by(|a, b| cmp_multi_key_in(&a.0, &b.0, descs, &[]));
@@ -3099,7 +3098,8 @@ mod inline_int_key_sort_tests {
             &[false],
             &colls,
             crate::parsort::Workers::serial(),
-        );
+        )
+        .unwrap();
         let mut general = build();
         general.sort_by(|a, b| cmp_multi_key_in(&a.0, &b.0, &[false], &colls));
         let got: Vec<i32> = fast.iter().map(|(_, r)| tag_of(r)).collect();
@@ -3138,7 +3138,8 @@ mod inline_int_key_sort_tests {
             &[false],
             &colls,
             crate::parsort::Workers::serial(),
-        );
+        )
+        .unwrap();
         let got: Vec<i32> = fast.iter().map(|(_, r)| tag_of(r)).collect();
         // 1 = apple, 0 = Banana, 2 = Cherry under en_US; byte order would
         // put the two capitals first.
@@ -3218,7 +3219,8 @@ mod inline_int_key_sort_tests {
             &[false],
             &[],
             crate::parsort::Workers::serial(),
-        );
+        )
+        .unwrap();
         assert_eq!(tagged.len(), 3);
         let keys: Vec<i128> = tagged
             .iter()

@@ -2309,6 +2309,7 @@ impl Engine {
             if built_parallel {
                 break;
             }
+            crate::stmt_deadline::poll()?;
             if let Some((gt, hot_len)) = build_gate
                 && ri < hot_len
                 && !gt.is_row_visible(ri, &scan_snapshot)
@@ -2334,8 +2335,7 @@ impl Engine {
                 }
             }
             if int2_keyed {
-                // Key parts in a FIXED order: plain pairs first, then
-                // probe-exprs — the probe reads them the same way.
+                // Key parts in a FIXED order (pairs, then probe-exprs), as the probe reads them.
                 let mut parts = [0i64; 2];
                 let mut pi = 0;
                 let mut null_key = false;

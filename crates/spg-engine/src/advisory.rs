@@ -236,10 +236,12 @@ impl Engine {
 
     /// Whether the host runs a streamed SELECT's error again on the
     /// canonical path: the read path answers less, except a data exception,
-    /// which the statement's own values raised.
+    /// which the statement's own values raised, and a cancel or timeout,
+    /// which has fired and would not stop the second run.
     #[must_use]
     pub fn streamed_error_runs_again(e: &EngineError) -> bool {
-        !crate::sqlstate::error_to_wire(e).0.starts_with("22")
+        let code = crate::sqlstate::error_to_wire(e).0;
+        !code.starts_with("22") && code != "57014"
     }
 
     /// A blocking request has to wait: what the statement took goes back, its scans too.

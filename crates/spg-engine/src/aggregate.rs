@@ -1275,11 +1275,8 @@ pub(crate) fn run(
     // sort keys) and before the caller's LIMIT, as PG dedups then counts;
     // `deferred` is empty whenever DISTINCT is set
     if stmt.distinct {
-        // v7.38.14 — masked, not dialect-only. `SELECT DISTINCT` over a
-        // GROUP BY result folded every text position regardless of what
-        // the column declared, which is the defect 3b494b6e closed on the
-        // main scan path. The output schema is in scope here and carries
-        // the collation, so the mask needs no new plumbing.
+        // v7.38.14 — masked, not dialect-only: folding every text position ignored what the
+        // column declared (3b494b6e on the main scan path); the output schema carries the collation.
         out_rows = crate::select::dedup_rows(
             out_rows,
             crate::select::FoldSpec::of_masks(
@@ -1287,7 +1284,8 @@ pub(crate) fn run(
                 &crate::select::fold_mask_of_columns(&columns),
                 &crate::select::pad_mask_of_columns(&columns),
             ),
-        );
+        )
+        .map_err(|_| crate::stmt_deadline::cancelled_eval())?;
     }
 
     let (synth_rows_out, synth_schema_out) = if deferred.is_empty() {
@@ -3024,15 +3022,13 @@ fn accumulate_groups(
         state.num = na;
         return Ok(order);
     }
-    // v7.37.x (mailrs Track A 100k attack) — tight inlined loop for
-    // the "single-Text GROUP BY + single MAX(bound numeric arg)"
-    // shape. See `dedicated_max_loop` above for the gate. Returns
-    // straight to the caller; the rest of the function (single-anon,
-    // bound-fast, eval-slow paths) is skipped.
+    // v7.37.x — tight loop for "single-Text GROUP BY + single MAX(bound numeric arg)" (gate:
+    // `dedicated_max_loop`); returns straight to the caller, skipping the paths below.
     if dedicated_max_loop && !single_anon_group {
         let gpos = group_pos[0].expect("dedicated_max_loop gates on Some");
         let apos = arg_pos[0].expect("dedicated_max_loop gates on Some");
         for row in rows.iter() {
+            crate::stmt_deadline::poll_eval()?;
             let kv = row.get(gpos).unwrap_or(&Value::Null);
             let idx = match kv {
                 Value::Text(s) => match groups_text.get(s.as_ref()) {
@@ -3102,8 +3098,8 @@ fn accumulate_groups(
     }
 
     for row in rows.iter() {
-        // v7.37.4 (L1 CSE) — reset per-row cache for shared compiled
-        // aggregate-arg evals. No-op when no dedupe (empty vec).
+        crate::stmt_deadline::poll_eval()?;
+        // v7.37.4 (L1 CSE) — reset the per-row cache of shared compiled aggregate-arg evals
         for slot in row_eval_cache.iter_mut() {
             *slot = None;
         }
@@ -4272,6 +4268,7 @@ fn finalize_synth_rows(
     // Materialise synthetic rows (insertion order = `order`).
     let mut synth_rows: Vec<Row<'static>> = Vec::new();
     for (gvals, states) in order {
+        crate::stmt_deadline::poll_eval()?;
         let mut values: Vec<Value<'static>> = Vec::with_capacity(synth_schema.len());
         // The synth schema is [group keys…, aggregates…]; the aggregate at
         // index `i` therefore sits at `group_len + i`.
@@ -4633,6 +4630,7 @@ fn project_groups(
     let mut out_rows: Vec<Row<'static>> = Vec::new();
     let mut stack: Vec<Value<'static>> = Vec::new();
     for srow in synth_rows {
+        crate::stmt_deadline::poll_eval()?;
         if let Some(hc) = &having_compiled {
             let cond = eval::eval_compiled(hc, &srow, &synth_ctx, &mut stack)?;
             if !crate::eval::predicate_is_true(&cond, "HAVING", synth_ctx.mysql_dialect)? {

@@ -796,7 +796,7 @@ impl Engine {
                 &descs,
                 &colls,
                 self.session_parallel_workers(),
-            );
+            )?;
         }
         let mut out_rows: Vec<Row<'static>> = tagged.into_iter().map(|(_, r)| r).collect();
         // DISTINCT over a window projection dedups the projected rows, after
@@ -811,7 +811,7 @@ impl Engine {
                     &fold_mask(&projection),
                     &pad_mask(&projection),
                 ),
-            );
+            )?;
         }
         apply_offset_and_limit(&mut out_rows, stmt.offset_literal(), stmt.limit_literal());
         let final_cols: Vec<ColumnSchema> = projection
@@ -2834,6 +2834,7 @@ impl Engine {
         cancel: CancelToken<'_>,
         as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        let _deadline = crate::stmt_deadline::enter_read(cancel);
         if let Some(bound) = crate::info_schema_calls::bound(self.active_catalog(), stmt) {
             return self.exec_select_cancel_as(&bound, cancel, as_role);
         }
@@ -3124,7 +3125,7 @@ impl Engine {
                 UnionKind::All => rows.extend(peer_rows),
                 UnionKind::Distinct => {
                     rows.extend(peer_rows);
-                    rows = dedup_rows(rows, fold);
+                    rows = dedup_rows(rows, fold)?;
                 }
                 // v7.37.17 (17.6 siblings) — PG set semantics. v7.39 (round 591) — all four ask the
                 // same question of the right side, and all four used to answer it by scanning it
@@ -3132,7 +3133,7 @@ impl Engine {
                 // the answer is a lookup. INTERSECT: distinct rows present on both sides.
                 UnionKind::Intersect => {
                     let idx = PeerIndex::build(&peer_rows, fold);
-                    rows = dedup_rows(rows, fold)
+                    rows = dedup_rows(rows, fold)?
                         .into_iter()
                         .filter(|r| idx.contains(r))
                         .collect();
@@ -3152,7 +3153,7 @@ impl Engine {
                 // EXCEPT: distinct left rows absent from the right.
                 UnionKind::Except => {
                     let idx = PeerIndex::build(&peer_rows, fold);
-                    rows = dedup_rows(rows, fold)
+                    rows = dedup_rows(rows, fold)?
                         .into_iter()
                         .filter(|r| !idx.contains(r))
                         .collect();
@@ -3232,7 +3233,7 @@ impl Engine {
                 &descs,
                 &order_colls,
                 self.session_parallel_workers(),
-            );
+            )?;
             rows = tagged.into_iter().map(|(_, r)| r).collect();
         }
         apply_offset_and_limit(&mut rows, stmt.offset_literal(), stmt.limit_literal());
@@ -3776,7 +3777,7 @@ impl Engine {
                     &fold_mask(&projection),
                     &pad_mask(&projection),
                 ),
-            );
+            )?;
         }
         // LIMIT / OFFSET — apply at the tail.
         if let Some(offset) = stmt.offset_literal() {
@@ -3995,7 +3996,7 @@ impl Engine {
                     &fold_mask(&projection),
                     &pad_mask(&projection),
                 ),
-            );
+            )?;
         }
         if let Some(offset) = stmt.offset_literal() {
             let off = (offset as usize).min(projected_rows.len());
@@ -5317,7 +5318,7 @@ impl Engine {
                     &fold_mask(&projection),
                     &pad_mask(&projection),
                 ),
-            );
+            )?;
         }
         if let Some(offset) = stmt.offset_literal() {
             let off = (offset as usize).min(projected_rows.len());
@@ -5461,7 +5462,7 @@ impl Engine {
                     &descs,
                     &order_colls,
                     self.session_parallel_workers(),
-                );
+                )?;
                 rows = tagged.into_iter().map(|(_, r)| r).collect();
             }
             apply_offset_and_limit(&mut rows, stmt.offset_literal(), stmt.limit_literal());
@@ -7175,7 +7176,7 @@ impl Engine {
                     &descs,
                     &order_colls,
                     self.session_parallel_workers(),
-                );
+                )?;
             }
             self.record_sort_memory(&tagged);
         }
@@ -9833,7 +9834,7 @@ impl Engine {
                 &descs,
                 &colls,
                 self.session_parallel_workers(),
-            );
+            )?;
             self.record_sort_memory(&tagged);
         }
         let mut output_rows: Vec<Row<'static>> = tagged.into_iter().map(|(_, r)| r).collect();
@@ -10108,22 +10109,21 @@ impl<'r> PeerIndex<'r> {
     }
 }
 
-pub(crate) fn dedup_rows(rows: Vec<Row<'static>>, fold: FoldSpec<'_>) -> Vec<Row<'static>> {
+pub(crate) fn dedup_rows(
+    rows: Vec<Row<'static>>,
+    fold: FoldSpec<'_>,
+) -> Result<Vec<Row<'static>>, EngineError> {
     dedup_by_row(rows, |r| r, fold)
 }
 
-/// v7.37.16 — hash-bucketed DISTINCT. The old `out.iter().any(row_eq_norm)`
-/// was O(n·u) — `SELECT DISTINCT v` over 50 k rows with ~39 k unique values
-/// ran 4 SECONDS (80 µs/row) vs PG's ~5 ms. Bucket rows by `norm_hash_row`
-/// and run the exact `row_eq_norm` only within a bucket: first-occurrence
-/// order is preserved, and correctness needs only the one-way guarantee
-/// "row_eq_norm-Equal ⇒ equal hash" (collisions are re-checked exactly).
-/// Small inputs keep the linear scan — no hasher setup for a 10-row page.
+/// v7.37.16 — hash-bucketed DISTINCT (a linear `row_eq_norm` scan was O(n·u)): bucket rows by
+/// `norm_hash_row`, compare exactly within a bucket, keep first occurrences. Correctness needs
+/// only "row_eq_norm-Equal ⇒ equal hash". Small inputs keep the linear scan.
 fn dedup_by_row<T>(
     items: Vec<T>,
     row_of: impl Fn(&T) -> &Row<'static>,
     fold: FoldSpec<'_>,
-) -> Vec<T> {
+) -> Result<Vec<T>, EngineError> {
     if items.len() <= 32 {
         let mut out: Vec<T> = Vec::with_capacity(items.len());
         for it in items {
@@ -10134,16 +10134,15 @@ fn dedup_by_row<T>(
                 out.push(it);
             }
         }
-        return out;
+        return Ok(out);
     }
-    // ONE BuildHasher instance for the whole pass — the default builder
-    // is randomly seeded PER INSTANCE, so a fresh one per row would give
-    // equal rows different hashes and never dedup.
+    // ONE BuildHasher for the pass: each instance is randomly seeded
     let bh = hashbrown::DefaultHashBuilder::default();
     let mut out: Vec<T> = Vec::with_capacity(items.len().min(1024));
     let mut buckets: hashbrown::HashMap<u64, crate::distinct::DistinctBucket> =
         hashbrown::HashMap::with_capacity(items.len());
     for it in items {
+        crate::stmt_deadline::poll()?;
         let h = norm_hash_row(row_of(&it), &bh, fold);
         let bucket = buckets.entry(h).or_default();
         if !bucket
@@ -10154,7 +10153,7 @@ fn dedup_by_row<T>(
             out.push(it);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Hash companion to [`row_eq_norm`]: rows it deems Equal hash alike,

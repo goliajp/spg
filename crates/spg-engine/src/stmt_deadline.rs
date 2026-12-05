@@ -16,7 +16,12 @@ std::thread_local! {
     static DEADLINE: core::cell::Cell<Option<Deadline>> = const { core::cell::Cell::new(None) };
     /// A body's loop asks the host about a cancel once in this many checks.
     static TICK: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    /// Calls to [`poll`]; it looks once in [`POLL_EVERY`] of them.
+    static POLLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
+
+#[cfg(feature = "std")]
+const POLL_EVERY: u32 = 1024;
 
 /// The instants of the timeouts that fired last, shared by every thread a
 /// statement runs on; a statement's instant is never another's. Read only
@@ -49,6 +54,67 @@ pub(crate) fn enter(cancel: CancelToken<'_>) -> Scope {
     return Scope(DEADLINE.replace(cancel.deadline_parts()));
     #[cfg(not(feature = "std"))]
     Scope(cancel.deadline_parts())
+}
+
+/// Like [`enter`] for a read that may run without the statement's token
+/// (a cancel-less helper query keeps the outer statement's deadline).
+pub(crate) fn enter_read(cancel: CancelToken<'_>) -> Option<Scope> {
+    #[cfg(feature = "std")]
+    return cancel
+        .deadline_parts()
+        .map(|d| Scope(DEADLINE.replace(Some(d))));
+    #[cfg(not(feature = "std"))]
+    cancel.deadline_parts().map(|d| Scope(Some(d)))
+}
+
+/// `Err(Cancelled)` once the running statement's time is up or its client
+/// asked to cancel it. For the in-memory loops that run without the
+/// statement's token (DISTINCT, set operations, sorting, hash joins,
+/// grouping): it looks once in 1024 calls, so a loop calls it per row.
+pub(crate) fn poll() -> Result<(), crate::EngineError> {
+    #[cfg(feature = "std")]
+    {
+        let n = POLLS.get().wrapping_add(1);
+        POLLS.set(n);
+        if n % POLL_EVERY != 0 {
+            return Ok(());
+        }
+    }
+    check_now()
+}
+
+/// [`poll`] for code that answers in `EvalError`, such as grouping.
+pub(crate) fn poll_eval() -> Result<(), crate::eval::EvalError> {
+    poll().map_err(|_| cancelled_eval())
+}
+
+/// What a [`poll`] that tripped says where errors are `EvalError`.
+pub(crate) fn cancelled_eval() -> crate::eval::EvalError {
+    crate::eval::EvalError::Raised {
+        sqlstate: SQLSTATE.into(),
+        message: if timed_out() {
+            MESSAGE.into()
+        } else {
+            "canceling statement due to user request".into()
+        },
+    }
+}
+
+/// [`poll`] without the skipping, after one long step such as a sort.
+pub(crate) fn check_now() -> Result<(), crate::EngineError> {
+    #[cfg(feature = "std")]
+    {
+        if crate::host::cancel_requested() {
+            return Err(crate::EngineError::Cancelled);
+        }
+        if let Some((now, at)) = current()
+            && now() >= at
+        {
+            fire(at);
+            return Err(crate::EngineError::Cancelled);
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Scope {

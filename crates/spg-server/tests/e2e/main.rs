@@ -507,6 +507,7 @@ mod e2e_lock_wait_sleeps_920;
 mod e2e_logical_tx_920;
 mod e2e_login_limits_920;
 mod e2e_lone_literal_call_920;
+mod e2e_long_loop_cancel_920;
 mod e2e_maintain_privileges_920;
 mod e2e_maintain_system_tables_920;
 mod e2e_maintenance_search_path_920;
