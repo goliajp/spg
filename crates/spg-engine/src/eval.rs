@@ -1142,10 +1142,15 @@ pub(crate) fn mysql_bitwise(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Option<V
     Some(u64_as_value(out))
 }
 
-/// v7.39 (round 383) — MySQL unary `~x`: the UNSIGNED 64-bit complement
-/// (`~5` is 18446744073709551610). None for a non-number operand (a
-/// bit-string / inet / macaddr keeps PG's typed complement).
-pub(crate) fn mysql_bit_not(v: &Value<'_>) -> Option<Value<'static>> {
+/// MySQL complements each byte of a binary string. Hex and bit literals
+/// take the unsigned 64-bit path, like numeric operands.
+fn mysql_bit_not(expr: &Expr, v: &Value<'_>) -> Option<Value<'static>> {
+    if let Value::Bytes(bytes) = v
+        && !crate::mysql_number_reads::bytes::is_literal(expr)
+        && !crate::replay_mode::older_release()
+    {
+        return Some(Value::bytes(bytes.iter().map(|byte| !byte).collect::<Vec<_>>()));
+    }
     Some(u64_as_value(!mysql_bit_u64(v)?))
 }
 
@@ -1226,6 +1231,7 @@ pub(crate) const fn is_mysql_numeric_binop(op: BinOp) -> bool {
 #[inline(never)]
 fn mysql_unary_arm(
     op: spg_sql::ast::UnOp,
+    expr: &Expr,
     v: &Value<'static>,
 ) -> Option<Result<Value<'static>, EvalError>> {
     use spg_sql::ast::UnOp;
@@ -1238,7 +1244,7 @@ fn mysql_unary_arm(
         // `+x` is x with no type check (MariaDB 11: `+'x'` 'x', `+TRUE` 1), where PG refuses
         UnOp::Plus => Some(Ok(v.clone())),
         // `~5` is the unsigned 64-bit complement; NULL stays NULL (PG path).
-        UnOp::BitNot if !matches!(v, Value::Null) => mysql_bit_not(v).map(Ok),
+        UnOp::BitNot if !matches!(v, Value::Null) => mysql_bit_not(expr, v).map(Ok),
         _ => None,
     }
 }
@@ -4838,7 +4844,7 @@ pub fn eval_expr(
             // stack-depth budget is tuned against, and locals added here cost one nesting level
             // each (the round-305 / round-383 frame cliff).
             if ctx.mysql_dialect {
-                if let Some(r) = mysql_unary_arm(*op, &v) {
+                if let Some(r) = mysql_unary_arm(*op, expr, &v) {
                     return r;
                 }
             }

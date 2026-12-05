@@ -5796,6 +5796,13 @@ fn apply_builtin_arms(
                 Value::BigInt(n) => {
                     Ok(Value::text(alloc::format!("{:X}", *n as u64)))
                 }
+                Value::Numeric { .. } if ctx.mysql_dialect => {
+                    let n = super::mysql_bit_u64(&args[0]).ok_or_else(|| EvalError::WrongArity {
+                        name: alloc::string::String::from("hex"),
+                        types: arg_type_list(args),
+                    })?;
+                    Ok(Value::text(alloc::format!("{n:X}")))
+                }
                 Value::Text(s) => {
                     let mut out = alloc::string::String::with_capacity(s.len() * 2);
                     for b in s.as_bytes() {

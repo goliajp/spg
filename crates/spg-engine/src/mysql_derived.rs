@@ -6,8 +6,10 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 
-use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, Statement, TableRef};
-use spg_storage::{ColumnSchema, MysqlOrigin};
+use spg_sql::ast::{
+    CastTarget, ColumnName, Expr, Literal, SelectItem, SelectStatement, Statement, TableRef, UnOp,
+};
+use spg_storage::{ColumnSchema, DataType, MysqlBinary, MysqlOrigin};
 
 use crate::mysql_dec_type::Num;
 
@@ -130,6 +132,19 @@ pub(crate) fn computed_column(
     };
     // a computed column is NOT NULL when MySQL finds it cannot be NULL
     c.nullable = !crate::mysql_not_null::not_null(expr, &read);
+    if let Expr::Unary {
+        op: UnOp::BitNot,
+        expr: operand,
+    } = expr
+        && c.ty == DataType::Bytes
+        && !crate::mysql_number_reads::bytes::is_literal(operand)
+    {
+        c.mysql_binary = Some(MysqlBinary {
+            len: binary_width(operand, s, cx).unwrap_or(65_535),
+            fixed: false,
+        });
+        return;
+    }
     keep_int_type(c, kept(expr, &items, cx).as_ref());
     crate::mysql_int_type::apply(expr, c, &int_column);
     crate::mysql_dec_type::apply(expr, c, &num_column);
@@ -153,6 +168,52 @@ pub(crate) fn computed_column(
             members: None,
             zerofill: o.zerofill,
         }));
+    }
+}
+
+fn binary_width(e: &Expr, s: &SelectStatement, cx: &Ctx<'_>) -> Option<u32> {
+    match e {
+        Expr::Column(name) => {
+            let cols = crate::describe::columns::in_scope(s, cx.cat, &[], &|t| {
+                crate::describe::relation_columns(
+                    t,
+                    cx.cat,
+                    crate::describe_sample::Typing::Static,
+                    cx.ctes,
+                    0,
+                )
+                .unwrap_or_default()
+            });
+            let column = crate::describe::columns::column(&cols, name)?;
+            column
+                .mysql_binary
+                .map(|b| b.len)
+                .or(column.mysql_len)
+                .or_else(|| {
+                    column
+                        .mysql
+                        .as_deref()?
+                        .size
+                        .map(|size| size.limit() as u32)
+                })
+        }
+        Expr::Unary {
+            op: UnOp::BitNot,
+            expr,
+        } => binary_width(expr, s, cx),
+        Expr::Cast {
+            expr,
+            target: CastTarget::Named(name),
+        } => {
+            if let Some((_, width)) = name.split_once('(') {
+                return width.trim_end_matches(')').trim().parse().ok();
+            }
+            if let Expr::Literal(Literal::String(text)) = expr.as_ref() {
+                return u32::try_from(text.len()).ok();
+            }
+            None
+        }
+        _ => None,
     }
 }
 

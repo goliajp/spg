@@ -45,12 +45,15 @@ pub(crate) fn raw_row(setup: &[&str], sql: &str) -> Vec<(u8, Vec<u8>)> {
     let mut s = auth_open(&addr);
     for q in setup {
         send_query(&mut s, q);
-        let _ = read_packet(&mut s);
+        let (_, ok) = read_packet(&mut s);
+        assert_eq!(ok[0], 0, "{q}: {}", String::from_utf8_lossy(&ok));
     }
     send_prepare(&mut s, sql);
     let (_, ok) = read_packet(&mut s);
+    assert_eq!(ok[0], 0, "{sql}: {}", String::from_utf8_lossy(&ok));
     let stmt_id = u32::from_le_bytes(ok[1..5].try_into().unwrap());
     let columns = u16::from_le_bytes(ok[5..7].try_into().unwrap());
+    assert_ne!(columns, 0, "{sql}");
     for _ in 0..=columns {
         let _ = read_packet(&mut s);
     }
@@ -60,6 +63,7 @@ pub(crate) fn raw_row(setup: &[&str], sql: &str) -> Vec<(u8, Vec<u8>)> {
     exec.extend_from_slice(&1u32.to_le_bytes());
     write_packet(&mut s, 0, &exec);
     let (_, count) = read_packet(&mut s);
+    assert_ne!(count[0], 0xff, "{sql}: {}", String::from_utf8_lossy(&count));
     let n = usize::from(count[0]);
     let types: Vec<u8> = (0..n)
         .map(|_| column_type(&read_packet(&mut s).1))
@@ -76,7 +80,7 @@ pub(crate) fn raw_row(setup: &[&str], sql: &str) -> Vec<(u8, Vec<u8>)> {
                 0x03 | 0x09 => 4,
                 LONGLONG => 8,
                 // a DECIMAL is its text, its length first
-                0xf6 => 1 + usize::from(row[at]),
+                0xf6 | 0xfd => 1 + usize::from(row[at]),
                 other => panic!("type {other:#x}"),
             };
             at += width;

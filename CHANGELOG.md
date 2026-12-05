@@ -33,6 +33,13 @@ the current build; this file is a release-organized view.
   and keeps every cut byte in files beside it; the cut records are not
   replayed. See `docs/WAL-QUARANTINE-RECOVERY.md`.
 
+### Fixed
+
+- MySQL's unary `~` complements each byte of a binary string, preserving
+  its length and returning a binary string. `HEX(~value)` shows those bytes
+  as hexadecimal. SPG 9.1.0 treated binary columns as unsigned integers
+  for this operation.
+
 ## [9.1.0] — 2026-09-24
 
 A transaction that writes nothing now costs nothing, and the two
