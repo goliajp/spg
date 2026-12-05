@@ -111,6 +111,17 @@ pub(crate) fn as_static_type(v: Value<'static>, ty: Option<DataType>) -> Value<'
         (Value::TextArray(items), Some(DataType::VarcharArray)) => Value::VarcharArray(items),
         (Value::TextArray(items), Some(DataType::JsonArray)) => Value::JsonArray(items),
         (Value::TextArray(items), Some(DataType::JsonbArray)) => Value::JsonbArray(items),
+        // NULLs alone fell to text for want of a value to type them: read back
+        // from the text form, the way a stored `'{NULL}'` is
+        (Value::TextArray(items), Some(ty))
+            if ty != DataType::TextArray
+                && crate::conversions::array_element_type(ty).is_some()
+                && items.iter().all(Option::is_none) =>
+        {
+            let v = Value::TextArray(items);
+            let text = Value::text(crate::eval::value_to_text(&v));
+            coerce_value(text, ty, "", 0).unwrap_or(v)
+        }
         (v, _) => v,
     }
 }
