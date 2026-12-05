@@ -17,6 +17,7 @@ mod cmp_pair;
 mod like_substring;
 use like_substring::{like_substring_match, like_substring_shape};
 
+use super::case_rules::{IlikeCase, ilike_case};
 use super::{
     EvalContext, EvalError, apply_binary, apply_unary, column_collation, composite_eq, eval_expr,
     like_match_str, literal_to_value,
@@ -104,7 +105,7 @@ pub(crate) enum Step {
     Like {
         pattern: alloc::vec::Vec<char>,
         negated: bool,
-        case_insensitive: bool,
+        ilike: Option<IlikeCase>,
     },
     /// `<expr> <op> ANY/ALL (<constant array>)`, the array built once at compile time rather than
     /// per row; a non-constant array stays in the interpreter.
@@ -136,7 +137,7 @@ pub(crate) enum Step {
         k_before: usize,
         m_after: usize,
         negated: bool,
-        case_insensitive: bool,
+        ilike: Option<IlikeCase>,
     },
     /// A pure scalar function (in the `fully_compilable` list) applied to the `n_args` values on
     /// the stack; its name is lowercased and numbered at compile time so no row pays for either.
@@ -844,8 +845,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             negated,
             case_insensitive,
         } => {
-            // LIKE in a MySQL session folds accents and case, and ILIKE under
-            // `C` folds ASCII alone; the compiled pattern walk does neither
+            // Keep MySQL's LIKE and ASCII-only ILIKE on the interpreter path.
             if ctx.mysql_dialect
                 || (*case_insensitive && super::case_rules::ascii_only(&[expr, pattern], ctx))
             {
@@ -869,8 +869,9 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                         return;
                     }
                     compile_into(expr, ctx, steps);
-                    let chars: alloc::vec::Vec<char> = if *case_insensitive {
-                        pat.to_lowercase().chars().collect()
+                    let ilike = case_insensitive.then(|| ilike_case(&[expr, pattern], ctx));
+                    let chars: Vec<char> = if let Some(case) = ilike {
+                        case.lower(pat).chars().collect()
                     } else {
                         pat.chars().collect()
                     };
@@ -882,14 +883,14 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                             k_before: k,
                             m_after: m,
                             negated: *negated,
-                            case_insensitive: *case_insensitive,
+                            ilike,
                         });
                         return;
                     }
                     steps.push(Step::Like {
                         pattern: chars,
                         negated: *negated,
-                        case_insensitive: *case_insensitive,
+                        ilike,
                     });
                 }
                 _ => steps.push(Step::Subtree(e.clone())),
@@ -1854,13 +1855,9 @@ fn like_verdict(cell: &Value<'_>, step: &Step) -> Option<Result<Value<'static>, 
         _ => return None,
     };
     let matched = match step {
-        Step::Like {
-            pattern,
-            case_insensitive,
-            ..
-        } => {
-            let r = if *case_insensitive {
-                like_match_str(&text.to_lowercase(), pattern, 0)
+        Step::Like { pattern, ilike, .. } => {
+            let r = if let Some(case) = ilike {
+                like_match_str(&case.lower(text), pattern, 0)
             } else {
                 like_match_str(text, pattern, 0)
             };
@@ -1873,11 +1870,11 @@ fn like_verdict(cell: &Value<'_>, step: &Step) -> Option<Result<Value<'static>, 
             needle,
             k_before,
             m_after,
-            case_insensitive,
+            ilike,
             ..
         } => {
-            if *case_insensitive {
-                like_substring_match(&text.to_lowercase(), needle, *k_before, *m_after)
+            if let Some(case) = ilike {
+                like_substring_match(&case.lower(text), needle, *k_before, *m_after)
             } else {
                 like_substring_match(text, needle, *k_before, *m_after)
             }

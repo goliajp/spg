@@ -65,3 +65,48 @@ fn case_follows_the_collation_of_the_argument() {
         assert_eq!(one(&mut e, sql), want, "{sql}");
     }
 }
+
+#[test]
+fn e2e_ilike_case_folding_920() {
+    let mut engine = Engine::new();
+    engine.set_database_collation("en_US.utf8").unwrap();
+    for (sql, expected) in [
+        (
+            "SELECT 'İ' ILIKE 'i', 'I' ILIKE 'ı', 'ÄB' ILIKE 'äb', 'ß' ILIKE 'SS'",
+            "true|false|true|false",
+        ),
+        (
+            "SELECT 'İ' COLLATE \"C\" ILIKE 'i', 'İ' COLLATE pg_unicode_fast ILIKE 'i', 'İ' COLLATE \"unicode\" ILIKE 'i', 'İ' COLLATE \"tr-x-icu\" ILIKE 'i'",
+            "false|false|false|true",
+        ),
+    ] {
+        assert_eq!(one(&mut engine, sql), expected, "{sql}");
+    }
+    engine
+        .execute("CREATE TABLE words (word text, pattern text)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO words VALUES ('İ', 'i'), ('ÄİB', '%i%')")
+        .unwrap();
+    assert_eq!(
+        one(
+            &mut engine,
+            "SELECT count(*) FROM words WHERE word ILIKE 'i'"
+        ),
+        "1"
+    );
+    assert_eq!(
+        one(
+            &mut engine,
+            "SELECT count(*) FROM words WHERE word ILIKE '%i%'"
+        ),
+        "2"
+    );
+    assert_eq!(
+        one(
+            &mut engine,
+            "SELECT count(*) FROM words WHERE word ILIKE pattern"
+        ),
+        "2"
+    );
+}

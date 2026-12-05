@@ -4375,8 +4375,8 @@ fn eval_like_arm(
         && !resolve::is_binary_coerced(expr)
         && !resolve::is_binary_coerced(pattern);
     let m = if case_insensitive {
-        let fold = case_rules::ilike_fold(&[expr, pattern], ctx);
-        like_match(&fold(&text), &fold(&pat))?
+        let case = case_rules::ilike_case(&[expr, pattern], ctx);
+        like_match(&case.lower(&text), &case.lower(&pat))?
     } else if mysql {
         like_match(
             &spg_storage::mysql_ci_fold(&text),

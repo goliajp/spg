@@ -133,25 +133,46 @@ pub(crate) fn compile_re(
     super::regexp::flags::compile_like_re(pat, flags, ascii_only(operands, ctx))
 }
 
-/// What `ILIKE` folds both sides with under the collation of `operands`.
-pub(crate) fn ilike_fold(operands: &[&Expr], ctx: &EvalContext<'_>) -> fn(&str) -> String {
-    if ascii_only(operands, ctx) {
-        str::to_ascii_lowercase
-    } else {
-        str::to_lowercase
+/// How an ILIKE operand is lowercased by its effective collation.
+#[derive(Clone, Copy)]
+pub(crate) enum IlikeCase {
+    Ascii,
+    Simple,
+    Unicode(Full),
+}
+
+impl IlikeCase {
+    pub(crate) fn lower(self, text: &str) -> String {
+        match self {
+            Self::Ascii => text.to_ascii_lowercase(),
+            Self::Simple => super::functions::text_case::lower(text),
+            Self::Unicode(rules) => lower(text, rules),
+        }
+    }
+}
+
+pub(crate) fn ilike_case(operands: &[&Expr], ctx: &EvalContext<'_>) -> IlikeCase {
+    match operand_rules(operands, ctx) {
+        Some(Rules::Ascii) => IlikeCase::Ascii,
+        Some(Rules::Full(rules)) => IlikeCase::Unicode(rules),
+        None => IlikeCase::Simple,
     }
 }
 
 /// Whether the collation `operands` derive together changes the case of
 /// ASCII letters alone.
 pub(crate) fn ascii_only(operands: &[&Expr], ctx: &EvalContext<'_>) -> bool {
+    operand_rules(operands, ctx) == Some(Rules::Ascii)
+}
+
+fn operand_rules(operands: &[&Expr], ctx: &EvalContext<'_>) -> Option<Rules> {
     if ctx.mysql_dialect {
-        return false;
+        return None;
     }
     let derived = operands.iter().fold(Derived::None, |acc, e| {
         acc.combine_pub(crate::collate_derive::derive(e, &|c| named(c, ctx)))
     });
-    rules_of(&derived, ctx) == Some(Rules::Ascii)
+    rules_of(&derived, ctx)
 }
 
 /// The rules the collation `arg` derives calls for; `None` for one-for-one.
