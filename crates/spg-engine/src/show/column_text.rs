@@ -169,7 +169,7 @@ fn fixed(x: f64, col: &ColumnSchema) -> String {
     alloc::format!("{x:.places$}")
 }
 
-fn fractional(v: &Value<'static>, fsp: u8) -> String {
+pub(crate) fn fractional(v: &Value<'_>, fsp: u8) -> String {
     let text = crate::eval::value_to_text(v);
     let (whole, frac) = text.split_once('.').unwrap_or((&text, ""));
     if fsp == 0 {

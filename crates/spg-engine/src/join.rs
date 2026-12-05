@@ -732,7 +732,7 @@ fn extract_join_keys<'a>(
     let mut residual: Vec<&Expr> = Vec::new();
     if let (Some(on_expr), None) = (peer.on, peer.lateral) {
         for sub in reorder::split_and_conjunctions(on_expr) {
-            if let Some(pair) = match_equi_pair(sub, peer, combined_schema, consumed_cols) {
+            if let Some(pair) = match_equi_pair(sub, peer, combined_schema, consumed_cols, mysql) {
                 let mode = equi_pair_mode(pair, peer, combined_schema, mysql);
                 eq_pairs.push(pair);
                 eq_modes.push(mode);
@@ -980,6 +980,7 @@ fn match_equi_pair(
     peer: &JoinedPeer<'_>,
     combined_schema: &[ColumnSchema],
     consumed_cols: usize,
+    mysql: bool,
 ) -> Option<(usize, usize)> {
     let Expr::Binary {
         lhs,
@@ -1007,7 +1008,12 @@ fn match_equi_pair(
         left_slice[l].ty,
         D::Lseg | D::Path | D::PgBox | D::Line | D::Circle
     );
-    (!by_tolerance).then_some((l, r))
+    (!by_tolerance && !mysql_temporal_key(mysql, &left_slice[l], &peer.cols[r])).then_some((l, r))
+}
+
+// mixed temporal comparisons need type-specific coercion before comparing the cells
+fn mysql_temporal_key(mysql: bool, left: &ColumnSchema, right: &ColumnSchema) -> bool {
+    mysql && crate::eval::mysql_temporal_cmp::mixed_types(left.ty, right.ty)
 }
 
 /// v7.39 (round 588) — the WHERE conjuncts that could be equi-join keys.
@@ -1520,9 +1526,13 @@ impl Engine {
             // instead of crossing all of `b` against every row of `a`.
             if peer.lateral.is_none() && matches!(peer.kind, JoinKind::Inner | JoinKind::Cross) {
                 for cand in &where_equi {
-                    if let Some(pair) =
-                        match_equi_pair(cand, peer, &combined_schema, pipe.consumed_cols)
-                        && !eq_pairs.contains(&pair)
+                    if let Some(pair) = match_equi_pair(
+                        cand,
+                        peer,
+                        &combined_schema,
+                        pipe.consumed_cols,
+                        ctx.mysql_dialect,
+                    ) && !eq_pairs.contains(&pair)
                     {
                         // v7.38.14 — `eq_modes` has to grow WITH `eq_pairs`,
                         // or the mask stops lining up with the key it
@@ -3402,8 +3412,16 @@ impl Engine {
                 }
             }
             match matched {
-                Some(pair) => eq_pairs.push(pair),
-                None => residual.push(sub),
+                Some((l, r))
+                    if !mysql_temporal_key(
+                        ctx.mysql_dialect,
+                        &combined_schema[l],
+                        &peer_cols[r],
+                    ) =>
+                {
+                    eq_pairs.push((l, r));
+                }
+                _ => residual.push(sub),
             }
         }
         if eq_pairs.is_empty() {
@@ -3758,8 +3776,16 @@ impl Engine {
                 }
             }
             match matched {
-                Some(pair) => eq_pairs.push(pair),
-                None => residual.push(sub),
+                Some((l, r))
+                    if !mysql_temporal_key(
+                        ctx.mysql_dialect,
+                        &combined_schema[l],
+                        &peer_cols[r],
+                    ) =>
+                {
+                    eq_pairs.push((l, r));
+                }
+                _ => residual.push(sub),
             }
         }
         if eq_pairs.is_empty() {

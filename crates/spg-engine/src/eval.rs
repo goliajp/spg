@@ -22,6 +22,7 @@ pub(crate) mod mysql_dates;
 mod mysql_json_cast;
 pub(crate) mod mysql_numbers;
 pub(crate) mod mysql_operands;
+pub(crate) mod mysql_temporal_cmp;
 pub(crate) mod mysql_unix_timestamp;
 use mysql_numbers::{is_decimal, mysql_negate_text, mysql_number_cast};
 pub(crate) use mysql_numbers::{mysql_cast_integer_text, value_is_zero};
@@ -4916,6 +4917,11 @@ pub fn eval_expr(
                     {
                         return r;
                     }
+                }
+                if ctx.mysql_dialect
+                    && let Some(answer) = mysql_temporal_cmp::compare(*op, lhs, rhs, &lc, &rc, ctx)
+                {
+                    return answer;
                 }
                 // the conditions fold into ONE call: another `||` here tipped the 768 KiB stack
                 // guard on its own (measured — this is the hottest recursive frame there is)

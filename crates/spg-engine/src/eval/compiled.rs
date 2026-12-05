@@ -702,6 +702,10 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 op,
                 BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
             );
+            if cmp && ctx.mysql_dialect && super::mysql_temporal_cmp::mixed_exprs(lhs, rhs, ctx) {
+                steps.push(Step::Subtree(e.clone()));
+                return;
+            }
             // v7.39 (enum order knife) — an enum-witnessed comparison must
             // order by catalog member order; the VM's value-level compare
             // cannot. Fall back to the tree evaluator for this subtree

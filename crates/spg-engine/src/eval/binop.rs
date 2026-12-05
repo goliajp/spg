@@ -3773,7 +3773,7 @@ fn tsvector_total_cmp(
 }
 
 /// Map a computed `Ordering` to the boolean result of a comparison op.
-fn cmp_result(op: BinOp, ord: core::cmp::Ordering) -> Result<Value<'static>, EvalError> {
+pub(super) fn cmp_result(op: BinOp, ord: core::cmp::Ordering) -> Result<Value<'static>, EvalError> {
     match op {
         BinOp::Eq => Ok(Value::Bool(ord.is_eq())),
         BinOp::NotEq => Ok(Value::Bool(ord.is_ne())),
