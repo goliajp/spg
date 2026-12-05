@@ -204,6 +204,7 @@ mod e2e_composite_fields_920;
 mod e2e_composite_index_locale_order_920;
 mod e2e_composite_index_order_920;
 mod e2e_composite_join_keys_920;
+mod e2e_composite_outer_in_subquery_920;
 mod e2e_composite_range_bounds_920;
 mod e2e_composite_returns_920;
 mod e2e_composite_targets_920;

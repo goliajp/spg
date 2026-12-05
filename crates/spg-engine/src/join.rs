@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, FromClause, JoinKind, SelectItem, SelectStatement, TableRef};
-use spg_storage::{ColumnSchema, DataType, Row, Table, Value};
+use spg_storage::{ColumnSchema, Row, Table, Value};
 
 mod lateral_probe;
 mod outer_reads;
@@ -2977,8 +2977,7 @@ impl Engine {
         &self,
         inner: &SelectStatement,
     ) -> Result<QueryResult, EngineError> {
-        // the bare path runs no WITH clause, DISTINCT ON, subquery or row
-        // count to evaluate
+        // the bare path runs no WITH clause, DISTINCT ON, subquery or row count to evaluate
         let bare = inner.ctes.is_empty()
             && inner.distinct_on.is_empty()
             && !crate::limit_expr::reads_open(inner);
@@ -2996,11 +2995,13 @@ impl Engine {
         outer_schema: &[ColumnSchema],
         outer_row: &Row<'static>,
     ) -> Result<Vec<Row<'static>>, EngineError> {
-        let mut substituted = inner.clone();
+        let (mut substituted, cat) = (inner.clone(), self.active_catalog());
+        let outer_row =
+            &*crate::subquery::outer_record::rehydrated_row(outer_row, outer_schema, cat);
         substitute_outer_columns_multi(&mut substituted, outer_row, outer_schema);
         // a bare name the body's own scope does not supply, and one in a
         // nested subquery, read the left row too
-        let (ctx, cat) = (EvalContext::new(outer_schema, None), self.active_catalog());
+        let ctx = EvalContext::new(outer_schema, None);
         crate::subquery::substitute_outer_columns(&mut substituted, outer_row, &ctx, cat);
         // last: a spliced item's name is no column of the body's
         outer_stars::splice_all(&mut substituted, outer_row, outer_schema);
@@ -3995,8 +3996,7 @@ fn expr_is_constant(e: &Expr) -> bool {
 /// lateral e2e tests said so the moment the gate widened.
 ///
 /// So the eager path asks this first: every FROM item must be a named
-/// stored table. An SRF anywhere keeps the per-left-row evaluation it
-/// needs.
+/// stored table. An SRF anywhere keeps the per-left-row evaluation it needs.
 fn derived_is_plain_table_select(s: &SelectStatement, cat: &crate::Catalog) -> bool {
     let Some(from) = &s.from else {
         return false;
@@ -4105,8 +4105,7 @@ pub(crate) fn substitute_outer_in_table_ref(
     outer_schema: &[ColumnSchema],
 ) {
     // A set-returning FROM item's argument is evaluated with no inner
-    // scope, so its unqualified column refs are outer refs
-    // (`LATERAL unnest(<outer array col>)`).
+    // scope, so its unqualified column refs are outer refs (`LATERAL unnest(<outer array col>)`).
     if let Some((_, arg)) = t.jsonb_each_text_arg.as_mut() {
         substitute_outer_in_expr(arg, outer_row, outer_schema, true, true);
     }
@@ -4178,15 +4177,18 @@ fn outer_col_index(
     }
 }
 
-/// Materialise an outer-row value as a substitutable `Expr`. Array values
-/// have no scalar `Literal` form, so they become an `ARRAY[…]`
-/// constructor of element literals — this is what lets a correlated
-/// `unnest(<outer array>)` expand per row.
+/// Materialise an outer-row value of column `col` as a substitutable `Expr`. Array values have no
+/// scalar `Literal` form, so they become an `ARRAY[…]` constructor of element literals — this is
+/// what lets a correlated `unnest(<outer array>)` expand per row. A record keeps its column's type.
 fn outer_value_to_expr(
     v: Value<'static>,
-    declared: Option<DataType>,
+    col: Option<&ColumnSchema>,
     text_typed: bool,
 ) -> Option<Expr> {
+    if let Some(e) = crate::subquery::outer_record::typed(&v, col) {
+        return Some(e);
+    }
+    let declared = col.map(|c| c.ty);
     match v {
         Value::TextArray(items) => Some(Expr::Array(
             items
@@ -4225,8 +4227,7 @@ fn substitute_outer_in_expr(
         && let Some(idx) = outer_col_index(outer_schema, c.qualifier.as_deref(), &c.name, bare_ok)
     {
         let v = outer_row.values.get(idx).cloned().unwrap_or(Value::Null);
-        let declared = outer_schema.get(idx).map(|c| c.ty);
-        if let Some(lit) = outer_value_to_expr(v, declared, text_typed) {
+        if let Some(lit) = outer_value_to_expr(v, outer_schema.get(idx), text_typed) {
             *e = lit;
             return;
         }
@@ -4298,8 +4299,7 @@ fn substitute_outer_in_expr(
 /// conjuncts into per-table predicate lists (the primary plus one per
 /// INNER peer) so each table can be filtered — with an index seek when
 /// a conjunct is `col = literal` — BEFORE it joins. Pushed conjuncts
-/// stay in WHERE too (idempotent), so correctness never depends on the
-/// pushdown.
+/// stay in WHERE too (idempotent), so correctness never depends on the pushdown.
 ///
 /// When the primary has no pushed predicate but the first INNER peer
 /// does, and the swap is provably safe (equi-joins commute and output
@@ -4309,8 +4309,7 @@ fn substitute_outer_in_expr(
 /// FromClause with the primary and that peer swapped — the join then
 /// starts from the filtered side instead of cloning the whole
 /// unfiltered primary (e.g. a correlated subquery body like
-/// `FROM email_analysis e2 JOIN messages m2 … WHERE m2.thread_id =
-/// '<outer>'`).
+/// `FROM email_analysis e2 JOIN messages m2 … WHERE m2.thread_id = '<outer>'`).
 ///
 /// Returns `(swapped_from, primary_preds, peer_preds)`; `swapped_from`
 /// is `Some` only when a swap happened, and the caller rebinds `from`

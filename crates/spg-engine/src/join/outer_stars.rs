@@ -32,7 +32,7 @@ fn splice(stmt: &mut SelectStatement, row: &Row<'static>, outer: &[ColumnSchema]
             .zip(&row.values)
             .filter(|(c, _)| !own.contains(&q.as_str()) && c.name.starts_with(&prefix))
             .map(|(c, v)| {
-                let expr = super::outer_value_to_expr(v.clone(), Some(c.ty), true)?;
+                let expr = super::outer_value_to_expr(v.clone(), Some(c), true)?;
                 let alias = Some(c.name[prefix.len()..].to_string());
                 Some(SelectItem::Expr { expr, alias })
             })

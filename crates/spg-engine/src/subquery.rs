@@ -124,6 +124,7 @@ mod bpchar_needle;
 mod correlation_key;
 mod empty_answer;
 mod no_outer_row;
+pub(crate) mod outer_record;
 mod pk_probe;
 mod row_quantified;
 pub(crate) mod scope_names;
@@ -4835,8 +4836,7 @@ fn substitute_in_expr(
         if let Some(idx) = idx {
             let v = row.values.get(idx).cloned().unwrap_or(Value::Null);
             // the value keeps the outer column's type, as PostgreSQL's parameter does
-            let ty = ctx.columns.get(idx).map(|c| c.ty);
-            if let Ok(lit) = crate::substitute::value_to_literal_expr_typed(v, ty) {
+            if let Ok(lit) = outer_record::literal(v, ctx.columns.get(idx), cat) {
                 *e = lit;
                 return;
             }
@@ -4884,8 +4884,7 @@ fn substitute_in_expr(
         });
         if let Some(idx) = idx {
             let v = row.values.get(idx).cloned().unwrap_or(Value::Null);
-            let ty = ctx.columns.get(idx).map(|c| c.ty);
-            if let Ok(lit) = crate::substitute::value_to_literal_expr_typed(v, ty) {
+            if let Ok(lit) = outer_record::literal(v, ctx.columns.get(idx), cat) {
                 *e = lit;
                 return;
             }
