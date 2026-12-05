@@ -2684,16 +2684,15 @@ fn log_rows_so_far(
     flush_deferred_begin(state, engine, conn_state)?;
     crate::wal::write_wal_records(
         state,
-        crate::wal_session::encode_row_changes(conn_state.pid, rows)?,
+        crate::wal_session::encode_row_changes(conn_state.pid, rows, Some(&state.metrics))?,
     )?;
     conn_state.tx_wrote.store(true, Relaxed);
     Ok(())
 }
 
-/// 9.2.0 (S1) — the COMMIT of a transaction logged as its rows: its
-/// `BEGIN` (unless already logged), its rows, and its `COMMIT`, in one
-/// append. A crash that tears the append leaves an open transaction at
-/// the end of the log, which recovery rolls back.
+/// 9.2.0 (S1) — the COMMIT of a transaction logged as its rows: its `BEGIN` (unless already
+/// logged), its rows, and its `COMMIT`, in one append. A crash that tears the append leaves an
+/// open transaction at the end of the log, which recovery rolls back.
 fn log_row_redo_commit(
     state: &ServerState,
     engine: &spg_engine::Engine,
@@ -2720,7 +2719,8 @@ fn log_row_redo_commit(
         )?);
         entry.extend_from_slice(&crate::wal::encode_wal_record("BEGIN")?);
     }
-    entry.extend_from_slice(&crate::wal_session::encode_row_changes(pid, rows)?);
+    let rows = crate::wal_session::encode_row_changes(pid, rows, Some(&state.metrics))?;
+    entry.extend_from_slice(&rows);
     entry.extend_from_slice(&crate::wal_session::encode_session_prefix(pid, true)?);
     entry.extend_from_slice(&crate::wal::encode_wal_record("COMMIT")?);
     let end = crate::wal::write_wal_records(state, entry)?;

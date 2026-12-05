@@ -384,7 +384,7 @@ impl LogicalDecoder {
                 }
                 for (late, run) in runs {
                     tx.worth_sending |= late.is_none();
-                    let piece = crate::wal_session::encode_row_changes(s, &run)?;
+                    let piece = crate::wal_session::encode_row_changes(s, &run, None)?;
                     tx.pieces.push((late, piece));
                 }
             }

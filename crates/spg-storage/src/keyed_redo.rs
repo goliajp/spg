@@ -34,6 +34,10 @@ use crate::{StorageError, Value, codec};
 /// The layout version this module writes and reads.
 const KEYED_REDO_VERSION: u8 = 1;
 
+/// The first byte of a payload [`compress_payload`] packed: LZSS over a
+/// plain payload.
+const KEYED_REDO_LZSS: u8 = 0x81;
+
 /// One row change of a committed transaction.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -103,12 +107,38 @@ pub fn encode_keyed_changes(tables: &[TableChanges]) -> Vec<u8> {
     out
 }
 
-/// Decode a payload written by [`encode_keyed_changes`].
+/// `plain`, a payload of [`encode_keyed_changes`], LZSS-compressed, when
+/// that makes it smaller.
+#[must_use]
+pub fn compress_payload(plain: &[u8]) -> Option<Vec<u8>> {
+    let packed = spg_crypto::lzss::compress(plain);
+    (packed.len() + 1 < plain.len()).then(|| {
+        let mut out = Vec::with_capacity(1 + packed.len());
+        out.push(KEYED_REDO_LZSS);
+        out.extend_from_slice(&packed);
+        out
+    })
+}
+
+/// Decode a payload written by [`encode_keyed_changes`], or one
+/// [`compress_payload`] packed.
 ///
 /// # Errors
 /// `Corrupt` for a truncated payload, an unknown layout version or op,
 /// or bytes left over after the last table.
 pub fn decode_keyed_changes(bytes: &[u8]) -> Result<Vec<TableChanges>, StorageError> {
+    match bytes.split_first() {
+        Some((&KEYED_REDO_LZSS, packed)) => {
+            let plain = spg_crypto::lzss::decompress(packed).map_err(|e| {
+                StorageError::Corrupt(alloc::format!("keyed redo: compressed payload: {e:?}"))
+            })?;
+            decode_plain(&plain)
+        }
+        _ => decode_plain(bytes),
+    }
+}
+
+fn decode_plain(bytes: &[u8]) -> Result<Vec<TableChanges>, StorageError> {
     let mut cur = codec::Cursor::new(bytes);
     let version = cur.read_u8()?;
     if version != KEYED_REDO_VERSION {
@@ -242,6 +272,20 @@ mod tests {
         let tables = sample();
         let bytes = encode_keyed_changes(&tables);
         assert_eq!(decode_keyed_changes(&bytes).expect("decodes"), tables);
+    }
+
+    #[test]
+    fn a_compressed_payload_reads_back_as_written() {
+        let mut tables = sample();
+        let long = Value::Text(Cow::Owned("abc ".repeat(200)));
+        tables[0].changes.push(KeyedChange::Insert {
+            row: vec![Value::BigInt(4), long, Value::Null, Value::Null],
+        });
+        let plain = encode_keyed_changes(&tables);
+        let packed = compress_payload(&plain).expect("repeated text compresses");
+        assert!(packed.len() < plain.len());
+        assert_eq!(decode_keyed_changes(&packed).expect("decodes"), tables);
+        assert!(decode_keyed_changes(&packed[..packed.len() - 1]).is_err());
     }
 
     #[test]

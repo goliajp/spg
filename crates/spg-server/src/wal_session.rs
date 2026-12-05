@@ -41,6 +41,8 @@ mod quarantine;
 pub(crate) use quarantine::Origin;
 mod subscription_unit;
 pub(crate) use subscription_unit::{encode_subscription_sync, encode_subscription_unit};
+mod row_records;
+pub(crate) use row_records::encode_row_changes;
 
 pub(crate) const WAL_V3_TYPE_SESSION_OPEN: u8 = 0x06;
 pub(crate) const WAL_V3_TYPE_SESSION: u8 = 0x07;
@@ -60,38 +62,12 @@ pub(crate) const WAL_V3_TYPE_TARGET: u8 = 0x0B;
 /// both happen or neither. A subscriber applied units to memory only:
 /// a restart came back without every row it had received, and resumed past them.
 pub(crate) const WAL_V3_TYPE_SUBSCRIPTION_UNIT: u8 = 0x0C;
-/// 9.2.0 (S1) — rows a transaction wrote, addressed by key: a
-/// `spg_storage::keyed_redo` payload, always behind a `SESSION` prefix
-/// that puts it inside that session's transaction. A transaction the
-/// server logs as its rows writes nothing until it commits, then
-/// `BEGIN`, these, and `COMMIT` in one append; one that has to be logged
-/// as statements after all writes its rows so far here first.
+/// 9.2.0 (S1) — rows a transaction wrote, addressed by key: a `spg_storage::keyed_redo` payload
+/// (LZSS-compressed as a statement's text is, when that is on), always behind a `SESSION` prefix
+/// that puts it inside that session's transaction. A transaction the server logs as its rows
+/// writes nothing until it commits, then `BEGIN`, these, and `COMMIT` in one append; one that has
+/// to be logged as statements after all writes its rows so far here first.
 pub(crate) const WAL_V3_TYPE_ROW_CHANGES: u8 = 0x0D;
-
-/// The largest payload one `ROW_CHANGES` record carries; a transaction's
-/// rows past it go in more records (a v3 frame cannot hold 1 GiB).
-const ROW_CHANGES_CHUNK_BYTES: usize = 16 << 20;
-
-/// `ROW_CHANGES` records for `tables`, each behind a prefix that puts it
-/// inside `session`'s transaction.
-pub(crate) fn encode_row_changes(
-    session: u32,
-    tables: &[spg_storage::keyed_redo::TableChanges],
-) -> std::io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    // One record for the whole transaction when it fits, which is nearly
-    // always; a large one goes table by table, halving what does not fit.
-    let whole = spg_storage::keyed_redo::encode_keyed_changes(tables);
-    if whole.len() <= ROW_CHANGES_CHUNK_BYTES {
-        out.extend_from_slice(&encode_session_prefix(session, true)?);
-        out.extend_from_slice(&encode_wal_v3_record(WAL_V3_TYPE_ROW_CHANGES, &whole)?);
-        return Ok(out);
-    }
-    for t in tables {
-        encode_table_changes(session, t, &mut out)?;
-    }
-    Ok(out)
-}
 
 /// 9.2.0 (S1/S2) — rows committed as one transaction of `session`:
 /// `BEGIN`, the rows, `COMMIT`, to be appended at once. A crash that tears
@@ -104,32 +80,10 @@ pub(crate) fn encode_rows_as_transaction(
 ) -> std::io::Result<Vec<u8>> {
     let mut out = session_records(state, session, None, engine, true, "BEGIN")?;
     out.extend_from_slice(&crate::wal::encode_wal_record("BEGIN")?);
-    out.extend_from_slice(&encode_row_changes(session, tables)?);
+    out.extend_from_slice(&encode_row_changes(session, tables, Some(&state.metrics))?);
     out.extend_from_slice(&encode_session_prefix(session, true)?);
     out.extend_from_slice(&crate::wal::encode_wal_record("COMMIT")?);
     Ok(out)
-}
-
-fn encode_table_changes(
-    session: u32,
-    table: &spg_storage::keyed_redo::TableChanges,
-    out: &mut Vec<u8>,
-) -> std::io::Result<()> {
-    let payload = spg_storage::keyed_redo::encode_keyed_changes(core::slice::from_ref(table));
-    if payload.len() <= ROW_CHANGES_CHUNK_BYTES || table.changes.len() < 2 {
-        out.extend_from_slice(&encode_session_prefix(session, true)?);
-        out.extend_from_slice(&encode_wal_v3_record(WAL_V3_TYPE_ROW_CHANGES, &payload)?);
-        return Ok(());
-    }
-    let (front, back) = table.changes.split_at(table.changes.len() / 2);
-    for half in [front, back] {
-        let part = spg_storage::keyed_redo::TableChanges {
-            changes: half.to_vec(),
-            ..table.clone()
-        };
-        encode_table_changes(session, &part, out)?;
-    }
-    Ok(())
 }
 
 const FLAG_MYSQL: u8 = 1;

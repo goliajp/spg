@@ -230,7 +230,11 @@ fn refresh_on_publisher(
         use crate::wal_session::{encode_row_changes, encode_session_close, encode_session_prefix};
         let mut out = encode_session_prefix(COPY_SESSION, true)?;
         out.extend_from_slice(&crate::wal::encode_wal_record("BEGIN")?);
-        out.extend_from_slice(&encode_row_changes(COPY_SESSION, &changes)?);
+        out.extend_from_slice(&encode_row_changes(
+            COPY_SESSION,
+            &changes,
+            Some(&state.metrics),
+        )?);
         out.extend_from_slice(&encode_session_prefix(COPY_SESSION, true)?);
         out.extend_from_slice(&crate::wal::encode_wal_record("COMMIT")?);
         out.extend_from_slice(&encode_session_close(COPY_SESSION)?);
