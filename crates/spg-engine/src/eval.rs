@@ -3151,19 +3151,9 @@ fn eval_function_call_arm(
     {
         return Ok(row_type);
     }
-    // case mapped by the argument's collation
-    if let [arg] = args
-        && !ctx.mysql_dialect
-        && let Some(op) = ["upper", "lower", "initcap", "casefold"]
-            .into_iter()
-            .find(|n| name.eq_ignore_ascii_case(n))
-        && let Some(rules) = case_rules::of(arg, ctx, op)?
-    {
-        let v = eval_expr(arg, row, ctx)?;
-        if let Some(mapped) = case_rules::apply(op, &v, rules) {
-            return Ok(mapped);
-        }
-        return apply_function(name, &[v], ctx);
+    // case mapped by the arguments' collation
+    if let Some(answer) = case_rules::call(name, args, row, ctx) {
+        return answer;
     }
     if let Some(answer) = session_calls::zoned_call(name, args, row, ctx) {
         return answer;
@@ -4385,7 +4375,8 @@ fn eval_like_arm(
         && !resolve::is_binary_coerced(expr)
         && !resolve::is_binary_coerced(pattern);
     let m = if case_insensitive {
-        like_match(&text.to_lowercase(), &pat.to_lowercase())?
+        let fold = case_rules::ilike_fold(&[expr, pattern], ctx);
+        like_match(&fold(&text), &fold(&pat))?
     } else if mysql {
         like_match(
             &spg_storage::mysql_ci_fold(&text),

@@ -842,10 +842,11 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             negated,
             case_insensitive,
         } => {
-            // v7.39 (round 364, M4 P2) — LIKE folds accents + case on a
-            // MySQL session (eval.rs `eval_like_arm`); the compiled
-            // pattern walk does not. Route to the interpreter.
-            if ctx.mysql_dialect {
+            // LIKE in a MySQL session folds accents and case, and ILIKE under
+            // `C` folds ASCII alone; the compiled pattern walk does neither
+            if ctx.mysql_dialect
+                || (*case_insensitive && super::case_rules::ascii_only(&[expr, pattern], ctx))
+            {
                 steps.push(Step::Subtree(e.clone()));
                 return;
             }
@@ -913,9 +914,8 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 steps.push(Step::Subtree(e.clone()));
             }
         }
-        // a literal-pattern regex compiles here instead of once per row, for
-        // `regexp_like` and the `~` / `~*` operators that lower onto it; any
-        // other pattern can differ row to row and stays on the interpreter
+        // a literal pattern of `regexp_like` (and of `~` / `~*`, which lower onto
+        // it) compiles once here; any other stays on the interpreter
         Expr::FunctionCall { name, args, syntax }
             if name.eq_ignore_ascii_case("regexp_like")
                 && matches!(args.len(), 2 | 3)
@@ -923,7 +923,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 && fully_compilable(&args[0]) =>
         {
             let (pat, flags) = regex_literal_parts(args.as_slice()).expect("checked above");
-            match crate::eval::compile_like_re(pat, flags) {
+            match super::case_rules::compile_re(pat, flags, &[&args[0], &args[1]], ctx) {
                 Ok(re) => {
                     compile_into(&args[0], ctx, steps);
                     steps.push(Step::Regex {
@@ -932,22 +932,20 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                         padded: Some(super::regex_operator::keeps_padding(name, *syntax, ctx)),
                     });
                 }
-                // An invalid pattern is an error the interpreter words; let
-                // it keep raising it, in its own wording.
+                // an invalid pattern stays on the interpreter, which words its error
                 Err(_) => steps.push(Step::Subtree(e.clone())),
             }
         }
         // v7.36 — PURE scalar function call: emit args then a
-        // single Function step that pops them. `fully_compilable`
-        // gates the whitelist + recurses into args, so this branch
-        // only fires when the entire subtree is compilable.
-        // a timestamptz argument is read in the session's zone, which the
-        // interpreter's call does from the argument's type
+        // single Function step that pops them, when the entire subtree is
+        // compilable. The interpreter reads a timestamptz argument in the
+        // session's zone, and maps case by the argument's collation.
         Expr::FunctionCall { name, args, .. }
             if (is_session_deterministic_function(name)
                 || name.eq_ignore_ascii_case("concat")
                 || name.eq_ignore_ascii_case("concat_ws"))
-                && args.iter().any(|a| ctx.is_timestamptz(a)) =>
+                && args.iter().any(|a| ctx.is_timestamptz(a))
+                || super::case_rules::decides(name, args, ctx) =>
         {
             steps.push(Step::Subtree(e.clone()));
         }

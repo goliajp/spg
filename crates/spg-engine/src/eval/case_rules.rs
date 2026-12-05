@@ -6,11 +6,15 @@
 //! dotted and dotless i in pairs. An ICU collation also finds words as
 //! Unicode's word boundaries do (`o'neil` is one word); `pg_unicode_fast`
 //! starts one after every character that is not a letter or digit.
+//! Under `C`, `POSIX`, `ucs_basic` and a builtin or libc collation whose
+//! character class is `C`, only ASCII letters change case, in these
+//! functions, in `ILIKE` and in `~*`.
 //! Other collations keep the one-for-one mapping.
 
 use alloc::string::String;
 
 use spg_sql::ast::Expr;
+use spg_storage::Row;
 
 use super::{EvalContext, EvalError, Value};
 use crate::collate_derive::Derived;
@@ -21,9 +25,134 @@ pub(crate) struct Full {
     turkic: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rules {
+    Ascii,
+    Full(Full),
+}
+
+/// A call whose answer the collation of its arguments decides: the case
+/// functions, and `regexp_like` with the `i` flag (`~*` lowers onto it).
+pub(crate) fn call(
+    name: &str,
+    args: &[Expr],
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    if ctx.mysql_dialect {
+        return None;
+    }
+    if let [arg] = args
+        && let Some(op) = ["upper", "lower", "initcap", "casefold"]
+            .into_iter()
+            .find(|n| name.eq_ignore_ascii_case(n))
+    {
+        let rules = match of(arg, ctx, op) {
+            Ok(r) => r?,
+            Err(e) => return Some(Err(e)),
+        };
+        let v = match super::eval_expr(arg, row, ctx) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        return Some(match apply(op, &v, rules) {
+            Some(mapped) => Ok(mapped),
+            None => super::apply_function(name, &[v], ctx),
+        });
+    }
+    if name.eq_ignore_ascii_case("regexp_like")
+        && let [text, pat, _] = args
+        && ascii_only(&[text, pat], ctx)
+    {
+        return ascii_regexp_like(args, row, ctx);
+    }
+    None
+}
+
+/// `regexp_like` under an ASCII-only collation, its arguments evaluated.
+fn ascii_regexp_like(
+    args: &[Expr],
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    let mut vals = alloc::vec::Vec::with_capacity(3);
+    for a in args {
+        match super::eval_expr(a, row, ctx) {
+            Ok(v) => vals.push(v),
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    regexp_like_ascii(&vals)
+}
+
+/// `regexp_like` over `vals` under an ASCII-only collation: `None` hands a
+/// call without the `i` flag, or with a value that is not text, back to
+/// the function.
+pub(crate) fn regexp_like_ascii(vals: &[Value<'_>]) -> Option<Result<Value<'static>, EvalError>> {
+    let [Value::Text(text), Value::Text(pat), Value::Text(flags)] = vals else {
+        return None;
+    };
+    if !flags.contains('i') {
+        return None;
+    }
+    Some(
+        super::regexp::fold::compile_ascii_ci(pat)
+            .and_then(|re| super::compiled_is_match(&re, text))
+            .map(Value::Bool),
+    )
+}
+
+/// Whether the collation of a case function's argument changes its answer
+/// from the one-for-one mapping, or refuses the call.
+pub(crate) fn decides(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> bool {
+    let [arg] = args else {
+        return false;
+    };
+    !ctx.mysql_dialect
+        && ["upper", "lower", "initcap", "casefold"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n))
+        && !matches!(of(arg, ctx, name), Ok(None))
+}
+
+/// A literal regex pattern compiled for a compiled predicate, folding case
+/// as the collation of `operands` calls for.
+pub(crate) fn compile_re(
+    pat: &str,
+    flags: &str,
+    operands: &[&Expr],
+    ctx: &EvalContext<'_>,
+) -> Result<super::CompiledRe, EvalError> {
+    if flags.contains('i') && ascii_only(operands, ctx) {
+        return super::regexp::fold::compile_ascii_ci(pat);
+    }
+    super::compile_like_re(pat, flags)
+}
+
+/// What `ILIKE` folds both sides with under the collation of `operands`.
+pub(crate) fn ilike_fold(operands: &[&Expr], ctx: &EvalContext<'_>) -> fn(&str) -> String {
+    if ascii_only(operands, ctx) {
+        str::to_ascii_lowercase
+    } else {
+        str::to_lowercase
+    }
+}
+
+/// Whether the collation `operands` derive together changes the case of
+/// ASCII letters alone.
+pub(crate) fn ascii_only(operands: &[&Expr], ctx: &EvalContext<'_>) -> bool {
+    if ctx.mysql_dialect {
+        return false;
+    }
+    let derived = operands.iter().fold(Derived::None, |acc, e| {
+        acc.combine_pub(crate::collate_derive::derive(e, &|c| named(c, ctx)))
+    });
+    rules_of(&derived, ctx) == Some(Rules::Ascii)
+}
+
 /// The rules the collation `arg` derives calls for; `None` for one-for-one.
 /// An argument nothing lends a collation is refused, as `op()` needs one.
-pub(crate) fn of(arg: &Expr, ctx: &EvalContext<'_>, op: &str) -> Result<Option<Full>, EvalError> {
+pub(crate) fn of(arg: &Expr, ctx: &EvalContext<'_>, op: &str) -> Result<Option<Rules>, EvalError> {
     let own = |c: &spg_sql::ast::ColumnName| {
         crate::collate::column_implicit_collation(ctx.columns.get(super::find_column_pos(c, ctx)?)?)
     };
@@ -32,63 +161,92 @@ pub(crate) fn of(arg: &Expr, ctx: &EvalContext<'_>, op: &str) -> Result<Option<F
             "{op}() function"
         )));
     }
-    Ok(rules(arg, ctx))
+    let derived = crate::collate_derive::derive(arg, &|c| named(c, ctx));
+    Ok(rules_of(&derived, ctx))
 }
 
-fn rules(arg: &Expr, ctx: &EvalContext<'_>) -> Option<Full> {
+/// A column's collation by the name it was made under, or its implicit one.
+fn named(c: &spg_sql::ast::ColumnName, ctx: &EvalContext<'_>) -> Option<String> {
     let engine = ctx.engine?;
-    let named = |c: &spg_sql::ast::ColumnName| -> Option<String> {
-        let col = ctx.columns.get(super::find_column_pos(c, ctx)?)?;
-        let user = col.collation_oid.and_then(|oid| {
-            let key = engine
-                .active_catalog()
-                .object_for_oid(spg_storage::OidClass::Collation, oid)?;
-            Some(String::from(key))
-        });
-        user.or_else(|| crate::collate::column_implicit_collation(col))
-    };
-    let name = match crate::collate_derive::derive(arg, &named) {
+    let col = ctx.columns.get(super::find_column_pos(c, ctx)?)?;
+    let user = col.collation_oid.and_then(|oid| {
+        let key = engine
+            .active_catalog()
+            .object_for_oid(spg_storage::OidClass::Collation, oid)?;
+        Some(String::from(key))
+    });
+    user.or_else(|| crate::collate::column_implicit_collation(col))
+}
+
+fn rules_of(derived: &Derived, ctx: &EvalContext<'_>) -> Option<Rules> {
+    let engine = ctx.engine?;
+    let name = match derived {
         Derived::Explicit(n) | Derived::Implicit(n) => n,
         _ => return None,
     };
     let name = name.trim_matches('"');
+    let is_c = |l: Option<&str>| l.is_some_and(|l| l == "C" || l == "POSIX");
     let (provider, locale) = match engine.collation_named(name).ok()? {
         crate::ddl::collations::Found::Builtin(_, n) => match n {
+            "C" | "POSIX" | "ucs_basic" => return Some(Rules::Ascii),
             "pg_unicode_fast" => (b'b', String::from("PG_UNICODE_FAST")),
             "unicode" => (b'i', String::from("und")),
             n => (b'i', String::from(n.strip_suffix("-x-icu")?)),
         },
         crate::ddl::collations::Found::User(key) => {
             let def = engine.active_catalog().collation(&key)?;
+            match def.provider {
+                b'c' if is_c(def.ctype.as_deref()) => return Some(Rules::Ascii),
+                b'b' if is_c(def.locale.as_deref()) => return Some(Rules::Ascii),
+                _ => {}
+            }
             (def.provider, def.locale.clone().unwrap_or_default())
         }
     };
     let language = locale.split(['-', '_']).next().unwrap_or("");
     match provider {
-        b'i' => Some(Full {
+        b'i' => Some(Rules::Full(Full {
             icu_words: true,
             turkic: matches!(language.to_ascii_lowercase().as_str(), "tr" | "az"),
-        }),
-        b'b' if locale.eq_ignore_ascii_case("PG_UNICODE_FAST") => Some(Full {
+        })),
+        b'b' if locale.eq_ignore_ascii_case("PG_UNICODE_FAST") => Some(Rules::Full(Full {
             icu_words: false,
             turkic: false,
-        }),
+        })),
         _ => None,
     }
 }
 
 /// `name(arg)` under `rules`, or `None` when the value is not text.
-pub(crate) fn apply(name: &str, v: &Value<'_>, rules: Full) -> Option<Value<'static>> {
+pub(crate) fn apply(name: &str, v: &Value<'_>, rules: Rules) -> Option<Value<'static>> {
     let Value::Text(s) = v else {
         return None;
     };
-    let out = match name {
-        "upper" => upper(s, rules),
-        "lower" => lower(s, rules),
-        "casefold" => fold(s, rules),
-        _ => initcap(s, rules),
+    let out = match (rules, name) {
+        (Rules::Ascii, "upper") => s.to_ascii_uppercase(),
+        (Rules::Ascii, "lower" | "casefold") => s.to_ascii_lowercase(),
+        (Rules::Ascii, _) => ascii_initcap(s),
+        (Rules::Full(r), "upper") => upper(s, r),
+        (Rules::Full(r), "lower") => lower(s, r),
+        (Rules::Full(r), "casefold") => fold(s, r),
+        (Rules::Full(r), _) => initcap(s, r),
     };
     Some(Value::text(out))
+}
+
+/// `initcap` where only ASCII letters and digits make up a word.
+fn ascii_initcap(s: &str) -> String {
+    let mut starts = true;
+    s.chars()
+        .map(|c| {
+            let at_start = core::mem::replace(&mut starts, !c.is_ascii_alphanumeric());
+            if !at_start {
+                c.to_ascii_lowercase()
+            } else {
+                c.to_ascii_uppercase()
+            }
+        })
+        .collect()
 }
 
 fn upper(s: &str, r: Full) -> String {

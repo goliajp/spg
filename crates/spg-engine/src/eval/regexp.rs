@@ -17,7 +17,7 @@ use super::{EvalError, text_arg};
 
 mod calls;
 mod flags;
-mod fold;
+pub(super) mod fold;
 pub(super) mod mysql;
 mod positions;
 mod posix;
