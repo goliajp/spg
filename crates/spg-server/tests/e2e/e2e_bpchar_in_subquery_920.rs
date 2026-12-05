@@ -54,6 +54,23 @@ fn an_in_subquery_mixing_char_and_text_compares_as_text() {
         "UPDATE bc SET k = k + 10 WHERE t IN (SELECT c FROM bc)",
     );
     assert_eq!(one(&mut s, &keys("true")), "2,3,11");
+    // a char(n) needle in UPDATE's WHERE: 'cd' must not match 'cd  '
+    let kv = "SELECT string_agg(k || ':' || v, ',' ORDER BY k) FROM bc";
+    ok(
+        &mut s,
+        "UPDATE bc SET v = 'u' WHERE c IN (SELECT t FROM bc)",
+    );
+    assert_eq!(one(&mut s, kv), "2:u,3:cd,11:u");
+    ok(
+        &mut s,
+        "UPDATE bc SET v = 'w' WHERE c NOT IN (SELECT t FROM bc)",
+    );
+    assert_eq!(one(&mut s, kv), "2:u,3:w,11:u");
+    ok(
+        &mut s,
+        "UPDATE bc SET k = k + 100 WHERE c = ANY (SELECT t FROM bc)",
+    );
+    assert_eq!(one(&mut s, kv), "3:w,102:u,111:u");
     ok(&mut s, "DELETE FROM bc WHERE c IN (SELECT t FROM bc)");
     assert_eq!(one(&mut s, &keys("true")), "3");
     let _ = child.kill();
