@@ -7,6 +7,21 @@ pub(crate) fn upper_char(c: char) -> char {
     let mut up = c.to_uppercase();
     match (up.next(), up.next()) {
         (Some(u), None) => u,
+        _ => simple_upper(c),
+    }
+}
+
+/// The one-character uppercase of a character whose full uppercase is
+/// several: itself, except for the Greek small letters with a subscript
+/// iota, whose capital keeps the iota subscript (`ᾳ` is `ᾼ`, not `ΑΙ`).
+fn simple_upper(c: char) -> char {
+    match c {
+        '\u{1F80}'..='\u{1F87}' | '\u{1F90}'..='\u{1F97}' | '\u{1FA0}'..='\u{1FA7}' => {
+            char::from_u32(c as u32 + 8).unwrap_or(c)
+        }
+        '\u{1FB3}' => '\u{1FBC}',
+        '\u{1FC3}' => '\u{1FCC}',
+        '\u{1FF3}' => '\u{1FFC}',
         _ => c,
     }
 }
