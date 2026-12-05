@@ -178,3 +178,45 @@ fn round647_a_table_named_only_still_truncates() {
     e.execute("TRUNCATE only").unwrap();
     assert_eq!(one(&mut e, "SELECT count(*) FROM only"), "0");
 }
+
+#[test]
+fn e2e_alter_inherit_parent_scan_920() {
+    for setup in [
+        &[][..],
+        &[
+            "CREATE DATABASE inherit_probe",
+            "SET spg.database = 'inherit_probe'",
+            "CREATE SCHEMA g7",
+            "SET search_path TO g7",
+        ],
+    ] {
+        let mut e = Engine::new();
+        for sql in setup {
+            e.execute(sql).unwrap();
+        }
+        let prefix = if setup.is_empty() { "public" } else { "g7" };
+        let parent = format!("{prefix}.ip");
+        let child = format!("{prefix}.ic");
+        e.execute("CREATE TABLE ip(x int)").unwrap();
+        e.execute("CREATE TABLE ic(y int, x int)").unwrap();
+        e.execute(&format!("INSERT INTO {child} VALUES (1,2)"))
+            .unwrap();
+        assert_eq!(one(&mut e, &format!("SELECT * FROM {parent}")), "");
+        e.execute(&format!("ALTER TABLE {child} INHERIT {parent}"))
+            .unwrap();
+        assert_eq!(one(&mut e, &format!("SELECT * FROM {parent}")), "2");
+        assert_eq!(
+            one(&mut e, &format!("SELECT count(*) FROM ONLY {parent}")),
+            "0"
+        );
+        e.execute("CREATE TABLE ic2() INHERITS (ip)").unwrap();
+        e.execute("INSERT INTO ic2 VALUES (7)").unwrap();
+        assert_eq!(
+            one(&mut e, &format!("SELECT ip.x FROM {parent} ORDER BY 1")),
+            "2,7"
+        );
+        e.execute(&format!("ALTER TABLE {child} NO INHERIT {parent}"))
+            .unwrap();
+        assert_eq!(one(&mut e, &format!("SELECT * FROM {parent}")), "7");
+    }
+}
