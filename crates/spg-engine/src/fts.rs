@@ -24,8 +24,8 @@ pub(crate) mod names;
 mod parse;
 mod phrase;
 mod rank;
-pub use rank::{DEFAULT_RANK_WEIGHTS, RankWeights, apply_rank_norm, ts_rank, ts_rank_cd};
 pub(crate) use rank::ts_rank_cd_normalized;
+pub use rank::{DEFAULT_RANK_WEIGHTS, RankWeights, apply_rank_norm, ts_rank, ts_rank_cd};
 pub(crate) mod tsquery_order;
 
 pub(crate) use config::split_name;
