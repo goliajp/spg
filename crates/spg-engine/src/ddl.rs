@@ -1686,8 +1686,9 @@ impl Engine {
                 let live = self.check_snapshot();
                 if is_pk {
                     for (&pos, name) in positions.iter().zip(cols_for_check.iter()) {
-                        let has_null = t.scan_visible(&live).any(|(_, row)| {
-                            row.values.get(pos).is_none_or(spg_storage::Value::is_null)
+                        let has_null = t.rows().iter().enumerate().any(|(i, row)| {
+                            t.is_row_visible(i, &live)
+                                && row.values.get(pos).is_none_or(spg_storage::Value::is_null)
                         });
                         if has_null {
                             return Err(EngineError::Unsupported(alloc::format!(
