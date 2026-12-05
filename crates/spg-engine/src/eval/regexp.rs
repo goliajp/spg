@@ -2269,6 +2269,52 @@ fn re_find_caps(
     }
 }
 
+/// Successive matches from a search position, as PG's scanning functions see
+/// them: the next search starts where the last match ended, one character
+/// later when that match was empty, and never past the end of the text.
+/// `ngroups: None` takes the capture-free matcher and yields no captures.
+struct Matches<'a> {
+    node: &'a ReNode,
+    chars: &'a [char],
+    search: usize,
+    ngroups: Option<usize>,
+}
+
+fn scan<'a>(
+    node: &'a ReNode,
+    chars: &'a [char],
+    search: usize,
+    ngroups: Option<usize>,
+) -> Matches<'a> {
+    Matches {
+        node,
+        chars,
+        search,
+        ngroups,
+    }
+}
+
+impl Iterator for Matches<'_> {
+    type Item = Result<MatchWithCaps, EvalError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.search > self.chars.len() {
+            return None;
+        }
+        let found = match self.ngroups {
+            Some(n) => re_find_caps(self.node, self.chars, self.search, n),
+            None => {
+                re_find(self.node, self.chars, self.search).map(|m| m.map(|sp| (sp, Vec::new())))
+            }
+        };
+        let m = found.transpose()?;
+        if let Ok(((s, e), _)) = &m {
+            self.search = if e > s { *e } else { e + 1 };
+        }
+        Some(m)
+    }
+}
+
 /// v7.37.16 Epic Rx P2-⑧ — PG's `checkmatchall` (regexec.c). If the
 /// ENTIRE compiled pattern is `^ <dot-repetition> $` — fully anchored,
 /// with nothing but `.` and dot-quantifiers between the anchors — then a
@@ -2460,8 +2506,9 @@ pub(super) fn regexp_matches(args: &[Value<'_>]) -> Result<Value<'static>, EvalE
     // NULL element. With no groups it returns the whole match, as before.
     let ngroups = max_group(&node);
     let mut out: Vec<Option<String>> = Vec::new();
-    let mut from = 0usize;
-    while let Some(((s_pos, e_pos), caps)) = re_find_caps(&node, &chars, from, ngroups)? {
+    let found = scan(&node, &chars, 0, Some(ngroups));
+    for m in found {
+        let ((s_pos, e_pos), caps) = m?;
         if ngroups == 0 {
             out.push(Some(chars[s_pos..e_pos].iter().collect()));
         } else {
@@ -2470,11 +2517,6 @@ pub(super) fn regexp_matches(args: &[Value<'_>]) -> Result<Value<'static>, EvalE
             }
         }
         if !all_matches {
-            break;
-        }
-        // Advance past the match; if zero-width, step one.
-        from = if e_pos > s_pos { e_pos } else { e_pos + 1 };
-        if from > chars.len() {
             break;
         }
     }
@@ -2515,8 +2557,9 @@ pub(crate) fn regexp_matches_rows(args: &[Value<'_>]) -> Result<Vec<Value<'stati
     let chars: Vec<char> = text.chars().collect();
     let ngroups = max_group(&node);
     let mut rows: Vec<Value<'static>> = Vec::new();
-    let mut from = 0usize;
-    while let Some(((s_pos, e_pos), caps)) = re_find_caps(&node, &chars, from, ngroups)? {
+    let found = scan(&node, &chars, 0, Some(ngroups));
+    for m in found {
+        let ((s_pos, e_pos), caps) = m?;
         let groups: Vec<Option<String>> = if ngroups == 0 {
             alloc::vec![Some(chars[s_pos..e_pos].iter().collect())]
         } else {
@@ -2526,10 +2569,6 @@ pub(crate) fn regexp_matches_rows(args: &[Value<'_>]) -> Result<Vec<Value<'stati
         };
         rows.push(Value::TextArray(groups));
         if !all_matches {
-            break;
-        }
-        from = if e_pos > s_pos { e_pos } else { e_pos + 1 };
-        if from > chars.len() {
             break;
         }
     }
@@ -2666,45 +2705,23 @@ pub(super) fn regexp_replace(args: &[Value<'_>]) -> Result<Value<'static>, EvalE
     let mut out = String::with_capacity(text.len());
     let start_idx = ((start_1based - 1) as usize).min(chars.len());
     out.extend(chars[..start_idx].iter());
-    let mut from = start_idx;
-    let mut hits = 0i64;
-    loop {
-        match re_find_caps(&node, &chars, from, ngroups)? {
-            Some(((s_pos, e_pos), caps)) => {
-                hits += 1;
-                let replace_this = match nth_target {
-                    Some(n) => hits == n,
-                    None => true,
-                };
-                out.extend(chars[from..s_pos].iter());
-                if replace_this {
-                    expand_replacement(&repl, &chars, (s_pos, e_pos), &caps, &mut out);
-                } else {
-                    out.extend(chars[s_pos..e_pos].iter());
-                }
-                let step = if e_pos > s_pos { e_pos } else { e_pos + 1 };
-                from = step;
-                let done = if let Some(n) = nth_target {
-                    hits == n
-                } else {
-                    !global
-                };
-                if done {
-                    if from <= chars.len() {
-                        out.extend(chars[from..].iter());
-                    }
-                    return Ok(Value::text(out));
-                }
-                if from > chars.len() {
-                    break;
-                }
-            }
-            None => {
-                out.extend(chars[from..].iter());
-                break;
-            }
+    // `copied` is how far the source has been written out; it trails the
+    // search position after an empty match, so the character the search
+    // steps over is still copied.
+    let mut copied = start_idx;
+    let found = scan(&node, &chars, start_idx, Some(ngroups));
+    for (hits, m) in (1i64..).zip(found) {
+        let ((s_pos, e_pos), caps) = m?;
+        if nth_target.is_none_or(|n| hits == n) {
+            out.extend(chars[copied..s_pos].iter());
+            expand_replacement(&repl, &chars, (s_pos, e_pos), &caps, &mut out);
+            copied = e_pos;
+        }
+        if nth_target.map_or(!global, |n| hits == n) {
+            break;
         }
     }
+    out.extend(chars[copied..].iter());
     Ok(Value::text(out))
 }
 
@@ -2795,26 +2812,16 @@ pub(super) fn regexp_split_to_array(args: &[Value<'_>]) -> Result<Value<'static>
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<Option<String>> = Vec::new();
     let mut piece_start = 0usize;
-    let mut from = 0usize;
-    loop {
-        match re_find(&node, &chars, from)? {
-            Some((s_pos, e_pos)) => {
-                let piece: String = chars[piece_start..s_pos].iter().collect();
-                out.push(Some(piece));
-                let step = if e_pos > s_pos { e_pos } else { e_pos + 1 };
-                from = step;
-                piece_start = step;
-                if from > chars.len() {
-                    break;
-                }
-            }
-            None => {
-                let tail: String = chars[piece_start..].iter().collect();
-                out.push(Some(tail));
-                break;
-            }
+    // PG skips an empty match at either end of the text or right where the
+    // previous piece ended, so `x*` splits 'abc' into its characters.
+    for m in scan(&node, &chars, 0, None) {
+        let ((s_pos, e_pos), _) = m?;
+        if s_pos < chars.len() && e_pos > piece_start {
+            out.push(Some(chars[piece_start..s_pos].iter().collect()));
+            piece_start = e_pos;
         }
     }
+    out.push(Some(chars[piece_start..].iter().collect()));
     Ok(Value::TextArray(out))
 }
 
@@ -2910,10 +2917,10 @@ pub(super) fn regexp_instr(args: &[Value<'_>]) -> Result<Value<'static>, EvalErr
     }
     let chars: Vec<char> = text.chars().collect();
     let ngroups = max_group(&node);
-    let mut from = (start_1based - 1) as usize;
-    let mut hits = 0i64;
-    while let Some(((s_pos, e_pos), caps)) = re_find_caps(&node, &chars, from, ngroups)? {
-        hits += 1;
+    let search = (start_1based - 1) as usize;
+    let found = scan(&node, &chars, search, Some(ngroups));
+    for (hits, m) in (1i64..).zip(found) {
+        let ((s_pos, e_pos), caps) = m?;
         if hits == nth {
             let span = if subexpr > 0 {
                 match caps.get(subexpr as usize).copied().flatten() {
@@ -2925,11 +2932,6 @@ pub(super) fn regexp_instr(args: &[Value<'_>]) -> Result<Value<'static>, EvalErr
             };
             let idx = if endoption == 1 { span.1 } else { span.0 };
             return Ok(Value::Int((idx + 1) as i32));
-        }
-        let step = if e_pos > s_pos { e_pos } else { e_pos + 1 };
-        from = step;
-        if from > chars.len() {
-            break;
         }
     }
     Ok(Value::Int(0))
@@ -2995,19 +2997,11 @@ pub(super) fn regexp_substr(args: &[Value<'_>]) -> Result<Value<'static>, EvalEr
         fold_case(&mut node);
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut from = (start_1based - 1) as usize;
-    let mut hits = 0i64;
-    while let Some((s_pos, e_pos)) = re_find(&node, &chars, from)? {
-        hits += 1;
-        if hits == nth {
-            let substr: String = chars[s_pos..e_pos].iter().collect();
-            return Ok(Value::text(substr));
-        }
-        let step = if e_pos > s_pos { e_pos } else { e_pos + 1 };
-        from = step;
-        if from > chars.len() {
-            break;
-        }
+    let search = (start_1based - 1) as usize;
+    let mut found = scan(&node, &chars, search, None);
+    if let Some(m) = found.nth((nth - 1) as usize) {
+        let ((s_pos, e_pos), _) = m?;
+        return Ok(Value::text(chars[s_pos..e_pos].iter().collect::<String>()));
     }
     Ok(Value::Null)
 }
@@ -3239,14 +3233,10 @@ pub(super) fn regexp_count(args: &[Value<'_>]) -> Result<Value<'static>, EvalErr
     }
     let chars: Vec<char> = text.chars().collect();
     let mut count: i64 = 0;
-    let mut from = (start_1based - 1) as usize;
-    while let Some((s_pos, e_pos)) = re_find(&node, &chars, from)? {
+    let search = (start_1based - 1) as usize;
+    for m in scan(&node, &chars, search, None) {
+        m?;
         count += 1;
-        let step = if e_pos > s_pos { e_pos } else { e_pos + 1 };
-        from = step;
-        if from > chars.len() {
-            break;
-        }
     }
     // 8.0.3 — PG's regexp_count returns integer, not bigint (measured on
     // 18.6); Describe now reports what this value is, so it has to be int.
