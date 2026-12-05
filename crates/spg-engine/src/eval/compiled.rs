@@ -569,8 +569,10 @@ fn can_raise_at_run_time(e: &Expr) -> bool {
 }
 
 fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
-    // refused per row, by the interpreter
-    if super::collation_use::refused_at_run(e, ctx) {
+    // refused per row, by the interpreter: a collation, or a built-in's EXECUTE
+    if super::collation_use::refused_at_run(e, ctx)
+        || crate::acl::builtin_functions::refusable(e, ctx)
+    {
         steps.push(Step::Subtree(e.clone()));
         return;
     }
@@ -950,11 +952,8 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             steps.push(Step::Subtree(e.clone()));
         }
         Expr::FunctionCall { name, args, .. } if is_pure_scalar_function(name) => {
-            // v7.36 — specialise `LENGTH(<column>)` /
-            // `OCTET_LENGTH(<column>)` so the column's `Value::Text`
-            // isn't cloned just to read its length. The general
-            // `Step::Function` path goes through `apply_function`,
-            // which can't borrow off the stack — it copies.
+            // `LENGTH(<column>)` / `OCTET_LENGTH(<column>)` read the column's length
+            // in place; `Step::Function` goes through `apply_function`, which copies
             let lower = name.to_ascii_lowercase();
             if args.len() == 1 {
                 if let Expr::Column(c) = &args[0]

@@ -58,7 +58,10 @@ pub(crate) fn call(
             Err(e) => return Some(Err(e)),
         };
         return Some(match apply(op, &v, rules) {
-            Some(mapped) => Ok(mapped),
+            // answered here rather than by the built-in, so refused here too
+            Some(mapped) => {
+                crate::acl::builtin_functions::refuse_call(name, &[v], ctx).map(|()| mapped)
+            }
             None => super::apply_function(name, &[v], ctx)
                 .map_err(|e| super::name_the_call_pg_s_way(e, name, args, ctx)),
         });

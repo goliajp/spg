@@ -120,6 +120,7 @@ mod e2e_bpchar;
 mod e2e_brin;
 mod e2e_brin_backfill_v7396;
 mod e2e_builtin_aggregates_920;
+mod e2e_builtin_case_acls_920;
 mod e2e_builtin_descriptions_920;
 mod e2e_builtin_function_acls_920;
 mod e2e_builtin_function_privileges_920;

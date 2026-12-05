@@ -230,6 +230,40 @@ impl Engine {
     }
 }
 
+/// Whether `e` calls a built-in some role may be refused in this database,
+/// which a step compiled for it would answer without asking. An operator
+/// lowered onto a function is not a call of it.
+pub(crate) fn refusable(e: &spg_sql::ast::Expr, ctx: &crate::eval::EvalContext<'_>) -> bool {
+    use spg_sql::ast::{CallSyntax, Expr};
+    let (Expr::FunctionCall { name, syntax, .. }, Some(eng)) = (e, ctx.engine) else {
+        return false;
+    };
+    if matches!(syntax, CallSyntax::Operator | CallSyntax::NegatedOperator) {
+        return false;
+    }
+    let cat = eng.active_catalog();
+    let bare = spg_sql::namespace::bare_of(name).to_ascii_lowercase();
+    SUPERUSER_FUNCTIONS
+        .binary_search_by(|(n, _)| (*n).cmp(&*bare))
+        .is_ok()
+        || (cat.has_builtin_acls() && cat.has_builtin_function_acl(&bare))
+}
+
+/// The refusal of built-in `name` applied to `args`, for every path that
+/// answers a built-in call, whichever way it computes the answer.
+pub(crate) fn refuse_call(
+    name: &str,
+    args: &[Value<'_>],
+    ctx: &crate::eval::EvalContext<'_>,
+) -> Result<(), crate::eval::EvalError> {
+    let detail = ctx
+        .engine
+        .and_then(|eng| eng.builtin_call_denied(name, args.len(), Some(args)));
+    detail.map_or(Ok(()), |detail| {
+        Err(crate::eval::EvalError::TypeMismatch { detail })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

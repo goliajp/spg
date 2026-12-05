@@ -994,11 +994,7 @@ fn apply_builtin_arms(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     // a built-in the role may not execute is refused where it is called
-    if let Some(eng) = ctx.engine
-        && let Some(detail) = eng.builtin_call_denied(name, args.len(), Some(args))
-    {
-        return Err(EvalError::TypeMismatch { detail });
-    }
+    crate::acl::builtin_functions::refuse_call(name, args, ctx)?;
     if ctx.mysql_dialect
         && let Some(args) = mysql_binary_strings::date_arguments(name, args)
     {
