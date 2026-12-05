@@ -1040,6 +1040,7 @@ mod e2e_sequence_draws_kept_920;
 mod e2e_sequence_rename_draws_920;
 mod e2e_sequence_rename_in_body_920;
 mod e2e_sequence_restart_920;
+mod e2e_serial_currval_schema_920;
 mod e2e_serial_sequence_rename_920;
 mod e2e_series_in_zone_920;
 mod e2e_server_settings_920;
