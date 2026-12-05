@@ -301,15 +301,15 @@ impl crate::Engine {
             .or(self.stmt_writer_version)
             .unwrap_or(0);
         let subs = self.own_savepoint_versions();
-        let others: Vec<u64> = self
-            .shared
-            .tx_versions
-            .lock()
-            .active
-            .keys()
-            .copied()
-            .filter(|&v| v != own && !subs.contains(v))
-            .collect();
+        // a rolled-back one too: a section older than its take-back still holds its rows
+        let mut others: Vec<u64> = {
+            let versions = self.shared.tx_versions.lock();
+            (versions.active.keys().chain(&versions.aborted))
+                .copied()
+                .filter(|&v| v != own && !subs.contains(v))
+                .collect()
+        };
+        others.sort_unstable();
         let mut snap = spg_storage::snapshot::Snapshot::new(
             u64::MAX,
             spg_storage::snapshot::InProgressSet::from_sorted(others),
