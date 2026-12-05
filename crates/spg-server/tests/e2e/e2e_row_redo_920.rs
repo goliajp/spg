@@ -372,3 +372,40 @@ fn an_autocommit_write_is_logged_as_its_rows() {
     let (after, _guard) = after_a_crash(&dir, child, &reads);
     assert_eq!(after, live);
 }
+
+/// DDL inside a transaction logged as its rows: the rows so far, a keyless
+/// table's inserts among them, go in ahead of the DDL and commit with it;
+/// a transaction that rolls back after its DDL leaves none of them.
+#[test]
+fn a_row_redo_transaction_that_runs_ddl_recovers_its_rows() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    ok(&mut s, SCHEMA);
+    ok(&mut s, "CREATE TABLE k (x int, at timestamptz)");
+    for (n, end) in [(1, "COMMIT"), (2, "ROLLBACK"), (3, "COMMIT")] {
+        ok(&mut s, "BEGIN");
+        ok(&mut s, &format!("INSERT INTO k VALUES ({n}, now())"));
+        ok(
+            &mut s,
+            &format!("INSERT INTO p VALUES ({n}, 'v', {VOLATILE})"),
+        );
+        ok(&mut s, &format!("CREATE TABLE made{n} (a int)"));
+        ok(&mut s, &format!("INSERT INTO made{n} VALUES ({n})"));
+        ok(&mut s, &format!("INSERT INTO k VALUES ({}, now())", n * 10));
+        ok(&mut s, end);
+    }
+    let reads = [
+        "SELECT * FROM k ORDER BY x",
+        "SELECT * FROM p ORDER BY id",
+        "SELECT string_agg(relname::text, ',' ORDER BY relname) FROM pg_class \
+         WHERE relname LIKE 'made%'",
+        "SELECT * FROM made1, made3",
+    ];
+    let live: Vec<_> = reads.iter().map(|r| ok(&mut s, r)).collect();
+    assert_eq!(live[0].len(), 4, "{live:?}");
+    assert_eq!(live[2], ["made1,made3"]);
+    drop(s);
+    let (after, _guard) = after_a_crash(&dir, child, &reads);
+    assert_eq!(after, live);
+}

@@ -1588,9 +1588,13 @@ impl Engine {
         // ahead of this statement, and the transaction is logged as statements from here on. (A
         // statement that can be said as rows stays in row redo: an in-place transaction runs its
         // writes alone too.) A SAVEPOINT too: the rows so far merge every savepoint's, so a later
-        // ROLLBACK TO could neither find it nor take its rows back.
+        // ROLLBACK TO could neither find it nor take its rows back. A MySQL
+        // statement that commits the transaction first runs after it, not in
+        // it: the commit logs the rows, and handing them over here would
+        // leave them for after that commit's record.
         if self.world.is_write_section()
             && !matches!(stmt, Statement::Commit | Statement::Rollback)
+            && !self.commits_first(&stmt)
             && self.own_tx_row_redo()
             && (matches!(stmt, Statement::Savepoint(_))
                 || self.needs_statement_log_with(
@@ -1605,8 +1609,10 @@ impl Engine {
         self.check_target_schemas(&stmt)?;
         let strongly_locked = self.take_statement_locks(&stmt)?;
         // 9.2.0 (N4) — what an in-place transaction cannot do in place, it
-        // does on a copy from here on; one on a copy is merged by table.
+        // does on a copy from here on; one on a copy is merged by table. A
+        // statement the transaction commits ahead of is none of its own.
         if self.own_open_tx().is_some()
+            && !self.commits_first(&stmt)
             && !self.stays_in_place_with(facts.get_or_insert_with(|| self.section_facts(&mut stmt)))
         {
             self.leave_in_place();

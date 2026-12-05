@@ -173,3 +173,37 @@ fn what_mysql_commits_implicitly_survives_a_crash() {
         assert_eq!(got, want, "{t}");
     }
 }
+
+/// The same with only keyed or only keyless tables written before the DDL:
+/// the transaction is logged as its rows up to it, and the commit the DDL
+/// begins with logs them.
+#[test]
+fn rows_a_ddl_commits_survive_a_crash_whatever_their_table() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    exec_ok(&mut s, "create table t (a int primary key)");
+    exec_ok(&mut s, "create table k (a int)");
+    for (n, table) in [(1, "t"), (2, "k"), (3, "t"), (4, "k")] {
+        exec_ok(&mut s, "begin");
+        exec_ok(&mut s, &format!("insert into {table} values ({n})"));
+        exec_ok(&mut s, &format!("create table made{n} (a int)"));
+        exec_ok(&mut s, "rollback");
+    }
+    exec_ok(&mut s, "begin");
+    exec_ok(&mut s, "insert into t values (5)");
+    assert_eq!(err_of(&mut s, "drop table nosuch").0, 1051);
+    exec_ok(&mut s, "rollback");
+    let reads = [
+        "select a from t order by a",
+        "select a from k order by a",
+        "show tables",
+    ];
+    let live: Vec<_> = reads.iter().map(|q| query_rows(&mut s, q)).collect();
+    assert_eq!(live[0].len(), 3, "{live:?}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    let after: Vec<_> = reads.iter().map(|q| query_rows(&mut s, q)).collect();
+    assert_eq!(after, live);
+}
