@@ -5,6 +5,7 @@
 
 mod libc_secondary;
 pub(crate) mod names;
+mod order_key;
 mod rules;
 
 use alloc::string::String;
@@ -160,6 +161,8 @@ pub(crate) struct Collated {
     libc: bool,
     /// An ICU collation: see [`rules`].
     icu: bool,
+    /// This collation among every one resolved in the process, for [`order_key`]
+    id: u64,
 }
 
 impl Collated {
@@ -173,6 +176,7 @@ impl Collated {
                 ascii_byte_order: true,
                 libc: false,
                 icu: false,
+                id: 0,
             });
         }
         let normalised = normalise(name);
@@ -184,6 +188,7 @@ impl Collated {
             ascii_byte_order: ascii_alnum_is_byte_order(&normalised),
             libc: libc_secondary::is_libc_name(name),
             icu: is_icu_name(name),
+            id: order_key::next_id(),
         })
     }
 

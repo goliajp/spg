@@ -2533,7 +2533,7 @@ fn build_order_keys_in(
                 alnum_text = Some(CompactText::new_known_alnum(t));
                 return None;
             }
-            if mark_only { None } else { c.sort_key_of(t) }
+            if mark_only { None } else { c.order_key_of(t) }
         }) {
             // v7.38.19 — the collated sort compares BYTES.
             //
@@ -2549,7 +2549,7 @@ fn build_order_keys_in(
             // carry ICU's own key, a NUL, and the original string, so
             // ties still order deterministically; that is the same
             // tiebreak `Collated::compare` applies.
-            keys.push(OrderKey::Bytes(k.into()));
+            keys.push(OrderKey::Bytes(k));
         } else if let Some(t) = alnum_text {
             keys.push(OrderKey::Text(t));
         } else {

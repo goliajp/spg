@@ -141,11 +141,8 @@ impl Collations {
                 let own = declared.and_then(|d| d.get(i)?.as_deref());
                 let key = own
                     .or(self.default.as_deref())
-                    .and_then(|c| c.sort_key_of(s));
-                Ok(key.map_or_else(
-                    || OrderKey::Text(CompactText::new(s)),
-                    |k| OrderKey::Bytes(k.into()),
-                ))
+                    .and_then(|c| c.order_key_of(s));
+                Ok(key.map_or_else(|| OrderKey::Text(CompactText::new(s)), OrderKey::Bytes))
             }
             Value::Composite(f) => self.key(f),
             v => crate::value_to_order_key(&untagged(v)),

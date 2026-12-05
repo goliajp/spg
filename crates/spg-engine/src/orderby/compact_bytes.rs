@@ -41,6 +41,12 @@ impl From<Vec<u8>> for CompactBytes {
     }
 }
 
+impl CompactBytes {
+    pub(crate) const fn is_inline(&self) -> bool {
+        matches!(self, Self::Inline(..))
+    }
+}
+
 impl Deref for CompactBytes {
     type Target = [u8];
 

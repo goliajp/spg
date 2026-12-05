@@ -65,19 +65,25 @@ pub(super) fn variable_tiebreak(a: &str, b: &str) -> Ordering {
 /// key can carry it between NUL separators.
 pub(super) fn variable_tiebreak_key(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
+    write_variable_tiebreak(s, |b| out.extend_from_slice(b));
+    out
+}
+
+/// The bytes of [`variable_tiebreak_key`], handed to `put` a piece at a
+/// time, so a key can be built without a buffer of its own.
+pub(super) fn write_variable_tiebreak(s: &str, mut put: impl FnMut(&[u8])) {
     let mut buf = [0u8; 4];
     for ch in s.chars() {
         if is_variable_weight(ch) {
-            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            put(ch.encode_utf8(&mut buf).as_bytes());
         } else if !is_combining_mark(ch) {
-            out.push(0xFF);
+            put(&[0xFF]);
         }
         // A combining mark is part of the letter before it, not a place
         // of its own: `e` + U+0301 and U+00E9 are one letter each, and
         // counting the mark made the decomposed form LONGER here, where
         // PostgreSQL leaves the tie to the bytes (decomposed first).
     }
-    out
 }
 
 /// The combining-mark blocks: marks that attach to the character before.
