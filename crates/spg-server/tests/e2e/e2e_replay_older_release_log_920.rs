@@ -256,3 +256,39 @@ fn an_older_release_statement_that_fails_here_stops_the_start() {
     assert_eq!(std::fs::read(&wal).unwrap(), before);
     assert!(!dir.join("d.spgdb").exists());
 }
+
+/// The 9.1.0 WAL records two no-op ALTER COLUMN SET statements, a
+/// calculated interval epoch, and two accepted JSONB keys of equal value.
+#[test]
+fn an_older_log_keeps_the_column_type_epoch_and_jsonb_rows_it_committed() {
+    use crate::common::ChildGuard;
+
+    let dir = fixture("910-wal-pg-compatibility");
+    let (child, mut s) = start(&dir);
+    let _child = ChildGuard(child);
+    assert_eq!(
+        ok(&mut s, "SELECT v, pg_typeof(v) FROM alter_old ORDER BY v"),
+        ["11|text", "words|text"]
+    );
+    assert_eq!(one(&mut s, "SELECT v FROM epoch_old"), "31104000.000000");
+    assert_eq!(
+        ok(&mut s, "SELECT v FROM jsonb_old ORDER BY id"),
+        ["3", "3.0"]
+    );
+
+    ok(&mut s, "DELETE FROM alter_old WHERE v = 'words'");
+    ok(
+        &mut s,
+        "ALTER TABLE alter_old ALTER COLUMN v SET DATA TYPE integer USING v::int + 1",
+    );
+    assert_eq!(
+        one(&mut s, "SELECT v, pg_typeof(v) FROM alter_old"),
+        "12|integer"
+    );
+    assert_eq!(
+        one(&mut s, "SELECT extract(epoch FROM interval '1 year')"),
+        "31557600.000000"
+    );
+    let error = err(&mut s, "INSERT INTO jsonb_old VALUES (3, '3.00')");
+    assert!(error.starts_with("23505 "), "{error}");
+}

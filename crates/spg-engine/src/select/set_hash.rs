@@ -229,7 +229,7 @@ fn json<H: Hasher>(j: &JsonValue, h: &mut H) {
             h.write_usize(s.len());
             h.write(s.as_bytes());
         }
-        JsonValue::Number(_) | JsonValue::NumberText(_) => {
+        JsonValue::Number(_) | JsonValue::NumberText(_) if crate::replay_mode::older_release() => {
             let x = match j {
                 JsonValue::Number(x) => *x,
                 JsonValue::NumberText(s) => s.parse::<f64>().unwrap_or(0.0),
@@ -237,6 +237,12 @@ fn json<H: Hasher>(j: &JsonValue, h: &mut H) {
             };
             h.write_u8(2);
             h.write_u64((x + 0.0).to_bits());
+        }
+        JsonValue::Number(_) | JsonValue::NumberText(_) => {
+            let key = crate::json::json_number_key(j).expect("JSON number");
+            h.write_u8(2);
+            h.write_usize(key.len());
+            h.write(key.as_bytes());
         }
         JsonValue::Bool(b) => {
             h.write_u8(3);

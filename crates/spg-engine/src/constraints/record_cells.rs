@@ -51,7 +51,16 @@ pub(super) fn shown_cell(
 /// Whether two folded keys are the same key: equal values, or records
 /// whose fields are equal (`1.0` and `1.00`).
 pub(crate) fn same_key(a: &[Value<'static>], b: &[Value<'static>]) -> bool {
-    a == b || (a.iter().any(holds_records) && aggregate::encode_key(a) == aggregate::encode_key(b))
+    a == b
+        || (a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_key_cell(a, b)))
+        || (a.iter().any(holds_records) && aggregate::encode_key(a) == aggregate::encode_key(b))
+}
+
+pub(super) fn same_key_cell(a: &Value<'_>, b: &Value<'_>) -> bool {
+    a == b
+        || (!crate::replay_mode::older_release()
+            && matches!((a, b), (Value::Json(_), Value::Json(_)))
+            && crate::json::equals(a, b).is_ok_and(|same| same))
 }
 
 fn holds_records(v: &Value<'_>) -> bool {

@@ -526,7 +526,22 @@ fn json_canonical_string(v: &JsonValue) -> String {
 }
 
 fn write_json_canonical(v: &JsonValue, out: &mut String) {
+    write_json_with_numeric_scale(v, out, false);
+}
+
+/// Encode a JSONB key without the display scale carried by its numeric leaves.
+pub(crate) fn write_jsonb_key(src: &str, out: &mut String) {
+    match parse(src) {
+        Ok(value) => write_json_with_numeric_scale(&value, out, true),
+        Err(_) => out.push_str(src),
+    }
+}
+
+fn write_json_with_numeric_scale(v: &JsonValue, out: &mut String, omit_numeric_scale: bool) {
     match v {
+        JsonValue::Number(_) | JsonValue::NumberText(_) if omit_numeric_scale => {
+            out.push_str(&json_number_key(v).expect("JSON number"));
+        }
         JsonValue::Null => out.push_str("null"),
         JsonValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         JsonValue::Number(x) => out.push_str(&canon_json_number(&alloc::format!("{x}"))),
@@ -538,7 +553,7 @@ fn write_json_canonical(v: &JsonValue, out: &mut String) {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                write_json_canonical(it, out);
+                write_json_with_numeric_scale(it, out, omit_numeric_scale);
             }
             out.push(']');
         }
@@ -550,19 +565,23 @@ fn write_json_canonical(v: &JsonValue, out: &mut String) {
                 if let Some((k, val)) = entries.first() {
                     write_json_string(k, out);
                     out.push_str(": ");
-                    write_json_canonical(val, out);
+                    write_json_with_numeric_scale(val, out, omit_numeric_scale);
                 }
                 out.push('}');
                 return;
             }
-            write_object_general(entries, out);
+            write_object_general(entries, out, omit_numeric_scale);
         }
     }
 }
 
 /// v7.39 (round 619) — the dedup-and-sort object writer. Split out so the
 /// one-entry shortcut above can be checked against it directly.
-fn write_object_general(entries: &[(String, JsonValue)], out: &mut String) {
+fn write_object_general(
+    entries: &[(String, JsonValue)],
+    out: &mut String,
+    omit_numeric_scale: bool,
+) {
     {
         {
             // Duplicate keys collapse last-wins (keep the final value),
@@ -587,7 +606,7 @@ fn write_object_general(entries: &[(String, JsonValue)], out: &mut String) {
                 }
                 write_json_string(k, out);
                 out.push_str(": ");
-                write_json_canonical(val, out);
+                write_json_with_numeric_scale(val, out, omit_numeric_scale);
             }
             out.push('}');
         }
@@ -1408,7 +1427,7 @@ fn numeric_eq_key(lexeme: &str) -> String {
     }
 }
 
-fn json_number_key(v: &JsonValue) -> Option<String> {
+pub(crate) fn json_number_key(v: &JsonValue) -> Option<String> {
     match v {
         JsonValue::NumberText(s) => Some(numeric_eq_key(s)),
         JsonValue::Number(x) => Some(numeric_eq_key(&alloc::format!("{x}"))),
@@ -1589,7 +1608,16 @@ pub fn jsonb_compare(a: &JsonValue, b: &JsonValue) -> core::cmp::Ordering {
         (
             JsonValue::Number(_) | JsonValue::NumberText(_),
             JsonValue::Number(_) | JsonValue::NumberText(_),
-        ) => num(a).partial_cmp(&num(b)).unwrap_or(Ordering::Equal),
+        ) if crate::replay_mode::older_release() => {
+            num(a).partial_cmp(&num(b)).unwrap_or(Ordering::Equal)
+        }
+        (
+            JsonValue::Number(_) | JsonValue::NumberText(_),
+            JsonValue::Number(_) | JsonValue::NumberText(_),
+        ) => compare_json_numbers(
+            &json_number_key(a).expect("JSON number"),
+            &json_number_key(b).expect("JSON number"),
+        ),
         (JsonValue::Array(x), JsonValue::Array(y)) => x.len().cmp(&y.len()).then_with(|| {
             x.iter()
                 .zip(y.iter())
@@ -1607,6 +1635,22 @@ pub fn jsonb_compare(a: &JsonValue, b: &JsonValue) -> core::cmp::Ordering {
         // Same rank, both Null (or the impossible cross-variant) → equal.
         _ => Ordering::Equal,
     }
+}
+
+/// Compare plain decimal keys. Removing trailing scale makes fractional
+/// digit strings comparable without padding, and zero never has a sign.
+fn compare_json_numbers(a: &str, b: &str) -> core::cmp::Ordering {
+    let a_neg = a.starts_with('-');
+    let b_neg = b.starts_with('-');
+    if a_neg != b_neg {
+        return b_neg.cmp(&a_neg);
+    }
+    let a = a.trim_start_matches('-');
+    let b = b.trim_start_matches('-');
+    let (ai, af) = a.split_once('.').unwrap_or((a, ""));
+    let (bi, bf) = b.split_once('.').unwrap_or((b, ""));
+    let cmp = ai.len().cmp(&bi.len()).then(ai.cmp(bi)).then(af.cmp(bf));
+    if a_neg { cmp.reverse() } else { cmp }
 }
 
 fn skip_ws(bytes: &[u8], p: &mut usize) {
@@ -3919,7 +3963,7 @@ mod round619_number_fast_path {
             let mut fast = String::new();
             write_json_canonical(&JsonValue::Object(entries.clone()), &mut fast);
             let mut general = String::new();
-            write_object_general(&entries, &mut general);
+            write_object_general(&entries, &mut general, false);
             assert_eq!(fast, general, "{src}");
         }
     }

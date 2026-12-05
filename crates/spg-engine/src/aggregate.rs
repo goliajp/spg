@@ -7414,7 +7414,11 @@ fn encode_one_raw(out: &mut String, v: &Value) {
         }
         Value::Json(s) => {
             out.push('j');
-            out.push_str(s);
+            if crate::replay_mode::older_release() {
+                out.push_str(s);
+            } else {
+                crate::json::write_jsonb_key(s, out);
+            }
             out.push('|');
         }
         // 9.2.0 — these went through the `Debug` fallback below, which

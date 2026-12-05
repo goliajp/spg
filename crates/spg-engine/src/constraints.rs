@@ -729,7 +729,7 @@ fn parent_key_stands(
 /// every event, and on a 100,000-row table that one statement took 48 ms where PostgreSQL 18.6
 /// takes about 1 ms — growing with the table for as long as the product runs.
 ///
-/// Every candidate an index returns is checked here against `key` with the same raw equality the
+/// Every candidate an index returns is checked here against `key` with the same equality the
 /// scan used, so an index only decides which rows get looked at. The composite tree is asked in its
 /// own key space (`Index::multi_key_for_row`, the function its entries were built with); a
 /// single-column tree through `unique_probe_key`.
@@ -743,10 +743,11 @@ fn hot_rows_with_key(
     let live_match = |ri: usize| {
         table.is_row_visible(ri, live)
             && table.rows().get(ri).is_some_and(|r| {
-                columns
-                    .iter()
-                    .enumerate()
-                    .all(|(i, &pos)| r.values.get(pos) == Some(key[i]))
+                columns.iter().enumerate().all(|(i, &pos)| {
+                    r.values
+                        .get(pos)
+                        .is_some_and(|v| record_cells::same_key_cell(v, key[i]))
+                })
             })
     };
     let plain_tree = |idx: &spg_storage::Index| {
@@ -840,10 +841,11 @@ pub(crate) fn lookup_row_position_in(
     // unchanged.
     table.rows().iter().enumerate().position(|(row_idx, r)| {
         table.is_row_visible(row_idx, live)
-            && column_positions
-                .iter()
-                .enumerate()
-                .all(|(i, &pos)| r.values.get(pos) == Some(key[i]))
+            && column_positions.iter().enumerate().all(|(i, &pos)| {
+                r.values
+                    .get(pos)
+                    .is_some_and(|v| record_cells::same_key_cell(v, key[i]))
+            })
     })
 }
 
@@ -856,17 +858,21 @@ pub(crate) fn on_conflict_keys_exist(
     key: &[&Value],
     live: &spg_storage::snapshot::Snapshot,
 ) -> bool {
-    if column_positions.len() == 1 {
+    // JSONB has no storage B-tree key and needs the row comparison.
+    if column_positions.len() == 1
+        && (!matches!(key[0], Value::Json(_)) || crate::replay_mode::older_release())
+    {
         return on_conflict_key_exists(catalog, table_name, column_positions[0], key[0], live);
     }
     let Some(table) = catalog.get_by_key(table_name) else {
         return false;
     };
     let matches = |r: &Row<'static>| {
-        column_positions
-            .iter()
-            .enumerate()
-            .all(|(i, &pos)| r.values.get(pos) == Some(key[i]))
+        column_positions.iter().enumerate().all(|(i, &pos)| {
+            r.values
+                .get(pos)
+                .is_some_and(|v| record_cells::same_key_cell(v, key[i]))
+        })
     };
     // v7.37.15 (Phase C.3) — a gate-on DELETE-tombstoned hot row is not a live conflict, so skip it
     // (else re-inserting the freed composite key would falsely trip ON CONFLICT). Cold rows below
@@ -945,11 +951,11 @@ pub(crate) fn on_conflict_keys_exist_where(
         return false;
     };
     let matches = |r: &Row<'static>| {
-        column_positions
-            .iter()
-            .enumerate()
-            .all(|(i, &pos)| r.values.get(pos) == Some(key[i]))
-            && row_satisfies_index_predicate(catalog, table_name, pred, r)
+        column_positions.iter().enumerate().all(|(i, &pos)| {
+            r.values
+                .get(pos)
+                .is_some_and(|v| record_cells::same_key_cell(v, key[i]))
+        }) && row_satisfies_index_predicate(catalog, table_name, pred, r)
     };
     // 9.0.3 — through an index when one can answer; the rows otherwise.
     let hot_hit = match hot_rows_with_key(table, column_positions, key, false, live) {
