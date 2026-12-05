@@ -131,6 +131,13 @@ impl Engine {
         move |role| all || holds(&roles, role)
     }
 
+    /// Whether the session's current role holds the privileges of the
+    /// predefined role `predefined`.
+    pub(crate) fn holds_predefined_role(&self, predefined: &str) -> bool {
+        let roles = self.effective_users().effective_roles(self.current_role());
+        holds(&roles, predefined)
+    }
+
     /// Whether the session's current role may CHECKPOINT.
     #[must_use]
     pub fn may_checkpoint(&self) -> bool {

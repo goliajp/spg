@@ -13,9 +13,12 @@ use crate::{Engine, EngineError, QueryResult};
 impl Engine {
     /// REINDEX builds the target table's indexes again from its rows,
     /// which repairs keys encoded under a collation the column no longer
-    /// has. CLUSTER imposes no order; it owes PostgreSQL's check of the
-    /// target (a maintenance script that misspells a table must be told)
-    /// and the measurement a rebuild leaves in `pg_class`.
+    /// has; `REINDEX DATABASE` does so for every table of the current
+    /// database. SPG's system catalogs are not stored, so `REINDEX SYSTEM`
+    /// owes only PostgreSQL's checks. CLUSTER imposes no order; it owes
+    /// PostgreSQL's check of the target (a maintenance script that
+    /// misspells a table must be told) and the measurement a rebuild leaves
+    /// in `pg_class`.
     pub(crate) fn exec_maintain(
         &mut self,
         kind: MaintainKind,
@@ -27,6 +30,13 @@ impl Engine {
                 MaintainKind::ClusterRelation => "CLUSTER",
                 _ => "REINDEX CONCURRENTLY",
             })?;
+        }
+        match kind {
+            MaintainKind::ReindexSchema => self.require_no_transaction_block("REINDEX SCHEMA")?,
+            MaintainKind::ReindexDatabase | MaintainKind::ReindexSystem => {
+                self.check_reindex_database(kind, concurrently, target)?;
+            }
+            _ => {}
         }
         let rebuilt: Vec<(String, Option<String>)> = match (kind, target) {
             (MaintainKind::ReindexRelation | MaintainKind::ClusterRelation, Some(t)) => {
@@ -72,8 +82,13 @@ impl Engine {
                     .map(|k| (k, None))
                     .collect()
             }
-            // `REINDEX SYSTEM` / `REINDEX DATABASE` / a bare `CLUSTER`
-            // name nothing to check
+            // PostgreSQL leaves the system catalogs out of REINDEX DATABASE
+            (MaintainKind::ReindexDatabase, _) => self
+                .user_relations()
+                .into_iter()
+                .map(|k| (k, None))
+                .collect(),
+            // `REINDEX SYSTEM` / a bare `CLUSTER` name nothing to check
             _ => Vec::new(),
         };
         let clusters = kind == MaintainKind::ClusterRelation;
@@ -91,6 +106,41 @@ impl Engine {
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: reindexed && self.catalog_change_is_committed(),
+        })
+    }
+
+    /// What PostgreSQL checks before `REINDEX DATABASE` / `REINDEX SYSTEM`
+    /// does any work: no transaction block, no concurrent rebuild of system
+    /// catalogs, only the database the session is in, and its owner or a
+    /// member of `pg_maintain`.
+    fn check_reindex_database(
+        &self,
+        kind: MaintainKind,
+        concurrently: bool,
+        target: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let system = kind == MaintainKind::ReindexSystem;
+        self.require_no_transaction_block(if system {
+            "REINDEX SYSTEM"
+        } else {
+            "REINDEX DATABASE"
+        })?;
+        let unsupported = |message: &str| EngineError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
+            message: String::from(message),
+        };
+        if system && concurrently {
+            return Err(unsupported("cannot reindex system catalogs concurrently"));
+        }
+        let current = String::from(self.session_param("spg.database").unwrap_or("spg"));
+        if target.is_some_and(|t| t != current) {
+            return Err(unsupported("can only reindex the currently open database"));
+        }
+        if self.holds_predefined_role("pg_maintain") {
+            return Ok(());
+        }
+        self.require_owner(self.database_owner(&current), || {
+            alloc::format!("database {current}")
         })
     }
 

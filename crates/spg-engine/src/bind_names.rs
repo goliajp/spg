@@ -340,10 +340,19 @@ fn written_names<'a>(
         {
             rel.push(name);
         }
-        // `REINDEX` and `CLUSTER` name a table or an index
+        // `REINDEX` and `CLUSTER` name a table or an index; `REINDEX
+        // DATABASE` / `SYSTEM` name a database
         Statement::Maintain {
-            target: Some(t), ..
-        } => idx.push(t),
+            kind,
+            target: Some(t),
+            ..
+        } if !matches!(
+            kind,
+            spg_sql::ast::MaintainKind::ReindexDatabase | spg_sql::ast::MaintainKind::ReindexSystem
+        ) =>
+        {
+            idx.push(t)
+        }
         Statement::CommentOn { kind, name, .. } => match kind.as_str() {
             "table" | "view" | "sequence" | "materialized" | "foreign" | "constraint"
             | "trigger" => rel.push(name),

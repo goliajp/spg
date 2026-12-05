@@ -89,16 +89,19 @@ fn round535_schema_target_is_checked_as_a_schema() {
     );
 }
 
-/// The forms that name nothing stay accepted.
+/// The forms that name nothing stay accepted; a whole-database REINDEX
+/// may name only the current database.
 #[test]
 fn round535_whole_database_forms_name_nothing() {
     let mut e = engine();
-    for sql in [
-        "REINDEX SYSTEM postgres",
-        "CLUSTER",
-        "CLUSTER VERBOSE",
-        "VACUUM",
-    ] {
+    let err = e
+        .execute("REINDEX SYSTEM nosuchdb")
+        .expect_err("another database");
+    assert!(
+        format!("{err}").contains("currently open database"),
+        "message was {err}"
+    );
+    for sql in ["REINDEX SYSTEM", "CLUSTER", "CLUSTER VERBOSE", "VACUUM"] {
         e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
     }
 }

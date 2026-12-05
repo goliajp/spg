@@ -777,6 +777,7 @@ mod publication;
 mod range_type;
 mod recursive_cte;
 mod reg_type_names;
+mod reindex;
 mod relation_columns;
 mod returning;
 mod role;
@@ -12100,54 +12101,6 @@ impl Parser {
             });
         }
         out
-    }
-
-    /// v7.39 (round 535) — `REINDEX [(opts)] { INDEX | TABLE | SCHEMA |
-    /// DATABASE | SYSTEM } [CONCURRENTLY] [<name>]`.
-    #[inline(never)]
-    fn parse_reindex_tail(&mut self) -> Result<Statement, ParseError> {
-        use crate::ast::MaintainKind;
-        self.skip_paren_option_list();
-        let kind = match self.peek() {
-            // `TABLE` and `INDEX` lex as keywords, not identifiers.
-            Token::Table | Token::Index => {
-                self.advance();
-                MaintainKind::ReindexRelation
-            }
-            Token::Ident(s) | Token::QuotedIdent(s) => match s.to_ascii_lowercase().as_str() {
-                "index" | "table" => {
-                    self.advance();
-                    MaintainKind::ReindexRelation
-                }
-                "schema" => {
-                    self.advance();
-                    MaintainKind::ReindexSchema
-                }
-                "system" | "database" => {
-                    self.advance();
-                    MaintainKind::Whole
-                }
-                // PG requires the object type; anything else is the
-                // caller's problem, not something to swallow.
-                _ => MaintainKind::ReindexRelation,
-            },
-            _ => MaintainKind::Whole,
-        };
-        // PG bars `REINDEX … CONCURRENTLY` inside a transaction block and
-        // allows the plain form, so the modifier is recorded rather than
-        // skipped. It still has no effect on how the reindex runs.
-        let mut concurrently = false;
-        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("concurrently")) {
-            self.advance();
-            concurrently = true;
-        }
-        let target = self.take_optional_maintain_name();
-        self.consume_until_statement_boundary();
-        Ok(Statement::Maintain {
-            kind,
-            concurrently,
-            target,
-        })
     }
 
     /// v7.39 (round 535) — `CLUSTER [VERBOSE] [<table> [USING <index>]]`

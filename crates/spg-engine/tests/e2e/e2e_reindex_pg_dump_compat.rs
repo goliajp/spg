@@ -39,7 +39,8 @@ fn reindex_schema_no_op() {
 #[test]
 fn reindex_database_no_op() {
     let mut e = Engine::new();
-    ddl(&mut e, "REINDEX DATABASE mydb");
+    ddl(&mut e, "CREATE TABLE t (id INT PRIMARY KEY)");
+    ddl(&mut e, "REINDEX DATABASE");
 }
 
 #[test]
