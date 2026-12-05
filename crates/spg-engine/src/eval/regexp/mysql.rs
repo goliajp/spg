@@ -176,7 +176,7 @@ fn build(pattern: &str, (ci, lines, dot_all): (bool, bool, bool)) -> Result<ReNo
     }
     let mut node = re_compile(pattern)?;
     if ci {
-        fold_case(&mut node);
+        fold_case(&mut node, false);
     }
     icu_lines(&mut node, !dot_all, lines);
     Ok(node)

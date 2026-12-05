@@ -5625,7 +5625,7 @@ fn apply_builtin_arms(
                 let (Value::Text(src), Value::Text(pat)) = (&args[0], &args[1]) else {
                     return Ok(Value::Null);
                 };
-                return super::regexp::substring_pattern(src, pat);
+                return super::regexp::calls::substring_pattern(src, pat, ctx.ascii_case);
             }
             // `substring(text FROM similar_pattern FOR escape)`: the escaped
             // `"` markers become a POSIX capturing group (text arguments only)
@@ -5642,7 +5642,7 @@ fn apply_builtin_arms(
                 };
                 let esc_ch = esc.chars().next();
                 let posix = similar_substring_to_posix(pat, esc_ch);
-                return super::regexp::substring_pattern(src, &posix);
+                return super::regexp::calls::substring_pattern(src, &posix, ctx.ascii_case);
             }
             let start: i64 = substring_position_arg(&args[1], ctx.mysql_dialect, "start")?;
             let length: Option<i64> = if args.len() == 3 {
@@ -11669,7 +11669,7 @@ fn apply_builtin_arms(
                 _ => ord != O::Less,
             }))
         }
-        ids::regexp_matches => regexp_matches(args),
+        ids::regexp_matches => regexp_matches(args, ctx.ascii_case),
         // v7.39 (read01 regexp.c) — SIMILAR TO family.
         ids::__similar_to => super::regexp::similar_to_match(args),
         ids::__substring_similar => super::regexp::substring_similar(args),
@@ -11706,14 +11706,14 @@ fn apply_builtin_arms(
         }
         // PG 10+ singular form: first match as text[], NULL when
         // no match.
-        ids::regexp_match => super::regexp::regexp_match(args),
-        ids::regexp_replace => regexp_replace(args),
-        ids::regexp_split_to_array => regexp_split_to_array(args),
+        ids::regexp_match => super::regexp::regexp_match(args, ctx.ascii_case),
+        ids::regexp_replace => regexp_replace(args, ctx.ascii_case),
+        ids::regexp_split_to_array => regexp_split_to_array(args, ctx.ascii_case),
         // v7.37.17 (17.6 siblings) — PG 15+ regexp family.
-        ids::regexp_count => super::regexp::regexp_count(args),
-        ids::regexp_instr => super::regexp::regexp_instr(args),
-        ids::regexp_substr => super::regexp::regexp_substr(args),
-        ids::regexp_like => super::regexp::regexp_like(args),
+        ids::regexp_count => super::regexp::regexp_count(args, ctx.ascii_case),
+        ids::regexp_instr => super::regexp::regexp_instr(args, ctx.ascii_case),
+        ids::regexp_substr => super::regexp::regexp_substr(args, ctx.ascii_case),
+        ids::regexp_like => super::regexp::regexp_like(args, ctx.ascii_case),
         // v7.17.0 Phase 3.P0-28 — PG JSON builder family.
         // to_json / to_jsonb coerce any value to JSON text (NULL
         // becomes the JSON literal 'null', not SQL NULL).

@@ -33,6 +33,9 @@ pub(super) struct Opts {
     /// `^` and `$` also match right after / before a newline
     pub(super) nl_anchor: bool,
     pub(super) expanded: bool,
+    /// only ASCII letters have other case forms, as under a collation whose
+    /// case mapping is ASCII's (`C`, `POSIX`, `ucs_basic`)
+    pub(super) ascii: bool,
 }
 
 impl Opts {
@@ -42,6 +45,7 @@ impl Opts {
         nl_stop: false,
         nl_anchor: false,
         expanded: false,
+        ascii: false,
     };
 
     pub(super) fn case_insensitive() -> Opts {
@@ -135,12 +139,13 @@ pub(super) fn letter_flags(
 
 /// The text as characters and the compiled pattern of a call whose flags
 /// argument sits at `flags_at`, with its `g`; `None` when the text, the
-/// pattern or the flags are NULL.
+/// pattern or the flags are NULL. `ascii` folds case as `Opts::ascii` says.
 pub(super) fn prepare(
     args: &[Value<'_>],
     flags_at: usize,
     fname: &str,
     takes_global: bool,
+    ascii: bool,
 ) -> Result<Option<(Vec<char>, ReNode, bool)>, EvalError> {
     let (Some(text), Some(pat)) = (text_arg(&args[0])?, text_arg(&args[1])?) else {
         return Ok(None);
@@ -148,7 +153,7 @@ pub(super) fn prepare(
     let Some((opts, global)) = call_flags(args.get(flags_at), fname, takes_global)? else {
         return Ok(None);
     };
-    let node = compile_with(&pat, opts)?;
+    let node = compile_with(&pat, Opts { ascii, ..opts })?;
     Ok(Some((text.chars().collect(), node, global)))
 }
 
@@ -218,7 +223,18 @@ pub(super) fn compile_with(pat: &str, mut opts: Opts) -> Result<ReNode, EvalErro
         }
     };
     if opts.icase {
-        fold_case(&mut node);
+        fold_case(&mut node, opts.ascii);
     }
     Ok(node)
+}
+
+/// a `regexp_like` whose pattern and flags are both literals; `ascii` as
+/// `Opts::ascii`
+pub(crate) fn compile_like_re(
+    pat: &str,
+    flags: &str,
+    ascii: bool,
+) -> Result<super::CompiledRe, EvalError> {
+    let (opts, _) = letter_flags(flags, "regexp_like", false)?;
+    compile_with(pat, Opts { ascii, ..opts }).map(super::CompiledRe::of)
 }

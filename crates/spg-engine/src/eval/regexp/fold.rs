@@ -7,8 +7,7 @@
 
 use alloc::vec::Vec;
 
-use super::{ClassMember, CompiledRe, ReNode};
-use crate::eval::EvalError;
+use super::{ClassMember, ReNode};
 use crate::eval::functions::text_case::{lower_char, upper_char};
 
 /// A character's upper- and lower-case forms.
@@ -24,20 +23,17 @@ fn ascii_forms(c: char) -> (char, char) {
 
 /// Rewrite a compiled regex so every literal and class member also matches
 /// its other case forms — the engine has no case-insensitive match mode, so
-/// `~*`, the `i` flag and `(?i)` fold the tree instead.
-pub(super) fn fold_case(node: &mut ReNode) {
-    fold_with(node, unicode_forms);
+/// `~*`, the `i` flag and `(?i)` fold the tree instead. With `ascii` only
+/// ASCII letters have other forms, backreferences included.
+pub(super) fn fold_case(node: &mut ReNode, ascii: bool) {
+    if ascii {
+        fold_with(node, ascii_forms, |c| c.to_ascii_lowercase());
+    } else {
+        fold_with(node, unicode_forms, lower_char);
+    }
 }
 
-/// `pat` compiled to match regardless of the case of its ASCII letters
-/// alone, as `~*` does under a collation whose case mapping is ASCII's.
-pub(crate) fn compile_ascii_ci(pat: &str) -> Result<CompiledRe, EvalError> {
-    let mut re = super::compile_re(pat, false)?;
-    fold_with(&mut re.node, ascii_forms);
-    Ok(re)
-}
-
-fn fold_with(node: &mut ReNode, forms: Forms) {
+fn fold_with(node: &mut ReNode, forms: Forms, lower: fn(char) -> char) {
     match node {
         ReNode::Literal(c) => {
             let mut members = Vec::new();
@@ -63,13 +59,13 @@ fn fold_with(node: &mut ReNode, forms: Forms) {
         }
         ReNode::Quant { inner, .. }
         | ReNode::Lookahead { inner, .. }
-        | ReNode::Group { inner, .. } => fold_with(inner, forms),
+        | ReNode::Group { inner, .. } => fold_with(inner, forms, lower),
         ReNode::Concat(items) | ReNode::Alt(items) => {
-            items.iter_mut().for_each(|n| fold_with(n, forms));
+            items.iter_mut().for_each(|n| fold_with(n, forms, lower));
         }
         // the captured text and the text at the backreference are compared
         // by their lower-case forms at match time
-        ReNode::Backref { ci, .. } => *ci = true,
+        ReNode::Backref { ci, .. } => *ci = Some(lower),
         _ => {}
     }
 }

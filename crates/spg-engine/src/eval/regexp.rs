@@ -12,11 +12,10 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
-use super::functions::text_case::lower_char;
 use super::{EvalError, text_arg};
 
-mod calls;
-mod flags;
+pub(super) mod calls;
+pub(super) mod flags;
 pub(super) mod fold;
 pub(super) mod mysql;
 mod positions;
@@ -226,10 +225,10 @@ enum ReNode {
     },
     /// v7.38 (read01, T7-br) — in-pattern backreference `\1`..`\9`: matches the
     /// literal text captured by group `idx`. `ci` is set by `fold_case` for the
-    /// `~*` case-insensitive path (the comparison folds both sides).
+    /// `~*` case-insensitive path (the comparison lowers both sides with it).
     Backref {
         idx: usize,
-        ci: bool,
+        ci: Option<fn(char) -> char>,
     },
 }
 
@@ -642,7 +641,7 @@ fn re_parse_atom(
                                 .into(),
                         });
                     }
-                    Ok(ReNode::Backref { idx: n, ci: false })
+                    Ok(ReNode::Backref { idx: n, ci: None })
                 }
                 other => Ok(ReNode::Literal(other)),
             }
@@ -1965,11 +1964,7 @@ fn re_match_at_caps(
                 if end <= s.len()
                     && (0..need_len).all(|k| {
                         let (a, b) = (s[pos + k], s[cs + k]);
-                        if *ci {
-                            lower_char(a) == lower_char(b)
-                        } else {
-                            a == b
-                        }
+                        ci.map_or(a == b, |lower| lower(a) == lower(b))
                     })
                 {
                     Ok(Some(end))
@@ -2442,28 +2437,6 @@ pub(crate) fn regex_is_match(pat: &str, text: &str) -> Result<bool, EvalError> {
     Ok(re_find_caps(&node, &chars, 0, ngroups)?.is_some())
 }
 
-/// v7.38 (read01, T7) — `substring(string FROM pattern)`: PG returns the first
-/// capturing group's text when the pattern has one, otherwise the whole match;
-/// SQL NULL when nothing matches (or the first group did not participate).
-pub(super) fn substring_pattern(text: &str, pat: &str) -> Result<Value<'static>, EvalError> {
-    let node = re_compile(pat)?;
-    let chars: Vec<char> = text.chars().collect();
-    let ngroups = max_group(&node);
-    match re_find_caps(&node, &chars, 0, ngroups)? {
-        Some(((s_pos, e_pos), caps)) => {
-            if ngroups == 0 {
-                Ok(Value::text(chars[s_pos..e_pos].iter().collect::<String>()))
-            } else {
-                match caps.get(1).copied().flatten() {
-                    Some((a, b)) => Ok(Value::text(chars[a..b].iter().collect::<String>())),
-                    None => Ok(Value::Null),
-                }
-            }
-        }
-        None => Ok(Value::Null),
-    }
-}
-
 /// v7.39 (round 594) — a pattern compiled once instead of once per row.
 ///
 /// `s ~ 'pat'` lowers to `regexp_like(s, 'pat')`, and that function parsed
@@ -2490,12 +2463,6 @@ pub(crate) fn compile_re(pat: &str, case_insensitive: bool) -> Result<CompiledRe
     } else {
         Opts::DEFAULT
     };
-    compile_with(pat, opts).map(CompiledRe::of)
-}
-
-/// a `regexp_like` whose pattern and flags are both literals
-pub(crate) fn compile_like_re(pat: &str, flags: &str) -> Result<CompiledRe, EvalError> {
-    let (opts, _) = flags::letter_flags(flags, "regexp_like", false)?;
     compile_with(pat, opts).map(CompiledRe::of)
 }
 
@@ -2864,7 +2831,7 @@ mod matchall_tests {
     #[test]
     fn matchall_regexp_like_end_to_end() {
         let like = |text: &str, pat: &str| -> bool {
-            match super::regexp_like(&[Value::text(text), Value::text(pat)]).unwrap() {
+            match super::regexp_like(&[Value::text(text), Value::text(pat)], false).unwrap() {
                 Value::Bool(b) => b,
                 other => panic!("regexp_like returned {other:?}"),
             }
@@ -2891,7 +2858,7 @@ mod matchall_tests {
     #[test]
     fn word_boundary_assertions_match_pg18() {
         let like = |text: &str, pat: &str| -> bool {
-            match super::regexp_like(&[Value::text(text), Value::text(pat)]).unwrap() {
+            match super::regexp_like(&[Value::text(text), Value::text(pat)], false).unwrap() {
                 Value::Bool(b) => b,
                 other => panic!("regexp_like returned {other:?}"),
             }
@@ -2958,7 +2925,7 @@ mod pg18_differential_tests {
         if ci {
             args.push(Value::text("i"));
         }
-        match super::regexp_like(&args).unwrap() {
+        match super::regexp_like(&args, false).unwrap() {
             Value::Bool(b) => b,
             other => panic!("regexp_like returned {other:?}"),
         }
@@ -2967,7 +2934,7 @@ mod pg18_differential_tests {
     /// First-match span through `regexp_match` (the span-returning path
     /// where leftmost/longest differences are visible).
     fn span(text: &str, pat: &str) -> Option<String> {
-        match super::regexp_match(&[Value::text(text), Value::text(pat)]).unwrap() {
+        match super::regexp_match(&[Value::text(text), Value::text(pat)], false).unwrap() {
             Value::Null => None,
             Value::TextArray(v) => v.into_iter().next().flatten(),
             other => panic!("regexp_match returned {other:?}"),

@@ -51,7 +51,7 @@ mod user_typed_args;
 mod user_types;
 pub(crate) use user_types::{apply_domain_constraints, apply_enum_cast};
 mod before_dispatch;
-mod case_rules;
+pub(crate) mod case_rules;
 pub(crate) mod collation_use;
 mod collations;
 mod concat_styled;
@@ -170,9 +170,7 @@ pub(crate) use math::{f64_ceil, f64_floor, f64_sqrt};
 use math::{
     f64_exp, f64_ln, f64_powi, f64_round_half_away, f64_trunc, prng_next_f64, prng_next_u64,
 };
-pub(crate) use regexp::{
-    CompiledRe, compile_like_re, compile_re, compiled_is_match, regexp_matches_rows,
-};
+pub(crate) use regexp::{CompiledRe, compile_re, compiled_is_match, regexp_matches_rows};
 use regexp::{regexp_matches, regexp_replace, regexp_split_to_array};
 pub(crate) use resolve::{
     column_at, column_collation, find_column_pos, is_binary_coerced, locate_column,
@@ -232,6 +230,8 @@ pub struct EvalContext<'a> {
     pub catalog: Option<&'a spg_storage::Catalog>,
     /// the database's collation where there is no `catalog` to ask
     pub(crate) db_collation: Option<&'a str>,
+    /// a regular expression call's `i` flag folds ASCII letters alone
+    pub(crate) ascii_case: bool,
     /// Is this a MySQL-dialect session? The two dialects disagree about what counts as a truth
     /// value: MariaDB takes any non-zero number (and a string's leading number) as true, PG refuses
     /// anything that is not boolean. Set from the engine by [`EvalContext::with_engine`]; a context
@@ -386,6 +386,7 @@ impl<'a> EvalContext<'a> {
             sequence_resolver: None,
             catalog: None,
             db_collation: None,
+            ascii_case: false,
             mysql_dialect: false,
             session_gucs: None,
             users: None,
@@ -3955,8 +3956,7 @@ fn eval_function_call_positional(
             }
         }
     }
-    // greatest/least over enums (or arrays of one) pick by member order, which the argument
-    // expressions say, so this cannot live in the value-level dispatch
+    // greatest/least over enums (or arrays of one) pick by member order the arguments' types say
     let extreme = name.eq_ignore_ascii_case("greatest") || name.eq_ignore_ascii_case("least");
     let greatest = name.eq_ignore_ascii_case("greatest");
     if extreme && let Some(v) = crate::enum_arrays::greatest_least(greatest, args, &evaluated, ctx)
@@ -4007,7 +4007,7 @@ fn eval_function_call_positional(
         }
         return apply_function(name, &coerced, ctx);
     }
-    apply_function(name, &evaluated, ctx)
+    apply_function(name, &evaluated, &case_rules::for_call(name, args, ctx))
 }
 
 /// v7.39 (round 621) — the type a bare string literal resolves to as parameter `i`.

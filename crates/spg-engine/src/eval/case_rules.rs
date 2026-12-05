@@ -8,9 +8,11 @@
 //! starts one after every character that is not a letter or digit.
 //! Under `C`, `POSIX`, `ucs_basic` and a builtin or libc collation whose
 //! character class is `C`, only ASCII letters change case, in these
-//! functions, in `ILIKE` and in `~*`.
+//! functions, in `ILIKE`, in `~*` and in the regular-expression functions'
+//! `i` flag and `(?i)`.
 //! Other collations keep the one-for-one mapping.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 
 use spg_sql::ast::Expr;
@@ -31,8 +33,7 @@ pub(crate) enum Rules {
     Full(Full),
 }
 
-/// A call whose answer the collation of its arguments decides: the case
-/// functions, and `regexp_like` with the `i` flag (`~*` lowers onto it).
+/// A case function, whose answer the collation of its argument decides.
 pub(crate) fn call(
     name: &str,
     args: &[Expr],
@@ -60,53 +61,54 @@ pub(crate) fn call(
             None => super::apply_function(name, &[v], ctx),
         });
     }
-    if name.eq_ignore_ascii_case("regexp_like")
-        && let [text, pat, _] = args
-        && ascii_only(&[text, pat], ctx)
-    {
-        return ascii_regexp_like(args, row, ctx);
-    }
     None
 }
 
-/// `regexp_like` under an ASCII-only collation, its arguments evaluated.
-fn ascii_regexp_like(
-    args: &[Expr],
-    row: &Row<'static>,
-    ctx: &EvalContext<'_>,
-) -> Option<Result<Value<'static>, EvalError>> {
-    let mut vals = alloc::vec::Vec::with_capacity(3);
-    for a in args {
-        match super::eval_expr(a, row, ctx) {
-            Ok(v) => vals.push(v),
-            Err(e) => return Some(Err(e)),
-        }
-    }
-    regexp_like_ascii(&vals)
+/// The PostgreSQL calls that match a regular expression, folding case
+/// under the `i` flag or `(?i)`.
+const REGEX_CALLS: [&str; 9] = [
+    "regexp_like",
+    "regexp_match",
+    "regexp_matches",
+    "regexp_replace",
+    "regexp_split_to_array",
+    "regexp_count",
+    "regexp_instr",
+    "regexp_substr",
+    "substring",
+];
+
+/// Whether `name(args)` matches a regular expression under a collation
+/// that changes the case of ASCII letters alone.
+pub(crate) fn regex_folds_ascii(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> bool {
+    REGEX_CALLS.iter().any(|n| name.eq_ignore_ascii_case(n))
+        && (args.len() == 2 || !name.eq_ignore_ascii_case("substring"))
+        && ascii_only(&args.iter().collect::<alloc::vec::Vec<_>>(), ctx)
 }
 
-/// `regexp_like` over `vals` under an ASCII-only collation: `None` hands a
-/// call without the `i` flag, or with a value that is not text, back to
-/// the function.
-pub(crate) fn regexp_like_ascii(vals: &[Value<'_>]) -> Option<Result<Value<'static>, EvalError>> {
-    let [Value::Text(text), Value::Text(pat), Value::Text(flags)] = vals else {
-        return None;
-    };
-    if !flags.contains('i') {
-        return None;
+/// The context `name(args)` is applied in, its regular expressions folding
+/// case as `regex_folds_ascii` says.
+pub(crate) fn for_call<'c, 'a>(
+    name: &str,
+    args: &[Expr],
+    ctx: &'c EvalContext<'a>,
+) -> Cow<'c, EvalContext<'a>> {
+    if regex_folds_ascii(name, args, ctx) {
+        Cow::Owned(EvalContext {
+            ascii_case: true,
+            ..ctx.clone()
+        })
+    } else {
+        Cow::Borrowed(ctx)
     }
-    Some(
-        super::regexp::fold::compile_ascii_ci(pat)
-            .and_then(|re| super::compiled_is_match(&re, text))
-            .map(Value::Bool),
-    )
 }
 
 /// Whether the collation of a case function's argument changes its answer
-/// from the one-for-one mapping, or refuses the call.
+/// from the one-for-one mapping, or refuses the call, or a regular
+/// expression call folds ASCII letters alone.
 pub(crate) fn decides(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> bool {
     let [arg] = args else {
-        return false;
+        return regex_folds_ascii(name, args, ctx);
     };
     !ctx.mysql_dialect
         && ["upper", "lower", "initcap", "casefold"]
@@ -123,10 +125,7 @@ pub(crate) fn compile_re(
     operands: &[&Expr],
     ctx: &EvalContext<'_>,
 ) -> Result<super::CompiledRe, EvalError> {
-    if flags.contains('i') && ascii_only(operands, ctx) {
-        return super::regexp::fold::compile_ascii_ci(pat);
-    }
-    super::compile_like_re(pat, flags)
+    super::regexp::flags::compile_like_re(pat, flags, ascii_only(operands, ctx))
 }
 
 /// What `ILIKE` folds both sides with under the collation of `operands`.
@@ -179,12 +178,16 @@ fn named(c: &spg_sql::ast::ColumnName, ctx: &EvalContext<'_>) -> Option<String> 
 }
 
 fn rules_of(derived: &Derived, ctx: &EvalContext<'_>) -> Option<Rules> {
-    let engine = ctx.engine?;
     let name = match derived {
         Derived::Explicit(n) | Derived::Implicit(n) => n,
         _ => return None,
     };
     let name = name.trim_matches('"');
+    // built in, so known where no engine is at hand (a function in FROM)
+    if matches!(name, "C" | "POSIX" | "ucs_basic") {
+        return Some(Rules::Ascii);
+    }
+    let engine = ctx.engine?;
     let is_c = |l: Option<&str>| l.is_some_and(|l| l == "C" || l == "POSIX");
     let (provider, locale) = match engine.collation_named(name).ok()? {
         crate::ddl::collations::Found::Builtin(_, n) => match n {

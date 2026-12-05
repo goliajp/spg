@@ -11898,8 +11898,7 @@ pub(crate) fn top_level_srf_output(
                 .map(|opt| opt.map(wrap).unwrap_or(Value::Null))
                 .collect())
         }
-        // The scalar form already yields a TextArray of the keys (or errors on
-        // a non-object, like PG); expand it into rows.
+        // the scalar form's array of keys (it errors on a non-object, as PG does) as rows
         SrfKind::ObjectKeys => {
             let v = eval::eval_expr(expr, row, ctx).map_err(EngineError::Eval)?;
             array_value_to_elements(&v)
@@ -11910,7 +11909,8 @@ pub(crate) fn top_level_srf_output(
                 .iter()
                 .map(|a| eval::eval_expr(a, row, ctx).map_err(EngineError::Eval))
                 .collect::<Result<_, _>>()?;
-            crate::eval::regexp_matches_rows(&vals).map_err(EngineError::Eval)
+            let ascii = crate::eval::case_rules::regex_folds_ascii("regexp_matches", args, ctx);
+            crate::eval::regexp_matches_rows(&vals, ascii).map_err(EngineError::Eval)
         }
         // One composite `(key, value)` row per object member (plain → jsonb
         // value, `_text` → text / SQL NULL).

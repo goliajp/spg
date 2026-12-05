@@ -950,6 +950,7 @@ mod e2e_reg_names_920;
 mod e2e_reg_types_920;
 mod e2e_regclass_quoting_920;
 mod e2e_regex_operands_920;
+mod e2e_regexp_ascii_case_920;
 mod e2e_regexp_empty_match_920;
 mod e2e_regexp_flags_920;
 mod e2e_regexp_unicode_case_920;

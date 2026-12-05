@@ -37,13 +37,6 @@ pub(super) fn call(
             v => v,
         });
     }
-    if let [text, pat, _] = args
-        && name == "regexp_like"
-        && super::case_rules::ascii_only(&[text, pat], ctx)
-        && let Some(answer) = super::case_rules::regexp_like_ascii(&vals)
-    {
-        return answer;
-    }
-    super::functions::apply_function(name, &vals, ctx)
+    super::functions::apply_function(name, &vals, &super::case_rules::for_call(name, args, ctx))
         .map_err(|e| super::name_the_call_pg_s_way(e, name, args, ctx))
 }

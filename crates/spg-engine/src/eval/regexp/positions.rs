@@ -46,7 +46,10 @@ fn bad_param(name: &str, v: i64) -> EvalError {
 /// `regexp_instr(source, pattern [, start [, N [, endoption [, flags
 /// [, subexpr]]]]])`: the 1-based position where the Nth match (or its
 /// `subexpr` group) starts, or ends with endoption 1; 0 when there is none.
-pub(in crate::eval) fn regexp_instr(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(in crate::eval) fn regexp_instr(
+    args: &[Value<'_>],
+    ascii: bool,
+) -> Result<Value<'static>, EvalError> {
     let name = "regexp_instr";
     if args.len() < 2 || args.len() > 7 {
         return Err(wrong_arity(name, args));
@@ -74,7 +77,7 @@ pub(in crate::eval) fn regexp_instr(args: &[Value<'_>]) -> Result<Value<'static>
     if subexpr < 0 {
         return Err(bad_param("subexpr", subexpr));
     }
-    let Some((chars, node, _)) = prepare(args, 5, name, false)? else {
+    let Some((chars, node, _)) = prepare(args, 5, name, false, ascii)? else {
         return Ok(Value::Null);
     };
     let ngroups = max_group(&node);
@@ -99,7 +102,10 @@ pub(in crate::eval) fn regexp_instr(args: &[Value<'_>]) -> Result<Value<'static>
 
 /// `regexp_substr(source, pattern [, start [, N [, flags [, subexpr]]]])`:
 /// the Nth match as text, NULL when there is none.
-pub(in crate::eval) fn regexp_substr(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(in crate::eval) fn regexp_substr(
+    args: &[Value<'_>],
+    ascii: bool,
+) -> Result<Value<'static>, EvalError> {
     let name = "regexp_substr";
     if args.len() < 2 || args.len() > 5 {
         return Err(wrong_arity(name, args));
@@ -116,7 +122,7 @@ pub(in crate::eval) fn regexp_substr(args: &[Value<'_>]) -> Result<Value<'static
     if nth < 1 {
         return Err(bad_param("n", nth));
     }
-    let Some((chars, node, _)) = prepare(args, 4, name, false)? else {
+    let Some((chars, node, _)) = prepare(args, 4, name, false, ascii)? else {
         return Ok(Value::Null);
     };
     let mut found = scan(&node, &chars, (start - 1) as usize, None);
@@ -130,11 +136,14 @@ pub(in crate::eval) fn regexp_substr(args: &[Value<'_>]) -> Result<Value<'static
 /// `regexp_like(source, pattern [, flags])`, which also backs `~` and `~*`
 /// when the pattern is not a literal (a literal one compiles once, see
 /// `CompiledRe`).
-pub(in crate::eval) fn regexp_like(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(in crate::eval) fn regexp_like(
+    args: &[Value<'_>],
+    ascii: bool,
+) -> Result<Value<'static>, EvalError> {
     if args.len() < 2 || args.len() > 3 {
         return Err(wrong_arity("regexp_like", args));
     }
-    let Some((chars, node, _)) = prepare(args, 2, "regexp_like", false)? else {
+    let Some((chars, node, _)) = prepare(args, 2, "regexp_like", false, ascii)? else {
         return Ok(Value::Null);
     };
     // a fully anchored dot-run matches by length alone; the length gate keeps
@@ -150,7 +159,10 @@ pub(in crate::eval) fn regexp_like(args: &[Value<'_>]) -> Result<Value<'static>,
 
 /// `regexp_count(source, pattern [, start [, flags]])`: how many matches
 /// there are from `start` on.
-pub(in crate::eval) fn regexp_count(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(in crate::eval) fn regexp_count(
+    args: &[Value<'_>],
+    ascii: bool,
+) -> Result<Value<'static>, EvalError> {
     if args.len() < 2 || args.len() > 4 {
         return Err(wrong_arity("regexp_count", args));
     }
@@ -173,7 +185,7 @@ pub(in crate::eval) fn regexp_count(args: &[Value<'_>]) -> Result<Value<'static>
             detail: "regexp_count(): start must be >= 1".into(),
         });
     }
-    let Some((chars, node, _)) = prepare(args, 3, "regexp_count", false)? else {
+    let Some((chars, node, _)) = prepare(args, 3, "regexp_count", false, ascii)? else {
         return Ok(Value::Null);
     };
     let mut count: i64 = 0;

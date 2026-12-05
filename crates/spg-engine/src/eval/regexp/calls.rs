@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
-use super::flags::prepare;
+use super::flags::{Opts, compile_with, prepare};
 use super::{Caps, max_group, re_find_caps, scan};
 use crate::eval::{EvalError, text_arg};
 
@@ -39,7 +39,10 @@ fn match_array(
 
 /// `regexp_matches(s, pat[, flags])` as an array of every reported match
 /// flattened into one; the set-returning form is `regexp_matches_rows`.
-pub(in crate::eval) fn regexp_matches(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(in crate::eval) fn regexp_matches(
+    args: &[Value<'_>],
+    ascii: bool,
+) -> Result<Value<'static>, EvalError> {
     if !matches!(args.len(), 2 | 3) {
         return Err(wrong_arity("regexp_matches", args));
     }
@@ -47,7 +50,7 @@ pub(in crate::eval) fn regexp_matches(args: &[Value<'_>]) -> Result<Value<'stati
         return Ok(Value::Null);
     }
     let mut out: Vec<Option<String>> = Vec::new();
-    for row in regexp_matches_rows(args)? {
+    for row in regexp_matches_rows(args, ascii)? {
         if let Value::TextArray(items) = row {
             out.extend(items);
         }
@@ -58,11 +61,14 @@ pub(in crate::eval) fn regexp_matches(args: &[Value<'_>]) -> Result<Value<'stati
 /// `regexp_matches` as the set-returning function it is in PG: one row per
 /// match, the first match only unless the flags carry `g`; no rows when an
 /// argument is NULL.
-pub(crate) fn regexp_matches_rows(args: &[Value<'_>]) -> Result<Vec<Value<'static>>, EvalError> {
+pub(crate) fn regexp_matches_rows(
+    args: &[Value<'_>],
+    ascii: bool,
+) -> Result<Vec<Value<'static>>, EvalError> {
     if !matches!(args.len(), 2 | 3) {
         return Err(wrong_arity("regexp_matches", args));
     }
-    let Some((chars, node, global)) = prepare(args, 2, "regexp_matches", true)? else {
+    let Some((chars, node, global)) = prepare(args, 2, "regexp_matches", true, ascii)? else {
         return Ok(Vec::new());
     };
     let ngroups = max_group(&node);
@@ -79,11 +85,14 @@ pub(crate) fn regexp_matches_rows(args: &[Value<'_>]) -> Result<Vec<Value<'stati
 
 /// `regexp_match(s, pat[, flags])`: the first match as `regexp_matches`
 /// reports one, or NULL when nothing matches.
-pub(in crate::eval) fn regexp_match(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(in crate::eval) fn regexp_match(
+    args: &[Value<'_>],
+    ascii: bool,
+) -> Result<Value<'static>, EvalError> {
     if !matches!(args.len(), 2 | 3) {
         return Err(wrong_arity("regexp_match", args));
     }
-    let Some((chars, node, _)) = prepare(args, 2, "regexp_match", false)? else {
+    let Some((chars, node, _)) = prepare(args, 2, "regexp_match", false, ascii)? else {
         return Ok(Value::Null);
     };
     let ngroups = max_group(&node);
@@ -110,7 +119,10 @@ fn int_arg(v: &Value<'_>, fname: &str) -> Result<Option<i64>, EvalError> {
 /// (an integer 4th argument selects the second). N = 0 replaces every match
 /// from `start`, N >= 1 exactly the Nth; without N the `g` flag replaces
 /// every match and its absence the first.
-pub(in crate::eval) fn regexp_replace(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(in crate::eval) fn regexp_replace(
+    args: &[Value<'_>],
+    ascii: bool,
+) -> Result<Value<'static>, EvalError> {
     if args.len() < 3 || args.len() > 6 {
         return Err(wrong_arity("regexp_replace", args));
     }
@@ -139,7 +151,7 @@ pub(in crate::eval) fn regexp_replace(args: &[Value<'_>]) -> Result<Value<'stati
             detail: alloc::format!("invalid value for parameter \"n\": {n}"),
         });
     }
-    let Some((chars, node, g)) = prepare(args, flags_at, name, true)? else {
+    let Some((chars, node, g)) = prepare(args, flags_at, name, true, ascii)? else {
         return Ok(Value::Null);
     };
     let repl = text_arg(&args[2])?.expect("checked above");
@@ -210,11 +222,12 @@ fn expand_replacement(
 /// `regexp_split_to_array(s, pat[, flags])`: the pieces between matches.
 pub(in crate::eval) fn regexp_split_to_array(
     args: &[Value<'_>],
+    ascii: bool,
 ) -> Result<Value<'static>, EvalError> {
     if !matches!(args.len(), 2 | 3) {
         return Err(wrong_arity("regexp_split_to_array", args));
     }
-    let Some((chars, node, _)) = prepare(args, 2, "regexp_split_to_array", false)? else {
+    let Some((chars, node, _)) = prepare(args, 2, "regexp_split_to_array", false, ascii)? else {
         return Ok(Value::Null);
     };
     let mut out: Vec<Option<String>> = Vec::new();
@@ -230,4 +243,36 @@ pub(in crate::eval) fn regexp_split_to_array(
     }
     out.push(Some(chars[piece_start..].iter().collect()));
     Ok(Value::TextArray(out))
+}
+
+/// v7.38 (read01, T7) — `substring(string FROM pattern)`: PG returns the first
+/// capturing group's text when the pattern has one, otherwise the whole match;
+/// SQL NULL when nothing matches (or the first group did not participate).
+pub(in crate::eval) fn substring_pattern(
+    text: &str,
+    pat: &str,
+    ascii: bool,
+) -> Result<Value<'static>, EvalError> {
+    let node = compile_with(
+        pat,
+        Opts {
+            ascii,
+            ..Opts::DEFAULT
+        },
+    )?;
+    let chars: Vec<char> = text.chars().collect();
+    let ngroups = max_group(&node);
+    match re_find_caps(&node, &chars, 0, ngroups)? {
+        Some(((s_pos, e_pos), caps)) => {
+            if ngroups == 0 {
+                Ok(Value::text(chars[s_pos..e_pos].iter().collect::<String>()))
+            } else {
+                match caps.get(1).copied().flatten() {
+                    Some((a, b)) => Ok(Value::text(chars[a..b].iter().collect::<String>())),
+                    None => Ok(Value::Null),
+                }
+            }
+        }
+        None => Ok(Value::Null),
+    }
 }
