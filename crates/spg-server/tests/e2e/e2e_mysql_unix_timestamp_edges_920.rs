@@ -39,7 +39,10 @@ fn unix_timestamp_distinguishes_invalid_and_out_of_range_dates() {
         boundary,
         [["0.0", "1.5", "32536771199.999999", "0"].map(|v| Some(v.into()))]
     );
-    assert!(query_rows(&mut s, "SHOW WARNINGS").is_empty());
+    assert_eq!(
+        query_rows(&mut s, "SHOW WARNINGS"),
+        Vec::<Vec<Option<String>>>::new()
+    );
 }
 
 #[test]
