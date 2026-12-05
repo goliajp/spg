@@ -1197,6 +1197,7 @@ mod e2e_upsert_update_checks_920;
 mod e2e_user_aggregate_overloads_920;
 mod e2e_user_aggregates_920;
 mod e2e_user_casts_920;
+mod e2e_user_collation_suffix_920;
 mod e2e_user_fn_in_select_920;
 mod e2e_user_function_before_pg_catalog_920;
 mod e2e_user_function_over_builtin_920;

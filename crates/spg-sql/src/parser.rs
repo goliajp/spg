@@ -19532,13 +19532,11 @@ impl Parser {
                 // A MySQL collation name does not exist on the PostgreSQL wire; the
                 // parser knows the wire, and the INSERT-time evaluator does not; a stored
                 // expression a MySQL session made is read back with its MySQL name.
+                // Only MySQL's own names: `n_ci` may be a collation the user created,
+                // which PG 18.6 accepts here; the engine refuses one nobody created.
                 if !self.mysql_dialect
                     && !self.stored_text
-                    && (lc.ends_with("_ci")
-                        || lc.ends_with("_cs")
-                        || lc.ends_with("_bin")
-                        || lc == "binary"
-                        || matches!(lc.as_str(), "case_insensitive" | "nocase"))
+                    && (real || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase"))
                 {
                     return Err(self.err(alloc::format!(
                         "collation \"{cname}\" for encoding \"UTF8\" does not exist"
