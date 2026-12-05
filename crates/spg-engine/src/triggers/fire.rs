@@ -63,26 +63,25 @@ pub(crate) fn fire_row_trigger_reading(
     )
 }
 
-/// An AFTER row trigger run once its statement is done, its queries and
-/// writes going straight to the engine through `live`, as a DO block's do:
-/// a write is seen by the query after it.
+/// A row trigger whose SQL goes through the current engine, so its next query
+/// can see what it wrote.
 pub(crate) fn fire_row_trigger_live(
     function: &FunctionDef,
     rows: (Option<Row<'static>>, Option<&Row<'static>>),
     (table_name, columns, default_text_search_config): (&str, &[ColumnSchema], Option<&str>),
-    tg: &TgMeta<'_>,
+    (is_after, tg): (bool, &TgMeta<'_>),
     live: &crate::plpgsql::LiveHooks<'_>,
-) -> Result<(), TriggerError> {
+) -> Result<TriggerOutcome, TriggerError> {
     let at = (table_name, columns, &[][..], default_text_search_config);
     fire_with(
         function,
         rows,
         at,
-        (true, tg),
+        (is_after, tg),
         Some(live.notices),
         (None, Some(live)),
     )
-    .map(|_| ())
+    .map(|(outcome, _)| outcome)
 }
 
 #[allow(clippy::type_complexity)]

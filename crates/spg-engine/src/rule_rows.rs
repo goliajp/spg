@@ -134,20 +134,23 @@ impl Engine {
         stmt: spg_sql::ast::Statement,
         cancel: CancelToken<'_>,
     ) -> Result<crate::QueryResult, EngineError> {
-        if self.trigger_recursion_depth >= crate::MAX_TRIGGER_RECURSION {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!(
-                    "trigger embedded SQL recursion depth {} exceeded (trigger function \
-                 {function:?} would push past the {} cap — check for trigger cycles)",
-                    self.trigger_recursion_depth,
-                    crate::MAX_TRIGGER_RECURSION,
-                ),
-            )));
-        }
+        Self::check_trigger_sql_depth(self.trigger_recursion_depth, function)?;
         self.trigger_recursion_depth += 1;
         let res = self.reading_latest(|e| e.execute_stmt_with_cancel(stmt, cancel));
         self.trigger_recursion_depth -= 1;
         res
+    }
+
+    pub(crate) fn check_trigger_sql_depth(depth: u32, function: &str) -> Result<(), EngineError> {
+        if depth >= crate::MAX_TRIGGER_RECURSION {
+            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
+                alloc::format!(
+                    "trigger embedded SQL recursion depth {depth} exceeded (trigger function                      {function:?} would push past the {} cap — check for trigger cycles)",
+                    crate::MAX_TRIGGER_RECURSION,
+                ),
+            )));
+        }
+        Ok(())
     }
 
     /// A rule command's rows, one result with those the same command just

@@ -10,12 +10,11 @@ use spg_storage::{ColumnSchema, Row};
 use crate::trigger_reads::TriggerReader;
 use crate::{Engine, EngineError, triggers};
 
-/// When a row trigger runs: BEFORE the row is written, AFTER with its
-/// writes queued behind the statement, or AFTER once the statement is done
-/// with its queries and writes going straight to the engine.
+/// When a row trigger runs and whether its SQL goes through the engine at once.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Timing {
     Before,
+    BeforeLive,
     After,
     AfterLive,
 }
@@ -38,7 +37,7 @@ impl Engine {
         ),
     ) -> Result<Option<Row<'static>>, EngineError> {
         let mut row = new_row;
-        let is_after = timing != Timing::Before;
+        let is_after = matches!(timing, Timing::After | Timing::AfterLive);
         // an `UPDATE OF` list was answered when `list` was taken
         for (fd, _, when, tgname) in list {
             if !self.when_holds(when, row.as_ref(), old_row, schema_cols)? {
@@ -50,39 +49,45 @@ impl Engine {
                 level: "ROW",
                 depth: self.firing_depth(),
             };
-            if timing == Timing::AfterLive {
-                // the notices raised before it come first
+            let outcome = if matches!(timing, Timing::BeforeLive | Timing::AfterLive) {
+                if timing == Timing::BeforeLive {
+                    Self::check_trigger_sql_depth(meta.depth - 1, &fd.name)?;
+                }
                 self.queue_raised(core::mem::take(notices));
                 let label = crate::plpgsql::routine_label(fd);
                 let at = (table_name, schema_cols, trigger_session_cfg);
-                // reading the statement's writes, a data-modifying WITH query's too
                 let rows = (row.clone(), old_row);
-                // the body, and what it writes, run one trigger deeper
-                self.trigger_deeper(|e| {
+                let outcome = self.trigger_deeper(|e| {
                     e.reading_latest(|e| {
                         e.run_plpgsql_live((&label, true), |h| {
-                            triggers::fire_row_trigger_live(fd, rows, at, &meta, h)
+                            triggers::fire_row_trigger_live(fd, rows, at, (is_after, &meta), h)
                         })
                     })
                 })?;
-                continue;
-            }
-            let raise_sink = triggers::NoticeSink::default();
-            let fired = triggers::fire_row_trigger_reading(
-                fd,
-                (row.clone(), old_row),
-                table_name,
-                schema_cols,
-                &[],
-                trigger_session_cfg,
-                is_after,
-                &meta,
-                Some(&raise_sink),
-                trigger_reader,
-            );
-            notices.extend(raise_sink.into_inner());
-            let (outcome, embedded) = fired.map_err(crate::triggers::trigger_error_to_engine)?;
-            deferred.extend(embedded);
+                if is_after {
+                    continue;
+                }
+                outcome
+            } else {
+                let raise_sink = triggers::NoticeSink::default();
+                let fired = triggers::fire_row_trigger_reading(
+                    fd,
+                    (row.clone(), old_row),
+                    table_name,
+                    schema_cols,
+                    &[],
+                    trigger_session_cfg,
+                    is_after,
+                    &meta,
+                    Some(&raise_sink),
+                    trigger_reader,
+                );
+                notices.extend(raise_sink.into_inner());
+                let (outcome, embedded) =
+                    fired.map_err(crate::triggers::trigger_error_to_engine)?;
+                deferred.extend(embedded);
+                outcome
+            };
             match outcome {
                 triggers::TriggerOutcome::Row(r) => row = Some(r),
                 // an AFTER trigger's NULL skips nothing: the rest still fire

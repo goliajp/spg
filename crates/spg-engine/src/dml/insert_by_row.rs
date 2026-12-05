@@ -1,7 +1,7 @@
-//! An `INSERT … ON CONFLICT` whose target has BEFORE row triggers decides
+//! An INSERT whose target has BEFORE row triggers decides
 //! one row at a time, as PostgreSQL 18.6 does: a row's BEFORE
-//! INSERT triggers fire, the statements they ran take effect, the row is
-//! matched against the table as the statement has left it, and it is
+//! INSERT triggers run their SQL as they go, the row is matched against
+//! the table as the statement has left it, and it is
 //! inserted, or its BEFORE UPDATE triggers fire and the row it collides
 //! with is updated, before the next row's triggers fire. A trigger thus
 //! counts the rows written before its own, and a row that meets a row the
@@ -14,20 +14,23 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{OnConflictAction, OnConflictClause};
 use spg_storage::{ColumnSchema, ExclusionConstraint, ForeignKeyConstraint};
-use spg_storage::{PolicyCmd, StorageError, UniquenessConstraint, Value};
+use spg_storage::{PolicyCmd, Row, StorageError, UniquenessConstraint, Value};
 
 use super::by_row::Target;
-use super::{InsertApplied, InsertTarget, ViewCheck, insert_parsed_rows};
+use super::{
+    InsertApplied, InsertTarget, ViewCheck, apply_generated_stored_columns, insert_parsed_rows,
+};
+use crate::row_trigger_list::Timing;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 use crate::{enforce_check_constraints, enforce_fk_inserts, enforce_not_null};
 
 type TriggerDefs = [(spg_storage::FunctionDef, String, String)];
 
 /// What an INSERT has worked out once its rows are parsed.
-pub(super) struct Upsert<'a> {
+pub(super) struct Insert<'a> {
     pub(super) target: InsertTarget<'a>,
     pub(super) qualified: bool,
-    pub(super) clause: &'a OnConflictClause,
+    pub(super) clause: Option<&'a OnConflictClause>,
     pub(super) key: &'a str,
     pub(super) cols: &'a [ColumnSchema],
     pub(super) before: &'a TriggerDefs,
@@ -64,29 +67,40 @@ fn append(all: &mut InsertApplied, one: InsertApplied) {
 }
 
 impl Engine {
-    /// Whether the rows of an INSERT with `clause` go in one at a time:
-    /// even a single row, whose BEFORE UPDATE trigger may touch the very
-    /// row it is about to update (27000).
-    pub(super) fn upserts_by_row(
+    /// Whether earlier rows must be in the table when a BEFORE row trigger fires.
+    pub(super) fn inserts_by_row(
         &self,
         table: &str,
-        clause: &OnConflictClause,
+        clause: Option<&OnConflictClause>,
         before: &TriggerDefs,
     ) -> bool {
-        let updates = (!matches!(clause.action, OnConflictAction::Nothing))
-            .then(|| self.update_triggers(table, "BEFORE", &upsert_set(clause)));
-        let fires = !before.is_empty() || updates.is_some_and(|t| !t.is_empty());
-        fires && self.mvcc_inplace() && !self.sess().speaks_mysql
+        self.writes_by_row(before)
+            || clause.is_some_and(|clause| {
+                !matches!(clause.action, OnConflictAction::Nothing)
+                    && self.writes_by_row(&self.update_triggers(
+                        table,
+                        "BEFORE",
+                        &upsert_set(clause),
+                    ))
+            })
     }
 
-    pub(super) fn upsert_by_row(
+    pub(super) fn insert_by_row(
         &mut self,
-        u: &Upsert<'_>,
+        u: &Insert<'_>,
         rows: Vec<Vec<Value<'static>>>,
     ) -> Result<QueryResult, EngineError> {
         let (table, qualified) = (u.target.table, u.qualified);
-        let set = upsert_set(u.clause);
-        let after_update = self.update_triggers(table, "AFTER", &set);
+        let set = u.clause.map(upsert_set).unwrap_or_default();
+        let after_update = u
+            .clause
+            .map(|_| self.update_triggers(table, "AFTER", &set))
+            .unwrap_or_default();
+        let before_insert: Vec<_> = u
+            .before
+            .iter()
+            .map(|(fd, when, name)| (fd.clone(), Vec::new(), when.clone(), name.clone()))
+            .collect();
         let also_ins = self.also_rules(table, "INSERT");
         let collect = self.collects(table);
         let returning = u.target.returning.is_some()
@@ -114,18 +128,19 @@ impl Engine {
         let mut applied = InsertApplied::default();
         let (mut inserted, mut plan) = (Vec::new(), Vec::new());
         for values in rows {
-            let one = alloc::vec![values];
-            let one = self.before_insert_rows(
-                (table, u.key),
-                u.before,
-                u.cols,
+            let row = self.fire_row_trigger_list_in(
+                None,
+                (table, u.cols, &before_insert),
+                ("INSERT", Timing::BeforeLive),
+                (Some(Row::new(values)), None),
                 u.cfg,
-                one,
-                (false, true),
+                (&mut applied.1, &mut Vec::new()),
             )?;
-            if one.is_empty() {
+            let Some(row) = row else {
                 continue;
-            }
+            };
+            let mut one = alloc::vec![row.values];
+            apply_generated_stored_columns(self, u.cols, &mut one, false)?;
             enforce_not_null(self.active_catalog(), u.key, &one)?;
             enforce_check_constraints(self, u.key, &one, Some(&sess))?;
             self.rls_check_new_rows(u.key, PolicyCmd::Insert, u.cols, &one)?;
@@ -133,8 +148,13 @@ impl Engine {
                 self.enforce_view_check(check, &one, u.cols, table)?;
             }
             self.wait_for_uncommitted_unique_keys(u.key, &one, None)?;
-            let rows = (u.key, alias, u.clause);
-            let (kept, pending, ..) = self.resolve_on_conflict_from(rows, one, None, start)?;
+            let (kept, pending) = if let Some(clause) = u.clause {
+                let (kept, pending, ..) =
+                    self.resolve_on_conflict_from((u.key, alias, clause), one, None, start)?;
+                (kept, pending)
+            } else {
+                (one, Vec::new())
+            };
             let mut pending =
                 self.before_upsert_updates(table, (u.cols, &set), u.cfg, pending, (false, true))?;
             for (pos, new, _) in &mut pending {

@@ -18,6 +18,7 @@ mod conflict_update;
 mod cte_order;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
+mod insert_by_row;
 mod instant_source;
 mod merge_apply;
 pub(crate) mod merge_hierarchy;
@@ -35,7 +36,6 @@ mod set_targets;
 mod source_leaves;
 mod source_rows;
 mod update_rows;
-mod upsert_by_row;
 mod view_instead;
 mod view_over_base;
 pub(crate) mod view_refs;
@@ -3607,17 +3607,19 @@ impl Engine {
             }
             all_values = kept;
         }
-        if let Some(clause) = &stmt.on_conflict
-            && self.upserts_by_row(&stmt.table, clause, &before_insert_triggers)
-        {
-            let u = upsert_by_row::Upsert {
+        if self.inserts_by_row(
+            &stmt.table,
+            stmt.on_conflict.as_ref(),
+            &before_insert_triggers,
+        ) {
+            let u = insert_by_row::Insert {
                 target: InsertTarget {
                     table: &stmt.table,
                     alias: stmt.alias.as_deref(),
                     returning: stmt.returning.as_ref(),
                 },
                 qualified: stmt.table_qualified,
-                clause,
+                clause: stmt.on_conflict.as_ref(),
                 key: &key,
                 cols: column_meta,
                 before: &before_insert_triggers,
@@ -3628,7 +3630,7 @@ impl Engine {
                 uniqueness: &uniqueness,
                 exclusions: &exclusions,
             };
-            return self.upsert_by_row(&u, all_values);
+            return self.insert_by_row(&u, all_values);
         }
         // v7.39 (read01 round 117) — NOT NULL, checked pre-write over the fully
         // assembled rows so a violation aborts the whole statement (no partial
