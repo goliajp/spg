@@ -7,7 +7,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, SelectStatement};
+use spg_sql::ast::{CastTarget, Expr, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema};
 
 use crate::EngineError;
@@ -97,7 +97,7 @@ pub(crate) fn refuse(
     }
     let types: Vec<String> = args
         .iter()
-        .map(|a| static_arg_type(a, cols))
+        .map(|a| arg_type(a, cols))
         .collect::<Option<_>>()?;
     // two untyped bounds fit every overload alike
     if name == "generate_series" && types.iter().take(2).all(|t| t == "unknown") {
@@ -187,6 +187,27 @@ fn no_relation(t: &spg_sql::ast::TableRef) -> bool {
         || t.table_fn_call.is_some()
         || t.generate_series_args.is_some()
         || t.lateral_subquery.is_some()
+}
+
+/// The type of an argument, a cast to json, jsonb or text and a json
+/// constructor's call included.
+fn arg_type(arg: &Expr, cols: &[ColumnSchema]) -> Option<String> {
+    let ty = match arg {
+        Expr::Cast { target, .. } => match target {
+            CastTarget::Json => "json",
+            CastTarget::Jsonb => "jsonb",
+            CastTarget::Text => "text",
+            _ => return None,
+        },
+        Expr::FunctionCall { name, .. } => match name.to_ascii_lowercase().as_str() {
+            "to_json" | "array_to_json" | "row_to_json" | "json_build_array"
+            | "json_build_object" | "json_object" => "json",
+            "to_jsonb" | "jsonb_build_array" | "jsonb_build_object" | "jsonb_object" => "jsonb",
+            _ => return None,
+        },
+        _ => return static_arg_type(arg, cols),
+    };
+    Some(String::from(ty))
 }
 
 /// Whether an argument of `name` can be refused here.

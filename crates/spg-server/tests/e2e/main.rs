@@ -475,6 +475,7 @@ mod e2e_join_same_names_920;
 mod e2e_json;
 mod e2e_json_arg_types_920;
 mod e2e_json_array_elements_type_920;
+mod e2e_json_cast_arg_types_920;
 mod e2e_json_input_errors_920;
 mod e2e_json_key_position_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
