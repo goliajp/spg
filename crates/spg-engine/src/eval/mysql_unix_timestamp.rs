@@ -18,6 +18,9 @@ pub(super) fn evaluate(
     let (micros, scale) = match value {
         Value::Null => return Ok(Value::Null),
         Value::Date(days) => (i64::from(*days).checked_mul(DAY), 0),
+        Value::Timestamp(i64::MIN | i64::MAX) | Value::Timestamptz(i64::MIN | i64::MAX) => {
+            (None, 0)
+        }
         Value::Timestamp(micros) | Value::Timestamptz(micros) => {
             (Some(*micros), micros_scale(*micros))
         }
@@ -133,7 +136,11 @@ mod tests {
         let gucs = alloc::collections::BTreeMap::from([("timezone".into(), "-01:00".into())]);
         let mut ctx = EvalContext::new(&[], None);
         ctx.session_gucs = Some(&gucs);
-        for value in [Value::Date(i32::MAX), Value::Timestamp(i64::MAX)] {
+        for value in [
+            Value::Date(i32::MAX),
+            Value::Timestamp(i64::MIN),
+            Value::Timestamptz(i64::MAX),
+        ] {
             assert_eq!(evaluate(&[value], &ctx).unwrap(), Value::BigInt(0));
         }
     }
