@@ -42,6 +42,8 @@ fn text(e: &mut Engine, sql: &str) -> String {
 #[test]
 fn round521_casefold_is_not_lowercase() {
     let mut e = engine();
+    // measured in an en_US.utf8 database: under C only ASCII letters fold
+    e.set_database_collation("en_US.utf8").unwrap();
     assert_eq!(text(&mut e, "SELECT casefold('ΣΟΦΟΣ')"), "σοφοσ");
     // An already-lowered final sigma is left alone.
     assert_eq!(text(&mut e, "SELECT casefold('σοφος')"), "σοφος");

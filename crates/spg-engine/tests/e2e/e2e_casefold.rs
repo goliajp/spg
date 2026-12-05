@@ -31,6 +31,8 @@ fn casefold_ascii() {
 #[test]
 fn casefold_unicode() {
     let mut e = Engine::new();
+    // measured in an en_US.utf8 database: under C only ASCII letters fold
+    e.set_database_collation("en_US.utf8").unwrap();
     // German sharp s: 'ß'.to_lowercase() stays ß in Rust's simple
     // mapping, but 'ẞ' (capital sharp s U+1E9E) folds to ß.
     assert_eq!(text(&first(&mut e, "SELECT casefold('STRAẞE')")), "straße");

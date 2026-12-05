@@ -22,6 +22,9 @@ fn one(e: &mut Engine, sql: &str) -> String {
 #[test]
 fn case_follows_the_collation_of_the_argument() {
     let mut e = Engine::new();
+    // measured in an en_US.utf8 database: under C an uncollated value maps
+    // ASCII letters alone
+    e.set_database_collation("en_US.utf8").unwrap();
     for sql in [
         "create table ict (a text collate \"und-x-icu\", b text collate \"tr-x-icu\", c text)",
         "insert into ict values ('straße', 'istanbul', 'straße')",

@@ -11,6 +11,10 @@ use spg_storage::Value;
 #[test]
 fn case_maps_one_character_at_a_time() {
     let mut db = Database::open_in_memory();
+    // measured in PostgreSQL's en_US.utf8 database; one created under C
+    // changes the case of ASCII letters alone
+    db.execute("CREATE DATABASE d LC_COLLATE 'en_US.utf8'")
+        .unwrap();
     let mut wrong = Vec::new();
     for (sql, want) in [
         (

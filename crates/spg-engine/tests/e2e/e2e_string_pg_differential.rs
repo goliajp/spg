@@ -51,6 +51,8 @@ fn scalar(e: &mut Engine, sql: &str) -> String {
 /// Assert a batch of `(sql, expected)` pairs, all expecteds live-PG18.
 fn check(cases: &[(&str, &str)]) {
     let mut e = Engine::new();
+    // the database the values were captured in is en_US.utf8's
+    e.set_database_collation("en_US.utf8").unwrap();
     for (sql, want) in cases {
         let got = scalar(&mut e, sql);
         assert_eq!(

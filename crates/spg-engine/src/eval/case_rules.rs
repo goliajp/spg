@@ -7,7 +7,8 @@
 //! Unicode's word boundaries do (`o'neil` is one word); `pg_unicode_fast`
 //! starts one after every character that is not a letter or digit.
 //! Under `C`, `POSIX`, `ucs_basic` and a builtin or libc collation whose
-//! character class is `C`, only ASCII letters change case, in these
+//! character class is `C`, and where no collation is given in a database
+//! created under `C` or `POSIX`, only ASCII letters change case, in these
 //! functions, in `ILIKE`, in `~*` and in the regular-expression functions'
 //! `i` flag and `(?i)`.
 //! Other collations keep the one-for-one mapping.
@@ -58,7 +59,8 @@ pub(crate) fn call(
         };
         return Some(match apply(op, &v, rules) {
             Some(mapped) => Ok(mapped),
-            None => super::apply_function(name, &[v], ctx),
+            None => super::apply_function(name, &[v], ctx)
+                .map_err(|e| super::name_the_call_pg_s_way(e, name, args, ctx)),
         });
     }
     None
@@ -177,12 +179,23 @@ fn named(c: &spg_sql::ast::ColumnName, ctx: &EvalContext<'_>) -> Option<String> 
     user.or_else(|| crate::collate::column_implicit_collation(col))
 }
 
+/// The collation the database was created with, which a value no
+/// collation reaches is under.
+fn database_collation<'a>(ctx: &EvalContext<'a>) -> Option<&'a str> {
+    ctx.db_collation
+        .or_else(|| ctx.catalog.map(spg_storage::Catalog::db_collation))
+        .or_else(|| ctx.engine.map(crate::Engine::database_collation))
+}
+
 fn rules_of(derived: &Derived, ctx: &EvalContext<'_>) -> Option<Rules> {
     let name = match derived {
-        Derived::Explicit(n) | Derived::Implicit(n) => n,
+        Derived::Explicit(n) | Derived::Implicit(n) if n.trim_matches('"') != "default" => {
+            n.trim_matches('"')
+        }
+        // no collation, or `default`: the database's own
+        Derived::Explicit(_) | Derived::Implicit(_) | Derived::None => database_collation(ctx)?,
         _ => return None,
     };
-    let name = name.trim_matches('"');
     // built in, so known where no engine is at hand (a function in FROM)
     if matches!(name, "C" | "POSIX" | "ucs_basic") {
         return Some(Rules::Ascii);

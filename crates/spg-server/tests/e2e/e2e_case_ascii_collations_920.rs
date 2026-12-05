@@ -6,14 +6,17 @@
 //! PostgreSQL 18.6's.
 
 use crate::common;
+use crate::e2e_collations_920::start_locale;
 use crate::e2e_copy_903::rows;
-use crate::e2e_drop_column_920::start;
-use crate::e2e_table_locks_920::unique_dir;
+use crate::e2e_table_locks_920::{connect, unique_dir};
 
 #[test]
 fn ascii_collations_change_the_case_of_ascii_letters_alone() {
     let dir = unique_dir();
-    let (child, mut s) = start(&dir);
+    // measured in an en_US.utf8 database, where an uncollated value maps
+    // every letter; one created under C maps ASCII letters alone
+    let (child, addr) = start_locale(&dir);
+    let mut s = connect(&addr);
     let _child = common::ChildGuard(child);
     for sql in [
         "create collation bc (provider = builtin, locale = 'C')",

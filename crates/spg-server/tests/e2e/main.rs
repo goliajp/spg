@@ -114,6 +114,7 @@ mod e2e_call_refusals_920;
 mod e2e_canned_audit_round320;
 mod e2e_cascade;
 mod e2e_case_ascii_collations_920;
+mod e2e_case_c_database_920;
 mod e2e_case_map_iota_subscript_920;
 mod e2e_case_name_text_920;
 mod e2e_case_null_branch_920;
