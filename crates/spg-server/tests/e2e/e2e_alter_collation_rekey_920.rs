@@ -175,3 +175,38 @@ fn reindex_repairs_keys_an_older_release_left_under_the_old_collation() {
         child.wait().unwrap();
     }
 }
+
+/// Dropping the primary key of a column whose collation changed leaves no
+/// index behind keyed under the old collation. 9.1.0 answered 0 here: the
+/// dropped key's index stayed and still held the old keys. Either change
+/// alone keeps it right: the ALTER builds the index again, and the DROP
+/// takes it with the constraint.
+#[test]
+fn a_dropped_primary_key_leaves_nothing_under_the_old_collation() {
+    let dir = unique_dir();
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    for sql in [
+        "CREATE TABLE t (a text COLLATE \"en_US\" PRIMARY KEY)",
+        "INSERT INTO t VALUES ('a'), ('B')",
+        "ALTER TABLE t ALTER a TYPE text COLLATE \"C\"",
+        "ALTER TABLE t DROP CONSTRAINT t_pkey",
+    ] {
+        ok(&mut s, sql);
+    }
+    for round in ["after DROP CONSTRAINT", "replayed"] {
+        ok(&mut s, "SET enable_seqscan = off");
+        let sql = "SELECT count(*) FROM t WHERE a = 'a'";
+        assert_eq!(rows(&mut s, sql), "1", "{round}");
+        assert_eq!(rows(&mut s, "SELECT a FROM t ORDER BY a"), "B,a", "{round}");
+        ok(&mut s, "RESET enable_seqscan");
+        assert_eq!(rows(&mut s, sql), "1", "{round}");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let (c, addr) = spawn(&dir);
+        child = c;
+        s = connect(&addr);
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
