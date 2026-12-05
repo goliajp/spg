@@ -101,3 +101,78 @@ fn numerically_equal_records_and_arrays_share_a_group() {
         "23505 duplicate key value violates unique constraint \"ua_a_key\""
     );
 }
+
+/// An array of more than one dimension keyed by its debug form too:
+/// `{{1.0,2},{3,4}}` and `{{1.00,2},{3,4}}` made two groups, joined on
+/// nothing and both went into a UNIQUE column. Its bounds stay part of the
+/// value: `{1,2,3,4}`, `{{1,2},{3,4}}` and `[0:1][1:2]={{1,2},{3,4}}` differ.
+#[test]
+fn numerically_equal_multidimensional_arrays_share_a_group() {
+    let dir = unique_dir();
+    let (child, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .arg("-")
+        .arg_path(&dir.join("d.wal"))
+        .with_pgwire()
+        .spawn();
+    let _guard = common::ChildGuard(child);
+    let mut s = connect(&addrs.pgwire.expect("pgwire"));
+    ok(&mut s, "create table m(id int, a numeric[])");
+    ok(
+        &mut s,
+        "insert into m values (1,'{{1.0,2},{3,4}}'), (2,'{{1.00,2},{3,4}}'), (3,'{1,2,3,4}'), \
+         (4,'{{1,2},{3,4}}'), (5,'{{1,2,3,4}}'), (6,'{{{1,2},{3,4}}}'), \
+         (7,'[0:1][1:2]={{1,2},{3,4}}'), (8,null)",
+    );
+    for (sql, want) in [
+        (
+            "select a, count(*) from m group by a order by min(id)",
+            "{{1.0,2},{3,4}}|3,{1,2,3,4}|1,{{1,2,3,4}}|1,{{{1,2},{3,4}}}|1,\
+             [0:1][1:2]={{1,2},{3,4}}|1,NULL|1",
+        ),
+        ("select count(distinct a) from m", "5"),
+        ("select count(*) from (select distinct a from m) s", "6"),
+        (
+            "select count(*) from (select a from m union select a from m) s",
+            "6",
+        ),
+        (
+            "select x.id || '-' || y.id from m x join m y on x.a = y.a \
+             where x.id < y.id order by x.id, y.id",
+            "1-2,1-4,2-4",
+        ),
+        (
+            "select x.id || '-' || y.id from m x join (select distinct a from m) z \
+             on x.a = z.a join m y on y.a = z.a where x.id < y.id order by x.id, y.id",
+            "1-2,1-4,2-4",
+        ),
+        (
+            "select count(distinct v) from (values ('{{1.0,2},{3,4}}'::numeric[]), \
+             ('{{1.00,2.0},{3,4}}'::numeric[]), ('{1,2,3,4}'::numeric[])) t(v)",
+            "2",
+        ),
+        (
+            "select count(distinct v) from (values (array[[1.0,2],[3,4]]), \
+             (array[[1.00,2],[3,4]]), (array[1,2,3,4]::numeric[])) t(v)",
+            "2",
+        ),
+    ] {
+        assert_eq!(ok(&mut s, sql).join(","), want, "{sql}");
+    }
+    ok(&mut s, "create table mu(a numeric[] unique)");
+    ok(&mut s, "insert into mu values ('{{1.0,2},{3,4}}')");
+    let dup = crate::e2e_table_locks_920::err_detail(
+        &mut s,
+        "insert into mu values ('{{1.00,2},{3,4}}')",
+    );
+    assert_eq!(
+        dup.0,
+        "23505 duplicate key value violates unique constraint \"mu_a_key\""
+    );
+    ok(&mut s, "insert into mu values ('{1,2,3,4}')");
+    ok(&mut s, "insert into mu values ('{{1,2,3,4}}')");
+    assert_eq!(
+        ok(&mut s, "select a from mu order by 1").join(","),
+        "{1,2,3,4},{{1,2,3,4}},{{1.0,2},{3,4}}"
+    );
+}
