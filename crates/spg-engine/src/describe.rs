@@ -1326,7 +1326,7 @@ fn function_return_shape(
         // neither takes args and neither can fail.
         "gen_random_uuid" | "uuid_generate_v4" => (DataType::Uuid, false),
         // Interval.
-        "age" => (DataType::Interval, true),
+        "age" | spg_sql::mysql_interval::CONSTRUCTOR => (DataType::Interval, true),
         // Timestamp-returning. `from_unixtime` switches to TEXT when called with a format-string
         // second arg — handled below via arity check.
         "make_timestamp" => (DataType::Timestamp, true),

@@ -15436,7 +15436,10 @@ impl Parser {
     /// A no-op in the PostgreSQL dialect, where `SELECT INTERVAL '1 day'`
     /// is an ordinary value.
     fn reject_bare_interval_in_mysql(&self, e: &Expr) -> Result<(), ParseError> {
-        if !self.mysql_dialect || !matches!(e, Expr::Literal(Literal::Interval { .. })) {
+        if !self.mysql_dialect
+            || (!matches!(e, Expr::Literal(Literal::Interval { .. }))
+                && crate::mysql_interval::CompoundUnit::in_expr(e).is_none())
+        {
             return Ok(());
         }
         Err(self.err(alloc::string::String::from(
@@ -20654,6 +20657,12 @@ impl Parser {
                 )));
             };
             self.advance(); // the unit
+            if crate::mysql_interval::CompoundUnit::find(unit).is_some() {
+                return Ok(make_interval_call(
+                    Expr::Literal(Literal::String(text)),
+                    unit,
+                ));
+            }
             let (months, days, micros) = scale_mysql_interval(&text, unit)
                 .ok_or_else(|| self.err(alloc::format!("cannot read INTERVAL {text} {unit}")))?;
             return Ok(Expr::Literal(Literal::Interval {
@@ -20694,6 +20703,16 @@ impl Parser {
             )));
         };
         let literal_pos = self.consumed_pos();
+        if self.mysql_dialect
+            && let Some(unit) = mysql_interval_unit(self.peek())
+            && crate::mysql_interval::CompoundUnit::find(unit).is_some()
+        {
+            self.advance();
+            return Ok(make_interval_call(
+                Expr::Literal(Literal::String(text)),
+                unit,
+            ));
+        }
         // a trailing field qualifier (`INTERVAL '1 2' DAY TO HOUR`, `'1.26' SECOND(1)`) sets
         // which field a bare number means and what the value keeps
         let (months, days, micros) =
@@ -22394,7 +22413,7 @@ fn mysql_interval_unit(tok: &Token) -> Option<&'static str> {
         () if s.eq_ignore_ascii_case("month") => "month",
         () if s.eq_ignore_ascii_case("quarter") => "quarter",
         () if s.eq_ignore_ascii_case("year") => "year",
-        () => return None,
+        () => crate::mysql_interval::CompoundUnit::find(s)?.name(),
     })
 }
 
@@ -22404,6 +22423,13 @@ fn mysql_interval_unit(tok: &Token) -> Option<&'static str> {
 /// carries the quantity; QUARTER and MICROSECOND scale it into the nearest
 /// slot the builtin has (months and fractional seconds respectively).
 fn make_interval_call(qty: Expr, unit: &str) -> Expr {
+    if crate::mysql_interval::CompoundUnit::find(unit).is_some() {
+        return Expr::FunctionCall {
+            syntax: CallSyntax::Written,
+            name: String::from(crate::mysql_interval::CONSTRUCTOR),
+            args: alloc::vec![qty, Expr::Literal(Literal::String(String::from(unit)))],
+        };
+    }
     let zero = || Expr::Literal(Literal::Integer(0));
     let scaled = |op: crate::ast::BinOp, by: Expr| Expr::Binary {
         lhs: alloc::boxed::Box::new(qty.clone()),

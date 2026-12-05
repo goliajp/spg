@@ -7157,6 +7157,27 @@ fn apply_builtin_arms(
                 None => Ok(Value::Timestamp(us)),
             }
         }
+        ids::__spg_mysql_compound_interval if ctx.mysql_dialect => {
+            let [quantity, Value::Text(name)] = args else {
+                return Err(EvalError::WrongArity {
+                    name: alloc::string::String::from("interval"),
+                    types: arg_type_list(args),
+                });
+            };
+            if quantity.is_null() {
+                return Ok(Value::Null);
+            }
+            let text = match quantity {
+                Value::Bytes(bytes) => alloc::string::String::from_utf8_lossy(bytes).into_owned(),
+                value => super::value_to_text(value),
+            };
+            let Some((months, days, micros)) =
+                spg_sql::mysql_interval::CompoundUnit::find(name).and_then(|unit| unit.read(&text))
+            else {
+                return Ok(Value::Null);
+            };
+            Ok(Value::Interval { months, days, micros, kind: spg_storage::IntervalKind::Finite })
+        }
         ids::make_interval => {
             // make_interval(years, months, weeks, days, hours,
             // mins, secs) — all optional positional (PG uses named

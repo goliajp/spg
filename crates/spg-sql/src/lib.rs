@@ -21,6 +21,7 @@ pub mod keywords;
 pub mod lexer;
 pub mod mysql_column;
 pub mod mysql_database;
+pub mod mysql_interval;
 pub mod mysql_labels;
 pub mod mysql_show;
 pub mod namespace;

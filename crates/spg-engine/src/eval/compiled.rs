@@ -620,6 +620,15 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             steps.push(Step::Subtree(e.clone()));
         }
         Expr::Binary { lhs, op, rhs } => {
+            if ctx.mysql_dialect
+                && matches!(op, BinOp::Add | BinOp::Sub)
+                && [lhs.as_ref(), rhs.as_ref()].into_iter().any(|operand| {
+                    spg_sql::mysql_interval::CompoundUnit::in_expr(operand).is_some()
+                })
+            {
+                steps.push(Step::Subtree(e.clone()));
+                return;
+            }
             // v7.39 (round 383) — the MySQL bitwise operators are UNSIGNED
             // 64-bit (`~ & | ^ << >>`); the VM's Step::Binary calls the
             // dialect-blind apply_binary, so route them to the interpreter,

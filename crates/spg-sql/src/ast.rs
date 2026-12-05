@@ -9221,6 +9221,11 @@ impl fmt::Display for Expr {
             } if let Some(op) = lowered_operator(name, args) => {
                 write!(f, "({} {op} {})", args[0], args[1])
             }
+            Self::FunctionCall { args, .. }
+                if let Some(unit) = crate::mysql_interval::CompoundUnit::in_expr(self) =>
+            {
+                write!(f, "INTERVAL ({}) {}", args[0], unit.name())
+            }
             // `count(*)` lowers onto a call of its own name
             Self::FunctionCall { name, args, .. } if name == "count_star" && args.is_empty() => {
                 f.write_str("count(*)")

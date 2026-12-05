@@ -1722,6 +1722,11 @@ pub(crate) fn expr_enum_type_name_pub<'e>(
 
 pub(crate) fn expr_mysql_fsp(e: &Expr, columns: &[ColumnSchema]) -> Option<u8> {
     fn walk(e: &Expr, columns: &[ColumnSchema], best: &mut Option<u8>) {
+        if let Some(unit) = spg_sql::mysql_interval::CompoundUnit::in_expr(e) {
+            let fsp = unit.fsp();
+            *best = Some(best.map_or(fsp, |b: u8| b.max(fsp)));
+            return;
+        }
         match e {
             Expr::Column(c) => {
                 if let Some(f) = columns
@@ -3678,6 +3683,23 @@ fn expr_is_fixed_width_bit(e: &Expr) -> bool {
     lower == "__bit_literal" || lower == "bit" || lower.starts_with("bit(")
 }
 
+fn promote_mysql_compound_interval_date(
+    name: &str,
+    args: &[Expr],
+    values: &mut [Value<'static>],
+    mysql: bool,
+) {
+    if mysql
+        && ["date_add", "date_sub", "adddate", "subdate"]
+            .iter()
+            .any(|f| name.eq_ignore_ascii_case(f))
+        && let [_, interval] = args
+        && let [base, _] = values
+    {
+        mysql_operands::promote_for_compound_interval(base, interval);
+    }
+}
+
 fn eval_function_call_positional(
     name: &str,
     args: &[Expr],
@@ -3943,6 +3965,7 @@ fn eval_function_call_positional(
     let evaluated: Result<Vec<Value<'static>>, _> =
         args.iter().map(|a| eval_expr(a, row, ctx)).collect();
     let mut evaluated = evaluated?;
+    promote_mysql_compound_interval_date(name, args, &mut evaluated, ctx.mysql_dialect);
     // A timestamptz in JSON is ISO 8601 with the session-zone offset. A value carries no tz tag, so
     // the argument's static type decides, and the value is rewritten ahead of the dispatch so every
     // builder (scalar, composite, object) renders it the same way.
