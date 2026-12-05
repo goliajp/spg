@@ -31,7 +31,9 @@ impl Engine {
     }
 }
 
-/// The declared type name `ty` without its modifier: `varchar(3)` is `varchar`.
+/// The declared type name `ty` without its modifier: `varchar(3)` is `varchar`,
+/// and `char(5)` is `bpchar`, since a bare `char` is `char(1)` and would cut
+/// `'ab'` to `'a'` where PostgreSQL keeps the whole string.
 pub(crate) fn without_modifier(ty: &str) -> String {
     let mut bare = String::new();
     let mut depth = 0u32;
@@ -43,5 +45,15 @@ pub(crate) fn without_modifier(ty: &str) -> String {
             _ => {}
         }
     }
-    bare
+    let (base, dims) = bare.split_at(bare.find('[').unwrap_or(bare.len()));
+    let words: alloc::vec::Vec<String> = base
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    match words.join(" ").as_str() {
+        "char" | "character" | "nchar" | "national char" | "national character" => {
+            alloc::format!("bpchar{dims}")
+        }
+        _ => bare,
+    }
 }
