@@ -23,6 +23,11 @@
 //! sends only units that commit after it. PostgreSQL's logical decoding
 //! behaves this way: changes are sent at commit, in commit order, and a
 //! restart skips what the subscriber confirmed.
+//!
+//! A table whose rows the subscriber copied at a later position than the
+//! one it resumes from is LATE (`PublicationFilter::late_at`): what a
+//! transaction that committed at or before the copy did to it is in the
+//! copy already, and is left out of its unit; the rest of the unit goes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,10 +41,13 @@ use crate::wal_session::{
 /// A session's transaction being collected: the records to send if it commits.
 #[derive(Default)]
 struct OpenTx {
-    records: Vec<u8>,
+    /// The records, each run with the copy position of the late table it
+    /// writes (sent only if the transaction commits past it), if any.
+    pieces: Vec<(Option<u64>, Vec<u8>)>,
     /// Whether anything worth sending is in it: a statement the
-    /// publication covers, or a session setting (which outlives the
-    /// transaction). One that wrote only other tables sends nothing.
+    /// publication covers on a table that is not late, or a session
+    /// setting (which outlives the transaction). One that wrote only other
+    /// tables sends nothing.
     worth_sending: bool,
     /// Its settings, by name, for the session's description if it
     /// commits.
@@ -178,11 +186,15 @@ impl LogicalDecoder {
         };
         let mut unit = core::mem::take(&mut self.prefix);
         unit.extend_from_slice(raw);
-        let covered = match (self.target.take(), extract_owner_from_sql(&sql)) {
-            (_, OwnerKind::Skip) => false,
-            (Some(key), OwnerKind::Dml(_)) => self.filter.accepts_owner(&key),
-            (None, OwnerKind::Dml(owner)) => self.filter.accepts_owner(&owner),
+        let owner = match (self.target.take(), extract_owner_from_sql(&sql)) {
+            (_, OwnerKind::Skip) => None,
+            (Some(key), OwnerKind::Dml(_)) => Some(key),
+            (None, OwnerKind::Dml(owner)) => Some(owner),
         };
+        let covered = owner
+            .as_deref()
+            .is_some_and(|o| self.filter.accepts_owner(o));
+        let late = owner.as_deref().and_then(|o| self.filter.late_at(o));
         let session_setting = is_session_setting(&sql);
         let fresh = end > self.confirmed;
         match self.session.take() {
@@ -192,7 +204,7 @@ impl LogicalDecoder {
                     self.txs.insert(
                         s,
                         OpenTx {
-                            records: unit,
+                            pieces: vec![(None, unit)],
                             ..OpenTx::default()
                         },
                     );
@@ -203,9 +215,13 @@ impl LogicalDecoder {
                     if is_rollback(&sql) {
                         return Ok(None);
                     }
-                    let out = (tx.worth_sending && fresh).then(|| {
+                    let goes = |late: &Option<u64>| late.is_none_or(|at| end > at);
+                    let late_goes = tx.pieces.iter().any(|(l, _)| l.is_some() && goes(l));
+                    let out = ((tx.worth_sending || late_goes) && fresh).then(|| {
                         let mut out = self.image_for(s);
-                        out.extend_from_slice(&tx.records);
+                        for (_, piece) in tx.pieces.iter().filter(|(l, _)| goes(l)) {
+                            out.extend_from_slice(piece);
+                        }
                         out.extend_from_slice(&unit);
                         out
                     });
@@ -216,8 +232,9 @@ impl LogicalDecoder {
                 }
                 if covered || session_setting {
                     let tx = self.txs.entry(s).or_default();
-                    tx.records.extend_from_slice(&unit);
-                    tx.worth_sending = true;
+                    let late = late.filter(|_| covered);
+                    tx.worth_sending |= late.is_none();
+                    tx.pieces.push((late, unit));
                     if session_setting {
                         tx.settings.push((setting_of(&sql), outside_tx(s, raw)?));
                     }
@@ -225,6 +242,7 @@ impl LogicalDecoder {
                 Ok(None)
             }
             Some((s, false)) => {
+                let covered = covered && late.is_none_or(|at| end > at);
                 let out = (fresh && (covered || session_setting)).then(|| {
                     let mut out = self.image_for(s);
                     out.extend_from_slice(&unit);
@@ -239,7 +257,10 @@ impl LogicalDecoder {
                 }
                 Ok(out)
             }
-            None => Ok((fresh && (covered || session_setting)).then_some(unit)),
+            None => {
+                let covered = covered && late.is_none_or(|at| end > at);
+                Ok((fresh && (covered || session_setting)).then_some(unit))
+            }
         }
     }
 
@@ -309,15 +330,30 @@ impl LogicalDecoder {
                 if kept.is_empty() {
                     return Ok(());
                 }
-                let tx = self.txs.entry(s).or_default();
-                if kept.len() == tables.len() {
-                    tx.records.extend_from_slice(&prefix);
-                    tx.records.extend_from_slice(raw);
-                } else {
-                    tx.records
-                        .extend_from_slice(&crate::wal_session::encode_row_changes(s, &kept)?);
+                // runs of tables alike in lateness, in the record's order
+                let mut runs: Vec<(Option<u64>, Vec<_>)> = Vec::new();
+                for t in kept {
+                    let late = self.filter.late_at(&t.table);
+                    match runs.last_mut() {
+                        Some((l, run)) if *l == late => run.push(t),
+                        _ => runs.push((late, vec![t])),
+                    }
                 }
-                tx.worth_sending = true;
+                let tx = self.txs.entry(s).or_default();
+                if let [(None, run)] = runs.as_slice()
+                    && run.len() == tables.len()
+                {
+                    let mut piece = prefix;
+                    piece.extend_from_slice(raw);
+                    tx.pieces.push((None, piece));
+                    tx.worth_sending = true;
+                    return Ok(());
+                }
+                for (late, run) in runs {
+                    tx.worth_sending |= late.is_none();
+                    let piece = crate::wal_session::encode_row_changes(s, &run)?;
+                    tx.pieces.push((late, piece));
+                }
             }
             // Durability markers carry nothing a subscriber applies.
             _ => {}

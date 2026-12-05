@@ -4,7 +4,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::{Subscription, SubscriptionError, Subscriptions};
+use super::{Subscription, SubscriptionError, Subscriptions, TableSync};
 
 impl Subscriptions {
     /// Format:
@@ -20,6 +20,10 @@ impl Subscriptions {
     ///   subscription is in a database `CREATE DATABASE` made: [u8 1] and for
     ///   each, in order, its slot name and its database, each [u8 0] for
     ///   none or [u8 1][u16 len][bytes]
+    ///   then, only when a subscription knows its tables or was asked for a
+    ///   refresh: [u8 2] and for each, in order, [u8 0] for no table list or
+    ///   [u8 1][u32 n] and n × ([u16 len][key bytes][u64 copied at]), then
+    ///   [u64 refreshes asked][u64 refreshes done][u8 copy]
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(2 + self.inner.len() * 64);
         let n = u16::try_from(self.inner.len()).expect("≤ 65,535 subscriptions per cluster");
@@ -44,6 +48,12 @@ impl Subscriptions {
             for sub in self.inner.values() {
                 write_optional_str(&mut out, sub.slot_name.as_deref());
                 write_optional_str(&mut out, sub.database.as_deref());
+            }
+        }
+        if self.inner.values().any(|s| s.sync != TableSync::default()) {
+            out.push(2);
+            for sub in self.inner.values() {
+                write_sync(&mut out, &sub.sync);
             }
         }
         out
@@ -82,6 +92,7 @@ impl Subscriptions {
                         last_received_pos,
                         slot_name: Some(name.clone()),
                         database: None,
+                        sync: TableSync::default(),
                     },
                 )
                 .is_some()
@@ -91,10 +102,24 @@ impl Subscriptions {
                 )));
             }
         }
-        if p < buf.len() && read_u8(buf, &mut p)? == 1 {
-            for sub in inner.values_mut() {
-                sub.slot_name = read_optional_str(buf, &mut p)?;
-                sub.database = read_optional_str(buf, &mut p)?;
+        while p < buf.len() {
+            match read_u8(buf, &mut p)? {
+                1 => {
+                    for sub in inner.values_mut() {
+                        sub.slot_name = read_optional_str(buf, &mut p)?;
+                        sub.database = read_optional_str(buf, &mut p)?;
+                    }
+                }
+                2 => {
+                    for sub in inner.values_mut() {
+                        sub.sync = read_sync(buf, &mut p)?;
+                    }
+                }
+                other => {
+                    return Err(SubscriptionError::Corrupt(alloc::format!(
+                        "unknown subscriptions section {other}"
+                    )));
+                }
             }
         }
         if p != buf.len() {
@@ -105,6 +130,45 @@ impl Subscriptions {
         }
         Ok(Self { inner })
     }
+}
+
+fn write_sync(out: &mut Vec<u8>, sync: &TableSync) {
+    match &sync.tables {
+        None => out.push(0),
+        Some(tables) => {
+            out.push(1);
+            let n = u32::try_from(tables.len()).expect("≤ 4 billion tables per subscription");
+            out.extend_from_slice(&n.to_le_bytes());
+            for (key, at) in tables {
+                write_short_str(out, key);
+                out.extend_from_slice(&at.to_le_bytes());
+            }
+        }
+    }
+    out.extend_from_slice(&sync.requested.to_le_bytes());
+    out.extend_from_slice(&sync.done.to_le_bytes());
+    out.push(u8::from(sync.copy));
+}
+
+fn read_sync(buf: &[u8], p: &mut usize) -> Result<TableSync, SubscriptionError> {
+    let tables = match read_u8(buf, p)? {
+        0 => None,
+        _ => {
+            let n = read_u32_as_usize(buf, p)?;
+            let mut tables = BTreeMap::new();
+            for _ in 0..n {
+                let key = read_short_str(buf, p)?;
+                tables.insert(key, read_u64(buf, p)?);
+            }
+            Some(tables)
+        }
+    };
+    Ok(TableSync {
+        tables,
+        requested: read_u64(buf, p)?,
+        done: read_u64(buf, p)?,
+        copy: read_u8(buf, p)? != 0,
+    })
 }
 
 fn write_optional_str(out: &mut Vec<u8>, s: Option<&str>) {

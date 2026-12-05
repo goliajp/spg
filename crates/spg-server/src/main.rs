@@ -346,7 +346,7 @@ pub(crate) struct ServerState {
     /// subscriptions` adds rows when CREATE SUBSCRIPTION runs and flips the flag when DROP
     /// SUBSCRIPTION runs. each running worker's stop flag, and the connection and publications it
     /// runs with
-    sub_workers: Mutex<BTreeMap<String, (Arc<AtomicBool>, String, Vec<String>)>>,
+    sub_workers: Mutex<BTreeMap<String, (Arc<AtomicBool>, String, Vec<String>, u64)>>,
     /// v6.1.6 — stable per-cluster identifier used by MAGIC_SUB cycle detection. Loaded from the
     /// `<wal_path>.cluster_id` sidecar at startup (or `<db_path>.cluster_id` if no wal); generated
     /// randomly on first boot when no sidecar exists. Servers with neither path get a random
@@ -1865,22 +1865,17 @@ fn quote_ident_simple(name: &str) -> String {
 
 pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
     use std::collections::BTreeMap;
-    let want: BTreeMap<String, (String, bool, u64, Vec<String>)> = {
+    type Want = (String, bool, u64, Vec<String>, u64);
+    let want: BTreeMap<String, Want> = {
         let Ok(eng) = crate::handles::read(state) else {
             return;
         };
         eng.subscriptions()
             .iter()
             .map(|(n, s)| {
-                (
-                    n.clone(),
-                    (
-                        s.conn_str.clone(),
-                        s.enabled,
-                        s.last_received_pos,
-                        s.publications.clone(),
-                    ),
-                )
+                let (conn, pubs) = (s.conn_str.clone(), s.publications.clone());
+                let want = (conn, s.enabled, s.last_received_pos, pubs, s.sync.requested);
+                (n.clone(), want)
             })
             .collect()
     };
@@ -1888,12 +1883,14 @@ pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
         return;
     };
     // Step 1: tear down workers no longer wanted as they run: dropped,
-    // renamed, disabled, or given another connection or publications.
+    // renamed, disabled, given another connection or publications, or asked
+    // for a refresh (done in a new stream's handshake).
     let stale: Vec<String> = workers
         .iter()
-        .filter(|(n, (_, conn, pubs))| {
-            want.get(n.as_str())
-                .is_none_or(|(c, enabled, _, p)| !enabled || c != conn || p != pubs)
+        .filter(|(n, (_, conn, pubs, asked))| {
+            want.get(n.as_str()).is_none_or(|(c, enabled, _, p, a)| {
+                !enabled || c != conn || p != pubs || a != asked
+            })
         })
         .map(|(n, _)| n.clone())
         .collect();
@@ -1903,7 +1900,7 @@ pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
         }
     }
     // Step 2: spawn workers for newly enabled subscriptions.
-    for (name, (conn_str, enabled, pos, publications)) in &want {
+    for (name, (conn_str, enabled, pos, publications, asked)) in &want {
         if !enabled {
             continue;
         }
@@ -1935,7 +1932,8 @@ pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
                 );
             })
             .ok();
-        workers.insert(name.clone(), (flag, conn_str.clone(), publications.clone()));
+        let worker = (flag, conn_str.clone(), publications.clone(), *asked);
+        workers.insert(name.clone(), worker);
     }
 }
 

@@ -40,8 +40,7 @@ use crate::wal::encode_wal_v3_record;
 mod quarantine;
 pub(crate) use quarantine::Origin;
 mod subscription_unit;
-use subscription_unit::decode_subscription_unit;
-pub(crate) use subscription_unit::encode_subscription_unit;
+pub(crate) use subscription_unit::{encode_subscription_sync, encode_subscription_unit};
 
 pub(crate) const WAL_V3_TYPE_SESSION_OPEN: u8 = 0x06;
 pub(crate) const WAL_V3_TYPE_SESSION: u8 = 0x07;
@@ -391,20 +390,9 @@ impl ReplayState {
                     .map_err(|_| bad(frame_off, "row changes"))?;
                 self.apply_rows(engine, &tables, frame_off)?;
             }
-            WAL_V3_TYPE_SUBSCRIPTION_UNIT => {
-                let (name, lsn, unit) = decode_subscription_unit(payload, frame_off)?;
-                let origin = self.origin.nested(frame_off, payload.len() - unit.len());
-                let mode = self.mode;
-                let sub = self
-                    .subscriptions
-                    .entry(name.to_string())
-                    .or_insert_with(|| ReplayState {
-                        mode,
-                        ..ReplayState::follower_boot()
-                    });
-                sub.origin = origin;
-                apply_records(unit, engine, sub)?;
-                engine.subscription_advance(name, lsn);
+            WAL_V3_TYPE_SUBSCRIPTION_UNIT => self.replay_unit(payload, frame_off, engine)?,
+            subscription_unit::WAL_V3_TYPE_SUBSCRIPTION_SYNC => {
+                self.replay_sync(payload, frame_off, engine)?;
             }
             _ => return Ok(false),
         }

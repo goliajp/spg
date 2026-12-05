@@ -183,6 +183,11 @@ frame's extension point):
     lsn][records]` — a unit a subscription applied, and the publisher
     LSN it committed at; recovery applies it and moves the
     subscription there.
+  - `0x12` `subscription_sync`: `[u16 LE name len][name][u64 LE
+    refresh][u32 LE n]` n × `[u16 LE len][table key][u64 LE copied
+    at]`, then `[records]` — a refresh of a subscription's tables: the
+    copied rows it applied, the tables it left the subscription with,
+    and the refresh's number; recovery applies all of it.
 
   A 9.2.0 WAL cannot be read by an earlier release (the unknown-type
   fence below); there is no downgrade.
@@ -1309,20 +1314,32 @@ SHOW SUBSCRIPTIONS
   the publisher.
 - Duplicate `CREATE` errors; `DROP` of an absent subscription
   is a silent no-op.
-- Since 9.2.0 a subscription that connects must be created
-  `WITH (copy_data = false)`. PostgreSQL's default, `copy_data = true`,
-  copies the rows a published table already has before streaming; SPG
-  has no initial copy and starts at the publisher's current position,
-  so the default is refused with SQLSTATE 0A000 rather than accepted
-  and ignored. `connect = false` defaults `copy_data` to false, as in
-  PostgreSQL. `ALTER SUBSCRIPTION … REFRESH PUBLICATION`, and
-  `SET` / `ADD` / `DROP PUBLICATION` with refresh, are refused the
-  same way unless they say `copy_data = false` (or `refresh = false`).
-  Rows a published table holds before the subscription starts are
-  therefore never copied: copy them separately (for example with
-  `pg_dump --data-only` from the publisher) while the publisher takes
-  no writes to those tables, then create the subscription before
-  writes resume.
+- Since 9.2.0 a subscription has a list of tables, as PostgreSQL's
+  `pg_subscription_rel`, and receives changes only to those (and only
+  while its publications still cover them). A connecting `CREATE
+  SUBSCRIPTION` takes the tables its publications cover;
+  `copy_data = true` (the default, as in PostgreSQL) first copies the
+  rows they hold: the publisher reads them, with no transaction
+  committing meanwhile, together with the position its log ends at,
+  and the subscriber then applies exactly the changes that commit
+  after that position, so no row is lost or applied twice while the
+  publisher keeps writing. `copy_data = false` receives changes from
+  where the publisher was when `CREATE SUBSCRIPTION` was answered and
+  copies nothing. `connect = false` defaults `copy_data` to false and
+  takes no tables (`connect = false, copy_data = true` is an error), as
+  in PostgreSQL. `ALTER SUBSCRIPTION … REFRESH PUBLICATION`, and
+  `SET` / `ADD` / `DROP PUBLICATION` with refresh (the default), add
+  the tables the publications cover now — copying their rows unless
+  `copy_data = false` — and drop those they no longer cover; a table
+  added to a publication reaches the subscriber only after a refresh.
+  The copy is done by the subscription's worker, after the statement
+  is answered. A copy cut short by a crash of either side is redone
+  whole on the next connection; the copied rows, the new table list
+  and the refresh are applied and logged together. The publisher's
+  writes wait while it reads the rows to copy. A subscription created
+  by an earlier release keeps receiving whatever its publications
+  cover, uncopied; its first refresh adopts those tables without
+  copying them.
 - Other `WITH` options (9.2.0), checked as PostgreSQL 18.6 checks
   them: `connect`, `enabled` and `slot_name` take effect;
   `create_slot` is accepted with either value; `binary`, `two_phase`,
@@ -1441,7 +1458,16 @@ DDL is still not propagated.
 
 The subscriber logs each unit it applies with its LSN
 (`subscription_unit`), so a restart keeps the rows and resumes after
-them. A subscription that has never streamed starts at its publisher's
+them. After its cluster id the subscriber sends its table list and the
+refresh it asks for: `[u8 0]` for a subscription created before 9.2.0,
+or `[u8 1][u32 LE n]` n × `[u16 LE len][table key][u64 LE copied at]`
+and `[u8 refresh]` (0 none; new tables join 1 uncopied from the
+subscription's position, 2 copied, 3 uncopied from now). After its reply
+the publisher answers a `[u8 1]` with `[u8 0]`, or with `[u8 1][u64 LE
+position]`, the new table list as above, and `[u64 LE len][records]`:
+the copied rows as one transaction, read at that position. In the
+stream that follows, a transaction that committed at or before a
+table's copy position leaves that table out. A subscription that has never streamed starts at its publisher's
 position when CREATE SUBSCRIPTION is answered; if the publisher cannot
 be asked then, it starts where the publisher is when its worker first
 connects.
@@ -1488,6 +1514,11 @@ for each:
   for each: [u16 p_len][p bytes]
   [u8 enabled]
   [u64 last_received_pos]
+then optional sections, each [u8 tag] and one entry per subscription:
+  1 (9.2.0): slot name and database
+  2 (9.2.0): [u8 0] or [u8 1][u32 n] n × ([u16 len][table key][u64
+             copied at]), then [u64 refreshes asked][u64 refreshes
+             done][u8 copy]
 ```
 
 Sorted alphabetically by subscription name for byte-stable

@@ -1,9 +1,9 @@
 //! `ALTER SUBSCRIPTION`'s forms but OWNER TO, as PostgreSQL 18.6 takes them.
-//! A subscription follows its publications whole, so a refresh has nothing
-//! to fetch but the rows a newly published table already has, which SPG
-//! does not copy: a refresh is refused unless `copy_data = false`. An
-//! option SPG does not implement is refused at any value but its default,
-//! as CREATE SUBSCRIPTION refuses it.
+//! A refresh (`REFRESH PUBLICATION`, or SET / ADD / DROP PUBLICATION with
+//! `refresh`) is recorded on the subscription and done by its worker with
+//! the publisher, copying the rows of newly published tables unless
+//! `copy_data = false`. An option SPG does not implement is refused at any
+//! value but its default, as CREATE SUBSCRIPTION refuses it.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,7 +12,7 @@ use spg_sql::ast::{
     AlterSubscriptionAction as A, AlterSubscriptionStatement, PublicationOption, PublicationVerb,
 };
 
-use super::options::{Options, boolean, copy_refused, hinted, raised, slot_name};
+use super::options::{Options, boolean, hinted, raised, slot_name};
 use super::{Subscription, Subscriptions};
 use crate::{Engine, EngineError, QueryResult};
 
@@ -243,11 +243,8 @@ impl Engine {
                     );
                     return Err(disabled("ALTER SUBSCRIPTION with refresh", Some(hint)));
                 }
-                if refresh && copy {
-                    return Err(copy_refused(
-                        "Pass copy_data = false, or refresh = false; rows the newly published \
-                         tables already have are not copied.",
-                    ));
+                if refresh {
+                    sub.sync.ask(copy);
                 }
             }
             A::Refresh(options) => {
@@ -255,12 +252,7 @@ impl Engine {
                 if !sub.enabled {
                     return Err(disabled("ALTER SUBSCRIPTION ... REFRESH", None));
                 }
-                if copy {
-                    return Err(copy_refused(
-                        "Pass copy_data = false; rows the newly published tables already have \
-                         are not copied.",
-                    ));
-                }
+                sub.sync.ask(copy);
             }
             A::Options(options) => {
                 if let Slot::Set(slot) = set_options(&options)? {

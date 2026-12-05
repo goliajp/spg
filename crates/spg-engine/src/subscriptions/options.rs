@@ -1,10 +1,9 @@
 //! A subscription's `WITH (…)` options, checked as PostgreSQL 18.6 checks
 //! them. `connect`, `enabled` and `slot_name` take effect; `create_slot`
-//! is accepted either way (there is no replication slot); `copy_data` must
-//! be false when the subscription connects, a subscription starting where
-//! its publisher is without copying the rows already there; every other
-//! option is accepted at PostgreSQL's default and refused at any other
-//! value, rather than accepted and ignored.
+//! is accepted either way (there is no replication slot); `copy_data`
+//! decides whether the worker copies the published tables' rows before it
+//! streams their changes; every other option is accepted at PostgreSQL's
+//! default and refused at any other value, rather than accepted and ignored.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -24,18 +23,6 @@ pub(super) struct Options {
     /// Whether PostgreSQL would copy the published tables' rows first:
     /// `copy_data` defaults to true unless `connect = false`.
     pub(super) copies: bool,
-}
-
-/// What a statement that would copy the published tables' existing rows
-/// raises: SPG streams changes from the publisher's current position only.
-pub(super) fn copy_refused(hint: &str) -> EngineError {
-    hinted(
-        raised(
-            "0A000",
-            "initial table copy (copy_data = true, the default) is not supported".into(),
-        ),
-        hint,
-    )
 }
 
 pub(super) fn raised(sqlstate: &'static str, message: String) -> EngineError {

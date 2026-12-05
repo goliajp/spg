@@ -33,6 +33,44 @@ pub struct Subscription {
     pub slot_name: Option<String>,
     /// The database it was made in, `None` for the datadir's own.
     pub database: Option<String>,
+    /// Which tables it receives, and the refreshes asked of it.
+    pub sync: TableSync,
+}
+
+/// A subscription's tables, as PostgreSQL keeps them in
+/// `pg_subscription_rel`, and the refreshes that change them. A refresh
+/// is done by the worker, with the publisher: the tables the publications
+/// cover now join (their rows copied first when `copy` says so) and those
+/// they no longer cover leave.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableSync {
+    /// Each table by catalog key, with the publisher position its rows
+    /// were copied at (0: not copied, its changes received from the
+    /// subscription's own position). `None` for a subscription made
+    /// before 9.2.0, which receives whatever its publications cover
+    /// when its worker connects and never copies.
+    pub tables: Option<BTreeMap<String, u64>>,
+    /// Refreshes asked for (an enabled CREATE asks for the first) and done.
+    pub requested: u64,
+    pub done: u64,
+    /// Whether the last refresh asked for copies its new tables' rows.
+    pub copy: bool,
+}
+
+impl TableSync {
+    /// A refresh is still to be done.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        self.requested > self.done
+    }
+
+    pub(crate) fn ask(&mut self, copy: bool) {
+        // one made before 9.2.0 has received its tables' changes all
+        // along: they join without a copy
+        self.copy = copy && self.tables.is_some();
+        self.tables.get_or_insert_with(BTreeMap::new);
+        self.requested += 1;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -89,6 +127,17 @@ impl Subscriptions {
     /// batch. Returns false when the subscription was dropped
     /// between when the worker fetched the record and when this
     /// call landed (so the worker can shut down cleanly).
+    /// The worker did the refresh numbered `done`: the subscription's tables
+    /// are now `tables`. Returns false for a subscription dropped meanwhile.
+    pub fn synced(&mut self, name: &str, tables: BTreeMap<String, u64>, done: u64) -> bool {
+        let Some(s) = self.inner.get_mut(name) else {
+            return false;
+        };
+        s.sync.tables = Some(tables);
+        s.sync.done = s.sync.done.max(done);
+        true
+    }
+
     pub fn update_last_received_pos(&mut self, name: &str, pos: u64) -> bool {
         if let Some(s) = self.inner.get_mut(name) {
             // Monotone: ignore stale updates (a future restart resuming from a sidecar may send an
@@ -143,11 +192,14 @@ impl Engine {
         alter::check_conninfo(&s.conn_str)?;
         // the subscriptions are not undone with a transaction: refused in one
         self.require_no_transaction_block("CREATE SUBSCRIPTION")?;
-        if options.copies {
-            return Err(options::copy_refused(
-                "Pass copy_data = false to start from the publisher's current position; \
-                 rows the publisher already has are not copied.",
-            ));
+        let mut sync = TableSync::default();
+        // one an older release logged received what its publications
+        // covered, uncopied, and goes on that way
+        if !crate::replay_mode::older_release() {
+            sync.tables = Some(BTreeMap::new());
+            if options.connect {
+                sync.ask(options.copies);
+            }
         }
         let sub = Subscription {
             conn_str: s.conn_str,
@@ -156,6 +208,7 @@ impl Engine {
             last_received_pos: 0,
             slot_name: options.slot_name,
             database: self.active_catalog().effective_database(),
+            sync,
         };
         self.world
             .subscriptions
@@ -245,6 +298,31 @@ impl Engine {
     pub fn subscription_advance(&mut self, name: &str, pos: u64) -> bool {
         self.world.subscriptions.update_last_received_pos(name, pos)
     }
+
+    /// The worker did refresh `done`; see [`Subscriptions::synced`].
+    pub fn subscription_synced(
+        &mut self,
+        name: &str,
+        tables: BTreeMap<String, u64>,
+        done: u64,
+    ) -> bool {
+        self.world.subscriptions.synced(name, tables, done)
+    }
+
+    /// The catalog keys of the tables `publications` cover (those this
+    /// server has), sorted.
+    #[must_use]
+    pub fn published_table_keys(&self, publications: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for name in publications {
+            if let Some(p) = self.publication(name) {
+                out.extend(self.published_tables(&p).into_iter().map(|(k, _)| k));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
 }
 
 #[cfg(test)]
@@ -268,6 +346,7 @@ mod tests {
                 last_received_pos: pos,
                 slot_name: Some(name.to_string()),
                 database: None,
+                sync: TableSync::default(),
             },
         )
     }
@@ -292,6 +371,26 @@ mod tests {
         let mut made = s.clone();
         made.inner.get_mut("a").unwrap().database = Some("app".to_string());
         assert_eq!(Subscriptions::deserialize(&made.serialize()).unwrap(), made);
+    }
+
+    #[test]
+    fn table_lists_and_refreshes_roundtrip() {
+        let mut s = Subscriptions::new();
+        let (n, sub) = mk("a", "1", &["p"], true, 9);
+        s.create(n, sub).unwrap();
+        let (n, mut sub) = mk("b", "1", &["p"], true, 0);
+        sub.sync.ask(true);
+        sub.sync.tables = Some(BTreeMap::from([
+            ("t".to_string(), 0),
+            ("s\0u".to_string(), 77),
+        ]));
+        s.create(n, sub).unwrap();
+        let back = Subscriptions::deserialize(&s.serialize()).unwrap();
+        assert_eq!(back, s);
+        assert!(
+            back.get("b").unwrap().sync.pending() && back.get("a").unwrap().sync.tables.is_none()
+        );
+        assert!(s.synced("b", BTreeMap::new(), 1) && !s.get("b").unwrap().sync.pending());
     }
 
     #[test]

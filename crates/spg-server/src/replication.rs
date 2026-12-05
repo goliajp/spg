@@ -64,18 +64,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ServerState;
 
+mod filter;
+mod initial_sync;
+pub(crate) use filter::PublicationFilter;
+use filter::build_publication_filter;
+
 const MAGIC_V1: &[u8; 8] = b"SPGREPL\x01";
-/// v6.1.4 — subscriber protocol magic. Distinct from MAGIC_V2 so
-/// the master can:
-///   - skip the snapshot dump (subscribers never want full state;
-///     PG-style logical-replication subscribers expect target
-///     tables to be present already)
-///   - accept `start_offset = 0` as "tail from current end" rather
-///     than "send full snapshot" (the publisher's effective start
-///     position comes back in the handshake reply so the subscriber
-///     can record it as its baseline `last_received_pos`)
-/// Frame format on the post-handshake stream is identical to v2:
-/// `[u8 type][u32 len][payload]` records keep working unchanged.
+/// v6.1.4 — subscriber protocol magic. No database snapshot: the
+/// subscriber's tables exist already, and the rows of published tables
+/// are copied in the handshake (`initial_sync`). `start_offset = 0` means
+/// "from the current end"; the effective start comes back in the reply.
+/// The stream after the handshake is framed as v2.
 pub(crate) const MAGIC_SUB: &[u8; 8] = b"SPGSUB\x02\x00";
 /// The pre-9.2.0 subscription protocol: records forwarded one by one in
 /// log order, positions carried by byte counts. Refused by name.
@@ -293,10 +292,6 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
     };
     let start_offset = u64::from_le_bytes(hs[8..16].try_into().unwrap());
 
-    // v6.1.4: subscription protocol never sends a snapshot — the subscriber's target tables exist
-    // already (per design point 3 of `V6_1_DESIGN.md`, schema drift is the operator's problem).
-    // `start_offset = 0` means "tail from the current master WAL end"; non-zero means "resume from
-    // this byte".
     if matches!(protocol, Protocol::Sub) {
         // v6.1.8 — MAGIC_SUB requires effective_wal_level = logical. Replica mode (the default) is
         // the bare streaming surface — operators opt in to logical replication via SET /
@@ -318,7 +313,8 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
         let mut sub_cluster_buf = [0u8; 8];
         stream.read_exact(&mut sub_cluster_buf)?;
         let subscriber_cluster_id = u64::from_le_bytes(sub_cluster_buf);
-        let filter =
+        let ask = initial_sync::read_ask(&mut stream)?;
+        let mut filter =
             build_publication_filter(state, &publication_names).map_err(std::io::Error::other)?;
 
         let effective_start = if start_offset == 0 {
@@ -346,6 +342,8 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
             );
             return Ok(());
         }
+        let names = &publication_names;
+        initial_sync::answer(&mut stream, state, names, ask, effective_start, &mut filter)?;
         if state.wal.is_none() {
             return Ok(());
         }
@@ -707,114 +705,6 @@ pub(crate) enum OwnerKind {
     /// replication. PG-compatible — PG's logical decoder also
     /// drops DDL.
     Skip,
-}
-
-/// The tables a subscription's publications cover, OR-combined: a write
-/// is forwarded when any requested publication covers its table.
-#[derive(Debug, Clone)]
-pub(crate) struct PublicationFilter {
-    /// A publication of all tables was requested.
-    any_all_tables: bool,
-    /// The tables listed, by key and by spelling.
-    allow: std::collections::HashSet<String>,
-    /// The schemas listed: every table in them.
-    schemas: std::collections::HashSet<String>,
-    /// Per publication of all tables but some, the tables it leaves out.
-    deny_sets: Vec<std::collections::HashSet<String>>,
-}
-
-impl PublicationFilter {
-    /// Accept everything: a subscriber that requested no publication.
-    fn accept_all() -> Self {
-        Self {
-            any_all_tables: true,
-            allow: std::collections::HashSet::new(),
-            schemas: std::collections::HashSet::new(),
-            deny_sets: Vec::new(),
-        }
-    }
-
-    pub(crate) fn accepts_owner(&self, owner: &str) -> bool {
-        if self.any_all_tables || self.allow.contains(owner) {
-            return true;
-        }
-        let schema = match owner.split_once(['\0', '.']) {
-            Some((s, _)) => s,
-            None => "public",
-        };
-        self.schemas.contains(schema) || self.deny_sets.iter().any(|deny| !deny.contains(owner))
-    }
-}
-
-/// The filter for the publications a subscriber requested; one this server
-/// does not have contributes nothing. A row filter, a column list or a
-/// `publish` that leaves out a kind of change is refused: a record carries
-/// the statement, which cannot be cut down to the rows or columns covered.
-fn build_publication_filter(
-    state: &ServerState,
-    names: &[String],
-) -> Result<PublicationFilter, String> {
-    if names.is_empty() {
-        return Ok(PublicationFilter::accept_all());
-    }
-    let eng = match crate::handles::read(state) {
-        Ok(e) => e,
-        Err(_) => return Ok(PublicationFilter::accept_all()),
-    };
-    let mut filter = PublicationFilter {
-        any_all_tables: false,
-        allow: std::collections::HashSet::new(),
-        schemas: std::collections::HashSet::new(),
-        deny_sets: Vec::new(),
-    };
-    for n in names {
-        let Some(p) = eng.publication(n) else {
-            eprintln!(
-                "spg-server: subscriber requested unknown publication {n:?} — \
-                 contributes no records"
-            );
-            continue;
-        };
-        if p.tables
-            .iter()
-            .any(|t| t.filter.is_some() || t.columns.is_some())
-        {
-            return Err(format!(
-                "publication \"{n}\" has a row filter or a column list, which this server's \
-                 replication cannot apply"
-            ));
-        }
-        if p.publish != spg_storage::PublishedActions::ALL {
-            return Err(format!(
-                "publication \"{n}\" leaves out some kinds of change, which this server's \
-                 replication cannot apply"
-            ));
-        }
-        // a table by its catalog key, which a write's `TARGET` record
-        // names, and by the key's spelling for a record without one
-        let keys = |ts: &mut dyn Iterator<Item = &String>| {
-            ts.flat_map(|t| key_and_spelling(t)).collect::<Vec<_>>()
-        };
-        match (p.all_tables, p.except.is_empty()) {
-            (true, true) => filter.any_all_tables = true,
-            (true, false) => filter
-                .deny_sets
-                .push(keys(&mut p.except.iter()).into_iter().collect()),
-            (false, _) => {
-                filter
-                    .allow
-                    .extend(keys(&mut p.tables.iter().map(|t| &t.table)));
-                filter.schemas.extend(p.schemas.iter().cloned());
-            }
-        }
-    }
-    Ok(filter)
-}
-
-/// A catalog key (`schema\0table`, or a bare `public` name) and how a
-/// statement spells it.
-fn key_and_spelling(key: &str) -> [String; 2] {
-    [key.to_string(), key.replace('\0', ".")]
 }
 
 /// v6.1.5 — Lightweight owner extractor. **Hot path** — runs once
@@ -1669,6 +1559,7 @@ fn publisher_position(
         hs.extend_from_slice(p.as_bytes());
     }
     hs.extend_from_slice(&state.cluster_id.to_le_bytes());
+    initial_sync::put_ask(&mut hs, None)?;
     stream.write_all(&hs)?;
     let mut reply = [0u8; 16];
     stream.read_exact(&mut reply)?;
@@ -1743,11 +1634,11 @@ fn subscribe_once(
     // which publication name(s) to request from the master.
     // If the subscription was dropped mid-spawn (race against
     // reconcile), bail out cleanly.
-    let (start_offset, requested_publications) = {
+    let (start_offset, requested_publications, sync) = {
         let eng = crate::handles::read(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         match eng.subscriptions().get(name) {
-            Some(s) => (s.last_received_pos, s.publications.clone()),
+            Some(s) => (s.last_received_pos, s.publications.clone(), s.sync.clone()),
             None => return Ok(()),
         }
     };
@@ -1779,6 +1670,7 @@ fn subscribe_once(
         hs.extend_from_slice(p.as_bytes());
     }
     hs.extend_from_slice(&state.cluster_id.to_le_bytes());
+    initial_sync::put_ask(&mut hs, Some(&sync))?;
     stream.write_all(&hs)?;
     stream.flush()?;
 
@@ -1797,6 +1689,12 @@ fn subscribe_once(
              {master_cluster_id} matches own; aborting link"
         );
         return Err(std::io::Error::other("REPLICATION_LOOP"));
+    }
+    if sync.tables.is_some()
+        && let Some(copy) = initial_sync::read_answer(&mut stream, shutdown)?
+        && !initial_sync::apply(state, name, sync.requested, &copy, replay, log, shutdown)?
+    {
+        return Ok(());
     }
 
     // Tail loop. Same frame format as v6.0.x follower. The chief
@@ -2053,66 +1951,6 @@ mod tests {
             ns_per_call < 200,
             "owner scanner exceeded the v6.1.5 200 ns budget: {ns_per_call} ns/call"
         );
-    }
-
-    #[test]
-    fn publication_filter_accept_all_matches_everything() {
-        let f = PublicationFilter::accept_all();
-        assert!(f.accepts_owner("t1"));
-        assert!(f.accepts_owner("anything"));
-    }
-
-    #[test]
-    fn publication_filter_for_tables_allow_list() {
-        let mut f = PublicationFilter {
-            any_all_tables: false,
-            allow: std::collections::HashSet::new(),
-            schemas: std::collections::HashSet::new(),
-            deny_sets: Vec::new(),
-        };
-        f.allow.insert("t1".to_string());
-        f.allow.insert("t3".to_string());
-        assert!(f.accepts_owner("t1"));
-        assert!(!f.accepts_owner("t2"));
-        assert!(f.accepts_owner("t3"));
-        f.schemas.insert("sa".to_string());
-        assert!(f.accepts_owner("sa\0t9") && f.accepts_owner("sa.t9"));
-        assert!(!f.accepts_owner("sb.t9"));
-    }
-
-    #[test]
-    fn publication_filter_all_tables_except_deny_list() {
-        let mut deny = std::collections::HashSet::new();
-        deny.insert("bad".to_string());
-        let f = PublicationFilter {
-            any_all_tables: false,
-            allow: std::collections::HashSet::new(),
-            schemas: std::collections::HashSet::new(),
-            deny_sets: vec![deny],
-        };
-        assert!(!f.accepts_owner("bad"));
-        assert!(f.accepts_owner("good"));
-    }
-
-    #[test]
-    fn publication_filter_or_combines_multiple_scopes() {
-        // A subscription requesting two publications:
-        // - FOR TABLE t1
-        // - FOR ALL TABLES EXCEPT bad
-        // OR-combine: accept if either accepts.
-        let mut allow = std::collections::HashSet::new();
-        allow.insert("t1".to_string());
-        let mut deny = std::collections::HashSet::new();
-        deny.insert("bad".to_string());
-        let f = PublicationFilter {
-            any_all_tables: false,
-            allow,
-            schemas: std::collections::HashSet::new(),
-            deny_sets: vec![deny],
-        };
-        assert!(f.accepts_owner("t1")); // matched by ForTables
-        assert!(f.accepts_owner("anything_else")); // accepted by AllTablesExcept (not in deny)
-        assert!(!f.accepts_owner("bad")); // denied by AllTablesExcept AND not allowed by ForTables
     }
 
     // --- v6.7.5 segment-file-chunk codec --------------------------

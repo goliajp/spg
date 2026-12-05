@@ -1098,6 +1098,7 @@ mod e2e_subquery_value_types_920;
 mod e2e_subscription;
 mod e2e_subscription_copy_data_refused_920;
 mod e2e_subscription_in_transaction_920;
+mod e2e_subscription_initial_sync_920;
 mod e2e_subscription_options_920;
 mod e2e_subscription_pgwire_920;
 mod e2e_sum_avg_position_920;
