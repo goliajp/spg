@@ -922,8 +922,8 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 && regex_literal_parts(args.as_slice()).is_some()
                 && fully_compilable(&args[0]) =>
         {
-            let (pat, ci) = regex_literal_parts(args.as_slice()).expect("checked above");
-            match crate::eval::compile_re(pat, ci) {
+            let (pat, flags) = regex_literal_parts(args.as_slice()).expect("checked above");
+            match crate::eval::compile_like_re(pat, flags) {
                 Ok(re) => {
                     compile_into(&args[0], ctx, steps);
                     steps.push(Step::Regex {
@@ -1815,18 +1815,18 @@ fn source_of_extract(node: &Expr) -> &Expr {
     }
 }
 
-/// v7.39 (round 594) — the literal pattern and case flag of a `regexp_like`
+/// v7.39 (round 594) — the literal pattern and flags of a `regexp_like`
 /// call, when both are literals. `None` keeps the call on the interpreter.
-fn regex_literal_parts(args: &[Expr]) -> Option<(&str, bool)> {
+fn regex_literal_parts(args: &[Expr]) -> Option<(&str, &str)> {
     let Expr::Literal(spg_sql::ast::Literal::String(pat)) = &args[1] else {
         return None;
     };
-    let ci = match args.get(2) {
-        None => false,
-        Some(Expr::Literal(spg_sql::ast::Literal::String(f))) => f.contains('i'),
+    let flags = match args.get(2) {
+        None => "",
+        Some(Expr::Literal(spg_sql::ast::Literal::String(f))) => f.as_str(),
         Some(_) => return None,
     };
-    Some((pat.as_str(), ci))
+    Some((pat.as_str(), flags))
 }
 
 /// The verdict `Step::Regex` produces. `None` means the operand is not text,

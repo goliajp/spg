@@ -15,10 +15,18 @@ use spg_storage::Value;
 use super::functions::text_case::lower_char;
 use super::{EvalError, text_arg};
 
+mod calls;
+mod flags;
 mod fold;
 pub(super) mod mysql;
+mod positions;
+mod posix;
 mod similar;
+pub(crate) use calls::regexp_matches_rows;
+pub(super) use calls::{regexp_match, regexp_matches, regexp_replace, regexp_split_to_array};
+use flags::{Opts, compile_with};
 use fold::fold_case;
+pub(super) use positions::{regexp_count, regexp_instr, regexp_like, regexp_substr};
 pub(crate) use similar::similar_to_regex;
 use similar::similar_to_regex_mode;
 
@@ -46,7 +54,6 @@ use similar::similar_to_regex_mode;
 //   * backreferences `\1`
 //   * lookaround `(?=…)` `(?<=…)`
 //   * named captures
-//   * inline flag groups `(?i)`
 //
 // The matcher uses a backtracking NFA-shaped walk; performance is fine
 // for the small strings PG regex functions usually operate on.
@@ -264,49 +271,9 @@ fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// compile an advanced regex with no flags; embedded options still apply
 fn re_compile(pat: &str) -> Result<ReNode, EvalError> {
-    let all: Vec<char> = pat.chars().collect();
-    // Leading inline option group `(?flags)` applies to the whole pattern. `i`
-    // (case-insensitive) and `x` (extended / whitespace-ignoring) change
-    // matching; the rest (m/s/n/…) are accepted and ignored. A `(?:…)`
-    // non-capturing group is NOT an option group (its `:` isn't a flag letter)
-    // — it is handled in re_parse_atom, so this leading-flag scan skips it.
-    let mut fold = false;
-    let mut extended = false;
-    let mut start = 0;
-    if all.len() >= 3 && all[0] == '(' && all[1] == '?' {
-        if let Some(close) = all[2..].iter().position(|&c| c == ')') {
-            let flags = &all[2..2 + close];
-            if !flags.is_empty() && flags.iter().all(|c| "bceimnpqstwx".contains(*c)) {
-                fold = flags.contains(&'i');
-                extended = flags.contains(&'x');
-                start = 2 + close + 1;
-            }
-        }
-    }
-    // v7.38 (read01 P6.11) — `x` extended mode: unescaped whitespace outside a
-    // character class is ignored and `#` starts a comment to end-of-line, so a
-    // pattern can be laid out readably. Previously `x` was silently dropped,
-    // which made a spaced-out pattern fail to match instead of matching.
-    let body: Vec<char> = if extended {
-        strip_regex_extended_whitespace(&all[start..])
-    } else {
-        all[start..].to_vec()
-    };
-    let mut p = 0;
-    // v7.38 (read01) — 1-based capturing-group counter, assigned left-to-right
-    // as `(` groups are parsed. Group 0 is the whole match (handled by re_find).
-    let mut ng = 1usize;
-    let mut n = re_parse_alt(&body, &mut p, 0, &mut ng)?;
-    if p != body.len() {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!("regex compile: trailing chars at pos {p} in {pat:?}"),
-        });
-    }
-    if fold {
-        fold_case(&mut n);
-    }
-    Ok(n)
+    compile_with(pat, Opts::DEFAULT)
 }
 
 /// v7.38 (read01 P6.11) — implement the regex `x` (extended) flag: drop
@@ -358,6 +325,7 @@ fn re_parse_alt(
     p: &mut usize,
     depth: u32,
     ng: &mut usize,
+    o: Opts,
 ) -> Result<ReNode, EvalError> {
     // v7.37.16 Epic Rx P0 — bound group nesting so `"((((…"` can't
     // blow the parser's own recursion stack.
@@ -366,10 +334,10 @@ fn re_parse_alt(
             detail: "invalid regular expression: regular expression is too complex".into(),
         });
     }
-    let mut branches = alloc::vec![re_parse_concat(chars, p, depth, ng)?];
+    let mut branches = alloc::vec![re_parse_concat(chars, p, depth, ng, o)?];
     while *p < chars.len() && chars[*p] == '|' {
         *p += 1;
-        branches.push(re_parse_concat(chars, p, depth, ng)?);
+        branches.push(re_parse_concat(chars, p, depth, ng, o)?);
     }
     if branches.len() == 1 {
         Ok(branches.pop().unwrap())
@@ -383,6 +351,7 @@ fn re_parse_concat(
     p: &mut usize,
     depth: u32,
     ng: &mut usize,
+    o: Opts,
 ) -> Result<ReNode, EvalError> {
     let mut items: Vec<ReNode> = Vec::new();
     while *p < chars.len() {
@@ -390,7 +359,7 @@ fn re_parse_concat(
         if c == '|' || c == ')' {
             break;
         }
-        let atom = re_parse_atom(chars, p, depth, ng)?;
+        let atom = re_parse_atom(chars, p, depth, ng, o)?;
         // Optional quantifier suffix.
         let quantified = if *p < chars.len() {
             match chars[*p] {
@@ -474,6 +443,7 @@ fn re_parse_atom(
     p: &mut usize,
     depth: u32,
     ng: &mut usize,
+    o: Opts,
 ) -> Result<ReNode, EvalError> {
     let c = chars[*p];
     match c {
@@ -503,23 +473,13 @@ fn re_parse_atom(
                         capturing = false;
                         *p += 2;
                     }
-                    // v7.39 (round 223) — any other `(?x` form here is NOT
-                    // part of PG's ARE syntax (leading `(?flags)` options are
-                    // consumed before parsing; PCRE named groups `(?P<n>` /
-                    // `(?<n>` and atomic `(?>` don't exist in ARE).
-                    // Previously the `?` fell through as a LITERAL inside a
-                    // plain capturing group, so `(?<first>h)` silently
-                    // matched nothing — a silent-wrong for callers expecting
-                    // either PCRE behaviour or PG's error. Match PG's two
-                    // messages: a letter reads as a (bad) embedded option;
-                    // anything else is a `?` with no quantifier operand.
-                    c => {
-                        let msg = if c.is_ascii_alphabetic() {
-                            "invalid regular expression: invalid embedded option"
-                        } else {
-                            "invalid regular expression: quantifier operand invalid"
-                        };
-                        return Err(EvalError::TypeMismatch { detail: msg.into() });
+                    // options are only read at the very start of a pattern
+                    // (`compile_with`); anywhere else, as for PCRE's named and
+                    // atomic groups, the `?` has nothing to quantify
+                    _ => {
+                        return Err(EvalError::TypeMismatch {
+                            detail: "invalid regular expression: quantifier operand invalid".into(),
+                        });
                     }
                 }
             }
@@ -532,7 +492,7 @@ fn re_parse_atom(
             } else {
                 None
             };
-            let inner = re_parse_alt(chars, p, depth + 1, ng)?;
+            let inner = re_parse_alt(chars, p, depth + 1, ng, o)?;
             if *p >= chars.len() || chars[*p] != ')' {
                 return Err(EvalError::TypeMismatch {
                     detail: "invalid regular expression: parentheses () not balanced".into(),
@@ -553,18 +513,30 @@ fn re_parse_atom(
                 },
             }
         }
-        '[' => re_parse_class(chars, p),
+        '[' => re_parse_class(chars, p, o),
         '.' => {
             *p += 1;
-            Ok(ReNode::AnyChar)
+            Ok(if o.nl_stop {
+                not_newline()
+            } else {
+                ReNode::AnyChar
+            })
         }
         '^' => {
             *p += 1;
-            Ok(ReNode::Start)
+            Ok(if o.nl_anchor {
+                ReNode::LineStart
+            } else {
+                ReNode::Start
+            })
         }
         '$' => {
             *p += 1;
-            Ok(ReNode::End)
+            Ok(if o.nl_anchor {
+                ReNode::LineEnd
+            } else {
+                ReNode::End
+            })
         }
         '\\' => {
             *p += 1;
@@ -619,10 +591,8 @@ fn re_parse_atom(
                 'Y' => Ok(ReNode::WordBoundary(WordBoundaryKind::NonBoundary)),
                 'm' => Ok(ReNode::WordBoundary(WordBoundaryKind::BegWord)),
                 'M' => Ok(ReNode::WordBoundary(WordBoundaryKind::EndWord)),
-                // PG ARE string anchors (constraint escapes, regc_lex.c):
-                // `\A` matches only at the start of the string, `\Z` only
-                // at the end. This engine has no newline-sensitive mode,
-                // so `\A` ≡ `^` (Start) and `\Z` ≡ `$` (End) exactly.
+                // `\A` and `\Z` anchor at the ends of the string even when
+                // the `n` / `w` options let `^` and `$` match at newlines.
                 // Verified against live PG18: `'foobar' ~ '\Afoo'` = t,
                 // `'xfoo' ~ '\Afoo'` = f, `'foobar' ~ 'bar\Z'` = t.
                 'A' => Ok(ReNode::Start),
@@ -701,7 +671,7 @@ fn re_parse_atom(
 ///
 /// A leading `]` is the only member-position special case; `-` range and
 /// trailing/leading-`-` handling is unchanged from the original parser.
-fn re_parse_class(chars: &[char], p: &mut usize) -> Result<ReNode, EvalError> {
+fn re_parse_class(chars: &[char], p: &mut usize, o: Opts) -> Result<ReNode, EvalError> {
     debug_assert_eq!(chars.get(*p), Some(&'['));
     *p += 1;
     let mut negated = false;
@@ -717,6 +687,11 @@ fn re_parse_class(chars: &[char], p: &mut usize) -> Result<ReNode, EvalError> {
         // where POSIX/PG treat it as a literal `]`.
         if c == ']' && !first {
             *p += 1; // consume closing ]
+            // under `n` / `p` a negated bracket never matches a newline;
+            // the `\D` `\W` `\S` shortcuts still do
+            if negated && o.nl_stop {
+                members.push(ClassMember::Single('\n'));
+            }
             return Ok(ReNode::Class { members, negated });
         }
         first = false;
@@ -790,6 +765,13 @@ fn re_parse_class(chars: &[char], p: &mut usize) -> Result<ReNode, EvalError> {
     Err(EvalError::TypeMismatch {
         detail: "invalid regular expression: brackets [] not balanced".into(),
     })
+}
+
+fn not_newline() -> ReNode {
+    ReNode::Class {
+        members: alloc::vec![ClassMember::Single('\n')],
+        negated: true,
+    }
 }
 
 /// v7.37.16 Epic Rx P0 — parse a `{m}` / `{m,}` / `{m,n}` counted
@@ -2393,21 +2375,6 @@ fn matchall_length_bounds(node: &ReNode) -> Option<(usize, Option<usize>)> {
     Some((min_sum, max_sum))
 }
 
-/// v7.17.0 Phase 3.7 — `regexp_matches(s, pat)`: one row with the
-/// first match's captures as TEXT[]; the `g` flag yields one row per
-/// match. v7.39 (round 766 audit) — measured IDENTICAL to PG18 on
-/// both forms now (the old note claimed a first-match-only
-/// simplification that no longer exists).
-/// PG's regexp functions take a flags string in a trailing argument whose
-/// position differs per function. Returns true when that argument is present
-/// and contains `i` (case-insensitive matching).
-fn flags_have_i(args: &[Value<'_>], idx: usize) -> Result<bool, EvalError> {
-    match args.get(idx) {
-        Some(v) => Ok(text_arg(v)?.map_or(false, |f| f.contains('i'))),
-        None => Ok(false),
-    }
-}
-
 /// `expr SIMILAR TO pattern [ESCAPE e]` — whole-string match.
 pub(super) fn similar_to_match(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     if !matches!(args.len(), 2 | 3) {
@@ -2475,297 +2442,6 @@ pub(crate) fn regex_is_match(pat: &str, text: &str) -> Result<bool, EvalError> {
     Ok(re_find_caps(&node, &chars, 0, ngroups)?.is_some())
 }
 
-pub(super) fn regexp_matches(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    let (text, pat, all_matches) = match args.len() {
-        2 => (text_arg(&args[0])?, text_arg(&args[1])?, false),
-        3 => {
-            let flags = text_arg(&args[2])?.unwrap_or_default();
-            (
-                text_arg(&args[0])?,
-                text_arg(&args[1])?,
-                flags.contains('g'),
-            )
-        }
-        n => {
-            return Err(EvalError::WrongArity {
-                name: alloc::string::String::from("regexp_matches"),
-                types: crate::eval::functions::arg_type_list(args),
-            });
-        }
-    };
-    let Some(text) = text else {
-        return Ok(Value::Null);
-    };
-    let Some(pat) = pat else {
-        return Ok(Value::Null);
-    };
-    let mut node = re_compile(&pat)?;
-    if flags_have_i(args, 2)? {
-        fold_case(&mut node);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    // v7.38 (read01, T7) — PG returns the capturing GROUPS when the pattern has
-    // any (`(\w+) (\w+)` → {John,Smith}); a group that did not participate is a
-    // NULL element. With no groups it returns the whole match, as before.
-    let ngroups = max_group(&node);
-    let mut out: Vec<Option<String>> = Vec::new();
-    let found = scan(&node, &chars, 0, Some(ngroups));
-    for m in found {
-        let ((s_pos, e_pos), caps) = m?;
-        if ngroups == 0 {
-            out.push(Some(chars[s_pos..e_pos].iter().collect()));
-        } else {
-            for g in 1..=ngroups {
-                out.push(caps[g].map(|(a, b)| chars[a..b].iter().collect()));
-            }
-        }
-        if !all_matches {
-            break;
-        }
-    }
-    Ok(Value::TextArray(out))
-}
-
-/// v7.38 (read01, T15) — `regexp_matches` as the set-returning function it is
-/// in PG: one ROW per match, each row a `text[]` of the pattern's capture
-/// groups (or the whole match when the pattern has none). Without the `g` flag
-/// only the first match is emitted (one row); with `g`, every match. A NULL
-/// text / pattern yields no rows. Mirrors `regexp_matches`'s per-match logic
-/// but keeps each match as its own array instead of flattening them.
-pub(crate) fn regexp_matches_rows(args: &[Value<'_>]) -> Result<Vec<Value<'static>>, EvalError> {
-    let (text, pat, all_matches) = match args.len() {
-        2 => (text_arg(&args[0])?, text_arg(&args[1])?, false),
-        3 => {
-            let flags = text_arg(&args[2])?.unwrap_or_default();
-            (
-                text_arg(&args[0])?,
-                text_arg(&args[1])?,
-                flags.contains('g'),
-            )
-        }
-        n => {
-            return Err(EvalError::WrongArity {
-                name: alloc::string::String::from("regexp_matches"),
-                types: crate::eval::functions::arg_type_list(args),
-            });
-        }
-    };
-    let (Some(text), Some(pat)) = (text, pat) else {
-        return Ok(Vec::new());
-    };
-    let mut node = re_compile(&pat)?;
-    if flags_have_i(args, 2)? {
-        fold_case(&mut node);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let ngroups = max_group(&node);
-    let mut rows: Vec<Value<'static>> = Vec::new();
-    let found = scan(&node, &chars, 0, Some(ngroups));
-    for m in found {
-        let ((s_pos, e_pos), caps) = m?;
-        let groups: Vec<Option<String>> = if ngroups == 0 {
-            alloc::vec![Some(chars[s_pos..e_pos].iter().collect())]
-        } else {
-            (1..=ngroups)
-                .map(|g| caps[g].map(|(a, b)| chars[a..b].iter().collect()))
-                .collect()
-        };
-        rows.push(Value::TextArray(groups));
-        if !all_matches {
-            break;
-        }
-    }
-    Ok(rows)
-}
-
-/// v7.37.17 (17.6 siblings) — PG 10+ `regexp_match(s, pat[, flags])`
-/// (singular): the FIRST match as a 1-element text[], or SQL NULL
-/// when nothing matches. SPG's regex engine reports whole-match
-/// spans (capture-group extraction queues with the regex epic), so
-/// the array holds the whole match — identical to PG for patterns
-/// without parenthesized groups.
-pub(super) fn regexp_match(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    let (text, pat) = match args.len() {
-        2 | 3 => (text_arg(&args[0])?, text_arg(&args[1])?),
-        n => {
-            return Err(EvalError::WrongArity {
-                name: alloc::string::String::from("regexp_match"),
-                types: crate::eval::functions::arg_type_list(args),
-            });
-        }
-    };
-    let Some(text) = text else {
-        return Ok(Value::Null);
-    };
-    let Some(pat) = pat else {
-        return Ok(Value::Null);
-    };
-    let mut node = re_compile(&pat)?;
-    if flags_have_i(args, 2)? {
-        fold_case(&mut node);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    // v7.39 (read01 regexp.c) — with capturing groups PG returns the
-    // GROUPS (non-participating ones as NULL); only a group-free
-    // pattern returns the whole match. Same rule as regexp_matches.
-    let ngroups = max_group(&node);
-    match re_find_caps(&node, &chars, 0, ngroups)? {
-        Some(((s_pos, e_pos), caps)) => {
-            if ngroups == 0 {
-                Ok(Value::TextArray(alloc::vec![Some(
-                    chars[s_pos..e_pos].iter().collect(),
-                )]))
-            } else {
-                Ok(Value::TextArray(
-                    (1..=ngroups)
-                        .map(|g| caps[g].map(|(a, b)| chars[a..b].iter().collect()))
-                        .collect(),
-                ))
-            }
-        }
-        None => Ok(Value::Null),
-    }
-}
-
-/// v7.17.0 Phase 3.7 / v7.39 (read01 regexp.c) — `regexp_replace` in both
-/// PG shapes: `(source, pattern, replacement [, flags])` and the
-/// Oracle-style `(source, pattern, replacement, start [, N [, flags]])`
-/// (a 4th INTEGER argument selects the second shape). N = 0 replaces
-/// every match from `start`; N >= 1 replaces exactly the Nth.
-pub(super) fn regexp_replace(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    if args.len() < 3 || args.len() > 6 {
-        return Err(EvalError::WrongArity {
-            name: alloc::string::String::from("regexp_replace"),
-            types: crate::eval::functions::arg_type_list(args),
-        });
-    }
-    let text = text_arg(&args[0])?;
-    let pat = text_arg(&args[1])?;
-    let repl = text_arg(&args[2])?;
-    fn int_arg(v: &Value<'_>) -> Result<Option<i64>, EvalError> {
-        match v {
-            Value::Null => Ok(None),
-            Value::SmallInt(n) => Ok(Some(i64::from(*n))),
-            Value::Int(n) => Ok(Some(i64::from(*n))),
-            Value::BigInt(n) => Ok(Some(*n)),
-            _ => Err(EvalError::TypeMismatch {
-                detail: "regexp_replace(): integer arg required".into(),
-            }),
-        }
-    }
-    let is_int = |v: &Value<'_>| matches!(v, Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_));
-    let (start_1based, nth, flags): (i64, Option<i64>, String) = match args.len() {
-        3 => (1, None, String::new()),
-        4 if is_int(&args[3]) => match int_arg(&args[3])? {
-            None => return Ok(Value::Null),
-            Some(st) => (st, None, String::new()),
-        },
-        4 => (1, None, text_arg(&args[3])?.unwrap_or_default()),
-        5 => match (int_arg(&args[3])?, int_arg(&args[4])?) {
-            (Some(st), Some(n)) => (st, Some(n), String::new()),
-            _ => return Ok(Value::Null),
-        },
-        _ => match (int_arg(&args[3])?, int_arg(&args[4])?) {
-            (Some(st), Some(n)) => (st, Some(n), text_arg(&args[5])?.unwrap_or_default()),
-            _ => return Ok(Value::Null),
-        },
-    };
-    let Some(text) = text else {
-        return Ok(Value::Null);
-    };
-    let Some(pat) = pat else {
-        return Ok(Value::Null);
-    };
-    let Some(repl) = repl else {
-        return Ok(Value::Null);
-    };
-    if start_1based < 1 {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!("invalid value for parameter \"start\": {start_1based}"),
-        });
-    }
-    if let Some(n) = nth {
-        if n < 0 {
-            return Err(EvalError::TypeMismatch {
-                detail: alloc::format!("invalid value for parameter \"n\": {n}"),
-            });
-        }
-    }
-    // N = 0 (or the g flag without N) replaces all; N >= 1 exactly the Nth;
-    // no N and no g replaces the first.
-    let global = nth == Some(0) || (nth.is_none() && flags.contains('g'));
-    let nth_target = nth.filter(|n| *n >= 1);
-    let mut node = re_compile(&pat)?;
-    // The `i` flag folds the compiled pattern to match either case, same as
-    // the `~*` operator path.
-    if flags.contains('i') {
-        fold_case(&mut node);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    // v7.38 (read01, T7) — the replacement may reference capture groups
-    // (`\1`..`\9`), the whole match (`\&`), or an escaped backslash (`\\`).
-    let ngroups = max_group(&node);
-    let mut out = String::with_capacity(text.len());
-    let start_idx = ((start_1based - 1) as usize).min(chars.len());
-    out.extend(chars[..start_idx].iter());
-    // `copied` is how far the source has been written out; it trails the
-    // search position after an empty match, so the character the search
-    // steps over is still copied.
-    let mut copied = start_idx;
-    let found = scan(&node, &chars, start_idx, Some(ngroups));
-    for (hits, m) in (1i64..).zip(found) {
-        let ((s_pos, e_pos), caps) = m?;
-        if nth_target.is_none_or(|n| hits == n) {
-            out.extend(chars[copied..s_pos].iter());
-            expand_replacement(&repl, &chars, (s_pos, e_pos), &caps, &mut out);
-            copied = e_pos;
-        }
-        if nth_target.map_or(!global, |n| hits == n) {
-            break;
-        }
-    }
-    out.extend(chars[copied..].iter());
-    Ok(Value::text(out))
-}
-
-/// Expand a `regexp_replace` replacement string, substituting `\1`..`\9` with
-/// the matched group text (empty when the group did not participate), `\&`
-/// with the whole match, and `\\` with a literal backslash. A backslash before
-/// any other character keeps that character verbatim (PG drops the backslash).
-fn expand_replacement(
-    repl: &str,
-    chars: &[char],
-    whole: (usize, usize),
-    caps: &Caps,
-    out: &mut String,
-) {
-    let rep: Vec<char> = repl.chars().collect();
-    let mut i = 0;
-    while i < rep.len() {
-        if rep[i] == '\\' && i + 1 < rep.len() {
-            let c = rep[i + 1];
-            if let Some(d) = c.to_digit(10) {
-                let g = d as usize;
-                if g == 0 {
-                    out.extend(chars[whole.0..whole.1].iter());
-                } else if let Some(Some((a, b))) = caps.get(g) {
-                    out.extend(chars[*a..*b].iter());
-                }
-                // A `\N` for a non-participating / out-of-range group expands
-                // to nothing, matching PG.
-            } else if c == '&' {
-                out.extend(chars[whole.0..whole.1].iter());
-            } else {
-                out.push(c);
-            }
-            i += 2;
-        } else {
-            out.push(rep[i]);
-            i += 1;
-        }
-    }
-}
-
 /// v7.38 (read01, T7) — `substring(string FROM pattern)`: PG returns the first
 /// capturing group's text when the pattern has one, otherwise the whole match;
 /// SQL NULL when nothing matches (or the first group did not participate).
@@ -2788,230 +2464,6 @@ pub(super) fn substring_pattern(text: &str, pat: &str) -> Result<Value<'static>,
     }
 }
 
-/// v7.17.0 Phase 3.7 — `regexp_split_to_array(s, pat)`. Returns
-/// TEXT[] of the pieces between matches.
-pub(super) fn regexp_split_to_array(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 510) — PG's third argument is the flag string every other
-    // regexp function here already takes; only the two-argument form
-    // existed, so `regexp_split_to_array(s, p, 'i')` was an arity error.
-    if args.len() != 2 && args.len() != 3 {
-        return Err(EvalError::WrongArity {
-            name: alloc::string::String::from("regexp_split_to_array"),
-            types: crate::eval::functions::arg_type_list(args),
-        });
-    }
-    let text = text_arg(&args[0])?;
-    let pat = text_arg(&args[1])?;
-    let Some(text) = text else {
-        return Ok(Value::Null);
-    };
-    let Some(pat) = pat else {
-        return Ok(Value::Null);
-    };
-    let mut node = re_compile(&pat)?;
-    if flags_have_i(args, 2)? {
-        fold_case(&mut node);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut out: Vec<Option<String>> = Vec::new();
-    let mut piece_start = 0usize;
-    // PG skips an empty match at either end of the text or right where the
-    // previous piece ended, so `x*` splits 'abc' into its characters.
-    for m in scan(&node, &chars, 0, None) {
-        let ((s_pos, e_pos), _) = m?;
-        if s_pos < chars.len() && e_pos > piece_start {
-            out.push(Some(chars[piece_start..s_pos].iter().collect()));
-            piece_start = e_pos;
-        }
-    }
-    out.push(Some(chars[piece_start..].iter().collect()));
-    Ok(Value::TextArray(out))
-}
-
-/// v7.37.17 (17.6 siblings) — PG 15+ `regexp_instr(source, pattern
-/// [, start [, N [, endoption [, flags]]]])` returns the 1-based
-/// index of the start (or end, if `endoption=1`) of the Nth match.
-/// Returns 0 if no match.
-pub(super) fn regexp_instr(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    if args.len() < 2 || args.len() > 7 {
-        return Err(EvalError::WrongArity {
-            name: alloc::string::String::from("regexp_instr"),
-            types: crate::eval::functions::arg_type_list(args),
-        });
-    }
-    let text = text_arg(&args[0])?;
-    let pat = text_arg(&args[1])?;
-    let Some(text) = text else {
-        return Ok(Value::Null);
-    };
-    let Some(pat) = pat else {
-        return Ok(Value::Null);
-    };
-    fn int_arg(v: &Value<'_>) -> Result<Option<i64>, EvalError> {
-        match v {
-            Value::Null => Ok(None),
-            Value::SmallInt(n) => Ok(Some(i64::from(*n))),
-            Value::Int(n) => Ok(Some(i64::from(*n))),
-            Value::BigInt(n) => Ok(Some(*n)),
-            _ => Err(EvalError::TypeMismatch {
-                detail: "regexp_instr(): integer arg required".into(),
-            }),
-        }
-    }
-    let start_1based = if args.len() >= 3 {
-        match int_arg(&args[2])? {
-            None => return Ok(Value::Null),
-            Some(n) => n,
-        }
-    } else {
-        1
-    };
-    let nth = if args.len() >= 4 {
-        match int_arg(&args[3])? {
-            None => return Ok(Value::Null),
-            Some(n) => n,
-        }
-    } else {
-        1
-    };
-    let endoption = if args.len() >= 5 {
-        match int_arg(&args[4])? {
-            None => return Ok(Value::Null),
-            Some(n) => n,
-        }
-    } else {
-        0
-    };
-    // v7.39 (read01 regexp.c) — PG's parameter wordings (22023).
-    if start_1based < 1 {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!("invalid value for parameter \"start\": {start_1based}"),
-        });
-    }
-    if nth < 1 {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!("invalid value for parameter \"n\": {nth}"),
-        });
-    }
-    if !(0..=1).contains(&endoption) {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!("invalid value for parameter \"endoption\": {endoption}"),
-        });
-    }
-    let mut node = re_compile(&pat)?;
-    if flags_have_i(args, 5)? {
-        fold_case(&mut node);
-    }
-    // v7.39 (read01 regexp.c) — the 7th argument addresses a capturing
-    // subexpression: the returned position is that group's start (or
-    // end with endoption 1); a non-participating group yields 0.
-    let subexpr = if args.len() >= 7 {
-        match int_arg(&args[6])? {
-            None => return Ok(Value::Null),
-            Some(n) => n,
-        }
-    } else {
-        0
-    };
-    if subexpr < 0 {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!("invalid value for parameter \"subexpr\": {subexpr}"),
-        });
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let ngroups = max_group(&node);
-    let search = (start_1based - 1) as usize;
-    let found = scan(&node, &chars, search, Some(ngroups));
-    for (hits, m) in (1i64..).zip(found) {
-        let ((s_pos, e_pos), caps) = m?;
-        if hits == nth {
-            let span = if subexpr > 0 {
-                match caps.get(subexpr as usize).copied().flatten() {
-                    Some(sp) => sp,
-                    None => return Ok(Value::Int(0)),
-                }
-            } else {
-                (s_pos, e_pos)
-            };
-            let idx = if endoption == 1 { span.1 } else { span.0 };
-            return Ok(Value::Int((idx + 1) as i32));
-        }
-    }
-    Ok(Value::Int(0))
-}
-
-/// v7.37.17 (17.6 siblings) — PG 15+ `regexp_substr(source, pattern
-/// [, start [, N [, flags]]])` returns the Nth match as TEXT.
-/// Returns NULL if no match.
-pub(super) fn regexp_substr(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    if args.len() < 2 || args.len() > 5 {
-        return Err(EvalError::WrongArity {
-            name: alloc::string::String::from("regexp_substr"),
-            types: crate::eval::functions::arg_type_list(args),
-        });
-    }
-    let text = text_arg(&args[0])?;
-    let pat = text_arg(&args[1])?;
-    let Some(text) = text else {
-        return Ok(Value::Null);
-    };
-    let Some(pat) = pat else {
-        return Ok(Value::Null);
-    };
-    fn int_arg(v: &Value<'_>) -> Result<Option<i64>, EvalError> {
-        match v {
-            Value::Null => Ok(None),
-            Value::SmallInt(n) => Ok(Some(i64::from(*n))),
-            Value::Int(n) => Ok(Some(i64::from(*n))),
-            Value::BigInt(n) => Ok(Some(*n)),
-            _ => Err(EvalError::TypeMismatch {
-                detail: "regexp_substr(): integer arg required".into(),
-            }),
-        }
-    }
-    let start_1based = if args.len() >= 3 {
-        match int_arg(&args[2])? {
-            None => return Ok(Value::Null),
-            Some(n) => n,
-        }
-    } else {
-        1
-    };
-    let nth = if args.len() >= 4 {
-        match int_arg(&args[3])? {
-            None => return Ok(Value::Null),
-            Some(n) => n,
-        }
-    } else {
-        1
-    };
-    if start_1based < 1 {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!("invalid value for parameter \"start\": {start_1based}"),
-        });
-    }
-    if nth < 1 {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!("invalid value for parameter \"n\": {nth}"),
-        });
-    }
-    let mut node = re_compile(&pat)?;
-    if flags_have_i(args, 4)? {
-        fold_case(&mut node);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let search = (start_1based - 1) as usize;
-    let mut found = scan(&node, &chars, search, None);
-    if let Some(m) = found.nth((nth - 1) as usize) {
-        let ((s_pos, e_pos), _) = m?;
-        return Ok(Value::text(chars[s_pos..e_pos].iter().collect::<String>()));
-    }
-    Ok(Value::Null)
-}
-
-/// v7.37.17 (17.6 siblings) — PG 15+ `regexp_like(source, pattern
-/// [, flags])` returns TRUE if the pattern matches anywhere in
-/// source; FALSE otherwise.
 /// v7.39 (round 594) — a pattern compiled once instead of once per row.
 ///
 /// `s ~ 'pat'` lowers to `regexp_like(s, 'pat')`, and that function parsed
@@ -3033,15 +2485,26 @@ pub(crate) struct CompiledRe {
 }
 
 pub(crate) fn compile_re(pat: &str, case_insensitive: bool) -> Result<CompiledRe, EvalError> {
-    let mut node = re_compile(pat)?;
-    if case_insensitive {
-        fold_case(&mut node);
-    }
-    let matchall = matchall_length_bounds(&node);
-    Ok(CompiledRe { node, matchall })
+    let opts = if case_insensitive {
+        Opts::case_insensitive()
+    } else {
+        Opts::DEFAULT
+    };
+    compile_with(pat, opts).map(CompiledRe::of)
+}
+
+/// a `regexp_like` whose pattern and flags are both literals
+pub(crate) fn compile_like_re(pat: &str, flags: &str) -> Result<CompiledRe, EvalError> {
+    let (opts, _) = flags::letter_flags(flags, "regexp_like", false)?;
+    compile_with(pat, opts).map(CompiledRe::of)
 }
 
 impl CompiledRe {
+    fn of(node: ReNode) -> Self {
+        let matchall = matchall_length_bounds(&node);
+        CompiledRe { node, matchall }
+    }
+
     /// the newline-sensitive options XQuery regexes use: without
     /// `newline_dot` neither `.` nor a negated class matches a newline;
     /// with `line_anchors` `^` / `$` also match at line breaks
@@ -3088,109 +2551,6 @@ pub(crate) fn compiled_is_match(re: &CompiledRe, text: &str) -> Result<bool, Eva
         }
     }
     Ok(re_find(&re.node, &chars, 0)?.is_some())
-}
-
-pub(super) fn regexp_like(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    if args.len() < 2 || args.len() > 3 {
-        return Err(EvalError::WrongArity {
-            name: alloc::string::String::from("regexp_like"),
-            types: crate::eval::functions::arg_type_list(args),
-        });
-    }
-    let text = text_arg(&args[0])?;
-    let pat = text_arg(&args[1])?;
-    let Some(text) = text else {
-        return Ok(Value::Null);
-    };
-    let Some(pat) = pat else {
-        return Ok(Value::Null);
-    };
-    // Optional flags — 'i' folds every literal / class to match
-    // either case (used by the `~*` / `!~*` operators).
-    let case_insensitive = match args.get(2) {
-        Some(v) => match text_arg(v)? {
-            Some(flags) => flags.contains('i'),
-            None => return Ok(Value::Null),
-        },
-        None => false,
-    };
-    let mut node = re_compile(&pat)?;
-    if case_insensitive {
-        fold_case(&mut node);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    // v7.37.16 Epic Rx P2-⑧ — checkmatchall. When the whole pattern is a
-    // fully-anchored dot-repetition, a whole-string match is an O(1)
-    // length test (plus an O(len) newline scan) with no backtracking. The
-    // length gate keeps the answer byte-for-byte identical to the
-    // backtracker, including its ReDoS step-budget behavior — see
-    // `matchall_length_bounds`. `fold_case` (for `~*`) leaves `.` / dot-
-    // quantifiers untouched, so detecting on the folded node is valid.
-    if let Some((min, max)) = matchall_length_bounds(&node) {
-        let len = chars.len();
-        if (len as u64) <= MATCHALL_SAFE_LEN {
-            // v7.38 (read01 P6.15) — `.` now matches `\n` (PG default), so a
-            // fully-anchored dot-run matches the whole string regardless of
-            // embedded newlines; the length test alone is exact.
-            let matched = min <= len && max.map_or(true, |mx| len <= mx);
-            return Ok(Value::Bool(matched));
-        }
-    }
-    Ok(Value::Bool(re_find(&node, &chars, 0)?.is_some()))
-}
-
-/// v7.37.17 (17.6 siblings) — PG 15+ `regexp_count(source, pattern)`
-/// returns the number of matches. Optional third arg for start
-/// position (1-based); optional fourth for flags (currently
-/// ignored — SPG's re engine has no case-insensitive flag).
-pub(super) fn regexp_count(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    if args.len() < 2 || args.len() > 4 {
-        return Err(EvalError::WrongArity {
-            name: alloc::string::String::from("regexp_count"),
-            types: crate::eval::functions::arg_type_list(args),
-        });
-    }
-    let text = text_arg(&args[0])?;
-    let pat = text_arg(&args[1])?;
-    let Some(text) = text else {
-        return Ok(Value::Null);
-    };
-    let Some(pat) = pat else {
-        return Ok(Value::Null);
-    };
-    let start_1based = if args.len() >= 3 {
-        match &args[2] {
-            Value::Null => return Ok(Value::Null),
-            Value::Int(n) => *n as i64,
-            Value::BigInt(n) => *n,
-            _ => {
-                return Err(EvalError::TypeMismatch {
-                    detail: "regexp_count(): start must be integer".into(),
-                });
-            }
-        }
-    } else {
-        1
-    };
-    if start_1based < 1 {
-        return Err(EvalError::TypeMismatch {
-            detail: "regexp_count(): start must be >= 1".into(),
-        });
-    }
-    let mut node = re_compile(&pat)?;
-    if flags_have_i(args, 3)? {
-        fold_case(&mut node);
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut count: i64 = 0;
-    let search = (start_1based - 1) as usize;
-    for m in scan(&node, &chars, search, None) {
-        m?;
-        count += 1;
-    }
-    // 8.0.3 — PG's regexp_count returns integer, not bigint (measured on
-    // 18.6); Describe now reports what this value is, so it has to be int.
-    Ok(Value::Int(i32::try_from(count).unwrap_or(i32::MAX)))
 }
 
 // ─── v7.37.16 Epic Rx P0 — ReDoS-safety cap tests ─────────────────────
