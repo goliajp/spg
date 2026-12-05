@@ -46,7 +46,12 @@ fn version_of(provider: u8, locale: &str) -> Option<String> {
         .and_then(|r| r.9.map(String::from))
 }
 
-pub(super) fn describe(name: &str, options: &[(String, String)]) -> Result<Described, EngineError> {
+/// What `CREATE COLLATION`'s options describe, and the notice PG gives
+/// when it rewrote an ICU locale into its standard form.
+pub(super) fn describe(
+    name: &str,
+    options: &[(String, String)],
+) -> Result<(Described, Option<String>), EngineError> {
     let mut get = |key: &str| {
         options
             .iter()
@@ -94,6 +99,7 @@ pub(super) fn describe(name: &str, options: &[(String, String)]) -> Result<Descr
     };
     let version = get("version");
     let bare = bare_of(name);
+    let mut notice = None;
     let mut d = match provider {
         b'c' => {
             let collate = lc_collate.or_else(|| locale.clone()).ok_or_else(|| {
@@ -121,13 +127,22 @@ pub(super) fn describe(name: &str, options: &[(String, String)]) -> Result<Descr
             }
         }
         b'i' => {
-            let locale = locale
+            let written = locale
                 .or(lc_collate)
                 .ok_or_else(|| refused(String::from("parameter \"locale\" must be specified")))?;
+            // performed under its `-x-icu` name, which is what makes the
+            // comparison run ICU's rules rather than glibc's
+            let locale = icu_locale_core::Locale::try_from_str(&written.replace('_', "-"))
+                .map_or_else(|_| written.clone(), |l| l.to_string());
+            if locale != written {
+                notice = Some(format!(
+                    "using standard form \"{locale}\" for ICU locale \"{written}\""
+                ));
+            }
             let performed_as = if crate::collate::Collated::resolve(&locale).is_some() {
-                locale.clone()
+                format!("{locale}-x-icu")
             } else {
-                String::from("und")
+                String::from("und-x-icu")
             };
             Described {
                 provider,
@@ -176,5 +191,5 @@ pub(super) fn describe(name: &str, options: &[(String, String)]) -> Result<Descr
         }
         d.version = Some(v);
     }
-    Ok(d)
+    Ok((d, notice))
 }

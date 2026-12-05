@@ -5,9 +5,12 @@
 
 mod libc_secondary;
 pub(crate) mod names;
+mod rules;
 
 use alloc::string::String;
 use core::cmp::Ordering;
+
+use rules::{is_icu_name, options_for, variable_tiebreak, variable_tiebreak_key};
 
 /// Compare two strings under a named collation.
 ///
@@ -52,16 +55,26 @@ pub(crate) fn compare(collation: &str, a: &str, b: &str) -> Option<Ordering> {
     }
     let locale = icu_locale_core::Locale::try_from_str(&normalise(name)).ok()?;
     let prefs = icu_collator::CollatorPreferences::from(&locale);
-    let collator = icu_collator::Collator::try_new(prefs, pg_options()).ok()?;
+    let collator = icu_collator::Collator::try_new(prefs, options_for(name)).ok()?;
     // v7.39 (round 690) — the deterministic tiebreak. PG18's `en_US.utf8`
     // has `collisdeterministic = t`: a collation tie is broken by the
     // bytes, and `e` + U+0301 sorts before U+00E9, which ICU calls Equal.
     let libc = libc_secondary::is_libc_name(name);
     Some(
         libc_secondary::compare(&collator, libc, a, b)
-            .then_with(|| variable_tiebreak(a, b))
+            .then_with(|| tiebreak(is_icu_name(name), a, b))
             .then_with(|| a.as_bytes().cmp(b.as_bytes())),
     )
+}
+
+/// The level between the collation and the bytes: glibc's fourth for a
+/// libc collation, none for an ICU one.
+fn tiebreak(icu: bool, a: &str, b: &str) -> Ordering {
+    if icu {
+        Ordering::Equal
+    } else {
+        variable_tiebreak(a, b)
+    }
 }
 
 /// v7.38.18 (S0) — the ICU sort key for `s` under `collation`, as bytes
@@ -150,6 +163,8 @@ pub(crate) struct Collated {
     ascii_byte_order: bool,
     /// A libc collation: see [`libc_secondary`].
     libc: bool,
+    /// An ICU collation: see [`rules`].
+    icu: bool,
 }
 
 impl Collated {
@@ -162,16 +177,18 @@ impl Collated {
                 collator: None,
                 ascii_byte_order: true,
                 libc: false,
+                icu: false,
             });
         }
         let normalised = normalise(name);
         let locale = icu_locale_core::Locale::try_from_str(&normalised).ok()?;
         let prefs = icu_collator::CollatorPreferences::from(&locale);
-        let collator = icu_collator::Collator::try_new(prefs, pg_options()).ok()?;
+        let collator = icu_collator::Collator::try_new(prefs, options_for(name)).ok()?;
         Some(Self {
             collator: Some(collator),
             ascii_byte_order: ascii_alnum_is_byte_order(&normalised),
             libc: libc_secondary::is_libc_name(name),
+            icu: is_icu_name(name),
         })
     }
 
@@ -220,7 +237,9 @@ impl Collated {
         key.push(0);
         // 9.0.2 — the punctuation level, between the collation and the
         // bytes, exactly as `compare` orders; see `variable_tiebreak`.
-        key.extend_from_slice(&variable_tiebreak_key(s));
+        if !self.icu {
+            key.extend_from_slice(&variable_tiebreak_key(s));
+        }
         key.push(0);
         key.extend_from_slice(s.as_bytes());
         Some(key)
@@ -249,104 +268,12 @@ impl Collated {
                 // a walk over both strings here is paid that often; see
                 // `is_ascii_alnum_lower`. Ties are broken as `compare` does.
                 libc_secondary::compare(c, self.libc, a, b)
-                    .then_with(|| variable_tiebreak(a, b))
+                    .then_with(|| tiebreak(self.icu, a, b))
                     .then_with(|| a.as_bytes().cmp(b.as_bytes()))
             }
             None => a.as_bytes().cmp(b.as_bytes()),
         }
     }
-}
-
-/// 9.0.2 — the level that decides between two values the collation
-/// calls equal, before their bytes do.
-///
-/// PostgreSQL's `en_US.utf8` is glibc's, where punctuation and spaces are
-/// ignored at the first three levels and ordered at a fourth by where they
-/// stand. ICU with [`pg_options`] agrees on the first three and has no
-/// fourth, so the BYTES decided, and `_` (0x5F) sits between the capital
-/// letters and the small ones. sentori measured the result on every build
-/// from 7.38.6 to 9.0.1, against PostgreSQL 18.6:
-///
-/// ```text
-///   '_Z' < 'Z'     PG t   SPG f          '_z' < 'z'   both t (by luck)
-///   '_A' < 'A'     PG t   SPG f          '-Z' < 'Z'   both t
-///   'A_B' < 'AB'   PG t   SPG f          'A B' < 'AB' both t
-///   ORDER BY over _Y,Y,_Z,Z    PG _Y,Y,_Z,Z    SPG Y,_Y,Z,_Z
-/// ```
-///
-/// The rule that reproduces every row above: walk both strings, a
-/// punctuation or space character standing for its own bytes and any
-/// other character for a weight above all of them, and compare those.
-/// Two strings of punctuation alone still order by their bytes, which is
-/// PostgreSQL's answer for that shape (measured, round 690).
-fn variable_tiebreak(a: &str, b: &str) -> Ordering {
-    variable_tiebreak_key(a).cmp(&variable_tiebreak_key(b))
-}
-
-/// The bytes [`variable_tiebreak`] compares: never a zero byte, so a sort
-/// key can carry it between NUL separators.
-fn variable_tiebreak_key(s: &str) -> alloc::vec::Vec<u8> {
-    let mut out = alloc::vec::Vec::with_capacity(s.len());
-    let mut buf = [0u8; 4];
-    for ch in s.chars() {
-        if is_variable_weight(ch) {
-            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-        } else if !is_combining_mark(ch) {
-            out.push(0xFF);
-        }
-        // A combining mark is part of the letter before it, not a place
-        // of its own: `e` + U+0301 and U+00E9 are one letter each, and
-        // counting the mark made the decomposed form LONGER here, where
-        // PostgreSQL leaves the tie to the bytes (decomposed first).
-    }
-    out
-}
-
-/// The combining-mark blocks: marks that attach to the character before.
-fn is_combining_mark(ch: char) -> bool {
-    matches!(
-        u32::from(ch),
-        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
-    )
-}
-
-/// A character ICU treats as variable under `MaxVariable::Symbol`, and
-/// glibc ignores at the first three levels: white space, punctuation and
-/// symbols (`+ < = > ^ | ~` among them), not letters, digits or currency
-/// signs (measured on PostgreSQL 18.6: `$ £ ¥ €` carry a primary weight).
-fn is_variable_weight(ch: char) -> bool {
-    ch.is_whitespace()
-        || !(ch.is_alphanumeric()
-            || ch.is_control()
-            || is_combining_mark(ch)
-            || matches!(ch, '$' | '\u{a2}'..='\u{a5}' | '\u{20a0}'..='\u{20cf}'))
-}
-
-/// The options PG's collations behave under.
-///
-/// v7.39 (round 683) — `AlternateHandling::Shifted`, and it is not a
-/// preference. ICU defaults to `NonIgnorable`, where punctuation carries a
-/// primary weight; PG (via glibc/ICU as configured) uses shifted, where it
-/// is ignorable at the primary level and only breaks ties. Measured on
-/// PG18: `_under` sorts between `cherry` and `Zebra` — as `under` — and
-/// with the ICU default it sorts before all of them.
-///
-/// Round 678's rules missed this because the probe used single characters.
-/// With one character per value every primary weight is equal, so the
-/// tiebreak IS the answer, and " < _ < 1 < a" got recorded as the rule when
-/// it is only the degenerate case.
-fn pg_options() -> icu_collator::options::CollatorOptions {
-    // `Shifted` with max_variable `Symbol`: glibc ignores punctuation and
-    // symbols alike at the first three levels (`_id` sorts as `id`,
-    // 'a+10' after 'a-1'), and only currency signs keep a primary weight.
-    // `variable_tiebreak` supplies glibc's fourth level, which ICU lacks.
-    // Measured against PostgreSQL 18.6 over 1,443 mixed strings: 4 lines
-    // apart (a currency sign beside symbols and a case difference), where
-    // max_variable `Punctuation` left 1,016.
-    let mut o = icu_collator::options::CollatorOptions::default();
-    o.alternate_handling = Some(icu_collator::options::AlternateHandling::Shifted);
-    o.max_variable = Some(icu_collator::options::MaxVariable::Symbol);
-    o
 }
 
 /// v7.38.14 — is this collation BYTE-WISE?

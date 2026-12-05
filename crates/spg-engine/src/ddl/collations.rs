@@ -201,10 +201,13 @@ impl Engine {
         options: &[(String, String)],
         from: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
-        let described = match from {
-            Some(from) => self.copied_collation(from)?,
+        let (described, notice) = match from {
+            Some(from) => (self.copied_collation(from)?, None),
             None => describe(name, options)?,
         };
+        if let Some(notice) = notice {
+            self.notice(notice);
+        }
         let key = match written(name) {
             (Some(schema), bare) => {
                 if !self.active_catalog().schema_exists(schema) {

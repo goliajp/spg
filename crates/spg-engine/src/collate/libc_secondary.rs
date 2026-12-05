@@ -59,7 +59,7 @@ pub(super) fn secondary_view(s: &str) -> Option<String> {
             continue;
         }
         if let (Some(_), Some((p, c))) = (last, before_last)
-            && !super::is_variable_weight(c)
+            && !super::rules::is_variable_weight(c)
         {
             dropped.push(p..p + c.len_utf8());
         }
