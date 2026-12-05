@@ -1530,12 +1530,9 @@ impl Engine {
         if self.current_tx_aborted() {
             match stmt {
                 Statement::Rollback | Statement::RollbackToSavepoint(_) => {}
-                // PG performs a ROLLBACK for a COMMIT in an aborted tx —
-                // which takes back rows in the committed tables, alone.
-                Statement::Commit if self.world.is_shared() => {
-                    return Err(EngineError::NeedsWriteSection);
-                }
+                // PG performs a ROLLBACK for a COMMIT in an aborted tx
                 Statement::Commit => {
+                    self.rollback_fits_here()?;
                     let r = self.dispatch_stmt_inner(Statement::Rollback, cancel);
                     self.set_current_tx_aborted(false);
                     self.ran_as_rollback = r.is_ok();
@@ -1558,7 +1555,10 @@ impl Engine {
         // in a read section a write of the committed database goes back unrun
         self.bind_written_relations(&mut stmt);
         let mut facts: Option<crate::section_safety::SectionFacts> = None;
-        if self.world.is_shared() {
+        let rolls_back = matches!(stmt, Statement::Rollback);
+        if rolls_back {
+            self.rollback_fits_here()?;
+        } else if self.world.is_shared() {
             let f = facts.get_or_insert_with(|| self.section_facts(&mut stmt));
             if !self.runs_in_a_read_section_with(&stmt, f) {
                 // 9.2.0 (N4) — an in-place transaction's row writes need only their
@@ -1579,7 +1579,7 @@ impl Engine {
             .map(<[String]>::to_vec)
         {
             let f = facts.get_or_insert_with(|| self.section_facts(&mut stmt));
-            if !self.fits_the_row_section_with(&stmt, f, &latched) {
+            if !rolls_back && !self.fits_the_row_section_with(&stmt, f, &latched) {
                 return Err(EngineError::NeedsWriteSection);
             }
         }

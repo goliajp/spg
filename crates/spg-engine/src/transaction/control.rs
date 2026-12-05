@@ -138,7 +138,7 @@ impl Engine {
     /// statement fails: its work taken back and its locks released, so no
     /// other connection waits for the client's ROLLBACK. An empty aborted
     /// block stands for it until then, refusing every statement but its
-    /// end. The host runs this in a write section and logs the ROLLBACK.
+    /// end. The host runs this where a ROLLBACK runs, and logs the ROLLBACK.
     ///
     /// # Errors
     /// The ROLLBACK's or the new block's, which leaves it as it was.

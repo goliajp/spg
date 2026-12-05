@@ -15,9 +15,9 @@ use crate::e2e_query_cancel::{handshake, read_message, send_query, send_startup,
 
 /// A statement on another connection answers within this, where it waited
 /// for the whole long read before.
-const ANSWER_WITHIN: Duration = Duration::from_secs(3);
+pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 
-fn connect(addr: &str, timeout: Duration) -> (TcpStream, u32) {
+pub(crate) fn connect(addr: &str, timeout: Duration) -> (TcpStream, u32) {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(timeout)).unwrap();
     send_startup(&mut s, "anyone");
@@ -27,7 +27,7 @@ fn connect(addr: &str, timeout: Duration) -> (TcpStream, u32) {
 
 /// Run `sql` to its ReadyForQuery: the first error, or the text of the
 /// first column of the first row.
-fn run(s: &mut TcpStream, sql: &str) -> Result<String, String> {
+pub(crate) fn run(s: &mut TcpStream, sql: &str) -> Result<String, String> {
     send_query(s, sql);
     until_ready(s)
 }
@@ -53,7 +53,7 @@ fn until_ready(s: &mut TcpStream) -> Result<String, String> {
 
 /// `sql` on `s`, answered within [`ANSWER_WITHIN`]; a statement held back
 /// fails on the connection's read timeout instead of hanging.
-fn answered(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn answered(s: &mut TcpStream, sql: &str) -> String {
     let t = Instant::now();
     // names the statement a read timeout below stopped at
     eprintln!("running {sql}");
@@ -68,7 +68,7 @@ fn answered(s: &mut TcpStream, sql: &str) -> String {
 
 /// A server on `dir` with its maintenance ticking every few milliseconds:
 /// its pgwire and mysql-wire addresses.
-fn server(dir: &Path) -> (ChildGuard, String, String) {
+pub(crate) fn server(dir: &Path) -> (ChildGuard, String, String) {
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("spg.db"))
         .arg("-")
@@ -125,7 +125,7 @@ fn start(long: &mut TcpStream) {
 
 /// Cancel the long read from `other`, once sure it ran past what was asked
 /// next to it.
-fn cancel(long: &mut TcpStream, long_pid: u32, other: &mut TcpStream) {
+pub(crate) fn cancel(long: &mut TcpStream, long_pid: u32, other: &mut TcpStream) {
     long.set_nonblocking(true).unwrap();
     let mut probe = [0u8; 1];
     let still_running = matches!(
@@ -236,9 +236,8 @@ fn keyless_rows_written_during_a_long_read_survive_a_crash() {
     answered(&mut a, "COMMIT");
     answered(&mut b, "BEGIN");
     answered(&mut b, "INSERT INTO wk VALUES (99, now())");
-    cancel(&mut long, long_pid, &mut a);
-    // a ROLLBACK still runs alone, so only once the read is over
     answered(&mut b, "ROLLBACK");
+    cancel(&mut long, long_pid, &mut a);
     // a transaction that inserts and then updates a row it did not write
     // goes on as statements, its rows so far logged first
     for sql in [

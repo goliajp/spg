@@ -6,7 +6,7 @@
 use crate::ServerState;
 
 /// Before this connection is next answered ready: end its block if a
-/// statement failed it, logging the ROLLBACK under the same write section,
+/// statement failed it, logging the ROLLBACK under the same section,
 /// before any other connection can write what the block held; `native`
 /// for the native protocol, which logs its statements its own way. A
 /// block the server opened around a script is the script's to end.
@@ -27,13 +27,22 @@ pub(crate) fn end_if_aborted(
     {
         return end_subtransaction(state, conn_state, native, &name);
     }
-    let Ok(mut engine) = crate::handles::write(state) else {
-        return Ok(());
+    // next to readers first, as a client's ROLLBACK: the engine sends it
+    // to the tables it takes rows back from, or alone
+    let mut section = crate::handles::Section::Read;
+    let (mut engine, r) = loop {
+        let Ok(mut engine) = section.enter(state) else {
+            return Ok(());
+        };
+        if !engine.ends_on_failure(tx) {
+            return Ok(());
+        }
+        let r = engine.end_failed_block(tx);
+        match crate::handles::Section::retry(&r) {
+            Some(next) => section = next,
+            None => break (engine, r),
+        }
     };
-    if !engine.ends_on_failure(tx) {
-        return Ok(());
-    }
-    let r = engine.end_failed_block(tx);
     if native {
         return match r {
             Ok(_) => crate::wal_session::log_native_statement(

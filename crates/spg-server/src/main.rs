@@ -178,12 +178,12 @@ struct ChaosKnobs {
 
 pub(crate) use lock_wake::{LOCK_WAIT_RETRIES, LOCK_WAIT_SLEEP_US, lock_wait};
 
-/// 9.2.0 — COMMIT / END / ABORT / PREPARE and a ROLLBACK that is not
-/// `ROLLBACK TO`, by their words: statements that end a transaction and always need the committed
-/// database alone, so the statement loop does not try them in a read section first. Everything else
-/// is tried there, and the engine sends back what it cannot run there.
+/// 9.2.0 — COMMIT / END / PREPARE and `ROLLBACK AND CHAIN`, by their words: statements that end
+/// a transaction and need the committed database alone, so the statement loop does not try them in
+/// a read section first. Everything else is tried there — a plain ROLLBACK or ABORT too, which needs
+/// at most the tables it takes rows back from — and the engine sends back what it cannot run there.
 pub(crate) fn statement_ends_a_transaction(sql: &str) -> bool {
-    tx_control(sql).is_some_and(TxControl::ends)
+    tx_control(sql).is_some_and(|c| c.ends() && c != TxControl::Rollback { chain: false })
         || spg_sql::tx_control::head_word(sql).eq_ignore_ascii_case("prepare")
 }
 

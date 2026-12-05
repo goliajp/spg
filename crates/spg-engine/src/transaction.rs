@@ -13,6 +13,7 @@ mod copy_refresh;
 mod orphans;
 mod place_savepoints;
 mod replay;
+mod rollback_section;
 mod statement_image;
 mod tx_reads;
 
@@ -1161,44 +1162,6 @@ impl Engine {
         })
     }
 
-    /// 9.2.0 (N4) — end transaction `tx_id` without committing: its state
-    /// goes, and every writer version it wrote under (its own and its open
-    /// savepoints') is taken back and marked aborted, its row locks and
-    /// claimed keys released. An in-place transaction's rows are in the
-    /// committed tables, so taking them back writes there: where that
-    /// cannot happen now (a read section), the transaction is marked failed
-    /// instead, and the ROLLBACK or COMMIT that ends it — which runs alone — takes them back.
-    pub(crate) fn abandon_tx(&mut self, tx_id: TxId) {
-        let in_place = self
-            .tx_catalogs
-            .get(&tx_id)
-            .is_some_and(|s| s.stamped_world);
-        if in_place && !self.world.can_write_committed() {
-            if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
-                st.aborted = true;
-            }
-            return;
-        }
-        let subs: Vec<u64> = self
-            .remove_tx_state(tx_id)
-            .map(|s| s.place_savepoints.into_iter().map(|(_, v)| v).collect())
-            .unwrap_or_default();
-        if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
-            let all: Vec<u64> = core::iter::once(v).chain(subs).collect();
-            if in_place {
-                for &x in &all {
-                    self.undo_version_in_world(x);
-                }
-            }
-            for &x in &all {
-                self.abort_writer_version(x);
-                self.release_tx_locks(x);
-            }
-        }
-        // 9.2.0 — and its table locks.
-        self.release_session_table_locks();
-    }
-
     pub(crate) fn exec_rollback(&mut self) -> Result<QueryResult, EngineError> {
         let tx_id = self
             .current_tx
@@ -1212,8 +1175,9 @@ impl Engine {
         // then INSERT gave a serial column id 1 twice where PostgreSQL
         // 18.6 gives 1 then 2. An explicit sequence was already right,
         // because `nextval` writes the base catalog. (An in-place
-        // transaction moved the committed counters themselves.)
-        if !st.in_place {
+        // transaction moved the committed counters themselves; next to
+        // readers, `rollback_fits_here` saw there are none to carry.)
+        if !st.in_place && self.world.can_write_committed() {
             let (mine, start) = (st.catalog.clone(), st.aligned.clone());
             self.carry_counters(&mine, Some(&start));
         }
@@ -1229,7 +1193,7 @@ impl Engine {
         // v7.37.15 Phase C.4 — and release its row locks, so a rolled-back
         // FOR UPDATE never leaves a row locked. 9.2.0 (N4) — an in-place
         // transaction's rows are taken back here too.
-        self.abandon_tx(tx_id);
+        self.take_back_tx(tx_id);
         self.forget_vanished_sequences();
         // v7.38 (read01 P3.19) — SET LOCAL settings expire at ROLLBACK too;
         // 9.2.0 — and so do plain SETs (see `TxGucs`).

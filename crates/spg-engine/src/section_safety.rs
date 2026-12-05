@@ -306,6 +306,11 @@ impl crate::Engine {
         if matches!(f.class, TxStmtClass::ReadOnly) && !matches!(stmt, Statement::Explain { .. }) {
             return !f.calls_writer && !f.locks_rows;
         }
+        // as next to readers: a failed block's ROLLBACK opens the next one
+        // in the row section it took rows back in
+        if matches!(stmt, Statement::Begin(_)) && self.own_open_tx().is_none() {
+            return true;
+        }
         self.row_section_keys_with(f)
             .is_some_and(|keys| keys.iter().all(|k| latched.contains(k)))
     }
