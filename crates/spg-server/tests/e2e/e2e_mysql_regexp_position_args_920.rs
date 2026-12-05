@@ -51,11 +51,18 @@ fn mysql_regexp_functions_take_position_occurrence_and_match_type() {
         ("regexp_substr('abcabc','b.',null)", None),
         ("regexp_substr(12321,2,1,2)", Some("2")),
         ("regexp_like('AbA','^a','i')", Some("1")),
+        ("regexp_like('abc','B')", Some("1")),
         ("regexp_like('AbA','^a','c')", Some("0")),
         ("regexp_like('a\\nb','^b$')", Some("0")),
         ("regexp_like('a\\nb','^b$','m')", Some("1")),
         ("regexp_like('a\\nb','a.b')", Some("0")),
         ("regexp_like('a\\nb','a.b','n')", Some("1")),
+        ("regexp_like('a\\rb','^b$','m')", Some("1")),
+        ("regexp_like('a\\rb','^b$','mu')", Some("0")),
+        (
+            "regexp_replace('a\\r\\nb','^','X',1,0,'m')",
+            Some("Xa\r\nXb"),
+        ),
     ] {
         let rows = query_rows(&mut s, &format!("select {sql}"));
         assert_eq!(rows[0][0].as_deref(), want, "{sql}");

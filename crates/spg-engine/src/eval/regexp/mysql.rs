@@ -146,15 +146,15 @@ fn match_type(
     name: &str,
     flags: Option<&str>,
     fold: bool,
-) -> Result<(bool, bool, bool), EvalError> {
-    let (mut ci, mut lines, mut dot_all) = (fold, false, false);
+) -> Result<(bool, bool, bool, bool), EvalError> {
+    let (mut ci, mut lines, mut dot_all, mut unix_lines) = (fold, false, false, false);
     for c in flags.unwrap_or_default().chars() {
         match c {
             'c' => ci = false,
             'i' => ci = true,
             'm' => lines = true,
             'n' => dot_all = true,
-            'u' => {}
+            'u' => unix_lines = true,
             _ => {
                 return Err(raised(
                     "HY000",
@@ -163,10 +163,13 @@ fn match_type(
             }
         }
     }
-    Ok((ci, lines, dot_all))
+    Ok((ci, lines, dot_all, unix_lines))
 }
 
-fn build(pattern: &str, (ci, lines, dot_all): (bool, bool, bool)) -> Result<ReNode, EvalError> {
+fn build(
+    pattern: &str,
+    (ci, lines, dot_all, unix_lines): (bool, bool, bool, bool),
+) -> Result<ReNode, EvalError> {
     crate::bump_counter!(crate::cost_counters::MYSQL_REGEX_COMPILES);
     if pattern.is_empty() {
         return Err(raised(
@@ -178,7 +181,7 @@ fn build(pattern: &str, (ci, lines, dot_all): (bool, bool, bool)) -> Result<ReNo
     if ci {
         fold_case(&mut node, false);
     }
-    icu_lines(&mut node, !dot_all, lines);
+    icu_lines(&mut node, !dot_all, lines, unix_lines);
     Ok(node)
 }
 
@@ -342,26 +345,62 @@ fn expand(
 /// ICU's lines: `.` stops at a newline unless `dot_stops` is off, and `^`
 /// and `$` match at line breaks under `lines`; a negated class still
 /// matches a newline.
-fn icu_lines(node: &mut ReNode, dot_stops: bool, lines: bool) {
+fn icu_lines(node: &mut ReNode, dot_stops: bool, lines: bool, unix_lines: bool) {
     match node {
         ReNode::AnyChar if dot_stops => {
             *node = ReNode::Class {
-                members: alloc::vec![ClassMember::Single('\n')],
+                members: if unix_lines {
+                    alloc::vec![ClassMember::Single('\n')]
+                } else {
+                    LINE_TERMINATORS
+                        .iter()
+                        .copied()
+                        .map(ClassMember::Single)
+                        .collect()
+                },
                 negated: true,
             };
         }
-        ReNode::Start if lines => *node = ReNode::LineStart,
-        ReNode::End if lines => *node = ReNode::LineEnd,
+        ReNode::Start if lines => {
+            *node = if unix_lines {
+                ReNode::LineStart
+            } else {
+                ReNode::MysqlLineStart
+            }
+        }
+        ReNode::End if lines => {
+            *node = if unix_lines {
+                ReNode::LineEnd
+            } else {
+                ReNode::MysqlLineEnd
+            }
+        }
         ReNode::Quant { inner, .. }
         | ReNode::Lookahead { inner, .. }
         | ReNode::Group { inner, .. } => {
-            icu_lines(inner, dot_stops, lines);
+            icu_lines(inner, dot_stops, lines, unix_lines);
         }
         ReNode::Concat(v) | ReNode::Alt(v) => {
-            v.iter_mut().for_each(|n| icu_lines(n, dot_stops, lines));
+            v.iter_mut()
+                .for_each(|n| icu_lines(n, dot_stops, lines, unix_lines));
         }
         _ => {}
     }
+}
+
+const LINE_TERMINATORS: &[char] = &['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+
+// CRLF is one line terminator, so neither anchor matches between its bytes
+pub(super) fn line_start(s: &[char], pos: usize) -> bool {
+    pos == 0
+        || (LINE_TERMINATORS.contains(&s[pos - 1])
+            && !(s[pos - 1] == '\r' && s.get(pos) == Some(&'\n')))
+}
+
+pub(super) fn line_end(s: &[char], pos: usize) -> bool {
+    pos == s.len()
+        || (LINE_TERMINATORS.contains(&s[pos])
+            && !(pos > 0 && s[pos - 1] == '\r' && s[pos] == '\n'))
 }
 
 fn text(v: &Value<'_>) -> Result<String, EvalError> {

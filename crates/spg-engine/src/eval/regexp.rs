@@ -174,6 +174,8 @@ enum ReNode {
     /// `^` / `$` that also match next to a newline
     LineStart,
     LineEnd,
+    MysqlLineStart,
+    MysqlLineEnd,
     /// Word-boundary zero-width assertion (PG ARE `\y \m \M \b \B \Y`).
     /// Consumes no input; asserts on the word-ness of the chars flanking
     /// the current position. See `WordBoundaryKind`.
@@ -375,6 +377,8 @@ fn re_parse_concat(
                 | ReNode::End
                 | ReNode::LineStart
                 | ReNode::LineEnd
+                | ReNode::MysqlLineStart
+                | ReNode::MysqlLineEnd
                 | ReNode::WordBoundary(_)
                 | ReNode::Lookahead { .. }
         );
@@ -933,6 +937,8 @@ fn re_match_at(
         ReNode::End => Ok(if pos == s.len() { Some(pos) } else { None }),
         ReNode::LineStart => Ok((pos == 0 || s[pos - 1] == '\n').then_some(pos)),
         ReNode::LineEnd => Ok((pos == s.len() || s[pos] == '\n').then_some(pos)),
+        ReNode::MysqlLineStart => Ok(mysql::line_start(s, pos).then_some(pos)),
+        ReNode::MysqlLineEnd => Ok(mysql::line_end(s, pos).then_some(pos)),
         ReNode::WordBoundary(kind) => {
             // Zero-width: assert on the flanking chars, consume nothing.
             let before = pos > 0 && is_word_char(s[pos - 1]);
@@ -1380,6 +1386,8 @@ fn len_range(node: &ReNode) -> (usize, Option<usize>) {
         | ReNode::End
         | ReNode::LineStart
         | ReNode::LineEnd
+        | ReNode::MysqlLineStart
+        | ReNode::MysqlLineEnd
         | ReNode::WordBoundary(_)
         | ReNode::Lookahead { .. } => (0, Some(0)),
         ReNode::Group { inner, .. } => len_range(inner),
@@ -1784,6 +1792,8 @@ fn re_match_at_caps(
         ReNode::End => Ok((pos == s.len()).then_some(pos)),
         ReNode::LineStart => Ok((pos == 0 || s[pos - 1] == '\n').then_some(pos)),
         ReNode::LineEnd => Ok((pos == s.len() || s[pos] == '\n').then_some(pos)),
+        ReNode::MysqlLineStart => Ok(mysql::line_start(s, pos).then_some(pos)),
+        ReNode::MysqlLineEnd => Ok(mysql::line_end(s, pos).then_some(pos)),
         ReNode::WordBoundary(kind) => {
             let before = pos > 0 && is_word_char(s[pos - 1]);
             let after = pos < s.len() && is_word_char(s[pos]);

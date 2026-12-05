@@ -39,6 +39,9 @@ the current build; this file is a release-organized view.
   its length and returning a binary string. `HEX(~value)` shows those bytes
   as hexadecimal. SPG 9.1.0 treated binary columns as unsigned integers
   for this operation.
+- MySQL regular expressions use the argument collation by default and
+  accept `$1`-style captures in replacements. The `m` option recognizes
+  CRLF and Unicode line terminators, and `u` restricts line breaks to LF.
 
 ## [9.1.0] — 2026-09-24
 
