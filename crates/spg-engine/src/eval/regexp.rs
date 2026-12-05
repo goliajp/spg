@@ -14,6 +14,7 @@ use spg_storage::Value;
 
 use super::{EvalError, text_arg};
 
+mod bounds;
 pub(super) mod calls;
 pub(super) mod flags;
 pub(super) mod fold;
@@ -21,6 +22,7 @@ pub(super) mod mysql;
 mod positions;
 mod posix;
 mod similar;
+use bounds::{consume_lazy_suffix, quantifier_at, re_parse_bound, skip_comments};
 pub(crate) use calls::regexp_matches_rows;
 pub(super) use calls::{regexp_match, regexp_matches, regexp_replace, regexp_split_to_array};
 use flags::{Opts, compile_with};
@@ -353,14 +355,31 @@ fn re_parse_concat(
     o: Opts,
 ) -> Result<ReNode, EvalError> {
     let mut items: Vec<ReNode> = Vec::new();
-    while *p < chars.len() {
+    while skip_comments(chars, p) < chars.len() {
         let c = chars[*p];
         if c == '|' || c == ')' {
             break;
         }
+        // PG 18.6: a quantifier with nothing before it, after another
+        // quantifier or after a constraint (`^`, `$`, `\m`, a lookahead)
+        // has no operand
+        if quantifier_at(chars, *p)? {
+            return Err(EvalError::TypeMismatch {
+                detail: "invalid regular expression: quantifier operand invalid".into(),
+            });
+        }
         let atom = re_parse_atom(chars, p, depth, ng, o)?;
+        let constraint = matches!(
+            atom,
+            ReNode::Start
+                | ReNode::End
+                | ReNode::LineStart
+                | ReNode::LineEnd
+                | ReNode::WordBoundary(_)
+                | ReNode::Lookahead { .. }
+        );
         // Optional quantifier suffix.
-        let quantified = if *p < chars.len() {
+        let quantified = if skip_comments(chars, p) < chars.len() && !constraint {
             match chars[*p] {
                 '*' => {
                     *p += 1;
@@ -770,92 +789,6 @@ fn not_newline() -> ReNode {
     ReNode::Class {
         members: alloc::vec![ClassMember::Single('\n')],
         negated: true,
-    }
-}
-
-/// v7.37.16 Epic Rx P0 — parse a `{m}` / `{m,}` / `{m,n}` counted
-/// repetition beginning at `chars[*p] == '{'`.
-///
-/// * `Ok(Some((min, max)))` — a well-formed bound; `*p` is advanced
-///   past the closing `}`. `max == None` means `{m,}` (unbounded).
-/// * `Ok(None)` — the text at `*p` is *not* a valid bound; `*p` is
-///   left unchanged so the caller keeps `{` as an ordinary literal
-///   (PG/ERE semantics).
-/// * `Err(..)` — the bound is well-formed but exceeds `REPEAT_MAX`
-///   (PG REG_ETOOBIG) or is inverted (`n < m`).
-fn re_parse_bound(
-    chars: &[char],
-    p: &mut usize,
-) -> Result<Option<(usize, Option<usize>)>, EvalError> {
-    debug_assert_eq!(chars.get(*p), Some(&'{'));
-    let mut q = *p + 1;
-    // Minimum count — at least one digit is required for `{` to open
-    // a bound; otherwise it is a literal brace.
-    let (min, min_digits) = re_scan_count(chars, &mut q);
-    if min_digits == 0 {
-        return Ok(None);
-    }
-    // Optional `,max`.
-    let mut max = Some(min);
-    if q < chars.len() && chars[q] == ',' {
-        q += 1;
-        let (m, m_digits) = re_scan_count(chars, &mut q);
-        max = if m_digits == 0 { None } else { Some(m) };
-    }
-    // A bound must close with `}`; anything else falls back to literal.
-    if q >= chars.len() || chars[q] != '}' {
-        return Ok(None);
-    }
-    // Well-formed bound — enforce PG's repetition ceiling before we
-    // hand a huge count to the matcher.
-    let repeat_max = REPEAT_MAX as usize;
-    if min > repeat_max || matches!(max, Some(mx) if mx > repeat_max) {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "invalid regular expression: regular expression is too complex \
-                 (repetition count exceeds {REPEAT_MAX})"
-            ),
-        });
-    }
-    if let Some(mx) = max {
-        if mx < min {
-            return Err(EvalError::TypeMismatch {
-                detail: "invalid regular expression: {m,n} quantifier with n < m".into(),
-            });
-        }
-    }
-    *p = q + 1; // consume through the closing `}`
-    Ok(Some((min, max)))
-}
-
-/// Scan a run of ASCII digits starting at `*p`, returning the value
-/// and the number of digits consumed. The value saturates at
-/// `REPEAT_MAX + 1` so an absurdly long digit string (e.g.
-/// `{99999999999999999999}`) cannot overflow `usize` — it stays just
-/// above the ceiling so the caller rejects it.
-fn re_scan_count(chars: &[char], p: &mut usize) -> (usize, usize) {
-    let ceiling = REPEAT_MAX as usize + 1;
-    let mut val: usize = 0;
-    let mut digits = 0usize;
-    while *p < chars.len() && chars[*p].is_ascii_digit() {
-        let d = (chars[*p] as u8 - b'0') as usize;
-        val = val.saturating_mul(10).saturating_add(d).min(ceiling);
-        digits += 1;
-        *p += 1;
-    }
-    (val, digits)
-}
-
-/// If the character at `*p` is a `?` (a lazy / non-greedy marker
-/// immediately after a quantifier), consume it and return `true`;
-/// otherwise leave `*p` unchanged and return `false`. The caller sets
-/// `greedy = !consume_lazy_suffix(...)`.
-fn consume_lazy_suffix(chars: &[char], p: &mut usize) -> bool {
-    if *p < chars.len() && chars[*p] == '?' {
-        *p += 1;
-        true
-    } else {
-        false
     }
 }
 
