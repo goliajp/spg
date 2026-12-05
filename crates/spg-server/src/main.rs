@@ -1826,7 +1826,7 @@ fn run_auto_analyze_loop(state: Arc<ServerState>, interval: std::time::Duration)
         // tables (sub-ms) and bounded on larger ones. A long
         // write-lock would block every other query.
         for table in &needs {
-            let Ok(mut eng) = crate::handles::write(&state) else {
+            let Some(mut eng) = crate::handles::write_for_maintenance(&state) else {
                 break;
             };
             // The catalog may have changed since the read-lock

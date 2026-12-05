@@ -243,6 +243,9 @@ struct LockState {
 #[cfg(feature = "std")]
 extern crate std;
 
+#[cfg(feature = "std")]
+mod idle;
+
 /// 9.2.0 (L1) — see [`WorldLock::latch`].
 #[cfg(feature = "std")]
 pub(crate) enum Latched {
@@ -301,6 +304,11 @@ impl WorldLock {
             st = self.wait(st);
         }
         st.writers_waiting -= 1;
+        self.take_alone(st)
+    }
+
+    /// Take the world as its one writer; `st` shows no one else in.
+    fn take_alone(&self, mut st: std::sync::MutexGuard<'_, LockState>) -> Arc<World> {
         // Taken before `writer` is set: a panic here leaves the counts as
         // they were for everyone else.
         let arc = st
@@ -357,17 +365,7 @@ impl WorldLock {
         // taken from, so each write path-copies what it could change in
         // place — worth paying only when someone is reading next to it.
         if st.readers == 0 && st.latched.is_empty() {
-            let arc = st
-                .world
-                .take()
-                .expect("a detached engine's world is installed before any section");
-            st.writer = true;
-            drop(st);
-            let mut arc = arc;
-            if Arc::get_mut(&mut arc).is_none() {
-                arc = Arc::new((*arc).clone());
-            }
-            return RowsGrant::Alone(arc);
+            return RowsGrant::Alone(self.take_alone(st));
         }
         let world = st
             .world

@@ -178,8 +178,9 @@ fn pick_target(cat: &Catalog) -> Option<FreezeTarget> {
 }
 
 fn tick(state: &ServerState, batch_rows: usize, workers: usize) -> std::io::Result<()> {
-    let mut engine = crate::handles::write(state)
-        .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
+    let Some(mut engine) = crate::handles::write_for_maintenance(state) else {
+        return Ok(());
+    };
 
     // v5.2.2 limit: skip the tick if any TX is open. exec_commit
     // assigns the tx-slot catalog back into self.catalog at COMMIT

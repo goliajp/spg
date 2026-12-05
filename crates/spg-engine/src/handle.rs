@@ -218,6 +218,25 @@ impl Engine {
         SectionToken { held: Held::Write }
     }
 
+    /// [`Self::begin_write`] for background maintenance: enter only at a
+    /// moment no one holds or awaits the database, waiting at most
+    /// `patience` for one without keeping new statements out; `None` when
+    /// none came.
+    pub fn begin_write_when_idle(
+        &mut self,
+        patience: core::time::Duration,
+    ) -> Option<SectionToken> {
+        if !matches!(self.world, WorldRef::Detached) {
+            return Some(SectionToken {
+                held: Held::Nothing,
+            });
+        }
+        let world = self.shared.world.write_when_idle(patience)?;
+        self.world = WorldRef::Exclusive(world);
+        self.install_thread_names();
+        Some(SectionToken { held: Held::Write })
+    }
+
     /// [`Self::enter_read`] for a host that keeps no borrow: leave with
     /// [`Self::end_section`].
     pub fn begin_read(&mut self) -> SectionToken {

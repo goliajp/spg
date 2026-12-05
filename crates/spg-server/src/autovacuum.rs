@@ -76,10 +76,8 @@ fn run(state: &ServerState, naptime: Duration) {
             continue;
         }
         slept = Duration::ZERO;
-        let Ok(mut engine) = crate::handles::write(state) else {
-            // Poisoned engine lock — the server is already beyond
-            // saving; stop the worker instead of spinning on it.
-            break;
+        let Some(mut engine) = crate::handles::write_for_maintenance(state) else {
+            continue;
         };
         let vacuumed = engine.autovacuum_tick();
         drop(engine);

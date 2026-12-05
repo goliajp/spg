@@ -114,6 +114,31 @@ pub(crate) fn write(state: &ServerState) -> Result<EngineUse, Unavailable> {
     })
 }
 
+/// How long a background maintenance tick waits for a moment the database
+/// is free before it skips to its next tick.
+const MAINTENANCE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Hold the committed database alone for background maintenance, or
+/// `None` when it stayed busy for `MAINTENANCE_PATIENCE`. Unlike
+/// [`write`], the wait does not hold back new statements: a tick queued
+/// behind a long read used to stop every new statement on the server,
+/// `pg_cancel_backend` included, until that read ended.
+pub(crate) fn write_for_maintenance(state: &ServerState) -> Option<EngineUse> {
+    let (mut engine, installed) = take_handle(state);
+    let Some(token) = engine.begin_write_when_idle(MAINTENANCE_PATIENCE) else {
+        if installed {
+            put_back(engine);
+        }
+        return None;
+    };
+    crate::lock_wake::section_begins();
+    Some(EngineUse {
+        engine: Some(engine),
+        token: Some(token),
+        installed,
+    })
+}
+
 /// 9.2.0 (N3) — write rows of `tables` (catalog keys) next to readers and
 /// to writers of other tables; see `Engine::enter_rows`.
 pub(crate) fn rows(state: &ServerState, tables: Vec<String>) -> Result<EngineUse, Unavailable> {

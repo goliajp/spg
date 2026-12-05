@@ -515,6 +515,7 @@ mod e2e_long_loop_cancel_920;
 mod e2e_maintain_privileges_920;
 mod e2e_maintain_system_tables_920;
 mod e2e_maintenance_search_path_920;
+mod e2e_maintenance_yields_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
