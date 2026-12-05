@@ -299,21 +299,27 @@ impl Engine {
         out
     }
 
-    /// Each partition's partitioned table, as `(partition, parent)` catalog
-    /// keys.
+    /// Every table: its catalog key, its OID (which a rename or a move to
+    /// another schema keeps) and, for a partition, its partitioned table's
+    /// key.
     #[must_use]
-    pub fn partition_parents(&self) -> Vec<(String, String)> {
+    pub fn catalog_tables(&self) -> Vec<(String, u32, Option<String>)> {
         use spg_storage::PartitionRole as R;
         let cat = self.active_catalog();
         cat.iter_tables()
-            .filter_map(|t| match &t.schema().partition_role {
-                Some(
-                    R::Range { parent_name, .. }
-                    | R::List { parent_name, .. }
-                    | R::Hash { parent_name, .. }
-                    | R::Default { parent_name },
-                ) => Some((t.schema().name.clone(), parent_name.clone())),
-                _ => None,
+            .filter_map(|t| {
+                let key = &t.schema().name;
+                let parent = match &t.schema().partition_role {
+                    Some(
+                        R::Range { parent_name, .. }
+                        | R::List { parent_name, .. }
+                        | R::Hash { parent_name, .. }
+                        | R::Default { parent_name },
+                    ) => Some(parent_name.clone()),
+                    _ => None,
+                };
+                let oid = cat.oid_of(spg_storage::OidClass::Table, key)?;
+                Some((key.clone(), oid, parent))
             })
             .collect()
     }

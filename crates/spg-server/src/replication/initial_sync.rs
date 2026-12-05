@@ -19,9 +19,12 @@
 //! (`SUBSCRIPTION_SYNC`): after a crash either all of it is there or none,
 //! and then the next stream copies the tables again from the start.
 //!
+//! The subscriber keeps its tables by the publisher's OID for them, in
+//! decimal, which a rename or a move to another schema keeps.
+//!
 //! Handshake, after the subscriber's cluster id: `[u8 0]` for a
 //! subscription made before 9.2.0 (it receives what the publications
-//! cover), or `[u8 1][u32 n]` n × `[u16 len][key][u64 copied at]` then
+//! cover), or `[u8 1][u32 n]` n × `[u16 len][oid][u64 copied at]` then
 //! `[u8 refresh]` (0 none, 1 new tables join uncopied from the
 //! subscription's position, 2 copied, 3 uncopied from now). After the
 //! publisher's reply, for `[u8 1]`: `[u8 0]`, or `[u8 1][u64 position]`,
@@ -182,8 +185,12 @@ fn refresh_on_publisher(
     let at = super::current_wal_end(state)?;
     let mut tables = BTreeMap::new();
     let mut copied = Vec::new();
+    let oids: std::collections::HashMap<_, _> = (eng.catalog_tables().into_iter())
+        .map(|(key, oid, _)| (key, oid.to_string()))
+        .collect();
     for key in eng.published_table_keys(publications) {
-        let joins_at = match (had.get(&key), refresh) {
+        let oid = oids[&key].clone();
+        let joins_at = match (had.get(&oid), refresh) {
             (Some(&was), _) => was,
             (None, Refresh::FromStart) => 0,
             (None, Refresh::FromNow) => at,
@@ -192,7 +199,7 @@ fn refresh_on_publisher(
                 at
             }
         };
-        tables.insert(key, joins_at);
+        tables.insert(oid, joins_at);
     }
     eng.set_current_session(0);
     let mut changes = Vec::new();

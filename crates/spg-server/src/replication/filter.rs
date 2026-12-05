@@ -1,7 +1,14 @@
 //! Which writes a subscription stream carries: those to tables the
 //! requested publications cover and, for a subscription that knows its
-//! tables, only to those. A write names the table it was made to, and a
-//! partitioned table is published and subscribed by its leaves (or its
+//! tables, only to those.
+//!
+//! Tables are known by OID, which a rename or a move to another schema
+//! keeps, as PostgreSQL keeps a subscription's tables: a write names its
+//! table by key or spelling, and the filter looks the name up in the
+//! catalog as it last read it. After a catalog change the decoder has it
+//! read the catalog again when a write names a table it does not know.
+//!
+//! A partitioned table is published and subscribed by its leaves (or its
 //! root), so a write matches by partition family: a write to a partition
 //! is covered when a table above it is, and one through a partitioned
 //! table reaches a subscriber of its partitions.
@@ -10,113 +17,150 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ServerState;
 
+/// The publisher's tables: catalog key, OID, and for a partition its
+/// partitioned table's key (`Engine::catalog_tables`).
+pub(crate) type CatalogTables = Vec<(String, u32, Option<String>)>;
+
 /// The tables a subscription's publications cover, OR-combined: a write
 /// is forwarded when any requested publication covers its table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct PublicationFilter {
     /// A publication of all tables was requested.
     any_all_tables: bool,
-    /// The tables listed, by key and by spelling.
-    allow: HashSet<String>,
+    /// The tables listed.
+    allow: HashSet<u32>,
     /// The schemas listed: every table in them.
     schemas: HashSet<String>,
     /// Per publication of all tables but some, the tables it leaves out.
-    deny_sets: Vec<HashSet<String>>,
-    /// The tables the subscriber receives, by key and by spelling; `None`
-    /// for one made before 9.2.0, which receives all its publications cover.
-    subscribed: Option<HashSet<String>>,
-    /// Its tables whose rows it copied past where its stream resumes, by
-    /// key and by spelling, with the position of the copy.
-    late: HashMap<String, u64>,
-    /// The same for the partitioned tables above such a table.
-    late_below: HashMap<String, u64>,
-    /// Each partition's partitioned table, by key and by spelling.
-    parents: HashMap<String, String>,
+    deny_sets: Vec<HashSet<u32>>,
+    /// The tables the subscriber receives, with the position their rows
+    /// were copied at; `None` for one made before 9.2.0, which receives
+    /// all its publications cover.
+    subscribed: Option<HashMap<u32, u64>>,
+    /// Where the subscriber's stream resumes.
+    resume: u64,
+    /// Every table by key and by spelling.
+    oids: HashMap<String, u32>,
+    /// Every table's key.
+    keys: HashMap<u32, String>,
+    /// Each partition's partitioned table.
+    parents: HashMap<u32, u32>,
+    /// The subscriber's tables and the partitioned tables above them.
+    reach: HashSet<u32>,
+    /// Whether any of its tables was copied past `resume`.
+    any_late: bool,
 }
 
 impl PublicationFilter {
-    /// Accept nothing yet.
-    fn none() -> Self {
-        Self {
-            any_all_tables: false,
-            allow: HashSet::new(),
-            schemas: HashSet::new(),
-            deny_sets: Vec::new(),
-            subscribed: None,
-            late: HashMap::new(),
-            late_below: HashMap::new(),
-            parents: HashMap::new(),
-        }
-    }
-
     /// Accept everything: a subscriber that requested no publication.
     fn accept_all() -> Self {
         Self {
             any_all_tables: true,
-            ..Self::none()
+            ..Self::default()
         }
     }
 
-    /// The subscriber receives `tables` (catalog key → where its rows were
-    /// copied) and resumes at `resume`.
-    pub(super) fn subscribe(&mut self, tables: &BTreeMap<String, u64>, resume: u64) {
-        let mut subscribed = HashSet::new();
-        let (mut late, mut late_below) = (HashMap::new(), HashMap::new());
-        for (key, &at) in tables {
-            for (i, table) in self.lineage(key).into_iter().enumerate() {
-                for k in key_and_spelling(table) {
-                    if at > resume {
-                        let into = if i == 0 { &mut late } else { &mut late_below };
-                        let was = into.entry(k.clone()).or_insert(at);
-                        *was = (*was).max(at);
-                    }
-                    subscribed.insert(k);
-                }
+    /// Take the catalog's tables as they are now.
+    pub(crate) fn read_catalog(&mut self, tables: CatalogTables) {
+        self.oids.clear();
+        self.keys.clear();
+        for (key, oid, _) in &tables {
+            for k in key_and_spelling(key) {
+                self.oids.insert(k, *oid);
             }
+            self.keys.insert(*oid, key.clone());
         }
-        (self.late, self.late_below) = (late, late_below);
-        self.subscribed = Some(subscribed);
+        self.parents = (tables.into_iter())
+            .filter_map(|(_, oid, parent)| Some((oid, *self.oids.get(&parent?)?)))
+            .collect();
+        self.reach();
     }
 
-    /// `owner` and the partitioned tables above it, nearest first.
-    fn lineage<'a>(&'a self, owner: &'a str) -> Vec<&'a str> {
-        let mut out = vec![owner];
-        while let Some(parent) = out.last().and_then(|k| self.parents.get(*k)) {
-            out.push(parent);
+    fn reach(&mut self) {
+        let subscribed = self.subscribed.iter().flat_map(HashMap::keys);
+        self.reach = subscribed.flat_map(|o| self.lineage(*o)).collect();
+    }
+
+    /// Whether `owner` names a table the filter knows.
+    pub(crate) fn knows(&self, owner: &str) -> bool {
+        self.oids.contains_key(owner)
+    }
+
+    /// The subscriber receives `tables` (OID, in decimal → where its rows
+    /// were copied) and resumes at `resume`.
+    pub(super) fn subscribe(&mut self, tables: &BTreeMap<String, u64>, resume: u64) {
+        let parsed = tables
+            .iter()
+            .filter_map(|(k, at)| Some((k.parse().ok()?, *at)));
+        self.subscribed = Some(parsed.collect());
+        self.resume = resume;
+        self.any_late = tables.values().any(|at| *at > resume);
+        self.reach();
+    }
+
+    /// `oid` and the partitioned tables above it, nearest first.
+    fn lineage(&self, oid: u32) -> Vec<u32> {
+        let mut out = vec![oid];
+        while let Some(parent) = out.last().and_then(|o| self.parents.get(o)) {
+            out.push(*parent);
         }
         out
     }
 
     pub(crate) fn accepts_owner(&self, owner: &str) -> bool {
-        let lineage = self.lineage(owner);
-        self.subscribed
-            .as_ref()
-            .is_none_or(|s| lineage.iter().any(|k| s.contains(*k)))
+        let Some(&oid) = self.oids.get(owner) else {
+            // a table made since the catalog was read: no subscriber has
+            // it yet, and only a publication by schema or of all tables
+            // can cover it
+            return self.subscribed.is_none()
+                && (self.any_all_tables
+                    || self.schemas.contains(schema_of(owner))
+                    || !self.deny_sets.is_empty());
+        };
+        let lineage = self.lineage(oid);
+        (self.subscribed.is_none() || lineage.iter().any(|o| self.reach.contains(o)))
             && self.publishes(&lineage)
     }
 
     /// Where the subscriber copied `owner`'s rows, when that is past where
     /// its stream resumed: a transaction that committed there or before is
-    /// in the copy.
+    /// in the copy. A write through a partitioned table goes by the latest
+    /// copy of a partition below it.
     pub(crate) fn late_at(&self, owner: &str) -> Option<u64> {
-        self.late_below.get(owner).copied().or_else(|| {
-            let lineage = self.lineage(owner);
-            lineage.iter().find_map(|k| self.late.get(*k).copied())
-        })
+        let subscribed = self.subscribed.as_ref()?;
+        let late = |o: &u32| subscribed.get(o).copied().filter(|at| *at > self.resume);
+        if !self.any_late {
+            return None;
+        }
+        let oid = *self.oids.get(owner)?;
+        let below = (subscribed.keys())
+            .filter(|o| **o != oid && self.lineage(**o).contains(&oid))
+            .filter_map(late)
+            .max();
+        below.or_else(|| self.lineage(oid).iter().find_map(late))
     }
 
     /// Whether a write to the first table of `lineage` is published.
-    fn publishes(&self, lineage: &[&str]) -> bool {
-        if self.any_all_tables || lineage.iter().any(|k| self.allow.contains(*k)) {
+    fn publishes(&self, lineage: &[u32]) -> bool {
+        if self.any_all_tables || lineage.iter().any(|o| self.allow.contains(o)) {
             return true;
         }
-        let schema = |k: &str| match k.split_once(['\0', '.']) {
-            Some((s, _)) => s.to_string(),
-            None => "public".to_string(),
-        };
-        lineage.iter().any(|k| self.schemas.contains(&schema(k)))
-            || (self.deny_sets.iter()).any(|deny| lineage.iter().all(|k| !deny.contains(*k)))
+        let in_schema =
+            |o: &u32| (self.keys.get(o)).is_some_and(|k| self.schemas.contains(schema_of(k)));
+        lineage.iter().any(in_schema)
+            || (self.deny_sets.iter()).any(|deny| lineage.iter().all(|o| !deny.contains(o)))
     }
+}
+
+/// The schema of a catalog key or a spelling.
+fn schema_of(key: &str) -> &str {
+    key.split_once(['\0', '.']).map_or("public", |(s, _)| s)
+}
+
+/// The publisher's tables as its catalog has them now; `None` when the
+/// engine cannot be read.
+pub(crate) fn catalog_tables(state: &ServerState) -> Option<CatalogTables> {
+    Some(crate::handles::read(state).ok()?.catalog_tables())
 }
 
 /// The filter for the publications a subscriber requested; one this server
@@ -131,19 +175,11 @@ pub(super) fn build_publication_filter(
         Ok(e) => e,
         Err(_) => return Ok(PublicationFilter::accept_all()),
     };
-    let parents = (eng.partition_parents().into_iter())
-        .flat_map(|(child, parent)| key_and_spelling(&child).map(|c| (c, parent.clone())))
-        .collect();
-    if names.is_empty() {
-        return Ok(PublicationFilter {
-            parents,
-            ..PublicationFilter::accept_all()
-        });
-    }
     let mut filter = PublicationFilter {
-        parents,
-        ..PublicationFilter::none()
+        any_all_tables: names.is_empty(),
+        ..PublicationFilter::default()
     };
+    filter.read_catalog(eng.catalog_tables());
     for n in names {
         let Some(p) = eng.publication(n) else {
             eprintln!(
@@ -167,20 +203,19 @@ pub(super) fn build_publication_filter(
                  replication cannot apply"
             ));
         }
-        // a table by its catalog key, which a write's `TARGET` record
-        // names, and by the key's spelling for a record without one
-        let keys = |ts: &mut dyn Iterator<Item = &String>| {
-            ts.flat_map(|t| key_and_spelling(t)).collect::<Vec<_>>()
+        let oids = |keys: &mut dyn Iterator<Item = &String>| {
+            keys.filter_map(|k| filter.oids.get(k).copied())
+                .collect::<HashSet<_>>()
         };
         match (p.all_tables, p.except.is_empty()) {
             (true, true) => filter.any_all_tables = true,
-            (true, false) => filter
-                .deny_sets
-                .push(keys(&mut p.except.iter()).into_iter().collect()),
+            (true, false) => {
+                let deny = oids(&mut p.except.iter());
+                filter.deny_sets.push(deny);
+            }
             (false, _) => {
-                filter
-                    .allow
-                    .extend(keys(&mut p.tables.iter().map(|t| &t.table)));
+                let allow = oids(&mut p.tables.iter().map(|t| &t.table));
+                filter.allow.extend(allow);
                 filter.schemas.extend(p.schemas.iter().cloned());
             }
         }
@@ -195,105 +230,4 @@ fn key_and_spelling(key: &str) -> [String; 2] {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn publication_filter_accept_all_matches_everything() {
-        let f = PublicationFilter::accept_all();
-        assert!(f.accepts_owner("t1"));
-        assert!(f.accepts_owner("anything"));
-    }
-
-    #[test]
-    fn publication_filter_for_tables_allow_list() {
-        let mut f = PublicationFilter::none();
-        f.allow.insert("t1".to_string());
-        f.allow.insert("t3".to_string());
-        assert!(f.accepts_owner("t1"));
-        assert!(!f.accepts_owner("t2"));
-        assert!(f.accepts_owner("t3"));
-        f.schemas.insert("sa".to_string());
-        assert!(f.accepts_owner("sa\0t9") && f.accepts_owner("sa.t9"));
-        assert!(!f.accepts_owner("sb.t9"));
-    }
-
-    #[test]
-    fn publication_filter_all_tables_except_deny_list() {
-        let mut deny = HashSet::new();
-        deny.insert("bad".to_string());
-        let f = PublicationFilter {
-            deny_sets: vec![deny],
-            ..PublicationFilter::none()
-        };
-        assert!(!f.accepts_owner("bad"));
-        assert!(f.accepts_owner("good"));
-    }
-
-    #[test]
-    fn publication_filter_or_combines_multiple_scopes() {
-        // A subscription requesting two publications:
-        // - FOR TABLE t1
-        // - FOR ALL TABLES EXCEPT bad
-        // OR-combine: accept if either accepts.
-        let mut allow = HashSet::new();
-        allow.insert("t1".to_string());
-        let mut deny = HashSet::new();
-        deny.insert("bad".to_string());
-        let f = PublicationFilter {
-            allow,
-            deny_sets: vec![deny],
-            ..PublicationFilter::none()
-        };
-        assert!(f.accepts_owner("t1")); // matched by ForTables
-        assert!(f.accepts_owner("anything_else")); // accepted by AllTablesExcept (not in deny)
-        assert!(!f.accepts_owner("bad")); // denied by AllTablesExcept AND not allowed by ForTables
-    }
-
-    #[test]
-    fn subscribed_tables_narrow_the_publications_and_late_ones_are_named() {
-        let mut f = PublicationFilter::accept_all();
-        let tables = BTreeMap::from([("t".to_string(), 0), ("sa\0u".to_string(), 90)]);
-        f.subscribe(&tables, 50);
-        assert!(f.accepts_owner("t") && f.accepts_owner("sa\0u") && f.accepts_owner("sa.u"));
-        assert!(
-            !f.accepts_owner("v"),
-            "a published table the subscriber lacks"
-        );
-        assert_eq!(f.late_at("t"), None);
-        assert_eq!(f.late_at("sa.u"), Some(90));
-        f.subscribe(&tables, 90);
-        assert_eq!(
-            f.late_at("sa\0u"),
-            None,
-            "copied at the position it resumes from"
-        );
-    }
-
-    #[test]
-    fn a_partition_family_matches_writes_through_the_parent_and_to_a_leaf() {
-        let parents = HashMap::from([
-            ("m1".to_string(), "m".to_string()),
-            ("m2".to_string(), "m".to_string()),
-        ]);
-        let mut allow = HashSet::new();
-        allow.insert("m".to_string());
-        let mut f = PublicationFilter {
-            allow,
-            parents,
-            ..PublicationFilter::none()
-        };
-        assert!(f.accepts_owner("m2"), "a partition of a published table");
-        // subscribed by its leaves, one of them copied late
-        f.subscribe(&BTreeMap::from([("m1".into(), 90), ("m2".into(), 0)]), 50);
-        assert!(f.accepts_owner("m") && f.accepts_owner("m1") && f.accepts_owner("m2"));
-        assert_eq!(f.late_at("m1"), Some(90));
-        assert_eq!(f.late_at("m2"), None, "its sibling's copy is not its own");
-        assert_eq!(f.late_at("m"), Some(90));
-        // subscribed through the root
-        f.subscribe(&BTreeMap::from([("m".into(), 90)]), 50);
-        assert!(f.accepts_owner("m1"));
-        assert_eq!(f.late_at("m1"), Some(90));
-        assert!(!f.accepts_owner("t"));
-    }
-}
+mod tests;

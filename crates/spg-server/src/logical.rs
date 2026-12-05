@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::replication::{OwnerKind, PublicationFilter, extract_owner_from_sql};
+use crate::replication::{CatalogTables, OwnerKind, PublicationFilter, extract_owner_from_sql};
 use crate::wal::RawRecord;
 use crate::wal_session::{
     WAL_V3_TYPE_ROW_CHANGES, WAL_V3_TYPE_RUN_START, WAL_V3_TYPE_SESSION, WAL_V3_TYPE_SESSION_CLOSE,
@@ -148,7 +148,12 @@ pub(crate) struct LogicalDecoder {
     /// Sessions whose image has gone out on this stream.
     sent_images: BTreeSet<u32>,
     txs: BTreeMap<u32, OpenTx>,
+    /// A DDL statement went by since the filter last read the catalog.
+    catalog_changed: bool,
 }
+
+/// The publisher's tables as they are now, for the filter to read again.
+pub(crate) type Catalog<'a> = &'a dyn Fn() -> Option<CatalogTables>;
 
 impl LogicalDecoder {
     pub(crate) fn new(filter: PublicationFilter, confirmed: u64) -> Self {
@@ -161,6 +166,19 @@ impl LogicalDecoder {
             images: BTreeMap::new(),
             sent_images: BTreeSet::new(),
             txs: BTreeMap::new(),
+            catalog_changed: false,
+        }
+    }
+
+    /// Have the filter read the catalog again when a DDL statement went by
+    /// and `owner` names a table it does not know (renamed, moved or made
+    /// since): the write was made after the DDL, so the catalog has it.
+    fn know(&mut self, owner: &str, catalog: Catalog<'_>) {
+        if self.catalog_changed && !self.filter.knows(owner) {
+            self.catalog_changed = false;
+            if let Some(tables) = catalog() {
+                self.filter.read_catalog(tables);
+            }
         }
     }
 
@@ -171,6 +189,7 @@ impl LogicalDecoder {
         rec: &RawRecord<'_>,
         raw: &[u8],
         end: u64,
+        catalog: Catalog<'_>,
     ) -> std::io::Result<Option<Vec<u8>>> {
         let statement = match rec.tag {
             None => Some(
@@ -181,16 +200,22 @@ impl LogicalDecoder {
             Some(tag) => crate::wal::statement_of_record(tag, rec.payload, 0)?.map(|(sql, _)| sql),
         };
         let Some(sql) = statement else {
-            self.bookkeeping(rec, raw)?;
+            self.bookkeeping(rec, raw, catalog)?;
             return Ok(None);
         };
         let mut unit = core::mem::take(&mut self.prefix);
         unit.extend_from_slice(raw);
         let owner = match (self.target.take(), extract_owner_from_sql(&sql)) {
-            (_, OwnerKind::Skip) => None,
+            (_, OwnerKind::Skip) => {
+                self.catalog_changed |= is_ddl(&sql);
+                None
+            }
             (Some(key), OwnerKind::Dml(_)) => Some(key),
             (None, OwnerKind::Dml(owner)) => Some(owner),
         };
+        if let Some(o) = owner.as_deref() {
+            self.know(o, catalog);
+        }
         let covered = owner
             .as_deref()
             .is_some_and(|o| self.filter.accepts_owner(o));
@@ -265,7 +290,12 @@ impl LogicalDecoder {
     }
 
     /// A record that carries no statement.
-    fn bookkeeping(&mut self, rec: &RawRecord<'_>, raw: &[u8]) -> std::io::Result<()> {
+    fn bookkeeping(
+        &mut self,
+        rec: &RawRecord<'_>,
+        raw: &[u8],
+        catalog: Catalog<'_>,
+    ) -> std::io::Result<()> {
         let session_of = |p: &[u8]| -> std::io::Result<u32> {
             let id = p
                 .get(..4)
@@ -322,6 +352,9 @@ impl LogicalDecoder {
                 };
                 let tables = spg_storage::keyed_redo::decode_keyed_changes(rec.payload)
                     .map_err(|e| std::io::Error::other(format!("row changes in WAL: {e}")))?;
+                for t in &tables {
+                    self.know(&t.table, catalog);
+                }
                 let kept: Vec<_> = tables
                     .iter()
                     .filter(|t| self.filter.accepts_owner(&t.table))
@@ -377,6 +410,15 @@ fn outside_tx(s: u32, raw: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut out = crate::wal_session::encode_session_prefix(s, false)?;
     out.extend_from_slice(raw);
     Ok(out)
+}
+
+/// `CREATE` / `ALTER` / `DROP` — a statement that may change which table a
+/// name is.
+fn is_ddl(sql: &str) -> bool {
+    let first = spg_sql::tx_control::head_word(sql);
+    ["create", "alter", "drop"]
+        .iter()
+        .any(|w| first.eq_ignore_ascii_case(w))
 }
 
 /// `SET` / `RESET` — a statement that changes its session and no data.

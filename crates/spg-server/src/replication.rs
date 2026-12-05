@@ -66,8 +66,8 @@ use crate::ServerState;
 
 mod filter;
 mod initial_sync;
-pub(crate) use filter::PublicationFilter;
 use filter::build_publication_filter;
+pub(crate) use filter::{CatalogTables, PublicationFilter};
 
 const MAGIC_V1: &[u8; 8] = b"SPGREPL\x01";
 /// v6.1.4 — subscriber protocol magic. No database snapshot: the
@@ -995,10 +995,9 @@ fn tail_wal_v2(mut stream: TcpStream, state: &ServerState, start: u64) -> std::i
     }
 }
 
-/// v6.1.5 / 9.2.0 — the subscription stream: the publication's
-/// committed transactions, decoded from the log and sent whole
-/// (`logical`), with a `FRAME_TYPE_POSITION` after each batch of
-/// records telling the subscriber where it may resume.
+/// v6.1.5 / 9.2.0 — the subscription stream: the publication's committed
+/// transactions, decoded from the log and sent whole (`logical`), with a
+/// `FRAME_TYPE_POSITION` after each batch telling where it may resume.
 #[allow(clippy::too_many_lines)] // record-parser + status timer share state; splitting scatters them
 fn tail_wal_v2_filtered(
     mut stream: TcpStream,
@@ -1006,16 +1005,16 @@ fn tail_wal_v2_filtered(
     start_offset: u64,
     filter: PublicationFilter,
 ) -> std::io::Result<()> {
-    // 9.2.0 — decoded from the start of the log, so the transactions still
-    // open at `start_offset` are rebuilt; only units that commit after it
-    // are sent. See `logical`. A checkpoint happens only with no
-    // transaction open, so the start of the current file is far enough
-    // back; a position before it was removed with the file it was in.
+    // 9.2.0 — decoded from the log's start, rebuilding the transactions open at
+    // `start_offset`; only units that commit after it are sent (`logical`). A
+    // checkpoint happens only with no transaction open, so the current file's
+    // start is far enough back; a position before it went with its file.
     let mut f = crate::wal_file::WalReader::open(state, None)?;
     if start_offset < f.lsn() {
         return Err(crate::wal_file::OpenAt::Removed { origin: f.lsn() }.into());
     }
     let mut decoder = crate::logical::LogicalDecoder::new(filter, start_offset);
+    let catalog = || filter::catalog_tables(state);
     // Publisher LSN of `pending[0]`.
     let mut pending_at: u64 = f.lsn();
     let mut buf = [0u8; 4096];
@@ -1031,9 +1030,10 @@ fn tail_wal_v2_filtered(
             let mut cur = 0usize;
             while let Some(rec) = crate::wal::next_record(&pending[cur..])? {
                 let end = pending_at + (cur + rec.len) as u64;
-                if let Some(unit) = decoder.feed(&rec, &pending[cur..cur + rec.len], end)? {
-                    // 9.2.0 — the LSN it committed at, for the subscriber's
-                    // log (`SUBSCRIPTION_UNIT`).
+                if let Some(unit) =
+                    decoder.feed(&rec, &pending[cur..cur + rec.len], end, &catalog)?
+                {
+                    // 9.2.0 — the LSN it committed at, for `SUBSCRIPTION_UNIT`
                     let mut frame = Vec::with_capacity(8 + unit.len());
                     frame.extend_from_slice(&end.to_le_bytes());
                     frame.extend_from_slice(&unit);

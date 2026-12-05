@@ -185,7 +185,7 @@ frame's extension point):
     subscription there.
   - `0x12` `subscription_sync`: `[u16 LE name len][name][u64 LE
     refresh][u64 LE resume LSN][u32 LE n]` n × `[u16 LE len][table
-    key][u64 LE copied at]`, then `[records]` — a refresh of a
+    OID][u64 LE copied at]`, then `[records]` — a refresh of a
     subscription's tables: the copied rows it applied, the tables it left
     the subscription with, the refresh's number and the publisher LSN its
     stream resumes from; recovery applies all of it and moves the
@@ -1341,7 +1341,10 @@ SHOW SUBSCRIPTIONS
   writes wait while it reads the rows to copy. A subscription created
   by an earlier release keeps receiving whatever its publications
   cover, uncopied; its first refresh adopts those tables without
-  copying them.
+  copying them. A subscription knows its tables by the publisher's OID
+  for them (written in decimal), so a table renamed or moved to another
+  schema on the publisher stays subscribed, as in PostgreSQL; its writes
+  apply once the subscriber's table has the new name too.
 - Other `WITH` options (9.2.0), checked as PostgreSQL 18.6 checks
   them: `connect`, `enabled` and `slot_name` take effect;
   `create_slot` is accepted with either value; `binary`, `two_phase`,
@@ -1462,7 +1465,7 @@ The subscriber logs each unit it applies with its LSN
 (`subscription_unit`), so a restart keeps the rows and resumes after
 them. After its cluster id the subscriber sends its table list and the
 refresh it asks for: `[u8 0]` for a subscription created before 9.2.0,
-or `[u8 1][u32 LE n]` n × `[u16 LE len][table key][u64 LE copied at]`
+or `[u8 1][u32 LE n]` n × `[u16 LE len][table OID][u64 LE copied at]`
 and `[u8 refresh]` (0 none; new tables join 1 uncopied from the
 subscription's position, 2 copied, 3 uncopied from now). After its reply
 the publisher answers a `[u8 1]` with `[u8 0]`, or with `[u8 1][u64 LE
@@ -1518,7 +1521,7 @@ for each:
   [u64 last_received_pos]
 then optional sections, each [u8 tag] and one entry per subscription:
   1 (9.2.0): slot name and database
-  2 (9.2.0): [u8 0] or [u8 1][u32 n] n × ([u16 len][table key][u64
+  2 (9.2.0): [u8 0] or [u8 1][u32 n] n × ([u16 len][table OID][u64
              copied at]), then [u64 refreshes asked][u64 refreshes
              done][u8 copy]
 ```
