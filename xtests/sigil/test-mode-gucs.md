@@ -72,6 +72,7 @@ the build.
 | `SPG_FAIL_FSYNC_AT=K` | K-th client-path WAL fsync fails once (EIO) | main.rs ChaosKnobs | e2e_fsync_fail_round190 | LANDED (r190) |
 | `SPG_CHAOS_FSYNC_DELAY_US=N` | every client-path WAL fsync sleeps N µs first (a real disk on tmpfs) | main.rs ChaosKnobs | e2e_group_commit_920 | LANDED (9.2.0) |
 | `SPG_CHAOS_CHECKPOINT_EXIT_AFTER=N` | a checkpoint ends the process after its step N (1 manifest, 2 snapshot, 3 new WAL file) | main.rs ChaosKnobs | e2e_wal_sessions_920 | LANDED (9.2.0) |
+| `SPG_CHAOS_SUBSCRIPTION_EXIT_AFTER_SYNC=1` | a subscriber ends the process right after logging a table refresh | replication/initial_sync.rs exit_after_sync | e2e_subscription_initial_sync_920 | LANDED (9.2.0) |
 | `SPG_DISABLE_WAL_PREFLIGHT=1` | skip oversize preflight so append fails in-path | main.rs ChaosKnobs | chaos tests | LANDED (v4.34) |
 | `SPG_FAIL_AUDIT_AT=K` | K-th audit append fails once (EIO) | main.rs audit_fault_fires | suitelib audit_append_fault (pins the discovered error-but-applied ordering defect) | LANDED (r1055) |
 | `SPG_FAULT_RECOVERY_PAUSE_MS=N` | sleep N ms per replayed WAL frame (kill-window widener) | wal.rs replay_wal_bytes | suitelib kill_during_recovery | LANDED (r1055) |

@@ -17,11 +17,16 @@ const N: i32 = 200;
 const M: i32 = 300;
 
 fn publisher(dir: &Path) -> (common::ChildGuard, common::ServerAddrs) {
+    publisher_at(dir, "127.0.0.1:0")
+}
+
+fn publisher_at(dir: &Path, repl: &str) -> (common::ChildGuard, common::ServerAddrs) {
     let (child, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("p.db"))
         .arg("-")
         .arg_path(&dir.join("p.wal"))
         .with_repl()
+        .env("SPG_REPL_ADDR", repl)
         .with_logical_wal()
         .with_pgwire()
         .spawn();
@@ -29,12 +34,18 @@ fn publisher(dir: &Path) -> (common::ChildGuard, common::ServerAddrs) {
 }
 
 fn subscriber(dir: &Path) -> (common::ChildGuard, TcpStream) {
-    let (child, addrs) = common::ServerBuilder::new()
+    subscriber_with(dir, &[])
+}
+
+fn subscriber_with(dir: &Path, env: &[(&str, &str)]) -> (common::ChildGuard, TcpStream) {
+    let mut b = common::ServerBuilder::new()
         .arg_path(&dir.join("s.db"))
         .arg("-")
-        .arg_path(&dir.join("s.wal"))
-        .with_pgwire()
-        .spawn();
+        .arg_path(&dir.join("s.wal"));
+    for (k, v) in env {
+        b = b.env(*k, *v);
+    }
+    let (child, addrs) = b.with_pgwire().spawn();
     let s = connect(&addrs.pgwire.expect("subscriber pgwire"));
     (common::ChildGuard(child), s)
 }
@@ -191,4 +202,58 @@ fn e2e_subscription_initial_sync_920() {
         content(&mut s, "u").starts_with("199/"),
         "u: 7 + 1 + 191 rows"
     );
+}
+
+/// The subscriber logs the copy and the position its stream resumes from
+/// in one record. Killed right after that record, it resumes from there:
+/// the copy and the stream after it hold every row. It logged the position
+/// in a second record, and when the publisher was down at CREATE
+/// SUBSCRIPTION (so the subscription had no start yet), a crash between
+/// the two resumed from the publisher's log end at the restart, losing
+/// what committed while the subscriber was down.
+#[test]
+fn a_subscriber_killed_right_after_its_copy_resumes_where_the_copy_ended() {
+    let dir = unique_dir();
+    let (p_guard, p_addrs) = publisher(&dir);
+    let mut p = connect(&p_addrs.pgwire.expect("publisher pgwire"));
+    let chaos = [("SPG_CHAOS_SUBSCRIPTION_EXIT_AFTER_SYNC", "1")];
+    let (mut s_guard, mut s) = subscriber_with(&dir, &chaos);
+    let sql = "CREATE TABLE t (id INT PRIMARY KEY, v TEXT)";
+    ok(&mut p, sql);
+    ok(&mut s, sql);
+    ok(
+        &mut p,
+        &format!("INSERT INTO t SELECT g, 'v' || g FROM generate_series(1, {N}) g"),
+    );
+    ok(&mut p, "CREATE PUBLICATION pb FOR TABLE t");
+    let repl = p_addrs.repl.expect("repl");
+    let (host, port) = repl.split_once(':').expect("host:port");
+    // the publisher is down when the subscription is made, and back on the
+    // same address for the worker's next attempt
+    drop(p);
+    drop(p_guard);
+    ok(
+        &mut s,
+        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+    );
+    let (_p_guard, p_addrs) = publisher_at(&dir, &repl);
+    let mut p = connect(&p_addrs.pgwire.expect("publisher pgwire"));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = s_guard.0.try_wait().expect("try_wait") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the subscriber did not exit");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(86), "the chaos exit ran");
+    drop(s);
+    // committed while the subscriber is down, after the copy
+    for i in N + 1..=N + 50 {
+        ok(&mut p, &format!("INSERT INTO t VALUES ({i}, 'down{i}')"));
+    }
+    let (_s_guard, mut s) = subscriber(&dir);
+    let (want, got) = reconcile(&mut p, &mut s, "t");
+    assert!(want.starts_with("250/"), "{want}");
+    assert_eq!(got, want, "the copy and every change after it");
 }

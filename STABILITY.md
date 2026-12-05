@@ -184,10 +184,12 @@ frame's extension point):
     LSN it committed at; recovery applies it and moves the
     subscription there.
   - `0x12` `subscription_sync`: `[u16 LE name len][name][u64 LE
-    refresh][u32 LE n]` n × `[u16 LE len][table key][u64 LE copied
-    at]`, then `[records]` — a refresh of a subscription's tables: the
-    copied rows it applied, the tables it left the subscription with,
-    and the refresh's number; recovery applies all of it.
+    refresh][u64 LE resume LSN][u32 LE n]` n × `[u16 LE len][table
+    key][u64 LE copied at]`, then `[records]` — a refresh of a
+    subscription's tables: the copied rows it applied, the tables it left
+    the subscription with, the refresh's number and the publisher LSN its
+    stream resumes from; recovery applies all of it and moves the
+    subscription there.
 
   A 9.2.0 WAL cannot be read by an earlier release (the unknown-type
   fence below); there is no downgrade.

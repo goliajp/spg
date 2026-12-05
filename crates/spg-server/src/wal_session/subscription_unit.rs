@@ -11,13 +11,13 @@ use spg_engine::Engine;
 use super::{ReplayState, WAL_V3_TYPE_SUBSCRIPTION_UNIT, apply_records, bad};
 use crate::wal::encode_wal_v3_record;
 
-/// 9.2.0 — `[u16 len][name][u64 refresh done][u32 n]` n × `[u16 len][table
-/// key][u64 copied at]`, then the records applied.
+/// 9.2.0 — `[u16 len][name][u64 refresh done][u64 resume position][u32 n]`
+/// n × `[u16 len][table key][u64 copied at]`, then the records applied.
 pub(crate) const WAL_V3_TYPE_SUBSCRIPTION_SYNC: u8 = 0x12;
 
 pub(crate) fn encode_subscription_sync(
     name: &str,
-    done: u64,
+    (done, resume): (u64, u64),
     tables: &BTreeMap<String, u64>,
     unit: &[u8],
 ) -> std::io::Result<Vec<u8>> {
@@ -30,6 +30,7 @@ pub(crate) fn encode_subscription_sync(
     let mut payload = Vec::new();
     short(name, &mut payload)?;
     payload.extend_from_slice(&done.to_le_bytes());
+    payload.extend_from_slice(&resume.to_le_bytes());
     let n = u32::try_from(tables.len()).map_err(|_| std::io::Error::other("too many tables"))?;
     payload.extend_from_slice(&n.to_le_bytes());
     for (key, at) in tables {
@@ -40,7 +41,7 @@ pub(crate) fn encode_subscription_sync(
     encode_wal_v3_record(WAL_V3_TYPE_SUBSCRIPTION_SYNC, &payload)
 }
 
-type Sync<'a> = (&'a str, u64, BTreeMap<String, u64>, &'a [u8]);
+type Sync<'a> = (&'a str, (u64, u64), BTreeMap<String, u64>, &'a [u8]);
 
 fn decode_subscription_sync(payload: &[u8], frame_off: usize) -> std::io::Result<Sync<'_>> {
     let mut r = super::Reader {
@@ -59,12 +60,13 @@ fn decode_subscription_sync(payload: &[u8], frame_off: usize) -> std::io::Result
     let name_len = short(&mut r).ok_or_else(wrong)?.len();
     let name = core::str::from_utf8(&payload[2..2 + name_len]).map_err(|_| wrong())?;
     let done = u64_of(&mut r).ok_or_else(wrong)?;
+    let resume = u64_of(&mut r).ok_or_else(wrong)?;
     let mut tables = BTreeMap::new();
     for _ in 0..r.u32().ok_or_else(wrong)? {
         let key = short(&mut r).ok_or_else(wrong)?;
         tables.insert(key, u64_of(&mut r).ok_or_else(wrong)?);
     }
-    Ok((name, done, tables, &payload[r.at..]))
+    Ok((name, (done, resume), tables, &payload[r.at..]))
 }
 
 impl ReplayState {
@@ -104,10 +106,11 @@ impl ReplayState {
         frame_off: usize,
         engine: &mut Engine,
     ) -> std::io::Result<()> {
-        let (name, done, tables, unit) = decode_subscription_sync(payload, frame_off)?;
+        let (name, (done, resume), tables, unit) = decode_subscription_sync(payload, frame_off)?;
         let sub = self.subscription(name, frame_off, payload.len() - unit.len());
         apply_records(unit, engine, sub)?;
         engine.subscription_synced(name, tables, done);
+        engine.subscription_advance(name, resume);
         Ok(())
     }
 }

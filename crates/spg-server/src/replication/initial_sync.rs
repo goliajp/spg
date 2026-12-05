@@ -284,13 +284,16 @@ impl Read for Shutdownable<'_> {
     }
 }
 
-/// Subscriber: apply the copied rows, take the new table list and record
-/// refresh `done`, under one lock and as one log record. `Ok(false)` when
-/// the worker was told to stop or the subscription was dropped.
+/// Subscriber: apply the copied rows, take the new table list, record
+/// refresh `done` and move the subscription's position to `resume`, where
+/// the stream after the copy starts, under one lock and as one log record:
+/// a crash right after it must not resume from a later position, which
+/// would skip what committed in between. `Ok(false)` when the worker was
+/// told to stop or the subscription was dropped.
 pub(super) fn apply(
     state: &ServerState,
     name: &str,
-    done: u64,
+    (done, resume): (u64, u64),
     refreshed: &Refreshed,
     replay: &mut crate::wal_session::ReplayState,
     log: &mut crate::wal_session::SubscriptionLog,
@@ -309,11 +312,30 @@ pub(super) fn apply(
         )));
     }
     eng.subscription_synced(name, refreshed.tables.clone(), done);
+    eng.subscription_advance(name, resume);
     if state.wal.is_some() {
-        let record =
-            crate::wal_session::encode_subscription_sync(name, done, &refreshed.tables, &logged)?;
+        let record = crate::wal_session::encode_subscription_sync(
+            name,
+            (done, resume),
+            &refreshed.tables,
+            &logged,
+        )?;
         crate::wal::write_wal_group(state, &[record])?;
         log.logged();
+        exit_after_sync();
     }
     Ok(true)
+}
+
+/// `SPG_CHAOS_SUBSCRIPTION_EXIT_AFTER_SYNC=1`: end the process right after
+/// a refresh is logged, with nothing flushed or unwound — a crash at that
+/// point. Test-only.
+fn exit_after_sync() {
+    static EXIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *EXIT.get_or_init(|| {
+        std::env::var("SPG_CHAOS_SUBSCRIPTION_EXIT_AFTER_SYNC").is_ok_and(|v| v == "1")
+    }) {
+        eprintln!("spg-server: chaos — exiting after a subscription refresh");
+        std::process::exit(86);
+    }
 }

@@ -1680,10 +1680,8 @@ fn subscribe_once(
     let effective_start = u64::from_le_bytes(reply[..8].try_into().unwrap());
     let master_cluster_id = u64::from_le_bytes(reply[8..].try_into().unwrap());
     if master_cluster_id == state.cluster_id {
-        // v6.1.6 — direct self-loop. Master's cluster_id equals
-        // our own. Logging here, and returning Err so the
-        // reconnect-loop emits a visible signal. Operator must
-        // DROP SUBSCRIPTION to silence the noise.
+        // v6.1.6 — direct self-loop: the master's cluster_id is our own. Err so the
+        // reconnect loop shows it; the operator must DROP SUBSCRIPTION to silence it.
         eprintln!(
             "spg-server: subscription {name:?}: REPLICATION_LOOP — master cluster_id \
              {master_cluster_id} matches own; aborting link"
@@ -1692,25 +1690,27 @@ fn subscribe_once(
     }
     if sync.tables.is_some()
         && let Some(copy) = initial_sync::read_answer(&mut stream, shutdown)?
-        && !initial_sync::apply(state, name, sync.requested, &copy, replay, log, shutdown)?
+        && !initial_sync::apply(
+            state,
+            name,
+            (sync.requested, effective_start),
+            &copy,
+            replay,
+            log,
+            shutdown,
+        )?
     {
         return Ok(());
     }
 
-    // Tail loop. Same frame format as v6.0.x follower. The chief
-    // differences: no local WAL file write, advance the
-    // engine's subscription `last_received_pos` instead of
-    // `lag_state.follower_applied_pos`, and exit on the
-    // shutdown flag between frame reads.
+    // The publisher's effective start is the baseline, logged so a restart
+    // before the first unit resumes there (a refresh above logged it too).
     {
-        // Record the publisher's effective start as the baseline, so a
-        // reconnect before the first position frame resumes there.
         let mut eng = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         if !eng.subscription_advance(name, effective_start) {
             return Ok(());
         }
-        // 9.2.0 — durable, so a restart before the first unit resumes here.
         if state.wal.is_some() {
             let record = crate::wal_session::encode_subscription_unit(name, effective_start, &[])?;
             crate::wal::write_wal_group(state, &[record])?;
