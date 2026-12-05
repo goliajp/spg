@@ -33,6 +33,15 @@ pub(crate) fn materialize(value: Value<'static>) -> Value<'static> {
     value
 }
 
+pub(crate) fn exact_value(value: Value<'static>) -> Value<'static> {
+    match value {
+        Value::NumericBig(decimal) if decimal.mysql_avg_scale().is_some() => {
+            bignum_to_value(decimal.round_to(decimal.scale()))
+        }
+        value => value,
+    }
+}
+
 pub(crate) fn materialize_rows(rows: &mut [Row<'static>], mysql: bool) {
     if mysql {
         for value in rows.iter_mut().flat_map(|row| &mut row.values) {

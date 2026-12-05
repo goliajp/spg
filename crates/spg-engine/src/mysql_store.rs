@@ -105,6 +105,7 @@ pub(crate) fn for_column(
 
 /// `v` as `col`'s kind of type holds it, whether or not it then fits.
 fn carried(v: Value<'static>, col: &ColumnSchema) -> Value<'static> {
+    let v = crate::aggregate::mysql_avg::exact_value(v);
     match col.ty {
         _ if col.inline_enum_variants.is_some() || col.inline_set_variants.is_some() => match v {
             Value::Bytes(_) | Value::Date(_) | Value::Timestamp(_) | Value::Time(_) => text(v),

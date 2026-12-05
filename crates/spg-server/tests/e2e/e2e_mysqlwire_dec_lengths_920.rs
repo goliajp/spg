@@ -151,3 +151,31 @@ fn e2e_mysql_avg_keeps_unrounded_value_920() {
         [(0xf6, b"\x0a0.77777778".to_vec())],
     );
 }
+
+#[test]
+fn mysql_stores_and_casts_an_average_at_full_precision() {
+    let (_guard, address) = spawn();
+    let mut s = auth_open_mode_with_db(&address, "il");
+    exec_ok(&mut s, "create table t (x int)");
+    exec_ok(&mut s, "insert into t values (2),(2),(4)");
+    exec_ok(
+        &mut s,
+        "create table d (i int, n decimal(15,9), c varchar(30))",
+    );
+    exec_ok(&mut s, "insert into d select avg(x), avg(x), avg(x) from t");
+    assert_eq!(
+        query_rows(&mut s, "select * from d"),
+        [[
+            Some("3".into()),
+            Some("2.666666666".into()),
+            Some("2.666666666".into())
+        ]]
+    );
+    assert_eq!(
+        query_rows(
+            &mut s,
+            "select cast(avg(x) as signed), cast(avg(x) as decimal(15,9)) from t"
+        ),
+        [[Some("3".into()), Some("2.666666666".into())]]
+    );
+}

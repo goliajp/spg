@@ -130,6 +130,9 @@ fn cast_mysql_integer(v: Value<'static>, unsigned: bool) -> Result<Value<'static
             scale: 0,
             kind: spg_storage::NumericKind::Finite,
         } => Some(*scaled),
+        Value::NumericBig(decimal) if decimal.mysql_avg_scale().is_some() => {
+            decimal.round_to(0).to_i128()
+        }
         Value::Text(t) => Some(super::mysql_cast_integer_text(t, unsigned)?),
         _ => None,
     };
