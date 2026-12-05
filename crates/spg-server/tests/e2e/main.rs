@@ -459,6 +459,7 @@ mod e2e_icu_collation_order_920;
 mod e2e_identifier_truncation_920;
 mod e2e_immutable_expressions_920;
 mod e2e_implicit_tx_multi_round803;
+mod e2e_in_place_ctes_920;
 mod e2e_in_type_mismatch_920;
 mod e2e_index;
 mod e2e_index_auto_names_920;

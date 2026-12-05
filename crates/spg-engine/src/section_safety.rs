@@ -172,9 +172,13 @@ impl crate::Engine {
         // and latches its table only to make it (`latched_update`).
         if self.own_tx_in_place() {
             match &f.class {
+                // its CTEs are tables it puts in the catalog while it runs
                 TxStmtClass::Dml(_) => {
-                    return matches!(stmt, Statement::Update(_) | Statement::Insert(_))
-                        && self.row_section_keys_with(f).is_some();
+                    return match stmt {
+                        Statement::Update(u) => u.ctes.is_empty(),
+                        Statement::Insert(i) => i.ctes.is_empty(),
+                        _ => false,
+                    } && self.row_section_keys_with(f).is_some();
                 }
                 TxStmtClass::Other => return false,
                 _ => {}
