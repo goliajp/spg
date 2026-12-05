@@ -97,21 +97,24 @@ pub(crate) fn names_itself(written: &str, key: &str) -> bool {
         || (schema == PUBLIC && written_public(written) == Some(bare))
 }
 
-/// `key` as a name every lookup takes to that relation: a bare key, which
-/// is looked up along the path, gets its schema when the path takes it to
-/// a namesake.
+/// Spell a stored public key explicitly if name lookup can reach a namesake
+/// or the search path cannot reach the view.
 pub(crate) fn exact_name(cat: &Catalog, key: &str) -> String {
-    if !is_qualified(key)
-        && let Some(reached) = cat.path_key(key)
-        && reached != cat.in_this_database(key)
-    {
-        return alloc::format!("{SEP}{PUBLIC}{SEP}{key}");
+    if !is_qualified(key) {
+        let stored = cat.in_this_database(key);
+        let needs_schema = match cat.path_key(key) {
+            Some(reached) => reached != stored,
+            None => cat.views_all().contains_key(stored.as_ref()),
+        };
+        if needs_schema {
+            return alloc::format!("{SEP}{PUBLIC}{SEP}{key}");
+        }
     }
     String::from(key)
 }
 
 /// The target of a write as [`exact_name`] spells it, when `public` was
-/// written and the path takes the bare name elsewhere.
+/// written and lookup along the path would miss that relation.
 pub(crate) fn shadowed_target(cat: &Catalog, table: &str, qualified: bool) -> Option<String> {
     if !qualified || is_qualified(table) {
         return None;
