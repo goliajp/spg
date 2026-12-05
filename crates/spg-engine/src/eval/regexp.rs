@@ -12,10 +12,13 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
+use super::functions::text_case::lower_char;
 use super::{EvalError, text_arg};
 
+mod fold;
 pub(super) mod mysql;
 mod similar;
+use fold::fold_case;
 pub(crate) use similar::similar_to_regex;
 use similar::similar_to_regex_mode;
 
@@ -1981,7 +1984,7 @@ fn re_match_at_caps(
                     && (0..need_len).all(|k| {
                         let (a, b) = (s[pos + k], s[cs + k]);
                         if *ci {
-                            a.eq_ignore_ascii_case(&b)
+                            lower_char(a) == lower_char(b)
                         } else {
                             a == b
                         }
@@ -3134,59 +3137,6 @@ pub(super) fn regexp_like(args: &[Value<'_>]) -> Result<Value<'static>, EvalErro
         }
     }
     Ok(Value::Bool(re_find(&node, &chars, 0)?.is_some()))
-}
-
-/// Rewrite a compiled regex so every ASCII-letter literal and class
-/// member matches either case — the engine has no case-insensitive
-/// match flag, so we fold at the tree level for `~*` / `!~*`.
-fn fold_case(node: &mut ReNode) {
-    match node {
-        ReNode::Literal(c) if c.is_ascii_alphabetic() => {
-            *node = ReNode::Class {
-                members: alloc::vec![
-                    ClassMember::Single(c.to_ascii_lowercase()),
-                    ClassMember::Single(c.to_ascii_uppercase()),
-                ],
-                negated: false,
-            };
-        }
-        ReNode::Class { members, .. } => {
-            let mut extra: Vec<ClassMember> = Vec::new();
-            for m in members.iter() {
-                match m {
-                    ClassMember::Single(c) if c.is_ascii_alphabetic() => {
-                        extra.push(ClassMember::Single(c.to_ascii_lowercase()));
-                        extra.push(ClassMember::Single(c.to_ascii_uppercase()));
-                    }
-                    ClassMember::Range(a, b)
-                        if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() =>
-                    {
-                        extra.push(ClassMember::Range(
-                            a.to_ascii_lowercase(),
-                            b.to_ascii_lowercase(),
-                        ));
-                        extra.push(ClassMember::Range(
-                            a.to_ascii_uppercase(),
-                            b.to_ascii_uppercase(),
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            members.extend(extra);
-        }
-        ReNode::Quant { inner, .. }
-        | ReNode::Lookahead { inner, .. }
-        | ReNode::Group { inner, .. } => fold_case(inner),
-        ReNode::Concat(items) | ReNode::Alt(items) => {
-            for it in items.iter_mut() {
-                fold_case(it);
-            }
-        }
-        // The `~*` path folds both sides of the backref comparison at match time.
-        ReNode::Backref { ci, .. } => *ci = true,
-        _ => {}
-    }
 }
 
 /// v7.37.17 (17.6 siblings) — PG 15+ `regexp_count(source, pattern)`

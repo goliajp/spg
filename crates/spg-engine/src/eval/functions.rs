@@ -32,7 +32,7 @@ mod type_privilege_fns;
 pub(crate) mod user_call;
 mod user_typed_call;
 pub(crate) use user_call::user_variadic;
-mod text_case;
+pub(super) mod text_case;
 pub(crate) mod user_first;
 pub(crate) mod viewdef;
 mod visibility;
