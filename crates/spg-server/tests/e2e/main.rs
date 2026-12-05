@@ -579,6 +579,7 @@ mod e2e_mysql_sql_select_limit_920;
 mod e2e_mysql_statement_rollback_920;
 mod e2e_mysql_text_key_920;
 mod e2e_mysql_time_literal_fraction_920;
+mod e2e_mysql_unix_timestamp_edges_920;
 mod e2e_mysql_variable_surfaces_v7411;
 mod e2e_mysql_zerofill_reads_920;
 #[allow(

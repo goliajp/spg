@@ -3,12 +3,12 @@
 //! It refused every string — `unix_timestamp() needs DATE or TIMESTAMP,
 //! got Some(Text)` — which is how the function is nearly always called.
 //!
-//! MariaDB 11, measured with the session time zone at UTC:
+//! With the session time zone at UTC:
 //! `UNIX_TIMESTAMP('2024-01-15 00:00:00')` and `('2024-01-15')` are both
 //! 1705276800; a fractional part is KEPT (`'…10:30:45.5'` is
 //! 1705314645.5); the bare numeric `YYYYMMDD` form works
-//! (`UNIX_TIMESTAMP(20240115)`); and anything unreadable — `'not a date'`
-//! or `''` — is NULL rather than an error.
+//! (`UNIX_TIMESTAMP(20240115)`). MySQL returns decimal zero for
+//! an unreadable string in SELECT and still propagates NULL.
 
 use spg_engine::{Engine, QueryResult};
 use spg_storage::Value;
@@ -56,7 +56,7 @@ fn a_fractional_second_survives() {
     let mut e = mysql();
     assert_eq!(
         one(&mut e, "SELECT UNIX_TIMESTAMP('2024-01-15 10:30:45.5')"),
-        Value::Float(1_705_314_645.5),
+        Value::numeric(17_053_146_455, 1),
     );
     // A whole second stays an integer.
     assert_eq!(
@@ -75,15 +75,18 @@ fn the_numeric_form_is_read() {
     );
 }
 
-/// Unreadable input is NULL — MariaDB does not raise here.
+/// Unreadable input returns decimal zero, while NULL propagates.
 #[test]
-fn junk_is_null_not_an_error() {
+fn junk_returns_decimal_zero() {
     let mut e = mysql();
     assert_eq!(
         one(&mut e, "SELECT UNIX_TIMESTAMP('not a date')"),
-        Value::Null
+        Value::numeric(0, 6)
     );
-    assert_eq!(one(&mut e, "SELECT UNIX_TIMESTAMP('')"), Value::Null);
+    assert_eq!(
+        one(&mut e, "SELECT UNIX_TIMESTAMP('')"),
+        Value::numeric(0, 6)
+    );
     assert_eq!(one(&mut e, "SELECT UNIX_TIMESTAMP(NULL)"), Value::Null);
 }
 

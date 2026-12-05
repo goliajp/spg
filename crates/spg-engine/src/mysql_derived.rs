@@ -132,6 +132,22 @@ pub(crate) fn computed_column(
     };
     // a computed column is NOT NULL when MySQL finds it cannot be NULL
     c.nullable = !crate::mysql_not_null::not_null(expr, &read);
+    if let Expr::FunctionCall { name, args, .. } = expr
+        && name.eq_ignore_ascii_case("unix_timestamp")
+        && let [arg] = args.as_slice()
+    {
+        let cols = source_columns(s, cx);
+        let scale = crate::eval::mysql_unix_timestamp::result_scale(arg, &cols);
+        if scale > 0 {
+            c.ty = DataType::Numeric {
+                precision: 11 + scale,
+                scale: scale as i16,
+            };
+            c.mysql_len = Some(13 + u32::from(scale));
+            c.mysql_pad_scale = Some(scale);
+            return;
+        }
+    }
     if let Expr::Unary {
         op: UnOp::BitNot,
         expr: operand,
@@ -174,16 +190,7 @@ pub(crate) fn computed_column(
 fn binary_width(e: &Expr, s: &SelectStatement, cx: &Ctx<'_>) -> Option<u32> {
     match e {
         Expr::Column(name) => {
-            let cols = crate::describe::columns::in_scope(s, cx.cat, &[], &|t| {
-                crate::describe::relation_columns(
-                    t,
-                    cx.cat,
-                    crate::describe_sample::Typing::Static,
-                    cx.ctes,
-                    0,
-                )
-                .unwrap_or_default()
-            });
+            let cols = source_columns(s, cx);
             let column = crate::describe::columns::column(&cols, name)?;
             column
                 .mysql_binary
@@ -215,6 +222,19 @@ fn binary_width(e: &Expr, s: &SelectStatement, cx: &Ctx<'_>) -> Option<u32> {
         }
         _ => None,
     }
+}
+
+fn source_columns<'a>(s: &SelectStatement, cx: &Ctx<'a>) -> alloc::borrow::Cow<'a, [ColumnSchema]> {
+    crate::describe::columns::in_scope(s, cx.cat, &[], &|t| {
+        crate::describe::relation_columns(
+            t,
+            cx.cat,
+            crate::describe_sample::Typing::Static,
+            cx.ctes,
+            0,
+        )
+        .unwrap_or_default()
+    })
 }
 
 /// `expr`'s MySQL number type, computed in `s`; `None` for no number MySQL types here.

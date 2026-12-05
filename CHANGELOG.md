@@ -42,6 +42,9 @@ the current build; this file is a release-organized view.
 - MySQL regular expressions use the argument collation by default and
   accept `$1`-style captures in replacements. The `m` option recognizes
   CRLF and Unicode line terminators, and `u` restricts line breaks to LF.
+- MySQL's `UNIX_TIMESTAMP` returns zero for dates outside its supported
+  range. Invalid datetime strings return zero with a conversion warning in
+  SELECT. Fractional seconds retain their decimal precision.
 
 ## [9.1.0] — 2026-09-24
 

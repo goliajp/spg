@@ -8615,6 +8615,9 @@ fn apply_builtin_arms(
         ids::convert_tz => super::datetime::convert_tz_mysql(args),
         // PG timezone(zone, ts) — the function form of AT TIME ZONE.
         ids::timezone => super::datetime::timezone_pg(args, ctx),
+        ids::unix_timestamp if ctx.mysql_dialect && !crate::replay_mode::older_release() => {
+            super::mysql_unix_timestamp::evaluate(args, ctx)
+        }
         ids::unix_timestamp => unix_timestamp_of(args),
         ids::from_unixtime => from_unixtime(args),
         // v7.17.0 Phase 3.8 — PG `format(fmt, args…)` sprintf-style.

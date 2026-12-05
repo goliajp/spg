@@ -22,6 +22,7 @@ pub(crate) mod mysql_dates;
 mod mysql_json_cast;
 pub(crate) mod mysql_numbers;
 pub(crate) mod mysql_operands;
+pub(crate) mod mysql_unix_timestamp;
 use mysql_numbers::{is_decimal, mysql_negate_text, mysql_number_cast};
 pub(crate) use mysql_numbers::{mysql_cast_integer_text, value_is_zero};
 pub(crate) use mysql_numbers::{mysql_double_of, mysql_leading_number, mysql_number_of};
