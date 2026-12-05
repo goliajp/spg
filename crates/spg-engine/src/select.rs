@@ -6542,6 +6542,7 @@ impl Engine {
         } else {
             None
         };
+        let mut mysql_rows = 0;
         let mut process_row = |row: &Row<'static>,
                                loop_idx: usize,
                                check_where: bool|
@@ -6577,6 +6578,10 @@ impl Engine {
                     return Ok(false);
                 }
             }
+            let _mysql_row = ctx.mysql_dialect.then(|| {
+                mysql_rows += 1;
+                crate::mysql_truncation::at_row(mysql_rows)
+            });
             // Under DISTINCT the keys are built AFTER the dup probe
             // (survivors only); the non-distinct order is unchanged.
             // v7.39 (round 600) — an SRF query's keys are built per EXPANDED
@@ -8457,6 +8462,9 @@ impl Engine {
             if !keyed {
                 return Ok(None);
             }
+            let _mysql_row = ctx
+                .mysql_dialect
+                .then(|| crate::mysql_truncation::at_row(sorted.len() + 1));
             if !Self::stream_filter_project(
                 row,
                 stmt.where_.as_ref(),
@@ -9050,6 +9058,9 @@ impl Engine {
                     let Some(row) = table.rows().get(pos) else {
                         continue;
                     };
+                    let _mysql_row = ctx
+                        .mysql_dialect
+                        .then(|| crate::mysql_truncation::at_row(count + 1));
                     if Self::stream_project_row(
                         row,
                         stmt.where_.as_ref(),
@@ -9079,6 +9090,9 @@ impl Engine {
                     if i.is_multiple_of(256) {
                         cancel.check()?;
                     }
+                    let _mysql_row = ctx
+                        .mysql_dialect
+                        .then(|| crate::mysql_truncation::at_row(count + 1));
                     if Self::stream_project_row(
                         row,
                         stmt.where_.as_ref(),
