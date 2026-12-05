@@ -126,6 +126,8 @@ fn e2e_partition_add_pk_null_920() {
     e.execute(add).unwrap();
     assert!(e.execute("INSERT INTO qrd VALUES (2, NULL)").is_err());
     assert!(e.execute("INSERT INTO qr VALUES (1, 5)").is_err());
+    e.execute("ALTER TABLE qr DROP CONSTRAINT qr_pkey").unwrap();
+    e.execute("INSERT INTO qr VALUES (1, 5)").unwrap();
 }
 
 #[test]

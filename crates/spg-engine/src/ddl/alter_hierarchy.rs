@@ -53,6 +53,40 @@ fn inherited_check(target: &T) -> Option<&spg_sql::ast::Expr> {
     }
 }
 
+/// A partition's corresponding key may have a different name and column order.
+fn partition_primary_key(
+    cat: &spg_storage::Catalog,
+    parent: &str,
+    child: &Table,
+    constraint: &str,
+) -> Option<String> {
+    use crate::system_catalog::pg_unique_conname;
+
+    let parent = cat.get_by_key(parent)?;
+    parent.schema().partitioned_as()?;
+    let pk = parent
+        .schema()
+        .uniqueness_constraints
+        .iter()
+        .find(|key| key.is_primary_key)?;
+    if pg_unique_conname(parent, pk, &parent.schema().name) != constraint {
+        return None;
+    }
+    let child_pk = child
+        .schema()
+        .uniqueness_constraints
+        .iter()
+        .find(|key| key.is_primary_key)?;
+    let names = |table: &Table, positions: &[usize]| -> Vec<String> {
+        positions
+            .iter()
+            .map(|&p| table.schema().columns[p].name.clone())
+            .collect()
+    };
+    (names(parent, &pk.columns) == names(child, &child_pk.columns))
+        .then(|| pg_unique_conname(child, child_pk, &child.schema().name))
+}
+
 impl Engine {
     /// `target` on `tbl`, and on its children where PostgreSQL takes it.
     pub(super) fn alter_in_hierarchy(
@@ -271,6 +305,14 @@ impl Engine {
                 Some(Step::Run(Box::new(T::AddTableConstraint {
                     constraint,
                     token: *token,
+                })))
+            }
+            T::DropForeignKey { name, .. }
+                if let Some(child_key) = partition_primary_key(cat, parent, t, name) =>
+            {
+                Some(Step::Run(Box::new(T::DropForeignKey {
+                    name: child_key,
+                    if_exists: false,
                 })))
             }
             T::DropForeignKey { name, .. } => named_checks(t)
