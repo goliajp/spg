@@ -2968,7 +2968,6 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("cluster") => {
                 // v7.39 (round 535) — same as REINDEX above: the relation is
                 // carried so the engine can refuse one that does not exist.
-                // A bare `CLUSTER [VERBOSE]` names nothing and is accepted.
                 self.advance();
                 self.parse_cluster_tail()
             }
@@ -11934,8 +11933,6 @@ impl Parser {
             } else {
                 MaintainKind::Whole
             },
-            // CLUSTER has no CONCURRENTLY form, and PG runs it inside a
-            // transaction block quite happily (measured).
             concurrently: false,
             target,
         })

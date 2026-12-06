@@ -8,7 +8,7 @@
 //!   refused   VACUUM (bare, with a table, and VACUUM ANALYZE),
 //!             ALTER SYSTEM, CREATE DATABASE,
 //!             CREATE INDEX CONCURRENTLY, REINDEX … CONCURRENTLY,
-//!             DISCARD ALL, bare CLUSTER
+//!             DISCARD ALL, bare CLUSTER and CLUSTER on a partitioned table
 //!   allowed   CLUSTER on an ordinary table, ANALYZE, plain CREATE INDEX, plain REINDEX
 //!
 //! The allowed half is half the point. Guarding "CREATE INDEX" or "the
@@ -16,6 +16,8 @@
 //! quite happily — plain index builds, and the CREATE ROLE / CREATE
 //! CAST family that shares SPG's no-op parse route with CREATE
 //! DATABASE. Both halves are pinned here for that reason.
+
+mod cluster;
 
 use crate::common;
 use std::io::{Read, Write};
@@ -204,42 +206,6 @@ fn the_ones_pg_allows_there_still_run() {
             message(&msgs)
         );
         q(&mut s, "ROLLBACK");
-    }
-}
-
-#[test]
-fn database_wide_cluster_preserves_transaction_error_and_rollback() {
-    use crate::e2e_table_locks_920::{ok, q};
-
-    let (_child, addrs) = spawn();
-    let mut s = open(addrs.pgwire.as_ref().unwrap());
-    ok(&mut s, "CREATE TABLE t (id int PRIMARY KEY)");
-    ok(&mut s, "INSERT INTO t VALUES (1)");
-    let blocked = "25001 CLUSTER cannot run inside a transaction block";
-    for sql in [
-        "INSERT INTO t VALUES (2); CLUSTER; INSERT INTO t VALUES (3)",
-        "INSERT INTO t VALUES (2); CLUSTER",
-    ] {
-        assert_eq!(q(&mut s, sql).unwrap_err(), blocked);
-        assert_eq!(ok(&mut s, "SELECT id FROM t ORDER BY id"), ["1"]);
-    }
-    let routine = "DO $$ BEGIN CLUSTER; END $$";
-    assert_eq!(
-        q(&mut s, routine).unwrap_err(),
-        "25001 CLUSTER cannot be executed from a function"
-    );
-    assert_eq!(
-        q(&mut s, &format!("SELECT 1; {routine}")).unwrap_err(),
-        blocked
-    );
-    for sql in ["CLUSTER", routine] {
-        assert_eq!(
-            q(&mut s, &format!("BEGIN; INSERT INTO t VALUES (2); {sql}")).unwrap_err(),
-            blocked
-        );
-        assert!(q(&mut s, "SELECT 1").unwrap_err().starts_with("25P02 "));
-        ok(&mut s, "ROLLBACK");
-        assert_eq!(ok(&mut s, "SELECT id FROM t ORDER BY id"), ["1"]);
     }
 }
 

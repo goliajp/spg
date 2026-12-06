@@ -95,6 +95,9 @@ impl Engine {
         let clusters = kind == MaintainKind::ClusterRelation;
         for (key, index) in &rebuilt {
             if clusters {
+                if crate::partition::is_partition_parent(self.active_catalog(), key) {
+                    self.require_no_transaction_block("CLUSTER")?;
+                }
                 self.note_fresh_table(key, false);
             } else if let Some(t) = self.active_catalog_mut().get_mut(key) {
                 t.rebuild_indices_pub();
