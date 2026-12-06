@@ -10858,15 +10858,8 @@ fn apply_builtin_arms(
                             scale: 0,
                          kind: spg_storage::NumericKind::Finite })
                     }
-                    // PG `trunc(macaddr)` zeros the last 3 bytes (clears the
-                    // device-specific part, keeping the manufacturer prefix).
-                    Value::Macaddr(m) => {
-                        let mut out = *m;
-                        out[3] = 0;
-                        out[4] = 0;
-                        out[5] = 0;
-                        Ok(Value::Macaddr(out))
-                    }
+                    Value::Macaddr(m) => Ok(Value::Macaddr([m[0], m[1], m[2], 0, 0, 0])),
+                    Value::Macaddr8(m) => Ok(Value::Macaddr8([m[0], m[1], m[2], 0, 0, 0, 0, 0])),
                     other => Err(EvalError::TypeMismatch {
                         detail: alloc::format!(
                             "trunc() needs numeric, got {}",

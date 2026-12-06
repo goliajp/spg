@@ -47,6 +47,20 @@ fn jsonpath_canonical_form() {
 }
 
 #[test]
+fn trunc_preserves_the_macaddr8_type_and_prefix() {
+    let mut e = Engine::new();
+    assert_eq!(
+        row_of(
+            &mut e,
+            "SELECT trunc('08:00:2b:01:02:03:04:05'::macaddr8), \
+                    pg_typeof(trunc('08:00:2b:01:02:03:04:05'::macaddr8)), \
+                    trunc(NULL::macaddr8) IS NULL",
+        ),
+        ["08:00:2b:00:00:00:00:00", "macaddr8", "true"],
+    );
+}
+
+#[test]
 fn like_trailing_escape_and_like_escape_fn() {
     let mut e = Engine::new();
     let err = e.execute("SELECT 'ab' LIKE 'a\\'").unwrap_err();
