@@ -172,10 +172,18 @@ pub(crate) fn visit_expr_columns_and_subqueries<'a>(
                 visit_expr_columns_and_subqueries(a, on_col, on_sub);
             }
         }
-        Expr::AggregateOrdered { call, order_by, .. } => {
+        Expr::AggregateOrdered {
+            call,
+            order_by,
+            filter,
+            ..
+        } => {
             visit_expr_columns_and_subqueries(call, on_col, on_sub);
             for o in order_by {
                 visit_expr_columns_and_subqueries(&o.expr, on_col, on_sub);
+            }
+            if let Some(filter) = filter {
+                visit_expr_columns_and_subqueries(filter, on_col, on_sub);
             }
         }
         Expr::Case {

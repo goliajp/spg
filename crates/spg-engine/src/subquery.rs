@@ -4021,49 +4021,39 @@ fn correlated_beyond(s: &SelectStatement, siblings: &[&str]) -> bool {
         exprs.extend(t.xml_table.iter().flat_map(|x| x.exprs()));
     }
     exprs.extend(crate::from_call_args::all(s));
-    let mut correlated = false;
     // v7.39 (round 545) — an UNQUALIFIED name that this statement's own
     // scope does not supply is an outer reference, which is how SQL
     // scoping works and how almost everyone writes a correlated
     // subquery. Only the qualified spelling was recognised before.
     for e in exprs {
-        visit_expr_columns_and_subqueries(
-            e,
-            // this stays the QUALIFIED-only test it has always been. Teaching it about bare outer
-            // references was tried and reverted: the runtime already routes such a subquery to the
-            // per-row path (the pre-resolver hands it back unreplaced), and claiming correlation up
-            // front pushed shapes onto a path they are not resolved on — `SELECT pg_typeof((SELECT
-            // count(*) FROM (VALUES (1)) b(y)))` came back "subquery reached row eval". Nine tests
-            // said so.
-            &mut |c| {
-                if let Some(q) = &c.qualifier
+        // bare outer names still go through the resolver's failed lookup
+        let outer_ref = e.for_each_node(
+            &mut |node| {
+                if let Expr::Column(c) = node
+                    && let Some(q) = &c.qualifier
                     && !inner
                         .iter()
                         .chain(siblings)
                         .any(|a| relation_name_matches(q, a))
                 {
-                    correlated = true;
+                    return Err(());
                 }
+                Ok(())
             },
-            &mut |_| {},
+            &mut |_| Ok(()),
         );
+        if outer_ref.is_err() {
+            return true;
+        }
     }
     // A LATERAL body reads the row beside it, and its references never
     // appear in the expressions above — the visitor drops subquery
     // bodies. A body correlated against its OWN scope is reaching
     // further out, which is this statement's scope or beyond; either
     // way this statement has to be evaluated per row.
-    if !correlated {
-        for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-            if let Some(body) = &t.lateral_subquery
-                && correlated_beyond(body, &[inner.as_slice(), siblings].concat())
-            {
-                correlated = true;
-                break;
-            }
-        }
-    }
-    correlated
+    (core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)))
+        .filter_map(|t| t.lateral_subquery.as_ref())
+        .any(|body| correlated_beyond(body, &[inner.as_slice(), siblings].concat()))
 }
 
 /// v7.29 (3c) — pre-order collection of SCALAR subquery nodes in a
@@ -4897,10 +4887,18 @@ fn substitute_in_expr(
             substitute_in_expr(expr, row, ctx, outer_alias, cat, visible)
         }
         Expr::Variadic(expr) => substitute_in_expr(expr, row, ctx, outer_alias, cat, visible),
-        Expr::AggregateOrdered { call, order_by, .. } => {
+        Expr::AggregateOrdered {
+            call,
+            order_by,
+            filter,
+            ..
+        } => {
             substitute_in_expr(call, row, ctx, outer_alias, cat, visible);
             for o in order_by.iter_mut() {
                 substitute_in_expr(&mut o.expr, row, ctx, outer_alias, cat, visible);
+            }
+            if let Some(filter) = filter {
+                substitute_in_expr(filter, row, ctx, outer_alias, cat, visible);
             }
         }
         Expr::Binary { lhs, rhs, .. } => {
@@ -4935,6 +4933,7 @@ fn substitute_in_expr(
             args,
             partition_by,
             order_by,
+            filter,
             ..
         } => {
             for a in args {
@@ -4945,6 +4944,9 @@ fn substitute_in_expr(
             }
             for (o, _, _) in order_by {
                 substitute_in_expr(o, row, ctx, outer_alias, cat, visible);
+            }
+            if let Some(filter) = filter {
+                substitute_in_expr(filter, row, ctx, outer_alias, cat, visible);
             }
         }
         Expr::ScalarSubquery(s) | Expr::Exists { subquery: s, .. } => {

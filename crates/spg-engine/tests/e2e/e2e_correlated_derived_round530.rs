@@ -151,3 +151,55 @@ fn round530_lateral_and_multi_row_derived_still_correlate() {
         vec!["1|1", "2|1", "3|0"]
     );
 }
+
+#[test]
+fn correlated_aggregate_filters_use_the_outer_row() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE outer_values (id int, key int)",
+        "INSERT INTO outer_values VALUES (1, 1), (2, 2), (3, 2)",
+        "CREATE TABLE inner_values (key int, w int)",
+        "INSERT INTO inner_values VALUES (1, 1), (2, 4), (2, 5)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    assert_eq!(
+        crate::e2e_fk_internal_triggers_920::run(
+            &mut e,
+            "SELECT a.id, (SELECT sum(b.w) FILTER (WHERE b.key = a.key) FROM inner_values b) \
+             FROM outer_values a ORDER BY a.id"
+        ),
+        "1|1\n2|9\n3|9"
+    );
+}
+
+#[test]
+fn correlated_window_keys_use_the_outer_row() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE outer_values (key int)",
+        "INSERT INTO outer_values VALUES (1), (2), (3)",
+        "CREATE TABLE inner_values (key int, w int)",
+        "INSERT INTO inner_values VALUES (1, 1), (2, 4), (2, 5)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let cases = [
+        (
+            "SELECT a.key, (SELECT max(z.total) FROM \
+               (SELECT sum(b.w) OVER (PARTITION BY b.key = a.key) AS total FROM inner_values b) z) \
+             FROM outer_values a ORDER BY a.key",
+            "1|9\n2|9\n3|10",
+        ),
+        (
+            "SELECT a.key, (SELECT min(z.total) FROM \
+               (SELECT sum(b.w) OVER (ORDER BY b.key = a.key) AS total FROM inner_values b) z) \
+             FROM outer_values a ORDER BY a.key",
+            "1|9\n2|1\n3|10",
+        ),
+    ];
+    assert_eq!(
+        cases.map(|(sql, _)| crate::e2e_fk_internal_triggers_920::run(&mut e, sql)),
+        cases.map(|(_, want)| want)
+    );
+}
