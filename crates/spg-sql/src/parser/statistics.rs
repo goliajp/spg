@@ -14,7 +14,7 @@ impl Parser {
         self.advance();
         let if_not_exists = self.consume_if_not_exists();
         let name = match self.peek() {
-            Token::On | Token::LParen => None,
+            Token::On | Token::LParen if !if_not_exists => None,
             _ => Some(self.object_name()?),
         };
         let mut kinds = Vec::new();
