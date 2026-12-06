@@ -9,11 +9,12 @@ use spg_storage::{ColumnSchema, DataType, Value};
 use crate::eval::EvalContext;
 use crate::{EngineError, literal_expr_to_value_in};
 
-/// Only these columns read whether their source is an instant; for any
-/// other column the answer is never asked, and asking costs a timestamp
-/// parse of every text value.
-pub(super) fn is_zoned(ty: DataType) -> bool {
-    matches!(ty, DataType::Timestamp | DataType::Timestamptz)
+/// These targets fit a typed instant using the session's time zone.
+pub(super) fn uses_source_zone(ty: DataType) -> bool {
+    matches!(
+        ty,
+        DataType::Date | DataType::Timestamp | DataType::Timestamptz
+    )
 }
 
 /// Is the source of an assignment already an instant, asked of its TYPE
@@ -166,17 +167,22 @@ pub(super) fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> 
     }
 }
 
-/// PG's assignment cast of a `timestamptz` into a plain `timestamp`
-/// column: the wall clock in the session's zone. A no-op unless that zone
-/// is not UTC, the column is naive and the source an instant.
+/// Read an instant as a wall clock before a date assignment extracts its day.
 pub(super) fn naive_assignment_from_tstz(
     v: Value<'static>,
     col: &ColumnSchema,
     src_names_an_instant: bool,
     zone: Option<&crate::eval::SessionCoercion>,
 ) -> Value<'static> {
-    if !src_names_an_instant || col.ty != DataType::Timestamp {
+    if !src_names_an_instant || !matches!(col.ty, DataType::Date | DataType::Timestamp) {
         return v;
+    }
+    if col.ty == DataType::Date {
+        match v {
+            Value::Timestamp(i64::MAX) => return Value::Date(i32::MAX),
+            Value::Timestamp(i64::MIN) => return Value::Date(i32::MIN),
+            _ => {}
+        }
     }
     let (Some(z), Value::Timestamp(utc)) = (zone, &v) else {
         return v;
@@ -202,7 +208,7 @@ pub(super) fn localize_assignment_to_tstz(
 /// A default frozen from a constant that carries its offset names its
 /// instant already, so the session zone does not apply to it again.
 pub(super) fn default_names_an_instant(col: &ColumnSchema, order: crate::eval::DateOrder) -> bool {
-    is_zoned(col.ty)
+    uses_source_zone(col.ty)
         && col.runtime_default.is_none()
         && col.default.is_some()
         && col

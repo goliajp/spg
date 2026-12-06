@@ -5,7 +5,8 @@ use spg_sql::ast::Expr;
 use spg_storage::{ColumnSchema, Value};
 
 use super::instant_source::{
-    is_zoned, localize_assignment_to_tstz, naive_assignment_from_tstz, source_names_an_instant,
+    localize_assignment_to_tstz, naive_assignment_from_tstz, source_names_an_instant,
+    uses_source_zone,
 };
 use crate::EngineError;
 use crate::eval::{DateOrder, EvalContext, SessionCoercion};
@@ -31,11 +32,12 @@ pub(super) fn fit(
     ctx: &EvalContext<'_>,
     session: Option<&SessionCoercion>,
 ) -> Result<Value<'static>, EngineError> {
-    let v = crate::eval::cast::interval::coerce_for_column(v, col, at)?;
     let order = session.map_or(DateOrder::Mdy, |c| c.order);
-    let instant = is_zoned(col.ty) && source_names_an_instant(e, ctx.columns, ctx.catalog, order);
-    let v = localize_assignment_to_tstz(v, col, instant, session);
+    let instant =
+        uses_source_zone(col.ty) && source_names_an_instant(e, ctx.columns, ctx.catalog, order);
     let v = naive_assignment_from_tstz(v, col, instant, session);
+    let v = crate::eval::cast::interval::coerce_for_column(v, col, at)?;
+    let v = localize_assignment_to_tstz(v, col, instant, session);
     let v = crate::conversions::round_to_column_fsp(v, col);
     let v = crate::conversions::round_to_column_float_md(v, col)?;
     let v = crate::user_type_arrays::conform(ctx.catalog, col, v)?;

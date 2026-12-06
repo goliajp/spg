@@ -123,3 +123,40 @@ fn values_reads_an_instant_into_local_types_in_the_session_zone() {
         "the text is rendered in Tokyo, offset and all"
     );
 }
+
+#[test]
+fn date_assignments_use_the_session_calendar_before_partition_routing() {
+    let dir = unique_dir("date-assignment");
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_pgwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut s = pg_connect(addrs.pgwire.as_ref().expect("pgwire"));
+    scalar(&mut s, "SET TIME ZONE 'Asia/Tokyo'");
+    scalar(&mut s, "CREATE TABLE local_dates (id int, d date)");
+    scalar(
+        &mut s,
+        "INSERT INTO local_dates VALUES (1, TIMESTAMPTZ '2024-01-01 16:00:00+00')",
+    );
+    scalar(
+        &mut s,
+        "INSERT INTO local_dates (d, id) VALUES (TIMESTAMPTZ '2024-01-02 04:00:00+09', 2)",
+    );
+    assert_eq!(
+        scalar(
+            &mut s,
+            "SELECT string_agg(d::text, ',' ORDER BY id) FROM local_dates"
+        ),
+        "2024-01-02,2024-01-02"
+    );
+    scalar(
+        &mut s,
+        "CREATE TABLE routed_dates (d date) PARTITION BY RANGE (d);
+         CREATE TABLE first_day PARTITION OF routed_dates FOR VALUES FROM ('2024-01-01') TO ('2024-01-02');
+         CREATE TABLE second_day PARTITION OF routed_dates FOR VALUES FROM ('2024-01-02') TO ('2024-01-03');
+         INSERT INTO routed_dates VALUES (TIMESTAMPTZ '2024-01-01 16:00:00+00')",
+    );
+    assert_eq!(scalar(&mut s, "SELECT d FROM second_day"), "2024-01-02");
+    assert_eq!(scalar(&mut s, "SELECT count(*) FROM first_day"), "0");
+}
