@@ -259,13 +259,23 @@ fn assert_warning_rows(stream: &mut TcpStream, modern: bool, count: u8, rows: us
 }
 
 fn prepare_no_params(stream: &mut TcpStream, sql: &str, modern: bool) -> [u8; 4] {
+    prepare_with_warnings(stream, sql, modern, 0)
+}
+
+fn prepare_with_warnings(
+    stream: &mut TcpStream,
+    sql: &str,
+    modern: bool,
+    warnings: u16,
+) -> [u8; 4] {
     let mut payload = vec![0x16];
     payload.extend_from_slice(sql.as_bytes());
     write_packet(stream, 0, &payload);
     let (_, reply) = read_packet(stream);
     assert_eq!(reply.len(), 12, "{reply:?}");
     assert_eq!(reply[0], 0);
-    assert_eq!(&reply[7..], &[0; 5]);
+    assert_eq!(&reply[7..10], &[0; 3]);
+    assert_eq!(&reply[10..], &warnings.to_le_bytes());
     let cols = u16::from_le_bytes(reply[5..7].try_into().unwrap());
     for _ in 0..cols {
         assert_eq!(read_packet(stream).1[0], 3);
@@ -462,5 +472,40 @@ fn malformed_compound_intervals_set_execution_warning_count() {
             send_query(&mut s, "SHOW WARNINGS");
             assert_warning_rows(&mut s, modern, 0, 1);
         }
+    }
+}
+
+#[test]
+fn numeric_declaration_warnings_belong_to_binary_prepare() {
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
+        let mut s = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
+        let table = if modern { "decl_modern" } else { "decl_legacy" };
+        let create = format!("CREATE TABLE {table} (a INT(5) ZEROFILL)");
+        let alter = format!("ALTER TABLE {table} ADD COLUMN b INT(5) ZEROFILL");
+        let drop = format!("DROP TABLE {table}");
+        let id = prepare_with_warnings(&mut s, &create, modern, 2);
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 2);
+        execute_no_params(&mut s, id);
+        assert_ok_info(&mut s, 0, 2, 0, "");
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 0);
+
+        let alter_id = prepare_with_warnings(&mut s, &alter, modern, 2);
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 2);
+        execute_no_params(&mut s, alter_id);
+        assert_ok_info(&mut s, 0, 2, 0, "Records: 0  Duplicates: 0  Warnings: 0");
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 0);
+
+        send_query(&mut s, &drop);
+        assert_ok_info(&mut s, 0, 2, 0, "");
+        execute_no_params(&mut s, id);
+        assert_ok_info(&mut s, 0, 2, 0, "");
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 0);
     }
 }

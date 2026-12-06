@@ -1828,7 +1828,7 @@ fn handle_com_stmt_prepare(
     // r1067 — `?` → `$N` before the engine ever sees the text.
     let sql_owned = rewrite_question_placeholders(sql);
     let sql = sql_owned.as_str();
-    let (param_count, columns) = {
+    let (param_count, columns, warnings) = {
         // 9.2.0 — a PREPARE reads the catalog and writes nothing of it.
         let Ok(mut engine) = crate::handles::read(state) else {
             return write_packet(
@@ -1844,8 +1844,8 @@ fn handle_com_stmt_prepare(
             Ok(stmt) => {
                 let (param_oids, mut cols) = engine.describe_prepared(&stmt);
                 engine.mysql_columns(&mut cols, sql);
-                engine.clear_mysql_prepare_diagnostics();
-                (param_oids.len() as u16, cols)
+                let warnings = engine.mysql_prepare_diagnostics(&stmt);
+                (param_oids.len() as u16, cols, warnings)
             }
             Err(e) => {
                 let msg = format!("{e:?}");
@@ -1872,7 +1872,8 @@ fn handle_com_stmt_prepare(
     payload.extend_from_slice(&num_columns.to_le_bytes());
     payload.extend_from_slice(&param_count.to_le_bytes());
     payload.push(0x00); // reserved
-    payload.extend_from_slice(&0u16.to_le_bytes()); // warnings
+    let warnings = u16::try_from(warnings).unwrap_or(u16::MAX);
+    payload.extend_from_slice(&warnings.to_le_bytes());
     let mut seq = start_seqno;
     write_packet(stream, seq, &payload)?;
     seq = seq.wrapping_add(1);
@@ -2018,13 +2019,7 @@ fn handle_com_stmt_execute(
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
-            let mut r = engine.execute_prepared_in_as(
-                stmt,
-                &params,
-                conn_tx_id,
-                spg_engine::CancelToken::none(),
-                Some(entry_sql.as_str()),
-            );
+            let mut r = engine.execute_mysql_binary(stmt, &params, conn_tx_id, &entry_sql);
             engine.cut_to_mysql_select_limit(&mut r, &entry_sql);
             if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
                 alone = true;

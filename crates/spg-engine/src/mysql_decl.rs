@@ -108,8 +108,11 @@ pub(crate) fn column(
     c: &mut ColumnDef,
     table: &str,
     warns: &mut Vec<MysqlWarning>,
+    report_numbers: bool,
 ) -> Result<(), EngineError> {
-    number_warnings(c, warns);
+    if report_numbers {
+        number_warnings(c, warns);
+    }
     let listed = c.inline_enum_variants.is_some() || c.inline_set_variants.is_some();
     let string = listed
         || (c.user_type_ref.is_none()
@@ -164,7 +167,7 @@ pub(crate) fn column(
 /// MySQL 9.7's warnings that what a number column says is deprecated: its
 /// ZEROFILL, then an integer's width or a `FLOAT(m,d)`'s digits, then
 /// UNSIGNED written on a DECIMAL or a floating point type.
-fn number_warnings(c: &ColumnDef, warns: &mut Vec<MysqlWarning>) {
+pub(crate) fn number_warnings(c: &ColumnDef, warns: &mut Vec<MysqlWarning>) {
     let integer = matches!(
         c.ty,
         ColumnTypeName::SmallInt | ColumnTypeName::Int | ColumnTypeName::BigInt
@@ -226,13 +229,14 @@ pub(crate) fn create_table(
     stmt: &mut CreateTableStatement,
     database: &str,
     warns: &mut Vec<MysqlWarning>,
+    report_numbers: bool,
 ) -> Result<(), EngineError> {
     let options = &mut stmt.mysql_options;
     let written = (options.charset.as_deref(), options.collation.as_deref());
     let mut table_warns = Vec::new();
     let collation = collation_of(written.0, written.1, &mut table_warns)?;
     let collation = collation.unwrap_or_else(|| database.into());
-    (stmt.columns.iter_mut()).try_for_each(|c| column(c, &collation, warns))?;
+    (stmt.columns.iter_mut()).try_for_each(|c| column(c, &collation, warns, report_numbers))?;
     warns.append(&mut table_warns);
     let null = |n: &String| {
         let mut cols = stmt.columns.iter();

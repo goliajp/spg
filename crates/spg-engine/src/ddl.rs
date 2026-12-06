@@ -3193,7 +3193,12 @@ impl Engine {
             prefixed_unique::drop_whole_prefixes_in(&mut stmt);
             let database = self.mysql_collation_for(&stmt.name);
             let mut warns = Vec::new();
-            crate::mysql_decl::create_table(&mut stmt, &database, &mut warns)?;
+            crate::mysql_decl::create_table(
+                &mut stmt,
+                &database,
+                &mut warns,
+                !self.sess().mysql_binary_execute,
+            )?;
             self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         }
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;

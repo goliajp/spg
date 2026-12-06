@@ -101,7 +101,12 @@ impl Engine {
         let mut warns = alloc::vec::Vec::new();
         if mysql {
             let collation = crate::mysql_decl::table_collation(table);
-            crate::mysql_decl::column(&mut definition, collation, &mut warns)?;
+            crate::mysql_decl::column(
+                &mut definition,
+                collation,
+                &mut warns,
+                !self.sess().mysql_binary_execute,
+            )?;
         }
         self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         if primary && definition.mysql.says_null {

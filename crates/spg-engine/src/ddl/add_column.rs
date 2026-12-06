@@ -12,6 +12,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let clock = self.default_now_micros();
         let add_mysql = self.sess().speaks_mysql;
+        let report_numbers = !self.sess().mysql_binary_execute;
         let mut warns = alloc::vec::Vec::new();
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
@@ -37,6 +38,7 @@ impl Engine {
                 &mut column,
                 crate::mysql_decl::table_collation(table),
                 &mut warns,
+                report_numbers,
             )?;
         }
         let col_name = column.name.clone();

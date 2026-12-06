@@ -1168,6 +1168,8 @@ pub(crate) struct SessionBag {
     /// 0). Producers fill this; [`Engine::dispatch_stmt_inner`] publishes it into `mysql_warnings`
     /// when the statement ends. Never live across statements, so it is not part of [`SessionBag`].
     pub(crate) mysql_stmt_warnings: Vec<MysqlWarning>,
+    /// The binary protocol already issued numeric declaration warnings at prepare.
+    pub(crate) mysql_binary_execute: bool,
     /// v7.39 — is the open transaction read-only. `BEGIN READ ONLY` was
     /// parsed and discarded, so the mode existed only in the SQL text and
     /// every write inside such a transaction was accepted and committed.
@@ -1314,6 +1316,7 @@ impl Default for SessionBag {
             temp_views: alloc::collections::BTreeSet::new(),
             temp_namespace_made: false,
             mysql_stmt_warnings: Vec::new(),
+            mysql_binary_execute: false,
             current_tx_read_only: false,
             current_tx_deferrable: false,
             next_tx_modes: None,
