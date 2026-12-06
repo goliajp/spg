@@ -11,8 +11,8 @@ use alloc::vec::Vec;
 use hashbrown::hash_map::Entry;
 use spg_storage::{Catalog, Value};
 
-use super::{UniqueIndexKeyer, collated_key_cell, unique_violation};
-use crate::{EngineError, aggregate};
+use super::{Arbiter, ArbiterKey, UniqueIndexKeyer, collated_key_cell, unique_violation};
+use crate::{EngineError, MysqlWarning, aggregate};
 
 /// The position and key of the row a repeated key among `keys`, given in
 /// scan order, is reported by: the earlier row of PostgreSQL's first
@@ -214,5 +214,59 @@ impl<'a> UniqueIndexKeyer<'a> {
             self.ctx = self.ctx.with_catalog(cat);
         }
         self
+    }
+}
+
+impl Arbiter {
+    pub(crate) fn mysql_duplicate_warning(
+        &self,
+        table: &spg_storage::Table,
+        row: &[Value<'static>],
+        index: Option<&UniqueIndexKeyer<'_>>,
+    ) -> Result<MysqlWarning, EngineError> {
+        let schema = table.schema();
+        let (name, primary, values) = match &self.key {
+            ArbiterKey::Columns(cols) => {
+                let constraint = (schema.uniqueness_constraints.iter())
+                    .find(|uc| uc.columns == *cols && self.predicate.is_none());
+                let (name, primary) = if let Some(uc) = constraint {
+                    let name = uc
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| schema.columns[cols[0]].name.clone());
+                    (name, uc.is_primary_key)
+                } else {
+                    let idx = table
+                        .indices()
+                        .iter()
+                        .find(|idx| {
+                            idx.is_unique
+                                && !idx.has_expression_part()
+                                && idx.partial_predicate == self.predicate
+                                && super::unique_key_positions(idx) == *cols
+                        })
+                        .expect("column arbiter comes from a unique key");
+                    (idx.name.clone(), false)
+                };
+                (name, primary, shown_key(cols, row, &[], true))
+            }
+            ArbiterKey::Index(name) => (
+                name.clone(),
+                false,
+                index
+                    .expect("index arbiter has a keyer")
+                    .stored_key_of(row)?,
+            ),
+        };
+        let EngineError::Unsupported(message) =
+            unique_violation(&name, &schema.name, &[], &values, primary, true)
+        else {
+            unreachable!("unique_violation returns an unsupported error")
+        };
+        Ok(MysqlWarning {
+            level: "Warning",
+            code: 1062,
+            message,
+        })
     }
 }

@@ -22,6 +22,7 @@ type Resolved = (
     // the rows kept before each of those, by its target_pos
     BTreeMap<usize, usize>,
     usize,
+    Vec<crate::MysqlWarning>,
 );
 
 impl Engine {
@@ -54,6 +55,7 @@ impl Engine {
         let mut pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)> =
             Vec::new();
         let (mut skipped_count, mut turns) = (0usize, BTreeMap::new());
+        let mut warnings = Vec::new();
         let mut update: Option<conflict_update::ConflictUpdate> = None;
         // `ON CONFLICT ON CONSTRAINT <name>` is that constraint's columns,
         // named as pg_constraint names it
@@ -95,12 +97,16 @@ impl Engine {
             ));
         }
         let catalog = self.active_catalog();
+        let mysql_ignore = self.sess().speaks_mysql
+            && clause.mysql_lowered
+            && matches!(clause.action, spg_sql::ast::OnConflictAction::Nothing);
         let arbiters = crate::constraints::on_conflict_arbiters(
             catalog,
             table_name,
             &clause.target,
             clause.index_where.as_ref(),
             named_columns,
+            mysql_ignore,
         )?;
         let table = catalog.get_by_key(table_name).ok_or_else(|| {
             spg_storage::StorageError::TableNotFound {
@@ -256,6 +262,13 @@ impl Engine {
                 }
                 (spg_sql::ast::OnConflictAction::Nothing, true) => {
                     skipped_count += 1;
+                    if mysql_ignore {
+                        warnings.push(arbiters[hit_arbiter].mysql_duplicate_warning(
+                            table,
+                            &values,
+                            keyers[hit_arbiter].as_ref().map(|(_, keyer)| keyer),
+                        )?);
+                    }
                 }
                 (
                     spg_sql::ast::OnConflictAction::Update {
@@ -329,6 +342,6 @@ impl Engine {
                 }
             }
         }
-        Ok((kept, pending_updates, turns, skipped_count))
+        Ok((kept, pending_updates, turns, skipped_count, warnings))
     }
 }

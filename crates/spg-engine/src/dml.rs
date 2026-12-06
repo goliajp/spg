@@ -3030,7 +3030,7 @@ impl Engine {
         self.wait_for_uncommitted_unique_keys(&key, &all_values, None)?;
         let (pending_updates, turns, skipped_count) = match &stmt.on_conflict {
             Some(clause) => {
-                let (kept, pending, turns, skipped) = self.resolve_insert_on_conflict(
+                let (kept, pending, turns, skipped, warnings) = self.resolve_insert_on_conflict(
                     &key,
                     stmt.alias.as_deref().unwrap_or(&stmt.table),
                     clause,
@@ -3041,6 +3041,7 @@ impl Engine {
                     self.publish_insert_ids(r.first_auto, r.first_key);
                 }
                 all_values = kept;
+                self.sess_mut().mysql_stmt_warnings.extend(warnings);
                 (pending, turns, skipped)
             }
             None => Default::default(),

@@ -316,6 +316,7 @@ pub(crate) fn on_conflict_arbiters(
     target: &[spg_sql::ast::ConflictTargetElem],
     index_where: Option<&spg_sql::ast::Expr>,
     constraint_columns: Option<Vec<usize>>,
+    mysql_ignore: bool,
 ) -> Result<Vec<Arbiter>, EngineError> {
     let table = catalog.get_by_key(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
@@ -369,7 +370,7 @@ pub(crate) fn on_conflict_arbiters(
         // Legacy fallback, kept deliberately: schemas from before SPG tracked index uniqueness
         // spell their arbiter as a plain `CREATE INDEX`, and the bare clause has always deduped on
         // it. Only engaged when nothing declared-unique exists.
-        if out.is_empty() {
+        if out.is_empty() && !mysql_ignore {
             for idx in table.indices() {
                 if matches!(idx.kind, spg_storage::IndexKind::BTree(_))
                     && idx.partial_predicate.is_none()

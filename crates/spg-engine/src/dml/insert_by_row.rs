@@ -151,8 +151,9 @@ impl Engine {
             }
             self.wait_for_uncommitted_unique_keys(u.key, &one, None)?;
             let (kept, pending) = if let Some(clause) = u.clause {
-                let (kept, pending, ..) =
+                let (kept, pending, _, _, warnings) =
                     self.resolve_on_conflict_from((u.key, alias, clause), one, None, start)?;
+                self.sess_mut().mysql_stmt_warnings.extend(warnings);
                 (kept, pending)
             } else {
                 (one, Vec::new())
