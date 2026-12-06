@@ -62,7 +62,14 @@ impl Engine {
         };
         self.reading_as_of_now(true, |e| {
             e.install_cte_temps_then(&ctes, |e| {
-                let mut out = Merged::default();
+                let mut out = Merged {
+                    stats: MergeStats {
+                        // an insert-only hierarchy never produces its matched pairs
+                        candidates: (!matched.is_empty()).then_some(0),
+                        ..MergeStats::default()
+                    },
+                    ..Merged::default()
+                };
                 if !matched.is_empty() {
                     for table in tables {
                         // a partition partitioned in turn reads its own partitions
@@ -210,7 +217,7 @@ struct Merged {
 
 impl Merged {
     fn add(&mut self, (result, stats): (QueryResult, MergeStats)) {
-        self.stats.add_actions(stats);
+        self.stats.add_partition(stats);
         match result {
             QueryResult::CommandOk { .. } => {}
             QueryResult::Rows { columns, rows } => {

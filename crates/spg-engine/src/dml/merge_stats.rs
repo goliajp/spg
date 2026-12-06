@@ -7,6 +7,7 @@ pub(crate) struct MergeStats {
     pub(crate) inserted: usize,
     pub(crate) updated: usize,
     pub(crate) deleted: usize,
+    pub(crate) candidates: Option<usize>,
 }
 
 impl MergeStats {
@@ -14,17 +15,20 @@ impl MergeStats {
         self.inserted + self.updated + self.deleted
     }
 
-    pub(super) fn add_actions(&mut self, other: Self) {
+    pub(super) fn add_partition(&mut self, other: Self) {
         self.inserted += other.inserted;
         self.updated += other.updated;
         self.deleted += other.deleted;
+        self.candidates = self.candidates.zip(other.candidates).map(|(a, b)| a + b);
     }
 
-    pub(crate) fn actions(&self) -> [(&'static str, usize); 3] {
+    pub(crate) fn tuple_counts(&self) -> impl Iterator<Item = (&'static str, usize)> {
         [
             ("Inserted", self.inserted),
             ("Updated", self.updated),
             ("Deleted", self.deleted),
         ]
+        .into_iter()
+        .chain(self.candidates.map(|n| ("Skipped", n - self.affected())))
     }
 }

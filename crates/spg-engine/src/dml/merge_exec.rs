@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::Expr;
+use spg_sql::ast::{Expr, MergeAction, MergeMatched, MergeStatement};
 use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
 use super::{
@@ -10,6 +10,12 @@ use super::{
 };
 use crate::eval::EvalContext;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
+
+pub(crate) fn keeps_unmatched(stmt: &MergeStatement, side: MergeMatched) -> bool {
+    stmt.clauses
+        .iter()
+        .any(|c| c.matched == side && c.action != MergeAction::DoNothing)
+}
 
 impl Engine {
     pub(crate) fn exec_merge_cancel(
@@ -203,7 +209,7 @@ impl Engine {
             &source_alias,
             source_cols.len(),
         )?;
-        let (acts, mut ret_records) = plan.finish();
+        let (acts, mut ret_records, candidates) = plan.finish();
 
         // v7.39 (round 152) — WITH CHECK OPTION through a MERGE: every row an UPDATE or INSERT
         // action produces must still satisfy the view chain's quals (DELETE is exempt, as in PG).
@@ -224,7 +230,8 @@ impl Engine {
             cols: &target_cols,
             sess: &merge_sess,
         };
-        let stats = self.apply_merge_acts(stmt, &target, acts, &mut ret_records, cancel)?;
+        let mut stats = self.apply_merge_acts(stmt, &target, acts, &mut ret_records, cancel)?;
+        stats.candidates = Some(candidates);
         if let Some(items) = &stmt.returning {
             let result = self.build_merge_returning(
                 &stmt.target,

@@ -370,7 +370,7 @@ fn explain_analyze_counts_only_merge_actions_that_wrote_rows() {
         &format!("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) {merge}"),
     );
     assert!(
-        text.contains("Tuples: inserted=1 updated=1 deleted=2"),
+        text.contains("Tuples: inserted=1 updated=1 deleted=2 skipped=3"),
         "{text}"
     );
     e.execute("ROLLBACK").unwrap();
@@ -384,6 +384,8 @@ fn explain_analyze_counts_only_merge_actions_that_wrote_rows() {
         r#""Tuples Inserted": 1"#,
         r#""Tuples Updated": 1"#,
         r#""Tuples Deleted": 2"#,
+        r#""Tuples Skipped": 3"#,
+        r#""Actual Rows": 7.00"#,
     ] {
         assert!(json.contains(value), "{json}");
     }
@@ -391,4 +393,24 @@ fn explain_analyze_counts_only_merge_actions_that_wrote_rows() {
         run(&mut e, "SELECT * FROM d ORDER BY id"),
         "1|11\n3|30\n4|44\n9|90"
     );
+}
+
+#[test]
+fn merge_analyze_counts_matches_for_do_nothing() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE d (id int)",
+        "CREATE TABLE s (id int)",
+        "INSERT INTO d VALUES (1), (9)",
+        "INSERT INTO s VALUES (1), (4), (5)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let plan = run(
+        &mut e,
+        "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) MERGE INTO d USING s ON d.id=s.id
+         WHEN MATCHED THEN DO NOTHING WHEN NOT MATCHED THEN DO NOTHING",
+    );
+    assert!(plan.contains("Tuples: skipped=1"), "{plan}");
+    assert!(plan.contains("Join (actual rows=1.00 loops=1)"), "{plan}");
 }

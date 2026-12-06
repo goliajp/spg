@@ -95,14 +95,8 @@ impl Engine {
         &self,
         m: &MergeStatement,
     ) -> Result<SelectStatement, EngineError> {
-        let keeps_source = m
-            .clauses
-            .iter()
-            .any(|c| c.matched == MergeMatched::NotMatched);
-        let keeps_target = m
-            .clauses
-            .iter()
-            .any(|c| c.matched == MergeMatched::NotMatchedBySource);
+        let keeps_source = crate::dml::keeps_unmatched(m, MergeMatched::NotMatched);
+        let keeps_target = crate::dml::keeps_unmatched(m, MergeMatched::NotMatchedBySource);
         let kind = match (keeps_source, keeps_target) {
             (false, false) => JoinKind::Inner,
             (true, false) => JoinKind::Left,

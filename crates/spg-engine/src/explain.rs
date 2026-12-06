@@ -1191,7 +1191,7 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
     }
     push("Disabled", Prop::Bare(String::from("false")));
     if let Some(stats) = &node.merge_stats {
-        for (action, rows) in stats.actions() {
+        for (action, rows) in stats.tuple_counts() {
             push(
                 &alloc::format!("Tuples {action}"),
                 Prop::Bare(alloc::format!("{rows}")),
@@ -1787,8 +1787,7 @@ fn render_costed(tree: &PlanNode, with_costs: bool, out: &mut Vec<String>) {
         let attr_pad = " ".repeat(6 * depth + 2);
         if let Some(stats) = &node.merge_stats {
             let counts: Vec<_> = stats
-                .actions()
-                .into_iter()
+                .tuple_counts()
                 .filter(|&(_, rows)| rows != 0)
                 .map(|(action, rows)| alloc::format!("{}={rows}", action.to_ascii_lowercase()))
                 .collect();
@@ -1898,6 +1897,9 @@ impl Engine {
             _ => 0,
         };
         tree.actual = Some((elapsed_ms, returned));
+        if let Some(candidates) = merge_stats.as_ref().and_then(|s| s.candidates) {
+            tree.children[0].actual = Some((None, candidates as u64));
+        }
         tree.merge_stats = merge_stats;
         // MERGE can skip candidate rows, so the number changed does not count its join rows.
         if !merge {

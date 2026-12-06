@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{MergeAction, MergeMatched, MergeStatement};
 use spg_storage::{Row, Value};
 
+use super::keeps_unmatched;
 use super::merge_apply::{MergeAct, first_touch};
 use super::merge_returning::MergeRetRecord;
 use super::merge_values::MergeRows;
@@ -18,6 +19,7 @@ pub(super) struct MergePlan<'a, 'engine> {
     acted: BTreeSet<usize>,
     ever_matched: BTreeSet<usize>,
     want_returning: bool,
+    candidates: usize,
 }
 
 impl<'a, 'engine> MergePlan<'a, 'engine> {
@@ -34,11 +36,12 @@ impl<'a, 'engine> MergePlan<'a, 'engine> {
             acted: BTreeSet::new(),
             ever_matched: BTreeSet::new(),
             want_returning,
+            candidates: 0,
         }
     }
 
-    pub(super) fn finish(self) -> (Vec<MergeAct>, Vec<MergeRetRecord>) {
-        (self.acts, self.records)
+    pub(super) fn finish(self) -> (Vec<MergeAct>, Vec<MergeRetRecord>, usize) {
+        (self.acts, self.records, self.candidates)
     }
 
     fn record(&mut self, rec: MergeRetRecord) -> Option<usize> {
@@ -55,6 +58,7 @@ impl<'a, 'engine> MergePlan<'a, 'engine> {
         source_rows: &[Row<'static>],
     ) -> Result<(), EngineError> {
         let target_arity = self.rows.cols.len();
+        let keeps_source = keeps_unmatched(stmt, MergeMatched::NotMatched);
         for (src_idx, src_row) in source_rows.iter().enumerate() {
             if src_idx.is_multiple_of(256) {
                 self.rows.cancel.check()?;
@@ -71,6 +75,7 @@ impl<'a, 'engine> MergePlan<'a, 'engine> {
                 }
             }
             let is_matched = !matched_targets.is_empty();
+            self.candidates += matched_targets.len() + usize::from(!is_matched && keeps_source);
             self.ever_matched.extend(matched_targets.iter().copied());
             // the first WHEN clause of its kind that holds, of the first matched target row
             let row = {
@@ -209,10 +214,12 @@ impl<'a, 'engine> MergePlan<'a, 'engine> {
                     )));
                 }
             }
+            let keeps_target = keeps_unmatched(stmt, MergeMatched::NotMatchedBySource);
             for (t_idx, (t_pos, t_row)) in target_rows.iter().enumerate() {
                 if self.ever_matched.contains(&t_idx) {
                     continue;
                 }
+                self.candidates += usize::from(keeps_target);
                 // Eval row: target values + NULL-padded source side.
                 let mut vals = t_row.values.clone();
                 vals.extend((0..source_arity).map(|_| Value::Null));

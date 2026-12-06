@@ -44,6 +44,7 @@ mod view_over_base;
 pub(crate) mod view_refs;
 mod view_shape;
 
+pub(crate) use merge_exec::keeps_unmatched;
 pub(crate) use view_shape::ViewNotUpdatable;
 use view_shape::{view_redirect_checked, view_redirect_for_definition};
 
