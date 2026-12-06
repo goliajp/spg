@@ -10324,7 +10324,11 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::Bool(ci.is_primary),
                 Value::Bool(ci.is_exclusion),
                 Value::Bool(ci.is_immediate),
-                Value::Bool(false), // indisclustered
+                Value::Bool(
+                    cat.get_by_key(&ci.table)
+                        .and_then(|t| t.cluster_index_oid())
+                        == Some(ci.oid)
+                ),
                 Value::Bool(true),  // indisvalid
                 Value::Bool(false), // indcheckxmin
                 Value::Bool(true),  // indisready

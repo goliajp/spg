@@ -263,7 +263,9 @@ impl Engine {
                         "could not merge statistics targets with another change to table {key}"
                     )));
                 }
-            } else if !core::ptr::eq(mine.schema(), base.schema()) {
+            } else if !core::ptr::eq(mine.schema(), base.schema())
+                || mine.cluster_index_oid() != base.cluster_index_oid()
+            {
                 continue;
             }
             let mut ws = TxWriteSet::default();

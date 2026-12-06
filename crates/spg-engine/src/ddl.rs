@@ -9,6 +9,7 @@ mod alter_hierarchy;
 pub(crate) mod alter_privileges;
 mod builtin_functions;
 mod builtin_objects;
+mod cluster_index;
 mod collation_deps;
 mod collation_options;
 pub(crate) mod collations;
@@ -482,23 +483,7 @@ impl Engine {
                 }
             }
             T::ReplicaIdentity(identity) => self.alter_replica_identity(tbl, identity),
-            T::ClusterOn { index } => {
-                let Some(index) = index else { return Ok(()) };
-                let table = self.active_catalog().get(tbl).ok_or_else(|| {
-                    EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-                })?;
-                if table
-                    .indices()
-                    .iter()
-                    .any(|i| i.name.eq_ignore_ascii_case(&index))
-                {
-                    Ok(())
-                } else {
-                    Err(EngineError::Unsupported(alloc::format!(
-                        "index \"{index}\" for table \"{tbl}\" does not exist"
-                    )))
-                }
-            }
+            T::ClusterOn { index } => self.alter_cluster_index(tbl, index.as_deref()),
             T::DropColumn {
                 column,
                 if_exists,

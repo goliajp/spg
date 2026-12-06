@@ -1649,8 +1649,7 @@ pub enum AlterTableTarget {
     /// what PG does that SPG did not is REFUSE a role that does not exist. The name has to reach
     /// the engine for that, because only the engine knows the roles.
     OwnerTo { role: RoleSpec },
-    /// `CLUSTER ON <index>` and `SET WITHOUT CLUSTER` (the latter as `None`). SPG has no clustered
-    /// storage, so the hint is still a no-op; naming an index that does not exist is not.
+    /// Select or clear the clustering index with `CLUSTER ON` or `SET WITHOUT CLUSTER`.
     ClusterOn { index: Option<String> },
     /// v7.39 (round 652) — `VALIDATE CONSTRAINT <name>`: scan the rows already in the table against
     /// a constraint added `NOT VALID` and, if they all pass, mark it validated. It used to be

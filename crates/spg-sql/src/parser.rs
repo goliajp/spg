@@ -8578,6 +8578,12 @@ impl Parser {
                     let logged = setting.eq_ignore_ascii_case("logged");
                     return Ok(alloc::vec![crate::ast::AlterTableTarget::SetLogged(logged)]);
                 }
+                if setting.eq_ignore_ascii_case("without")
+                    && matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("cluster"))
+                {
+                    self.advance();
+                    return Ok(alloc::vec![crate::ast::AlterTableTarget::ClusterOn { index: None }]);
+                }
                 if setting.eq_ignore_ascii_case("tablespace")
                     || setting.eq_ignore_ascii_case("without")
                 {
@@ -8655,12 +8661,6 @@ impl Parser {
                     role
                 }])
             }
-            // v7.37.18 (18.13) — ALTER TABLE CLUSTER ON <index>.
-            // PG sets a hint; SPG doesn't have clustered storage, so the hint itself stays a no-op.
-            //
-            // v7.39 (round 652) — the index name is checked now. PG
-            // errors on one that does not exist, and swallowing that let
-            // a typo'd CLUSTER ON pass silently.
             Token::Ident(s) if s.eq_ignore_ascii_case("cluster") => {
                 self.advance();
                 // `ON` is a reserved token, not an ident.
