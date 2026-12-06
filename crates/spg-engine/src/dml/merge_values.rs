@@ -246,9 +246,11 @@ impl Engine {
             if mapping == positions && child.schema().columns.len() == columns.len() {
                 rows.extend(child_rows);
             } else {
-                rows.extend(child_rows.into_iter().map(|row| {
-                    Row::new(mapping.iter().map(|&p| row.values[p].clone()).collect())
-                }));
+                rows.extend(
+                    child_rows.into_iter().map(|row| {
+                        Row::new(mapping.iter().map(|&p| row.values[p].clone()).collect())
+                    }),
+                );
             }
         }
         Ok((columns.clone(), rows))
