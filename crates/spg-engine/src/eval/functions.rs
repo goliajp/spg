@@ -18,6 +18,7 @@ pub(crate) mod info_schema_helpers;
 mod literal_args;
 pub(crate) mod mysql_binary_strings;
 mod mysql_clock;
+mod mysql_format;
 mod mysql_math;
 mod mysql_text_math;
 mod numeric_math;
@@ -8678,73 +8679,12 @@ fn apply_builtin_arms(
                         | Value::SmallInt(_)
                         | Value::BigInt(_)
                         | Value::Float(_)
+                        | Value::Real(_)
                         | Value::Numeric { .. }
+                        | Value::NumericBig(_)
                 ) =>
         {
-            let x = match &args[0] {
-                Value::Int(n) => f64::from(*n),
-                Value::SmallInt(n) => f64::from(*n),
-                Value::BigInt(n) => *n as f64,
-                Value::Float(f) => *f,
-                Value::Numeric { scaled, scale, .. } => {
-                    (*scaled as f64) / libm::pow(10.0, f64::from(*scale))
-                }
-                _ => unreachable!(),
-            };
-            let d = match &args[1] {
-                Value::Null => return Ok(Value::Null),
-                Value::Int(n) => (*n).clamp(0, 30) as usize,
-                Value::SmallInt(n) => i32::from(*n).clamp(0, 30) as usize,
-                Value::BigInt(n) => (*n).clamp(0, 30) as usize,
-                other => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: format!(
-                            "format() decimals must be integer, got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
-            };
-            // v7.39 (round 399) — MariaDB FORMAT rounds half AWAY from zero
-            // (`FORMAT(2.5,0)` is 3, `FORMAT(0.5,0)` is 1); Rust's `{:.d$}`
-            // rounds half to EVEN (2, 0). Round the scaled integer with
-            // half-away and lay out the decimal point from it, so no second
-            // (banker's) rounding happens.
-            #[allow(clippy::cast_possible_truncation)]
-            let factor = libm::pow(10.0, d as f64);
-            let scaled = super::math::f64_round_half_away(x * factor);
-            let neg_num = scaled < 0.0;
-            // `scaled` is integer-valued; render it without a fraction.
-            let mut digits_all = alloc::format!("{:.0}", scaled.abs());
-            while digits_all.len() <= d {
-                digits_all.insert(0, '0');
-            }
-            let split = digits_all.len() - d;
-            let owned_int = digits_all[..split].to_string();
-            let frac_owned = if d > 0 {
-                Some(digits_all[split..].to_string())
-            } else {
-                None
-            };
-            let sign = if neg_num && digits_all.chars().any(|c| c != '0') {
-                "-"
-            } else {
-                ""
-            };
-            let digits = owned_int.as_str();
-            let frac_part = frac_owned.as_deref();
-            let mut grouped = alloc::string::String::new();
-            for (i, c) in digits.chars().enumerate() {
-                if i > 0 && (digits.len() - i).is_multiple_of(3) {
-                    grouped.push(',');
-                }
-                grouped.push(c);
-            }
-            let out = match frac_part {
-                Some(f) => alloc::format!("{sign}{grouped}.{f}"),
-                None => alloc::format!("{sign}{grouped}"),
-            };
-            Ok(Value::text(out))
+            mysql_format::format_number(args)
         }
         ids::format => format_string(args, &ctx.render_style),
         // v7.37.17 (17.6 siblings) — MySQL NAME_CONST(name, value)
