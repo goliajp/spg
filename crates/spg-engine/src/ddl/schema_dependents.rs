@@ -82,8 +82,7 @@ impl Engine {
             };
             let root = (*kind, shown.clone());
             if *kind == "operator" {
-                if let Some(direct) = operator_views.remove(&at) {
-                    let deps = direct.into_iter().map(|view| (view, key.clone())).collect();
+                if let Some(deps) = operator_views.remove(&at) {
                     views(deps, root);
                 }
             } else if let Some(ty) = key.strip_prefix(TYPE_MARK) {

@@ -118,3 +118,70 @@ fn a_view_keeps_the_overloaded_operator_its_operands_reached() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn schema_cascade_removes_its_operators_and_cross_schema_views() {
+    use crate::e2e_collations_920::notices;
+
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE SCHEMA ops",
+        "CREATE SCHEMA other",
+        "CREATE FUNCTION ops.add(int, int) RETURNS int LANGUAGE sql AS 'SELECT $1 + $2'",
+        "CREATE FUNCTION other.concat(text, text) RETURNS text LANGUAGE sql AS 'SELECT $1 || $2'",
+        "CREATE FUNCTION other.mul(int, int) RETURNS int LANGUAGE sql AS 'SELECT $1 * $2'",
+        "CREATE OPERATOR ops.### (LEFTARG = int, RIGHTARG = int, FUNCTION = ops.add)",
+        "CREATE OPERATOR ops.### (LEFTARG = text, RIGHTARG = text, FUNCTION = other.concat)",
+        "CREATE OPERATOR other.### (LEFTARG = int, RIGHTARG = int, FUNCTION = other.mul)",
+        "CREATE VIEW other.v_both AS SELECT 2 OPERATOR(ops.###) 3 AS a,          'a'::text OPERATOR(ops.###) 'b'::text AS b",
+        "CREATE VIEW other.v_int AS SELECT 2 OPERATOR(ops.###) 3 AS a",
+        "CREATE VIEW other.v_child AS SELECT * FROM other.v_both",
+        "CREATE VIEW other.v_keep AS SELECT 2 OPERATOR(other.###) 3 AS a",
+    ] {
+        ok(&mut s, sql);
+    }
+    let check_dropped = |s: &mut std::net::TcpStream| {
+        assert_eq!(
+            one(
+                s,
+                "SELECT nspname FROM pg_operator o JOIN pg_namespace n                     ON n.oid = o.oprnamespace WHERE oprname = '###'"
+            ),
+            "other"
+        );
+        assert_eq!(
+            one(
+                s,
+                "SELECT relname FROM pg_class WHERE relname IN                     ('v_both', 'v_int', 'v_child', 'v_keep')"
+            ),
+            "v_keep"
+        );
+        assert_eq!(one(s, "SELECT * FROM other.v_keep"), "6");
+    };
+
+    for end in ["ROLLBACK", "COMMIT"] {
+        ok(&mut s, "BEGIN");
+        assert_eq!(
+            notices(&mut s, "DROP SCHEMA ops CASCADE"),
+            [(
+                "drop cascades to 6 other objects".into(),
+                "drop cascades to function ops.add(integer,integer)\n\
+                 drop cascades to operator ops.###(integer,integer)\n\
+                 drop cascades to view other.v_int\n\
+                 drop cascades to operator ops.###(text,text)\n\
+                 drop cascades to view other.v_both\n\
+                 drop cascades to view other.v_child"
+                    .into(),
+            )]
+        );
+        check_dropped(&mut s);
+        ok(&mut s, end);
+        if end == "ROLLBACK" {
+            assert_eq!(one(&mut s, "SELECT * FROM other.v_child"), "5|ab");
+            assert_eq!(one(&mut s, "SELECT * FROM other.v_int"), "5");
+        }
+    }
+    let mut child = across_restarts(&dir, child, check_dropped);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
