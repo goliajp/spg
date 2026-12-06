@@ -32,6 +32,7 @@ impl Engine {
             })?;
         }
         match kind {
+            MaintainKind::Whole => self.require_no_transaction_block("CLUSTER")?,
             MaintainKind::ReindexSchema => self.require_no_transaction_block("REINDEX SCHEMA")?,
             MaintainKind::ReindexDatabase | MaintainKind::ReindexSystem => {
                 self.check_reindex_database(kind, concurrently, target)?;

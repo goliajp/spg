@@ -8,8 +8,8 @@
 //!   refused   VACUUM (bare, with a table, and VACUUM ANALYZE),
 //!             ALTER SYSTEM, CREATE DATABASE,
 //!             CREATE INDEX CONCURRENTLY, REINDEX … CONCURRENTLY,
-//!             DISCARD ALL
-//!   allowed   CLUSTER, ANALYZE, plain CREATE INDEX, plain REINDEX
+//!             DISCARD ALL, bare CLUSTER
+//!   allowed   CLUSTER on an ordinary table, ANALYZE, plain CREATE INDEX, plain REINDEX
 //!
 //! The allowed half is half the point. Guarding "CREATE INDEX" or "the
 //! no-op DDL path" wholesale would have refused statements PG runs
@@ -155,6 +155,9 @@ fn the_family_pg_refuses_is_refused_with_25001() {
         ),
         ("REINDEX INDEX CONCURRENTLY i", "REINDEX CONCURRENTLY"),
         ("DISCARD ALL", "DISCARD ALL"),
+        ("CLUSTER", "CLUSTER"),
+        ("CLUSTER VERBOSE", "CLUSTER"),
+        ("CLUSTER (VERBOSE FALSE)", "CLUSTER"),
     ] {
         q(&mut s, "BEGIN");
         let msgs = q(&mut s, sql);
@@ -221,6 +224,7 @@ fn autocommit_is_untouched() {
         "CREATE INDEX CONCURRENTLY j ON t(id)",
         "REINDEX INDEX CONCURRENTLY i",
         "DISCARD ALL",
+        "CLUSTER",
     ] {
         let msgs = q(&mut s, sql);
         assert_eq!(
