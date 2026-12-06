@@ -3994,6 +3994,30 @@ fn eval_function_call_positional(
         types.append(&mut spill);
         return Ok(widen_to_common(result, &types));
     }
+    if !ctx.mysql_dialect
+        && name.eq_ignore_ascii_case("div")
+        && let [left, right] = args
+    {
+        let types = [left, right].map(|arg| {
+            if matches!(arg, Expr::Literal(Literal::Null | Literal::String(_))) {
+                None
+            } else {
+                ctx.describe(arg).map(|info| info.ty)
+            }
+        });
+        if types
+            .iter()
+            .flatten()
+            .any(|ty| !functions::numeric_math::div_accepts(*ty))
+        {
+            let [left, right] = types.map(crate::conversions::pg_type_name_for_error_opt);
+            return Err(EvalError::TypeMismatch {
+                detail: alloc::format!(
+                    "function div({left}, {right}) does not exist{NO_FUNCTION_HINT}"
+                ),
+            });
+        }
+    }
     let evaluated: Result<Vec<Value<'static>>, _> =
         args.iter().map(|a| eval_expr(a, row, ctx)).collect();
     let mut evaluated = evaluated?;
@@ -4085,6 +4109,10 @@ fn eval_function_call_positional(
 fn unknown_literal_param_type(name: &str, i: usize) -> Option<DataType> {
     match (name.to_ascii_lowercase().as_str(), i) {
         ("justify_days" | "justify_hours" | "justify_interval", _) => Some(DataType::Interval),
+        ("div", 0 | 1) => Some(DataType::Numeric {
+            precision: 0,
+            scale: 0,
+        }),
         ("ts_filter", 0) => Some(DataType::TsVector),
         ("ts_filter", 1) => Some(DataType::ElemArray(spg_storage::ArrayElem::Char)),
         ("array_to_tsvector", 0) => Some(DataType::TextArray),

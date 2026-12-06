@@ -8,7 +8,7 @@
 use spg_sql::ast::BinOp;
 use spg_storage::{Value, bignum::BigNumeric};
 
-use super::{EvalError, arg_type_list, value_to_f64};
+use super::{EvalError, NO_FUNCTION_HINT, arg_type_list, value_to_f64};
 use crate::eval::binop::{bignum_to_value, numeric_special_result, value_to_bignum};
 
 const MIN_SIG_DIGITS: i64 = 16;
@@ -18,13 +18,37 @@ const GUARD: i64 = 10;
 const LOG10_E: f64 = 0.434294481903252;
 const LN_10: f64 = 2.302585092994046;
 
-pub(super) fn truncated_quotient(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(in crate::eval) fn div_accepts(ty: spg_storage::DataType) -> bool {
+    use spg_storage::DataType;
+    matches!(
+        ty,
+        DataType::SmallInt | DataType::Int | DataType::BigInt | DataType::Numeric { .. }
+    )
+}
+
+pub(super) fn truncated_quotient(
+    args: &[Value<'_>],
+    mysql: bool,
+) -> Result<Value<'static>, EvalError> {
     let [left, right] = args else {
         return Err(EvalError::WrongArity {
             name: "div".into(),
             types: arg_type_list(args),
         });
     };
+    if !mysql
+        && args
+            .iter()
+            .filter_map(Value::data_type)
+            .any(|ty| !div_accepts(ty))
+    {
+        return Err(EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "function div({}) does not exist{NO_FUNCTION_HINT}",
+                arg_type_list(args)
+            ),
+        });
+    }
     if matches!(left, Value::Null) || matches!(right, Value::Null) {
         return Ok(Value::Null);
     }

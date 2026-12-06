@@ -21,7 +21,7 @@ mod mysql_clock;
 mod mysql_format;
 mod mysql_math;
 mod mysql_text_math;
-mod numeric_math;
+pub(super) mod numeric_math;
 mod object_privilege_fns;
 mod operator_call;
 mod positional_args;
@@ -10124,7 +10124,7 @@ fn apply_builtin_arms(
             // exp(y * ln(x)), which compounds two transcendentals' error.
             checked(super::math::f64_pow(x, y))
         }
-        ids::div => numeric_math::truncated_quotient(args),
+        ids::div => numeric_math::truncated_quotient(args, ctx.mysql_dialect),
         // v7.37.17 (17.6 siblings) — PG 17+ erf(x) / erfc(x) — the
         // Gauss error function + complement, via libm.
         ids::erf | ids::erfc => {

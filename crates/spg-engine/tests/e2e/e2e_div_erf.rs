@@ -104,3 +104,31 @@ fn div_erf_null_passthrough() {
         spg_storage::Value::Null
     ));
 }
+
+#[test]
+fn div_resolves_only_the_numeric_overload() {
+    use crate::e2e_fk_internal_triggers_920::run;
+    let mut e = Engine::new();
+    for (sql, types) in [
+        (
+            "SELECT div(5.1::float8, 2.1::float8)",
+            "double precision, double precision",
+        ),
+        ("SELECT div(NULL::float8, 2)", "double precision, integer"),
+        ("SELECT div(5::real, 2)", "real, integer"),
+        (
+            "SELECT div(5::float8, 'NaN'::numeric)",
+            "double precision, numeric",
+        ),
+        ("SELECT div('5'::text, 2)", "text, integer"),
+    ] {
+        let error = run(&mut e, sql);
+        assert!(
+            error.starts_with(&format!(
+                "ERROR:  42883: function div({types}) does not exist"
+            )),
+            "{sql}: {error}"
+        );
+    }
+    assert_eq!(run(&mut e, "SELECT div('5', 2), div(NULL, 2)"), "2|");
+}
