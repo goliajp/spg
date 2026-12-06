@@ -36,7 +36,8 @@ pub(crate) use reported_key::{enforce_unique_keys_inserts, enforce_unique_keys_u
 mod duplicates;
 use duplicates::shown_key;
 pub(crate) use duplicates::{
-    check_existing_unique_violation, first_duplicate_key, mysql_column_arbiter_hit, mysql_conflict_key,
+    check_existing_unique_violation, first_duplicate_key, mysql_column_arbiter_hit,
+    mysql_conflict_key,
 };
 
 /// v7.38 — builds an index key string for a row, or `None` when the row is
