@@ -2268,10 +2268,10 @@ fn finite_sign_of(v: &Value) -> i32 {
 /// NaN wins over everything incl. div-by-zero; `Inf/0` still errors; `Inf-Inf` /
 /// `Inf*0` / `Inf/Inf` → NaN; `finite/Inf` → 0; `finite%Inf` → the dividend;
 /// `Inf%x` → NaN; sign multiplies). `None` falls through to the finite path.
-fn numeric_special_result(
+pub(super) fn numeric_special_result(
     op: BinOp,
-    l: &Value<'static>,
-    r: &Value<'static>,
+    l: &Value<'_>,
+    r: &Value<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
     use spg_storage::NumericKind as NK;
     let (lk, rk) = (numeric_kind_of(l)?, numeric_kind_of(r)?);
@@ -2294,7 +2294,7 @@ fn numeric_special_result(
     if matches!(op, BinOp::Div | BinOp::Mod) && r_is_zero {
         return Some(Err(EvalError::DivisionByZero));
     }
-    let sign = |k: NK, v: &Value<'static>| -> i32 {
+    let sign = |k: NK, v: &Value<'_>| -> i32 {
         match k {
             NK::PosInf => 1,
             NK::NegInf => -1,

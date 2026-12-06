@@ -46,6 +46,38 @@ fn div_by_zero_errors() {
 }
 
 #[test]
+fn div_returns_an_exact_numeric_quotient_beyond_i128() {
+    let mut e = Engine::new();
+    assert_eq!(
+        crate::e2e_fk_internal_triggers_920::run(
+            &mut e,
+            "SELECT div(99999999999999999999999999999999999999::numeric, 0.01), \
+                    div(99999999999999999999999999999999999999.1::numeric, 0.01), \
+                    div(-9223372036854775807::bigint - 1, -1::bigint), \
+                    div(10.2, 0.3), div(-7.9, 2.1)",
+        ),
+        "9999999999999999999999999999999999999900|9999999999999999999999999999999999999910|9223372036854775808|34|-3"
+    );
+}
+
+#[test]
+fn div_propagates_numeric_special_values() {
+    let mut e = Engine::new();
+    assert_eq!(
+        crate::e2e_fk_internal_triggers_920::run(
+            &mut e,
+            "SELECT div('NaN'::numeric, 0), div('Infinity'::numeric, -2), \
+                    div(2, 'Infinity'::numeric), div('-Infinity'::numeric, '-Infinity'::numeric)",
+        ),
+        "NaN|-Infinity|0|NaN"
+    );
+    assert_eq!(
+        crate::e2e_fk_internal_triggers_920::run(&mut e, "SELECT div('Infinity'::numeric, 0)"),
+        "ERROR:  22012: division by zero"
+    );
+}
+
+#[test]
 fn erf_known_values() {
     let mut e = Engine::new();
     // erf(0) = 0

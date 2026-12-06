@@ -10124,60 +10124,7 @@ fn apply_builtin_arms(
             // exp(y * ln(x)), which compounds two transcendentals' error.
             checked(super::math::f64_pow(x, y))
         }
-        // v7.37.17 (17.6 siblings) — div(y, x) — integer quotient
-        // (truncated division). PG's div works on numeric; SPG
-        // dispatches int/bigint/float.
-        ids::div => {
-            if args.len() != 2 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from("div"), types: arg_type_list(args) });
-            }
-            if args.iter().any(|v| matches!(v, Value::Null)) {
-                return Ok(Value::Null);
-            }
-            // v7.39 (round 254) — PG declares only `div(numeric, numeric)`,
-            // so every overload answers NUMERIC (the rendered digits are
-            // identical; `pg_typeof(div(9,4))` was the visible divergence).
-            // The zero-divisor message is PG's bare "division by zero" —
-            // the `div(): ` prefix was an internal leak.
-            let num = |n: i128| {
-                Ok(Value::Numeric {
-                    scaled: n,
-                    scale: 0,
-                    kind: spg_storage::NumericKind::Finite,
-                })
-            };
-            let div_zero = || EvalError::TypeMismatch {
-                detail: alloc::string::String::from("division by zero"),
-            };
-            match (&args[0], &args[1]) {
-                (Value::Int(a), Value::Int(b)) => {
-                    if *b == 0 {
-                        return Err(div_zero());
-                    }
-                    num(i128::from(a.wrapping_div(*b)))
-                }
-                (Value::BigInt(a), Value::BigInt(b)) => {
-                    if *b == 0 {
-                        return Err(div_zero());
-                    }
-                    num(i128::from(a.wrapping_div(*b)))
-                }
-                (a, b) => {
-                    // Widen mixed numeric to f64, truncate.
-                    let x = value_to_f64(a).ok_or_else(|| EvalError::TypeMismatch {
-                        detail: "div() needs numeric args".into(),
-                    })?;
-                    let y = value_to_f64(b).ok_or_else(|| EvalError::TypeMismatch {
-                        detail: "div() needs numeric args".into(),
-                    })?;
-                    if y == 0.0 {
-                        return Err(div_zero());
-                    }
-                    #[allow(clippy::cast_possible_truncation)]
-                    num((x / y) as i128)
-                }
-            }
-        }
+        ids::div => numeric_math::truncated_quotient(args),
         // v7.37.17 (17.6 siblings) — PG 17+ erf(x) / erfc(x) — the
         // Gauss error function + complement, via libm.
         ids::erf | ids::erfc => {

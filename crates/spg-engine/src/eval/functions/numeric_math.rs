@@ -5,9 +5,11 @@
 //! decimal weight, the same estimate PostgreSQL makes, so the two agree
 //! on where the digits stop.
 
-use spg_storage::bignum::BigNumeric;
+use spg_sql::ast::BinOp;
+use spg_storage::{Value, bignum::BigNumeric};
 
-use super::EvalError;
+use super::{EvalError, arg_type_list, value_to_f64};
+use crate::eval::binop::{bignum_to_value, numeric_special_result, value_to_bignum};
 
 const MIN_SIG_DIGITS: i64 = 16;
 const MAX_SCALE: i64 = 1000;
@@ -15,6 +17,50 @@ const MAX_SCALE: i64 = 1000;
 const GUARD: i64 = 10;
 const LOG10_E: f64 = 0.434294481903252;
 const LN_10: f64 = 2.302585092994046;
+
+pub(super) fn truncated_quotient(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+    let [left, right] = args else {
+        return Err(EvalError::WrongArity {
+            name: "div".into(),
+            types: arg_type_list(args),
+        });
+    };
+    if matches!(left, Value::Null) || matches!(right, Value::Null) {
+        return Ok(Value::Null);
+    }
+    let integer = |value: &Value<'_>| match value {
+        Value::SmallInt(n) => Some(i128::from(*n)),
+        Value::Int(n) => Some(i128::from(*n)),
+        Value::BigInt(n) => Some(i128::from(*n)),
+        _ => None,
+    };
+    if let (Some(left), Some(right)) = (integer(left), integer(right)) {
+        return left
+            .checked_div(right)
+            .map(|quotient| Value::numeric(quotient, 0))
+            .ok_or(EvalError::DivisionByZero);
+    }
+    if let Some(result) = numeric_special_result(BinOp::Div, left, right) {
+        return result;
+    }
+    if let (Some(left), Some(right)) = (value_to_bignum(left), value_to_bignum(right)) {
+        if right.is_zero() {
+            return Err(EvalError::DivisionByZero);
+        }
+        let scale = i64::from(left.scale().max(right.scale()));
+        let (quotient, _) = left.shift10(scale).div_rem_int(&right.shift10(scale));
+        return Ok(bignum_to_value(quotient));
+    }
+    let non_numeric = || EvalError::TypeMismatch {
+        detail: "div() needs numeric args".into(),
+    };
+    let left = value_to_f64(left).ok_or_else(non_numeric)?;
+    let right = value_to_f64(right).ok_or_else(non_numeric)?;
+    if right == 0.0 {
+        return Err(EvalError::DivisionByZero);
+    }
+    Ok(Value::numeric((left / right) as i128, 0))
+}
 
 fn overflow() -> EvalError {
     EvalError::TypeMismatch {
