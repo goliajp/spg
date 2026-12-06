@@ -464,3 +464,28 @@ fn merge_analyze_reports_rows_read_from_each_inherited_source() {
         assert!(plan.contains(node), "{plan}");
     }
 }
+
+#[test]
+fn merge_matched_conditions_apply_to_each_target_row() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int, v int)",
+        "CREATE TABLE src (id int, v int)",
+        "INSERT INTO dst VALUES (1,10),(1,20),(1,30),(2,40)",
+        "INSERT INTO src VALUES (1,11)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let returning = run(
+        &mut e,
+        "MERGE INTO dst d USING src s ON d.id=s.id
+         WHEN MATCHED AND d.v=10 THEN UPDATE SET v=s.v
+         WHEN MATCHED AND d.v=20 THEN DELETE
+         RETURNING d.v",
+    );
+    assert_eq!(returning, "11\n20");
+    assert_eq!(
+        run(&mut e, "SELECT * FROM dst ORDER BY id, v"),
+        "1|11\n1|30\n2|40"
+    );
+}
