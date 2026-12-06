@@ -240,6 +240,7 @@ impl Merged {
                 stages.push(MergeStage {
                     keeps_unmatched: super::keeps_unmatched(stmt, unmatched_side),
                     target: String::from(spg_sql::namespace::bare_of(&stmt.target)),
+                    join_filter: alloc::format!("{}", stmt.on),
                     kind,
                     inputs,
                     candidates,

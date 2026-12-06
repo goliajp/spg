@@ -10,6 +10,7 @@ pub(super) enum MergeProfile {
 
 pub(crate) struct MergeStage {
     pub(crate) target: String,
+    pub(crate) join_filter: String,
     pub(crate) kind: MergeStageKind,
     pub(crate) keeps_unmatched: bool,
     pub(crate) inputs: MergeInputs,

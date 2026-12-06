@@ -269,6 +269,7 @@ fn merge_analyze_shows_measured_insert_only_hierarchy_stage() {
         r#""Node Type": "Merge Stages""#,
         r#""Node Type": "Nested Loop""#,
         r#""Node Type": "Materialized Unmatched Source""#,
+        r#""Join Filter": "(d.id = s.id)""#,
         r#""Actual Rows": 2.00"#,
         r#""Tuples Inserted": 1"#,
     ] {

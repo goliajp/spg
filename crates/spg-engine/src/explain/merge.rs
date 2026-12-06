@@ -31,6 +31,8 @@ fn stage_plan(stage: &MergeStage) -> PlanNode {
     };
     let mut join = measured(head, stage.candidates);
     join.join_type = Some(join_type);
+    join.attrs
+        .push(alloc::format!("Join Filter: {}", stage.join_filter));
     let source = match stage.kind {
         MergeStageKind::Member => "Merge Source",
         MergeStageKind::Unmatched => "Materialized Unmatched Source",
