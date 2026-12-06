@@ -477,3 +477,16 @@ fn nested_select_list_srf_describes_the_surrounding_expression() {
     assert_eq!(got.oids, [1700, 25]);
     assert_eq!(got.rows, ["1.5", "2.5"]);
 }
+
+#[test]
+fn generate_series_describe_includes_step_type() {
+    let (_guard, mut s) = portal_describe_server();
+    let got = crate::e2e_from_item_describe_wire_v7410::describe_and_run(
+        &mut s,
+        "SELECT generate_series(1, 3, 2::bigint) AS n, \
+         generate_series(1, 2, 0.5::numeric) AS d",
+        &[],
+    );
+    assert_eq!(got.oids, [20, 1700]);
+    assert_eq!(got.rows, ["1", "3", ""]);
+}
