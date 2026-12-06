@@ -59,6 +59,25 @@ fn assert_logged(engine: &mut Engine, expected: &str) {
     assert_eq!(rows[0].values[0], Value::text(expected));
 }
 
+fn assert_end_trigger_skips_table_visits(sql: &str, tag: &str) {
+    let mut engine = drop_fixture(8);
+    for setup in [
+        "CREATE FUNCTION record_end() RETURNS event_trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM count(*) FROM pg_event_trigger_ddl_commands();
+         INSERT INTO log VALUES (tg_tag); END $$",
+        "CREATE EVENT TRIGGER watch_end ON ddl_command_end EXECUTE FUNCTION record_end()",
+    ] {
+        engine.execute(setup).unwrap();
+    }
+    assert_eq!(table_visits(&mut engine, sql), 0, "{sql}");
+    assert_logged(&mut engine, tag);
+}
+
+#[test]
+fn ddl_command_end_skips_table_visits_for_drop_column() {
+    assert_end_trigger_skips_table_visits("ALTER TABLE target DROP COLUMN b", "ALTER TABLE");
+}
+
 #[test]
 fn sql_drop_visits_tables_to_report_dropped_objects() {
     for (sql, identity) in [
