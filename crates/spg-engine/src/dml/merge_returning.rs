@@ -11,9 +11,7 @@ use crate::{CancelToken, Engine, EngineError, QueryResult};
 mod projection;
 pub(crate) use projection::{merge_returning_columns, merge_returning_projection};
 
-/// v7.39 (round 130) — one per action a MERGE actually took, captured so a
-/// trailing `RETURNING` can project `merge_action()` / `OLD.*` / `NEW.*` / the
-/// target+source aliases after the plan applies.
+/// a planned action whose row versions are filled in when the write succeeds
 pub(super) struct MergeRetRecord {
     pub(super) action: &'static str,
     /// The row as `t.*` sees it: NEW for UPDATE/INSERT, the deleted row for DELETE.
@@ -73,7 +71,11 @@ impl Engine {
         let ctx = self.ev_ctx(&syn, None);
         let cancel = CancelToken::none();
         let mut out_rows: Vec<Row<'static>> = Vec::with_capacity(records.len());
-        for rec in &records {
+        // a BEFORE trigger can suppress a planned write
+        for rec in records
+            .iter()
+            .filter(|r| r.old_version.is_some() || r.new_version.is_some())
+        {
             let null_block = || alloc::vec![Value::Null; t_arity];
             let left = match (rec.action, rec.old_version, rec.new_version) {
                 ("DELETE", Some(old), _) => Some(old),

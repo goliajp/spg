@@ -375,6 +375,16 @@ fn explain_analyze_counts_only_merge_actions_that_wrote_rows() {
     );
     e.execute("ROLLBACK").unwrap();
 
+    e.execute("BEGIN").unwrap();
+    assert_eq!(
+        run(
+            &mut e,
+            &format!("WITH changed AS ({merge} RETURNING d.id) SELECT id FROM changed ORDER BY id"),
+        ),
+        "1\n2\n4\n8"
+    );
+    e.execute("ROLLBACK").unwrap();
+
     let json = run(
         &mut e,
         &format!("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, FORMAT JSON) {merge} RETURNING d.*"),
