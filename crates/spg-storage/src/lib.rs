@@ -78,6 +78,7 @@ pub use result_kind::ResultKind;
 mod mysql_origin;
 pub use mysql_origin::{MysqlMembers, MysqlOrigin, MysqlZerofill};
 mod replica_identity;
+mod cluster_index;
 mod role_names;
 mod role_revoke;
 mod routine_config;
@@ -4887,6 +4888,7 @@ pub struct Table {
     /// free it again at the next rebase), 5% of a concurrent ingest's
     /// CPU. Copied only when the schema itself changes.
     schema: alloc::sync::Arc<TableSchema>,
+    cluster_index_oid: Option<i64>,
     /// v7.38.18 (S2) — the DATABASE's collation, copied in by the
     /// catalog that owns this table.
     ///
@@ -9269,8 +9271,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v149 the collation each composite field declares.
 /// v150 the prefix of each index key part after the first; v151 the order MySQL lists the keys in;
 /// v152 what MySQL declared of a column and a table beside their types; v153 the `[]`s of an
-/// array column's and a composite field's declared type.
-const FILE_VERSION: u8 = 153;
+/// array column's and a composite field's declared type; v154 the chosen clustering index.
+const FILE_VERSION: u8 = 154;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10943,6 +10945,9 @@ impl Catalog {
         if version >= 153 {
             self.write_field_ndims(&mut out);
         }
+        if version >= 154 {
+            self.write_cluster_indexes(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11647,6 +11652,9 @@ impl Catalog {
         }
         if version >= 153 {
             cat.read_field_ndims(&mut cur)?;
+        }
+        if version >= 154 {
+            cat.read_cluster_indexes(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

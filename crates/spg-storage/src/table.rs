@@ -11,6 +11,7 @@ impl Table {
     pub fn new(schema: TableSchema) -> Self {
         Self {
             schema: alloc::sync::Arc::new(schema),
+            cluster_index_oid: None,
             db_collation: None,
             expr_index_complete: alloc::collections::BTreeSet::new(),
             rel_id: crate::row_header::RelId::UNASSIGNED,
