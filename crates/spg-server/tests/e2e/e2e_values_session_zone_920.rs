@@ -243,7 +243,8 @@ fn replay_preserves_legacy_temporal_assignments_and_keeps_new_writes() {
 
     let dates = "SELECT string_agg(d::text, ',' ORDER BY d) FROM ordinary_dates";
     let instants = "SELECT string_agg(t::text, ',' ORDER BY t) FROM ordinary_instants";
-    let (mut child, mut s) = start(&dir);
+    let (child, mut s) = start(&dir);
+    let mut child = common::ChildGuard(child);
     ok(&mut s, "SET TIME ZONE 'Asia/Tokyo'");
     assert_eq!(one(&mut s, dates), "2024-01-01");
     assert_eq!(
@@ -255,16 +256,15 @@ fn replay_preserves_legacy_temporal_assignments_and_keeps_new_writes() {
         "INSERT INTO ordinary_dates VALUES (TIMESTAMPTZ '2024-01-01 16:00+00');
          INSERT INTO ordinary_instants VALUES (to_timestamp(0))",
     );
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
 
-    let (mut child, mut s) = start(&dir);
+    let (child, mut s) = start(&dir);
+    let _child = common::ChildGuard(child);
     ok(&mut s, "SET TIME ZONE 'Asia/Tokyo'");
     assert_eq!(one(&mut s, dates), "2024-01-01,2024-01-02");
     assert_eq!(
         one(&mut s, instants),
         "1970-01-01 00:00:00+09,1970-01-01 09:00:00+09,2024-01-01 00:00:00+09"
     );
-    child.kill().unwrap();
-    child.wait().unwrap();
 }
