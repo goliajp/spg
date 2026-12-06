@@ -8,8 +8,8 @@ use crate::{Catalog, NEW_OID_FLOOR, OidClass};
 
 impl Catalog {
     /// Number the objects `keys` names anew, each in turn, as PostgreSQL
-    /// numbers the indexes and constraints it rebuilds; a comment on one
-    /// moves to its new number.
+    /// numbers the indexes and constraints it rebuilds. References to the
+    /// rebuilt indexes and constraints follow their new numbers.
     pub fn renew_oids(&mut self, keys: &[(OidClass, String)]) {
         let before: BTreeMap<(OidClass, String), u32> = (keys.iter())
             .filter_map(|(c, k)| Some(((*c, k.clone()), self.oid_of(*c, k)?)))
@@ -17,9 +17,12 @@ impl Catalog {
         for (class, key) in before.keys() {
             self.oids.make_mut().remove(&(*class, key.clone()));
         }
+        let mut remapped = BTreeMap::new();
         for (class, key) in keys.iter().filter(|k| before.contains_key(k)) {
-            self.assign_oid(*class, key);
+            let oid = self.assign_oid(*class, key);
+            remapped.insert(before[&(*class, key.clone())], oid);
         }
+        self.remap_cluster_index_oids(&before, &remapped);
         self.renumber_comments(&before);
     }
 

@@ -20,13 +20,13 @@ impl Table {
 }
 
 impl Catalog {
-    pub(crate) fn remap_cluster_index_oids(
+    pub(crate) fn remap_cluster_index_oids<'a>(
         &mut self,
-        allocated: &[((OidClass, String), u32)],
+        original_indexes: impl IntoIterator<Item = (&'a (OidClass, String), &'a u32)>,
         remapped: &BTreeMap<u32, u32>,
     ) {
-        let selections: Vec<_> = allocated
-            .iter()
+        let selections: Vec<_> = original_indexes
+            .into_iter()
             .filter(|((class, _), _)| {
                 matches!(
                     class,

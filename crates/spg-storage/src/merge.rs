@@ -249,7 +249,7 @@ impl Catalog {
                 .collect()
         };
         if !renumbered.is_empty() {
-            self.remap_cluster_index_oids(&mine, &renumbered);
+            self.remap_cluster_index_oids(mine.iter().map(|(key, oid)| (key, oid)), &renumbered);
         }
         if !mine.is_empty() {
             let oids = self.oids.make_mut();

@@ -155,3 +155,26 @@ fn alter_table_cluster_selection_keeps_its_index_when_commit_renumbers_it() {
     assert_ne!(ok(&mut b, "SELECT 't_pkey'::regclass::oid"), before);
     assert_eq!(clustered(&mut b), ["t_pkey"]);
 }
+
+#[test]
+fn alter_table_cluster_selection_handles_indexes_added_or_rebuilt_by_alter_table() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    let mut s = connect(&addr);
+    ok(&mut s, "CREATE TABLE t (id int, name text)");
+    ok(
+        &mut s,
+        "ALTER TABLE t ADD CONSTRAINT t_id_key UNIQUE (id), CLUSTER ON t_id_key",
+    );
+    assert_eq!(clustered(&mut s), ["t_id_key"]);
+    let original = ok(&mut s, "SELECT 't_id_key'::regclass::oid");
+    ok(&mut s, "ALTER TABLE t ALTER COLUMN id TYPE bigint");
+    assert_ne!(ok(&mut s, "SELECT 't_id_key'::regclass::oid"), original);
+    assert_eq!(clustered(&mut s), ["t_id_key"]);
+    ok(
+        &mut s,
+        "ALTER TABLE t CLUSTER ON t_name_key, ADD CONSTRAINT t_name_key UNIQUE (name)",
+    );
+    assert_eq!(clustered(&mut s), ["t_name_key"]);
+}

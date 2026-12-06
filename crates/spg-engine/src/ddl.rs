@@ -347,8 +347,20 @@ impl Engine {
             self.freeze_constraint_names(key);
         }
         let before = key.as_deref().and_then(|k| self.mysql_table_before(k));
+        let mut cluster_actions = Vec::new();
         for target in s.targets {
-            self.exec_alter_table_subaction(&table_name, target, s.only)?;
+            if matches!(target, spg_sql::ast::AlterTableTarget::ClusterOn { .. }) {
+                cluster_actions.push(target);
+            } else {
+                self.exec_alter_table_subaction(&table_name, target, s.only)?;
+            }
+        }
+        if !cluster_actions.is_empty() {
+            // an index created by another subcommand needs its catalog identity first
+            self.sync_index_oids();
+            for target in cluster_actions {
+                self.exec_alter_table_subaction(&table_name, target, s.only)?;
+            }
         }
         // what the statement added is named now, at creation, as PostgreSQL names it (or MySQL)
         if let Some(key) = self
