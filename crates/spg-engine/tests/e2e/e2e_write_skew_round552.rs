@@ -85,6 +85,38 @@ fn serializable_reader_can_commit_after_dml_that_writes_no_rows() {
     }
 }
 
+#[test]
+fn serializable_reader_can_commit_after_trigger_writes_no_rows_to_read_table() {
+    let mut e = tally_engine();
+    if !e.mvcc_inplace() {
+        return;
+    }
+    for sql in [
+        "CREATE TABLE source (id int PRIMARY KEY, value int)",
+        "INSERT INTO source VALUES (1, 10)",
+        "CREATE FUNCTION untouched_tally() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN UPDATE tally SET value = 30 WHERE id = 3; RETURN NULL; END $$",
+        "CREATE TRIGGER source_update AFTER UPDATE ON source \
+         FOR EACH STATEMENT EXECUTE FUNCTION untouched_tally()",
+    ] {
+        e.execute_in(sql, IMPLICIT).unwrap();
+    }
+    let (reader, writer) = (TxId(11), TxId(12));
+    e.execute_in("BEGIN ISOLATION LEVEL SERIALIZABLE", reader)
+        .unwrap();
+    assert_eq!(rows(&mut e, "SELECT sum(value) FROM tally", reader), ["30"]);
+    e.execute_in("BEGIN", writer).unwrap();
+    e.execute_in("UPDATE source SET value = 24 WHERE id = 1", writer)
+        .unwrap();
+    e.execute_in("COMMIT", writer).unwrap();
+    e.execute_in("COMMIT", reader).unwrap();
+    assert_eq!(rows(&mut e, "SELECT value FROM source", IMPLICIT), ["24"]);
+    assert_eq!(
+        rows(&mut e, "SELECT * FROM tally ORDER BY id", IMPLICIT),
+        ["1|10", "2|20"]
+    );
+}
+
 fn tally_engine() -> Engine {
     let mut e = Engine::new();
     e.execute_in(
