@@ -3997,7 +3997,7 @@ fn eval_function_call_positional(
     }
     let evaluated: Result<Vec<Value<'static>>, _> =
         args.iter().map(|a| eval_expr(a, row, ctx)).collect();
-    let mut evaluated = evaluated?;
+    let mut evaluated = array_cast::function_arguments(name, args, evaluated?, ctx)?;
     if let Some(result) = mysql_compound_date_call(name, args, &mut evaluated, ctx) {
         return result;
     }

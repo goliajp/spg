@@ -148,3 +148,36 @@ fn null_passthrough() {
         spg_storage::Value::Null
     ));
 }
+
+#[test]
+fn array_cat_coerces_an_unknown_literal_to_the_other_array_type() {
+    let mut e = Engine::new();
+    for (sql, expected) in [
+        (
+            "SELECT array_cat('[0:1]={1,2}'::int[], '{3}')::text",
+            "[0:2]={1,2,3}",
+        ),
+        (
+            "SELECT array_cat('{1}', '[3:4]={2,3}'::int[])::text",
+            "{1,2,3}",
+        ),
+        (
+            "SELECT array_cat(ARRAY[1.5, 2], '{3.25}')::text",
+            "{1.5,2,3.25}",
+        ),
+        ("SELECT array_cat(NULL::int[], '{4}')::text", "{4}"),
+    ] {
+        assert_eq!(
+            first(&mut e, sql),
+            spg_storage::Value::text(expected),
+            "{sql}"
+        );
+    }
+    let sql = "SELECT array_cat(ARRAY[1], '{2}'::text)";
+    let error = e.execute(sql).unwrap_err();
+    assert_eq!(
+        spg_engine::sqlstate::error_to_wire(&error).0,
+        "42883",
+        "{sql}"
+    );
+}

@@ -5,11 +5,48 @@
 //! `ARRAY[1.25::float8, 2.5]::int[]` rounds the numeric `2.5` to 3.
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use spg_sql::ast::{CastTarget, Expr};
 use spg_storage::{DataType, Value};
 
-use super::EvalError;
+use super::{EvalContext, EvalError, is_unknown_string_literal};
+
+/// An untyped literal passed to array_cat takes its sibling's array type.
+pub(super) fn function_arguments(
+    name: &str,
+    args: &[Expr],
+    mut values: Vec<Value<'static>>,
+    ctx: &EvalContext<'_>,
+) -> Result<Vec<Value<'static>>, EvalError> {
+    if ctx.mysql_dialect
+        || crate::replay_mode::older_release()
+        || !name.eq_ignore_ascii_case("array_cat")
+    {
+        return Ok(values);
+    }
+    let [left, right] = args else {
+        return Ok(values);
+    };
+    let (literal, sibling) = match (
+        is_unknown_string_literal(left),
+        is_unknown_string_literal(right),
+    ) {
+        (true, false) => (0, 1),
+        (false, true) => (1, 0),
+        _ => return Ok(values),
+    };
+    if let Some(ty) = values[sibling]
+        .data_type()
+        .or_else(|| ctx.describe(&args[sibling]).map(|info| info.ty))
+        .filter(|ty| crate::describe::array_element_type(*ty).is_some())
+    {
+        let value = core::mem::replace(&mut values[literal], Value::Null);
+        values[literal] = crate::conversions::coerce_value(value, ty, "", 0)
+            .map_err(crate::range_user::eval_error)?;
+    }
+    Ok(values)
+}
 
 /// The element target of an array cast whose elements are numbers or
 /// booleans, with its type.
