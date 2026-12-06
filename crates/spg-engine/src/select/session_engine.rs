@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use crate::Engine;
 
 impl Engine {
@@ -9,6 +11,7 @@ impl Engine {
     pub(super) fn session_engine(&self, catalog: crate::Catalog) -> Engine {
         let mut e = Engine::on_live(catalog);
         e.eval_notices = alloc::sync::Arc::clone(&self.eval_notices);
+        e.select_reads.clone_from(&self.select_reads);
         e.booked_sleep_us = alloc::sync::Arc::clone(&self.booked_sleep_us);
         e.shared = alloc::sync::Arc::clone(&self.shared);
         e.part_of = Some(self.as_whole());
@@ -34,5 +37,16 @@ impl Engine {
         e.tz_localize_fn = self.tz_localize_fn;
         e.tz_abbrev_fn = self.tz_abbrev_fn;
         e
+    }
+
+    /// A view's body reads as the view's owner, as PostgreSQL reads it,
+    /// unless the view reads as its reader.
+    pub(super) fn read_as_view_owner(&self, e: &mut Engine, view: Option<&str>) {
+        if let Some(v) = view
+            && !self.view_is_security_invoker(v)
+        {
+            let key = String::from(crate::session::VIEW_OWNER_KEY);
+            e.sess_mut().session_params.insert(key, self.view_owner(v));
+        }
     }
 }

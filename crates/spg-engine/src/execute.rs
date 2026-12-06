@@ -1387,9 +1387,8 @@ impl Engine {
     #[cfg(feature = "std")]
     fn discard_tx_on_panic(&mut self, tx_id: TxId) {
         self.abandon_tx(tx_id);
-        // Per-statement scratch: reset so no stale writer version leaks into
-        // the next statement (the caller also restores the saved value).
         self.stmt_writer_version = None;
+        self.select_reads = None;
     }
 
     fn execute_inner_with_cancel(
@@ -1601,10 +1600,7 @@ impl Engine {
             self.maybe_rc_rebase()?;
         }
         let statement_image = self.statement_image(&stmt, facts.as_ref());
-        // v7.39 (round 552) — what a SERIALIZABLE tx READ, taken before
-        // the statement is consumed, recorded after it succeeds.
-        let read_tables = self.tx_reads_of(&stmt);
-        let implicit_reads = self.implicit_reads_of(&stmt);
+        let reads = self.statement_reads(&stmt);
         // v7.40.12 — taken before the statement is consumed; see
         // `takes_a_snapshot` for the measured list and why the counter needs it.
         let takes_snapshot = crate::transaction::takes_a_snapshot(&stmt);
@@ -1665,10 +1661,10 @@ impl Engine {
         // 9.2.0 — the locking clauses inside subqueries; see
         // `lock_nested_subqueries`. Inside the statement, so a NOWAIT
         // refusal or a lock wait is this statement's outcome like the top level's.
-        let result = match self.lock_nested_subqueries(&mut stmt, cancel) {
-            Ok(()) => self.dispatch_with_event_triggers(stmt, cancel),
-            Err(e) => Err(e),
-        };
+        let (result, selected) = self.with_select_reads(&reads, |engine| {
+            engine.lock_nested_subqueries(&mut stmt, cancel)?;
+            engine.dispatch_with_event_triggers(stmt, cancel)
+        });
         self.lock_skip_rows.clear();
         let (result, undo) = self.routine_tx_close(result, undo);
         if result.is_err()
@@ -1707,8 +1703,7 @@ impl Engine {
         self.release_autocommit_stmt_locks();
         if result.is_ok() {
             self.record_tx_stmt(&tx_class, takes_snapshot);
-            self.record_tx_reads(read_tables);
-            self.record_implicit_reads(implicit_reads);
+            self.record_statement_reads(reads, selected);
         }
         // v7.39 (round 298) — the witness is THIS connection's slot. `in_transaction()` is true
         // whenever ANY connection holds a transaction, so an autocommit failure used to abort a

@@ -1668,6 +1668,7 @@ pub struct Engine {
     /// log record cannot be written or made durable (`take_statement_undo`).
     statement_undo: Option<StatementUndo>,
     pending_implicit_dependencies: Option<crate::transaction::tx_reads::ImplicitDependencies>,
+    pub(crate) select_reads: Option<crate::transaction::tx_reads::SelectReads>,
     /// 9.2.0 (N3) — a statement parsed by `row_section_targets`, and the
     /// NOTICEs its parse raised, reused by the run of the same text.
     preparsed: Option<(String, spg_sql::ast::Statement, Vec<String>)>,
@@ -1891,6 +1892,7 @@ impl Engine {
             prepared_commit: None,
             statement_undo: None,
             pending_implicit_dependencies: None,
+            select_reads: None,
             preparsed: None,
             alone_rows: None,
             last_redo: Vec::new(),
@@ -2359,6 +2361,7 @@ impl Engine {
             prepared_commit: None,
             statement_undo: None,
             pending_implicit_dependencies: None,
+            select_reads: None,
             preparsed: None,
             alone_rows: None,
             last_redo: Vec::new(),
@@ -2557,6 +2560,7 @@ impl Engine {
                     prepared_commit: None,
                     statement_undo: None,
                     pending_implicit_dependencies: None,
+                    select_reads: None,
                     preparsed: None,
                     alone_rows: None,
                     last_redo: Vec::new(),
@@ -3261,32 +3265,6 @@ impl Engine {
     #[must_use]
     pub fn xact_start_micros(&self, tx_id: TxId) -> Option<i64> {
         self.tx_catalogs.get(&tx_id)?.xact_start_micros
-    }
-
-    /// Whether this connection's transaction must wait before its first
-    /// snapshot: `SERIALIZABLE READ ONLY DEFERRABLE` waits until no
-    /// concurrent SERIALIZABLE read-write transaction is in flight, read off
-    /// each transaction's own modes (`TxState`). The caller holds nothing
-    /// while it waits; see [`EngineError::DeferrableWouldBlock`].
-    #[must_use]
-    pub fn deferrable_must_wait(&self, tx_id: TxId) -> bool {
-        use spg_sql::ast::IsolationLevel::Serializable;
-        let Some(me) = self.tx_catalogs.get(&tx_id) else {
-            return false;
-        };
-        if !(me.deferrable && me.read_only && me.isolation == Serializable) {
-            return false;
-        }
-        // Only before the first snapshot. Once this transaction has one,
-        // deferring is meaningless -- and PG stops waiting too.
-        if me.stmts_run > 0 {
-            return false;
-        }
-        self.shared
-            .open_txs
-            .lock()
-            .iter()
-            .any(|(id, st)| *id != tx_id && st.serializable_rw)
     }
 
     /// v7.40.12 — the host has just opened a transaction to wrap a

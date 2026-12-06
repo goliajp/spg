@@ -463,3 +463,65 @@ fn write_skew_committed_at_the_same_moment_aborts_one() {
         );
     }
 }
+
+#[test]
+fn serializable_reads_inside_sql_functions() {
+    routine_reads(
+        "sql",
+        "SELECT count(*) FROM allocations",
+        "SELECT count(*) FROM reservations",
+    );
+}
+
+#[test]
+fn serializable_reads_inside_plpgsql_functions() {
+    routine_reads(
+        "plpgsql",
+        "DECLARE n bigint; BEGIN SELECT count(*) INTO n FROM allocations; RETURN n; END",
+        "DECLARE n bigint; BEGIN SELECT count(*) INTO n FROM reservations; RETURN n; END",
+    );
+}
+
+fn routine_reads(language: &str, allocation_body: &str, reservation_body: &str) {
+    let (_child, addrs) = spawn(language);
+    let addr = addrs.pgwire.as_ref().unwrap();
+    let mut a = open(addr);
+    let mut b = open(addr);
+    ok(&mut a, "CREATE TABLE allocations (amount INT)");
+    ok(&mut a, "CREATE TABLE reservations (amount INT)");
+    for (name, body) in [
+        ("allocation_count", allocation_body),
+        ("reservation_count", reservation_body),
+    ] {
+        ok(
+            &mut a,
+            &format!(
+                "CREATE FUNCTION {name}() RETURNS bigint LANGUAGE {language} AS $fn${body}$fn$"
+            ),
+        );
+    }
+    for (isolation, conflict) in [("SERIALIZABLE", true), ("REPEATABLE READ", false)] {
+        ok(&mut a, "TRUNCATE allocations, reservations");
+        for connection in [&mut a, &mut b] {
+            ok(connection, &format!("BEGIN ISOLATION LEVEL {isolation}"));
+        }
+        assert_eq!(col0(&ok(&mut a, "SELECT allocation_count()")), ["0"]);
+        assert_eq!(col0(&ok(&mut b, "SELECT reservation_count()")), ["0"]);
+        ok(&mut a, "INSERT INTO reservations VALUES (1)");
+        ok(&mut b, "INSERT INTO allocations VALUES (1)");
+        ok(&mut a, "COMMIT");
+        assert_eq!(
+            error_field(&q(&mut b, "COMMIT"), b'C').as_deref(),
+            conflict.then_some("40001"),
+            "{language} at {isolation}"
+        );
+        assert_eq!(
+            col0(&ok(&mut a, "SELECT count(*) FROM allocations")),
+            [if conflict { "0" } else { "1" }]
+        );
+        assert_eq!(
+            col0(&ok(&mut a, "SELECT count(*) FROM reservations")),
+            ["1"]
+        );
+    }
+}

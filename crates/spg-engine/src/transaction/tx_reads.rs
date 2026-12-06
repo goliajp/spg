@@ -6,17 +6,26 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::convert::Infallible;
 
-use spg_sql::ast::{Cte, CteBody, Expr, IsolationLevel, Statement};
+use spg_sql::ast::{Cte, CteBody, Expr, IsolationLevel, SelectStatement, Statement};
 use spg_storage::Catalog;
 
 use crate::qualify::{for_each_cte_scope, for_each_relation_ref};
-use crate::{Engine, TxId, TxState};
+use crate::{Engine, TxId, TxState, sync::Lock};
 
 /// A relation as a statement names it, and whether it wrote the schema.
 type Named = (String, bool);
+
+pub(crate) type SelectReads = Arc<Lock<BTreeSet<String>>>;
+
+pub(crate) enum StatementReads {
+    Explicit(BTreeSet<Named>),
+    Implicit(BTreeSet<String>),
+    Untracked,
+}
 
 #[derive(Debug)]
 pub(crate) struct ImplicitDependencies {
@@ -25,6 +34,32 @@ pub(crate) struct ImplicitDependencies {
 }
 
 impl Engine {
+    /// Whether this connection's transaction must wait before its first
+    /// snapshot: `SERIALIZABLE READ ONLY DEFERRABLE` waits until no
+    /// concurrent SERIALIZABLE read-write transaction is in flight, read off
+    /// each transaction's own modes (`TxState`). The caller holds nothing
+    /// while it waits; see [`crate::EngineError::DeferrableWouldBlock`].
+    #[must_use]
+    pub fn deferrable_must_wait(&self, tx_id: TxId) -> bool {
+        use IsolationLevel::Serializable;
+        let Some(me) = self.tx_catalogs.get(&tx_id) else {
+            return false;
+        };
+        if !(me.deferrable && me.read_only && me.isolation == Serializable) {
+            return false;
+        }
+        // Only before the first snapshot. Once this transaction has one,
+        // deferring is meaningless -- and PG stops waiting too.
+        if me.stmts_run > 0 {
+            return false;
+        }
+        self.shared
+            .open_txs
+            .lock()
+            .iter()
+            .any(|(id, st)| *id != tx_id && st.serializable_rw)
+    }
+
     /// 9.2.0 — record what other connections may read of `tx_id` (see
     /// `shared::TxSummary`); again whenever its isolation, access mode or held snapshot changes.
     pub(crate) fn publish_tx(&self, tx_id: TxId) {
@@ -89,24 +124,69 @@ impl Engine {
         None
     }
 
-    /// What `stmt` reads, when the open transaction is SERIALIZABLE: only that level pays for it.
-    pub(crate) fn tx_reads_of(&self, stmt: &Statement) -> BTreeSet<Named> {
+    pub(crate) fn statement_reads(&self, stmt: &Statement) -> StatementReads {
         let open = self.current_tx.and_then(|id| self.tx_catalogs.get(&id));
-        if open.is_none_or(|st| st.isolation != IsolationLevel::Serializable) {
-            return BTreeSet::new();
+        if open.is_some_and(|st| st.isolation == IsolationLevel::Serializable) {
+            StatementReads::Explicit(reads_named_by(stmt))
+        } else if self.tracks_implicit_dependencies() {
+            StatementReads::Implicit(table_keys(
+                self.active_catalog(),
+                reads_named_by(stmt),
+                self.sess().speaks_mysql,
+            ))
+        } else {
+            StatementReads::Untracked
         }
-        reads_named_by(stmt)
     }
 
-    pub(crate) fn implicit_reads_of(&self, stmt: &Statement) -> BTreeSet<String> {
-        if !self.tracks_implicit_dependencies() {
-            return BTreeSet::new();
+    pub(crate) fn with_select_reads<T>(
+        &mut self,
+        reads: &StatementReads,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> (T, BTreeSet<String>) {
+        if matches!(reads, StatementReads::Untracked) {
+            return (run(self), BTreeSet::new());
         }
-        table_keys(
-            self.active_catalog(),
-            reads_named_by(stmt),
-            self.sess().speaks_mysql,
-        )
+        let selected: SelectReads = Arc::default();
+        let parent = self.select_reads.replace(Arc::clone(&selected));
+        let result = run(self);
+        self.select_reads = parent;
+        let selected = core::mem::take(&mut *selected.lock());
+        (result, selected)
+    }
+
+    /// A function's queries are absent from its caller's AST. Resolve their
+    /// table keys while their catalog and name resolution are still in scope.
+    pub(crate) fn note_select_reads(&self, select: &SelectStatement) {
+        let Some(selected) = &self.select_reads else {
+            return;
+        };
+        let names = reads_from_body(CteBody::Select(select.clone()));
+        if !names.is_empty() {
+            let keys = table_keys(self.active_catalog(), names, self.sess().speaks_mysql);
+            selected.lock().extend(keys);
+        }
+    }
+
+    pub(crate) fn record_statement_reads(
+        &mut self,
+        reads: StatementReads,
+        mut selected: BTreeSet<String>,
+    ) {
+        match reads {
+            StatementReads::Explicit(names) => {
+                let keys = table_keys(self.active_catalog(), names, self.sess().speaks_mysql);
+                selected.extend(keys);
+                if let Some(st) = self.current_tx.and_then(|id| self.tx_catalogs.get_mut(&id)) {
+                    st.read_tables.extend(selected);
+                }
+            }
+            StatementReads::Implicit(keys) => {
+                selected.extend(keys);
+                self.record_implicit_reads(selected);
+            }
+            StatementReads::Untracked => {}
+        }
     }
 
     pub(crate) fn tracks_implicit_dependencies(&self) -> bool {
@@ -120,7 +200,7 @@ impl Engine {
                 .any(|tx| tx.serializable_rw)
     }
 
-    pub(crate) fn record_implicit_reads(&mut self, reads: BTreeSet<String>) {
+    fn record_implicit_reads(&mut self, reads: BTreeSet<String>) {
         let Some(version) = self.stmt_writer_version else {
             return;
         };
@@ -170,32 +250,25 @@ impl Engine {
     pub const fn implicit_dependencies_pending(&self) -> bool {
         self.pending_implicit_dependencies.is_some()
     }
-
-    pub(crate) fn record_tx_reads(&mut self, names: BTreeSet<Named>) {
-        let Some(tx_id) = self.current_tx else { return };
-        if names.is_empty() {
-            return;
-        }
-        let keys = table_keys(self.active_catalog(), names, self.sess().speaks_mysql);
-        if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
-            st.read_tables.extend(keys);
-        }
-    }
 }
 
 pub(crate) type ImplicitDependencyLog =
     alloc::collections::BTreeMap<TxId, alloc::collections::BTreeMap<String, BTreeSet<String>>>;
 
 fn reads_named_by(stmt: &Statement) -> BTreeSet<Named> {
-    let mut out = BTreeSet::new();
     let body = match stmt {
         Statement::Select(s) => CteBody::Select(s.clone()),
         Statement::Insert(i) => CteBody::Insert(Box::new(i.clone())),
         Statement::Update(u) => CteBody::Update(Box::new(u.clone())),
         Statement::Delete(d) => CteBody::Delete(Box::new(d.clone())),
         Statement::Merge(m) => CteBody::Merge(Box::new(m.clone())),
-        _ => return out,
+        _ => return BTreeSet::new(),
     };
+    reads_from_body(body)
+}
+
+fn reads_from_body(body: CteBody) -> BTreeSet<Named> {
+    let mut out = BTreeSet::new();
     reads_of(body, &[], &mut out);
     out.retain(|(t, _)| !t.starts_with("__spg_"));
     out

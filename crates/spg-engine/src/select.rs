@@ -1636,17 +1636,6 @@ impl Engine {
         e
     }
 
-    /// A view's body reads as the view's owner, as PostgreSQL reads it,
-    /// unless the view reads as its reader.
-    fn read_as_view_owner(&self, e: &mut Engine, view: Option<&str>) {
-        if let Some(v) = view
-            && !self.view_is_security_invoker(v)
-        {
-            let key = String::from(crate::session::VIEW_OWNER_KEY);
-            e.sess_mut().session_params.insert(key, self.view_owner(v));
-        }
-    }
-
     /// v7.37.43-T4.4 — read-only CTE materialiser used by the
     /// `&self` SELECT path. Caller guarantees no modifying CTE bodies are present.
     pub(crate) fn materialise_ctes_readonly(
@@ -2808,6 +2797,7 @@ impl Engine {
         as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
         let _deadline = crate::stmt_deadline::enter_read(cancel);
+        self.note_select_reads(stmt);
         if let Some(bound) = crate::info_schema_calls::bound(self.active_catalog(), stmt) {
             return self.exec_select_cancel_as(&bound, cancel, as_role);
         }
