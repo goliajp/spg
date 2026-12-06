@@ -4934,9 +4934,9 @@ pub fn eval_expr(
         }
         // every body out of line: this is the recursive frame the 768 KiB stack
         // budget is tuned against, and a local here costs a nesting level
-        Expr::UserOperator { name, left, right } => {
-            crate::user_operators::eval(name, left.as_deref(), right, row, ctx)
-        }
+        Expr::UserOperator {
+            name, left, right, ..
+        } => crate::user_operators::eval(name, left.as_deref(), right, row, ctx),
         Expr::Binary { lhs, op, rhs }
             if crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx) =>
         {

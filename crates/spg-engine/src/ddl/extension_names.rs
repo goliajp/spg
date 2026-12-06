@@ -67,6 +67,7 @@ pub(crate) fn write_node(n: &mut Expr, cat: &Catalog, cols: &[ColumnSchema]) {
                 let name = written_key(&qualified_key(&schema, &alloc::format!("{op}")));
                 let (lhs, rhs) = (lhs.clone(), rhs.clone());
                 *n = Expr::UserOperator {
+                    token: spg_sql::ast::SrcToken::NONE,
                     name,
                     left: Some(lhs),
                     right: rhs,

@@ -151,6 +151,7 @@ fn claimed_spelling(n: &mut Expr, cat: &Catalog, ctx: &EvalContext<'_>) {
     };
     type_literals(left.as_deref_mut(), &mut right, key);
     *n = Expr::UserOperator {
+        token: spg_sql::ast::SrcToken::NONE,
         name: written_key(&qualified_key(schema_of(&key.0), &sym)),
         left,
         right,
@@ -160,7 +161,9 @@ fn claimed_spelling(n: &mut Expr, cat: &Catalog, ctx: &EvalContext<'_>) {
 /// Bind `n` when it is a bare user operator; `cols` are the columns it reads.
 pub(super) fn bind_node(n: &mut Expr, cat: &Catalog, cols: &[ColumnSchema]) {
     let ctx = EvalContext::new(cols, None).with_catalog(cat);
-    if let Expr::UserOperator { name, left, right } = n
+    if let Expr::UserOperator {
+        name, left, right, ..
+    } = n
         && !is_qualified(name)
         && let Some(key) = reached(cat, name, left.as_deref(), right, &ctx)
     {
@@ -200,7 +203,9 @@ pub(crate) fn write_operators_for_path(s: &mut SelectStatement, cat: &Catalog) {
 /// symbol with the same operands; `cols` are the columns it reads.
 pub(super) fn write_node(n: &mut Expr, cat: &Catalog, cols: &[ColumnSchema]) {
     let ctx = EvalContext::new(cols, None).with_catalog(cat);
-    if let Expr::UserOperator { name, left, right } = n
+    if let Expr::UserOperator {
+        name, left, right, ..
+    } = n
         && is_qualified(name)
         && let Some(bound) = reached(cat, name, left.as_deref(), right, &ctx)
         && reached(cat, bare_of(name), left.as_deref(), right, &ctx) == Some(bound)
@@ -233,7 +238,9 @@ impl Engine {
             }
             let mut hit = false;
             each_scoped(&mut sel, cat, &[], &mut |n, ctx| {
-                if let Expr::UserOperator { name, left, right } = n
+                if let Expr::UserOperator {
+                    name, left, right, ..
+                } = n
                     && is_qualified(name)
                 {
                     let (found, unknown) = candidates(cat, name, left.as_deref(), right, ctx);

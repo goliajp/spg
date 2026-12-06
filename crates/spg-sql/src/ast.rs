@@ -4669,6 +4669,8 @@ pub enum Expr {
         name: String,
         left: Option<Box<Expr>>,
         right: Box<Expr>,
+        /// Where the operator spelling starts, including an OPERATOR keyword.
+        token: SrcToken,
     },
     /// `<expr> COLLATE <name>`: the collation this expression compares under, whatever the column
     /// or the database says; the engine knows whether that changes anything.
@@ -9102,7 +9104,9 @@ impl fmt::Display for Expr {
                 f.write_str(")")
             }
             Self::Binary { lhs, op, rhs } => write!(f, "({lhs} {op} {rhs})"),
-            Self::UserOperator { name, left, right } => {
+            Self::UserOperator {
+                name, left, right, ..
+            } => {
                 let op = match name.split_once(crate::namespace::SEP) {
                     Some((schema, op)) => format!("OPERATOR({}.{op})", quote_ident(schema)),
                     None => name.clone(),

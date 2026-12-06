@@ -7039,8 +7039,14 @@ fn rewrite_expr(e: &Expr, keys: Keys<'_>, aggs: &[AggSpec]) -> Expr {
             op: *op,
             rhs: Box::new(rewrite_expr(rhs, keys, aggs)),
         },
-        Expr::UserOperator { name, left, right } => Expr::UserOperator {
+        Expr::UserOperator {
+            name,
+            left,
+            right,
+            token,
+        } => Expr::UserOperator {
             name: name.clone(),
+            token: *token,
             left: left
                 .as_deref()
                 .map(|l| Box::new(rewrite_expr(l, keys, aggs))),

@@ -11,8 +11,11 @@ pub(super) fn qualify_error(error: &mut EngineError, sql: &str, position: Option
             qualify_error(inner, sql, element_position(sql, Dialect::PG, at));
             return;
         }
-        EngineError::At { inner, .. } => {
-            qualify_error(inner, sql, position);
+        EngineError::At { token, inner } => {
+            let at = token
+                .index()
+                .and_then(|i| spg_sql::parser::syntax_error_position(sql, Dialect::PG, i));
+            qualify_error(inner, sql, at.or(position));
             return;
         }
         EngineError::Eval(EvalError::TypeMismatch { detail }) => detail,

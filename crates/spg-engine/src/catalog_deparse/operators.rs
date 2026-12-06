@@ -26,7 +26,10 @@ pub(crate) fn is_operator_call(e: &Expr) -> bool {
 /// anything else is `None`.
 /// `OPERATOR(pg_catalog.op)` shown as the built-in it names (`(j -> 'a'::text)`).
 pub(super) fn catalog_spelling(e: &Expr, cx: &Ctx<'_>, parent: super::Parent) -> Option<String> {
-    let Expr::UserOperator { name, left, right } = e else {
+    let Expr::UserOperator {
+        name, left, right, ..
+    } = e
+    else {
         return None;
     };
     let b =

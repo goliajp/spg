@@ -671,12 +671,13 @@ pub(crate) fn describe_expr_in(
 ) -> Option<ExprShape> {
     match e {
         // `OPERATOR(pg_catalog.op)` is typed as the built-in it names
-        Expr::UserOperator { name, left, right }
-            if let Some(b) = crate::user_operators::extension_spelling::catalog_builtin(
-                name,
-                left.as_deref(),
-                right,
-            ) =>
+        Expr::UserOperator {
+            name, left, right, ..
+        } if let Some(b) = crate::user_operators::extension_spelling::catalog_builtin(
+            name,
+            left.as_deref(),
+            right,
+        ) =>
         {
             describe_expr_in(&b, schema_cols, cat)
         }
@@ -684,6 +685,7 @@ pub(crate) fn describe_expr_in(
             name,
             left: None,
             right,
+            ..
         } => {
             let function = crate::user_operators::prefix_function(cat?, name, right, schema_cols)?;
             routine_shape::declared_shape("?column?", &function.returns)

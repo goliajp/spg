@@ -194,3 +194,63 @@ fn prefix_operator_results_use_the_overloads_declared_type_on_the_wire() {
         assert_eq!(value(&mut s, sql), expected, "{sql}");
     }
 }
+
+#[test]
+fn a_repeated_catalog_operator_reports_the_failing_occurrence() {
+    use crate::e2e_error_position_900::{field, query};
+    use crate::e2e_table_locks_920::{spawn, unique_dir};
+
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = open(&addr);
+    for (sql, failing, symbol) in [
+        (
+            "SELECT 1 OPERATOR(pg_catalog.+) 2, 'a'::text OPERATOR(pg_catalog.+) 1",
+            "OPERATOR(pg_catalog.+) 1",
+            "pg_catalog.+",
+        ),
+        (
+            "SELECT '表', 1 OPERATOR(\"pg_catalog\".+) 2, 'a'::text OPERATOR(\"pg_catalog\".+) 1",
+            "OPERATOR(\"pg_catalog\".+) 1",
+            "pg_catalog.+",
+        ),
+        (
+            "SELECT 'a'::text OPERATOR(pg_catalog.+) 1, 1 OPERATOR(pg_catalog.+) 2",
+            "OPERATOR(pg_catalog.+) 1",
+            "pg_catalog.+",
+        ),
+        (
+            "SELECT 1 + 2, 'a'::text OPERATOR(pg_catalog.+) 1",
+            "OPERATOR(pg_catalog.+) 1",
+            "pg_catalog.+",
+        ),
+        (
+            "SELECT 'a'::text + 1, 1 OPERATOR(pg_catalog.+) 2",
+            "+ 1",
+            "+",
+        ),
+    ] {
+        let position = (sql[..sql.find(failing).unwrap()].chars().count() + 1).to_string();
+        let replies = query(&mut s, sql);
+        let error = &replies.iter().find(|m| m.ty == b'E').expect(sql).body;
+        assert_eq!(field(error, b'C').as_deref(), Some("42883"), "{sql}");
+        assert_eq!(
+            field(error, b'M').unwrap(),
+            format!("operator does not exist: text {symbol} integer"),
+            "{sql}"
+        );
+        assert_eq!(
+            field(error, b'P').as_deref(),
+            Some(position.as_str()),
+            "{sql}"
+        );
+        assert_eq!(
+            field(error, b'H').as_deref(),
+            Some(
+                "No operator matches the given name and argument types. You might need to add explicit type casts."
+            ),
+            "{sql}"
+        );
+    }
+}

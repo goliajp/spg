@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use super::{ParseError, Parser};
 use crate::ast::{
     AlterOperatorAction, AlterOperatorStatement, CreateOperatorStatement, DropOperatorStatement,
-    Expr, Statement,
+    Expr, SrcToken, Statement,
 };
 use crate::lexer::Token;
 
@@ -69,12 +69,14 @@ impl Parser {
         if OP_RUNG < min_prec {
             return Ok(None);
         }
+        let token = SrcToken::at(self.pos);
         self.pos = end;
         let right = self.parse_expr(OP_RUNG + 1)?;
         Ok(Some(Expr::UserOperator {
             name,
             left: Some(Box::new(lhs.clone())),
             right: Box::new(right),
+            token,
         }))
     }
 
@@ -83,12 +85,14 @@ impl Parser {
         let Some((name, end)) = self.peek_user_operator() else {
             return Err(self.err(String::from("expected an operator")));
         };
+        let token = SrcToken::at(self.pos);
         self.pos = end;
         let right = self.parse_expr(OP_RUNG + 1)?;
         Ok(Expr::UserOperator {
             name,
             left: None,
             right: Box::new(right),
+            token,
         })
     }
 

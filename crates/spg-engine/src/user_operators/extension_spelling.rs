@@ -172,7 +172,9 @@ fn bind_expr(cat: &Catalog, cols: &[ColumnSchema], e: &mut Expr) {
     let typed = |e: &Expr| crate::describe::describe_expr_type(e, cols);
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |n| {
-            if let Expr::UserOperator { name, left, right } = n
+            if let Expr::UserOperator {
+                name, left, right, ..
+            } = n
                 && let Some(b) = builtin_for(cat, name, left.as_deref(), right, &typed)
             {
                 *n = b;

@@ -31,6 +31,7 @@ pub(super) fn render_node(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
             name,
             left: Some(l),
             right,
+            ..
         } => Some(render(name, l, right, cx)),
         Expr::Binary { lhs, op, rhs }
             if !matches!(op, BinOp::And | BinOp::Or) && of_extension(lhs, rhs, cx) =>

@@ -124,6 +124,7 @@ impl Parser {
         } else {
             None
         };
+        let token = crate::ast::SrcToken::at(self.pos);
         self.pos = end;
         let e = self.parse_expr(OP_RUNG + 1)?;
         Ok(match shape {
@@ -132,6 +133,7 @@ impl Parser {
                 name,
                 left: None,
                 right: Box::new(e),
+                token,
             },
         })
     }

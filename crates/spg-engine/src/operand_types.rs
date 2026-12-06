@@ -13,6 +13,7 @@ mod arithmetic;
 mod at_time_zone;
 mod constructs;
 mod enums;
+mod explicit_operators;
 mod no_operators;
 mod operators;
 mod regex_operands;
@@ -124,10 +125,14 @@ fn resolve_operators(
     cat: &Catalog,
 ) -> Result<(), EngineError> {
     for (_, e) in pending.iter().filter(|(resolved, _)| *resolved) {
-        if let Expr::Binary { lhs, op, rhs } = e {
-            let at = |e| no_operators::at_operator(e, rhs);
-            operators::check(lhs, *op, rhs, cols, cat).map_err(at)?;
-            arithmetic::check(lhs, *op, rhs, cols, cat).map_err(at)?;
+        match e {
+            Expr::Binary { lhs, op, rhs } => {
+                let at = |e| no_operators::at_operator(e, rhs);
+                operators::check(lhs, *op, rhs, cols, cat).map_err(at)?;
+                arithmetic::check(lhs, *op, rhs, cols, cat).map_err(at)?;
+            }
+            Expr::UserOperator { .. } => explicit_operators::check(e, cols, cat)?,
+            _ => {}
         }
     }
     Ok(())
@@ -185,6 +190,16 @@ fn visit<'e>(
             if pg.is_some() {
                 doubtful.push((true, e));
             }
+            Ok(())
+        }
+        Expr::UserOperator {
+            name, left, right, ..
+        } if pg.is_some() && explicit_operators::is_catalog(name) => {
+            if let Some(left) = left {
+                visit(left, cols, pg, doubtful)?;
+            }
+            visit(right, cols, pg, doubtful)?;
+            doubtful.push((true, e));
             Ok(())
         }
         Expr::Unary { op, expr } => {
