@@ -4,33 +4,33 @@
 use alloc::format;
 
 use super::{ParseError, Parser};
-use crate::ast::{MaintainKind, Statement};
+use crate::ast::{MaintainKind, ReindexTarget, Statement};
 use crate::lexer::Token;
 
 impl Parser {
     #[inline(never)]
     pub(super) fn parse_reindex_tail(&mut self) -> Result<Statement, ParseError> {
-        self.skip_paren_option_list();
-        let word = |s: &str| match s.to_ascii_lowercase().as_str() {
-            "index" | "table" => Some(MaintainKind::ReindexRelation),
-            "schema" => Some(MaintainKind::ReindexSchema),
-            "database" => Some(MaintainKind::ReindexDatabase),
-            "system" => Some(MaintainKind::ReindexSystem),
+        let verbose = self.reindex_verbose();
+        let object = match self.peek() {
+            Token::Table => Some(ReindexTarget::Table),
+            Token::Index => Some(ReindexTarget::Index),
+            Token::Ident(s) | Token::QuotedIdent(s) => match s.to_ascii_lowercase().as_str() {
+                "schema" => Some(ReindexTarget::Schema),
+                "database" => Some(ReindexTarget::Database),
+                "system" => Some(ReindexTarget::System),
+                _ => None,
+            },
             _ => None,
         };
-        let kind = match self.peek() {
-            // `TABLE` and `INDEX` lex as keywords, not identifiers.
-            Token::Table | Token::Index => Some(MaintainKind::ReindexRelation),
-            Token::Ident(s) | Token::QuotedIdent(s) => word(s),
-            _ => None,
-        };
-        let kind = match kind {
-            Some(kind) => {
+        let kind = match object {
+            Some(object) => {
                 self.advance();
-                kind
+                if verbose {
+                    MaintainKind::ReindexVerbose(object)
+                } else {
+                    object.maintain_kind()
+                }
             }
-            // PG requires the object type; anything else is the caller's
-            // problem, not something to swallow.
             None if matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_)) => {
                 MaintainKind::ReindexRelation
             }
@@ -45,7 +45,7 @@ impl Parser {
             concurrently = true;
         }
         let target = if matches!(
-            kind,
+            kind.without_verbose(),
             MaintainKind::ReindexDatabase | MaintainKind::ReindexSystem
         ) {
             self.database_name_to_end()?
@@ -58,6 +58,33 @@ impl Parser {
             concurrently,
             target,
         })
+    }
+
+    fn reindex_verbose(&mut self) -> bool {
+        if !matches!(self.peek(), Token::LParen) {
+            return false;
+        }
+        self.advance();
+        let mut verbose = false;
+        let mut at_option = true;
+        loop {
+            if matches!(self.peek(), Token::LParen) {
+                self.skip_paren_option_list();
+                at_option = false;
+                continue;
+            }
+            match self.advance() {
+                Token::Ident(name) | Token::QuotedIdent(name)
+                    if at_option && name.eq_ignore_ascii_case("verbose") =>
+                {
+                    verbose = self.explain_flag();
+                    at_option = false;
+                }
+                Token::Comma => at_option = true,
+                Token::RParen | Token::Eof => return verbose,
+                _ => at_option = false,
+            }
+        }
     }
 
     /// A database is named by one identifier and nothing follows it.

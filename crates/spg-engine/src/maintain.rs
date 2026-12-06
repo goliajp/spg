@@ -5,7 +5,8 @@ mod catalogs;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::MaintainKind;
+use spg_sql::ast::{MaintainKind, ReindexTarget};
+use spg_sql::namespace::is_qualified;
 use spg_storage::StorageError;
 
 use crate::{Engine, EngineError, QueryResult};
@@ -25,6 +26,11 @@ impl Engine {
         concurrently: bool,
         target: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        let verbose = match kind {
+            MaintainKind::ReindexVerbose(target) => Some(target),
+            _ => None,
+        };
+        let kind = kind.without_verbose();
         if concurrently {
             self.require_no_transaction_block(match kind {
                 MaintainKind::ClusterRelation => "CLUSTER",
@@ -46,9 +52,22 @@ impl Engine {
         let rebuilt: Vec<(String, Option<String>)> = match (kind, target) {
             (MaintainKind::ReindexRelation | MaintainKind::ClusterRelation, Some(t)) => {
                 // an index is a relation too: `REINDEX INDEX ix` names one
-                let index = crate::system_catalog::catalog_indexes(self.active_catalog())
-                    .into_iter()
-                    .find(|ci| ci.name.eq_ignore_ascii_case(t));
+                let cat = self.active_catalog();
+                let indexes = crate::system_catalog::catalog_indexes(cat);
+                let index = match verbose {
+                    Some(ReindexTarget::Table) => None,
+                    Some(ReindexTarget::Index) => {
+                        let oid = if is_qualified(t) {
+                            crate::system_catalog::relation_oid(cat, t)
+                        } else {
+                            crate::system_catalog::relation_oid_on_path(cat, t)
+                        };
+                        indexes.into_iter().find(|ci| Some(ci.oid) == oid)
+                    }
+                    _ => indexes
+                        .into_iter()
+                        .find(|ci| ci.name.eq_ignore_ascii_case(t)),
+                };
                 match index {
                     Some(ci) => {
                         if self.require_maintain(&ci.table, "index").is_err() {
@@ -69,6 +88,12 @@ impl Engine {
                                 name: t.into(),
                             }));
                         };
+                        if verbose == Some(ReindexTarget::Index) {
+                            return Err(EngineError::Raised {
+                                sqlstate: "42809".into(),
+                                message: alloc::format!("\"{t}\" is not an index"),
+                            });
+                        }
                         self.require_maintain(&key, "table")?;
                         alloc::vec![(key, None)]
                     }
@@ -97,6 +122,12 @@ impl Engine {
             _ => Vec::new(),
         };
         let clusters = kind == MaintainKind::ClusterRelation;
+        let report = verbose.filter(|_| !crate::replay_mode::active());
+        let report_indexes = report.map(|_| {
+            let mut indexes = crate::system_catalog::catalog_indexes(self.active_catalog());
+            indexes.sort_by_key(|i| i.oid);
+            indexes
+        });
         for (key, index) in &rebuilt {
             if clusters {
                 if check_cluster_transaction
@@ -108,6 +139,9 @@ impl Engine {
             } else if let Some(t) = self.active_catalog_mut().get_mut(key) {
                 t.rebuild_indices_pub();
                 crate::expr_index::refresh_named(self.active_catalog_mut(), key)?;
+                if let Some((scope, indexes)) = report.zip(report_indexes.as_deref()) {
+                    self.report_reindex(scope, key, index.as_deref(), indexes);
+                }
             }
             self.measure_rebuilt(key, index.as_deref(), clusters);
         }
@@ -117,6 +151,46 @@ impl Engine {
             affected: 0,
             modified_catalog: reindexed && self.catalog_change_is_committed(),
         })
+    }
+
+    fn report_reindex(
+        &mut self,
+        scope: ReindexTarget,
+        key: &str,
+        index: Option<&str>,
+        indexes: &[crate::system_catalog::CatalogIndex],
+    ) {
+        use crate::NoticeSeverity::Info;
+
+        let cat = self.active_catalog();
+        let Some(table) = cat.listed_name(key) else {
+            return;
+        };
+        let mut notices = Vec::new();
+        for ix in indexes.iter().filter(|ix| {
+            ix.table == key && ix.is_storage && index.is_none_or(|name| name == ix.key_name)
+        }) {
+            if let Some(name) = cat.listed_name(&ix.name) {
+                notices.push(crate::Notice {
+                    severity: Info,
+                    message: alloc::format!("index \"{name}\" was reindexed"),
+                });
+            }
+        }
+        if matches!(scope, ReindexTarget::Database | ReindexTarget::Schema) && !notices.is_empty() {
+            let schema = cat.listed_schema(key);
+            notices.push(crate::Notice {
+                severity: Info,
+                message: alloc::format!("table \"{schema}.{table}\" was reindexed"),
+            });
+        }
+        if scope == ReindexTarget::Table && !indexes.iter().any(|ix| ix.table == key) {
+            notices.push(crate::Notice {
+                severity: crate::NoticeSeverity::Notice,
+                message: alloc::format!("table \"{table}\" has no indexes to reindex"),
+            });
+        }
+        self.sess_mut().pending_notices.extend(notices);
     }
 
     /// What PostgreSQL checks before `REINDEX DATABASE` / `REINDEX SYSTEM`

@@ -353,7 +353,7 @@ fn written_names<'a>(
             target: Some(t),
             ..
         } if !matches!(
-            kind,
+            kind.without_verbose(),
             spg_sql::ast::MaintainKind::ReindexDatabase | spg_sql::ast::MaintainKind::ReindexSystem
         ) =>
         {

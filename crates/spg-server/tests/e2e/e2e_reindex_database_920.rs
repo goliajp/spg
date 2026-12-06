@@ -136,3 +136,93 @@ fn reindex_database_and_system_make_postgresqls_checks() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn reindex_verbose_reports_the_rebuilt_user_indexes() {
+    let dir = unique_dir();
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    for sql in [
+        "CREATE TABLE t (id int PRIMARY KEY, v int)",
+        "CREATE INDEX t_v ON t (v)",
+        "INSERT INTO t VALUES (2,20), (1,10)",
+        "CREATE TABLE empty_no_index (v int)",
+        "CREATE SCHEMA other",
+        "CREATE TABLE other.u (v int)",
+        "CREATE INDEX t_v ON other.u (v)",
+        "SET client_min_messages = warning",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        reindex_notices(&mut s, "REINDEX (VERBOSE) INDEX other.t_v"),
+        ["INFO 00000 index \"t_v\" was reindexed"]
+    );
+    assert_eq!(
+        reindex_notices(&mut s, "REINDEX (VERBOSE) INDEX t_pkey"),
+        ["INFO 00000 index \"t_pkey\" was reindexed"]
+    );
+    assert_eq!(
+        reindex_notices(&mut s, "REINDEX (VERBOSE) TABLE t"),
+        [
+            "INFO 00000 index \"t_pkey\" was reindexed",
+            "INFO 00000 index \"t_v\" was reindexed",
+        ]
+    );
+    assert_eq!(
+        reindex_notices(&mut s, "REINDEX (VERBOSE) DATABASE"),
+        [
+            "INFO 00000 index \"t_pkey\" was reindexed",
+            "INFO 00000 index \"t_v\" was reindexed",
+            "INFO 00000 table \"public.t\" was reindexed",
+            "INFO 00000 index \"t_v\" was reindexed",
+            "INFO 00000 table \"other.u\" was reindexed",
+        ]
+    );
+    assert!(reindex_notices(&mut s, "REINDEX (VERBOSE FALSE) DATABASE").is_empty());
+    ok(&mut s, "SET client_min_messages = notice");
+    assert_eq!(
+        reindex_notices(&mut s, "REINDEX (VERBOSE) TABLE empty_no_index"),
+        ["NOTICE 00000 table \"empty_no_index\" has no indexes to reindex"]
+    );
+    assert_eq!(rows(&mut s, "SELECT id,v FROM t ORDER BY id"), "1|10,2|20");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+fn reindex_notices(s: &mut TcpStream, sql: &str) -> Vec<String> {
+    use crate::e2e_table_locks_920::msg;
+    use std::io::Write;
+
+    let mut command = vec![b'Q'];
+    command.extend_from_slice(&((sql.len() + 5) as u32).to_be_bytes());
+    command.extend_from_slice(sql.as_bytes());
+    command.push(0);
+    s.write_all(&command).unwrap();
+
+    let mut notices = Vec::new();
+    let mut complete = false;
+    loop {
+        let (kind, body) = msg(s);
+        match kind {
+            b'N' => {
+                let mut fields = body.split(|b| *b == 0);
+                let mut get = |tag| {
+                    let field = fields.find(|f| f.first() == Some(&tag)).unwrap();
+                    String::from_utf8(field[1..].to_vec()).unwrap()
+                };
+                notices.push(format!("{} {} {}", get(b'S'), get(b'C'), get(b'M')));
+            }
+            b'C' => {
+                assert_eq!(body, b"REINDEX\0", "{sql}");
+                complete = true;
+            }
+            b'E' => panic!("{sql}: {:?}", String::from_utf8_lossy(&body)),
+            b'Z' => {
+                assert!(complete, "{sql}");
+                return notices;
+            }
+            _ => {}
+        }
+    }
+}

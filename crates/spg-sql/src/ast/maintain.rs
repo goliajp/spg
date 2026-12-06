@@ -13,9 +13,52 @@ pub enum MaintainKind {
     ReindexDatabase,
     /// `REINDEX SYSTEM`: the system catalogs' indexes only.
     ReindexSystem,
+    ReindexVerbose(ReindexTarget),
     /// A bare `CLUSTER`.
     Whole,
     ClusterRelation,
+}
+
+/// The object named by a `REINDEX (VERBOSE)` statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReindexTarget {
+    Index,
+    Table,
+    Schema,
+    Database,
+    System,
+}
+
+impl ReindexTarget {
+    #[must_use]
+    pub const fn maintain_kind(self) -> MaintainKind {
+        match self {
+            Self::Index | Self::Table => MaintainKind::ReindexRelation,
+            Self::Schema => MaintainKind::ReindexSchema,
+            Self::Database => MaintainKind::ReindexDatabase,
+            Self::System => MaintainKind::ReindexSystem,
+        }
+    }
+
+    pub(super) const fn keyword(self) -> &'static str {
+        match self {
+            Self::Index => "INDEX",
+            Self::Table => "TABLE",
+            Self::Schema => "SCHEMA",
+            Self::Database => "DATABASE",
+            Self::System => "SYSTEM",
+        }
+    }
+}
+
+impl MaintainKind {
+    #[must_use]
+    pub const fn without_verbose(self) -> Self {
+        match self {
+            Self::ReindexVerbose(target) => target.maintain_kind(),
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

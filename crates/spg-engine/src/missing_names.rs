@@ -86,10 +86,16 @@ pub(crate) fn utility_targets(stmt: &Statement) -> Vec<&str> {
         | Statement::AlterObjectOwner { .. }) => relation_kind::required(s).into_iter().collect(),
         Statement::RenameTables(pairs) => pairs.iter().map(|(from, _)| from.as_str()).collect(),
         Statement::Maintain {
-            kind: MaintainKind::ReindexRelation | MaintainKind::ClusterRelation,
+            kind,
             target: Some(t),
             ..
-        } => one(t),
+        } if matches!(
+            kind.without_verbose(),
+            MaintainKind::ReindexRelation | MaintainKind::ClusterRelation
+        ) =>
+        {
+            one(t)
+        }
         Statement::CommentOn { kind, name, .. } => {
             commented_relation(kind, name).into_iter().collect()
         }

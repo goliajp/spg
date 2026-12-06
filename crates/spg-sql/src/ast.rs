@@ -62,7 +62,7 @@ pub use event_trigger::{
 pub use grant_scope::AllInSchemaKind;
 use json_table::fmt_json_table_columns;
 pub use json_table::{JsonTable, JsonTableColumn, JsonTableOnBehavior, JsonWrapper};
-pub use maintain::{MaintainKind, MaintainedRelation, MysqlTableOperation};
+pub use maintain::{MaintainKind, MaintainedRelation, MysqlTableOperation, ReindexTarget};
 pub use objects::TsMapping;
 pub use operator::{
     AlterOperatorAction, AlterOperatorStatement, CreateOperatorStatement, DropOperatorStatement,
@@ -6028,10 +6028,13 @@ impl fmt::Display for Statement {
                 concurrently,
                 target,
             } => {
-                f.write_str(match kind {
-                    crate::ast::MaintainKind::ClusterRelation => "CLUSTER ",
-                    _ => "REINDEX ",
-                })?;
+                match kind {
+                    MaintainKind::ClusterRelation => f.write_str("CLUSTER ")?,
+                    MaintainKind::ReindexVerbose(object) => {
+                        write!(f, "REINDEX (VERBOSE) {} ", object.keyword())?;
+                    }
+                    _ => f.write_str("REINDEX ")?,
+                }
                 if *concurrently {
                     f.write_str("CONCURRENTLY ")?;
                 }

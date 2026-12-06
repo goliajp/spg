@@ -21,7 +21,7 @@ fn fired_tag(stmt: &Statement) -> Option<&'static str> {
             ValidateOnlyKind::ExtensionInstalled => "DROP EXTENSION",
             _ => return None,
         },
-        Statement::Maintain { kind, .. } => match kind {
+        Statement::Maintain { kind, .. } => match kind.without_verbose() {
             MaintainKind::ReindexRelation | MaintainKind::ReindexSchema => "REINDEX",
             _ => return None,
         },
