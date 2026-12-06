@@ -439,3 +439,28 @@ fn alter_add_int_column_reports_its_ddl_info_and_warnings() {
     send_query(&mut s, "SHOW WARNINGS");
     assert_warning_rows(&mut s, false, 0, 2);
 }
+
+#[test]
+fn malformed_compound_intervals_set_execution_warning_count() {
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
+        let mut s = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
+        let sql = "SELECT TIMESTAMP '2020-01-01 01:00:00' + INTERVAL '1:2:3' MINUTE_SECOND";
+
+        send_query(&mut s, sql);
+        assert_warning_rows(&mut s, modern, 1, 1);
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 1);
+
+        let id = prepare_no_params(&mut s, sql, modern);
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 0);
+        for _ in 0..2 {
+            execute_no_params(&mut s, id);
+            assert_warning_rows(&mut s, modern, 1, 1);
+            send_query(&mut s, "SHOW WARNINGS");
+            assert_warning_rows(&mut s, modern, 0, 1);
+        }
+    }
+}
