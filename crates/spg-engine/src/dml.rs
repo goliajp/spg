@@ -2857,8 +2857,8 @@ impl Engine {
             .into_iter()
             .enumerate()
             .filter(|(i, uc)| {
-                !deferred.get(*i).copied().unwrap_or(false)
-                    && !(matches!(scope, InsertScope::MergeAtEnd) && uc.deferrable)
+                !(deferred.get(*i).copied().unwrap_or(false)
+                    || matches!(scope, InsertScope::MergeAtEnd) && uc.deferrable)
             })
             .map(|(_, uc)| uc)
             .collect();
