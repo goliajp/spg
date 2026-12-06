@@ -3,7 +3,35 @@ use alloc::string::String;
 use spg_sql::ast::{MergeStatement, Statement};
 
 use super::{PlanNode, build_plan_tree, named};
+use crate::dml::merge_stats::MergeStats;
 use crate::{Engine, EngineError};
+
+pub(super) fn annotate_merge_join(join: &mut PlanNode, stats: &MergeStats) {
+    if let Some(candidates) = stats.candidates {
+        join.actual = Some((None, candidates as u64));
+    }
+    let Some(inputs) = &stats.inputs else {
+        return;
+    };
+    let mut sides = join.children.iter_mut().filter(|child| !child.no_arrow);
+    if let Some(source) = sides.next() {
+        source.actual = Some((None, inputs.source_rows as u64));
+        if source.head == "Append" && source.children.len() == inputs.source_member_rows.len() {
+            for (member, &count) in source.children.iter_mut().zip(&inputs.source_member_rows) {
+                member.actual = Some((None, count as u64));
+            }
+        }
+    }
+    if let Some(target) = sides.next() {
+        // the join illustration may contain a Hash wrapper; the scan supplied the measured input
+        let scanned = if target.head == "Hash" {
+            &mut target.children[0]
+        } else {
+            target
+        };
+        scanned.actual = Some((None, inputs.target_rows as u64));
+    }
+}
 
 impl Engine {
     pub(super) fn merge_plan_tree(&self, merge: &MergeStatement) -> Result<PlanNode, EngineError> {

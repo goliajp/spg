@@ -165,7 +165,11 @@ impl Engine {
             }
             (cols, rows)
         };
-        let (source_cols, source_rows) = if let Some(sub) = &stmt.source_select {
+        let merge_values::MergeSource {
+            columns: source_cols,
+            rows: source_rows,
+            member_rows,
+        } = if let Some(sub) = &stmt.source_select {
             // v7.37 D.44 — `USING (SELECT …) alias` subquery source: materialise
             // the SELECT and use its result columns/rows as the merge input.
             let QueryResult::Rows { mut columns, rows } = self.exec_select_cancel(sub, cancel)?
@@ -181,7 +185,11 @@ impl Engine {
                     c.name = new_name.clone();
                 }
             }
-            (columns, rows)
+            merge_values::MergeSource {
+                columns,
+                rows,
+                member_rows: Vec::new(),
+            }
         } else {
             self.read_merge_source(&stmt.source, cancel)?
         };
@@ -232,6 +240,11 @@ impl Engine {
         };
         let mut stats = self.apply_merge_acts(stmt, &target, acts, &mut ret_records, cancel)?;
         stats.candidates = Some(candidates);
+        stats.inputs = Some(merge_stats::MergeInputs {
+            source_rows: source_rows.len(),
+            source_member_rows: member_rows,
+            target_rows: target_rows_snapshot.len(),
+        });
         if let Some(items) = &stmt.returning {
             let result = self.build_merge_returning(
                 &stmt.target,

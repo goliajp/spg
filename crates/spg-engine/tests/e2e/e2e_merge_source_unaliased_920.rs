@@ -424,3 +424,35 @@ fn merge_analyze_counts_matches_for_do_nothing() {
     assert!(plan.contains("Tuples: skipped=1"), "{plan}");
     assert!(plan.contains("Join (actual rows=1.00 loops=1)"), "{plan}");
 }
+
+#[test]
+fn merge_analyze_reports_rows_read_from_each_inherited_source() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int)",
+        "CREATE TABLE src (id int)",
+        "CREATE TABLE child () INHERITS (src)",
+        "CREATE TABLE grand () INHERITS (child)",
+        "INSERT INTO dst VALUES (1)",
+        "INSERT INTO src VALUES (1)",
+        "INSERT INTO child VALUES (2), (3)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let plan = run(
+        &mut e,
+        "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)
+         MERGE INTO dst d USING src s ON d.id = s.id
+         WHEN NOT MATCHED THEN INSERT VALUES (s.id)",
+    );
+    for node in [
+        "Join (actual rows=3.00 loops=1)",
+        "Append (actual rows=3.00 loops=1)",
+        "Seq Scan on src s_1 (actual rows=1.00 loops=1)",
+        "Seq Scan on child s_2 (actual rows=2.00 loops=1)",
+        "Seq Scan on grand s_3 (actual rows=0.00 loops=1)",
+        "Seq Scan on dst d (actual rows=1.00 loops=1)",
+    ] {
+        assert!(plan.contains(node), "{plan}");
+    }
+}

@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::QueryResult;
 
 pub(crate) type MergeResult = (QueryResult, MergeStats);
@@ -8,6 +10,13 @@ pub(crate) struct MergeStats {
     pub(crate) updated: usize,
     pub(crate) deleted: usize,
     pub(crate) candidates: Option<usize>,
+    pub(crate) inputs: Option<MergeInputs>,
+}
+
+pub(crate) struct MergeInputs {
+    pub(crate) source_rows: usize,
+    pub(crate) source_member_rows: Vec<usize>,
+    pub(crate) target_rows: usize,
 }
 
 impl MergeStats {

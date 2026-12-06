@@ -1897,8 +1897,8 @@ impl Engine {
             _ => 0,
         };
         tree.actual = Some((elapsed_ms, returned));
-        if let Some(candidates) = merge_stats.as_ref().and_then(|s| s.candidates) {
-            tree.children[0].actual = Some((None, candidates as u64));
+        if let Some(stats) = &merge_stats {
+            merge::annotate_merge_join(&mut tree.children[0], stats);
         }
         tree.merge_stats = merge_stats;
         // MERGE can skip candidate rows, so the number changed does not count its join rows.

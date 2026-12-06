@@ -20,6 +20,12 @@ pub(super) struct MergeRows<'a> {
     pub(super) cancel: CancelToken<'a>,
 }
 
+pub(super) struct MergeSource {
+    pub(super) columns: Vec<ColumnSchema>,
+    pub(super) rows: Vec<Row<'static>>,
+    pub(super) member_rows: Vec<usize>,
+}
+
 /// `cols` as the clauses name them: `alias.column`.
 pub(super) fn named<'a>(
     alias: &'a str,
@@ -208,7 +214,7 @@ impl Engine {
         &self,
         name: &str,
         cancel: CancelToken<'_>,
-    ) -> Result<(Vec<ColumnSchema>, Vec<Row<'static>>), EngineError> {
+    ) -> Result<MergeSource, EngineError> {
         let catalog = self.active_catalog();
         let table = catalog
             .get(name)
@@ -225,6 +231,7 @@ impl Engine {
             rows
         };
         let partitions = crate::partition_prune::kept_leaves(catalog, key, None);
+        let reads_parent = partitions.is_none();
         let (mut rows, children) = match partitions {
             Some(leaves) => (Vec::new(), leaves),
             None => (
@@ -232,6 +239,11 @@ impl Engine {
                 crate::partition::inheritance_descendants(catalog, key),
             ),
         };
+        let mut member_rows = Vec::new();
+        let report_members = policy.is_none() && children.len() + usize::from(reads_parent) > 1;
+        if report_members && reads_parent {
+            member_rows.push(rows.len());
+        }
         let positions: Vec<_> = (0..columns.len()).collect();
         for name in children {
             cancel.check()?;
@@ -244,6 +256,9 @@ impl Engine {
                 &positions,
             );
             let child_rows = pull(child);
+            if report_members {
+                member_rows.push(child_rows.len());
+            }
             if mapping == positions && child.schema().columns.len() == columns.len() {
                 rows.extend(child_rows);
             } else {
@@ -259,7 +274,11 @@ impl Engine {
             let alias = spg_sql::namespace::bare_of(key);
             rows = self.filter_merge_source_rows(&policy, (columns, alias), rows, cancel)?;
         }
-        Ok((columns.clone(), rows))
+        Ok(MergeSource {
+            columns: columns.clone(),
+            rows,
+            member_rows,
+        })
     }
 
     fn filter_merge_source_rows(
