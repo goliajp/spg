@@ -13,6 +13,7 @@ mod record_fn;
 pub(crate) mod record_unnest;
 mod rewritten;
 mod row_caps;
+mod session_engine;
 mod set_hash;
 mod subquery_calls;
 mod sum_args;
@@ -1644,41 +1645,6 @@ impl Engine {
             let key = String::from(crate::session::VIEW_OWNER_KEY);
             e.sess_mut().session_params.insert(key, self.view_owner(v));
         }
-    }
-
-    /// An engine over `catalog` that answers as this session: its clock and salt, its
-    /// parameters (where the session user, the role in effect, the time zone and every `SET`
-    /// live), its names (a part run on it installs them), the role store, the dialect, the
-    /// rendering settings and the zone database, what it sees of other transactions and the
-    /// locks; what a part raises is the statement's.
-    fn session_engine(&self, catalog: crate::Catalog) -> Engine {
-        let mut e = Engine::on_live(catalog);
-        e.eval_notices = alloc::sync::Arc::clone(&self.eval_notices);
-        e.booked_sleep_us = alloc::sync::Arc::clone(&self.booked_sleep_us);
-        e.shared = alloc::sync::Arc::clone(&self.shared);
-        e.part_of = Some(self.as_whole());
-        e.rel_lock_waiting = alloc::sync::Arc::clone(&self.rel_lock_waiting);
-        e.stmt_table_wants = alloc::sync::Arc::clone(&self.stmt_table_wants);
-        if let Some(c) = self.clock {
-            e = e.with_clock(c);
-        }
-        if let Some(f) = self.salt_fn {
-            e = e.with_salt_fn(f);
-        }
-        let (from, to) = (self.sess(), e.sess_mut());
-        (to.names, to.path_role) = (from.names.clone(), from.path_role.clone());
-        to.session_params.clone_from(&from.session_params);
-        to.backslash_escapes = from.backslash_escapes;
-        to.speaks_mysql = from.speaks_mysql;
-        to.mysql_strict = from.mysql_strict;
-        to.render_style = from.render_style;
-        // what an event trigger's function asks about its command
-        to.watched_commands.clone_from(&from.watched_commands);
-        e.world.users.clone_from(&self.world.users);
-        e.tz_offset_fn = self.tz_offset_fn;
-        e.tz_localize_fn = self.tz_localize_fn;
-        e.tz_abbrev_fn = self.tz_abbrev_fn;
-        e
     }
 
     /// v7.37.43-T4.4 — read-only CTE materialiser used by the
