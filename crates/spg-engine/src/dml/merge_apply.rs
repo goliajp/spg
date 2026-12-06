@@ -84,6 +84,7 @@ struct Applied {
     after_delete: bool,
     after_insert: bool,
     insert_scope: InsertScope,
+    collect_inserted_keys: bool,
     inserted: Vec<returning::Version>,
     /// The UPDATE actions' rows (position, old, new), whose foreign keys
     /// and deferrable keys are checked once every action is written, as
@@ -126,10 +127,8 @@ impl Engine {
                 .map(|(fd, when, name)| (fd, Vec::new(), when, name))
                 .collect()
         };
-        let insert_scope = if self.mvcc_inplace()
-            && (self.active_catalog().get(t.name))
-                .is_some_and(|table| !table.schema().foreign_keys.is_empty())
-        {
+        let inplace = self.mvcc_inplace();
+        let insert_scope = if inplace {
             InsertScope::MergeAtEnd
         } else {
             InsertScope::Merge
@@ -147,8 +146,11 @@ impl Engine {
             after_delete: !row_list(self, "DELETE", "AFTER").is_empty(),
             after_insert: !row_list(self, "INSERT", "AFTER").is_empty(),
             insert_scope,
+            collect_inserted_keys: inplace
+                && (self.active_catalog().get(t.name))
+                    .is_some_and(|table| !table.schema().foreign_keys.is_empty()),
             inserted: Vec::new(),
-            at_end: self.mvcc_inplace().then(Vec::new),
+            at_end: inplace.then(Vec::new),
             set,
         };
         let by_row = !st.before_update.is_empty()
@@ -170,7 +172,11 @@ impl Engine {
             }
             rest = later;
         }
-        if let Some(plan) = st.at_end.take().filter(|p| !p.is_empty()) {
+        if let Some(plan) = st
+            .at_end
+            .take()
+            .filter(|p| !p.is_empty() || st.stats.inserted > 0)
+        {
             let target = super::by_row::Target {
                 name: t.name,
                 qualified: false,
@@ -391,7 +397,7 @@ impl Engine {
 
     /// The INSERT actions, through the INSERT executor: their omitted columns
     /// take defaults (a `serial`'s next id, a STORED generated column), and
-    /// every constraint and trigger an INSERT fires fires here.
+    /// the end-of-statement checks and AFTER triggers belong to the MERGE.
     fn merge_inserts(
         &mut self,
         t: &MergeTarget<'_>,
@@ -428,10 +434,8 @@ impl Engine {
                 on_conflict: None,
                 // Its RETURNING is the row as stored, for MERGE's own
                 // RETURNING and AFTER triggers, and where it was written.
-                returning: (slot.is_some()
-                    || st.after_insert
-                    || matches!(st.insert_scope, InsertScope::MergeAtEnd))
-                .then(super::merge_returning::stored_and_where),
+                returning: (slot.is_some() || st.after_insert || st.collect_inserted_keys)
+                    .then(super::merge_returning::stored_and_where),
                 overriding: *overriding,
                 mysql_ignore: false,
             };
@@ -442,7 +446,7 @@ impl Engine {
                 QueryResult::Rows { rows, .. } => match rows.first().map(|r| r.values.as_slice()) {
                     Some([stored @ .., Value::Tid(_, off), Value::Xid(xmin), oid]) => {
                         let version = returning::Version::from_cells(*off, *xmin);
-                        if matches!(st.insert_scope, InsertScope::MergeAtEnd) {
+                        if st.collect_inserted_keys {
                             st.inserted.push(version);
                         }
                         if st.after_insert {

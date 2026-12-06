@@ -89,8 +89,9 @@ fn merge_update_restrict_rejects_the_key_from_an_insert() {
 
 #[test]
 fn merge_insert_can_reference_the_key_from_a_later_update() {
-    let (child, mut s) = start(&unique_dir());
-    let _guard = crate::common::ChildGuard(child);
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let mut guard = crate::common::ChildGuard(child);
     ok(
         &mut s,
         "create table r (id int primary key, pid int references r)",
@@ -106,6 +107,12 @@ fn merge_insert_can_reference_the_key_from_a_later_update() {
     let missing = "merge into r using (values (9, 9, 99), (5, 6, null::int)) s(o, n, pid) on r.id = s.o \
                    when matched then update set id = s.n when not matched then insert values (s.n, s.pid)";
     assert_eq!(refused(&mut s, missing), "23503");
+    assert_eq!(rows(&mut s, contents), "1|5 5|NULL");
+
+    guard.0.kill().unwrap();
+    guard.0.wait().unwrap();
+    let (child, mut s) = start(&dir);
+    guard.0 = child;
     assert_eq!(rows(&mut s, contents), "1|5 5|NULL");
 }
 
@@ -131,4 +138,32 @@ fn merge_insert_preserves_deferral_to_commit() {
     ok(&mut s, "insert into r values (5, null)");
     ok(&mut s, "commit");
     assert_eq!(rows(&mut s, contents), "1|5 5|NULL");
+}
+
+#[test]
+fn merge_insert_checks_deferrable_keys_after_the_other_actions() {
+    for (constraint, code) in [
+        ("unique (k) deferrable initially immediate", "23505"),
+        (
+            "exclude using btree (k with =) deferrable initially immediate",
+            "23P01",
+        ),
+    ] {
+        let (child, mut s) = start(&unique_dir());
+        let _guard = crate::common::ChildGuard(child);
+        ok(
+            &mut s,
+            &format!("create table r (id int primary key, k int, {constraint})"),
+        );
+        ok(&mut s, "insert into r values (2, 1)");
+        ok(
+            &mut s,
+            "merge into r using (values (1, 1), (2, 2)) s(id, k) on r.id = s.id              when matched then update set k = s.k when not matched then insert values (s.id, s.k)",
+        );
+        let contents = "select id, k from r order by id";
+        assert_eq!(rows(&mut s, contents), "1|1 2|2");
+        let duplicate = "merge into r using (values (3, 2)) s(id, k) on r.id = s.id                          when not matched then insert values (s.id, s.k)";
+        assert_eq!(refused(&mut s, duplicate), code);
+        assert_eq!(rows(&mut s, contents), "1|1 2|2");
+    }
 }

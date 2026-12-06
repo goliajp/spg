@@ -2862,7 +2862,10 @@ impl Engine {
         let uniqueness: Vec<_> = uniqueness
             .into_iter()
             .enumerate()
-            .filter(|(i, _)| !deferred.get(*i).copied().unwrap_or(false))
+            .filter(|(i, uc)| {
+                !deferred.get(*i).copied().unwrap_or(false)
+                    && !(matches!(scope, InsertScope::MergeAtEnd) && uc.deferrable)
+            })
             .map(|(_, uc)| uc)
             .collect();
         // v7.39 (round 347, M2) — MySQL's LAST_INSERT_ID() reports the
@@ -3113,10 +3116,14 @@ impl Engine {
             mysql,
             &self.check_snapshot(),
         )?;
+        let mut exclusions_now = self.exclusions_checked_now(&exclusions);
+        if matches!(scope, InsertScope::MergeAtEnd) {
+            exclusions_now.retain(|ex| !ex.deferrable);
+        }
         crate::constraints::enforce_exclusion_inserts(
             self.active_catalog(),
             &key,
-            &self.exclusions_checked_now(&exclusions),
+            &exclusions_now,
             &all_values,
             &self.check_snapshot(),
         )?;
