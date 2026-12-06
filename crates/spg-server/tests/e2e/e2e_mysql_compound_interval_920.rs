@@ -172,5 +172,8 @@ fn mysql_excess_interval_fields_warn_once_per_evaluated_datetime() {
         ),
         [[None]]
     );
-    assert!(query_rows(&mut stream, "show warnings").is_empty());
+    assert_eq!(
+        query_rows(&mut stream, "show warnings"),
+        Vec::<Vec<Option<String>>>::new()
+    );
 }
