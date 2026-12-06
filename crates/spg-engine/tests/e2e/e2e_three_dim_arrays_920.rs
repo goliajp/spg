@@ -56,3 +56,111 @@ DETAIL:  Multidimensional arrays must have sub-arrays with matching dimensions."
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+#[test]
+fn values_assign_nested_arrays_with_their_element_types() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        (
+            "create table nested(a text[], b varchar(3)[], c char(3)[])",
+            "",
+        ),
+        (
+            "insert into nested values (array[[['a']]], array[[['b']]], array[[['c']]])",
+            "",
+        ),
+        (
+            "select a, array_ndims(a), b, array_ndims(b), c, array_ndims(c) from nested",
+            r#"{{{a}}}|3|{{{b}}}|3|{{{"c  "}}}|3"#,
+        ),
+        ("select a[1:1][1:1][1:1] from nested", "{{{a}}}"),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
+
+#[test]
+fn containment_uses_the_elements_of_a_nested_array() {
+    let mut e = Engine::new();
+    assert_eq!(
+        run(
+            &mut e,
+            "select array[[['a',null]]] @> array['a'], array['a'] <@ array[[['a']]], array[[['a']]] @> array['missing']"
+        ),
+        "t|t|f"
+    );
+}
+
+#[test]
+fn array_json_keeps_every_level() {
+    let mut e = Engine::new();
+    let sql = "select to_json(array[[['a',null],['c','d']],[['e','f'],['g','h']]])";
+    assert_eq!(
+        run(&mut e, sql),
+        r#"[[["a",null],["c","d"]],[["e","f"],["g","h"]]]"#
+    );
+}
+
+#[test]
+fn precision_applies_to_nested_temporal_elements() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        ("create table timed(a timestamp(2)[])", ""),
+        (
+            "insert into timed values (array[[[timestamp '2024-01-01 01:02:03.456',null,'infinity']]])",
+            "",
+        ),
+        (
+            "select a, array_ndims(a) from timed",
+            r#"{{{"2024-01-01 01:02:03.46",NULL,infinity}}}|3"#,
+        ),
+        (
+            "select array[[[timestamp '2024-01-01 01:02:03.456']]]::timestamp(2)[]",
+            r#"{{{"2024-01-01 01:02:03.46"}}}"#,
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
+
+#[test]
+fn empty_braces_have_no_dimensions() {
+    let mut e = Engine::new();
+    assert_eq!(
+        run(
+            &mut e,
+            "select '{{}}'::int[], '{{},{}}'::bigint[], '{{{}}}'::int[], array_ndims('{{}}'::int[])"
+        ),
+        "{}|{}|{}|"
+    );
+}
+
+#[test]
+fn array_validation_reads_shape_and_elements() {
+    let mut e = Engine::new();
+    assert_eq!(
+        run(
+            &mut e,
+            "select pg_input_is_valid('{a','text[]'), pg_input_is_valid('{a}','text[]'), pg_input_is_valid('{x}','integer[]'), pg_input_is_valid('{{{1}}}','integer[]')"
+        ),
+        "f|t|f|t"
+    );
+}
+
+#[test]
+fn array_rank_cannot_exceed_six() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        ("select array_ndims(array[[[[[['a']]]]]])", "6"),
+        (
+            "select array[[[[[[['a']]]]]]]",
+            "ERROR:  54000: number of array dimensions (7) exceeds the maximum allowed (6)",
+        ),
+        (
+            "select '{{{{{{{1}}}}}}}'::int[]",
+            "ERROR:  54000: number of array dimensions exceeds the maximum allowed (6)",
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
