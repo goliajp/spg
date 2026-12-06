@@ -542,22 +542,21 @@ fn routine_reads(language: &str, allocation_body: &str, reservation_body: &str, 
 }
 
 #[test]
-fn serializable_cte_does_not_read_the_table_it_shadows() {
+fn serializable_function_cte_does_not_read_its_namesake() {
     let (_child, addrs) = spawn("cte-namesake");
     let addr = addrs.pgwire.as_ref().unwrap();
     let mut a = open(addr);
     let mut b = open(addr);
     ok(&mut a, "CREATE TABLE reservations (amount INT)");
     ok(&mut a, "CREATE TABLE allocations (amount INT)");
+    ok(
+        &mut a,
+        "CREATE FUNCTION chosen_count() RETURNS int LANGUAGE sql AS
+         $fn$WITH reservations AS (SELECT 1 AS n) SELECT n FROM reservations$fn$",
+    );
     ok(&mut a, "BEGIN ISOLATION LEVEL SERIALIZABLE");
     ok(&mut b, "BEGIN ISOLATION LEVEL SERIALIZABLE");
-    assert_eq!(
-        col0(&ok(
-            &mut b,
-            "WITH reservations AS (SELECT 1 AS n) SELECT n FROM reservations"
-        )),
-        ["1"]
-    );
+    assert_eq!(col0(&ok(&mut b, "SELECT chosen_count()")), ["1"]);
     ok(&mut a, "INSERT INTO reservations VALUES (2)");
     ok(&mut b, "INSERT INTO allocations VALUES (3)");
     ok(&mut a, "COMMIT");
