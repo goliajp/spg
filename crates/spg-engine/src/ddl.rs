@@ -3272,6 +3272,7 @@ impl Engine {
             let mangled = self.session_temp_name(&logical);
             let mut inner = stmt;
             inner.temporary = false;
+            self.bind_temp_self_references(&mut inner.foreign_keys, &logical, &mangled);
             inner.name = mangled;
             let result = self.exec_create_table(inner)?;
             self.sess_mut().temp_tables.insert(logical);

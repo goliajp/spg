@@ -75,6 +75,22 @@ impl Engine {
         true
     }
 
+    /// The relation being created is absent from the temporary namespace lookup.
+    pub(super) fn bind_temp_self_references(
+        &self,
+        keys: &mut [spg_sql::ast::ForeignKeyConstraint],
+        logical: &str,
+        stored: &str,
+    ) {
+        let own_schema = self.made_temp_namespace();
+        for key in keys {
+            let (schema, name) = spg_sql::namespace::split_key(&key.parent_table);
+            if name == logical && (schema == "pg_temp" || Some(schema) == own_schema.as_deref()) {
+                key.parent_table = String::from(stored);
+            }
+        }
+    }
+
     /// Does a view body read one of the session's temporary relations? Such
     /// a view is temporary itself on PostgreSQL 18.6, whatever CREATE said:
     /// SPG kept it after the relation it read was gone with the session.

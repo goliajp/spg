@@ -508,3 +508,25 @@ fn the_owner_refused_under_force_is_pointed_at_no_force() {
         ],
     );
 }
+
+#[test]
+fn temporary_table_foreign_key_can_reference_its_own_schema() {
+    let mut e = spg_engine::Engine::new();
+    for sql in [
+        "CREATE TABLE temp_ref (id int PRIMARY KEY)",
+        "INSERT INTO temp_ref VALUES (90)",
+        "CREATE TEMP TABLE temp_ref (id int PRIMARY KEY, parent int REFERENCES pg_temp.temp_ref(id))",
+        "INSERT INTO pg_temp.temp_ref VALUES (1, NULL), (2, 1)",
+        "CREATE TABLE pg_temp.temp_ref_implicit (id int PRIMARY KEY, parent int REFERENCES pg_temp.temp_ref_implicit)",
+        "INSERT INTO pg_temp.temp_ref_implicit VALUES (1, NULL), (2, 1)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    let err = e
+        .execute("INSERT INTO pg_temp.temp_ref VALUES (3, 90)")
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("violates foreign key constraint"),
+        "{err}"
+    );
+}
