@@ -206,7 +206,7 @@ impl<'a, 'engine> MergePlan<'a, 'engine> {
                         crate::expr_analysis::collect_column_qualifiers(e, &mut quals, &mut all_q);
                     }
                 }
-                if quals.iter().any(|q| q.eq_ignore_ascii_case(&source_alias)) {
+                if quals.iter().any(|q| q.eq_ignore_ascii_case(source_alias)) {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "invalid reference to FROM-clause entry for table \"{source_alias}\" \
                          DETAIL: There is an entry for table \"{source_alias}\", but it cannot \
