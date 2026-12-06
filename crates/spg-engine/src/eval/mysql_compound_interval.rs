@@ -57,26 +57,19 @@ pub(super) fn eval_operand(
     Ok(value)
 }
 
-pub(super) fn eval_left_add(
+pub(super) fn eval_left_add_operands(
     unit: CompoundUnit,
     interval: &Expr,
     base: &Expr,
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
-) -> Result<Value<'static>, EvalError> {
+) -> Result<(Value<'static>, Value<'static>), EvalError> {
     let (interval_value, malformed) = read_operand(unit, interval, row, ctx)?;
     let base_value = super::eval_expr(base, row, ctx)?;
     if malformed {
         warn_malformed(BinOp::Add, (base, &base_value), interval, unit, ctx);
     }
-    super::mysql_operands::interval_apply(
-        BinOp::Add,
-        interval,
-        base,
-        interval_value,
-        base_value,
-        ctx,
-    )
+    Ok((interval_value, base_value))
 }
 
 fn read_operand(

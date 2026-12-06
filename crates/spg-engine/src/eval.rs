@@ -5045,17 +5045,19 @@ pub fn eval_expr(
                     None => e,
                 });
             }
-            if ctx.mysql_dialect
+            let (l, r) = if ctx.mysql_dialect
                 && *op == BinOp::Add
                 && let Some(unit) = spg_sql::mysql_interval::CompoundUnit::in_expr(lhs)
             {
-                return mysql_compound_interval::eval_left_add(unit, lhs, rhs, row, ctx);
-            }
-            let l = eval_expr(lhs, row, ctx)?;
-            let r = if ctx.mysql_dialect && matches!(op, BinOp::Add | BinOp::Sub) {
-                mysql_compound_interval::eval_operand(*op, (lhs, &l), rhs, row, ctx)?
+                mysql_compound_interval::eval_left_add_operands(unit, lhs, rhs, row, ctx)?
             } else {
-                eval_expr(rhs, row, ctx)?
+                let l = eval_expr(lhs, row, ctx)?;
+                let r = if ctx.mysql_dialect && matches!(op, BinOp::Add | BinOp::Sub) {
+                    mysql_compound_interval::eval_operand(*op, (lhs, &l), rhs, row, ctx)?
+                } else {
+                    eval_expr(rhs, row, ctx)?
+                };
+                (l, r)
             };
             // a case-insensitive collation folds both sides of a comparison
             let (l, r) = bpchar_text::fold_for_compare(*op, lhs, rhs, l, r, ctx);

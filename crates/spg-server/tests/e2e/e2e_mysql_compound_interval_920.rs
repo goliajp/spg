@@ -117,14 +117,16 @@ fn mysql_excess_interval_fields_warn_once_per_evaluated_datetime() {
                 .into(),
         ),
     ];
-    assert_eq!(
-        query_rows(
-            &mut stream,
-            &format!("select {date} + interval '1:2:3' minute_second")
-        ),
-        [[None]]
-    );
-    assert_eq!(query_rows(&mut stream, "show warnings"), [literal_warning]);
+    for expr in [
+        format!("{date} + interval '1:2:3' minute_second"),
+        format!("interval '1:2:3' minute_second + {date}"),
+    ] {
+        assert_eq!(query_rows(&mut stream, &format!("select {expr}")), [[None]]);
+        assert_eq!(
+            query_rows(&mut stream, "show warnings"),
+            [literal_warning.clone()]
+        );
+    }
 
     exec_ok(
         &mut stream,
