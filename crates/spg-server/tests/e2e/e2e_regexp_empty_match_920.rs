@@ -69,3 +69,29 @@ fn an_empty_regex_match_keeps_the_character_it_steps_over() {
         assert_eq!(got, want, "{sql}");
     }
 }
+
+#[test]
+fn regexp_split_to_table_expands_in_a_mixed_select_list() {
+    let (child, mut s) = crate::e2e_from_item_describe_wire_v7410::server();
+    let _child = common::ChildGuard(child);
+    for (sql, want) in [
+        (
+            "SELECT piece FROM regexp_split_to_table('a,b', ',') AS t(piece)",
+            "a\nb\n",
+        ),
+        (
+            "SELECT regexp_split_to_table('a,b', ',') AS piece",
+            "a\nb\n",
+        ),
+        (
+            "SELECT generate_series(1,2) AS n, regexp_split_to_table('a,b', ',') AS piece",
+            "1|a\n2|b\n",
+        ),
+        (
+            "SELECT generate_series(1,2) AS n, regexp_split_to_table(NULL::text, ',') AS piece",
+            "1|\n2|\n",
+        ),
+    ] {
+        assert_eq!(rows(&mut s, sql), want, "{sql}");
+    }
+}

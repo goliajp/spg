@@ -445,3 +445,32 @@ fn assert_prepared_srf(
     assert_eq!(read_message(&mut s).ty, b'C');
     assert_eq!(read_message(&mut s).ty, b'Z');
 }
+
+#[test]
+fn prepared_regexp_split_to_table_pads_the_shorter_set() {
+    let columns = [("n", 23), ("piece", 25)];
+    assert_prepared_srf(
+        "SELECT generate_series(1,3) AS n, regexp_split_to_table($1,$2) AS piece",
+        &[25, 25],
+        &[25, 25],
+        &["a,b", ","],
+        &columns,
+        &[
+            &[Some("1"), Some("a")],
+            &[Some("2"), Some("b")],
+            &[Some("3"), None],
+        ],
+    );
+    assert_prepared_srf(
+        "SELECT generate_series(1,2) AS n, regexp_split_to_table($1,$2,$3) AS piece",
+        &[],
+        &[25, 25, 25],
+        &["aXbxc", "x", "i"],
+        &columns,
+        &[
+            &[Some("1"), Some("a")],
+            &[Some("2"), Some("b")],
+            &[None, Some("c")],
+        ],
+    );
+}

@@ -11578,7 +11578,7 @@ fn apply_builtin_arms(
         // no match.
         ids::regexp_match => super::regexp::regexp_match(args, ctx.ascii_case),
         ids::regexp_replace => regexp_replace(args, ctx.ascii_case),
-        ids::regexp_split_to_array => regexp_split_to_array(args, ctx.ascii_case),
+        ids::regexp_split_to_array => regexp_split("regexp_split_to_array", args, ctx.ascii_case),
         // v7.37.17 (17.6 siblings) — PG 15+ regexp family.
         ids::regexp_count => super::regexp::regexp_count(args, ctx.ascii_case),
         ids::regexp_instr => super::regexp::regexp_instr(args, ctx.ascii_case),

@@ -65,7 +65,9 @@ pub(crate) fn srf_call_type(
             }
         }
         SrfKind::GenerateSubscripts => Some(DataType::Int),
-        SrfKind::ArrayElements { as_text: true } | SrfKind::ObjectKeys => Some(DataType::Text),
+        SrfKind::ArrayElements { as_text: true }
+        | SrfKind::ObjectKeys
+        | SrfKind::RegexpSplitToTable => Some(DataType::Text),
         SrfKind::ArrayElements { as_text: false } | SrfKind::PathQuery => {
             super::srf_types::json_srf_type(&name.to_ascii_lowercase())
         }
@@ -90,6 +92,7 @@ pub(super) fn parameter_oid(
         return None;
     }
     match kind {
+        SrfKind::RegexpSplitToTable => Some(25),
         SrfKind::ArrayElements { .. } => {
             if name
                 .get(..5)

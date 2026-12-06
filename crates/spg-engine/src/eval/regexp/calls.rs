@@ -219,15 +219,16 @@ fn expand_replacement(
     }
 }
 
-/// `regexp_split_to_array(s, pat[, flags])`: the pieces between matches.
-pub(in crate::eval) fn regexp_split_to_array(
+/// The pieces between matches for both regexp split functions.
+pub(crate) fn regexp_split(
+    name: &str,
     args: &[Value<'_>],
     ascii: bool,
 ) -> Result<Value<'static>, EvalError> {
     if !matches!(args.len(), 2 | 3) {
-        return Err(wrong_arity("regexp_split_to_array", args));
+        return Err(wrong_arity(name, args));
     }
-    let Some((chars, node, _)) = prepare(args, 2, "regexp_split_to_array", false, ascii)? else {
+    let Some((chars, node, _)) = prepare(args, 2, name, false, ascii)? else {
         return Ok(Value::Null);
     };
     let mut out: Vec<Option<String>> = Vec::new();

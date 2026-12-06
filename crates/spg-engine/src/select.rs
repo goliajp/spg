@@ -11742,6 +11742,7 @@ pub(crate) enum SrfKind {
     },
     PathQuery,
     RegexpMatches,
+    RegexpSplitToTable,
     Each {
         as_text: bool,
     },
@@ -11795,6 +11796,9 @@ pub(crate) fn top_level_srf_kind(expr: &spg_sql::ast::Expr) -> Option<SrfKind> {
     }
     if (2..=3).contains(&n) && name.eq_ignore_ascii_case("regexp_matches") {
         return Some(SrfKind::RegexpMatches);
+    }
+    if (2..=3).contains(&n) && name.eq_ignore_ascii_case("regexp_split_to_table") {
+        return Some(SrfKind::RegexpSplitToTable);
     }
     if n == 1 && name_is(name, &["jsonb_each", "json_each"]) {
         return Some(SrfKind::Each { as_text: false });
@@ -11904,14 +11908,18 @@ pub(crate) fn top_level_srf_output(
             let v = eval::eval_expr(expr, row, ctx).map_err(EngineError::Eval)?;
             array_value_to_elements(&v)
         }
-        // One row per match, each a text[] of the pattern's capture groups.
-        SrfKind::RegexpMatches => {
+        SrfKind::RegexpMatches | SrfKind::RegexpSplitToTable => {
             let vals: Vec<Value<'static>> = args
                 .iter()
                 .map(|a| eval::eval_expr(a, row, ctx).map_err(EngineError::Eval))
                 .collect::<Result<_, _>>()?;
-            let ascii = crate::eval::case_rules::regex_folds_ascii("regexp_matches", args, ctx);
-            crate::eval::regexp_matches_rows(&vals, ascii).map_err(EngineError::Eval)
+            let ascii = crate::eval::case_rules::regex_folds_ascii(name, args, ctx);
+            if kind == SrfKind::RegexpMatches {
+                return crate::eval::regexp_matches_rows(&vals, ascii).map_err(EngineError::Eval);
+            }
+            let pieces = crate::eval::regexp_split("regexp_split_to_table", &vals, ascii)
+                .map_err(EngineError::Eval)?;
+            array_value_to_elements(&pieces)
         }
         // One composite `(key, value)` row per object member (plain → jsonb
         // value, `_text` → text / SQL NULL).
