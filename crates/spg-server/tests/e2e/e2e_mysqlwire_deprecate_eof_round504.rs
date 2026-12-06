@@ -37,6 +37,8 @@ use crate::common;
 
 #[path = "mysqlwire_deprecate_eof/diagnostics.rs"]
 mod diagnostics;
+#[path = "mysqlwire_deprecate_eof/insert_conflicts.rs"]
+mod insert_conflicts;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const CLIENT_PROTOCOL_41: u32 = 0x0000_0200;
