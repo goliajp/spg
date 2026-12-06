@@ -198,6 +198,14 @@ fn avg_promotes_wide_window_sums_before_dividing() {
         run(
             &mut e,
             "SELECT avg(x) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+             FROM exact_avg WHERE id < 3 ORDER BY id"
+        ),
+        "0.99999999999999999999999999999999999999\n0.99999999999999999999999999999999999999"
+    );
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT avg(x) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
              FROM exact_avg ORDER BY id"
         ),
         "0.99999999999999999999999999999999999999\n\
