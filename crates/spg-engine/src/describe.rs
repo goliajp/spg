@@ -793,6 +793,20 @@ pub(crate) fn describe_expr_in(
             ty: DataType::Bool,
             nullable: true,
         }),
+        Expr::Unary {
+            op: UnOp::Plus,
+            expr,
+        } if matches!(
+            **expr,
+            Expr::Literal(spg_sql::ast::Literal::String(_) | spg_sql::ast::Literal::Null)
+        ) =>
+        {
+            Some(ExprShape {
+                name: "?column?".to_string(),
+                ty: DataType::Float,
+                nullable: matches!(**expr, Expr::Literal(spg_sql::ast::Literal::Null)),
+            })
+        }
         // Unary `~` and `+` keep the operand's type, as unary minus does.
         Expr::Unary {
             op: UnOp::BitNot | UnOp::Plus,

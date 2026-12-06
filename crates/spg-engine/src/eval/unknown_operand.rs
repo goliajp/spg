@@ -10,7 +10,7 @@ use crate::default_text::untyped_operand;
 
 /// An untyped literal among `l` and `r` read as the operand type of the
 /// operator `op` resolves to.
-fn typed_by_operator(
+pub(super) fn typed_by_operator(
     op: BinOp,
     lhs: &Expr,
     rhs: &Expr,

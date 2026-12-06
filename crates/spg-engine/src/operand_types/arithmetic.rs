@@ -136,6 +136,13 @@ pub(super) fn check_unary(
     cols: &[ColumnSchema],
     cat: &Catalog,
 ) -> Result<(), EngineError> {
+    if op == UnOp::Plus
+        && let Expr::Literal(Literal::String(text)) = e
+        && !user_defined(cat, "+", true)
+        && !crate::replay_mode::older_release()
+    {
+        return super::operators::read_as(text, 701);
+    }
     if op != UnOp::Neg || user_defined(cat, "-", true) {
         return Ok(());
     }

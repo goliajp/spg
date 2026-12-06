@@ -3732,6 +3732,17 @@ fn eval_function_call_positional(
     {
         return Ok(v);
     }
+    if !ctx.mysql_dialect
+        && !crate::replay_mode::older_release()
+        && name.eq_ignore_ascii_case("nullif")
+        && let [lhs, rhs] = args
+        && (is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs))
+    {
+        let mut l = eval_expr(lhs, row, ctx)?;
+        let mut r = eval_expr(rhs, row, ctx)?;
+        unknown_operand::typed_by_operator(BinOp::Eq, lhs, rhs, &mut l, &mut r, ctx)?;
+        return apply_function(name, &[l, r], ctx);
+    }
     // COALESCE / GREATEST / LEAST unify their arguments' declared types
     // (not values: an argument may have side effects)
     if matches!(args.len(), 2..) {
@@ -4893,6 +4904,15 @@ pub fn eval_expr(
             if crate::user_operators::builtin_named::prefix_claimed(*op, expr, ctx) =>
         {
             crate::user_operators::builtin_named::eval_prefix(*op, expr, row, ctx)
+        }
+        Expr::Unary {
+            op: spg_sql::ast::UnOp::Plus,
+            expr,
+        } if !ctx.mysql_dialect
+            && !crate::replay_mode::older_release()
+            && is_unknown_string_literal(expr) =>
+        {
+            cast::cast_value(eval_expr(expr, row, ctx)?, CastTarget::Float)
         }
         Expr::Unary { op, expr } => {
             let v = eval_expr(expr, row, ctx)?;

@@ -813,7 +813,11 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // v7.39 (round 383) — MySQL `~x` is the UNSIGNED 64-bit
             // complement; route to the interpreter (eval.rs `mysql_bit_not`)
             // since Step::Unary calls the dialect-blind apply_unary.
-            if ctx.mysql_dialect && matches!(op, UnOp::BitNot) {
+            if (ctx.mysql_dialect && matches!(op, UnOp::BitNot))
+                || (!ctx.mysql_dialect
+                    && *op == UnOp::Plus
+                    && super::is_unknown_string_literal(expr))
+            {
                 steps.push(Step::Subtree(e.clone()));
                 return;
             }
@@ -987,6 +991,13 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                         _ => {}
                     }
                 }
+            }
+            if !ctx.mysql_dialect
+                && lower == "nullif"
+                && args.iter().any(super::is_unknown_string_literal)
+            {
+                steps.push(Step::Subtree(e.clone()));
+                return;
             }
             for a in args {
                 compile_into(a, ctx, steps);

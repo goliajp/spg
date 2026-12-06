@@ -117,6 +117,7 @@ pub(super) fn nullif_shape(args: &[Expr], schema_cols: &[ColumnSchema]) -> Optio
         .then(|| super::describe_expr(b, schema_cols).map(|s| s.ty))
         .flatten();
     let ty = match (first, other) {
+        (_, Some(other)) if untyped(a) => without_modifier(other),
         (DataType::Varchar(_), _) => DataType::Text,
         (DataType::Char(_), Some(DataType::Text | DataType::Varchar(_))) => DataType::Text,
         (f, Some(o)) => match super::common_type(&[f, o]) {

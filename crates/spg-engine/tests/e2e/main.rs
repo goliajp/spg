@@ -1306,6 +1306,7 @@ mod e2e_unix_timestamp_round356;
 mod e2e_unknown_collation_v7392;
 mod e2e_unknown_column_streaming_v7392;
 mod e2e_unknown_literal_bool_round620;
+mod e2e_unknown_sql_920;
 mod e2e_unlogged_920;
 mod e2e_unlogged_table;
 mod e2e_unnest_non_array_900;
