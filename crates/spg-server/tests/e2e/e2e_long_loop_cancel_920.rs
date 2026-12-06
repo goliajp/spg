@@ -5,11 +5,11 @@
 //! or a join over 300k rows ran to the end under a timeout of a fifth of
 //! its time, and DISTINCT over composite values ran for minutes past it.
 //!
-//! Each shape is timed once without a limit, then interrupted at two
-//! fractions of that time, and must end in 57014 well before it could
-//! have finished. A fast runner finishes 300k rows too soon to cut, so
-//! the tables double until each shape takes long enough. Every read has a timeout, so a statement that is not
-//! stopped fails the test rather than hanging it.
+//! Each shape is timed without a limit, then interrupted at two fractions
+//! of that time. If it legitimately finishes before its statement timeout,
+//! its shorter runtime calibrates the next attempt. A fast runner finishes
+//! 300k rows too soon to cut, so the tables double until each shape takes
+//! long enough. Every read has a timeout.
 //!
 //! The server runs without autovacuum, the freezer and auto-analyze:
 //! each takes the engine's write lock, which waits for the long read, and
@@ -135,29 +135,38 @@ fn assert_cut(
     );
 }
 
+fn assert_timeout_cut(s: &mut TcpStream, sql: &str, mut full: Duration, tenths: u32) -> Duration {
+    for _ in 0..3 {
+        let cut_ms = ((full * tenths / 10).as_millis() as u64).max(1);
+        let cut = Duration::from_millis(cut_ms);
+        ok(s, &format!("SET statement_timeout = '{cut_ms}ms'"));
+        let (msgs, took) = run(s, sql);
+        ok(s, "RESET statement_timeout");
+        if error(&msgs).is_none() && took < cut {
+            full = took;
+            continue;
+        }
+        assert_cut(
+            sql,
+            &msgs,
+            took,
+            cut,
+            full,
+            "canceling statement due to statement timeout",
+        );
+        return full;
+    }
+    panic!("`{sql}` kept finishing before the timeout; the last run took {full:?}");
+}
+
 #[test]
 fn statement_timeout_stops_the_in_memory_loops() {
     let (_g, _addr, mut s) = seeded();
     let mut rows = ROWS;
     for template in SHAPES {
-        let (sql, full) = full_run(&mut s, template, &mut rows);
-        let sql = sql.as_str();
+        let (sql, mut full) = full_run(&mut s, template, &mut rows);
         for tenths in CUTS {
-            let cut = full * tenths / 10;
-            ok(
-                &mut s,
-                &format!("SET statement_timeout = '{}ms'", cut.as_millis()),
-            );
-            let (msgs, took) = run(&mut s, sql);
-            assert_cut(
-                sql,
-                &msgs,
-                took,
-                cut,
-                full,
-                "canceling statement due to statement timeout",
-            );
-            ok(&mut s, "RESET statement_timeout");
+            full = assert_timeout_cut(&mut s, &sql, full, tenths);
         }
     }
     ok(&mut s, "SELECT count(*) FROM t");
