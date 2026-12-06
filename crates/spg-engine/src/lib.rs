@@ -1111,6 +1111,7 @@ pub(crate) struct SessionBag {
     /// (`Warning 1265 Data truncated`), for `SHOW WARNINGS` and `@@warning_count`. Cleared by the
     /// next statement that can warn; reading it does not clear it.
     pub(crate) mysql_warnings: Vec<MysqlWarning>,
+    pub(crate) mysql_statement_warning_count: usize,
     pub(crate) prepared_statements: alloc::sync::Arc<BTreeMap<String, PreparedSqlStatement>>,
     /// The whole message a statement of a multi-statement script came in.
     pub(crate) script_text: Option<String>,
@@ -1291,6 +1292,7 @@ impl Default for SessionBag {
             session_params: BTreeMap::new(),
             backslash_escapes: false,
             mysql_warnings: Vec::new(),
+            mysql_statement_warning_count: 0,
             prepared_statements: alloc::sync::Arc::default(),
             script_text: None,
             seq_currvals: BTreeMap::new(),
@@ -3772,10 +3774,16 @@ const fn is_internal_table_name(_name: &str) -> bool {
 
 impl Engine {
     /// v7.38.18 (C12) — how many warnings the last warning-generating
-    /// statement produced: `@@warning_count`, and what a wire shim reports in its OK packet.
+    /// statement produced: `@@warning_count`.
     #[must_use]
     pub fn mysql_warning_count(&self) -> usize {
         self.sess().mysql_warnings.len()
+    }
+
+    /// Warnings emitted by this execution, including notes, without draining the diagnostics area.
+    #[must_use]
+    pub fn mysql_statement_warning_count(&self) -> usize {
+        self.sess().mysql_statement_warning_count
     }
 
     /// The diagnostics area itself, for `SHOW WARNINGS`.

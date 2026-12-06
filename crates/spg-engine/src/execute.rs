@@ -124,6 +124,7 @@ impl Engine {
         let _inj = self.enter_injection_scope();
         let _stack = crate::stack_depth::enter();
         let _deadline = crate::stmt_deadline::enter(cancel);
+        self.sess_mut().mysql_statement_warning_count = 0;
         // notices are per statement
         self.sess_mut().pending_notices.clear();
         let saved = self.current_tx;
@@ -1252,6 +1253,7 @@ impl Engine {
         cancel: CancelToken<'_>,
         sql: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        self.sess_mut().mysql_statement_warning_count = 0;
         // the folding below resolves names: on this session's path, not the
         // one the thread last ran for
         self.install_statement_names();
@@ -1817,10 +1819,13 @@ impl Engine {
         }
         crate::mysql_div_zero::publish(self);
         crate::mysql_truncation::publish(self);
-        if publishes_warnings {
-            self.sess_mut().mysql_warnings =
-                core::mem::take(&mut self.sess_mut().mysql_stmt_warnings);
-        }
+        let sess = self.sess_mut();
+        sess.mysql_statement_warning_count = if publishes_warnings {
+            sess.mysql_warnings = core::mem::take(&mut sess.mysql_stmt_warnings);
+            sess.mysql_warnings.len()
+        } else {
+            0
+        };
         match result {
             Err(e) if self.sess().speaks_mysql => {
                 let e = self.mysql_hide_missing(e, wants.as_ref());

@@ -237,3 +237,86 @@ fn round504_com_field_list_terminator_follows_the_same_rule() {
         assert_eq!(last[0], want_header, "terminator header ({label})");
     }
 }
+
+fn assert_warning_rows(stream: &mut TcpStream, modern: bool, count: u8, rows: usize) {
+    let (_, columns) = read_packet(stream);
+    assert_eq!(columns.len(), 1, "{columns:?}");
+    for _ in 0..columns[0] {
+        assert_eq!(read_packet(stream).1[0], 3);
+    }
+    if !modern {
+        assert_eq!(read_packet(stream).1, [0xfe, 0, 0, 2, 0]);
+    }
+    for _ in 0..rows {
+        assert_ne!(read_packet(stream).1[0], 0xfe);
+    }
+    let last = read_packet(stream).1;
+    if modern {
+        assert_eq!(last, [0xfe, 0, 0, 2, 0, count, 0]);
+    } else {
+        assert_eq!(last, [0xfe, count, 0, 2, 0]);
+    }
+}
+
+fn prepare_no_params(stream: &mut TcpStream, sql: &str, modern: bool) -> [u8; 4] {
+    let mut payload = vec![0x16];
+    payload.extend_from_slice(sql.as_bytes());
+    write_packet(stream, 0, &payload);
+    let (_, reply) = read_packet(stream);
+    assert_eq!(reply.len(), 12, "{reply:?}");
+    assert_eq!(reply[0], 0);
+    assert_eq!(&reply[7..], &[0; 5]);
+    let cols = u16::from_le_bytes(reply[5..7].try_into().unwrap());
+    for _ in 0..cols {
+        assert_eq!(read_packet(stream).1[0], 3);
+    }
+    if cols > 0 && !modern {
+        assert_eq!(read_packet(stream).1, [0xfe, 0, 0, 2, 0]);
+    }
+    reply[1..5].try_into().unwrap()
+}
+
+fn execute_no_params(stream: &mut TcpStream, id: [u8; 4]) {
+    let mut payload = vec![0x17];
+    payload.extend_from_slice(&id);
+    payload.extend_from_slice(&[0, 1, 0, 0, 0]);
+    write_packet(stream, 0, &payload);
+}
+
+#[test]
+fn warning_counts_belong_to_the_execution_that_produced_them() {
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
+        let mut s = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
+
+        send_query(&mut s, "DROP TABLE IF EXISTS warning_wire_missing");
+        assert_eq!(read_packet(&mut s).1, [0, 0, 0, 2, 0, 1, 0]);
+        for sql in [
+            "SHOW WARNINGS",
+            "SHOW COUNT(*) WARNINGS",
+            "SELECT @@warning_count",
+        ] {
+            send_query(&mut s, sql);
+            assert_warning_rows(&mut s, modern, 0, 1);
+        }
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 0);
+
+        send_query(&mut s, "SELECT 1/0");
+        assert_warning_rows(&mut s, modern, 1, 1);
+        let select = prepare_no_params(&mut s, "SELECT 1/0", modern);
+        execute_no_params(&mut s, select);
+        assert_warning_rows(&mut s, modern, 1, 1);
+
+        let drop = prepare_no_params(&mut s, "DROP TABLE IF EXISTS warning_wire_missing", modern);
+        execute_no_params(&mut s, drop);
+        assert_eq!(read_packet(&mut s).1, [0, 0, 0, 2, 0, 1, 0]);
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 1);
+        send_query(&mut s, "SELECT 1");
+        assert_warning_rows(&mut s, modern, 0, 1);
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 0);
+    }
+}

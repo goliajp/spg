@@ -1622,7 +1622,7 @@ fn handle_com_query(
     let in_tx = (!*autocommit && !is_tx_control(sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(sql, in_tx);
-    let (outcome, insert_id, logged) = loop {
+    let (outcome, insert_id, logged, warnings) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
                 crate::handles::write(state)
@@ -1659,6 +1659,8 @@ fn handle_com_query(
                 engine.release_mysql_table_locks();
             }
             let insert_id = engine.statement_insert_id();
+            let warnings =
+                u16::try_from(engine.mysql_statement_warning_count()).unwrap_or(u16::MAX);
             *autocommit = engine.mysql_autocommit();
             pending_sleep_us = engine.take_pending_sleep_us();
             // 9.2.0 — logged under the guard it ran under; see `log_wire_statement`.
@@ -1667,12 +1669,12 @@ fn handle_com_query(
             } else {
                 crate::pgwire::log_wire_statement(state, &mut engine, sql, &r, conn_state)
             };
-            (r, insert_id, logged)
+            (r, insert_id, logged, warnings)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
             match wait.again(state, conn_tx_id) {
                 Ok(()) => continue,
-                Err(e) => break (Err(e), attempt.1, attempt.2),
+                Err(e) => break (Err(e), attempt.1, attempt.2, attempt.3),
             }
         }
         break attempt;
@@ -1722,15 +1724,11 @@ fn handle_com_query(
             write_packet(
                 stream,
                 start_seqno,
-                &encode_ok_with_affected(
-                    affected as u64,
-                    insert_id,
-                    tx_status(state, conn_tx_id, *autocommit),
-                ),
+                &encode_ok_with_affected(affected as u64, insert_id, status, warnings),
             )?;
         }
         Ok(QueryResult::Rows { columns, rows }) => {
-            encode_text_result_set(stream, &columns, &rows, start_seqno, status, caps)?;
+            encode_text_result_set(stream, &columns, &rows, start_seqno, status, caps, warnings)?;
         }
         // `QueryResult` is `#[non_exhaustive]` — future variants surface as a structured error here
         // until the wire shim learns about them.
@@ -1882,9 +1880,10 @@ fn handle_com_stmt_prepare(
             write_packet(stream, seq, &buf)?;
             seq = seq.wrapping_add(1);
         }
-        // Marker closing the parameter definitions.
-        write_packet(stream, seq, &encode_result_terminator(caps, status))?;
-        seq = seq.wrapping_add(1);
+        if !caps.deprecate_eof() {
+            write_packet(stream, seq, &encode_eof_packet(status, 0))?;
+            seq = seq.wrapping_add(1);
+        }
     }
     // ---- result column definitions ----
     if num_columns > 0 {
@@ -1893,8 +1892,9 @@ fn handle_com_stmt_prepare(
             write_packet(stream, seq, &buf)?;
             seq = seq.wrapping_add(1);
         }
-        // Marker closing the result column definitions.
-        write_packet(stream, seq, &encode_result_terminator(caps, status))?;
+        if !caps.deprecate_eof() {
+            write_packet(stream, seq, &encode_eof_packet(status, 0))?;
+        }
     }
     Ok(())
 }
@@ -1962,7 +1962,7 @@ fn handle_com_stmt_execute(
     let in_tx = (!*autocommit && !is_tx_control(&entry.sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(&entry.sql, in_tx);
-    let (outcome, insert_id, logged) = loop {
+    let (outcome, insert_id, logged, warnings) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
                 crate::handles::write(state)
@@ -2025,6 +2025,8 @@ fn handle_com_stmt_execute(
                 continue;
             }
             let insert_id = engine.statement_insert_id();
+            let warnings =
+                u16::try_from(engine.mysql_statement_warning_count()).unwrap_or(u16::MAX);
             *autocommit = engine.mysql_autocommit();
             // 9.2.0 — logged under the guard it ran under; see `log_wire_statement`. A write whose
             // bind-final text could not be rendered used to run and go unlogged; it is an error now.
@@ -2046,12 +2048,12 @@ fn handle_com_stmt_execute(
                     "the statement could not be rendered for the write-ahead log",
                 )),
             };
-            (r, insert_id, logged)
+            (r, insert_id, logged, warnings)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
             match wait.again(state, conn_tx_id) {
                 Ok(()) => continue,
-                Err(e) => break (Err(e), attempt.1, attempt.2),
+                Err(e) => break (Err(e), attempt.1, attempt.2, attempt.3),
             }
         }
         break attempt;
@@ -2088,16 +2090,12 @@ fn handle_com_stmt_execute(
             write_packet(
                 stream,
                 start_seqno,
-                &encode_ok_with_affected(
-                    affected as u64,
-                    insert_id,
-                    tx_status(state, conn_tx_id, *autocommit),
-                ),
+                &encode_ok_with_affected(affected as u64, insert_id, status, warnings),
             )?;
         }
         Ok(QueryResult::Rows { columns, rows }) => {
             // v7.17.0 Phase 3.P0-76 — true binary result rows.
-            encode_binary_result_set(stream, &columns, &rows, start_seqno, status, caps)?;
+            encode_binary_result_set(stream, &columns, &rows, start_seqno, status, caps, warnings)?;
         }
         Ok(_) => {
             write_packet(
@@ -2123,6 +2121,7 @@ fn encode_binary_result_set(
     start_seqno: u8,
     status: u16,
     caps: ClientCaps,
+    warnings: u16,
 ) -> std::io::Result<()> {
     // 1) column_count packet.
     let mut payload = Vec::new();
@@ -2138,7 +2137,7 @@ fn encode_binary_result_set(
     }
     // 3) the marker closing the column definitions — see the text path.
     if !caps.deprecate_eof() {
-        write_packet(stream, seq, &encode_eof_packet(status))?;
+        write_packet(stream, seq, &encode_eof_packet(status, 0))?;
         seq = seq.wrapping_add(1);
     }
     // 4) binary row packets.
@@ -2148,7 +2147,11 @@ fn encode_binary_result_set(
         seq = seq.wrapping_add(1);
     }
     // 5) trailing marker — carries the transaction bit, as MariaDB's does.
-    write_packet(stream, seq, &encode_result_terminator(caps, status))?;
+    write_packet(
+        stream,
+        seq,
+        &encode_result_terminator(caps, status, warnings),
+    )?;
     Ok(())
 }
 
@@ -2517,7 +2520,7 @@ fn handle_com_field_list(
     write_packet(
         stream,
         seq,
-        &encode_result_terminator(caps, SERVER_STATUS_AUTOCOMMIT),
+        &encode_result_terminator(caps, SERVER_STATUS_AUTOCOMMIT, 0),
     )?;
     Ok(())
 }
@@ -2531,6 +2534,7 @@ fn encode_text_result_set(
     start_seqno: u8,
     status: u16,
     caps: ClientCaps,
+    warnings: u16,
 ) -> std::io::Result<()> {
     // 1) column_count packet — single length-encoded integer.
     let mut payload = Vec::new();
@@ -2548,7 +2552,7 @@ fn encode_text_result_set(
     // that took CLIENT_DEPRECATE_EOF may have it left out; one that did
     // not is still counting on it to know the rows have started.
     if !caps.deprecate_eof() {
-        write_packet(stream, seq, &encode_eof_packet(status))?;
+        write_packet(stream, seq, &encode_eof_packet(status, 0))?;
         seq = seq.wrapping_add(1);
     }
     // 4) row packets.
@@ -2558,7 +2562,11 @@ fn encode_text_result_set(
         seq = seq.wrapping_add(1);
     }
     // 5) the trailing marker. The flags report the transaction state, as MariaDB's terminator does.
-    write_packet(stream, seq, &encode_result_terminator(caps, status))?;
+    write_packet(
+        stream,
+        seq,
+        &encode_result_terminator(caps, status, warnings),
+    )?;
     Ok(())
 }
 
@@ -2690,13 +2698,13 @@ fn format_timestamp_mysql(us: i64) -> String {
 /// every `RETURN_GENERATED_KEYS` insert through Connector/J failed with `Illegal operation on empty
 /// result set` — measured — while the row itself was written and `SELECT LAST_INSERT_ID()` answered
 /// correctly. The two are different quantities; see `Engine::statement_insert_id`.
-pub(crate) fn encode_ok_with_affected(affected: u64, insert_id: u64, status: u16) -> Vec<u8> {
+fn encode_ok_with_affected(affected: u64, insert_id: u64, status: u16, warnings: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(11);
     out.push(0x00);
     encode_lenenc_int(&mut out, affected);
     encode_lenenc_int(&mut out, insert_id);
     out.extend_from_slice(&status.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // warnings
+    out.extend_from_slice(&warnings.to_le_bytes());
     out
 }
 
@@ -2795,24 +2803,18 @@ fn verify_handshake_response(
 ///   0x00 header + lenenc affected_rows(=0) + lenenc last_insert_id(=0)
 ///   + 2-byte status_flags(AUTOCOMMIT) + 2-byte warnings(=0)
 pub(crate) fn encode_ok_packet(status: u16) -> Vec<u8> {
-    let mut out = Vec::with_capacity(7);
-    out.push(0x00);
-    out.push(0); // affected_rows = 0
-    out.push(0); // last_insert_id = 0
-    out.extend_from_slice(&status.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // warnings
-    out
+    encode_ok_with_affected(0, 0, status, 0)
 }
 
 /// v7.39 (round 504) — EOF packet, protocol-41 shape.
-///   0xfe header + 2-byte warnings(=0) + 2-byte status_flags
+///   0xfe header + 2-byte warnings + 2-byte status_flags
 ///
 /// Measured off MariaDB 11 answering `SELECT 1` to a client that did not take CLIENT_DEPRECATE_EOF:
 /// `fe 00 00 02 00`, once to close the column definitions and once to close the rows.
-pub(crate) fn encode_eof_packet(status: u16) -> Vec<u8> {
+fn encode_eof_packet(status: u16, warnings: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(5);
     out.push(0xfe);
-    out.extend_from_slice(&0u16.to_le_bytes()); // warnings
+    out.extend_from_slice(&warnings.to_le_bytes());
     out.extend_from_slice(&status.to_le_bytes());
     out
 }
@@ -2824,18 +2826,18 @@ pub(crate) fn encode_eof_packet(status: u16) -> Vec<u8> {
 /// ROW whose first column is the empty string, so a client that took the capability reads the
 /// terminator as data and then runs off the end of the result set. Measured off MariaDB 11 with the
 /// capability taken: `fe 00 00 02 00 00 00`.
-pub(crate) fn encode_ok_eof_packet(status: u16) -> Vec<u8> {
-    let mut out = encode_ok_packet(status);
+fn encode_ok_eof_packet(status: u16, warnings: u16) -> Vec<u8> {
+    let mut out = encode_ok_with_affected(0, 0, status, warnings);
     out[0] = 0xfe;
     out
 }
 
 /// v7.39 (round 504) — the result-set terminator this client can read.
-fn encode_result_terminator(caps: ClientCaps, status: u16) -> Vec<u8> {
+fn encode_result_terminator(caps: ClientCaps, status: u16, warnings: u16) -> Vec<u8> {
     if caps.deprecate_eof() {
-        encode_ok_eof_packet(status)
+        encode_ok_eof_packet(status, warnings)
     } else {
-        encode_eof_packet(status)
+        encode_eof_packet(status, warnings)
     }
 }
 
