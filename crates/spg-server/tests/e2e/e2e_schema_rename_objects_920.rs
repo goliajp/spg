@@ -310,3 +310,41 @@ fn a_renamed_schema_leaves_other_schemas_alone() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+#[test]
+fn views_in_a_created_database_follow_a_renamed_schema_and_table() {
+    let dir = unique_dir();
+    let (child, mut bootstrap) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut bootstrap, "CREATE DATABASE renamed_views");
+    let addr = std::fs::read_to_string(dir.join("addr")).unwrap();
+    let mut session = crate::e2e_database_listing_900::open(&addr, "renamed_views");
+    for sql in [
+        "CREATE SCHEMA before_move",
+        "CREATE TABLE before_move.t(id int, v int)",
+        "INSERT INTO before_move.t VALUES (1,1)",
+        "CREATE FUNCTION before_move.f(int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1'",
+        "CREATE VIEW before_move.v1 AS SELECT id FROM before_move.t",
+        "CREATE VIEW before_move.v2 AS SELECT t.id FROM before_move.t",
+        "CREATE VIEW before_move.v3 AS SELECT before_move.f(v) AS fv FROM before_move.t",
+        "CREATE VIEW public.v4 AS SELECT id FROM before_move.t",
+        "CREATE VIEW before_move.v5 AS SELECT x.id FROM before_move.t x WHERE EXISTS          (SELECT before_move.f(y.v) FROM before_move.t y WHERE y.id = x.id)",
+        "ALTER SCHEMA before_move RENAME TO after_move",
+        "ALTER TABLE after_move.t RENAME TO renamed",
+        "CREATE SCHEMA destination",
+        "ALTER TABLE after_move.renamed SET SCHEMA destination",
+    ] {
+        ok(&mut session, sql);
+    }
+    assert_eq!(one(&mut session, "SELECT * FROM after_move.v1"), "1");
+    assert_eq!(one(&mut session, "SELECT * FROM after_move.v2"), "1");
+    assert_eq!(one(&mut session, "SELECT * FROM after_move.v3"), "2");
+    assert_eq!(one(&mut session, "SELECT * FROM public.v4"), "1");
+    assert_eq!(one(&mut session, "SELECT * FROM after_move.v5"), "1");
+    assert_eq!(
+        one(
+            &mut session,
+            "SELECT count(*) FROM pg_views WHERE viewname IN              ('v1','v2','v3','v4','v5') AND definition LIKE '%destination.renamed%'"
+        ),
+        "5"
+    );
+}

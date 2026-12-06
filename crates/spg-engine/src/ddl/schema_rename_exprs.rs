@@ -170,6 +170,9 @@ impl Engine {
         let expr = |text: &str, _: &[ColumnSchema]| expr_edited(text, &ed);
         let stmt = |text: &str| statement_edited(text, &ed);
         self.edit_stored_texts(&expr, &stmt);
+        // the relation references have already followed the individual moves
+        let view = Edit::new(&node, &|_| false);
+        self.rewrite_view_bodies(|body| statement_edited(body, &view));
     }
 
     /// Every expression the catalog keeps as text through `expr`, and each

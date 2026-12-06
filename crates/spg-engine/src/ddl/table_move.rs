@@ -35,28 +35,32 @@ impl Engine {
         // a body names its relations without the database
         let written = |key: &str| qualified_key(schema_of(key), bare_of(key));
         let (old, new) = (written(old), written(new));
-        let rewritten = |body: &str| -> Option<String> {
+        self.rewrite_view_bodies(|body| {
             let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
                 return None;
             };
             crate::substitute::rename_relation_in_select(&mut sel, &old, &new)
                 .then(|| alloc::format!("{}", Statement::Select(sel)))
-        };
+        });
+    }
+
+    pub(super) fn rewrite_view_bodies(&mut self, rewrite: impl Fn(&str) -> Option<String>) {
         let cat = self.active_catalog();
-        let views: Vec<(String, String)> = (cat.views_all().iter())
-            .filter(|(key, _)| cat.in_current_database(key))
-            .filter_map(|(key, def)| Some((key.clone(), rewritten(&def.body)?)))
+        let views = cat
+            .views_all()
+            .iter()
+            .map(|(key, def)| (key, &def.body, false));
+        let matviews = cat
+            .materialized_views()
+            .iter()
+            .map(|(key, body)| (key, body, true));
+        let rewritten = views
+            .chain(matviews)
+            .filter(|(key, _, _)| cat.in_current_database(key))
+            .filter_map(|(key, body, materialized)| {
+                Some((key.clone(), rewrite(body)?, materialized))
+            })
             .collect();
-        let materialized: Vec<(String, String)> = (cat.materialized_views().iter())
-            .filter(|(key, _)| cat.in_current_database(key))
-            .filter_map(|(key, body)| Some((key.clone(), rewritten(body)?)))
-            .collect();
-        let cat = self.active_catalog_mut();
-        for (key, body) in views {
-            cat.set_view_body(&key, body);
-        }
-        for (key, body) in materialized {
-            cat.set_materialized_view_body(&key, body);
-        }
+        self.store_view_bodies(rewritten);
     }
 }
