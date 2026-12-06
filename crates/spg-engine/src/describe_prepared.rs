@@ -92,7 +92,7 @@ impl Engine {
     }
 }
 
-/// `stmt` with each declared parameter a call is given cast to its type;
+/// `stmt` with each declared parameter of a call or named operator cast to its type;
 /// `None` when no type is declared.
 fn with_typed_arguments(stmt: &Statement, types: &[String]) -> Option<Statement> {
     if types.iter().all(String::is_empty) {
@@ -233,8 +233,15 @@ fn every_node(e: &mut Expr, on: &dyn Fn(&mut Expr)) -> Result<(), EngineError> {
 fn in_expr(e: &mut Expr, arg: &dyn Fn(&mut Expr)) -> Result<(), EngineError> {
     e.for_each_node_mut(
         &mut |n| {
-            if let Expr::FunctionCall { args, .. } = n {
-                args.iter_mut().for_each(arg);
+            match n {
+                Expr::FunctionCall { args, .. } => args.iter_mut().for_each(arg),
+                Expr::UserOperator { left, right, .. } => {
+                    if let Some(left) = left {
+                        arg(left);
+                    }
+                    arg(right);
+                }
+                _ => {}
             }
             Ok(())
         },
