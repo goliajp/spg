@@ -55,7 +55,11 @@ impl Engine {
                         .into(),
                 })
             }
-            Some(_) => Ok(()),
+            Some("t") if method == "heap" => Ok(()),
+            Some(_) => Err(EngineError::Raised {
+                sqlstate: "0A000".into(),
+                message: format!("table access method \"{method}\" is not supported"),
+            }),
         }
     }
 }
