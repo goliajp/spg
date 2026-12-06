@@ -175,3 +175,28 @@ fn a_merge_reads_all_partitions_of_its_source() {
     );
     assert_eq!(run(&mut e, "SELECT * FROM dst ORDER BY id"), "1|10\n11|110");
 }
+
+#[test]
+fn a_merge_reads_parent_columns_from_every_inheritance_descendant() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int, v text)",
+        "CREATE TABLE src (id int, v text)",
+        "CREATE TABLE child (v text, id int, extra int) INHERITS (src)",
+        "CREATE TABLE grand (another int) INHERITS (child)",
+        "INSERT INTO src VALUES (1, 'parent')",
+        "INSERT INTO child (id, v) VALUES (2, 'child')",
+        "INSERT INTO grand (id, v) VALUES (3, 'grand')",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    assert_eq!(
+        run(
+            &mut e,
+            "WITH changed AS (MERGE INTO dst d USING src s ON d.id = s.id \
+             WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.v) RETURNING s.*) \
+             SELECT * FROM changed ORDER BY id"
+        ),
+        "1|parent\n2|child\n3|grand"
+    );
+}

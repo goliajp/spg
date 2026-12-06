@@ -222,34 +222,35 @@ impl Engine {
             rows.extend(crate::constraints::iter_cold_rows_of_parent(catalog, t));
             rows
         };
-        let rows = if let Some(leaves) =
-            crate::partition_prune::kept_leaves(catalog, &table.schema().name, None)
-        {
-            let mut rows = Vec::new();
-            let positions: Vec<_> = (0..columns.len()).collect();
-            for leaf in leaves {
-                cancel.check()?;
-                let child = catalog
-                    .get_by_key(&leaf)
-                    .ok_or(StorageError::TableNotFound { name: leaf })?;
-                let mapping = crate::partition::attach_columns::in_child(
-                    columns,
-                    &child.schema().columns,
-                    &positions,
-                );
-                let child_rows = pull(child);
-                if mapping == positions {
-                    rows.extend(child_rows);
-                } else {
-                    rows.extend(child_rows.into_iter().map(|row| {
-                        Row::new(mapping.iter().map(|&p| row.values[p].clone()).collect())
-                    }));
-                }
-            }
-            rows
-        } else {
-            pull(table)
+        let key = &table.schema().name;
+        let partitions = crate::partition_prune::kept_leaves(catalog, key, None);
+        let (mut rows, children) = match partitions {
+            Some(leaves) => (Vec::new(), leaves),
+            None => (
+                pull(table),
+                crate::partition::inheritance_descendants(catalog, key),
+            ),
         };
+        let positions: Vec<_> = (0..columns.len()).collect();
+        for name in children {
+            cancel.check()?;
+            let child = catalog
+                .get_by_key(&name)
+                .ok_or(StorageError::TableNotFound { name })?;
+            let mapping = crate::partition::attach_columns::in_child(
+                columns,
+                &child.schema().columns,
+                &positions,
+            );
+            let child_rows = pull(child);
+            if mapping == positions && child.schema().columns.len() == columns.len() {
+                rows.extend(child_rows);
+            } else {
+                rows.extend(child_rows.into_iter().map(|row| {
+                    Row::new(mapping.iter().map(|&p| row.values[p].clone()).collect())
+                }));
+            }
+        }
         Ok((columns.clone(), rows))
     }
 
