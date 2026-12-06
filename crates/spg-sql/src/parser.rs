@@ -17625,8 +17625,10 @@ impl Parser {
         }
         let mut i = self.pos + 2;
         // Optional schema qualifier (pg_catalog.<op> etc.).
-        if matches!(self.tokens.get(i), Some(Token::Ident(_)))
-            && matches!(self.tokens.get(i + 1), Some(Token::Dot))
+        if matches!(
+            self.tokens.get(i),
+            Some(Token::Ident(_) | Token::QuotedIdent(_))
+        ) && matches!(self.tokens.get(i + 1), Some(Token::Dot))
         {
             i += 2;
         }
