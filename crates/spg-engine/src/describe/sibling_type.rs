@@ -48,6 +48,22 @@ pub(crate) fn resolved(types: &[DataType]) -> Option<DataType> {
     Some(super::common_type(types).unwrap_or(first))
 }
 
+pub(crate) fn coalesce_type(types: &[DataType]) -> Option<DataType> {
+    regclass_with_integer(types)
+        .then_some(DataType::RegClass)
+        .or_else(|| resolved(types))
+}
+
+pub(crate) fn regclass_with_integer(types: &[DataType]) -> bool {
+    types.contains(&DataType::RegClass)
+        && types.iter().all(|t| {
+            matches!(
+                t,
+                DataType::RegClass | DataType::SmallInt | DataType::Int | DataType::BigInt
+            )
+        })
+}
+
 /// The shape of sibling inputs `inputs`, in PostgreSQL's order; `None` when
 /// none can be described.
 pub(super) fn shape_of<'e>(
@@ -55,13 +71,14 @@ pub(super) fn shape_of<'e>(
     schema_cols: &[ColumnSchema],
     cat: Option<&Catalog>,
     name: &str,
+    resolve: fn(&[DataType]) -> Option<DataType>,
 ) -> Option<ExprShape> {
     let types: Vec<DataType> = inputs
         .clone()
         .filter(|e| !untyped(e))
         .filter_map(|e| super::describe_expr_in(e, schema_cols, cat).map(|s| s.ty))
         .collect();
-    let ty = match resolved(&types) {
+    let ty = match resolve(&types) {
         Some(t) => t,
         // all untyped: a string literal is text, as PostgreSQL resolves it
         None => {

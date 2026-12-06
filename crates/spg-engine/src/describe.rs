@@ -958,7 +958,7 @@ pub(crate) fn describe_expr_in(
             // no ELSE is an ELSE NULL
             let arms = core::iter::once(else_branch.as_deref().unwrap_or(&sibling_type::NULL))
                 .chain(branches.iter().map(|(_, t)| t));
-            sibling_type::shape_of(arms, schema_cols, cat, "case")
+            sibling_type::shape_of(arms, schema_cols, cat, "case", sibling_type::resolved)
         }
         // Binary — comparisons/logic → BOOL; anything else the left operand's shape
         Expr::Binary { lhs, op, rhs } => {
@@ -1448,8 +1448,11 @@ fn function_return_shape(
         "nullif" if let Some(shape) = sibling_type::nullif_shape(args, schema_cols) => {
             return Some(shape);
         }
-        "coalesce" | "greatest" | "least" | "ifnull" | "isnull" | "nullif" => {
-            return sibling_type::shape_of(args.iter(), schema_cols, cat, "?column?");
+        "coalesce" => {
+            return sibling_type::shape_of(args.iter(), schema_cols, cat, "?column?", sibling_type::coalesce_type);
+        }
+        "greatest" | "least" | "ifnull" | "isnull" | "nullif" => {
+            return sibling_type::shape_of(args.iter(), schema_cols, cat, "?column?", sibling_type::resolved);
         }
         // sum / avg promote (sum(int) is bigint), as the values they send
         "sum" => {

@@ -4,9 +4,23 @@
 use alloc::string::String;
 
 use spg_sql::ast::{CastTarget, Expr};
-use spg_storage::{Row, Value};
+use spg_storage::{DataType, Row, Value};
 
 use super::{EvalContext, EvalError, cast, eval_cast_arm, regtype_input};
+
+pub(super) fn widen(
+    value: Value<'static>,
+    types: &[DataType],
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    if matches!(value, Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_))
+        && crate::describe::sibling_type::regclass_with_integer(types)
+    {
+        return super::regclass_cast::regclass(&value, ctx)?
+            .map_or_else(|| cast::cast_value(value, CastTarget::RegClass), Ok);
+    }
+    Ok(super::widen_to_common(value, types))
+}
 
 /// The COALESCE result-type hint: a sibling branch's non-Text cast
 /// target, the first found, as PG's common-type resolution picks it; a

@@ -545,8 +545,9 @@ pub fn cast_value_ref_in(
             // A numeric OID → its type name for `::regtype` (the common `atttypid::regtype`
             // column-type-name shape). `::regclass` needs a catalog reverse-lookup for user
             // relations, which this cast has no access to, so it keeps rendering the OID.
-            Value::Int(_) | Value::BigInt(_) => {
+            Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_) => {
                 let n = match v {
+                    Value::SmallInt(n) => i64::from(n),
                     Value::Int(n) => i64::from(n),
                     Value::BigInt(n) => n,
                     _ => unreachable!(),

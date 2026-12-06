@@ -975,6 +975,15 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // `LENGTH(<column>)` / `OCTET_LENGTH(<column>)` read the column's length
             // in place; `Step::Function` goes through `apply_function`, which copies
             let lower = name.to_ascii_lowercase();
+            if lower == "coalesce"
+                && args.iter().any(|arg| {
+                    ctx.describe(arg)
+                        .is_some_and(|shape| shape.ty == spg_storage::DataType::RegClass)
+                })
+            {
+                steps.push(Step::Subtree(e.clone()));
+                return;
+            }
             if args.len() == 1 {
                 if let Expr::Column(c) = &args[0]
                     && let Some(pos) = compile_column_pos(c, ctx)

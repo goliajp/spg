@@ -3992,11 +3992,11 @@ fn eval_function_call_positional(
         // v7.38 (read01) — otherwise widen the picked value to the PG
         // common type of all branches (COALESCE(1, 2.5) → numeric).
         if spill.is_empty() {
-            return Ok(widen_to_common(result, &tbuf[..ntypes]));
+            return coalesce_hint::widen(result, &tbuf[..ntypes], ctx);
         }
         let mut types: Vec<spg_storage::DataType> = tbuf[..ntypes].to_vec();
         types.append(&mut spill);
-        return Ok(widen_to_common(result, &types));
+        return coalesce_hint::widen(result, &types, ctx);
     }
     if !ctx.mysql_dialect
         && name.eq_ignore_ascii_case("div")

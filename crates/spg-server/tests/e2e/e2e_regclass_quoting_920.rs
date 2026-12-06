@@ -8,6 +8,39 @@ use crate::e2e_drop_column_920::start;
 use crate::e2e_table_locks_920::unique_dir;
 
 #[test]
+fn coalesce_keeps_the_regclass_of_a_relation_oid() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _child = crate::common::ChildGuard(child);
+    ok(&mut s, "CREATE TABLE p (a int) PARTITION BY RANGE (a)");
+    ok(
+        &mut s,
+        "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)",
+    );
+    for (sql, want) in [
+        (
+            "SELECT coalesce(parentrelid, 0) FROM pg_partition_tree('p') ORDER BY level",
+            "-\np\n",
+        ),
+        (
+            "SELECT coalesce(NULL::regclass, 0), pg_typeof(coalesce(0, NULL::regclass)), \
+             coalesce(NULL::regclass, 0::smallint)",
+            "-|regclass|-\n",
+        ),
+        (
+            "SELECT coalesce(NULL::regclass, 1259), coalesce(NULL::regclass, 99999999)",
+            "pg_class|99999999\n",
+        ),
+        (
+            "SELECT relid FROM pg_partition_tree('p') WHERE coalesce(parentrelid, 0)::text = '-'",
+            "p\n",
+        ),
+    ] {
+        assert_eq!(rows(&mut s, sql), want, "{sql}");
+    }
+}
+
+#[test]
 fn a_regclass_quotes_the_name_it_shows() {
     let dir = unique_dir();
     let (mut child, mut s) = start(&dir);
