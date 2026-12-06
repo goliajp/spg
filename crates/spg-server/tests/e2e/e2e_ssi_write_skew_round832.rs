@@ -128,6 +128,18 @@ fn ok(s: &mut TcpStream, sql: &str) -> Vec<PgMessage> {
     msgs
 }
 
+fn execute_prepared(s: &mut TcpStream, sql: &str, params: &[&str]) {
+    use super::e2e_pg_extended::{send_bind_text, send_execute, send_parse, send_sync};
+
+    send_parse(s, "", sql);
+    send_bind_text(s, "", "", params);
+    send_execute(s, "");
+    send_sync(s);
+    let result = read_until_ready(s);
+    assert_eq!(error_field(&result, b'C'), None);
+    assert!(result.iter().any(|message| message.ty == b'C'));
+}
+
 fn spawn(label: &str) -> (common::ChildGuard, common::ServerAddrs) {
     let nanos = crate::common::unique_nanos();
     let dir: PathBuf = crate::common::tmp_base().join(format!("spg-e2e-ssi-{label}-{nanos}"));
@@ -141,8 +153,6 @@ fn spawn(label: &str) -> (common::ChildGuard, common::ServerAddrs) {
 
 #[test]
 fn serializable_autocommit_participates_in_dependencies() {
-    use super::e2e_pg_extended::{send_bind_text, send_execute, send_parse, send_sync};
-
     let (_child, addrs) = spawn("implicit");
     let addr = addrs.pgwire.as_ref().unwrap();
     let mut setup = open(addr);
@@ -169,17 +179,11 @@ fn serializable_autocommit_participates_in_dependencies() {
         );
         ok(&mut explicit, "INSERT INTO reservations VALUES (1)");
         if prepared {
-            send_parse(
+            execute_prepared(
                 &mut implicit,
-                "",
                 "INSERT INTO allocations SELECT count(*) + $1::integer FROM reservations",
+                &["1"],
             );
-            send_bind_text(&mut implicit, "", "", &["1"]);
-            send_execute(&mut implicit, "");
-            send_sync(&mut implicit);
-            let result = read_until_ready(&mut implicit);
-            assert_eq!(error_field(&result, b'C'), None);
-            assert!(result.iter().any(|message| message.ty == b'C'));
         } else if reads_reservations {
             ok(
                 &mut implicit,
@@ -204,6 +208,106 @@ fn serializable_autocommit_participates_in_dependencies() {
             [if conflict { "0" } else { "1" }]
         );
     }
+}
+
+#[test]
+fn serializable_autocommit_and_conflicting_rollback_survive_wal_replay() {
+    let dir = common::tmp_base().join(format!("spg-e2e-ssi-wal-{}", common::unique_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("spg.db");
+    let spawn = || {
+        common::ServerBuilder::new()
+            .arg_path(&db)
+            .with_pgwire()
+            .spawn()
+    };
+    let (child, addrs) = spawn();
+    let mut child = common::ChildGuard(child);
+    let addr = addrs.pgwire.as_ref().unwrap();
+    let mut setup = open(addr);
+    let mut explicit = open(addr);
+    let mut implicit = open(addr);
+    ok(&mut setup, "CREATE TABLE allocations (amount INT)");
+    ok(&mut setup, "CREATE TABLE reservations (amount INT)");
+    ok(
+        &mut implicit,
+        "SET default_transaction_isolation = 'serializable'",
+    );
+    ok(&mut explicit, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+    assert_eq!(
+        col0(&ok(&mut explicit, "SELECT count(*) FROM allocations")),
+        ["0"]
+    );
+    execute_prepared(
+        &mut implicit,
+        "INSERT INTO allocations SELECT count(*) + $1::integer FROM reservations",
+        &["3"],
+    );
+    ok(&mut explicit, "INSERT INTO reservations VALUES (1)");
+    assert_eq!(
+        error_field(&q(&mut explicit, "COMMIT"), b'C').as_deref(),
+        Some("40001")
+    );
+
+    // Kill without a shutdown checkpoint, so the next server reads the WAL.
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    let (restarted, addrs) = spawn();
+    let _restarted = common::ChildGuard(restarted);
+    let mut after = open(addrs.pgwire.as_ref().unwrap());
+    assert_eq!(
+        col0(&ok(&mut after, "SELECT amount FROM allocations")),
+        ["3"]
+    );
+    assert_eq!(
+        col0(&ok(&mut after, "SELECT count(*) FROM reservations")),
+        ["0"]
+    );
+}
+
+#[test]
+fn failed_serializable_autocommit_does_not_leave_dependencies() {
+    let dir = common::tmp_base().join(format!("spg-e2e-ssi-fsync-{}", common::unique_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (child, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("spg.db"))
+        .env("SPG_FAIL_FSYNC_AT", "5")
+        .env("SPG_SYNCHRONOUS_COMMIT", "on")
+        .with_pgwire()
+        .spawn();
+    let _child = common::ChildGuard(child);
+    let addr = addrs.pgwire.as_ref().unwrap();
+    let mut setup = open(addr);
+    let mut explicit = open(addr);
+    let mut implicit = open(addr);
+    ok(&mut setup, "CREATE TABLE allocations (amount INT)");
+    ok(&mut setup, "CREATE TABLE reservations (amount INT)");
+    ok(
+        &mut implicit,
+        "SET default_transaction_isolation = 'serializable'",
+    );
+    ok(&mut explicit, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+    assert_eq!(
+        col0(&ok(&mut explicit, "SELECT count(*) FROM allocations")),
+        ["0"]
+    );
+    ok(&mut explicit, "INSERT INTO reservations VALUES (1)");
+    // Flush the explicit transaction's BEGIN before failing the implicit writer's flush.
+    ok(&mut setup, "CREATE TABLE durability_marker (k INT)");
+    let failed = q(
+        &mut implicit,
+        "INSERT INTO allocations SELECT count(*) + 1 FROM reservations",
+    );
+    assert!(error_field(&failed, b'M').is_some_and(|msg| msg.contains("injected fsync failure")));
+    ok(&mut explicit, "COMMIT");
+    assert_eq!(
+        col0(&ok(&mut setup, "SELECT count(*) FROM allocations")),
+        ["0"]
+    );
+    assert_eq!(
+        col0(&ok(&mut setup, "SELECT amount FROM reservations")),
+        ["1"]
+    );
 }
 
 #[test]

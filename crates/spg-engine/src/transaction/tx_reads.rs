@@ -1,5 +1,7 @@
 //! What a SERIALIZABLE transaction has read, kept by the keys its
 //! neighbours' writes are kept by.
+//! When publishing an implicit writer, take the open transaction registry
+//! before the commit log so transactions cannot disappear between the two.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;

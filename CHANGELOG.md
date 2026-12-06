@@ -35,6 +35,12 @@ the current build; this file is a release-organized view.
 
 ### Fixed
 
+- A PostgreSQL session using `default_transaction_isolation = 'serializable'`
+  now includes single-statement transactions in read/write dependency checks.
+  When an autocommit write and an overlapping serializable transaction depend
+  on each other's writes, the overlapping transaction can fail with SQLSTATE
+  `40001`. SPG 9.1.0 could commit both.
+
 - MySQL's unary `~` complements each byte of a binary string, preserving
   its length and returning a binary string. `HEX(~value)` shows those bytes
   as hexadecimal. SPG 9.1.0 treated binary columns as unsigned integers
