@@ -297,9 +297,17 @@ fn explain_merge_plans_the_join_without_writing() {
         r#""Operation": "Merge""#,
         r#""Relation Name": "dst""#,
         r#""Alias": "d""#,
+        r#""Node Type": "Hash Join""#,
+        r#""Join Type": "Left""#,
+        r#""Alias": "s_1""#,
+        r#""Alias": "s_2""#,
     ] {
         assert!(json.contains(key), "{json}");
     }
+    assert_eq!(
+        json.matches(r#""Parent Relationship": "Member""#).count(),
+        2
+    );
     assert_eq!(run(&mut e, "SELECT * FROM dst"), "1|0");
 }
 

@@ -1,6 +1,6 @@
 use alloc::string::String;
 
-use spg_sql::ast::{MergeStatement, Statement};
+use spg_sql::ast::{JoinKind, MergeStatement, Statement};
 
 use super::{PlanNode, build_plan_tree, named};
 use crate::dml::merge_stats::MergeStats;
@@ -49,7 +49,15 @@ impl Engine {
         let Statement::Select(joined) = joined else {
             unreachable!()
         };
-        let child = build_plan_tree(&joined, self);
+        let mut child = build_plan_tree(&joined, self);
+        let kind = joined.from.as_ref().expect("MERGE has a join").joins[0].kind;
+        child.join_type = Some(match kind {
+            JoinKind::Inner => "Inner",
+            JoinKind::Left => "Left",
+            JoinKind::Right => "Right",
+            JoinKind::FullOuter => "Full",
+            _ => unreachable!("MERGE has an inner or outer join"),
+        });
         let name = spg_sql::namespace::bare_of(&merge.target);
         let mut root = PlanNode::new(named::on_relation("Merge", &merge.target));
         if merge.target_name() != name {

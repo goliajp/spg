@@ -255,6 +255,8 @@ struct PlanNode {
     head: String,
     merge_target: Option<(String, String)>,
     merge_stats: Option<crate::dml::merge_stats::MergeStats>,
+    join_type: Option<&'static str>,
+    scan_alias: Option<String>,
     attrs: Vec<String>,
     children: Vec<PlanNode>,
     no_arrow: bool,
@@ -281,6 +283,8 @@ impl PlanNode {
             head,
             merge_target: None,
             merge_stats: None,
+            join_type: None,
+            scan_alias: None,
             attrs: Vec::new(),
             children: Vec::new(),
             no_arrow: false,
@@ -711,6 +715,7 @@ fn scan_node(
                 alloc::format!(" {a}")
             };
             let mut sc = PlanNode::new(alloc::format!("Seq Scan on {m}{as_a}"));
+            sc.scan_alias = Some(String::from(a));
             if let Some(w) = where_ {
                 sc.attrs
                     .push(alloc::format!("Filter: {}", typed(&unqualified(w))));
@@ -1101,6 +1106,13 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
     let head = node.head.as_str();
     let (node_type, rel, idx) = if let Some((relation, _)) = &node.merge_target {
         ("ModifyTable", Some(relation.as_str()), None)
+    } else if node.join_type.is_some() {
+        let implementation = if head.starts_with("Hash") {
+            "Hash Join"
+        } else {
+            "Nested Loop"
+        };
+        (implementation, None, None)
     } else if let Some(rest) = head.strip_prefix("Seq Scan on ") {
         (
             "Seq Scan",
@@ -1170,8 +1182,14 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
     }
     if let Some(r) = rel {
         push("Relation Name", Prop::Str(String::from(r)));
-        let alias = node.merge_target.as_ref().map_or(r, |(_, alias)| alias);
+        let alias = node.merge_target.as_ref().map_or_else(
+            || node.scan_alias.as_deref().unwrap_or(r),
+            |(_, alias)| alias,
+        );
         push("Alias", Prop::Str(String::from(alias)));
+    }
+    if let Some(kind) = node.join_type {
+        push("Join Type", Prop::Str(String::from(kind)));
     }
     if with_costs && let Some((cs, ct, rows, width)) = node.cost {
         push("Startup Cost", Prop::Bare(alloc::format!("{cs:.2}")));
@@ -1216,9 +1234,12 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
     p
 }
 
-/// PG labels a node's first child Outer and the second Inner.
-fn child_rel(i: usize) -> &'static str {
-    if i == 0 { "Outer" } else { "Inner" }
+fn child_rel(node: &PlanNode, i: usize) -> &'static str {
+    match (node.head.as_str(), i) {
+        ("Append", _) => "Member",
+        (_, 0) => "Outer",
+        _ => "Inner",
+    }
 }
 
 /// v7.39 (round 226 / round 228) — PG's FORMAT JSON: a one-element array
@@ -1259,7 +1280,7 @@ fn render_json_plan(node: &PlanNode, with_costs: bool) -> String {
             out.push_str("\"Plans\": [\n");
             for (i, c) in node.children.iter().enumerate() {
                 out.push_str(&" ".repeat(ind + 4));
-                obj(c, with_costs, Some(child_rel(i)), ind + 4, out);
+                obj(c, with_costs, Some(child_rel(node, i)), ind + 4, out);
                 if i + 1 != node.children.len() {
                     out.push(',');
                 }
@@ -1316,7 +1337,7 @@ fn render_xml_plan(node: &PlanNode, with_costs: bool) -> String {
         if !node.children.is_empty() {
             out.push_str(&alloc::format!("{inner}<Plans>\n"));
             for (i, c) in node.children.iter().enumerate() {
-                elem(c, with_costs, Some(child_rel(i)), ind + 4, out);
+                elem(c, with_costs, Some(child_rel(node, i)), ind + 4, out);
             }
             out.push_str(&alloc::format!("{inner}</Plans>\n"));
         }
@@ -1361,7 +1382,7 @@ fn render_yaml_plan(node: &PlanNode, with_costs: bool) -> String {
             out.push_str(&alloc::format!("{pad}Plans: \n"));
             for (i, c) in node.children.iter().enumerate() {
                 out.push_str(&alloc::format!("{pad}  - "));
-                map(c, with_costs, Some(child_rel(i)), ind + 4, out);
+                map(c, with_costs, Some(child_rel(node, i)), ind + 4, out);
             }
         }
     }
