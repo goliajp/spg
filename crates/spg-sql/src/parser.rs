@@ -7906,12 +7906,18 @@ impl Parser {
                     )));
                 }
             };
-            // PG's grammar simply has no INSERT production under BY SOURCE
-            // (a target row already exists there) — same syntax error.
-            if matches!(matched, crate::ast::MergeMatched::NotMatchedBySource)
-                && matches!(action, crate::ast::MergeAction::Insert { .. })
-            {
-                return Err(self.err(String::from("syntax error at or near \"INSERT\"")));
+            use crate::ast::{MergeAction, MergeMatched};
+            let invalid_action = match (&matched, &action) {
+                (
+                    MergeMatched::Matched | MergeMatched::NotMatchedBySource,
+                    MergeAction::Insert { .. },
+                ) => Some("INSERT"),
+                (MergeMatched::NotMatched, MergeAction::Update { .. }) => Some("UPDATE"),
+                (MergeMatched::NotMatched, MergeAction::Delete) => Some("DELETE"),
+                _ => None,
+            };
+            if let Some(verb) = invalid_action {
+                return Err(self.err(alloc::format!("syntax error at or near \"{verb}\"")));
             }
             clauses.push(crate::ast::MergeWhenClause {
                 matched,
