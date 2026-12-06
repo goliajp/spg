@@ -63,3 +63,25 @@ fn cluster_on_partitioned_table_needs_its_own_transaction() {
     ok(&mut s, "CLUSTER p0 USING p0_pkey");
     ok(&mut s, "ROLLBACK");
 }
+
+#[test]
+fn cluster_in_plpgsql_function_reaches_the_same_maintenance_checks() {
+    let (_child, addrs) = spawn();
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    ok(&mut s, "CREATE TABLE t (id int PRIMARY KEY)");
+    ok(
+        &mut s,
+        "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS \
+         $$ BEGIN CLUSTER; RETURN 1; END $$",
+    );
+    ok(
+        &mut s,
+        "CREATE FUNCTION g() RETURNS int LANGUAGE plpgsql AS \
+         $$ BEGIN CLUSTER t USING t_pkey; RETURN 2; END $$",
+    );
+    assert_eq!(
+        q(&mut s, "SELECT f()").unwrap_err(),
+        "25001 CLUSTER cannot be executed from a function"
+    );
+    assert_eq!(ok(&mut s, "SELECT g()"), ["2"]);
+}

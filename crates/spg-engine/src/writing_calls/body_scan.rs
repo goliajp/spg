@@ -1,10 +1,10 @@
 //! What a PL/pgSQL body's statements are, at any depth.
 
-use spg_sql::ast::{PlPgSqlStmt, PlPgSqlStmtKind, Statement};
+use spg_sql::ast::{MaintainKind, PlPgSqlStmt, PlPgSqlStmtKind, Statement};
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
 /// runs (with RETURNING … INTO, or as `RETURN QUERY` of what it returns,
-/// too), or a CALL or an EXECUTE, which may.
+/// too), CLUSTER, or a CALL or EXECUTE, which may.
 pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
     block_any(block, &|k| {
         let returned = matches!(k, PlPgSqlStmtKind::ReturnQuery(q)
@@ -27,6 +27,10 @@ pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
                     | Statement::Delete(_)
                     | Statement::Merge(_)
                     | Statement::Truncate { .. }
+                    | Statement::Maintain {
+                        kind: MaintainKind::Whole | MaintainKind::ClusterRelation,
+                        ..
+                    }
                     | Statement::Call { .. }
                     | Statement::SetParameter { .. }
                     | Statement::SetParameterList(_)
