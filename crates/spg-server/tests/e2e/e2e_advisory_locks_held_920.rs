@@ -155,3 +155,33 @@ fn a_held_advisory_lock_keeps_another_session_out() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn advisory_xact_lock_released_after_read() {
+    let dir = unique_dir();
+    let (child, mut writer) = start(&dir);
+    let child = crate::common::ChildGuard(child);
+    let mut reader = reconnect(&dir);
+    ok(
+        &mut writer,
+        "CREATE FUNCTION xl() RETURNS int LANGUAGE sql AS
+         'SELECT pg_advisory_xact_lock(778901); SELECT 1'",
+    );
+    let locks = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 778901";
+    let obtain = "SELECT pg_try_advisory_xact_lock(778901)";
+    assert_eq!(ok(&mut writer, "SELECT xl()"), ["1"]);
+    assert_eq!(ok(&mut reader, locks), ["0"]);
+    assert_eq!(ok(&mut reader, obtain), ["t"]);
+
+    ok(&mut writer, "BEGIN");
+    assert_eq!(ok(&mut writer, "SELECT xl()"), ["1"]);
+    assert_eq!(ok(&mut reader, locks), ["1"]);
+    assert_eq!(ok(&mut reader, obtain), ["f"]);
+    ok(&mut writer, "ROLLBACK");
+    assert_eq!(ok(&mut reader, locks), ["0"]);
+    assert_eq!(ok(&mut reader, obtain), ["t"]);
+    drop(reader);
+    drop(writer);
+    drop(child);
+    std::fs::remove_dir_all(dir).unwrap();
+}

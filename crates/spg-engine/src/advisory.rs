@@ -96,6 +96,13 @@ fn drain_taken() -> Vec<Taken> {
     return core::mem::take(&mut *TAKEN.lock());
 }
 
+fn took_xact_lock() -> bool {
+    #[cfg(feature = "std")]
+    return TAKEN.with(|t| t.borrow().iter().any(|&(_, xact, _)| xact));
+    #[cfg(not(feature = "std"))]
+    return TAKEN.lock().iter().any(|&(_, xact, _)| xact);
+}
+
 impl Engine {
     /// Take `key` for this session; `false` when another session's hold
     /// conflicts: any, for an exclusive take, an exclusive one for a shared.
@@ -253,6 +260,18 @@ impl Engine {
             self.advisory_give_back_statement();
         }
         self.xact_statement_ended();
+    }
+
+    /// Implicit transactions on the read path can acquire advisory locks through a function.
+    pub(crate) fn advisory_after_read_attempt<T>(
+        &self,
+        r: &Result<T, EngineError>,
+        streamed: bool,
+    ) {
+        self.advisory_after_attempt(r, streamed);
+        if self.part_of.is_none() && !self.locks_in_tx() && took_xact_lock() {
+            self.advisory_end_transaction();
+        }
     }
 
     /// Whether the host runs a streamed SELECT's error again on the

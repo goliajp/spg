@@ -284,7 +284,7 @@ impl Engine {
         F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
     {
         let r = self.execute_readonly_select_streaming_prepared_attempt(s, cancel, emit);
-        self.advisory_after_attempt(&r, true);
+        self.advisory_after_read_attempt(&r, true);
         r
     }
 
@@ -341,7 +341,7 @@ impl Engine {
         F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
     {
         let r = self.execute_readonly_select_streaming_attempt(sql, cancel, emit);
-        self.advisory_after_attempt(&r, true);
+        self.advisory_after_read_attempt(&r, true);
         r
     }
 
@@ -432,7 +432,7 @@ impl Engine {
         let r = self
             .execute_readonly_stmt_unsurfaced(stmt, cancel)
             .map_err(EngineError::surfacing_lock_wait);
-        self.advisory_after_attempt(&r, false);
+        self.advisory_after_read_attempt(&r, false);
         r
     }
 
