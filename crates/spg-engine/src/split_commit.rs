@@ -23,6 +23,7 @@ impl crate::Engine {
     /// Let the next statement, if it is an in-place transaction's COMMIT,
     /// run next to readers and stop before ending the transaction; the
     /// host then logs its rows and calls [`Self::finish_prepared_commit`].
+    /// Autocommit writers leave dependencies for [`Self::finish_implicit_dependencies`].
     pub fn request_split_commit(&mut self) {
         self.split_commit_requested = true;
     }

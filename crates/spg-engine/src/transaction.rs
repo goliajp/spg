@@ -15,7 +15,7 @@ mod place_savepoints;
 mod replay;
 mod rollback_section;
 mod statement_image;
-mod tx_reads;
+pub(crate) mod tx_reads;
 
 pub(crate) use statement_image::StatementImage;
 
@@ -452,9 +452,16 @@ impl Engine {
         // checked and, if it passes, stamped under one lock: a COMMIT on
         // another handle checks between the two otherwise
         let mut commits = self.shared.commits.lock();
+        let written = st.written_tables();
         // only a SERIALIZABLE transaction has any
         for t in &st.read_tables {
-            if commits.table_last.get(t).is_some_and(|v| *v > floor) {
+            if commits.table_last.get(t).is_some_and(|v| *v > floor)
+                || commits
+                    .implicit_dependencies
+                    .get(&tx_id)
+                    .and_then(|by_write| by_write.get(t))
+                    .is_some_and(|reads| !reads.is_disjoint(&written))
+            {
                 return Some(alloc::format!(
                     "could not serialize access due to read/write dependencies \
                      among transactions DETAIL: Reason code: {:?} was written by \
@@ -464,7 +471,7 @@ impl Engine {
                 ));
             }
         }
-        commits.stamp(&st.written_tables());
+        commits.stamp(&written);
         None
     }
 

@@ -869,6 +869,7 @@ fn run_autocommit_in(
         if tagged {
             engine.request_row_redo();
         }
+        engine.request_split_commit();
         let exec = engine.execute_in_with_cancel(
             sql,
             tx_id,
@@ -925,6 +926,27 @@ fn run_autocommit_in(
                 Err(e)
             }
         };
+        // A concurrent SERIALIZABLE transaction may depend on this statement. Publish
+        // its dependencies before releasing the write section, once its commit is final.
+        let written = match written {
+            Ok(range) if sync_commit && engine.implicit_dependencies_pending() => {
+                match wal_flush_to(state, range.end) {
+                    Ok(()) => Ok(range),
+                    Err(e) => {
+                        undo_unsynced_group(
+                            state,
+                            &mut engine,
+                            range.start,
+                            range.end,
+                            undo.take(),
+                        );
+                        Err(e)
+                    }
+                }
+            }
+            outcome => outcome,
+        };
+        engine.finish_implicit_dependencies(written.is_ok());
         if written.is_ok()
             && tagged
             && let Ok(mut here) = state.wal_sessions_here.lock()

@@ -2421,8 +2421,8 @@ fn execute_with_role(
                 .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
             if state.wal.is_some() {
                 engine.request_row_redo();
-                engine.request_split_commit();
             }
+            engine.request_split_commit();
             let r = engine.execute_in_with_cancel(sql, tx_id, cancel);
             if let Some(next) = crate::handles::Section::retry(&r) {
                 section = next;
@@ -2835,10 +2835,37 @@ pub(crate) fn log_wire_statement(
     result: &Result<QueryResult, EngineError>,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<Logged> {
-    let first = implicit_commit::log(state, engine, conn_state)?;
-    let mut logged = log_own_records(state, engine, sql, result, conn_state)?;
-    logged.flush_to = logged.flush_to.max(first.flush_to);
-    Ok(logged)
+    let start = engine
+        .implicit_dependencies_pending()
+        .then(|| crate::wal_file::WAL_END_LSN.load(std::sync::atomic::Ordering::Acquire));
+    let records = (|| {
+        let first = implicit_commit::log(state, engine, conn_state)?;
+        let mut logged = log_own_records(state, engine, sql, result, conn_state)?;
+        logged.flush_to = logged.flush_to.max(first.flush_to);
+        Ok(logged)
+    })();
+    let logged = match (start, records) {
+        (Some(start), Ok(mut logged)) => {
+            if let Some(end) = logged.flush_to.take()
+                && let Err(e) = crate::wal::wal_flush_to(state, end)
+            {
+                let undo = engine.take_statement_undo();
+                crate::wal::undo_unsynced_group(state, engine, start, end, undo);
+                engine.finish_implicit_dependencies(false);
+                return Err(e);
+            }
+            Ok(logged)
+        }
+        (Some(_), Err(e)) => {
+            if let Some(undo) = engine.take_statement_undo() {
+                engine.apply_statement_undo(undo);
+            }
+            Err(e)
+        }
+        (_, logged) => logged,
+    };
+    engine.finish_implicit_dependencies(logged.is_ok());
+    logged
 }
 
 fn log_own_records(
@@ -4651,8 +4678,8 @@ fn handle_execute(
             // 9.2.0 (S2) — see `execute_with_role`.
             if state.wal.is_some() {
                 eng.request_row_redo();
-                eng.request_split_commit();
             }
+            eng.request_split_commit();
             // the parameter types the statement was prepared with decide
             // what a bound value is (a timestamptz is an instant)
             let mut ast = stmt.ast.clone();

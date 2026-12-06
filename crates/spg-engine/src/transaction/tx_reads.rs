@@ -10,11 +10,17 @@ use core::convert::Infallible;
 use spg_sql::ast::{Cte, CteBody, Expr, IsolationLevel, Statement};
 use spg_storage::Catalog;
 
-use crate::Engine;
 use crate::qualify::{for_each_cte_scope, for_each_relation_ref};
+use crate::{Engine, TxId};
 
 /// A relation as a statement names it, and whether it wrote the schema.
 type Named = (String, bool);
+
+#[derive(Debug)]
+pub(crate) struct ImplicitDependencies {
+    reads: BTreeSet<String>,
+    writes: BTreeSet<String>,
+}
 
 impl Engine {
     /// What `stmt` reads, when the open transaction is SERIALIZABLE: only that level pays for it.
@@ -23,18 +29,80 @@ impl Engine {
         if open.is_none_or(|st| st.isolation != IsolationLevel::Serializable) {
             return BTreeSet::new();
         }
-        let mut out = BTreeSet::new();
-        let body = match stmt {
-            Statement::Select(s) => CteBody::Select(s.clone()),
-            Statement::Insert(i) => CteBody::Insert(Box::new(i.clone())),
-            Statement::Update(u) => CteBody::Update(Box::new(u.clone())),
-            Statement::Delete(d) => CteBody::Delete(Box::new(d.clone())),
-            Statement::Merge(m) => CteBody::Merge(Box::new(m.clone())),
-            _ => return out,
+        reads_named_by(stmt)
+    }
+
+    pub(crate) fn implicit_reads_of(&self, stmt: &Statement) -> BTreeSet<String> {
+        if !self.tracks_implicit_dependencies() {
+            return BTreeSet::new();
+        }
+        table_keys(
+            self.active_catalog(),
+            reads_named_by(stmt),
+            self.sess().speaks_mysql,
+        )
+    }
+
+    pub(crate) fn tracks_implicit_dependencies(&self) -> bool {
+        self.own_open_tx().is_none()
+            && self.default_isolation_level() == IsolationLevel::Serializable
+            && self
+                .shared
+                .open_txs
+                .lock()
+                .values()
+                .any(|tx| tx.serializable_rw)
+    }
+
+    pub(crate) fn record_implicit_reads(&mut self, reads: BTreeSet<String>) {
+        let Some(version) = self.stmt_writer_version else {
+            return;
         };
-        reads_of(body, &[], &mut out);
-        out.retain(|(t, _)| !t.starts_with("__spg_"));
-        out
+        if reads.is_empty() {
+            return;
+        }
+        let writes = self
+            .world
+            .catalog
+            .iter_tables()
+            .filter(|table| table.wrote_as(version))
+            .map(|table| table.schema().name.clone())
+            .collect::<BTreeSet<_>>();
+        if writes.is_empty() {
+            return;
+        }
+        self.pending_implicit_dependencies = Some(ImplicitDependencies { reads, writes });
+        if !self.commit_may_split {
+            self.finish_implicit_dependencies(true);
+        }
+    }
+
+    /// Publish the dependencies of a successful autocommit after the host accepts its WAL record.
+    pub fn finish_implicit_dependencies(&mut self, committed: bool) {
+        let Some(dependency) = self
+            .pending_implicit_dependencies
+            .take()
+            .filter(|_| committed)
+        else {
+            return;
+        };
+        let running = self.shared.open_txs.lock();
+        let mut commits = self.shared.commits.lock();
+        for (&id, _) in running.iter().filter(|(_, tx)| tx.serializable_rw) {
+            let predecessors = commits.implicit_dependencies.entry(id).or_default();
+            for written in &dependency.writes {
+                predecessors
+                    .entry(written.clone())
+                    .or_default()
+                    .extend(dependency.reads.iter().cloned());
+            }
+        }
+    }
+
+    /// Whether an implicit writer is waiting for its log record.
+    #[must_use]
+    pub const fn implicit_dependencies_pending(&self) -> bool {
+        self.pending_implicit_dependencies.is_some()
     }
 
     pub(crate) fn record_tx_reads(&mut self, names: BTreeSet<Named>) {
@@ -47,6 +115,24 @@ impl Engine {
             st.read_tables.extend(keys);
         }
     }
+}
+
+pub(crate) type ImplicitDependencyLog =
+    alloc::collections::BTreeMap<TxId, alloc::collections::BTreeMap<String, BTreeSet<String>>>;
+
+fn reads_named_by(stmt: &Statement) -> BTreeSet<Named> {
+    let mut out = BTreeSet::new();
+    let body = match stmt {
+        Statement::Select(s) => CteBody::Select(s.clone()),
+        Statement::Insert(i) => CteBody::Insert(Box::new(i.clone())),
+        Statement::Update(u) => CteBody::Update(Box::new(u.clone())),
+        Statement::Delete(d) => CteBody::Delete(Box::new(d.clone())),
+        Statement::Merge(m) => CteBody::Merge(Box::new(m.clone())),
+        _ => return out,
+    };
+    reads_of(body, &[], &mut out);
+    out.retain(|(t, _)| !t.starts_with("__spg_"));
+    out
 }
 
 /// Every relation `body` reads: in its subqueries and its WITH queries too,

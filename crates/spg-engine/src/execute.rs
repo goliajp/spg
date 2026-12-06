@@ -1387,6 +1387,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.committed_row_changes = None;
         self.statement_undo = None;
+        self.pending_implicit_dependencies = None;
         // An autocommit statement's writer version is its own: the extended protocol's entry kept
         // the last statement's, so every autocommit statement a connection sent that way wrote
         // under one version — and a failed one aborted it under rows already committed.
@@ -1398,7 +1399,8 @@ impl Engine {
             self.prepared_commit.is_none(),
             "a prepared COMMIT was never finished"
         );
-        self.commit_may_split = core::mem::take(&mut self.split_commit_requested);
+        let outer_commit_may_split = self.commit_may_split;
+        self.commit_may_split |= core::mem::take(&mut self.split_commit_requested);
         let as_rows =
             core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);
         crate::stmt_sequences::clear();
@@ -1416,7 +1418,7 @@ impl Engine {
             self.clear_epq();
             self.end_waiting_statement();
         }
-        self.commit_may_split = false;
+        self.commit_may_split = outer_commit_may_split;
         if as_rows {
             self.capture_autocommit_rows(result.is_ok());
         }
@@ -1579,7 +1581,10 @@ impl Engine {
             .map(<[String]>::to_vec)
         {
             let f = facts.get_or_insert_with(|| self.section_facts(&mut stmt));
-            if !rolls_back && !self.fits_the_row_section_with(&stmt, f, &latched) {
+            if !rolls_back
+                && (self.tracks_implicit_dependencies()
+                    || !self.fits_the_row_section_with(&stmt, f, &latched))
+            {
                 return Err(EngineError::NeedsWriteSection);
             }
         }
@@ -1645,6 +1650,7 @@ impl Engine {
         // v7.39 (round 552) — what a SERIALIZABLE tx READ, taken before
         // the statement is consumed, recorded after it succeeds.
         let read_tables = self.tx_reads_of(&stmt);
+        let implicit_reads = self.implicit_reads_of(&stmt);
         // v7.40.12 — taken before the statement is consumed; see
         // `takes_a_snapshot` for the measured list and why the counter needs it.
         let takes_snapshot = crate::transaction::takes_a_snapshot(&stmt);
@@ -1748,6 +1754,7 @@ impl Engine {
         if result.is_ok() {
             self.record_tx_stmt(&tx_class, takes_snapshot);
             self.record_tx_reads(read_tables);
+            self.record_implicit_reads(implicit_reads);
         }
         // v7.39 (round 298) — the witness is THIS connection's slot. `in_transaction()` is true
         // whenever ANY connection holds a transaction, so an autocommit failure used to abort a

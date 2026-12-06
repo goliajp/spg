@@ -1667,6 +1667,7 @@ pub struct Engine {
     /// 9.2.0 (N1) — how to take back the last autocommit write if its
     /// log record cannot be written or made durable (`take_statement_undo`).
     statement_undo: Option<StatementUndo>,
+    pending_implicit_dependencies: Option<crate::transaction::tx_reads::ImplicitDependencies>,
     /// 9.2.0 (N3) — a statement parsed by `row_section_targets`, and the
     /// NOTICEs its parse raised, reused by the run of the same text.
     preparsed: Option<(String, spg_sql::ast::Statement, Vec<String>)>,
@@ -1889,6 +1890,7 @@ impl Engine {
             commit_may_split: false,
             prepared_commit: None,
             statement_undo: None,
+            pending_implicit_dependencies: None,
             preparsed: None,
             alone_rows: None,
             last_redo: Vec::new(),
@@ -2356,6 +2358,7 @@ impl Engine {
             commit_may_split: false,
             prepared_commit: None,
             statement_undo: None,
+            pending_implicit_dependencies: None,
             preparsed: None,
             alone_rows: None,
             last_redo: Vec::new(),
@@ -2404,7 +2407,11 @@ impl Engine {
         self.tx_writer_versions.clear();
         self.tx_gucs.clear();
         self.shared.reset_for_snapshot();
-        self.shared.commits.lock().table_last.clear();
+        {
+            let mut commits = self.shared.commits.lock();
+            commits.table_last.clear();
+            commits.implicit_dependencies.clear();
+        }
         self.world.matview_refresh_watermark.clear();
         self.world.matview_maintainable.clear();
         self.world.matview_delta_buf.clear();
@@ -2549,6 +2556,7 @@ impl Engine {
                     commit_may_split: false,
                     prepared_commit: None,
                     statement_undo: None,
+                    pending_implicit_dependencies: None,
                     preparsed: None,
                     alone_rows: None,
                     last_redo: Vec::new(),
@@ -3254,6 +3262,11 @@ impl Engine {
     /// open transactions other connections see. Every end of a transaction goes through here.
     pub(crate) fn remove_tx_state(&mut self, tx_id: TxId) -> Option<TxState> {
         self.shared.open_txs.lock().remove(&tx_id);
+        self.shared
+            .commits
+            .lock()
+            .implicit_dependencies
+            .remove(&tx_id);
         self.forget_exported_snapshots(tx_id);
         self.tx_catalogs.remove(&tx_id)
     }

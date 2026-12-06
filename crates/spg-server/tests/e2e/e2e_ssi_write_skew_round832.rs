@@ -140,6 +140,73 @@ fn spawn(label: &str) -> (common::ChildGuard, common::ServerAddrs) {
 }
 
 #[test]
+fn serializable_autocommit_participates_in_dependencies() {
+    use super::e2e_pg_extended::{send_bind_text, send_execute, send_parse, send_sync};
+
+    let (_child, addrs) = spawn("implicit");
+    let addr = addrs.pgwire.as_ref().unwrap();
+    let mut setup = open(addr);
+    let mut explicit = open(addr);
+    let mut implicit = open(addr);
+    ok(&mut setup, "CREATE TABLE allocations (amount INT)");
+    ok(&mut setup, "CREATE TABLE reservations (amount INT)");
+
+    for (isolation, prepared, reads_reservations, conflict) in [
+        ("serializable", false, true, true),
+        ("serializable", true, true, true),
+        ("serializable", false, false, false),
+        ("read committed", false, true, false),
+    ] {
+        ok(&mut setup, "TRUNCATE allocations, reservations");
+        ok(
+            &mut implicit,
+            &format!("SET default_transaction_isolation = '{isolation}'"),
+        );
+        ok(&mut explicit, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+        assert_eq!(
+            col0(&ok(&mut explicit, "SELECT count(*) FROM allocations")),
+            ["0"]
+        );
+        ok(&mut explicit, "INSERT INTO reservations VALUES (1)");
+        if prepared {
+            send_parse(
+                &mut implicit,
+                "",
+                "INSERT INTO allocations SELECT count(*) + $1::integer FROM reservations",
+            );
+            send_bind_text(&mut implicit, "", "", &["1"]);
+            send_execute(&mut implicit, "");
+            send_sync(&mut implicit);
+            let result = read_until_ready(&mut implicit);
+            assert_eq!(error_field(&result, b'C'), None);
+            assert!(result.iter().any(|message| message.ty == b'C'));
+        } else if reads_reservations {
+            ok(
+                &mut implicit,
+                "INSERT INTO allocations SELECT count(*) + 1 FROM reservations",
+            );
+        } else {
+            ok(&mut implicit, "INSERT INTO allocations VALUES (1)");
+        }
+        let result = q(&mut explicit, "COMMIT");
+        assert_eq!(
+            error_field(&result, b'C').as_deref(),
+            conflict.then_some("40001"),
+            "{isolation}, prepared={prepared}, reads_reservations={reads_reservations}"
+        );
+        assert_eq!(result.last().unwrap().body, b"I");
+        assert_eq!(
+            col0(&ok(&mut setup, "SELECT amount FROM allocations")),
+            ["1"]
+        );
+        assert_eq!(
+            col0(&ok(&mut setup, "SELECT count(*) FROM reservations")),
+            [if conflict { "0" } else { "1" }]
+        );
+    }
+}
+
+#[test]
 fn write_skew_between_two_serializable_transactions_aborts_one() {
     let (_child, addrs) = spawn("skew");
     let addr = addrs.pgwire.as_ref().unwrap();

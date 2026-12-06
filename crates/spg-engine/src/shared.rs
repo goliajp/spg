@@ -162,6 +162,9 @@ pub(crate) struct CommitLog {
     pub(crate) seq: u64,
     /// The commit sequence at which each table was last written.
     pub(crate) table_last: BTreeMap<String, u64>,
+    /// For each overlapping transaction, the sources read by committed implicit writers,
+    /// indexed by the table each implicit writer changed.
+    pub(crate) implicit_dependencies: crate::transaction::tx_reads::ImplicitDependencyLog,
 }
 
 impl CommitLog {
