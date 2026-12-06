@@ -40,7 +40,54 @@ fn quantity_text<'a>(quantity: &'a Value<'_>) -> alloc::borrow::Cow<'a, str> {
     }
 }
 
-pub(super) fn eval_operand(
+pub(super) fn is_compound_arithmetic(op: BinOp, lhs: &Expr, rhs: &Expr) -> bool {
+    (matches!(op, BinOp::Add | BinOp::Sub) && CompoundUnit::in_expr(rhs).is_some())
+        || (op == BinOp::Add && CompoundUnit::in_expr(lhs).is_some())
+}
+
+#[inline(never)]
+pub(super) fn eval_binary(
+    op: BinOp,
+    lhs: &Expr,
+    rhs: &Expr,
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let (left, right) = if op == BinOp::Add
+        && let Some(unit) = CompoundUnit::in_expr(lhs)
+    {
+        eval_left_add_operands(unit, lhs, rhs, row, ctx)?
+    } else {
+        let left = super::eval_expr(lhs, row, ctx)?;
+        let right = eval_operand(op, (lhs, &left), rhs, row, ctx)?;
+        (left, right)
+    };
+    if let Some(value) = super::tstz_interval_hook(op, lhs, rhs, &left, &right, ctx)? {
+        return Ok(value);
+    }
+    super::mysql_operands::interval_apply(op, lhs, rhs, left, right, ctx)
+}
+
+pub(super) fn eval_call_arguments(
+    name: &str,
+    args: &[Expr],
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<alloc::vec::Vec<Value<'static>>, EvalError> {
+    match args {
+        [base, interval] if let Some(op) = date_call_operator(name) => {
+            let value = super::eval_expr(base, row, ctx)?;
+            let operand = eval_operand(op, (base, &value), interval, row, ctx)?;
+            Ok(alloc::vec![value, operand])
+        }
+        _ => args
+            .iter()
+            .map(|arg| super::eval_expr(arg, row, ctx))
+            .collect(),
+    }
+}
+
+fn eval_operand(
     op: BinOp,
     base: (&Expr, &Value<'_>),
     interval: &Expr,
@@ -57,7 +104,7 @@ pub(super) fn eval_operand(
     Ok(value)
 }
 
-pub(super) fn eval_left_add_operands(
+fn eval_left_add_operands(
     unit: CompoundUnit,
     interval: &Expr,
     base: &Expr,
