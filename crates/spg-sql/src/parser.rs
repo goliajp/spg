@@ -13838,6 +13838,7 @@ impl Parser {
         ),
         ParseError,
     > {
+        let type_pos = self.pos;
         let mut ty_ident = match self.advance() {
             Token::Ident(s) => s,
             // a quoted type name keeps its case (`"Pt"` is no `pt`); `"char"`
@@ -14428,14 +14429,17 @@ impl Parser {
                 inline_set_variants = Some(variants);
                 ColumnTypeName::Text
             }
-            _other => {
+            _ if self.mysql_dialect => {
+                return Err(self.err_at(type_pos, alloc::format!("unknown column type {ty_ident}")));
+            }
+            _ => {
                 // v7.17.0 Phase 1.4 — unknown ident → defer
                 // resolution to the engine. Stored as Text in
                 // ColumnTypeName + the original name carried as
                 // `user_type_ref` so CREATE TABLE can look up
                 // user-defined enum / domain types.
                 user_type_ref = Some(match &type_schema {
-                    Some(s) if !self.mysql_dialect && !s.eq_ignore_ascii_case("pg_catalog") => {
+                    Some(s) if !s.eq_ignore_ascii_case("pg_catalog") => {
                         alloc::format!("{s}{}{ty_ident}", crate::namespace::SEP)
                     }
                     _ => ty_ident.clone(),

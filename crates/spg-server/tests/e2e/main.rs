@@ -557,6 +557,7 @@ mod e2e_multirange_input_920;
 mod e2e_mysql_admin_stmts_commit_920;
 mod e2e_mysql_alter_view_as_920;
 mod e2e_mysql_analyze_table_name_920;
+mod e2e_mysql_bad_ddl_does_not_commit_920;
 mod e2e_mysql_binary_920;
 mod e2e_mysql_binary_literal_with_char_column_charset_920;
 mod e2e_mysql_bitnot_binary_920;
