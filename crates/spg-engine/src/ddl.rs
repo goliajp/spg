@@ -12,7 +12,7 @@ mod builtin_objects;
 mod collation_deps;
 mod collation_options;
 pub(crate) mod collations;
-mod column_statistics;
+pub(crate) mod column_statistics;
 mod column_stats;
 pub(crate) mod column_storage;
 mod constraint_indexes;
@@ -326,11 +326,14 @@ impl Engine {
             return Ok(self.alter_target_missing(&table_name));
         }
         self.refuse_pending_trigger_events(&table_name)?;
-        if crate::table_locks::alters_only_fillfactor(&s) {
+        if column_statistics::alters_only_fillfactor(&s) {
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,
             });
+        }
+        if self.uses_statistics_target_only_alter(&s) {
+            return self.alter_statistics_targets(&s);
         }
         // a shape change invalidates a dependent matview's refresh watermark
         self.bump_table_change(&table_name);
@@ -591,9 +594,9 @@ impl Engine {
             T::AlterColumnSetExpression { column, expr } => {
                 self.alter_column_set_expression(tbl, column, expr)
             }
-            T::AlterColumnSetStatistics { column, target } => {
-                self.alter_column_set_statistics(tbl, &column, target)
-            }
+            T::AlterColumnSetStatistics { column, target } => self
+                .alter_column_set_statistics(tbl, &column, target)
+                .map(|_| ()),
             T::AlterColumnSetStorage { column, name } => {
                 self.alter_column_set_storage(tbl, &column, false, name.as_deref())
             }

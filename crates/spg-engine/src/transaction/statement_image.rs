@@ -15,6 +15,8 @@ pub(crate) struct StatementImage {
     catalog: Catalog,
     /// the role shadow, which subtransactions roll back too
     users: Option<UserStore>,
+    exclusive_tables: alloc::collections::BTreeSet<alloc::string::String>,
+    statistics_targets: crate::ddl::column_statistics::StatisticsTargetChanges,
     /// what `catalog` had of others' commits: COMMIT looks for the later ones
     pub(crate) aligned: Catalog,
 }
@@ -24,6 +26,8 @@ impl TxState {
         StatementImage {
             catalog: self.catalog.clone(),
             users: self.users.clone(),
+            exclusive_tables: self.exclusive_tables.clone(),
+            statistics_targets: self.statistics_targets.clone(),
             aligned: self.aligned.clone(),
         }
     }
@@ -55,6 +59,8 @@ impl Engine {
         if let Some(state) = self.current_tx.and_then(|tx| self.tx_catalogs.get_mut(&tx)) {
             state.catalog = image.catalog;
             state.users = image.users;
+            state.exclusive_tables = image.exclusive_tables;
+            state.statistics_targets = image.statistics_targets;
             state.aligned = image.aligned;
             state.rebased_at_epoch = before;
         }

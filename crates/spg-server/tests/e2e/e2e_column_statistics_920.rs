@@ -128,3 +128,185 @@ fn changing_fillfactor_keeps_concurrent_writes() {
     );
     ok(&mut a, "ROLLBACK");
 }
+
+const ROWS: &str = "SELECT string_agg(val::text, ',' ORDER BY id) FROM cv";
+const SET_TARGET: &str = "ALTER TABLE cv ALTER COLUMN val SET STATISTICS 50";
+
+#[test]
+fn changing_statistics_targets_keeps_concurrent_changes_and_recovers() {
+    let dir = unique_dir();
+    let (child, mut a) = start(&dir);
+    let mut b = crate::e2e_drop_column_920::reconnect(&dir);
+    ok(&mut a, "CREATE TABLE cv (id int PRIMARY KEY, val int)");
+    ok(&mut b, "SET statement_timeout = '2s'");
+    for isolation in ["READ COMMITTED", "REPEATABLE READ"] {
+        ok(&mut a, "TRUNCATE cv");
+        ok(&mut a, "INSERT INTO cv VALUES (1, 10), (2, 20)");
+        ok(&mut a, &format!("BEGIN ISOLATION LEVEL {isolation}"));
+        ok(&mut a, "INSERT INTO cv VALUES (3, 30)");
+        ok(&mut a, SET_TARGET);
+        assert_eq!(
+            one(
+                &mut a,
+                "SELECT count(*) FROM pg_locks WHERE relation = 'cv'::regclass                  AND pid = pg_backend_pid() AND mode = 'ShareUpdateExclusiveLock' AND granted",
+            ),
+            "1",
+            "{isolation}"
+        );
+        assert_eq!(one(&mut b, ROWS), "10,20");
+        ok(&mut b, "BEGIN");
+        ok(&mut b, "UPDATE cv SET val = 11 WHERE id = 1");
+        ok(&mut b, "DELETE FROM cv WHERE id = 2");
+        ok(&mut b, "INSERT INTO cv VALUES (4, 40)");
+        ok(&mut b, "COMMIT");
+        assert_eq!(
+            one(&mut a, ROWS),
+            if isolation == "READ COMMITTED" {
+                "11,30,40"
+            } else {
+                "10,20,30"
+            },
+            "{isolation}"
+        );
+        ok(&mut a, "INSERT INTO cv VALUES (5, 50)");
+        ok(&mut a, "SAVEPOINT prior_target");
+        ok(&mut a, "ALTER TABLE cv ALTER COLUMN val SET STATISTICS 77");
+        ok(&mut b, "UPDATE cv SET val = 41 WHERE id = 4");
+        ok(&mut a, "ROLLBACK TO prior_target");
+        assert_eq!(one(&mut a, TARGETS), "id:- val:50");
+        ok(&mut a, "COMMIT");
+        assert_eq!(one(&mut b, ROWS), "11,30,41,50", "{isolation}");
+        assert_eq!(one(&mut b, TARGETS), "id:- val:50");
+    }
+    let mut child = across_restarts(&dir, child, |s| {
+        assert_eq!(one(s, TARGETS), "id:- val:50");
+        assert_eq!(one(s, ROWS), "11,30,41,50");
+    });
+    let _ = child.kill();
+}
+
+#[test]
+fn committing_statistics_targets_keeps_rows_another_transaction_still_owns() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = super::common::ChildGuard(child);
+    let mut a = connect(&addr);
+    let mut b = connect(&addr);
+    ok(&mut a, "CREATE TABLE cv (id int PRIMARY KEY, val int)");
+    ok(&mut b, "SET statement_timeout = '2s'");
+    for isolation in ["READ COMMITTED", "REPEATABLE READ"] {
+        ok(&mut a, "TRUNCATE cv");
+        ok(&mut a, "INSERT INTO cv VALUES (1, 10), (2, 20)");
+        ok(&mut a, &format!("BEGIN ISOLATION LEVEL {isolation}"));
+        ok(&mut a, SET_TARGET);
+        ok(&mut b, "BEGIN");
+        ok(&mut b, "UPDATE cv SET val = 11 WHERE id = 1");
+        ok(&mut b, "DELETE FROM cv WHERE id = 2");
+        ok(&mut b, "INSERT INTO cv VALUES (3, 30)");
+        ok(&mut a, "COMMIT");
+        ok(&mut b, "COMMIT");
+        assert_eq!(one(&mut a, ROWS), "11,30", "{isolation}");
+        assert_eq!(one(&mut a, TARGETS), "id:- val:50");
+    }
+}
+
+#[test]
+fn changing_statistics_targets_alongside_stronger_ddl_keeps_its_lock() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = super::common::ChildGuard(child);
+    let mut a = connect(&addr);
+    ok(&mut a, "CREATE TABLE cv (id int PRIMARY KEY, val int)");
+    ok(&mut a, "BEGIN");
+    ok(
+        &mut a,
+        "ALTER TABLE cv ALTER COLUMN val SET STATISTICS 50, ADD COLUMN extra int",
+    );
+    assert_eq!(
+        one(
+            &mut a,
+            "SELECT mode FROM pg_locks WHERE relation = 'cv'::regclass              AND pid = pg_backend_pid() AND granted",
+        ),
+        "AccessExclusiveLock"
+    );
+    ok(&mut a, "COMMIT");
+    assert_eq!(one(&mut a, TARGETS), "id:- val:50 extra:-");
+}
+
+#[test]
+fn rolling_back_stronger_ddl_keeps_an_earlier_statistics_edit_and_concurrent_rows() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = super::common::ChildGuard(child);
+    let mut a = connect(&addr);
+    let mut b = connect(&addr);
+    ok(&mut a, "CREATE TABLE cv (id int PRIMARY KEY, val int)");
+    ok(&mut b, "SET statement_timeout = '2s'");
+    ok(&mut a, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    ok(&mut a, SET_TARGET);
+    ok(&mut a, "SAVEPOINT before_shape_change");
+    ok(&mut b, "INSERT INTO cv VALUES (1, 10)");
+    ok(&mut a, "ALTER TABLE cv ADD COLUMN extra int");
+    ok(&mut a, "ROLLBACK TO before_shape_change");
+    ok(&mut a, "COMMIT");
+    assert_eq!(one(&mut b, TARGETS), "id:- val:50");
+    assert_eq!(one(&mut b, ROWS), "10");
+}
+
+#[test]
+fn rolling_back_to_an_in_place_savepoint_discards_statistics_edits() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = super::common::ChildGuard(child);
+    let mut a = connect(&addr);
+    let mut b = connect(&addr);
+    ok(&mut a, "CREATE TABLE cv (id int PRIMARY KEY, val int)");
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "INSERT INTO cv VALUES (1, 10)");
+    ok(&mut a, "SAVEPOINT before_target");
+    ok(&mut a, SET_TARGET);
+    ok(&mut a, "INSERT INTO cv VALUES (2, 20)");
+    ok(&mut b, "SET statement_timeout = '2s'");
+    ok(&mut b, "INSERT INTO cv VALUES (3, 30)");
+    ok(&mut a, "ROLLBACK TO before_target");
+    ok(&mut a, "COMMIT");
+    assert_eq!(one(&mut b, TARGETS), "id:- val:-");
+    assert_eq!(one(&mut b, ROWS), "10,30");
+}
+
+#[test]
+fn statistics_edits_keep_concurrent_rows_when_a_later_command_installs_the_table() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = super::common::ChildGuard(child);
+    let mut a = connect(&addr);
+    let mut b = connect(&addr);
+    ok(&mut a, "CREATE TABLE cv (id int PRIMARY KEY, val int)");
+    ok(
+        &mut a,
+        "ALTER TABLE cv ADD CONSTRAINT valid_val CHECK (val >= 0) NOT VALID",
+    );
+    ok(&mut a, "BEGIN");
+    ok(&mut a, SET_TARGET);
+    ok(&mut b, "INSERT INTO cv VALUES (1, 10)");
+    ok(&mut a, "ALTER TABLE cv VALIDATE CONSTRAINT valid_val");
+    assert_eq!(
+        one(
+            &mut a,
+            "SELECT count(*) FROM pg_locks WHERE relation = 'cv'::regclass              AND pid = pg_backend_pid() AND granted AND mode = 'ShareRowExclusiveLock'",
+        ),
+        "1"
+    );
+    assert_eq!(one(&mut b, ROWS), "10");
+    ok(&mut a, "COMMIT");
+    ok(&mut b, "INSERT INTO cv VALUES (2, 20)");
+    assert_eq!(one(&mut b, TARGETS), "id:- val:50");
+    assert_eq!(one(&mut b, ROWS), "10,20");
+    assert_eq!(
+        one(
+            &mut b,
+            "SELECT convalidated FROM pg_constraint WHERE conname = 'valid_val'"
+        ),
+        "t"
+    );
+}

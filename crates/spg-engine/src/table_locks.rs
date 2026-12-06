@@ -20,8 +20,8 @@ use core::sync::atomic::Ordering;
 use spg_sql::ast::{SelectStatement, Statement, TableLockMode};
 use spg_storage::row_header::RelId;
 
-use crate::EngineError;
 use crate::locks::{LockOutcome, WaitPolicy};
+use crate::{EngineError, ddl::column_statistics::alters_only_fillfactor};
 
 mod mysql_lock_tables;
 
@@ -178,13 +178,6 @@ fn alter_table_locks(
     }
 }
 
-pub(crate) fn alters_only_fillfactor(s: &spg_sql::ast::AlterTableStatement) -> bool {
-    !s.targets.is_empty()
-        && s.targets
-            .iter()
-            .all(|target| matches!(target, spg_sql::ast::AlterTableTarget::SetFillFactor(_)))
-}
-
 /// Does `stmt` take a mode stronger than a write's — DDL, maintenance?
 const fn takes_a_strong_lock(stmt: &Statement) -> bool {
     matches!(
@@ -208,8 +201,6 @@ const fn takes_a_strong_lock(stmt: &Statement) -> bool {
 }
 
 impl crate::Engine {
-    /// The table locks `stmt` takes before it runs (a SELECT and `LOCK
-    /// TABLE` take theirs where they run); the tables it took strongly.
     pub(crate) fn take_statement_locks(
         &self,
         stmt: &Statement,
@@ -228,7 +219,8 @@ impl crate::Engine {
             return Ok(Vec::new());
         }
         let read_tables = crate::transaction::read_tables_of(stmt);
-        let wanted = statement_table_locks(stmt, &read_tables);
+        let mut wanted = statement_table_locks(stmt, &read_tables);
+        self.adjust_statistics_target_locks(stmt, &mut wanted);
         let mut locked = self.take_table_locks(wanted, WaitPolicy::Wait)?;
         if matches!(stmt, Statement::AlterTable(s) if alters_only_fillfactor(s)) {
             // this lock admits other writers, so the transaction cannot keep its table copy as-is

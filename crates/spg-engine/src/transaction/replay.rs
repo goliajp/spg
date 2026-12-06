@@ -253,7 +253,17 @@ impl Engine {
             ) else {
                 continue;
             };
-            if Arc::ptr_eq(&base, &now) || !core::ptr::eq(mine.schema(), base.schema()) {
+            if Arc::ptr_eq(&base, &now) {
+                continue;
+            }
+            let statistics_targets = st.statistics_targets.get(key);
+            if let Some(edits) = statistics_targets {
+                if !edits.matches_schema(&mine) {
+                    return Err(EngineError::SerializationFailure(alloc::format!(
+                        "could not merge statistics targets with another change to table {key}"
+                    )));
+                }
+            } else if !core::ptr::eq(mine.schema(), base.schema()) {
                 continue;
             }
             let mut ws = TxWriteSet::default();
@@ -278,13 +288,27 @@ impl Engine {
         }
         let pairs = st.update_pairs.clone();
         let mut fresh = st.catalog.clone();
+        let mut edited_tables = Vec::new();
         for (key, now, mut ws) in work {
             fresh.install_table(&key, (*now).clone());
             if !self.replay_tx_writes(&mut fresh, &key, &mut ws, pairs.get(&key), v)? {
                 return Ok(());
             }
+            if let Some(edits) = st.statistics_targets.get(&key)
+                && let Some(table) = fresh.get_by_key_mut(&key)
+            {
+                edits.apply(table);
+                edited_tables.push(key);
+            }
         }
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            for key in edited_tables {
+                if let Some(table) = fresh.table_arc_by_key(&key)
+                    && let Some(edits) = st.statistics_targets.get_mut(&key)
+                {
+                    edits.set_table_at_edit(table);
+                }
+            }
             st.catalog = fresh;
         }
         Ok(())
@@ -313,19 +337,52 @@ impl Engine {
         if st.in_place {
             return Ok(());
         }
+        let refresh: Vec<_> = keys
+            .iter()
+            .filter(|key| st.exclusive_tables.insert((*key).clone()))
+            .cloned()
+            .collect();
+        self.refresh_locked_tables(&refresh)
+    }
+
+    /// The statistics lock admits row writers; only a previous exclusive DDL lock skips refresh.
+    pub(crate) fn refresh_statistics_target_tables(
+        &mut self,
+        keys: &[String],
+    ) -> Result<(), EngineError> {
+        let Some(st) = self.own_open_tx().and_then(|tx| self.tx_catalogs.get(&tx)) else {
+            return Ok(());
+        };
+        let refresh: Vec<_> = keys
+            .iter()
+            .filter(|key| !st.exclusive_tables.contains(*key))
+            .cloned()
+            .collect();
+        self.refresh_locked_tables(&refresh)
+    }
+
+    fn refresh_locked_tables(&mut self, keys: &[String]) -> Result<(), EngineError> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let Some(st) = self
+            .own_open_tx()
+            .and_then(|tx| self.tx_catalogs.get_mut(&tx))
+        else {
+            return Ok(());
+        };
+        if st.in_place {
+            return Ok(());
+        }
         let mut written = Vec::new();
         for key in keys {
-            // already its own since it first locked it
-            if !st.exclusive_tables.insert(key.clone()) {
-                continue;
-            }
             if st.catalog.dirty_tables().contains(key) {
                 written.push(key.clone());
                 continue;
             }
             st.catalog.adopt_table_from(&self.world.catalog, key);
+            st.aligned.adopt_table_from(&self.world.catalog, key);
         }
-        // one it has written rows to takes the committed rows with its own
         self.fold_committed_rows_into_copy(Some(&written))
     }
 }

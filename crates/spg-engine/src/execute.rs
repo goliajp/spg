@@ -1575,7 +1575,11 @@ impl Engine {
         {
             self.leave_in_place();
         }
-        self.take_locked_tables_as_committed(&strongly_locked)?;
+        if self.statistics_targets_allow_concurrent_writes(&stmt) {
+            self.refresh_statistics_target_tables(&strongly_locked)?;
+        } else {
+            self.take_locked_tables_as_committed(&strongly_locked)?;
+        }
         // 9.2.0 — the clock, read now, in the transaction this statement
         // runs in (a prepared statement keeps its clock calls; see `prepare`).
         if self.fold_clock_calls(&mut stmt) {

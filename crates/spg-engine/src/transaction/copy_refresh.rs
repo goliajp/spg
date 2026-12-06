@@ -7,6 +7,8 @@
 //! COMMIT, as a serialization failure, where PostgreSQL refuses the
 //! INSERT itself with a unique violation.
 
+use alloc::vec::Vec;
+
 use crate::{Engine, EngineError};
 
 impl Engine {
@@ -14,14 +16,22 @@ impl Engine {
     /// meanwhile joins it. A frozen snapshot's copy takes the tables it has
     /// not written too, which its foreign keys are checked against.
     pub(crate) fn bring_copy_to_commit(&mut self) -> Result<(), EngineError> {
-        let on_copy = (self.current_tx)
-            .and_then(|tx| self.tx_catalogs.get(&tx))
-            .is_some_and(|st| st.rebase_poisoned && !st.in_place);
-        if on_copy && self.keeps_one_snapshot() {
-            self.refresh_copy()
-        } else {
-            self.fold_committed_rows_into_copy(None)
+        if self.keeps_one_snapshot()
+            && let Some(st) = self.current_tx.and_then(|tx| self.tx_catalogs.get(&tx))
+            && st.rebase_poisoned
+            && !st.in_place
+        {
+            let statistics_tables: Vec<_> = st
+                .statistics_targets
+                .keys()
+                .filter(|key| !st.exclusive_tables.contains(*key))
+                .cloned()
+                .collect();
+            self.refresh_copy()?;
+            // open row writers can change these tables without advancing the commit epoch
+            return self.fold_committed_rows_into_copy(Some(&statistics_tables));
         }
+        self.fold_committed_rows_into_copy(None)
     }
 
     /// Before a statement, when others have committed since: every table

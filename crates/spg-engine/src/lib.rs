@@ -1038,6 +1038,7 @@ struct TxState {
     sequence_undo: Vec<(usize, String, i64, bool)>,
     /// Tables it locked beyond writing rows: COMMIT installs them as its copy has them.
     exclusive_tables: alloc::collections::BTreeSet<String>,
+    statistics_targets: crate::ddl::column_statistics::StatisticsTargetChanges,
     /// 9.2.0 (N4) — its versions stamped rows of the committed tables (it
     /// began in place): ending it uncommitted takes them back, even from a copy.
     stamped_world: bool,

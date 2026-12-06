@@ -57,6 +57,8 @@ impl Engine {
                 s.aligned = aligned;
                 s.rebased_at_epoch = epoch;
                 s.savepoints.clear();
+                s.exclusive_tables.clear();
+                s.statistics_targets.clear();
             }
         }
         if let Some(g) = self.tx_gucs.get_mut(&tx)
