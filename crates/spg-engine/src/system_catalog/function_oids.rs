@@ -78,6 +78,7 @@ pub(crate) fn complete_loaded_catalog(catalog: &mut spg_storage::Catalog) {
         let numbered = number_legacy_indexes(catalog);
         catalog.set_legacy_numbers(numbered);
     }
+    indexes::sync_catalog_index_oids(catalog);
     crate::rel_estimates::measure_unmeasured_indexes(catalog);
 }
 
@@ -134,15 +135,7 @@ impl crate::Engine {
     /// after each statement that can add, drop or rename one, since they
     /// come to exist in many places below the catalog.
     pub(crate) fn sync_index_oids(&mut self) {
-        let wanted = index_identities(self.active_catalog());
-        self.active_catalog_mut().sync_oids(
-            &[
-                spg_storage::OidClass::Index,
-                spg_storage::OidClass::ConstraintIndex,
-                spg_storage::OidClass::IndexDecl,
-            ],
-            &wanted,
-        );
+        indexes::sync_catalog_index_oids(self.active_catalog_mut());
         self.sync_index_estimates();
     }
 }

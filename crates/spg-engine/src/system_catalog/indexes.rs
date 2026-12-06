@@ -3,6 +3,10 @@
 use super::*;
 use spg_storage::OidClass;
 
+mod exclusion;
+mod partition;
+pub(super) use exclusion::exclusion_index_oid;
+
 /// v7.39.13 — every object that gets an index OID, enumerated ONCE.
 ///
 /// Five places walked `t.indices()` from `OID_INDEX_BASE` and had to agree on the order, and one of
@@ -46,6 +50,8 @@ pub(crate) struct CatalogIndex {
     pub included: Vec<usize>,
     pub is_unique: bool,
     pub is_primary: bool,
+    pub is_exclusion: bool,
+    pub is_immediate: bool,
     /// The access method's OID, already resolved — `IndexKind` carries
     /// the index's data, and a synthesised row has none to carry.
     pub am_oid: i64,
@@ -145,6 +151,7 @@ pub(crate) fn catalog_indexes(cat: &spg_storage::Catalog) -> Vec<CatalogIndex> {
     enumerate_indexes(
         cat,
         cat.visible_relation_keys(),
+        IndexScope::All,
         &mut |class, table, name| {
             let key = index_key(cat, table, name);
             i64::from(
@@ -155,23 +162,45 @@ pub(crate) fn catalog_indexes(cat: &spg_storage::Catalog) -> Vec<CatalogIndex> {
     )
 }
 
-/// The index-shaped objects of the table keyed `key`, without their OIDs.
+/// The keys of the table keyed `key` as exposed by MySQL metadata.
 pub(crate) fn table_indexes(cat: &spg_storage::Catalog, key: &str) -> Vec<CatalogIndex> {
-    enumerate_indexes(cat, alloc::vec![key.into()], &mut |_, _, _| 0)
+    enumerate_indexes(
+        cat,
+        alloc::vec![key.into()],
+        IndexScope::WithoutExclusion,
+        &mut |_, _, _| 0,
+    )
 }
 
 /// Every index-shaped object of every table (all databases, all sessions'
 /// temporary tables), as the registry keys them, and whether each belongs
 /// to a temporary table: what [`sync_index_oids`] makes the registry hold.
-pub(crate) fn index_identities(cat: &spg_storage::Catalog) -> Vec<(OidClass, String, bool)> {
+fn index_identities(cat: &spg_storage::Catalog) -> Vec<(OidClass, String, bool)> {
     let mut out = Vec::new();
-    enumerate_indexes(cat, cat.table_names(), &mut |class, table, name| {
-        let temporary =
-            spg_sql::namespace::bare_of(table).starts_with(spg_storage::Catalog::TEMP_NAME_MARKER);
-        out.push((class, index_key(cat, table, name), temporary));
-        0
-    });
+    enumerate_indexes(
+        cat,
+        cat.table_names(),
+        IndexScope::All,
+        &mut |class, table, name| {
+            let temporary = spg_sql::namespace::bare_of(table)
+                .starts_with(spg_storage::Catalog::TEMP_NAME_MARKER);
+            out.push((class, index_key(cat, table, name), temporary));
+            0
+        },
+    );
     out
+}
+
+pub(super) fn sync_catalog_index_oids(catalog: &mut Catalog) {
+    let wanted = index_identities(catalog);
+    catalog.sync_oids(
+        &[
+            OidClass::Index,
+            OidClass::ConstraintIndex,
+            OidClass::IndexDecl,
+        ],
+        &wanted,
+    );
 }
 
 /// Each table's index-shaped objects that carry a size estimate, by the
@@ -182,12 +211,17 @@ pub(crate) fn estimated_index_names(
 ) -> alloc::collections::BTreeMap<String, Vec<String>> {
     let mut out: alloc::collections::BTreeMap<String, Vec<String>> =
         alloc::collections::BTreeMap::new();
-    enumerate_indexes(cat, cat.table_names(), &mut |class, table, name| {
-        if class != OidClass::IndexDecl {
-            out.entry(table.into()).or_default().push(name.into());
-        }
-        0
-    });
+    enumerate_indexes(
+        cat,
+        cat.table_names(),
+        IndexScope::All,
+        &mut |class, table, name| {
+            if class != OidClass::IndexDecl {
+                out.entry(table.into()).or_default().push(name.into());
+            }
+            0
+        },
+    );
     out
 }
 
@@ -200,6 +234,7 @@ pub(crate) fn number_legacy_indexes(cat: &spg_storage::Catalog) -> Vec<((OidClas
     enumerate_indexes(
         cat,
         cat.visible_relation_keys(),
+        IndexScope::WithoutExclusion,
         &mut |class, table, name| {
             next += 1;
             out.push(((class, index_key(cat, table, name)), next));
@@ -216,17 +251,21 @@ fn index_key(cat: &spg_storage::Catalog, table: &str, name: &str) -> String {
     alloc::format!("{table}/{name}")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexScope {
+    All,
+    WithoutExclusion,
+}
+
 fn enumerate_indexes(
     cat: &spg_storage::Catalog,
     tables: Vec<String>,
+    scope: IndexScope,
     number: &mut dyn FnMut(OidClass, &str, &str) -> i64,
 ) -> Vec<CatalogIndex> {
     let mut out: Vec<CatalogIndex> = Vec::new();
     for tname in tables {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
-        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
-        let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
@@ -292,6 +331,8 @@ fn enumerate_indexes(
                 },
                 is_unique: idx.is_unique || uc.is_some(),
                 is_primary: uc.is_some_and(|u| u.is_primary_key),
+                is_exclusion: false,
+                is_immediate: true,
                 am_oid: am_oid_of_index(idx),
                 partial_predicate: idx.partial_predicate.clone(),
                 expression: idx.expression.clone(),
@@ -351,6 +392,8 @@ fn enumerate_indexes(
                 included: uc.included.clone(),
                 is_unique: true,
                 is_primary: uc.is_primary_key,
+                is_exclusion: false,
+                is_immediate: true,
                 am_oid: 403, // btree — what PostgreSQL builds for a key
                 partial_predicate: None,
                 expression: None,
@@ -364,63 +407,13 @@ fn enumerate_indexes(
                 part_collations: alloc::vec![None; uc.columns.len()],
             });
         }
-        // 9.0.0 — a partitioned parent's index DECLARATION. SPG keeps it
-        // as a `CREATE INDEX` template that every partition replays, and
-        // listed nothing here: `pg_indexes` had no row for it, so
-        // `pg_dump` (which reads `indexdef` from this view) emitted the
-        // partitions' indexes alone and a partition created after the
-        // restore inherited none. PostgreSQL 18.6 carries the parent's
-        // index as a relation of its own and writes it `ON ONLY`.
-        if let Some(spg_storage::PartitionRole::Parent {
-            index_template_sources,
-            ..
-        }) = t.schema().partitioned_as()
-        {
-            for src in index_template_sources {
-                let Ok(spg_sql::ast::Statement::CreateIndex(ci)) =
-                    spg_sql::parser::parse_statement(src)
-                else {
-                    continue;
-                };
-                let positions: Vec<usize> = core::iter::once(&ci.column)
-                    .chain(ci.extra_columns.iter())
-                    .filter_map(|c| t.schema().column_position(c))
-                    .collect();
-                if positions.len() != 1 + ci.extra_columns.len() {
-                    continue;
-                }
-                let oid = number(OidClass::IndexDecl, &key, &ci.name);
-                out.push(CatalogIndex {
-                    oid,
-                    table: key.clone(),
-                    name: ci.name.clone(),
-                    key_name: ci.name.clone(),
-                    part_expressions: alloc::vec![None; positions.len()],
-                    part_orders: alloc::vec![
-                        spg_storage::KeyOrder::default();
-                        positions.len()
-                    ],
-                    part_opclasses: alloc::vec![None; positions.len()],
-                    part_collations: core::iter::once(ci.key_collation.clone())
-                        .chain(ci.extra_collations.iter().cloned())
-                        .collect(),
-                    columns: positions,
-                    included: Vec::new(),
-                    is_unique: ci.is_unique,
-                    is_primary: false,
-                    am_oid: match ci.method {
-                        spg_sql::ast::IndexMethod::Brin => 3580,
-                        _ => 403,
-                    },
-                    partial_predicate: None,
-                    expression: None,
-                    nulls_not_distinct: ci.nulls_not_distinct,
-                    is_storage: false,
-                    backs_constraint: None,
-                    only: true,
-                });
-            }
+        if scope == IndexScope::All {
+            out.extend(t.schema().exclusion_constraints.iter().map(|ex| {
+                let oid = number(OidClass::ConstraintIndex, &key, &ex.name);
+                exclusion::index_row(&key, ex, oid)
+            }));
         }
+        partition::append_indexes(t.schema(), &key, number, &mut out);
     }
     out
 }

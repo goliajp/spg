@@ -112,7 +112,7 @@ pub(crate) use function_oids::{
     user_function_for_oid,
 };
 pub(crate) use indexes::{
-    CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes, table_indexes,
+    CatalogIndex, catalog_indexes, number_legacy_indexes, table_indexes,
 };
 pub(crate) use pg_aggregate::{
     aggregate_arguments, aggregate_for_oid, aggregate_regproc, aggregate_result, routine_signature,
@@ -3382,6 +3382,9 @@ pub(crate) fn synth_pg_class(
             _ => alloc::vec::Vec::new(),
         })
         .collect();
+    let indexes = catalog_indexes(cat);
+    let indexed_tables: alloc::collections::BTreeSet<&str> =
+        indexes.iter().map(|ix| ix.table.as_str()).collect();
     for stored in cat.table_names() {
         let this_oid = table_oid(cat, &stored);
         if !wanted(this_oid) {
@@ -3430,17 +3433,6 @@ pub(crate) fn synth_pg_class(
         let relnatts = schema_ref.natts();
         // 9.2.0 — what ANALYZE, VACUUM or an index build measured; -1 until one has
         let size = t.estimates().heap;
-        // 9.0.0 — a partitioned parent holds no storage index, and its index DECLARATIONS are what
-        // `pg_dump` looks for once this says the relation has any. It read `false`, so the
-        // declaration was never written and a restore lost it.
-        let has_index = !t.indices().is_empty()
-            || matches!(
-                schema_ref.partitioned_as(),
-                Some(PartitionRole::Parent {
-                    index_template_sources,
-                    ..
-                }) if !index_template_sources.is_empty()
-            );
         let has_triggers = cat
             .triggers()
             .iter()
@@ -3464,7 +3456,7 @@ pub(crate) fn synth_pg_class(
             Value::Real(size.tuples),
             Value::Int(0),    // relallvisible — visibility map lands in 15.17
             Value::BigInt(0), // reltoastrelid (SPG no TOAST)
-            Value::Bool(has_index),
+            Value::Bool(indexed_tables.contains(stored.as_str())),
             Value::Bool(false), // relisshared
             // v7.39 (round 526) — 't' for a TEMPORARY relation. This was pinned 'p', so every temp
             // table, view and sequence reported itself permanent: a tool listing temp objects found
@@ -3616,7 +3608,7 @@ pub(crate) fn synth_pg_class(
     // ORM use to learn an index's access method — came back empty. Index oids follow the SAME
     // sequence synth_pg_index_raw uses (from 100_000, tables in table_names() order, indices in
     // catalog order), so indexrelid and pg_class.oid agree.
-    for ci in catalog_indexes(cat).into_iter().filter(|ci| wanted(ci.oid)) {
+    for ci in indexes.into_iter().filter(|ci| wanted(ci.oid)) {
         {
             let idx_oid = ci.oid;
             let relnatts = i16::try_from(ci.columns.len()).unwrap_or(i16::MAX);
@@ -7654,8 +7646,6 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::text(conbin), /* conbin */
             ]));
         }
-        // exclusion constraints (contype 'x'): conkey the constrained columns' attnums, the operators in
-        // pg_get_constraintdef; conindid 0 like the uniqueness rows above (no backing index)
         for ex in t.schema().exclusion_constraints.iter() {
             let positions: Vec<usize> = ex.elements.iter().map(|(p, _)| *p).collect();
             let conkey_display = conkey_vec(&positions);
@@ -7670,7 +7660,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Bool(true),
                 Value::BigInt(conrelid),
                 Value::BigInt(0),
-                Value::BigInt(0),
+                Value::BigInt(indexes::exclusion_index_oid(cat, tname, &ex.name)),
                 Value::BigInt(0),
                 Value::BigInt(0),
                 char1(" "), // confupdtype
@@ -10322,26 +10312,20 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                     i16::from(o.descending) | (i16::from(nulls_first) << 1)
                 })
                 .collect();
-            let n_attrs_total_key = n_key;
-            let is_primary = ci.is_primary;
-            let is_unique = ci.is_unique;
-            let is_partial = ci.partial_predicate.is_some();
-            let is_expression = ci.expression.is_some();
-            let _ = (is_partial, is_expression);
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(idx_oid),
                 Value::BigInt(relid),
                 Value::SmallInt(i16::try_from(n_attrs_total).unwrap_or(i16::MAX)),
-                Value::SmallInt(i16::try_from(n_attrs_total_key).unwrap_or(i16::MAX)),
-                Value::Bool(is_unique),
+                Value::SmallInt(i16::try_from(n_key).unwrap_or(i16::MAX)),
+                Value::Bool(ci.is_unique),
                 // v7.39 (round 473) — the index has carried this since
                 // round 52 and enforces it; only the catalog was still
                 // answering `f`, so a migration tool reading pg_index saw
                 // a plain unique index and would have tried to "fix" it.
                 Value::Bool(ci.nulls_not_distinct),
-                Value::Bool(is_primary),
-                Value::Bool(false), // indisexclusion — EXCLUDE constraint
-                Value::Bool(true),  // indimmediate
+                Value::Bool(ci.is_primary),
+                Value::Bool(ci.is_exclusion),
+                Value::Bool(ci.is_immediate),
                 Value::Bool(false), // indisclustered
                 Value::Bool(true),  // indisvalid
                 Value::Bool(false), // indcheckxmin
