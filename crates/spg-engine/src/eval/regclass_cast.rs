@@ -6,7 +6,7 @@
 
 use alloc::string::String;
 
-use spg_storage::Value;
+use spg_storage::{Catalog, Value};
 
 use super::{EvalContext, EvalError, regclass_oid_for, relation_name};
 
@@ -31,10 +31,7 @@ pub(super) fn regclass(
     Ok(cast)
 }
 
-fn uncached(
-    v: &Value<'_>,
-    ctx: &EvalContext<'_>,
-) -> Result<Option<Value<'static>>, EvalError> {
+fn uncached(v: &Value<'_>, ctx: &EvalContext<'_>) -> Result<Option<Value<'static>>, EvalError> {
     // v7.39 (read01 ruleutils.c) — regclass is DUAL-shape: oid for
     // catalog joins (conrelid = 't'::regclass), name for display.
     let oid_in = match v {
@@ -43,10 +40,8 @@ fn uncached(
         Value::BigInt(n) => Some(*n),
         _ => None,
     };
-    // through `relation_name_for_oid`, which knows another database's
-    // relations, other sessions' temporary tables and display names
     if let (Some(oid), Some(cat)) = (oid_in, ctx.catalog)
-        && let Some(name) = crate::system_catalog::relation_name_for_oid(cat, oid)
+        && let Some(name) = numeric_name(cat, oid)
     {
         return Ok(Some(Value::RegClass(oid, name.into())));
     }
@@ -130,4 +125,22 @@ fn uncached(
         }
     }
     Ok(None)
+}
+
+fn numeric_name(cat: &Catalog, oid: i64) -> Option<String> {
+    use crate::system_catalog::{
+        CATALOG_RELATIONS, relation_display_for_oid, relation_name_for_oid,
+    };
+    relation_display_for_oid(cat, oid)
+        .or_else(|| {
+            CATALOG_RELATIONS
+                .iter()
+                .find(|(_, relation_oid, ..)| *relation_oid == oid)
+                .map(|(name, ..)| String::from(*name))
+        })
+        .or_else(|| {
+            spg_sql::catalog_registry::information_schema_relation_for_oid(oid)
+                .map(|name| alloc::format!("information_schema.{name}"))
+        })
+        .or_else(|| relation_name_for_oid(cat, oid))
 }

@@ -2328,33 +2328,6 @@ fn eval_cast_arm(
             return r;
         }
     }
-    // `<oid>::regclass` names the relation, or stays the number for none
-    if matches!(target, CastTarget::RegClass)
-        && let Some(cat) = ctx.catalog
-    {
-        let oid = match &v {
-            Value::Int(n) => Some(i64::from(*n)),
-            Value::BigInt(n) => Some(*n),
-            _ => None,
-        };
-        if let Some(oid) = oid
-            && let Some(name) =
-                crate::system_catalog::relation_display_for_oid(cat, oid).or_else(|| {
-                    // a system catalog's own relation, by its fixed oid
-                    crate::system_catalog::CATALOG_RELATIONS
-                        .iter()
-                        .find(|(_, o, ..)| *o == oid)
-                        .map(|(n, ..)| alloc::string::String::from(*n))
-                        .or_else(|| {
-                            spg_sql::catalog_registry::information_schema_relation_for_oid(oid)
-                                .map(|n| alloc::format!("information_schema.{n}"))
-                        })
-                })
-        {
-            // the oid stays: a regclass compares, sorts and casts as one
-            return Ok(Value::RegClass(oid, name.into_boxed_str()));
-        }
-    }
     // a user type's name and oid read as a regtype too
     if matches!(target, CastTarget::RegType)
         && let Some(cat) = ctx.catalog
