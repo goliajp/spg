@@ -171,6 +171,11 @@ hstore's `hstore` are built in, and can be used without
 and adds the extension's rows to `pg_extension`, `pg_type` and
 `pg_proc`, which `pg_dump` reads.
 
+SPG does not use PostgreSQL's `postgresql.conf` or `pg_ident.conf`.
+`SHOW config_file` and `SHOW ident_file` return empty strings.
+`SHOW hba_file` returns the configured authentication file path when
+`SPG_HBA_FILE` is set, and an empty string otherwise.
+
 A feature that is neither in the drop-in promise nor in this list is a
 gap.
 
