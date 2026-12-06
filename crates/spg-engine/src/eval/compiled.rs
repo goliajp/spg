@@ -624,9 +624,10 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
         Expr::Binary { lhs, op, rhs } => {
             if ctx.mysql_dialect
                 && matches!(op, BinOp::Add | BinOp::Sub)
-                && [lhs.as_ref(), rhs.as_ref()].into_iter().any(|operand| {
+                && ([lhs.as_ref(), rhs.as_ref()].into_iter().any(|operand| {
                     spg_sql::mysql_interval::CompoundUnit::in_expr(operand).is_some()
-                })
+                }) || super::mysql_compound_interval::is_date_arithmetic(e)
+                    && super::mysql_compound_interval::time_result(e, ctx.columns).is_some())
             {
                 steps.push(Step::Subtree(e.clone()));
                 return;

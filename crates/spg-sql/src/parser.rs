@@ -20676,8 +20676,11 @@ impl Parser {
             )));
         };
         let literal_pos = self.consumed_pos();
-        if self.mysql_dialect
-            && let Some(unit) = mysql_interval_unit(self.peek())
+        let mysql_unit = self
+            .mysql_dialect
+            .then(|| mysql_interval_unit(self.peek()))
+            .flatten();
+        if let Some(unit) = mysql_unit
             && crate::mysql_interval::CompoundUnit::find(unit).is_some()
         {
             self.advance();
@@ -20696,6 +20699,10 @@ impl Parser {
                     token_pos: literal_pos,
                     body_pos: None,
                 })?;
+        let text = match mysql_unit {
+            Some(unit) => alloc::format!("{text} {unit}"),
+            None => text,
+        };
         Ok(Expr::Literal(Literal::Interval {
             months,
             days,

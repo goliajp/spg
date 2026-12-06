@@ -1,6 +1,6 @@
-use spg_sql::ast::{BinOp, Expr, pretty_expr_mysql};
+use spg_sql::ast::{BinOp, Expr, Literal, pretty_expr_mysql};
 use spg_sql::mysql_interval::CompoundUnit;
-use spg_storage::Value;
+use spg_storage::{ColumnSchema, DataType, Value};
 
 use super::{EvalContext, EvalError, apply_binary_in, mysql_temporal_cmp};
 
@@ -12,16 +12,22 @@ pub(super) fn apply(
     interval: &Value<'static>,
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
-    let unit = CompoundUnit::in_expr(interval_expr)?;
-    let Value::Interval { micros, .. } = interval else {
+    let compound = CompoundUnit::in_expr(interval_expr);
+    let Value::Interval {
+        months,
+        days,
+        micros,
+        ..
+    } = interval
+    else {
         return None;
     };
     match base {
-        Value::Date(days) if unit.has_clock() => {
+        Value::Date(days) if compound.is_some_and(CompoundUnit::has_clock) => {
             *base = Value::Timestamp(crate::conversions::date_days_to_micros(*days));
             None
         }
-        Value::Time(time) if unit.has_calendar() => {
+        Value::Time(time) if *months != 0 || *days != 0 || calendar(interval_expr) => {
             let base = mysql_temporal_cmp::on_current_date(*time, ctx);
             Some(apply_binary_in(op, base, interval.clone(), true))
         }
@@ -33,7 +39,9 @@ pub(super) fn apply(
             };
             let shifted = i128::from(*time) + signed;
             if shifted.abs() > i128::from(crate::mysql_time::LIMIT) {
-                note_time_overflow(op, expr, *time, interval_expr, unit);
+                if !ctx.typing_only {
+                    note_time_overflow(op, expr, *time, interval_expr);
+                }
                 return Some(Ok(Value::Null));
             }
             let us = i64::try_from(shifted).expect("bounded by the TIME range");
@@ -43,21 +51,148 @@ pub(super) fn apply(
     }
 }
 
-fn note_time_overflow(op: BinOp, base: &Expr, time: i64, interval: &Expr, unit: CompoundUnit) {
-    let Expr::FunctionCall { args, .. } = interval else {
-        unreachable!("compound intervals are calls")
+pub(crate) fn date_call_operator(name: &str) -> Option<BinOp> {
+    if ["date_add", "adddate"]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
+    {
+        Some(BinOp::Add)
+    } else if ["date_sub", "subdate"]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
+    {
+        Some(BinOp::Sub)
+    } else {
+        None
+    }
+}
+
+fn calendar(expr: &Expr) -> bool {
+    if let Some(unit) = CompoundUnit::in_expr(expr) {
+        return unit.has_calendar();
+    }
+    match expr {
+        Expr::Literal(Literal::Interval {
+            text, months, days, ..
+        }) => {
+            *months != 0
+                || *days != 0
+                || matches!(
+                    text.split_ascii_whitespace().last(),
+                    Some("day" | "week" | "month" | "quarter" | "year")
+                )
+        }
+        Expr::FunctionCall { name, args, .. } if name == "make_interval" => args
+            .iter()
+            .take(4)
+            .any(|arg| !matches!(arg, Expr::Literal(Literal::Integer(0)))),
+        _ => false,
+    }
+}
+
+fn interval_operand(expr: &Expr) -> bool {
+    match expr {
+        Expr::Literal(Literal::Interval { .. }) => true,
+        Expr::FunctionCall { name, .. } => {
+            name == "make_interval" || name == spg_sql::mysql_interval::CONSTRUCTOR
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_date_arithmetic(expr: &Expr) -> bool {
+    match expr {
+        Expr::FunctionCall { name, .. } => date_call_operator(name).is_some(),
+        Expr::Binary {
+            lhs,
+            rhs,
+            op: BinOp::Add,
+        } => interval_operand(lhs) || interval_operand(rhs),
+        Expr::Binary {
+            rhs,
+            op: BinOp::Sub,
+            ..
+        } => interval_operand(rhs),
+        _ => false,
+    }
+}
+
+fn simple_interval_fsp(interval: &Expr) -> u8 {
+    match interval {
+        Expr::Literal(Literal::Interval { text, micros, .. })
+            if text.ends_with(" microsecond") || micros % 1_000_000 != 0 =>
+        {
+            6
+        }
+        Expr::FunctionCall { name, args, .. } if name == "make_interval" => match args.get(6) {
+            Some(Expr::Binary { op: BinOp::Div, .. })
+            | Some(Expr::Literal(Literal::Numeric { scale: 1.., .. })) => 6,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+pub(crate) fn time_result(expr: &Expr, columns: &[ColumnSchema]) -> Option<(DataType, u8)> {
+    use crate::describe::describe_expr_type;
+
+    let (base, interval, integer_days) = match expr {
+        Expr::FunctionCall { name, args, .. } if date_call_operator(name).is_some() => {
+            let [base, interval] = args.as_slice() else {
+                return None;
+            };
+            let short =
+                name.eq_ignore_ascii_case("adddate") || name.eq_ignore_ascii_case("subdate");
+            let days = short
+                && matches!(
+                    describe_expr_type(interval, columns),
+                    Some(DataType::SmallInt | DataType::Int | DataType::BigInt)
+                );
+            (base, interval, days)
+        }
+        Expr::Binary {
+            lhs,
+            rhs,
+            op: BinOp::Add | BinOp::Sub,
+        } if interval_operand(rhs) => (lhs.as_ref(), rhs.as_ref(), false),
+        Expr::Binary {
+            lhs,
+            rhs,
+            op: BinOp::Add,
+        } if interval_operand(lhs) => (rhs.as_ref(), lhs.as_ref(), false),
+        _ => return None,
     };
+    if describe_expr_type(base, columns) != Some(DataType::Time) {
+        return None;
+    }
+    let ty = if integer_days || calendar(interval) {
+        DataType::Timestamp
+    } else {
+        DataType::Time
+    };
+    let fsp = super::expr_mysql_fsp(base, columns).unwrap_or(0);
+    let interval_fsp = CompoundUnit::in_expr(interval)
+        .map_or_else(|| simple_interval_fsp(interval), CompoundUnit::fsp);
+    Some((ty, fsp.max(interval_fsp)))
+}
+
+fn note_time_overflow(op: BinOp, base: &Expr, time: i64, interval: &Expr) {
     let base = if super::compiled::constant_expr(base) {
         alloc::format!("TIME'{}'", super::format_time(time))
     } else {
         pretty_expr_mysql(base)
     };
-    let qty = pretty_expr_mysql(&args[0]);
+    let interval = if let Some(unit) = CompoundUnit::in_expr(interval)
+        && let Expr::FunctionCall { args, .. } = interval
+    {
+        alloc::format!("interval {} {}", pretty_expr_mysql(&args[0]), unit.name())
+    } else if let Expr::Literal(Literal::Interval { text, .. }) = interval {
+        alloc::format!("interval {text}")
+    } else {
+        pretty_expr_mysql(interval)
+    };
     crate::mysql_truncation::note_warning(
         6527,
-        &alloc::format!(
-            "TIME value is out of range in '({base} {op} interval {qty} {})'",
-            unit.name()
-        ),
+        &alloc::format!("TIME value is out of range in '({base} {op} {interval})'"),
     );
 }

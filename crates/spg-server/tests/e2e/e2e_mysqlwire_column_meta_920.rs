@@ -29,7 +29,7 @@ use crate::e2e_table_locks_920::unique_dir;
 type Def = (String, u16, u32, u8, u16, u8);
 
 /// A column definition's name, character set, length, type, flags and decimals.
-fn parse_def(def: &[u8]) -> Def {
+pub(crate) fn parse_def(def: &[u8]) -> Def {
     let mut pos = 0;
     for _ in 0..4 {
         pos += read_lenenc_string(def, pos).1;

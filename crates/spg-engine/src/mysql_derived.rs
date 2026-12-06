@@ -148,6 +148,17 @@ pub(crate) fn computed_column(
             return;
         }
     }
+    if crate::eval::mysql_compound_interval::is_date_arithmetic(expr)
+        && let Some((ty, fsp)) =
+            crate::eval::mysql_compound_interval::time_result(expr, &source_columns(s, cx))
+    {
+        c.ty = ty;
+        c.mysql_fsp = Some(fsp);
+        c.nullable = true;
+        c.mysql_origin
+            .get_or_insert_with(|| Box::new(MysqlOrigin::default()));
+        return;
+    }
     if let Expr::Unary {
         op: UnOp::BitNot,
         expr: operand,

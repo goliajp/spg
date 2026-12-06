@@ -18,7 +18,7 @@ pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
 mod json_oid;
 mod mysql_collated;
-mod mysql_compound_interval;
+pub(crate) mod mysql_compound_interval;
 pub(crate) mod mysql_dates;
 mod mysql_json_cast;
 pub(crate) mod mysql_numbers;
@@ -3679,19 +3679,16 @@ fn mysql_compound_date_call(
     let [base_value, interval_value] = values else {
         return None;
     };
-    let op = if ["date_add", "adddate"]
-        .iter()
-        .any(|f| name.eq_ignore_ascii_case(f))
+    let op = mysql_compound_interval::date_call_operator(name)?;
+    if let Value::Time(time) = base_value
+        && matches!(
+            interval_value,
+            Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_)
+        )
+        && (name.eq_ignore_ascii_case("adddate") || name.eq_ignore_ascii_case("subdate"))
     {
-        BinOp::Add
-    } else if ["date_sub", "subdate"]
-        .iter()
-        .any(|f| name.eq_ignore_ascii_case(f))
-    {
-        BinOp::Sub
-    } else {
-        return None;
-    };
+        *base_value = mysql_temporal_cmp::on_current_date(*time, ctx);
+    }
     mysql_compound_interval::apply(op, base, interval, base_value, interval_value, ctx)
 }
 

@@ -28,6 +28,15 @@ pub(crate) fn describe_output_expr(
     if cat.is_some_and(|c| super::routine_shape::calls_user_function(e, schema_cols, c)) {
         return described;
     }
+    if matches!(dialect, crate::describe_sample::Dialect::MySql)
+        && let Some((ty, _)) = crate::eval::mysql_compound_interval::time_result(e, schema_cols)
+    {
+        return Some(ExprShape {
+            name: pg_select_item_name(e, schema_cols),
+            ty,
+            nullable: true,
+        });
+    }
     if matches!(
         e,
         Expr::Column(_)
