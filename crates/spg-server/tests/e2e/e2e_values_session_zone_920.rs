@@ -219,7 +219,7 @@ fn prepared_timestamp_values_route_to_the_partition_that_holds_the_instant() {
            FOR VALUES FROM (MINVALUE) TO ('1970-01-01 00:00+00');
          CREATE TABLE after_epoch PARTITION OF routed_instants
            FOR VALUES FROM ('1970-01-01 00:00+00') TO (MAXVALUE);
-         PREPARE save_instant (double precision) AS
+         PREPARE save_instant (float8) AS
            INSERT INTO routed_instants VALUES (to_timestamp($1));
          EXECUTE save_instant(0)",
     );
