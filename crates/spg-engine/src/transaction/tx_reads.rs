@@ -98,10 +98,10 @@ impl Engine {
     pub(super) fn serializable_read_conflict(&self, tx_id: crate::TxId) -> Option<String> {
         let st = self.tx_catalogs.get(&tx_id)?;
         let floor = st.begin_commit_seq;
+        let written = self.serialization_writes(tx_id, st);
         // checked and, if it passes, stamped under one lock: a COMMIT on
         // another handle checks between the two otherwise
         let mut commits = self.shared.commits.lock();
-        let written = st.written_tables();
         // only a SERIALIZABLE transaction has any
         for t in &st.read_tables {
             if commits.table_last.get(t).is_some_and(|v| *v > floor)
@@ -122,6 +122,44 @@ impl Engine {
         }
         commits.stamp(&written);
         None
+    }
+
+    /// A named DML target can enter the rebase set even when it writes no rows.
+    /// Keep the coarse dependency for real writes, including writes routed to
+    /// a descendant, and keep the catalog set for transactions with unstamped writes.
+    pub(super) fn serialization_writes(&self, tx_id: TxId, st: &TxState) -> BTreeSet<String> {
+        let mut written = st.written_tables();
+        let Some(&version) = self.tx_writer_versions.get(&tx_id) else {
+            return written;
+        };
+        if !self.mvcc_inplace || st.rebase_poisoned || written.is_empty() {
+            return written;
+        }
+        let cat = if st.in_place {
+            &self.world.catalog
+        } else {
+            &st.catalog
+        };
+        let changed = |key: &str| {
+            let Some(table) = cat.get_by_key(key) else {
+                return true;
+            };
+            let same_schema = st
+                .aligned
+                .get_by_key(key)
+                .is_some_and(|base| core::ptr::eq(base.schema(), table.schema()));
+            !same_schema
+                || table.wrote_as(version)
+                || st.place_savepoints.iter().any(|(_, v)| table.wrote_as(*v))
+        };
+        written.retain(|key| {
+            changed(key)
+                || crate::partition_prune::kept_leaves(cat, key, None)
+                    .unwrap_or_else(|| crate::partition::inheritance_descendants(cat, key))
+                    .iter()
+                    .any(|child| changed(child))
+        });
+        written
     }
 
     pub(crate) fn statement_reads(&self, stmt: &Statement) -> StatementReads {

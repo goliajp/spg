@@ -1028,7 +1028,7 @@ impl Engine {
         if !state.statistics.is_empty() {
             state.statistics.apply_to(&mut self.world.statistics);
         }
-        let written = state.written_tables();
+        let written = self.serialization_writes(tx_id, &state);
         if state.shadow_dirty {
             let (start, mine) = (&state.aligned, &state.catalog);
             let counters =

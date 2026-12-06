@@ -57,6 +57,46 @@ fn rows(e: &mut Engine, sql: &str, tx: TxId) -> Vec<String> {
 
 const IMPLICIT: TxId = TxId(0);
 
+#[test]
+fn serializable_reader_can_commit_after_dml_that_writes_no_rows() {
+    for sql in [
+        "UPDATE tally SET value = 30 WHERE id = 3",
+        "DELETE FROM tally WHERE id = 3",
+        "INSERT INTO tally VALUES (1, 99) ON CONFLICT DO NOTHING",
+    ] {
+        let mut e = tally_engine();
+        if !e.mvcc_inplace() {
+            return;
+        }
+        let (reader, writer) = (TxId(11), TxId(12));
+        e.execute_in("BEGIN ISOLATION LEVEL SERIALIZABLE", reader)
+            .unwrap();
+        assert_eq!(rows(&mut e, "SELECT sum(value) FROM tally", reader), ["30"]);
+        e.execute_in("BEGIN", writer).unwrap();
+        let result = e.execute_in(sql, writer).unwrap();
+        assert!(matches!(result, QueryResult::CommandOk { affected: 0, .. }));
+        e.execute_in("COMMIT", writer).unwrap();
+        e.execute_in("COMMIT", reader)
+            .unwrap_or_else(|err| panic!("after {sql}: {err}"));
+        assert_eq!(
+            rows(&mut e, "SELECT * FROM tally ORDER BY id", IMPLICIT),
+            ["1|10", "2|20"]
+        );
+    }
+}
+
+fn tally_engine() -> Engine {
+    let mut e = Engine::new();
+    e.execute_in(
+        "CREATE TABLE tally (id int PRIMARY KEY, value int)",
+        IMPLICIT,
+    )
+    .unwrap();
+    e.execute_in("INSERT INTO tally VALUES (1, 10), (2, 20)", IMPLICIT)
+        .unwrap();
+    e
+}
+
 fn oncall_engine() -> Engine {
     let mut e = Engine::new();
     e.execute_in(
