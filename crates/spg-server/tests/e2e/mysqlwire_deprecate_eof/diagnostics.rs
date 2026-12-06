@@ -149,3 +149,41 @@ fn row_ordering_warns_once_per_evaluated_operand() {
         }
     }
 }
+
+#[test]
+fn missing_mysql_database_if_exists_publishes_note() {
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
+        let mut s = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
+        let sql = "DROP DATABASE IF EXISTS wire_missing_db";
+        let id = prepare_no_params(&mut s, sql, modern);
+        for prepared in [false, true] {
+            if prepared {
+                execute_no_params(&mut s, id);
+            } else {
+                send_query(&mut s, sql);
+            }
+            assert_eq!(&read_packet(&mut s).1[5..], &[1, 0]);
+            send_query(&mut s, "SHOW WARNINGS");
+            assert_eq!(read_packet(&mut s).1, [3]);
+            for _ in 0..3 {
+                assert_eq!(read_packet(&mut s).1[0], 3);
+            }
+            if !modern {
+                assert_eq!(read_packet(&mut s).1, [0xfe, 0, 0, 2, 0]);
+            }
+            let message = b"Can't drop database 'wire_missing_db'; database doesn't exist";
+            let mut row = b"\x04Note\x041008".to_vec();
+            row.push(u8::try_from(message.len()).unwrap());
+            row.extend_from_slice(message);
+            assert_eq!(read_packet(&mut s).1, row);
+            let end = if modern {
+                &[0xfe, 0, 0, 2, 0, 0, 0][..]
+            } else {
+                &[0xfe, 0, 0, 2, 0][..]
+            };
+            assert_eq!(read_packet(&mut s).1, end);
+        }
+    }
+}

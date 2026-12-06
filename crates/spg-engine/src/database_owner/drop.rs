@@ -26,6 +26,7 @@ impl Engine {
                 if !if_exists {
                     return Err(EngineError::Unsupported(message));
                 }
+                self.mysql_note(1008, message);
             } else if if_exists {
                 self.notice(format!("database \"{name}\" does not exist, skipping"));
             }
