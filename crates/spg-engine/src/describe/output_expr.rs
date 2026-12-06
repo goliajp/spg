@@ -61,6 +61,12 @@ pub(crate) fn describe_output_expr(
     ) {
         return described;
     }
+    if let Some((rewritten, columns)) = replace_set_calls(e, schema_cols, cat) {
+        return describe_output_expr(&rewritten, &columns, cat, typing).map(|shape| ExprShape {
+            name: pg_select_item_name(e, schema_cols),
+            ..shape
+        });
+    }
     let Some(ty) = crate::describe_sample::sampled_type(e, schema_cols, dialect) else {
         return described;
     };
@@ -87,4 +93,35 @@ pub(crate) fn describe_output_expr(
             nullable: true,
         }),
     }
+}
+
+fn replace_set_calls(
+    expr: &Expr,
+    cols: &[ColumnSchema],
+    cat: Option<&Catalog>,
+) -> Option<(Expr, alloc::vec::Vec<ColumnSchema>)> {
+    let mut has_set_call = false;
+    super::walk_expr(expr, &mut |node| {
+        has_set_call |= crate::select::top_level_srf_kind(node).is_some();
+    });
+    if !has_set_call {
+        return None;
+    }
+    let mut rewritten = expr.clone();
+    let mut columns = cols.to_vec();
+    // a surrounding operator reads one element at a time
+    crate::expr_analysis::rewrite_nodes_mut(&mut rewritten, &mut |node| {
+        let Some(ty) = super::series::srf_call_type(node, cols, cat) else {
+            return false;
+        };
+        let name = alloc::format!("\0set{}", columns.len());
+        columns.push(ColumnSchema::new(name.clone(), ty, true));
+        *node = Expr::Column(spg_sql::ast::ColumnName {
+            token: spg_sql::ast::SrcToken::NONE,
+            qualifier: None,
+            name,
+        });
+        true
+    });
+    (columns.len() > cols.len()).then_some((rewritten, columns))
 }

@@ -463,3 +463,17 @@ fn select_list_srf_describe_reports_element_types() {
     assert_eq!(portal.oids, cols.map(|(_, oid)| oid));
     assert_eq!(portal.rows, ["1", "2"]);
 }
+
+#[test]
+fn nested_select_list_srf_describes_the_surrounding_expression() {
+    let (_guard, mut s) = portal_describe_server();
+    let got = crate::e2e_from_item_describe_wire_v7410::describe_and_run(
+        &mut s,
+        "SELECT generate_series(1, 2) + 0.5 AS n, \
+         jsonb_typeof(jsonb_array_elements('[1]')) AS j",
+        &[],
+    );
+    assert_eq!(got.columns, ["n", "j"]);
+    assert_eq!(got.oids, [1700, 25]);
+    assert_eq!(got.rows, ["1.5", "2.5"]);
+}
