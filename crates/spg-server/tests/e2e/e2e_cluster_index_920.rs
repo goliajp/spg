@@ -182,12 +182,10 @@ fn alter_table_cluster_selection_handles_indexes_added_or_rebuilt_by_alter_table
 #[test]
 fn alter_table_cluster_selection_replays_legacy_no_ops_without_losing_rows() {
     // 9.1.0 logged CLUSTER ON for both a primary key and a partial index
-    let wal = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../xtests/upgrade-fixtures/cluster-index/910-wal/d.wal"
-    ));
+    let wal = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/cluster-index/910-wal/d.wal");
     let dir = unique_dir();
-    std::fs::write(dir.join("d.wal"), wal).unwrap();
+    std::fs::copy(wal, dir.join("d.wal")).unwrap();
 
     let (child, addr) = spawn(&dir);
     let _guard = crate::common::ChildGuard(child);
