@@ -165,6 +165,13 @@ fn context(e: &Expr, ns: &[ColumnSchema], cat: &Catalog, mark: &mut impl FnMut(u
         {
             unify(args.iter().collect(), ns, cat, mark);
         }
+        Expr::FunctionCall { args, .. } => {
+            for (i, arg) in args.iter().enumerate() {
+                if let Expr::Placeholder(p) = arg {
+                    mark(*p, super::series::parameter_oid(e, i, ns, cat));
+                }
+            }
+        }
         Expr::InList { expr, list, .. } => {
             for item in list {
                 if let Expr::Placeholder(p) = item {

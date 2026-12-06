@@ -1851,19 +1851,10 @@ fn run_pg_session(
                         if let Some(stmt) = prepared.get(&name) {
                             let mut eng = crate::handles::read(state)
                                 .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                            let (mut oids, cols) =
-                                eng.seeing_tx(conn_state.tx_id, |e| e.describe_prepared(&stmt.ast));
-                            // an OID declared in Parse fixes the parameter's
-                            // type here as in Bind, so the two never disagree
-                            if oids.len() < stmt.param_type_oids.len() {
-                                oids.resize(stmt.param_type_oids.len(), 0);
-                            }
-                            for (slot, stored) in oids.iter_mut().zip(stmt.param_type_oids.iter()) {
-                                if *stored != 0 {
-                                    *slot = *stored;
-                                }
-                            }
-                            (oids, cols)
+                            let cols = eng.seeing_tx(conn_state.tx_id, |e| {
+                                e.describe_columns_declared(&stmt.ast, &stmt.bind_oids)
+                            });
+                            (stmt.param_type_oids.clone(), cols)
                         } else {
                             (Vec::new(), Vec::new())
                         }
@@ -4213,7 +4204,7 @@ fn handle_execute(
             }
             .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
             if let Some(d) = describe.as_deref_mut() {
-                *d = Some(eng.describe_columns(&stmt.ast));
+                *d = Some(eng.describe_columns_declared(&stmt.ast, &stmt.bind_oids));
             }
             let mut cols_storage: Vec<ColumnSchema> = Vec::new();
             let wire_style = eng.render_style();
@@ -4393,7 +4384,9 @@ fn handle_execute(
                 .enter(state)
                 .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
             if let Some(d) = describe.as_deref_mut() {
-                *d = Some(eng.seeing_tx(conn_state.tx_id, |e| e.describe_columns(&stmt.ast)));
+                *d = Some(eng.seeing_tx(conn_state.tx_id, |e| {
+                    e.describe_columns_declared(&stmt.ast, &stmt.bind_oids)
+                }));
             }
             // 9.2.0 (S2) — see `execute_with_role`.
             if state.wal.is_some() {
@@ -7194,7 +7187,9 @@ fn describe_portal(
     };
     let mut eng =
         crate::handles::read(state).map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-    Ok(eng.seeing_tx(tx_id, |e| e.describe_columns(&stmt.ast)))
+    Ok(eng.seeing_tx(tx_id, |e| {
+        e.describe_columns_declared(&stmt.ast, &stmt.bind_oids)
+    }))
 }
 
 /// A portal Describe's answer: RowDescription, or NoData for a statement

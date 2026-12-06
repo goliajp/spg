@@ -43,8 +43,7 @@ impl Engine {
         stmt: &Statement,
         oids: &[u32],
     ) -> Result<(Vec<u32>, Vec<ColumnSchema>), EngineError> {
-        let name = |o: &u32| crate::system_catalog::builtin_type_name(i64::from(*o));
-        let types: Vec<String> = oids.iter().map(|o| name(o).unwrap_or_default()).collect();
+        let types = parameter_type_names(oids);
         let described = self.describe_prepared_typed(stmt, &types)?;
         self.check_declared_params(stmt, oids)?;
         Ok(described)
@@ -57,11 +56,20 @@ impl Engine {
         stmt: &Statement,
         types: &[String],
     ) -> Result<(Vec<u32>, Vec<ColumnSchema>), EngineError> {
-        match with_typed_arguments(stmt, types) {
-            Some(typed) => self.analyse(&typed)?,
-            None => self.analyse(stmt)?,
+        let typed = with_typed_arguments(stmt, types);
+        self.analyse(typed.as_ref().unwrap_or(stmt))?;
+        let (params, mut columns) = self.describe_prepared(stmt);
+        if let Some(typed) = typed {
+            columns = self.describe_columns(&typed);
         }
-        Ok(self.describe_prepared(stmt))
+        Ok((params, columns))
+    }
+
+    /// The result shape with the protocol types already resolved at Parse.
+    #[must_use]
+    pub fn describe_columns_declared(&self, stmt: &Statement, oids: &[u32]) -> Vec<ColumnSchema> {
+        let typed = with_typed_arguments(stmt, &parameter_type_names(oids));
+        self.describe_columns(typed.as_ref().unwrap_or(stmt))
     }
 
     fn analyse(&self, stmt: &Statement) -> Result<(), EngineError> {
@@ -90,6 +98,12 @@ impl Engine {
         self.validate_subquery_qualified_columns(s)?;
         self.validate_builtin_sums(s)
     }
+}
+
+fn parameter_type_names(oids: &[u32]) -> Vec<String> {
+    oids.iter()
+        .map(|&oid| crate::system_catalog::builtin_type_name(i64::from(oid)).unwrap_or_default())
+        .collect()
 }
 
 /// `stmt` with each declared parameter of a call or named operator cast to its type;

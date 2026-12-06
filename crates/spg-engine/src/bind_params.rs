@@ -27,8 +27,14 @@ pub fn param_from_text(
         return None;
     }
     // read as `'text'::type` reads it, the type's own input rules
-    let name = crate::conversions::regtype_oid_to_name(i64::from(oid))?;
-    let target = target_of(name)?;
+    let oid = i64::from(oid);
+    let target = match crate::conversions::regtype_oid_to_name(oid) {
+        Some(name) => target_of(name)?,
+        None => {
+            crate::conversions::array_oid_element(oid)?;
+            target_of(&crate::conversions::regtype_oid_to_name_owned(oid)?)?
+        }
+    };
     Some(
         crate::eval::cast_value(Value::text(text), target).map_err(|inner| {
             EngineError::Eval(EvalError::InContext {

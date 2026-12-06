@@ -67,3 +67,56 @@ pub(crate) fn srf_call_type(
         SrfKind::Each { .. } | SrfKind::TsDebug => None,
     }
 }
+
+pub(super) fn parameter_oid(
+    call: &Expr,
+    index: usize,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+) -> Option<u32> {
+    let Expr::FunctionCall { name, args, syntax } = call else {
+        return None;
+    };
+    let kind = top_level_srf_kind(call)?;
+    if *syntax == spg_sql::ast::CallSyntax::Written
+        && crate::default_text::user_call_args::reached_over(cat, name, args, cols).is_some()
+    {
+        return None;
+    }
+    match kind {
+        SrfKind::ArrayElements { .. } => {
+            if name
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("jsonb"))
+            {
+                Some(3802)
+            } else {
+                Some(114)
+            }
+        }
+        SrfKind::GenerateSeries
+            if args.iter().take(2).any(|arg| {
+                super::describe_expr_in(arg, cols, Some(cat)).is_some_and(|shape| {
+                    matches!(
+                        shape.ty,
+                        DataType::Int
+                            | DataType::BigInt
+                            | DataType::SmallInt
+                            | DataType::Numeric { .. }
+                            | DataType::Date
+                            | DataType::Timestamp
+                            | DataType::Timestamptz
+                    )
+                })
+            }) =>
+        {
+            let ty = series_type(args, cols, Some(cat));
+            match (ty, index) {
+                (DataType::Timestamp | DataType::Timestamptz, 2) => Some(1186),
+                (_, 3) => Some(25),
+                (ty, _) => u32::try_from(crate::system_catalog::pg_type_oid(ty)).ok(),
+            }
+        }
+        _ => None,
+    }
+}

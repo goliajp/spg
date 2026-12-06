@@ -351,3 +351,97 @@ fn mixed_text_and_binary_params_in_one_bind() {
     assert_eq!(got_a, "99");
     assert_eq!(got_b, "world");
 }
+
+#[test]
+fn prepared_srfs_describe_the_declared_parameter_types() {
+    let sql = "SELECT generate_series($1, 2), unnest($2), jsonb_array_elements($3)";
+    let columns = [
+        ("generate_series", 20),
+        ("unnest", 23),
+        ("jsonb_array_elements", 3802),
+    ];
+    assert_prepared_srf(
+        sql,
+        &[20, 1007, 3802],
+        &[20, 1007, 3802],
+        &["1", "{3,4}", "[9]"],
+        &columns,
+        &[
+            &[Some("1"), Some("3"), Some("9")],
+            &[Some("2"), Some("4"), None],
+        ],
+    );
+}
+
+#[test]
+fn prepared_srfs_infer_parameter_types_from_the_call() {
+    let sql = "SELECT generate_series($1, 2), jsonb_array_elements($2)";
+    let columns = [("generate_series", 23), ("jsonb_array_elements", 3802)];
+    assert_prepared_srf(
+        sql,
+        &[],
+        &[23, 3802],
+        &["1", "[9]"],
+        &columns,
+        &[&[Some("1"), Some("9")], &[Some("2"), None]],
+    );
+}
+
+fn assert_prepared_srf(
+    sql: &str,
+    declared: &[u32],
+    inferred: &[u32],
+    params: &[&str],
+    columns: &[(&str, u32)],
+    rows: &[&[Option<&str>]],
+) {
+    use crate::e2e_pg_extended::cells;
+    use crate::e2e_pgwire_describe::described_columns;
+
+    let db = unique_tmpdir("srf-parameters").join("spg.db");
+    let (raw, addrs) = local_spawn(&db);
+    let _guard = common::ChildGuard(raw);
+    let mut s = handshake(addrs.pgwire.as_ref().unwrap());
+    let params = params
+        .iter()
+        .map(|t| (i32::try_from(t.len()).unwrap(), t.as_bytes().to_vec()))
+        .collect::<Vec<_>>();
+
+    let mut q = Vec::new();
+    write_msg(&mut q, b'P', &parse_with_oids("", sql, declared));
+    write_msg(&mut q, b'D', b"S\0");
+    write_msg(&mut q, b'B', &bind_binary("", "", &[], &params));
+    write_msg(&mut q, b'D', b"P\0");
+    write_msg(&mut q, b'E', &execute_body(""));
+    write_msg(&mut q, b'S', &[]);
+    s.write_all(&q).unwrap();
+
+    assert_eq!(read_message(&mut s).ty, b'1');
+    let params = read_message(&mut s);
+    assert_eq!(params.ty, b't');
+    assert_eq!(
+        params.body[2..],
+        inferred
+            .iter()
+            .flat_map(|oid| oid.to_be_bytes())
+            .collect::<Vec<_>>()
+    );
+    let stmt = read_message(&mut s);
+    assert_eq!(stmt.ty, b'T');
+    assert_eq!(described_columns(&stmt.body), columns);
+    assert_eq!(read_message(&mut s).ty, b'2');
+    let portal = read_message(&mut s);
+    assert_eq!(portal.ty, b'T');
+    assert_eq!(described_columns(&portal.body), columns);
+    for row in rows {
+        let msg = read_message(&mut s);
+        assert_eq!(msg.ty, b'D');
+        let expected: Vec<_> = row
+            .iter()
+            .map(|cell| cell.map(|text| text.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(cells(&msg.body), expected);
+    }
+    assert_eq!(read_message(&mut s).ty, b'C');
+    assert_eq!(read_message(&mut s).ty, b'Z');
+}

@@ -421,7 +421,7 @@ fn portal_describe_precedes_an_execute_error() {
     assert_eq!(got, "12TEZ");
 }
 
-fn described_columns(body: &[u8]) -> Vec<(&str, u32)> {
+pub(crate) fn described_columns(body: &[u8]) -> Vec<(&str, u32)> {
     let count = u16::from_be_bytes(body[..2].try_into().unwrap());
     let mut fields = &body[2..];
     (0..count)
