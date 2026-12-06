@@ -253,6 +253,7 @@ pub(crate) fn collect_column_refs(expr: &Expr, out: &mut Vec<spg_sql::ast::Colum
 /// sub-plan labels (PG's `CTE <name>` blocks render without `->  `).
 struct PlanNode {
     head: String,
+    merge_target: Option<(String, String)>,
     attrs: Vec<String>,
     children: Vec<PlanNode>,
     no_arrow: bool,
@@ -277,6 +278,7 @@ impl PlanNode {
     fn new(head: String) -> Self {
         Self {
             head,
+            merge_target: None,
             attrs: Vec::new(),
             children: Vec::new(),
             no_arrow: false,
@@ -1095,7 +1097,9 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
     let mut push = |k: &str, v: Prop| p.push((String::from(k), v));
     // "Node Type" + the structural keys PG derives from the node head.
     let head = node.head.as_str();
-    let (node_type, rel, idx) = if let Some(rest) = head.strip_prefix("Seq Scan on ") {
+    let (node_type, rel, idx) = if let Some((relation, _)) = &node.merge_target {
+        ("ModifyTable", Some(relation.as_str()), None)
+    } else if let Some(rest) = head.strip_prefix("Seq Scan on ") {
         (
             "Seq Scan",
             Some(rest.split_whitespace().next().unwrap_or(rest)),
@@ -1139,6 +1143,9 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
         "Node Type",
         Prop::Str(String::from(if is_agg { "Aggregate" } else { node_type })),
     );
+    if node.merge_target.is_some() {
+        push("Operation", Prop::Str(String::from("Merge")));
+    }
     if let Some(pr) = parent_rel {
         push("Parent Relationship", Prop::Str(String::from(pr)));
     }
@@ -1161,7 +1168,8 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
     }
     if let Some(r) = rel {
         push("Relation Name", Prop::Str(String::from(r)));
-        push("Alias", Prop::Str(String::from(r)));
+        let alias = node.merge_target.as_ref().map_or(r, |(_, alias)| alias);
+        push("Alias", Prop::Str(String::from(alias)));
     }
     if with_costs && let Some((cs, ct, rows, width)) = node.cost {
         push("Startup Cost", Prop::Bare(alloc::format!("{cs:.2}")));

@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use spg_sql::ast::{MergeStatement, Statement};
 
 use super::{PlanNode, build_plan_tree, named};
@@ -26,6 +28,7 @@ impl Engine {
             root.head.push(' ');
             root.head.push_str(merge.target_name());
         }
+        root.merge_target = Some((String::from(name), String::from(merge.target_name())));
         root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
         root.children.push(child);
         Ok(root)

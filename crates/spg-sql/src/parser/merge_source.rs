@@ -22,7 +22,10 @@ impl Parser {
         }
 
         let from = self.parse_table_ref_body()?;
-        if from.names_a_relation() && !from.only && !from.name.starts_with("__spg_") {
+        let is_catalog = ["__spg_pg_", "__spg_info_", "__spg_mysql_"]
+            .iter()
+            .any(|prefix| from.name.starts_with(prefix));
+        if from.names_a_relation() && !from.only && from.as_of_segment.is_none() && !is_catalog {
             let relation = if from.qualified && !crate::namespace::is_qualified(&from.name) {
                 crate::namespace::written_relation_key(crate::namespace::PUBLIC, &from.name)
             } else {

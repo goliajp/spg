@@ -216,7 +216,8 @@ fn a_merge_only_reads_the_named_parent() {
     assert_eq!(
         run(
             &mut e,
-            "MERGE INTO dst d USING ONLY src s ON d.id = s.id              WHEN NOT MATCHED THEN INSERT VALUES (s.id) RETURNING d.id"
+            "MERGE INTO dst d USING ONLY src s ON d.id = s.id \
+              WHEN NOT MATCHED THEN INSERT VALUES (s.id) RETURNING d.id"
         ),
         "1"
     );
@@ -229,7 +230,10 @@ fn a_merge_reads_system_catalog_rows() {
     assert_eq!(
         run(
             &mut e,
-            "MERGE INTO dst USING pg_catalog.pg_namespace              ON dst.n = pg_namespace.nspname::text              WHEN NOT MATCHED AND pg_namespace.nspname = 'pg_catalog'              THEN INSERT VALUES (pg_namespace.nspname::text) RETURNING dst.n"
+            "MERGE INTO dst USING pg_catalog.pg_namespace \
+              ON dst.n = pg_namespace.nspname::text \
+              WHEN NOT MATCHED AND pg_namespace.nspname = 'pg_catalog' \
+              THEN INSERT VALUES (pg_namespace.nspname::text) RETURNING dst.n"
         ),
         "pg_catalog"
     );
@@ -246,14 +250,18 @@ fn a_merge_reads_function_rows_and_their_column_aliases() {
     assert_eq!(
         run(
             &mut e,
-            "WITH changed AS (MERGE INTO dst USING generate_series(1, 2) AS g(i)              ON dst.id = g.i WHEN NOT MATCHED THEN INSERT VALUES (g.i) RETURNING dst.id)              SELECT * FROM changed ORDER BY id"
+            "WITH changed AS (MERGE INTO dst USING generate_series(1, 2) AS g(i) \
+              ON dst.id = g.i WHEN NOT MATCHED THEN INSERT VALUES (g.i) RETURNING dst.id) \
+              SELECT * FROM changed ORDER BY id"
         ),
         "1\n2"
     );
     assert_eq!(
         run(
             &mut e,
-            "MERGE INTO dst USING public.merge_ids()              ON dst.id = merge_ids.merge_ids              WHEN NOT MATCHED THEN INSERT VALUES (merge_ids.merge_ids) RETURNING dst.id"
+            "MERGE INTO dst USING public.merge_ids() \
+              ON dst.id = merge_ids.merge_ids \
+              WHEN NOT MATCHED THEN INSERT VALUES (merge_ids.merge_ids) RETURNING dst.id"
         ),
         "3"
     );
@@ -273,12 +281,24 @@ fn explain_merge_plans_the_join_without_writing() {
         e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
     }
 
-    let sql = "EXPLAIN (COSTS OFF) MERGE INTO dst d USING src s ON d.id = s.id                WHEN MATCHED THEN UPDATE SET v = s.v                WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.v)";
+    let sql = "EXPLAIN (COSTS OFF) MERGE INTO dst d USING src s ON d.id = s.id \
+                WHEN MATCHED THEN UPDATE SET v = s.v \
+                WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.v)";
     let out = run(&mut e, sql);
     assert_eq!(out.lines().next(), Some("Merge on dst d"), "{out}");
     assert!(out.contains("Join") && out.contains("Append"), "{out}");
     for table in ["dst", "src", "child"] {
         assert!(out.contains(&format!("Seq Scan on {table}")), "{out}");
+    }
+    let json_sql = sql.replace("COSTS OFF", "COSTS OFF, FORMAT JSON");
+    let json = run(&mut e, &json_sql);
+    for key in [
+        r#""Node Type": "ModifyTable""#,
+        r#""Operation": "Merge""#,
+        r#""Relation Name": "dst""#,
+        r#""Alias": "d""#,
+    ] {
+        assert!(json.contains(key), "{json}");
     }
     assert_eq!(run(&mut e, "SELECT * FROM dst"), "1|0");
 }
