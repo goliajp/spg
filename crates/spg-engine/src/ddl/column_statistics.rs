@@ -28,15 +28,17 @@ pub(crate) fn alters_only_fillfactor(s: &AlterTableStatement) -> bool {
 
 fn alters_only_mergeable_metadata(s: &AlterTableStatement) -> bool {
     use spg_sql::ast::AlterTableTarget as T;
-    s.targets
-        .iter()
-        .any(|target| matches!(target, T::AlterColumnSetStatistics { .. }))
-        && s.targets.iter().all(|target| {
-            matches!(
-                target,
-                T::SetFillFactor(_) | T::AlterColumnSetStatistics { .. } | T::ClusterOn { .. }
-            )
-        })
+    s.targets.iter().any(|target| {
+        matches!(
+            target,
+            T::AlterColumnSetStatistics { .. } | T::ClusterOn { .. }
+        )
+    }) && s.targets.iter().all(|target| {
+        matches!(
+            target,
+            T::SetFillFactor(_) | T::AlterColumnSetStatistics { .. } | T::ClusterOn { .. }
+        )
+    })
 }
 
 pub(crate) type TableMetadataChanges = BTreeMap<String, TableMetadataEdits>;
