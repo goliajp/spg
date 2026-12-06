@@ -59,7 +59,7 @@ impl Engine {
                 && operators.is_empty())
             {
                 let held = self.schema_listing(&functions, &owned, &stats, &operators);
-                let outside = self.outside_dependents(name, &held);
+                let outside = self.outside_dependents(name, &held, &operators);
                 // each held object, then what outside depends on it
                 let mut listed: Vec<(&'static str, String, Option<(&'static str, String)>)> =
                     Vec::new();

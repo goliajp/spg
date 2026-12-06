@@ -5,12 +5,15 @@
 //! it depends on, refuses them under RESTRICT and takes them under
 //! CASCADE.
 
+mod operators;
+
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Statement;
 use spg_sql::namespace::{display_key, schema_of};
-use spg_storage::TypeUse;
+use spg_storage::{OperatorKey, TypeUse};
 
 use super::drop_schema::{AGGREGATE_MARK, TYPE_MARK};
 use crate::{Engine, EngineError};
@@ -40,7 +43,9 @@ impl Engine {
         &self,
         schema: &str,
         listed: &[(String, &'static str, String)],
+        operators: &BTreeMap<String, OperatorKey>,
     ) -> Vec<(usize, Outside)> {
+        let mut operator_views = self.schema_operator_views(listed, operators);
         let inside = |k: &str| schema_of(k) == schema;
         let mut seen: Vec<String> = Vec::new();
         let mut out = Vec::new();
@@ -64,7 +69,11 @@ impl Engine {
                     };
                     let o = Outside {
                         kind: self.relation_kind(&view),
-                        shown: display_key(&view),
+                        shown: if *kind == "operator" {
+                            super::shown_relation(self.active_catalog(), &view)
+                        } else {
+                            display_key(&view)
+                        },
                         on,
                         removal: Removal::Relation(view.clone()),
                     };
@@ -72,7 +81,12 @@ impl Engine {
                 }
             };
             let root = (*kind, shown.clone());
-            if let Some(ty) = key.strip_prefix(TYPE_MARK) {
+            if *kind == "operator" {
+                if let Some(direct) = operator_views.remove(&at) {
+                    let deps = direct.into_iter().map(|view| (view, key.clone())).collect();
+                    views(deps, root);
+                }
+            } else if let Some(ty) = key.strip_prefix(TYPE_MARK) {
                 for u in self.active_catalog().type_uses(ty) {
                     let (kind, shown, id, removal) = match u {
                         TypeUse::Column { table, column } if !inside(&table) => {
@@ -153,7 +167,7 @@ impl Engine {
                     };
                     add(o, alloc::format!("{table}\0{column}\0default"));
                 }
-            } else if !matches!(*kind, "operator" | "statistics object") {
+            } else if *kind != "statistics object" {
                 views(self.dependent_views(key), root.clone());
                 // a function taking or returning the relation's row type
                 for (fkey, fshown) in self.functions_using_row_type(key) {
@@ -191,7 +205,11 @@ impl Engine {
     pub(super) fn drop_outside(&mut self, deps: &[(usize, Outside)]) -> Result<(), EngineError> {
         for (_, o) in deps.iter().rev() {
             if let Removal::Relation(key) = &o.removal {
-                self.drop_relation_key(key);
+                if o.kind == "materialized view" {
+                    self.exec_drop_materialized_view(core::slice::from_ref(key), true)?;
+                } else {
+                    self.drop_relation_key(key);
+                }
             }
         }
         for (_, o) in deps {
