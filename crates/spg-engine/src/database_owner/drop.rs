@@ -63,7 +63,15 @@ impl Engine {
                 crate::host::signal_backend(pid, true);
             }
         }
+        let mut affected = 0;
         for key in self.relations_in_database(name) {
+            let cat = self.active_catalog();
+            if mysql
+                && Engine::temp_session_of(spg_sql::namespace::bare_of(&key)).is_none()
+                && (cat.get_by_key(&key).is_some() || cat.views_all().contains_key(&key))
+            {
+                affected += 1;
+            }
             self.drop_relation_key(&key);
         }
         self.made_database_acl_follows(name, None);
@@ -76,7 +84,7 @@ impl Engine {
                 .remove("spg.database");
         }
         Ok(QueryResult::CommandOk {
-            affected: 0,
+            affected,
             modified_catalog: self.catalog_change_is_committed(),
         })
     }

@@ -364,3 +364,31 @@ fn insert_and_update_ok_info_reports_the_statement_counts() {
     send_query(&mut s, "ROLLBACK");
     assert_ok_info(&mut s, 0, 2, 0, "");
 }
+
+#[test]
+fn drop_database_counts_permanent_tables_and_views() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_with(
+        &addr,
+        CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH,
+    );
+    send_query(&mut s, "CREATE DATABASE wire_drop_db");
+    assert_ok_info(&mut s, 1, 2, 0, "");
+    for sql in [
+        "USE wire_drop_db",
+        "CREATE TABLE t (a INT PRIMARY KEY)",
+        "CREATE VIEW v AS SELECT a FROM t",
+        "CREATE TEMPORARY TABLE tmp (a INT)",
+    ] {
+        send_query(&mut s, sql);
+        assert_ok_info(&mut s, 0, 2, 0, "");
+    }
+    send_query(&mut s, "DROP DATABASE wire_drop_db");
+    assert_ok_info(&mut s, 2, 2, 0, "");
+
+    send_query(&mut s, "CREATE DATABASE wire_drop_db");
+    assert_ok_info(&mut s, 1, 2, 0, "");
+    let drop = prepare_no_params(&mut s, "DROP DATABASE wire_drop_db", false);
+    execute_no_params(&mut s, drop);
+    assert_ok_info(&mut s, 0, 2, 0, "");
+}
