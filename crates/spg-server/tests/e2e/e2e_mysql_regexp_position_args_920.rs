@@ -294,3 +294,41 @@ fn mysql_regexp_case_follows_collation() {
     exec_ok(&mut s, "set names utf8mb4");
     assert_eq!(one(&mut s, "select regexp_like('abc','B')"), "1");
 }
+
+#[test]
+fn mysql_end_anchors_keep_final_terminators_separate_from_multiline_matching() {
+    let (_guard, addr) = spawn();
+    let mut session = auth_open_mode(&addr);
+    for (text, want) in [
+        (r"'a'", ["1", "1", "1", "1", "1", "1", "1", "1"]),
+        (r"'a\n'", ["1", "1", "1", "1", "1", "1", "1", "0"]),
+        (r"'a\r'", ["1", "1", "0", "0", "1", "1", "1", "0"]),
+        (r"'a\r\n'", ["1", "1", "0", "0", "1", "1", "1", "0"]),
+        (r"'a\nb'", ["0", "1", "0", "1", "0", "0", "0", "0"]),
+        (r"'a\r\nb'", ["0", "1", "0", "0", "0", "0", "0", "0"]),
+        (r"'a\n\n'", ["0", "1", "0", "1", "0", "0", "0", "0"]),
+        ("'a\u{85}'", ["1", "1", "0", "0", "1", "1", "1", "0"]),
+        ("'a\u{2028}'", ["1", "1", "0", "0", "1", "1", "1", "0"]),
+    ] {
+        let sql = format!(
+            "select regexp_like({text},'a$'), regexp_like({text},'a$','m'),             regexp_like({text},'a$','u'), regexp_like({text},'a$','mu'),             regexp_like({text},'a\\\\Z'), regexp_like({text},'a\\\\Z','m'),             regexp_like({text},'a\\\\Z','u'), regexp_like({text},'a\\\\z')"
+        );
+        let rows = query_rows(&mut session, &sql);
+        let got: Vec<_> = rows[0]
+            .iter()
+            .map(|value| value.as_deref().unwrap())
+            .collect();
+        assert_eq!(got, want, "{text}");
+    }
+    let sql = concat!(
+        r"select regexp_like('a\nb','\\Ab','m'), regexp_like('a\nb','^b','m'), ",
+        r"regexp_instr('a\r\n','$'), regexp_instr('a\r\n','$',1,2), ",
+        r"regexp_substr('a\n','a$'), regexp_replace('a\n','a$','X')",
+    );
+    let rows = query_rows(&mut session, sql);
+    let got: Vec<_> = rows[0]
+        .iter()
+        .map(|value| value.as_deref().unwrap())
+        .collect();
+    assert_eq!(got, ["0", "1", "2", "4", "a", "X\n"]);
+}

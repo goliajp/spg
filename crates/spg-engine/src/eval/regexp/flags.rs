@@ -33,6 +33,7 @@ pub(super) struct Opts {
     /// `^` and `$` also match right after / before a newline
     pub(super) nl_anchor: bool,
     pub(super) expanded: bool,
+    pub(super) mysql_anchors: Option<super::mysql::Anchors>,
     /// only ASCII letters have other case forms, as under a collation whose
     /// case mapping is ASCII's (`C`, `POSIX`, `ucs_basic`)
     pub(super) ascii: bool,
@@ -45,6 +46,7 @@ impl Opts {
         nl_stop: false,
         nl_anchor: false,
         expanded: false,
+        mysql_anchors: None,
         ascii: false,
     };
 

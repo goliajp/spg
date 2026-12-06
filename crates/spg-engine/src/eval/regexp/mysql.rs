@@ -3,10 +3,14 @@
 //! counts characters from 1; an occurrence below 1 is the first, except
 //! that regexp_replace's 0, its default, replaces every match; the match
 //! type is any run of `c`, `i`, `m`, `n`, `u`, the last of `c` and `i`
-//! winning; `.` stops at a newline unless `n` is given, and `^` and `$` see
-//! lines only under `m`; a replacement names a group as `$N`. Without `c`
+//! winning; `.` stops at a newline unless `n` is given. A replacement
+//! names a group as `$N`. Without `c`
 //! or `i` the case follows the arguments' collation, so `regexp_like('abc',
 //! 'B')` is 1 under `utf8mb4_0900_ai_ci` and 0 over binary strings.
+
+mod anchors;
+use anchors::LINE_TERMINATORS;
+pub(super) use anchors::{Anchors, End, line_start};
 
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -17,7 +21,8 @@ use spg_storage::Value;
 use spg_sql::ast::{Expr, Literal};
 
 use super::{
-    Caps, ClassMember, CompiledRe, ReNode, fold_case, max_group, re_compile, re_find, re_find_caps,
+    Caps, ClassMember, CompiledRe, Opts, ReNode, compile_with, fold_case, max_group, re_find,
+    re_find_caps,
 };
 use crate::eval::{EvalContext, EvalError, mysql_number_of, text_arg, value_to_f64};
 
@@ -177,11 +182,23 @@ fn build(
             "Illegal argument to a regular expression.".into(),
         ));
     }
-    let mut node = re_compile(pattern)?;
+    let anchors = Anchors {
+        multiline: lines,
+        unix_lines,
+    };
+    let mut node = compile_with(
+        pattern,
+        Opts {
+            mysql_anchors: Some(anchors),
+            ..Opts::DEFAULT
+        },
+    )?;
     if ci {
         fold_case(&mut node, false);
     }
-    icu_lines(&mut node, !dot_all, lines, unix_lines);
+    if !dot_all {
+        restrict_dot(&mut node, unix_lines);
+    }
     Ok(node)
 }
 
@@ -342,12 +359,9 @@ fn expand(
     Ok(())
 }
 
-/// ICU's lines: `.` stops at a newline unless `dot_stops` is off, and `^`
-/// and `$` match at line breaks under `lines`; a negated class still
-/// matches a newline.
-fn icu_lines(node: &mut ReNode, dot_stops: bool, lines: bool, unix_lines: bool) {
+fn restrict_dot(node: &mut ReNode, unix_lines: bool) {
     match node {
-        ReNode::AnyChar if dot_stops => {
+        ReNode::AnyChar => {
             *node = ReNode::Class {
                 members: if unix_lines {
                     alloc::vec![ClassMember::Single('\n')]
@@ -361,45 +375,14 @@ fn icu_lines(node: &mut ReNode, dot_stops: bool, lines: bool, unix_lines: bool) 
                 negated: true,
             };
         }
-        ReNode::Start if lines => *node = ReNode::MysqlLineStart { unix_lines },
-        ReNode::End if lines => {
-            *node = if unix_lines {
-                ReNode::LineEnd
-            } else {
-                ReNode::MysqlLineEnd
-            }
-        }
         ReNode::Quant { inner, .. }
         | ReNode::Lookahead { inner, .. }
-        | ReNode::Group { inner, .. } => {
-            icu_lines(inner, dot_stops, lines, unix_lines);
-        }
+        | ReNode::Group { inner, .. } => restrict_dot(inner, unix_lines),
         ReNode::Concat(v) | ReNode::Alt(v) => {
-            v.iter_mut()
-                .for_each(|n| icu_lines(n, dot_stops, lines, unix_lines));
+            v.iter_mut().for_each(|n| restrict_dot(n, unix_lines));
         }
         _ => {}
     }
-}
-
-const LINE_TERMINATORS: &[char] = &[
-    '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
-];
-
-// CRLF is one line terminator and a final terminator does not start a line
-pub(super) fn line_start(s: &[char], pos: usize, unix_lines: bool) -> bool {
-    pos == 0
-        || (pos < s.len()
-            && (s[pos - 1] == '\n'
-                || (!unix_lines
-                    && LINE_TERMINATORS.contains(&s[pos - 1])
-                    && !(s[pos - 1] == '\r' && s[pos] == '\n'))))
-}
-
-pub(super) fn line_end(s: &[char], pos: usize) -> bool {
-    pos == s.len()
-        || (LINE_TERMINATORS.contains(&s[pos])
-            && !(pos > 0 && s[pos - 1] == '\r' && s[pos] == '\n'))
 }
 
 fn text(v: &Value<'_>) -> Result<String, EvalError> {

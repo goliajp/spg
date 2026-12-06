@@ -157,8 +157,7 @@ const MATCHALL_SAFE_LEN: u64 = 2_000_000;
 
 #[derive(Debug, Clone)]
 enum ReNode {
-    /// Single literal byte. ASCII fast-path; non-ASCII falls through
-    /// to Any since the engine doesn't decode UTF-8 here.
+    /// A single literal character.
     Literal(char),
     /// Any single character.
     AnyChar,
@@ -177,10 +176,8 @@ enum ReNode {
     MysqlLineStart {
         unix_lines: bool,
     },
-    MysqlLineEnd,
-    /// Word-boundary zero-width assertion (PG ARE `\y \m \M \b \B \Y`).
-    /// Consumes no input; asserts on the word-ness of the chars flanking
-    /// the current position. See `WordBoundaryKind`.
+    MysqlEnd(mysql::End),
+    /// A zero-width PostgreSQL word boundary.
     WordBoundary(WordBoundaryKind),
     /// Repetition quantifier. `greedy` = the PG default (`X*`, `X+`,
     /// `X?`, `X{m,n}`): match as MANY reps as possible, give back on
@@ -380,7 +377,7 @@ fn re_parse_concat(
                 | ReNode::LineStart
                 | ReNode::LineEnd
                 | ReNode::MysqlLineStart { .. }
-                | ReNode::MysqlLineEnd
+                | ReNode::MysqlEnd(_)
                 | ReNode::WordBoundary(_)
                 | ReNode::Lookahead { .. }
         );
@@ -550,6 +547,8 @@ fn re_parse_atom(
             *p += 1;
             Ok(if o.nl_anchor {
                 ReNode::LineStart
+            } else if let Some(anchors) = o.mysql_anchors {
+                anchors.start()
             } else {
                 ReNode::Start
             })
@@ -558,6 +557,8 @@ fn re_parse_atom(
             *p += 1;
             Ok(if o.nl_anchor {
                 ReNode::LineEnd
+            } else if let Some(anchors) = o.mysql_anchors {
+                anchors.end()
             } else {
                 ReNode::End
             })
@@ -615,12 +616,13 @@ fn re_parse_atom(
                 'Y' => Ok(ReNode::WordBoundary(WordBoundaryKind::NonBoundary)),
                 'm' => Ok(ReNode::WordBoundary(WordBoundaryKind::BegWord)),
                 'M' => Ok(ReNode::WordBoundary(WordBoundaryKind::EndWord)),
-                // `\A` and `\Z` anchor at the ends of the string even when
-                // the `n` / `w` options let `^` and `$` match at newlines.
-                // Verified against live PG18: `'foobar' ~ '\Afoo'` = t,
-                // `'xfoo' ~ '\Afoo'` = f, `'foobar' ~ 'bar\Z'` = t.
+                // unlike ^ and $, absolute boundaries ignore the multiline flag
                 'A' => Ok(ReNode::Start),
+                'Z' if o.mysql_anchors.is_some() => Ok(ReNode::MysqlEnd(mysql::End::FinalLine {
+                    unix_lines: false,
+                })),
                 'Z' => Ok(ReNode::End),
+                'z' if o.mysql_anchors.is_some() => Ok(ReNode::End),
                 // Character-entry escapes matching PG ARE semantics (regc_lex.c).
                 'a' => Ok(ReNode::Literal('\u{07}')), // alert (BEL)
                 'e' => Ok(ReNode::Literal('\u{1b}')), // escape (ESC)
@@ -923,10 +925,7 @@ fn re_match_at(
         } else {
             None
         }),
-        // v7.38 (read01 P6.15) — PG's ARE is non-newline-sensitive by default,
-        // so `.` matches ANY character including `\n` (unlike Perl, where a
-        // separate `s`/DOTALL flag is needed). SPG previously excluded `\n`,
-        // diverging from PG on multi-line input.
+        // PostgreSQL's default dot matches newlines
         ReNode::AnyChar => Ok(if pos < s.len() { Some(pos + 1) } else { None }),
         ReNode::Class { members, negated } => match s.get(pos) {
             Some(&c) => {
@@ -942,7 +941,7 @@ fn re_match_at(
         ReNode::MysqlLineStart { unix_lines } => {
             Ok(mysql::line_start(s, pos, *unix_lines).then_some(pos))
         }
-        ReNode::MysqlLineEnd => Ok(mysql::line_end(s, pos).then_some(pos)),
+        ReNode::MysqlEnd(end) => Ok(end.matches(s, pos).then_some(pos)),
         ReNode::WordBoundary(kind) => {
             // Zero-width: assert on the flanking chars, consume nothing.
             let before = pos > 0 && is_word_char(s[pos - 1]);
@@ -1391,7 +1390,7 @@ fn len_range(node: &ReNode) -> (usize, Option<usize>) {
         | ReNode::LineStart
         | ReNode::LineEnd
         | ReNode::MysqlLineStart { .. }
-        | ReNode::MysqlLineEnd
+        | ReNode::MysqlEnd(_)
         | ReNode::WordBoundary(_)
         | ReNode::Lookahead { .. } => (0, Some(0)),
         ReNode::Group { inner, .. } => len_range(inner),
@@ -1799,7 +1798,7 @@ fn re_match_at_caps(
         ReNode::MysqlLineStart { unix_lines } => {
             Ok(mysql::line_start(s, pos, *unix_lines).then_some(pos))
         }
-        ReNode::MysqlLineEnd => Ok(mysql::line_end(s, pos).then_some(pos)),
+        ReNode::MysqlEnd(end) => Ok(end.matches(s, pos).then_some(pos)),
         ReNode::WordBoundary(kind) => {
             let before = pos > 0 && is_word_char(s[pos - 1]);
             let after = pos < s.len() && is_word_char(s[pos]);
