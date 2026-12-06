@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use hashbrown::hash_map::Entry;
-use spg_storage::{Catalog, Value};
+use spg_storage::{Catalog, Row, Value};
 
 use super::{Arbiter, ArbiterKey, UniqueIndexKeyer, collated_key_cell, unique_violation};
 use crate::{EngineError, MysqlWarning, aggregate};
@@ -268,5 +268,81 @@ impl Arbiter {
             code: 1062,
             message,
         })
+    }
+}
+
+pub(crate) fn mysql_conflict_key(
+    catalog: &Catalog,
+    table: &spg_storage::Table,
+    columns: &[usize],
+    row: &[Value<'static>],
+) -> Vec<Value<'static>> {
+    columns
+        .iter()
+        .map(|&col| collated_key_cell(&row[col], col, table.schema(), true, Some(catalog)))
+        .collect()
+}
+
+pub(crate) fn mysql_column_arbiter_hit(
+    catalog: &Catalog,
+    table: &spg_storage::Table,
+    (columns, predicate): (&[usize], Option<&str>),
+    (row, key): (&[Value<'static>], &[Value<'static>]),
+    live: &spg_storage::snapshot::Snapshot,
+) -> super::ArbiterHit {
+    use super::ArbiterHit;
+
+    let fold = |row: &[Value<'static>]| mysql_conflict_key(catalog, table, columns, row);
+    let probe = predicate
+        .is_none()
+        .then(|| {
+            columns.iter().find_map(|&col| {
+                let column = &table.schema().columns[col];
+                if !crate::collate::column_key_is_bytewise(column, true)
+                    || !super::indexkeyable_type(&column.ty)
+                {
+                    return None;
+                }
+                table.indices().iter().find_map(|idx| {
+                    if idx.column_position != col
+                        || !matches!(idx.kind, spg_storage::IndexKind::BTree(_))
+                        || idx.partial_predicate.is_some()
+                        || idx.has_expression_part()
+                        || !idx.extra_column_positions.is_empty()
+                    {
+                        return None;
+                    }
+                    let probe = super::unique_probe_key(table, idx, col, true, &row[col])?;
+                    Some(super::probe_key_conflict(
+                        table, idx, &probe, key, &fold, live,
+                    ))
+                })
+            })
+        })
+        .flatten();
+    let matches = |row: &Row<'static>| {
+        super::same_key(&fold(&row.values), key)
+            && predicate.is_none_or(|pred| {
+                super::row_satisfies_index_predicate(catalog, &table.schema().name, pred, row)
+            })
+    };
+    let hot = probe.unwrap_or_else(|| {
+        crate::bump_counter!(crate::constraints::ON_CONFLICT_ROW_SCANS);
+        table
+            .rows()
+            .iter()
+            .enumerate()
+            .position(|(at, row)| table.is_row_visible(at, live) && matches(row))
+    });
+    match hot {
+        Some(at) => ArbiterHit::Hot(at),
+        None if table.cold_row_count() > 0
+            && super::iter_cold_rows_of_parent(catalog, table)
+                .iter()
+                .any(matches) =>
+        {
+            ArbiterHit::Cold
+        }
+        None => ArbiterHit::None,
     }
 }

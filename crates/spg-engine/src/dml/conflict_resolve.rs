@@ -115,6 +115,8 @@ impl Engine {
         })?;
         crate::arbiter_deferrable::refuse(table, &arbiters, all_values.len())?;
         let mysql = self.in_mysql_dialect();
+        let mysql_arbiter = mysql && clause.mysql_lowered;
+        let live = self.check_snapshot();
         // 9.0.0 — an expression-index arbiter reads its key through the
         // uniqueness check's own keyer, parsed once per statement.
         let mut keyers = Vec::with_capacity(arbiters.len());
@@ -142,6 +144,9 @@ impl Engine {
         let key_of =
             |ai: usize, values: &[Value<'static>]| -> Result<Vec<Value<'static>>, EngineError> {
                 match (&arbiters[ai].key, &keyers[ai]) {
+                    (crate::constraints::ArbiterKey::Columns(cols), _) if mysql_arbiter => Ok(
+                        crate::constraints::mysql_conflict_key(catalog, table, cols, values),
+                    ),
                     (crate::constraints::ArbiterKey::Columns(cols), _) => Ok(
                         crate::constraints::conflict_key(catalog, table, cols, values),
                     ),
@@ -196,6 +201,26 @@ impl Engine {
                 }
                 let first_hit = !collides_with_table && !collides_with_batch;
                 match (&arbiter.key, &keyers[ai]) {
+                    (crate::constraints::ArbiterKey::Columns(cols), _) if mysql_arbiter => {
+                        match crate::constraints::mysql_column_arbiter_hit(
+                            catalog,
+                            table,
+                            (cols, arbiter.predicate.as_deref()),
+                            (&values, &kt),
+                            &live,
+                        ) {
+                            crate::constraints::ArbiterHit::None => {}
+                            hit => {
+                                if first_hit {
+                                    hit_arbiter = ai;
+                                    if let crate::constraints::ArbiterHit::Hot(r) = hit {
+                                        hit_row = Some(r);
+                                    }
+                                }
+                                collides_with_table = true;
+                            }
+                        }
+                    }
                     (crate::constraints::ArbiterKey::Columns(cols), _) => {
                         let refs: Vec<&Value> = kt.iter().collect();
                         if crate::constraints::on_conflict_keys_exist_where(
@@ -284,9 +309,10 @@ impl Engine {
                     }
                     let key_tuple_owned = key_of(hit_arbiter, &values)?;
                     let target_pos = match (&arbiters[hit_arbiter].key, hit_row) {
-                        (crate::constraints::ArbiterKey::Index(_), Some(r)) => Some(r),
+                        (_, Some(r)) => Some(r),
                         (crate::constraints::ArbiterKey::Index(_), None) => None,
-                        (crate::constraints::ArbiterKey::Columns(cols), _) => {
+                        (crate::constraints::ArbiterKey::Columns(_), None) if mysql_arbiter => None,
+                        (crate::constraints::ArbiterKey::Columns(cols), None) => {
                             let refs: Vec<&Value> = key_tuple_owned.iter().collect();
                             lookup_row_position_by_keys(
                                 catalog,
