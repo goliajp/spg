@@ -109,7 +109,7 @@ fn mysql_excess_interval_fields_warn_once_per_evaluated_datetime() {
     let (_guard, addr) = spawn();
     let mut stream = auth_open_mode_with_db(&addr, "compound_warning");
     let date = "timestamp '2020-01-01 01:00:00'";
-    let literal_warning = [
+    let literal_warning = vec![
         Some("Warning".into()),
         Some("6527".into()),
         Some(
@@ -123,8 +123,8 @@ fn mysql_excess_interval_fields_warn_once_per_evaluated_datetime() {
     ] {
         assert_eq!(query_rows(&mut stream, &format!("select {expr}")), [[None]]);
         assert_eq!(
-            query_rows(&mut stream, "show warnings"),
-            [literal_warning.clone()]
+            query_rows(&mut stream, "show warnings").as_slice(),
+            std::slice::from_ref(&literal_warning)
         );
     }
 
