@@ -103,3 +103,72 @@ fn mysql_compound_intervals_shift_time_as_a_duration() {
         ]]
     );
 }
+
+#[test]
+fn mysql_excess_interval_fields_warn_once_per_evaluated_datetime() {
+    let (_guard, addr) = spawn();
+    let mut stream = auth_open_mode_with_db(&addr, "compound_warning");
+    let date = "timestamp '2020-01-01 01:00:00'";
+    let literal_warning = [
+        Some("Warning".into()),
+        Some("6527".into()),
+        Some(
+            "DATETIME value is out of range in '(TIMESTAMP'2020-01-01 01:00:00' + interval '1:2:3' minute_second)'"
+                .into(),
+        ),
+    ];
+    assert_eq!(
+        query_rows(
+            &mut stream,
+            &format!("select {date} + interval '1:2:3' minute_second")
+        ),
+        [[None]]
+    );
+    assert_eq!(query_rows(&mut stream, "show warnings"), [literal_warning]);
+
+    exec_ok(
+        &mut stream,
+        "create table q (id int primary key, qty varchar(32), t datetime)",
+    );
+    exec_ok(
+        &mut stream,
+        "insert into q values (1,'1:2:3','2020-01-01 01:00:00'),
+         (2,'1:30','2020-01-01 01:00:00'), (3,null,'2020-01-01 01:00:00'),
+         (4,'4:5:6',null), (5,'1:2:3','2020-01-01 01:00:00')",
+    );
+    let row_warning = [
+        Some("Warning".into()),
+        Some("6527".into()),
+        Some(
+            "DATETIME value is out of range in '(`compound_warning`.`q`.`t` + interval `compound_warning`.`q`.`qty` minute_second)'"
+                .into(),
+        ),
+    ];
+    for expr in [
+        "t + interval qty minute_second",
+        "date_add(t, interval qty minute_second)",
+    ] {
+        assert_eq!(
+            query_rows(&mut stream, &format!("select {expr} from q order by id")),
+            [
+                [None],
+                [Some("2020-01-01 01:01:30".into())],
+                [None],
+                [None],
+                [None]
+            ]
+        );
+        assert_eq!(
+            query_rows(&mut stream, "show warnings"),
+            [row_warning.clone(), row_warning.clone()]
+        );
+    }
+    assert_eq!(
+        query_rows(
+            &mut stream,
+            "select time '01:00:00' - interval '1:2:3' minute_second",
+        ),
+        [[None]]
+    );
+    assert!(query_rows(&mut stream, "show warnings").is_empty());
+}

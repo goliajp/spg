@@ -200,6 +200,10 @@ fn interval_operand(op: BinOp, l: &mut Value<'static>, r: &mut Value<'static>) -
         (BinOp::Add, Value::Interval { .. }, _) => r,
         _ => return false,
     };
+    coerce_interval_base(operand)
+}
+
+pub(super) fn coerce_interval_base(operand: &mut Value<'static>) -> bool {
     let (digits, shown) = match &*operand {
         Value::SmallInt(n) => (Some(i64::from(*n)), alloc::format!("{n}")),
         Value::Int(n) => (Some(i64::from(*n)), alloc::format!("{n}")),

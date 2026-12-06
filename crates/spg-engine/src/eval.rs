@@ -3993,8 +3993,18 @@ fn eval_function_call_positional(
             });
         }
     }
-    let evaluated: Result<Vec<Value<'static>>, _> =
-        args.iter().map(|a| eval_expr(a, row, ctx)).collect();
+    let evaluated: Result<Vec<Value<'static>>, _> = match args {
+        [base, interval]
+            if ctx.mysql_dialect
+                && let Some(op) = mysql_compound_interval::date_call_operator(name) =>
+        {
+            let value = eval_expr(base, row, ctx)?;
+            let operand =
+                mysql_compound_interval::eval_operand(op, (base, &value), interval, row, ctx)?;
+            Ok(alloc::vec![value, operand])
+        }
+        _ => args.iter().map(|a| eval_expr(a, row, ctx)).collect(),
+    };
     let mut evaluated = array_cast::function_arguments(name, args, evaluated?, ctx)?;
     if let Some(result) = mysql_compound_date_call(name, args, &mut evaluated, ctx) {
         return result;
@@ -5035,8 +5045,18 @@ pub fn eval_expr(
                     None => e,
                 });
             }
+            if ctx.mysql_dialect
+                && *op == BinOp::Add
+                && let Some(unit) = spg_sql::mysql_interval::CompoundUnit::in_expr(lhs)
+            {
+                return mysql_compound_interval::eval_left_add(unit, lhs, rhs, row, ctx);
+            }
             let l = eval_expr(lhs, row, ctx)?;
-            let r = eval_expr(rhs, row, ctx)?;
+            let r = if ctx.mysql_dialect && matches!(op, BinOp::Add | BinOp::Sub) {
+                mysql_compound_interval::eval_operand(*op, (lhs, &l), rhs, row, ctx)?
+            } else {
+                eval_expr(rhs, row, ctx)?
+            };
             // a case-insensitive collation folds both sides of a comparison
             let (l, r) = bpchar_text::fold_for_compare(*op, lhs, rhs, l, r, ctx);
             // pg_trgm's `%`, `<->` and eight more over two texts

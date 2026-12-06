@@ -1,10 +1,10 @@
-use spg_sql::ast::{BinOp, Expr, Literal, pretty_expr_mysql};
+use spg_sql::ast::{BinOp, CastTarget, Expr, Literal, pretty_expr_mysql};
 use spg_sql::mysql_interval::CompoundUnit;
-use spg_storage::{ColumnSchema, DataType, Value};
+use spg_storage::{ColumnSchema, DataType, IntervalKind, Row, Value};
 
 use super::{EvalContext, EvalError, apply_binary_in, mysql_temporal_cmp};
 
-pub(super) fn read_quantity(unit: CompoundUnit, quantity: &Value<'_>) -> Option<(i32, i32, i64)> {
+pub(super) fn read_quantity(unit: CompoundUnit, quantity: &Value<'_>) -> Option<Value<'static>> {
     if unit.name() == "microsecond" {
         let rounded = match quantity {
             Value::Numeric {
@@ -18,14 +18,164 @@ pub(super) fn read_quantity(unit: CompoundUnit, quantity: &Value<'_>) -> Option<
             _ => None,
         };
         if let Some(rounded) = rounded {
-            return Some((0, 0, i64::try_from(rounded).ok()?));
+            return Some(interval_value((0, 0, i64::try_from(rounded).ok()?)));
         }
     }
-    let text = match quantity {
+    unit.read(&quantity_text(quantity)).map(interval_value)
+}
+
+fn interval_value((months, days, micros): (i32, i32, i64)) -> Value<'static> {
+    Value::Interval {
+        months,
+        days,
+        micros,
+        kind: IntervalKind::Finite,
+    }
+}
+
+fn quantity_text<'a>(quantity: &'a Value<'_>) -> alloc::borrow::Cow<'a, str> {
+    match quantity {
         Value::Bytes(bytes) => alloc::string::String::from_utf8_lossy(bytes),
         value => alloc::borrow::Cow::Owned(super::value_to_text(value)),
+    }
+}
+
+pub(super) fn eval_operand(
+    op: BinOp,
+    base: (&Expr, &Value<'_>),
+    interval: &Expr,
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let Some(unit) = CompoundUnit::in_expr(interval) else {
+        return super::eval_expr(interval, row, ctx);
     };
-    unit.read(&text)
+    let (value, malformed) = read_operand(unit, interval, row, ctx)?;
+    if malformed {
+        warn_malformed(op, base, interval, unit, ctx);
+    }
+    Ok(value)
+}
+
+pub(super) fn eval_left_add(
+    unit: CompoundUnit,
+    interval: &Expr,
+    base: &Expr,
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let (interval_value, malformed) = read_operand(unit, interval, row, ctx)?;
+    let base_value = super::eval_expr(base, row, ctx)?;
+    if malformed {
+        warn_malformed(BinOp::Add, (base, &base_value), interval, unit, ctx);
+    }
+    super::mysql_operands::interval_apply(
+        BinOp::Add,
+        interval,
+        base,
+        interval_value,
+        base_value,
+        ctx,
+    )
+}
+
+fn read_operand(
+    unit: CompoundUnit,
+    interval: &Expr,
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<(Value<'static>, bool), EvalError> {
+    let Expr::FunctionCall { args, .. } = interval else {
+        unreachable!("the compound unit comes from the interval constructor");
+    };
+    let quantity = super::eval_expr(&args[0], row, ctx)?;
+    Ok(if quantity.is_null() {
+        (Value::Null, false)
+    } else if let Some(interval) = read_quantity(unit, &quantity) {
+        (interval, false)
+    } else {
+        (
+            Value::Null,
+            unit.has_excess_fields(&quantity_text(&quantity)),
+        )
+    })
+}
+
+fn warn_malformed(
+    op: BinOp,
+    base: (&Expr, &Value<'_>),
+    interval: &Expr,
+    unit: CompoundUnit,
+    ctx: &EvalContext<'_>,
+) {
+    if ctx.typing_only {
+        return;
+    }
+    let mut value = base.1.clone().into_owned();
+    if super::mysql_operands::coerce_interval_base(&mut value) {
+        return;
+    }
+    match value {
+        Value::Timestamp(_) | Value::Timestamptz(_) => {}
+        Value::Date(_) if unit.has_clock() => {}
+        Value::Time(_) if unit.has_calendar() => {}
+        _ => return,
+    }
+    let Expr::FunctionCall { args, .. } = interval else {
+        unreachable!("the compound unit comes from the interval constructor");
+    };
+    let base = warning_operand(base.0, Some(&value), ctx);
+    let quantity = warning_operand(&args[0], None, ctx);
+    crate::mysql_truncation::note_warning(
+        6527,
+        &alloc::format!(
+            "DATETIME value is out of range in '({base} {op} interval {quantity} {})'",
+            unit.name()
+        ),
+    );
+}
+
+fn warning_operand(
+    expr: &Expr,
+    value: Option<&Value<'_>>,
+    ctx: &EvalContext<'_>,
+) -> alloc::string::String {
+    match (expr, value) {
+        (
+            Expr::Literal(Literal::Timestamp { .. })
+            | Expr::Cast {
+                target: CastTarget::Timestamp,
+                ..
+            },
+            Some(Value::Timestamp(micros)),
+        ) if super::compiled::constant_expr(expr) => {
+            alloc::format!("TIMESTAMP'{}'", super::format_timestamp(*micros))
+        }
+        (
+            Expr::Literal(Literal::Date { .. })
+            | Expr::Cast {
+                target: CastTarget::Date,
+                ..
+            },
+            Some(Value::Date(days)),
+        ) if super::compiled::constant_expr(expr) => {
+            alloc::format!("DATE'{}'", super::format_date(*days))
+        }
+        (_, Some(Value::Time(time))) if super::compiled::constant_expr(expr) => {
+            alloc::format!("TIME'{}'", super::format_time(*time))
+        }
+        (Expr::Column(c), _)
+            if let Some(table) = c.qualifier.as_deref().or(ctx.table_alias)
+                && let Some(engine) = ctx.engine =>
+        {
+            use crate::show::column_text::name as mysql_quote;
+            let db = mysql_quote(&engine.mysql_schema_name());
+            let table = mysql_quote(table);
+            let col = mysql_quote(&c.name);
+            alloc::format!("{db}.{table}.{col}")
+        }
+        _ => pretty_expr_mysql(expr),
+    }
 }
 
 pub(super) fn apply(

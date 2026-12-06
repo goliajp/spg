@@ -122,14 +122,18 @@ impl CompoundUnit {
         matches!(self.fields.first(), Some(Field::Year | Field::Day))
     }
 
+    /// Whether the quantity supplies more digit groups than the unit has fields.
+    #[must_use]
+    pub fn has_excess_fields(self, quantity: &str) -> bool {
+        digit_groups(quantity).nth(self.fields.len()).is_some()
+    }
+
     /// Abbreviated intervals omit the leading fields. Excess groups or arithmetic overflow give no interval.
     pub fn read(self, s: &str) -> Option<(i32, i32, i64)> {
         const SECOND: i64 = 1_000_000;
         let s = s.trim_start();
         let negative = s.starts_with('-');
-        let mut groups = s
-            .rsplit(|c: char| !c.is_ascii_digit())
-            .filter(|p| !p.is_empty());
+        let mut groups = digit_groups(s);
         let (mut months, mut days, mut micros) = (0i64, 0i64, 0i64);
         for (field, digits) in self.fields.iter().rev().zip(&mut groups) {
             let n: i64 = digits.parse().ok()?;
@@ -167,4 +171,9 @@ impl CompoundUnit {
             micros,
         ))
     }
+}
+
+fn digit_groups(s: &str) -> impl Iterator<Item = &str> {
+    s.rsplit(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
 }
