@@ -249,3 +249,27 @@ fn drop_index_list_uses_search_path_and_explicit_public() {
     assert_eq!(table_indexes(&mut e, "ddl_case"), ["second"]);
     assert_eq!(table_indexes(&mut e, "public"), ["first"]);
 }
+
+#[test]
+fn drop_index_list_preserves_indexes_required_by_foreign_keys() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE r54_parent (id int, value int)",
+        "CREATE INDEX r54_plain ON r54_parent (value)",
+        "CREATE UNIQUE INDEX r54_unique ON r54_parent (id)",
+        "CREATE TABLE r54_child (id int REFERENCES r54_parent(id))",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    for suffix in ["", " CASCADE"] {
+        let error = e
+            .execute(&format!("DROP INDEX r54_plain, r54_unique{suffix}"))
+            .unwrap_err();
+        assert!(error.to_string().contains(if suffix.is_empty() {
+            "other objects depend on it"
+        } else {
+            "cascading from an index list to foreign keys is not supported"
+        }));
+        assert_eq!(table_indexes(&mut e, "public"), ["r54_plain", "r54_unique"]);
+    }
+}

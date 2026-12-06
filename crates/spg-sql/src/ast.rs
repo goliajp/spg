@@ -1549,7 +1549,10 @@ pub enum ColumnPosition {
 #[allow(clippy::large_enum_variant)]
 pub enum AlterTableTarget {
     /// `ALTER TABLE c INHERIT p` / `NO INHERIT p`.
-    Inherit { parent: String, detach: bool },
+    Inherit {
+        parent: String,
+        detach: bool,
+    },
     /// Per-table hot-tier byte budget override. The freezer
     /// reads this before falling back to `SPG_HOT_TIER_BYTES`.
     SetHotTierBytes(u64),
@@ -1561,10 +1564,16 @@ pub enum AlterTableTarget {
     /// `ALTER TABLE t ADD CONSTRAINT name FOREIGN KEY …`, checked against the rows there.
     AddForeignKey(ForeignKeyConstraint),
     /// `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name`.
-    DropForeignKey { name: String, if_exists: bool },
+    DropForeignKey {
+        name: String,
+        if_exists: bool,
+    },
     /// v7.39 (round 431) — MySQL's `ALTER TABLE t DROP {INDEX|KEY} name`, the counterpart of `ADD
     /// INDEX`. Lowers to the same catalog action as the standalone `DROP INDEX` statement.
-    DropIndex { name: String, if_exists: bool },
+    DropIndex {
+        name: String,
+        if_exists: bool,
+    },
     /// MySQL's `ALTER TABLE t DROP PRIMARY KEY`, whatever the key is named.
     DropPrimaryKey,
     /// v7.13.0 — `ALTER TABLE t ADD [COLUMN] [IF NOT EXISTS] <col> <type> [DEFAULT <expr>] [NOT
@@ -1591,7 +1600,10 @@ pub enum AlterTableTarget {
         position: Option<ColumnPosition>,
     },
     /// v7.39.9 — MySQL's `RENAME {INDEX|KEY} old TO new`.
-    RenameIndex { old: String, new: String },
+    RenameIndex {
+        old: String,
+        new: String,
+    },
     /// v7.39.9 — MySQL's `ALTER TABLE t AUTO_INCREMENT = n`, which sets
     /// the value the NEXT insert takes. Measured on 9.7.2: after `= 100`, the next row's id is 100.
     SetTableAutoIncrement(i64),
@@ -1655,19 +1667,31 @@ pub enum AlterTableTarget {
     /// v7.39 (round 652) — `OWNER TO <role>`. SPG is single-owner, so there is nothing to record;
     /// what PG does that SPG did not is REFUSE a role that does not exist. The name has to reach
     /// the engine for that, because only the engine knows the roles.
-    OwnerTo { role: RoleSpec },
+    OwnerTo {
+        role: RoleSpec,
+    },
     /// Select or clear the clustering index with `CLUSTER ON` or `SET WITHOUT CLUSTER`.
-    ClusterOn { index: Option<String> },
+    ClusterOn {
+        index: Option<String>,
+    },
     /// v7.39 (round 652) — `VALIDATE CONSTRAINT <name>`: scan the rows already in the table against
     /// a constraint added `NOT VALID` and, if they all pass, mark it validated. It used to be
     /// swallowed as a no-op on the theory that SPG validated at ADD time; SPG did not.
-    ValidateConstraint { name: String },
+    ValidateConstraint {
+        name: String,
+    },
     /// `ALTER TABLE t RENAME [COLUMN] old TO new`: stored texts naming the
     /// column follow it; function and trigger bodies do not.
-    RenameColumn { old: String, new: String },
+    RenameColumn {
+        old: String,
+        new: String,
+    },
     /// v7.39 (read01 round 48) — `ALTER TABLE t RENAME CONSTRAINT old TO new`.
     /// Reachable now that the schema stores user-supplied constraint names.
-    RenameConstraint { old: String, new: String },
+    RenameConstraint {
+        old: String,
+        new: String,
+    },
     /// Mark a column auto-incrementing. pg_dump splits SERIAL/IDENTITY columns into a plain integer
     /// column plus either `ALTER COLUMN c SET DEFAULT nextval(…)` (serial) or `ALTER COLUMN c ADD
     /// GENERATED … AS IDENTITY (…)` (identity); both lower to this. SPG's auto-increment is
@@ -1684,11 +1708,19 @@ pub enum AlterTableTarget {
     /// mailrs's migrate-042 uses it). The engine moves the table entry in the catalog under the new
     /// name; child catalog state (FKs pointing at this table, triggers watching this table) tracks
     /// the rename through the storage layer.
-    RenameTable { new: String },
+    RenameTable {
+        new: String,
+    },
     /// `ALTER TABLE t … TRIGGER …`: the `pg_trigger.tgenabled` letter it sets.
-    SetTriggerEnabled { which: TriggerSelector, enabled: u8 },
+    SetTriggerEnabled {
+        which: TriggerSelector,
+        enabled: u8,
+    },
     /// `ALTER TABLE t … RULE name`: the `pg_rewrite.ev_enabled` letter it sets.
-    SetRuleEnabled { name: String, enabled: u8 },
+    SetRuleEnabled {
+        name: String,
+        enabled: u8,
+    },
     /// `ALTER TABLE t { ENABLE | DISABLE | FORCE | NO FORCE } ROW LEVEL SECURITY`:
     /// `enabled` sets `relrowsecurity`, `force` `relforcerowsecurity`; one is `Some`.
     SetRowSecurity {
@@ -1716,9 +1748,14 @@ pub enum AlterTableTarget {
         in_parens: bool,
     },
     /// MySQL's `ALTER COLUMN c SET {VISIBLE | INVISIBLE}`.
-    AlterColumnSetVisible { column: String, visible: bool },
+    AlterColumnSetVisible {
+        column: String,
+        visible: bool,
+    },
     /// v7.37.18 (18.1) — `ALTER TABLE … ALTER COLUMN col DROP DEFAULT`.
-    AlterColumnDropDefault { column: String },
+    AlterColumnDropDefault {
+        column: String,
+    },
     /// `ALTER COLUMN col SET NOT NULL`, or `ADD [CONSTRAINT name] NOT NULL
     /// col`, which names it; refused while a row holds NULL there.
     AlterColumnSetNotNull {
@@ -1727,18 +1764,29 @@ pub enum AlterTableTarget {
         no_inherit: bool,
     },
     /// v7.37.18 (18.2) — `ALTER TABLE … ALTER COLUMN col DROP NOT NULL`.
-    AlterColumnDropNotNull { column: String },
+    AlterColumnDropNotNull {
+        column: String,
+    },
     /// v7.39 (round 220) — `ALTER TABLE … ALTER COLUMN col RESTART [WITH n]` on an identity column
     /// (`None` = bare RESTART, from the column's start value = 1). Engine records a next-value
     /// floor over SPG's max+1 identity allocation.
-    AlterColumnRestart { column: String, with: Option<i64> },
+    AlterColumnRestart {
+        column: String,
+        with: Option<i64>,
+    },
     /// v7.38 (read01 U10) — `ALTER TABLE … ALTER COLUMN col DROP
     /// EXPRESSION` turns a stored generated column into a plain column
     /// (its generation expression is removed; existing values are kept).
-    AlterColumnDropExpression { column: String, if_exists: bool },
+    AlterColumnDropExpression {
+        column: String,
+        if_exists: bool,
+    },
     /// v7.38 (read01, T28) — `ALTER COLUMN col DROP IDENTITY [IF EXISTS]`:
     /// de-generate an identity column into a plain column.
-    AlterColumnDropIdentity { column: String, if_exists: bool },
+    AlterColumnDropIdentity {
+        column: String,
+        if_exists: bool,
+    },
     /// 9.0.0 — `ALTER COLUMN c ADD GENERATED { ALWAYS | BY DEFAULT } AS
     /// IDENTITY [( … )]`. It used to lower to [`AlterTableTarget::SetColumnAutoIncrement`], which
     /// marks the column auto-increment and loses WHICH identity it is — so the column read
@@ -1755,12 +1803,21 @@ pub enum AlterTableTarget {
     /// 9.0.0 — `ALTER COLUMN c SET GENERATED { ALWAYS | BY DEFAULT }`,
     /// which changes the flavour of a column that is already one. It
     /// was swallowed by the SET tail's catch-all.
-    AlterColumnSetIdentityKind { column: String, kind: IdentityKind },
+    AlterColumnSetIdentityKind {
+        column: String,
+        kind: IdentityKind,
+    },
     /// v7.38 (read01 U12) — `ALTER TABLE … ALTER COLUMN col SET EXPRESSION AS (expr)` (PG 17)
     /// changes a stored generated column's expression and recomputes every existing row.
-    AlterColumnSetExpression { column: String, expr: Expr },
+    AlterColumnSetExpression {
+        column: String,
+        expr: Expr,
+    },
     /// `ALTER COLUMN col SET STATISTICS { n | DEFAULT }`; `None` for DEFAULT.
-    AlterColumnSetStatistics { column: String, target: Option<i64> },
+    AlterColumnSetStatistics {
+        column: String,
+        target: Option<i64>,
+    },
     /// `ALTER COLUMN col SET STORAGE { kind | DEFAULT }`; `None` for DEFAULT.
     AlterColumnSetStorage {
         column: String,
@@ -1773,7 +1830,9 @@ pub enum AlterTableTarget {
     },
     /// v7.39 (round 710) — `OF <type>` / the type half of the typed-table binding. The BINDING
     /// stays a no-op (recorded); the TYPE must exist (PG: `type "x" does not exist`).
-    OfType { type_name: String },
+    OfType {
+        type_name: String,
+    },
     /// `REPLICA IDENTITY { DEFAULT | FULL | NOTHING | USING INDEX <i> }`.
     ReplicaIdentity(ReplicaIdentity),
     /// `SET LOGGED` (`true`) / `SET UNLOGGED` (`false`).

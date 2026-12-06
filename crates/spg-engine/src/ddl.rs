@@ -1,7 +1,6 @@
 //! DDL execution: CREATE / DROP / ALTER of schema objects.
 
 mod access_method;
-pub(crate) mod index_drop;
 mod add_column;
 mod aggregate_attrs;
 mod aggregate_deps;
@@ -35,6 +34,7 @@ mod fk_index;
 mod fulltext_keys;
 mod function_deps;
 mod generated;
+pub(crate) mod index_drop;
 mod index_key_collations;
 mod index_names;
 mod index_prefix;
