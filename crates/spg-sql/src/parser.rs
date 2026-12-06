@@ -1381,10 +1381,7 @@ impl Parser {
         Ok(grantees)
     }
 
-    /// v7.39 (round 277) — `PREPARE <name> [(type, …)] AS <statement>`. The body keeps its `$N`
-    /// placeholders; substitution happens at EXECUTE. The declared types are recorded for
-    /// `pg_prepared_statements.parameter_types` but are not enforced — PG infers when the list is
-    /// omitted, and SPG resolves the values at substitution time either way.
+    /// `PREPARE <name> [(type, …)] AS <statement>` retains placeholders for `EXECUTE`.
     fn parse_prepare(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         self.advance(); // PREPARE
@@ -1411,6 +1408,12 @@ impl Parser {
             self.advance();
             loop {
                 let mut ty = self.expect_ident_like()?;
+                if ty.eq_ignore_ascii_case("double")
+                    && matches!(self.peek(), Token::Ident(p) if p.eq_ignore_ascii_case("precision"))
+                {
+                    self.advance();
+                    ty = String::from("double precision");
+                }
                 // A parameterised type name (`numeric(10,2)`,
                 // `varchar(20)`) keeps its argument list in the text.
                 if matches!(self.peek(), Token::LParen) {

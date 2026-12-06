@@ -71,6 +71,14 @@ fn declared_parameter_types_and_several_placeholders() {
 }
 
 #[test]
+fn a_declared_double_precision_parameter_accepts_the_multiword_name() {
+    let mut e = Engine::new();
+    e.execute("PREPARE p(double precision) AS SELECT $1, pg_typeof($1)")
+        .unwrap();
+    assert_eq!(lines(&mut e, "EXECUTE p(1.5)"), vec!["1.5|double precision"]);
+}
+
+#[test]
 fn the_error_wordings_are_pgs() {
     let mut e = fixture();
     e.execute("PREPARE p1 AS SELECT 1").unwrap();
