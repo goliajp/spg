@@ -111,9 +111,7 @@ pub(crate) use function_oids::{
     function_oid, function_oid_of_key, has_builtin_named, is_builtin_function,
     user_function_for_oid,
 };
-pub(crate) use indexes::{
-    CatalogIndex, catalog_indexes, number_legacy_indexes, table_indexes,
-};
+pub(crate) use indexes::{CatalogIndex, catalog_indexes, number_legacy_indexes, table_indexes};
 pub(crate) use pg_aggregate::{
     aggregate_arguments, aggregate_for_oid, aggregate_regproc, aggregate_result, routine_signature,
     synth_pg_aggregate,
