@@ -11743,6 +11743,7 @@ pub(crate) enum SrfKind {
     PathQuery,
     RegexpMatches,
     RegexpSplitToTable,
+    StringToTable,
     Each {
         as_text: bool,
     },
@@ -11799,6 +11800,9 @@ pub(crate) fn top_level_srf_kind(expr: &spg_sql::ast::Expr) -> Option<SrfKind> {
     }
     if (2..=3).contains(&n) && name.eq_ignore_ascii_case("regexp_split_to_table") {
         return Some(SrfKind::RegexpSplitToTable);
+    }
+    if (2..=3).contains(&n) && name.eq_ignore_ascii_case("string_to_table") {
+        return Some(SrfKind::StringToTable);
     }
     if n == 1 && name_is(name, &["jsonb_each", "json_each"]) {
         return Some(SrfKind::Each { as_text: false });
@@ -11908,11 +11912,16 @@ pub(crate) fn top_level_srf_output(
             let v = eval::eval_expr(expr, row, ctx).map_err(EngineError::Eval)?;
             array_value_to_elements(&v)
         }
-        SrfKind::RegexpMatches | SrfKind::RegexpSplitToTable => {
+        SrfKind::RegexpMatches | SrfKind::RegexpSplitToTable | SrfKind::StringToTable => {
             let vals: Vec<Value<'static>> = args
                 .iter()
                 .map(|a| eval::eval_expr(a, row, ctx).map_err(EngineError::Eval))
                 .collect::<Result<_, _>>()?;
+            if kind == SrfKind::StringToTable {
+                return array_value_to_elements(
+                    &eval::fn_string_to_array(&vals).map_err(EngineError::Eval)?,
+                );
+            }
             let ascii = crate::eval::case_rules::regex_folds_ascii(name, args, ctx);
             if kind == SrfKind::RegexpMatches {
                 return crate::eval::regexp_matches_rows(&vals, ascii).map_err(EngineError::Eval);

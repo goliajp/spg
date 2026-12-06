@@ -474,3 +474,20 @@ fn prepared_regexp_split_to_table_pads_the_shorter_set() {
         ],
     );
 }
+
+#[test]
+fn prepared_string_to_table_preserves_null_elements() {
+    assert_prepared_srf(
+        "SELECT generate_series(1,4) AS n, string_to_table($1,$2,$3) AS piece",
+        &[],
+        &[25, 25, 25],
+        &["a,b,c", ",", "b"],
+        &[("n", 23), ("piece", 25)],
+        &[
+            &[Some("1"), Some("a")],
+            &[Some("2"), None],
+            &[Some("3"), Some("c")],
+            &[Some("4"), None],
+        ],
+    );
+}
