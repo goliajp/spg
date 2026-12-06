@@ -108,6 +108,8 @@ fn an_explicit_builtin_operator_binds_as_postgresql_binds_it() {
 
 #[test]
 fn an_explicit_catalog_operator_names_its_schema_in_errors() {
+    use crate::e2e_error_position_900::{field, read_until_ready, send_msg};
+
     let dir = crate::e2e_table_locks_920::unique_dir();
     let (child, addr) = crate::e2e_table_locks_920::spawn(&dir);
     let _guard = common::ChildGuard(child);
@@ -133,12 +135,21 @@ fn an_explicit_catalog_operator_names_its_schema_in_errors() {
     ] {
         let (code, message, pos) = refused(&mut s, sql);
         assert_eq!(code, "42883", "{sql}");
-        assert_eq!(
-            message,
-            format!("operator does not exist: {signature}"),
-            "{sql}"
-        );
+        let expected = format!("operator does not exist: {signature}");
+        assert_eq!(message, expected, "{sql}");
         assert_eq!(pos, Some(at(sql, "OPERATOR")), "{sql}");
+
+        let mut parse = vec![0];
+        parse.extend_from_slice(sql.as_bytes());
+        parse.extend_from_slice(&[0, 0, 0]);
+        send_msg(&mut s, b'P', &parse);
+        send_msg(&mut s, b'B', &[0; 8]);
+        send_msg(&mut s, b'E', &[0; 5]);
+        send_msg(&mut s, b'S', &[]);
+        let replies = read_until_ready(&mut s);
+        let error = replies.iter().find(|m| m.ty == b'E').expect(sql);
+        assert_eq!(field(&error.body, b'C').as_deref(), Some("42883"), "{sql}");
+        assert_eq!(field(&error.body, b'M'), Some(expected), "{sql}");
     }
 }
 

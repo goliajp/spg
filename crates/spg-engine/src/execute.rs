@@ -1087,7 +1087,7 @@ impl Engine {
             let n = *n as u64;
             self.stat_record(sql, start_us, n);
         }
-        inner
+        self.prepared_error_as_written(inner, sql)
     }
 
     /// v7.37 — internal streaming dispatcher. Phase 1: fall-back path only — runs the materialising
@@ -1299,7 +1299,18 @@ impl Engine {
             self.sess_mut().lo_descriptors.clear();
             self.sess_mut().lo_next_fd = 0;
         }
-        result
+        self.prepared_error_as_written(result, sql)
+    }
+
+    fn prepared_error_as_written<T>(
+        &self,
+        result: Result<T, EngineError>,
+        sql: Option<&str>,
+    ) -> Result<T, EngineError> {
+        match sql {
+            Some(sql) => result.map_err(|error| self.as_written(error, sql)),
+            None => result,
+        }
     }
 
     /// The `catch_unwind` firewall (hosted `std` builds) every statement entry path runs under: a
