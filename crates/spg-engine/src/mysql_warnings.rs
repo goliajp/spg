@@ -15,6 +15,11 @@ impl Engine {
             });
     }
 
+    /// A successful binary prepare starts a fresh diagnostics area.
+    pub fn clear_mysql_prepare_diagnostics(&mut self) {
+        self.sess_mut().mysql_warnings.clear();
+    }
+
     /// Opens the transaction a statement with autocommit off begins by itself;
     /// `SHOW WARNINGS` is one, and still lists the statement's before it.
     /// Whether it was opened.

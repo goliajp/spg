@@ -1844,6 +1844,7 @@ fn handle_com_stmt_prepare(
             Ok(stmt) => {
                 let (param_oids, mut cols) = engine.describe_prepared(&stmt);
                 engine.mysql_columns(&mut cols, sql);
+                engine.clear_mysql_prepare_diagnostics();
                 (param_oids.len() as u16, cols)
             }
             Err(e) => {

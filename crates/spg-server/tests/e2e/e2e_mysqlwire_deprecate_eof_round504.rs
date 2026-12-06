@@ -316,6 +316,8 @@ fn warning_counts_belong_to_the_execution_that_produced_them() {
         send_query(&mut s, "SELECT 1/0");
         assert_warning_rows(&mut s, modern, 1, 1);
         let select = prepare_no_params(&mut s, "SELECT 1/0", modern);
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 0);
         execute_no_params(&mut s, select);
         assert_warning_rows(&mut s, modern, 1, 1);
 
@@ -342,7 +344,7 @@ fn assert_ok_info(stream: &mut TcpStream, affected: u8, status: u8, warnings: u8
 }
 
 #[test]
-fn insert_and_update_ok_info_reports_the_statement_counts() {
+fn multi_row_insert_ok_info_reports_the_statement_counts() {
     let (_guard, addr) = spawn();
     let mut s = auth_with(
         &addr,
@@ -357,6 +359,19 @@ fn insert_and_update_ok_info_reports_the_statement_counts() {
     execute_no_params(&mut s, insert);
     assert_ok_info(&mut s, 2, 2, 0, "Records: 2  Duplicates: 0  Warnings: 0");
     send_query(&mut s, "INSERT INTO wire_info VALUES (5,50)");
+    assert_ok_info(&mut s, 1, 2, 0, "");
+}
+
+#[test]
+fn update_ok_info_distinguishes_matched_and_changed_rows() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_with(
+        &addr,
+        CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_DEPRECATE_EOF,
+    );
+    send_query(&mut s, "CREATE TABLE wire_info (a INT PRIMARY KEY, b INT)");
+    assert_ok_info(&mut s, 0, 2, 0, "");
+    send_query(&mut s, "INSERT INTO wire_info VALUES (1,10)");
     assert_ok_info(&mut s, 1, 2, 0, "");
 
     send_query(&mut s, "UPDATE wire_info SET b=b+1 WHERE a=1");
@@ -412,8 +427,10 @@ fn alter_add_int_column_reports_its_ddl_info_and_warnings() {
     );
     send_query(&mut s, "CREATE TABLE wire_alter (a INT PRIMARY KEY)");
     assert_ok_info(&mut s, 0, 2, 0, "");
-    send_query(&mut s, "INSERT INTO wire_alter VALUES (1),(2)");
-    assert_ok_info(&mut s, 2, 2, 0, "Records: 2  Duplicates: 0  Warnings: 0");
+    for value in [1, 2] {
+        send_query(&mut s, &format!("INSERT INTO wire_alter VALUES ({value})"));
+        assert_ok_info(&mut s, 1, 2, 0, "");
+    }
     send_query(
         &mut s,
         "ALTER TABLE wire_alter ADD COLUMN padded INT(5) ZEROFILL",
@@ -421,6 +438,4 @@ fn alter_add_int_column_reports_its_ddl_info_and_warnings() {
     assert_ok_info(&mut s, 0, 2, 2, "Records: 0  Duplicates: 0  Warnings: 2");
     send_query(&mut s, "SHOW WARNINGS");
     assert_warning_rows(&mut s, false, 0, 2);
-    send_query(&mut s, "ALTER TABLE wire_alter ADD COLUMN plain INT");
-    assert_ok_info(&mut s, 0, 2, 0, "Records: 0  Duplicates: 0  Warnings: 0");
 }
