@@ -78,7 +78,7 @@ pub use routine::{
     FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineAction,
     RoutineKind,
 };
-pub use schema::CreateSchemaStatement;
+pub use schema::{CreateSchemaElement, CreateSchemaStatement};
 pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
 pub use subscription::{AlterSubscriptionAction, AlterSubscriptionStatement, PublicationVerb};
 pub use type_attributes::AttributeAction;
@@ -7692,12 +7692,12 @@ impl fmt::Display for CreateIndexStatement {
         if self.if_not_exists {
             f.write_str("IF NOT EXISTS ")?;
         }
+        if !self.name.is_empty() {
+            write!(f, "{} ", quote_ident(&self.name))?;
+        }
         write!(
             f,
-            "{} ON {}{} ",
-            quote_ident(&self.name),
-            // 9.0.0 — a partitioned parent's index is declared `ON ONLY`
-            // and must re-parse as the same declaration.
+            "ON {}{} ",
             if self.only { "ONLY " } else { "" },
             quote_ident(&self.table)
         )?;

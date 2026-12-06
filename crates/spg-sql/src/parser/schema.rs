@@ -1,10 +1,11 @@
 //! `CREATE SCHEMA`.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{CastTarget, CreateSchemaStatement, CreateTableStatement, Statement};
+use crate::ast::{CastTarget, CreateSchemaElement, CreateSchemaStatement, Statement};
 use crate::lexer::Token;
 
 impl Parser {
@@ -28,58 +29,76 @@ impl Parser {
         if name.is_none() && authorization.is_none() {
             return Err(self.err(String::from("syntax error: expected a schema name")));
         }
-        if !self.mysql_dialect && if_not_exists && self.starts_schema_table() {
+        if !self.mysql_dialect && if_not_exists && self.starts_schema_element() {
             return Err(self.err(String::from(
                 "CREATE SCHEMA IF NOT EXISTS cannot include schema elements",
             )));
         }
-        let tables = if self.mysql_dialect || authorization.is_some() {
+        let elements = if self.mysql_dialect || authorization.is_some() {
             Vec::new()
         } else {
-            self.parse_schema_tables()?
+            self.parse_schema_elements()?
         };
         Ok(Statement::CreateSchema(CreateSchemaStatement {
             name,
             authorization,
             if_not_exists,
-            tables,
+            elements,
         }))
     }
 
-    fn parse_schema_tables(&mut self) -> Result<Vec<CreateTableStatement>, ParseError> {
-        let mut tables = Vec::new();
-        while self.starts_schema_table() {
+    fn parse_schema_elements(&mut self) -> Result<Vec<CreateSchemaElement>, ParseError> {
+        let mut elements = Vec::new();
+        while self.starts_schema_element() {
             let start = self.pos;
-            let Statement::CreateTable(table) = self.parse_create_stmt()? else {
-                return Err(self.err_at(start, String::from("expected a table declaration")));
+            let element = match self.parse_create_stmt()? {
+                Statement::CreateTable(table) => {
+                    if !table.inherits.is_empty()
+                        || table.partition_by.is_some()
+                        || table.partition_of.is_some()
+                    {
+                        return Err(self.err_at(
+                            start,
+                            String::from("CREATE SCHEMA only supports ordinary table declarations"),
+                        ));
+                    }
+                    CreateSchemaElement::Table(Box::new(table))
+                }
+                Statement::CreateView(view)
+                    if view.options.is_empty()
+                        && view.check_option.is_none()
+                        && !view.if_not_exists =>
+                {
+                    CreateSchemaElement::View(Box::new(view))
+                }
+                Statement::CreateIndex(index) => CreateSchemaElement::Index(Box::new(index)),
+                _ => {
+                    return Err(
+                        self.err_at(start, String::from("unsupported CREATE SCHEMA declaration"))
+                    );
+                }
             };
-            if !table.inherits.is_empty()
-                || table.partition_by.is_some()
-                || table.partition_of.is_some()
-            {
-                return Err(self.err_at(
-                    start,
-                    String::from("CREATE SCHEMA only supports ordinary table declarations"),
-                ));
-            }
-            tables.push(table);
+            elements.push(element);
         }
-        Ok(tables)
+        Ok(elements)
     }
 
-    fn starts_schema_table(&self) -> bool {
+    fn starts_schema_element(&self) -> bool {
         if !matches!(self.peek(), Token::Create) {
             return false;
         }
         let next = self.tokens.get(self.pos + 1);
-        if matches!(next, Some(Token::Table)) {
+        if matches!(next, Some(Token::Table | Token::Index))
+            || Self::tokens_match_ident_ci(next, "view")
+        {
             return true;
         }
         let kind = self.tokens.get(self.pos + 2);
-        matches!(kind, Some(Token::Table))
-            && ["unlogged", "temporary", "temp"]
-                .iter()
-                .any(|modifier| Self::tokens_match_ident_ci(next, modifier))
+        (matches!(kind, Some(Token::Table)) && Self::tokens_match_ident_ci(next, "unlogged"))
+            || (matches!(kind, Some(Token::Table)) || Self::tokens_match_ident_ci(kind, "view"))
+                && ["temporary", "temp"]
+                    .iter()
+                    .any(|modifier| Self::tokens_match_ident_ci(next, modifier))
     }
 
     /// `[]` or `[n]` after an array's element type: the size is ignored, the dimension counted.

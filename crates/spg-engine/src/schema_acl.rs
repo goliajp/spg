@@ -22,7 +22,7 @@ use crate::role_directory::RoleDirectory;
 pub(crate) mod pg_namespace;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
-mod create_tables;
+mod create_elements;
 
 /// PG's owner of the `public` schema — a bootstrap role, not a user.
 pub(crate) const PUBLIC_SCHEMA_OWNER: &str = "pg_database_owner";
@@ -92,9 +92,9 @@ impl Engine {
             name,
             authorization,
             if_not_exists,
-            tables,
+            elements,
         } = s;
-        Self::check_schema_table_options(&tables, authorization.is_some(), if_not_exists)?;
+        Self::check_schema_element_options(&elements, authorization.is_some(), if_not_exists)?;
         let owner = match &authorization {
             Some(r) => {
                 let role = self.role_named_by(r);
@@ -129,8 +129,8 @@ impl Engine {
         self.active_catalog_mut()
             .create_schema(name.clone(), if_not_exists)
             .map_err(EngineError::Storage)?;
-        if !tables.is_empty() {
-            self.create_schema_tables(&name, tables, cancel)?;
+        if !elements.is_empty() {
+            self.create_schema_elements(&name, elements, cancel)?;
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

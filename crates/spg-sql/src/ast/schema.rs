@@ -1,10 +1,13 @@
 //! `CREATE SCHEMA`.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::{CreateTableStatement, RoleSpec, quote_ident};
+use super::{
+    CreateIndexStatement, CreateTableStatement, CreateViewStatement, RoleSpec, quote_ident,
+};
 
 /// `CREATE SCHEMA [IF NOT EXISTS] [name] [AUTHORIZATION role]`. Schemas are
 /// a namespace registry: `schema.table` names a relation in that schema, and
@@ -15,8 +18,8 @@ pub struct CreateSchemaStatement {
     pub name: Option<String>,
     pub authorization: Option<RoleSpec>,
     pub if_not_exists: bool,
-    /// Ordinary table declarations that run in the newly created schema.
-    pub tables: Vec<CreateTableStatement>,
+    /// Declarations in written order. Execution groups them by kind.
+    pub elements: Vec<CreateSchemaElement>,
 }
 
 impl fmt::Display for CreateSchemaStatement {
@@ -31,9 +34,27 @@ impl fmt::Display for CreateSchemaStatement {
         if let Some(r) = &self.authorization {
             write!(f, " AUTHORIZATION {r}")?;
         }
-        for table in &self.tables {
-            write!(f, " {table}")?;
+        for element in &self.elements {
+            write!(f, " {element}")?;
         }
         Ok(())
+    }
+}
+
+/// A declaration nested in `CREATE SCHEMA`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CreateSchemaElement {
+    Table(Box<CreateTableStatement>),
+    View(Box<CreateViewStatement>),
+    Index(Box<CreateIndexStatement>),
+}
+
+impl fmt::Display for CreateSchemaElement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Table(table) => table.fmt(f),
+            Self::View(view) => view.fmt(f),
+            Self::Index(index) => index.fmt(f),
+        }
     }
 }

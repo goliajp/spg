@@ -95,7 +95,7 @@ fn create_schema_rejects_invalid_and_unsupported_schema_elements() {
             "42P16",
         ),
         (
-            "CREATE SCHEMA gone CREATE TABLE t (id int) CREATE VIEW v AS SELECT id FROM t",
+            "CREATE SCHEMA gone CREATE TABLE t (id int) CREATE OR REPLACE VIEW v AS SELECT id FROM t",
             "42601",
         ),
         (
