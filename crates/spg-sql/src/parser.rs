@@ -17639,17 +17639,13 @@ impl Parser {
         Some((i + 2, op_tok))
     }
 
-    /// PG operator symbols that lower onto function calls in
-    /// binary position: `~` / `~*` / `!~` / `!~*` (regex match
-    /// family → regexp_like), `^@` (starts_with), both on the generic
-    /// rung 6, `^` (power, tighter than `*`), `#`
-    /// (integer XOR via `(a|b) - (a&b)` — the AND bits are a
-    /// subset of the OR bits so the subtraction never borrows).
+    /// PG symbols the regular binary dispatcher doesn't handle. Most
+    /// lower to calls, while `#` is a binary XOR.
     fn try_symbol_operator(
         &mut self,
         lhs: &Expr,
         min_prec: u8,
-        explicit: bool,
+        explicit: Option<(usize, Token)>,
     ) -> Result<Option<Expr>, ParseError> {
         enum Sym {
             Regex { ci: bool, negated: bool },
@@ -17665,7 +17661,10 @@ impl Parser {
         if let Some(e) = self.parse_postfix_predicate(lhs, min_prec)? {
             return Ok(Some(e));
         }
-        let (sym, prec): (Sym, u8) = match self.peek() {
+        let token = explicit
+            .as_ref()
+            .map_or_else(|| self.peek(), |(_, token)| token);
+        let (sym, prec): (Sym, u8) = match token {
             Token::Tilde => (
                 Sym::Regex {
                     ci: false,
@@ -17735,11 +17734,19 @@ impl Parser {
             Token::Adjacent => (Sym::RangeAdjacent, 6),
             _ => return Ok(None),
         };
-        let prec = if explicit { user_ops::OP_RUNG } else { prec };
+        let prec = if explicit.is_some() {
+            user_ops::OP_RUNG
+        } else {
+            prec
+        };
         if prec < min_prec {
             return Ok(None);
         }
-        self.advance();
+        if let Some((next, _)) = explicit {
+            self.pos = next;
+        } else {
+            self.advance();
+        }
         let rhs = self.parse_expr(prec + 1)?;
         let out = match sym {
             Sym::Regex { ci, negated } => {
@@ -18182,14 +18189,7 @@ impl Parser {
                 None => self.binop_here(self.peek()),
             };
             let Some((op, prec)) = dispatch else {
-                // `OPERATOR(pg_catalog.~)` and the rest of the symbol family,
-                // which lower onto calls rather than a BinOp: collapse the
-                // wrapper to the token the fallback reads
-                let is_explicit = explicit.is_some();
-                if let Some((next, op_tok)) = explicit {
-                    self.tokens.splice(self.pos..next, [op_tok]);
-                }
-                if let Some(e) = self.try_symbol_operator(&lhs, min_prec, is_explicit)? {
+                if let Some(e) = self.try_symbol_operator(&lhs, min_prec, explicit)? {
                     lhs = e;
                     chain_len += 1;
                     if chain_len > MAX_BINARY_CHAIN {

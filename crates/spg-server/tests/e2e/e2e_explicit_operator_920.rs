@@ -254,3 +254,38 @@ fn a_repeated_catalog_operator_reports_the_failing_occurrence() {
         );
     }
 }
+
+#[test]
+fn a_lowered_symbol_preserves_later_operator_positions_in_prepared_sql() {
+    use crate::e2e_error_position_900::{field, read_until_ready, send_msg};
+    use crate::e2e_table_locks_920::{spawn, unique_dir};
+
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = open(&addr);
+
+    let sql = "SELECT '表', 'abc' OPERATOR(~) 'a', $1 OPERATOR(pg_catalog.+) 2, $2 OPERATOR(pg_catalog.+) 1";
+    let mut parse = vec![0];
+    parse.extend_from_slice(sql.as_bytes());
+    parse.extend_from_slice(&[0, 0, 2]);
+    parse.extend_from_slice(&23_u32.to_be_bytes());
+    parse.extend_from_slice(&25_u32.to_be_bytes());
+    send_msg(&mut s, b'P', &parse);
+    send_msg(&mut s, b'S', &[]);
+    let replies = read_until_ready(&mut s);
+    let error = &replies.iter().find(|m| m.ty == b'E').expect(sql).body;
+    let byte = sql.rfind("OPERATOR").unwrap();
+    let position = (sql[..byte].chars().count() + 1).to_string();
+    assert_eq!(field(error, b'C').as_deref(), Some("42883"), "{sql}");
+    assert_eq!(
+        field(error, b'M').as_deref(),
+        Some("operator does not exist: text pg_catalog.+ integer"),
+        "{sql}"
+    );
+    assert_eq!(
+        field(error, b'P').as_deref(),
+        Some(position.as_str()),
+        "{sql}"
+    );
+}
