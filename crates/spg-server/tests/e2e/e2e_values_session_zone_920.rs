@@ -201,3 +201,31 @@ fn timestamp_values_preserve_the_expression_time_zone_type() {
         );
     }
 }
+
+#[test]
+fn prepared_timestamp_values_route_to_the_partition_that_holds_the_instant() {
+    let dir = unique_dir("partitioned-instant");
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_pgwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut s = pg_connect(addrs.pgwire.as_ref().expect("pgwire"));
+    scalar(
+        &mut s,
+        "SET TIME ZONE 'Asia/Tokyo';
+         CREATE TABLE routed_instants (t timestamptz) PARTITION BY RANGE (t);
+         CREATE TABLE before_epoch PARTITION OF routed_instants
+           FOR VALUES FROM (MINVALUE) TO ('1970-01-01 00:00+00');
+         CREATE TABLE after_epoch PARTITION OF routed_instants
+           FOR VALUES FROM ('1970-01-01 00:00+00') TO (MAXVALUE);
+         PREPARE save_instant (double precision) AS
+           INSERT INTO routed_instants VALUES (to_timestamp($1));
+         EXECUTE save_instant(0)",
+    );
+    assert_eq!(
+        scalar(&mut s, "SELECT t FROM after_epoch"),
+        "1970-01-01 09:00:00+09"
+    );
+    assert_eq!(scalar(&mut s, "SELECT count(*) FROM before_epoch"), "0");
+}

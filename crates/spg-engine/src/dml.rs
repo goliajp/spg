@@ -45,8 +45,8 @@ pub(crate) use view_shape::ViewNotUpdatable;
 use view_shape::{view_redirect_checked, view_redirect_for_definition};
 
 use instant_source::{
-    default_names_an_instant, expr_names_an_instant, localize_assignment_to_tstz,
-    naive_assignment_from_tstz, source_names_an_instant, uses_source_zone, values_cell_to_value,
+    default_names_an_instant, localize_assignment_to_tstz, naive_assignment_from_tstz,
+    source_names_an_instant, uses_source_zone, values_cell_to_value,
 };
 use merge_returning::MergeRetRecord;
 use not_null_name::enrich_not_null;
@@ -3885,14 +3885,24 @@ impl Engine {
                         } else {
                             // as storing it reads a wall time, or a date, for an instant
                             let order = key_zone.as_ref().map_or(eval::DateOrder::Mdy, |z| z.order);
-                            let instant =
-                                uses_source_zone(col.ty) && expr_names_an_instant(&e, order);
-                            let v = literal_expr_to_value(e)?;
+                            let catalog = Some(self.active_catalog());
+                            let instant = uses_source_zone(col.ty)
+                                && source_names_an_instant(&e, &[], catalog, order);
+                            let v = if uses_source_zone(col.ty) {
+                                values_cell_to_value(
+                                    (e, Some(col.ty)),
+                                    catalog,
+                                    Some(&key_sess),
+                                    order,
+                                    Some(self),
+                                )?
+                            } else {
+                                literal_expr_to_value(e)?
+                            };
                             let zone = key_zone.as_ref().filter(|_| !matches!(v, Value::Text(_)));
                             let v = naive_assignment_from_tstz(v, col, instant, zone);
                             let v = crate::partition::key_as_column(v, col, Some(&key_ctx))?;
-                            let v = localize_assignment_to_tstz(v, col, instant, zone);
-                            v
+                            localize_assignment_to_tstz(v, col, instant, zone)
                         }
                     }
                 });
