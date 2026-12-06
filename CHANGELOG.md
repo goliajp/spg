@@ -35,6 +35,10 @@ the current build; this file is a release-organized view.
 
 ### Fixed
 
+- Queries inside SQL and PL/pgSQL functions now contribute to the caller's
+  serializable read/write dependency checks. In SPG 9.1.0, two transactions
+  could both commit after each used a function to read the table the other
+  wrote. The conflicting commit now returns SQLSTATE `40001`.
 - A PostgreSQL session using `default_transaction_isolation = 'serializable'`
   now includes single-statement transactions in read/write dependency checks.
   When an autocommit write and an overlapping serializable transaction depend

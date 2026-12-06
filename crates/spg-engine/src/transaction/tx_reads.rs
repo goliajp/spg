@@ -365,7 +365,10 @@ fn table_keys(cat: &Catalog, names: BTreeSet<Named>, mysql: bool) -> BTreeSet<St
     let mut todo: Vec<Named> = names.into_iter().collect();
     while let Some((name, qualified)) = todo.pop() {
         if let Some(t) = cat.get_written(&name, qualified) {
-            out.insert(t.schema().name.clone());
+            let key = &t.schema().name;
+            if !cat.is_statement_table(key) {
+                out.insert(key.clone());
+            }
             continue;
         }
         let Some(view) = cat.view_written(&name, qualified) else {

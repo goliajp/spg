@@ -470,6 +470,7 @@ fn serializable_reads_inside_sql_functions() {
         "sql",
         "SELECT count(*) FROM allocations",
         "SELECT count(*) FROM reservations",
+        ["SELECT allocation_count()", "SELECT reservation_count()"],
     );
 }
 
@@ -479,10 +480,24 @@ fn serializable_reads_inside_plpgsql_functions() {
         "plpgsql",
         "DECLARE n bigint; BEGIN SELECT count(*) INTO n FROM allocations; RETURN n; END",
         "DECLARE n bigint; BEGIN SELECT count(*) INTO n FROM reservations; RETURN n; END",
+        ["SELECT allocation_count()", "SELECT reservation_count()"],
     );
 }
 
-fn routine_reads(language: &str, allocation_body: &str, reservation_body: &str) {
+#[test]
+fn serializable_reads_inside_functions_use_the_cte_callers_transaction() {
+    routine_reads(
+        "sql",
+        "SELECT count(*) FROM allocations",
+        "SELECT count(*) FROM reservations",
+        [
+            "WITH seed AS (SELECT 1) SELECT allocation_count() FROM seed",
+            "WITH seed AS (SELECT 1) SELECT reservation_count() FROM seed",
+        ],
+    );
+}
+
+fn routine_reads(language: &str, allocation_body: &str, reservation_body: &str, calls: [&str; 2]) {
     let (_child, addrs) = spawn(language);
     let addr = addrs.pgwire.as_ref().unwrap();
     let mut a = open(addr);
@@ -505,8 +520,8 @@ fn routine_reads(language: &str, allocation_body: &str, reservation_body: &str) 
         for connection in [&mut a, &mut b] {
             ok(connection, &format!("BEGIN ISOLATION LEVEL {isolation}"));
         }
-        assert_eq!(col0(&ok(&mut a, "SELECT allocation_count()")), ["0"]);
-        assert_eq!(col0(&ok(&mut b, "SELECT reservation_count()")), ["0"]);
+        assert_eq!(col0(&ok(&mut a, calls[0])), ["0"]);
+        assert_eq!(col0(&ok(&mut b, calls[1])), ["0"]);
         ok(&mut a, "INSERT INTO reservations VALUES (1)");
         ok(&mut b, "INSERT INTO allocations VALUES (1)");
         ok(&mut a, "COMMIT");
@@ -524,4 +539,29 @@ fn routine_reads(language: &str, allocation_body: &str, reservation_body: &str) 
             ["1"]
         );
     }
+}
+
+#[test]
+fn serializable_cte_does_not_read_the_table_it_shadows() {
+    let (_child, addrs) = spawn("cte-namesake");
+    let addr = addrs.pgwire.as_ref().unwrap();
+    let mut a = open(addr);
+    let mut b = open(addr);
+    ok(&mut a, "CREATE TABLE reservations (amount INT)");
+    ok(&mut a, "CREATE TABLE allocations (amount INT)");
+    ok(&mut a, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+    ok(&mut b, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+    assert_eq!(
+        col0(&ok(
+            &mut b,
+            "WITH reservations AS (SELECT 1 AS n) SELECT n FROM reservations"
+        )),
+        ["1"]
+    );
+    ok(&mut a, "INSERT INTO reservations VALUES (2)");
+    ok(&mut b, "INSERT INTO allocations VALUES (3)");
+    ok(&mut a, "COMMIT");
+    ok(&mut b, "COMMIT");
+    assert_eq!(col0(&ok(&mut a, "SELECT amount FROM reservations")), ["2"]);
+    assert_eq!(col0(&ok(&mut a, "SELECT amount FROM allocations")), ["3"]);
 }
