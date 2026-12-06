@@ -1,5 +1,6 @@
 //! Ordinary table declarations within CREATE SCHEMA.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CreateTableStatement, Statement};
@@ -13,13 +14,15 @@ impl Engine {
         has_authorization: bool,
         if_not_exists: bool,
     ) -> Result<(), EngineError> {
-        if !tables.is_empty() && (has_authorization || if_not_exists) {
-            return Err(EngineError::Raised {
-                sqlstate: "0A000".into(),
-                message: "CREATE SCHEMA table declarations require a plain schema name".into(),
-            });
-        }
-        Ok(())
+        let message = match (tables.is_empty(), if_not_exists, has_authorization) {
+            (false, true, _) => "CREATE SCHEMA IF NOT EXISTS cannot include schema elements",
+            (false, false, true) => "CREATE SCHEMA table declarations require a plain schema name",
+            _ => return Ok(()),
+        };
+        Err(EngineError::Raised {
+            sqlstate: "0A000".into(),
+            message: message.into(),
+        })
     }
 
     pub(super) fn create_schema_tables(
@@ -67,6 +70,15 @@ impl Engine {
             } else {
                 table.name = alloc::format!("{schema}{SEP}{}", table.name);
                 table.name_qualified = true;
+            }
+            if table.temporary {
+                return Err(EngineError::At {
+                    token: table.name_token,
+                    inner: Box::new(EngineError::Raised {
+                        sqlstate: "42P16".into(),
+                        message: "cannot create temporary relation in non-temporary schema".into(),
+                    }),
+                });
             }
             let mut stmt = Statement::CreateTable(table);
             crate::collate_assign::check_statement(self, &stmt)?;

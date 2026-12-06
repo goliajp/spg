@@ -28,7 +28,12 @@ impl Parser {
         if name.is_none() && authorization.is_none() {
             return Err(self.err(String::from("syntax error: expected a schema name")));
         }
-        let tables = if self.mysql_dialect || authorization.is_some() || if_not_exists {
+        if !self.mysql_dialect && if_not_exists && self.starts_schema_table() {
+            return Err(self.err(String::from(
+                "CREATE SCHEMA IF NOT EXISTS cannot include schema elements",
+            )));
+        }
+        let tables = if self.mysql_dialect || authorization.is_some() {
             Vec::new()
         } else {
             self.parse_schema_tables()?
@@ -43,12 +48,7 @@ impl Parser {
 
     fn parse_schema_tables(&mut self) -> Result<Vec<CreateTableStatement>, ParseError> {
         let mut tables = Vec::new();
-        while matches!(self.peek(), Token::Create) {
-            let next = self.tokens.get(self.pos + 1);
-            if !matches!(next, Some(Token::Table)) && !Self::tokens_match_ident_ci(next, "unlogged")
-            {
-                break;
-            }
+        while self.starts_schema_table() {
             let start = self.pos;
             let Statement::CreateTable(table) = self.parse_create_stmt()? else {
                 return Err(self.err_at(start, String::from("expected a table declaration")));
@@ -65,6 +65,21 @@ impl Parser {
             tables.push(table);
         }
         Ok(tables)
+    }
+
+    fn starts_schema_table(&self) -> bool {
+        if !matches!(self.peek(), Token::Create) {
+            return false;
+        }
+        let next = self.tokens.get(self.pos + 1);
+        if matches!(next, Some(Token::Table)) {
+            return true;
+        }
+        let kind = self.tokens.get(self.pos + 2);
+        matches!(kind, Some(Token::Table))
+            && ["unlogged", "temporary", "temp"]
+                .iter()
+                .any(|modifier| Self::tokens_match_ident_ci(next, modifier))
     }
 
     /// `[]` or `[n]` after an array's element type: the size is ignored, the dimension counted.

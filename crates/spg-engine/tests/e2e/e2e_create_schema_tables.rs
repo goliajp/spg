@@ -81,3 +81,35 @@ fn create_schema_tables_roll_back_with_the_transaction() {
         Value::BigInt(0)
     );
 }
+
+#[test]
+fn create_schema_rejects_invalid_and_unsupported_schema_elements() {
+    let mut e = Engine::new();
+    for (sql, state) in [
+        (
+            "CREATE SCHEMA IF NOT EXISTS gone CREATE TABLE t (id int)",
+            "0A000",
+        ),
+        (
+            "CREATE SCHEMA gone CREATE TABLE t (id int) CREATE TEMP TABLE x (id int)",
+            "42P16",
+        ),
+        (
+            "CREATE SCHEMA gone CREATE TABLE t (id int) CREATE VIEW v AS SELECT id FROM t",
+            "42601",
+        ),
+        (
+            "CREATE SCHEMA gone CREATE TABLE t AS SELECT 1 AS id",
+            "42601",
+        ),
+    ] {
+        assert_eq!(error_to_wire(&e.execute(sql).unwrap_err()).0, state);
+        assert_eq!(
+            scalar(
+                &mut e,
+                "SELECT count(*) FROM pg_namespace WHERE nspname = 'gone'"
+            ),
+            Value::BigInt(0)
+        );
+    }
+}
