@@ -688,8 +688,14 @@ impl Engine {
                     .into_iter()
                     .map(value_to_literal_expr)
                     .collect::<Result<_, _>>()?;
-                let cmp = crate::row_compare::compare(self.active_catalog(), row_exprs, *op, &rhs)
-                    .expect("rows of one length");
+                let cmp = crate::row_compare::compare(
+                    self.active_catalog(),
+                    row_exprs,
+                    *op,
+                    &rhs,
+                    ctx.mysql_dialect,
+                )
+                .expect("rows of one length");
                 let v = eval::eval_expr(&cmp, row, ctx).map_err(EngineError::Eval)?;
                 *e = value_to_literal_expr(v)?;
             }
@@ -846,6 +852,7 @@ impl Engine {
             row,
             *op,
             &rhs,
+            self.sess().speaks_mysql,
         ))
     }
 

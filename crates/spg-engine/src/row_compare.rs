@@ -7,7 +7,8 @@
 //! statement runs it is expanded into its pairs' comparisons
 //! (`a > 1 OR (a = 1 AND c > 2)`), which the planner seeks an index with,
 //! wherever reading an entry twice cannot be seen: no entry calls a
-//! volatile function or holds a subquery. The rest are evaluated here.
+//! volatile function or holds a subquery. MySQL ordering comparisons and
+//! comparisons with observable evaluation are kept whole.
 
 use alloc::boxed::Box;
 
@@ -71,9 +72,9 @@ fn read_once(e: &Expr, cat: Option<&Catalog>) -> bool {
 }
 
 /// Expand every kept row comparison in `stmt` whose entries may be read twice.
-pub(crate) fn expand_statement(cat: &Catalog, stmt: &mut Statement) {
+pub(crate) fn expand_statement(cat: &Catalog, stmt: &mut Statement, mysql: bool) {
     let mut f = |e: &mut Expr| {
-        expand(cat, e);
+        expand(cat, e, mysql);
         Ok(())
     };
     let _ = match stmt {
@@ -83,17 +84,18 @@ pub(crate) fn expand_statement(cat: &Catalog, stmt: &mut Statement) {
         Statement::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, &mut f),
         Statement::Merge(m) => crate::substitute::walk_merge_exprs_mut(m, &mut f),
         Statement::Explain(x) => {
-            expand_statement(cat, &mut x.inner);
+            expand_statement(cat, &mut x.inner, mysql);
             Ok(())
         }
         _ => Ok(()),
     };
 }
 
-fn expand(cat: &Catalog, e: &mut Expr) {
+fn expand(cat: &Catalog, e: &mut Expr, mysql: bool) {
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |n| {
-            if let Some((l, _, r)) = spg_sql::ast::row_compare::row_comparison_parts(n)
+            if let Some((l, op, r)) = spg_sql::ast::row_compare::row_comparison_parts(n)
+                && (!mysql || op == BinOp::Eq)
                 && !l.iter().chain(r).any(|x| read_once(x, Some(cat)))
                 && let Some(each) = spg_sql::ast::row_compare::row_comparison_expanded(n)
             {
@@ -103,7 +105,7 @@ fn expand(cat: &Catalog, e: &mut Expr) {
         },
         &mut |sub| {
             let _ = crate::substitute::walk_select_exprs_mut(sub, &mut |e| {
-                expand(cat, e);
+                expand(cat, e, mysql);
                 Ok(())
             });
             Ok(())
@@ -113,9 +115,15 @@ fn expand(cat: &Catalog, e: &mut Expr) {
 
 /// `l op r` of a subquery's row `r`: kept whole where an entry of `l` is read
 /// once, else its pairs' comparisons.
-pub(crate) fn compare(cat: &Catalog, l: &[Expr], op: BinOp, r: &[Expr]) -> Option<Expr> {
+pub(crate) fn compare(
+    cat: &Catalog,
+    l: &[Expr],
+    op: BinOp,
+    r: &[Expr],
+    mysql: bool,
+) -> Option<Expr> {
     let mut e = spg_sql::ast::row_comparison(l, op, r)?;
-    expand(cat, &mut e);
+    expand(cat, &mut e, mysql);
     Some(e)
 }
 
@@ -153,6 +161,9 @@ pub(crate) fn eval(
     if op == BinOp::Eq {
         let each = spg_sql::ast::row_compare::row_expanded(l, op, r).expect("rows of one length");
         return eval_expr(&each, row, ctx);
+    }
+    if ctx.mysql_dialect {
+        return crate::eval::mysql_row_order::eval(l, op, r, row, ctx);
     }
     let strict = if matches!(op, BinOp::Lt | BinOp::LtEq) {
         BinOp::Lt

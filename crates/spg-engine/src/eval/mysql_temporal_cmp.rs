@@ -37,6 +37,15 @@ pub(super) fn compare(
     right: &Value<'_>,
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
+    ordering((lhs, rhs), (left, right), ctx)
+        .map(|result| result.and_then(|order| binop::cmp_result(op, order)))
+}
+
+pub(super) fn ordering(
+    (lhs, rhs): (&Expr, &Expr),
+    (left, right): (&Value<'_>, &Value<'_>),
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Ordering, EvalError>> {
     let (value, expr, string, other_expr, swapped) = match (left, right) {
         (value @ (Value::Date(_) | Value::Timestamp(_) | Value::Time(_)), string)
             if text(string).is_some() =>
@@ -49,10 +58,17 @@ pub(super) fn compare(
             (value, rhs, string, lhs, true)
         }
         (Value::Time(time), Value::Date(_) | Value::Timestamp(_)) => {
-            return Some(binop::compare(op, &on_current_date(*time, ctx), right));
+            return Some(Ok(timestamp_against_date(
+                on_current_date(*time, ctx),
+                right,
+            )));
         }
         (Value::Date(_) | Value::Timestamp(_), Value::Time(time)) => {
-            return Some(binop::compare(op, left, &on_current_date(*time, ctx)));
+            return Some(Ok(timestamp_against_date(
+                on_current_date(*time, ctx),
+                left,
+            )
+            .reverse()));
         }
         _ => return None,
     };
@@ -63,10 +79,15 @@ pub(super) fn compare(
         Value::Time(time) => Ok(compare_time(*time, expr, string, text, constant, ctx)),
         value => compare_date(value, expr, text, constant, ctx),
     };
-    Some(
-        result
-            .and_then(|order| binop::cmp_result(op, if swapped { order.reverse() } else { order })),
-    )
+    Some(result.map(|order| if swapped { order.reverse() } else { order }))
+}
+
+fn timestamp_against_date(timestamp: Value<'_>, other: &Value<'_>) -> Ordering {
+    match (timestamp, other) {
+        (Value::Timestamp(a), Value::Timestamp(b)) => a.cmp(b),
+        (Value::Timestamp(a), Value::Date(b)) => a.cmp(&(i64::from(*b) * DAY)),
+        _ => unreachable!("time was placed on the current date"),
+    }
 }
 
 fn text<'a>(v: &'a Value<'_>) -> Option<&'a str> {

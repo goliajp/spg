@@ -455,9 +455,9 @@ impl Engine {
             | crate::info_schema_calls::bind_statement(self.active_catalog(), stmt);
         // a row comparison is expanded before the casts its pairs take
         crate::row_stars::expand(self.active_catalog(), stmt);
-        crate::row_compare::expand_statement(self.active_catalog(), stmt);
-        self.cast_zone_free_operands(stmt);
         let mysql = self.sess().speaks_mysql;
+        crate::row_compare::expand_statement(self.active_catalog(), stmt, mysql);
+        self.cast_zone_free_operands(stmt);
         if mysql {
             crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());
             crate::mysql_number_reads::rewrite(stmt, self.active_catalog(), self.sql_dialect());
