@@ -1,11 +1,9 @@
 //! The functions where a trigger's function really calls them: in a write's
 //! VALUES, joined with a catalog, under WITH and IN; a temporary table's
-//! index; what a log an older release wrote replays as; and what a DROP
-//! costs when only `ddl_command_end` is watched. Expected rows are
-//! PostgreSQL 18.6's.
+//! index; and what a log an older release wrote replays as. Expected rows
+//! are PostgreSQL 18.6's.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use crate::e2e_comments_920::copy_dir;
 use crate::e2e_drop_column_920::{one, start};
@@ -179,62 +177,6 @@ fn an_older_release_log_replays_as_it_ran() {
     let mut s = connect(&addr);
     assert_eq!(one(&mut s, check), committed);
     assert_eq!(one(&mut s, "SELECT last_value FROM own4"), "50");
-    child.kill().unwrap();
-    child.wait().unwrap();
-}
-
-fn median_drop(s: &mut std::net::TcpStream, round: &str) -> Duration {
-    let mut took: Vec<Duration> = (0..5)
-        .map(|i| {
-            ok(s, &format!("CREATE TABLE gone_{round}_{i} (a int, b int)"));
-            let at = Instant::now();
-            ok(s, &format!("ALTER TABLE gone_{round}_{i} DROP COLUMN b"));
-            ok(s, &format!("DROP TABLE gone_{round}_{i}"));
-            at.elapsed()
-        })
-        .collect();
-    took.sort();
-    took[2]
-}
-
-/// With only a `ddl_command_end` trigger nothing asks what a DROP dropped:
-/// watching it costs about as much with 300 tables as with 20.
-#[test]
-fn a_drop_watched_only_at_its_end_costs_no_more_with_more_tables() {
-    let (mut child, mut s) = start(&unique_dir());
-    ok(
-        &mut s,
-        "CREATE FUNCTION e() RETURNS event_trigger LANGUAGE plpgsql AS \
-         $$ BEGIN PERFORM count(*) FROM pg_event_trigger_ddl_commands(); END $$",
-    );
-    let mut made = 0;
-    let mut timings = Vec::new();
-    for tables in [20, 150, 300] {
-        for i in made..tables {
-            ok(
-                &mut s,
-                &format!("CREATE TABLE t{i} (a int PRIMARY KEY, b text)"),
-            );
-        }
-        made = tables;
-        let unwatched = median_drop(&mut s, &format!("u{tables}"));
-        ok(
-            &mut s,
-            "CREATE EVENT TRIGGER e1 ON ddl_command_end EXECUTE FUNCTION e()",
-        );
-        let watched = median_drop(&mut s, &format!("w{tables}"));
-        ok(&mut s, "DROP EVENT TRIGGER e1");
-        timings.push((tables, unwatched, watched));
-    }
-    eprintln!("drop column + drop table, median of 5, (tables, unwatched, watched): {timings:?}");
-    // what watching adds, at 20 tables and at 300: less than the DROP
-    // itself costs, and not growing with the tables
-    let added = |(_, u, w): (usize, Duration, Duration)| w.saturating_sub(u);
-    let (small, large) = (added(timings[0]), added(timings[2]));
-    assert!(
-        large < timings[2].1 && large < small * 3 + Duration::from_millis(10),
-        "watching a DROP added {large:?} at 300 tables, {small:?} at 20: {timings:?}"
-    );
     child.kill().unwrap();
     child.wait().unwrap();
 }

@@ -98,3 +98,8 @@ fn sql_drop_visits_tables_to_report_dropped_objects() {
         assert_logged(&mut engine, identity);
     }
 }
+
+#[test]
+fn ddl_command_end_skips_table_visits_for_drop_table() {
+    assert_end_trigger_skips_table_visits("DROP TABLE target", "DROP TABLE");
+}
