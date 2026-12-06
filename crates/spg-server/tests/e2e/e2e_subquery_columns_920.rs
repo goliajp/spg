@@ -11,6 +11,27 @@ use crate::e2e_error_position_900::{field, query};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
+fn a_scalar_subquery_with_the_wrong_number_of_columns_is_a_syntax_error() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _child = crate::common::ChildGuard(child);
+    ok(&mut s, "CREATE TABLE e1 (a int)");
+    ok(&mut s, "INSERT INTO e1 VALUES (1)");
+    for sql in [
+        "SELECT * FROM e1 WHERE (SELECT 1, 2) = 1",
+        "UPDATE e1 SET a = 2 WHERE (SELECT 1, 2) = 1",
+        "SELECT (SELECT a, a + 1 FROM e1)",
+        "SELECT (SELECT FROM e1)",
+    ] {
+        assert_eq!(
+            err(&mut s, sql),
+            "42601 subquery must return only one column",
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn a_subquery_reads_only_columns_in_scope() {
     let dir = unique_dir();
     let (mut child, mut s) = start(&dir);

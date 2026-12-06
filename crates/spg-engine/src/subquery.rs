@@ -113,9 +113,10 @@ fn scalar_subquery_arity(ncols: usize) -> Result<(), EngineError> {
     if ncols == 1 {
         Ok(())
     } else {
-        Err(EngineError::Unsupported(
-            "subquery must return only one column".into(),
-        ))
+        Err(EngineError::Raised {
+            sqlstate: "42601".into(),
+            message: "subquery must return only one column".into(),
+        })
     }
 }
 

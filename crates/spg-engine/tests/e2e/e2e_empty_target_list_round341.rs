@@ -104,7 +104,7 @@ fn a_scalar_subquery_must_project_exactly_one_column() {
     ] {
         assert_eq!(
             err(&mut e, sql),
-            "unsupported: subquery must return only one column",
+            "subquery must return only one column",
             "for `{sql}`"
         );
     }
