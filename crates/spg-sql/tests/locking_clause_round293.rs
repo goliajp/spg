@@ -60,6 +60,19 @@ fn the_clause_survives_the_trailers_around_it() {
 }
 
 #[test]
+fn the_lock_clause_can_precede_limit() {
+    let stmt = spg_sql::parser::parse_statement(
+        "SELECT * FROM t ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 2",
+    )
+    .unwrap();
+    let Statement::Select(s) = stmt else {
+        panic!("expected SELECT");
+    };
+    assert!(matches!(s.limit, Some(spg_sql::ast::LimitExpr::Literal(2))));
+    assert_eq!(s.locking.unwrap().policy, LW::SkipLocked);
+}
+
+#[test]
 fn the_of_list_is_accepted() {
     // `FOR UPDATE OF t` locks only t's rows. Phase 1a keeps the slot;
     // honouring it is Phase 1b's job, and an unhonoured list must not

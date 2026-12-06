@@ -10276,6 +10276,11 @@ impl Parser {
         } else {
             parsed_keys
         };
+        let leading_lock = if self.mysql_dialect {
+            None
+        } else {
+            self.consume_optional_for_lock_clauses()
+        };
         // v7.39 (round 314, V39) — the row-count clauses come in EITHER
         // order. PG's grammar takes a limit clause and an offset clause
         // as an unordered pair, so `OFFSET 2 LIMIT 3` means exactly what
@@ -10381,24 +10386,15 @@ impl Parser {
             }
             break;
         }
-        // v7.17.0 Phase 3.4 — trailing row-lock clauses:
-        //   FOR { UPDATE | NO KEY UPDATE | SHARE | KEY SHARE }
-        //       [ OF table_name [, …] ]
-        //       [ NOWAIT | SKIP LOCKED ]
-        // Multiple FOR clauses may stack (PG: `FOR UPDATE OF t1
-        // FOR SHARE OF t2`); the engine takes the row locks. A
-        // parenthesized group keeps its own when nothing follows it.
-        if let Some(lock) = self.consume_optional_for_lock_clauses() {
+        // PostgreSQL accepts the lock clauses on either side of LIMIT and OFFSET.
+        // A parenthesized group keeps its clause when nothing follows it.
+        if let Some(lock) = leading_lock.or_else(|| self.consume_optional_for_lock_clauses()) {
             head.locking = Some(alloc::boxed::Box::new(lock));
         }
         Ok(())
     }
 
-    /// v7.17.0 Phase 3.4 — eat zero or more `FOR { UPDATE | NO KEY
-    /// UPDATE | SHARE | KEY SHARE } [ OF tbl[, …] ] [ NOWAIT | SKIP
-    /// LOCKED ]` trailers. Each clause is fully accepted and
-    /// discarded — SPG's single-writer model already satisfies the
-    /// callers' implicit ordering requirement. Stops at the first token that isn't `FOR`.
+    /// Read consecutive `FOR` row-lock clauses into the query's locking clause.
     fn consume_optional_for_lock_clauses(&mut self) -> Option<crate::ast::LockingClause> {
         // v7.39 (round 293, E3 Phase 1) — the clause is REPORTED now,
         // not discarded. PG keeps the strongest of several clauses; the
