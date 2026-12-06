@@ -39,11 +39,13 @@ mod wait_order;
 
 pub(crate) use find::nested_locking_strength;
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use spg_sql::ast::TableLockMode;
 use spg_storage::row_header::{RelId, RowId};
+
+use wait_order::{WaitEdges, WaitKind};
 
 /// 9.2.0 — the modes `requested` cannot be granted beside, as a bit per
 /// mode (weakest = bit 0), PostgreSQL's table-level conflict table.
@@ -208,19 +210,6 @@ pub struct LockTable {
     next_wait: u64,
 }
 
-#[derive(Debug, Default, Clone)]
-struct WaitEdges {
-    blockers: BTreeSet<u64>,
-    kind: WaitKind,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum WaitKind {
-    #[default]
-    Transaction,
-    OtherLock,
-}
-
 impl LockTable {
     #[must_use]
     pub fn new() -> Self {
@@ -339,7 +328,7 @@ impl LockTable {
                     }),
                 }
                 self.rekey_holds(owner, version);
-                self.wait_on_non_transaction_locks(version, &blockers)
+                self.wait_on_locks(version, &blockers)
             }
         }
     }
@@ -369,54 +358,6 @@ impl LockTable {
             .count()
     }
 
-    /// 8.0.3 — park `waiter` behind whole transactions rather than a
-    /// row: the ones holding an uncommitted key it wants to write.
-    ///
-    /// PG makes a writer that meets another transaction's in-progress unique key wait for that
-    /// transaction to end, and the wait is a wait-for edge like any other — two transactions each
-    /// inserting the key the other already holds is a deadlock, and PG names a victim. The same
-    /// graph, so the same detector sees both kinds of cycle, including one that mixes a row lock
-    /// with a key.
-    pub fn wait_on_versions(&mut self, waiter: u64, blockers: &[u64]) -> LockOutcome {
-        self.add_wait(waiter, blockers, WaitKind::Transaction)
-            .unwrap_or_else(|| LockOutcome::WouldBlock {
-                on: blockers.to_vec(),
-            })
-    }
-
-    pub(crate) fn wait_on_non_transaction_locks(
-        &mut self,
-        waiter: u64,
-        blockers: &[u64],
-    ) -> LockOutcome {
-        self.add_wait(waiter, blockers, WaitKind::OtherLock)
-            .unwrap_or_else(|| LockOutcome::WouldBlock {
-                on: blockers.to_vec(),
-            })
-    }
-
-    fn add_wait(&mut self, waiter: u64, blockers: &[u64], kind: WaitKind) -> Option<LockOutcome> {
-        self.start_waiting(waiter);
-        let edges = self.wait_for.entry(waiter).or_default();
-        edges.kind = kind;
-        for &b in blockers {
-            if b != waiter {
-                edges.blockers.insert(b);
-            }
-        }
-        let cycle = self.find_cycle(waiter)?;
-        let victim = self.longest_waiting(&cycle, waiter);
-        crate::lock_waits::note_release(); // a parked victim must try again to learn it
-        Some(LockOutcome::Deadlock { victim })
-    }
-
-    /// 8.0.3 — `waiter` is no longer blocked: drop its wait-for edges, or a later wait could close
-    /// a cycle that no longer exists. (Its place in the wait order stays: each try of a statement
-    /// clears its edges before it waits again, and it has waited since its first.)
-    pub fn clear_wait(&mut self, waiter: u64) {
-        self.wait_for.remove(&waiter);
-    }
-
     /// Number of rows with at least one holder or waiter, for `pg_locks` and tests.
     #[must_use]
     pub fn locked_row_count(&self) -> usize {
@@ -443,49 +384,6 @@ impl LockTable {
             }
         }
         out
-    }
-
-    /// The cycle in edge order, starting at the waiter reporting it.
-    fn find_cycle(&self, start: u64) -> Option<Vec<u64>> {
-        let mut path = alloc::vec![start];
-        let mut on_path = BTreeSet::new();
-        self.dfs_cycle(start, start, &mut on_path, &mut path)
-            .then_some(path)
-    }
-
-    fn dfs_cycle(
-        &self,
-        start: u64,
-        node: u64,
-        on_path: &mut BTreeSet<u64>,
-        path: &mut Vec<u64>,
-    ) -> bool {
-        on_path.insert(node);
-        if let Some(edges) = self.wait_for.get(&node) {
-            for &next in &edges.blockers {
-                if next == start {
-                    return true;
-                }
-                if !on_path.contains(&next) {
-                    path.push(next);
-                    if self.dfs_cycle(start, next, on_path, path) {
-                        return true;
-                    }
-                    path.pop();
-                }
-            }
-        }
-        on_path.remove(&node);
-        false
-    }
-
-    /// DETAIL for a cycle of transaction waits uses ShareLock on each xid.
-    pub(crate) fn transaction_wait_cycle(&self, waiter: u64) -> Option<Vec<u64>> {
-        let cycle = self.find_cycle(waiter)?;
-        cycle
-            .iter()
-            .all(|node| self.wait_for[node].kind == WaitKind::Transaction)
-            .then_some(cycle)
     }
 }
 

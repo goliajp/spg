@@ -313,11 +313,7 @@ impl Engine {
             (since, blockers)
         };
         let nodes: Vec<u64> = blockers.iter().map(|(n, _)| *n).collect();
-        let outcome = self
-            .shared
-            .locks
-            .lock()
-            .wait_on_non_transaction_locks(node, &nodes);
+        let outcome = self.shared.locks.lock().wait_on_locks(node, &nodes);
         if matches!(outcome, crate::locks::LockOutcome::Deadlock { .. }) {
             // the earliest wait start, the older identity where none is known
             let started = |(at, n): (Option<i64>, u64)| (at.unwrap_or(i64::MAX), n);
