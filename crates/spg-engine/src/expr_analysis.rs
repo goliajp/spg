@@ -493,3 +493,35 @@ pub(crate) fn rewrite_nodes_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr) -> b
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+    use spg_sql::{
+        ast::{SelectItem, Statement},
+        parser::parse_statement,
+    };
+
+    #[test]
+    fn aggregate_filter_columns_are_visited() {
+        let Statement::Select(stmt) =
+            parse_statement("SELECT sum(w) FILTER (WHERE inner_t.x = outer_t.x) FROM inner_t")
+                .unwrap()
+        else {
+            panic!("expected SELECT");
+        };
+        let [SelectItem::Expr { expr, .. }] = stmt.items.as_slice() else {
+            panic!("expected aggregate expression");
+        };
+        let mut columns = Vec::new();
+        super::visit_expr_columns_and_subqueries(
+            expr,
+            &mut |col| columns.push((col.qualifier.as_deref(), col.name.as_str())),
+            &mut |_| {},
+        );
+        assert_eq!(
+            columns,
+            [(None, "w"), (Some("inner_t"), "x"), (Some("outer_t"), "x")]
+        );
+    }
+}

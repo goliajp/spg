@@ -197,6 +197,12 @@ fn correlated_window_keys_use_the_outer_row() {
              FROM outer_values a ORDER BY a.key",
             "1|9\n2|1\n3|10",
         ),
+        (
+            "SELECT a.key, (SELECT max(z.total) FROM \
+               (SELECT sum(b.w) FILTER (WHERE b.key = a.key) OVER () AS total FROM inner_values b) z) \
+             FROM outer_values a ORDER BY a.key",
+            "1|1\n2|9\n3|",
+        ),
     ];
     assert_eq!(
         cases.map(|(sql, _)| crate::e2e_fk_internal_triggers_920::run(&mut e, sql)),
