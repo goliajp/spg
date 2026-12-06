@@ -62,7 +62,7 @@ pub use event_trigger::{
 pub use grant_scope::AllInSchemaKind;
 use json_table::fmt_json_table_columns;
 pub use json_table::{JsonTable, JsonTableColumn, JsonTableOnBehavior, JsonWrapper};
-pub use maintain::{MaintainKind, MaintainedRelation};
+pub use maintain::{MaintainKind, MaintainedRelation, MysqlTableOperation};
 pub use objects::TsMapping;
 pub use operator::{
     AlterOperatorAction, AlterOperatorStatement, CreateOperatorStatement, DropOperatorStatement,
@@ -986,6 +986,7 @@ pub enum Statement {
     },
     /// `ANALYZE [table [(cols)], …]`; none names every table the role may maintain.
     Analyze(Vec<MaintainedRelation>),
+    MysqlMaintain(MysqlTableOperation, Vec<MaintainedRelation>),
     /// v7.39.9 — MySQL's top-level `RENAME TABLE a TO b [, c TO d]`. PostgreSQL has only `ALTER
     /// TABLE … RENAME TO`, so this spelling had nowhere to go; it is what a MySQL migration writes.
     RenameTables(Vec<(String, String)>),
@@ -3693,6 +3694,7 @@ impl Statement {
             | Self::CopyTo { .. }
             | Self::CopyToFile { .. }
             | Self::Analyze { .. }
+            | Self::MysqlMaintain(..)
             | Self::Maintain { .. }
             | Self::Vacuum { .. }
             | Self::Begin { .. }
@@ -5502,6 +5504,7 @@ impl Statement {
             | Self::AlterTable(_)
             | Self::Truncate { .. }
             | Self::Analyze { .. }
+            | Self::MysqlMaintain(..)
             | Self::CreateStatistics { .. }
             | Self::AlterStatisticsTarget { .. }
             | Self::CreateView { .. }
@@ -5674,7 +5677,7 @@ impl Statement {
             | Statement::CreateSubscription(_)
             | Statement::AlterSubscription(_)
             | Statement::DropSubscription { .. }
-            | Statement::Analyze(_)
+            | Statement::Analyze(_) | Statement::MysqlMaintain(..)
             | Statement::Truncate { .. }
             | Statement::CompactColdSegments
             | Statement::SetParameter { .. }
@@ -6466,6 +6469,7 @@ impl fmt::Display for Statement {
                 f.write_str("ANALYZE")?;
                 maintain::write_relations(f, tables)
             }
+            Self::MysqlMaintain(op, tables) => maintain::write_mysql_operation(f, *op, tables),
             Self::CompactColdSegments => f.write_str("COMPACT COLD SEGMENTS"),
             Self::Explain(e) => {
                 if e.suggest {

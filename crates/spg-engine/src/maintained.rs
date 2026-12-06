@@ -7,11 +7,16 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::MaintainedRelation;
+use spg_sql::ast::{MaintainedRelation, MysqlTableOperation};
 use spg_sql::namespace::{bare_of, database_of, is_qualified, schema_of};
 use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
 
 use crate::{Engine, EngineError, QueryResult};
+
+struct MysqlMaintenanceResult {
+    tables: Vec<(String, Vec<String>)>,
+    rows: Vec<Row<'static>>,
+}
 
 impl Engine {
     /// Each named table's key, a partitioned one's partitions before it,
@@ -106,69 +111,146 @@ impl Engine {
         Ok(tables.len())
     }
 
-    /// MySQL 9.7.4's `ANALYZE TABLE`: a result set with one verdict per
-    /// written name, labelled `db.name` as written, the session's database
-    /// for a bare one. A missing table, a view or an unknown database is a
-    /// verdict row, not an error, and the other names are analysed.
-    pub(crate) fn mysql_analyze(
+    /// MySQL table maintenance reports one verdict per written name.
+    pub(crate) fn mysql_maintain(
         &mut self,
+        operation: MysqlTableOperation,
         targets: &[MaintainedRelation],
     ) -> Result<QueryResult, EngineError> {
+        if operation == MysqlTableOperation::Flush {
+            return self.mysql_flush_tables(targets);
+        }
         let session_db = String::from(self.session_param("spg.database").unwrap_or("spg"));
         let mut tables = Vec::new();
         let mut rows = Vec::new();
-        for r in targets {
-            // a written `db.t` reaches here keyed `db<NUL>public<NUL>t`
-            let db = match database_of(&r.name) {
-                Some(d) if !d.is_empty() => d,
-                _ if is_qualified(&r.name) => schema_of(&r.name),
-                _ => &session_db,
-            };
-            let label = alloc::format!("{db}.{}", bare_of(&r.name));
-            let verdict = match self.maintained_tables(core::slice::from_ref(r), "analyze") {
-                Ok(found) => {
-                    tables.extend(found);
-                    None
-                }
-                Err(EngineError::Storage(StorageError::TableNotFound { .. })) => {
-                    Some(if db != session_db && !self.mysql_database_exists(db) {
-                        (
-                            alloc::format!("Unknown database '{db}'"),
-                            "error",
-                            "Corrupt",
-                        )
-                    } else if self.active_catalog().view(&r.name).is_some() {
-                        let text = alloc::format!("'{label}' is not BASE TABLE");
-                        (text, "status", "Operation failed")
-                    } else {
-                        let text = alloc::format!("Table '{label}' doesn't exist");
-                        (text, "status", "Operation failed")
-                    })
-                }
-                Err(e) => return Err(e),
-            };
-            let row = |kind: &str, text: &str| {
-                let cells = [label.as_str(), "analyze", kind, text];
-                Row::new(
-                    cells
-                        .iter()
-                        .map(|c| Value::text(String::from(*c)))
-                        .collect(),
-                )
-            };
-            match verdict {
-                None => rows.push(row("status", "OK")),
-                Some((error, kind, text)) => {
-                    rows.push(row("Error", &error));
-                    rows.push(row(kind, text));
-                }
+        for target in targets {
+            let result = self.mysql_maintenance_target(operation, target, &session_db)?;
+            tables.extend(result.tables);
+            rows.extend(result.rows);
+        }
+        if operation == MysqlTableOperation::Optimize {
+            for (key, _) in &tables {
+                self.vacuum_one_table(key);
             }
         }
-        self.analyze_tables(&tables, false)?;
+        if matches!(
+            operation,
+            MysqlTableOperation::Analyze | MysqlTableOperation::Optimize
+        ) {
+            self.analyze_tables(&tables, false)?;
+        }
         let columns = ["Table", "Op", "Msg_type", "Msg_text"]
             .iter()
             .map(|n| ColumnSchema::new(*n, DataType::Text, false))
             .collect();
         Ok(QueryResult::Rows { columns, rows })
+    }
+
+    fn mysql_maintenance_target(
+        &mut self,
+        operation: MysqlTableOperation,
+        target: &MaintainedRelation,
+        session_db: &str,
+    ) -> Result<MysqlMaintenanceResult, EngineError> {
+        let verb = operation.name();
+        let name = &target.name;
+        let db = match database_of(name) {
+            Some(d) if !d.is_empty() => d,
+            _ if is_qualified(name) => schema_of(name),
+            _ => session_db,
+        };
+        let label = alloc::format!("{db}.{}", bare_of(name));
+        let row = |kind: &str, text: &str| {
+            Row::new(
+                [label.as_str(), verb, kind, text]
+                    .into_iter()
+                    .map(|v| Value::text(String::from(v)))
+                    .collect(),
+            )
+        };
+        let tables = match self.maintained_tables(core::slice::from_ref(target), verb) {
+            Ok(tables) => tables,
+            Err(EngineError::Storage(StorageError::TableNotFound { .. })) => {
+                let (message, kind, status) =
+                    self.mysql_maintenance_missing(name, db, session_db, &label);
+                return Ok(MysqlMaintenanceResult {
+                    tables: Vec::new(),
+                    rows: alloc::vec![row("Error", &message), row(kind, status)],
+                });
+            }
+            Err(e) => return Err(e),
+        };
+        let rows = match operation {
+            MysqlTableOperation::Check
+                if tables
+                    .iter()
+                    .any(|(key, _)| !self.table_layout_is_consistent(key)) =>
+            {
+                alloc::vec![
+                    row("Error", "Inconsistent table layout"),
+                    row("error", "Corrupt")
+                ]
+            }
+            MysqlTableOperation::Optimize => alloc::vec![
+                row(
+                    "note",
+                    "Table does not support optimize, doing recreate + analyze instead"
+                ),
+                row("status", "OK"),
+            ],
+            _ => alloc::vec![row("status", "OK")],
+        };
+        Ok(MysqlMaintenanceResult { tables, rows })
+    }
+
+    fn mysql_maintenance_missing(
+        &self,
+        name: &str,
+        db: &str,
+        session_db: &str,
+        label: &str,
+    ) -> (String, &'static str, &'static str) {
+        if db != session_db && !self.mysql_database_exists(db) {
+            (
+                alloc::format!("Unknown database '{db}'"),
+                "error",
+                "Corrupt",
+            )
+        } else if self.active_catalog().view(name).is_some() {
+            (
+                alloc::format!("'{label}' is not BASE TABLE"),
+                "status",
+                "Operation failed",
+            )
+        } else {
+            (
+                alloc::format!("Table '{label}' doesn't exist"),
+                "status",
+                "Operation failed",
+            )
+        }
+    }
+
+    fn table_layout_is_consistent(&self, key: &str) -> bool {
+        self.active_catalog().get_by_key(key).is_some_and(|table| {
+            let row_count = table.row_count();
+            let width = table.schema().columns.len();
+            table.headers().len() == row_count
+                && table.rowids().len() == row_count
+                && table.rows().iter().all(|row| row.values.len() == width)
+        })
+    }
+
+    fn mysql_flush_tables(
+        &mut self,
+        targets: &[MaintainedRelation],
+    ) -> Result<QueryResult, EngineError> {
+        self.require_owner(None, || "FLUSH TABLES".into())?;
+        self.maintained_tables(targets, "flush")?;
+        // the catalog has no open-table cache to close
+        Ok(QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: false,
+        })
     }
 }

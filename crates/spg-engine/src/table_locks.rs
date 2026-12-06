@@ -87,7 +87,9 @@ pub(crate) fn statement_table_locks(
                 M::AccessExclusive,
             );
         }
-        Statement::Vacuum { tables: t, .. } | Statement::Analyze(t) => {
+        Statement::Vacuum { tables: t, .. }
+        | Statement::Analyze(t)
+        | Statement::MysqlMaintain(_, t) => {
             tables(&mut out, t.iter().map(|r| &r.name), M::ShareUpdateExclusive)
         }
         Statement::DropIndex { name, .. } => {
@@ -187,6 +189,7 @@ const fn takes_a_strong_lock(stmt: &Statement) -> bool {
             | Statement::RenameTables(_)
             | Statement::Vacuum { .. }
             | Statement::Analyze(_)
+            | Statement::MysqlMaintain(..)
             | Statement::DropIndex { .. }
             | Statement::AlterIndex(_)
     ) || moved_sequence(stmt).is_some()

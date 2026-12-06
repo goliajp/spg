@@ -18,6 +18,26 @@ pub enum MaintainKind {
     ClusterRelation,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MysqlTableOperation {
+    Analyze,
+    Check,
+    Optimize,
+    Flush,
+}
+
+impl MysqlTableOperation {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Analyze => "analyze",
+            Self::Check => "check",
+            Self::Optimize => "optimize",
+            Self::Flush => "flush",
+        }
+    }
+}
+
 /// A relation a VACUUM or ANALYZE names, with the columns its list names
 /// (none for the whole table).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,4 +62,18 @@ pub(super) fn write_relations(
         }
     }
     Ok(())
+}
+
+pub(super) fn write_mysql_operation(
+    f: &mut core::fmt::Formatter<'_>,
+    operation: MysqlTableOperation,
+    tables: &[MaintainedRelation],
+) -> core::fmt::Result {
+    f.write_str(match operation {
+        MysqlTableOperation::Analyze => "ANALYZE TABLE",
+        MysqlTableOperation::Check => "CHECK TABLE",
+        MysqlTableOperation::Optimize => "OPTIMIZE TABLE",
+        MysqlTableOperation::Flush => "FLUSH TABLES",
+    })?;
+    write_relations(f, tables)
 }

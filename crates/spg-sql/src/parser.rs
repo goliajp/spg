@@ -37,9 +37,6 @@ type WindowDef = (
     Option<WindowFrame>,
 );
 
-/// Whether a statement's leading keyword is a dump-emitted form SPG accepts
-/// as a no-op: it is read to the next `;` as `Statement::Empty`.
-/// v7.39 (read01 round 57) — wrap a parsed GRANT body in the right statement.
 fn finish_grant(grant: bool, g: GrantStatement) -> Statement {
     if grant {
         Statement::Grant(g)
@@ -53,15 +50,13 @@ fn is_dump_noise_statement(lc: &str) -> bool {
         lc,
         // COMMENT, GRANT and REVOKE are real statements, not noise MySQL bulk-load brackets.
         "unlock"
-            // MySQL OPTIMIZE / ANALYZE TABLE / CHECK TABLE diagnostics that pg_dump-style tools
-            // also emit post-restore.
+            // Legacy dump maintenance spellings accepted by the PostgreSQL parser.
             | "optimize"
             | "check"
             // PG psql backslash meta-commands that newer pg_dump versions emit unescaped (\restrict
             // / \unrestrict). Real psql intercepts these; SPG's PG-wire sees them as raw text.
             | "\\restrict"
             | "\\unrestrict"
-            // MySQL's `DELIMITER` lines, a client directive mysqldump emits inline
             | "delimiter"
             // Maintenance and session statements pg_dump, pg_dumpall and
             // startup scripts emit that have nothing to act on here (no
@@ -1982,6 +1977,9 @@ impl Parser {
             }
             if (lc == "lock" || lc == "unlock") && self.mysql_dialect {
                 return self.mysql_lock_tables();
+            }
+            if self.mysql_dialect && matches!(lc.as_str(), "optimize" | "check" | "flush") {
+                return self.parse_mysql_maintenance(&lc);
             }
             if is_dump_noise_statement(&lc) {
                 self.consume_until_statement_boundary();

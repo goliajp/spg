@@ -274,7 +274,9 @@ fn written_names<'a>(
             spg_sql::mysql_show::MysqlShown::Columns(name) => rel.push(name),
             spg_sql::mysql_show::MysqlShown::CreateDatabase { .. } => {}
         },
-        Statement::Vacuum { tables, .. } | Statement::Analyze(tables) => {
+        Statement::Vacuum { tables, .. }
+        | Statement::Analyze(tables)
+        | Statement::MysqlMaintain(_, tables) => {
             rel.extend(tables.iter_mut().map(|r| &mut r.name));
         }
         Statement::DropIndex { name, table, .. } => {

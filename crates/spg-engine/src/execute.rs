@@ -2619,6 +2619,7 @@ impl Engine {
                 "WAIT FOR WAL POSITION must be handled by the server layer".into(),
             )),
             Statement::Analyze(tables) => self.exec_analyze(&tables),
+            Statement::MysqlMaintain(op, tables) => self.mysql_maintain(op, &tables),
             // v7.39.9 — MySQL's `RENAME TABLE a TO b [, c TO d]`: each pair
             // goes through `ALTER TABLE … RENAME TO`, so the two agree.
             Statement::RenameTables(pairs) => {

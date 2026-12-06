@@ -7,7 +7,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::MaintainedRelation;
+use spg_sql::ast::{MaintainedRelation, MysqlTableOperation};
 use spg_storage::{ColumnSchema, CompactReport, DataType, IndexKind, Row, StorageError, Value};
 
 use crate::{
@@ -90,7 +90,7 @@ impl Engine {
         }
         // MySQL answers `ANALYZE TABLE` with a result set, one verdict per written name
         if self.sess().speaks_mysql && !targets.is_empty() {
-            return self.mysql_analyze(targets);
+            return self.mysql_maintain(MysqlTableOperation::Analyze, targets);
         }
         // the active catalog: the tables this transaction created count
         let tables = if targets.is_empty() {

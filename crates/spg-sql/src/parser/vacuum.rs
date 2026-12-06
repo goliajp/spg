@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{MaintainedRelation, Statement};
+use crate::ast::{MaintainedRelation, MysqlTableOperation, Statement};
 use crate::lexer::Token;
 
 /// PostgreSQL 18's VACUUM options. Only FULL and ANALYZE change what SPG
@@ -135,6 +135,35 @@ impl Parser {
             self.advance();
         }
         Ok(Statement::Analyze(self.parse_maintained_relations()?))
+    }
+
+    pub(super) fn parse_mysql_maintenance(&mut self, verb: &str) -> Result<Statement, ParseError> {
+        use MysqlTableOperation::{Check, Flush, Optimize};
+        let operation = match verb {
+            "check" => Check,
+            "optimize" => Optimize,
+            "flush" => Flush,
+            _ => unreachable!("only parsed maintenance keywords reach this arm"),
+        };
+        self.advance();
+        if operation != Check && (self.at_word("local") || self.at_word("no_write_to_binlog")) {
+            self.advance();
+        }
+        let noun = if operation == Flush {
+            Token::Tables
+        } else {
+            Token::Table
+        };
+        if *self.peek() != noun {
+            return Err(self.err(alloc::format!("expected {noun:?} after {verb}")));
+        }
+        self.advance();
+        let tables = self.parse_maintained_relations()?;
+        if (tables.is_empty() && operation != Flush) || tables.iter().any(|t| !t.columns.is_empty())
+        {
+            return Err(self.err(alloc::format!("expected table names for {verb}")));
+        }
+        Ok(Statement::MysqlMaintain(operation, tables))
     }
 
     /// The relations a VACUUM or ANALYZE names, each with its column list.

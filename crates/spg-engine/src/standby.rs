@@ -78,7 +78,7 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|l| l.strength != LockStrength::Share),
                 Statement::MysqlLockTables(tables) => tables.iter().any(|(_, write)| *write),
-                Statement::Analyze(_) => true,
+                Statement::Analyze(_) | Statement::MysqlMaintain(..) => true,
                 other => other.read_only_violation_tag().is_some(),
             };
             return if refused {
