@@ -1,0 +1,102 @@
+use std::net::TcpStream;
+
+use crate::e2e_table_locks_920::{connect, err_detail, ok, spawn, unique_dir};
+
+fn clustered(s: &mut TcpStream) -> Vec<String> {
+    ok(
+        s,
+        "SELECT relname FROM pg_index JOIN pg_class ON oid = indexrelid
+         WHERE indrelid = 'public.t'::regclass AND indisclustered",
+    )
+}
+
+#[test]
+fn alter_table_cluster_selection_tracks_the_index() {
+    let dir = unique_dir();
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    for sql in [
+        "CREATE TABLE t (id int PRIMARY KEY, v int)",
+        "INSERT INTO t VALUES (3,30), (1,10), (2,20)",
+        "CREATE INDEX t_v ON t (v DESC)",
+        "CREATE SCHEMA other",
+        "CREATE TABLE other.t (v int)",
+        "CREATE INDEX t_v ON other.t (v)",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert!(clustered(&mut s).is_empty());
+    ok(&mut s, "ALTER TABLE t CLUSTER ON t_pkey");
+    assert_eq!(clustered(&mut s), ["t_pkey"]);
+    ok(&mut s, "BEGIN");
+    ok(&mut s, "ALTER TABLE t CLUSTER ON t_v");
+    assert_eq!(clustered(&mut s), ["t_v"]);
+    ok(&mut s, "ROLLBACK");
+    assert_eq!(clustered(&mut s), ["t_pkey"]);
+    ok(&mut s, "ALTER TABLE t CLUSTER ON t_v");
+    ok(&mut s, "ALTER INDEX t_v RENAME TO t_renamed");
+    assert_eq!(clustered(&mut s), ["t_renamed"]);
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    assert_eq!(clustered(&mut s), ["t_renamed"], "WAL replay");
+    ok(&mut s, "CHECKPOINT");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    assert_eq!(clustered(&mut s), ["t_renamed"], "checkpoint reload");
+
+    ok(&mut s, "ALTER TABLE t SET WITHOUT CLUSTER");
+    assert!(clustered(&mut s).is_empty());
+    ok(&mut s, "ALTER TABLE t CLUSTER ON t_renamed");
+    ok(&mut s, "DROP INDEX t_renamed");
+    ok(&mut s, "CREATE INDEX t_renamed ON t (v DESC)");
+    assert!(clustered(&mut s).is_empty());
+    assert_eq!(
+        ok(&mut s, "SELECT id, v FROM t ORDER BY id"),
+        ["1|10", "2|20", "3|30"]
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn alter_table_cluster_selection_checks_the_index() {
+    let dir = unique_dir();
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    for sql in [
+        "CREATE TABLE t (id int PRIMARY KEY, v int)",
+        "CREATE INDEX t_partial ON t (v) WHERE v > 20",
+        "CREATE INDEX t_hash ON t USING hash (v)",
+        "CREATE TABLE u (v int)",
+        "CREATE INDEX u_v ON u (v)",
+        "ALTER TABLE t CLUSTER ON t_pkey",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (index, error) in [
+        (
+            "t_missing",
+            "42704 index \"t_missing\" for table \"t\" does not exist",
+        ),
+        ("u_v", "42809 \"u_v\" is not an index for table \"t\""),
+        (
+            "t_partial",
+            "0A000 cannot cluster on partial index \"t_partial\"",
+        ),
+        (
+            "t_hash",
+            "0A000 cannot cluster on index \"t_hash\" because access method does not support clustering",
+        ),
+    ] {
+        let sql = format!("ALTER TABLE t CLUSTER ON {index}");
+        assert_eq!(err_detail(&mut s, &sql).0, error, "{sql}");
+        assert_eq!(clustered(&mut s), ["t_pkey"]);
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
