@@ -17,6 +17,7 @@ use spg_storage::{ColumnSchema, Row, StorageError, Value};
 use super::merge_returning::MergeRetRecord;
 use super::merge_stats::MergeStats;
 use super::{child_rows, merge_hierarchy, returning};
+use crate::constraints::ParentKeyView;
 use crate::merge_after::MergeFired;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
@@ -170,7 +171,12 @@ impl Engine {
         // written, as PostgreSQL's run at the end of the statement: a row a
         // later source row unlinks from a deleted parent stays
         let gone = core::mem::take(&mut st.gone);
-        self.cascade_fk_deletes(t.name, &gone, &mut Default::default())?;
+        self.cascade_fk_deletes(
+            t.name,
+            &gone,
+            ParentKeyView::Written,
+            &mut Default::default(),
+        )?;
         let deleted: &[&str] = if gone.is_empty() { &[] } else { &["DELETE"] };
         self.fire_fk_before(t.name, deleted, cancel)?;
         self.merge_after_rows(

@@ -9,7 +9,7 @@ use spg_storage::Value;
 
 use super::child_rows::Moved;
 use crate::constraints::{
-    ChildPlan, enforce_fk_inserts, plan_fk_parent_deletions, plan_fk_parent_updates,
+    ChildPlan, ParentKeyView, enforce_fk_inserts, plan_fk_parent_deletions, plan_fk_parent_updates,
 };
 use crate::{Engine, EngineError};
 
@@ -112,6 +112,7 @@ impl Engine {
         &mut self,
         table: &str,
         rows: &[Vec<Value<'static>>],
+        keys: ParentKeyView,
         moved: &mut Moved,
     ) -> Result<(), EngineError> {
         self.note_unfired_actions(table, 2, &|_| !rows.is_empty());
@@ -120,7 +121,7 @@ impl Engine {
             table,
             &[],
             rows,
-            &self.check_snapshot(),
+            (&self.check_snapshot(), keys),
             &|state| self.fires_now(state),
         )? {
             ChildPlan::Steps(steps, removes) => {
@@ -139,7 +140,7 @@ impl Engine {
         }
         self.note_fk_cascaded(&steps);
         for (child, removed) in gone {
-            self.cascade_fk_deletes(&child, &removed, moved)?;
+            self.cascade_fk_deletes(&child, &removed, ParentKeyView::Planned, moved)?;
         }
         Ok(())
     }

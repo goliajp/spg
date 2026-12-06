@@ -2114,7 +2114,12 @@ impl Engine {
         };
         let _ = table;
         // the referencing keys act once the rows are gone, as PostgreSQL's do
-        self.cascade_fk_deletes(&stmt.table, &to_delete_rows, &mut Default::default())?;
+        self.cascade_fk_deletes(
+            &stmt.table,
+            &to_delete_rows,
+            crate::constraints::ParentKeyView::Planned,
+            &mut Default::default(),
+        )?;
         let events: &[&str] = if positions.is_empty() {
             &[]
         } else {

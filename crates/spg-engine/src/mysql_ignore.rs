@@ -194,7 +194,10 @@ impl Engine {
                 table,
                 &[],
                 core::slice::from_ref(&row),
-                &self.check_snapshot(),
+                (
+                    &self.check_snapshot(),
+                    crate::constraints::ParentKeyView::Planned,
+                ),
                 &|state| self.fires_now(state),
             );
             match planned {

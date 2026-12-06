@@ -3633,6 +3633,29 @@ fn stored_key(catalog: &Catalog, name: &str) -> String {
         .map_or_else(|| String::from(name), |t| t.schema().name.clone())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ParentKeyView {
+    Planned,
+    Written,
+}
+
+fn replacement_key_is_visible(
+    catalog: &Catalog,
+    fk: &spg_storage::ForeignKeyConstraint,
+    key: &[&Value],
+    live: &spg_storage::snapshot::Snapshot,
+) -> bool {
+    let Some(parent) = catalog.get_by_key(&fk.parent_table) else {
+        return false;
+    };
+    if parent.schema().partitioned_as().is_some() {
+        let leaves = partition_fks::leaves(catalog, parent, &fk.parent_columns);
+        let (presence, _) = partition_fks::find(&leaves, key, live, &mut InFlight::default());
+        return matches!(presence, KeyThere::Yes(_));
+    }
+    lookup_row_position_by_keys(catalog, &fk.parent_table, &fk.parent_columns, key, live).is_some()
+}
+
 /// The FK fallout of a DELETE on a parent: RESTRICT / NO ACTION refuse, CASCADE
 /// deletes the children (recursively), SET NULL / SET DEFAULT rewrite them.
 pub(crate) fn plan_fk_parent_deletions(
@@ -3640,7 +3663,7 @@ pub(crate) fn plan_fk_parent_deletions(
     parent_table_name: &str,
     to_delete_positions: &[usize],
     to_delete_rows: &[Vec<Value<'static>>],
-    live: &spg_storage::snapshot::Snapshot,
+    (live, keys): (&spg_storage::snapshot::Snapshot, ParentKeyView),
     fires: &dyn Fn(u8) -> bool,
 ) -> Result<ChildPlan, EngineError> {
     use alloc::collections::{BTreeMap, BTreeSet};
@@ -3687,6 +3710,12 @@ pub(crate) fn plan_fk_parent_deletions(
                 }
                 let parent_key: Vec<&Value> = columns.iter().map(|&pi| &parent_row[pi]).collect();
                 if parent_key.iter().any(|v| matches!(v, Value::Null)) {
+                    continue;
+                }
+                if fk.on_delete == spg_storage::FkAction::NoAction
+                    && matches!(keys, ParentKeyView::Written)
+                    && replacement_key_is_visible(catalog, fk, &parent_key, live)
+                {
                     continue;
                 }
                 if let Some(parent) = catalog.get_by_key(&cur_parent) {
