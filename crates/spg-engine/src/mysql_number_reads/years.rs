@@ -96,7 +96,7 @@ impl Scope<'_> {
             return;
         }
         wrap(year, CastTarget::Int);
-        if crate::eval::compiled::constant_expr(other) {
+        if crate::eval::compiled::constant_expr_with(other, is_constant_year_function) {
             wrap(other, CastTarget::Named(AS_YEAR.into()));
         } else if self.is_temporal(other) {
             as_double(other, Kind::Ordinal);
@@ -104,6 +104,14 @@ impl Scope<'_> {
             self.read_string(other);
         }
     }
+}
+
+fn is_constant_year_function(name: &str) -> bool {
+    // these string functions may use session settings, but are constant for this comparison
+    ["concat", "concat_ws", "lower", "upper"]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
+        || crate::immutable_fn::is_immutable_builtin(name)
 }
 
 /// Whether argument `i` of a regexp function is a string: the subject, the

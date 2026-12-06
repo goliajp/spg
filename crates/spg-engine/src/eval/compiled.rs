@@ -14,7 +14,9 @@ use spg_sql::ast::{BinOp, ColumnName, Expr, Literal, UnOp};
 use spg_storage::{Row, Value};
 
 mod cmp_pair;
+mod constant;
 mod like_substring;
+pub(crate) use constant::{constant_expr, constant_expr_with};
 use like_substring::{like_substring_match, like_substring_shape};
 
 use super::case_rules::{IlikeCase, ilike_case};
@@ -1789,31 +1791,6 @@ pub(crate) fn constant_projection_value(e: &Expr, ctx: &EvalContext<'_>) -> Opti
         return None;
     }
     eval_expr(e, &Row::new(alloc::vec::Vec::new()), ctx).ok()
-}
-
-/// v7.39 (round 597) — an expression whose value cannot depend on the row.
-/// An allowlist of node kinds, for the reason rounds 590 and 596 recorded:
-/// asking "does it mention a column" would admit a node the walk did not
-/// know about, and a function whose volatility SPG cannot look up.
-///
-/// r1043 — there is a lookup now, so a call to a function on
-/// [`crate::immutable_fn`]'s positive list joins the list. Round 605's
-/// own note recorded `upper('abc')` as the one it could not fold; the
-/// gate it was missing was never the node kind, it was the volatility.
-/// A name that has not been checked against `pg_proc` is still refused,
-/// so the failure mode stays "not folded" rather than "folded wrongly".
-pub(crate) fn constant_expr(e: &Expr) -> bool {
-    match e {
-        Expr::Literal(_) => true,
-        Expr::Array(items) => items.iter().all(constant_expr),
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => constant_expr(expr),
-        Expr::Binary { lhs, rhs, .. } => constant_expr(lhs) && constant_expr(rhs),
-        Expr::FunctionCall { name, args, .. } => {
-            // the arguments first: a column among them answers without the name lookup
-            args.iter().all(constant_expr) && crate::immutable_fn::is_immutable_builtin(name)
-        }
-        _ => false,
-    }
 }
 
 /// v7.39 (round 595) — the source sub-expression of the EXTRACT node a
