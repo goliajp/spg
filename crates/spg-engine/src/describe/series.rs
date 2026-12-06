@@ -10,23 +10,29 @@ use spg_storage::{Catalog, ColumnSchema, DataType};
 pub(crate) fn series_type(args: &[Expr], cols: &[ColumnSchema], cat: Option<&Catalog>) -> DataType {
     let types: Option<alloc::vec::Vec<DataType>> = args
         .iter()
-        .take(3)
+        .take(2)
         .map(|a| super::describe_expr_in(a, cols, cat).map(|s| s.ty))
         .collect();
     let Some(types) = types else {
         return DataType::BigInt;
     };
     let any = |f: fn(&DataType) -> bool| types.iter().any(f);
+    let step = args
+        .get(2)
+        .and_then(|e| super::describe_expr_in(e, cols, cat))
+        .map(|shape| shape.ty);
     if any(|t| matches!(t, DataType::Timestamptz | DataType::Date)) {
         DataType::Timestamptz
     } else if any(|t| matches!(t, DataType::Timestamp)) {
         DataType::Timestamp
-    } else if any(|t| matches!(t, DataType::Numeric { .. })) {
+    } else if any(|t| matches!(t, DataType::Numeric { .. }))
+        || matches!(step, Some(DataType::Numeric { .. }))
+    {
         DataType::Numeric {
             precision: 0,
             scale: 0,
         }
-    } else if any(|t| matches!(t, DataType::BigInt)) {
+    } else if any(|t| matches!(t, DataType::BigInt)) || step == Some(DataType::BigInt) {
         DataType::BigInt
     } else if types
         .iter()
