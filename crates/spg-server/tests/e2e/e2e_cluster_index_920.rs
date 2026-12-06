@@ -25,7 +25,7 @@ fn alter_table_cluster_selection_tracks_the_index() {
     ] {
         ok(&mut s, sql);
     }
-    assert!(clustered(&mut s).is_empty());
+    assert_eq!(clustered(&mut s), Vec::<String>::new());
     ok(&mut s, "ALTER TABLE t CLUSTER ON t_pkey");
     assert_eq!(clustered(&mut s), ["t_pkey"]);
     ok(&mut s, "BEGIN");
@@ -50,11 +50,11 @@ fn alter_table_cluster_selection_tracks_the_index() {
     assert_eq!(clustered(&mut s), ["t_renamed"], "checkpoint reload");
 
     ok(&mut s, "ALTER TABLE t SET WITHOUT CLUSTER");
-    assert!(clustered(&mut s).is_empty());
+    assert_eq!(clustered(&mut s), Vec::<String>::new());
     ok(&mut s, "ALTER TABLE t CLUSTER ON t_renamed");
     ok(&mut s, "DROP INDEX t_renamed");
     ok(&mut s, "CREATE INDEX t_renamed ON t (v DESC)");
-    assert!(clustered(&mut s).is_empty());
+    assert_eq!(clustered(&mut s), Vec::<String>::new());
     assert_eq!(
         ok(&mut s, "SELECT id, v FROM t ORDER BY id"),
         ["1|10", "2|20", "3|30"]

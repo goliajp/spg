@@ -179,7 +179,10 @@ fn reindex_verbose_reports_the_rebuilt_user_indexes() {
             "INFO 00000 table \"other.u\" was reindexed",
         ]
     );
-    assert!(reindex_notices(&mut s, "REINDEX (VERBOSE FALSE) DATABASE").is_empty());
+    assert_eq!(
+        reindex_notices(&mut s, "REINDEX (VERBOSE FALSE) DATABASE"),
+        Vec::<String>::new()
+    );
     ok(&mut s, "SET client_min_messages = notice");
     assert_eq!(
         reindex_notices(&mut s, "REINDEX (VERBOSE) TABLE empty_no_index"),
