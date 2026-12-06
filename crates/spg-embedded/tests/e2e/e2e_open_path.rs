@@ -230,3 +230,35 @@ fn read_only_select_does_not_grow_wal() {
         "SELECT statements must not grow the WAL"
     );
 }
+
+#[test]
+fn create_schema_with_tables_replays_as_one_wal_statement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spg.db");
+    let mut db = Database::open_path(&path).unwrap();
+    db.execute(
+        "CREATE SCHEMA \"WAL Schema\"
+            CREATE TABLE parent (id int PRIMARY KEY)
+            CREATE TABLE \"WAL Schema\".child (id int REFERENCES parent)",
+    )
+    .unwrap();
+    db.execute("INSERT INTO \"WAL Schema\".parent VALUES (7)")
+        .unwrap();
+    db.execute("INSERT INTO \"WAL Schema\".child VALUES (7)")
+        .unwrap();
+    db.simulate_crash();
+    Database::force_unlock(&path).unwrap();
+
+    let mut reopened = Database::open_path(&path).unwrap();
+    assert_eq!(
+        reopened
+            .query("SELECT id FROM \"WAL Schema\".child")
+            .unwrap(),
+        vec![vec![Value::Int(7)]]
+    );
+    assert!(
+        reopened
+            .execute("INSERT INTO \"WAL Schema\".child VALUES (8)")
+            .is_err()
+    );
+}
