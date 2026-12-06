@@ -100,25 +100,7 @@ impl Engine {
         if mvcc {
             table.vacuum(oldest_active, false);
         }
-        let col_pos = table
-            .schema()
-            .columns
-            .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(&column))
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "column \"{column}\" of relation \"{}\" does not exist",
-                    tbl
-                ))
-            })?;
-        // cold-tier rows are encoded by the old type: refuse, not half-apply
-        if table.has_cold_rows_fast() && table.count_cold_locators() > 0 {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "ALTER COLUMN TYPE on {tbl:?}: cold-tier rows exist for this table; \
-                 cold-tier schema rewrite is a v7.37 candidate. Run COMPACT to bring \
-                 the cold rows back to the hot tier and retry."
-            )));
-        }
+        let col_pos = super::retype_checks::column_position(table, tbl, &column)?;
         let schema_cols = table.schema().columns.clone();
         // without USING the old type must convert by assignment
         let old = &schema_cols[col_pos];
@@ -139,6 +121,9 @@ impl Engine {
             && made(&schema_cols[col_pos]).as_ref() != Some(&e)
         {
             return Err(cannot_cast());
+        }
+        if !mysql {
+            super::retype_checks::check_generated_dependency(table, &old.name)?;
         }
         let ctx = eval::EvalContext::new(&schema_cols, None);
         // `None` = a version no snapshot sees, still in the new type (NULL when it does not

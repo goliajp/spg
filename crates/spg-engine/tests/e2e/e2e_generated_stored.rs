@@ -228,3 +228,37 @@ fn set_expression_swaps_and_recomputes() {
             .is_err()
     );
 }
+
+#[test]
+fn alter_type_refuses_columns_read_by_a_generated_expression() {
+    let mut e = Engine::new();
+    e.execute(
+        "CREATE TABLE derived (
+             a int, b int GENERATED ALWAYS AS (a + 1) STORED, c int
+         )",
+    )
+    .unwrap();
+    e.execute("INSERT INTO derived (a,c) VALUES (3,9)").unwrap();
+    for ty in ["bigint", "int"] {
+        let error = e
+            .execute(&format!("ALTER TABLE derived ALTER COLUMN a TYPE {ty}"))
+            .unwrap_err();
+        let (state, message) = spg_engine::sqlstate::error_to_wire(&error);
+        assert_eq!(state, "0A000");
+        assert!(message.contains("Column \"a\" is used by generated column \"b\"."));
+    }
+    e.execute("ALTER TABLE derived ALTER COLUMN c TYPE bigint")
+        .unwrap();
+    assert_eq!(
+        rows(&mut e, "SELECT a,b,c FROM derived"),
+        vec![vec![Value::Int(3), Value::Int(4), Value::BigInt(9)]]
+    );
+    e.execute("ALTER TABLE derived ALTER COLUMN b DROP EXPRESSION")
+        .unwrap();
+    e.execute("ALTER TABLE derived ALTER COLUMN a TYPE bigint")
+        .unwrap();
+    assert_eq!(
+        rows(&mut e, "SELECT a,b,c FROM derived"),
+        vec![vec![Value::BigInt(3), Value::Int(4), Value::BigInt(9)]]
+    );
+}

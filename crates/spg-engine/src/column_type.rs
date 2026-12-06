@@ -3,6 +3,7 @@
 
 mod alter;
 pub(crate) mod anon_record;
+mod retype_checks;
 mod routine_rows;
 mod subquery_enum;
 pub(crate) mod type_names;
