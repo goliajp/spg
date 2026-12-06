@@ -141,3 +141,71 @@ fn sum_avg_spill_past_i128() {
         vec!["16666666666666666666666666666666666667"]
     );
 }
+
+#[test]
+fn stddev_preserves_wide_numeric_inputs_in_groups_and_frames() {
+    use crate::e2e_fk_internal_triggers_920::run;
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE exact_stats (id int, x numeric)")
+        .unwrap();
+    e.execute(
+        "INSERT INTO exact_stats VALUES
+         (1, 0.999999999999999999999999999999999999999),
+         (2, 0.999999999999999999999999999999999999998)",
+    )
+    .unwrap();
+    let want = "0.000000000000000000000000000000000000000707106781186547524400844362104849039284835937688474036588";
+    assert_eq!(run(&mut e, "SELECT stddev(x) FROM exact_stats"), want);
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT stddev(x) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+             FROM exact_stats ORDER BY id"
+        ),
+        format!("\n{want}")
+    );
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT stddev(x), stddev_pop(x)
+             FROM (VALUES ('Infinity'::numeric)) v(x)"
+        ),
+        "|NaN"
+    );
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT stddev(x) = 0 FROM (VALUES (1e200::numeric), (2e200::numeric)) v(x)"
+        ),
+        "f"
+    );
+}
+
+#[test]
+fn avg_promotes_wide_window_sums_before_dividing() {
+    use crate::e2e_fk_internal_triggers_920::run;
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE exact_avg (id int, x numeric)")
+        .unwrap();
+    e.execute(
+        "INSERT INTO exact_avg VALUES
+         (1, 0.99999999999999999999999999999999999999),
+         (2, 0.99999999999999999999999999999999999998),
+         (3, 0.999999999999999999999999999999999999999)",
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT avg(x) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+             FROM exact_avg ORDER BY id"
+        ),
+        "0.99999999999999999999999999999999999999\n\
+         0.99999999999999999999999999999999999999\n\
+         0.999999999999999999999999999999999999990"
+    );
+    assert_eq!(
+        run(&mut e, "SELECT avg(x) FROM exact_avg"),
+        "0.999999999999999999999999999999999999990"
+    );
+}

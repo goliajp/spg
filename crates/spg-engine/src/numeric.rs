@@ -506,19 +506,23 @@ pub(crate) fn numeric_add(a: i128, a_scale: u16, b: i128, b_scale: u16) -> (i128
 /// rounds half-away-from-zero, matching PG18's exact avg output text
 /// including trailing digits. `count` must be > 0 (callers gate on
 /// `count == 0 → NULL`).
-pub(crate) fn numeric_avg(sum_scaled: i128, sum_scale: u16, count: i128) -> (i128, u16) {
-    let rscale = division_display_scale(sum_scaled, sum_scale, count, 0);
-    let (num, den) = if i32::from(rscale) >= i32::from(sum_scale) {
-        let k = rscale - sum_scale;
-        (sum_scaled.saturating_mul(pow10_sat(k)), count)
-    } else {
-        let k = sum_scale - rscale;
-        (sum_scaled, count.saturating_mul(pow10_sat(k)))
-    };
-    (
-        div_round_half_away(num, den).expect("positive count"),
-        rscale,
-    )
+pub(crate) fn numeric_avg(sum: i128, scale: u16, count: i128) -> Value<'static> {
+    match numeric_div(sum, scale, count, 0) {
+        Some((scaled, scale)) => Value::numeric(scaled, scale),
+        None => numeric_avg_big(
+            &spg_storage::bignum::BigNumeric::from_i128(sum, scale),
+            count,
+        ),
+    }
+}
+
+pub(crate) fn numeric_avg_big(
+    sum: &spg_storage::bignum::BigNumeric,
+    count: i128,
+) -> Value<'static> {
+    let count = spg_storage::bignum::BigNumeric::from_i128(count, 0);
+    let scale = division_display_scale_big(sum, &count);
+    crate::eval::binop::bignum_to_value(sum.div(&count, scale).expect("positive count"))
 }
 
 /// PG-compatible division at the selected display scale, rounded half

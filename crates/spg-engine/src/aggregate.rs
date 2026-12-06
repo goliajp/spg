@@ -510,6 +510,7 @@ pub(crate) struct AggState {
     /// float/real input and drops the family back to the f64 accumulators, whose result is then
     /// double precision, matching PG's float8 overload.
     stddev_saw_float: bool,
+    stddev_saw_numeric_special: bool,
     stddev_sum: Option<spg_storage::bignum::BigNumeric>,
     stddev_sum_sq: Option<spg_storage::bignum::BigNumeric>,
     /// v7.39 (round 615) — the same exact Σx / Σx², accumulated in `i128`
@@ -1515,7 +1516,7 @@ fn validate_within_group(
 /// `count` deliberately stays outside: `count(*)` keeps it too, and it is
 /// not part of the numeric running state.
 #[derive(Debug, Default, Clone)]
-struct NumAcc {
+pub(crate) struct NumAcc {
     sum_int: i64,
     sum_float: f64,
     use_float: bool,
@@ -2099,7 +2100,7 @@ fn min_max_unsupported_type(v: &Value<'_>) -> bool {
 /// `&mut FusedAcc`, and passing `&mut NumAcc` plus a separate `&mut i64`
 /// made two base pointers. Folding `count` back into the struct closed the
 /// gap; the attribute never did, so it is not here.
-fn acc_cell(a: &mut NumAcc, v: &Value<'_>) -> Result<(), EvalError> {
+pub(crate) fn acc_cell(a: &mut NumAcc, v: &Value<'_>) -> Result<(), EvalError> {
     match v {
         Value::Null => {}
         Value::SmallInt(n) => {
@@ -5014,54 +5015,109 @@ fn first_ordered_array_agg(e: &Expr) -> Option<(&Expr, &[spg_sql::ast::OrderBy],
     Some((&args[0], order_by, filter.as_deref()))
 }
 
-/// v7.39 (round 615) — the exact pair the finaliser reads: the BigNumeric
-/// accumulator combined with whatever the i128 one still holds. Read-only,
-/// because finalisation only borrows the state.
-fn stddev_exact_pair(
-    st: &AggState,
-) -> Option<(
-    spg_storage::bignum::BigNumeric,
-    spg_storage::bignum::BigNumeric,
-)> {
-    use spg_storage::bignum::BigNumeric as BN;
-    let fast =
-        (!st.stddev_i_spent && (st.stddev_i_sum != 0 || st.stddev_i_sum_sq != 0)).then(|| {
-            (
-                BN::from_i128(st.stddev_i_sum, 0),
-                BN::from_i128(st.stddev_i_sum_sq, 0),
-            )
-        });
-    match (st.stddev_sum.as_ref(), st.stddev_sum_sq.as_ref(), fast) {
-        (Some(s), Some(sq), Some((fs, fsq))) => Some((s.add(&fs), sq.add(&fsq))),
-        (Some(s), Some(sq), None) => Some((s.clone(), sq.clone())),
-        (None, None, Some(pair)) => Some(pair),
-        _ => None,
+pub(crate) fn postgres_exact_avg(a: &NumAcc) -> Value<'static> {
+    use spg_storage::{NumericKind, bignum::BigNumeric};
+    if a.count == 0 {
+        return Value::Null;
     }
+    if a.sum_num_kind != NumericKind::Finite {
+        return Value::numeric_special(a.sum_num_kind);
+    }
+    let ints = i128::from(a.sum_int);
+    let count = i128::from(a.count);
+    if let Some(big) = &a.sum_big {
+        let sum = big.add(&BigNumeric::from_i128(ints, 0));
+        return crate::numeric::numeric_avg_big(&sum, count);
+    }
+    if let Some((sum, scale)) =
+        crate::numeric::numeric_add_checked(a.sum_num_scaled, a.sum_num_scale, ints, 0)
+    {
+        return crate::numeric::numeric_avg(sum, scale, count);
+    }
+    let sum = BigNumeric::from_i128(a.sum_num_scaled, a.sum_num_scale)
+        .add(&BigNumeric::from_i128(ints, 0));
+    crate::numeric::numeric_avg_big(&sum, count)
 }
 
-/// v7.39 (round 615) — fold the i128 Σx / Σx² into the exact BigNumeric
-/// pair and retire the fast accumulator. Called once when an input needs the
-/// slow path, and once at finalisation; both are idempotent because the fast
-/// pair is zeroed as it is spent.
-fn spend_stddev_i128(st: &mut AggState) {
-    if st.stddev_i_spent {
-        return;
+fn accumulate_exact_stddev(st: &mut AggState, v: &Value<'_>) -> bool {
+    use spg_storage::{NumericKind, bignum::BigNumeric};
+    if matches!(v, Value::Numeric { kind, .. } if *kind != NumericKind::Finite) {
+        st.stddev_saw_numeric_special = true;
+        return true;
     }
-    st.stddev_i_spent = true;
-    if st.stddev_i_sum == 0 && st.stddev_i_sum_sq == 0 {
-        // Nothing accumulated: leave the pair as it was (None means "no
-        // exact input yet", which the finaliser reads).
-        return;
+
+    let integer = match v {
+        Value::SmallInt(n) => Some(i128::from(*n)),
+        Value::Int(n) => Some(i128::from(*n)),
+        Value::BigInt(n) => Some(i128::from(*n)),
+        _ => None,
+    };
+    if !st.stddev_i_spent
+        && let Some(x) = integer
+        && let (Some(sum), Some(sum_sq)) = (
+            st.stddev_i_sum.checked_add(x),
+            x.checked_mul(x)
+                .and_then(|sq| st.stddev_i_sum_sq.checked_add(sq)),
+        )
+    {
+        st.stddev_i_sum = sum;
+        st.stddev_i_sum_sq = sum_sq;
+        return true;
     }
-    use spg_storage::bignum::BigNumeric as BN;
-    let sum = BN::from_i128(st.stddev_i_sum, 0);
-    let sum_sq = BN::from_i128(st.stddev_i_sum_sq, 0);
-    st.stddev_sum = Some(st.stddev_sum.as_ref().map_or(sum.clone(), |s| s.add(&sum)));
-    st.stddev_sum_sq = Some(
-        st.stddev_sum_sq
-            .as_ref()
-            .map_or(sum_sq.clone(), |s| s.add(&sum_sq)),
-    );
+
+    let Some(x) = crate::eval::binop::value_to_bignum(v) else {
+        return false;
+    };
+    let sq = x.mul(&x);
+    let (sum, sum_sq) = if st.stddev_i_spent {
+        (
+            st.stddev_sum.take().expect("promoted sum"),
+            st.stddev_sum_sq.take().expect("promoted squared sum"),
+        )
+    } else {
+        st.stddev_i_spent = true;
+        (
+            BigNumeric::from_i128(st.stddev_i_sum, 0),
+            BigNumeric::from_i128(st.stddev_i_sum_sq, 0),
+        )
+    };
+    st.stddev_sum = Some(sum.add(&x));
+    st.stddev_sum_sq = Some(sum_sq.add(&sq));
+    true
+}
+
+fn exact_stddev(st: &AggState, pop: bool, stddev: bool) -> Value<'static> {
+    use spg_storage::{NumericKind, bignum::BigNumeric};
+    if st.stddev_saw_numeric_special {
+        return Value::numeric_special(NumericKind::NaN);
+    }
+    let n = i128::from(st.num.count);
+    let nb = BigNumeric::from_i128(n, 0);
+    let numerator = if let (Some(sum), Some(sum_sq)) = (&st.stddev_sum, &st.stddev_sum_sq) {
+        nb.mul(sum_sq).sub(&sum.mul(sum))
+    } else {
+        let sum = BigNumeric::from_i128(st.stddev_i_sum, 0);
+        nb.mul(&BigNumeric::from_i128(st.stddev_i_sum_sq, 0))
+            .sub(&sum.mul(&sum))
+    };
+    if numerator.is_zero() {
+        return Value::numeric(0, 0);
+    }
+    let divisor = if pop {
+        nb.mul(&nb)
+    } else {
+        nb.mul(&BigNumeric::from_i128(n - 1, 0))
+    };
+    let scale = crate::numeric::division_display_scale_big(&numerator, &divisor);
+    let variance = numerator.div(&divisor, scale).expect("nonzero divisor");
+    let result = if stddev {
+        variance
+            .sqrt(crate::numeric::sqrt_display_scale_big(&variance))
+            .expect("nonnegative variance")
+    } else {
+        variance
+    };
+    crate::eval::binop::bignum_to_value(result)
 }
 
 /// Every argument of a call to a user aggregate; none for a built-in.
@@ -5590,57 +5646,11 @@ pub(crate) fn update_state(
             if is_null {
                 return Ok(());
             }
-            // v7.38 (read01) — keep an exact NUMERIC Σx / Σx² alongside the f64
-            // pair for as long as every input is exact; a float input abandons it.
-            if !st.stddev_saw_float && !mysql {
-                // v7.39 (round 615) — an integer input stays in i128, which is
-                // exact and allocates nothing. Anything else, or an overflow,
-                // spends the fast accumulator into the BigNumeric pair and
-                // takes the old path from there.
-                let as_int = match v {
-                    Value::SmallInt(n) => Some(i128::from(*n)),
-                    Value::Int(n) => Some(i128::from(*n)),
-                    Value::BigInt(n) => Some(i128::from(*n)),
-                    _ => None,
-                };
-                let folded = if st.stddev_i_spent {
-                    None
-                } else if let Some(x) = as_int {
-                    match (
-                        st.stddev_i_sum.checked_add(x),
-                        x.checked_mul(x)
-                            .and_then(|xx| st.stddev_i_sum_sq.checked_add(xx)),
-                    ) {
-                        (Some(s), Some(sq)) => {
-                            st.stddev_i_sum = s;
-                            st.stddev_i_sum_sq = sq;
-                            Some(())
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                if folded.is_none() {
-                    spend_stddev_i128(st);
-                    match crate::eval::binop::value_to_bignum(v) {
-                        Some(b) => {
-                            let sq = b.mul(&b);
-                            st.stddev_sum = Some(
-                                st.stddev_sum
-                                    .as_ref()
-                                    .map_or_else(|| b.clone(), |s| s.add(&b)),
-                            );
-                            st.stddev_sum_sq = Some(
-                                st.stddev_sum_sq
-                                    .as_ref()
-                                    .map_or_else(|| sq.clone(), |s| s.add(&sq)),
-                            );
-                        }
-                        None => st.stddev_saw_float = true,
-                    }
-                }
+            if !mysql && !st.stddev_saw_float && accumulate_exact_stddev(st, v) {
+                st.num.count += 1;
+                return Ok(());
             }
+            st.stddev_saw_float = true;
             let Some(x) = agg_value_to_f64(v) else {
                 return Err(EvalError::TypeMismatch {
                     detail: format!(
@@ -5902,58 +5912,13 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
                 && st.num.sum_num_kind == spg_storage::NumericKind::Finite
             {
                 mysql_avg::exact(&st.num)
-            } else if st.num.use_numeric {
-                // v7.38 (read01, T6.P3) — avg of a special is that special
-                // (NaN→NaN, ±Inf→±Inf); PG matches.
-                if st.num.sum_num_kind != spg_storage::NumericKind::Finite {
-                    Value::numeric_special(st.num.sum_num_kind)
-                } else if let Some(big) = &st.num.sum_big {
-                    // v7.39 (read01 numeric.c) — bignum avg = spilled sum /
-                    // count at PG's division display scale.
-                    use spg_storage::bignum::BigNumeric;
-                    let sum_tot = big.add(&BigNumeric::from_i128(i128::from(st.num.sum_int), 0));
-                    let cnt = BigNumeric::from_i128(i128::from(st.num.count), 0);
-                    let rscale = crate::numeric::division_display_scale_big(&sum_tot, &cnt);
-                    match sum_tot.div(&cnt, rscale) {
-                        Some(q) => crate::eval::binop::bignum_to_value(q),
-                        None => Value::Null,
-                    }
-                } else {
-                    let (sum_scaled, sum_scale) = crate::numeric::numeric_add(
-                        st.num.sum_num_scaled,
-                        st.num.sum_num_scale,
-                        i128::from(st.num.sum_int),
-                        0,
-                    );
-                    let (scaled, scale) = crate::numeric::numeric_avg(
-                        sum_scaled,
-                        sum_scale,
-                        i128::from(st.num.count),
-                    );
-                    Value::Numeric {
-                        scaled,
-                        scale,
-                        kind: spg_storage::NumericKind::Finite,
-                    }
-                }
-            } else if st.num.use_float {
+            } else if st.num.use_float && !st.num.use_numeric {
                 Value::Float((st.num.sum_float + (st.num.sum_int as f64)) / (st.num.count as f64))
             } else {
-                // v7.38 (read01, T4) — avg over integer input is exact NUMERIC
-                // (PG: avg(int)/avg(bigint) → numeric), at PG's division display
-                // scale. sum(int) is unaffected (it reads sum_int as BigInt).
-                let (scaled, scale) = crate::numeric::numeric_avg(
-                    i128::from(st.num.sum_int),
-                    0,
-                    i128::from(st.num.count),
-                );
-                Value::Numeric {
-                    scaled,
-                    scale,
-                    kind: spg_storage::NumericKind::Finite,
-                }
+                postgres_exact_avg(&st.num)
             }
         }
+
         "min" | "max" => extreme_value(st.extreme.clone(), mysql),
         "any_value" => st.extreme.clone().unwrap_or(Value::Null),
         // PG: range_agg over an empty group is NULL; all-empty
@@ -6073,53 +6038,14 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
                 // var_samp / stddev (samp) with n == 1 → NULL.
                 return Value::Null;
             }
-            // v7.38 (read01) — over exact inputs PG's numeric overload applies:
-            // variance = (N·Σx² − (Σx)²) / (N² | N·(N−1)) using numeric division's
-            // display scale, and stddev is its numeric sqrt. Falls through to the
-            // f64 path (a double result, PG's float8 overload) on a float input.
-            // v7.40.0 — and MySQL answers a DOUBLE where PostgreSQL
-            // answers a NUMERIC. Measured on 9.7.2 over 0,1,2,3:
-            // `VARIANCE(x)` is `1.25`, where the exact path below
-            // renders PostgreSQL's `1.2500000000000000`.
+            let stddev = name.starts_with("stddev") || name == "std";
             if !st.stddev_saw_float && !mysql {
-                // v7.39 (round 615) — fold whatever the i128 accumulator holds
-                // into the exact pair, once, here.
-                if let Some((sum, sum_sq)) = stddev_exact_pair(st) {
-                    let (sum, sum_sq) = (&sum, &sum_sq);
-                    use spg_storage::bignum::BigNumeric as BN;
-                    let nb = BN::from_i128(i128::from(n), 0);
-                    let numerator = nb.mul(sum_sq).sub(&sum.mul(sum));
-                    let divisor = if pop {
-                        nb.mul(&nb)
-                    } else {
-                        nb.mul(&BN::from_i128(i128::from(n - 1), 0))
-                    };
-                    // PG returns a bare `0` (scale 0) for a zero / clamped-negative
-                    // numerator rather than the division's padded zero.
-                    if numerator.is_zero() || numerator.parts().0 {
-                        return Value::Numeric {
-                            scaled: 0,
-                            scale: 0,
-                            kind: spg_storage::NumericKind::Finite,
-                        };
-                    }
-                    let rscale = crate::numeric::division_display_scale_big(&numerator, &divisor);
-                    if let Some(var) = numerator.div(&divisor, rscale) {
-                        let out = if name.starts_with("stddev") || name == "std" {
-                            var.sqrt(crate::numeric::sqrt_display_scale_big(&var))
-                        } else {
-                            Some(var)
-                        };
-                        if let Some(o) = out {
-                            return crate::eval::binop::bignum_to_value(o);
-                        }
-                    }
-                }
+                return exact_stddev(st, pop, stddev);
             }
             // the sum of squared deviations over N (pop) or N - 1 (samp), as PG's float8 overload
             // computes it
             let var = st.sum_sq / if pop { nf } else { nf - 1.0 };
-            let result = if name.starts_with("stddev") || name == "std" {
+            let result = if stddev {
                 crate::eval::f64_sqrt(var)
             } else {
                 var

@@ -347,12 +347,18 @@ pub(crate) fn compute_window_partition(
                     .collect::<Result<_, _>>()
                     .map_err(EngineError::Eval)?
             };
+            let exact_avg = lower == "avg"
+                && !ctx.mysql_dialect
+                && arg_values
+                    .iter()
+                    .any(|v| matches!(v, Value::Numeric { .. } | Value::NumericBig(_)));
             // the running sums below hold numbers alone: an interval, money or vector takes the
             // aggregate's own state and a user aggregate of the name takes its own
             if (matches!(lower.as_str(), "sum" | "avg")
                 && arg_values.iter().any(|v| {
                     !(v.is_null()
                         || matches!(v, Value::Numeric { .. })
+                        || (exact_avg && matches!(v, Value::NumericBig(_)))
                         || value_to_f64(v).is_some())
                 }))
                 || generic::user_pick(&lower, args, ctx).is_some()
@@ -381,6 +387,7 @@ pub(crate) fn compute_window_partition(
                     FrameBound::CurrentRow | FrameBound::UnboundedFollowing
                 )
                 && matches!(exclude, FrameExclusion::NoOthers);
+            let mut avg = crate::aggregate::NumAcc::default();
             let mut sum: f64 = 0.0;
             let mut num_scaled: i128 = 0;
             let mut num_scale: u16 = 0;
@@ -421,6 +428,7 @@ pub(crate) fn compute_window_partition(
                 // Rows already folded in stay folded in for a growing
                 // frame; every other shape starts this row from nothing.
                 if !incremental {
+                    avg = crate::aggregate::NumAcc::default();
                     sum = 0.0;
                     num_scaled = 0;
                     num_scale = 0;
@@ -447,6 +455,10 @@ pub(crate) fn compute_window_partition(
                         }
                         let v = &arg_values[j];
                         match lower.as_str() {
+                            "avg" if exact_avg => {
+                                crate::aggregate::acc_cell(&mut avg, v)
+                                    .map_err(EngineError::Eval)?;
+                            }
                             "count_star" => row_count += 1,
                             "count" => {
                                 if !v.is_null() {
@@ -512,31 +524,14 @@ pub(crate) fn compute_window_partition(
                             Value::Float(sum)
                         }
                     }
+                    "avg" if exact_avg => crate::aggregate::postgres_exact_avg(&avg),
                     "avg" => {
                         if count == 0 {
                             Value::Null
                         } else if use_numeric {
-                            let (scaled, scale) = crate::numeric::numeric_avg(
-                                num_scaled,
-                                num_scale,
-                                i128::from(count),
-                            );
-                            Value::Numeric {
-                                scaled,
-                                scale,
-                                kind: spg_storage::NumericKind::Finite,
-                            }
+                            crate::numeric::numeric_avg(num_scaled, num_scale, i128::from(count))
                         } else if all_int {
-                            // v7.38 (read01) — avg over integer inputs is NUMERIC
-                            // in PG (as it is for the GROUP BY avg() path), not
-                            // double. Divide the exact integer sum at scale 0.
-                            let (scaled, scale) =
-                                crate::numeric::numeric_avg(int_sum, 0, i128::from(count));
-                            Value::Numeric {
-                                scaled,
-                                scale,
-                                kind: spg_storage::NumericKind::Finite,
-                            }
+                            crate::numeric::numeric_avg(int_sum, 0, i128::from(count))
                         } else {
                             Value::Float(sum / count as f64)
                         }
