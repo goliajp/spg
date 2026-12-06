@@ -71,7 +71,7 @@ fn source_temporal_type(
 /// on UTC, so a cell that turns an instant into a local reading, or names
 /// a relative date, goes to the session's evaluator instead.
 pub(super) fn values_cell_to_value(
-    e: Expr,
+    (e, target_ty): (Expr, Option<DataType>),
     catalog: Option<&spg_storage::Catalog>,
     sess: Option<&crate::eval::DmlSession>,
     order: crate::eval::DateOrder,
@@ -84,7 +84,13 @@ pub(super) fn values_cell_to_value(
     if let Some(sess) = sess
         && (crate::eval::dml_session::reads_setting(&e)
             || crate::event_triggers::asked_in(&e)
-            || sess.mysql && !matches!(e, Expr::Literal(_)))
+            || !matches!(e, Expr::Literal(_))
+                && (sess.mysql
+                    || target_ty.is_some_and(uses_source_zone)
+                        && matches!(
+                            source_temporal_type(&e, &[], catalog),
+                            Some(DataType::Timestamp | DataType::Timestamptz)
+                        )))
     {
         return in_session(&e, catalog, sess);
     }
@@ -95,7 +101,7 @@ pub(super) fn values_cell_to_value(
             spg_sql::ast::CastTarget::Timestamp
                 | spg_sql::ast::CastTarget::Date
                 | spg_sql::ast::CastTarget::Text
-        ) && expr_names_an_instant(expr, order))
+        ) && source_names_an_instant(expr, &[], catalog, order))
             // `today` and its kin read the session's calendar
             || matches!(expr.as_ref(), Expr::Literal(spg_sql::ast::Literal::String(w))
                 if crate::eval::relative_dates::relative_word_target(w, spg_storage::DataType::Date).is_some()))

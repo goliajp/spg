@@ -46,7 +46,7 @@ use view_shape::{view_redirect_checked, view_redirect_for_definition};
 
 use instant_source::{
     default_names_an_instant, expr_names_an_instant, localize_assignment_to_tstz,
-    naive_assignment_from_tstz, uses_source_zone, values_cell_to_value,
+    naive_assignment_from_tstz, source_names_an_instant, uses_source_zone, values_cell_to_value,
 };
 use merge_returning::MergeRetRecord;
 use not_null_name::enrich_not_null;
@@ -4864,12 +4864,10 @@ fn parse_insert_rows(
             }
         }
     }
-    let mut slot_zoned = alloc::vec![false; expected_tuple_len];
+    let mut slot_types = alloc::vec![None; expected_tuple_len];
     for (col, slot) in column_meta.iter().zip(tuple_pos.iter().flatten()) {
-        if let Some(j) = slot
-            && uses_source_zone(col.ty)
-        {
-            slot_zoned[*j] = true;
+        if let Some(j) = slot {
+            slot_types[*j] = Some(col.ty);
         }
     }
     // MySQL numbers the rows of one statement from 1 in its warnings.
@@ -4908,15 +4906,26 @@ fn parse_insert_rows(
             let slot_is_tstz: Vec<bool> = tuple
                 .iter()
                 .enumerate()
-                .map(|(j, e)| slot_zoned[j] && expr_names_an_instant(e, date_order))
+                .map(|(j, e)| {
+                    slot_types[j].is_some_and(uses_source_zone)
+                        && source_names_an_instant(e, &[], catalog, date_order)
+                })
                 .collect();
             let raw_tuple: Vec<Option<Value<'static>>> = tuple
                 .into_iter()
-                .map(|e| {
+                .enumerate()
+                .map(|(j, e)| {
                     if is_column_default_marker(&e) {
                         Ok(None)
                     } else {
-                        values_cell_to_value(e, catalog, insert_sess, date_order, engine).map(Some)
+                        values_cell_to_value(
+                            (e, slot_types[j]),
+                            catalog,
+                            insert_sess,
+                            date_order,
+                            engine,
+                        )
+                        .map(Some)
                     }
                 })
                 .collect::<Result<_, _>>()?;
@@ -5082,9 +5091,15 @@ fn parse_insert_rows(
                             resolve_column_default_free(col, clock, insert_sess, engine)?
                         }
                     } else {
-                        src_is_tstz =
-                            uses_source_zone(col.ty) && expr_names_an_instant(&e, date_order);
-                        values_cell_to_value(e, catalog, insert_sess, date_order, engine)?
+                        src_is_tstz = uses_source_zone(col.ty)
+                            && source_names_an_instant(&e, &[], catalog, date_order);
+                        values_cell_to_value(
+                            (e, Some(col.ty)),
+                            catalog,
+                            insert_sess,
+                            date_order,
+                            engine,
+                        )?
                     }
                 } else {
                     resolve_column_default_free(col, clock, insert_sess, engine)?

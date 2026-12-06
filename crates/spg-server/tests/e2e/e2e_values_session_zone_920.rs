@@ -160,3 +160,44 @@ fn date_assignments_use_the_session_calendar_before_partition_routing() {
     assert_eq!(scalar(&mut s, "SELECT d FROM second_day"), "2024-01-02");
     assert_eq!(scalar(&mut s, "SELECT count(*) FROM first_day"), "0");
 }
+
+#[test]
+fn timestamp_values_preserve_the_expression_time_zone_type() {
+    let dir = unique_dir("timestamp-assignment");
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_pgwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut s = pg_connect(addrs.pgwire.as_ref().expect("pgwire"));
+    scalar(&mut s, "SET TIME ZONE 'Asia/Tokyo'");
+    scalar(
+        &mut s,
+        "CREATE TABLE local_instants (id int, t timestamptz)",
+    );
+    scalar(
+        &mut s,
+        "INSERT INTO local_instants VALUES (1, to_timestamp(0))",
+    );
+    scalar(
+        &mut s,
+        "INSERT INTO local_instants (t, id) VALUES
+           (TIMESTAMP '2024-01-01' AT TIME ZONE 'UTC', 2),
+           (TIMESTAMPTZ '2024-01-01 00:00+00' AT TIME ZONE 'UTC', 3),
+           ('2024-01-01 00:00'::timestamptz, 4)",
+    );
+    for (id, expected) in [
+        (1, "1970-01-01 09:00:00+09"),
+        (2, "2024-01-01 09:00:00+09"),
+        (3, "2024-01-01 00:00:00+09"),
+        (4, "2024-01-01 00:00:00+09"),
+    ] {
+        assert_eq!(
+            scalar(
+                &mut s,
+                &format!("SELECT t FROM local_instants WHERE id={id}")
+            ),
+            expected
+        );
+    }
+}
