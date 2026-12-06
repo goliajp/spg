@@ -1760,19 +1760,17 @@ fn rewrite_question_placeholders(sql: &str) -> String {
     let b = sql.as_bytes();
     let mut out = String::with_capacity(sql.len() + 8);
     let mut n = 0u16;
+    let mut copied = 0;
     let mut i = 0usize;
     while i < b.len() {
         match b[i] {
             b'\'' | b'"' | b'`' => {
                 let q = b[i];
-                out.push(b[i] as char);
                 i += 1;
                 while i < b.len() {
-                    out.push(b[i] as char);
                     if b[i] == q {
                         // '' style escape inside same-quote strings.
                         if i + 1 < b.len() && b[i + 1] == q {
-                            out.push(b[i + 1] as char);
                             i += 2;
                             continue;
                         }
@@ -1784,35 +1782,31 @@ fn rewrite_question_placeholders(sql: &str) -> String {
             }
             b'-' if i + 1 < b.len() && b[i + 1] == b'-' => {
                 while i < b.len() && b[i] != b'\n' {
-                    out.push(b[i] as char);
                     i += 1;
                 }
             }
             b'/' if i + 1 < b.len() && b[i + 1] == b'*' => {
-                out.push_str("/*");
                 i += 2;
                 while i < b.len() {
                     if b[i] == b'*' && i + 1 < b.len() && b[i + 1] == b'/' {
-                        out.push_str("*/");
                         i += 2;
                         break;
                     }
-                    out.push(b[i] as char);
                     i += 1;
                 }
             }
             b'?' => {
+                out.push_str(&sql[copied..i]);
                 n += 1;
                 out.push('$');
                 out.push_str(&n.to_string());
                 i += 1;
+                copied = i;
             }
-            c => {
-                out.push(c as char);
-                i += 1;
-            }
+            _ => i += 1,
         }
     }
+    out.push_str(&sql[copied..]);
     out
 }
 
@@ -3143,6 +3137,14 @@ pub(crate) fn generate_scramble(seed: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placeholder_rewrite_preserves_unicode_sql() {
+        assert_eq!(
+            rewrite_question_placeholders("SELECT ?, '雪?''é', `é?`, ñ /* 雪? */ -- ö?\n, ?"),
+            "SELECT $1, '雪?''é', `é?`, ñ /* 雪? */ -- ö?\n, $2"
+        );
+    }
 
     #[test]
     fn handshake_v10_round_trip_through_cursor() {
