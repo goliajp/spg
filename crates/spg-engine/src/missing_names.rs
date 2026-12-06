@@ -14,6 +14,8 @@ use crate::comment_on::commented_relation;
 use crate::ddl::alter_privileges::relation_kind;
 use crate::{Engine, EngineError};
 
+mod explicit_operators;
+
 /// The relations a utility statement acts on, a missing schema an error (not under IF EXISTS).
 pub(crate) fn utility_targets(stmt: &Statement) -> Vec<&str> {
     fn one(s: &str) -> Vec<&str> {
@@ -195,10 +197,11 @@ impl Engine {
     /// A failed statement's error, its relation named as written (a
     /// MySQL qualifier is a database, and MySQL words that itself).
     #[must_use]
-    pub fn as_written(&self, e: EngineError, sql: &str) -> EngineError {
+    pub fn as_written(&self, mut e: EngineError, sql: &str) -> EngineError {
         if self.sess().speaks_mysql {
             return e;
         }
+        explicit_operators::qualify_error(&mut e, sql, None);
         as_written(e, sql)
     }
 

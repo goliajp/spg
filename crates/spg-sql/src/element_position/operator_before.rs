@@ -27,6 +27,31 @@ pub fn operator_position(input: &str, dialect: lexer::Dialect, op: &str) -> Opti
     text.position(explicit_operator::keyword_of(&text, i).unwrap_or(i))
 }
 
+/// Whether the operator at its diagnostic position was written with
+/// `OPERATOR(pg_catalog.op)`. Without a position the spelling must be unique.
+#[must_use]
+pub fn catalog_operator_at(input: &str, op: &str, position: Option<usize>) -> bool {
+    let Some(text) = Text::of(input, lexer::Dialect::PG) else {
+        return false;
+    };
+    let mut candidates = (0..text.tokens.len()).filter_map(|i| {
+        if !spells(&text, i, op) {
+            return None;
+        }
+        let keyword = explicit_operator::keyword_of(&text, i);
+        let at = text.position(keyword.unwrap_or(i));
+        if position.is_some() && position != at {
+            return None;
+        }
+        Some(keyword.is_some_and(|k| {
+            i == k + 4
+                && matches!(&text.tokens[k + 2], Token::Ident(s) | Token::QuotedIdent(s) if s == "pg_catalog")
+                && text.tokens.get(i + 1) == Some(&Token::RParen)
+        }))
+    });
+    candidates.next() == Some(true) && candidates.next().is_none()
+}
+
 /// The token of the last `op` before token `before` (the first operand the
 /// error's operator takes on its right).
 pub(super) fn index(text: &Text<'_>, before: usize, op: &str) -> Option<usize> {

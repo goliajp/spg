@@ -107,6 +107,42 @@ fn an_explicit_builtin_operator_binds_as_postgresql_binds_it() {
 }
 
 #[test]
+fn an_explicit_catalog_operator_names_its_schema_in_errors() {
+    let dir = crate::e2e_table_locks_920::unique_dir();
+    let (child, addr) = crate::e2e_table_locks_920::spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = open(&addr);
+
+    for (sql, signature) in [
+        (
+            "SELECT 'a'::text OPERATOR(pg_catalog.+) 1",
+            "text pg_catalog.+ integer",
+        ),
+        (
+            "SELECT true OPERATOR(pg_catalog.-) false",
+            "boolean pg_catalog.- boolean",
+        ),
+        (
+            "SELECT OPERATOR(\"pg_catalog\".-) 'a'::text",
+            "pg_catalog.- text",
+        ),
+        (
+            "SELECT 1 OPERATOR(pg_catalog.===) 2",
+            "integer pg_catalog.=== integer",
+        ),
+    ] {
+        let (code, message, pos) = refused(&mut s, sql);
+        assert_eq!(code, "42883", "{sql}");
+        assert_eq!(
+            message,
+            format!("operator does not exist: {signature}"),
+            "{sql}"
+        );
+        assert_eq!(pos, Some(at(sql, "OPERATOR")), "{sql}");
+    }
+}
+
+#[test]
 fn prefix_operator_results_use_the_overloads_declared_type_on_the_wire() {
     use crate::e2e_error_position_900::{query, read_until_ready, send_msg};
     use crate::e2e_table_locks_920::{spawn, unique_dir};
