@@ -126,9 +126,19 @@ impl Engine {
                         .unwrap_or_else(|| spg_sql::namespace::bare_of(fn_name).into());
                     return Ok(alloc::vec![ColumnSchema::new(cname, DataType::Text, true)]);
                 }
-                // the items typed against the outer columns and the inner
-                // FROM's first relation
                 let cat = self.active_catalog();
+                let described = crate::describe::describe_select_columns_over(
+                    inner,
+                    cat,
+                    crate::describe_sample::Typing::Static,
+                    &[],
+                    0,
+                    outer,
+                );
+                if !described.is_empty() {
+                    return Ok(described);
+                }
+                // a FROM item the description could not resolve
                 let mut scope = outer.to_vec();
                 if let Some(from) = &inner.from {
                     let rel = crate::describe::relation_columns(

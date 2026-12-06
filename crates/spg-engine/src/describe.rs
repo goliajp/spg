@@ -167,7 +167,7 @@ pub(crate) fn describe_select_columns(
 }
 
 /// The same, for a subquery read in a row of `outer`.
-fn describe_select_columns_over(
+pub(crate) fn describe_select_columns_over(
     s: &SelectStatement,
     catalog: &Catalog,
     typing: Typing,

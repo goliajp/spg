@@ -2989,6 +2989,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         // the bare path runs no WITH clause, DISTINCT ON, subquery or row count to evaluate
         let bare = inner.ctes.is_empty()
+            && inner.unions.is_empty()
             && inner.distinct_on.is_empty()
             && !crate::limit_expr::reads_open(inner);
         if bare && !crate::subquery::expr_tree_has_subquery(inner) {

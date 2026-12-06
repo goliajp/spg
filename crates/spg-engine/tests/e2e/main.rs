@@ -606,6 +606,7 @@ mod e2e_large_objects_per_database_920;
 mod e2e_last_insert_id_round347;
 mod e2e_lastval;
 mod e2e_lateral_correlated_srf;
+mod e2e_lateral_derived_920;
 mod e2e_lateral_srf_round759;
 mod e2e_lateral_table_functions_920;
 mod e2e_lateral_udf_round69;
