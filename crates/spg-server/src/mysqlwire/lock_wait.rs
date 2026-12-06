@@ -47,11 +47,11 @@ impl<'a> LockWait<'a> {
         tx: spg_engine::TxId,
     ) -> Result<(), spg_engine::EngineError> {
         let e = match self.named.take_pending() {
-            Some(until) => {
+            Some(wait) => {
                 if self.conn.sock.as_ref().is_some_and(peer_closed) {
                     self.conn.terminate.store(true, Ordering::Relaxed);
                 }
-                self.wait_until(until)
+                self.wait_until(wait.until)
             }
             None => self.wait_for_table_or_row(state),
         };

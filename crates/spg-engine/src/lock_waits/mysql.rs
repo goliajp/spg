@@ -13,11 +13,17 @@ use crate::advisory::AdvisoryKey;
 #[derive(Default)]
 struct StatementWaits {
     deadlines: BTreeMap<(AdvisoryKey, i64), Option<Instant>>,
-    pending: Option<Option<Instant>>,
+    pending: Option<PendingWait>,
 }
 
 std::thread_local! {
     static WAITS: RefCell<Option<StatementWaits>> = const { RefCell::new(None) };
+}
+
+/// A named-lock wait, with no deadline for a negative timeout.
+#[derive(Debug)]
+pub struct PendingWait {
+    pub until: Option<Instant>,
 }
 
 /// Enables named-lock waits on a MySQL connection thread for one statement.
@@ -31,8 +37,8 @@ impl NamedLockWaits {
         Self(PhantomData)
     }
 
-    /// The pending wait, with no deadline for a negative timeout.
-    pub fn take_pending(&self) -> Option<Option<Instant>> {
+    /// Take the wait reported by the latest attempt.
+    pub fn take_pending(&self) -> Option<PendingWait> {
         WAITS.with_borrow_mut(|waits| waits.as_mut()?.pending.take())
     }
 }
@@ -63,7 +69,7 @@ pub(crate) fn should_wait(key: AdvisoryKey, seconds: i64) -> bool {
                 .ok()
                 .and_then(|seconds| Instant::now().checked_add(Duration::from_secs(seconds)))
         });
-        waits.pending = Some(end);
+        waits.pending = Some(PendingWait { until: end });
         true
     })
 }

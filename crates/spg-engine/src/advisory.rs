@@ -129,10 +129,10 @@ impl Engine {
     pub(crate) fn mysql_advisory_take(
         &self,
         key: AdvisoryKey,
-        _seconds: i64,
+        seconds: i64,
     ) -> Result<Value<'static>, EngineError> {
         #[cfg(feature = "std")]
-        if crate::lock_waits::mysql::expired(key, _seconds) {
+        if crate::lock_waits::mysql::expired(key, seconds) {
             return Ok(Value::Int(0));
         }
         if self.advisory_take(key, false, false) {
@@ -140,7 +140,7 @@ impl Engine {
             return Ok(Value::Int(1));
         }
         #[cfg(feature = "std")]
-        if crate::lock_waits::mysql::should_wait(key, _seconds) {
+        if crate::lock_waits::mysql::should_wait(key, seconds) {
             self.advisory_give_back_statement();
             return Err(self.advisory_wait(key, false).into());
         }
