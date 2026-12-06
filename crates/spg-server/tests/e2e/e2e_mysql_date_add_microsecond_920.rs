@@ -68,7 +68,9 @@ fn time_arithmetic_uses_durations_for_clock_units() {
                       ADDDATE(a, INTERVAL 1 HOUR) AS a3,
                       SUBDATE(b, INTERVAL 1 MINUTE) AS a4,
                       b + INTERVAL 1 MICROSECOND AS a5,
-                      DATE_ADD(b, INTERVAL '1.2' SECOND) AS a6 FROM t";
+                      DATE_ADD(b, INTERVAL '1.2' SECOND) AS a6,
+                      DATE_ADD(b, INTERVAL 1.8 MICROSECOND) AS a7,
+                      DATE_ADD(b, INTERVAL -1.5 MICROSECOND) AS a8 FROM t";
     assert_eq!(
         query_rows(&mut s, sql),
         [[
@@ -78,6 +80,8 @@ fn time_arithmetic_uses_durations_for_clock_units() {
             "23:58:59.99",
             "23:59:59.990001",
             "24:00:01.190000",
+            "23:59:59.990002",
+            "23:59:59.989998",
         ]
         .map(|value| Some(value.into()))]
     );

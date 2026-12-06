@@ -7155,12 +7155,8 @@ fn apply_builtin_arms(
             if quantity.is_null() {
                 return Ok(Value::Null);
             }
-            let text = match quantity {
-                Value::Bytes(bytes) => alloc::string::String::from_utf8_lossy(bytes).into_owned(),
-                value => super::value_to_text(value),
-            };
-            let Some((months, days, micros)) =
-                spg_sql::mysql_interval::CompoundUnit::find(name).and_then(|unit| unit.read(&text))
+            let Some((months, days, micros)) = spg_sql::mysql_interval::CompoundUnit::find(name)
+                .and_then(|unit| super::mysql_compound_interval::read_quantity(unit, quantity))
             else {
                 return Ok(Value::Null);
             };

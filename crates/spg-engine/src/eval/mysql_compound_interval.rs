@@ -4,6 +4,30 @@ use spg_storage::{ColumnSchema, DataType, Value};
 
 use super::{EvalContext, EvalError, apply_binary_in, mysql_temporal_cmp};
 
+pub(super) fn read_quantity(unit: CompoundUnit, quantity: &Value<'_>) -> Option<(i32, i32, i64)> {
+    if unit.name() == "microsecond" {
+        let rounded = match quantity {
+            Value::Numeric {
+                scaled,
+                scale,
+                kind: spg_storage::NumericKind::Finite,
+            } => Some(crate::numeric::numeric_round_to_integer(*scaled, *scale)),
+            Value::NumericBig(decimal) => decimal.round_to(0).to_i128(),
+            Value::Real(value) => Some(super::math::f64_round_half_even(f64::from(*value)) as i128),
+            Value::Float(value) => Some(super::math::f64_round_half_even(*value) as i128),
+            _ => None,
+        };
+        if let Some(rounded) = rounded {
+            return Some((0, 0, i64::try_from(rounded).ok()?));
+        }
+    }
+    let text = match quantity {
+        Value::Bytes(bytes) => alloc::string::String::from_utf8_lossy(bytes),
+        value => alloc::borrow::Cow::Owned(super::value_to_text(value)),
+    };
+    unit.read(&text)
+}
+
 pub(super) fn apply(
     op: BinOp,
     expr: &Expr,
@@ -125,8 +149,7 @@ fn simple_interval_fsp(interval: &Expr) -> u8 {
             6
         }
         Expr::FunctionCall { name, args, .. } if name == "make_interval" => match args.get(6) {
-            Some(Expr::Binary { op: BinOp::Div, .. })
-            | Some(Expr::Literal(Literal::Numeric { scale: 1.., .. })) => 6,
+            Some(Expr::Literal(Literal::Numeric { scale: 1.., .. })) => 6,
             _ => 0,
         },
         _ => 0,

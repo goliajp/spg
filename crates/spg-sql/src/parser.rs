@@ -20630,7 +20630,7 @@ impl Parser {
                 )));
             };
             self.advance(); // the unit
-            if crate::mysql_interval::CompoundUnit::find(unit).is_some() {
+            if unit != "microsecond" && crate::mysql_interval::CompoundUnit::find(unit).is_some() {
                 return Ok(make_interval_call(
                     Expr::Literal(Literal::String(text)),
                     unit,
@@ -20681,6 +20681,7 @@ impl Parser {
             .then(|| mysql_interval_unit(self.peek()))
             .flatten();
         if let Some(unit) = mysql_unit
+            && unit != "microsecond"
             && crate::mysql_interval::CompoundUnit::find(unit).is_some()
         {
             self.advance();
@@ -22400,8 +22401,8 @@ fn mysql_interval_unit(tok: &Token) -> Option<&'static str> {
 /// v7.39 (round 422) — lower `INTERVAL <expr> <unit>` onto the existing
 /// `make_interval(years, months, weeks, days, hours, mins, secs)` builtin,
 /// which constructs the value at run time. Only the slot the unit names
-/// carries the quantity; QUARTER and MICROSECOND scale it into the nearest
-/// slot the builtin has (months and fractional seconds respectively).
+/// carries the quantity. QUARTER scales into months. MICROSECOND goes
+/// through the exact interval constructor to preserve small quantities.
 fn make_interval_call(qty: Expr, unit: &str) -> Expr {
     if crate::mysql_interval::CompoundUnit::find(unit).is_some() {
         return Expr::FunctionCall {
@@ -22429,18 +22430,6 @@ fn make_interval_call(qty: Expr, unit: &str) -> Expr {
         "hour" => args[4] = qty,
         "minute" => args[5] = qty,
         "second" => args[6] = qty,
-        // The builtin's seconds slot takes a fraction, so microseconds ride
-        // it scaled down; the divisor is a NUMERIC literal so the division
-        // stays exact rather than going through a float.
-        "microsecond" => {
-            args[6] = scaled(
-                crate::ast::BinOp::Div,
-                Expr::Literal(Literal::Numeric {
-                    unscaled: 1_000_000,
-                    scale: 0,
-                }),
-            );
-        }
         _ => args[3] = qty,
     }
     Expr::FunctionCall {

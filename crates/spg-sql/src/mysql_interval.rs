@@ -1,4 +1,4 @@
-//! MySQL composite interval units read digit groups with unit-specific fields.
+//! MySQL interval units that read digit groups with unit-specific fields.
 
 use crate::ast::{Expr, Literal};
 
@@ -13,6 +13,7 @@ enum Field {
     Minute,
     Second,
     Fraction,
+    Microsecond,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -23,8 +24,12 @@ pub struct CompoundUnit {
 
 impl CompoundUnit {
     pub fn find(name: &str) -> Option<Self> {
-        use Field::{Day, Fraction, Hour, Minute, Month, Second, Year};
+        use Field::{Day, Fraction, Hour, Microsecond, Minute, Month, Second, Year};
         const UNITS: &[CompoundUnit] = &[
+            CompoundUnit {
+                name: "microsecond",
+                fields: &[Microsecond],
+            },
             CompoundUnit {
                 name: "year_month",
                 fields: &[Year, Month],
@@ -97,7 +102,10 @@ impl CompoundUnit {
 
     #[must_use]
     pub fn fsp(self) -> u8 {
-        if matches!(self.fields.last(), Some(Field::Fraction)) {
+        if matches!(
+            self.fields.last(),
+            Some(Field::Fraction | Field::Microsecond)
+        ) {
             6
         } else {
             0
@@ -142,6 +150,7 @@ impl CompoundUnit {
                 Field::Hour => signed.checked_mul(3600 * SECOND)?,
                 Field::Minute => signed.checked_mul(60 * SECOND)?,
                 Field::Second => signed.checked_mul(SECOND)?,
+                Field::Microsecond => signed,
                 Field::Fraction => {
                     const SCALE: [i64; 7] = [1_000_000, 100_000, 10_000, 1_000, 100, 10, 1];
                     signed.checked_mul(SCALE[digits.len().min(6)])?
