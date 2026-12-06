@@ -84,3 +84,27 @@ fn scale_null_passthrough() {
         );
     }
 }
+
+#[test]
+fn numeric_division_rounds_away_from_zero_for_both_divisor_signs() {
+    let mut e = Engine::new();
+    assert_eq!(
+        crate::e2e_fk_internal_triggers_920::run(
+            &mut e,
+            "SELECT (-95.00) / (-0.03), 95.00 / (-0.03), (-95.00) / 0.03, 95.00 / 0.03",
+        ),
+        "3166.6666666666666667|-3166.6666666666666667|-3166.6666666666666667|3166.6666666666666667"
+    );
+}
+
+#[test]
+fn numeric_division_keeps_the_scale_of_a_more_precise_divisor() {
+    let mut e = Engine::new();
+    assert_eq!(
+        crate::e2e_fk_internal_triggers_920::run(
+            &mut e,
+            "SELECT 1::numeric / 0.11111111111111111::numeric, +                    1::numeric / 0.1000000000000000000000000000000000000000::numeric",
+        ),
+        "9.00000000000000009|10.0000000000000000000000000000000000000000"
+    );
+}

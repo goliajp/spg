@@ -521,16 +521,15 @@ pub(crate) fn numeric_avg(sum_scaled: i128, sum_scale: u16, count: i128) -> (i12
         let k = sum_scale - rscale;
         (sum_scaled, count.saturating_mul(pow10_sat(k)))
     };
-    (div_round_half_away(num, den), rscale)
+    (
+        div_round_half_away(num, den).expect("positive count"),
+        rscale,
+    )
 }
 
-/// PG-compatible `numeric / numeric`: picks the display scale with
-/// `division_display_scale` (which keeps ~16 significant digits — so
-/// `10 / 3` yields 16 fractional digits, not 0), then rounds
-/// half-away-from-zero. `a`/`b` are
-/// `(scaled, scale)` pairs; `b != 0` is the caller's contract. Returns `None`
-/// only on i128 overflow of the pre-scale multiply (SPG's fixed-width limit,
-/// surfaced as an honest error rather than a silently-truncated result).
+/// PG-compatible division at the selected display scale, rounded half
+/// away from zero. An unrepresentable i128 intermediate or quotient
+/// falls back to arbitrary precision.
 pub(crate) fn numeric_div(a: i128, sa: u16, b: i128, sb: u16) -> Option<(i128, u16)> {
     let rscale = division_display_scale(a, sa, b, sb);
     // True value = (a / 10^sa) / (b / 10^sb) = (a * 10^sb) / (b * 10^sa).
@@ -542,7 +541,7 @@ pub(crate) fn numeric_div(a: i128, sa: u16, b: i128, sb: u16) -> Option<(i128, u
     } else {
         (a, b.checked_mul(pow10_checked((-e) as u32)?)?)
     };
-    Some((div_round_half_away(num, den), rscale))
+    Some((div_round_half_away(num, den)?, rscale))
 }
 
 /// `10^p` as i128, or `None` on overflow (unlike `pow10_sat`, which
@@ -561,7 +560,7 @@ fn pow10_checked(p: u32) -> Option<i128> {
 /// `3.3333333333333333` (16 fractional digits), `1/3` →
 /// `0.33333333333333333333` (20), `1000000/3` → `333333.333333333333`
 /// (12). The rule keeps roughly 16 significant decimal digits, shifted by
-/// the quotient's magnitude and floored by the dividend's own scale.
+/// the quotient's magnitude and floored by both operand scales.
 ///
 /// The magnitude is counted in 4-digit groups, because PG's result scale
 /// steps a whole group at a time (which is why `1/3` gains four more
@@ -577,7 +576,7 @@ fn division_display_scale(
 ) -> u16 {
     let dwf = base10000_weight_firstdigit(dividend, dividend_scale);
     let vwf = base10000_weight_firstdigit(divisor, divisor_scale);
-    division_display_scale_from_wf(dwf, dividend_scale, vwf)
+    division_display_scale_from_wf(dwf, vwf, dividend_scale.max(divisor_scale))
 }
 
 /// v7.38 (read01, T3.C3) — the same display scale for a division whose
@@ -592,7 +591,7 @@ pub(crate) fn division_display_scale_big(
     let (vm, vs) = mantissa_and_scale_big(divisor);
     let dwf = weight_firstdigit_core(&dm, ds);
     let vwf = weight_firstdigit_core(&vm, vs);
-    division_display_scale_from_wf(dwf, ds, vwf)
+    division_display_scale_from_wf(dwf, vwf, ds.max(vs))
 }
 
 /// v7.38 (read01, C4) — the display scale PG's numeric `sqrt` gives its
@@ -611,13 +610,12 @@ pub(crate) fn sqrt_display_scale_big(arg: &spg_storage::bignum::BigNumeric) -> u
 }
 
 /// Shared tail of `division_display_scale[_big]`: given each operand's
-/// base-10000 `(weight, firstdigit)` and the dividend's scale, produce the
-/// display scale PG's `/` yields (~16 significant digits, floored by the
-/// dividend's own scale, capped at PG's 1000-digit ceiling then SPG's `u8`).
+/// base-10000 `(weight, firstdigit)` and maximum input scale, choose the
+/// display scale (about 16 significant digits, capped at 1000).
 fn division_display_scale_from_wf(
     (dividend_group, dividend_lead): (i32, i32),
-    dividend_scale: u16,
     (divisor_group, divisor_lead): (i32, i32),
+    input_scale: u16,
 ) -> u16 {
     // Quotient magnitude ≈ dividend's leading group minus divisor's. When
     // the leading digits tie, the quotient can land a group lower, so drop
@@ -626,17 +624,9 @@ fn division_display_scale_from_wf(
     if dividend_lead <= divisor_lead {
         quotient_group -= 1;
     }
-    // 16 significant digits at 4 per group: more fractional digits when the
-    // quotient is small, fewer when it is large. Never below the dividend's
-    // own scale or 0, never above PG's 1000-digit display ceiling, then
-    // clamped to SPG's `u8` scale field.
-    let scale = (16 - quotient_group * 4)
-        .max(i32::from(dividend_scale))
-        .max(0)
-        .min(1000);
-    // v7.39 (round 271) — PG's own ceiling is 1000; the 255 was SPG's
-    // u8 scale, which clipped a legitimate display scale.
-    scale as u16
+    (16 - quotient_group * 4)
+        .max(i32::from(input_scale))
+        .min(1000) as u16
 }
 
 /// The unsigned unscaled mantissa (decimal digits, no leading zeros except
@@ -709,16 +699,13 @@ fn weight_firstdigit_core(s: &str, scale: u16) -> (i32, i32) {
     }
 }
 
-/// Divide `num / den` (den > 0) rounding half away from zero, matching
-/// PG's `round_var`.
-fn div_round_half_away(num: i128, den: i128) -> i128 {
-    let q = num / den;
+/// Divide with a signed divisor, rounding half away from zero.
+fn div_round_half_away(num: i128, den: i128) -> Option<i128> {
+    let q = num.checked_div(den)?;
     let r = num % den;
-    if r.unsigned_abs() * 2 >= den.unsigned_abs() {
-        if num >= 0 { q + 1 } else { q - 1 }
-    } else {
-        q
-    }
+    let rounded = r.unsigned_abs() * 2 >= den.unsigned_abs();
+    let step = if (num < 0) == (den < 0) { 1 } else { -1 };
+    Some(q + if rounded { step } else { 0 })
 }
 
 /// `10^p` as i128, saturating at `i128::MAX` instead of panicking on
