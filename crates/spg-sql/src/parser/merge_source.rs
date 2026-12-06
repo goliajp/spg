@@ -1,6 +1,5 @@
 use alloc::boxed::Box;
 use alloc::format;
-
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -21,24 +20,35 @@ impl Parser {
             return self.parse_merge_subquery();
         }
 
-        let from = self.parse_table_ref_body()?;
-        let is_catalog = ["__spg_pg_", "__spg_info_", "__spg_mysql_"]
-            .iter()
-            .any(|prefix| from.name.starts_with(prefix));
-        if from.names_a_relation() && !from.only && from.as_of_segment.is_none() && !is_catalog {
-            let relation = if from.qualified && !crate::namespace::is_qualified(&from.name) {
-                crate::namespace::written_relation_key(crate::namespace::PUBLIC, &from.name)
-            } else {
-                from.name
-            };
+        let function = self.schema_function_at(0)
+            || self.at_lateral_function()
+            || matches!(self.tokens.get(self.pos + 1), Some(Token::LParen));
+        let only = matches!(self.peek(), Token::Ident(word) if word.eq_ignore_ascii_case("only"))
+            && matches!(
+                self.tokens.get(self.pos + 1),
+                Some(Token::Ident(_) | Token::QuotedIdent(_))
+            );
+        if !function && !only && !self.at_merge_catalog_source() {
+            let relation = self.expect_relation_name()?;
+            let (alias, columns) = self.parse_merge_source_aliases()?;
             return Ok(MergeSource {
                 relation,
-                alias: from.alias,
+                alias,
                 query: None,
-                columns: Vec::new(),
+                columns,
             });
         }
 
+        let from = self.parse_table_ref_body()?;
+        let named = from
+            .lateral_subquery
+            .as_deref()
+            .filter(|_| from.renamed_relation)
+            .and_then(|sub| sub.from.as_ref())
+            .map_or(&from, |inner| &inner.primary);
+        if named.as_of_segment.is_some() {
+            return Err(self.err("AS OF SEGMENT is not supported in MERGE USING".into()));
+        }
         let alias = from
             .alias
             .clone()
@@ -80,6 +90,22 @@ impl Parser {
         let Statement::Select(sub) = inner else {
             return Err(self.err("MERGE USING subquery must be a SELECT".into()));
         };
+        let (alias, columns) = self.parse_merge_source_aliases()?;
+        Ok(MergeSource {
+            relation: String::new(),
+            alias,
+            query: Some(Box::new(sub)),
+            columns,
+        })
+    }
+
+    fn at_merge_catalog_source(&self) -> bool {
+        self.meta_qualified_at()
+            .or_else(|| self.meta_bare_at())
+            .is_some_and(|(name, shown)| name != shown)
+    }
+
+    fn parse_merge_source_aliases(&mut self) -> Result<(Option<String>, Vec<String>), ParseError> {
         let source_alias = match self.peek() {
             Token::Ident(s) | Token::QuotedIdent(s)
                 if !s.eq_ignore_ascii_case("on") && !s.eq_ignore_ascii_case("as") =>
@@ -115,11 +141,6 @@ impl Parser {
                 }
             }
         }
-        Ok(MergeSource {
-            relation: String::new(),
-            alias: source_alias,
-            query: Some(Box::new(sub)),
-            columns: source_column_aliases,
-        })
+        Ok((source_alias, source_column_aliases))
     }
 }

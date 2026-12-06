@@ -9966,6 +9966,14 @@ impl Parser {
     /// Used by `parse_table_ref` to bypass the
     /// `expect_ident_like` schema-strip for these specific PG meta schemas (mailrs round-10 A.3).
     fn try_peek_meta_qualified(&mut self) -> Option<(String, String)> {
+        let relation = self.meta_qualified_at()?;
+        self.advance();
+        self.advance();
+        self.advance();
+        Some(relation)
+    }
+
+    fn meta_qualified_at(&self) -> Option<(String, String)> {
         // Extract the schema name. Must be a plain ident token.
         let schema = match self.tokens.get(self.pos) {
             Some(Token::Ident(s) | Token::QuotedIdent(s)) => s.clone(),
@@ -9991,9 +9999,6 @@ impl Parser {
             // name takes the ordinary route (and PG's "does not exist")
             let lowered = tbl.to_ascii_lowercase();
             if !is_rewritten_catalog(&lowered) {
-                self.advance(); // schema
-                self.advance(); // dot
-                self.advance(); // tbl
                 return Some((lowered.clone(), lowered));
             }
             let bare = lowered
@@ -10008,9 +10013,6 @@ impl Parser {
         } else {
             return None;
         };
-        self.advance(); // schema
-        self.advance(); // dot
-        self.advance(); // tbl
         Some((
             alloc::format!("{prefix}{normalised}"),
             tbl.to_ascii_lowercase(),
@@ -10023,6 +10025,12 @@ impl Parser {
     /// (pg_stat_activity, pg_locks and the like resolve bare through the
     /// meta view path, and are not in `catalog_registry`'s list.)
     fn try_peek_meta_bare(&mut self) -> Option<(String, String)> {
+        let relation = self.meta_bare_at()?;
+        self.advance();
+        Some(relation)
+    }
+
+    fn meta_bare_at(&self) -> Option<(String, String)> {
         let name = match self.tokens.get(self.pos) {
             Some(Token::Ident(s)) => s.to_ascii_lowercase(),
             _ => return None,
@@ -10035,9 +10043,8 @@ impl Parser {
         if !is_rewritten_catalog(&name) || self.ctes_in_scope.contains(&name) {
             return None;
         }
-        self.advance();
         let bare = name.strip_prefix("pg_").unwrap_or(&name);
-        Some((alloc::format!("__spg_pg_{bare}"), name.clone()))
+        Some((alloc::format!("__spg_pg_{bare}"), name))
     }
 
     /// Consume a bare ident if its lowercase matches `kw`, else err.
