@@ -12,10 +12,19 @@ use spg_storage::{DataType, ShapedArray, Value};
 use crate::EngineError;
 use crate::eval::EvalError;
 
+pub(crate) mod assignment;
 pub(crate) mod dims;
 pub(crate) use dims::{element, subscript};
 mod nested;
 pub(crate) use nested::{MAX_DIMS, TOO_DEEP};
+
+/// The array input error which has no literal in its primary message.
+pub fn dimension_input_error(text: &str) -> Option<&'static str> {
+    match nested::parse(text, true)? {
+        Err(detail) if detail == TOO_DEEP => Some(TOO_DEEP),
+        _ => None,
+    }
+}
 
 fn malformed(text: &str, detail: &str) -> String {
     format!("malformed array literal: \"{text}\" DETAIL: {detail}")
@@ -55,7 +64,7 @@ pub(crate) fn coerce_text(
                 "Specified array dimensions do not match array contents.",
             )));
         }
-        Ok(Value::shaped(dims, items))
+        Ok(input_shape(dims, items))
     }))
 }
 
@@ -150,7 +159,7 @@ pub(crate) fn reshape(
                         "Specified array dimensions do not match array contents.",
                     )));
                 }
-                Ok(Value::shaped(dims, items))
+                Ok(input_shape(dims, items))
             })()),
         },
         // a two-dimensional value keeps its shape through the cast of its elements
@@ -173,6 +182,13 @@ pub(crate) fn reshape(
         )),
         v => Err(v),
     }
+}
+
+fn input_shape(dims: Vec<spg_storage::ArrayDim>, items: Value<'static>) -> Value<'static> {
+    if dims.iter().any(|&(_, n)| n == 0) && !crate::replay_mode::older_release() {
+        return items;
+    }
+    Value::shaped(dims, items)
 }
 
 fn from_vector(

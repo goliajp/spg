@@ -95,6 +95,8 @@ pub(super) fn values_cell_to_value(
     if let Some(sess) = sess
         && (crate::eval::dml_session::reads_setting(&e)
             || crate::event_triggers::asked_in(&e)
+            || !crate::replay_mode::older_release()
+                && matches!(&e, Expr::Array(items) if crate::array_stack::has_array_operand(items))
             || !matches!(e, Expr::Literal(_))
                 && (sess.mysql
                     || target_ty.is_some_and(uses_source_zone)

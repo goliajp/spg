@@ -322,6 +322,8 @@ pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Val
             .map(|v| match v {
                 Value::Null => None,
                 Value::Text(s) | Value::Json(s) => Some(s.into_owned()),
+                // older SQL WAL can contain an array which stored a debug string
+                other if crate::replay_mode::older_release() => Some(alloc::format!("{other:?}")),
                 other => Some(crate::eval::value_to_text(&other)),
             })
             .collect();
@@ -2482,7 +2484,11 @@ pub(crate) fn literal_expr_to_value_in(
         // — deduce shape from element values: all Int → IntArray; any BigInt → BigIntArray
         // (widening); any Text → TextArray. Cast targets (`ARRAY[]::INT[]`) flow through the outer
         // Cast arm before reaching here and re-coerce.
-        Expr::Array(items) => {
+        Expr::Array(items)
+            if crate::replay_mode::older_release()
+                || crate::mysql_div_zero::active()
+                || !crate::array_stack::has_array_operand(&items) =>
+        {
             let mut materialised: alloc::vec::Vec<Value<'static>> =
                 alloc::vec::Vec::with_capacity(items.len());
             for elem in &items {
@@ -4031,26 +4037,10 @@ pub(crate) fn coerce_value(
     if v.is_null() {
         return Ok(Value::Null);
     }
-    if let Value::Text(s) = &v
-        && spg_storage::shapeable(expected)
-        && let Some(r) = crate::array_shape::coerce_text(s, expected, col_name, position)
-    {
-        return r;
-    }
-    // a two-dimensional value is stored as its elements under its shape
-    if spg_storage::shapeable(expected)
-        && let (Some((r, c)), Some(flat)) = (
-            crate::eval::values::array_2d_dims(&v),
-            crate::eval::values::flatten_2d(&v),
-        )
-        && !matches!(v, Value::Shaped(_))
-    {
-        let items = coerce_value(flat, expected, col_name, position)?;
-        return Ok(Value::shaped(
-            alloc::vec![(1, r as u32), (1, c as u32)],
-            items,
-        ));
-    }
+    let v = match crate::array_shape::assignment::coerce(v, expected, col_name, position) {
+        Ok(result) => return result,
+        Err(v) => v,
+    };
     // v7.39 (read01 round 113) — a jsonb value cast to a scalar numeric/bool
     // target decodes its underlying JSON scalar first (PG's jsonb → int/bigint/
     // smallint/numeric/real/float8/bool casts). Json → Json still takes the

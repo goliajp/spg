@@ -134,6 +134,16 @@ pub(crate) fn of_matrices(vals: &[Value<'static>]) -> Option<Result<Value<'stati
     if rows.is_empty() {
         return None;
     }
+    let rank = shape(&rows[0])?.len() + 1;
+    if rank > crate::array_shape::MAX_DIMS && !crate::replay_mode::older_release() {
+        return Some(Err(EvalError::Raised {
+            sqlstate: "54000".into(),
+            message: format!(
+                "number of array dimensions ({rank}) exceeds the maximum allowed ({})",
+                crate::array_shape::MAX_DIMS
+            ),
+        }));
+    }
     Some(stacked(&rows).ok_or_else(mismatched_dimensions))
 }
 
@@ -146,6 +156,20 @@ pub(crate) fn mismatched_dimensions() -> EvalError {
     }
 }
 
+pub(crate) fn operand_type(
+    expr: &spg_sql::ast::Expr,
+    cols: &[spg_storage::ColumnSchema],
+) -> Option<spg_storage::DataType> {
+    crate::describe::describe_expr_type(expr, cols)
+        .filter(|t| crate::conversions::array_element_type(*t).is_some())
+}
+
+pub(crate) fn has_array_operand(items: &[spg_sql::ast::Expr]) -> bool {
+    items.iter().any(|item| {
+        matches!(item, spg_sql::ast::Expr::Array(_)) || operand_type(item, &[]).is_some()
+    })
+}
+
 /// `ARRAY[a, b, …]` of arrays where some are empty or NULL: NULL counts
 /// as empty, all of them empty is an empty array of their type, and an
 /// empty one beside a non-empty one is refused, as PostgreSQL 18.6 does.
@@ -155,10 +179,7 @@ pub(crate) fn of_arrays(
     vals: &mut [Value<'static>],
     cols: &[spg_storage::ColumnSchema],
 ) -> Option<Result<Value<'static>, EvalError>> {
-    let array_typed = |e: &spg_sql::ast::Expr| {
-        crate::describe::describe_expr_type(e, cols)
-            .filter(|t| crate::conversions::array_element_type(*t).is_some())
-    };
+    let array_typed = |e: &spg_sql::ast::Expr| operand_type(e, cols);
     let ty = items.iter().find_map(array_typed)?;
     // an untyped literal beside arrays is one of them (`ARRAY['{}'::int[], '{}']`)
     for (e, v) in items.iter().zip(vals.iter_mut()) {
