@@ -272,7 +272,8 @@ fn written_names<'a>(
         | Statement::ShowColumns(name) => rel.push(name),
         Statement::MysqlShow(s) => match &mut s.what {
             spg_sql::mysql_show::MysqlShown::Columns(name) => rel.push(name),
-            spg_sql::mysql_show::MysqlShown::CreateDatabase { .. } => {}
+            spg_sql::mysql_show::MysqlShown::CreateDatabase { .. }
+            | spg_sql::mysql_show::MysqlShown::Tables(_) => {}
         },
         Statement::Vacuum { tables, .. }
         | Statement::Analyze(tables)

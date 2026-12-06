@@ -82,17 +82,25 @@ impl Parser {
         }
         let full = self.show_word(1) == "full";
         let at = 1 + usize::from(full);
-        let columns = matches!(self.show_word(at).as_str(), "columns" | "fields");
-        if !self.mysql_dialect || !columns {
+        let word = self.show_word(at);
+        if !self.mysql_dialect || !matches!(word.as_str(), "columns" | "fields" | "tables") {
             return Ok(None);
         }
         for _ in 0..=at {
             self.advance();
         }
-        if !self.in_or_from() {
-            return Err(self.err("expected FROM".into()));
-        }
-        let what = MysqlShown::Columns(self.shown_table()?);
+        let what = if word == "tables" {
+            let database = self
+                .in_or_from()
+                .then(|| self.expect_one_ident())
+                .transpose()?;
+            MysqlShown::Tables(database)
+        } else {
+            if !self.in_or_from() {
+                return Err(self.err("expected FROM".into()));
+            }
+            MysqlShown::Columns(self.shown_table()?)
+        };
         let filter = self.show_filter()?;
         Ok(Some(Statement::MysqlShow(Box::new(MysqlShow {
             what,

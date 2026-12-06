@@ -589,6 +589,7 @@ mod e2e_mysql_privacy_920;
 mod e2e_mysql_regexp_position_args_920;
 mod e2e_mysql_reported_values_920;
 mod e2e_mysql_show_create_table_other_db_920;
+mod e2e_mysql_show_tables_920;
 mod e2e_mysql_sql_select_limit_920;
 mod e2e_mysql_statement_rollback_920;
 mod e2e_mysql_temporal_compare_and_cast_920;

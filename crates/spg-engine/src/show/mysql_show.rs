@@ -17,6 +17,7 @@ impl Engine {
     pub(crate) fn exec_mysql_show(&self, s: &MysqlShow) -> Result<QueryResult, EngineError> {
         let (columns, rows) = match &s.what {
             MysqlShown::Columns(table) => self.mysql_columns_of(table, s.full)?,
+            MysqlShown::Tables(database) => self.mysql_shown_tables(database.as_deref(), s)?,
             MysqlShown::CreateDatabase {
                 name,
                 if_not_exists,
@@ -30,7 +31,7 @@ impl Engine {
         };
         let rows = match &s.filter {
             None => rows,
-            Some(f) => self.shown_rows(&columns, rows, f)?,
+            Some(f) => self.shown_rows(&columns, rows, f, &s.what)?,
         };
         Ok(QueryResult::Rows { columns, rows })
     }
@@ -41,6 +42,7 @@ impl Engine {
         columns: &[ColumnSchema],
         rows: Vec<Row<'static>>,
         filter: &MysqlShowFilter,
+        what: &MysqlShown,
     ) -> Result<Vec<Row<'static>>, EngineError> {
         let wanted = match filter {
             MysqlShowFilter::Where(e) => (**e).clone(),
@@ -50,7 +52,7 @@ impl Engine {
                 ))),
                 pattern: alloc::boxed::Box::new(Expr::Literal(Literal::String(p.clone()))),
                 negated: false,
-                case_insensitive: true,
+                case_insensitive: !matches!(what, MysqlShown::Tables(_)),
             },
         };
         let ctx = self.ev_ctx(columns, None);
@@ -62,6 +64,62 @@ impl Engine {
             }
         }
         Ok(kept)
+    }
+
+    fn mysql_shown_tables(
+        &self,
+        database: Option<&str>,
+        show: &MysqlShow,
+    ) -> Result<Listing, EngineError> {
+        let active = self.mysql_schema_name();
+        let db = database.unwrap_or(&active);
+        let cat = self.active_catalog();
+        let catalog_db = cat.created_databases().contains(db).then_some(db);
+        if let Some(db) = database {
+            let user = self.session_user();
+            if !self.mysql_may_use_database(db) {
+                return Err(EngineError::Unsupported(Self::mysql_database_denied(
+                    user, db,
+                )));
+            }
+            if db != active && !self.mysql_database_exists(db) && db != "spg" {
+                return Err(Self::unknown_database(db));
+            }
+        }
+        let mut label = alloc::format!("Tables_in_{db}");
+        if let Some(MysqlShowFilter::Like(pattern)) = &show.filter {
+            label = alloc::format!("{label} ({pattern})");
+        }
+        let mut columns = alloc::vec![ColumnSchema::new(label, DataType::Text, false)];
+        if show.full {
+            columns.push(ColumnSchema::new("Table_type", DataType::Text, false));
+        }
+        let tables = cat
+            .iter_tables()
+            .map(|table| (&table.schema().name, "BASE TABLE"));
+        let views = cat.views_all().keys().map(|key| (key, "VIEW"));
+        let mut names: Vec<_> = tables
+            .chain(views)
+            .filter_map(|(key, kind)| {
+                let name = spg_sql::namespace::bare_of(key);
+                (spg_sql::namespace::database_of(key) == catalog_db
+                    && !name.starts_with(spg_storage::Catalog::TEMP_NAME_MARKER)
+                    && cat.listed_name(key).is_some())
+                .then_some((name, kind))
+            })
+            .collect();
+        names.sort_unstable_by_key(|&(name, _)| name);
+        let rows = names
+            .into_iter()
+            .map(|(name, kind)| {
+                let mut values = alloc::vec![Value::text(name)];
+                if show.full {
+                    values.push(Value::text(kind));
+                }
+                Row::new(values)
+            })
+            .collect();
+        Ok((columns, rows))
     }
 
     fn mysql_columns_of(&self, table: &str, full: bool) -> Result<Listing, EngineError> {

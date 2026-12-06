@@ -66,7 +66,7 @@ pub(crate) fn refuse_long_names(stmt: &Statement) -> Result<(), EngineError> {
         Statement::DropDatabase { name, .. } => check(name),
         Statement::MysqlDatabase(d) => d.name.iter().try_for_each(|n| check(n)),
         Statement::MysqlShow(s) => match &s.what {
-            MysqlShown::CreateDatabase { name, .. } => check(name),
+            MysqlShown::CreateDatabase { name, .. } | MysqlShown::Tables(Some(name)) => check(name),
             _ => Ok(()),
         },
         Statement::DropTable { names, .. } => names.iter().try_for_each(|n| check(n)),
