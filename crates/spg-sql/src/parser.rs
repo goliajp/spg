@@ -8427,8 +8427,10 @@ impl Parser {
         }
         let table_name = self.expect_relation_name()?;
         let mut targets: Vec<crate::ast::AlterTableTarget> = Vec::new();
+        let mut has_ignored_subaction = false;
         loop {
             let subaction = self.parse_alter_table_subaction()?;
+            has_ignored_subaction |= subaction.is_empty();
             // ADD COLUMN with inline REFERENCES emits both an
             // AddColumn and an AddForeignKey subaction; the helper returns 1 or 2 items.
             targets.extend(subaction);
@@ -8437,6 +8439,11 @@ impl Parser {
                 continue;
             }
             break;
+        }
+        if has_ignored_subaction {
+            // an ignored subaction might require a stronger lock than fillfactor does
+            targets
+                .retain(|target| !matches!(target, crate::ast::AlterTableTarget::SetFillFactor(_)));
         }
         Ok(Statement::AlterTable(crate::ast::AlterTableStatement {
             name: table_name,

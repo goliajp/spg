@@ -113,4 +113,18 @@ fn changing_fillfactor_keeps_concurrent_writes() {
             ["10", "20", "30"]
         );
     }
+    ok(&mut a, "BEGIN");
+    ok(
+        &mut a,
+        "ALTER TABLE cf SET (fillfactor = 70), SET TABLESPACE pg_default",
+    );
+    assert_eq!(
+        one(
+            &mut a,
+            "SELECT mode FROM pg_locks WHERE relation = 'cf'::regclass \
+             AND pid = pg_backend_pid() AND granted",
+        ),
+        "AccessExclusiveLock"
+    );
+    ok(&mut a, "ROLLBACK");
 }
