@@ -11,10 +11,8 @@ use crate::{EngineError, literal_expr_to_value_in};
 
 /// These targets fit a typed instant using the session's time zone.
 pub(super) fn uses_source_zone(ty: DataType) -> bool {
-    matches!(
-        ty,
-        DataType::Date | DataType::Timestamp | DataType::Timestamptz
-    )
+    matches!(ty, DataType::Timestamp | DataType::Timestamptz)
+        || ty == DataType::Date && !crate::replay_mode::older_release()
 }
 
 /// Is the source of an assignment already an instant, asked of its TYPE
@@ -38,6 +36,19 @@ pub(super) fn source_names_an_instant(
         source_temporal_type(e, cols, catalog),
         Some(DataType::Timestamptz)
     )
+}
+
+/// Replay older VALUES using the same expression rules that wrote the log.
+pub(super) fn values_source_names_an_instant(
+    e: &Expr,
+    catalog: Option<&spg_storage::Catalog>,
+    order: crate::eval::DateOrder,
+) -> bool {
+    if crate::replay_mode::older_release() {
+        expr_names_an_instant(e, order)
+    } else {
+        source_names_an_instant(e, &[], catalog, order)
+    }
 }
 
 /// The declared type of an assignment's source, for the shapes that can
@@ -87,6 +98,7 @@ pub(super) fn values_cell_to_value(
             || !matches!(e, Expr::Literal(_))
                 && (sess.mysql
                     || target_ty.is_some_and(uses_source_zone)
+                        && !crate::replay_mode::older_release()
                         && matches!(
                             source_temporal_type(&e, &[], catalog),
                             Some(DataType::Timestamp | DataType::Timestamptz)
@@ -101,7 +113,7 @@ pub(super) fn values_cell_to_value(
             spg_sql::ast::CastTarget::Timestamp
                 | spg_sql::ast::CastTarget::Date
                 | spg_sql::ast::CastTarget::Text
-        ) && source_names_an_instant(expr, &[], catalog, order))
+        ) && values_source_names_an_instant(expr, catalog, order))
             // `today` and its kin read the session's calendar
             || matches!(expr.as_ref(), Expr::Literal(spg_sql::ast::Literal::String(w))
                 if crate::eval::relative_dates::relative_word_target(w, spg_storage::DataType::Date).is_some()))
@@ -173,27 +185,39 @@ pub(super) fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> 
     }
 }
 
-/// Read an instant as a wall clock before a date assignment extracts its day.
 pub(super) fn naive_assignment_from_tstz(
     v: Value<'static>,
     col: &ColumnSchema,
     src_names_an_instant: bool,
     zone: Option<&crate::eval::SessionCoercion>,
 ) -> Value<'static> {
-    if !src_names_an_instant || !matches!(col.ty, DataType::Date | DataType::Timestamp) {
+    if !src_names_an_instant || col.ty != DataType::Timestamp {
         return v;
-    }
-    if col.ty == DataType::Date {
-        match v {
-            Value::Timestamp(i64::MAX) => return Value::Date(i32::MAX),
-            Value::Timestamp(i64::MIN) => return Value::Date(i32::MIN),
-            _ => {}
-        }
     }
     let (Some(z), Value::Timestamp(utc)) = (zone, &v) else {
         return v;
     };
     z.utc_to_wall(*utc).map_or(v, Value::Timestamp)
+}
+
+/// Read an instant as a wall clock before a date assignment extracts its day.
+pub(super) fn date_assignment_from_tstz(
+    v: Value<'static>,
+    col: &ColumnSchema,
+    src_names_an_instant: bool,
+    zone: Option<&crate::eval::SessionCoercion>,
+) -> Value<'static> {
+    if !src_names_an_instant || col.ty != DataType::Date {
+        return v;
+    }
+    match v {
+        Value::Timestamp(i64::MAX) => Value::Date(i32::MAX),
+        Value::Timestamp(i64::MIN) => Value::Date(i32::MIN),
+        Value::Timestamp(utc) => zone
+            .and_then(|z| z.utc_to_wall(utc))
+            .map_or(v, Value::Timestamp),
+        _ => v,
+    }
 }
 
 pub(super) fn localize_assignment_to_tstz(

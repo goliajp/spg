@@ -45,8 +45,9 @@ pub(crate) use view_shape::ViewNotUpdatable;
 use view_shape::{view_redirect_checked, view_redirect_for_definition};
 
 use instant_source::{
-    default_names_an_instant, localize_assignment_to_tstz, naive_assignment_from_tstz,
-    source_names_an_instant, uses_source_zone, values_cell_to_value,
+    date_assignment_from_tstz, default_names_an_instant, localize_assignment_to_tstz,
+    naive_assignment_from_tstz, uses_source_zone, values_cell_to_value,
+    values_source_names_an_instant,
 };
 use merge_returning::MergeRetRecord;
 use not_null_name::enrich_not_null;
@@ -3887,8 +3888,10 @@ impl Engine {
                             let order = key_zone.as_ref().map_or(eval::DateOrder::Mdy, |z| z.order);
                             let catalog = Some(self.active_catalog());
                             let instant = uses_source_zone(col.ty)
-                                && source_names_an_instant(&e, &[], catalog, order);
-                            let v = if uses_source_zone(col.ty) {
+                                && values_source_names_an_instant(&e, catalog, order);
+                            let v = if uses_source_zone(col.ty)
+                                && !crate::replay_mode::older_release()
+                            {
                                 values_cell_to_value(
                                     (e, Some(col.ty)),
                                     catalog,
@@ -3900,9 +3903,10 @@ impl Engine {
                                 literal_expr_to_value(e)?
                             };
                             let zone = key_zone.as_ref().filter(|_| !matches!(v, Value::Text(_)));
-                            let v = naive_assignment_from_tstz(v, col, instant, zone);
+                            let v = date_assignment_from_tstz(v, col, instant, zone);
                             let v = crate::partition::key_as_column(v, col, Some(&key_ctx))?;
-                            localize_assignment_to_tstz(v, col, instant, zone)
+                            let v = localize_assignment_to_tstz(v, col, instant, zone);
+                            naive_assignment_from_tstz(v, col, instant, zone)
                         }
                     }
                 });
@@ -4918,7 +4922,7 @@ fn parse_insert_rows(
                 .enumerate()
                 .map(|(j, e)| {
                     slot_types[j].is_some_and(uses_source_zone)
-                        && source_names_an_instant(e, &[], catalog, date_order)
+                        && values_source_names_an_instant(e, catalog, date_order)
                 })
                 .collect();
             let raw_tuple: Vec<Option<Value<'static>>> = tuple
@@ -5069,10 +5073,11 @@ fn parse_insert_rows(
                     |j| slot_is_tstz[j],
                 );
                 let raw = crate::eval::session_read_temporal_text(raw, col.ty, session_zone);
-                let raw = naive_assignment_from_tstz(raw, col, src_instant, session_zone);
+                let raw = date_assignment_from_tstz(raw, col, src_instant, session_zone);
                 let coerced = crate::eval::cast::interval::coerce_for_column(raw, col, i)
                     .map_err(|e| mysql_datetime_column_error(e, mysql, &col.name, row_no))?;
                 let coerced = localize_assignment_to_tstz(coerced, col, src_instant, session_zone);
+                let coerced = naive_assignment_from_tstz(coerced, col, src_instant, session_zone);
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
                 let coerced = crate::user_type_arrays::conform(catalog, col, coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
@@ -5102,7 +5107,7 @@ fn parse_insert_rows(
                         }
                     } else {
                         src_is_tstz = uses_source_zone(col.ty)
-                            && source_names_an_instant(&e, &[], catalog, date_order);
+                            && values_source_names_an_instant(&e, catalog, date_order);
                         values_cell_to_value(
                             (e, Some(col.ty)),
                             catalog,
@@ -5196,9 +5201,10 @@ fn parse_insert_rows(
                     raw
                 };
                 let raw = crate::eval::session_read_temporal_text(raw, col.ty, session_zone);
-                let raw = naive_assignment_from_tstz(raw, col, src_is_tstz, session_zone);
+                let raw = date_assignment_from_tstz(raw, col, src_is_tstz, session_zone);
                 let coerced = crate::eval::cast::interval::coerce_for_column(raw, col, i)?;
                 let coerced = localize_assignment_to_tstz(coerced, col, src_is_tstz, session_zone);
+                let coerced = naive_assignment_from_tstz(coerced, col, src_is_tstz, session_zone);
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
                 let coerced = crate::user_type_arrays::conform(catalog, col, coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
