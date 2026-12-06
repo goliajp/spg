@@ -3161,11 +3161,15 @@ impl Engine {
         // in the session params, and `table` borrows self mutably.
         let session_zone = self.session_coercion();
         let insert_sess_bag = self.dml_session();
-        let preserve_auto_zero = insert_mysql
+        let auto_zero_mode = if insert_mysql
             && self.session_param("sql_mode").is_some_and(|mode| {
                 mode.split(',')
                     .any(|flag| flag.trim().eq_ignore_ascii_case("NO_AUTO_VALUE_ON_ZERO"))
-            });
+            }) {
+            AutoZeroMode::Preserve
+        } else {
+            AutoZeroMode::Generate
+        };
         // 9.2.0 (L1) — read, not written: the rows are built from the
         // schema; the write below borrows the table again. (Next to
         // readers the statement may not take it mutably at all.)
@@ -3223,7 +3227,7 @@ impl Engine {
             &mut minted,
             &mut auto_cursors_out,
             insert_mysql,
-            preserve_auto_zero,
+            auto_zero_mode,
             // v7.39 (round 470) — `INSERT IGNORE` bends values, and so does
             // a non-strict `sql_mode`. Same conversion, different trigger.
             insert_mysql && stmt.mysql_ignore,
@@ -3236,7 +3240,7 @@ impl Engine {
         let mut all_values = match parsed {
             Ok(rows) => rows,
             Err(e) => {
-                if preserve_auto_zero && minted.is_empty() {
+                if auto_zero_mode == AutoZeroMode::Preserve && minted.is_empty() {
                     self.release_unused_mysql_auto();
                 }
                 return Err(self.mysql_rows_begun(rows_begun, e));
@@ -3258,7 +3262,7 @@ impl Engine {
             &minted,
             all_values.len(),
         )?;
-        if preserve_auto_zero && minted.is_empty() {
+        if auto_zero_mode == AutoZeroMode::Preserve && minted.is_empty() {
             self.release_unused_mysql_auto();
         }
         // v7.39 (round 712) — a constraint that is DEFERRED right now sits
@@ -4699,6 +4703,12 @@ fn mysql_strict_refuse(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoZeroMode {
+    Generate,
+    Preserve,
+}
+
 /// Stage 1 — parse every INSERT tuple into a coerced row of `Value`s:
 /// apply the column permutation, mint AUTO_INCREMENT ids (statement-
 /// scoped cursors), run DEFAULT / ENUM / SET / unsigned-range checks.
@@ -4740,7 +4750,7 @@ fn parse_insert_rows(
     // (big-endian number into a numeric column, bytes-as-string into a
     // text column) instead of failing the byte→column type check.
     mysql: bool,
-    preserve_auto_zero: bool,
+    auto_zero_mode: AutoZeroMode,
     // v7.39 (round 434) — the statement was spelled `INSERT IGNORE`, so a
     // value the ordinary path would reject is bent to fit instead (see
     // `mysql_ignore_fit`). MySQL-only; a PG session never sets it.
@@ -4770,6 +4780,7 @@ fn parse_insert_rows(
     rows_begun: &mut usize,
 ) -> Result<Vec<Vec<Value<'static>>>, EngineError> {
     use spg_sql::ast::Overriding;
+    let preserve_auto_zero = auto_zero_mode == AutoZeroMode::Preserve;
     let generate_on_zero = mysql && !preserve_auto_zero;
     // v7.39 (round 523) — the session's date order, which the offset-detection above parses with.
     let date_order = session_zone.map_or(crate::eval::DateOrder::Mdy, |z| z.order);
