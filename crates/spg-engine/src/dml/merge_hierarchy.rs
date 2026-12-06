@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{MergeMatched, MergeStatement};
 
-use super::merge_stats::{MergeResult, MergeStats};
+use super::merge_stats::{MergeProfile, MergeResult, MergeStage, MergeStageKind, MergeStats};
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
 /// The source rows no target row matched, as they were read.
@@ -32,6 +32,7 @@ impl Engine {
         &mut self,
         stmt: &MergeStatement,
         cancel: CancelToken<'_>,
+        profile: MergeProfile,
     ) -> Result<Option<MergeResult>, EngineError> {
         let cat = self.active_catalog();
         let key = self.relation_key(&stmt.target);
@@ -66,6 +67,10 @@ impl Engine {
                     stats: MergeStats {
                         // an insert-only hierarchy never produces its matched pairs
                         candidates: (!matched.is_empty()).then_some(0),
+                        stages: match profile {
+                            MergeProfile::Off => None,
+                            MergeProfile::Stages => Some(Vec::new()),
+                        },
                         ..MergeStats::default()
                     },
                     ..Merged::default()
@@ -80,7 +85,7 @@ impl Engine {
                         one.target_alias = Some(shown.clone());
                         one.clauses = matched.clone();
                         let part = if nested {
-                            e.merge_into_hierarchy(&one, cancel)?
+                            e.merge_into_hierarchy(&one, cancel, profile)?
                         } else {
                             None
                         };
@@ -88,7 +93,7 @@ impl Engine {
                             Some(r) => r,
                             None => e.merge_into_partition(&one, parent, cancel)?,
                         };
-                        out.add(r);
+                        out.add(&one, MergeStageKind::Member, r);
                     }
                 }
                 if !unmatched.is_empty() {
@@ -99,7 +104,8 @@ impl Engine {
                     rest.source = String::from(HELD);
                     rest.source_alias = Some(String::from(stmt.source_name()));
                     rest.source_column_aliases = Vec::new();
-                    out.add(e.exec_merge_filtered(&rest, None, None, cancel)?);
+                    let result = e.exec_merge_filtered(&rest, None, None, cancel)?;
+                    out.add(&rest, MergeStageKind::Unmatched, result);
                 }
                 Ok(out.finish())
             })
@@ -216,7 +222,30 @@ struct Merged {
 }
 
 impl Merged {
-    fn add(&mut self, (result, stats): (QueryResult, MergeStats)) {
+    fn add(
+        &mut self,
+        stmt: &MergeStatement,
+        kind: MergeStageKind,
+        (result, mut stats): MergeResult,
+    ) {
+        if let Some(stages) = &mut self.stats.stages {
+            if let Some(nested) = stats.stages.take() {
+                stages.extend(nested);
+            } else if let (Some(inputs), Some(candidates)) = (stats.inputs.take(), stats.candidates)
+            {
+                let unmatched_side = match kind {
+                    MergeStageKind::Member => MergeMatched::NotMatchedBySource,
+                    MergeStageKind::Unmatched => MergeMatched::NotMatched,
+                };
+                stages.push(MergeStage {
+                    keeps_unmatched: super::keeps_unmatched(stmt, unmatched_side),
+                    target: String::from(spg_sql::namespace::bare_of(&stmt.target)),
+                    kind,
+                    inputs,
+                    candidates,
+                });
+            }
+        }
         self.stats.add_partition(stats);
         match result {
             QueryResult::CommandOk { .. } => {}

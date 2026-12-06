@@ -1933,12 +1933,9 @@ impl Engine {
             _ => 0,
         };
         tree.actual = Some((elapsed_ms, returned));
-        if let Some(stats) = &merge_stats {
-            merge::annotate_merge_join(&mut tree.children[0], stats);
-        }
-        tree.merge_stats = merge_stats;
-        // MERGE can skip candidate rows, so the number changed does not count its join rows.
-        if !merge {
+        if let Some(stats) = merge_stats {
+            merge::apply_merge_stats(&mut tree, stats);
+        } else {
             for child in &mut tree.children {
                 child.actual = Some((None, affected));
             }

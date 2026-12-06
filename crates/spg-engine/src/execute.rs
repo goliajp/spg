@@ -2378,13 +2378,16 @@ impl Engine {
             Statement::Merge(s) => {
                 let key = self.target_key(&s.target, true);
                 let pin = self.returning_reads(s.returning.as_ref());
-                let (result, measured) = self
-                    .reading_as_of_now(pin, |e| e.exec_merge_profiled(&s, cancel))
-                    .map_err(|e| e.on_table(&key))?;
-                if let Some(stats) = merge_stats {
-                    *stats = measured;
-                }
-                Ok(result)
+                self.reading_as_of_now(pin, |e| {
+                    if let Some(stats) = merge_stats {
+                        let (result, measured) = e.exec_merge_profiled(&s, cancel)?;
+                        *stats = measured;
+                        Ok(result)
+                    } else {
+                        e.exec_merge_cancel(&s, cancel)
+                    }
+                })
+                .map_err(|e| e.on_table(&key))
             }
             // v7.39 (round 295, E3 Phase 1b) — a locking SELECT takes its
             // locks in a `&mut self` pre-pass that respects LIMIT, then

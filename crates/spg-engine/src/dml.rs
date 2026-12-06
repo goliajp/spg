@@ -3749,6 +3749,7 @@ impl Engine {
         &mut self,
         mut stmt: spg_sql::ast::MergeStatement,
         cancel: CancelToken<'_>,
+        profile: merge_stats::MergeProfile,
     ) -> Result<merge_stats::MergeResult, EngineError> {
         let cte_defs = core::mem::take(&mut stmt.ctes);
         self.guard_dml_target_not_cte(&stmt.target, &cte_defs)?;
@@ -3766,7 +3767,7 @@ impl Engine {
         let mut reads = alloc::collections::BTreeSet::new();
         collect_merge_reads(&stmt, &mut reads);
         self.run_with_cte_temps(&cte_defs, &reads, |engine| {
-            engine.exec_merge_bound(&stmt, cancel)
+            engine.exec_merge_bound(&stmt, cancel, profile)
         })
     }
 

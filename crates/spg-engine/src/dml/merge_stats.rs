@@ -1,6 +1,25 @@
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 use crate::QueryResult;
+
+#[derive(Clone, Copy)]
+pub(super) enum MergeProfile {
+    Off,
+    Stages,
+}
+
+pub(crate) struct MergeStage {
+    pub(crate) target: String,
+    pub(crate) kind: MergeStageKind,
+    pub(crate) keeps_unmatched: bool,
+    pub(crate) inputs: MergeInputs,
+    pub(crate) candidates: usize,
+}
+
+pub(crate) enum MergeStageKind {
+    Member,
+    Unmatched,
+}
 
 pub(crate) type MergeResult = (QueryResult, MergeStats);
 
@@ -11,6 +30,7 @@ pub(crate) struct MergeStats {
     pub(crate) deleted: usize,
     pub(crate) candidates: Option<usize>,
     pub(crate) inputs: Option<MergeInputs>,
+    pub(crate) stages: Option<Vec<MergeStage>>,
 }
 
 pub(crate) struct MergeInputs {

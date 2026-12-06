@@ -3,10 +3,54 @@ use alloc::string::String;
 use spg_sql::ast::{JoinKind, MergeStatement, Statement};
 
 use super::{JoinPlan, PlanNode, build_plan_tree_with_join, named};
-use crate::dml::merge_stats::MergeStats;
+use crate::dml::merge_stats::{MergeStage, MergeStageKind, MergeStats};
 use crate::{Engine, EngineError};
 
-pub(super) fn annotate_merge_join(join: &mut PlanNode, stats: &MergeStats) {
+pub(super) fn apply_merge_stats(root: &mut PlanNode, stats: MergeStats) {
+    if let Some(stages) = &stats.stages {
+        let mut group = PlanNode::new(String::from("Merge Stages"));
+        group.actual = stats.candidates.map(|n| (None, n as u64));
+        group.children = stages.iter().map(stage_plan).collect();
+        root.children = alloc::vec![group];
+        root.cost = None;
+    } else {
+        annotate_merge_join(&mut root.children[0], &stats);
+    }
+    root.merge_stats = Some(stats);
+}
+
+fn stage_plan(stage: &MergeStage) -> PlanNode {
+    let join_type = match (&stage.kind, stage.keeps_unmatched) {
+        (_, false) => "Inner",
+        (MergeStageKind::Member, true) => "Right",
+        (MergeStageKind::Unmatched, true) => "Left",
+    };
+    let head = match join_type {
+        "Inner" => String::from("Nested Loop"),
+        _ => alloc::format!("Nested Loop {join_type} Join"),
+    };
+    let mut join = measured(head, stage.candidates);
+    join.join_type = Some(join_type);
+    let source = match stage.kind {
+        MergeStageKind::Member => "Merge Source",
+        MergeStageKind::Unmatched => "Materialized Unmatched Source",
+    };
+    join.children
+        .push(measured(String::from(source), stage.inputs.source_rows));
+    join.children.push(measured(
+        named::on_relation("Seq Scan", &stage.target),
+        stage.inputs.target_rows,
+    ));
+    join
+}
+
+fn measured(head: String, rows: usize) -> PlanNode {
+    let mut node = PlanNode::new(head);
+    node.actual = Some((None, rows as u64));
+    node
+}
+
+fn annotate_merge_join(join: &mut PlanNode, stats: &MergeStats) {
     if let Some(candidates) = stats.candidates {
         join.actual = Some((None, candidates as u64));
     }

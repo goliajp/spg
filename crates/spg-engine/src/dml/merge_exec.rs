@@ -23,23 +23,32 @@ impl Engine {
         stmt: &spg_sql::ast::MergeStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        self.exec_merge_profiled(stmt, cancel)
+        self.exec_merge(stmt, cancel, merge_stats::MergeProfile::Off)
             .map(|(result, _)| result)
     }
 
     pub(crate) fn exec_merge_profiled(
         &mut self,
-        stmt: &spg_sql::ast::MergeStatement,
+        stmt: &MergeStatement,
         cancel: CancelToken<'_>,
+    ) -> Result<merge_stats::MergeResult, EngineError> {
+        self.exec_merge(stmt, cancel, merge_stats::MergeProfile::Stages)
+    }
+
+    fn exec_merge(
+        &mut self,
+        stmt: &MergeStatement,
+        cancel: CancelToken<'_>,
+        profile: merge_stats::MergeProfile,
     ) -> Result<merge_stats::MergeResult, EngineError> {
         let mut stmt = stmt.clone();
         crate::implicit_alias::bind_merge(self.active_catalog(), &mut stmt);
         self.acl_check_merge(&stmt)?;
         // each leading CTE materialises first and resolves as a source
         if !stmt.ctes.is_empty() {
-            return self.exec_merge_with_ctes(stmt, cancel);
+            return self.exec_merge_with_ctes(stmt, cancel, profile);
         }
-        self.exec_merge_bound(&stmt, cancel)
+        self.exec_merge_bound(&stmt, cancel, profile)
     }
 
     /// A MERGE whose names are bound, its WITH queries made already.
@@ -47,6 +56,7 @@ impl Engine {
         &mut self,
         stmt: &spg_sql::ast::MergeStatement,
         cancel: CancelToken<'_>,
+        profile: merge_stats::MergeProfile,
     ) -> Result<merge_stats::MergeResult, EngineError> {
         let rewritten = self.assign_merge(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
@@ -103,7 +113,7 @@ impl Engine {
             };
             return self.exec_merge_filtered(&s, filter, check, cancel);
         }
-        if let Some(done) = self.merge_into_hierarchy(stmt, cancel)? {
+        if let Some(done) = self.merge_into_hierarchy(stmt, cancel, profile)? {
             return Ok(done);
         }
         self.exec_merge_filtered(stmt, None, None, cancel)

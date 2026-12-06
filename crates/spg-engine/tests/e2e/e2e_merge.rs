@@ -241,3 +241,43 @@ fn merge_analyze_counts_inherited_target_candidates() {
         [(1, 10), (2, 21), (2, 22), (3, 33)].map(|(id, v)| vec![Value::Int(id), Value::Int(v)])
     );
 }
+
+#[test]
+fn merge_analyze_shows_measured_insert_only_hierarchy_stage() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int, v int) PARTITION BY RANGE (id)",
+        "CREATE TABLE leaf PARTITION OF dst FOR VALUES FROM (1) TO (10)",
+        "CREATE TABLE src (id int, v int)",
+        "INSERT INTO dst VALUES (2,20),(2,21)",
+        "INSERT INTO src VALUES (2,22),(2,23),(3,33),(4,44)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let plan = rows(
+        e.execute(
+            "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, FORMAT JSON)
+             MERGE INTO dst d USING src s ON d.id=s.id
+             WHEN NOT MATCHED BY TARGET AND s.id=3 THEN INSERT VALUES (s.id,s.v)",
+        )
+        .unwrap(),
+    );
+    let Value::Text(json) = &plan[0][0] else {
+        panic!("expected JSON plan");
+    };
+    for field in [
+        r#""Node Type": "Merge Stages""#,
+        r#""Node Type": "Nested Loop""#,
+        r#""Node Type": "Materialized Unmatched Source""#,
+        r#""Actual Rows": 2.00"#,
+        r#""Tuples Inserted": 1"#,
+    ] {
+        assert!(json.contains(field), "{field}: {json}");
+    }
+    assert!(!json.contains("Tuples Skipped"), "{json}");
+    assert!(!json.contains("Hash Join"), "{json}");
+    assert_eq!(
+        rows(e.execute("SELECT id, v FROM dst ORDER BY id, v").unwrap()),
+        [(2, 20), (2, 21), (3, 33)].map(|(id, v)| vec![Value::Int(id), Value::Int(v)])
+    );
+}
