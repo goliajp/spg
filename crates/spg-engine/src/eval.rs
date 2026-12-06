@@ -1730,6 +1730,11 @@ pub(crate) fn expr_mysql_fsp(e: &Expr, columns: &[ColumnSchema]) -> Option<u8> {
             return;
         }
         match e {
+            Expr::Literal(Literal::Interval { text, .. })
+                if text.split_ascii_whitespace().last() == Some("microsecond") =>
+            {
+                *best = Some(6);
+            }
             Expr::Column(c) => {
                 if let Some(f) = columns
                     .iter()

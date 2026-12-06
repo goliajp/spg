@@ -79,6 +79,7 @@ pub(crate) fn raw_row(setup: &[&str], sql: &str) -> Vec<(u8, Vec<u8>)> {
                 0x02 | 0x0d => 2,
                 0x03 | 0x09 => 4,
                 LONGLONG => 8,
+                0x0c => 1 + usize::from(row[at]),
                 // a DECIMAL is its text, its length first
                 0xf6 | 0xfd => 1 + usize::from(row[at]),
                 other => panic!("type {other:#x}"),

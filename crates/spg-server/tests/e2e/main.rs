@@ -565,6 +565,7 @@ mod e2e_mysql_bound_limit_920;
 mod e2e_mysql_case_when_int_920;
 mod e2e_mysql_compound_interval_920;
 mod e2e_mysql_ctas_920;
+mod e2e_mysql_date_add_microsecond_920;
 mod e2e_mysql_ddl_crash_920;
 mod e2e_mysql_format_decimal_920;
 mod e2e_mysql_get_lock_waits_920;
