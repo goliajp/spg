@@ -748,6 +748,7 @@ mod json_table_columns;
 mod language;
 mod large_objects;
 mod merge_insert;
+mod merge_source;
 mod mysql_alter_view;
 mod mysql_columns;
 mod mysql_database;
@@ -7743,68 +7744,7 @@ impl Parser {
             )));
         }
         self.advance();
-        // v7.37 D.44 — `USING (SELECT …) alias` subquery source, or `USING
-        // <table> [alias]`; since PG 16 a subquery needs no alias.
-        let (source, source_select) = if matches!(self.peek(), Token::LParen) {
-            self.advance(); // (
-            // v7.39 (round 768, F31-D5) — `USING (VALUES …)`: the same constant-SELECT lowering the
-            // derived-table parser uses (PG deletes through this form; it was a parse error).
-            let inner = if matches!(self.peek(), Token::Values) {
-                self.advance(); // VALUES
-                Statement::Select(self.parse_values_rows_body()?)
-            } else {
-                self.parse_select_stmt()?
-            };
-            match self.advance() {
-                Token::RParen => {}
-                other => {
-                    return Err(self.err(format!(
-                        "expected ')' after MERGE USING subquery, got {other:?}"
-                    )));
-                }
-            }
-            let Statement::Select(sub) = inner else {
-                return Err(self.err("MERGE USING subquery must be a SELECT".into()));
-            };
-            (String::new(), Some(Box::new(sub)))
-        } else {
-            (self.expect_relation_name()?, None)
-        };
-        let source_alias = match self.peek() {
-            Token::Ident(s) | Token::QuotedIdent(s)
-                if !s.eq_ignore_ascii_case("on") && !s.eq_ignore_ascii_case("as") =>
-            {
-                Some(self.expect_ident_like()?)
-            }
-            Token::As => {
-                self.advance();
-                Some(self.expect_ident_like()?)
-            }
-            _ => None,
-        };
-        // v7.39 (round 768, F31-D5) — optional positional column-alias
-        // list after the source alias (`s(id, v)`).
-        let mut source_column_aliases: Vec<String> = Vec::new();
-        if source_alias.is_some() && matches!(self.peek(), Token::LParen) {
-            self.advance();
-            loop {
-                source_column_aliases.push(self.expect_ident_like()?);
-                match self.peek() {
-                    Token::Comma => {
-                        self.advance();
-                    }
-                    Token::RParen => {
-                        self.advance();
-                        break;
-                    }
-                    other => {
-                        return Err(self.err(format!(
-                            "expected ',' or ')' in MERGE source column list, got {other:?}"
-                        )));
-                    }
-                }
-            }
-        }
+        let source = self.parse_merge_source()?;
         // ON
         if !matches!(self.peek(), Token::On) {
             return Err(self.err(format!(
@@ -8007,10 +7947,10 @@ impl Parser {
             ctes: Vec::new(),
             target,
             target_alias,
-            source,
-            source_alias,
-            source_select,
-            source_column_aliases,
+            source: source.relation,
+            source_alias: source.alias,
+            source_select: source.query,
+            source_column_aliases: source.columns,
             on,
             clauses,
             returning,

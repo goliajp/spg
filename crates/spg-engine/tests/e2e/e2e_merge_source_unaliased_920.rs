@@ -200,3 +200,61 @@ fn a_merge_reads_parent_columns_from_every_inheritance_descendant() {
         "1|parent\n2|child\n3|grand"
     );
 }
+
+#[test]
+fn a_merge_only_reads_the_named_parent() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int)",
+        "CREATE TABLE src (id int)",
+        "CREATE TABLE child () INHERITS (src)",
+        "INSERT INTO src VALUES (1)",
+        "INSERT INTO child VALUES (2)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    assert_eq!(
+        run(
+            &mut e,
+            "MERGE INTO dst d USING ONLY src s ON d.id = s.id              WHEN NOT MATCHED THEN INSERT VALUES (s.id) RETURNING d.id"
+        ),
+        "1"
+    );
+}
+
+#[test]
+fn a_merge_reads_system_catalog_rows() {
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE dst (n text)").unwrap();
+    assert_eq!(
+        run(
+            &mut e,
+            "MERGE INTO dst USING pg_catalog.pg_namespace              ON dst.n = pg_namespace.nspname::text              WHEN NOT MATCHED AND pg_namespace.nspname = 'pg_catalog'              THEN INSERT VALUES (pg_namespace.nspname::text) RETURNING dst.n"
+        ),
+        "pg_catalog"
+    );
+}
+
+#[test]
+fn a_merge_reads_function_rows_and_their_column_aliases() {
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE dst (id int)").unwrap();
+    e.execute(
+        "CREATE FUNCTION merge_ids() RETURNS SETOF int LANGUAGE sql          AS $$ SELECT generate_series(2, 3) $$",
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &mut e,
+            "WITH changed AS (MERGE INTO dst USING generate_series(1, 2) AS g(i)              ON dst.id = g.i WHEN NOT MATCHED THEN INSERT VALUES (g.i) RETURNING dst.id)              SELECT * FROM changed ORDER BY id"
+        ),
+        "1\n2"
+    );
+    assert_eq!(
+        run(
+            &mut e,
+            "MERGE INTO dst USING public.merge_ids()              ON dst.id = merge_ids.merge_ids              WHEN NOT MATCHED THEN INSERT VALUES (merge_ids.merge_ids) RETURNING dst.id"
+        ),
+        "3"
+    );
+}
