@@ -1811,3 +1811,5 @@ mod mailrs_round31;
 mod mvcc_pg_differential;
 mod pg_stat_user_tables_905;
 mod session_per_thread_920;
+
+mod e2e_create_schema_tables;

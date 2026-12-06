@@ -2930,7 +2930,7 @@ impl Engine {
                 if_exists,
                 cascade,
             } => self.exec_drop_domain(&names, if_exists, cascade),
-            Statement::CreateSchema(s) => self.exec_create_schema(s),
+            Statement::CreateSchema(s) => self.exec_create_schema(s, cancel),
             Statement::DropSchema {
                 names,
                 if_exists,

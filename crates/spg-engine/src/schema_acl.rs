@@ -20,7 +20,9 @@ use spg_storage::{AclItem, Catalog, priv_bits};
 use crate::role_directory::RoleDirectory;
 
 pub(crate) mod pg_namespace;
-use crate::{Engine, EngineError, QueryResult};
+use crate::{CancelToken, Engine, EngineError, QueryResult};
+
+mod create_tables;
 
 /// PG's owner of the `public` schema — a bootstrap role, not a user.
 pub(crate) const PUBLIC_SCHEMA_OWNER: &str = "pg_database_owner";
@@ -84,12 +86,15 @@ impl Engine {
     pub(crate) fn exec_create_schema(
         &mut self,
         s: CreateSchemaStatement,
+        cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         let CreateSchemaStatement {
             name,
             authorization,
             if_not_exists,
+            tables,
         } = s;
+        Self::check_schema_table_options(&tables, authorization.is_some(), if_not_exists)?;
         let owner = match &authorization {
             Some(r) => {
                 let role = self.role_named_by(r);
@@ -122,8 +127,11 @@ impl Engine {
             }
         }
         self.active_catalog_mut()
-            .create_schema(name, if_not_exists)
+            .create_schema(name.clone(), if_not_exists)
             .map_err(EngineError::Storage)?;
+        if !tables.is_empty() {
+            self.create_schema_tables(&name, tables, cancel)?;
+        }
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),

@@ -1,9 +1,10 @@
 //! `CREATE SCHEMA`.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{CastTarget, CreateSchemaStatement, Statement};
+use crate::ast::{CastTarget, CreateSchemaStatement, CreateTableStatement, Statement};
 use crate::lexer::Token;
 
 impl Parser {
@@ -27,11 +28,43 @@ impl Parser {
         if name.is_none() && authorization.is_none() {
             return Err(self.err(String::from("syntax error: expected a schema name")));
         }
+        let tables = if self.mysql_dialect || authorization.is_some() || if_not_exists {
+            Vec::new()
+        } else {
+            self.parse_schema_tables()?
+        };
         Ok(Statement::CreateSchema(CreateSchemaStatement {
             name,
             authorization,
             if_not_exists,
+            tables,
         }))
+    }
+
+    fn parse_schema_tables(&mut self) -> Result<Vec<CreateTableStatement>, ParseError> {
+        let mut tables = Vec::new();
+        while matches!(self.peek(), Token::Create) {
+            let next = self.tokens.get(self.pos + 1);
+            if !matches!(next, Some(Token::Table)) && !Self::tokens_match_ident_ci(next, "unlogged")
+            {
+                break;
+            }
+            let start = self.pos;
+            let Statement::CreateTable(table) = self.parse_create_stmt()? else {
+                return Err(self.err_at(start, String::from("expected a table declaration")));
+            };
+            if !table.inherits.is_empty()
+                || table.partition_by.is_some()
+                || table.partition_of.is_some()
+            {
+                return Err(self.err_at(
+                    start,
+                    String::from("CREATE SCHEMA only supports ordinary table declarations"),
+                ));
+            }
+            tables.push(table);
+        }
+        Ok(tables)
     }
 
     /// `[]` or `[n]` after an array's element type: the size is ignored, the dimension counted.
