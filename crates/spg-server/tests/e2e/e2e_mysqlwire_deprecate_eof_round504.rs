@@ -371,14 +371,30 @@ fn drop_database_counts_permanent_tables_and_views() {
         send_query(&mut s, sql);
         assert_ok_info(&mut s, 0, 2, 0, "");
     }
-    send_query(&mut s, "DROP DATABASE wire_drop_db");
-    assert_ok_info(&mut s, 2, 2, 0, "");
+    send_query(&mut s, "CREATE DATABASE wire_drop_other");
+    assert_ok_info(&mut s, 1, 2, 0, "");
+    let drop = prepare_no_params(&mut s, "DROP DATABASE wire_drop_other", false);
+    execute_no_params(&mut s, drop);
+    assert_eq!(read_packet(&mut s).1, [0, 0, 0, 2, 1, 0, 0]);
+    assert_selected_database(&mut s, b"\x0cwire_drop_db");
 
+    send_query(&mut s, "DROP DATABASE wire_drop_db");
+    assert_eq!(read_packet(&mut s).1, [0, 2, 0, 2, 1, 0, 0]);
+    assert_selected_database(&mut s, &[0xfb]);
+
+    send_query(&mut s, "DROP SCHEMA IF EXISTS wire_drop_db");
+    assert_eq!(read_packet(&mut s).1, [0, 0, 0, 2, 1, 1, 0]);
     send_query(&mut s, "CREATE DATABASE wire_drop_db");
     assert_ok_info(&mut s, 1, 2, 0, "");
-    let drop = prepare_no_params(&mut s, "DROP DATABASE wire_drop_db", false);
-    execute_no_params(&mut s, drop);
-    assert_ok_info(&mut s, 0, 2, 0, "");
+}
+
+fn assert_selected_database(stream: &mut TcpStream, expected_row: &[u8]) {
+    send_query(stream, "SELECT DATABASE()");
+    assert_eq!(read_packet(stream).1, [1]);
+    assert_eq!(read_packet(stream).1[0], 3);
+    assert_eq!(read_packet(stream).1, [0xfe, 0, 0, 2, 0]);
+    assert_eq!(read_packet(stream).1, expected_row);
+    assert_eq!(read_packet(stream).1, [0xfe, 0, 0, 2, 0]);
 }
 
 #[test]

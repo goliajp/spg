@@ -32,10 +32,12 @@
 
 mod binary_time;
 mod column_meta;
+mod diagnostics;
 use binary_time::encode_binary_time;
 use column_meta::{
     binary_column, column_flags, mysql_column_length, mysql_column_type, temporal_column, wire_type,
 };
+use diagnostics::StatementDiagnostics;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -1622,7 +1624,7 @@ fn handle_com_query(
     let in_tx = (!*autocommit && !is_tx_control(sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(sql, in_tx);
-    let (outcome, insert_id, logged, warnings, info) = loop {
+    let (outcome, insert_id, logged, diagnostics) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
                 crate::handles::write(state)
@@ -1659,7 +1661,7 @@ fn handle_com_query(
                 engine.release_mysql_table_locks();
             }
             let insert_id = engine.statement_insert_id();
-            let (warnings, info) = statement_diagnostics(&engine, &r);
+            let diagnostics = StatementDiagnostics::capture(&engine, &r);
             *autocommit = engine.mysql_autocommit();
             pending_sleep_us = engine.take_pending_sleep_us();
             // 9.2.0 — logged under the guard it ran under; see `log_wire_statement`.
@@ -1668,12 +1670,12 @@ fn handle_com_query(
             } else {
                 crate::pgwire::log_wire_statement(state, &mut engine, sql, &r, conn_state)
             };
-            (r, insert_id, logged, warnings, info)
+            (r, insert_id, logged, diagnostics)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
             match wait.again(state, conn_tx_id) {
                 Ok(()) => continue,
-                Err(e) => break (Err(e), attempt.1, attempt.2, attempt.3, None),
+                Err(e) => break (Err(e), attempt.1, attempt.2, attempt.3),
             }
         }
         break attempt;
@@ -1723,17 +1725,19 @@ fn handle_com_query(
             write_packet(
                 stream,
                 start_seqno,
-                &encode_ok_with_info(
-                    affected as u64,
-                    insert_id,
-                    status,
-                    warnings,
-                    info.as_deref(),
-                ),
+                &diagnostics.encode_ok(affected as u64, insert_id, status),
             )?;
         }
         Ok(QueryResult::Rows { columns, rows }) => {
-            encode_text_result_set(stream, &columns, &rows, start_seqno, status, caps, warnings)?;
+            encode_text_result_set(
+                stream,
+                &columns,
+                &rows,
+                start_seqno,
+                status,
+                caps,
+                diagnostics.warnings,
+            )?;
         }
         // `QueryResult` is `#[non_exhaustive]` — future variants surface as a structured error here
         // until the wire shim learns about them.
@@ -1969,7 +1973,7 @@ fn handle_com_stmt_execute(
     let in_tx = (!*autocommit && !is_tx_control(&entry.sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(&entry.sql, in_tx);
-    let (outcome, insert_id, logged, warnings, info) = loop {
+    let (outcome, insert_id, logged, diagnostics) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
                 crate::handles::write(state)
@@ -2026,7 +2030,7 @@ fn handle_com_stmt_execute(
                 continue;
             }
             let insert_id = engine.statement_insert_id();
-            let (warnings, info) = statement_diagnostics(&engine, &r);
+            let diagnostics = StatementDiagnostics::capture(&engine, &r);
             *autocommit = engine.mysql_autocommit();
             // 9.2.0 — logged under the guard it ran under; see `log_wire_statement`. A write whose
             // bind-final text could not be rendered used to run and go unlogged; it is an error now.
@@ -2048,12 +2052,12 @@ fn handle_com_stmt_execute(
                     "the statement could not be rendered for the write-ahead log",
                 )),
             };
-            (r, insert_id, logged, warnings, info)
+            (r, insert_id, logged, diagnostics)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {
             match wait.again(state, conn_tx_id) {
                 Ok(()) => continue,
-                Err(e) => break (Err(e), attempt.1, attempt.2, attempt.3, None),
+                Err(e) => break (Err(e), attempt.1, attempt.2, attempt.3),
             }
         }
         break attempt;
@@ -2090,18 +2094,20 @@ fn handle_com_stmt_execute(
             write_packet(
                 stream,
                 start_seqno,
-                &encode_ok_with_info(
-                    affected as u64,
-                    insert_id,
-                    status,
-                    warnings,
-                    info.as_deref(),
-                ),
+                &diagnostics.encode_ok(affected as u64, insert_id, status),
             )?;
         }
         Ok(QueryResult::Rows { columns, rows }) => {
             // v7.17.0 Phase 3.P0-76 — true binary result rows.
-            encode_binary_result_set(stream, &columns, &rows, start_seqno, status, caps, warnings)?;
+            encode_binary_result_set(
+                stream,
+                &columns,
+                &rows,
+                start_seqno,
+                status,
+                caps,
+                diagnostics.warnings,
+            )?;
         }
         Ok(_) => {
             write_packet(
@@ -2711,32 +2717,6 @@ fn encode_ok_with_affected(affected: u64, insert_id: u64, status: u16, warnings:
     encode_lenenc_int(&mut out, insert_id);
     out.extend_from_slice(&status.to_le_bytes());
     out.extend_from_slice(&warnings.to_le_bytes());
-    out
-}
-
-fn statement_diagnostics(
-    engine: &spg_engine::Engine,
-    result: &Result<QueryResult, spg_engine::EngineError>,
-) -> (u16, Option<String>) {
-    let warnings = u16::try_from(engine.mysql_statement_warning_count()).unwrap_or(u16::MAX);
-    let info = match result {
-        Ok(QueryResult::CommandOk { affected, .. }) => engine.mysql_statement_info(*affected),
-        _ => None,
-    };
-    (warnings, info)
-}
-
-fn encode_ok_with_info(
-    affected: u64,
-    insert_id: u64,
-    status: u16,
-    warnings: u16,
-    info: Option<&str>,
-) -> Vec<u8> {
-    let mut out = encode_ok_with_affected(affected, insert_id, status, warnings);
-    if let Some(info) = info {
-        encode_lenenc_string(&mut out, info.as_bytes());
-    }
     out
 }
 
