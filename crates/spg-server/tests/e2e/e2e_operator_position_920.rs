@@ -60,3 +60,40 @@ fn a_hidden_tables_star_is_pointed_at_its_name() {
         assert_eq!(field(&e.body, b'P').as_deref(), Some("8"), "{sql}");
     }
 }
+
+#[test]
+fn incompatible_oid_comparison_reports_its_position_and_hint() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "create table ja (id int, o oid)");
+    ok(&mut s, "create table jb (id int)");
+    for sql in [
+        "select 1 from ja x join jb y on x.id=y.id where x.o = 1.0",
+        "select 1 from ja x where x.id = 1 and x.o = 1.0",
+        "select '表' from ja as \"x\" where \"x\".id = 1 and (\"x\".\"o\") = 1.0",
+    ] {
+        let msgs = query(&mut s, sql);
+        let error = &msgs.iter().find(|m| m.ty == b'E').expect(sql).body;
+        let at = sql.rfind('=').unwrap();
+        let position = (sql[..at].chars().count() + 1).to_string();
+        assert_eq!(field(error, b'C').as_deref(), Some("42883"), "{sql}");
+        assert_eq!(
+            field(error, b'M').as_deref(),
+            Some("operator does not exist: oid = numeric"),
+            "{sql}"
+        );
+        assert_eq!(
+            field(error, b'P').as_deref(),
+            Some(position.as_str()),
+            "{sql}"
+        );
+        assert_eq!(
+            field(error, b'H').as_deref(),
+            Some(
+                "No operator matches the given name and argument types. You might need to add explicit type casts."
+            ),
+            "{sql}"
+        );
+    }
+}

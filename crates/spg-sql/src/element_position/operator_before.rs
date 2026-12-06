@@ -60,3 +60,23 @@ pub(super) fn index(text: &Text<'_>, before: usize, op: &str) -> Option<usize> {
         .find(|&i| spells(text, i, op))?;
     Some(explicit_operator::keyword_of(text, i).unwrap_or(i))
 }
+
+pub(super) fn comparison_after_name(text: &Text<'_>, from: usize, op: &str) -> Option<usize> {
+    let mut next = from + 1;
+    while text.tokens.get(next) == Some(&Token::Dot) {
+        next += 2;
+    }
+    while text.tokens.get(next) == Some(&Token::RParen) {
+        next += 1;
+    }
+    let expected = match op {
+        "=" => Token::Eq,
+        "<>" => Token::NotEq,
+        "<" => Token::Lt,
+        "<=" => Token::LtEq,
+        ">" => Token::Gt,
+        ">=" => Token::GtEq,
+        _ => return None,
+    };
+    (text.tokens.get(next) == Some(&expected)).then_some(next)
+}

@@ -51,6 +51,8 @@ pub enum Element {
     },
     /// The last operator spelt `op` before token `before`.
     OperatorBefore { before: usize, op: String },
+    /// A comparison immediately after the column name at `from`.
+    ComparisonAfterName { from: usize, op: &'static str },
 }
 
 fn word(t: &Token, w: &str) -> bool {
@@ -134,6 +136,9 @@ impl<'a> Text<'a> {
         let (tokens, depth) = (&self.tokens, &self.depth);
         match el {
             Element::Field { of, k } => self.field(self.element(of.as_deref()?)?, *k),
+            Element::ComparisonAfterName { from, op } => {
+                operator_before::comparison_after_name(self, *from, op)
+            }
             Element::OperatorBefore { before, op } => operator_before::index(self, *before, op),
             Element::Word { from, word, nth } => {
                 let spelt = |i: &usize| {

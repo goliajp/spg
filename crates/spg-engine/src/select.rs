@@ -7,6 +7,7 @@ use call_names::collect_function_calls;
 pub(crate) mod flatten_derived;
 mod literal_coercions;
 mod meta_pushdown;
+mod oid_comparison;
 pub(crate) mod order_keys;
 mod order_walk;
 mod record_fn;
@@ -12701,7 +12702,7 @@ impl crate::Engine {
         self.validate_function_arity(stmt)?;
         self.validate_cast_targets(stmt)?;
         self.validate_predicate_is_boolean(stmt)?;
-        self.validate_oid_comparisons(stmt)?;
+        oid_comparison::validate(stmt, self.active_catalog())?;
         self.check_wildcard_positions(stmt)?;
         crate::collate_assign::check_select(self, stmt)?;
         let cat = self.active_catalog();
@@ -12715,45 +12716,6 @@ impl crate::Engine {
         self.refuse_unknown_subquery_names(stmt)?;
         self.plan_errors(stmt).map_err(EngineError::Eval)?;
         self.validate_builtin_sums(stmt)
-    }
-
-    /// `oid` compares with the integer widths and the reg types only
-    /// (PostgreSQL 18.6: `1::oid = 1.0` is `operator does not exist`),
-    /// checked when both operands' types are certain without a row, so
-    /// `WHERE i = '5'` is left alone.
-    pub(crate) fn validate_oid_comparisons(
-        &self,
-        stmt: &SelectStatement,
-    ) -> Result<(), EngineError> {
-        let cols = crate::describe::columns::named(self.active_catalog(), stmt);
-        let mut found: Option<(spg_storage::DataType, spg_storage::DataType, &'static str)> = None;
-        let mut visit = |e: &Expr| {
-            if found.is_some() {
-                return;
-            }
-            found = oid_comparison_mismatch(e, &cols);
-        };
-        for it in &stmt.items {
-            if let spg_sql::ast::SelectItem::Expr { expr, .. } = it {
-                visit(expr);
-            }
-        }
-        if let Some(w) = &stmt.where_ {
-            visit(w);
-        }
-        if let Some(h) = &stmt.having {
-            visit(h);
-        }
-        if let Some((a, b, op)) = found {
-            return Err(EngineError::Eval(EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "operator does not exist: {} {op} {}",
-                    crate::conversions::pg_type_name_for_error(a),
-                    crate::conversions::pg_type_name_for_error(b)
-                ),
-            }));
-        }
-        Ok(())
     }
 
     /// The types a statement casts to exist, checked before any row is
@@ -13295,75 +13257,6 @@ fn enabled_role_names(engine: &Engine) -> Vec<alloc::string::String> {
         .iter()
         .map(|e| e.name.clone())
         .collect()
-}
-
-/// [`Engine::validate_oid_comparisons`].
-fn oid_comparison_mismatch(
-    e: &Expr,
-    cols: &[ColumnSchema],
-) -> Option<(spg_storage::DataType, spg_storage::DataType, &'static str)> {
-    use spg_sql::ast::BinOp;
-    // 9.0.0 (N14) — a STRING literal is not a certain type. PostgreSQL
-    // types one `unknown` and coerces it to whatever the other side
-    // needs, so `WHERE oid = '54001'` is an ordinary catalog query and
-    // `pg_dump` issues exactly that one. Every other literal IS typed
-    // there: measured on 18.6, `1::oid = '54001'` answers `f` while
-    // `1::oid = 1.0` and `1::oid = 1.5e0` are both
-    // `operator does not exist: oid = numeric`.
-    //
-    // The list used to treat a string literal as `text`, and nothing
-    // caught it because the route `pg_dump` takes did not run this
-    // check at all. Consolidating the three check lists is what
-    // surfaced it, and `pg_dump` stopped on its first composite type.
-    let certain = |x: &Expr| -> Option<spg_storage::DataType> {
-        match x {
-            Expr::Literal(spg_sql::ast::Literal::String(_)) => None,
-            Expr::Column(_) | Expr::Cast { .. } | Expr::Literal(_) => {
-                crate::describe::describe_expr_type(x, cols)
-            }
-            _ => None,
-        }
-    };
-    let oidish = |t: spg_storage::DataType| {
-        matches!(
-            t,
-            spg_storage::DataType::Oid
-                | spg_storage::DataType::RegClass
-                | spg_storage::DataType::RegType
-                | spg_storage::DataType::RegProc
-                | spg_storage::DataType::Reg(_)
-        )
-    };
-    match e {
-        Expr::Binary { op, lhs, rhs } => {
-            let spelling = match op {
-                BinOp::Eq => "=",
-                BinOp::NotEq => "<>",
-                BinOp::Lt => "<",
-                BinOp::LtEq => "<=",
-                BinOp::Gt => ">",
-                BinOp::GtEq => ">=",
-                _ => {
-                    return oid_comparison_mismatch(lhs, cols)
-                        .or_else(|| oid_comparison_mismatch(rhs, cols));
-                }
-            };
-            if let (Some(a), Some(b)) = (certain(lhs), certain(rhs))
-                && (oidish(a) || oidish(b))
-                && !crate::conversions::types_unify(a, b)
-            {
-                return Some((a, b, spelling));
-            }
-            oid_comparison_mismatch(lhs, cols).or_else(|| oid_comparison_mismatch(rhs, cols))
-        }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
-            oid_comparison_mismatch(expr, cols)
-        }
-        Expr::FunctionCall { args, .. } => {
-            args.iter().find_map(|a| oid_comparison_mismatch(a, cols))
-        }
-        _ => None,
-    }
 }
 
 fn collect_named_cast_targets(e: &Expr, out: &mut Vec<alloc::string::String>) {
