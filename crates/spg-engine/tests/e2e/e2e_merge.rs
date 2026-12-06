@@ -197,3 +197,47 @@ fn merge_rejects_unreachable_when_clause() {
     )
     .unwrap();
 }
+
+#[test]
+fn merge_analyze_counts_inherited_target_candidates() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int, v int)",
+        "CREATE TABLE child (extra text) INHERITS (dst)",
+        "CREATE TABLE src (id int, v int)",
+        "INSERT INTO dst VALUES (1,10)",
+        "INSERT INTO child VALUES (2,20,'change'),(2,21,'keep'),(7,70,'delete')",
+        "INSERT INTO src VALUES (1,11),(2,22),(3,33),(4,44)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let plan = rows(
+        e.execute(
+            "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, FORMAT JSON)
+         MERGE INTO dst d USING src s ON d.id=s.id
+         WHEN MATCHED AND d.v=20 THEN UPDATE SET v=s.v
+         WHEN NOT MATCHED AND s.id=3 THEN INSERT VALUES (s.id,s.v)
+         WHEN NOT MATCHED BY SOURCE AND d.id=7 THEN DELETE
+         RETURNING d.id",
+        )
+        .unwrap(),
+    );
+    let Value::Text(json) = &plan[0][0] else {
+        panic!("expected JSON plan");
+    };
+    for field in [
+        r#""Actual Rows": 3.00"#,
+        r#""Actual Rows": 6.00"#,
+        r#""Tuples Inserted": 1"#,
+        r#""Tuples Updated": 1"#,
+        r#""Tuples Deleted": 1"#,
+        r#""Tuples Skipped": 3"#,
+    ] {
+        assert!(json.contains(field), "{field}: {json}");
+    }
+    let result = rows(e.execute("SELECT id, v FROM dst ORDER BY id, v").unwrap());
+    assert_eq!(
+        result,
+        [(1, 10), (2, 21), (2, 22), (3, 33)].map(|(id, v)| vec![Value::Int(id), Value::Int(v)])
+    );
+}
