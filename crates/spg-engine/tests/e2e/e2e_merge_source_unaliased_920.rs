@@ -461,7 +461,7 @@ fn merge_analyze_reports_rows_read_from_each_inherited_source() {
          WHEN NOT MATCHED THEN INSERT VALUES (s.id)",
     );
     for node in [
-        "Join (actual rows=3.00 loops=1)",
+        "Nested Loop Left (actual rows=3.00 loops=1)",
         "Append (actual rows=3.00 loops=1)",
         "Seq Scan on src s_1 (actual rows=1.00 loops=1)",
         "Seq Scan on child s_2 (actual rows=2.00 loops=1)",
