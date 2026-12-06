@@ -6901,6 +6901,11 @@ impl Catalog {
             let idx = self.qualified_index(&self.in_this_database(name))?;
             return self.tables.get(idx).map(|t| &**t);
         }
+        if let Some(temp) = self.temp_name_for(name)
+            && self.views.contains_key(&temp)
+        {
+            return None;
+        }
         let idx = self.resolve_index_strict(name)?;
         self.tables.get(idx).map(|t| &**t)
     }

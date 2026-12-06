@@ -12058,7 +12058,7 @@ impl Engine {
             }
         }
         // a CTE of the same name on this SELECT wins over the view, as in PG
-        referenced.retain(|(n, _)| !stmt.ctes.iter().any(|c| c.name == *n));
+        referenced.retain(|(n, qualified)| *qualified || !stmt.ctes.iter().any(|c| c.name == *n));
         if referenced.is_empty() {
             return Ok(None);
         }
@@ -12084,7 +12084,7 @@ impl Engine {
                 )));
             };
             new_ctes.push(spg_sql::ast::Cte {
-                name: view_cte_name(name),
+                name: view_cte_name(name, *qualified),
                 body: spg_sql::ast::CteBody::Select(body),
                 recursive: false,
                 column_overrides: view.columns.clone(),
@@ -12338,8 +12338,12 @@ impl Engine {
 /// so column references like `events_partitioned.received_at`
 /// keep resolving.
 /// The CTE a view read in a FROM becomes: a name no client can write.
-fn view_cte_name(name: &str) -> alloc::string::String {
-    alloc::format!("__spg_view_{}", name.replace(spg_sql::namespace::SEP, "."))
+fn view_cte_name(name: &str, qualified: bool) -> String {
+    let name = name.replace(spg_sql::namespace::SEP, ".");
+    alloc::format!(
+        "__spg_view_{}_{name}",
+        if qualified { "qualified" } else { "bare" }
+    )
 }
 
 /// Point each FROM reference to an expanded view, in this select and in
@@ -12348,10 +12352,14 @@ fn point_at_view_ctes(stmt: &mut SelectStatement, views: &[(String, bool)]) {
     if let Some(from) = stmt.from.as_mut() {
         let joins = from.joins.iter_mut().map(|j| &mut j.table);
         for t in core::iter::once(&mut from.primary).chain(joins) {
-            if views.iter().any(|(n, _)| *n == t.name) {
+            if views
+                .iter()
+                .any(|(n, qualified)| *n == t.name && *qualified == t.qualified)
+                && (t.qualified || !stmt.ctes.iter().any(|c| c.name == t.name))
+            {
                 // its columns are read by its key, as an unaliased table's are
                 t.alias.get_or_insert_with(|| t.name.clone());
-                t.name = view_cte_name(&t.name);
+                t.name = view_cte_name(&t.name, t.qualified);
                 t.qualified = false;
             }
         }

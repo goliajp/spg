@@ -34,3 +34,38 @@ fn a_view_over_a_temporary_table_reads_its_qualified_columns() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+#[test]
+fn a_temp_view_shadows_a_permanent_table_when_read_unqualified() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE namesake (old_name int)",
+        "INSERT INTO namesake VALUES (100)",
+        "CREATE TEMP VIEW namesake AS SELECT 200 AS new_name",
+        "CREATE TABLE destination (x int)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    for (sql, want) in [
+        ("SELECT * FROM namesake", "200"),
+        ("SELECT * FROM public.namesake", "100"),
+        (
+            "SELECT a.new_name, b.old_name FROM namesake a CROSS JOIN public.namesake b",
+            "200|100",
+        ),
+        (
+            "INSERT INTO destination SELECT new_name FROM namesake RETURNING x",
+            "200",
+        ),
+        (
+            "UPDATE destination SET x = new_name + 1 FROM namesake RETURNING x",
+            "201",
+        ),
+        (
+            "WITH namesake AS (SELECT 300 AS x) SELECT x FROM namesake",
+            "300",
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}

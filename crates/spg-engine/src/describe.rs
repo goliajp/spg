@@ -232,8 +232,8 @@ pub(crate) fn relation_columns(
     if let Some(table) = catalog.get_written(&t.name, t.qualified) {
         return Some(table.schema().columns.clone());
     }
-    if catalog.has_view(&t.name) {
-        let cols = describe_view_columns_depth(catalog, &t.name, depth + 1);
+    if let Some(view) = catalog.view_written(&t.name, t.qualified) {
+        let cols = describe_view(catalog, view, depth + 1);
         return (!cols.is_empty()).then_some(cols);
     }
     // A set-returning function in FROM: the parser resolved its column

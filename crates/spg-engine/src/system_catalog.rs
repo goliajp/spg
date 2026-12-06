@@ -10817,7 +10817,9 @@ pub(crate) fn collect_view_refs(
 ) {
     if cat.view_written(&tref.name, tref.qualified).is_some()
         && cat.get_written(&tref.name, tref.qualified).is_none()
-        && !into.iter().any(|(n, _)| n == &tref.name)
+        && !into
+            .iter()
+            .any(|(n, qualified)| n == &tref.name && *qualified == tref.qualified)
     {
         into.push((tref.name.clone(), tref.qualified));
     }
