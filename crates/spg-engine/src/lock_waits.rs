@@ -242,7 +242,7 @@ impl crate::Engine {
     }
 
     /// The session whose transaction or waiting statement holds `v`.
-    fn holder_of(shared: &Shared, v: u64) -> Option<u32> {
+    pub(crate) fn holder_of(shared: &Shared, v: u64) -> Option<u32> {
         if let Some(&owner) = shared.tx_versions.lock().active.get(&v) {
             return Some(owner);
         }

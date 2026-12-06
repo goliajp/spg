@@ -229,7 +229,7 @@ impl Engine {
                                 )));
                             }
                             LockOutcome::Deadlock { victim } if victim == version => {
-                                return Err(self.deadlock());
+                                return Err(EngineError::LockDeadlock);
                             }
                             LockOutcome::WouldBlock { .. } | LockOutcome::Deadlock { .. } => {
                                 return Err(EngineError::LockWouldBlock);

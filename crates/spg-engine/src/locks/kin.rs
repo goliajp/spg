@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use spg_storage::row_header::{RelId, RowId};
 
-use super::{LockMode, LockOutcome, LockTable, WaitPolicy};
+use super::{LockMode, LockOutcome, LockTable, WaitKind, WaitPolicy};
 
 impl LockTable {
     /// [`LockTable::acquire`] for a version whose transaction also writes
@@ -65,17 +65,8 @@ impl LockTable {
                 if !entry.waiters.contains(&version) {
                     entry.waiters.push(version);
                 }
-                self.start_waiting(version);
-                let edges = self.wait_for.entry(version).or_default();
-                for &b in &blockers {
-                    edges.insert(b);
-                }
-                if let Some(cycle) = self.find_cycle(version) {
-                    let victim = self.longest_waiting(cycle, version);
-                    crate::lock_waits::note_release(); // wakes a parked victim
-                    return LockOutcome::Deadlock { victim };
-                }
-                LockOutcome::WouldBlock { on: blockers }
+                self.add_wait(version, &blockers, WaitKind::Transaction)
+                    .unwrap_or(LockOutcome::WouldBlock { on: blockers })
             }
         }
     }
@@ -108,12 +99,12 @@ impl LockTable {
         }
         self.stop_waiting(from);
         for edges in self.wait_for.values_mut() {
-            if edges.remove(&from) {
-                edges.insert(to);
+            if edges.blockers.remove(&from) {
+                edges.blockers.insert(to);
             }
         }
         if let Some(edges) = self.wait_for.get_mut(&to) {
-            edges.remove(&to);
+            edges.blockers.remove(&to);
         }
     }
 }
@@ -148,8 +139,12 @@ impl crate::Engine {
         policy: WaitPolicy,
     ) -> LockOutcome {
         let kin = self.lock_kin();
-        let outcome =
-            (self.shared.locks.lock()).acquire_among(rel, row, mode, version, policy, &kin);
+        let outcome = {
+            let mut locks = self.shared.locks.lock();
+            let outcome = locks.acquire_among(rel, row, mode, version, policy, &kin);
+            self.capture_transaction_deadlock(&locks, &outcome, version);
+            outcome
+        };
         match &outcome {
             LockOutcome::WouldBlock { on } => {
                 self.note_locking_read_wait(on, Some((rel, row, mode)), version);

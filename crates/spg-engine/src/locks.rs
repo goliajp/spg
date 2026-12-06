@@ -200,12 +200,25 @@ pub struct LockTable {
     held_views: Vec<(u32, alloc::string::String, bool)>,
     /// `waiter → versions it is blocked on`. Rebuilt as waits are
     /// added / released; the deadlock detector walks it.
-    wait_for: BTreeMap<u64, BTreeSet<u64>>,
+    wait_for: BTreeMap<u64, WaitEdges>,
     /// When each waiter began to wait, as a count: a cycle aborts the one
     /// that has waited longest, as PostgreSQL's does (its first waiter's
     /// `deadlock_timeout` runs out first, and it aborts itself).
     wait_order: BTreeMap<u64, u64>,
     next_wait: u64,
+}
+
+#[derive(Debug, Default, Clone)]
+struct WaitEdges {
+    blockers: BTreeSet<u64>,
+    kind: WaitKind,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum WaitKind {
+    #[default]
+    Transaction,
+    OtherLock,
 }
 
 impl LockTable {
@@ -242,7 +255,7 @@ impl LockTable {
         freed |= self.drop_relation_locks(|h| h.held || h.version != version, |_| true);
         self.stop_waiting(version);
         for edges in self.wait_for.values_mut() {
-            edges.remove(&version);
+            edges.blockers.remove(&version);
         }
         crate::lock_waits::note_release_if(freed);
     }
@@ -326,7 +339,7 @@ impl LockTable {
                     }),
                 }
                 self.rekey_holds(owner, version);
-                self.wait_on_versions(version, &blockers)
+                self.wait_on_non_transaction_locks(version, &blockers)
             }
         }
     }
@@ -365,21 +378,36 @@ impl LockTable {
     /// graph, so the same detector sees both kinds of cycle, including one that mixes a row lock
     /// with a key.
     pub fn wait_on_versions(&mut self, waiter: u64, blockers: &[u64]) -> LockOutcome {
+        self.add_wait(waiter, blockers, WaitKind::Transaction)
+            .unwrap_or_else(|| LockOutcome::WouldBlock {
+                on: blockers.to_vec(),
+            })
+    }
+
+    pub(crate) fn wait_on_non_transaction_locks(
+        &mut self,
+        waiter: u64,
+        blockers: &[u64],
+    ) -> LockOutcome {
+        self.add_wait(waiter, blockers, WaitKind::OtherLock)
+            .unwrap_or_else(|| LockOutcome::WouldBlock {
+                on: blockers.to_vec(),
+            })
+    }
+
+    fn add_wait(&mut self, waiter: u64, blockers: &[u64], kind: WaitKind) -> Option<LockOutcome> {
         self.start_waiting(waiter);
         let edges = self.wait_for.entry(waiter).or_default();
+        edges.kind = kind;
         for &b in blockers {
             if b != waiter {
-                edges.insert(b);
+                edges.blockers.insert(b);
             }
         }
-        if let Some(cycle) = self.find_cycle(waiter) {
-            let victim = self.longest_waiting(cycle, waiter);
-            crate::lock_waits::note_release(); // a parked victim must try again to learn it
-            return LockOutcome::Deadlock { victim };
-        }
-        LockOutcome::WouldBlock {
-            on: blockers.to_vec(),
-        }
+        let cycle = self.find_cycle(waiter)?;
+        let victim = self.longest_waiting(&cycle, waiter);
+        crate::lock_waits::note_release(); // a parked victim must try again to learn it
+        Some(LockOutcome::Deadlock { victim })
     }
 
     /// 8.0.3 — `waiter` is no longer blocked: drop its wait-for edges, or a later wait could close
@@ -417,15 +445,12 @@ impl LockTable {
         out
     }
 
-    /// DFS over `wait_for` from `start`; returns the set of versions on a cycle through `start`, or
-    /// `None` if the wait graph is acyclic from here. Bounded by the number of active waiters.
-    fn find_cycle(&self, start: u64) -> Option<BTreeSet<u64>> {
-        let mut stack: Vec<u64> = Vec::new();
-        let mut on_path: BTreeSet<u64> = BTreeSet::new();
-        let mut visited: BTreeSet<u64> = BTreeSet::new();
-        stack.push(start);
-        // Iterative DFS tracking the current path so we can detect a return to `start`.
-        self.dfs_cycle(start, start, &mut on_path, &mut visited, &mut stack)
+    /// The cycle in edge order, starting at the waiter reporting it.
+    fn find_cycle(&self, start: u64) -> Option<Vec<u64>> {
+        let mut path = alloc::vec![start];
+        let mut on_path = BTreeSet::new();
+        self.dfs_cycle(start, start, &mut on_path, &mut path)
+            .then_some(path)
     }
 
     fn dfs_cycle(
@@ -433,30 +458,34 @@ impl LockTable {
         start: u64,
         node: u64,
         on_path: &mut BTreeSet<u64>,
-        visited: &mut BTreeSet<u64>,
         path: &mut Vec<u64>,
-    ) -> Option<BTreeSet<u64>> {
+    ) -> bool {
         on_path.insert(node);
-        visited.insert(node);
         if let Some(edges) = self.wait_for.get(&node) {
-            for &next in edges {
+            for &next in &edges.blockers {
                 if next == start {
-                    // Closed a cycle back to the origin.
-                    let mut cyc: BTreeSet<u64> = on_path.iter().copied().collect();
-                    cyc.insert(start);
-                    return Some(cyc);
+                    return true;
                 }
                 if !on_path.contains(&next) {
                     path.push(next);
-                    if let Some(c) = self.dfs_cycle(start, next, on_path, visited, path) {
-                        return Some(c);
+                    if self.dfs_cycle(start, next, on_path, path) {
+                        return true;
                     }
                     path.pop();
                 }
             }
         }
         on_path.remove(&node);
-        None
+        false
+    }
+
+    /// DETAIL for a cycle of transaction waits uses ShareLock on each xid.
+    pub(crate) fn transaction_wait_cycle(&self, waiter: u64) -> Option<Vec<u64>> {
+        let cycle = self.find_cycle(waiter)?;
+        cycle
+            .iter()
+            .all(|node| self.wait_for[node].kind == WaitKind::Transaction)
+            .then_some(cycle)
     }
 }
 
@@ -705,14 +734,12 @@ impl crate::Engine {
         for rid in rids {
             // Bound first: the arms below note the wait, which takes the
             // lock table again.
-            let outcome = self.shared.locks.lock().acquire_among(
-                rel,
-                *rid,
-                mode,
-                version,
-                WaitPolicy::Wait,
-                &kin,
-            );
+            let outcome = {
+                let mut locks = self.shared.locks.lock();
+                let outcome = locks.acquire_among(rel, *rid, mode, version, WaitPolicy::Wait, &kin);
+                self.capture_transaction_deadlock(&locks, &outcome, version);
+                outcome
+            };
             match outcome {
                 LockOutcome::Granted => {}
                 LockOutcome::WouldBlock { on } => {

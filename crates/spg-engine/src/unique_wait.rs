@@ -181,8 +181,11 @@ impl crate::Engine {
         let version = self.writer_version_for_current_stmt();
         let v = self.lock_identity(version);
         self.note_wait(holders, None, v);
-        match self.shared.locks.lock().wait_on_versions(v, holders) {
-            LockOutcome::Deadlock { victim } if victim == v => self.deadlock(),
+        let mut locks = self.shared.locks.lock();
+        let outcome = locks.wait_on_versions(v, holders);
+        self.capture_transaction_deadlock(&locks, &outcome, v);
+        match outcome {
+            LockOutcome::Deadlock { victim } if victim == v => EngineError::LockDeadlock,
             _ => EngineError::LockWouldBlock,
         }
     }

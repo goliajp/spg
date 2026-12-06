@@ -1,8 +1,6 @@
 //! When each waiter began to wait, so a deadlock aborts the one that has
 //! waited longest, as PostgreSQL's does.
 
-use alloc::collections::BTreeSet;
-
 use super::LockTable;
 
 impl LockTable {
@@ -19,8 +17,10 @@ impl LockTable {
     }
 
     /// The member of `cycle` that began to wait first.
-    pub(super) fn longest_waiting(&self, cycle: BTreeSet<u64>, fallback: u64) -> u64 {
-        (cycle.into_iter())
+    pub(super) fn longest_waiting(&self, cycle: &[u64], fallback: u64) -> u64 {
+        cycle
+            .iter()
+            .copied()
             .min_by_key(|v| self.wait_order.get(v).copied().unwrap_or(u64::MAX))
             .unwrap_or(fallback)
     }
@@ -29,7 +29,7 @@ impl LockTable {
     pub(crate) fn blockers_of(&self, waiter: u64) -> alloc::vec::Vec<u64> {
         self.wait_for
             .get(&waiter)
-            .map(|b| b.iter().copied().collect())
+            .map(|edges| edges.blockers.iter().copied().collect())
             .unwrap_or_default()
     }
 }
