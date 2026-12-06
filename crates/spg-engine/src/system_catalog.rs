@@ -2231,6 +2231,16 @@ fn am_handler(name: &str) -> Value<'static> {
     Value::RegProc(oid, alloc::string::String::from(name).into_boxed_str())
 }
 
+pub(crate) const ACCESS_METHODS: &[(i64, &str, &str, &str)] = &[
+    (2, "heap", "heap_tableam_handler", "t"),
+    (403, "btree", "bthandler", "i"),
+    (405, "hash", "hashhandler", "i"),
+    (783, "gist", "gisthandler", "i"),
+    (2742, "gin", "ginhandler", "i"),
+    (4000, "spgist", "spghandler", "i"),
+    (3580, "brin", "brinhandler", "i"),
+];
+
 pub(crate) fn synth_pg_am(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -2242,50 +2252,17 @@ pub(crate) fn synth_pg_am(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static
     // pg_class.relam lands on the right name. SPG implements btree / gin / brin / hnsw for real;
     // `USING hash` and `USING gist` are ACCEPTED but backed by the btree kind, and the catalog
     // reports what the index actually IS (btree) rather than claiming an AM SPG doesn't have.
-    let rows = alloc::vec![
-        Row::new(alloc::vec![
-            Value::BigInt(2),
-            Value::text("heap"),
-            am_handler("heap_tableam_handler"), // amhandler
-            char1("t"),                         // amtype
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(403),
-            Value::text("btree"),
-            am_handler("bthandler"), // amhandler
-            char1("i"),              // amtype
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(405),
-            Value::text("hash"),
-            am_handler("hashhandler"), // amhandler
-            char1("i"),                // amtype
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(783),
-            Value::text("gist"),
-            am_handler("gisthandler"), // amhandler
-            char1("i"),                // amtype
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(2742),
-            Value::text("gin"),
-            am_handler("ginhandler"), // amhandler
-            char1("i"),               // amtype
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(4000),
-            Value::text("spgist"),
-            am_handler("spghandler"), // amhandler
-            char1("i"),               // amtype
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(3580),
-            Value::text("brin"),
-            am_handler("brinhandler"), // amhandler
-            char1("i"),                // amtype
-        ]),
-    ];
+    let rows = ACCESS_METHODS
+        .iter()
+        .map(|&(oid, name, handler, kind)| {
+            Row::new(alloc::vec![
+                Value::BigInt(oid),
+                Value::text(name),
+                am_handler(handler),
+                char1(kind),
+            ])
+        })
+        .collect();
     (schema, rows)
 }
 

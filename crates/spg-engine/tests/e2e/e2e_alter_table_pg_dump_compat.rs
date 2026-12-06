@@ -129,3 +129,53 @@ fn alter_table_no_inherit_names_the_parent_first() {
         "{err}"
     );
 }
+
+#[test]
+fn alter_table_access_method_keeps_heap_and_rows() {
+    use spg_engine::QueryResult;
+    use spg_storage::Value;
+
+    let mut e = fresh();
+    e.execute("INSERT INTO t VALUES (1, 'before')").unwrap();
+    e.execute("ALTER TABLE t SET ACCESS METHOD heap, ADD COLUMN n int DEFAULT 7")
+        .unwrap();
+    e.execute("ALTER TABLE t SET ACCESS METHOD DEFAULT")
+        .unwrap();
+    let QueryResult::Rows { rows, .. } = e.execute("SELECT id, name, n FROM t").unwrap() else {
+        panic!("expected table rows");
+    };
+    assert_eq!(
+        rows[0].values,
+        [Value::Int(1), Value::text("before"), Value::Int(7)]
+    );
+
+    let QueryResult::Rows { rows, .. } = e
+        .execute("SELECT a.amname FROM pg_class c JOIN pg_am a ON a.oid = c.relam WHERE c.oid = 't'::regclass")
+        .unwrap()
+    else {
+        panic!("expected access method");
+    };
+    assert_eq!(rows[0].values, [Value::text("heap")]);
+}
+
+#[test]
+fn alter_table_access_method_reports_unknown_and_index_methods() {
+    use spg_engine::EngineError;
+
+    let mut e = fresh();
+    for (name, expected) in [
+        ("nonexistent_method", "42704"),
+        ("btree", "55000"),
+        ("\"HEAP\"", "42704"),
+    ] {
+        let err = e
+            .execute(&format!("ALTER TABLE t SET ACCESS METHOD {name}"))
+            .unwrap_err();
+        assert!(
+            matches!(&err, EngineError::Raised { sqlstate, .. } if sqlstate == expected),
+            "{err:?}"
+        );
+    }
+    e.execute("ALTER TABLE IF EXISTS missing SET ACCESS METHOD nonexistent_method")
+        .unwrap();
+}

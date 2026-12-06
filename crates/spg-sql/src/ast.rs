@@ -1549,6 +1549,7 @@ pub enum AlterTableTarget {
     SetHotTierBytes(u64),
     /// PostgreSQL's fillfactor option, retained so ALTER TABLE takes its lock.
     SetFillFactor(Option<i64>),
+    SetAccessMethod(Option<String>),
     /// `ALTER TABLE t SET SCHEMA s`, which moves the relation.
     SetSchema(String),
     /// `ALTER TABLE t ADD CONSTRAINT name FOREIGN KEY …`, checked against the rows there.
@@ -7774,6 +7775,10 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         }
         AlterTableTarget::SetFillFactor(Some(value)) => write!(f, "SET (fillfactor = {value})"),
         AlterTableTarget::SetFillFactor(None) => f.write_str("RESET (fillfactor)"),
+        AlterTableTarget::SetAccessMethod(Some(name)) => {
+            write!(f, "SET ACCESS METHOD {}", quote_ident(name))
+        }
+        AlterTableTarget::SetAccessMethod(None) => f.write_str("SET ACCESS METHOD DEFAULT"),
         AlterTableTarget::SetSchema(s) => write!(f, "SET SCHEMA {}", quote_ident(s)),
         AlterTableTarget::AddForeignKey(fk) => write!(f, "ADD {fk}"),
         AlterTableTarget::DropForeignKey { name, if_exists } => {

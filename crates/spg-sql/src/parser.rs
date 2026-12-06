@@ -8567,6 +8567,16 @@ impl Parser {
                 }
                 // the ALTER TABLE SET forms pg_dump emits; `SET SCHEMA`
                 // moves the relation, so it is carried rather than consumed
+                if !self.mysql_dialect && setting.eq_ignore_ascii_case("access") {
+                    self.expect_keyword_ident("method")?;
+                    let name = if matches!(self.peek(), Token::Default) {
+                        self.advance();
+                        None
+                    } else {
+                        Some(self.expect_one_ident()?)
+                    };
+                    return Ok(alloc::vec![crate::ast::AlterTableTarget::SetAccessMethod(name)]);
+                }
                 if setting.eq_ignore_ascii_case("schema") {
                     let target = self.expect_one_ident()?;
                     self.consume_subaction();
@@ -8602,7 +8612,7 @@ impl Parser {
                 }
                 Err(self.err(alloc::format!(
                     "ALTER TABLE SET: unknown setting {setting:?}; supported: \
-                     hot_tier_bytes / SCHEMA / TABLESPACE / LOGGED / UNLOGGED / \
+                     hot_tier_bytes / SCHEMA / ACCESS METHOD / TABLESPACE / LOGGED / UNLOGGED / \
                      WITHOUT CLUSTER / WITHOUT OIDS / REPLICA IDENTITY / (storage_params)"
                 )))
             }

@@ -1,5 +1,6 @@
 //! DDL execution: CREATE / DROP / ALTER of schema objects.
 
+mod access_method;
 mod add_column;
 mod aggregate_attrs;
 mod aggregate_deps;
@@ -327,6 +328,13 @@ impl Engine {
             return Ok(self.alter_target_missing(&table_name));
         }
         self.refuse_pending_trigger_events(&table_name)?;
+        if let [spg_sql::ast::AlterTableTarget::SetAccessMethod(method)] = s.targets.as_slice() {
+            self.alter_table_access_method(&table_name, method.as_deref())?;
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        }
         if column_statistics::alters_only_fillfactor(&s) {
             return Ok(QueryResult::CommandOk {
                 affected: 0,
@@ -411,6 +419,7 @@ impl Engine {
             T::Inherit { parent, detach } => self.alter_inherit(tbl, &parent, detach),
             T::SetHotTierBytes(n) => self.alter_set_hot_tier_bytes(tbl, n),
             T::SetFillFactor(_) => Ok(()),
+            T::SetAccessMethod(name) => self.alter_table_access_method(tbl, name.as_deref()),
             T::SetSchema(target) => self.alter_set_schema(tbl, &target),
             T::AddForeignKey(fk) => {
                 self.check_added_reference(tbl, &fk.parent_table)?;
