@@ -85,3 +85,26 @@ fn cluster_in_plpgsql_function_reaches_the_same_maintenance_checks() {
     );
     assert_eq!(ok(&mut s, "SELECT g()"), ["2"]);
 }
+
+#[test]
+fn previously_committed_do_blocks_with_cluster_replay_their_writes() {
+    use crate::common::ChildGuard;
+    use crate::e2e_table_locks_920::{connect, spawn, unique_dir};
+    use crate::e2e_variadic_builtin_overload_920::auto_commit_record;
+
+    let dir = unique_dir();
+    let log: Vec<u8> = [
+        "CREATE TABLE t (id int PRIMARY KEY)",
+        "CREATE TABLE p (id int PRIMARY KEY) PARTITION BY RANGE (id)",
+        "DO $$ BEGIN INSERT INTO t VALUES (1); CLUSTER; END $$",
+        "DO $$ BEGIN INSERT INTO t VALUES (2); CLUSTER p USING p_pkey; END $$",
+    ]
+    .into_iter()
+    .flat_map(auto_commit_record)
+    .collect();
+    std::fs::write(dir.join("d.wal"), log).unwrap();
+    let (child, addr) = spawn(&dir);
+    let _child = ChildGuard(child);
+    let mut s = connect(&addr);
+    assert_eq!(ok(&mut s, "SELECT id FROM t ORDER BY id"), ["1", "2"]);
+}

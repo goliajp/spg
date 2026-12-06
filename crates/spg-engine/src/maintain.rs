@@ -31,8 +31,12 @@ impl Engine {
                 _ => "REINDEX CONCURRENTLY",
             })?;
         }
+        // a previously committed DO block can contain both CLUSTER and writes
+        let check_cluster_transaction = !crate::replay_mode::active();
         match kind {
-            MaintainKind::Whole => self.require_no_transaction_block("CLUSTER")?,
+            MaintainKind::Whole if check_cluster_transaction => {
+                self.require_no_transaction_block("CLUSTER")?;
+            }
             MaintainKind::ReindexSchema => self.require_no_transaction_block("REINDEX SCHEMA")?,
             MaintainKind::ReindexDatabase | MaintainKind::ReindexSystem => {
                 self.check_reindex_database(kind, concurrently, target)?;
@@ -95,7 +99,9 @@ impl Engine {
         let clusters = kind == MaintainKind::ClusterRelation;
         for (key, index) in &rebuilt {
             if clusters {
-                if crate::partition::is_partition_parent(self.active_catalog(), key) {
+                if check_cluster_transaction
+                    && crate::partition::is_partition_parent(self.active_catalog(), key)
+                {
                     self.require_no_transaction_block("CLUSTER")?;
                 }
                 self.note_fresh_table(key, false);
