@@ -16,6 +16,18 @@ fn raised(sqlstate: &'static str, message: String) -> EngineError {
 }
 
 impl Engine {
+    /// Commands that need their own transaction also reject an implicit script block.
+    pub(crate) fn require_no_transaction_block(&self, command: &str) -> Result<(), EngineError> {
+        let reason = if self.own_open_tx().is_some() {
+            "cannot run inside a transaction block"
+        } else if self.sess().routine_depth > 0 {
+            "cannot be executed from a function"
+        } else {
+            return Ok(());
+        };
+        Err(EngineError::Unsupported(format!("{command} {reason}")))
+    }
+
     /// The transaction block `command` runs in; refused outside one, the
     /// block a host opened around a script included.
     pub(crate) fn block_for(&self, command: &str) -> Result<TxId, EngineError> {

@@ -3355,18 +3355,4 @@ impl Engine {
     pub(crate) fn catalog_change_is_committed(&self) -> bool {
         !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
     }
-
-    pub(crate) fn require_no_transaction_block(&self, what: &str) -> Result<(), EngineError> {
-        if self.sess().routine_depth > 0 {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "{what} cannot be executed from a function"
-            )));
-        }
-        if self.current_tx.is_some_and(|tx| self.is_tx_open(tx)) {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "{what} cannot run inside a transaction block"
-            )));
-        }
-        Ok(())
-    }
 }
