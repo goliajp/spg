@@ -113,3 +113,39 @@ fn numeric_declaration_warnings_belong_to_binary_prepare() {
         assert_warning_rows(&mut s, modern, 0, 0);
     }
 }
+
+#[test]
+fn row_ordering_warns_once_per_evaluated_operand() {
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
+        let mut s = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
+        send_query(&mut s, "DROP TABLE IF EXISTS row_warnings");
+        assert_eq!(read_packet(&mut s).1[0], 0);
+        send_query(
+            &mut s,
+            "CREATE TABLE row_warnings (a VARCHAR(8), b VARCHAR(8))",
+        );
+        assert_eq!(read_packet(&mut s).1[0], 0);
+        send_query(
+            &mut s,
+            "INSERT INTO row_warnings VALUES ('1abc','1abc'),('2','2abc'),('1abc','1abc')",
+        );
+        assert_eq!(read_packet(&mut s).1[0], 0);
+
+        // each equal first pair reaches the second pair; the unequal pair skips it
+        let sql = "SELECT (a,b)>=(1,(SELECT 1)) FROM row_warnings";
+        send_query(&mut s, sql);
+        assert_warning_rows(&mut s, modern, 4, 3);
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 4);
+
+        let id = prepare_no_params(&mut s, sql, modern);
+        for _ in 0..2 {
+            execute_no_params(&mut s, id);
+            assert_warning_rows(&mut s, modern, 4, 3);
+            send_query(&mut s, "SHOW WARNINGS");
+            assert_warning_rows(&mut s, modern, 0, 4);
+        }
+    }
+}
