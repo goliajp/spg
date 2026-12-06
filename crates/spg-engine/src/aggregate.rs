@@ -7906,6 +7906,41 @@ fn schema_col<'a>(
     })
 }
 
+#[cfg(all(test, feature = "std"))]
+mod group_deadline_tests {
+    use super::*;
+
+    #[test]
+    fn materializing_group_rows_checks_the_statement_deadline() {
+        let groups: Vec<_> = (0..2048)
+            .map(|id| (alloc::vec![Value::Int(id)], Vec::new()))
+            .collect();
+        let finalize = || {
+            finalize_synth_rows(
+                &groups,
+                &[],
+                &[],
+                AggRows::Owned(&[]),
+                &[],
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        assert_eq!(finalize().unwrap().len(), groups.len());
+
+        const DEADLINE_US: u64 = 4_901_723_581;
+        let deadline = crate::CancelToken::none().with_deadline(|| DEADLINE_US, DEADLINE_US);
+        let _scope = crate::stmt_deadline::enter(deadline);
+        assert!(matches!(
+            finalize(),
+            Err(EvalError::Raised { sqlstate, message })
+                if sqlstate == "57014" && message == "canceling statement due to statement timeout"
+        ));
+    }
+}
+
 #[cfg(test)]
 mod value_cmp_mixed_numeric_tests {
     //! v7.37.16 Slice A — direct coverage of the mixed NUMERIC↔int/float
