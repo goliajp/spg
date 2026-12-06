@@ -125,6 +125,7 @@ impl Engine {
         let _stack = crate::stack_depth::enter();
         let _deadline = crate::stmt_deadline::enter(cancel);
         self.sess_mut().mysql_statement_warning_count = 0;
+        self.sess_mut().mysql_command_info = None;
         // notices are per statement
         self.sess_mut().pending_notices.clear();
         let saved = self.current_tx;
@@ -1254,6 +1255,7 @@ impl Engine {
         sql: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
         self.sess_mut().mysql_statement_warning_count = 0;
+        self.sess_mut().mysql_command_info = None;
         // the folding below resolves names: on this session's path, not the
         // one the thread last ran for
         self.install_statement_names();
@@ -1804,8 +1806,13 @@ impl Engine {
         let fills = crate::database_owner::fills_database(&stmt);
         let keys = self.mysql_keys_before(&stmt);
         let wants = crate::mysql_denial::Wants::of(self, &stmt);
+        let records = self.mysql_insert_records(&stmt);
+        let mut matched = None;
         let result = self.with_statement_triggers(fires, cancel, |e| {
-            e.dispatch_stmt_body(stmt, cancel, merge_stats)
+            let outer = e.sess_mut().mysql_matched_rows.take();
+            let result = e.dispatch_stmt_body(stmt, cancel, merge_stats);
+            matched = core::mem::replace(&mut e.sess_mut().mysql_matched_rows, outer);
+            result
         });
         self.restore_after_ignore(strict);
         if ddl && result.is_ok() {
@@ -1826,6 +1833,7 @@ impl Engine {
         } else {
             0
         };
+        self.mysql_finish_command_info(records, matched, &result);
         match result {
             Err(e) if self.sess().speaks_mysql => {
                 let e = self.mysql_hide_missing(e, wants.as_ref());
@@ -2365,7 +2373,12 @@ impl Engine {
                     }
                 }
                 let pin = self.returning_reads(s.returning.as_ref());
-                self.reading_as_of_now(pin, |e| e.exec_update_cancel(&s, cancel))
+                let counts_matched = self.mysql_update_has_single_target(&s);
+                let result = self.reading_as_of_now(pin, |e| e.exec_update_cancel(&s, cancel));
+                if !counts_matched {
+                    self.sess_mut().mysql_matched_rows = None;
+                }
+                result
             }
             Statement::Delete(mut s) => {
                 self.validate_delete(&s, self.active_catalog())?;

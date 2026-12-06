@@ -1338,8 +1338,17 @@ impl Engine {
                 return Err(EngineError::NeedsRowSection(alloc::vec![key]));
             };
             self.record_update_pairs(&stmt.table, pairs);
-            let affected = plan_with_old.len();
-            self.count_writes(&stmt.table, 0, affected, 0);
+            let matched = plan_with_old.len();
+            self.count_writes(&stmt.table, 0, matched, 0);
+            let affected = if mysql {
+                self.sess_mut().mysql_matched_rows = Some(matched);
+                plan_with_old
+                    .iter()
+                    .filter(|(_, old, new)| old != new)
+                    .count()
+            } else {
+                matched
+            };
             if let Some(items) = &stmt.returning {
                 let (old, new): (Vec<_>, Vec<_>) = plan_with_old
                     .into_iter()
@@ -1348,7 +1357,7 @@ impl Engine {
                 let images = returning::Images {
                     old: Some(old),
                     new: Some(new.clone()),
-                    xmax: alloc::vec![0i64; affected],
+                    xmax: alloc::vec![0i64; matched],
                     old_versions: versions.iter().map(|(was, _)| Some((*was, v))).collect(),
                     versions: versions.into_iter().map(|(_, now)| now).collect(),
                     sources,

@@ -200,6 +200,7 @@ impl Engine {
         // MySQL reports the rows changed (`UPDATE t SET v = v` changes none),
         // PostgreSQL every row matched
         let affected = if self.sess().speaks_mysql {
+            self.sess_mut().mysql_matched_rows = Some(w.written);
             w.changed
         } else {
             w.written

@@ -320,3 +320,47 @@ fn warning_counts_belong_to_the_execution_that_produced_them() {
         assert_warning_rows(&mut s, modern, 0, 0);
     }
 }
+
+fn assert_ok_info(stream: &mut TcpStream, affected: u8, status: u8, warnings: u8, info: &str) {
+    let (_, packet) = read_packet(stream);
+    let mut expected = vec![0, affected, 0, status, 0, warnings, 0];
+    if !info.is_empty() {
+        expected.push(u8::try_from(info.len()).unwrap());
+        expected.extend_from_slice(info.as_bytes());
+    }
+    assert_eq!(packet, expected);
+}
+
+#[test]
+fn insert_and_update_ok_info_reports_the_statement_counts() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_with(
+        &addr,
+        CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_DEPRECATE_EOF,
+    );
+
+    send_query(&mut s, "CREATE TABLE wire_info (a INT PRIMARY KEY, b INT)");
+    assert_ok_info(&mut s, 0, 2, 0, "");
+    send_query(&mut s, "INSERT INTO wire_info VALUES (1,10),(2,20)");
+    assert_ok_info(&mut s, 2, 2, 0, "Records: 2  Duplicates: 0  Warnings: 0");
+    let insert = prepare_no_params(&mut s, "INSERT INTO wire_info VALUES (3,30),(4,40)", true);
+    execute_no_params(&mut s, insert);
+    assert_ok_info(&mut s, 2, 2, 0, "Records: 2  Duplicates: 0  Warnings: 0");
+    send_query(&mut s, "INSERT INTO wire_info VALUES (5,50)");
+    assert_ok_info(&mut s, 1, 2, 0, "");
+
+    send_query(&mut s, "UPDATE wire_info SET b=b+1 WHERE a=1");
+    assert_ok_info(&mut s, 1, 2, 0, "Rows matched: 1  Changed: 1  Warnings: 0");
+    let update = prepare_no_params(&mut s, "UPDATE wire_info SET b=b WHERE a=1", true);
+    execute_no_params(&mut s, update);
+    assert_ok_info(&mut s, 0, 2, 0, "Rows matched: 1  Changed: 0  Warnings: 0");
+    send_query(&mut s, "UPDATE wire_info SET b=b+1 WHERE a=99");
+    assert_ok_info(&mut s, 0, 2, 0, "Rows matched: 0  Changed: 0  Warnings: 0");
+
+    send_query(&mut s, "BEGIN");
+    assert_ok_info(&mut s, 0, 3, 0, "");
+    execute_no_params(&mut s, update);
+    assert_ok_info(&mut s, 0, 3, 0, "Rows matched: 1  Changed: 0  Warnings: 0");
+    send_query(&mut s, "ROLLBACK");
+    assert_ok_info(&mut s, 0, 2, 0, "");
+}

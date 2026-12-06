@@ -236,6 +236,7 @@ mod missing_names;
 mod mysql_autocommit;
 mod mysql_bad_string;
 mod mysql_collate_casts;
+mod mysql_command_info;
 mod mysql_database_ddl;
 mod mysql_databases;
 mod mysql_dec_type;
@@ -1112,6 +1113,8 @@ pub(crate) struct SessionBag {
     /// next statement that can warn; reading it does not clear it.
     pub(crate) mysql_warnings: Vec<MysqlWarning>,
     pub(crate) mysql_statement_warning_count: usize,
+    pub(crate) mysql_command_info: Option<mysql_command_info::CommandInfo>,
+    pub(crate) mysql_matched_rows: Option<usize>,
     pub(crate) prepared_statements: alloc::sync::Arc<BTreeMap<String, PreparedSqlStatement>>,
     /// The whole message a statement of a multi-statement script came in.
     pub(crate) script_text: Option<String>,
@@ -1293,6 +1296,8 @@ impl Default for SessionBag {
             backslash_escapes: false,
             mysql_warnings: Vec::new(),
             mysql_statement_warning_count: 0,
+            mysql_command_info: None,
+            mysql_matched_rows: None,
             prepared_statements: alloc::sync::Arc::default(),
             script_text: None,
             seq_currvals: BTreeMap::new(),
