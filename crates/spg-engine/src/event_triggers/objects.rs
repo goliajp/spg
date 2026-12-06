@@ -86,6 +86,10 @@ pub(super) fn registered(cat: &Catalog, classes: &[OidClass]) -> Registered {
             continue;
         };
         for key in cat.oid_keys(class) {
+            #[cfg(test)]
+            if class == OidClass::Table {
+                super::tests::record_table_visit();
+            }
             if let Some(oid) = cat.oid_of(class, &key) {
                 out.insert((catalog, i64::from(oid)), (class, key));
             }

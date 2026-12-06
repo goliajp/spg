@@ -25,6 +25,9 @@ mod links;
 mod objects;
 mod rewrite;
 mod tables;
+#[cfg(test)]
+mod tests;
+
 pub(crate) use catalog::pg_event_trigger_rows;
 pub(crate) use context::{WatchedCommand, asked_in, asks, columns, value};
 
