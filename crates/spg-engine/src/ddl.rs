@@ -594,9 +594,9 @@ impl Engine {
             T::AlterColumnSetExpression { column, expr } => {
                 self.alter_column_set_expression(tbl, column, expr)
             }
-            T::AlterColumnSetStatistics { column, target } => self
-                .alter_column_set_statistics(tbl, &column, target)
-                .map(|_| ()),
+            T::AlterColumnSetStatistics { column, target } => {
+                self.alter_column_set_statistics(tbl, &column, target)
+            }
             T::AlterColumnSetStorage { column, name } => {
                 self.alter_column_set_storage(tbl, &column, false, name.as_deref())
             }

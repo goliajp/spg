@@ -178,11 +178,10 @@ fn changing_statistics_targets_keeps_concurrent_changes_and_recovers() {
         assert_eq!(one(&mut b, ROWS), "11,30,41,50", "{isolation}");
         assert_eq!(one(&mut b, TARGETS), "id:- val:50");
     }
-    let mut child = across_restarts(&dir, child, |s| {
+    let _guard = super::common::ChildGuard(across_restarts(&dir, child, |s| {
         assert_eq!(one(s, TARGETS), "id:- val:50");
         assert_eq!(one(s, ROWS), "11,30,41,50");
-    });
-    let _ = child.kill();
+    }));
 }
 
 #[test]
@@ -309,4 +308,33 @@ fn statistics_edits_keep_concurrent_rows_when_a_later_command_installs_the_table
         ),
         "t"
     );
+}
+
+#[test]
+fn changing_inherited_statistics_targets_keeps_concurrent_child_rows() {
+    let dir = unique_dir();
+    let (raw, addr) = spawn(&dir);
+    let _guard = super::common::ChildGuard(raw);
+    let mut a = connect(&addr);
+    let mut b = connect(&addr);
+    ok(&mut a, "CREATE TABLE cv (id int, val int)");
+    ok(&mut a, "CREATE TABLE child () INHERITS (cv)");
+    ok(&mut a, "BEGIN");
+    ok(&mut a, SET_TARGET);
+    assert_eq!(
+        one(
+            &mut a,
+            "SELECT count(*) FROM pg_locks WHERE relation IN ('cv'::regclass, 'child'::regclass)              AND pid = pg_backend_pid() AND granted AND mode = 'ShareUpdateExclusiveLock'",
+        ),
+        "2"
+    );
+    ok(&mut b, "SET statement_timeout = '2s'");
+    ok(&mut b, "INSERT INTO child VALUES (3, 30)");
+    ok(&mut a, "COMMIT");
+    assert_eq!(one(&mut b, ROWS), "30");
+    let child_target = "SELECT attstattarget FROM pg_attribute                         WHERE attrelid = 'child'::regclass AND attname = 'val'";
+    assert_eq!(one(&mut b, child_target), "50");
+    ok(&mut a, "ALTER TABLE ONLY cv ALTER val SET STATISTICS 25");
+    assert_eq!(one(&mut b, child_target), "50");
+    assert_eq!(one(&mut b, TARGETS), "id:- val:25");
 }

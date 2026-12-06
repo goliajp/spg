@@ -8,10 +8,12 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use spg_sql::ast::{AlterTableStatement, AlterTableTarget, Statement, TableLockMode};
 use spg_storage::{StorageError, Table};
 
+use crate::bind_names::exact_name;
 use crate::table_locks::Target;
 use crate::{Engine, EngineError, QueryResult, TxId};
 
@@ -75,22 +77,50 @@ impl Engine {
             return false;
         }
         let tx = self.own_open_tx().and_then(|tx| self.tx_catalogs.get(&tx));
-        let table = self.active_catalog().get(&alter.name);
-        !tx.zip(table)
-            .is_some_and(|(state, table)| state.exclusive_tables.contains(&table.schema().name))
+        tx.is_none_or(|state| {
+            self.statistics_target_family(alter)
+                .iter()
+                .all(|table| !state.exclusive_tables.contains(table))
+        })
+    }
+
+    fn statistics_target_family(&self, alter: &AlterTableStatement) -> Vec<String> {
+        let catalog = self.active_catalog();
+        let Some(root) = catalog.get(&alter.name).map(|table| &table.schema().name) else {
+            return Vec::new();
+        };
+        let mut family = alloc::vec![root.clone()];
+        if !alter.only {
+            family.extend(crate::partition::inheritance_descendants(catalog, root));
+        }
+        family
     }
 
     pub(crate) fn adjust_statistics_target_locks(
         &self,
         stmt: &Statement,
-        wanted: &mut [(Target, TableLockMode)],
+        wanted: &mut Vec<(Target, TableLockMode)>,
     ) {
-        if self.statistics_targets_allow_concurrent_writes(stmt) {
-            for (_, mode) in wanted {
+        if let Statement::AlterTable(alter) = stmt
+            && self.uses_statistics_target_only_alter(alter)
+        {
+            let metadata_lock = if self.statistics_targets_allow_concurrent_writes(stmt) {
+                TableLockMode::ShareUpdateExclusive
+            } else {
+                TableLockMode::AccessExclusive
+            };
+            for (_, mode) in wanted.iter_mut() {
                 if *mode == TableLockMode::AccessExclusive {
-                    *mode = TableLockMode::ShareUpdateExclusive;
+                    *mode = metadata_lock;
                 }
             }
+            let catalog = self.active_catalog();
+            wanted.extend(
+                self.statistics_target_family(alter)
+                    .into_iter()
+                    .skip(1)
+                    .map(|key| (Target::Table(exact_name(catalog, &key)), metadata_lock)),
+            );
             return;
         }
         if matches!(stmt, Statement::AlterTable(s) if alters_only_fillfactor(s)) {
@@ -120,21 +150,23 @@ impl Engine {
         &mut self,
         stmt: &AlterTableStatement,
     ) -> Result<QueryResult, EngineError> {
-        let mut targets = BTreeMap::new();
+        let family = self.statistics_target_family(stmt);
         for action in &stmt.targets {
-            if let AlterTableTarget::AlterColumnSetStatistics { column, target } = action {
-                let edit = self.alter_column_set_statistics(&stmt.name, column, *target)?;
-                targets.insert(edit.0, edit.1);
-            }
+            self.exec_alter_table_subaction(&stmt.name, action.clone(), stmt.only)?;
         }
-        if let Some(tx) = self.own_open_tx()
-            && let Some(key) = self
-                .active_catalog()
-                .get(&stmt.name)
-                .map(|t| &t.schema().name)
-            && let Some(table) = self.active_catalog().table_arc_by_key(key)
-        {
-            self.record_statistics_targets(tx, table, targets);
+        if let Some(tx) = self.own_open_tx() {
+            for key in family {
+                if let Some(table) = self.active_catalog().table_arc_by_key(&key) {
+                    let targets = table.schema().columns.iter().enumerate()
+                        .filter(|(_, col)| stmt.targets.iter().any(|target| {
+                            matches!(target, AlterTableTarget::AlterColumnSetStatistics { column, .. }
+                                if column.eq_ignore_ascii_case(&col.name))
+                        }))
+                        .map(|(index, col)| (index, col.stattarget))
+                        .collect();
+                    self.record_statistics_targets(tx, table, targets);
+                }
+            }
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -169,7 +201,7 @@ impl Engine {
         tbl: &str,
         column: &str,
         target: Option<i64>,
-    ) -> Result<(usize, Option<i16>), EngineError> {
+    ) -> Result<(), EngineError> {
         let target = match target {
             Some(n) if n < -1 => {
                 return Err(EngineError::Raised {
@@ -187,12 +219,11 @@ impl Engine {
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
-        let Some((index, col)) = table
+        let Some(col) = table
             .schema_mut()
             .columns
             .iter_mut()
-            .enumerate()
-            .find(|(_, c)| c.name.eq_ignore_ascii_case(column))
+            .find(|c| c.name.eq_ignore_ascii_case(column))
         else {
             return Err(EngineError::Unsupported(format!(
                 "column \"{column}\" of relation \"{}\" does not exist",
@@ -200,6 +231,6 @@ impl Engine {
             )));
         };
         col.stattarget = target.map(|n| i16::try_from(n).expect("within 0..=10000"));
-        Ok((index, col.stattarget))
+        Ok(())
     }
 }
