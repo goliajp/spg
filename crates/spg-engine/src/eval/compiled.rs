@@ -180,7 +180,7 @@ pub(crate) enum Step {
     /// WHEN. Compiles only when **every** sub-program is itself `fully_compilable` (so the Case
     /// never falls back to a Subtree that would force a row materialise — profile-guided fix for
     /// Track A `COUNT(DISTINCT CASE WHEN ...)` aggregates). Searched form has `operand=None` and
-    /// treats each WHEN as a Bool predicate; simple form has `operand=Some(prog)` and compares the
+    /// evaluates each WHEN as a predicate; simple form has `operand=Some(prog)` and compares the
     /// operand value with each WHEN via `BinOp::Eq`.
     Case {
         /// v7.38.14 — may the simple-form operand match fold text?
@@ -2581,7 +2581,7 @@ where
                     let when_v = stack.pop().unwrap_or(Value::Null);
                     stack.truncate(mark);
                     let matched = match &operand_value {
-                        None => matches!(when_v, Value::Bool(true)),
+                        None => super::predicate_is_true(&when_v, "CASE/WHEN", ctx.mysql_dialect)?,
                         Some(op_v) => {
                             // Try the by-ref comparison fast path; fall
                             // back to owning apply_binary only if the
