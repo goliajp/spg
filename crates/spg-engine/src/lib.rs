@@ -2256,7 +2256,8 @@ impl Engine {
         }
         // Autocommit shape: fresh version, immediately "committed" (no entry in
         // active_writer_versions, so subsequent readers see the row). Memoized for the statement so
-        // the redo drain reads back the same version the writes used.
+        // the redo drain reads back the same version the writes used. A routine can reuse it after
+        // undoing a nested command, so undo restores the rows without aborting the version.
         if let Some(v) = self.stmt_writer_version {
             return v;
         }

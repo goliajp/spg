@@ -1718,15 +1718,11 @@ impl Engine {
             // PostgreSQL hands no sequence value out twice, whatever
             // became of the statement that drew it.
             self.carry_counters(&discarded, None);
-            if let Some(v) = self.stmt_writer_version {
-                self.abort_writer_version(v);
-            }
         } else if result.is_err()
             && stamp_undo
             && let Some(v) = self.stmt_writer_version
         {
             self.undo_version_in_world(v);
-            self.abort_writer_version(v);
         } else if result.is_ok() {
             // What the host needs if the statement's log record cannot be
             // written or made durable: the same undo, handed over.

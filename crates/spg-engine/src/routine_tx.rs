@@ -117,9 +117,7 @@ impl Engine {
             // what the statement drew after its last COMMIT before it failed
             let _ = self.world.catalog.raise_counters(logged);
         }
-        if let Some(v) = self.stmt_writer_version.take() {
-            self.abort_writer_version(v);
-        }
+        self.stmt_writer_version = None;
         self.sess_mut().routine_tx.kept = Some((t.commits, counters));
         let result = if t.stopped {
             Ok(QueryResult::CommandOk {
