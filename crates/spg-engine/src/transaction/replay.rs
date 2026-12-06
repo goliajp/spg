@@ -238,7 +238,7 @@ impl Engine {
             .map(|(_, s)| *s)
             .chain([v])
             .collect();
-        let mut work: Vec<(String, Arc<spg_storage::Table>, TxWriteSet)> = Vec::new();
+        let mut work = Vec::new();
         for key in st.catalog.dirty_tables() {
             // at COMMIT, a table it locked exclusively is as its copy has
             // it (metadata written in place, a measurement, moves the
@@ -256,11 +256,11 @@ impl Engine {
             if Arc::ptr_eq(&base, &now) {
                 continue;
             }
-            let statistics_targets = st.statistics_targets.get(key);
-            if let Some(edits) = statistics_targets {
+            let table_metadata = st.table_metadata.get(key);
+            if let Some(edits) = table_metadata {
                 if !edits.matches_schema(&mine) {
                     return Err(EngineError::SerializationFailure(alloc::format!(
-                        "could not merge statistics targets with another change to table {key}"
+                        "could not merge metadata with another change to table {key}"
                     )));
                 }
             } else if !core::ptr::eq(mine.schema(), base.schema())
@@ -283,7 +283,7 @@ impl Engine {
                 .map(|(_, rid)| *rid)
                 .collect();
             ws.tombstoned.retain(|(rid, _)| !marked.contains(rid));
-            work.push((key.clone(), now, ws));
+            work.push((key.clone(), now, ws, mine.cluster_index_oid()));
         }
         if work.is_empty() {
             return Ok(());
@@ -291,22 +291,22 @@ impl Engine {
         let pairs = st.update_pairs.clone();
         let mut fresh = st.catalog.clone();
         let mut edited_tables = Vec::new();
-        for (key, now, mut ws) in work {
+        for (key, now, mut ws, cluster_index_oid) in work {
             fresh.install_table(&key, (*now).clone());
             if !self.replay_tx_writes(&mut fresh, &key, &mut ws, pairs.get(&key), v)? {
                 return Ok(());
             }
-            if let Some(edits) = st.statistics_targets.get(&key)
+            if let Some(edits) = st.table_metadata.get(&key)
                 && let Some(table) = fresh.get_by_key_mut(&key)
             {
-                edits.apply(table);
+                edits.apply(table, cluster_index_oid);
                 edited_tables.push(key);
             }
         }
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             for key in edited_tables {
                 if let Some(table) = fresh.table_arc_by_key(&key)
-                    && let Some(edits) = st.statistics_targets.get_mut(&key)
+                    && let Some(edits) = st.table_metadata.get_mut(&key)
                 {
                     edits.set_table_at_edit(table);
                 }
@@ -348,7 +348,7 @@ impl Engine {
     }
 
     /// The statistics lock admits row writers; only a previous exclusive DDL lock skips refresh.
-    pub(crate) fn refresh_statistics_target_tables(
+    pub(crate) fn refresh_metadata_alter_tables(
         &mut self,
         keys: &[String],
     ) -> Result<(), EngineError> {

@@ -573,7 +573,7 @@ impl Engine {
                 place_savepoints: Vec::new(),
                 sequence_undo: Vec::new(),
                 exclusive_tables: alloc::collections::BTreeSet::new(),
-                statistics_targets: Default::default(),
+                table_metadata: Default::default(),
                 stamped_world: false,
                 // r196 — the BEGIN-time clone IS the current base.
                 rebased_at_epoch: self.world.commit_epoch,

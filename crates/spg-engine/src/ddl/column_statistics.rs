@@ -26,7 +26,7 @@ pub(crate) fn alters_only_fillfactor(s: &AlterTableStatement) -> bool {
             .all(|target| matches!(target, AlterTableTarget::SetFillFactor(_)))
 }
 
-fn alters_only_statistics_targets(s: &AlterTableStatement) -> bool {
+fn alters_only_mergeable_metadata(s: &AlterTableStatement) -> bool {
     use spg_sql::ast::AlterTableTarget as T;
     s.targets
         .iter()
@@ -34,28 +34,34 @@ fn alters_only_statistics_targets(s: &AlterTableStatement) -> bool {
         && s.targets.iter().all(|target| {
             matches!(
                 target,
-                T::SetFillFactor(_) | T::AlterColumnSetStatistics { .. }
+                T::SetFillFactor(_) | T::AlterColumnSetStatistics { .. } | T::ClusterOn { .. }
             )
         })
 }
 
-pub(crate) type StatisticsTargetChanges = BTreeMap<String, StatisticsTargetEdits>;
+pub(crate) type TableMetadataChanges = BTreeMap<String, TableMetadataEdits>;
 
 #[derive(Debug, Clone)]
-pub(crate) struct StatisticsTargetEdits {
+pub(crate) struct TableMetadataEdits {
     table_at_edit: Arc<Table>,
     targets: BTreeMap<usize, Option<i16>>,
+    cluster_selection_changed: bool,
 }
 
-impl StatisticsTargetEdits {
+impl TableMetadataEdits {
     pub(crate) fn matches_schema(&self, table: &Table) -> bool {
         core::ptr::eq(table.schema(), self.table_at_edit.schema())
     }
 
-    pub(crate) fn apply(&self, table: &mut Table) {
-        let columns = &mut table.schema_mut().columns;
-        for (&index, &target) in &self.targets {
-            columns[index].stattarget = target;
+    pub(crate) fn apply(&self, table: &mut Table, cluster_index_oid: Option<i64>) {
+        if !self.targets.is_empty() {
+            let columns = &mut table.schema_mut().columns;
+            for (&index, &target) in &self.targets {
+                columns[index].stattarget = target;
+            }
+        }
+        if self.cluster_selection_changed {
+            table.set_cluster_index_oid(cluster_index_oid);
         }
     }
 
@@ -65,58 +71,66 @@ impl StatisticsTargetEdits {
 }
 
 impl Engine {
-    pub(super) fn uses_statistics_target_only_alter(&self, alter: &AlterTableStatement) -> bool {
-        self.mvcc_inplace && !self.sess().speaks_mysql && alters_only_statistics_targets(alter)
+    pub(super) fn uses_mergeable_metadata_alter(&self, alter: &AlterTableStatement) -> bool {
+        self.mvcc_inplace && !self.sess().speaks_mysql && alters_only_mergeable_metadata(alter)
     }
 
-    pub(crate) fn statistics_targets_allow_concurrent_writes(&self, stmt: &Statement) -> bool {
+    pub(crate) fn metadata_alter_allows_concurrent_writes(&self, stmt: &Statement) -> bool {
         let Statement::AlterTable(alter) = stmt else {
             return false;
         };
-        if !self.uses_statistics_target_only_alter(alter) {
+        if !self.uses_mergeable_metadata_alter(alter) {
             return false;
         }
         let tx = self.own_open_tx().and_then(|tx| self.tx_catalogs.get(&tx));
         tx.is_none_or(|state| {
-            self.statistics_target_family(alter)
+            self.metadata_alter_family(alter)
                 .iter()
                 .all(|table| !state.exclusive_tables.contains(table))
         })
     }
 
-    fn statistics_target_family(&self, alter: &AlterTableStatement) -> Vec<String> {
+    fn metadata_alter_family(&self, alter: &AlterTableStatement) -> Vec<String> {
         let catalog = self.active_catalog();
         let Some(root) = catalog.get(&alter.name).map(|table| &table.schema().name) else {
             return Vec::new();
         };
         let mut family = alloc::vec![root.clone()];
-        if !alter.only {
+        if !alter.only
+            && alter
+                .targets
+                .iter()
+                .any(|action| matches!(action, AlterTableTarget::AlterColumnSetStatistics { .. }))
+        {
             family.extend(crate::partition::inheritance_descendants(catalog, root));
         }
         family
     }
 
-    pub(crate) fn adjust_statistics_target_locks(
+    pub(crate) fn adjust_metadata_alter_locks(
         &self,
         stmt: &Statement,
         wanted: &mut Vec<(Target, TableLockMode)>,
     ) {
         if let Statement::AlterTable(alter) = stmt
-            && self.uses_statistics_target_only_alter(alter)
+            && self.uses_mergeable_metadata_alter(alter)
         {
-            let metadata_lock = if self.statistics_targets_allow_concurrent_writes(stmt) {
+            let metadata_lock = if self.metadata_alter_allows_concurrent_writes(stmt) {
                 TableLockMode::ShareUpdateExclusive
             } else {
                 TableLockMode::AccessExclusive
             };
             for (_, mode) in wanted.iter_mut() {
-                if *mode == TableLockMode::AccessExclusive {
+                if matches!(
+                    *mode,
+                    TableLockMode::ShareUpdateExclusive | TableLockMode::AccessExclusive
+                ) {
                     *mode = metadata_lock;
                 }
             }
             let catalog = self.active_catalog();
             wanted.extend(
-                self.statistics_target_family(alter)
+                self.metadata_alter_family(alter)
                     .into_iter()
                     .skip(1)
                     .map(|key| (Target::Table(exact_name(catalog, &key)), metadata_lock)),
@@ -129,7 +143,7 @@ impl Engine {
         let Some(tx) = self.own_open_tx().and_then(|tx| self.tx_catalogs.get(&tx)) else {
             return;
         };
-        if tx.statistics_targets.is_empty() {
+        if tx.table_metadata.is_empty() {
             return;
         }
         let catalog = self.active_catalog();
@@ -138,7 +152,7 @@ impl Engine {
                 && *mode == TableLockMode::ShareUpdateExclusive
                 && catalog
                     .get(name)
-                    .is_some_and(|table| tx.statistics_targets.contains_key(&table.schema().name))
+                    .is_some_and(|table| tx.table_metadata.contains_key(&table.schema().name))
             {
                 // this DDL still installs its whole private table at COMMIT
                 *mode = TableLockMode::ShareRowExclusive;
@@ -146,16 +160,20 @@ impl Engine {
         }
     }
 
-    pub(super) fn alter_statistics_targets(
+    pub(super) fn alter_mergeable_metadata(
         &mut self,
         stmt: &AlterTableStatement,
     ) -> Result<QueryResult, EngineError> {
-        let family = self.statistics_target_family(stmt);
+        let family = self.metadata_alter_family(stmt);
+        let changes_cluster_selection = stmt
+            .targets
+            .iter()
+            .any(|t| matches!(t, AlterTableTarget::ClusterOn { .. }));
         for action in &stmt.targets {
             self.exec_alter_table_subaction(&stmt.name, action.clone(), stmt.only)?;
         }
         if let Some(tx) = self.own_open_tx() {
-            for key in family {
+            for (position, key) in family.into_iter().enumerate() {
                 if let Some(table) = self.active_catalog().table_arc_by_key(&key) {
                     let targets = table.schema().columns.iter().enumerate()
                         .filter(|(_, col)| stmt.targets.iter().any(|target| {
@@ -164,7 +182,12 @@ impl Engine {
                         }))
                         .map(|(index, col)| (index, col.stattarget))
                         .collect();
-                    self.record_statistics_targets(tx, table, targets);
+                    self.record_metadata_edits(
+                        tx,
+                        table,
+                        targets,
+                        position == 0 && changes_cluster_selection,
+                    );
                 }
             }
         }
@@ -174,24 +197,28 @@ impl Engine {
         })
     }
 
-    fn record_statistics_targets(
+    fn record_metadata_edits(
         &mut self,
         tx: TxId,
         table: Arc<Table>,
         targets: BTreeMap<usize, Option<i16>>,
+        cluster_selection_changed: bool,
     ) {
         let key = &table.schema().name;
         if let Some(state) = self.tx_catalogs.get_mut(&tx)
             && !state.exclusive_tables.contains(key)
         {
-            let edits = state
-                .statistics_targets
-                .entry(key.clone())
-                .or_insert_with(|| StatisticsTargetEdits {
-                    table_at_edit: table.clone(),
-                    targets: BTreeMap::new(),
-                });
+            let edits =
+                state
+                    .table_metadata
+                    .entry(key.clone())
+                    .or_insert_with(|| TableMetadataEdits {
+                        table_at_edit: table.clone(),
+                        targets: BTreeMap::new(),
+                        cluster_selection_changed: false,
+                    });
             edits.targets.extend(targets);
+            edits.cluster_selection_changed |= cluster_selection_changed;
             edits.table_at_edit = table;
         }
     }

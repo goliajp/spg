@@ -1594,8 +1594,8 @@ impl Engine {
         {
             self.leave_in_place();
         }
-        if self.statistics_targets_allow_concurrent_writes(&stmt) {
-            self.refresh_statistics_target_tables(&strongly_locked)?;
+        if self.metadata_alter_allows_concurrent_writes(&stmt) {
+            self.refresh_metadata_alter_tables(&strongly_locked)?;
         } else {
             self.take_locked_tables_as_committed(&strongly_locked)?;
         }

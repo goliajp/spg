@@ -100,3 +100,39 @@ fn alter_table_cluster_selection_checks_the_index() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn alter_table_cluster_selection_preserves_concurrent_rows_at_commit() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    let mut reader = connect(&addr);
+    let mut writer = connect(&addr);
+    ok(&mut reader, "CREATE TABLE t (id int PRIMARY KEY, v int)");
+    ok(&mut reader, "INSERT INTO t VALUES (1, 10)");
+    for (begin, id, selected) in [
+        ("BEGIN", 2, true),
+        ("BEGIN ISOLATION LEVEL REPEATABLE READ", 3, false),
+    ] {
+        ok(&mut reader, begin);
+        ok(
+            &mut reader,
+            if selected {
+                "ALTER TABLE t CLUSTER ON t_pkey"
+            } else {
+                "ALTER TABLE t SET WITHOUT CLUSTER"
+            },
+        );
+        assert_eq!(
+            ok(
+                &mut writer,
+                "SELECT mode FROM pg_locks WHERE relation = 't'::regclass AND granted"
+            ),
+            ["ShareUpdateExclusiveLock"],
+        );
+        ok(&mut writer, &format!("INSERT INTO t VALUES ({id}, 20)"));
+        ok(&mut reader, "COMMIT");
+        assert_eq!(!clustered(&mut writer).is_empty(), selected);
+        assert_eq!(ok(&mut writer, "SELECT count(*) FROM t"), [id.to_string()]);
+    }
+}

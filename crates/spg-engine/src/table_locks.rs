@@ -220,7 +220,7 @@ impl crate::Engine {
         }
         let read_tables = crate::transaction::read_tables_of(stmt);
         let mut wanted = statement_table_locks(stmt, &read_tables);
-        self.adjust_statistics_target_locks(stmt, &mut wanted);
+        self.adjust_metadata_alter_locks(stmt, &mut wanted);
         let mut locked = self.take_table_locks(wanted, WaitPolicy::Wait)?;
         if matches!(stmt, Statement::AlterTable(s) if alters_only_fillfactor(s)) {
             // this lock admits other writers, so the transaction cannot keep its table copy as-is

@@ -333,8 +333,8 @@ impl Engine {
                 modified_catalog: false,
             });
         }
-        if self.uses_statistics_target_only_alter(&s) {
-            return self.alter_statistics_targets(&s);
+        if self.uses_mergeable_metadata_alter(&s) {
+            return self.alter_mergeable_metadata(&s);
         }
         // a shape change invalidates a dependent matview's refresh watermark
         self.bump_table_change(&table_name);

@@ -21,15 +21,15 @@ impl Engine {
             && st.rebase_poisoned
             && !st.in_place
         {
-            let statistics_tables: Vec<_> = st
-                .statistics_targets
+            let metadata_tables: Vec<_> = st
+                .table_metadata
                 .keys()
                 .filter(|key| !st.exclusive_tables.contains(*key))
                 .cloned()
                 .collect();
             self.refresh_copy()?;
             // open row writers can change these tables without advancing the commit epoch
-            return self.fold_committed_rows_into_copy(Some(&statistics_tables));
+            return self.fold_committed_rows_into_copy(Some(&metadata_tables));
         }
         self.fold_committed_rows_into_copy(None)
     }
