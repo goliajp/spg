@@ -17,6 +17,7 @@ use super::child_rows::Moved;
 
 use super::fk_row_triggers::TriggerList;
 use super::update_rows::{How, Written, missing};
+use crate::constraints::ParentKeyView;
 use crate::locks::LockMode;
 use crate::row_trigger_list::Timing;
 use crate::trigger_reads::TriggerReader;
@@ -128,7 +129,13 @@ impl Engine {
             crate::constraints::enforce_exclusion_updates(cat, &key, &exclusions, &written, &live)?;
         }
         let fks = schema.foreign_keys.clone();
-        self.update_fk_checks(t.name, fks, plan, &mut Moved::default())
+        self.update_fk_checks(
+            t.name,
+            fks,
+            plan,
+            ParentKeyView::Written,
+            &mut Moved::default(),
+        )
     }
 
     /// One row's checks leave to [`Self::update_ends`] the keys a

@@ -25,6 +25,7 @@ impl Engine {
         table_name: &str,
         self_fks: Vec<spg_storage::ForeignKeyConstraint>,
         plan_with_old: &Plan,
+        keys: ParentKeyView,
         moved: &mut Moved,
     ) -> Result<(), EngineError> {
         // Stage 2a: a changed key must exist in its parent; checked after
@@ -65,7 +66,7 @@ impl Engine {
             }
         }
         // Stage 2b: each changed key some other table references acts per its `on_update`
-        self.cascade_fk_updates(table_name, plan_with_old, moved)
+        self.cascade_fk_updates(table_name, plan_with_old, keys, moved)
     }
 
     /// Take the ON UPDATE action of every key referencing `table` that `plan`
@@ -75,6 +76,7 @@ impl Engine {
         &mut self,
         table: &str,
         plan: &Plan,
+        keys: ParentKeyView,
         moved: &mut Moved,
     ) -> Result<(), EngineError> {
         self.note_unfired_actions(table, 3, &|columns| {
@@ -86,7 +88,7 @@ impl Engine {
             self.active_catalog(),
             table,
             plan,
-            &self.check_snapshot(),
+            (&self.check_snapshot(), keys),
             &|state| self.fires_now(state),
         )? {
             ChildPlan::Steps(steps, removes) => {
@@ -98,7 +100,12 @@ impl Engine {
         for step in &steps {
             let (_, rewritten) = self.apply_fk_step(step, moved)?;
             if !rewritten.is_empty() {
-                self.cascade_fk_updates(step.child_table(), &rewritten, moved)?;
+                self.cascade_fk_updates(
+                    step.child_table(),
+                    &rewritten,
+                    ParentKeyView::Planned,
+                    moved,
+                )?;
             }
         }
         Ok(())

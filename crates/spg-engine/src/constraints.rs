@@ -3895,7 +3895,7 @@ pub(crate) fn plan_fk_parent_updates(
     catalog: &Catalog,
     parent_table_name: &str,
     plan_with_old: &[(usize, Vec<Value<'static>>, Vec<Value<'static>>)],
-    live: &spg_storage::snapshot::Snapshot,
+    (live, keys): (&spg_storage::snapshot::Snapshot, ParentKeyView),
     fires: &dyn Fn(u8) -> bool,
 ) -> Result<ChildPlan, EngineError> {
     use alloc::collections::BTreeMap;
@@ -3952,6 +3952,24 @@ pub(crate) fn plan_fk_parent_updates(
                     // NULL parent has no children — skip.
                     continue;
                 }
+                if fk.on_update == spg_storage::FkAction::NoAction {
+                    let replaced = match keys {
+                        ParentKeyView::Written => {
+                            replacement_key_is_visible(catalog, fk, &old_key, live)
+                        }
+                        ParentKeyView::Planned => taken
+                            .get_or_insert_with(|| {
+                                plan_with_old
+                                    .iter()
+                                    .map(|(_, _, new)| fk_key(new, &columns))
+                                    .collect()
+                            })
+                            .contains(&fk_key(old_row, &columns)),
+                    };
+                    if replaced {
+                        continue;
+                    }
+                }
                 if let Some(parent) = catalog.get_by_key(parent_table_name) {
                     removes.push(crate::fk_claims::ref_key(parent, &columns, old_row));
                 }
@@ -3973,17 +3991,6 @@ pub(crate) fn plan_fk_parent_updates(
                          mutation by this FK action is a v7.37 candidate. Run COMPACT \
                          or move the cold rows back to the hot tier and retry."
                     )));
-                }
-                // NO ACTION lets a key go that another row takes over
-                if fk.on_update == spg_storage::FkAction::NoAction
-                    && taken
-                        .get_or_insert_with(|| {
-                            let keys = plan_with_old.iter();
-                            keys.map(|(_, _, new)| fk_key(new, &columns)).collect()
-                        })
-                        .contains(&fk_key(old_row, &columns))
-                {
-                    continue;
                 }
                 for (child_row_idx, child_row) in child.rows().iter().enumerate() {
                     let values = (written.get(&child_row_idx)).map_or(&child_row.values, |new| new);

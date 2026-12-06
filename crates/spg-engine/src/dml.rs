@@ -597,7 +597,13 @@ impl Engine {
         let Some(moved) = moved else {
             return Ok(plan_with_old);
         };
-        self.update_fk_checks(table_name, self_fks, &plan_with_old, moved)?;
+        self.update_fk_checks(
+            table_name,
+            self_fks,
+            &plan_with_old,
+            crate::constraints::ParentKeyView::Planned,
+            moved,
+        )?;
         if let Some(t) = self.active_catalog().get_by_key(&key) {
             moved.carry_into(t, planned, &mut plan_with_old);
         }
