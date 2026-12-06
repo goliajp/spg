@@ -3932,7 +3932,7 @@ impl Engine {
                 Ok((columns, rows))
             }
             CteBody::Select(s) => {
-                let result = self.exec_select_cancel(s, cancel)?;
+                let result = self.exec_cte_select(s, cancel)?;
                 match result {
                     QueryResult::Rows { columns, rows } => Ok((columns, rows)),
                     other => Err(EngineError::Unsupported(alloc::format!(

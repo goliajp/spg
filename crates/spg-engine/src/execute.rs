@@ -2366,17 +2366,8 @@ impl Engine {
             // v7.39 (round 295, E3 Phase 1b) — a locking SELECT takes its
             // locks in a `&mut self` pre-pass that respects LIMIT, then
             // runs the ordinary read path with the rows another transaction holds excluded.
-            Statement::Select(ref sel) if sel.locking.is_some() => {
-                let sel = sel.clone();
-                self.lock_skip_rows.clear();
-                let pre = self.run_locking_prepass(&sel);
-                if let Err(e) = pre {
-                    self.lock_skip_rows.clear();
-                    return Err(e);
-                }
-                let out = self.exec_select_cancel(&sel, cancel);
-                self.lock_skip_rows.clear();
-                out
+            Statement::Select(sel) if sel.locking.is_some() => {
+                self.exec_locking_select(&sel, cancel, None)
             }
             Statement::Select(s) => {
                 // v7.38 (read01 P3.20) — `SELECT set_config(name, value, is_local)` is the writing

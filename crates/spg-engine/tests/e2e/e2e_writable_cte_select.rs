@@ -1,6 +1,7 @@
 //! WITH d AS (DML ... RETURNING ...) SELECT ... — writable-CTE
 //! outer SELECT routed through the transactional temp machinery.
 
+use crate::e2e_engine_handles_920::{cells, root, write, write_in};
 use spg_engine::{Engine, QueryResult};
 
 fn rows(e: &mut Engine, sql: &str) -> Vec<Vec<spg_storage::Value<'static>>> {
@@ -63,4 +64,46 @@ fn update_returning_aggregated_by_outer() {
     // Writes landed on the base table.
     let base = rows(&mut e, "SELECT v FROM u2 ORDER BY id");
     assert_eq!(as_i64(&base[1][0]), 20);
+}
+
+#[test]
+fn a_locking_cte_skips_a_held_job_without_hiding_it_from_sibling_reads() {
+    let mut r = root();
+    let mut a = r.connect();
+    let mut b = r.connect();
+    write(&mut a, "CREATE TABLE jobs (id int PRIMARY KEY, taken int)");
+    write(&mut a, "INSERT INTO jobs VALUES (1, 0), (2, 0), (3, 0)");
+    write(&mut a, "CREATE ROLE worker");
+    write(&mut a, "GRANT SELECT, UPDATE (taken) ON jobs TO worker");
+    write(&mut a, "ALTER TABLE jobs ENABLE ROW LEVEL SECURITY");
+    write(
+        &mut a,
+        "CREATE POLICY queue_worker ON jobs USING (id > 0) WITH CHECK (id > 0)",
+    );
+    let ta = a.alloc_tx_id();
+    write_in(&mut a, ta, "BEGIN").unwrap();
+    write_in(&mut a, ta, "SELECT id FROM jobs WHERE id = 1 FOR UPDATE").unwrap();
+
+    let tb = b.alloc_tx_id();
+    write_in(&mut b, tb, "BEGIN").unwrap();
+    write_in(&mut b, tb, "SET ROLE worker").unwrap();
+    let got = write_in(
+        &mut b,
+        tb,
+        "WITH picked AS (SELECT id FROM jobs ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED), \
+              observed AS (SELECT min(id) AS first_id FROM jobs) \
+         UPDATE jobs SET taken = observed.first_id FROM picked, observed \
+         WHERE jobs.id = picked.id RETURNING jobs.id",
+    );
+    let QueryResult::Rows { rows, .. } = got.unwrap() else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(as_i64(&rows[0].values[0]), 2);
+    write_in(&mut b, tb, "COMMIT").unwrap();
+    write_in(&mut a, ta, "ROLLBACK").unwrap();
+    assert_eq!(
+        cells(&mut a, "SELECT id, taken FROM jobs ORDER BY id"),
+        "1:0,2:1,3:0"
+    );
 }
