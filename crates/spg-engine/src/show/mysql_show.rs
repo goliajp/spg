@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{ColumnName, Expr, Literal};
 use spg_sql::mysql_show::{MysqlShow, MysqlShowFilter, MysqlShown};
-use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
+use spg_storage::{ColumnSchema, DataType, MysqlOrigin, Row, StorageError, Value};
 
 use super::column_text::{self, Default};
 use crate::eval::mysql_numbers::value_is_zero;
@@ -66,6 +66,46 @@ impl Engine {
         Ok(kept)
     }
 
+    pub(crate) fn mysql_show_table_columns(
+        &self,
+        database: Option<&str>,
+        show: &MysqlShow,
+        preparing: bool,
+    ) -> Vec<ColumnSchema> {
+        let active = self.mysql_schema_name();
+        let db = database.unwrap_or(&active);
+        let mut label = alloc::format!("Tables_in_{db}");
+        if let Some(MysqlShowFilter::Like(pattern)) = &show.filter {
+            label = alloc::format!("{label} ({pattern})");
+        }
+        // PREPARE and SHOW ... WHERE describe the dictionary query, while ordinary
+        // execution uses its materialized result columns
+        let dictionary = preparing || matches!(&show.filter, Some(MysqlShowFilter::Where(_)));
+        let (schema, table, flags) = if dictionary {
+            ("information_schema", "tbl", 0x5080)
+        } else {
+            ("", "tables", 0x1080)
+        };
+        let column = |name: String, ty, extra_flags: u16| {
+            let mut col = ColumnSchema::new(name.clone(), ty, false);
+            col.mysql_origin = Some(alloc::boxed::Box::new(MysqlOrigin {
+                db: schema.into(),
+                table: "TABLES".into(),
+                org_table: table.into(),
+                org_name: name,
+                flags: flags | extra_flags,
+                ..MysqlOrigin::default()
+            }));
+            col
+        };
+        let mut columns = alloc::vec![column(label, DataType::Varchar(64), 0)];
+        if show.full {
+            let extra_flags = if dictionary { 0x0108 } else { 0x0100 };
+            columns.push(column("Table_type".into(), DataType::Char(11), extra_flags));
+        }
+        columns
+    }
+
     fn mysql_shown_tables(
         &self,
         database: Option<&str>,
@@ -86,14 +126,7 @@ impl Engine {
                 return Err(Self::unknown_database(db));
             }
         }
-        let mut label = alloc::format!("Tables_in_{db}");
-        if let Some(MysqlShowFilter::Like(pattern)) = &show.filter {
-            label = alloc::format!("{label} ({pattern})");
-        }
-        let mut columns = alloc::vec![ColumnSchema::new(label, DataType::Text, false)];
-        if show.full {
-            columns.push(ColumnSchema::new("Table_type", DataType::Text, false));
-        }
+        let columns = self.mysql_show_table_columns(database, show, false);
         let tables = cat
             .iter_tables()
             .map(|table| (&table.schema().name, "BASE TABLE"));

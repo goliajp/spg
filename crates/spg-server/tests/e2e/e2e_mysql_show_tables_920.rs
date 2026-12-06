@@ -98,3 +98,81 @@ fn show_tables_uses_the_selected_database_name_and_sorts_visible_relations() {
         &[["other_table"]],
     );
 }
+
+#[test]
+fn show_tables_reports_column_definitions_at_prepare_and_execution() {
+    use crate::e2e_mysqlwire_query::{read_packet, send_query, write_packet};
+    use crate::e2e_mysqlwire_stmt::send_prepare;
+
+    let (_guard, addr) = spawn();
+    let mut session = auth_open_mode_with_db(&addr, "spg");
+    exec_ok(&mut session, "CREATE DATABASE `été`");
+    for (sql, name, full, dictionary) in [
+        ("SHOW TABLES", "Tables_in_spg", false, false),
+        (
+            "SHOW FULL TABLES FROM `été` LIKE 'é%'",
+            "Tables_in_été (é%)",
+            true,
+            false,
+        ),
+        (
+            "SHOW FULL TABLES FROM `été` WHERE Table_type = 'VIEW'",
+            "Tables_in_été",
+            true,
+            true,
+        ),
+    ] {
+        let count = 1 + u8::from(full);
+        let verify = |session: &mut _, dictionary| {
+            assert_eq!(read_packet(session).1, show_column(name, false, dictionary));
+            if full {
+                assert_eq!(
+                    read_packet(session).1,
+                    show_column("Table_type", true, dictionary)
+                );
+            }
+            assert_eq!(read_packet(session).1[0], 0xfe);
+        };
+        send_query(&mut session, sql);
+        assert_eq!(read_packet(&mut session).1, [count]);
+        verify(&mut session, dictionary);
+        assert_eq!(read_packet(&mut session).1[0], 0xfe);
+
+        send_prepare(&mut session, sql);
+        let prepared = read_packet(&mut session).1;
+        assert_eq!(&prepared[5..9], &[count, 0, 0, 0]);
+        verify(&mut session, true);
+        let mut execute = vec![0x17];
+        execute.extend_from_slice(&prepared[1..5]);
+        execute.extend_from_slice(&[0, 1, 0, 0, 0]);
+        write_packet(&mut session, 0, &execute);
+        assert_eq!(read_packet(&mut session).1, [count]);
+        verify(&mut session, dictionary);
+        assert_eq!(read_packet(&mut session).1[0], 0xfe);
+    }
+}
+
+fn show_column(name: &str, table_type: bool, dictionary: bool) -> Vec<u8> {
+    let (schema, table) = if dictionary {
+        ("information_schema", "tbl")
+    } else {
+        ("", "tables")
+    };
+    let mut packet = Vec::new();
+    for field in ["def", schema, "TABLES", table, name, name] {
+        packet.push(u8::try_from(field.len()).unwrap());
+        packet.extend_from_slice(field.as_bytes());
+    }
+    let (length, ty, flags): (u32, u8, u16) = match (table_type, dictionary) {
+        (false, false) => (256, 0xfd, 0x1081),
+        (false, true) => (256, 0xfd, 0x5081),
+        (true, false) => (44, 0xfe, 0x1181),
+        (true, true) => (44, 0xfe, 0x5189),
+    };
+    packet.extend_from_slice(&[12, 45, 0]);
+    packet.extend_from_slice(&length.to_le_bytes());
+    packet.push(ty);
+    packet.extend_from_slice(&flags.to_le_bytes());
+    packet.extend_from_slice(&[0, 0, 0]);
+    packet
+}

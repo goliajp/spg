@@ -621,6 +621,14 @@ impl Engine {
     }
 
     pub fn describe_prepared(&self, stmt: &Statement) -> (Vec<u32>, Vec<ColumnSchema>) {
+        if let Statement::MysqlShow(show) = stmt
+            && let spg_sql::mysql_show::MysqlShown::Tables(database) = &show.what
+        {
+            return (
+                Vec::new(),
+                self.mysql_show_table_columns(database.as_deref(), show, true),
+            );
+        }
         if let Statement::Select(s) = stmt {
             if crate::system_catalog::select_references_meta_view(s)
                 && let Ok(catalog) = self.meta_view_catalog(s)
