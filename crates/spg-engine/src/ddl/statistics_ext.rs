@@ -166,6 +166,26 @@ impl Engine {
         let table_key = t.schema().name.clone();
         let owner = String::from(self.table_owner(t.schema()));
         self.require_owner(Some(&owner), || format!("table {}", bare_of(&table_key)))?;
+        let key = match name.map(written) {
+            Some((Some(schema), bare)) => {
+                if !cat.schema_exists(schema) {
+                    return Err(crate::schema_acl::schema_missing(schema));
+                }
+                Some(self.qualified_creation_key(&qualified_key(schema, bare)))
+            }
+            Some((None, bare)) => Some(self.creation_key(bare, false)?),
+            None => None,
+        };
+        if let Some(key) = key.as_deref()
+            && cat.statistics_ext_def(key).is_some()
+        {
+            let taken = format!("statistics object \"{}\" already exists", bare_of(key));
+            if !if_not_exists {
+                return Err(refused(taken));
+            }
+            self.notice(format!("{taken}, skipping"));
+            return Ok(());
+        }
         for c in columns {
             if !t.schema().columns.iter().any(|x| x.name == *c) {
                 return Err(refused(format!("column \"{c}\" does not exist")));
@@ -187,28 +207,8 @@ impl Engine {
             )));
         }
         let kinds = kind_letters(kinds)?;
-        let key = match name {
-            Some(name) => match written(name) {
-                (Some(schema), bare) => {
-                    if !cat.schema_exists(schema) {
-                        return Err(crate::schema_acl::schema_missing(schema));
-                    }
-                    self.qualified_creation_key(&qualified_key(schema, bare))
-                }
-                (None, bare) => self.creation_key(bare, false)?,
-            },
-            None => self.unused_statistics_name(&table_key, columns),
-        };
-        if self.active_catalog().statistics_ext_def(&key).is_some() {
-            let taken = format!("statistics object \"{}\" already exists", bare_of(&key));
-            if !if_not_exists {
-                return Err(refused(taken));
-            }
-            self.notice(format!("{taken}, skipping"));
-            return Ok(());
-        }
         let def = StatisticsExtDef {
-            name: key,
+            name: key.unwrap_or_else(|| self.unused_statistics_name(&table_key, columns)),
             table: table_key,
             kinds,
             columns: columns.to_vec(),
