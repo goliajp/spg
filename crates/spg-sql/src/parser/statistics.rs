@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{AlterObjectKind, Statement};
+use crate::ast::{AlterObjectKind, Expr, Statement};
 use crate::lexer::Token;
 
 impl Parser {
@@ -32,7 +32,7 @@ impl Parser {
         self.expect_token(&Token::On, "ON")?;
         let mut columns = Vec::new();
         loop {
-            columns.push(self.expect_ident_like()?);
+            columns.push(self.parse_statistics_column()?);
             if !matches!(self.peek(), Token::Comma) {
                 break;
             }
@@ -47,6 +47,19 @@ impl Parser {
             columns,
             table,
         })
+    }
+
+    fn parse_statistics_column(&mut self) -> Result<String, ParseError> {
+        if !matches!(self.peek(), Token::LParen) {
+            return self.expect_ident_like();
+        }
+        let unsupported = self.err(String::from(
+            "CREATE STATISTICS supports only plain column keys",
+        ));
+        match self.parse_paren_expr("statistics key")? {
+            Expr::Column(c) if c.qualifier.is_none() && !c.token.is_whole_row() => Ok(c.name),
+            _ => Err(unsupported),
+        }
     }
 
     /// At `STATISTICS`, after `DROP`.
