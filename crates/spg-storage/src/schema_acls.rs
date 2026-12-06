@@ -284,10 +284,10 @@ mod tests {
                 grantable: 0,
                 grantor: "zz_grantor".into(),
             });
-        let img = c.serialize();
+        let img = c.serialize_at(106);
         let body = &img[..img.len() - 4];
         let mut db = Vec::new();
-        super::write_opt_acl(&mut db, c.database_acl(), crate::FILE_VERSION);
+        super::write_opt_acl(&mut db, c.database_acl(), 106);
         let at = body
             .windows(db.len())
             .position(|w| w == db.as_slice())
@@ -301,9 +301,8 @@ mod tests {
         }];
         let mut v105 = body[..at - 2].to_vec();
         super::write_acl(&mut v105, &public);
-        // Without the two empty counts of the 106 appendix, and the 108, 109,
-        // 110, 112, 113 (three counts), 116, 119-123, 125-127, 132-136, 141, 144 (three), 148-150, 152 and 153 ones.
-        v105.extend_from_slice(&body[at..body.len() - 153]);
+        // v106 ends with two empty ACL counts
+        v105.extend_from_slice(&body[at..body.len() - 8]);
         v105[FILE_MAGIC.len()] = 105;
         let crc = spg_crypto::crc32c::crc32c(&v105);
         write_u32(&mut v105, crc);

@@ -1118,6 +1118,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_index_part_prefixes(&mut buf);
         c.write_mysql_collations(&mut buf);
         c.write_field_ndims(&mut buf);
+        c.write_cluster_indexes(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
