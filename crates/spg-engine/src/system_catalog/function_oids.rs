@@ -128,6 +128,8 @@ impl crate::Engine {
         // comments recovery made on the old numbers, then the image's own
         cat.renumber_comments(&before);
         crate::comment_on::adopt_legacy(cat);
+        // allocate indexes that the legacy numbering did not expose
+        indexes::sync_catalog_index_oids(cat);
         true
     }
 

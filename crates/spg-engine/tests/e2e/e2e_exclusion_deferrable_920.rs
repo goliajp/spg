@@ -138,3 +138,36 @@ fn the_timing_survives_a_catalog_round_trip() {
         .collect();
     assert_eq!(timing, [(true, false), (true, true), (false, false)]);
 }
+
+#[test]
+fn exclusion_index_is_numbered_after_legacy_oid_renumbering() {
+    let mut engine = Engine::new();
+    assert_eq!(
+        answer(&mut engine, "create table control (a int unique)"),
+        ""
+    );
+    assert_eq!(
+        answer(
+            &mut engine,
+            "create table qe (r int4range, exclude using gist (r with &&))"
+        ),
+        ""
+    );
+    assert!(engine.renumber_legacy_oids_if(false));
+    assert_eq!(
+        answer(
+            &mut engine,
+            "select c.conindid > 0, i.indisexclusion
+             from pg_constraint c join pg_index i on i.indexrelid = c.conindid
+             where c.conname = 'qe_r_excl'"
+        ),
+        "t|t"
+    );
+    assert_eq!(
+        answer(
+            &mut engine,
+            "select conindid from pg_constraint where conname = 'control_a_key'"
+        ),
+        "100001"
+    );
+}
