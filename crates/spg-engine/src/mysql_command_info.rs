@@ -1,15 +1,55 @@
-use spg_sql::ast::{AlterTableTarget, ColumnTypeName, Statement};
+use spg_sql::ast::{AlterTableTarget, ColumnTypeName, OnConflictAction, Statement};
 
 use crate::{Engine, QueryResult};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CommandInfo {
     DropDatabase,
-    Records { records: usize },
+    Records { records: usize, duplicates: usize },
     Update { matched: usize },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum InsertConflictInfo {
+    Ignore,
+    Update,
+}
+
+impl InsertConflictInfo {
+    pub(crate) fn of(action: &OnConflictAction) -> Option<Self> {
+        match action {
+            OnConflictAction::Nothing => Some(Self::Ignore),
+            OnConflictAction::Update { assignments, .. } if !assignments.is_empty() => {
+                Some(Self::Update)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Engine {
+    pub(crate) fn mysql_note_update(&mut self, matched: usize) {
+        self.sess_mut().mysql_dml_info = Some(CommandInfo::Update { matched });
+    }
+
+    pub(crate) fn mysql_note_insert_conflicts(
+        &mut self,
+        conflict: Option<InsertConflictInfo>,
+        (inserted, updated, changed): (usize, usize, usize),
+        skipped: usize,
+    ) {
+        if let Some(conflict) = conflict {
+            let duplicates = match conflict {
+                InsertConflictInfo::Ignore => skipped,
+                InsertConflictInfo::Update => changed,
+            };
+            self.sess_mut().mysql_dml_info = Some(CommandInfo::Records {
+                records: inserted + updated + skipped,
+                duplicates,
+            });
+        }
+    }
+
     pub(crate) fn mysql_command_shape(&self, stmt: &Statement) -> Option<CommandInfo> {
         if !self.sess().speaks_mysql {
             return None;
@@ -23,6 +63,7 @@ impl Engine {
             {
                 Some(CommandInfo::Records {
                     records: insert.rows.len(),
+                    duplicates: 0,
                 })
             }
             Statement::AlterTable(alter) => {
@@ -45,7 +86,10 @@ impl Engine {
                     && !column.is_unique
                     && column.check.is_none()
                     && column.generated_stored_expr.is_none())
-                .then_some(CommandInfo::Records { records: 0 })
+                .then_some(CommandInfo::Records {
+                    records: 0,
+                    duplicates: 0,
+                })
             }
             _ => None,
         }
@@ -84,8 +128,11 @@ impl Engine {
         let warnings = session.mysql_statement_warning_count;
         match session.mysql_command_info? {
             CommandInfo::DropDatabase => None,
-            CommandInfo::Records { records } => Some(alloc::format!(
-                "Records: {records}  Duplicates: 0  Warnings: {warnings}"
+            CommandInfo::Records {
+                records,
+                duplicates,
+            } => Some(alloc::format!(
+                "Records: {records}  Duplicates: {duplicates}  Warnings: {warnings}"
             )),
             CommandInfo::Update { matched } => Some(alloc::format!(
                 "Rows matched: {matched}  Changed: {affected}  Warnings: {warnings}"
@@ -96,14 +143,14 @@ impl Engine {
     pub(crate) fn mysql_finish_command_info(
         &mut self,
         command: Option<CommandInfo>,
-        matched: Option<usize>,
+        dml_info: Option<CommandInfo>,
         result: &Result<QueryResult, crate::EngineError>,
     ) {
         self.sess_mut().mysql_command_info = match result {
             Ok(QueryResult::CommandOk { affected, .. }) => match command {
                 Some(CommandInfo::DropDatabase) => command,
-                Some(CommandInfo::Records { records }) if records == *affected => command,
-                _ => matched.map(|matched| CommandInfo::Update { matched }),
+                Some(CommandInfo::Records { records, .. }) if records == *affected => command,
+                _ => dml_info,
             },
             _ => None,
         };

@@ -1114,7 +1114,7 @@ pub(crate) struct SessionBag {
     pub(crate) mysql_warnings: Vec<MysqlWarning>,
     pub(crate) mysql_statement_warning_count: usize,
     pub(crate) mysql_command_info: Option<mysql_command_info::CommandInfo>,
-    pub(crate) mysql_matched_rows: Option<usize>,
+    pub(crate) mysql_dml_info: Option<mysql_command_info::CommandInfo>,
     pub(crate) prepared_statements: alloc::sync::Arc<BTreeMap<String, PreparedSqlStatement>>,
     /// The whole message a statement of a multi-statement script came in.
     pub(crate) script_text: Option<String>,
@@ -1299,7 +1299,7 @@ impl Default for SessionBag {
             mysql_warnings: Vec::new(),
             mysql_statement_warning_count: 0,
             mysql_command_info: None,
-            mysql_matched_rows: None,
+            mysql_dml_info: None,
             prepared_statements: alloc::sync::Arc::default(),
             script_text: None,
             seq_currvals: BTreeMap::new(),

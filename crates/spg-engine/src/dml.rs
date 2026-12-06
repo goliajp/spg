@@ -1341,7 +1341,7 @@ impl Engine {
             let matched = plan_with_old.len();
             self.count_writes(&stmt.table, 0, matched, 0);
             let affected = if mysql {
-                self.sess_mut().mysql_matched_rows = Some(matched);
+                self.mysql_note_update(matched);
                 plan_with_old
                     .iter()
                     .filter(|(_, old, new)| old != new)
@@ -2786,6 +2786,11 @@ impl Engine {
         // v7.38.18 (C12) — collected here, published to the session
         // after the statement so `SHOW WARNINGS` can read it.
         let mut stmt_warnings: Vec<crate::MysqlWarning> = Vec::new();
+        let conflict_info = stmt
+            .on_conflict
+            .as_ref()
+            .filter(|clause| insert_mysql && stmt.rows.len() > 1 && clause.mysql_lowered)
+            .and_then(|clause| super::mysql_command_info::InsertConflictInfo::of(&clause.action));
         let mut rows_begun = 0;
         let parsed = parse_insert_rows(
             Some(&*self),
@@ -3178,6 +3183,7 @@ impl Engine {
                 all_values,
                 (pending_updates, turns),
             )?;
+            self.mysql_note_insert_conflicts(conflict_info, applied.7, skipped_count);
             // a table with triggers never takes this path (`section_safety`)
             return self.finish_insert(
                 InsertTarget {
@@ -3234,7 +3240,7 @@ impl Engine {
                 || !after_insert_triggers.is_empty()
                 || !after_update.is_empty(),
         )?;
-        let _ = (skipped_count, table);
+        let _ = table;
         self.fire_fk_before(&stmt.table, &[], CancelToken::none())?;
         let mut applied = applied;
         self.after_insert_rows(
@@ -3244,6 +3250,7 @@ impl Engine {
             &mut applied,
             &mut raised_notices,
         )?;
+        self.mysql_note_insert_conflicts(conflict_info, applied.7, skipped_count);
         self.finish_insert(
             InsertTarget {
                 table: &stmt.table,
@@ -3276,7 +3283,7 @@ impl Engine {
             oc_old_images,
             oc_xmax,
             written,
-            (ins, upd),
+            (ins, upd, _),
         ) = applied;
         self.count_writes(stmt.table, ins, upd, 0);
         let (versions, old_versions) = written.into_iter().unzip();
@@ -4813,8 +4820,8 @@ pub(crate) type InsertApplied = (
     Vec<Vec<Value<'static>>>,
     Vec<i64>,
     Vec<(returning::Version, Option<(returning::Version, u64)>)>,
-    // rows inserted, and updated on conflict
-    (usize, usize),
+    // rows inserted, updated on conflict, and changed by those updates
+    (usize, usize, usize),
 );
 
 /// 9.2.0 (L1c) — what an INSERT worked out next to readers takes into the
@@ -4962,7 +4969,7 @@ fn insert_parsed_rows(
     crate::expr_index::refresh(table, functions)?;
     let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
     let mut affected = 0usize;
-    let rows_in = (all_values.len(), pending_updates.len());
+    let (mut inserted, mut updated, mut changed) = (0usize, 0usize, 0usize);
     let mut oc_pairs: Vec<(
         spg_storage::row_header::RowId,
         spg_storage::row_header::RowId,
@@ -4981,7 +4988,7 @@ fn insert_parsed_rows(
     let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
     let indexed = crate::expr_index::indexed_columns(table);
     let mut updates = pending_updates.into_iter().zip(turns).peekable();
-    let (mut fresh, mut inserted) = (all_values.into_iter(), 0usize);
+    let mut fresh = all_values.into_iter();
     loop {
         let Some((update, _)) = updates.next_if(|(_, turn)| *turn <= inserted) else {
             let Some(values) = fresh.next() else {
@@ -5051,6 +5058,8 @@ fn insert_parsed_rows(
             let at = if inplace { table.rows().len() - 1 } else { pos };
             ret_versions.push((returning::Version::at(table, at), was));
         }
+        updated += 1;
+        changed += usize::from(row_changed);
         affected += match (mysql_upsert, row_changed) {
             (Some(_), true) => 2,
             (Some(MysqlUpsertCount::OnDuplicate), false) => 0,
@@ -5066,7 +5075,7 @@ fn insert_parsed_rows(
         old_images,
         ret_xmax,
         ret_versions,
-        rows_in,
+        (inserted, updated, changed),
     ))
 }
 

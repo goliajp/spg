@@ -65,7 +65,7 @@ fn append(all: &mut InsertApplied, one: InsertApplied) {
     all.4.extend(one.4);
     all.5.extend(one.5);
     all.6.extend(one.6);
-    all.7 = (all.7.0 + one.7.0, all.7.1 + one.7.1);
+    all.7 = (all.7.0 + one.7.0, all.7.1 + one.7.1, all.7.2 + one.7.2);
 }
 
 impl Engine {

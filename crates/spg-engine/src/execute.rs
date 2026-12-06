@@ -1810,11 +1810,11 @@ impl Engine {
         let keys = self.mysql_keys_before(&stmt);
         let wants = crate::mysql_denial::Wants::of(self, &stmt);
         let command = self.mysql_command_shape(&stmt);
-        let mut matched = None;
+        let mut dml_info = None;
         let result = self.with_statement_triggers(fires, cancel, |e| {
-            let outer = e.sess_mut().mysql_matched_rows.take();
+            let outer = e.sess_mut().mysql_dml_info.take();
             let result = e.dispatch_stmt_body(stmt, cancel, merge_stats);
-            matched = core::mem::replace(&mut e.sess_mut().mysql_matched_rows, outer);
+            dml_info = core::mem::replace(&mut e.sess_mut().mysql_dml_info, outer);
             result
         });
         self.restore_after_ignore(strict);
@@ -1836,7 +1836,7 @@ impl Engine {
         } else {
             0
         };
-        self.mysql_finish_command_info(command, matched, &result);
+        self.mysql_finish_command_info(command, dml_info, &result);
         match result {
             Err(e) if self.sess().speaks_mysql => {
                 let e = self.mysql_hide_missing(e, wants.as_ref());
@@ -2384,7 +2384,7 @@ impl Engine {
                 let counts_matched = self.mysql_update_has_single_target(&s);
                 let result = self.reading_as_of_now(pin, |e| e.exec_update_cancel(&s, cancel));
                 if !counts_matched {
-                    self.sess_mut().mysql_matched_rows = None;
+                    self.sess_mut().mysql_dml_info = None;
                 }
                 result
             }
