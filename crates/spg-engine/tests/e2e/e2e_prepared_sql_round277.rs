@@ -75,7 +75,40 @@ fn a_declared_double_precision_parameter_accepts_the_multiword_name() {
     let mut e = Engine::new();
     e.execute("PREPARE p(double precision) AS SELECT $1, pg_typeof($1)")
         .unwrap();
-    assert_eq!(lines(&mut e, "EXECUTE p(1.5)"), vec!["1.5|double precision"]);
+    assert_eq!(
+        lines(&mut e, "EXECUTE p(1.5)"),
+        vec!["1.5|double precision"]
+    );
+}
+
+#[test]
+fn a_declared_jsonb_parameter_selects_the_scalar_overload() {
+    let mut e = Engine::new();
+    e.execute("CREATE FUNCTION sj(jsonb) RETURNS text LANGUAGE sql AS 'SELECT ''jsonb''::text'")
+        .unwrap();
+    e.execute("CREATE FUNCTION sj(text) RETURNS text LANGUAGE sql AS 'SELECT ''text''::text'")
+        .unwrap();
+    e.execute("PREPARE p(jsonb) AS SELECT sj($1), pg_typeof($1)")
+        .unwrap();
+    assert_eq!(lines(&mut e, "EXECUTE p('{}')"), vec!["jsonb|jsonb"]);
+    assert_eq!(lines(&mut e, "EXECUTE p(NULL)"), vec!["jsonb|jsonb"]);
+}
+
+#[test]
+fn a_declared_jsonb_parameter_selects_the_table_overload() {
+    let mut e = Engine::new();
+    e.execute(
+        "CREATE FUNCTION js(jsonb) RETURNS SETOF text LANGUAGE sql AS 'SELECT ''jsonb''::text'",
+    )
+    .unwrap();
+    e.execute(
+        "CREATE FUNCTION js(text) RETURNS SETOF text LANGUAGE sql AS 'SELECT ''text''::text'",
+    )
+    .unwrap();
+    e.execute("PREPARE p(jsonb) AS SELECT * FROM js($1)")
+        .unwrap();
+    assert_eq!(lines(&mut e, "EXECUTE p('{}')"), vec!["jsonb"]);
+    assert_eq!(lines(&mut e, "EXECUTE p(NULL)"), vec!["jsonb"]);
 }
 
 #[test]

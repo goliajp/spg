@@ -156,12 +156,10 @@ pub(crate) fn type_null_arguments(
     };
 }
 
-/// `stmt` with each parameter EXECUTE binds to a string bound in as that
-/// string cast to the parameter's declared type, less any modifier as PostgreSQL
-/// drops it (`varchar(3)` keeps all of `'abcdef'`): substituted bare it is an
-/// untyped constant, and `tags || $1` with `$1` text would read it as an
-/// array, as PostgreSQL 18.6 does not.
-pub(crate) fn type_text_parameters(
+/// Keep the type of EXECUTE arguments that are substituted as string literals.
+/// PostgreSQL discards type modifiers on parameters, so a `varchar(3)` parameter
+/// keeps all of `'abcdef'`.
+pub(crate) fn type_string_parameters(
     stmt: &mut Statement,
     types: &[String],
     values: &[spg_storage::Value<'_>],
@@ -169,7 +167,8 @@ pub(crate) fn type_text_parameters(
     let typed = |n: &mut Expr| {
         if let Expr::Placeholder(p) = *n
             && let i = usize::from(p).wrapping_sub(1)
-            && let Some(spg_storage::Value::Text(text)) = values.get(i)
+            && let Some(spg_storage::Value::Text(text) | spg_storage::Value::Json(text)) =
+                values.get(i)
             && let Some(t) = types
                 .get(i)
                 .filter(|t| !matches!(t.as_str(), "" | "unknown"))
