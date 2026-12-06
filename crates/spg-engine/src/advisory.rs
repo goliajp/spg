@@ -126,6 +126,27 @@ impl Engine {
         true
     }
 
+    pub(crate) fn mysql_advisory_take(
+        &self,
+        key: AdvisoryKey,
+        _seconds: i64,
+    ) -> Result<Value<'static>, EngineError> {
+        #[cfg(feature = "std")]
+        if crate::lock_waits::mysql::expired(key, _seconds) {
+            return Ok(Value::Int(0));
+        }
+        if self.advisory_take(key, false, false) {
+            note_taken((key, false, false));
+            return Ok(Value::Int(1));
+        }
+        #[cfg(feature = "std")]
+        if crate::lock_waits::mysql::should_wait(key, _seconds) {
+            self.advisory_give_back_statement();
+            return Err(self.advisory_wait(key, false).into());
+        }
+        Ok(Value::Int(0))
+    }
+
     /// Release one session-level hold of `key` in its mode; `false`, with
     /// PG's warning, when this session holds none.
     pub(crate) fn advisory_release(&self, key: AdvisoryKey, shared: bool) -> bool {

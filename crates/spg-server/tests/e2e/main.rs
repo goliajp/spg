@@ -566,6 +566,7 @@ mod e2e_mysql_case_when_int_920;
 mod e2e_mysql_compound_interval_920;
 mod e2e_mysql_ctas_920;
 mod e2e_mysql_ddl_crash_920;
+mod e2e_mysql_get_lock_waits_920;
 mod e2e_mysql_having_filter_920;
 mod e2e_mysql_identity_920;
 mod e2e_mysql_index_key_shape_920;

@@ -31,6 +31,9 @@
 
 extern crate alloc;
 
+#[cfg(feature = "std")]
+pub mod mysql;
+
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 

@@ -93,7 +93,7 @@ pub(crate) fn send_prepare(s: &mut TcpStream, sql: &str) {
 /// Decode StmtPrepareOk and consume all the column_def_41 /
 /// trailing OK packets that follow. Returns the stmt id and the
 /// (num_columns, num_params).
-fn read_prepare_ok(s: &mut TcpStream) -> (u32, u16, u16) {
+pub(crate) fn read_prepare_ok(s: &mut TcpStream) -> (u32, u16, u16) {
     let (_seq, payload) = read_packet(s);
     assert_eq!(payload[0], 0x00, "expected StmtPrepareOk header");
     let stmt_id = u32::from_le_bytes(payload[1..5].try_into().unwrap());
@@ -143,7 +143,7 @@ pub(crate) fn read_lenenc_string(buf: &[u8], pos: usize) -> (Vec<u8>, usize) {
 }
 
 /// Build a COM_STMT_EXECUTE payload with one INT param.
-fn build_execute_int(stmt_id: u32, value: i32) -> Vec<u8> {
+pub(crate) fn build_execute_int(stmt_id: u32, value: i32) -> Vec<u8> {
     let mut p = vec![0x17];
     p.extend_from_slice(&stmt_id.to_le_bytes());
     p.push(0); // flags

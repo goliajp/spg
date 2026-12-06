@@ -544,25 +544,30 @@ impl Engine {
                 )))
             }
             "get_lock" => {
-                // GET_LOCK(name, timeout) — timeout is not honoured (there is
-                // no other writer to wait for; we take when free, and if
-                // held by another session return 0 immediately). MariaDB's
-                // own default is "wait up to timeout"; SPG's single-process
-                // model makes an uncontended lock always available and a
-                // contended one impossible to release from a peer, so the
-                // wait is a no-op either way.
-                if args.len() != 2 {
+                let [name, timeout] = args else {
                     return Ok(None);
-                }
-                let Some(name) = string_lit(&args[0]) else {
+                };
+                let Some(name) = string_lit(name) else {
                     return Ok(None);
                 };
                 let Some(name) = name else {
-                    return Ok(Some(spg_storage::Value::Null));
+                    return Ok(Some(Value::Null));
+                };
+                let row = spg_storage::Row::new(alloc::vec::Vec::new());
+                let mut ctx = crate::eval::EvalContext::new(&[], None);
+                ctx.mysql_dialect = true;
+                let timeout = crate::eval::eval_expr(timeout, &row, &ctx)?;
+                let timeout = crate::eval::cast_value_in(
+                    timeout,
+                    spg_sql::ast::CastTarget::Named(String::from("signed")),
+                    true,
+                )?;
+                let seconds = match timeout {
+                    Value::BigInt(seconds) => seconds,
+                    _ => 0,
                 };
                 let key = (crate::advisory::MYSQL, mysql_lock_key(&name));
-                let got = self.advisory_take(key, false, false);
-                Ok(Some(spg_storage::Value::Int(i32::from(got))))
+                self.mysql_advisory_take(key, seconds).map(Some)
             }
             "release_lock" => {
                 if args.len() != 1 {
