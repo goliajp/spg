@@ -15,6 +15,15 @@ pub(crate) fn describe_output_expr(
     cat: Option<&Catalog>,
     typing: Typing,
 ) -> Option<ExprShape> {
+    if let Some(ty) = super::series::srf_call_type(e, schema_cols, cat)
+        && !cat.is_some_and(|c| super::routine_shape::calls_user_function(e, schema_cols, c))
+    {
+        return Some(ExprShape {
+            name: pg_select_item_name(e, schema_cols),
+            ty,
+            nullable: true,
+        });
+    }
     let Typing::Evaluated(dialect) = typing else {
         return describe_expr_in(e, schema_cols, cat);
     };

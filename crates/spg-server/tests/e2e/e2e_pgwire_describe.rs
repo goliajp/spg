@@ -420,3 +420,46 @@ fn portal_describe_precedes_an_execute_error() {
     );
     assert_eq!(got, "12TEZ");
 }
+
+fn described_columns(body: &[u8]) -> Vec<(&str, u32)> {
+    let count = u16::from_be_bytes(body[..2].try_into().unwrap());
+    let mut fields = &body[2..];
+    (0..count)
+        .map(|_| {
+            let end = fields.iter().position(|&b| b == 0).unwrap();
+            let name = std::str::from_utf8(&fields[..end]).unwrap();
+            let oid = u32::from_be_bytes(fields[end + 7..end + 11].try_into().unwrap());
+            fields = &fields[end + 19..];
+            (name, oid)
+        })
+        .collect()
+}
+
+#[test]
+fn select_list_srf_describe_reports_element_types() {
+    let (_guard, mut s) = portal_describe_server();
+    let sql = "SELECT generate_series($1::int, id + 1) AS n, \
+               jsonb_array_elements($2::jsonb) AS j, unnest(ARRAY[id]) AS u, \
+               generate_subscripts(ARRAY[id], 1) AS i FROM t WHERE id = 1";
+    let cols = [("n", 23), ("j", 3802), ("u", 23), ("i", 23)];
+    let mut messages = Vec::new();
+    write_msg(&mut messages, b'P', &parse_msg_body("", sql));
+    write_msg(&mut messages, b'D', &describe_msg_body(b'S', ""));
+    write_msg(&mut messages, b'S', &[]);
+    s.write_all(&messages).unwrap();
+
+    assert_eq!(read_message(&mut s).ty, b'1');
+    let params = read_message(&mut s);
+    assert_eq!(params.ty, b't');
+    assert_eq!(params.body, [0, 2, 0, 0, 0, 23, 0, 0, 14, 218]);
+    let desc = read_message(&mut s);
+    assert_eq!(desc.ty, b'T');
+    assert_eq!(described_columns(&desc.body), cols);
+    assert_eq!(read_message(&mut s).ty, b'Z');
+
+    let portal =
+        crate::e2e_from_item_describe_wire_v7410::describe_and_run(&mut s, sql, &["1", "[9]"]);
+    assert_eq!(portal.columns, cols.map(|(name, _)| name));
+    assert_eq!(portal.oids, cols.map(|(_, oid)| oid));
+    assert_eq!(portal.rows, ["1", "2"]);
+}
