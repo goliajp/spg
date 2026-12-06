@@ -143,3 +143,35 @@ fn a_merge_names_its_relations_by_their_own_names() {
         }
     }
 }
+
+#[test]
+fn a_merge_reads_all_partitions_of_its_source() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int, v int)",
+        "CREATE TABLE src (id int, v int) PARTITION BY RANGE (id)",
+        "CREATE TABLE src_low PARTITION OF src FOR VALUES FROM (0) TO (10)",
+        "CREATE TABLE src_high (v int, id int)",
+        "ALTER TABLE src ATTACH PARTITION src_high FOR VALUES FROM (10) TO (20)",
+        "INSERT INTO dst VALUES (1, 0)",
+        "INSERT INTO src_low VALUES (1, 10)",
+        "INSERT INTO src_high VALUES (110, 11)",
+        "CREATE ROLE merge_writer",
+        "GRANT SELECT ON src, src_low, src_high TO merge_writer",
+        "GRANT SELECT, UPDATE, INSERT ON dst TO merge_writer",
+        "SET ROLE merge_writer",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    assert_eq!(
+        run(
+            &mut e,
+            "WITH changed AS (MERGE INTO dst AS d USING src AS s ON d.id = s.id \
+             WHEN MATCHED THEN UPDATE SET v = s.v \
+             WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v) \
+             RETURNING s.id, d.v) SELECT * FROM changed ORDER BY id"
+        ),
+        "1|10\n11|110"
+    );
+    assert_eq!(run(&mut e, "SELECT * FROM dst ORDER BY id"), "1|10\n11|110");
+}

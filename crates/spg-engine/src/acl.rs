@@ -10,6 +10,7 @@ mod function_calls;
 mod function_grants;
 mod grant_chain;
 pub(crate) mod list;
+mod merge;
 mod relation_owner;
 pub(crate) mod schema_gate;
 mod sequence_as_table;
@@ -429,6 +430,7 @@ impl Engine {
                 inner => return self.acl_check_statement(inner),
             },
             Statement::Select(s) => self.collect_select_reads(s, &mut reads),
+            Statement::Merge(m) => return self.acl_check_merge(m),
             Statement::Insert(i) => {
                 // INSERT on the columns named; naming none needs it table-wide
                 let icols: alloc::vec::Vec<String> = i.columns.clone().unwrap_or_default();

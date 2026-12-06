@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, MergeAction, MergeStatement, MergeWhenClause};
-use spg_storage::{ColumnSchema, DataType, Row, Value};
+use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
 
 use super::is_column_default_marker;
 use crate::eval::{EvalContext, EvalError};
@@ -204,6 +204,55 @@ impl MergeRows<'_> {
 }
 
 impl Engine {
+    pub(super) fn read_merge_source(
+        &self,
+        name: &str,
+        cancel: CancelToken<'_>,
+    ) -> Result<(Vec<ColumnSchema>, Vec<Row<'static>>), EngineError> {
+        let catalog = self.active_catalog();
+        let table = catalog
+            .get(name)
+            .ok_or_else(|| StorageError::TableNotFound {
+                name: String::from(name),
+            })?;
+        let columns = &table.schema().columns;
+        let snap = self.current_snapshot();
+        let pull = |t: &spg_storage::Table| {
+            let mut rows: Vec<_> = t.scan_visible(&snap).map(|(_, row)| row.clone()).collect();
+            rows.extend(crate::constraints::iter_cold_rows_of_parent(catalog, t));
+            rows
+        };
+        let rows = if let Some(leaves) =
+            crate::partition_prune::kept_leaves(catalog, &table.schema().name, None)
+        {
+            let mut rows = Vec::new();
+            let positions: Vec<_> = (0..columns.len()).collect();
+            for leaf in leaves {
+                cancel.check()?;
+                let child = catalog
+                    .get_by_key(&leaf)
+                    .ok_or(StorageError::TableNotFound { name: leaf })?;
+                let mapping = crate::partition::attach_columns::in_child(
+                    columns,
+                    &child.schema().columns,
+                    &positions,
+                );
+                let child_rows = pull(child);
+                if mapping == positions {
+                    rows.extend(child_rows);
+                } else {
+                    rows.extend(child_rows.into_iter().map(|row| {
+                        Row::new(mapping.iter().map(|&p| row.values[p].clone()).collect())
+                    }));
+                }
+            }
+            rows
+        } else {
+            pull(table)
+        };
+        Ok((columns.clone(), rows))
+    }
+
     /// `stmt` with each subquery that reads none of its rows as its answer.
     pub(super) fn merge_subqueries(
         &self,

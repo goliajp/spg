@@ -1402,6 +1402,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let mut stmt = stmt.clone();
         crate::implicit_alias::bind_merge(self.active_catalog(), &mut stmt);
+        self.acl_check_merge(&stmt)?;
         // each leading CTE materialises first and resolves as a source
         if !stmt.ctes.is_empty() {
             return self.exec_merge_with_ctes(stmt, cancel);
@@ -1550,23 +1551,7 @@ impl Engine {
             }
             (columns, rows)
         } else {
-            let s = self.active_catalog().get(&stmt.source).ok_or_else(|| {
-                EngineError::Storage(StorageError::TableNotFound {
-                    name: stmt.source.clone(),
-                })
-            })?;
-            // v7.36 — also fold cold-tier source rows into the merge input. Source rows are
-            // read-only inputs (we never mutate the source) so this is the same shape as
-            // `materialise_table_ref`'s v7.35.1 cold-aware lift. v7.37.15 Phase B —
-            // visibility-gated source scan.
-            let snap = self.current_snapshot();
-            let mut rows: Vec<Row<'static>> =
-                s.scan_visible(&snap).map(|(_, r)| r.clone()).collect();
-            rows.extend(crate::constraints::iter_cold_rows_of_parent(
-                self.active_catalog(),
-                s,
-            ));
-            (s.schema().columns.clone(), rows)
+            self.read_merge_source(&stmt.source, cancel)?
         };
         // target_alias.col … source_alias.col …; where no target row is
         // matched, its side is NULL
