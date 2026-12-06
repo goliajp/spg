@@ -117,6 +117,42 @@ fn serializable_reader_can_commit_after_trigger_writes_no_rows_to_read_table() {
     );
 }
 
+#[test]
+fn serializable_partition_writer_preserves_real_read_dependency() {
+    let mut e = tally_engine();
+    if !e.mvcc_inplace() {
+        return;
+    }
+    for sql in [
+        "CREATE TABLE inventory (id int PRIMARY KEY, units int) PARTITION BY LIST (id)",
+        "CREATE TABLE inventory_one PARTITION OF inventory FOR VALUES IN (1)",
+        "INSERT INTO inventory VALUES (1, 10)",
+    ] {
+        e.execute_in(sql, IMPLICIT).unwrap();
+    }
+    let (reader, writer) = (TxId(11), TxId(12));
+    for tx in [reader, writer] {
+        e.execute_in("BEGIN ISOLATION LEVEL SERIALIZABLE", tx)
+            .unwrap();
+    }
+    assert_eq!(rows(&mut e, "SELECT units FROM inventory", reader), ["10"]);
+    assert_eq!(rows(&mut e, "SELECT sum(value) FROM tally", writer), ["30"]);
+    e.execute_in("UPDATE inventory SET units = 9 WHERE id = 1", writer)
+        .unwrap();
+    e.execute_in("UPDATE tally SET value = 11 WHERE id = 1", reader)
+        .unwrap();
+    e.execute_in("COMMIT", writer).unwrap();
+    assert!(matches!(
+        e.execute_in("COMMIT", reader),
+        Err(spg_engine::EngineError::SerializationFailure(_))
+    ));
+    assert_eq!(rows(&mut e, "SELECT units FROM inventory", IMPLICIT), ["9"]);
+    assert_eq!(
+        rows(&mut e, "SELECT sum(value) FROM tally", IMPLICIT),
+        ["30"]
+    );
+}
+
 fn tally_engine() -> Engine {
     let mut e = Engine::new();
     e.execute_in(

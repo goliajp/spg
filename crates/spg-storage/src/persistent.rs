@@ -561,14 +561,12 @@ impl<'a, T> Iterator for Iter<'a, T> {
 
 impl<T> ExactSizeIterator for Iter<'_, T> {}
 
-#[cfg(test)]
 impl<T> PersistentVec<T> {
-    /// Test-only: do two handles share the same root + tail `Arc` — i.e. did
-    /// `clone` bump pointers rather than copy elements? Used by v5.5.0's
-    /// `nsw_clone_is_o1` to prove `NswGraph::clone` is O(1) structural sharing,
-    /// not an O(N) element copy.
+    /// Whether two handles share the root and tail of the vector.
     pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.root, &other.root) && Arc::ptr_eq(&self.tail, &other.tail)
+        self.len == other.len
+            && Arc::ptr_eq(&self.root, &other.root)
+            && Arc::ptr_eq(&self.tail, &other.tail)
     }
 }
 

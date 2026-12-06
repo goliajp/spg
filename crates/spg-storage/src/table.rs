@@ -1095,6 +1095,18 @@ impl Table {
         &self.rows
     }
 
+    /// Whether this relation and `base` share their schema and all row versions.
+    /// Cold relations require a separate check of their external row storage.
+    #[must_use]
+    pub fn shares_hot_rows_with(&self, base: &Self) -> bool {
+        self.rel_id() == base.rel_id()
+            && core::ptr::eq(self.schema(), base.schema())
+            && !self.has_cold_rows_fast()
+            && !base.has_cold_rows_fast()
+            && self.rows.shares_storage_with(&base.rows)
+            && self.headers.shares_storage_with(&base.headers)
+    }
+
     pub const fn row_count(&self) -> usize {
         self.rows.len()
     }

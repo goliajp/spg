@@ -126,13 +126,14 @@ impl Engine {
 
     /// A named DML target can enter the rebase set even when it writes no rows.
     /// Keep the coarse dependency for real writes, including writes routed to
-    /// a descendant, and keep the catalog set for transactions with unstamped writes.
+    /// a descendant. On a copy that may contain unstamped writes, skip a table
+    /// only if it still shares its row storage with the original.
     pub(super) fn serialization_writes(&self, tx_id: TxId, st: &TxState) -> BTreeSet<String> {
         let mut written = st.written_tables();
         let Some(&version) = self.tx_writer_versions.get(&tx_id) else {
             return written;
         };
-        if !self.mvcc_inplace || st.rebase_poisoned || written.is_empty() {
+        if !self.mvcc_inplace || written.is_empty() {
             return written;
         }
         let cat = if st.in_place {
@@ -144,11 +145,14 @@ impl Engine {
             let Some(table) = cat.get_by_key(key) else {
                 return true;
             };
-            let same_schema = st
-                .aligned
-                .get_by_key(key)
-                .is_some_and(|base| core::ptr::eq(base.schema(), table.schema()));
-            !same_schema
+            let unchanged = st.aligned.get_by_key(key).is_some_and(|base| {
+                if st.rebase_poisoned {
+                    table.shares_hot_rows_with(base)
+                } else {
+                    core::ptr::eq(base.schema(), table.schema())
+                }
+            });
+            !unchanged
                 || table.wrote_as(version)
                 || st.place_savepoints.iter().any(|(_, v)| table.wrote_as(*v))
         };
