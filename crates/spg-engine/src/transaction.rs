@@ -439,42 +439,6 @@ impl Engine {
         }
     }
 
-    /// The read/write antidependency Snapshot Isolation cannot see.
-    ///
-    /// PG's message, measured: `could not serialize access due to read/write dependencies among
-    /// transactions`, with a DETAIL naming the pivot and the HINT `The transaction might succeed if
-    /// retried.` The message is PG's word for word — a client may match it — and the DETAIL says
-    /// what SPG found: its check is coarser than PG's pivot analysis (it aborts on the
-    /// antidependency itself), so it does not borrow a reason code it did not compute.
-    fn serializable_read_conflict(&self, tx_id: crate::TxId) -> Option<String> {
-        let st = self.tx_catalogs.get(&tx_id)?;
-        let floor = st.begin_commit_seq;
-        // checked and, if it passes, stamped under one lock: a COMMIT on
-        // another handle checks between the two otherwise
-        let mut commits = self.shared.commits.lock();
-        let written = st.written_tables();
-        // only a SERIALIZABLE transaction has any
-        for t in &st.read_tables {
-            if commits.table_last.get(t).is_some_and(|v| *v > floor)
-                || commits
-                    .implicit_dependencies
-                    .get(&tx_id)
-                    .and_then(|by_write| by_write.get(t))
-                    .is_some_and(|reads| !reads.is_disjoint(&written))
-            {
-                return Some(alloc::format!(
-                    "could not serialize access due to read/write dependencies \
-                     among transactions DETAIL: Reason code: {:?} was written by \
-                     a concurrent transaction after this one read it.\nHINT:  The \
-                     transaction might succeed if retried.",
-                    spg_sql::namespace::display_key(t)
-                ));
-            }
-        }
-        commits.stamp(&written);
-        None
-    }
-
     pub(crate) fn record_tx_stmt(&mut self, class: &TxStmtClass, takes_snapshot: bool) {
         let Some(tx_id) = self.current_tx else { return };
         // a table as the catalog keys it: a MySQL statement's name is as

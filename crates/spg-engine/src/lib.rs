@@ -3243,34 +3243,6 @@ impl Engine {
         !self.shared.open_txs.lock().is_empty()
     }
 
-    /// 9.2.0 — record what other connections may read of `tx_id` (see
-    /// `shared::TxSummary`); again whenever its isolation, access mode or held snapshot changes.
-    pub(crate) fn publish_tx(&self, tx_id: TxId) {
-        let Some(st) = self.tx_catalogs.get(&tx_id) else {
-            return;
-        };
-        let summary = crate::shared::TxSummary {
-            serializable_rw: st.isolation == spg_sql::ast::IsolationLevel::Serializable
-                && !st.read_only,
-            snapshot_version: st.cached_snapshot.as_ref().map(|s| s.version),
-            xact_start_us: st.xact_start_micros,
-        };
-        self.shared.open_txs.lock().insert(tx_id, summary);
-    }
-
-    /// 9.2.0 — end `tx_id`'s slot: its state, and its entry among the
-    /// open transactions other connections see. Every end of a transaction goes through here.
-    pub(crate) fn remove_tx_state(&mut self, tx_id: TxId) -> Option<TxState> {
-        self.shared.open_txs.lock().remove(&tx_id);
-        self.shared
-            .commits
-            .lock()
-            .implicit_dependencies
-            .remove(&tx_id);
-        self.forget_exported_snapshots(tx_id);
-        self.tx_catalogs.remove(&tx_id)
-    }
-
     /// v7.37 C.5 (A.2) — per-connection in-transaction test. A given
     /// connection is "in a transaction" iff its own `tx_id` has an open
     /// shadow slot. Unlike [`in_transaction`] (which is true if *any* tx is

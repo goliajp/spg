@@ -11,7 +11,7 @@ use spg_sql::ast::{Cte, CteBody, Expr, IsolationLevel, Statement};
 use spg_storage::Catalog;
 
 use crate::qualify::{for_each_cte_scope, for_each_relation_ref};
-use crate::{Engine, TxId};
+use crate::{Engine, TxId, TxState};
 
 /// A relation as a statement names it, and whether it wrote the schema.
 type Named = (String, bool);
@@ -23,6 +23,70 @@ pub(crate) struct ImplicitDependencies {
 }
 
 impl Engine {
+    /// 9.2.0 — record what other connections may read of `tx_id` (see
+    /// `shared::TxSummary`); again whenever its isolation, access mode or held snapshot changes.
+    pub(crate) fn publish_tx(&self, tx_id: TxId) {
+        let Some(st) = self.tx_catalogs.get(&tx_id) else {
+            return;
+        };
+        let summary = crate::shared::TxSummary {
+            serializable_rw: st.isolation == spg_sql::ast::IsolationLevel::Serializable
+                && !st.read_only,
+            snapshot_version: st.cached_snapshot.as_ref().map(|s| s.version),
+            xact_start_us: st.xact_start_micros,
+        };
+        self.shared.open_txs.lock().insert(tx_id, summary);
+    }
+
+    /// 9.2.0 — end `tx_id`'s slot: its state, and its entry among the
+    /// open transactions other connections see. Every end of a transaction goes through here.
+    pub(crate) fn remove_tx_state(&mut self, tx_id: TxId) -> Option<TxState> {
+        self.shared.open_txs.lock().remove(&tx_id);
+        self.shared
+            .commits
+            .lock()
+            .implicit_dependencies
+            .remove(&tx_id);
+        self.forget_exported_snapshots(tx_id);
+        self.tx_catalogs.remove(&tx_id)
+    }
+
+    /// The read/write antidependency Snapshot Isolation cannot see.
+    ///
+    /// PG's message, measured: `could not serialize access due to read/write dependencies among
+    /// transactions`, with a DETAIL naming the pivot and the HINT `The transaction might succeed if
+    /// retried.` The message is PG's word for word — a client may match it — and the DETAIL says
+    /// what SPG found: its check is coarser than PG's pivot analysis (it aborts on the
+    /// antidependency itself), so it does not borrow a reason code it did not compute.
+    pub(super) fn serializable_read_conflict(&self, tx_id: crate::TxId) -> Option<String> {
+        let st = self.tx_catalogs.get(&tx_id)?;
+        let floor = st.begin_commit_seq;
+        // checked and, if it passes, stamped under one lock: a COMMIT on
+        // another handle checks between the two otherwise
+        let mut commits = self.shared.commits.lock();
+        let written = st.written_tables();
+        // only a SERIALIZABLE transaction has any
+        for t in &st.read_tables {
+            if commits.table_last.get(t).is_some_and(|v| *v > floor)
+                || commits
+                    .implicit_dependencies
+                    .get(&tx_id)
+                    .and_then(|by_write| by_write.get(t))
+                    .is_some_and(|reads| !reads.is_disjoint(&written))
+            {
+                return Some(alloc::format!(
+                    "could not serialize access due to read/write dependencies \
+                     among transactions DETAIL: Reason code: {:?} was written by \
+                     a concurrent transaction after this one read it.\nHINT:  The \
+                     transaction might succeed if retried.",
+                    spg_sql::namespace::display_key(t)
+                ));
+            }
+        }
+        commits.stamp(&written);
+        None
+    }
+
     /// What `stmt` reads, when the open transaction is SERIALIZABLE: only that level pays for it.
     pub(crate) fn tx_reads_of(&self, stmt: &Statement) -> BTreeSet<Named> {
         let open = self.current_tx.and_then(|id| self.tx_catalogs.get(&id));
