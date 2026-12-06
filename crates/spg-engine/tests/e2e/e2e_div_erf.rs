@@ -67,9 +67,10 @@ fn div_propagates_numeric_special_values() {
         crate::e2e_fk_internal_triggers_920::run(
             &mut e,
             "SELECT div('NaN'::numeric, 0), div('Infinity'::numeric, -2), \
-                    div(2, 'Infinity'::numeric), div('-Infinity'::numeric, '-Infinity'::numeric)",
+                    div(2, 'Infinity'::numeric), div('-Infinity'::numeric, '-Infinity'::numeric), \
+                    div('Infinity'::numeric, -99999999999999999999999999999999999999.1::numeric)",
         ),
-        "NaN|-Infinity|0|NaN"
+        "NaN|-Infinity|0|NaN|-Infinity"
     );
     assert_eq!(
         crate::e2e_fk_internal_triggers_920::run(&mut e, "SELECT div('Infinity'::numeric, 0)"),

@@ -185,12 +185,6 @@ pub(crate) fn special_math(
         ("log", Some(K::PosInf)) => finite(0),
         ("log", _) if a1 == Some(K::PosInf) => special(K::PosInf),
         ("log", _) if a1 == Some(K::NaN) || a0 == Some(K::NaN) => special(K::NaN),
-        // div truncates toward zero: an infinite dividend stays infinite,
-        // an infinite divisor gives 0, NaN anywhere gives NaN.
-        ("div", Some(K::NaN)) => special(K::NaN),
-        ("div", Some(k)) if a1.is_none() => special(k),
-        ("div", _) if a1 == Some(K::NaN) => special(K::NaN),
-        ("div", _) => finite(0),
         // mod is NaN whenever either side is special (probed: even
         // mod(Infinity, 2) is NaN, not Infinity).
         ("mod", _) => special(K::NaN),

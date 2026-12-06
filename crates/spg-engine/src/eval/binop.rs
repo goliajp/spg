@@ -2256,6 +2256,13 @@ pub(super) fn numeric_class_cmp(l: &Value<'_>, r: &Value<'_>) -> Option<core::cm
 fn finite_sign_of(v: &Value) -> i32 {
     match v {
         Value::Numeric { scaled, .. } => (*scaled).signum() as i32,
+        Value::NumericBig(b) if !b.is_zero() => {
+            if b.parts().0 {
+                -1
+            } else {
+                1
+            }
+        }
         Value::Int(n) => n.signum(),
         Value::BigInt(n) => (*n).signum() as i32,
         Value::SmallInt(n) => i32::from(*n).signum(),
