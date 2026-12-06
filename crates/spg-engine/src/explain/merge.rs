@@ -2,7 +2,7 @@ use alloc::string::String;
 
 use spg_sql::ast::{JoinKind, MergeStatement, Statement};
 
-use super::{PlanNode, build_plan_tree, named};
+use super::{JoinPlan, PlanNode, build_plan_tree_with_join, named};
 use crate::dml::merge_stats::MergeStats;
 use crate::{Engine, EngineError};
 
@@ -49,7 +49,16 @@ impl Engine {
         let Statement::Select(joined) = joined else {
             unreachable!()
         };
-        let mut child = build_plan_tree(&joined, self);
+        let target = self.relation_key(&merge.target);
+        let catalog = self.active_catalog();
+        let plan = if crate::partition::is_partition_parent(catalog, &target)
+            || crate::partition::has_inheritance_children(catalog, &target)
+        {
+            JoinPlan::Select
+        } else {
+            JoinPlan::MergePairs
+        };
+        let mut child = build_plan_tree_with_join(&joined, self, plan);
         let kind = joined.from.as_ref().expect("MERGE has a join").joins[0].kind;
         child.join_type = Some(match kind {
             JoinKind::Inner => "Inner",

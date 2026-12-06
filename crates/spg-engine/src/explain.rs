@@ -1395,7 +1395,21 @@ fn render_yaml_plan(node: &PlanNode, with_costs: bool) -> String {
 /// Wrapping order (inner to outer): scan/join -> Aggregate/WindowAgg ->
 /// Sort -> Limit, matching PG's text plans. UNION peers become Append;
 /// materialized CTEs hang a `CTE <name>` labelled block under the root.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JoinPlan {
+    Select,
+    MergePairs,
+}
+
 fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
+    build_plan_tree_with_join(stmt, engine, JoinPlan::Select)
+}
+
+fn build_plan_tree_with_join(
+    stmt: &SelectStatement,
+    engine: &Engine,
+    join_plan: JoinPlan,
+) -> PlanNode {
     let cte_names: Vec<String> = stmt.ctes.iter().map(|c| c.name.clone()).collect();
     // UNION family: every branch under one Append (PG uses Append for
     // UNION ALL and wraps distinct set-ops further; Phase 0 renders the
@@ -1487,14 +1501,14 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                 let on_true =
                     matches!(j.on, Some(Expr::Literal(spg_sql::ast::Literal::Bool(true))));
                 let last = jidx + 1 == from.joins.len();
-                let (verb, hashable) = match j.kind {
-                    spg_sql::ast::JoinKind::Inner => ("", true),
-                    spg_sql::ast::JoinKind::Left => (" Left", true),
-                    spg_sql::ast::JoinKind::Right => (" Right", true),
-                    spg_sql::ast::JoinKind::FullOuter => (" Full", true),
+                let verb = match j.kind {
+                    spg_sql::ast::JoinKind::Inner => "",
+                    spg_sql::ast::JoinKind::Left => " Left",
+                    spg_sql::ast::JoinKind::Right => " Right",
+                    spg_sql::ast::JoinKind::FullOuter => " Full",
                     // v7.39 (round 725) — PG's plan node name for the EXISTS pull-up's join.
-                    spg_sql::ast::JoinKind::Semi => (" Semi", true),
-                    spg_sql::ast::JoinKind::Cross => ("", true),
+                    spg_sql::ast::JoinKind::Semi => " Semi",
+                    spg_sql::ast::JoinKind::Cross => "",
                 };
                 let is_eq_join = j
                     .on
@@ -1507,7 +1521,8 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                 };
                 // each column under its item's name, as PG shows a join's conditions
                 let cond = |e: &Expr| pg_cond(&engine.join_cond(from, jidx + 1, e, &stmt.ctes));
-                let mut jn = if (is_eq_join || promoted.is_some()) && hashable {
+                let mut jn = if (is_eq_join || promoted.is_some()) && join_plan == JoinPlan::Select
+                {
                     let mut jn = PlanNode::new(alloc::format!("Hash Join{verb}"));
                     // PG spells it "Hash Left Join", verb before "Join".
                     jn.head = alloc::format!("Hash{verb} Join");

@@ -286,7 +286,10 @@ fn explain_merge_plans_the_join_without_writing() {
                 WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.v)";
     let out = run(&mut e, sql);
     assert_eq!(out.lines().next(), Some("Merge on dst d"), "{out}");
-    assert!(out.contains("Join") && out.contains("Append"), "{out}");
+    assert!(
+        out.contains("Nested Loop Left") && out.contains("Append"),
+        "{out}"
+    );
     for table in ["dst", "src", "child"] {
         assert!(out.contains(&format!("Seq Scan on {table}")), "{out}");
     }
@@ -297,7 +300,8 @@ fn explain_merge_plans_the_join_without_writing() {
         r#""Operation": "Merge""#,
         r#""Relation Name": "dst""#,
         r#""Alias": "d""#,
-        r#""Node Type": "Hash Join""#,
+        r#""Node Type": "Nested Loop""#,
+        r#""Join Filter":"#,
         r#""Join Type": "Left""#,
         r#""Alias": "s_1""#,
         r#""Alias": "s_2""#,
@@ -430,7 +434,10 @@ fn merge_analyze_counts_matches_for_do_nothing() {
          WHEN MATCHED THEN DO NOTHING WHEN NOT MATCHED THEN DO NOTHING",
     );
     assert!(plan.contains("Tuples: skipped=1"), "{plan}");
-    assert!(plan.contains("Join (actual rows=1.00 loops=1)"), "{plan}");
+    assert!(
+        plan.contains("Nested Loop (actual rows=1.00 loops=1)"),
+        "{plan}"
+    );
 }
 
 #[test]
