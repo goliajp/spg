@@ -158,7 +158,7 @@ pub(crate) fn cat(
 /// an array is refused whole, not by the row it fails in.
 pub(crate) fn cast_nested_text(text: &str) -> Option<Result<Value<'static>, EvalError>> {
     let read = cast_deeper(text, spg_storage::DataType::TextArray).or_else(|| {
-        crate::eval::cast::try_cast_2d_array(text, |row| {
+        cast_two_dimensions(text, |row| {
             crate::conversions::decode_text_array_literal(row)
                 .map(Value::TextArray)
                 .map_err(|_| EvalError::TypeMismatch {
@@ -195,4 +195,32 @@ pub(crate) fn cast_deeper(
             detail: alloc::format!("{e}"),
         },
     }))
+}
+
+/// Cast a possibly-2-D array literal: parse each top-level row with `elem` (the
+/// 1-D element decoder) and fold into a 2-D value; `None` when the literal is 1-D.
+pub(crate) fn cast_two_dimensions(
+    s: &str,
+    elem: impl Fn(&str) -> Result<Value<'static>, EvalError>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    let rows = crate::eval::values::split_2d_rows(s)?;
+    let mut row_vals: Vec<Value<'static>> = Vec::with_capacity(rows.len());
+    for r in &rows {
+        match elem(r) {
+            Ok(v) => row_vals.push(v),
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    if !crate::replay_mode::older_release()
+        && row_vals
+            .iter()
+            .all(|v| crate::eval::values::array_len(v) == Some(0))
+    {
+        return row_vals.into_iter().next().map(Ok);
+    }
+    Some(
+        crate::eval::values::build_2d_from_rows(&row_vals).ok_or_else(|| EvalError::TypeMismatch {
+            detail: crate::conversions::malformed_array_literal(s),
+        }),
+    )
 }

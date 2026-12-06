@@ -264,3 +264,26 @@ pub(crate) fn assign(
         _ => v,
     }
 }
+
+/// Apply a temporal type modifier to an array's elements without moving its bounds.
+pub(super) fn round_elements(v: Value<'static>, round: impl Fn(i64) -> i64) -> Value<'static> {
+    match v {
+        Value::Shaped(mut a) => {
+            a.items = round_elements(a.items, round);
+            Value::Shaped(a)
+        }
+        Value::TimestampArray(xs) => {
+            Value::TimestampArray(xs.into_iter().map(|x| x.map(&round)).collect())
+        }
+        Value::TimestamptzArray(xs) => {
+            Value::TimestamptzArray(xs.into_iter().map(|x| x.map(&round)).collect())
+        }
+        Value::TimeArray(xs) => Value::TimeArray(xs.into_iter().map(|x| x.map(&round)).collect()),
+        Value::TimeTzArray(xs) => Value::TimeTzArray(
+            xs.into_iter()
+                .map(|x| x.map(|(us, offset)| (round(us), offset)))
+                .collect(),
+        ),
+        other => other,
+    }
+}

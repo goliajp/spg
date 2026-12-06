@@ -238,6 +238,9 @@ fn split_dims(text: &str) -> Option<Result<(Vec<ArrayDim>, &str), String>> {
                 Some(body) => Ok((dims, body.trim_start())),
             };
         };
+        if dims.len() == MAX_DIMS {
+            break Err(String::from(TOO_DEEP));
+        }
         let (first, rest) = bound(rest);
         let Some(first) = first else {
             break Err(super::malformed(

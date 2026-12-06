@@ -60,6 +60,7 @@ mod collations;
 mod concat_styled;
 mod datetime;
 mod datetime_array;
+pub use crate::array_shape::dimension_input_error;
 pub(crate) mod dml_session;
 mod elem_array_calls;
 mod encoding;

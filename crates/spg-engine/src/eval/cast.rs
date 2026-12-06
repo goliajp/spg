@@ -731,7 +731,10 @@ pub fn cast_value_ref_in(
                             _ => arr,
                         })
                     }
-                    other => Ok(other),
+                    other => Ok(match temporal_typmod(base_paren) {
+                        Some(prec) => round_temporal_to_precision(other, prec),
+                        None => other,
+                    }),
                 };
             }
             // v7.39 (round 613) — a plain scalar spelling goes straight to
@@ -1605,7 +1608,9 @@ pub(crate) fn round_temporal_to_precision(v: Value<'static>, prec: u8) -> Value<
     let scale = 10i64.pow(u32::from(6 - prec));
     let reduce = |micros: i64| -> i64 {
         let half = scale / 2;
-        if micros >= 0 {
+        if matches!(micros, i64::MIN | i64::MAX) {
+            micros
+        } else if micros >= 0 {
             ((micros + half) / scale) * scale
         } else {
             -(((-micros + half) / scale) * scale)
@@ -1618,6 +1623,9 @@ pub(crate) fn round_temporal_to_precision(v: Value<'static>, prec: u8) -> Value<
             us: reduce(us),
             offset_secs,
         },
+        other if !crate::replay_mode::older_release() => {
+            super::datetime_array::round_elements(other, reduce)
+        }
         other => other,
     }
 }
@@ -1669,7 +1677,7 @@ fn cast_to_int_array(v: Value) -> Result<Value, EvalError> {
             {
                 return r;
             }
-            if let Some(r) = try_cast_2d_array(&s, |row| {
+            if let Some(r) = crate::array_shape::dims::cast_two_dimensions(&s, |row| {
                 decode_int_array_external(row).map(Value::IntArray)
             }) {
                 return r;
@@ -1714,7 +1722,7 @@ fn cast_to_bigint_array(v: Value) -> Result<Value, EvalError> {
             {
                 return r;
             }
-            if let Some(r) = try_cast_2d_array(&s, |row| {
+            if let Some(r) = crate::array_shape::dims::cast_two_dimensions(&s, |row| {
                 decode_bigint_array_external(row).map(Value::BigIntArray)
             }) {
                 return r;
@@ -1745,27 +1753,6 @@ fn cast_to_bigint_array(v: Value) -> Result<Value, EvalError> {
             ),
         }),
     }
-}
-
-/// Cast a possibly-2-D array literal: parse each top-level row with `elem` (the
-/// 1-D element decoder) and fold into a 2-D value; `None` when the literal is 1-D.
-pub(crate) fn try_cast_2d_array(
-    s: &str,
-    elem: impl Fn(&str) -> Result<Value<'static>, EvalError>,
-) -> Option<Result<Value<'static>, EvalError>> {
-    let rows = crate::eval::values::split_2d_rows(s)?;
-    let mut row_vals: alloc::vec::Vec<Value<'static>> = alloc::vec::Vec::with_capacity(rows.len());
-    for r in &rows {
-        match elem(r) {
-            Ok(v) => row_vals.push(v),
-            Err(e) => return Some(Err(e)),
-        }
-    }
-    Some(
-        crate::eval::values::build_2d_from_rows(&row_vals).ok_or_else(|| EvalError::TypeMismatch {
-            detail: crate::conversions::malformed_array_literal(s),
-        }),
-    )
 }
 
 fn decode_int_array_external(s: &str) -> Result<Vec<Option<i32>>, EvalError> {

@@ -59,6 +59,11 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .any(|w| w.eq_ignore_ascii_case("aggregate"));
                 // a JSON input error is under the literal that reads that way
                 let bare_msg = crate::strip_internal_error_prefixes(&msg);
+                if bare_msg == "number of array dimensions exceeds the maximum allowed (6)" {
+                    let rejects =
+                        |lit: &str| spg_engine::eval::dimension_input_error(lit) == Some(bare_msg);
+                    return spg_sql::parser::string_literal_position_where(sql, PG, rejects);
+                }
                 if bare_msg.starts_with("invalid input syntax for type json")
                     || bare_msg.starts_with("unsupported Unicode escape sequence")
                 {
