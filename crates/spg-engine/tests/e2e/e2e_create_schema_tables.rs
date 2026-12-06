@@ -113,3 +113,117 @@ fn create_schema_rejects_invalid_and_unsupported_schema_elements() {
         );
     }
 }
+
+#[test]
+fn create_schema_orders_and_binds_views_and_indexes() {
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE public.items (wrong text)").unwrap();
+    e.execute("SET search_path TO public").unwrap();
+    e.execute(
+        "CREATE SCHEMA library
+            CREATE INDEX items_idx ON items (id)
+            CREATE VIEW library.books AS SELECT id FROM items
+            CREATE TABLE items (id int)
+            CREATE VIEW second AS SELECT id FROM books",
+    )
+    .unwrap();
+    e.execute("INSERT INTO library.items VALUES (7)").unwrap();
+    assert_eq!(
+        scalar(&mut e, "SELECT id FROM library.second"),
+        Value::Int(7)
+    );
+    assert_eq!(
+        scalar(
+            &mut e,
+            "SELECT tablename FROM pg_indexes
+              WHERE schemaname = 'library' AND indexname = 'items_idx'",
+        ),
+        Value::text("items")
+    );
+    assert_eq!(scalar(&mut e, "SHOW search_path"), Value::text("public"));
+}
+
+#[test]
+fn create_schema_discards_views_and_indexes_at_a_savepoint() {
+    let mut e = Engine::new();
+    e.execute("BEGIN").unwrap();
+    e.execute("SAVEPOINT before_schema").unwrap();
+    e.execute(
+        "CREATE SCHEMA library
+            CREATE TABLE items (id int)
+            CREATE VIEW books AS SELECT id FROM items
+            CREATE INDEX items_idx ON library.items (id)",
+    )
+    .unwrap();
+    e.execute("INSERT INTO library.items VALUES (7)").unwrap();
+    assert_eq!(
+        scalar(&mut e, "SELECT id FROM library.books"),
+        Value::Int(7)
+    );
+    e.execute("ROLLBACK TO before_schema").unwrap();
+    e.execute("COMMIT").unwrap();
+    assert_schema_absent(&mut e);
+}
+
+#[test]
+fn create_schema_discards_all_elements_on_failure() {
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE public.items (id int)").unwrap();
+    for (sql, state) in [
+        (
+            "CREATE SCHEMA library CREATE TABLE items(id int)
+               CREATE VIEW books AS SELECT id FROM items CREATE INDEX bad ON items(missing)",
+            "42703",
+        ),
+        (
+            "CREATE SCHEMA library CREATE VIEW first AS SELECT * FROM second
+               CREATE VIEW second AS SELECT 1 AS id",
+            "42P01",
+        ),
+        (
+            "CREATE SCHEMA library CREATE INDEX items_idx ON public.items(id)",
+            "42P15",
+        ),
+        (
+            "CREATE SCHEMA library CREATE VIEW public.books AS SELECT id FROM public.items",
+            "42P15",
+        ),
+        (
+            "CREATE SCHEMA IF NOT EXISTS library CREATE VIEW books AS SELECT 1",
+            "0A000",
+        ),
+        (
+            "CREATE SCHEMA library CREATE TEMP VIEW books AS SELECT 1",
+            "42P16",
+        ),
+        (
+            "CREATE SCHEMA library CREATE TABLE items(id int)
+               CREATE INDEX CONCURRENTLY items_idx ON items(id)",
+            "25001",
+        ),
+    ] {
+        assert_eq!(
+            error_to_wire(&e.execute(sql).unwrap_err()).0,
+            state,
+            "{sql}"
+        );
+        assert_schema_absent(&mut e);
+    }
+}
+
+fn assert_schema_absent(e: &mut Engine) {
+    assert_eq!(
+        scalar(
+            e,
+            "SELECT count(*) FROM pg_namespace WHERE nspname = 'library'"
+        ),
+        Value::BigInt(0)
+    );
+    assert_eq!(
+        scalar(
+            e,
+            "SELECT count(*) FROM pg_class WHERE relname IN ('books', 'items_idx', 'bad')",
+        ),
+        Value::BigInt(0)
+    );
+}

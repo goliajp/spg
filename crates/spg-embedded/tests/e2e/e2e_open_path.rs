@@ -262,3 +262,37 @@ fn create_schema_with_tables_replays_as_one_wal_statement() {
             .is_err()
     );
 }
+
+#[test]
+fn create_schema_with_view_and_index_replays_from_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spg.db");
+    let mut db = Database::open_path(&path).unwrap();
+    db.execute("CREATE TABLE public.items (wrong text)")
+        .unwrap();
+    db.execute(
+        "CREATE SCHEMA library
+            CREATE INDEX ON library.items (id)
+            CREATE VIEW library.books AS SELECT id FROM items
+            CREATE TABLE items (id int)",
+    )
+    .unwrap();
+    db.execute("INSERT INTO library.items VALUES (7)").unwrap();
+    db.simulate_crash();
+    Database::force_unlock(&path).unwrap();
+
+    let mut reopened = Database::open_path(&path).unwrap();
+    assert_eq!(
+        reopened.query("SELECT id FROM library.books").unwrap(),
+        vec![vec![Value::Int(7)]]
+    );
+    assert_eq!(
+        reopened
+            .query(
+                "SELECT tablename FROM pg_indexes WHERE schemaname = 'library'
+                     AND indexname = 'items_id_idx'"
+            )
+            .unwrap(),
+        vec![vec![Value::text("items")]]
+    );
+}
