@@ -145,16 +145,23 @@ fn text_arg<'v>(f: &str, v: &'v Value<'_>) -> Result<Option<&'v str>, EvalError>
 }
 
 /// `pg_partition_root(regclass)`: the top-most ancestor of a partition (a
-/// parent is its own root), NULL for a plain table (PG 18); taken as text,
-/// written as a client writes a relation (`sa.q1`).
+/// parent is its own root), NULL for a plain table or an unresolved OID.
 pub(crate) fn pg_partition_root(
     cat: Option<&Catalog>,
     arg: &Value<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    let (Some(text), Some(cat)) = (text_arg("pg_partition_root", arg)?, cat) else {
+    let Some(cat) = cat else {
         return Ok(Value::Null);
     };
-    Ok(crate::bind_names::key_of_text(cat, text)
+    let key = match arg {
+        Value::RegClass(oid, _) => crate::system_catalog::relation_key_for_oid(cat, *oid),
+        Value::SmallInt(oid) => crate::system_catalog::relation_key_for_oid(cat, i64::from(*oid)),
+        Value::Int(oid) => crate::system_catalog::relation_key_for_oid(cat, i64::from(*oid)),
+        Value::BigInt(oid) => crate::system_catalog::relation_key_for_oid(cat, *oid),
+        other => text_arg("pg_partition_root", other)?
+            .and_then(|text| crate::bind_names::key_of_text(cat, text)),
+    };
+    Ok(key
         .filter(|key| keyed(cat, key).is_some_and(|t| t.schema().partition_role.is_some()))
         .and_then(|key| root_of(cat, &key))
         .unwrap_or(Value::Null))

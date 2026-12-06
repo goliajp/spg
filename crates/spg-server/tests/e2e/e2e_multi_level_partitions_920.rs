@@ -12,6 +12,40 @@ use crate::e2e_drop_column_920::{across_restarts, err, reconnect, start};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
+fn partition_root_resolves_a_regclass_argument() {
+    use crate::e2e_copy_903::rows;
+
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _child = crate::common::ChildGuard(child);
+    for sql in [
+        "CREATE TABLE p (a int) PARTITION BY RANGE (a)",
+        "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)",
+        "CREATE TABLE ordinary (a int)",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        rows(
+            &mut s,
+            "SELECT pg_partition_root('p1'), pg_partition_root('p1'::regclass), +             pg_partition_root('ordinary'), pg_partition_root('0'), +             pg_partition_root(NULL), pg_partition_root(0::regclass)"
+        ),
+        "p|p||||\n"
+    );
+    for sql in [
+        "SELECT pg_partition_root('nosuch_tbl')",
+        "SELECT * FROM pg_partition_ancestors('nosuch_tbl')",
+        "SELECT * FROM pg_partition_tree('nosuch_tbl')",
+    ] {
+        assert_eq!(
+            err(&mut s, sql),
+            "42P01 relation \"nosuch_tbl\" does not exist",
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn rows_route_down_every_level() {
     let dir = unique_dir();
     let (child, mut s) = start(&dir);

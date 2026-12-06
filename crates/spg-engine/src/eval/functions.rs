@@ -16692,7 +16692,8 @@ fn apply_builtin_arms(
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_partition_root"), types: arg_type_list(args) });
             }
-            crate::partition_walks::pg_partition_root(ctx.catalog, &args[0])
+            let value = super::regclass_cast::regclass(&args[0], ctx)?;
+            crate::partition_walks::pg_partition_root(ctx.catalog, value.as_ref().unwrap_or(&args[0]))
         }
         ids::pg_partition_ancestors => {
             if args.len() != 1 {

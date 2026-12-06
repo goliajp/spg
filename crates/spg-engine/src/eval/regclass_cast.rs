@@ -12,7 +12,7 @@ use super::{EvalContext, EvalError, regclass_oid_for, relation_name};
 
 /// `v` cast to regclass, or `None` for the cast the caller goes on with.
 pub(super) fn regclass(
-    v: &Value<'static>,
+    v: &Value<'_>,
     ctx: &EvalContext<'_>,
 ) -> Result<Option<Value<'static>>, EvalError> {
     let (Value::Text(name), Some(engine)) = (v, ctx.engine) else {
@@ -32,7 +32,7 @@ pub(super) fn regclass(
 }
 
 fn uncached(
-    v: &Value<'static>,
+    v: &Value<'_>,
     ctx: &EvalContext<'_>,
 ) -> Result<Option<Value<'static>>, EvalError> {
     // v7.39 (read01 ruleutils.c) — regclass is DUAL-shape: oid for
