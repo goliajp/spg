@@ -153,7 +153,7 @@ impl Engine {
                     };
                     add(o, alloc::format!("{table}\0{column}\0default"));
                 }
-            } else if *kind != "statistics object" {
+            } else if !matches!(*kind, "operator" | "statistics object") {
                 views(self.dependent_views(key), root.clone());
                 // a function taking or returning the relation's row type
                 for (fkey, fshown) in self.functions_using_row_type(key) {

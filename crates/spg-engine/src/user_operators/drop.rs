@@ -1,10 +1,12 @@
 //! `DROP OPERATOR`: every operator named is found before any goes, and
 //! each leaves the partner that named it its commutator or negator.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::DropOperatorStatement;
+use spg_storage::{OperatorKey, operator_oid_key};
 
 use super::{operands, raised, signature, symbol};
 use crate::user_casts::{shown, type_key};
@@ -77,12 +79,24 @@ impl Engine {
         }
         let n = doomed.len();
         for key in &doomed {
-            self.active_catalog_mut().drop_user_operator(key);
-            self.unlink(key);
+            self.remove_user_operator(key);
         }
         Ok(QueryResult::CommandOk {
             affected: n,
             modified_catalog: n > 0,
         })
+    }
+
+    pub(crate) fn operators_in_schema(&self, schema: &str) -> BTreeMap<String, OperatorKey> {
+        let cat = self.active_catalog();
+        cat.user_operators()
+            .filter(|((name, ..), _)| cat.in_schema_here(name, schema))
+            .map(|(key, _)| (operator_oid_key(key), key.clone()))
+            .collect()
+    }
+
+    pub(crate) fn remove_user_operator(&mut self, key: &OperatorKey) {
+        self.active_catalog_mut().drop_user_operator(key);
+        self.unlink(key);
     }
 }

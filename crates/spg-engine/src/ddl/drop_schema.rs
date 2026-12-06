@@ -1,9 +1,10 @@
 //! `DROP SCHEMA`.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_storage::OidClass;
+use spg_storage::{OidClass, OperatorKey};
 
 use super::shown_relation;
 use crate::{Engine, EngineError, QueryResult};
@@ -33,6 +34,7 @@ impl Engine {
             functions.extend(self.ts_configs_in_schema(name));
             functions.extend(self.aggregates_in_schema(name));
             let stats = self.statistics_in_schema(name);
+            let operators = self.operators_in_schema(name);
             if let Some(pinned) = self.pinned_among(&functions) {
                 return Err(pinned);
             }
@@ -51,8 +53,12 @@ impl Engine {
                     (columns, detail, listed)
                 })
                 .collect();
-            if !owned.is_empty() || !functions.is_empty() || !stats.is_empty() {
-                let held = self.schema_listing(&functions, &owned, &stats);
+            if !(owned.is_empty()
+                && functions.is_empty()
+                && stats.is_empty()
+                && operators.is_empty())
+            {
+                let held = self.schema_listing(&functions, &owned, &stats, &operators);
                 let outside = self.outside_dependents(name, &held);
                 // each held object, then what outside depends on it
                 let mut listed: Vec<(&'static str, String, Option<(&'static str, String)>)> =
@@ -102,6 +108,9 @@ impl Engine {
                 }
                 for (key, _) in stats {
                     self.active_catalog_mut().drop_statistics_ext(&key);
+                }
+                for key in operators.values() {
+                    self.remove_user_operator(key);
                 }
                 for (key, _) in functions {
                     self.drop_schema_object(&key);
@@ -215,6 +224,7 @@ impl Engine {
         objects: &[(String, String)],
         relations: &[String],
         stats: &[(String, String)],
+        operators: &BTreeMap<String, OperatorKey>,
     ) -> Vec<(String, &'static str, String)> {
         let cat = self.active_catalog();
         let oid = |class: OidClass, key: &str| cat.oid_of(class, key).map_or(i64::MAX, i64::from);
@@ -254,6 +264,10 @@ impl Engine {
         for (key, shown) in stats {
             let at = oid(OidClass::StatisticsExt, key);
             out.push((at, key.clone(), "statistics object", shown.clone()));
+        }
+        for (id, key) in operators {
+            let shown = crate::user_operators::signature(cat, key);
+            out.push((oid(OidClass::Operator, id), id.clone(), "operator", shown));
         }
         out.sort_by_key(|(at, ..)| *at);
         out.into_iter()
