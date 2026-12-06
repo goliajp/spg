@@ -105,3 +105,47 @@ fn exists_reads_the_query_s_own_rows() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+#[test]
+fn correlated_exists_respects_its_own_row_counts() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE limits (id int, n int)",
+        "INSERT INTO limits VALUES (1, 0), (2, 1), (3, NULL)",
+        "CREATE TABLE matches (id int)",
+        "INSERT INTO matches VALUES (1), (2), (2), (3)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let cases = [
+        (
+            "SELECT count(*) FROM limits a WHERE EXISTS \
+             (SELECT 1 FROM matches b WHERE b.id = a.id LIMIT 0)",
+            "0",
+        ),
+        (
+            "SELECT a.id FROM limits a WHERE EXISTS \
+             (SELECT 1 FROM matches b WHERE b.id = a.id OFFSET 1) ORDER BY a.id",
+            "2",
+        ),
+        (
+            "SELECT a.id FROM limits a WHERE EXISTS \
+             (SELECT 1 FROM matches b WHERE b.id = a.id LIMIT a.n) ORDER BY a.id",
+            "2\n3",
+        ),
+        (
+            "SELECT count(*) FROM limits a WHERE EXISTS \
+             (SELECT 1 FROM matches b WHERE b.id = a.id LIMIT (SELECT 0))",
+            "0",
+        ),
+        (
+            "SELECT count(*) FROM limits a WHERE NOT EXISTS \
+             (SELECT 1 FROM matches b WHERE b.id = a.id OFFSET a.n)",
+            "0",
+        ),
+    ];
+    assert_eq!(
+        cases.map(|(sql, _)| run(&mut e, sql)),
+        cases.map(|(_, want)| want)
+    );
+}

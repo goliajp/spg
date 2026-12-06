@@ -1505,6 +1505,8 @@ impl Engine {
             || inner.group_by.is_some()
             || inner.having.is_some()
             || inner.distinct
+            || inner.limit.is_some()
+            || inner.offset.is_some()
         {
             return Ok(None);
         }
