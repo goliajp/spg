@@ -136,3 +136,22 @@ fn alter_table_cluster_selection_preserves_concurrent_rows_at_commit() {
         assert_eq!(ok(&mut writer, "SELECT count(*) FROM t"), [id.to_string()]);
     }
 }
+
+#[test]
+fn alter_table_cluster_selection_keeps_its_index_when_commit_renumbers_it() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    let mut a = connect(&addr);
+    let mut b = connect(&addr);
+
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "CREATE TABLE t (id int PRIMARY KEY)");
+    ok(&mut a, "ALTER TABLE t CLUSTER ON t_pkey");
+    let before = ok(&mut a, "SELECT 't_pkey'::regclass::oid");
+    ok(&mut b, "CREATE TABLE u (id int PRIMARY KEY)");
+    ok(&mut a, "COMMIT");
+
+    assert_ne!(ok(&mut b, "SELECT 't_pkey'::regclass::oid"), before);
+    assert_eq!(clustered(&mut b), ["t_pkey"]);
+}

@@ -1,9 +1,11 @@
 //! A table's selected clustering index (FILE_VERSION 154+).
 
+use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::codec::{Cursor, write_str, write_u32, write_u64};
-use crate::{Catalog, StorageError, Table};
+use crate::{Catalog, OidClass, StorageError, Table};
 
 impl Table {
     /// The catalog OID selected by `ALTER TABLE … CLUSTER ON`.
@@ -18,6 +20,34 @@ impl Table {
 }
 
 impl Catalog {
+    pub(crate) fn remap_cluster_index_oids(
+        &mut self,
+        allocated: &[((OidClass, String), u32)],
+        remapped: &BTreeMap<u32, u32>,
+    ) {
+        let selections: Vec<_> = allocated
+            .iter()
+            .filter(|((class, _), _)| {
+                matches!(
+                    class,
+                    OidClass::Index | OidClass::ConstraintIndex | OidClass::IndexDecl
+                )
+            })
+            .filter_map(|((_, key), old)| {
+                let (table_oid, _) = key.split_once('/')?;
+                let table_key = self.object_for_oid(OidClass::Table, table_oid.parse().ok()?)?;
+                let table = self.get_by_key(table_key)?;
+                (table.cluster_index_oid == Some(i64::from(*old)))
+                    .then(|| (String::from(table_key), i64::from(remapped[old])))
+            })
+            .collect();
+        for (key, new) in selections {
+            self.get_by_key_mut(&key)
+                .expect("clustering index owner")
+                .set_cluster_index_oid(Some(new));
+        }
+    }
+
     pub(crate) fn write_cluster_indexes(&self, out: &mut Vec<u8>) {
         let entries: Vec<_> = self
             .tables
@@ -52,7 +82,9 @@ mod tests {
     fn clustering_index_round_trips_and_older_images_default_to_none() {
         let mut cat = Catalog::new();
         cat.create_table(TableSchema::new("t", Vec::new())).unwrap();
-        cat.get_mut("t").unwrap().set_cluster_index_oid(Some(123_456));
+        cat.get_mut("t")
+            .unwrap()
+            .set_cluster_index_oid(Some(123_456));
 
         let current = Catalog::deserialize(&cat.serialize()).unwrap();
         assert_eq!(current.get("t").unwrap().cluster_index_oid(), Some(123_456));

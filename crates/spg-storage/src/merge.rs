@@ -239,6 +239,18 @@ impl Catalog {
             .filter(|(k, o)| (mine_from..mine_to).contains(*o) && !start.oids.contains_key(k))
             .map(|(k, o)| (k.clone(), *o))
             .collect();
+        let renumbered: BTreeMap<u32, u32> = if base.next_oid == mine_from {
+            BTreeMap::new()
+        } else {
+            mine.sort_by_key(|(_, o)| *o);
+            mine.iter()
+                .zip(base.next_oid..)
+                .map(|((_, old), new)| (*old, new))
+                .collect()
+        };
+        if !renumbered.is_empty() {
+            self.remap_cluster_index_oids(&mine, &renumbered);
+        }
         if !mine.is_empty() {
             let oids = self.oids.make_mut();
             for (key, _) in &mine {
@@ -250,15 +262,6 @@ impl Catalog {
             self.next_oid = base.next_oid;
             return;
         }
-        let renumbered: BTreeMap<u32, u32> = if base.next_oid == mine_from {
-            BTreeMap::new()
-        } else {
-            mine.sort_by_key(|(_, o)| *o);
-            mine.iter()
-                .zip(base.next_oid..)
-                .map(|((_, old), new)| (*old, new))
-                .collect()
-        };
         let oids = self.oids.make_mut();
         for ((class, key), old) in mine {
             let key = crate::oids::with_parent_renumbered(class, key, &renumbered);
