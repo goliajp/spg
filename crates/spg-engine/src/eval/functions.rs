@@ -4800,6 +4800,7 @@ fn apply_builtin_arms(
             if matches!(args[0], Value::Null) {
                 return Ok(Value::Null);
             }
+            check_array_search_rank(&args[0])?;
             let start_at: usize = match args.get(2) {
                 None => 0,
                 Some(Value::Null) => {
@@ -4825,18 +4826,6 @@ fn apply_builtin_arms(
                     usize::try_from(n.max(1) - 1).unwrap_or(usize::MAX)
                 }
             };
-            // PG refuses multidimensional search with its own text
-            // (no good way to report a position).
-            if matches!(
-                args[0],
-                Value::IntArray2D(_) | Value::BigIntArray2D(_) | Value::TextArray2D(_)
-            ) {
-                return Err(EvalError::TypeMismatch {
-                    detail: String::from(
-                        "searching for elements in multidimensional arrays is not supported",
-                    ),
-                });
-            }
             let Some(len) = array_len(&args[0]) else {
                 return Err(EvalError::TypeMismatch {
                     detail: format!(
@@ -5192,6 +5181,7 @@ fn apply_builtin_arms(
             if matches!(args[0], Value::Null) {
                 return Ok(Value::Null);
             }
+            check_array_search_rank(&args[0])?;
             let Some(len) = array_len(&args[0]) else {
                 return Err(EvalError::TypeMismatch {
                     detail: format!(
@@ -17536,12 +17526,18 @@ fn expect_text_arg<'a>(
     }
 }
 
-/// Parse a datetime string against a PG to_date/to_timestamp format template. Numeric field tokens
-/// (YYYY/YY/MM/DD/HH24/HH12/HH/MI/SS/MS/US) consume up to their width in digits; MON/MONTH match
-/// English month names case-insensitively; AM/PM adjust HH12; every other template char consumes
-/// one input char (separator). Returns (year, month, day, hour, minute, second, microsecond). v7.38
-/// (read01 U18) — element count of a 1-D array value, across every array element type SPG models.
-/// Returns `None` for non-array values. PG `array_position` / `array_positions` element match: IS
+fn check_array_search_rank(array: &Value<'_>) -> Result<(), EvalError> {
+    if array_2d_dims(array).is_some() || matches!(array, Value::Shaped(a) if a.dims.len() > 1) {
+        return Err(EvalError::TypeMismatch {
+            detail: String::from(
+                "searching for elements in multidimensional arrays is not supported",
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// PG `array_position` / `array_positions` element match: IS
 /// NOT DISTINCT FROM between an array element and the search value. A NULL element matches only a
 /// NULL search value; otherwise the scalar `=` dispatch (`apply_binary`) decides, so cross-width
 /// numerics and every scalar element type compare exactly as the `=` operator would.

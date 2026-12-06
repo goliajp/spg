@@ -56,3 +56,27 @@ fn array_positions_null_array_returns_null() {
         spg_storage::Value::Null
     ));
 }
+
+#[test]
+fn array_search_functions_reject_multidimensional_values() {
+    let mut e = Engine::new();
+    for sql in [
+        "SELECT array_positions('{{1,2},{3,4}}'::int[], 3)",
+        "SELECT array_position('{{1.5,2},{3,4}}'::numeric[], 3)",
+        "SELECT array_positions('{{1,2},{3,4}}'::text[], '3')",
+        "SELECT array_position('{{true,false},{true,false}}'::boolean[], true)",
+        "SELECT array_positions('{{{1,2}},{{3,4}}}'::int[], 3)",
+    ] {
+        let error = e.execute(sql).unwrap_err();
+        let (code, message) = spg_engine::sqlstate::error_to_wire(&error);
+        assert_eq!(code, "0A000", "{sql}: {message}");
+        assert!(
+            message.ends_with("searching for elements in multidimensional arrays is not supported"),
+            "{sql}: {message}"
+        );
+    }
+    assert_eq!(
+        first(&mut e, "SELECT array_positions('[0:2]={1,2,1}'::int[], 1)"),
+        spg_storage::Value::IntArray(vec![Some(0), Some(2)])
+    );
+}
