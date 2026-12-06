@@ -341,3 +341,54 @@ fn a_merge_applies_the_sources_read_policy_to_inherited_rows() {
     notices.sort();
     assert_eq!(notices, ["source policy 1", "source policy 2"]);
 }
+
+#[test]
+fn explain_analyze_counts_only_merge_actions_that_wrote_rows() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE d (id int, v int)",
+        "CREATE TABLE s (id int, v int)",
+        "INSERT INTO d VALUES (1,10),(2,20),(3,30),(8,80),(9,90)",
+        "INSERT INTO s VALUES (1,11),(2,22),(3,33),(4,44),(5,55)",
+        "CREATE FUNCTION skip_merge_row() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RETURN NULL; END $$",
+        "CREATE TRIGGER skip_merge_row BEFORE UPDATE ON d
+         FOR EACH ROW WHEN (old.id = 3) EXECUTE FUNCTION skip_merge_row()",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let merge = "MERGE INTO d USING s ON d.id=s.id
+        WHEN MATCHED AND s.id=1 THEN UPDATE SET v=s.v
+        WHEN MATCHED AND s.id=2 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET v=s.v
+        WHEN NOT MATCHED AND s.id=4 THEN INSERT VALUES (s.id,s.v)
+        WHEN NOT MATCHED BY SOURCE AND d.id=8 THEN DELETE";
+
+    e.execute("BEGIN").unwrap();
+    let text = run(
+        &mut e,
+        &format!("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) {merge}"),
+    );
+    assert!(
+        text.contains("Tuples: inserted=1 updated=1 deleted=2"),
+        "{text}"
+    );
+    e.execute("ROLLBACK").unwrap();
+
+    let json = run(
+        &mut e,
+        &format!("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, FORMAT JSON) {merge} RETURNING d.*"),
+    );
+    for value in [
+        r#""Actual Rows": 4.00"#,
+        r#""Tuples Inserted": 1"#,
+        r#""Tuples Updated": 1"#,
+        r#""Tuples Deleted": 2"#,
+    ] {
+        assert!(json.contains(value), "{json}");
+    }
+    assert_eq!(
+        run(&mut e, "SELECT * FROM d ORDER BY id"),
+        "1|11\n3|30\n4|44\n9|90"
+    );
+}

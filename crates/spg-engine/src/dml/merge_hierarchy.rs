@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{MergeMatched, MergeStatement};
 
+use super::merge_stats::{MergeResult, MergeStats};
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
 /// The source rows no target row matched, as they were read.
@@ -31,7 +32,7 @@ impl Engine {
         &mut self,
         stmt: &MergeStatement,
         cancel: CancelToken<'_>,
-    ) -> Result<Option<QueryResult>, EngineError> {
+    ) -> Result<Option<MergeResult>, EngineError> {
         let cat = self.active_catalog();
         let key = self.relation_key(&stmt.target);
         let parent = crate::partition::is_partition_parent(cat, &key);
@@ -106,7 +107,7 @@ impl Engine {
         one: &MergeStatement,
         partitioned: bool,
         cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
+    ) -> Result<MergeResult, EngineError> {
         if !partitioned {
             return self.exec_merge_filtered(one, None, None, cancel);
         }
@@ -204,13 +205,14 @@ impl Engine {
 #[derive(Default)]
 struct Merged {
     rows: Option<(Vec<crate::ColumnSchema>, Vec<spg_storage::Row<'static>>)>,
-    affected: usize,
+    stats: MergeStats,
 }
 
 impl Merged {
-    fn add(&mut self, r: QueryResult) {
-        match r {
-            QueryResult::CommandOk { affected, .. } => self.affected += affected,
+    fn add(&mut self, (result, stats): (QueryResult, MergeStats)) {
+        self.stats.add_actions(stats);
+        match result {
+            QueryResult::CommandOk { .. } => {}
             QueryResult::Rows { columns, rows } => {
                 self.rows
                     .get_or_insert((columns, Vec::new()))
@@ -220,14 +222,15 @@ impl Merged {
         }
     }
 
-    fn finish(self) -> QueryResult {
-        match self.rows {
+    fn finish(self) -> MergeResult {
+        let result = match self.rows {
             Some((columns, rows)) => QueryResult::Rows { columns, rows },
             None => QueryResult::CommandOk {
-                affected: self.affected,
-                modified_catalog: self.affected > 0,
+                affected: self.stats.affected(),
+                modified_catalog: self.stats.affected() > 0,
             },
-        }
+        };
+        (result, self.stats)
     }
 }
 

@@ -21,8 +21,11 @@ pub(crate) mod fk_row_triggers;
 mod insert_by_row;
 mod instant_source;
 mod merge_apply;
+mod merge_exec;
 pub(crate) mod merge_hierarchy;
+mod merge_plan;
 pub(crate) mod merge_returning;
+pub(crate) mod merge_stats;
 mod merge_values;
 pub(crate) mod misplaced_calls;
 mod mysql_arity;
@@ -49,7 +52,6 @@ use instant_source::{
     naive_assignment_from_tstz, uses_source_zone, values_cell_to_value,
     values_source_names_an_instant,
 };
-use merge_returning::MergeRetRecord;
 use not_null_name::enrich_not_null;
 
 /// One computed (expression) column of a view, as seen from the OUTERMOST redirected view.
@@ -1387,443 +1389,6 @@ impl Engine {
             sources,
             cancel,
         )
-    }
-
-    /// v4.4 `DELETE FROM <table> [WHERE cond]`. Collects matching
-    /// positions then delegates to `Table::delete_rows` (single index rebuild for the batch).
-    /// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ `MERGE` execution.
-    ///
-    /// Pass 1 evaluates ON over a combined `(target, source)` schema for every pair and plans each
-    /// source row's action from the first WHEN clause that fits; pass 2 applies the actions in
-    /// source-row order (see `merge_apply`).
-    pub(crate) fn exec_merge_cancel(
-        &mut self,
-        stmt: &spg_sql::ast::MergeStatement,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        let mut stmt = stmt.clone();
-        crate::implicit_alias::bind_merge(self.active_catalog(), &mut stmt);
-        self.acl_check_merge(&stmt)?;
-        // each leading CTE materialises first and resolves as a source
-        if !stmt.ctes.is_empty() {
-            return self.exec_merge_with_ctes(stmt, cancel);
-        }
-        self.exec_merge_bound(&stmt, cancel)
-    }
-
-    /// A MERGE whose names are bound, its WITH queries made already.
-    fn exec_merge_bound(
-        &mut self,
-        stmt: &spg_sql::ast::MergeStatement,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        let rewritten = self.assign_merge(stmt)?;
-        let stmt = rewritten.as_ref().unwrap_or(stmt);
-        if stmt.target_name() == stmt.source_name() {
-            let msg = alloc::format!(
-                "name \"{}\" specified more than once\nDETAIL:  The name is used both as MERGE \
-                 target table and data source.",
-                stmt.target_name()
-            );
-            return Err(crate::partition::raised("42712", msg));
-        }
-        let resolved = self.merge_subqueries(stmt, cancel)?;
-        let stmt = &resolved;
-        self.check_published_merge(stmt)?;
-        // v7.39 (round 148, PG17) — MERGE INTO an auto-updatable view rewrites to the base table:
-        // column names map view → base (qualified by the view's alias), the view's WHERE narrows
-        // which target rows the merge can see, and a positional INSERT follows the VIEW's column
-        // order. v7.39 (round 267) — as above; MERGE reports the verb of its FIRST WHEN clause
-        // (measured on PG 18.4) and names MERGE in the HINT instead of offering a rewrite rule.
-        if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.target) {
-            if self.active_catalog().has_view(&stmt.target) {
-                let verb = stmt
-                    .clauses
-                    .iter()
-                    .find_map(|c| match c.action {
-                        spg_sql::ast::MergeAction::Insert { .. } => Some(&INSERT_VERB),
-                        spg_sql::ast::MergeAction::Update { .. } => Some(&UPDATE_VERB),
-                        spg_sql::ast::MergeAction::Delete => Some(&DELETE_VERB),
-                        _ => None,
-                    })
-                    .unwrap_or(&INSERT_VERB);
-                return Err(view_not_updatable_error(&stmt.target, verb, reason, true));
-            }
-        }
-        if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.target) {
-            let mut s = self.merge_over_base(stmt, &vr)?;
-            self.check_merge_targets(&mut s)?;
-            let alias = s.target_alias.clone().unwrap_or_default();
-            // v7.39 (round 152) — WITH CHECK OPTION rides the merge: the
-            // outermost (written) view's own option drives the cascade,
-            // and any lower view carrying its OWN option enforces regardless of it (PG, probe P6).
-            let written_opt = self
-                .active_catalog()
-                .view(&stmt.target)
-                .map_or(0, |v| v.check_option);
-            let filter = vr.where_named(&alias);
-            let check = if written_opt != 0 || vr.check_chain.iter().any(|(_, _, o)| *o != 0) {
-                Some(ViewCheck {
-                    written_opt,
-                    chain: vr.check_chain,
-                })
-            } else {
-                None
-            };
-            return self.exec_merge_filtered(&s, filter, check, cancel);
-        }
-        if let Some(done) = self.merge_into_hierarchy(stmt, cancel)? {
-            return Ok(done);
-        }
-        self.exec_merge_filtered(stmt, None, None, cancel)
-    }
-
-    /// The MERGE executor proper. `target_filter` (the view's WHERE) narrows which target rows the merge can see — rows outside
-    /// it are neither matched nor eligible for a BY SOURCE clause, as in PG.
-    fn exec_merge_filtered(
-        &mut self,
-        stmt: &spg_sql::ast::MergeStatement,
-        target_filter: Option<Expr>,
-        view_check: Option<ViewCheck>,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        let merge_sess = self.dml_session();
-        let target_alias = String::from(stmt.target_name());
-        let source_alias = String::from(stmt.source_name());
-        // v7.36 (cold-tier coverage) — MERGE mutates target rows in place by hot row index.
-        // Cold-tier target rows can't be mutated by this path (cold-row mutation is a v7.37 item),
-        // so MATCHED clauses would silently skip them — losing the INSERT-or-update semantic. PG
-        // and MariaDB never half-apply a MERGE; surface the gap explicitly. v7.39 (round 456) —
-        // O(1) predicate first; see the DELETE path.
-        if let Some(t) = self.active_catalog().get(&stmt.target)
-            && t.has_cold_rows_fast()
-            && t.count_cold_locators() > 0
-        {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "MERGE INTO {:?}: cold-tier rows exist on target; \
-                 cold-tier mutation by MERGE is a v7.37 candidate. \
-                 Run COMPACT and retry.",
-                stmt.target
-            )));
-        }
-        let (target_cols, target_rows_snapshot) = {
-            let t = self.active_catalog().get(&stmt.target).ok_or_else(|| {
-                EngineError::Storage(StorageError::TableNotFound {
-                    name: stmt.target.clone(),
-                })
-            })?;
-            // v7.37.15 Phase B — MERGE target snapshot consults visibility so an in-flight delete
-            // on the target table is not merged against. Phase B's `current_snapshot()` returns
-            // unbounded (every row visible) — behaviour matches pre-v7.37.15 exactly. v7.39 (round
-            // 146) — keep each visible row's TRUE storage position. The apply phase feeds
-            // update_row / delete_rows storage positions; using the snapshot ordinal instead
-            // mutated the wrong rows once dead versions (any prior MVCC update/delete) preceded a
-            // target row.
-            let snap = self.current_snapshot();
-            let cols = t.schema().columns.clone();
-            let filter_ctx = self.ev_ctx(&cols, Some(&target_alias));
-            let mut rows: Vec<(usize, Row<'static>)> = Vec::new();
-            for (pos, r) in t.scan_visible(&snap) {
-                if let Some(f) = &target_filter {
-                    let seen = self.eval_expr_with_correlated(f, r, &filter_ctx, cancel, None)?;
-                    if !crate::eval::predicate_is_true(&seen, "WHERE", false)? {
-                        continue;
-                    }
-                }
-                rows.push((pos, r.clone()));
-            }
-            (cols, rows)
-        };
-        let (source_cols, source_rows) = if let Some(sub) = &stmt.source_select {
-            // v7.37 D.44 — `USING (SELECT …) alias` subquery source: materialise
-            // the SELECT and use its result columns/rows as the merge input.
-            let QueryResult::Rows { mut columns, rows } = self.exec_select_cancel(sub, cancel)?
-            else {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "MERGE USING subquery did not return rows"
-                )));
-            };
-            // v7.39 (round 768, F31-D5) — `s(id, v)` renames the source columns positionally (PG's
-            // rule; the VALUES lowering names them column1..columnN otherwise).
-            for (i, new_name) in stmt.source_column_aliases.iter().enumerate() {
-                if let Some(c) = columns.get_mut(i) {
-                    c.name = new_name.clone();
-                }
-            }
-            (columns, rows)
-        } else {
-            self.read_merge_source(&stmt.source, cancel)?
-        };
-        // target_alias.col … source_alias.col …; where no target row is
-        // matched, its side is NULL
-        let combined_schema: Vec<ColumnSchema> = merge_values::named(&target_alias, &target_cols)
-            .chain(merge_values::named(&source_alias, &source_cols))
-            .collect();
-        let combined_ctx = EvalContext::new(&combined_schema, None)
-            .with_session(&merge_sess)
-            .with_catalog(self.active_catalog());
-        merge_values::check_conditions(stmt, &combined_ctx, target_cols.len())?;
-        let rows = merge_values::MergeRows {
-            engine: self,
-            cols: &target_cols,
-            sess: &merge_sess,
-            cancel,
-        };
-        let target_arity = target_cols.len();
-        let source_arity = source_cols.len();
-
-        // the actions in the order the source rows took them; they are
-        // applied in that order below
-        let mut acts: Vec<merge_apply::MergeAct> = Vec::new();
-        // the target rows an UPDATE or DELETE action has taken
-        let mut acted: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
-        // v7.39 (round 130) — RETURNING records, collected only when the
-        // statement has a RETURNING clause.
-        let want_returning = stmt.returning.is_some();
-        let mut ret_records: Vec<MergeRetRecord> = Vec::new();
-        let mut record = |rec: MergeRetRecord| {
-            want_returning.then(|| {
-                ret_records.push(rec);
-                ret_records.len() - 1
-            })
-        };
-        // v7.39 (round 146, PG17) — target rows matched by ANY source row,
-        // for the WHEN NOT MATCHED BY SOURCE pass below.
-        let has_by_source = stmt
-            .clauses
-            .iter()
-            .any(|c| matches!(c.matched, spg_sql::ast::MergeMatched::NotMatchedBySource));
-        let mut ever_matched: alloc::collections::BTreeSet<usize> =
-            alloc::collections::BTreeSet::new();
-
-        for (src_idx, src_row) in source_rows.iter().enumerate() {
-            if src_idx.is_multiple_of(256) {
-                cancel.check()?;
-            }
-            // Find every matched target index (per the ON predicate).
-            let mut matched_targets: Vec<usize> = Vec::new();
-            for (t_idx, (_, t_row)) in target_rows_snapshot.iter().enumerate() {
-                let mut combined_vals = t_row.values.clone();
-                combined_vals.extend(src_row.values.iter().cloned());
-                let combined_row = Row::new(combined_vals);
-                let cond = rows.value(&stmt.on, &combined_row, &combined_ctx)?;
-                if crate::eval::predicate_is_true(&cond, "JOIN/ON", combined_ctx.mysql_dialect)? {
-                    matched_targets.push(t_idx);
-                }
-            }
-            let is_matched = !matched_targets.is_empty();
-            ever_matched.extend(matched_targets.iter().copied());
-            // the first WHEN clause of its kind that holds, of the first matched target row
-            let row = {
-                let mut vals = match matched_targets.first() {
-                    Some(&t) => target_rows_snapshot[t].1.values.clone(),
-                    None => alloc::vec![Value::Null; target_arity],
-                };
-                vals.extend(src_row.values.iter().cloned());
-                Row::new(vals)
-            };
-            let kind = if is_matched {
-                spg_sql::ast::MergeMatched::Matched
-            } else {
-                spg_sql::ast::MergeMatched::NotMatched
-            };
-            let of_kind = stmt.clauses.iter().filter(|c| c.matched == kind);
-            let Some(clause) = rows.first(of_kind, &row, &combined_ctx)? else {
-                continue;
-            };
-            match &clause.action {
-                spg_sql::ast::MergeAction::DoNothing => {}
-                spg_sql::ast::MergeAction::Delete => {
-                    for &t_idx in &matched_targets {
-                        let (pos, t_row) = &target_rows_snapshot[t_idx];
-                        merge_apply::first_touch(&mut acted, *pos)?;
-                        let ret = record(MergeRetRecord {
-                            action: "DELETE",
-                            target_final: t_row.values.clone(),
-                            old: Some(t_row.values.clone()),
-                            new: None,
-                            source: src_row.values.clone(),
-                            old_pos: Some(*pos),
-                            old_version: None,
-                            new_version: None,
-                            table_oid: None,
-                        });
-                        acts.push(merge_apply::MergeAct::Delete { pos: *pos, ret });
-                    }
-                }
-                spg_sql::ast::MergeAction::Update { assignments } => {
-                    for &t_idx in &matched_targets {
-                        let (t_pos, t_row) = &target_rows_snapshot[t_idx];
-                        merge_apply::first_touch(&mut acted, *t_pos)?;
-                        let mut combined_vals = t_row.values.clone();
-                        combined_vals.extend(src_row.values.iter().cloned());
-                        let combined_row = Row::new(combined_vals);
-                        let new_values =
-                            rows.updated(assignments, &t_row.values, &combined_row, &combined_ctx)?;
-                        let ret = record(MergeRetRecord {
-                            action: "UPDATE",
-                            target_final: new_values.clone(),
-                            old: Some(t_row.values.clone()),
-                            new: Some(new_values.clone()),
-                            source: src_row.values.clone(),
-                            old_pos: Some(*t_pos),
-                            old_version: None,
-                            new_version: None,
-                            table_oid: None,
-                        });
-                        acts.push(merge_apply::MergeAct::Update {
-                            pos: *t_pos,
-                            new: new_values,
-                            ret,
-                        });
-                    }
-                }
-                spg_sql::ast::MergeAction::Insert {
-                    columns,
-                    values,
-                    overriding,
-                } => {
-                    let (written, new_row_values) =
-                        rows.inserted(columns, values, &row, &combined_ctx)?;
-                    let ret = record(MergeRetRecord {
-                        action: "INSERT",
-                        target_final: new_row_values.clone(),
-                        old: None,
-                        new: Some(new_row_values.clone()),
-                        source: src_row.values.clone(),
-                        old_pos: None,
-                        old_version: None,
-                        new_version: None,
-                        table_oid: None,
-                    });
-                    acts.push(merge_apply::MergeAct::Insert {
-                        written,
-                        vals: new_row_values,
-                        ret,
-                        overriding: *overriding,
-                    });
-                }
-            }
-        }
-        // v7.39 (round 146, PG17) — WHEN NOT MATCHED BY SOURCE: a second pass over the TARGET rows
-        // no source row matched. The source side does not exist for these rows, so a source-alias
-        // column reference anywhere in the clause is PG's "invalid reference" error, the eval row
-        // NULL-pads the source columns, and the RETURNING record carries a NULL source.
-        if has_by_source {
-            for c in &stmt.clauses {
-                if !matches!(c.matched, spg_sql::ast::MergeMatched::NotMatchedBySource) {
-                    continue;
-                }
-                let mut quals: Vec<&str> = Vec::new();
-                let mut all_q = true;
-                if let Some(cond) = &c.condition {
-                    crate::expr_analysis::collect_column_qualifiers(cond, &mut quals, &mut all_q);
-                }
-                if let spg_sql::ast::MergeAction::Update { assignments } = &c.action {
-                    for (_, e) in assignments {
-                        crate::expr_analysis::collect_column_qualifiers(e, &mut quals, &mut all_q);
-                    }
-                }
-                if quals.iter().any(|q| q.eq_ignore_ascii_case(&source_alias)) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "invalid reference to FROM-clause entry for table \"{source_alias}\" \
-                         DETAIL: There is an entry for table \"{source_alias}\", but it cannot \
-                         be referenced from this part of the query."
-                    )));
-                }
-            }
-            for (t_idx, (t_pos, t_row)) in target_rows_snapshot.iter().enumerate() {
-                if ever_matched.contains(&t_idx) {
-                    continue;
-                }
-                // Eval row: target values + NULL-padded source side.
-                let mut vals = t_row.values.clone();
-                vals.extend((0..source_arity).map(|_| Value::Null));
-                let eval_row = Row::new(vals);
-                let of_kind = (stmt.clauses.iter())
-                    .filter(|c| c.matched == spg_sql::ast::MergeMatched::NotMatchedBySource);
-                let Some(clause) = rows.first(of_kind, &eval_row, &combined_ctx)? else {
-                    continue;
-                };
-                let null_source: Vec<Value<'static>> =
-                    (0..source_arity).map(|_| Value::Null).collect();
-                match &clause.action {
-                    spg_sql::ast::MergeAction::DoNothing => {}
-                    spg_sql::ast::MergeAction::Delete => {
-                        let ret = record(MergeRetRecord {
-                            action: "DELETE",
-                            target_final: t_row.values.clone(),
-                            old: Some(t_row.values.clone()),
-                            new: None,
-                            source: null_source,
-                            old_pos: Some(*t_pos),
-                            old_version: None,
-                            new_version: None,
-                            table_oid: None,
-                        });
-                        acts.push(merge_apply::MergeAct::Delete { pos: *t_pos, ret });
-                    }
-                    spg_sql::ast::MergeAction::Update { assignments } => {
-                        let new_values =
-                            rows.updated(assignments, &t_row.values, &eval_row, &combined_ctx)?;
-                        let ret = record(MergeRetRecord {
-                            action: "UPDATE",
-                            target_final: new_values.clone(),
-                            old: Some(t_row.values.clone()),
-                            new: Some(new_values.clone()),
-                            source: null_source,
-                            old_pos: Some(*t_pos),
-                            old_version: None,
-                            new_version: None,
-                            table_oid: None,
-                        });
-                        acts.push(merge_apply::MergeAct::Update {
-                            pos: *t_pos,
-                            new: new_values,
-                            ret,
-                        });
-                    }
-                    // The parser has no INSERT production under BY SOURCE.
-                    spg_sql::ast::MergeAction::Insert { .. } => unreachable!(),
-                }
-            }
-        }
-
-        // v7.39 (round 152) — WITH CHECK OPTION through a MERGE: every row an UPDATE or INSERT
-        // action produces must still satisfy the view chain's quals (DELETE is exempt, as in PG).
-        // Checked before anything applies so a violation leaves the table untouched — PG never
-        // half-applies a MERGE.
-        if let Some(check) = &view_check {
-            let pending: Vec<Vec<Value<'static>>> = (acts.iter())
-                .filter_map(|a| match a {
-                    merge_apply::MergeAct::Update { new, .. } => Some(new.clone()),
-                    merge_apply::MergeAct::Insert { vals, .. } => Some(vals.clone()),
-                    merge_apply::MergeAct::Delete { .. } => None,
-                })
-                .collect();
-            self.enforce_view_check(check, &pending, &target_cols, &stmt.target)?;
-        }
-        let target = merge_apply::MergeTarget {
-            name: &stmt.target,
-            cols: &target_cols,
-            sess: &merge_sess,
-        };
-        let affected = self.apply_merge_acts(stmt, &target, acts, &mut ret_records, cancel)?;
-        if let Some(items) = &stmt.returning {
-            return self.build_merge_returning(
-                &stmt.target,
-                &target_alias,
-                &source_alias,
-                &target_cols,
-                &source_cols,
-                ret_records,
-                items,
-            );
-        }
-        Ok(QueryResult::CommandOk {
-            affected,
-            modified_catalog: affected > 0,
-        })
     }
 
     pub(crate) fn exec_delete_cancel(
@@ -4188,11 +3753,11 @@ impl Engine {
     }
 
     /// v7.39 (round 149) — MERGE counterpart of `exec_insert_with_ctes`.
-    pub(crate) fn exec_merge_with_ctes(
+    fn exec_merge_with_ctes(
         &mut self,
         mut stmt: spg_sql::ast::MergeStatement,
         cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
+    ) -> Result<merge_stats::MergeResult, EngineError> {
         let cte_defs = core::mem::take(&mut stmt.ctes);
         self.guard_dml_target_not_cte(&stmt.target, &cte_defs)?;
         let mut outer_reads = alloc::collections::BTreeSet::new();
@@ -4246,13 +3811,13 @@ impl Engine {
 
     /// Each CTE as a temp table on the active catalog (a modifying body run
     /// through `self`), then `body`, then the temp tables dropped whatever `body` returned.
-    pub(super) fn install_cte_temps_then<F>(
+    pub(super) fn install_cte_temps_then<T, F>(
         &mut self,
         ctes: &[spg_sql::ast::Cte],
         body: F,
-    ) -> Result<QueryResult, EngineError>
+    ) -> Result<T, EngineError>
     where
-        F: FnOnce(&mut Engine) -> Result<QueryResult, EngineError>,
+        F: FnOnce(&mut Engine) -> Result<T, EngineError>,
     {
         // a modifying body's target is a real relation, never a sibling CTE
         // (PG: does not exist); checked before any temp table is installed

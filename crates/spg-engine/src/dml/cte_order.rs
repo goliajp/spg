@@ -62,12 +62,12 @@ pub(super) fn split(ctes: &[Cte], reads: &BTreeSet<String>) -> (Vec<Cte>, Vec<Ct
 impl Engine {
     /// [`Self::install_cte_temps_then`]; every part reads as of the
     /// statement's start when a WITH query writes.
-    pub(super) fn run_with_cte_temps(
+    pub(super) fn run_with_cte_temps<T>(
         &mut self,
         ctes: &[spg_sql::ast::Cte],
         reads: &alloc::collections::BTreeSet<String>,
-        body: impl FnOnce(&mut Engine) -> Result<QueryResult, EngineError>,
-    ) -> Result<QueryResult, EngineError> {
+        body: impl FnOnce(&mut Engine) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
         let modifying = ctes.iter().any(|c| c.body.is_modifying());
         let (now, later) = split(ctes, reads);
         self.reading_as_of_now(modifying, |e| {

@@ -14,7 +14,9 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, Overriding};
 use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
-use super::{MergeRetRecord, child_rows, merge_hierarchy, returning};
+use super::merge_returning::MergeRetRecord;
+use super::merge_stats::MergeStats;
+use super::{child_rows, merge_hierarchy, returning};
 use crate::merge_after::MergeFired;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
@@ -69,7 +71,7 @@ type Triggers = super::fk_row_triggers::TriggerList;
 
 /// What the actions applied so far left, for the next ones and the end.
 struct Applied {
-    affected: usize,
+    stats: MergeStats,
     fired: Vec<MergeFired>,
     /// the deleted rows' values, for the keys referencing them
     gone: Vec<Vec<Value<'static>>>,
@@ -96,7 +98,7 @@ impl Engine {
         mut acts: Vec<MergeAct>,
         ret: &mut [MergeRetRecord],
         cancel: CancelToken<'_>,
-    ) -> Result<usize, EngineError> {
+    ) -> Result<MergeStats, EngineError> {
         let xmin = self.writer_version_for_current_stmt();
         // checked before the first write, so a statement run again has written nothing
         if self.mvcc_inplace()
@@ -122,7 +124,7 @@ impl Engine {
                 .collect()
         };
         let mut st = Applied {
-            affected: 0,
+            stats: MergeStats::default(),
             fired: Vec::new(),
             gone: Vec::new(),
             cfg: (self.sess().session_params)
@@ -178,7 +180,7 @@ impl Engine {
             &st.set,
             cancel,
         )?;
-        Ok(st.affected)
+        Ok(st.stats)
     }
 
     fn merge_updates(
@@ -288,7 +290,7 @@ impl Engine {
                 ret[*s].new_version = Some(returning::Version::at(table, at));
             }
         }
-        st.affected += updates.len();
+        st.stats.updated += updates.len();
         if st.after_update {
             let done = updates.into_iter().zip(olds);
             st.fired
@@ -357,7 +359,7 @@ impl Engine {
             let unread = ret.iter_mut().filter(|r| r.old_version.is_none());
             unread.filter_map(|r| r.old_pos.as_mut()).for_each(shift);
         }
-        st.affected += kept.len();
+        st.stats.deleted += kept.len();
         st.gone
             .extend(kept.iter().map(|(_, r, _)| r.values.clone()));
         if st.after_delete {
@@ -441,7 +443,7 @@ impl Engine {
                     _ => false,
                 },
             };
-            st.affected += usize::from(wrote);
+            st.stats.inserted += usize::from(wrote);
         }
         Ok(())
     }

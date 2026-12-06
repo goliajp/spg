@@ -254,6 +254,7 @@ pub(crate) fn collect_column_refs(expr: &Expr, out: &mut Vec<spg_sql::ast::Colum
 struct PlanNode {
     head: String,
     merge_target: Option<(String, String)>,
+    merge_stats: Option<crate::dml::merge_stats::MergeStats>,
     attrs: Vec<String>,
     children: Vec<PlanNode>,
     no_arrow: bool,
@@ -279,6 +280,7 @@ impl PlanNode {
         Self {
             head,
             merge_target: None,
+            merge_stats: None,
             attrs: Vec::new(),
             children: Vec::new(),
             no_arrow: false,
@@ -1188,6 +1190,14 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
         push("Actual Loops", Prop::Bare(String::from("1")));
     }
     push("Disabled", Prop::Bare(String::from("false")));
+    if let Some(stats) = &node.merge_stats {
+        for (action, rows) in stats.actions() {
+            push(
+                &alloc::format!("Tuples {action}"),
+                Prop::Bare(alloc::format!("{rows}")),
+            );
+        }
+    }
     // Attribute lines become their own keys ("Filter", "Index Cond",
     // "Sort Key", "Group Key", "Hash Cond", "Join Filter"). PG renders
     // the key-list forms (Sort/Group Key) as sequences.
@@ -1775,6 +1785,17 @@ fn render_costed(tree: &PlanNode, with_costs: bool, out: &mut Vec<String>) {
         }
         out.push(head);
         let attr_pad = " ".repeat(6 * depth + 2);
+        if let Some(stats) = &node.merge_stats {
+            let counts: Vec<_> = stats
+                .actions()
+                .into_iter()
+                .filter(|&(_, rows)| rows != 0)
+                .map(|(action, rows)| alloc::format!("{}={rows}", action.to_ascii_lowercase()))
+                .collect();
+            if !counts.is_empty() {
+                out.push(alloc::format!("{attr_pad}Tuples: {}", counts.join(" ")));
+            }
+        }
         for a in &node.attrs {
             out.push(alloc::format!("{attr_pad}{a}"));
         }
@@ -1855,7 +1876,8 @@ impl Engine {
         let started = self.clock.map(|f| f());
         let mut inner = (*e.inner).clone();
         self.place_current_of(&mut inner)?;
-        let res = self.dispatch_stmt_inner(inner, cancel)?;
+        let mut merge_stats = merge.then(crate::dml::merge_stats::MergeStats::default);
+        let res = self.dispatch_with_merge_stats(inner, cancel, merge_stats.as_mut())?;
         let elapsed_micros = match (self.clock, started) {
             (Some(f), Some(s)) => Some(f().saturating_sub(s)),
             _ => None,
@@ -1871,7 +1893,12 @@ impl Engine {
             None
         };
         // The ModifyTable node returns nothing; its source produced the rows it modified.
-        tree.actual = Some((elapsed_ms, 0));
+        let returned = match (&res, merge) {
+            (QueryResult::Rows { rows, .. }, true) => rows.len() as u64,
+            _ => 0,
+        };
+        tree.actual = Some((elapsed_ms, returned));
+        tree.merge_stats = merge_stats;
         // MERGE can skip candidate rows, so the number changed does not count its join rows.
         if !merge {
             for child in &mut tree.children {

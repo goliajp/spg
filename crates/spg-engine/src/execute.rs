@@ -1753,6 +1753,15 @@ impl Engine {
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.dispatch_with_merge_stats(stmt, cancel, None)
+    }
+
+    pub(crate) fn dispatch_with_merge_stats(
+        &mut self,
+        stmt: Statement,
+        cancel: CancelToken<'_>,
+        merge_stats: Option<&mut crate::dml::merge_stats::MergeStats>,
+    ) -> Result<QueryResult, EngineError> {
         // MySQL's warnings belong to one statement and are published when it ends, so a read sees
         // the previous statement's; SHOW WARNINGS publishes nothing.
         let publishes_warnings = !matches!(&stmt, Statement::ShowParameter(n)
@@ -1770,8 +1779,9 @@ impl Engine {
         let fills = crate::database_owner::fills_database(&stmt);
         let keys = self.mysql_keys_before(&stmt);
         let wants = crate::mysql_denial::Wants::of(self, &stmt);
-        let result =
-            self.with_statement_triggers(fires, cancel, |e| e.dispatch_stmt_body(stmt, cancel));
+        let result = self.with_statement_triggers(fires, cancel, |e| {
+            e.dispatch_stmt_body(stmt, cancel, merge_stats)
+        });
         self.restore_after_ignore(strict);
         if ddl && result.is_ok() {
             self.sync_member_oids();
@@ -1801,6 +1811,7 @@ impl Engine {
         &mut self,
         stmt: Statement,
         cancel: CancelToken<'_>,
+        merge_stats: Option<&mut crate::dml::merge_stats::MergeStats>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
         self.install_statement_names();
@@ -2344,8 +2355,13 @@ impl Engine {
             Statement::Merge(s) => {
                 let key = self.target_key(&s.target, true);
                 let pin = self.returning_reads(s.returning.as_ref());
-                self.reading_as_of_now(pin, |e| e.exec_merge_cancel(&s, cancel))
-                    .map_err(|e| e.on_table(&key))
+                let (result, measured) = self
+                    .reading_as_of_now(pin, |e| e.exec_merge_profiled(&s, cancel))
+                    .map_err(|e| e.on_table(&key))?;
+                if let Some(stats) = merge_stats {
+                    *stats = measured;
+                }
+                Ok(result)
             }
             // v7.39 (round 295, E3 Phase 1b) — a locking SELECT takes its
             // locks in a `&mut self` pre-pass that respects LIMIT, then
