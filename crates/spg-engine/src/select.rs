@@ -35,6 +35,7 @@ pub(crate) mod srf_plan;
 mod window_sets;
 use srf_plan::{build_srf_plan, expand_srf_row, expand_srf_row_with};
 mod union_arm;
+mod union_enums;
 use agg_window::rewrite_agg_before_window;
 pub(crate) use series::{generate_series_from_values, generate_series_rows};
 
@@ -3025,12 +3026,27 @@ impl Engine {
                     }
                     continue;
                 }
+                if !mysql && !crate::replay_mode::older_release() {
+                    match (hu, pu) {
+                        (true, false) => {
+                            union_enums::check(stmt_ref, i, &peer_cols[i], self.active_catalog())?;
+                            col.user_enum_type.clone_from(&peer_cols[i].user_enum_type);
+                        }
+                        (false, true) => {
+                            union_enums::check(peer, i, col, self.active_catalog())?;
+                        }
+                        _ => {}
+                    }
+                }
                 match (hu, pu) {
                     // both typed: PG's category rule picks the type both are cast to
                     (false, false) if !reg_dual => {
                         let common = crate::casts::common_type::branch_type;
                         let to = common(set_op_name(*kind), ht, pt);
-                        if let Some(to) = to.map_err(EngineError::Unsupported)? {
+                        if let Some(to) = to.map_err(|message| EngineError::Raised {
+                            sqlstate: alloc::borrow::Cow::Borrowed("42804"),
+                            message,
+                        })? {
                             coerce_branch_column(&mut rows, i, to, &columns[i].name)?;
                             coerce_branch_column(&mut peer_rows, i, to, &columns[i].name)?;
                             columns[i].ty = to;

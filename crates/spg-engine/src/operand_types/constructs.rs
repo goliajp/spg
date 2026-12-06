@@ -47,7 +47,9 @@ fn node(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Result<(), EngineErro
                 }
             }
             let results = else_branch.as_deref().into_iter();
-            siblings("CASE", results.chain(branches.iter().map(|(_, r)| r)), cols)
+            let results = results.chain(branches.iter().map(|(_, r)| r));
+            enum_literals(results.clone(), cols, cat)?;
+            siblings("CASE", results, cols)
         }
         Expr::Array(items) => siblings("ARRAY", items.iter(), cols),
         Expr::InList { expr, list, .. } => {
@@ -168,6 +170,33 @@ pub(crate) fn made_here(e: &Expr, cols: &[ColumnSchema]) -> bool {
         }
     });
     found
+}
+
+fn enum_literals<'e>(
+    arms: impl Iterator<Item = &'e Expr> + Clone,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+) -> Result<(), EngineError> {
+    let Some((key, def)) = arms
+        .clone()
+        .filter_map(|arm| {
+            let ty = crate::eval::expr_enum_type_name_pub(arm, cols)?;
+            let scalar = crate::describe::describe_expr_in(arm, cols, Some(cat))
+                .is_none_or(|shape| crate::describe::array_element_type(shape.ty).is_none());
+            scalar.then(|| cat.user_type_key(ty)).flatten()
+        })
+        .find_map(|key| cat.enum_types().get(&key).map(|def| (key, def)))
+    else {
+        return Ok(());
+    };
+    let name = crate::user_casts::shown(cat, &key);
+    for arm in arms {
+        if let Expr::Literal(Literal::String(text)) = arm {
+            let value = spg_storage::Value::Text(alloc::borrow::Cow::Borrowed(text));
+            crate::eval::apply_enum_cast(value, def, &name)?;
+        }
+    }
+    Ok(())
 }
 
 fn siblings<'e>(

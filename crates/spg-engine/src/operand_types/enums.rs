@@ -23,9 +23,17 @@ fn enum_of(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String> {
             .map(|t| alloc::format!("{t}[]"));
     }
     let key = cat.user_type_key(crate::eval::expr_enum_type_name_pub(e, cols)?)?;
-    cat.enum_types()
-        .contains_key(&key)
-        .then(|| crate::user_casts::shown(cat, &key))
+    cat.enum_types().contains_key(&key).then(|| {
+        let name = crate::user_casts::shown(cat, &key);
+        if crate::describe::describe_expr_type(e, cols)
+            .and_then(crate::describe::array_element_type)
+            .is_some()
+        {
+            alloc::format!("{name}[]")
+        } else {
+            name
+        }
+    })
 }
 
 fn named(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> String {
@@ -125,7 +133,32 @@ pub(crate) fn check(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Result<()
             })
         }
         Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => check(expr, cols, cat),
-        Expr::FunctionCall { args, .. } => args.iter().try_for_each(|a| check(a, cols, cat)),
+        Expr::FunctionCall { name, args, syntax } => {
+            args.iter().try_for_each(|arg| check(arg, cols, cat))?;
+            if !crate::replay_mode::older_release()
+                && [
+                    "lower",
+                    "upper",
+                    "length",
+                    "char_length",
+                    "character_length",
+                    "octet_length",
+                ]
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(name))
+                && let [arg] = args.as_slice()
+                && let Some(types) = enum_of(arg, cols, cat)
+                && (*syntax == spg_sql::ast::CallSyntax::Catalog
+                    || crate::default_text::user_call_args::picked(cat, name, args, cols)?
+                        .is_none())
+            {
+                return Err(EngineError::Eval(EvalError::WrongArity {
+                    name: name.clone(),
+                    types,
+                }));
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

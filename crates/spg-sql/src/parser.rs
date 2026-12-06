@@ -788,6 +788,7 @@ mod schema;
 mod script;
 mod sequence_options;
 mod set_list;
+mod set_unknowns;
 mod sqljson_calls;
 mod subquery_body;
 mod subscription;
@@ -10234,6 +10235,13 @@ impl Parser {
                 _ => regrouped.push((kind, peer)),
             }
         }
+        if !self.mysql_dialect
+            && !self.older_release
+            && boundary == 0
+            && let Some((_, peer)) = regrouped.first()
+        {
+            set_unknowns::bind_pair(head, peer);
+        }
         head.unions = regrouped;
         Ok(())
     }
@@ -15645,6 +15653,9 @@ impl Parser {
             .into_iter()
             .map(|s| (UnionKind::All, s))
             .collect();
+        if !self.mysql_dialect && !self.older_release {
+            set_unknowns::bind_values(&mut head);
+        }
         Ok(head)
     }
 

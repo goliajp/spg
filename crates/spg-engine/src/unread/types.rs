@@ -260,6 +260,6 @@ impl Engine {
             (*k, set_columns::outputs(b, cols.as_deref(), cat))
         });
         let peers: Vec<_> = peers.collect();
-        set_columns::check(&set_columns::outputs(s, cols, cat), &peers)
+        set_columns::check(&set_columns::outputs(s, cols, cat), &peers, cat)
     }
 }
