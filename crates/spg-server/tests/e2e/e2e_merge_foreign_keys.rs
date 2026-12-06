@@ -86,3 +86,49 @@ fn merge_update_restrict_rejects_the_key_from_an_insert() {
     assert_eq!(rows(&mut s, "select id from p order by id"), "1");
     assert_eq!(rows(&mut s, "select pid from c"), "1");
 }
+
+#[test]
+fn merge_insert_can_reference_the_key_from_a_later_update() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "create table r (id int primary key, pid int references r)",
+    );
+    ok(&mut s, "insert into r values (2, null)");
+    ok(
+        &mut s,
+        "merge into r using (values (1, 1, 5), (2, 5, null::int)) s(o, n, pid) on r.id = s.o \
+         when matched then update set id = s.n when not matched then insert values (s.n, s.pid)",
+    );
+    let contents = "select id, pid from r order by id";
+    assert_eq!(rows(&mut s, contents), "1|5 5|NULL");
+    let missing = "merge into r using (values (9, 9, 99), (5, 6, null::int)) s(o, n, pid) on r.id = s.o \
+                   when matched then update set id = s.n when not matched then insert values (s.n, s.pid)";
+    assert_eq!(refused(&mut s, missing), "23503");
+    assert_eq!(rows(&mut s, contents), "1|5 5|NULL");
+}
+
+#[test]
+fn merge_insert_preserves_deferral_to_commit() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "create table r (id int primary key, pid int references r deferrable initially deferred)",
+    );
+    let merge = "merge into r using (values (1, 5)) s(id, pid) on r.id = s.id \
+                 when not matched then insert values (s.id, s.pid)";
+    ok(&mut s, "begin");
+    ok(&mut s, merge);
+    let contents = "select id, pid from r order by id";
+    assert_eq!(rows(&mut s, contents), "1|5");
+    assert_eq!(refused(&mut s, "commit"), "23503");
+    assert_eq!(rows(&mut s, contents), "");
+
+    ok(&mut s, "begin");
+    ok(&mut s, merge);
+    ok(&mut s, "insert into r values (5, null)");
+    ok(&mut s, "commit");
+    assert_eq!(rows(&mut s, contents), "1|5 5|NULL");
+}

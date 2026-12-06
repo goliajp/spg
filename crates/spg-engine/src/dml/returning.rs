@@ -39,6 +39,19 @@ impl Version {
         }
     }
 
+    pub(super) fn live_row<'a>(
+        self,
+        table: &'a spg_storage::Table,
+        live: &spg_storage::snapshot::Snapshot,
+    ) -> Option<&'a Row<'static>> {
+        (table.is_row_visible(self.pos, live)
+            && table
+                .headers()
+                .get(self.pos)
+                .is_some_and(|h| h.xmin as u32 == self.xmin as u32))
+        .then(|| &table.rows()[self.pos])
+    }
+
     /// Any version, where no system column is read of it.
     pub(super) const fn unread(pos: usize) -> Self {
         Self { pos, xmin: 0 }

@@ -18,7 +18,8 @@ use spg_storage::{PolicyCmd, Row, StorageError, UniquenessConstraint, Value};
 
 use super::by_row::Target;
 use super::{
-    InsertApplied, InsertTarget, ViewCheck, apply_generated_stored_columns, insert_parsed_rows,
+    InsertApplied, InsertScope, InsertTarget, ViewCheck, apply_generated_stored_columns,
+    insert_parsed_rows,
 };
 use crate::row_trigger_list::Timing;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
@@ -40,6 +41,7 @@ pub(super) struct Insert<'a> {
     pub(super) fks: Vec<ForeignKeyConstraint>,
     pub(super) uniqueness: &'a [UniquenessConstraint],
     pub(super) exclusions: &'a [ExclusionConstraint],
+    pub(super) scope: InsertScope,
 }
 
 fn upsert_set(clause: &OnConflictClause) -> Vec<String> {
@@ -207,14 +209,16 @@ impl Engine {
             )?;
             append(&mut applied, one);
         }
-        self.inserted_keys_hold(table, u.fks.clone(), &inserted)?;
-        let t = Target {
-            name: table,
-            qualified,
-            cols: u.cols,
-            cfg: u.cfg,
-        };
-        self.update_ends(&t, &plan, own)?;
+        if !matches!(u.scope, InsertScope::MergeAtEnd) {
+            self.inserted_keys_hold(table, u.fks.clone(), &inserted)?;
+            let t = Target {
+                name: table,
+                qualified,
+                cols: u.cols,
+                cfg: u.cfg,
+            };
+            self.update_ends(&t, &plan, own)?;
+        }
         self.fire_fk_before(table, &[], CancelToken::none())?;
         let mut notices = Vec::new();
         self.after_insert_rows(
@@ -228,7 +232,7 @@ impl Engine {
     }
 
     /// The foreign keys of the rows the statement inserted, once all are in.
-    fn inserted_keys_hold(
+    pub(super) fn inserted_keys_hold(
         &mut self,
         table: &str,
         fks: Vec<ForeignKeyConstraint>,
@@ -244,7 +248,7 @@ impl Engine {
             return Ok(());
         }
         let (cat, live) = (self.active_catalog(), self.check_snapshot());
-        let found = enforce_fk_inserts(cat, table, &now, rows, false, &live)?;
+        let found = enforce_fk_inserts(cat, table, &now, rows, self.sess().speaks_mysql, &live)?;
         self.wait_for_versions(&found.waits.0)?;
         self.rely_on_fk_keys(found.relies_on)
     }

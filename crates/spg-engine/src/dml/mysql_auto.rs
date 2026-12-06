@@ -72,7 +72,7 @@ impl Engine {
         stmt: spg_sql::ast::InsertStatement,
     ) -> Result<crate::QueryResult, crate::EngineError> {
         let outer = self.sess_mut().mysql_auto_undo.take();
-        let done = self.exec_insert_inner(stmt);
+        let done = self.exec_insert_inner(stmt, super::InsertScope::Statement);
         let undo = core::mem::replace(&mut self.sess_mut().mysql_auto_undo, outer);
         if let (Err(e), Some(undo)) = (&done, undo) {
             self.give_back_mysql_auto(e, undo);

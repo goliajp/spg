@@ -1228,8 +1228,6 @@ pub(crate) struct SessionBag {
     /// The tables foreign-key actions wrote below the statement's, with how
     /// and, for transition tables, which rows.
     pub(crate) fk_written: crate::transition_tables::FkWritten,
-    /// The next INSERT leaves its AFTER row triggers to its MERGE.
-    pub(crate) defer_after_insert: bool,
     /// The running MySQL INSERT's AUTO_INCREMENT reservation, while a refusal can still give it back.
     pub(crate) mysql_auto_undo: Option<crate::dml::mysql_auto::AutoUndo>,
     /// A MERGE through a partitioned table updates this partition, whose
@@ -1331,7 +1329,6 @@ impl Default for SessionBag {
             listen_channels: BTreeSet::new(),
             copy_hold: None,
             fk_written: Default::default(),
-            defer_after_insert: false,
             mysql_auto_undo: None,
             merge_moves_from: None,
             transitions: Vec::new(),

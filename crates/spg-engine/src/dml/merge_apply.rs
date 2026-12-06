@@ -16,7 +16,7 @@ use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
 use super::merge_returning::MergeRetRecord;
 use super::merge_stats::MergeStats;
-use super::{child_rows, merge_hierarchy, returning};
+use super::{InsertScope, child_rows, merge_hierarchy, returning};
 use crate::constraints::ParentKeyView;
 use crate::merge_after::MergeFired;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
@@ -83,6 +83,8 @@ struct Applied {
     after_update: bool,
     after_delete: bool,
     after_insert: bool,
+    insert_scope: InsertScope,
+    inserted: Vec<returning::Version>,
     /// The UPDATE actions' rows (position, old, new), whose foreign keys
     /// and deferrable keys are checked once every action is written, as
     /// PostgreSQL 18.6 checks them at the end of the statement; `None`
@@ -124,6 +126,14 @@ impl Engine {
                 .map(|(fd, when, name)| (fd, Vec::new(), when, name))
                 .collect()
         };
+        let insert_scope = if self.mvcc_inplace()
+            && (self.active_catalog().get(t.name))
+                .is_some_and(|table| !table.schema().foreign_keys.is_empty())
+        {
+            InsertScope::MergeAtEnd
+        } else {
+            InsertScope::Merge
+        };
         let mut st = Applied {
             stats: MergeStats::default(),
             fired: Vec::new(),
@@ -136,6 +146,8 @@ impl Engine {
             after_update: !self.update_triggers(t.name, "AFTER", &set).is_empty(),
             after_delete: !row_list(self, "DELETE", "AFTER").is_empty(),
             after_insert: !row_list(self, "INSERT", "AFTER").is_empty(),
+            insert_scope,
+            inserted: Vec::new(),
             at_end: self.mvcc_inplace().then(Vec::new),
             set,
         };
@@ -177,6 +189,7 @@ impl Engine {
             ParentKeyView::Written,
             &mut Default::default(),
         )?;
+        self.merge_inserted_keys(t.name, &st.inserted)?;
         let deleted: &[&str] = if gone.is_empty() { &[] } else { &["DELETE"] };
         self.fire_fk_before(t.name, deleted, cancel)?;
         self.merge_after_rows(
@@ -415,20 +428,23 @@ impl Engine {
                 on_conflict: None,
                 // Its RETURNING is the row as stored, for MERGE's own
                 // RETURNING and AFTER triggers, and where it was written.
-                returning: (slot.is_some() || st.after_insert)
-                    .then(super::merge_returning::stored_and_where),
+                returning: (slot.is_some()
+                    || st.after_insert
+                    || matches!(st.insert_scope, InsertScope::MergeAtEnd))
+                .then(super::merge_returning::stored_and_where),
                 overriding: *overriding,
                 mysql_ignore: false,
             };
-            // its AFTER triggers are this MERGE's, fired with the rest at the end
-            self.sess_mut().defer_after_insert = true;
-            let done = self.exec_insert_inner(insert);
-            self.sess_mut().defer_after_insert = false;
+            let done = self.exec_insert_inner(insert, st.insert_scope);
             // a BEFORE INSERT trigger may have dropped the row
             let wrote = match done? {
                 QueryResult::CommandOk { affected: n, .. } => n > 0,
                 QueryResult::Rows { rows, .. } => match rows.first().map(|r| r.values.as_slice()) {
                     Some([stored @ .., Value::Tid(_, off), Value::Xid(xmin), oid]) => {
+                        let version = returning::Version::from_cells(*off, *xmin);
+                        if matches!(st.insert_scope, InsertScope::MergeAtEnd) {
+                            st.inserted.push(version);
+                        }
                         if st.after_insert {
                             st.fired.push(MergeFired::Insert(stored.to_vec()));
                         }
@@ -436,7 +452,7 @@ impl Engine {
                         if let Some(r) = slot.map(|s| &mut ret[s]) {
                             r.target_final = stored.to_vec();
                             r.new = Some(stored.to_vec());
-                            r.new_version = Some(returning::Version::from_cells(*off, *xmin));
+                            r.new_version = Some(version);
                             // the partition it was routed to
                             r.table_oid = match oid {
                                 Value::BigInt(o) => Some(*o),
@@ -452,6 +468,27 @@ impl Engine {
             st.stats.inserted += usize::from(wrote);
         }
         Ok(())
+    }
+
+    fn merge_inserted_keys(
+        &mut self,
+        name: &str,
+        inserted: &[returning::Version],
+    ) -> Result<(), EngineError> {
+        if inserted.is_empty() {
+            return Ok(());
+        }
+        let table = self
+            .active_catalog()
+            .get(name)
+            .ok_or_else(|| missing(name))?;
+        let live = self.check_snapshot();
+        let values: Vec<_> = inserted
+            .iter()
+            .filter_map(|version| version.live_row(table, &live))
+            .map(|row| row.values.clone())
+            .collect();
+        self.inserted_keys_hold(name, table.schema().foreign_keys.clone(), &values)
     }
 
     /// A row's BEFORE triggers. They exist only when every action is

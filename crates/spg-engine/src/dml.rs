@@ -284,10 +284,10 @@ use crate::eval::{EvalContext, EvalError};
 use crate::row_trigger_list::Timing;
 use crate::{
     CancelToken, Engine, EngineError, QueryResult, canonicalize_set_value, check_unsigned_range,
-    enforce_check_constraints, enforce_enum_label, enforce_fk_inserts, enforce_not_null,
-    enforce_unique_index_inserts, enforce_uniqueness_inserts, eval, eval_runtime_default_free,
-    expr_has_subquery, literal_expr_to_value, resolve_column_default_free, triggers,
-    try_index_seek_positions, try_pk_predicate,
+    enforce_check_constraints, enforce_enum_label, enforce_not_null, enforce_unique_index_inserts,
+    enforce_uniqueness_inserts, eval, eval_runtime_default_free, expr_has_subquery,
+    literal_expr_to_value, resolve_column_default_free, triggers, try_index_seek_positions,
+    try_pk_predicate,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -303,6 +303,14 @@ struct InsertSnapshots {
     enum_label_lookup: alloc::collections::BTreeMap<usize, Vec<String>>,
     set_variant_lookup: alloc::collections::BTreeMap<usize, Vec<String>>,
     seq_floors: alloc::collections::BTreeMap<usize, SeqCounter>,
+}
+
+/// Which statement owns an INSERT's end-of-statement checks and triggers.
+#[derive(Clone, Copy)]
+enum InsertScope {
+    Statement,
+    Merge,
+    MergeAtEnd,
 }
 
 impl Engine {
@@ -2542,7 +2550,11 @@ impl Engine {
             .map_err(|e| enrich_not_null(e, &key))
     }
 
-    fn exec_insert_inner(&mut self, mut stmt: InsertStatement) -> Result<QueryResult, EngineError> {
+    fn exec_insert_inner(
+        &mut self,
+        mut stmt: InsertStatement,
+        scope: InsertScope,
+    ) -> Result<QueryResult, EngineError> {
         // read once: `insert_parsed_rows` holds the table and cannot reach `self`
         let insert_mysql_dialect = self.sess().speaks_mysql;
         // a WITH clause first: its modifying bodies write in this transaction, and
@@ -2710,7 +2722,7 @@ impl Engine {
         if self.sess().speaks_mysql && !stmt.rows.is_empty() {
             self.sess_mut().mysql_auto_undo = self.reserve_mysql_auto(&stmt.table, stmt.rows.len());
         }
-        let after_insert_triggers = if core::mem::take(&mut self.sess_mut().defer_after_insert) {
+        let after_insert_triggers = if !matches!(scope, InsertScope::Statement) {
             Vec::new()
         } else {
             after_insert_triggers
@@ -2970,6 +2982,7 @@ impl Engine {
                 fks,
                 uniqueness: &uniqueness,
                 exclusions: &exclusions,
+                scope,
             };
             return self.insert_by_row(&u, all_values);
         }
@@ -3110,22 +3123,8 @@ impl Engine {
         // a key is checked last, after CHECK, row security and uniqueness, and
         // only for the rows ON CONFLICT kept: PostgreSQL checks it once the
         // row is in, so a row DO NOTHING skipped is never checked
-        let fks = self.firing_checks(&stmt.table, fks, 0);
-        if !fks.is_empty() {
-            let now = self.immediate_fks(&fks);
-            self.note_deferred_fk_rows(&stmt.table, &fks, &all_values);
-            if !now.is_empty() {
-                let found = enforce_fk_inserts(
-                    self.active_catalog(),
-                    &stmt.table,
-                    &now,
-                    &all_values,
-                    self.sess().speaks_mysql,
-                    &self.check_snapshot(),
-                )?;
-                self.wait_for_versions(&found.waits.0)?;
-                self.rely_on_fk_keys(found.relies_on)?;
-            }
+        if !matches!(scope, InsertScope::MergeAtEnd) {
+            self.inserted_keys_hold(&stmt.table, fks, &all_values)?;
         }
         self.mysql_first_row_in();
         // v7.39 (round 140) — DO ALSO INSERT rules: capture the post-image rows
