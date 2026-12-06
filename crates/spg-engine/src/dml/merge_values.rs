@@ -216,13 +216,14 @@ impl Engine {
                 name: String::from(name),
             })?;
         let columns = &table.schema().columns;
+        let key = &table.schema().name;
+        let policy = self.rls_select_using_predicate(key, table.schema())?;
         let snap = self.current_snapshot();
         let pull = |t: &spg_storage::Table| {
             let mut rows: Vec<_> = t.scan_visible(&snap).map(|(_, row)| row.clone()).collect();
             rows.extend(crate::constraints::iter_cold_rows_of_parent(catalog, t));
             rows
         };
-        let key = &table.schema().name;
         let partitions = crate::partition_prune::kept_leaves(catalog, key, None);
         let (mut rows, children) = match partitions {
             Some(leaves) => (Vec::new(), leaves),
@@ -253,7 +254,32 @@ impl Engine {
                 );
             }
         }
+        if let Some(policy) = policy {
+            // inherited rows are checked against the named parent's columns and policy
+            let alias = spg_sql::namespace::bare_of(key);
+            rows = self.filter_merge_source_rows(&policy, (columns, alias), rows, cancel)?;
+        }
         Ok((columns.clone(), rows))
+    }
+
+    fn filter_merge_source_rows(
+        &self,
+        policy: &Expr,
+        source: (&[ColumnSchema], &str),
+        rows: Vec<Row<'static>>,
+        cancel: CancelToken<'_>,
+    ) -> Result<Vec<Row<'static>>, EngineError> {
+        let (columns, alias) = source;
+        let ctx = self.ev_ctx(columns, Some(alias));
+        let mut visible = Vec::with_capacity(rows.len());
+        for row in rows {
+            cancel.check()?;
+            let value = self.eval_expr_with_correlated(policy, &row, &ctx, cancel, None)?;
+            if crate::eval::predicate_is_true(&value, "WHERE", false)? {
+                visible.push(row);
+            }
+        }
+        Ok(visible)
     }
 
     /// `stmt` with each subquery that reads none of its rows as its answer.

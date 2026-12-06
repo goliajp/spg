@@ -302,3 +302,42 @@ fn explain_merge_plans_the_join_without_writing() {
     }
     assert_eq!(run(&mut e, "SELECT * FROM dst"), "1|0");
 }
+
+#[test]
+fn a_merge_applies_the_sources_read_policy_to_inherited_rows() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int)",
+        "CREATE TABLE src (id int)",
+        "CREATE TABLE child () INHERITS (src)",
+        "INSERT INTO src VALUES (1)",
+        "INSERT INTO child VALUES (2)",
+        "CREATE FUNCTION source_is_visible(id int) RETURNS bool LANGUAGE plpgsql AS $$
+         BEGIN RAISE NOTICE 'source policy %', id; RETURN true; END $$",
+        "CREATE ROLE merge_writer",
+        "GRANT SELECT ON src, child TO merge_writer",
+        "GRANT SELECT, INSERT ON dst TO merge_writer",
+        "ALTER TABLE src ENABLE ROW LEVEL SECURITY",
+        "CREATE POLICY source_visibility ON src FOR SELECT USING (source_is_visible(id))",
+        "SET ROLE merge_writer",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    assert_eq!(
+        run(
+            &mut e,
+            "WITH changed AS (MERGE INTO dst d USING src s ON d.id = s.id \
+             WHEN NOT MATCHED THEN INSERT VALUES (s.id) RETURNING d.id) \
+             SELECT * FROM changed ORDER BY id"
+        ),
+        "1\n2"
+    );
+    let mut notices: Vec<_> = e
+        .take_notices()
+        .into_iter()
+        .filter(|notice| notice.message.starts_with("source policy "))
+        .map(|notice| notice.message)
+        .collect();
+    notices.sort();
+    assert_eq!(notices, ["source policy 1", "source policy 2"]);
+}

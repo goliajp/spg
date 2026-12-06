@@ -51,12 +51,20 @@ impl Engine {
         let Some(table) = cat.get_written(&from.primary.name, from.primary.qualified) else {
             return Ok(None);
         };
-        if !self.rls_binds(table.schema()) {
+        self.rls_select_using_predicate(&from.primary.name, table.schema())
+    }
+
+    pub(crate) fn rls_select_using_predicate(
+        &self,
+        name: &str,
+        schema: &TableSchema,
+    ) -> Result<Option<Expr>, EngineError> {
+        if !self.rls_binds(schema) {
             return Ok(None);
         }
-        self.refuse_unfiltered(&from.primary.name, table.schema())?;
+        self.refuse_unfiltered(name, schema)?;
         Ok(Some(build_policy_predicate(
-            table.schema(),
+            schema,
             self.current_role(),
             &self
                 .world
