@@ -78,7 +78,7 @@ pub(super) fn user_function_shape(
     declared_shape(name, &declared)
 }
 
-fn declared_shape(name: &str, declared: &str) -> Option<ExprShape> {
+pub(super) fn declared_shape(name: &str, declared: &str) -> Option<ExprShape> {
     let declared = declared.trim();
     let lower = declared.to_ascii_lowercase();
     // in a target list a set of a scalar type is a column of that type

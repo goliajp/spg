@@ -680,6 +680,14 @@ pub(crate) fn describe_expr_in(
         {
             describe_expr_in(&b, schema_cols, cat)
         }
+        Expr::UserOperator {
+            name,
+            left: None,
+            right,
+        } => {
+            let function = crate::user_operators::prefix_function(cat?, name, right, schema_cols)?;
+            routine_shape::declared_shape("?column?", &function.returns)
+        }
         // a field of a composite column takes the field's type
         Expr::FieldAccess { base, field }
             if let Some(ty) = whole_row::field_type(base, field, schema_cols, cat) =>

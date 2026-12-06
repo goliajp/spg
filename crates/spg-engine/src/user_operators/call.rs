@@ -4,9 +4,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
-use spg_storage::{Row, Value};
+use spg_storage::{Catalog, ColumnSchema, FunctionDef, Row, Value};
 
 use super::symbol;
+use crate::default_text::{Arg, user_call_args::arg_kind};
 use crate::eval::{EvalContext, EvalError};
 use crate::user_casts::shown;
 
@@ -26,6 +27,34 @@ fn operand_type(e: &Expr, v: &Value<'_>, ctx: &EvalContext<'_>) -> Option<String
     }
     let ty = crate::describe::describe_expr_type(e, ctx.columns).or_else(|| v.data_type())?;
     Some(crate::conversions::pg_type_name_for_error(ty))
+}
+
+fn operator_function<'a>(
+    cat: &'a Catalog,
+    name: &str,
+    fits: impl Fn(&str, &str) -> bool,
+) -> Option<&'a FunctionDef> {
+    let (_, def) = cat
+        .operators_named(name)
+        .into_iter()
+        .find(|((_, l, r), def)| !def.function.is_empty() && fits(l, r))?;
+    cat.function_by_key(&def.function)
+}
+
+pub(crate) fn prefix_function<'a>(
+    cat: &'a Catalog,
+    name: &str,
+    operand: &Expr,
+    columns: &[ColumnSchema],
+) -> Option<&'a FunctionDef> {
+    let operand = arg_kind(operand, columns, cat)?;
+    operator_function(cat, name, |left, right| {
+        left.is_empty()
+            && match operand {
+                Arg::Unknown => true,
+                Arg::Known(oid) => oid == crate::user_casts::type_oid(cat, right),
+            }
+    })
 }
 
 /// `left op right` (or `op right`) by the user operator its name and its
@@ -120,24 +149,14 @@ pub(crate) fn eval(
         });
     }
     let fits = |want: &str, got: &Option<String>| got.as_deref().is_none_or(|g| g == want);
-    let found = cat
-        .operators_named(name)
-        .into_iter()
-        // a shell names an operator not made yet
-        .find(|((_, l, r), d)| {
-            !d.function.is_empty()
-                && fits(r, &rt)
-                && match left {
-                    Some(_) => !l.is_empty() && fits(l, &lt),
-                    None => l.is_empty(),
-                }
-        });
-    let Some((_, def)) = found else {
-        return Err(missing(Some(cat)));
-    };
-    let f = cat
-        .function_by_key(&def.function)
-        .ok_or_else(|| missing(Some(cat)))?;
+    let f = operator_function(cat, name, |l, r| {
+        fits(r, &rt)
+            && match left {
+                Some(_) => !l.is_empty() && fits(l, &lt),
+                None => l.is_empty(),
+            }
+    })
+    .ok_or_else(|| missing(Some(cat)))?;
     let args: Vec<Value<'static>> = lv.into_iter().chain([rv]).collect();
     let constant = left
         .into_iter()

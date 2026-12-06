@@ -19,7 +19,7 @@ mod catalog;
 mod drop;
 pub(crate) mod extension_spelling;
 mod options;
-pub(crate) use call::eval;
+pub(crate) use call::{eval, prefix_function};
 pub(crate) use catalog::{operator_name, pg_operator_rows, regoper_oid, regoperator_oid};
 
 fn raised(sqlstate: &'static str, message: String) -> EngineError {

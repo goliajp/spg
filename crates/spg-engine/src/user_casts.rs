@@ -49,7 +49,7 @@ fn builtin_cast(cat: &spg_storage::Catalog, source: &str, target: &str) -> bool 
         .any(|(a, b, ..)| *a == s && *b == t)
 }
 
-fn type_oid(cat: &spg_storage::Catalog, key: &str) -> i64 {
+pub(crate) fn type_oid(cat: &spg_storage::Catalog, key: &str) -> i64 {
     cat.oid_of(spg_storage::OidClass::Type, key)
         .map(i64::from)
         .or_else(|| crate::conversions::regtype_name_to_oid(key))

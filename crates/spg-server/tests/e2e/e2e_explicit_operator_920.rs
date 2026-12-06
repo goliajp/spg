@@ -105,3 +105,45 @@ fn an_explicit_builtin_operator_binds_as_postgresql_binds_it() {
         ),
     );
 }
+
+#[test]
+fn prefix_operator_results_use_the_overloads_declared_type_on_the_wire() {
+    use crate::e2e_error_position_900::{query, read_until_ready, send_msg};
+    use crate::e2e_table_locks_920::{spawn, unique_dir};
+
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = open(&addr);
+    for sql in [
+        "CREATE TYPE operand_t AS (x int)",
+        "CREATE FUNCTION negative(operand_t) RETURNS int LANGUAGE sql AS 'SELECT -($1).x'",
+        "CREATE OPERATOR @- (RIGHTARG = operand_t, FUNCTION = negative)",
+        "CREATE FUNCTION prefix_text(text) RETURNS text LANGUAGE sql AS 'SELECT upper($1)'",
+        "CREATE OPERATOR @- (RIGHTARG = text, FUNCTION = prefix_text)",
+    ] {
+        run(&mut s, sql);
+    }
+
+    for (sql, oid, expected) in [
+        ("SELECT @- row(5)::operand_t", 23_u32, "-5"),
+        ("SELECT OPERATOR(public.@-) 'x'::text", 25, "X"),
+    ] {
+        let mut parse = vec![0];
+        parse.extend_from_slice(sql.as_bytes());
+        parse.extend_from_slice(&[0, 0, 0]);
+        send_msg(&mut s, b'P', &parse);
+        send_msg(&mut s, b'D', b"S\0");
+        send_msg(&mut s, b'S', b"");
+        for replies in [read_until_ready(&mut s), query(&mut s, sql)] {
+            let desc = &replies.iter().find(|m| m.ty == b'T').expect(sql).body;
+            assert_eq!(&desc[..2], &[0, 1], "{sql}");
+            let name_end = desc[2..].iter().position(|n| *n == 0).unwrap() + 2;
+            let type_offset = name_end + 1 + 4 + 2;
+            let type_oid =
+                u32::from_be_bytes(desc[type_offset..type_offset + 4].try_into().unwrap());
+            assert_eq!(type_oid, oid, "{sql}");
+        }
+        assert_eq!(value(&mut s, sql), expected, "{sql}");
+    }
+}

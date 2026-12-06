@@ -18,7 +18,7 @@ use crate::default_text::{Arg, Unresolved};
 /// The declared type of a call's argument: an untyped string or NULL has
 /// none yet, a column or a cast of a user type has that type's. `None`
 /// where it cannot be told without a value, or is a placeholder's.
-fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<Arg> {
+pub(crate) fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<Arg> {
     let user = |key: &str| {
         crate::user_type_arrays::type_identity(cat, key, false).map(|(oid, _)| Arg::Known(oid))
     };
