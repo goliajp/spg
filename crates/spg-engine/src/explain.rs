@@ -1113,9 +1113,12 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
             "Nested Loop"
         };
         (implementation, None, None)
-    } else if let Some(rest) = head.strip_prefix("Seq Scan on ") {
+    } else if let Some((kind, rest)) = head
+        .split_once(" on ")
+        .filter(|(kind, _)| matches!(*kind, "Seq Scan" | "Merge Source Scan"))
+    {
         (
-            "Seq Scan",
+            kind,
             Some(rest.split_whitespace().next().unwrap_or(rest)),
             None,
         )

@@ -37,8 +37,18 @@ fn stage_plan(stage: &MergeStage) -> PlanNode {
         MergeStageKind::Member => "Merge Source",
         MergeStageKind::Unmatched => "Materialized Unmatched Source",
     };
-    join.children
-        .push(measured(String::from(source), stage.inputs.source_rows));
+    let mut source = measured(String::from(source), stage.inputs.source_rows);
+    if !stage.inputs.source_member_names.is_empty() {
+        source.head = String::from("Append");
+        source.children = stage
+            .inputs
+            .source_member_names
+            .iter()
+            .zip(&stage.inputs.source_member_rows)
+            .map(|(name, &rows)| measured(named::on_relation("Merge Source Scan", name), rows))
+            .collect();
+    }
+    join.children.push(source);
     join.children.push(measured(
         named::on_relation("Seq Scan", &stage.target),
         stage.inputs.target_rows,

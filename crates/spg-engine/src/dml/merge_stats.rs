@@ -37,6 +37,7 @@ pub(crate) struct MergeStats {
 pub(crate) struct MergeInputs {
     pub(crate) source_rows: usize,
     pub(crate) source_member_rows: Vec<usize>,
+    pub(crate) source_member_names: Vec<String>,
     pub(crate) target_rows: usize,
 }
 

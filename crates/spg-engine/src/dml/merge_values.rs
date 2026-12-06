@@ -24,6 +24,7 @@ pub(super) struct MergeSource {
     pub(super) columns: Vec<ColumnSchema>,
     pub(super) rows: Vec<Row<'static>>,
     pub(super) member_rows: Vec<usize>,
+    pub(super) member_names: Vec<String>,
 }
 
 /// `cols` as the clauses name them: `alias.column`.
@@ -214,6 +215,7 @@ impl Engine {
         &self,
         name: &str,
         cancel: CancelToken<'_>,
+        profile: super::merge_stats::MergeProfile,
     ) -> Result<MergeSource, EngineError> {
         let catalog = self.active_catalog();
         let table = catalog
@@ -240,9 +242,14 @@ impl Engine {
             ),
         };
         let mut member_rows = Vec::new();
+        let mut member_names = Vec::new();
+        let reports_names = matches!(profile, super::merge_stats::MergeProfile::Stages);
         let report_members = policy.is_none() && children.len() + usize::from(reads_parent) > 1;
         if report_members && reads_parent {
             member_rows.push(rows.len());
+            if reports_names {
+                member_names.push(String::from(spg_sql::namespace::bare_of(key)));
+            }
         }
         let positions: Vec<_> = (0..columns.len()).collect();
         for name in children {
@@ -258,6 +265,11 @@ impl Engine {
             let child_rows = pull(child);
             if report_members {
                 member_rows.push(child_rows.len());
+                if reports_names {
+                    member_names.push(String::from(spg_sql::namespace::bare_of(
+                        &child.schema().name,
+                    )));
+                }
             }
             if mapping == positions && child.schema().columns.len() == columns.len() {
                 rows.extend(child_rows);
@@ -278,6 +290,7 @@ impl Engine {
             columns: columns.clone(),
             rows,
             member_rows,
+            member_names,
         })
     }
 

@@ -205,9 +205,11 @@ fn merge_analyze_counts_inherited_target_candidates() {
         "CREATE TABLE dst (id int, v int)",
         "CREATE TABLE child (extra text) INHERITS (dst)",
         "CREATE TABLE src (id int, v int)",
+        "CREATE TABLE src_child () INHERITS (src)",
         "INSERT INTO dst VALUES (1,10)",
         "INSERT INTO child VALUES (2,20,'change'),(2,21,'keep'),(7,70,'delete')",
-        "INSERT INTO src VALUES (1,11),(2,22),(3,33),(4,44)",
+        "INSERT INTO src VALUES (1,11)",
+        "INSERT INTO src_child VALUES (2,22),(3,33),(4,44)",
     ] {
         e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
     }
@@ -226,6 +228,9 @@ fn merge_analyze_counts_inherited_target_candidates() {
         panic!("expected JSON plan");
     };
     for field in [
+        r#""Node Type": "Append""#,
+        r#""Node Type": "Merge Source Scan""#,
+        r#""Relation Name": "src_child""#,
         r#""Actual Rows": 3.00"#,
         r#""Actual Rows": 6.00"#,
         r#""Tuples Inserted": 1"#,

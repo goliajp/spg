@@ -91,7 +91,7 @@ impl Engine {
                         };
                         let r = match part {
                             Some(r) => r,
-                            None => e.merge_into_partition(&one, parent, cancel)?,
+                            None => e.merge_into_partition(&one, parent, cancel, profile)?,
                         };
                         out.add(&one, MergeStageKind::Member, r);
                     }
@@ -104,7 +104,8 @@ impl Engine {
                     rest.source = String::from(HELD);
                     rest.source_alias = Some(String::from(stmt.source_name()));
                     rest.source_column_aliases = Vec::new();
-                    let result = e.exec_merge_filtered(&rest, None, None, cancel)?;
+                    let result =
+                        e.exec_merge_filtered(&rest, None, None, cancel, MergeProfile::Off)?;
                     out.add(&rest, MergeStageKind::Unmatched, result);
                 }
                 Ok(out.finish())
@@ -120,13 +121,14 @@ impl Engine {
         one: &MergeStatement,
         partitioned: bool,
         cancel: CancelToken<'_>,
+        profile: MergeProfile,
     ) -> Result<MergeResult, EngineError> {
         if !partitioned {
-            return self.exec_merge_filtered(one, None, None, cancel);
+            return self.exec_merge_filtered(one, None, None, cancel, profile);
         }
         let key = self.relation_key(&one.target);
         let outer = self.sess_mut().merge_moves_from.replace(key);
-        let r = self.exec_merge_filtered(one, None, None, cancel);
+        let r = self.exec_merge_filtered(one, None, None, cancel, profile);
         self.sess_mut().merge_moves_from = outer;
         let r = r?;
         // what this statement wrote is read, not its start

@@ -111,12 +111,18 @@ impl Engine {
             } else {
                 None
             };
-            return self.exec_merge_filtered(&s, filter, check, cancel);
+            return self.exec_merge_filtered(
+                &s,
+                filter,
+                check,
+                cancel,
+                merge_stats::MergeProfile::Off,
+            );
         }
         if let Some(done) = self.merge_into_hierarchy(stmt, cancel, profile)? {
             return Ok(done);
         }
-        self.exec_merge_filtered(stmt, None, None, cancel)
+        self.exec_merge_filtered(stmt, None, None, cancel, merge_stats::MergeProfile::Off)
     }
 
     /// The MERGE executor proper. `target_filter` (the view's WHERE) narrows which target rows the merge can see — rows outside
@@ -127,6 +133,7 @@ impl Engine {
         target_filter: Option<Expr>,
         view_check: Option<ViewCheck>,
         cancel: CancelToken<'_>,
+        profile: merge_stats::MergeProfile,
     ) -> Result<merge_stats::MergeResult, EngineError> {
         let merge_sess = self.dml_session();
         let target_alias = String::from(stmt.target_name());
@@ -179,6 +186,7 @@ impl Engine {
             columns: source_cols,
             rows: source_rows,
             member_rows,
+            member_names,
         } = if let Some(sub) = &stmt.source_select {
             // v7.37 D.44 — `USING (SELECT …) alias` subquery source: materialise
             // the SELECT and use its result columns/rows as the merge input.
@@ -199,9 +207,10 @@ impl Engine {
                 columns,
                 rows,
                 member_rows: Vec::new(),
+                member_names: Vec::new(),
             }
         } else {
-            self.read_merge_source(&stmt.source, cancel)?
+            self.read_merge_source(&stmt.source, cancel, profile)?
         };
         // target_alias.col … source_alias.col …; where no target row is
         // matched, its side is NULL
@@ -253,6 +262,7 @@ impl Engine {
         stats.inputs = Some(merge_stats::MergeInputs {
             source_rows: source_rows.len(),
             source_member_rows: member_rows,
+            source_member_names: member_names,
             target_rows: target_rows_snapshot.len(),
         });
         if let Some(items) = &stmt.returning {
