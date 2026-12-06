@@ -291,9 +291,8 @@ impl crate::Engine {
         }
     }
 
-    /// The view a constraint check reads rows under: the latest state, with
-    /// this transaction's own writes as its own and every other one still
-    /// in flight left out (its inserts are not there, its deletes not done).
+    /// A constraint check's latest view, including its own writes and
+    /// excluding writers that are still in flight or rolled back.
     pub(crate) fn check_snapshot(&self) -> spg_storage::snapshot::Snapshot {
         let own = self
             .current_tx
@@ -301,14 +300,14 @@ impl crate::Engine {
             .or(self.stmt_writer_version)
             .unwrap_or(0);
         let subs = self.own_savepoint_versions();
-        // a rolled-back one too: a section older than its take-back still holds its rows
-        let mut others: Vec<u64> = {
-            let versions = self.shared.tx_versions.lock();
-            (versions.active.keys().chain(&versions.aborted))
-                .copied()
-                .filter(|&v| v != own && !subs.contains(v))
-                .collect()
-        };
+        let mut others: Vec<u64> = self
+            .shared
+            .tx_versions
+            .lock()
+            .uncommitted()
+            .copied()
+            .filter(|&v| v != own && !subs.contains(v))
+            .collect();
         others.sort_unstable();
         let mut snap = spg_storage::snapshot::Snapshot::new(
             u64::MAX,

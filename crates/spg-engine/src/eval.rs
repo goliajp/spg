@@ -332,7 +332,7 @@ impl<'a> XactView<'a> {
         let versions = self.versions.lock();
         if versions.active.contains_key(&v) {
             XactStatus::InProgress
-        } else if versions.aborted.contains(&v) {
+        } else if versions.aborted.get(&v).is_some() {
             XactStatus::Aborted
         } else {
             XactStatus::Committed

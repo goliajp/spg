@@ -17,6 +17,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use spg_storage::persistent_btree::PersistentBTreeMap;
+
 mod wal_quarantine;
 pub(crate) mod xact_stats;
 
@@ -180,7 +182,16 @@ pub(crate) struct TxVersions {
     /// that holds each (`pg_locks` names a transaction by its backend).
     pub(crate) active: BTreeMap<u64, u32>,
     /// Rolled back: rows they stamped stay invisible until vacuum.
-    pub(crate) aborted: BTreeSet<u64>,
+    pub(crate) aborted: PersistentBTreeMap<u64, ()>,
+}
+
+impl TxVersions {
+    /// A table view older than a rollback can still contain its row stamps.
+    pub(crate) fn uncommitted(&self) -> impl Iterator<Item = &u64> {
+        self.active
+            .keys()
+            .chain(self.aborted.iter().map(|(v, ())| v))
+    }
 }
 
 /// 9.2.0 — what another connection may read of an open transaction.

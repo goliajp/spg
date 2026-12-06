@@ -1987,18 +1987,10 @@ impl Engine {
             .current_tx
             .and_then(|t| self.tx_writer_versions.get(&t).copied())
             .unwrap_or(0);
-        let version = spg_storage::row_header::current_version();
         let versions = self.shared.tx_versions.lock();
-        if versions.active.is_empty() {
-            // no writer in flight: pinned to the live cursor, so vacuum can advance
-            return spg_storage::snapshot::Snapshot::new(
-                version,
-                spg_storage::snapshot::InProgressSet::empty(),
-                version,
-                reader_tx_id,
-            );
-        }
+        let version = spg_storage::row_header::current_version();
         let sorted: alloc::vec::Vec<u64> = versions.active.keys().copied().collect();
+        let aborted = versions.aborted.clone();
         drop(versions);
         let oldest = *sorted.first().unwrap_or(&version);
         let mut snap = spg_storage::snapshot::Snapshot::new(
@@ -2006,7 +1998,8 @@ impl Engine {
             spg_storage::snapshot::InProgressSet::from_sorted(sorted),
             oldest,
             reader_tx_id,
-        );
+        )
+        .with_aborted(aborted);
         snap.own_also = self.own_savepoint_versions();
         snap
     }
@@ -2055,7 +2048,7 @@ impl Engine {
     pub fn abort_writer_version(&mut self, v: u64) {
         let mut versions = self.shared.tx_versions.lock();
         versions.active.remove(&v);
-        versions.aborted.insert(v);
+        versions.aborted.insert_mut(v, ());
     }
 
     /// One version's terminal status: in flight while allocated, Aborted if
@@ -2404,7 +2397,7 @@ impl Engine {
             for v in self.tx_writer_versions.values() {
                 versions.active.remove(v);
             }
-            versions.aborted.clear();
+            versions.aborted = Default::default();
         }
         self.tx_catalogs.clear();
         self.tx_writer_versions.clear();

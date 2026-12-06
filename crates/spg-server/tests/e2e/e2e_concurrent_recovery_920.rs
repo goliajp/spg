@@ -47,15 +47,15 @@ fn connect(addr: &str) -> TcpStream {
     s
 }
 
-/// Simple query: every row as `a|b|…`, or the error.
-fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
+/// Simple query: command tag and every row as `a|b|…`, or the error.
+fn query(s: &mut TcpStream, sql: &str) -> Result<(String, Vec<String>), String> {
     let mut b = sql.as_bytes().to_vec();
     b.push(0);
     let mut out = vec![b'Q'];
     out.extend_from_slice(&((b.len() + 4) as u32).to_be_bytes());
     out.extend_from_slice(&b);
     s.write_all(&out).unwrap();
-    let (mut rows, mut err) = (Vec::new(), None);
+    let (mut rows, mut err, mut tag) = (Vec::new(), None, String::new());
     loop {
         let (ty, body) = msg(s);
         match ty {
@@ -76,11 +76,16 @@ fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
                 }
                 rows.push(cells.join("|"));
             }
+            b'C' => tag = String::from_utf8_lossy(&body).trim_end_matches('\0').into(),
             b'E' => err = Some(String::from_utf8_lossy(&body).into_owned()),
-            b'Z' => return err.map_or(Ok(rows), Err),
+            b'Z' => return err.map_or(Ok((tag, rows)), Err),
             _ => {}
         }
     }
+}
+
+fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
+    query(s, sql).map(|(_, rows)| rows)
 }
 
 fn ok(s: &mut TcpStream, sql: &str) -> Vec<String> {
@@ -125,10 +130,8 @@ fn client(addr: &str, who: usize) -> Told {
     for i in 0..TXS {
         let acct = (who + i) % 4;
         ok(&mut s, "BEGIN");
-        ok(
-            &mut s,
-            &format!("UPDATE acct SET bal = bal + 1 WHERE id = {acct}"),
-        );
+        let update = format!("UPDATE acct SET bal = bal + 1 WHERE id = {acct}");
+        assert_eq!(query(&mut s, &update).unwrap().0, "UPDATE 1", "{update}");
         ok(
             &mut s,
             &format!("INSERT INTO log VALUES ({who}, {i}, 'x{i}')"),
@@ -158,11 +161,16 @@ fn client(addr: &str, who: usize) -> Told {
                 .is_err()
             );
         }
-        let committed = q(&mut s, "COMMIT").is_ok() && !failed;
-        if committed {
-            told.commits += 1;
+        if let Ok((tag, _)) = query(&mut s, "COMMIT") {
+            assert_eq!(tag, if failed { "ROLLBACK" } else { "COMMIT" });
+            if tag == "COMMIT" {
+                told.commits += 1;
+            }
         }
-        if i % 3 == 0 && q(&mut s, "UPDATE stats SET n = n + 1 WHERE id = 1").is_ok() {
+        if i % 3 == 0
+            && let Ok((tag, _)) = query(&mut s, "UPDATE stats SET n = n + 1 WHERE id = 1")
+        {
+            assert_eq!(tag, "UPDATE 1");
             told.autocommits += 1;
         }
     }
@@ -172,7 +180,8 @@ fn client(addr: &str, who: usize) -> Told {
 #[test]
 fn a_crash_recovers_exactly_what_concurrent_clients_were_told() {
     let dir = unique_dir();
-    let (mut child, addr) = spawn(&dir);
+    let (child, addr) = spawn(&dir);
+    let mut child = common::ChildGuard(child);
     let mut s = connect(&addr);
     ok(&mut s, "SET synchronous_commit = on");
     ok(&mut s, "CREATE TABLE acct (id int PRIMARY KEY, bal int)");
@@ -222,8 +231,8 @@ fn a_crash_recovers_exactly_what_concurrent_clients_were_told() {
     check(&mut s, "live");
     let live = dump(&mut s);
     drop(s);
-    child.kill().expect("kill -9");
-    let _ = child.wait();
+    child.0.kill().expect("kill -9");
+    child.0.wait().expect("wait for the stopped server");
     let (child, addr) = spawn(&dir);
     let _guard = common::ChildGuard(child);
     let mut s = connect(&addr);

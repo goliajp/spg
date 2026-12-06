@@ -102,6 +102,24 @@ fn others_see_its_rows_only_once_it_commits() {
 }
 
 #[test]
+fn read_section_ignores_rolled_back_rows_in_its_table_view() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    w(&mut a, tx, "UPDATE p SET v = 'changed' WHERE id = 1").unwrap();
+    w(&mut a, tx, "DELETE FROM p WHERE id = 2").unwrap();
+    w(&mut a, tx, "INSERT INTO p VALUES (3, 'three')").unwrap();
+    let keys = tables_asked(&mut a, tx, "ROLLBACK");
+    let mut reader = b.enter_read();
+    let mut rollback = a.enter_rows(keys);
+    rollback.execute_in("ROLLBACK", tx).unwrap();
+    assert_eq!(
+        cells(&mut reader, "SELECT * FROM p ORDER BY id"),
+        "1:one,2:two"
+    );
+}
+
+#[test]
 fn rollback_takes_its_rows_back_and_frees_its_keys() {
     let r = root();
     let (mut a, mut b) = setup(&r);
