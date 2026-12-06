@@ -1547,6 +1547,8 @@ pub enum AlterTableTarget {
     /// Per-table hot-tier byte budget override. The freezer
     /// reads this before falling back to `SPG_HOT_TIER_BYTES`.
     SetHotTierBytes(u64),
+    /// PostgreSQL's fillfactor option, retained so ALTER TABLE takes its lock.
+    SetFillFactor(Option<i64>),
     /// `ALTER TABLE t SET SCHEMA s`, which moves the relation.
     SetSchema(String),
     /// `ALTER TABLE t ADD CONSTRAINT name FOREIGN KEY …`, checked against the rows there.
@@ -7766,6 +7768,8 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::SetHotTierBytes(n) => {
             write!(f, "SET hot_tier_bytes = {n}")
         }
+        AlterTableTarget::SetFillFactor(Some(value)) => write!(f, "SET (fillfactor = {value})"),
+        AlterTableTarget::SetFillFactor(None) => f.write_str("RESET (fillfactor)"),
         AlterTableTarget::SetSchema(s) => write!(f, "SET SCHEMA {}", quote_ident(s)),
         AlterTableTarget::AddForeignKey(fk) => write!(f, "ADD {fk}"),
         AlterTableTarget::DropForeignKey { name, if_exists } => {

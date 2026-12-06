@@ -326,6 +326,12 @@ impl Engine {
             return Ok(self.alter_target_missing(&table_name));
         }
         self.refuse_pending_trigger_events(&table_name)?;
+        if crate::table_locks::alters_only_fillfactor(&s) {
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        }
         // a shape change invalidates a dependent matview's refresh watermark
         self.bump_table_change(&table_name);
         let key = self
@@ -388,6 +394,7 @@ impl Engine {
             // shape a statement can have.
             T::Inherit { parent, detach } => self.alter_inherit(tbl, &parent, detach),
             T::SetHotTierBytes(n) => self.alter_set_hot_tier_bytes(tbl, n),
+            T::SetFillFactor(_) => Ok(()),
             T::SetSchema(target) => self.alter_set_schema(tbl, &target),
             T::AddForeignKey(fk) => {
                 self.check_added_reference(tbl, &fk.parent_table)?;

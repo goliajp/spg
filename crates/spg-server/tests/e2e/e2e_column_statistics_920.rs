@@ -6,7 +6,7 @@
 
 use crate::e2e_drop_column_920::{across_restarts, err, one, start};
 use crate::e2e_error_position_900::{field, query};
-use crate::e2e_table_locks_920::{ok, unique_dir};
+use crate::e2e_table_locks_920::{connect, ok, spawn, unique_dir};
 
 fn notices(s: &mut std::net::TcpStream, sql: &str) -> Vec<(String, String)> {
     query(s, sql)
@@ -79,4 +79,38 @@ fn adding_a_label_the_type_has_is_skipped_with_a_notice() {
     );
     assert_eq!(one(&mut s, "SELECT enum_range(NULL::cve)::text"), "{a,b}");
     let _ = child.kill();
+}
+
+#[test]
+fn changing_fillfactor_keeps_concurrent_writes() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = super::common::ChildGuard(child);
+    let mut a = connect(&addr);
+    let mut b = connect(&addr);
+    ok(&mut a, "CREATE TABLE cf (id int PRIMARY KEY, val int)");
+    ok(&mut b, "SET statement_timeout = '2s'");
+    for action in ["SET (fillfactor = 70)", "RESET (fillfactor)"] {
+        ok(&mut a, "TRUNCATE cf");
+        ok(&mut a, "INSERT INTO cf VALUES (1, 10)");
+        ok(&mut a, "BEGIN");
+        ok(&mut a, &format!("ALTER TABLE cf {action}"));
+        assert_eq!(
+            one(
+                &mut a,
+                "SELECT mode FROM pg_locks WHERE relation = 'cf'::regclass \
+                 AND pid = pg_backend_pid() AND granted",
+            ),
+            "ShareUpdateExclusiveLock",
+            "{action}"
+        );
+        ok(&mut a, "INSERT INTO cf VALUES (2, 20)");
+        assert_eq!(one(&mut b, "SELECT val FROM cf"), "10");
+        ok(&mut b, "INSERT INTO cf VALUES (3, 30)");
+        ok(&mut a, "COMMIT");
+        assert_eq!(
+            ok(&mut b, "SELECT val FROM cf ORDER BY id"),
+            ["10", "20", "30"]
+        );
+    }
 }

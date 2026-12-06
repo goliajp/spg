@@ -717,6 +717,7 @@ mod alter_column;
 mod alter_domain;
 mod alter_other;
 mod alter_relation;
+mod alter_storage;
 mod array_names;
 mod assignments;
 mod cast;
@@ -8538,8 +8539,7 @@ impl Parser {
                 // v7.37.18 (18.7-18.15) — SET ( option = value, … )
                 // storage parameters: paren-prefixed; consume.
                 if matches!(self.peek(), Token::LParen) {
-                    self.consume_subaction();
-                    return Ok(Vec::new());
+                    return Ok(self.parse_alter_storage_parameters(alter_storage::Action::Set));
                 }
                 let setting = self.expect_ident_like()?;
                 if setting.eq_ignore_ascii_case("hot_tier_bytes") {
@@ -8715,8 +8715,7 @@ impl Parser {
             // engine-manages those parameters; accept-and-no-op.
             Token::Ident(s) if s.eq_ignore_ascii_case("reset") => {
                 self.advance();
-                self.consume_subaction();
-                Ok(Vec::new())
+                Ok(self.parse_alter_storage_parameters(alter_storage::Action::Reset))
             }
             // v7.37.18 (18.18) — OF <type_name> / NOT OF. Composite-
             // type-of binding (PG 9.0+). SPG composite types

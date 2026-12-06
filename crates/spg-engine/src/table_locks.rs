@@ -152,11 +152,16 @@ fn alter_table_locks(
 ) {
     use TableLockMode as M;
     use spg_sql::ast::AlterTableTarget as T;
+    if alters_only_fillfactor(a) {
+        out.push((Target::Table(a.name.clone()), M::ShareUpdateExclusive));
+        return;
+    }
     if a.targets.is_empty() {
         out.push((Target::Table(a.name.clone()), M::AccessExclusive));
     }
     for t in &a.targets {
         let mode = match t {
+            T::SetFillFactor(_) => continue,
             T::ValidateConstraint { .. } | T::ClusterOn { .. } => M::ShareUpdateExclusive,
             T::AddForeignKey(fk) => {
                 out.push((Target::Table(fk.parent_table.clone()), M::ShareRowExclusive));
@@ -171,6 +176,13 @@ fn alter_table_locks(
         }
         out.push((Target::Table(a.name.clone()), mode));
     }
+}
+
+pub(crate) fn alters_only_fillfactor(s: &spg_sql::ast::AlterTableStatement) -> bool {
+    !s.targets.is_empty()
+        && s.targets
+            .iter()
+            .all(|target| matches!(target, spg_sql::ast::AlterTableTarget::SetFillFactor(_)))
 }
 
 /// Does `stmt` take a mode stronger than a write's — DDL, maintenance?
@@ -217,7 +229,12 @@ impl crate::Engine {
         }
         let read_tables = crate::transaction::read_tables_of(stmt);
         let wanted = statement_table_locks(stmt, &read_tables);
-        self.take_table_locks(wanted, WaitPolicy::Wait)
+        let mut locked = self.take_table_locks(wanted, WaitPolicy::Wait)?;
+        if matches!(stmt, Statement::AlterTable(s) if alters_only_fillfactor(s)) {
+            // this lock admits other writers, so the transaction cannot keep its table copy as-is
+            locked.clear();
+        }
+        Ok(locked)
     }
 
     /// Must a read or write of this statement be recorded: it runs in a
