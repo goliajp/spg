@@ -19,6 +19,8 @@ mod cte_order;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
 mod insert_by_row;
+mod insert_keys;
+use insert_keys::InsertScope;
 mod instant_source;
 mod merge_apply;
 mod merge_exec;
@@ -303,14 +305,6 @@ struct InsertSnapshots {
     enum_label_lookup: alloc::collections::BTreeMap<usize, Vec<String>>,
     set_variant_lookup: alloc::collections::BTreeMap<usize, Vec<String>>,
     seq_floors: alloc::collections::BTreeMap<usize, SeqCounter>,
-}
-
-/// Which statement owns an INSERT's end-of-statement checks and triggers.
-#[derive(Clone, Copy)]
-enum InsertScope {
-    Statement,
-    Merge,
-    MergeAtEnd,
 }
 
 impl Engine {
@@ -3107,32 +3101,12 @@ impl Engine {
         } else {
             None
         };
-        self.mysql_keys_checked();
-        crate::constraints::enforce_unique_keys_inserts(
-            self.active_catalog(),
-            &key,
-            &uniqueness,
+        self.check_insert_keys(
+            (&stmt.table, &key),
+            (&uniqueness, &exclusions, fks),
             &all_values,
-            mysql,
-            &self.check_snapshot(),
+            scope,
         )?;
-        let mut exclusions_now = self.exclusions_checked_now(&exclusions);
-        if matches!(scope, InsertScope::MergeAtEnd) {
-            exclusions_now.retain(|ex| !ex.deferrable);
-        }
-        crate::constraints::enforce_exclusion_inserts(
-            self.active_catalog(),
-            &key,
-            &exclusions_now,
-            &all_values,
-            &self.check_snapshot(),
-        )?;
-        // a key is checked last, after CHECK, row security and uniqueness, and
-        // only for the rows ON CONFLICT kept: PostgreSQL checks it once the
-        // row is in, so a row DO NOTHING skipped is never checked
-        if !matches!(scope, InsertScope::MergeAtEnd) {
-            self.inserted_keys_hold(&stmt.table, fks, &all_values)?;
-        }
         self.mysql_first_row_in();
         // v7.39 (round 140) — DO ALSO INSERT rules: capture the post-image rows
         // (RETURNING is forced on so defaults / sequences are reflected) and run

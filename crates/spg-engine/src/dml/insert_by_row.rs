@@ -23,7 +23,7 @@ use super::{
 };
 use crate::row_trigger_list::Timing;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
-use crate::{enforce_check_constraints, enforce_fk_inserts, enforce_not_null};
+use crate::{enforce_check_constraints, enforce_not_null};
 
 type TriggerDefs = [(spg_storage::FunctionDef, String, String)];
 
@@ -229,27 +229,5 @@ impl Engine {
             &mut notices,
         )?;
         self.finish_insert(u.target, &also_ins, u.cols, notices, applied)
-    }
-
-    /// The foreign keys of the rows the statement inserted, once all are in.
-    pub(super) fn inserted_keys_hold(
-        &mut self,
-        table: &str,
-        fks: Vec<ForeignKeyConstraint>,
-        rows: &[Vec<Value<'static>>],
-    ) -> Result<(), EngineError> {
-        let fks = self.firing_checks(table, fks, 0);
-        if fks.is_empty() || rows.is_empty() {
-            return Ok(());
-        }
-        let now = self.immediate_fks(&fks);
-        self.note_deferred_fk_rows(table, &fks, rows);
-        if now.is_empty() {
-            return Ok(());
-        }
-        let (cat, live) = (self.active_catalog(), self.check_snapshot());
-        let found = enforce_fk_inserts(cat, table, &now, rows, self.sess().speaks_mysql, &live)?;
-        self.wait_for_versions(&found.waits.0)?;
-        self.rely_on_fk_keys(found.relies_on)
     }
 }
