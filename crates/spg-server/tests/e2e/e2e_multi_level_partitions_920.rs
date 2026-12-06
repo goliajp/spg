@@ -25,13 +25,6 @@ fn partition_root_resolves_a_regclass_argument() {
     ] {
         ok(&mut s, sql);
     }
-    assert_eq!(
-        rows(
-            &mut s,
-            "SELECT pg_partition_root('p1'), pg_partition_root('p1'::regclass), +             pg_partition_root('ordinary'), pg_partition_root('0'), +             pg_partition_root(NULL), pg_partition_root(0::regclass)"
-        ),
-        "p|p||||\n"
-    );
     for sql in [
         "SELECT pg_partition_root('nosuch_tbl')",
         "SELECT * FROM pg_partition_ancestors('nosuch_tbl')",
@@ -43,6 +36,17 @@ fn partition_root_resolves_a_regclass_argument() {
             "{sql}"
         );
     }
+    assert_eq!(
+        rows(
+            &mut s,
+            concat!(
+                "SELECT pg_partition_root('p1'), pg_partition_root('p1'::regclass), ",
+                "pg_partition_root('ordinary'), pg_partition_root('0'), ",
+                "pg_partition_root(NULL), pg_partition_root(0::regclass)"
+            )
+        ),
+        "p|p||||\n"
+    );
 }
 
 #[test]
