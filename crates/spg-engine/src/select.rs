@@ -2807,17 +2807,12 @@ impl Engine {
         if let Some(stmt) = self.rewritten(stmt, cancel, as_role)? {
             return self.exec_select_cancel_as(&stmt, cancel, as_role);
         }
-        // `SELECT count(*) FROM t` counts visible row headers and reads no row: materialising every
-        // row to take its length cost 2x PG v7.39 (read01 round 57) — the table-privilege gate on
-        // the common read core. A superuser session returns from it immediately. an ORDER BY naming
-        // an output alias is resolved here, at every level: the statement-level pass never reaches
-        // a nested SELECT
-        let aliased;
-        let stmt = if crate::orderby::order_by_names_an_alias(stmt) {
+        let bound;
+        let stmt = if crate::orderby::order_by_needs_output_binding(stmt) {
             let mut s = stmt.clone();
             crate::orderby::resolve_order_by_position(&mut s);
-            aliased = s;
-            &aliased
+            bound = s;
+            &bound
         } else {
             stmt
         };

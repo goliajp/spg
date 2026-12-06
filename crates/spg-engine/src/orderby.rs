@@ -893,22 +893,16 @@ fn implicit_output_label(e: &Expr) -> Option<alloc::string::String> {
     }
 }
 
-/// v7.39 (round 529) — does an ORDER BY key name a SELECT-list alias
-/// that has not been substituted yet?
-///
-/// `resolve_order_by_position` runs once per STATEMENT, so a SELECT
-/// nested in a FROM clause, a CTE or a scalar subquery never got it:
-/// `SELECT * FROM (SELECT v AS w FROM t ORDER BY w) z` answered
-/// `column "w" does not exist` while the same SELECT run on its own
-/// worked. Ordinals and real columns were fine either way — only the
-/// alias needed the pass.
-///
-/// The test is deliberately narrow so the nested path pays nothing for
-/// the ordinary query: a statement that has already been resolved no
-/// longer has a bare alias in its ORDER BY, so it answers false.
+/// Statement preparation only binds the outermost SELECT's sort keys.
+/// Nested SELECTs need the same binding for output aliases and ordinals.
 #[must_use]
-pub(crate) fn order_by_names_an_alias(s: &SelectStatement) -> bool {
+pub(crate) fn order_by_needs_output_binding(s: &SelectStatement) -> bool {
     s.order_by.iter().any(|o| match &o.expr {
+        Expr::Literal(Literal::Integer(n)) if o.collation.is_none() => usize::try_from(*n)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|idx| s.items.get(idx))
+            .is_some_and(|item| matches!(item, SelectItem::Expr { .. })),
         Expr::Column(c) if c.qualifier.is_none() => s.items.iter().any(|it| {
             matches!(
                 it,

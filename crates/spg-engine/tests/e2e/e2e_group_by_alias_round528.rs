@@ -148,3 +148,28 @@ fn round528_column_and_ordinal_grouping_unchanged() {
         3
     );
 }
+
+#[test]
+fn grouped_scalar_subquery_orders_by_its_output_position() {
+    let mut e = engine();
+    for (query, expected) in [
+        (
+            "SELECT (SELECT v AS w FROM ga GROUP BY w ORDER BY 1 DESC LIMIT 1)",
+            "5",
+        ),
+        (
+            "SELECT (SELECT v AS w FROM ga GROUP BY w ORDER BY w DESC LIMIT 1)",
+            "5",
+        ),
+        (
+            "SELECT (SELECT v * 10 FROM ga GROUP BY v ORDER BY 1 DESC LIMIT 1)",
+            "50",
+        ),
+        (
+            "SELECT (SELECT max(v) FROM ga GROUP BY v ORDER BY 1 DESC OFFSET 1 LIMIT 1)",
+            "2",
+        ),
+    ] {
+        assert_eq!(rows(&mut e, query), [expected], "{query}");
+    }
+}
