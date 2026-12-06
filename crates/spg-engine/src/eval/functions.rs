@@ -8617,6 +8617,10 @@ fn apply_builtin_arms(
         // number first (round to D decimals + comma thousands
         // separators). Disambiguate on the first arg's type — PG's
         // form can never start with a number.
+        ids::format if ctx.mysql_dialect && matches!(args.len(), 2 | 3) => {
+            mysql_format::format_number(args, ctx)
+        }
+        ids::format if ctx.mysql_dialect => Err(wrong_arity(name, args)),
         ids::format
             if args.len() == 2
                 && matches!(
@@ -8630,7 +8634,7 @@ fn apply_builtin_arms(
                         | Value::NumericBig(_)
                 ) =>
         {
-            mysql_format::format_number(args)
+            mysql_format::format_number(args, ctx)
         }
         ids::format => format_string(args, &ctx.render_style),
         // v7.37.17 (17.6 siblings) — MySQL NAME_CONST(name, value)

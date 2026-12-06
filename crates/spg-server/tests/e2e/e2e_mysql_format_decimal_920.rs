@@ -35,3 +35,30 @@ fn format_preserves_exact_literals_and_large_integers() {
             .to_vec()],
     );
 }
+
+#[test]
+fn format_applies_mysql_locale_after_rounding() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    assert_eq!(
+        query_rows(
+            &mut s,
+            "SELECT FORMAT(1.005,2,'DE_de'), FORMAT(1234567.995,2,'de_DE'),              FORMAT(1234567.995,2,'en_IN'), FORMAT(1234567.995,2,'fr_FR'),              FORMAT(2.5e0,0,'de_DE'), FORMAT(-0.001e0,2,'de_DE'),              FORMAT(1.1e0,20,'de_DE'), FORMAT(1.005,2,'unknown_locale')",
+        ),
+        [[
+            "1,01",
+            "1.234.568,00",
+            "12,34,568.00",
+            "1234568,00",
+            "2",
+            "-0,00",
+            "1,10000000000000000000",
+            "1.01",
+        ]
+        .map(|value| Some(value.into()))],
+    );
+    assert_eq!(
+        query_rows(&mut s, "SHOW WARNINGS"),
+        [["Warning", "1649", "Unknown locale: 'unknown_locale'"].map(|value| Some(value.into()))],
+    );
+}
