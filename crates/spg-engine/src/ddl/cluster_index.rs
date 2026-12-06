@@ -10,6 +10,10 @@ impl Engine {
         table: &str,
         index: Option<&str>,
     ) -> Result<(), EngineError> {
+        // older releases logged the syntax without recording a clustering selection
+        if crate::replay_mode::older_release() {
+            return Ok(());
+        }
         let cat = self.active_catalog();
         let key = cat
             .get(table)
