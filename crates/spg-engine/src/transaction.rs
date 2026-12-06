@@ -124,6 +124,7 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
             Some(t) => TxStmtClass::Dml(t),
             None => TxStmtClass::Other,
         },
+        S::Explain(e) if let Some(inner) = e.executed_dml() => classify_stmt_for_tx(inner),
         S::Insert(i) => dml(&i.table, &i.ctes),
         S::Update(u) => dml(&u.table, &u.ctes),
         S::Delete(d) => dml(&d.table, &d.ctes),

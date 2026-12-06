@@ -6,6 +6,11 @@ use spg_sql::ast::{CteBody, Expr, Statement};
 /// own top-level SELECT: in a CTE, a FROM subquery, a UNION arm or an
 /// expression subquery. `stmt` is only read (the walkers take `&mut`).
 pub(crate) fn nested_locking_strength(stmt: &mut Statement) -> Option<spg_sql::ast::LockStrength> {
+    if let Statement::Explain(e) = stmt
+        && e.executed_dml().is_some()
+    {
+        return nested_locking_strength(&mut e.inner);
+    }
     let found = core::cell::Cell::new(None);
     let note = |s: &spg_sql::ast::SelectStatement| {
         if found.get().is_none() {

@@ -468,7 +468,7 @@ impl Engine {
             Statement::WaitForWalPosition { .. } => Err(EngineError::Unsupported(
                 "WAIT FOR WAL POSITION must be handled by the server layer".into(),
             )),
-            Statement::Explain(e) => self.exec_explain(&e, cancel),
+            Statement::Explain(e) if e.executed_dml().is_none() => self.exec_explain(&e, cancel),
             _ => Err(EngineError::WriteRequired),
         };
         self.enforce_row_limit(result)

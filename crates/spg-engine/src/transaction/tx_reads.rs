@@ -262,6 +262,9 @@ fn reads_named_by(stmt: &Statement) -> BTreeSet<Named> {
         Statement::Update(u) => CteBody::Update(Box::new(u.clone())),
         Statement::Delete(d) => CteBody::Delete(Box::new(d.clone())),
         Statement::Merge(m) => CteBody::Merge(Box::new(m.clone())),
+        Statement::Explain(e) if let Some(inner) = e.executed_dml() => {
+            return reads_named_by(inner);
+        }
         _ => return BTreeSet::new(),
     };
     reads_from_body(body)

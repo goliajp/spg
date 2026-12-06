@@ -112,6 +112,11 @@ fn reaches(a: FkAction) -> bool {
 impl crate::Engine {
     /// [`SectionFacts`] for `stmt` (only read; `&mut` for the walkers).
     pub(crate) fn section_facts(&self, stmt: &mut Statement) -> SectionFacts {
+        if let Statement::Explain(e) = stmt
+            && e.executed_dml().is_some()
+        {
+            return self.section_facts(&mut e.inner);
+        }
         let class = classify_stmt_for_tx(stmt);
         // Each walk only for the classes whose questions read it.
         let calls_writer = matches!(class, TxStmtClass::ReadOnly | TxStmtClass::Dml(_))

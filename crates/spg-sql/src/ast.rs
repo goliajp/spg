@@ -1831,6 +1831,24 @@ pub struct ExplainStatement {
     pub verbose: bool,
 }
 
+impl ExplainStatement {
+    /// The data-changing statement ANALYZE runs to produce the plan.
+    #[must_use]
+    pub fn executed_dml(&self) -> Option<&Statement> {
+        let inner = self.inner.as_ref();
+        (self.analyze
+            && !self.suggest
+            && matches!(
+                inner,
+                Statement::Insert(_)
+                    | Statement::Update(_)
+                    | Statement::Delete(_)
+                    | Statement::Merge(_)
+            ))
+        .then_some(inner)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExplainFormat {
     #[default]
@@ -5616,10 +5634,10 @@ impl Statement {
             | Statement::UseDatabase(_) => false,
             // a SELECT that locks rows writes the lock table: not a read
             Statement::Select(s) if s.locking.is_some() => false,
+            Statement::Explain(e) => e.executed_dml().is_none(),
             Statement::Select(_)
             | Statement::CopyTo { .. }
             | Statement::CopyToFile { .. }
-            | Statement::Explain(_)
             | Statement::ShowTables
             | Statement::ShowDatabases
             | Statement::ShowCreateTable(_)

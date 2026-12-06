@@ -1847,10 +1847,10 @@ impl Engine {
         e: &spg_sql::ast::ExplainStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let Some(mut tree) = self.dml_plan_tree(&e.inner) else {
-            return Err(EngineError::Unsupported(String::from(
-                "EXPLAIN ANALYZE body must be INSERT / UPDATE / DELETE",
-            )));
+        let merge = matches!(&*e.inner, spg_sql::ast::Statement::Merge(_));
+        let mut tree = match &*e.inner {
+            spg_sql::ast::Statement::Merge(m) => self.merge_plan_tree(m)?,
+            dml => self.dml_plan_tree(dml).expect("ANALYZE DML builds a tree"),
         };
         let started = self.clock.map(|f| f());
         let mut inner = (*e.inner).clone();
@@ -1872,8 +1872,11 @@ impl Engine {
         };
         // The ModifyTable node returns nothing; its source produced the rows it modified.
         tree.actual = Some((elapsed_ms, 0));
-        for child in &mut tree.children {
-            child.actual = Some((None, affected));
+        // MERGE can skip candidate rows, so the number changed does not count its join rows.
+        if !merge {
+            for child in &mut tree.children {
+                child.actual = Some((None, affected));
+            }
         }
         let mut lines = Vec::<String>::new();
         render_costed(&tree, !e.costs_off, &mut lines);
@@ -1884,12 +1887,7 @@ impl Engine {
             let ms = us as f64 / 1000.0;
             lines.push(alloc::format!("Execution Time: {ms:.3} ms"));
         }
-        let columns = explain_columns(e);
-        let rows: Vec<Row<'static>> = lines
-            .into_iter()
-            .map(|l| Row::new(alloc::vec![Value::text(l)]))
-            .collect();
-        Ok(QueryResult::Rows { columns, rows })
+        Ok(Self::explain_plan_result(e, lines, Some(&tree)))
     }
 
     /// v4.26: `EXPLAIN [ANALYZE] <select>`. Returns a single-column
@@ -1958,8 +1956,7 @@ impl Engine {
                 }
             }
         } else if e.analyze {
-            // v7.39 (round 225) — ANALYZE executes; SPG supports it for
-            // SELECT bodies only (a DML ANALYZE would have to really write).
+            // Analyzing a DML statement requires the write dispatcher.
             let Some(sel) = sel else {
                 return Err(EngineError::Unsupported(String::from(
                     "EXPLAIN ANALYZE on INSERT/UPDATE/DELETE/MERGE cannot run on the read-only path",
@@ -2120,10 +2117,14 @@ impl Engine {
         if e.wal {
             lines.push("WAL: records=0 bytes=0 fpi=0".into());
         }
-        // v7.37.23 (23.5) — EXPLAIN (FORMAT json|xml|yaml). PG's
-        // default is text (one row per line). Non-text formats
-        // bundle the whole plan into a single TEXT row whose body
-        // wraps the line list in the chosen container.
+        Ok(Self::explain_plan_result(e, lines, plan_tree.as_ref()))
+    }
+
+    fn explain_plan_result(
+        e: &spg_sql::ast::ExplainStatement,
+        lines: Vec<String>,
+        plan_tree: Option<&PlanNode>,
+    ) -> QueryResult {
         let columns = explain_columns(e);
         let rows: Vec<Row<'static>> = match e.format {
             spg_sql::ast::ExplainFormat::Text => lines
@@ -2131,17 +2132,7 @@ impl Engine {
                 .map(|l| Row::new(alloc::vec![Value::text(l)]))
                 .collect(),
             spg_sql::ast::ExplainFormat::Json => {
-                // PG: a JSON array of plan objects. SPG's planner
-                // doesn't yet emit a tree of nodes — wrap each
-                // text line as a `{"Plan Line": "..."}` object
-                // inside the array. Dashboards parsing the line
-                // bodies see the same content; tools doing a
-                // strict PG-tree schema match should still call
-                // out to the engine via the text shape.
-                // v7.39 (round 226) — PG's nested node objects, rendered
-                // from the real plan tree. The per-line fallback stays for
-                // shapes that produced no tree (SUGGEST / ANALYZE extras).
-                let body = match &plan_tree {
+                let body = match plan_tree {
                     Some(tree) => render_json_plan(tree, !e.costs_off),
                     None => {
                         let mut b = alloc::string::String::from("[");
@@ -2163,7 +2154,7 @@ impl Engine {
             // JSON path does. The per-line fallback stays for shapes that
             // produced no tree (SUGGEST / ANALYZE extras).
             spg_sql::ast::ExplainFormat::Xml => {
-                let body = match &plan_tree {
+                let body = match plan_tree {
                     Some(tree) => render_xml_plan(tree, !e.costs_off),
                     None => {
                         let mut b = alloc::string::String::from(
@@ -2181,7 +2172,7 @@ impl Engine {
                 alloc::vec![Row::new(alloc::vec![Value::text(body)])]
             }
             spg_sql::ast::ExplainFormat::Yaml => {
-                let body = match &plan_tree {
+                let body = match plan_tree {
                     Some(tree) => render_yaml_plan(tree, !e.costs_off),
                     None => {
                         let mut b = alloc::string::String::from("- Plan:\n");
@@ -2196,7 +2187,7 @@ impl Engine {
                 alloc::vec![Row::new(alloc::vec![Value::text(body)])]
             }
         };
-        Ok(QueryResult::Rows { columns, rows })
+        QueryResult::Rows { columns, rows }
     }
 }
 

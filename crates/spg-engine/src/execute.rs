@@ -2516,14 +2516,7 @@ impl Engine {
                 self.exec_set_constraints(&names, deferred)
             }
             // ANALYZE over DML really executes; any other EXPLAIN only renders
-            Statement::Explain(e)
-                if e.analyze
-                    && !e.suggest
-                    && matches!(
-                        &*e.inner,
-                        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
-                    ) =>
-            {
+            Statement::Explain(e) if e.executed_dml().is_some() => {
                 self.exec_explain_analyze_dml(&e, cancel)
             }
             Statement::Explain(e) => self.exec_explain(&e, cancel),
