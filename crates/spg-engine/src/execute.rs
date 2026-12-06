@@ -1806,7 +1806,7 @@ impl Engine {
         let fills = crate::database_owner::fills_database(&stmt);
         let keys = self.mysql_keys_before(&stmt);
         let wants = crate::mysql_denial::Wants::of(self, &stmt);
-        let records = self.mysql_insert_records(&stmt);
+        let records = self.mysql_records(&stmt);
         let mut matched = None;
         let result = self.with_statement_triggers(fires, cancel, |e| {
             let outer = e.sess_mut().mysql_matched_rows.take();

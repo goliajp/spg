@@ -1,23 +1,50 @@
-use spg_sql::ast::Statement;
+use spg_sql::ast::{AlterTableTarget, ColumnTypeName, Statement};
 
 use crate::{Engine, QueryResult};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CommandInfo {
-    Insert { records: usize },
+    Records { records: usize },
     Update { matched: usize },
 }
 
 impl Engine {
-    pub(crate) fn mysql_insert_records(&self, stmt: &Statement) -> Option<usize> {
-        let Statement::Insert(insert) = stmt else {
+    pub(crate) fn mysql_records(&self, stmt: &Statement) -> Option<usize> {
+        if !self.sess().speaks_mysql {
             return None;
-        };
-        (self.sess().speaks_mysql
-            && insert.rows.len() > 1
-            && insert.on_conflict.is_none()
-            && !insert.mysql_ignore)
-            .then_some(insert.rows.len())
+        }
+        match stmt {
+            Statement::Insert(insert)
+                if insert.rows.len() > 1
+                    && insert.on_conflict.is_none()
+                    && !insert.mysql_ignore =>
+            {
+                Some(insert.rows.len())
+            }
+            Statement::AlterTable(alter) => {
+                let [
+                    AlterTableTarget::AddColumn {
+                        column,
+                        if_not_exists: false,
+                        position: None,
+                    },
+                ] = alter.targets.as_slice()
+                else {
+                    return None;
+                };
+                // a simple nullable INT addition is instant in MySQL
+                (matches!(column.ty, ColumnTypeName::Int)
+                    && column.nullable
+                    && column.default.is_none()
+                    && !column.auto_increment
+                    && !column.is_primary_key
+                    && !column.is_unique
+                    && column.check.is_none()
+                    && column.generated_stored_expr.is_none())
+                .then_some(0)
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn mysql_update_has_single_target(
@@ -43,7 +70,7 @@ impl Engine {
         let session = self.sess();
         let warnings = session.mysql_statement_warning_count;
         match session.mysql_command_info? {
-            CommandInfo::Insert { records } => Some(alloc::format!(
+            CommandInfo::Records { records } => Some(alloc::format!(
                 "Records: {records}  Duplicates: 0  Warnings: {warnings}"
             )),
             CommandInfo::Update { matched } => Some(alloc::format!(
@@ -60,7 +87,7 @@ impl Engine {
     ) {
         self.sess_mut().mysql_command_info = match result {
             Ok(QueryResult::CommandOk { affected, .. }) => match records {
-                Some(records) if records == *affected => Some(CommandInfo::Insert { records }),
+                Some(records) if records == *affected => Some(CommandInfo::Records { records }),
                 _ => matched.map(|matched| CommandInfo::Update { matched }),
             },
             _ => None,

@@ -290,6 +290,16 @@ fn warning_counts_belong_to_the_execution_that_produced_them() {
         let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
         let mut s = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
 
+        let table = if modern {
+            "warning_wire_modern"
+        } else {
+            "warning_wire_legacy"
+        };
+        send_query(&mut s, &format!("CREATE TABLE {table} (a INT(5) ZEROFILL)"));
+        assert_ok_info(&mut s, 0, 2, 2, "");
+        send_query(&mut s, "SHOW WARNINGS");
+        assert_warning_rows(&mut s, modern, 0, 2);
+
         send_query(&mut s, "DROP TABLE IF EXISTS warning_wire_missing");
         assert_eq!(read_packet(&mut s).1, [0, 0, 0, 2, 0, 1, 0]);
         for sql in [
@@ -391,4 +401,26 @@ fn drop_database_counts_permanent_tables_and_views() {
     let drop = prepare_no_params(&mut s, "DROP DATABASE wire_drop_db", false);
     execute_no_params(&mut s, drop);
     assert_ok_info(&mut s, 0, 2, 0, "");
+}
+
+#[test]
+fn alter_add_int_column_reports_its_ddl_info_and_warnings() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_with(
+        &addr,
+        CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH,
+    );
+    send_query(&mut s, "CREATE TABLE wire_alter (a INT PRIMARY KEY)");
+    assert_ok_info(&mut s, 0, 2, 0, "");
+    send_query(&mut s, "INSERT INTO wire_alter VALUES (1),(2)");
+    assert_ok_info(&mut s, 2, 2, 0, "Records: 2  Duplicates: 0  Warnings: 0");
+    send_query(
+        &mut s,
+        "ALTER TABLE wire_alter ADD COLUMN padded INT(5) ZEROFILL",
+    );
+    assert_ok_info(&mut s, 0, 2, 2, "Records: 0  Duplicates: 0  Warnings: 2");
+    send_query(&mut s, "SHOW WARNINGS");
+    assert_warning_rows(&mut s, false, 0, 2);
+    send_query(&mut s, "ALTER TABLE wire_alter ADD COLUMN plain INT");
+    assert_ok_info(&mut s, 0, 2, 0, "Records: 0  Duplicates: 0  Warnings: 0");
 }
