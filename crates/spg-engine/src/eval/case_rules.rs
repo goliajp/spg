@@ -71,7 +71,8 @@ pub(crate) fn call(
 
 /// The PostgreSQL calls that match a regular expression, folding case
 /// under the `i` flag or `(?i)`.
-const REGEX_CALLS: [&str; 10] = [
+const REGEX_CALLS: [&str; 11] = [
+    "__regexp_split_to_table",
     "regexp_like",
     "regexp_match",
     "regexp_matches",

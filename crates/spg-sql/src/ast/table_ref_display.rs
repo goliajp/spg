@@ -97,6 +97,10 @@ impl fmt::Display for TableRef {
                     let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
                     write!(f, "UNNEST({})", args.join(", "))?;
                 }
+                Expr::FunctionCall { name, args, .. } if name == "__regexp_split_to_table" => {
+                    let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
+                    write!(f, "regexp_split_to_table({})", args.join(", "))?;
+                }
                 expr => write!(f, "UNNEST({expr})")?,
             }
             write_ordinality(f, self.with_ordinality)?;
@@ -202,8 +206,7 @@ fn write_ordinality(f: &mut fmt::Formatter<'_>, on: bool) -> fmt::Result {
 }
 
 /// A ROWS FROM item in the spelling it was written in: an array item is
-/// a set-returning call kept as is, `string_to_table` / `regexp_split_to_table`
-/// lowered onto their array forms, or an array to unnest.
+/// a set-returning call kept as is, an array-backed split call, or an array to unnest.
 fn rows_from_item(name: &str, args: &[Expr]) -> String {
     let list = |args: &[Expr]| {
         let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
@@ -212,7 +215,7 @@ fn rows_from_item(name: &str, args: &[Expr]) -> String {
     match (name, args) {
         ("__array", [Expr::FunctionCall { name, args, .. }]) => match name.as_str() {
             "string_to_array" => format!("string_to_table({})", list(args)),
-            "regexp_split_to_array" => format!("regexp_split_to_table({})", list(args)),
+            "__regexp_split_to_table" => format!("regexp_split_to_table({})", list(args)),
             "jsonb_array_elements"
             | "json_array_elements"
             | "jsonb_array_elements_text"

@@ -11306,13 +11306,13 @@ impl Parser {
                                 Some(alloc::vec![bound("array_lower"), bound("array_upper")]),
                             )
                         }
-                        // v7.38 (read01, T-srf) — string_to_table / regexp_split_to_table
-                        // in a no-FROM projection unnest their *_to_array form.
+                        // split table functions in a no-FROM projection use
+                        // the array-backed FROM path
                         "string_to_table" | "regexp_split_to_table" => {
                             let array_fn = if lname == "string_to_table" {
                                 "string_to_array"
                             } else {
-                                "regexp_split_to_array"
+                                "__regexp_split_to_table"
                             };
                             (
                                 Some(Box::new(Expr::FunctionCall {
@@ -16066,12 +16066,11 @@ impl Parser {
             // Keep any further entries — the second names the
             // ordinality column under WITH ORDINALITY.
             srf_cols.extend(column_aliases.into_iter().skip(1));
-            // The *_to_table SRFs are row-streams over the existing
-            // *_to_array scalars — map the call target; the display
-            // name (alias / column defaults) keeps the SRF spelling.
+            // the regex split uses its own array-backed call so errors
+            // retain the table function's name
             let call_name = match fn_name.as_str() {
                 "string_to_table" => "string_to_array".to_string(),
-                "regexp_split_to_table" => "regexp_split_to_array".to_string(),
+                "regexp_split_to_table" => "__regexp_split_to_table".to_string(),
                 _ => fn_name,
             };
             // v7.38 (read01, T-srf/T-lateral) — an SRF argument that references a
@@ -16186,7 +16185,7 @@ impl Parser {
                     },
                     "regexp_split_to_table" => crate::ast::Expr::FunctionCall {
                         syntax: CallSyntax::Written,
-                        name: "regexp_split_to_array".to_string(),
+                        name: "__regexp_split_to_table".to_string(),
                         args: fn_args,
                     },
                     // v7.39 (read01 round 74) — an SRF with no array form

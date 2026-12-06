@@ -95,3 +95,27 @@ fn regexp_split_to_table_expands_in_a_mixed_select_list() {
         assert_eq!(rows(&mut s, sql), want, "{sql}");
     }
 }
+
+#[test]
+fn regexp_split_to_table_names_itself_in_flag_errors() {
+    use crate::e2e_error_position_900::{refused, run};
+
+    let (child, mut s) = crate::e2e_from_item_describe_wire_v7410::server();
+    let _child = common::ChildGuard(child);
+    for sql in [
+        "SELECT regexp_split_to_table('a,b', ',', 'g')",
+        "SELECT * FROM regexp_split_to_table('a,b', ',', 'g')",
+        "SELECT * FROM ROWS FROM (regexp_split_to_table('a,b', ',', 'g'), unnest(ARRAY[1,2]))",
+        "SELECT generate_series(1,2), regexp_split_to_table('a,b', ',', 'g')",
+    ] {
+        let (code, message, _) = refused(&mut s, sql);
+        assert_eq!(code, "22023", "{sql}");
+        assert_eq!(
+            message, "regexp_split_to_table() does not support the \"global\" option",
+            "{sql}"
+        );
+    }
+    run(&mut s, "CREATE TABLE empty_split (s text)");
+    let sql = "SELECT regexp_split_to_table(s, ',', 'g') FROM empty_split";
+    assert_eq!(rows(&mut s, sql), "");
+}

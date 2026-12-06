@@ -1324,6 +1324,7 @@ fn function_return_shape(
         // Arrays.
         "regexp_matches"
         | "regexp_split_to_array"
+        | "__regexp_split_to_table"
         | "show_trgm"
         | "string_to_array"
         | "array_remove"
