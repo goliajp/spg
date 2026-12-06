@@ -1063,11 +1063,11 @@ pub fn tokenize_with_merges(
             }
             // `~~*` (ILIKE) / `~~` (LIKE) — check the double-tilde forms before
             // `~*` and single `~` so PG's operator spellings of LIKE/ILIKE parse.
-            b'~' if peek_eq(bytes, i + 1, b'~') && peek_eq(bytes, i + 2, b'*') => {
+            b'~' if !speaks_mysql && peek_eq(bytes, i + 1, b'~') && peek_eq(bytes, i + 2, b'*') => {
                 out.push(Token::DoubleTildeStar);
                 i += 3;
             }
-            b'~' if peek_eq(bytes, i + 1, b'~') => {
+            b'~' if !speaks_mysql && peek_eq(bytes, i + 1, b'~') => {
                 out.push(Token::DoubleTilde);
                 i += 2;
             }

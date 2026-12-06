@@ -62,3 +62,28 @@ fn hex_of_binary_complement_handles_null_and_empty_strings() {
         .collect::<Vec<_>>()],
     );
 }
+
+#[test]
+fn adjacent_complements_keep_mysql_types_on_both_protocols() {
+    let setup = [
+        "CREATE TABLE t (i INT, b VARBINARY(8))",
+        "INSERT INTO t VALUES (42, X'00FF7E')",
+    ];
+    assert_eq!(
+        raw_row(&setup, "SELECT ~~i, ~~b FROM t"),
+        [
+            (0x08, 42_u64.to_le_bytes().to_vec()),
+            (0xfd, vec![3, 0x00, 0xff, 0x7e]),
+        ],
+    );
+    let (_guard, addr) = spawn();
+    let mut session = auth_open_mode_with_db(&addr, "bitnot");
+    for sql in setup {
+        exec_ok(&mut session, sql);
+    }
+    exec_ok(&mut session, "SET sql_mode = 'NO_BACKSLASH_ESCAPES'");
+    assert_eq!(
+        query_rows(&mut session, "SELECT ~~i, HEX(~~b), '~~' /* ~~ */ FROM t",),
+        [["42", "00FF7E", "~~"].map(|value| Some(value.to_string()))],
+    );
+}
