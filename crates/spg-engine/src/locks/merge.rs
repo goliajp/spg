@@ -20,21 +20,7 @@ use crate::{Engine, EngineError};
 
 impl Engine {
     pub(super) fn lock_merge(&mut self, m: &mut MergeStatement) -> Result<(), EngineError> {
-        let keeps_source = m
-            .clauses
-            .iter()
-            .any(|c| c.matched == MergeMatched::NotMatched);
-        let keeps_target = m
-            .clauses
-            .iter()
-            .any(|c| c.matched == MergeMatched::NotMatchedBySource);
-        let kind = match (keeps_source, keeps_target) {
-            (false, false) => JoinKind::Inner,
-            (true, false) => JoinKind::Left,
-            (false, true) => JoinKind::Right,
-            (true, true) => JoinKind::FullOuter,
-        };
-        let mut joined = self.merge_join(m, kind)?;
+        let mut joined = self.merge_join_input(m)?;
         if joined
             .from
             .as_ref()
@@ -103,6 +89,27 @@ impl Engine {
         self.lock_runs(source_only, &source, &ctes)?;
         let target = unmatched(tgt, src)?;
         self.lock_runs(target_only, &target, &ctes)
+    }
+
+    pub(crate) fn merge_join_input(
+        &self,
+        m: &MergeStatement,
+    ) -> Result<SelectStatement, EngineError> {
+        let keeps_source = m
+            .clauses
+            .iter()
+            .any(|c| c.matched == MergeMatched::NotMatched);
+        let keeps_target = m
+            .clauses
+            .iter()
+            .any(|c| c.matched == MergeMatched::NotMatchedBySource);
+        let kind = match (keeps_source, keeps_target) {
+            (false, false) => JoinKind::Inner,
+            (true, false) => JoinKind::Left,
+            (false, true) => JoinKind::Right,
+            (true, true) => JoinKind::FullOuter,
+        };
+        self.merge_join(m, kind)
     }
 
     /// `SELECT 1 FROM source s <kind> JOIN target t ON <on>`.

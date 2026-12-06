@@ -258,3 +258,27 @@ fn a_merge_reads_function_rows_and_their_column_aliases() {
         "3"
     );
 }
+
+#[test]
+fn explain_merge_plans_the_join_without_writing() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE dst (id int, v int)",
+        "CREATE TABLE src (id int, v int)",
+        "CREATE TABLE child () INHERITS (src)",
+        "INSERT INTO dst VALUES (1, 0)",
+        "INSERT INTO src VALUES (1, 10)",
+        "INSERT INTO child VALUES (2, 20)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+
+    let sql = "EXPLAIN (COSTS OFF) MERGE INTO dst d USING src s ON d.id = s.id                WHEN MATCHED THEN UPDATE SET v = s.v                WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.v)";
+    let out = run(&mut e, sql);
+    assert_eq!(out.lines().next(), Some("Merge on dst d"), "{out}");
+    assert!(out.contains("Join") && out.contains("Append"), "{out}");
+    for table in ["dst", "src", "child"] {
+        assert!(out.contains(&format!("Seq Scan on {table}")), "{out}");
+    }
+    assert_eq!(run(&mut e, "SELECT * FROM dst"), "1|0");
+}

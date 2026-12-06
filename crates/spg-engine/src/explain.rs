@@ -2,8 +2,11 @@
 //! human-readable lines, annotate row estimates, and suggest missing
 //! indexes. Split out of `lib.rs` (v7.32 engine modularisation).
 
+// CARVE-OUT: pre-existing plan rendering and execution
+
 mod function_cost;
 mod join_filters;
+mod merge;
 mod named;
 
 use alloc::string::String;
@@ -1910,6 +1913,12 @@ impl Engine {
                 plan_tree = Some(tree);
                 Some(s)
             }
+            spg_sql::ast::Statement::Merge(m) => {
+                let root = self.merge_plan_tree(m)?;
+                render_costed(&root, !e.costs_off, &mut lines);
+                plan_tree = Some(root);
+                None
+            }
             dml @ (spg_sql::ast::Statement::Insert(_)
             | spg_sql::ast::Statement::Update(_)
             | spg_sql::ast::Statement::Delete(_)) => {
@@ -1922,7 +1931,7 @@ impl Engine {
                 plan_tree = None;
                 let _ = &plan_tree;
                 return Err(EngineError::Unsupported(alloc::format!(
-                    "EXPLAIN body must be SELECT / INSERT / UPDATE / DELETE, got {other:?}"
+                    "EXPLAIN body must be SELECT / INSERT / UPDATE / DELETE / MERGE, got {other:?}"
                 )));
             }
         };
@@ -1945,7 +1954,7 @@ impl Engine {
             // SELECT bodies only (a DML ANALYZE would have to really write).
             let Some(sel) = sel else {
                 return Err(EngineError::Unsupported(String::from(
-                    "EXPLAIN ANALYZE on INSERT/UPDATE/DELETE cannot run on the read-only path",
+                    "EXPLAIN ANALYZE on INSERT/UPDATE/DELETE/MERGE cannot run on the read-only path",
                 )));
             };
             // v7.39 (round 227, Phase 3) — PG-shaped ANALYZE. Snapshot the

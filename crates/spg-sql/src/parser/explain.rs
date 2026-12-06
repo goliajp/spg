@@ -72,6 +72,10 @@ impl Parser {
                 self.advance();
                 self.parse_delete_after_keyword()?
             }
+            Token::Ident(s) if s.eq_ignore_ascii_case("merge") => {
+                self.advance();
+                self.parse_merge_after_keyword()?
+            }
             _ => self.parse_select_stmt()?,
         };
         if matches!(
@@ -80,11 +84,12 @@ impl Parser {
                 | Statement::Insert(_)
                 | Statement::Update(_)
                 | Statement::Delete(_)
+                | Statement::Merge(_)
         ) {
             return Ok(inner);
         }
         Err(self.err(format!(
-            "EXPLAIN body must be SELECT / INSERT / UPDATE / DELETE, got {inner:?}"
+            "EXPLAIN body must be SELECT / INSERT / UPDATE / DELETE / MERGE, got {inner:?}"
         )))
     }
 
