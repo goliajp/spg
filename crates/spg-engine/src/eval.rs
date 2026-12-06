@@ -3929,6 +3929,9 @@ fn eval_function_call_positional(
                 spg_storage::DataType::Xid
                     | spg_storage::DataType::Xid8
                     | spg_storage::DataType::Oid
+                    | spg_storage::DataType::TextTyped(
+                        spg_storage::TextKind::PgSnapshot | spg_storage::TextKind::TxidSnapshot,
+                    )
                     // one `Value::Json` holds json and jsonb alike
                     | spg_storage::DataType::Jsonb
                     | spg_storage::DataType::JsonArray

@@ -2193,12 +2193,8 @@ fn apply_builtin_arms(
             .map_or(Value::Null, |v| {
                 Value::BigInt(i64::try_from(v).unwrap_or(i64::MAX))
             })),
-        // txid_current_snapshot / pg_current_snapshot — full snapshot structure with
-        // xmin/xmax/xip_list. Return NULL for the scalar surface until we have a snapshot text
-        // type. v7.39 (round 518) — `txid_current_snapshot()` answered NULL, so a caller could not
-        // read the snapshot it was about to be compared against. The engine has one; this renders
-        // it in PG's `xmin:xmax:xip_list` form, which is exactly what `txid_visible_in_snapshot`
-        // (round 517) reads back.
+        // The declared snapshot types share the text representation read by
+        // txid_visible_in_snapshot: xmin:xmax:xip_list.
         ids::txid_current_snapshot | ids::pg_current_snapshot if args.is_empty() => {
             let Some(engine) = ctx.engine else {
                 return Ok(Value::Null);

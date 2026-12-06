@@ -1247,6 +1247,14 @@ fn function_return_shape(
         | "date_format" => (DataType::Text, true),
         // 9.0.0 — `pg_typeof` is `regtype` on PG 18.6.
         "pg_typeof" => (DataType::RegType, true),
+        "pg_current_xact_id" if !crate::replay_mode::older_release() => (DataType::Xid8, false),
+        "pg_current_xact_id_if_assigned" if !crate::replay_mode::older_release() => (DataType::Xid8, true),
+        "pg_current_snapshot" if !crate::replay_mode::older_release() => {
+            (DataType::TextTyped(spg_storage::TextKind::PgSnapshot), false)
+        }
+        "txid_current_snapshot" if !crate::replay_mode::older_release() => {
+            (DataType::TextTyped(spg_storage::TextKind::TxidSnapshot), false)
+        }
         // the to_reg* family answers the type it names, NULL when nothing
         "to_regclass" | "pg_partition_root" => (DataType::RegClass, true),
         "to_regtype" => (DataType::RegType, true),

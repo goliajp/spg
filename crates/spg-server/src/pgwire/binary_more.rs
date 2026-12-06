@@ -48,6 +48,32 @@ pub(super) fn send(out: &mut Vec<u8>, v: &Value<'_>) -> Option<Result<(), String
     Some(Ok(()))
 }
 
+/// PostgreSQL uses the same binary layout for pg_snapshot and txid_snapshot.
+pub(super) fn snapshot(text: &str) -> Result<Vec<u8>, String> {
+    let invalid_snapshot = || format!("invalid transaction snapshot: {text}");
+    let mut parts = text.splitn(3, ':');
+    let mut number = || {
+        parts
+            .next()
+            .and_then(|part| part.parse::<u64>().ok())
+            .ok_or_else(invalid_snapshot)
+    };
+    let (xmin, xmax) = (number()?, number()?);
+    let active = parts.next().ok_or_else(invalid_snapshot)?;
+    let active_ids = active.split(',').filter(|_| !active.is_empty());
+    let mut bytes = Vec::with_capacity(20 + active_ids.clone().count() * 8);
+    bytes.extend_from_slice(&[0; 4]);
+    bytes.extend_from_slice(&xmin.to_be_bytes());
+    bytes.extend_from_slice(&xmax.to_be_bytes());
+    for id in active_ids {
+        let id = id.parse::<u64>().map_err(|_| invalid_snapshot())?;
+        bytes.extend_from_slice(&id.to_be_bytes());
+    }
+    let count = i32::try_from((bytes.len() - 20) / 8).map_err(|_| invalid_snapshot())?;
+    bytes[..4].copy_from_slice(&count.to_be_bytes());
+    Ok(bytes)
+}
+
 fn cell(out: &mut Vec<u8>, payload: &[u8]) {
     let len = i32::try_from(payload.len()).expect("a cell under 2 GiB");
     out.extend_from_slice(&len.to_be_bytes());

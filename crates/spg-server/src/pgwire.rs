@@ -7360,7 +7360,16 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
         }
         Value::Real(x) => put(&x.to_be_bytes()),
         Value::Float(x) => put(&x.to_be_bytes()),
-        // Text-family binary format IS the UTF-8 payload.
+        Value::Text(s)
+            if matches!(
+                ty,
+                DataType::TextTyped(
+                    spg_storage::TextKind::PgSnapshot | spg_storage::TextKind::TxidSnapshot
+                )
+            ) =>
+        {
+            put(&binary_more::snapshot(s)?);
+        }
         Value::Text(s) | Value::BpChar(s) => put(s.as_bytes()),
         Value::Json(s) => {
             if matches!(ty, DataType::Jsonb) {
@@ -8147,7 +8156,11 @@ const fn pg_type_len(ty: DataType) -> i16 {
         DataType::Int | DataType::Date | DataType::Real => 4,
         // v7.38 (T-tstz Phase 1) — timestamptz is a fixed 8-byte type (PG
         // typlen 8), same as timestamp; it fell to the varlena catch-all.
-        DataType::BigInt | DataType::Float | DataType::Timestamp | DataType::Timestamptz => 8,
+        DataType::BigInt
+        | DataType::Xid8
+        | DataType::Float
+        | DataType::Timestamp
+        | DataType::Timestamptz => 8,
         DataType::Interval => 16,
         // v7.17.0 — UUID is fixed 16 bytes (RFC 4122 / PG OID 2950).
         DataType::Uuid => 16,

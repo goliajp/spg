@@ -113,6 +113,7 @@ pub(crate) fn same_encoding(a: &DataType, b: &DataType) -> bool {
             D::Numeric { .. } => 5,
             // an oid array's value is a bigint array
             D::BigIntArray | D::OidArray => 6,
+            D::BigInt | D::Xid8 => 7,
             _ => 0,
         }
     };

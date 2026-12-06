@@ -245,3 +245,66 @@ fn without_a_wal_the_snapshot_a_statement_writes_is_the_checkpoint() {
         "{before} -> {after}"
     );
 }
+
+#[test]
+fn current_transaction_ids_and_snapshots_have_their_declared_wire_types() {
+    let dir = unique_tmpdir();
+    let (raw, addrs) = spawn(&dir);
+    let _guard = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT pg_typeof(pg_current_xact_id()),              pg_typeof(pg_current_xact_id_if_assigned()), pg_typeof(pg_current_snapshot()),              pg_typeof(txid_current_snapshot()), pg_typeof(txid_current())",
+        ),
+        "xid8|xid8|pg_snapshot|txid_snapshot|bigint"
+    );
+    let (rows, oids) = query(
+        &mut s,
+        "SELECT pg_current_xact_id(), pg_current_xact_id_if_assigned(),          pg_current_snapshot(), txid_current_snapshot()",
+    );
+    assert_eq!(oids, [5069, 5069, 5038, 2970]);
+    assert_eq!(rows.len(), 1);
+    let fields: Vec<_> = rows[0].split('|').collect();
+    assert_eq!(fields.len(), 4);
+    assert!(fields[0].parse::<u64>().unwrap() > 0);
+    assert_eq!(fields[0], fields[1]);
+    assert_eq!(fields[2], fields[3]);
+    assert_eq!(fields[2].split(':').count(), 3);
+}
+
+#[test]
+fn transaction_snapshots_and_xid8_are_sent_in_postgresql_binary_format() {
+    use crate::e2e_pg_extended::{send_bind_binary_results, send_execute, send_parse, send_sync};
+    let dir = unique_tmpdir();
+    let (raw, addrs) = spawn(&dir);
+    let _guard = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    send_parse(
+        &mut s,
+        "snapshot",
+        "SELECT '4294967300:4294967310:4294967301,4294967309'::pg_snapshot,          '4294967300:4294967310:4294967301,4294967309'::txid_snapshot,          '4294967301'::xid8",
+    );
+    send_bind_binary_results(&mut s, "portal", "snapshot");
+    send_execute(&mut s, "portal");
+    send_sync(&mut s);
+    let replies = read_until_ready(&mut s);
+    assert!(!replies.iter().any(|m| m.ty == b'E'));
+    let row = cells(&replies.iter().find(|m| m.ty == b'D').unwrap().body);
+    let snapshot = [
+        2_u32.to_be_bytes().as_slice(),
+        4_294_967_300_u64.to_be_bytes().as_slice(),
+        4_294_967_310_u64.to_be_bytes().as_slice(),
+        4_294_967_301_u64.to_be_bytes().as_slice(),
+        4_294_967_309_u64.to_be_bytes().as_slice(),
+    ]
+    .concat();
+    assert_eq!(
+        row,
+        [
+            Some(snapshot.clone()),
+            Some(snapshot),
+            Some(4_294_967_301_u64.to_be_bytes().to_vec())
+        ]
+    );
+}

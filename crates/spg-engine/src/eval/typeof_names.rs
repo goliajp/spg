@@ -28,6 +28,9 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
         D::Char1 => "\"char\"",
         D::Xid => "xid",
         D::Xid8 => "xid8",
+        D::TextTyped(
+            kind @ (spg_storage::TextKind::PgSnapshot | spg_storage::TextKind::TxidSnapshot),
+        ) => kind.type_name(),
         D::TsVector => "tsvector",
         D::TsQuery => "tsquery",
         D::Cid => "cid",
