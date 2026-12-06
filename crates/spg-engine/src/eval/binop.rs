@@ -3644,7 +3644,11 @@ fn as_f64(v: &Value<'_>) -> Result<f64, EvalError> {
         // v7.39 (round 271) — parse the decimal text instead of
         // dividing by a power built with repeated multiplication,
         // which accumulated rounding error and ran to infinity once `scale` could exceed 308.
-        Value::Numeric { scaled, scale, .. } => Ok(crate::eval::format_numeric(*scaled, *scale)
+        Value::Numeric {
+            scaled,
+            scale,
+            kind,
+        } => Ok(crate::eval::format_numeric_kind(*kind, *scaled, *scale)
             .parse()
             .unwrap_or(f64::NAN)),
         // v7.39 (read01 numeric.c) — a big NUMERIC in a mixed float op

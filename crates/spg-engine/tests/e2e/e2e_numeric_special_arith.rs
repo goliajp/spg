@@ -6,6 +6,20 @@
 
 use spg_engine::{Engine, QueryResult};
 
+#[test]
+fn numeric_specials_keep_their_value_in_mixed_float_operations() {
+    let mut e = Engine::new();
+    assert_eq!(
+        crate::e2e_fk_internal_triggers_920::run(
+            &mut e,
+            "SELECT 'NaN'::numeric = 'NaN'::float8, 'Infinity'::numeric < 1.5::float8, \
+                    'Infinity'::numeric = 'Infinity'::float8, '-Infinity'::numeric < 1.5::real, \
+                    'NaN'::numeric + 1.5::float8, 'Infinity'::numeric + '-Infinity'::float8",
+        ),
+        "t|f|t|t|NaN|NaN"
+    );
+}
+
 fn t(e: &mut Engine, sql: &str) -> String {
     match e.execute(sql).unwrap() {
         QueryResult::Rows { rows, .. } => match &rows[0].values[0] {
