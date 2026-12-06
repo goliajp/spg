@@ -113,3 +113,37 @@ fn prepared_returning_survives_crash() {
         "prepared RETURNING inserts must replay"
     );
 }
+
+#[test]
+fn merge_analyze_replays_in_embedded_mode() {
+    let dir = tmpdir("explain-merge");
+    let db_path = dir.join("spg.db");
+    let analyze = "EXPLAIN /* execute changes */ ANALYSE MERGE INTO t USING s ON t.id = s.id
+        WHEN MATCHED THEN UPDATE SET v = t.v + s.v";
+    {
+        let mut db = Database::open_path(&db_path).unwrap();
+        for sql in [
+            "CREATE TABLE t (id int PRIMARY KEY, v int)",
+            "CREATE TABLE s (id int, v int)",
+            "INSERT INTO t VALUES (1, 10)",
+            "INSERT INTO s VALUES (1, 2)",
+            analyze,
+            "BEGIN",
+            analyze,
+            "ROLLBACK",
+            "BEGIN",
+            analyze,
+            "COMMIT",
+        ] {
+            db.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+        }
+        assert_eq!(count(&mut db, "SELECT id FROM t WHERE v = 14"), 1);
+        db.simulate_crash();
+    }
+    Database::force_unlock(&db_path).unwrap();
+    let mut db = Database::open_path(&db_path).unwrap();
+    assert_eq!(count(&mut db, "SELECT id FROM t WHERE v = 14"), 1);
+    assert_eq!(count(&mut db, "SELECT id FROM t"), 1);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}

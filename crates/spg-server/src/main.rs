@@ -3511,6 +3511,8 @@ fn sql_is_user_mgmt(sql: &str) -> bool {
         || (lower.starts_with("drop ") && lower["drop ".len()..].trim_start().starts_with("user"))
 }
 
+pub(crate) use spg_sql::tx_control::sql_is_dmlish;
+
 /// v4.34: true when the statement controls transaction boundaries
 /// (`BEGIN` / `START TRANSACTION` / `COMMIT` / `ROLLBACK` /
 /// `SAVEPOINT` / `RELEASE`). The auto-commit BEGIN..COMMIT wrap
@@ -3541,20 +3543,6 @@ pub(crate) fn rows_are_logged(sql: &str) -> bool {
     spg_engine::LOGGED_CALL_NEEDLES
         .iter()
         .any(|n| b.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n)))
-}
-
-pub(crate) fn sql_is_dmlish(sql: &str) -> bool {
-    let verb = spg_sql::tx_control::head_word(sql).to_ascii_lowercase();
-    match verb.as_str() {
-        "insert" | "update" | "delete" | "merge" => true,
-        "with" => {
-            let lower = sql.to_ascii_lowercase();
-            ["insert", "update", "delete", "merge"]
-                .iter()
-                .any(|kw| lower.contains(kw))
-        }
-        _ => false,
-    }
 }
 
 fn sql_is_tx_control(sql: &str) -> bool {

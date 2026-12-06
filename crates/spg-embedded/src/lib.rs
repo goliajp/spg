@@ -75,6 +75,7 @@
 //! threading), so it lives in its own crate to keep the `no_std` boundary clean.
 
 pub use spg_engine::{CatalogSnapshot, Engine, EngineError, ParsedStatement, QueryResult};
+use spg_sql::tx_control::sql_is_dmlish;
 // v7.38 P0 元机制 A — re-export the macro so downstream crates that
 // only depend on spg-embedded (e.g. spg-sqlx) can fire injection
 // points without pulling in spg-engine directly.
@@ -1846,30 +1847,6 @@ fn sql_is_read_only(sql: &str) -> bool {
             | "wait"
             | "with"
     )
-}
-
-/// v7.39 (round 180) — does this SQL text mutate data even though its
-/// head word looks read-shaped or its result is `Rows`? Two callers:
-///   * a DML with RETURNING answers `Rows` (not CommandOk), so the
-///     `modified_catalog` gate alone would skip its WAL record;
-///   * a writable CTE (`WITH … INSERT/UPDATE/DELETE/MERGE`) starts
-///     with `with`, which [`sql_is_read_only`] classifies as a read.
-/// Both were silent durability losses on the embedded autocommit and
-/// in-tx buffer paths (server twin fixed in r178). The WITH arm is a
-/// conservative substring probe — a false positive only adds a
-/// harmless replayed statement to the WAL.
-fn sql_is_dmlish(sql: &str) -> bool {
-    let head = spg_sql::tx_control::head_word(sql).to_ascii_lowercase();
-    match head.as_str() {
-        "insert" | "update" | "delete" | "merge" => true,
-        "with" => {
-            let lower = sql.to_ascii_lowercase();
-            ["insert", "update", "delete", "merge"]
-                .iter()
-                .any(|kw| lower.contains(kw))
-        }
-        _ => false,
-    }
 }
 
 /// v7.39 (round 180) — should this statement's outcome reach the WAL

@@ -370,6 +370,7 @@ mod e2e_explain;
 mod e2e_explain_expression_index_920;
 mod e2e_explain_function_scan_920;
 mod e2e_explain_join_filters_920;
+mod e2e_explain_merge_tx_920;
 mod e2e_explain_scan_quals_920;
 mod e2e_explain_sort_spilled_wire_v7405;
 mod e2e_explain_typed_filters_920;

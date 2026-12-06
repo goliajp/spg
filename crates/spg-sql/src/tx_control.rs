@@ -78,6 +78,27 @@ pub fn head_word(sql: &str) -> &str {
     Words(sql).next().unwrap_or("")
 }
 
+/// Whether a row-valued result from this SQL may carry a write that needs logging.
+#[must_use]
+pub fn sql_is_dmlish(sql: &str) -> bool {
+    let head = head_word(sql).to_ascii_lowercase();
+    match head.as_str() {
+        "insert" | "update" | "delete" | "merge" => true,
+        "explain" => matches!(
+            crate::parser::parse_statement(sql),
+            Ok(crate::ast::Statement::Explain(e)) if e.executed_dml().is_some()
+        ),
+        // A false positive only appends a harmless replayed statement.
+        "with" => {
+            let lower = sql.to_ascii_lowercase();
+            ["insert", "update", "delete", "merge"]
+                .iter()
+                .any(|kw| lower.contains(kw))
+        }
+        _ => false,
+    }
+}
+
 /// The words of a text up to the first thing that is neither a word nor
 /// between words.
 struct Words<'a>(&'a str);
