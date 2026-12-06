@@ -8658,7 +8658,7 @@ fn apply_builtin_arms(
             super::mysql_unix_timestamp::evaluate(args, ctx)
         }
         ids::unix_timestamp => unix_timestamp_of(args),
-        ids::from_unixtime => from_unixtime(args),
+        ids::from_unixtime => from_unixtime(args, ctx),
         // v7.17.0 Phase 3.8 — PG `format(fmt, args…)` sprintf-style.
         // Conversion specifiers: `%s` (literal string from arg),
         // `%I` (quoted identifier), `%L` (quoted SQL literal),

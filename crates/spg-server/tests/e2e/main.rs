@@ -568,6 +568,7 @@ mod e2e_mysql_ctas_920;
 mod e2e_mysql_date_add_microsecond_920;
 mod e2e_mysql_ddl_crash_920;
 mod e2e_mysql_format_decimal_920;
+mod e2e_mysql_from_unixtime_range_920;
 mod e2e_mysql_get_lock_waits_920;
 mod e2e_mysql_having_filter_920;
 mod e2e_mysql_identity_920;

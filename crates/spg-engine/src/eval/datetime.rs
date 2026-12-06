@@ -1104,7 +1104,10 @@ fn text_unix_seconds(t: &str) -> Value<'static> {
 /// v7.17.0 Phase 3.P0-29 — `FROM_UNIXTIME(n)` returns a TIMESTAMP
 /// at `n` seconds past the Unix epoch. `FROM_UNIXTIME(n, fmt)`
 /// applies MySQL date_format on top, returning TEXT.
-pub(super) fn from_unixtime(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+pub(super) fn from_unixtime(
+    args: &[Value<'_>],
+    ctx: &super::EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
     if !(1..=2).contains(&args.len()) {
         return Err(EvalError::WrongArity {
             name: alloc::string::String::from("from_unixtime"),
@@ -1112,6 +1115,9 @@ pub(super) fn from_unixtime(args: &[Value<'_>]) -> Result<Value<'static>, EvalEr
         });
     }
     if args.iter().any(|v| matches!(v, Value::Null)) {
+        return Ok(Value::Null);
+    }
+    if ctx.mysql_dialect && matches!(&args[0], Value::Float(x) if *x < 0.0) {
         return Ok(Value::Null);
     }
     let secs: i64 = match &args[0] {
@@ -1132,6 +1138,9 @@ pub(super) fn from_unixtime(args: &[Value<'_>]) -> Result<Value<'static>, EvalEr
             });
         }
     };
+    if ctx.mysql_dialect && !(0..=super::mysql_unix_timestamp::LAST_SECOND).contains(&secs) {
+        return Ok(Value::Null);
+    }
     let ts = Value::Timestamp(secs.saturating_mul(1_000_000));
     if args.len() == 1 {
         Ok(ts)

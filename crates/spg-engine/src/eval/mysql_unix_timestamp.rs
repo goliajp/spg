@@ -5,7 +5,8 @@ use super::{EvalContext, EvalError, mysql_dates, value_to_text};
 
 const SECOND: i64 = 1_000_000;
 const DAY: i64 = 86_400 * SECOND;
-const LAST_MICROSECOND: i64 = 32_536_771_199_999_999;
+pub(super) const LAST_SECOND: i64 = 32_536_771_199;
+const LAST_MICROSECOND: i64 = LAST_SECOND * SECOND + SECOND - 1;
 const MAX_FSP: u16 = 6;
 
 pub(super) fn evaluate(
