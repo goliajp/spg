@@ -3161,6 +3161,11 @@ impl Engine {
         // in the session params, and `table` borrows self mutably.
         let session_zone = self.session_coercion();
         let insert_sess_bag = self.dml_session();
+        let preserve_auto_zero = insert_mysql
+            && self.session_param("sql_mode").is_some_and(|mode| {
+                mode.split(',')
+                    .any(|flag| flag.trim().eq_ignore_ascii_case("NO_AUTO_VALUE_ON_ZERO"))
+            });
         // 9.2.0 (L1) — read, not written: the rows are built from the
         // schema; the write below borrows the table again. (Next to
         // readers the statement may not take it mutably at all.)
@@ -3218,6 +3223,7 @@ impl Engine {
             &mut minted,
             &mut auto_cursors_out,
             insert_mysql,
+            preserve_auto_zero,
             // v7.39 (round 470) — `INSERT IGNORE` bends values, and so does
             // a non-strict `sql_mode`. Same conversion, different trigger.
             insert_mysql && stmt.mysql_ignore,
@@ -3229,7 +3235,12 @@ impl Engine {
         );
         let mut all_values = match parsed {
             Ok(rows) => rows,
-            Err(e) => return Err(self.mysql_rows_begun(rows_begun, e)),
+            Err(e) => {
+                if preserve_auto_zero && minted.is_empty() {
+                    self.release_unused_mysql_auto();
+                }
+                return Err(self.mysql_rows_begun(rows_begun, e));
+            }
         };
         // Stage 2 — FK enforcement on the immutable catalog.
         // Non-lexical lifetimes release the mutable borrow on
@@ -3247,6 +3258,9 @@ impl Engine {
             &minted,
             all_values.len(),
         )?;
+        if preserve_auto_zero && minted.is_empty() {
+            self.release_unused_mysql_auto();
+        }
         // v7.39 (round 712) — a constraint that is DEFERRED right now sits
         // out the statement-time check; the COMMIT sweep (or a SET
         // CONSTRAINTS … IMMEDIATE) runs it instead. This is the enforcement
@@ -4480,29 +4494,14 @@ pub(crate) fn is_column_default_marker(e: &Expr) -> bool {
     matches!(e, Expr::FunctionCall { name, args, ..} if name == "__column_default" && args.is_empty())
 }
 
-/// Whether this AUTO_INCREMENT column needs a generated value for the cell:
-/// NULL on PG, and on MySQL an integer zero too (`VALUES (0)` or `'0'`), as
-/// MariaDB 11 does. `NO_AUTO_VALUE_ON_ZERO` is not honoured.
-fn auto_increment_needs_value(col: &ColumnSchema, raw: &Value<'_>, mysql: bool) -> bool {
-    if !col.auto_increment {
-        return false;
-    }
-    if raw.is_null() {
-        return true;
-    }
-    mysql
-        && match raw {
-            Value::SmallInt(n) => *n == 0,
-            Value::Int(n) => *n == 0,
-            Value::BigInt(n) => *n == 0,
-            Value::Text(s) => s.trim().parse::<i64>() == Ok(0),
-            _ => false,
-        }
+/// NULL generates an AUTO_INCREMENT value. MySQL can use explicit zero for that too.
+fn auto_increment_needs_value(col: &ColumnSchema, raw: &Value<'_>, generate_on_zero: bool) -> bool {
+    col.auto_increment
+        && (raw.is_null() || (generate_on_zero && explicit_auto_value(raw) == Some(0)))
 }
 
 /// v7.39 (round 433) — the value an AUTO_INCREMENT cell was explicitly
-/// given, as an integer, or None when it is not an integer at all. Same
-/// widening as [`auto_increment_needs_value`] reads.
+/// given, as an integer, or None when it is not an integer at all.
 fn explicit_auto_value(raw: &Value<'_>) -> Option<i64> {
     match raw {
         Value::SmallInt(n) => Some(i64::from(*n)),
@@ -4741,6 +4740,7 @@ fn parse_insert_rows(
     // (big-endian number into a numeric column, bytes-as-string into a
     // text column) instead of failing the byte→column type check.
     mysql: bool,
+    preserve_auto_zero: bool,
     // v7.39 (round 434) — the statement was spelled `INSERT IGNORE`, so a
     // value the ordinary path would reject is bent to fit instead (see
     // `mysql_ignore_fit`). MySQL-only; a PG session never sets it.
@@ -4770,6 +4770,7 @@ fn parse_insert_rows(
     rows_begun: &mut usize,
 ) -> Result<Vec<Vec<Value<'static>>>, EngineError> {
     use spg_sql::ast::Overriding;
+    let generate_on_zero = mysql && !preserve_auto_zero;
     // v7.39 (round 523) — the session's date order, which the offset-detection above parses with.
     let date_order = session_zone.map_or(crate::eval::DateOrder::Mdy, |z| z.order);
     let schema_cols_len = column_meta.len();
@@ -4932,11 +4933,12 @@ fn parse_insert_rows(
                 let mut raw = match map[i] {
                     Some(j) => match &raw_tuple[j] {
                         Some(v) => v.clone(),
+                        None if preserve_auto_zero && col.auto_increment => Value::Int(0),
                         None => resolve_column_default_free(col, clock, insert_sess, engine)?,
                     },
                     None => resolve_column_default_free(col, clock, insert_sess, engine)?,
                 };
-                if auto_increment_needs_value(col, &raw, mysql) {
+                if auto_increment_needs_value(col, &raw, generate_on_zero) {
                     let next = if mysql {
                         let next = match auto_cursors.get(&i) {
                             Some(n) => *n,
@@ -5076,7 +5078,11 @@ fn parse_insert_rows(
                 let mut raw = if i < tuple_len {
                     let e = tuple_iter.next().expect("i < tuple_len has a value");
                     if is_column_default_marker(&e) {
-                        resolve_column_default_free(col, clock, insert_sess, engine)?
+                        if preserve_auto_zero && col.auto_increment {
+                            Value::Int(0)
+                        } else {
+                            resolve_column_default_free(col, clock, insert_sess, engine)?
+                        }
                     } else {
                         src_is_tstz = is_zoned(col.ty) && expr_names_an_instant(&e, date_order);
                         values_cell_to_value(e, catalog, insert_sess, date_order, engine)?
@@ -5084,7 +5090,7 @@ fn parse_insert_rows(
                 } else {
                     resolve_column_default_free(col, clock, insert_sess, engine)?
                 };
-                if auto_increment_needs_value(col, &raw, mysql) {
+                if auto_increment_needs_value(col, &raw, generate_on_zero) {
                     let next = if mysql {
                         let next = match auto_cursors.get(&i) {
                             Some(n) => *n,
