@@ -2320,6 +2320,9 @@ impl Engine {
                 if_exists,
                 cascade,
             } => self.exec_drop_table(names, temporary, if_exists, cascade),
+            Statement::DropIndexes {
+                names, if_exists, ..
+            } => self.drop_indexes(&names, if_exists),
             Statement::DropIndex {
                 name,
                 if_exists,

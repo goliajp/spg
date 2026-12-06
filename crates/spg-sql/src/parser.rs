@@ -2518,6 +2518,22 @@ impl Parser {
                         let if_exists_at = self.pos;
                         let if_exists = self.consume_if_exists();
                         let name = self.expect_relation_name()?;
+                        if !self.mysql_dialect && matches!(self.peek(), Token::Comma) {
+                            let mut names = vec![name];
+                            while matches!(self.peek(), Token::Comma) {
+                                self.advance();
+                                names.push(self.expect_relation_name()?);
+                            }
+                            let cascade = self.peek_keyword_ident("cascade");
+                            if cascade || self.peek_keyword_ident("restrict") {
+                                self.advance();
+                            }
+                            return Ok(Statement::DropIndexes {
+                                names,
+                                if_exists,
+                                cascade,
+                            });
+                        }
                         // v7.39.7 — MySQL's own spelling, which SPG refused.
                         //
                         // `DROP INDEX i ON t` is how MySQL drops an index; its names live inside a

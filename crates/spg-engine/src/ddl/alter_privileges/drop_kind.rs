@@ -23,6 +23,7 @@ impl Engine {
                 ("materialized view", names.as_slice())
             }
             Statement::DropSequence { names, .. } => ("sequence", names.as_slice()),
+            Statement::DropIndexes { names, .. } => ("index", names.as_slice()),
             Statement::DropIndex {
                 name, table: None, ..
             } => ("index", core::slice::from_ref(name)),

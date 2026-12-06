@@ -179,3 +179,73 @@ fn alter_table_access_method_reports_unknown_and_index_methods() {
     e.execute("ALTER TABLE IF EXISTS missing SET ACCESS METHOD nonexistent_method")
         .unwrap();
 }
+
+fn table_indexes(e: &mut Engine, schema: &str) -> Vec<String> {
+    let spg_engine::QueryResult::Rows { rows, .. } = e
+        .execute(&format!(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = '{schema}' ORDER BY indexname"
+        ))
+        .unwrap()
+    else {
+        panic!("expected index names");
+    };
+    rows.into_iter()
+        .map(|r| match &r.values[0] {
+            spg_storage::Value::Text(name) => name.to_string(),
+            other => panic!("expected an index name, got {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn drop_index_list_is_atomic_and_transactional() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE SCHEMA ddl_case",
+        "CREATE TABLE ddl_case.t (id int PRIMARY KEY, n int)",
+        "CREATE INDEX a ON ddl_case.t (n)",
+        "CREATE INDEX b ON ddl_case.t (id, n)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    assert!(
+        e.execute("DROP INDEX ddl_case.a, ddl_case.missing")
+            .is_err()
+    );
+    assert_eq!(table_indexes(&mut e, "ddl_case"), ["a", "b", "t_pkey"]);
+    let err = e
+        .execute("DROP INDEX ddl_case.a, ddl_case.t_pkey CASCADE")
+        .unwrap_err();
+    assert!(matches!(err, spg_engine::EngineError::Raised { sqlstate, .. } if sqlstate == "2BP01"));
+    assert_eq!(table_indexes(&mut e, "ddl_case"), ["a", "b", "t_pkey"]);
+
+    e.execute("BEGIN").unwrap();
+    e.execute("DROP INDEX ddl_case.a, ddl_case.b").unwrap();
+    assert_eq!(table_indexes(&mut e, "ddl_case"), ["t_pkey"]);
+    e.execute("ROLLBACK").unwrap();
+    assert_eq!(table_indexes(&mut e, "ddl_case"), ["a", "b", "t_pkey"]);
+
+    e.execute("DROP INDEX IF EXISTS ddl_case.a, ddl_case.missing, ddl_case.b RESTRICT")
+        .unwrap();
+    assert_eq!(table_indexes(&mut e, "ddl_case"), ["t_pkey"]);
+}
+
+#[test]
+fn drop_index_list_uses_search_path_and_explicit_public() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE SCHEMA ddl_case",
+        "CREATE TABLE ddl_case.t (id int)",
+        "CREATE TABLE public.t (id int)",
+        "CREATE INDEX first ON ddl_case.t (id)",
+        "CREATE INDEX second ON ddl_case.t (id)",
+        "CREATE INDEX first ON public.t (id)",
+        "CREATE INDEX second ON public.t (id)",
+        "SET search_path TO ddl_case, public",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    e.execute("DROP INDEX first, public.second, first").unwrap();
+    assert_eq!(table_indexes(&mut e, "ddl_case"), ["second"]);
+    assert_eq!(table_indexes(&mut e, "public"), ["first"]);
+}

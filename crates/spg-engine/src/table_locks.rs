@@ -40,6 +40,7 @@ pub(crate) struct PartOf {
 pub(crate) enum Target {
     Table(String),
     TableOfIndex(String),
+    TableOfPgIndex(String),
     TablesOfSequence(String),
 }
 
@@ -92,6 +93,13 @@ pub(crate) fn statement_table_locks(
         | Statement::MysqlMaintain(_, t) => {
             tables(&mut out, t.iter().map(|r| &r.name), M::ShareUpdateExclusive)
         }
+        Statement::DropIndexes { names, .. } => {
+            out.extend(
+                names
+                    .iter()
+                    .map(|name| (Target::TableOfPgIndex(name.clone()), M::AccessExclusive)),
+            );
+        }
         Statement::DropIndex { name, .. } => {
             out.push((Target::TableOfIndex(name.clone()), M::AccessExclusive));
         }
@@ -111,7 +119,9 @@ pub(crate) fn statement_table_locks(
         .iter()
         .filter_map(|(t, _)| match t {
             Target::Table(n) => Some(n.clone()),
-            Target::TableOfIndex(_) | Target::TablesOfSequence(_) => None,
+            Target::TableOfIndex(_) | Target::TableOfPgIndex(_) | Target::TablesOfSequence(_) => {
+                None
+            }
         })
         .collect();
     for t in read_tables {
@@ -196,6 +206,7 @@ const fn takes_a_strong_lock(stmt: &Statement) -> bool {
             | Statement::Analyze(_)
             | Statement::MysqlMaintain(..)
             | Statement::DropIndex { .. }
+            | Statement::DropIndexes { .. }
             | Statement::AlterIndex(_)
     ) || moved_sequence(stmt).is_some()
 }
@@ -339,6 +350,11 @@ impl crate::Engine {
                     .find(|t| t.indices().iter().any(|i| i.name == *ix))
                     .into_iter()
                     .for_each(lock),
+                Target::TableOfPgIndex(name) => {
+                    if let Some(index) = crate::ddl::index_drop::named_index(cat, name) {
+                        cat.get_by_key(&index.table).into_iter().for_each(lock);
+                    }
+                }
                 Target::TablesOfSequence(s) => {
                     for t in crate::ddl::sequence_rename::tables_naming_sequence(cat, s) {
                         lock(t);

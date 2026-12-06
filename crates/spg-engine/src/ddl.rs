@@ -1,6 +1,7 @@
 //! DDL execution: CREATE / DROP / ALTER of schema objects.
 
 mod access_method;
+pub(crate) mod index_drop;
 mod add_column;
 mod aggregate_attrs;
 mod aggregate_deps;

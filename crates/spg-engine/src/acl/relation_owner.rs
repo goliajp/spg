@@ -45,6 +45,12 @@ impl Engine {
             Statement::DropSequence {
                 names, if_exists, ..
             } => each(names, *if_exists, &|n| self.sequence_found(n)),
+            Statement::DropIndexes {
+                names, if_exists, ..
+            } => each(names, *if_exists, &|name| {
+                let index = crate::ddl::index_drop::named_index(self.active_catalog(), name)?;
+                self.owner_of_index(&index, name)
+            }),
             Statement::DropIndex {
                 name, table: None, ..
             } => self.require_found(self.index_found(name)),
@@ -175,7 +181,15 @@ impl Engine {
     fn index_found(&self, name: &str) -> Option<Found> {
         let cat = self.active_catalog();
         let index = crate::system_catalog::index_for_key(cat, name)?;
-        let t = cat.get(&index.table)?;
+        self.owner_of_index(&index, name)
+    }
+
+    fn owner_of_index(
+        &self,
+        index: &crate::system_catalog::CatalogIndex,
+        name: &str,
+    ) -> Option<Found> {
+        let t = self.active_catalog().get_by_key(&index.table)?;
         let owner = String::from(self.table_owner(t.schema()));
         Some((owner, format!("index {}", bare_of(name))))
     }

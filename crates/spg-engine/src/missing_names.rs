@@ -44,6 +44,11 @@ pub(crate) fn utility_targets(stmt: &Statement) -> Vec<&str> {
             names,
             if_exists: false,
         }
+        | Statement::DropIndexes {
+            names,
+            if_exists: false,
+            ..
+        }
         | Statement::Truncate { tables: names, .. } => all(names),
         Statement::DropIndex {
             name,

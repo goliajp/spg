@@ -58,7 +58,8 @@ fn named_objects(stmt: &Statement) -> Vec<&str> {
         | Statement::DropMaterializedView { names, .. }
         | Statement::DropType { names, .. }
         | Statement::DropDomain { names, .. }
-        | Statement::DropObjects { names, .. } => all(names),
+        | Statement::DropObjects { names, .. }
+        | Statement::DropIndexes { names, .. } => all(names),
         Statement::DropIndex { name, .. }
         | Statement::DropTrigger { table: name, .. }
         | Statement::DropRule { table: name, .. }

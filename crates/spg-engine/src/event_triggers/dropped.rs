@@ -130,7 +130,8 @@ impl Engine {
             Statement::DropTable { names, .. }
             | Statement::DropView { names, .. }
             | Statement::DropMaterializedView { names, .. }
-            | Statement::DropSequence { names, .. } => names.iter().filter_map(relation).collect(),
+            | Statement::DropSequence { names, .. }
+            | Statement::DropIndexes { names, .. } => names.iter().filter_map(relation).collect(),
             Statement::DropIndex { name, .. } => relation(name).into_iter().collect(),
             Statement::DropType { names, .. } | Statement::DropDomain { names, .. } => names
                 .iter()

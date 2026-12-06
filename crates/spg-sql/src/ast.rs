@@ -680,6 +680,12 @@ pub enum Statement {
         /// every table for the name, and is what the MySQL dialect refuses — as MySQL does.
         table: Option<String>,
     },
+    /// PostgreSQL `DROP INDEX` with more than one target.
+    DropIndexes {
+        names: Vec<String>,
+        if_exists: bool,
+        cascade: bool,
+    },
     /// `PREPARE <name> [(type, …)] AS <stmt>`, for the session; the body
     /// keeps its `$N`, substituted at EXECUTE.
     Prepare {
@@ -3614,7 +3620,7 @@ impl Statement {
             Self::DropTable { .. } => Some("DROP TABLE"),
             Self::AlterTable { .. } => Some("ALTER TABLE"),
             Self::CreateIndex { .. } => Some("CREATE INDEX"),
-            Self::DropIndex { .. } => Some("DROP INDEX"),
+            Self::DropIndex { .. } | Self::DropIndexes { .. } => Some("DROP INDEX"),
             Self::AlterIndex { .. } => Some("ALTER INDEX"),
             Self::CreateView { .. } => Some("CREATE VIEW"),
             Self::DropView { .. } => Some("DROP VIEW"),
@@ -5518,6 +5524,7 @@ impl Statement {
                 temporary: false, ..
             }
             | Self::DropIndex { .. }
+            | Self::DropIndexes { .. }
             | Self::MysqlDatabase(_)
             | Self::DropDatabase { .. }
             | Self::RenameTables(_)
@@ -5665,6 +5672,7 @@ impl Statement {
             | Statement::Vacuum { .. }
             | Statement::DropTable { .. }
             | Statement::DropIndex { .. }
+            | Statement::DropIndexes { .. }
             | Statement::CreateTable(_)
             | Statement::CreateExtension(_)
             | Statement::DoBlock(_)
@@ -6282,6 +6290,26 @@ impl fmt::Display for Statement {
                         f.write_str(", ")?;
                     }
                     write!(f, "{}", quote_ident(n))?;
+                }
+                if *cascade {
+                    f.write_str(" CASCADE")?;
+                }
+                Ok(())
+            }
+            Self::DropIndexes {
+                names,
+                if_exists,
+                cascade,
+            } => {
+                f.write_str("DROP INDEX ")?;
+                if *if_exists {
+                    f.write_str("IF EXISTS ")?;
+                }
+                for (at, name) in names.iter().enumerate() {
+                    if at > 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(&quote_ident(name))?;
                 }
                 if *cascade {
                     f.write_str(" CASCADE")?;
