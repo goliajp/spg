@@ -148,3 +148,46 @@ fn a_merge_inserting_between_its_updates_takes_its_keys_at_the_end() {
     );
     assert_eq!(rows(&mut s, "select k from u order by k"), "2 3 70");
 }
+
+fn start_copied(dir: &std::path::Path) -> (crate::common::ChildGuard, std::net::TcpStream) {
+    let (child, addrs) = crate::common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .arg("-")
+        .arg_path(&dir.join("d.wal"))
+        .env("SPG_MVCC_INPLACE", "0")
+        .with_pgwire()
+        .spawn();
+    let connection = crate::e2e_table_locks_920::connect(&addrs.pgwire.unwrap());
+    (crate::common::ChildGuard(child), connection)
+}
+
+#[test]
+fn copied_merge_rechecks_a_replaced_parent_key_at_statement_end() {
+    let dir = unique_dir();
+    let (child, mut s) = start_copied(&dir);
+    for sql in [
+        "create table p (id int primary key)",
+        "create table c (pid int references p)",
+        "insert into p values (1)",
+        "insert into c values (1)",
+        "merge into p using (values (1,5),(3,1)) s(old_id, new_id) on p.id = s.old_id
+          when matched then update set id = s.new_id
+          when not matched then insert values (s.new_id)",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(rows(&mut s, "select id from p order by id"), "1 5");
+    assert_eq!(
+        refused(
+            &mut s,
+            "merge into p using (values (1)) s(id) on p.id = s.id
+             when matched then update set id = 9",
+        ),
+        "23503"
+    );
+    drop(s);
+    drop(child);
+    let (_child, mut s) = start_copied(&dir);
+    assert_eq!(rows(&mut s, "select id from p order by id"), "1 5");
+    assert_eq!(rows(&mut s, "select pid from c"), "1");
+}
