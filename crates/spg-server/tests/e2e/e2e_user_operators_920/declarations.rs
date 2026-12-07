@@ -126,3 +126,79 @@ fn qualified_builtin_operator_keeps_its_type_and_identity_after_reopen() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn builtin_arithmetic_operators_keep_signature_and_errors() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _child = crate::common::ChildGuard(child);
+    for (symbol, function, routine_oid, value) in [
+        ("##", "pg_catalog.int4mi", 181, "7"),
+        ("#*", "int4mul", 141, "60"),
+        ("#/", "pg_catalog.int4div", 154, "2"),
+    ] {
+        ok(
+            &mut s,
+            &format!(
+                "CREATE OPERATOR {symbol} (LEFTARG = int, RIGHTARG = int, FUNCTION = {function})"
+            ),
+        );
+        let sql = format!("SELECT 12 {symbol} 5, 12 {symbol} NULL");
+        assert_eq!(
+            crate::e2e_range_arrays_920::described_oids(&mut s, &sql),
+            [23, 23]
+        );
+        assert_eq!(one(&mut s, &sql), format!("{value}|NULL"));
+        assert_eq!(
+            one(
+                &mut s,
+                &format!(
+                    "SELECT oprleft, oprright, oprresult, oprcode::oid FROM pg_operator \
+                         WHERE oprname = '{symbol}' AND oprleft = 23 AND oprright = 23"
+                ),
+            ),
+            format!("23|23|23|{routine_oid}"),
+        );
+    }
+    assert_eq!(refused(&mut s, "SELECT 12 #/ 0").0, "22012");
+    assert_eq!(refused(&mut s, "SELECT 2147483647 #* 2").0, "22003");
+    assert_eq!(
+        refused(
+            &mut s,
+            "CREATE OPERATOR #+ (LEFTARG = bigint, RIGHTARG = int, FUNCTION = pg_catalog.int4mi)",
+        )
+        .0,
+        "42883",
+    );
+}
+
+#[test]
+fn builtin_equality_operator_describes_boolean_after_reopen() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    ok(&mut s, "CREATE SCHEMA ops");
+    ok(
+        &mut s,
+        "CREATE OPERATOR ops.#= (LEFTARG = int, RIGHTARG = int, FUNCTION = pg_catalog.int4eq)",
+    );
+    ok(
+        &mut s,
+        "CREATE VIEW result AS SELECT 5 OPERATOR(ops.#=) 5 AS same",
+    );
+    let child = across_restarts(&dir, child, |s| {
+        let sql = "SELECT 12 OPERATOR(ops.#=) 5, 5 OPERATOR(ops.#=) NULL, same FROM result";
+        assert_eq!(
+            crate::e2e_range_arrays_920::described_oids(s, sql),
+            [16, 16, 16]
+        );
+        assert_eq!(one(s, sql), "f|NULL|t");
+        assert_eq!(
+            one(
+                s,
+                "SELECT oprleft, oprright, oprresult, oprcode::oid FROM pg_operator WHERE oprname = '#='",
+            ),
+            "23|23|16|65",
+        );
+    });
+    let _child = crate::common::ChildGuard(child);
+}
