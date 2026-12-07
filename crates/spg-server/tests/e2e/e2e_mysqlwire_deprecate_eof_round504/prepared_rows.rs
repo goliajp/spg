@@ -131,6 +131,66 @@ fn date_row_equality_uses_each_execution_bind_type() {
 }
 
 #[test]
+fn invalid_date_row_bind_warns_once_when_read() {
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let mut s = connect(&addr, modern);
+        query_ok(
+            &mut s,
+            "CREATE TABLE eq_dates (id INT PRIMARY KEY, d DATE, b INT)",
+        );
+        query_ok(
+            &mut s,
+            "INSERT INTO eq_dates VALUES (1,'2026-01-01',1),(2,'2026-01-01',1), \
+             (3,NULL,1),(4,'2026-01-01',0)",
+        );
+        let negative = [&[0, 1, 8, 0][..], &(-1i64).to_le_bytes()].concat();
+        let too_large = [&[0, 0][..], &99_991_231_235_960i64.to_le_bytes()].concat();
+        let valid = [&[0, 0][..], &20_260_101i64.to_le_bytes()].concat();
+        let large_double = [&[0, 1, 5, 0][..], &1e100f64.to_le_bytes()].concat();
+        let negative_double = [&[0, 0][..], &(-2.5f64).to_le_bytes()].concat();
+        for comparison in ["(d,b) = (?,1)", "(?,1) = (d,b)"] {
+            let sql = format!("SELECT CAST({comparison} AS SIGNED) FROM eq_dates ORDER BY id");
+            let id = prepare(&mut s, &sql, modern);
+            let valid_rows = vec![Some(1), Some(1), None, Some(0)];
+            let null_rows = vec![None, None, None, Some(0)];
+            for (bind, value) in [
+                (&negative, "-1"),
+                (&too_large, "99991231235960"),
+                (&large_double, "1e100"),
+                (&negative_double, "-2.5"),
+                (&negative, "-1"),
+            ] {
+                assert_eq!(execute(&mut s, id, bind, modern), (null_rows.clone(), 1));
+                assert_warnings(
+                    &mut s,
+                    modern,
+                    &[format!("Incorrect datetime value: '{value}'")],
+                );
+            }
+            assert_eq!(execute(&mut s, id, &valid, modern), (valid_rows, 0));
+            assert_warnings(&mut s, modern, &[]);
+            assert_eq!(execute(&mut s, id, &[1, 0], modern), (null_rows, 0));
+            assert_warnings(&mut s, modern, &[]);
+        }
+        for (comparison, filter, rows, count) in [
+            ("(d,b) = (?,1)", "id = 0", vec![], 0),
+            ("(d,b) = (?,1)", "id = 3", vec![None], 0),
+            ("(?,1) = (d,b)", "id = 3", vec![None], 1),
+            ("(d,b) = (?,1)", "id = 4", vec![Some(0)], 1),
+            ("(b,d) = (1,?)", "id = 4", vec![Some(0)], 0),
+        ] {
+            let sql = format!("SELECT CAST({comparison} AS SIGNED) FROM eq_dates WHERE {filter}");
+            let id = prepare(&mut s, &sql, modern);
+            assert_eq!(execute(&mut s, id, &negative, modern), (rows, count));
+            let messages = vec!["Incorrect datetime value: '-1'".to_string(); usize::from(count)];
+            assert_warnings(&mut s, modern, &messages);
+        }
+        query_ok(&mut s, "DROP TABLE eq_dates");
+    }
+}
+
+#[test]
 fn null_row_bound_warnings_require_an_earlier_numeric_execution() {
     let (_guard, addr) = spawn();
     for modern in [false, true] {
