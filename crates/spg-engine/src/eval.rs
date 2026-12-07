@@ -3150,10 +3150,11 @@ fn eval_function_call_arm(
     {
         return Ok(row_type);
     }
+    // case mapped by the arguments' collation
     if let Some(answer) = case_rules::call(name, args, row, ctx) {
         return answer;
     }
-    if let Some(answer) = session_calls::session_call(name, args, row, ctx) {
+    if let Some(answer) = session_calls::zoned_call(name, args, row, ctx) {
         return answer;
     }
     if let Some(refused) = session_calls::unknown_call(name, args) {
@@ -5076,13 +5077,8 @@ pub fn eval_expr(
             value,
             negated,
         } => eval_bool_test_arm(expr, *value, *negated, row, ctx),
-        Expr::FunctionCall { name, args, syntax }
-            if regex_operator::keeps_padding(name, *syntax, ctx) =>
-        {
-            regex_operator::call(name, args, row, ctx)
-        }
         Expr::FunctionCall { name, args, syntax } => {
-            functions::user_first::eval(name, *syntax, args, row, ctx)
+            session_calls::dispatch(name, *syntax, args, row, ctx)
         }
         // a VARIADIC outside a call; inside one it is spliced in before evaluation
         Expr::Variadic(_) => Err(EvalError::TypeMismatch {

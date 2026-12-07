@@ -7,7 +7,7 @@ use super::{EvalContext, EvalError, binop, mysql_dates, resolve};
 
 const DAY: i64 = 86_400_000_000;
 
-pub(crate) const INVALID_DATE_ROW_BIND: &str = "\0mysql_invalid_date_row_bind";
+pub(crate) const INVALID_DATE_ROW_BIND: &str = "__spg_mysql_invalid_date_row_bind";
 
 pub(super) fn invalid_date_row_bind(
     args: &[Expr],

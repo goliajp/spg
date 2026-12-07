@@ -5,28 +5,44 @@
 
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CastTarget, Expr, Literal};
+use spg_sql::ast::{CallSyntax, CastTarget, Expr, Literal};
 use spg_storage::{Row, Value};
 
 use super::{EvalContext, EvalError, eval_expr};
+
+#[inline(never)]
+pub(super) fn dispatch(
+    name: &str,
+    syntax: CallSyntax,
+    args: &[Expr],
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    if syntax == CallSyntax::Sql
+        && ctx.mysql_dialect
+        && name == super::mysql_temporal_cmp::INVALID_DATE_ROW_BIND
+    {
+        return super::mysql_temporal_cmp::invalid_date_row_bind(args, row, ctx);
+    }
+    if super::regex_operator::keeps_padding(name, syntax, ctx) {
+        return super::regex_operator::call(name, args, row, ctx);
+    }
+    super::functions::user_first::eval(name, syntax, args, row, ctx)
+}
 
 fn is_tstz(e: &Expr, ctx: &EvalContext<'_>) -> bool {
     ctx.is_timestamptz(e)
 }
 
-/// Calls that read session state or publish a statement diagnostic.
+/// The answer to `name(args)` when a timestamptz argument decides it; none
+/// for any other call.
 #[inline(never)]
-pub(super) fn session_call(
+pub(super) fn zoned_call(
     name: &str,
     args: &[Expr],
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
-    if ctx.mysql_dialect && name == super::mysql_temporal_cmp::INVALID_DATE_ROW_BIND {
-        return Some(super::mysql_temporal_cmp::invalid_date_row_bind(
-            args, row, ctx,
-        ));
-    }
     let lower = name.to_ascii_lowercase();
     if !matches!(lower.as_str(), "date_part" | "age" | "date_bin")
         || !args.iter().any(|a| is_tstz(a, ctx))

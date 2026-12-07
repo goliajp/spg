@@ -135,6 +135,12 @@ fn invalid_date_row_bind_warns_once_when_read() {
     let (_guard, addr) = spawn();
     for modern in [false, true] {
         let mut s = connect(&addr, modern);
+        send_query(
+            &mut s,
+            "SELECT __spg_mysql_invalid_date_row_bind(TRUE, 1, '-1')",
+        );
+        assert_eq!(read_packet(&mut s).1[0], 0xff);
+        assert_warnings(&mut s, modern, &[]);
         query_ok(
             &mut s,
             "CREATE TABLE eq_dates (id INT PRIMARY KEY, d DATE, b INT)",
