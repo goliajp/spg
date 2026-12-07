@@ -85,3 +85,66 @@ fn a_cast_constant_is_read_before_any_row() {
         "integerunknown"
     );
 }
+
+#[test]
+fn bigint_text_cast_accepts_the_signed_decimal_bounds() {
+    use crate::e2e_drop_column_920::one;
+
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    let min = i64::MIN.to_string();
+    let max = i64::MAX.to_string();
+    for (sql, expected) in [
+        ("SELECT '-9223372036854775808'::bigint", &min),
+        (
+            "SELECT CAST(E' \\t-0009223372036854775808 \\n' AS bigint)",
+            &min,
+        ),
+        ("SELECT '+0009223372036854775807'::bigint", &max),
+        ("SELECT (-9223372036854775808)::bigint", &min),
+    ] {
+        assert_eq!(&one(&mut s, sql), expected, "{sql}");
+    }
+    ok(&mut s, "CREATE TABLE t (v bigint, raw text)");
+    ok(&mut s, "INSERT INTO t VALUES (-9223372036854775808, '0')");
+    ok(
+        &mut s,
+        "INSERT INTO t VALUES ('-9223372036854775808', ' -0009223372036854775808 ')",
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT count(*) FROM t WHERE v = '-9223372036854775808'"
+        ),
+        "2"
+    );
+    assert_eq!(
+        one(&mut s, "SELECT CAST(raw AS bigint) FROM t WHERE raw <> '0'"),
+        min
+    );
+    for (input, code, message) in [
+        (
+            "-9223372036854775809",
+            "22003",
+            "value \"-9223372036854775809\" is out of range for type bigint",
+        ),
+        (
+            "+9223372036854775808",
+            "22003",
+            "value \"+9223372036854775808\" is out of range for type bigint",
+        ),
+        (
+            "-922337203685477580x",
+            "22P02",
+            "invalid input syntax for type bigint: \"-922337203685477580x\"",
+        ),
+    ] {
+        let sql = format!("SELECT '{input}'::bigint");
+        assert_eq!(
+            refusal(&mut s, &sql),
+            format!("{code} {message} @8"),
+            "{sql}"
+        );
+    }
+}
