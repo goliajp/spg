@@ -22,8 +22,7 @@ pub(super) fn spelling(
         _ => return None,
     };
     let (args, suffix) = arguments(display, tail, qualified)?;
-    // Named type parsing normalizes aliases and ignores some modifier tokens.
-    // Match the complete spelling before trusting its normalized representation.
+    // the general cast parser can discard modifier tokens
     let canonical = match (display, suffix) {
         ("character varying", _) => "varchar",
         ("timestamp", " with time zone") => "timestamptz",

@@ -135,7 +135,7 @@ fn is_identity_cast(cat: &Catalog, column: &ColumnSchema, oid: i64, cast: &Stati
     let Some((target, typmod)) = identity_target(&cast.target) else {
         return false;
     };
-    // A storage type is also used for domains and some other user types.
+    // a storage type is also used for domains and some other user types
     oid == pg_type_oid(target)
         && column.ty == target
         && column_atttypmod(column) == typmod
@@ -155,8 +155,7 @@ fn identity_target(cast: &CastTarget) -> Option<(DataType, i32)> {
         CastTarget::Named(name) => {
             let target = crate::conversions::type_name_to_data_type(name)?;
             match target {
-                // An explicit length outside the cast resolver's range comes
-                // back as unbounded; it cannot establish an identity.
+                // the cast resolver returns an unbounded type for lengths outside its range
                 DataType::Varchar(0) => return None,
                 DataType::Timestamp | DataType::Timestamptz => {
                     temporal = Some(crate::eval::cast::temporal_typmod(name).filter(|n| *n <= 6)?);
