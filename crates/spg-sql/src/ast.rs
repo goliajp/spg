@@ -53,7 +53,7 @@ pub use range_type::RangeTypeOptions;
 mod maintain;
 mod objects;
 mod statistics_key;
-pub use statistics_key::StatisticsKey;
+pub use statistics_key::{StatisticsCast, StatisticsKey};
 mod operator;
 mod publication;
 mod replica_identity;

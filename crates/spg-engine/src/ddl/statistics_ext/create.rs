@@ -8,7 +8,7 @@ use spg_sql::ast::StatisticsKey;
 use spg_sql::namespace::{bare_of, qualified_key};
 use spg_storage::{StatisticsExtDef, TableSchema};
 
-use super::{bind::bind_parenthesized_column, refused, sibling_key, written};
+use super::{bind::bind_statistics_expression, refused, sibling_key, written};
 use crate::{Engine, EngineError};
 
 /// The kinds as PostgreSQL stores them, in its order; none is all three.
@@ -42,17 +42,10 @@ impl Engine {
         let schema = self.statistics_table(table)?;
         let table_key = schema.name.clone();
         let database = self.session_param("spg.database").unwrap_or("spg");
-        for key in keys {
-            if let StatisticsKey::Parenthesized {
-                qualifier,
-                name,
-                token,
-            } = key
-            {
-                bind_parenthesized_column(schema, database, qualifier, name, *token)?;
-            }
-        }
         let cat = self.active_catalog();
+        for key in keys {
+            bind_statistics_expression(cat, schema, database, key)?;
+        }
         let key = match name.map(written) {
             Some((Some(schema), bare)) => {
                 if !cat.schema_exists(schema) {
