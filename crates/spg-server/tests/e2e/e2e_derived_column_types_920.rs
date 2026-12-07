@@ -114,7 +114,7 @@ fn derived_columns_keep_their_types() {
 fn bit_cast_description_preserves_explicit_width() {
     let (_child, mut s) = bit_typmod_server();
     let sql = "SELECT 10::bit(4), 42::bit(8) AS chosen, '101'::bit varying(5), NULL::bit(9)";
-    assert_eq!(q(&mut s, sql).unwrap(), ["1010|00101010|101|"]);
+    assert_eq!(q(&mut s, sql).unwrap(), ["1010|00101010|101|NULL"]);
     assert_eq!(described_typmods(&mut s, sql), [4, 8, 5, 9]);
 }
 
@@ -124,12 +124,16 @@ fn bit_typmod_server() -> (crate::common::ChildGuard, TcpStream) {
 }
 
 #[test]
-fn bit_typmods_survive_derived_tables_and_views() {
+fn bit_typmods_survive_derived_tables() {
     let (_child, mut s) = bit_typmod_server();
     let derived = "SELECT * FROM (SELECT 10::bit(4)) AS d";
     assert_eq!(q(&mut s, derived).unwrap(), ["1010"]);
     assert_eq!(described_typmods(&mut s, derived), [4]);
+}
 
+#[test]
+fn bit_typmods_survive_views() {
+    let (_child, mut s) = bit_typmod_server();
     ok(&mut s, "CREATE VIEW r99_bits AS SELECT 10::bit(4)");
     let view = "SELECT * FROM r99_bits";
     assert_eq!(q(&mut s, view).unwrap(), ["1010"]);
@@ -137,9 +141,18 @@ fn bit_typmods_survive_derived_tables_and_views() {
     assert_eq!(
         q(
             &mut s,
-            "SELECT attname, atttypid, atttypmod FROM pg_attribute              WHERE attrelid = 'r99_bits'::regclass AND attnum > 0 ORDER BY attnum"
+            "SELECT attname, atttypid, atttypmod FROM pg_attribute \
+             WHERE attrelid = 'r99_bits'::regclass AND attnum > 0 ORDER BY attnum"
         )
         .unwrap(),
         ["bit|1560|4"]
     );
+}
+
+#[test]
+fn unconstrained_bit_results_have_no_typmod() {
+    let (_child, mut s) = bit_typmod_server();
+    let sql = "SELECT B'011', '101'::varbit, 1::bit(3) || 2::bit(3)";
+    assert_eq!(q(&mut s, sql).unwrap(), ["011|101|001010"]);
+    assert_eq!(described_typmods(&mut s, sql), [-1, -1, -1]);
 }
