@@ -1,13 +1,8 @@
 //! v7.39 (round 280) — CREATE / DROP STATISTICS as a real catalog
 //! object.
 //!
-//! Both were consumed by the CREATE-noise and DROP-noise arms, so a
-//! pg_dump that declares extended statistics restored silently without
-//! them and `pg_statistic_ext` showed nothing. The planner still does
-//! not consult them — recording the object is what makes the restore
-//! and the reflection honest.
-//!
-//! Every expectation was read off live PG 18.4.
+#[path = "statistics_cast_keys.rs"]
+mod cast_keys;
 
 use spg_engine::{Engine, EngineError, QueryResult};
 

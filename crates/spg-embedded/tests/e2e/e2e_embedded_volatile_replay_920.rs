@@ -139,6 +139,45 @@ fn qualified_statistics_columns_survive_statement_replay() {
 }
 
 #[test]
+fn statistics_cast_keys_survive_statement_replay() {
+    let scratch = Scratch::new("statistics-casts");
+    let path = scratch.0.join("app.db");
+    let mut db = Database::open_path(&path).unwrap();
+    db.set_checkpoint_threshold_bytes(u64::MAX);
+    for sql in [
+        "CREATE SCHEMA s",
+        "CREATE TABLE s.t (a int, b bigint)",
+        "CREATE STATISTICS ON (spg.s.t.a::pg_catalog.int4), (CAST(b AS bigint)) FROM s.t",
+        "BEGIN",
+        "CREATE STATISTICS rolled_back ON (a::int), b FROM s.t",
+        "ROLLBACK",
+    ] {
+        db.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let catalog = "SELECT stxname, stxkeys::text, stxexprs IS NULL FROM pg_statistic_ext";
+    let before = db.query(catalog).unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(
+        sorted_wal_chunks(&wal_dir_of(&path))
+            .unwrap()
+            .iter()
+            .any(|chunk| {
+                let bytes = std::fs::read(chunk).unwrap();
+                parse_wal_records(&bytes).unwrap().iter().any(|r| {
+                    r.type_byte == 0x10
+                        && r.sql
+                            .windows(b"pg_catalog.int4".len())
+                            .any(|w| w == b"pg_catalog.int4")
+                })
+            })
+    );
+    db.simulate_crash();
+    Database::force_unlock(&path).unwrap();
+    let mut recovered = Database::open_path(&path).unwrap();
+    assert_eq!(recovered.query(catalog).unwrap(), before);
+}
+
+#[test]
 fn sampled_views_keep_their_definition_and_seed_after_reopening() {
     let scratch = Scratch::new("sampled-view");
     let path = scratch.0.join("app.db");
