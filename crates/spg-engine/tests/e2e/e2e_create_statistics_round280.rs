@@ -1,7 +1,6 @@
 //! v7.39 (round 280) — CREATE / DROP STATISTICS as a real catalog
 //! object.
 //!
-#[path = "statistics_cast_keys.rs"]
 mod cast_keys;
 
 use spg_engine::{Engine, EngineError, QueryResult};
