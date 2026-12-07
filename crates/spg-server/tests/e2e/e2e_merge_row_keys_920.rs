@@ -191,3 +191,38 @@ fn copied_merge_rechecks_a_replaced_parent_key_at_statement_end() {
     assert_eq!(rows(&mut s, "select id from p order by id"), "1 5");
     assert_eq!(rows(&mut s, "select pid from c"), "1");
 }
+
+#[test]
+fn copied_merge_checks_inserted_references_after_rows_shift() {
+    let dir = unique_dir();
+    let (_child, mut s) = start_copied(&dir);
+    ok(
+        &mut s,
+        "create table r (id int primary key, pid int references r)",
+    );
+    ok(&mut s, "insert into r values (3,null), (4,null), (2,null)");
+    let statement = "merge into r using (values (1,1,5),(3,3,null::int),(2,5,null))           s(old_id, new_id, pid) on r.id = s.old_id
+          when matched and s.old_id = 3 then delete
+          when matched then update set id = s.new_id
+          when not matched then insert values (s.new_id,s.pid)";
+    ok(&mut s, statement);
+    assert_eq!(
+        rows(&mut s, "select id,pid from r order by id"),
+        "1|5 4|NULL 5|NULL"
+    );
+    assert_eq!(
+        refused(
+            &mut s,
+            "merge into r using (values (9,99),(4,null::int),(5,null)) s(id,pid)
+             on r.id = s.id
+             when matched and s.id = 4 then delete
+             when matched then update set pid = r.pid
+             when not matched then insert values (s.id,s.pid)",
+        ),
+        "23503"
+    );
+    assert_eq!(
+        rows(&mut s, "select id,pid from r order by id"),
+        "1|5 4|NULL 5|NULL"
+    );
+}
