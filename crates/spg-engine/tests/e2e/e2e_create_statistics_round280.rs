@@ -1,6 +1,7 @@
 //! v7.39 (round 280) — CREATE / DROP STATISTICS as a real catalog
 //! object.
 //!
+mod bare_timestamp_cast_keys;
 mod cast_keys;
 mod modified_cast_keys;
 
