@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::Expr;
 
 use crate::catalog_named::called_name;
+use crate::eval::mysql_temporal_cmp::is_invalid_date_row_bind;
 
 pub(super) fn collect_function_calls(e: &Expr, out: &mut Vec<(alloc::string::String, Vec<Expr>)>) {
     collect_calls_in_order(e, out);
@@ -16,6 +17,7 @@ pub(super) fn collect_function_calls(e: &Expr, out: &mut Vec<(alloc::string::Str
         &mut |n| {
             if let Expr::FunctionCall { name, args, syntax } = n
                 && !name.eq_ignore_ascii_case("values")
+                && !is_invalid_date_row_bind(name, *syntax)
             {
                 let called = called_name(name, *syntax);
                 if !out.iter().any(|(c, a)| *c == called && a == args) {
@@ -38,7 +40,9 @@ fn collect_calls_in_order(e: &Expr, out: &mut Vec<(alloc::string::String, Vec<Ex
     let collect_function_calls = collect_calls_in_order;
     match e {
         Expr::FunctionCall { name, args, syntax } => {
-            out.push((called_name(name, *syntax), args.clone()));
+            if !is_invalid_date_row_bind(name, *syntax) {
+                out.push((called_name(name, *syntax), args.clone()));
+            }
             for a in args {
                 collect_function_calls(a, out);
             }

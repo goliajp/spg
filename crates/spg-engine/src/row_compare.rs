@@ -12,10 +12,16 @@
 
 use alloc::boxed::Box;
 
-use spg_sql::ast::{BinOp, Expr, Statement};
+use spg_sql::ast::{BinOp, CastTarget, Expr, Statement};
 use spg_storage::{Catalog, Row, Value};
 
 use crate::eval::{EvalContext, EvalError, eval_expr};
+
+fn invalid_date_row_operand(expr: &Expr) -> bool {
+    matches!(expr, Expr::Cast { expr, target: CastTarget::Date }
+        if matches!(expr.as_ref(), Expr::FunctionCall { name, syntax, .. }
+            if crate::eval::mysql_temporal_cmp::is_invalid_date_row_bind(name, *syntax)))
+}
 
 type Rows<'a> = (&'a [Expr], BinOp, &'a [Expr]);
 
@@ -45,6 +51,9 @@ pub(crate) fn pairs_mut<'a>(
 fn read_once(e: &Expr, cat: Option<&Catalog>) -> bool {
     e.for_each_node::<()>(
         &mut |n| {
+            if invalid_date_row_operand(n) {
+                return Err(());
+            }
             if let Expr::FunctionCall { name, .. } = n {
                 let made = cat.map(|c| c.functions_on_path(name)).unwrap_or_default();
                 // a sequence call is marked as its draw before it runs
@@ -159,6 +168,9 @@ pub(crate) fn eval(
 ) -> Result<Value<'static>, EvalError> {
     // each entry appears once among the equalities
     if op == BinOp::Eq {
+        if ctx.mysql_dialect && l.iter().chain(r).any(invalid_date_row_operand) {
+            return eval_mysql_bound_date_equality(l, r, row, ctx);
+        }
         let each = spg_sql::ast::row_compare::row_expanded(l, op, r).expect("rows of one length");
         return eval_expr(&each, row, ctx);
     }
@@ -194,4 +206,32 @@ pub(crate) fn eval(
         }
     }
     unreachable!("a kept row comparison has two or more pairs")
+}
+
+fn eval_mysql_bound_date_equality(
+    left: &[Expr],
+    right: &[Expr],
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    // An earlier unequal pair leaves the bound DATE unread. An unknown pair
+    // still allows a later unequal pair to decide the equality.
+    let mut unknown = false;
+    for (lhs, rhs) in left.iter().zip(right) {
+        let comparison = Expr::Binary {
+            lhs: Box::new(lhs.clone()),
+            op: BinOp::Eq,
+            rhs: Box::new(rhs.clone()),
+        };
+        match eval_expr(&comparison, row, ctx)? {
+            Value::Bool(false) => return Ok(Value::Bool(false)),
+            Value::Null => unknown = true,
+            _ => {}
+        }
+    }
+    Ok(if unknown {
+        Value::Null
+    } else {
+        Value::Bool(true)
+    })
 }

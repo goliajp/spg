@@ -18,10 +18,7 @@ pub(super) fn dispatch(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    if syntax == CallSyntax::Sql
-        && ctx.mysql_dialect
-        && name == super::mysql_temporal_cmp::INVALID_DATE_ROW_BIND
-    {
+    if ctx.mysql_dialect && super::mysql_temporal_cmp::is_invalid_date_row_bind(name, syntax) {
         return super::mysql_temporal_cmp::invalid_date_row_bind(args, row, ctx);
     }
     if super::regex_operator::keeps_padding(name, syntax, ctx) {
