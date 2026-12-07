@@ -24,7 +24,15 @@ pub(super) fn text(
     pretty: bool,
 ) -> Option<String> {
     let (item, lateral) = crate::table_fn_shape::function_item(r)?;
-    let (name, mut args) = crate::table_fn_shape::call(item)?;
+    let (name, mut args) = if let Some(args) = item.written_string_to_table_args() {
+        let name = "string_to_table";
+        (
+            String::from(name),
+            super::rows_from::literal_casts(name, args),
+        )
+    } else {
+        crate::table_fn_shape::call(item)?
+    };
     // a constant the each family reads is of its one parameter's type
     let param = match name.to_ascii_lowercase().as_str() {
         "jsonb_each" | "jsonb_each_text" => Some(spg_sql::ast::CastTarget::Jsonb),

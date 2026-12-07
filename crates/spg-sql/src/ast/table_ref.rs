@@ -118,6 +118,23 @@ impl TableRef {
         }
     }
 
+    /// Arguments of an aliased string_to_table lowered to an array source.
+    #[must_use]
+    pub fn written_string_to_table_args(&self) -> Option<&[Expr]> {
+        if self.written_function.as_deref() != Some("string_to_table") {
+            return None;
+        }
+        self.alias.as_ref()?;
+        match self.unnest_expr.as_deref()? {
+            Expr::FunctionCall { name, args, .. }
+                if name == "string_to_array" && matches!(args.len(), 2 | 3) =>
+            {
+                Some(args)
+            }
+            _ => None,
+        }
+    }
+
     /// Rows of a written VALUES source, held in its lowered query.
     pub fn values_rows(&self) -> Option<impl Iterator<Item = &[SelectItem]>> {
         let query = self

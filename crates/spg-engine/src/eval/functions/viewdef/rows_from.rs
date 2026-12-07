@@ -85,7 +85,7 @@ pub(super) fn text(
     Some(format!("{calls}{ordinality} {alias}({})", cols.join(", ")))
 }
 
-fn literal_casts(name: &str, args: &[Expr]) -> Vec<Expr> {
+pub(super) fn literal_casts(name: &str, args: &[Expr]) -> Vec<Expr> {
     use crate::system_catalog::srf_procs::SRFS;
     let mut signatures = SRFS
         .iter()

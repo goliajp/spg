@@ -178,6 +178,10 @@ impl fmt::Display for TableRef {
 fn write_unnest(f: &mut fmt::Formatter<'_>, item: &TableRef, expr: &Expr) -> fmt::Result {
     // a several-array UNNEST lowers onto one zipped argument
     match expr {
+        _ if let Some(args) = item.written_string_to_table_args() => {
+            let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
+            write!(f, "string_to_table({})", args.join(", "))?;
+        }
         Expr::FunctionCall { name, args, .. } if name == "__unnest_zip" => {
             let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
             write!(f, "UNNEST({})", args.join(", "))?;
