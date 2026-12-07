@@ -2,6 +2,7 @@
 //! An object lives in a schema; an unnamed one is named after its table and
 //! columns and goes in the table's schema, as on PostgreSQL.
 
+mod bind;
 mod create;
 
 use alloc::format;
