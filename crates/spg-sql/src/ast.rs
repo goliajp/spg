@@ -1,6 +1,5 @@
 // CARVE-OUT: the existing SQL statement and expression definitions share this module
-//! AST for the PG-dialect subset SPG accepts in v0.2.
-//!
+//! SQL syntax trees for SPG.
 //! `Display` is implemented so that for any AST `a` produced by [`crate::parser`],
 //! re-parsing `format!("{a}")` yields a structurally equal AST. Binary and unary operators always
 //! emit parentheses to remove any precedence ambiguity — round-trip safety wins over prettiness.

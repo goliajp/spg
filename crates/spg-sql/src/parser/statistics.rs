@@ -9,6 +9,8 @@ use crate::lexer::Token;
 
 mod cast_keys;
 
+use cast_keys::column_parts;
+
 impl Parser {
     /// At `STATISTICS`, after `CREATE`. The kinds are kept as written, for
     /// the engine to check.
@@ -75,8 +77,8 @@ impl Parser {
         let unsupported = self.err(String::from(
             "CREATE STATISTICS supports only plain column keys",
         ));
-        let token = SrcToken::at(self.pos);
-        match self.parse_paren_expr("statistics key")? {
+        let (expr, spelling, token) = self.parse_statistics_expression()?;
+        match expr {
             Expr::Column(c) if c.qualifier.is_none() && !c.token.is_whole_row() => {
                 Ok(StatisticsKey::Parenthesized {
                     qualifier: Vec::new(),
@@ -85,7 +87,7 @@ impl Parser {
                 })
             }
             expr @ Expr::Cast { .. } if !self.mysql_dialect => {
-                self.statistics_cast_key(expr, token).ok_or(unsupported)
+                cast_keys::cast_key(expr, &spelling, token).ok_or(unsupported)
             }
             _ => Err(unsupported),
         }
@@ -100,28 +102,17 @@ impl Parser {
         if !matches!(self.tokens.get(token + 1), Some(Token::Dot)) {
             return Ok(None);
         }
-        let last_consumed = self.last_consumed;
         let parentheses = token - start;
-        self.pos = token;
-        let mut parts = alloc::vec![self.expect_one_ident()?];
-        while matches!(self.peek(), Token::Dot) {
-            self.advance();
-            let Ok(part) = self.expect_one_ident() else {
-                self.pos = start;
-                self.last_consumed = last_consumed;
-                return Ok(None);
-            };
-            parts.push(part);
-        }
-        if !(0..parentheses).all(|n| matches!(self.tokens.get(self.pos + n), Some(Token::RParen))) {
-            self.pos = start;
-            self.last_consumed = last_consumed;
+        let (mut parts, end) = column_parts(&self.tokens, token);
+        if parts.len() < 2
+            || !(0..parentheses).all(|n| matches!(self.tokens.get(end + n), Some(Token::RParen)))
+        {
             return Ok(None);
         }
         if parts.len() > 4 {
             return Err(self.err_at(token, "improper qualified statistics key".into()));
         }
-        for _ in 0..parentheses {
+        for _ in start..end + parentheses {
             self.advance();
         }
         let name = parts.pop().expect("read at least one identifier");
