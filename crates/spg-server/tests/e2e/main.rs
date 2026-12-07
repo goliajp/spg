@@ -1,5 +1,4 @@
 //! Every e2e module in one test target; each spawns its own server.
-
 #[path = "../common/mod.rs"]
 mod common;
 mod e2e_aborted_commit_920;
@@ -1360,6 +1359,7 @@ mod e2e_xmltable_920;
 mod e2e_zone_name_position_920;
 #[path = "../../src/tempstore.rs"]
 mod tempstore_shim;
+
 #[allow(unsafe_code)]
 mod chaos_compact_atomic;
 #[allow(unsafe_code)]
