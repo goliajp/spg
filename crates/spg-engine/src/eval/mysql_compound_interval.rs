@@ -1,8 +1,11 @@
-use spg_sql::ast::{BinOp, CastTarget, Expr, Literal, pretty_expr_mysql};
+use spg_sql::ast::{BinOp, Expr, Literal, pretty_expr_mysql};
 use spg_sql::mysql_interval::CompoundUnit;
 use spg_storage::{ColumnSchema, DataType, IntervalKind, Row, Value};
 
 use super::{EvalContext, EvalError, apply_binary_in, mysql_temporal_cmp};
+
+mod warning;
+use warning::warn_malformed;
 
 pub(super) fn read_quantity(unit: CompoundUnit, quantity: &Value<'_>) -> Option<Value<'static>> {
     if unit.name() == "microsecond" {
@@ -140,83 +143,6 @@ fn read_operand(
             unit.has_excess_fields(&text) || unit.has_overflowing_fields(&text),
         )
     })
-}
-
-fn warn_malformed(
-    op: BinOp,
-    base: (&Expr, &Value<'_>),
-    interval: &Expr,
-    unit: CompoundUnit,
-    ctx: &EvalContext<'_>,
-) {
-    if ctx.typing_only {
-        return;
-    }
-    let mut value = base.1.clone().into_owned();
-    if super::mysql_operands::coerce_interval_base(&mut value) {
-        return;
-    }
-    match value {
-        Value::Timestamp(_) | Value::Timestamptz(_) => {}
-        Value::Date(_) if unit.has_clock() => {}
-        Value::Time(_) if unit.has_calendar() => {}
-        _ => return,
-    }
-    let Expr::FunctionCall { args, .. } = interval else {
-        unreachable!("the compound unit comes from the interval constructor");
-    };
-    let base = warning_operand(base.0, Some(&value), ctx);
-    let quantity = warning_operand(&args[0], None, ctx);
-    crate::mysql_truncation::note_warning(
-        6527,
-        &alloc::format!(
-            "DATETIME value is out of range in '({base} {op} interval {quantity} {})'",
-            unit.name()
-        ),
-    );
-}
-
-fn warning_operand(
-    expr: &Expr,
-    value: Option<&Value<'_>>,
-    ctx: &EvalContext<'_>,
-) -> alloc::string::String {
-    match (expr, value) {
-        (
-            Expr::Literal(Literal::Timestamp { .. })
-            | Expr::Cast {
-                target: CastTarget::Timestamp,
-                ..
-            },
-            Some(Value::Timestamp(micros)),
-        ) if super::compiled::constant_expr(expr) => {
-            alloc::format!("TIMESTAMP'{}'", super::format_timestamp(*micros))
-        }
-        (
-            Expr::Literal(Literal::Date { .. })
-            | Expr::Cast {
-                target: CastTarget::Date,
-                ..
-            },
-            Some(Value::Date(days)),
-        ) if super::compiled::constant_expr(expr) => {
-            alloc::format!("DATE'{}'", super::format_date(*days))
-        }
-        (_, Some(Value::Time(time))) if super::compiled::constant_expr(expr) => {
-            alloc::format!("TIME'{}'", super::format_time(*time))
-        }
-        (Expr::Column(c), _)
-            if let Some(table) = c.qualifier.as_deref().or(ctx.table_alias)
-                && let Some(engine) = ctx.engine =>
-        {
-            use crate::show::column_text::name as mysql_quote;
-            let db = mysql_quote(&engine.mysql_schema_name());
-            let table = mysql_quote(table);
-            let col = mysql_quote(&c.name);
-            alloc::format!("{db}.{table}.{col}")
-        }
-        _ => pretty_expr_mysql(expr),
-    }
 }
 
 pub(super) fn apply(

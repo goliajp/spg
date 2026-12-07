@@ -4,6 +4,23 @@ use crate::ast::{Expr, Literal};
 
 pub const CONSTRUCTOR: &str = "__spg_mysql_compound_interval";
 
+/// A temporal CAST written directly beside a compound interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExplicitBaseCast {
+    Date,
+    Datetime,
+}
+
+impl ExplicitBaseCast {
+    #[must_use]
+    pub const fn type_name(self) -> &'static str {
+        match self {
+            Self::Date => "date",
+            Self::Datetime => "datetime",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Field {
     Year,

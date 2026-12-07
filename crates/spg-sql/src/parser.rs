@@ -1,3 +1,4 @@
+// CARVE-OUT: the existing recursive-descent parser shares one token cursor
 //! Recursive-descent parser with a Pratt (precedence-climbing) sub-parser for expressions.
 //!
 //! Precedence (lowest → highest binding):
@@ -727,7 +728,9 @@ mod create_database;
 mod current_of;
 mod explain;
 mod key_parts;
+mod mysql_interval;
 pub use current_of::{CURRENT_OF, current_of};
+use mysql_interval::{make_interval_call, mysql_interval_unit};
 mod declare_cursor;
 mod default_privileges;
 mod event_trigger;
@@ -18178,6 +18181,7 @@ impl Parser {
     }
 
     fn parse_expr_inner(&mut self, min_prec: u8) -> Result<Expr, ParseError> {
+        let start = self.pos;
         let mut lhs = self.parse_unary()?;
         let mut chain_len = 0usize;
         loop {
@@ -18252,7 +18256,17 @@ impl Parser {
                 lhs = self.parse_any_all_rhs(lhs, op, is_any)?;
                 continue;
             }
-            let rhs = self.parse_expr(prec + 1)?;
+            let right_start = self.pos;
+            let mut rhs = self.parse_expr(prec + 1)?;
+            if self.mysql_dialect && matches!(op, BinOp::Add | BinOp::Sub) {
+                Self::note_interval_base(
+                    &self.tokens[start..self.pos],
+                    op,
+                    &mut lhs,
+                    &mut rhs,
+                    right_start - start,
+                );
+            }
             lhs = Expr::Binary {
                 lhs: Box::new(lhs),
                 op,
@@ -22377,63 +22391,6 @@ fn variable_ref_atom(raw: &str) -> Expr {
             "__spg_session_var"
         }),
         args: alloc::vec![Expr::Literal(Literal::String(bare))],
-    }
-}
-
-fn mysql_interval_unit(tok: &Token) -> Option<&'static str> {
-    let Token::Ident(s) = tok else { return None };
-    Some(match () {
-        () if s.eq_ignore_ascii_case("microsecond") => "microsecond",
-        () if s.eq_ignore_ascii_case("second") => "second",
-        () if s.eq_ignore_ascii_case("minute") => "minute",
-        () if s.eq_ignore_ascii_case("hour") => "hour",
-        () if s.eq_ignore_ascii_case("day") => "day",
-        () if s.eq_ignore_ascii_case("week") => "week",
-        () if s.eq_ignore_ascii_case("month") => "month",
-        () if s.eq_ignore_ascii_case("quarter") => "quarter",
-        () if s.eq_ignore_ascii_case("year") => "year",
-        () => crate::mysql_interval::CompoundUnit::find(s)?.name(),
-    })
-}
-
-/// v7.39 (round 422) — lower `INTERVAL <expr> <unit>` onto the existing
-/// `make_interval(years, months, weeks, days, hours, mins, secs)` builtin,
-/// which constructs the value at run time. Only the slot the unit names
-/// carries the quantity. QUARTER scales into months. MICROSECOND goes
-/// through the exact interval constructor to preserve small quantities.
-fn make_interval_call(qty: Expr, unit: &str) -> Expr {
-    if crate::mysql_interval::CompoundUnit::find(unit).is_some() {
-        return Expr::FunctionCall {
-            syntax: CallSyntax::Written,
-            name: String::from(crate::mysql_interval::CONSTRUCTOR),
-            args: alloc::vec![qty, Expr::Literal(Literal::String(String::from(unit)))],
-        };
-    }
-    let zero = || Expr::Literal(Literal::Integer(0));
-    let scaled = |op: crate::ast::BinOp, by: Expr| Expr::Binary {
-        lhs: alloc::boxed::Box::new(qty.clone()),
-        op,
-        rhs: alloc::boxed::Box::new(by),
-    };
-    // (years, months, weeks, days, hours, mins, secs)
-    let mut args = alloc::vec![zero(), zero(), zero(), zero(), zero(), zero(), zero()];
-    match unit {
-        "year" => args[0] = qty,
-        "quarter" => {
-            args[1] = scaled(crate::ast::BinOp::Mul, Expr::Literal(Literal::Integer(3)));
-        }
-        "month" => args[1] = qty,
-        "week" => args[2] = qty,
-        "day" => args[3] = qty,
-        "hour" => args[4] = qty,
-        "minute" => args[5] = qty,
-        "second" => args[6] = qty,
-        _ => args[3] = qty,
-    }
-    Expr::FunctionCall {
-        syntax: CallSyntax::Written,
-        name: alloc::string::String::from("make_interval"),
-        args,
     }
 }
 

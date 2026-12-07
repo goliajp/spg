@@ -1,3 +1,4 @@
+// CARVE-OUT: the existing SQL statement and expression definitions share this module
 //! AST for the PG-dialect subset SPG accepts in v0.2.
 //!
 //! `Display` is implemented so that for any AST `a` produced by [`crate::parser`],
@@ -12,7 +13,9 @@ use core::fmt;
 
 mod alter_object;
 mod call_names;
+mod call_syntax;
 pub use call_names::canonical_function_name;
+pub use call_syntax::CallSyntax;
 mod cast;
 mod column_type_name;
 mod comment;
@@ -4353,22 +4356,6 @@ pub enum UnionKind {
     Except,
     /// `EXCEPT ALL` — multiset subtraction.
     ExceptAll,
-}
-
-/// How a [`Expr::FunctionCall`] was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallSyntax {
-    /// `lower(a)` — reports the function's name.
-    Written,
-    /// `a ~ b` — reports `?column?`, as every operator does.
-    Operator,
-    /// `a !~ b`: the call under the NOT the parser wraps it in, kept apart
-    /// from a written `NOT (a ~ b)`.
-    NegatedOperator,
-    /// `pg_catalog.lower(a)` — the built-in, whatever the search path holds.
-    Catalog,
-    /// `a AT TIME ZONE z` — a built-in written in SQL's own syntax, and shown back in it.
-    Sql,
 }
 
 #[derive(Debug, Clone, PartialEq)]
