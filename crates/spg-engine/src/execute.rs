@@ -253,8 +253,26 @@ impl Engine {
 
     /// [`Self::prepare`], and the NOTICEs its parse raised.
     pub(crate) fn prepare_noting(&self, sql: &str) -> Result<(Statement, Vec<String>), ParseError> {
+        self.prepare_noting_bound_rows(sql, &[])
+    }
+
+    /// Prepare a binary MySQL execution with the types of its directly bound row operands.
+    pub fn prepare_mysql_execute(
+        &self,
+        sql: &str,
+        params: &[crate::MysqlRowParam<'_>],
+    ) -> Result<Statement, ParseError> {
+        self.prepare_noting_bound_rows(sql, params)
+            .map(|(stmt, _)| stmt)
+    }
+
+    fn prepare_noting_bound_rows(
+        &self,
+        sql: &str,
+        params: &[crate::MysqlRowParam<'_>],
+    ) -> Result<(Statement, Vec<String>), ParseError> {
         let (mut stmt, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
-        self.preprocess_rest(&mut stmt);
+        self.preprocess_rest_bound_rows(&mut stmt, params);
         Ok((stmt, notices))
     }
 
@@ -451,6 +469,14 @@ impl Engine {
     /// now and run later gets now. Its clock is read when it runs
     /// (`execute_stmt_with_cancel`), in the transaction it runs in.
     pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) -> bool {
+        self.preprocess_rest_bound_rows(stmt, &[])
+    }
+
+    fn preprocess_rest_bound_rows(
+        &self,
+        stmt: &mut Statement,
+        params: &[crate::MysqlRowParam<'_>],
+    ) -> bool {
         let by_functions = self.resolve_attribute_calls(stmt)
             | crate::info_schema_calls::bind_statement(self.active_catalog(), stmt);
         // a row comparison is expanded before the casts its pairs take
@@ -462,7 +488,12 @@ impl Engine {
         self.cast_zone_free_operands(stmt);
         if mysql {
             crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());
-            crate::mysql_number_reads::rewrite(stmt, self.active_catalog(), self.sql_dialect());
+            crate::mysql_number_reads::rewrite(
+                stmt,
+                self.active_catalog(),
+                self.sql_dialect(),
+                params,
+            );
             crate::row_compare::expand_statement(self.active_catalog(), stmt, mysql);
         }
         // constants are folded once, here: a cast on one hides an index (`id = 7::int`)

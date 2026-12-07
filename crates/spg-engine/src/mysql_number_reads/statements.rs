@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Cte, Expr, OnConflictAction, SelectItem, Statement, TableRef};
 use spg_storage::{Catalog, ColumnSchema, DataType, MysqlBinary};
 
-use super::Scope;
 use super::kind::Kind;
+use super::{MysqlRowParam, Scope};
 
 /// One FROM item's columns. A query's output that is no column of its own
 /// FROM is an expression, which is never read quietly.
@@ -26,6 +26,7 @@ pub(super) fn item_columns(cat: &Catalog, t: &TableRef, ctes: &[&Cte]) -> Vec<Co
         cat,
         cols: &[],
         ctes: &owned,
+        params: &[],
     };
     let inside = outside.columns_of(body, &owned);
     let here = Scope {
@@ -53,11 +54,12 @@ pub(super) fn item_columns(cat: &Catalog, t: &TableRef, ctes: &[&Cte]) -> Vec<Co
 }
 
 /// The casts of `stmt`'s strings that stand where MySQL takes a number.
-pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog) {
+pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog, params: &[MysqlRowParam<'_>]) {
     let none = Scope {
         cat,
         cols: &[],
         ctes: &[],
+        params,
     };
     let of = |table: &str, qualified: bool| {
         let t = cat.get_written(table, qualified);
@@ -68,7 +70,7 @@ pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog) {
     };
     match stmt {
         Statement::Select(s) => none.select(s),
-        Statement::Explain(x) => rewrite(&mut x.inner, cat),
+        Statement::Explain(x) => rewrite(&mut x.inner, cat, params),
         Statement::CreateMaterializedView(m) if m.as_plain_table => none.select(&mut m.body),
         Statement::Insert(i) => {
             crate::mysql_invisible::name_columns(i, cat);

@@ -28,12 +28,18 @@ pub(crate) mod years;
 mod zerofill;
 
 pub(crate) use kind::{BYTES_SHOWN, QUIET_DOUBLE};
+pub use row_pairs::MysqlRowParam;
 
 /// The pre-pass: ZEROFILL columns read as strings padded, then strings
 /// read as numbers cast.
-pub(crate) fn rewrite(stmt: &mut spg_sql::ast::Statement, cat: &Catalog, dialect: Dialect) {
+pub(crate) fn rewrite(
+    stmt: &mut spg_sql::ast::Statement,
+    cat: &Catalog,
+    dialect: Dialect,
+    params: &[MysqlRowParam<'_>],
+) {
     zerofill::rewrite(stmt, cat, dialect);
-    statements::rewrite(stmt, cat);
+    statements::rewrite(stmt, cat, params);
 }
 
 use kind::{Kind, as_double, wrap};
@@ -43,6 +49,7 @@ struct Scope<'a> {
     cat: &'a Catalog,
     cols: &'a [ColumnSchema],
     ctes: &'a [Cte],
+    params: &'a [MysqlRowParam<'a>],
 }
 
 impl<'a> Scope<'a> {
@@ -289,6 +296,7 @@ impl Scope<'_> {
             cat: self.cat,
             cols: &cols,
             ctes: &ctes,
+            ..*self
         };
         for item in &mut s.items {
             if let SelectItem::Expr { expr, .. } = item {

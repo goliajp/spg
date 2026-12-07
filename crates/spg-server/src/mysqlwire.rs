@@ -1967,6 +1967,15 @@ fn handle_com_stmt_execute(
         }
     };
 
+    let row_params: Vec<_> = params
+        .iter()
+        .zip(&entry.last_param_types)
+        .map(|(value, &(ty, _))| match (ty, value) {
+            (0x00 | 0xf6, Value::Text(text)) => spg_engine::MysqlRowParam::Decimal(text),
+            _ => spg_engine::MysqlRowParam::Value(value),
+        })
+        .collect();
+
     // Bind + execute via engine; 7.38.1 S2.2 — lock wait loop (see handle_com_query).
     let mut wait = lock_wait::LockWait::begin(conn_state);
     // 9.2.0 — read section first; see handle_com_query.
@@ -1992,7 +2001,7 @@ fn handle_com_stmt_execute(
             // autocommit off a prepared write committed on the spot, and a
             // ROLLBACK did not undo it.
             open_implicit_transaction(&mut engine, conn_tx_id, *autocommit, &entry.sql, conn_state);
-            let stmt = match engine.prepare(&entry.sql) {
+            let stmt = match engine.prepare_mysql_execute(&entry.sql, &row_params) {
                 Ok(s) => s,
                 Err(e) => {
                     let msg = format!("{e:?}");
