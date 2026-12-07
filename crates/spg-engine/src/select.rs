@@ -27,7 +27,7 @@ mod json_table;
 pub(crate) mod xml_table;
 pub(crate) use json_table::json_table_schema_pub;
 mod row_fields;
-mod rows_from;
+pub(crate) mod rows_from;
 mod series;
 mod setof;
 mod srf_calls;

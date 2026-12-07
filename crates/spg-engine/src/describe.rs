@@ -227,6 +227,9 @@ pub(crate) fn relation_columns(
         }
         return (!cols.is_empty()).then_some(cols);
     }
+    if t.rows_from.is_some() {
+        return crate::select::rows_from::columns(t, catalog);
+    }
     if let Some(cte) = ctes.iter().find(|c| !t.qualified && c.name == t.name) {
         return with_query_columns(cte, catalog, typing, depth);
     }
@@ -313,26 +316,6 @@ pub(crate) fn relation_columns(
         // The executor's own pair. PG 18.6 agrees on the names and on `text`/`jsonb` for the value.
         let value = crate::each_table::value_type(fname).unwrap_or(DataType::Json);
         return Some(crate::each_table::columns(value));
-    }
-    if let Some(entries) = &t.rows_from {
-        // one column per item, named for its function
-        let mut cols: Vec<ColumnSchema> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, (fname, _))| {
-                let name = t
-                    .unnest_column_aliases
-                    .get(i)
-                    .cloned()
-                    .unwrap_or_else(|| fname.clone());
-                ColumnSchema::new(name, srf_types::srf_column_type(fname), true)
-            })
-            .collect();
-        if t.with_ordinality {
-            let name = srf_types::ordinality_name(t, cols.len());
-            cols.push(ColumnSchema::new(name, DataType::BigInt, false));
-        }
-        return (!cols.is_empty()).then_some(cols);
     }
     if let Some(call) = &t.table_fn_call {
         if let Some(cols) = crate::table_fn_shape::call_columns(&call.0, &call.1, &[]) {
