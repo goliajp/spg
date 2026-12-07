@@ -54,27 +54,117 @@ fn warning_counts_belong_to_the_execution_that_produced_them() {
     }
 }
 
+fn interval_result(s: &mut std::net::TcpStream, modern: bool, value: &[u8], warnings: u16) {
+    assert_eq!(read_packet(s).1, [1]);
+    assert_eq!(read_packet(s).1[0], 3);
+    if !modern {
+        assert_eq!(read_packet(s).1, [0xfe, 0, 0, 2, 0]);
+    }
+    assert_eq!(read_packet(s).1, value);
+    let end = read_packet(s).1;
+    let warning_offset = if modern { 5 } else { 1 };
+    assert_eq!(end[0], 0xfe);
+    assert_eq!(
+        &end[warning_offset..warning_offset + 2],
+        &warnings.to_le_bytes()
+    );
+}
+
+fn interval_warning(s: &mut std::net::TcpStream, modern: bool, base: &str, quantity: &str) {
+    use crate::e2e_mysqlwire_stmt::read_lenenc_string;
+
+    send_query(s, "SHOW WARNINGS");
+    assert_eq!(read_packet(s).1, [3]);
+    for _ in 0..3 {
+        assert_eq!(read_packet(s).1[0], 3);
+    }
+    if !modern {
+        assert_eq!(read_packet(s).1, [0xfe, 0, 0, 2, 0]);
+    }
+    let warning = read_packet(s).1;
+    let (level, level_len) = read_lenenc_string(&warning, 0);
+    let (code, code_len) = read_lenenc_string(&warning, level_len);
+    let (message, _) = read_lenenc_string(&warning, level_len + code_len);
+    assert_eq!(level, b"Warning");
+    assert_eq!(code, b"6527");
+    let expected =
+        format!("DATETIME value is out of range in '({base} + interval {quantity} minute_second)'");
+    assert_eq!(String::from_utf8(message).unwrap(), expected);
+    assert_eq!(read_packet(s).1[0], 0xfe);
+}
+
 #[test]
-fn malformed_compound_intervals_set_execution_warning_count() {
+fn malformed_compound_interval_warnings_distinguish_casts_and_literals() {
     let (_guard, addr) = spawn();
     for modern in [false, true] {
         let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
         let mut s = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
-        let sql = "SELECT TIMESTAMP '2020-01-01 01:00:00' + INTERVAL '1:2:3' MINUTE_SECOND";
+        for (input, label) in [
+            ("(cAsT('2020-01-01' AS DATE))", "cast('2020-01-01' as date)"),
+            (
+                "CAST('2020-01-01 01:00:00' AS DATETIME)",
+                "cast('2020-01-01 01:00:00' as datetime)",
+            ),
+            ("DATE '2020-01-01'", "DATE'2020-01-01'"),
+            (
+                "TIMESTAMP '2020-01-01 01:00:00'",
+                "TIMESTAMP'2020-01-01 01:00:00'",
+            ),
+        ] {
+            let sql = format!("SELECT {input} + INTERVAL '1:2:3' MINUTE_SECOND");
+            send_query(&mut s, &sql);
+            interval_result(&mut s, modern, &[0xfb], 1);
+            interval_warning(&mut s, modern, label, "'1:2:3'");
 
-        send_query(&mut s, sql);
-        assert_warning_rows(&mut s, modern, 1, 1);
-        send_query(&mut s, "SHOW WARNINGS");
-        assert_warning_rows(&mut s, modern, 0, 1);
-
-        let id = prepare_no_params(&mut s, sql, modern);
-        send_query(&mut s, "SHOW WARNINGS");
-        assert_warning_rows(&mut s, modern, 0, 0);
-        for _ in 0..2 {
-            execute_no_params(&mut s, id);
-            assert_warning_rows(&mut s, modern, 1, 1);
+            let id = prepare_no_params(&mut s, &sql, modern);
             send_query(&mut s, "SHOW WARNINGS");
-            assert_warning_rows(&mut s, modern, 0, 1);
+            assert_warning_rows(&mut s, modern, 0, 0);
+            execute_no_params(&mut s, id);
+            interval_result(&mut s, modern, &[0, 4], 1);
+            interval_warning(&mut s, modern, label, "'1:2:3'");
+        }
+    }
+}
+
+#[test]
+fn malformed_compound_interval_warnings_keep_the_quantity_parameter() {
+    use super::write_packet;
+    use crate::e2e_mysqlwire_stmt::send_prepare;
+
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
+        let mut s = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
+        send_prepare(
+            &mut s,
+            "SELECT TIMESTAMP '2020-01-01 01:00:00' + INTERVAL ? MINUTE_SECOND",
+        );
+        let ok = read_packet(&mut s).1;
+        assert_eq!(&ok[5..12], &[1, 0, 1, 0, 0, 0, 0]);
+        for _ in 0..2 {
+            assert_eq!(read_packet(&mut s).1[0], 3);
+            if !modern {
+                assert_eq!(read_packet(&mut s).1[0], 0xfe);
+            }
+        }
+        let valid = [0, 0, 7, 0xe4, 7, 1, 1, 1, 1, 30];
+        for (quantity, value, count) in [
+            (b"1:2:3".as_slice(), &[0, 4][..], 1),
+            (b"1:30".as_slice(), valid.as_slice(), 0),
+            (b"1:2:3".as_slice(), &[0, 4][..], 1),
+        ] {
+            let mut execute = vec![0x17];
+            execute.extend_from_slice(&ok[1..5]);
+            execute.extend_from_slice(&[0, 1, 0, 0, 0, 0, 1, 0xfd, 0, quantity.len() as u8]);
+            execute.extend_from_slice(quantity);
+            write_packet(&mut s, 0, &execute);
+            interval_result(&mut s, modern, value, count);
+            if count > 0 {
+                interval_warning(&mut s, modern, "TIMESTAMP'2020-01-01 01:00:00'", "?");
+            } else {
+                send_query(&mut s, "SHOW WARNINGS");
+                assert_warning_rows(&mut s, modern, 0, 0);
+            }
         }
     }
 }
