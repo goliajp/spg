@@ -7,6 +7,7 @@ pub(crate) use crate::describe::columns::from_columns;
 mod call_names;
 use call_names::collect_function_calls;
 pub(crate) mod flatten_derived;
+mod join_order;
 mod literal_coercions;
 mod meta_pushdown;
 mod oid_comparison;
@@ -9563,10 +9564,7 @@ impl Engine {
         )?;
         // a position names the Nth column `*` expanded to
         let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
-        let item_keys: Vec<Option<usize>> = srf_order_output_cols(&order_by, &projection)
-            .into_iter()
-            .map(|c| c.filter(|&j| !matches!(projection[j].expr, Expr::Column(_))))
-            .collect();
+        let order_keys = join_order::JoinOrderKeys::new(&order_by, &projection, ctx.columns.len());
         // expand SRFs over the joined survivors after applying WHERE
         if !self.srf_target_idxs(&projection).is_empty() {
             let refs = deferred.row_refs();
@@ -9763,43 +9761,9 @@ impl Engine {
                 }
                 bucket.push(tagged.len());
             }
-            let order_keys = if stmt.order_by.is_empty() {
-                Vec::new()
-            } else if item_keys.iter().any(Option::is_some) {
-                // a key that is a computed item reads the item's value: run
-                // again, a volatile call (`nextval`) would advance twice
-                let mrow = materialised.as_deref().expect("materialised for order by");
-                let base = mrow.values.len();
-                let bound: Vec<Option<usize>> =
-                    item_keys.iter().map(|c| c.map(|j| base + j)).collect();
-                let mut vals = mrow.values.clone();
-                vals.extend(out_row.values.iter().cloned());
-                let mut keys = Vec::new();
-                let both = Row::new(vals);
-                crate::orderby::build_order_keys_bound(
-                    &order_by,
-                    &bound,
-                    key_collations,
-                    &both,
-                    &ctx,
-                    &mut keys,
-                )?;
-                keys
-            } else {
-                let mrow = materialised.as_deref().expect("materialised for order by");
-                let mut keys = Vec::new();
-                crate::orderby::build_order_keys_bound(
-                    &order_by,
-                    &[],
-                    key_collations,
-                    mrow,
-                    &ctx,
-                    &mut keys,
-                )?;
-                keys
-            };
+            let keys = order_keys.build(materialised.as_deref(), &out_row, key_collations, &ctx)?;
             budget.charge(approx_row_bytes(&out_row))?;
-            tagged.push((order_keys, out_row));
+            tagged.push((keys, out_row));
             self.mark_row(&mut marks, surv_i);
             if let Some((k, descs)) = &topk_stream {
                 topk_trim(&mut tagged, *k, descs);
