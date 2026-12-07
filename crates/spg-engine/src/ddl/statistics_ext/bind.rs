@@ -157,7 +157,7 @@ fn identity_target(cast: &CastTarget) -> Option<(DataType, i32)> {
             match target {
                 // the cast resolver returns an unbounded type for lengths outside its range
                 DataType::Varchar(0) => return None,
-                DataType::Timestamp | DataType::Timestamptz => {
+                DataType::Timestamp | DataType::Timestamptz if name.contains('(') => {
                     temporal = Some(crate::eval::cast::temporal_typmod(name).filter(|n| *n <= 6)?);
                 }
                 _ => {}
