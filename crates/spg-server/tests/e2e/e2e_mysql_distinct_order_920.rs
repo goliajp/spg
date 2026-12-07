@@ -114,3 +114,91 @@ fn mysql_distinct_deduplication_uses_the_projection_collation() {
         );
     }
 }
+
+fn create_join_sources(conn: &mut std::net::TcpStream) {
+    for sql in [
+        "CREATE DATABASE join_distinct",
+        "USE join_distinct",
+        "CREATE TABLE t (id int PRIMARY KEY, s varchar(20) COLLATE utf8mb4_bin, other int)",
+        "CREATE TABLE u (id int PRIMARY KEY, s varchar(20) COLLATE utf8mb4_bin, extra int)",
+        "INSERT INTO t VALUES (1, 'Z', 7), (2, 'a', 2), (3, 'B', 3), (4, 'a', 4), (5, NULL, 5), (6, NULL, 6)",
+        "INSERT INTO u VALUES (1, 'g', 1), (2, 'C', 2), (3, 'p', 3), (4, 'C', 4), (5, NULL, 5)",
+    ] {
+        exec_ok(conn, sql);
+    }
+}
+
+#[test]
+fn mysql_distinct_join_sorts_by_selected_sources() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    let ascending = &[None, Some("a"), Some("B"), Some("Z")];
+    let inner = "FROM t AS l JOIN u AS r ON l.id = r.id";
+    for (select, from, order, expected) in [
+        ("l.s", inner, "lower(l.s)", ascending.as_slice()),
+        ("l.s AS k", inner, "lower(k)", ascending.as_slice()),
+        (
+            "l.s",
+            inner,
+            "l.s COLLATE utf8mb4_0900_ai_ci",
+            ascending.as_slice(),
+        ),
+        (
+            "l.s",
+            inner,
+            "lower(l.s) DESC LIMIT 2",
+            &[Some("Z"), Some("B")],
+        ),
+        ("l.other", inner, "abs(other) DESC LIMIT 1", &[Some("7")]),
+        (
+            "lower(l.s)",
+            inner,
+            "lower(l.s)",
+            &[None, Some("a"), Some("b"), Some("z")],
+        ),
+        (
+            "r.s",
+            "FROM t AS l LEFT JOIN u AS r ON l.id = r.id",
+            "lower(r.s) DESC",
+            &[Some("p"), Some("g"), Some("C"), None],
+        ),
+    ] {
+        let sql = format!("SELECT DISTINCT {select} {from} ORDER BY {order}");
+        let rows = query_rows(&mut conn, &sql);
+        assert_eq!(
+            rows.iter().map(|row| row[0].as_deref()).collect::<Vec<_>>(),
+            expected,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn mysql_distinct_join_checks_source_identity_during_prepare() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    for (select, right, order, position, column) in [
+        ("l.s", "u", "lower(r.s)", 1, "r.s"),
+        ("r.s", "u", "lower(l.s)", 1, "l.s"),
+        ("l.s", "u", "lower(l.s), abs(r.extra)", 2, "r.extra"),
+        ("l.s", "t", "lower(r.s)", 1, "r.s"),
+    ] {
+        let sql = format!(
+            "SELECT DISTINCT {select} FROM t AS l JOIN {right} AS r ON l.id = r.id ORDER BY {order}"
+        );
+        let want = (
+            3065,
+            "HY000".to_string(),
+            format!(
+                "Expression #{position} of ORDER BY clause is not in SELECT list, references column 'join_distinct.{column}' which is not in SELECT list; this is incompatible with DISTINCT"
+            ),
+        );
+        assert_eq!(err_of(&mut conn, &sql), want, "{sql}");
+        let mut prepare = vec![0x16];
+        prepare.extend_from_slice(sql.as_bytes());
+        write_packet(&mut conn, 0, &prepare);
+        assert_eq!(err_parts(&read_packet(&mut conn).1), want, "{sql}");
+    }
+}
