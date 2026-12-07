@@ -12,6 +12,38 @@ use crate::e2e_error_position_900::refused;
 use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 
 #[test]
+fn an_operator_can_call_builtin_integer_addition() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(
+        &mut s,
+        "CREATE OPERATOR ### (LEFTARG = int, RIGHTARG = int, FUNCTION = int4pl)",
+    );
+    assert_eq!(
+        one(&mut s, "SELECT 3 ### 4, 1 ### '2', 5 ### NULL"),
+        "7|3|NULL"
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT oprleft, oprright, oprresult, oprcode::oid, oprcode \
+             FROM pg_operator WHERE oprname = '###'"
+        ),
+        "23|23|23|177|int4pl"
+    );
+    assert_eq!(
+        refused(
+            &mut s,
+            "CREATE OPERATOR #++ (LEFTARG = int, RIGHTARG = text, FUNCTION = int4pl)",
+        )
+        .0,
+        "42883"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
 fn an_operator_is_made_used_listed_and_dropped() {
     let dir = unique_dir();
     let (child, mut s) = start(&dir);

@@ -13,6 +13,7 @@ use crate::user_casts::{shown, type_key};
 use crate::{Engine, EngineError, QueryResult};
 
 mod alter;
+mod builtin;
 pub(crate) mod builtin_named;
 mod call;
 mod catalog;
@@ -132,6 +133,10 @@ impl Engine {
             .chain([as_written(&String::from(right), &right_key)])
             .collect();
         let fkey = match self.routine_key(function, Some(&written))? {
+            Some(k) => Some(k),
+            None => builtin::resolve(self, function, &written)?,
+        };
+        let fkey = match fkey {
             Some(k) => k,
             None => {
                 let shown_args: Vec<String> = left

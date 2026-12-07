@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use spg_storage::{OperatorKey, Row, Value};
 
-use super::{signature, symbol};
+use super::{builtin, signature, symbol};
 use crate::user_casts::type_key;
 
 /// `pg_operator`'s rows for the user operators.
@@ -40,14 +40,21 @@ pub(crate) fn pg_operator_rows(
     cat.user_operators()
         .map(|(key, def)| {
             let (name, left, right) = key;
-            let f = cat.function_by_key(&def.function);
-            let result = f.map_or(0, |f| {
-                crate::system_catalog::declared_return_oid(cat, &f.returns)
-            });
-            let code = f.map_or_else(
-                || String::from("-"),
-                |f| spg_sql::namespace::display_key(&f.name),
-            );
+            let (code_oid, code, result) = if def.function == builtin::INT4PL_KEY {
+                (
+                    builtin::INT4PL_OID,
+                    String::from(builtin::INT4PL_NAME),
+                    crate::system_catalog::pg_type_oid(builtin::INT4PL_RESULT),
+                )
+            } else if let Some(f) = cat.function_by_key(&def.function) {
+                (
+                    oid_of(spg_storage::OidClass::Function, &def.function),
+                    spg_sql::namespace::display_key(&f.name),
+                    crate::system_catalog::declared_return_oid(cat, &f.returns),
+                )
+            } else {
+                (0, String::from("-"), 0)
+            };
             Row::new(alloc::vec![
                 Value::BigInt(op_oid(key)),
                 Value::text(String::from(symbol(name))),
@@ -61,10 +68,7 @@ pub(crate) fn pg_operator_rows(
                 Value::BigInt(result),
                 Value::BigInt(named(&def.commutator, left, right).unwrap_or(0)),
                 Value::BigInt(named(&def.negator, left, right).unwrap_or(0)),
-                Value::RegProc(
-                    oid_of(spg_storage::OidClass::Function, &def.function),
-                    code.into()
-                ),
+                Value::RegProc(code_oid, code.into()),
                 estimator(def.restrict.as_deref(), false),
                 estimator(def.join.as_deref(), true),
             ])

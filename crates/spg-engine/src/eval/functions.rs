@@ -23,7 +23,7 @@ mod mysql_math;
 mod mysql_text_math;
 pub(super) mod numeric_math;
 mod object_privilege_fns;
-mod operator_call;
+pub(crate) mod operator_call;
 mod pg_input;
 mod positional_args;
 mod privilege_roles;

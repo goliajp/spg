@@ -7,7 +7,7 @@ use super::*;
 /// The value of calling `name` when it is a built-in operator's function;
 /// `None` when it is not one, or when its arguments fit none of the
 /// operators it is behind, which the caller reports by signature.
-pub(super) fn call(name: &str, args: &[Value<'_>]) -> Result<Option<Value<'static>>, EvalError> {
+pub(crate) fn call(name: &str, args: &[Value<'_>]) -> Result<Option<Value<'static>>, EvalError> {
     let (l, r) = match args {
         [l, r] => (l, r),
         [v] => return prefix(name, v),
