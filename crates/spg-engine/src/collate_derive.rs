@@ -163,6 +163,17 @@ where
         // absorbed it instead of building a node.
         Expr::Collate { collation, .. } => Derived::Explicit(collation.clone()),
 
+        Expr::Case {
+            branches,
+            else_branch,
+            ..
+        } => else_branch
+            .as_deref()
+            .into_iter()
+            .chain(branches.iter().map(|(_, result)| result))
+            .map(|result| derive(result, column))
+            .fold(Derived::None, Derived::combine),
+
         Expr::Binary { lhs, rhs, .. } => derive(lhs, column).combine(derive(rhs, column)),
         Expr::Array(items) => items
             .iter()

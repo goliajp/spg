@@ -296,6 +296,12 @@ fn mysql_distinct_join_sorts_by_nested_computed_aliases() {
             "concat(k, '!')",
             [None, Some("B"), Some("Z"), Some("a")],
         ),
+        (
+            "concat(l.s, '') COLLATE utf8mb4_bin AS k",
+            "JOIN",
+            "CASE WHEN k IS NULL THEN '' ELSE k END",
+            [None, Some("B"), Some("Z"), Some("a")],
+        ),
     ] {
         let sql = format!(
             "SELECT DISTINCT {select} FROM t AS l {join} u AS r ON l.id = r.id ORDER BY {order}"
