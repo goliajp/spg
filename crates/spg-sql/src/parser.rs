@@ -742,6 +742,7 @@ mod derived_values;
 mod fn_column_defs;
 mod grant_routines;
 mod grant_tail;
+mod grouping_projection;
 mod index_keys;
 mod interval_qualifier;
 mod json_table;
@@ -10877,26 +10878,8 @@ impl Parser {
             *expr = Expr::Literal(Literal::Null);
             return;
         }
-        if let Expr::FunctionCall { name, args, .. } = expr
-            && name.eq_ignore_ascii_case("grouping")
-        {
-            let mut mask: i64 = 0;
-            for a in args.iter() {
-                mask <<= 1;
-                if dropped.iter().any(|d| d == a) {
-                    mask |= 1;
-                }
-            }
-            // v7.39 (round 242) — wrapped in a cast, NOT a bare integer
-            // literal: a bare integer in a select item is indistinguishable
-            // from a positional reference once `ORDER BY 1` substitutes the
-            // item back in, and the round-232 position check then read the
-            // mask value as an out-of-range position. The cast changes
-            // nothing semantically (grouping() is integer).
-            *expr = Expr::Cast {
-                expr: alloc::boxed::Box::new(Expr::Literal(Literal::Integer(mask))),
-                target: crate::ast::CastTarget::Int,
-            };
+        if let Some(mask) = grouping_projection::folded_mask(expr, dropped) {
+            *expr = mask;
             return;
         }
         // Generic recursion over the common expression shapes the
@@ -11648,8 +11631,8 @@ impl Parser {
             }
             if !calls.is_empty() {
                 for item in &mut stmt.items {
-                    if let SelectItem::Expr { expr, .. } = item {
-                        Self::substitute_grouping_calls(expr, &[]);
+                    if let SelectItem::Expr { expr, alias } = item {
+                        Self::substitute_grouping_item(expr, alias, &[]);
                     }
                 }
                 if let Some(h) = &mut stmt.having {
@@ -11691,7 +11674,7 @@ impl Parser {
                             }
                             *expr = Expr::Literal(Literal::Null);
                         } else {
-                            Self::substitute_grouping_calls(expr, &dropped_owned);
+                            Self::substitute_grouping_item(expr, alias, &dropped_owned);
                         }
                     }
                 }
@@ -11710,7 +11693,7 @@ impl Parser {
                         }
                         *expr = Expr::Literal(Literal::Null);
                     } else {
-                        Self::substitute_grouping_calls(expr, &head_dropped);
+                        Self::substitute_grouping_item(expr, alias, &head_dropped);
                     }
                 }
             }
