@@ -1,5 +1,6 @@
 use crate::e2e_mysqlwire_query::{
-    auth_open_mode, err_of, err_parts, exec_ok, query_rows, read_packet, spawn, write_packet,
+    auth_open_mode, err_of, err_parts, exec_ok, query_rows, read_packet, read_rows, send_query,
+    spawn, write_packet,
 };
 
 #[test]
@@ -165,7 +166,10 @@ fn mysql_distinct_join_sorts_by_selected_sources() {
         ),
     ] {
         let sql = format!("SELECT DISTINCT {select} {from} ORDER BY {order}");
-        let rows = query_rows(&mut conn, &sql);
+        send_query(&mut conn, &sql);
+        let (_, header) = read_packet(&mut conn);
+        assert_eq!(header, [1], "{sql}: {}", String::from_utf8_lossy(&header));
+        let rows = read_rows(&mut conn, &header);
         assert_eq!(
             rows.iter().map(|row| row[0].as_deref()).collect::<Vec<_>>(),
             expected,
@@ -195,6 +199,70 @@ fn mysql_distinct_join_checks_source_identity_during_prepare() {
                 "Expression #{position} of ORDER BY clause is not in SELECT list, references column 'join_distinct.{column}' which is not in SELECT list; this is incompatible with DISTINCT"
             ),
         );
+        assert_eq!(err_of(&mut conn, &sql), want, "{sql}");
+        let mut prepare = vec![0x16];
+        prepare.extend_from_slice(sql.as_bytes());
+        write_packet(&mut conn, 0, &prepare);
+        assert_eq!(err_parts(&read_packet(&mut conn).1), want, "{sql}");
+    }
+}
+
+#[test]
+fn mysql_distinct_join_resolves_order_names_before_checking_selection() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    for (select, order, expected) in [
+        ("abs(other)", "abs(l.other) DESC LIMIT 1", "7"),
+        ("abs(l.other)", "abs(other) DESC LIMIT 1", "7"),
+        ("l.s", "s DESC LIMIT 1", "a"),
+    ] {
+        let sql = format!(
+            "SELECT DISTINCT {select} FROM t AS l JOIN u AS r ON l.id = r.id ORDER BY {order}"
+        );
+        send_query(&mut conn, &sql);
+        let (_, header) = read_packet(&mut conn);
+        assert_eq!(header, [1], "{sql}: {}", String::from_utf8_lossy(&header));
+        assert_eq!(
+            read_rows(&mut conn, &header),
+            [vec![Some(expected.into())]],
+            "{sql}"
+        );
+    }
+    for (select, order, errno, state, message) in [
+        (
+            "l.s",
+            "lower(s)",
+            1052,
+            "23000",
+            "Column 's' in order clause is ambiguous",
+        ),
+        (
+            "l.s",
+            "lower(bad.s)",
+            1054,
+            "42S22",
+            "Unknown column 'bad.s' in 'order clause'",
+        ),
+        (
+            "l.*",
+            "lower(r.s)",
+            3065,
+            "HY000",
+            "Expression #1 of ORDER BY clause is not in SELECT list, references column 'join_distinct.r.s' which is not in SELECT list; this is incompatible with DISTINCT",
+        ),
+        (
+            "l.s AS extra",
+            "lower(extra)",
+            3065,
+            "HY000",
+            "Expression #1 of ORDER BY clause is not in SELECT list, references column 'join_distinct.r.extra' which is not in SELECT list; this is incompatible with DISTINCT",
+        ),
+    ] {
+        let sql = format!(
+            "SELECT DISTINCT {select} FROM t AS l JOIN u AS r ON l.id = r.id ORDER BY {order}"
+        );
+        let want = (errno, state.to_string(), message.to_string());
         assert_eq!(err_of(&mut conn, &sql), want, "{sql}");
         let mut prepare = vec![0x16];
         prepare.extend_from_slice(sql.as_bytes());
