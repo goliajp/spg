@@ -1,8 +1,8 @@
 //! The FROM clause of a view over a list of scalar table functions.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 
-use spg_sql::ast::{CallSyntax, Expr, TableRef};
+use spg_sql::ast::{CallSyntax, CastTarget, Expr, Literal, TableRef};
 use spg_sql::keywords::quote;
 use spg_storage::Catalog;
 
@@ -53,7 +53,8 @@ pub(super) fn text(
         return None;
     }
     let entries = item.rows_from.as_ref()?;
-    let (name, _) = TableRef::rows_from_call(&entries.first()?.0, &entries.first()?.1);
+    let (first_name, first_args) = entries.first()?;
+    let (name, _) = TableRef::rows_from_call(first_name, first_args);
     let calls: Vec<String> = entries
         .iter()
         .map(|(name, args)| {
@@ -61,7 +62,7 @@ pub(super) fn text(
             let call = Expr::FunctionCall {
                 syntax: CallSyntax::Written,
                 name: name.into(),
-                args: args.to_vec(),
+                args: literal_casts(name, args),
             };
             super::viewdef_predicate_text(&call, &[], (qualify_in, Some(catalog)), pretty)
         })
@@ -82,4 +83,35 @@ pub(super) fn text(
         ""
     };
     Some(format!("{calls}{ordinality} {alias}({})", cols.join(", ")))
+}
+
+fn literal_casts(name: &str, args: &[Expr]) -> Vec<Expr> {
+    use crate::system_catalog::srf_procs::SRFS;
+    let mut signatures = SRFS
+        .iter()
+        .filter(|f| f.name == name && f.args.len() == args.len());
+    let signature = signatures.next().filter(|_| signatures.next().is_none());
+    let target = |index| {
+        Some(match *signature?.args.get(index)? {
+            25 => CastTarget::Text,
+            114 => CastTarget::Json,
+            3802 => CastTarget::Jsonb,
+            _ => return None,
+        })
+    };
+    args.iter()
+        .enumerate()
+        .map(|(index, arg)| {
+            if matches!(arg, Expr::Literal(Literal::String(_) | Literal::Null))
+                && let Some(target) = target(index)
+            {
+                Expr::Cast {
+                    expr: Box::new(arg.clone()),
+                    target,
+                }
+            } else {
+                arg.clone()
+            }
+        })
+        .collect()
 }

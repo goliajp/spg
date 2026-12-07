@@ -48,9 +48,12 @@ fn check(s: &mut TcpStream, when: &str) {
     }
     // each item as it was spelt
     for (view, item) in [
-        ("r4", "string_to_table('a,b,c', ',')"),
-        ("r5", "ROWS FROM (jsonb_array_elements("),
-        ("r6", "ROWS FROM (regexp_split_to_table('a b', ' ')"),
+        ("r4", "string_to_table('a,b,c'::text, ','::text)"),
+        ("r5", "ROWS FROM(jsonb_array_elements("),
+        (
+            "r6",
+            "ROWS FROM(regexp_split_to_table('a b'::text, ' '::text)",
+        ),
     ] {
         let text = rows(s, &format!("SELECT pg_get_viewdef('{view}')")).concat();
         assert!(text.contains(item), "{text} {when}");

@@ -197,38 +197,6 @@ fn write_ordinality(f: &mut fmt::Formatter<'_>, on: bool) -> fmt::Result {
     f.write_str(if on { " WITH ORDINALITY" } else { "" })
 }
 
-impl TableRef {
-    /// The written call behind one entry of the ROWS FROM execution list.
-    #[must_use]
-    pub fn rows_from_call<'a>(name: &'a str, args: &'a [Expr]) -> (&'a str, &'a [Expr]) {
-        match (name, args) {
-            (
-                "__array",
-                [
-                    Expr::FunctionCall {
-                        name, args: inner, ..
-                    },
-                ],
-            ) => match name.as_str() {
-                "string_to_array" => ("string_to_table", inner),
-                "__regexp_split_to_table" => ("regexp_split_to_table", inner),
-                "jsonb_array_elements"
-                | "json_array_elements"
-                | "jsonb_array_elements_text"
-                | "json_array_elements_text"
-                | "jsonb_object_keys"
-                | "json_object_keys"
-                | "skeys"
-                | "svals"
-                | "generate_subscripts" => (name, inner),
-                _ => ("unnest", args),
-            },
-            ("__array" | "__rows_from_unnest", _) => ("unnest", args),
-            (name, args) => (name, args),
-        }
-    }
-}
-
 fn rows_from_item(name: &str, args: &[Expr]) -> String {
     let (name, args) = TableRef::rows_from_call(name, args);
     let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();

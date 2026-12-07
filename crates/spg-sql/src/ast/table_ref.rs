@@ -88,6 +88,36 @@ pub struct TableRef {
 }
 
 impl TableRef {
+    /// The written call behind one entry of the ROWS FROM execution list.
+    #[must_use]
+    pub fn rows_from_call<'a>(name: &'a str, args: &'a [Expr]) -> (&'a str, &'a [Expr]) {
+        match (name, args) {
+            (
+                "__array",
+                [
+                    Expr::FunctionCall {
+                        name, args: inner, ..
+                    },
+                ],
+            ) => match name.as_str() {
+                "string_to_array" => ("string_to_table", inner),
+                "__regexp_split_to_table" => ("regexp_split_to_table", inner),
+                "jsonb_array_elements"
+                | "json_array_elements"
+                | "jsonb_array_elements_text"
+                | "json_array_elements_text"
+                | "jsonb_object_keys"
+                | "json_object_keys"
+                | "skeys"
+                | "svals"
+                | "generate_subscripts" => (name, inner),
+                _ => ("unnest", args),
+            },
+            ("__array" | "__rows_from_unnest", _) => ("unnest", args),
+            (name, args) => (name, args),
+        }
+    }
+
     /// Rows of a written VALUES source, held in its lowered query.
     pub fn values_rows(&self) -> Option<impl Iterator<Item = &[SelectItem]>> {
         let query = self
