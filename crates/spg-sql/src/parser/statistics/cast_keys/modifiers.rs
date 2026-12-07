@@ -41,6 +41,11 @@ pub(super) fn spelling(
 
 fn arguments(name: &str, tail: &[Token], qualified: bool) -> Option<(String, &'static str)> {
     let (args, rest) = match tail {
+        tail if matches!(name, "timestamp" | "timestamptz")
+            && !matches!(tail.first(), Some(LParen)) =>
+        {
+            (String::new(), tail)
+        }
         [LParen, Integer(n), RParen, rest @ ..] if *n >= 0 => (format!("({n})"), rest),
         [LParen, Integer(n), Comma, Integer(scale), RParen, rest @ ..]
             if matches!(name, "numeric" | "decimal") && *n > 0 && *scale >= 0 =>
