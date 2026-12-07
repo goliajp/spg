@@ -17,6 +17,7 @@ mod e2e_cold_scan_single_file;
 mod e2e_cold_tier_manifest;
 mod e2e_embedded_keyed_redo_920;
 mod e2e_embedded_volatile_replay_920;
+
 mod e2e_explain_hook;
 mod e2e_file_lock;
 mod e2e_freeze_visible;
@@ -32,6 +33,7 @@ mod e2e_revert;
 mod e2e_single_file_wal_upgrade_crash_920;
 mod e2e_single_file_wal_upgrade_kill9_920;
 mod e2e_typed_query;
+mod e2e_values_view_920;
 mod e2e_vector;
 mod e2e_wal_chunk_order_clock_rollback_920;
 mod e2e_wal_unsynced_tail_920;
