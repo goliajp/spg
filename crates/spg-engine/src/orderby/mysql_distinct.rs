@@ -1,24 +1,26 @@
 //! MySQL legality rules for sorting an ordinary DISTINCT result.
 
-use spg_sql::ast::{ColumnName, Expr, Literal, SelectItem, SelectStatement, Statement};
-use spg_storage::ColumnSchema;
+mod sources;
 
+use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement};
+use spg_storage::Catalog;
+
+use self::sources::{BindError, Sources};
 use super::legality::{check_order_by_positions, named_item};
+use crate::EngineError;
 
 impl crate::Engine {
     /// Resolve ordinary DISTINCT sort terms at COM_STMT_PREPARE time.
     #[doc(hidden)]
-    pub fn check_mysql_prepared_distinct_order(
-        &self,
-        stmt: &Statement,
-    ) -> Result<(), crate::EngineError> {
+    pub fn check_mysql_prepared_distinct_order(&self, stmt: &Statement) -> Result<(), EngineError> {
         if let Statement::Select(stmt) = stmt
-            && ordinary_mysql_distinct_order(stmt)
+            && let Some(result) = check(
+                stmt,
+                self.active_catalog(),
+                self.session_param("spg.database"),
+            )
         {
-            let cols = crate::select::from_columns(self.active_catalog(), stmt);
-            if let Some(result) = check(stmt, &cols, self.session_param("spg.database")) {
-                return result;
-            }
+            return result;
         }
         Ok(())
     }
@@ -32,21 +34,21 @@ fn ordinary_mysql_distinct_order(stmt: &SelectStatement) -> bool {
         && stmt.unions.is_empty()
         && !crate::aggregate::uses_aggregate(stmt)
         && !crate::window::select_has_window(stmt)
-        && stmt.from.as_ref().is_some_and(|from| from.joins.is_empty())
+        && stmt
+            .from
+            .as_ref()
+            .is_some_and(|from| from.joins.is_empty() || !sources::has_subquery(stmt))
 }
 
 /// A sort expression may refer to an output alias of a selected column.
-pub(crate) fn bind_mysql_distinct_order_aliases(
-    stmt: &mut SelectStatement,
-    cat: &spg_storage::Catalog,
-) {
+pub(crate) fn bind_mysql_distinct_order_aliases(stmt: &mut SelectStatement, cat: &Catalog) {
     if !ordinary_mysql_distinct_order(stmt) {
         return;
     }
-    let cols = crate::select::from_columns(cat, stmt);
-    if cols.is_empty() {
+    let Some(sources) = stmt.from.as_ref().and_then(|from| Sources::of(cat, from)) else {
         return;
-    }
+    };
+    let items = &stmt.items;
     for order in &mut stmt.order_by {
         if matches!(order.expr, Expr::Column(_)) {
             continue;
@@ -55,11 +57,9 @@ pub(crate) fn bind_mysql_distinct_order_aliases(
             &mut |node| {
                 if let Expr::Column(c) = node
                     && c.qualifier.is_none()
-                    && !cols
-                        .iter()
-                        .any(|col| col.name.eq_ignore_ascii_case(&c.name))
+                    && !sources.has_name(&c.name)
                 {
-                    let mut aliases = stmt.items.iter().filter_map(|item| match item {
+                    let mut aliases = items.iter().filter_map(|item| match item {
                         SelectItem::Expr {
                             expr,
                             alias: Some(alias),
@@ -80,83 +80,79 @@ pub(crate) fn bind_mysql_distinct_order_aliases(
 /// MySQL can sort distinct rows by an expression over the selected columns.
 pub(super) fn check(
     stmt: &SelectStatement,
-    cols: &[ColumnSchema],
+    cat: &Catalog,
     database: Option<&str>,
-) -> Option<Result<(), crate::EngineError>> {
-    if !ordinary_mysql_distinct_order(stmt) || cols.is_empty() {
+) -> Option<Result<(), EngineError>> {
+    if !ordinary_mysql_distinct_order(stmt) {
         return None;
     }
-    let from = stmt.from.as_ref()?;
-    let table = &from.primary;
-    let table_name = spg_sql::namespace::bare_of(&table.name);
-    let alias = table.alias.as_deref().unwrap_or(table_name);
-    let column = |c: &ColumnName| {
-        if c.qualifier
-            .as_deref()
-            .is_some_and(|q| !q.eq_ignore_ascii_case(alias))
-        {
-            return None;
-        }
-        cols.iter()
-            .position(|col| col.name.eq_ignore_ascii_case(&c.name))
-    };
-    let selected = |index| {
-        stmt.items.iter().any(|item| match item {
-            SelectItem::Wildcard => true,
-            SelectItem::QualifiedWildcard(q) => q.eq_ignore_ascii_case(alias),
-            SelectItem::Expr {
-                expr: Expr::Column(c),
-                ..
-            } => column(c) == Some(index),
-            _ => false,
-        })
-    };
-
+    let sources = stmt.from.as_ref().and_then(|from| Sources::of(cat, from))?;
     if let Err(error) = check_order_by_positions(stmt) {
         return Some(Err(error));
     }
     for (index, order) in stmt.order_by.iter().enumerate() {
-        if matches!(order.expr, Expr::Literal(Literal::Integer(_)))
-            || (order.collation.is_none() && named_item(stmt, &order.expr).is_some())
-        {
-            continue;
-        }
-        if stmt.items.iter().any(|item| match item {
-            SelectItem::Expr { expr, .. } => match &order.collation {
-                None => expr == &order.expr,
-                Some(name) => matches!(expr, Expr::Collate { expr, collation, .. }
-                    if expr.as_ref() == &order.expr && collation.eq_ignore_ascii_case(name)),
-            },
-            _ => false,
-        }) {
-            continue;
-        }
-        let mut expression = order.expr.clone();
-        let result = expression.for_each_node_mut(
-            &mut |node| {
-                if let Expr::Column(c) = node {
-                    match column(c) {
-                        Some(i) if selected(i) => {}
-                        Some(i) => return Err(Some(i)),
-                        None => return Err(None),
-                    }
-                }
-                Ok(())
-            },
-            &mut |_| Err(None),
-        );
-        if let Err(failure) = result {
-            let col = &cols[failure?].name;
-            let db = spg_sql::namespace::database_of(&table.name).or(database);
-            let reference = match db {
-                Some(db) => alloc::format!("{db}.{alias}.{col}"),
-                None => alloc::format!("{alias}.{col}"),
-            };
-            let position = index + 1;
-            return Some(Err(crate::EngineError::Unsupported(alloc::format!(
-                "Expression #{position} of ORDER BY clause is not in SELECT list, references column '{reference}' which is not in SELECT list; this is incompatible with DISTINCT"
-            ))));
+        match check_term(stmt, order, &sources) {
+            Ok(()) => {}
+            Err(BindError::Unresolved) => return None,
+            Err(BindError::Diagnostic(error)) => return Some(Err(error)),
+            Err(BindError::Unselected(column)) => {
+                let position = index + 1;
+                let reference = sources.reference(column, database);
+                return Some(Err(EngineError::Unsupported(alloc::format!(
+                    "Expression #{position} of ORDER BY clause is not in SELECT list, references column '{reference}' which is not in SELECT list; this is incompatible with DISTINCT"
+                ))));
+            }
         }
     }
     Some(Ok(()))
+}
+
+fn check_term(
+    stmt: &SelectStatement,
+    order: &spg_sql::ast::OrderBy,
+    sources: &Sources<'_>,
+) -> Result<(), BindError> {
+    if matches!(order.expr, Expr::Literal(Literal::Integer(_)))
+        || (order.collation.is_none() && named_item(stmt, &order.expr).is_some())
+    {
+        return Ok(());
+    }
+    if !sources.is_joined() && lists_expression(stmt, order, sources, &order.expr) {
+        return Ok(());
+    }
+    let (expression, columns) = sources.bind_term(&order.expr)?;
+    if sources.is_joined() && lists_expression(stmt, order, sources, &expression) {
+        return Ok(());
+    }
+    let selected = |column| {
+        stmt.items.iter().any(|item| match item {
+            SelectItem::Wildcard => true,
+            SelectItem::QualifiedWildcard(q) => sources.qualifier_matches(column, q),
+            SelectItem::Expr {
+                expr: Expr::Column(c),
+                ..
+            } => sources.column(c).ok() == Some(column),
+            _ => false,
+        })
+    };
+    if let Some(column) = columns.into_iter().find(|&column| !selected(column)) {
+        return Err(BindError::Unselected(column));
+    }
+    Ok(())
+}
+
+fn lists_expression(
+    stmt: &SelectStatement,
+    order: &spg_sql::ast::OrderBy,
+    sources: &Sources<'_>,
+    expression: &Expr,
+) -> bool {
+    stmt.items.iter().any(|item| match item {
+        SelectItem::Expr { expr, .. } => match &order.collation {
+            None => sources.same_expression(expr, expression),
+            Some(name) => matches!(expr, Expr::Collate { expr, collation, .. }
+                if collation.eq_ignore_ascii_case(name) && sources.same_expression(expr, expression)),
+        },
+        _ => false,
+    })
 }

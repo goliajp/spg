@@ -52,15 +52,15 @@ impl crate::Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), crate::EngineError> {
-        let cols = crate::select::from_columns(self.active_catalog(), stmt);
+        let catalog = self.active_catalog();
         let mysql = self.sess().speaks_mysql;
         if mysql
             && let Some(result) =
-                super::mysql_distinct::check(stmt, &cols, self.session_param("spg.database"))
+                super::mysql_distinct::check(stmt, catalog, self.session_param("spg.database"))
         {
             return result;
         }
-        check_order_by_legality(stmt, &cols, mysql)
+        check_order_by_legality(stmt, &crate::select::from_columns(catalog, stmt), mysql)
     }
 }
 
