@@ -68,7 +68,7 @@ pub(crate) fn mysql_leading_number(s: &str) -> f64 {
 }
 
 /// [`mysql_leading_number`], and whether anything but spaces followed it.
-fn mysql_number_prefix(s: &str) -> (f64, bool) {
+pub(crate) fn mysql_number_prefix(s: &str) -> (f64, bool) {
     let (text, truncated) = leading_number_text(s);
     let (n, beyond) = double_of(text);
     (n, truncated || beyond)

@@ -24,7 +24,7 @@ std::thread_local! {
     static MODE: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
     static PENDING: core::cell::RefCell<Option<(&'static str, String)>> = const { core::cell::RefCell::new(None) };
     static WARNED: core::cell::RefCell<Vec<crate::MysqlWarning>> = const { core::cell::RefCell::new(Vec::new()) };
-    static DATE_ROW_BINDS: core::cell::RefCell<Vec<i64>> = const { core::cell::RefCell::new(Vec::new()) };
+    static ROW_BINDS: core::cell::RefCell<Vec<i64>> = const { core::cell::RefCell::new(Vec::new()) };
     static ROW: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
 }
 
@@ -37,7 +37,7 @@ impl Drop for Entered {
         {
             MODE.with(|m| m.set(self.0));
             PENDING.with(|p| p.borrow_mut().take());
-            DATE_ROW_BINDS.with(|seen| *seen.borrow_mut() = core::mem::take(&mut self.1));
+            ROW_BINDS.with(|seen| *seen.borrow_mut() = core::mem::take(&mut self.1));
         }
     }
 }
@@ -57,7 +57,7 @@ pub(crate) fn enter_for(engine: &crate::Engine, stmt: &Statement) -> Option<Ente
     #[cfg(feature = "std")]
     {
         PENDING.with(|p| p.borrow_mut().take());
-        let seen = DATE_ROW_BINDS.with(|seen| core::mem::take(&mut *seen.borrow_mut()));
+        let seen = ROW_BINDS.with(|seen| core::mem::take(&mut *seen.borrow_mut()));
         Some(Entered(MODE.with(|m| m.replace(mode)), seen))
     }
     #[cfg(not(feature = "std"))]
@@ -78,22 +78,26 @@ pub(crate) fn note_datetime(s: &str) {
 }
 
 pub(crate) fn note_date_row_binding(index: i64, value: &str) {
+    note_row_binding_once(index, || note_datetime(value));
+}
+
+pub(crate) fn note_row_binding_once(index: i64, warn: impl FnOnce()) {
     #[cfg(feature = "std")]
     if MODE.with(core::cell::Cell::get) != 0 && !crate::mysql_div_zero::is_quiet() {
-        DATE_ROW_BINDS.with(|seen| {
+        let first_read = ROW_BINDS.with(|seen| {
             let mut seen = seen.borrow_mut();
-            if !seen.contains(&index) {
-                seen.push(index);
-                record(
-                    "Warning",
-                    1292,
-                    alloc::format!("Incorrect datetime value: '{value}'"),
-                );
+            if seen.contains(&index) {
+                return false;
             }
+            seen.push(index);
+            true
         });
+        if first_read {
+            warn();
+        }
     }
     #[cfg(not(feature = "std"))]
-    let _ = (index, value);
+    let _ = (index, warn);
 }
 
 pub(crate) fn note_message(message: String) {

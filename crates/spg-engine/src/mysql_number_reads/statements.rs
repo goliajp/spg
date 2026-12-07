@@ -58,7 +58,7 @@ pub(crate) fn rewrite(
     stmt: &mut Statement,
     cat: &Catalog,
     params: &[MysqlRowParam<'_>],
-    bind_date_warnings: bool,
+    bind_projected_rows: bool,
 ) {
     let none = Scope {
         cat,
@@ -74,7 +74,7 @@ pub(crate) fn rewrite(
         }
     };
     match stmt {
-        Statement::Select(s) => none.select(s, bind_date_warnings),
+        Statement::Select(s) => none.select(s, bind_projected_rows),
         Statement::Explain(x) => rewrite(&mut x.inner, cat, params, false),
         Statement::CreateMaterializedView(m) if m.as_plain_table => none.select(&mut m.body, false),
         Statement::Insert(i) => {

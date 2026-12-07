@@ -37,11 +37,14 @@ impl PreparedEntry {
             .zip(&mut self.numeric_row_params)
             .map(|((value, &(ty, _)), numeric)| {
                 if !value.is_null() {
-                    // a non-null numeric execution establishes the comparator for later NULLs
+                    // a non-null numeric execution establishes the comparator for later bindings
                     *numeric |= matches!(ty, 0x00..=0x05 | 0x08 | 0x09 | 0x0d | 0xf6);
                 }
                 match (ty, value) {
                     (_, Value::Null) if *numeric => MysqlRowParam::NullAfterNumber,
+                    (0x0f | 0xfd | 0xfe, Value::Text(text)) if *numeric => {
+                        MysqlRowParam::TextAfterNumber(text)
+                    }
                     (0x00 | 0xf6, Value::Text(text)) => MysqlRowParam::Decimal(text),
                     _ => MysqlRowParam::Value(value),
                 }

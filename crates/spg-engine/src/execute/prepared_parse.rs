@@ -13,7 +13,7 @@ impl Engine {
         params: &[MysqlRowParam<'_>],
     ) {
         // The diagnostic call has an AST-only marker. A write can be replayed as SQL.
-        let bind_date_warnings = !params.is_empty()
+        let bind_projected_rows = !params.is_empty()
             && matches!(stmt, Statement::Select(_))
             && self.section_facts(stmt).is_read_only();
         crate::mysql_number_reads::rewrite(
@@ -21,7 +21,7 @@ impl Engine {
             self.active_catalog(),
             self.sql_dialect(),
             params,
-            bind_date_warnings,
+            bind_projected_rows,
         );
     }
 

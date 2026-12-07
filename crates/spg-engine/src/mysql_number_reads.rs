@@ -36,10 +36,10 @@ pub(crate) fn rewrite(
     cat: &Catalog,
     dialect: Dialect,
     params: &[MysqlRowParam<'_>],
-    bind_date_warnings: bool,
+    bind_projected_rows: bool,
 ) {
     zerofill::rewrite(stmt, cat, dialect);
-    statements::rewrite(stmt, cat, params, bind_date_warnings);
+    statements::rewrite(stmt, cat, params, bind_projected_rows);
 }
 
 use kind::{Kind, as_double, wrap};
@@ -264,7 +264,7 @@ impl Scope<'_> {
     }
 
     /// A query with the columns of its FROM in scope, then this scope's.
-    fn select(&self, s: &mut SelectStatement, bind_date_warnings: bool) {
+    fn select(&self, s: &mut SelectStatement, bind_projected_rows: bool) {
         for c in &mut s.ctes {
             if let CteBody::Select(body) = &mut c.body {
                 self.select(body, false);
@@ -299,7 +299,7 @@ impl Scope<'_> {
         };
         for item in &mut s.items {
             if let SelectItem::Expr { expr, .. } = item {
-                here.rewrite_select_item(expr, bind_date_warnings);
+                here.rewrite_select_item(expr, bind_projected_rows);
             }
         }
         let joins = s.from.iter_mut().flat_map(|f| f.joins.iter_mut());

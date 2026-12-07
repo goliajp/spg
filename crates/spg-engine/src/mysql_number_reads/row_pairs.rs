@@ -14,28 +14,50 @@ pub enum MysqlRowParam<'a> {
     Value(&'a Value<'static>),
     Decimal(&'a str),
     NullAfterNumber,
+    TextAfterNumber(&'a str),
 }
 
 impl Scope<'_> {
-    pub(super) fn rewrite_select_item(&self, expr: &mut Expr, bind_date_warnings: bool) {
-        if bind_date_warnings {
+    pub(super) fn rewrite_select_item(&self, expr: &mut Expr, bind_projected_rows: bool) {
+        if bind_projected_rows {
             crate::expr_analysis::rewrite_nodes_mut(expr, &mut |expr| {
-                if let Expr::Binary {
-                    lhs,
-                    op: BinOp::Eq,
-                    rhs,
-                } = expr
-                    && let Some(pairs) = crate::row_compare::pairs_mut(BinOp::Eq, lhs, rhs)
+                if let Expr::Binary { lhs, op, rhs } = expr
+                    && let Some(pairs) = crate::row_compare::pairs_mut(*op, lhs, rhs)
                 {
                     for (left, right) in pairs {
-                        self.bind_invalid_date_number(left, right, true);
-                        self.bind_invalid_date_number(right, left, false);
+                        match op {
+                            BinOp::Eq => {
+                                self.bind_invalid_date_number(left, right, true);
+                                self.bind_invalid_date_number(right, left, false);
+                            }
+                            BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
+                                self.bind_order_text(left, right);
+                                self.bind_order_text(right, left);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 false
             });
         }
         self.rewrite(expr);
+    }
+
+    fn bind_order_text(&self, column: &mut Expr, parameter: &mut Expr) {
+        let Expr::Placeholder(index) = *parameter else {
+            return;
+        };
+        let Some(MysqlRowParam::TextAfterNumber(text)) = self.row_param(parameter) else {
+            return;
+        };
+        if !matches!(column, Expr::Column(_))
+            || !matches!(self.operand_type(column), Some(DataType::Varchar(_)))
+        {
+            return;
+        }
+        *parameter = crate::eval::mysql_row_order::bind_text_as_double(index, text);
+        super::as_double(column, super::Kind::Plain);
     }
 
     fn bind_invalid_date_number(&self, date: &Expr, parameter: &mut Expr, date_first: bool) {
