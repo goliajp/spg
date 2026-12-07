@@ -131,16 +131,42 @@ fn copy_modify_integer_counts_visible_rows_and_changes_the_default() {
 #[test]
 fn copy_modify_varchar_rewrites_even_when_the_length_prefix_stays_the_same() {
     with_protocols(|conn, modern, prepared| {
-        for (clause, records) in [
-            ("MODIFY b VARCHAR(63) DEFAULT 'Base', ALGORITHM=COPY", 2),
-            ("MODIFY b VARCHAR(63) DEFAULT 'Base'", 0),
-            ("MODIFY b VARCHAR(64) DEFAULT 'Base', ALGORITHM=COPY", 2),
-            ("MODIFY b VARCHAR(64) DEFAULT 'Base'", 2),
+        for (clause, records, default) in [
+            (
+                "MODIFY b VARCHAR(63) DEFAULT 'Base', ALGORITHM=COPY",
+                2,
+                b"\x04Base" as &[u8],
+            ),
+            ("MODIFY b VARCHAR(63) DEFAULT 'Base'", 0, b"\x04Base"),
+            (
+                "MODIFY b VARCHAR(64) DEFAULT 'Base', ALGORITHM=COPY",
+                2,
+                b"\x04Base" as &[u8],
+            ),
+            ("MODIFY b VARCHAR(64) DEFAULT 'Base'", 2, b"\x04Base"),
+            (
+                "MODIFY b VARCHAR(63) DEFAULT 'More', ALGORITHM=COPY",
+                2,
+                b"\x04More",
+            ),
+            (
+                "MODIFY b VARCHAR(64) DEFAULT 'More', ALGORITHM=COPY",
+                2,
+                b"\x04More",
+            ),
         ] {
             fixture(conn, true);
             alter(conn, modern, prepared, clause);
             assert_records(conn, records);
             retained_rows(conn, modern);
+            query_ok(conn, "INSERT INTO copy_t (a) VALUES (10)");
+            rows(
+                conn,
+                modern,
+                "SELECT b FROM copy_t WHERE a=10",
+                1,
+                &[default],
+            );
             query_ok(conn, "DROP TABLE copy_t");
         }
     });
