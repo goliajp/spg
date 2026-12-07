@@ -284,20 +284,29 @@ fn an_unperformable_collation_is_refused() {
 /// It survives a save/restore, and so do the answers.
 #[test]
 fn the_collation_survives_a_round_trip() {
-    let mut e = seeded(Some("en_US.utf8"));
-    e.execute("CREATE INDEX ix ON t(x)").unwrap();
-    let bytes = e.snapshot();
-    let mut back = Engine::restore_envelope(&bytes).expect("restores");
-    assert_eq!(back.database_collation(), "en_US.utf8");
-    assert_eq!(
-        one(&mut back, "SELECT x FROM t ORDER BY x"),
-        "apple Bob client Zebra"
-    );
-    // The index came back too, and still agrees.
-    assert_eq!(
-        one(&mut back, "SELECT x FROM t WHERE x > 'b' ORDER BY x"),
-        "Bob client Zebra"
-    );
+    for locale in ["en_US.utf8", "en_US.UTF-8"] {
+        let mut e = seeded(Some(locale));
+        e.execute("CREATE INDEX ix ON t(x)").unwrap();
+        let bytes = e.snapshot();
+        let mut back = Engine::restore_envelope(&bytes).expect("restores");
+        assert_eq!(back.database_collation(), locale);
+        assert_eq!(
+            one(
+                &mut back,
+                "SELECT datcollate || '/' || datctype FROM pg_database
+                 WHERE datname = current_database()"
+            ),
+            format!("{locale}/{locale}")
+        );
+        assert_eq!(
+            one(&mut back, "SELECT x FROM t ORDER BY x"),
+            "apple Bob client Zebra"
+        );
+        assert_eq!(
+            one(&mut back, "SELECT x FROM t WHERE x > 'b' ORDER BY x"),
+            "Bob client Zebra"
+        );
+    }
 }
 
 /// `CREATE DATABASE … LC_COLLATE` — the SQL path.
