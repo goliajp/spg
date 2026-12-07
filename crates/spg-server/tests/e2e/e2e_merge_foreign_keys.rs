@@ -1,6 +1,7 @@
 //! Foreign key timing across MERGE actions, as observed on PostgreSQL 18.6.
 
 use crate::e2e_drop_column_920::start;
+use crate::e2e_merge_row_keys_920::start_copied;
 use crate::e2e_table_locks_920::{ok, unique_dir};
 use crate::e2e_trigger_row_keys_920::{refused, rows};
 
@@ -166,4 +167,51 @@ fn merge_insert_checks_deferrable_keys_after_the_other_actions() {
         assert_eq!(refused(&mut s, duplicate), code);
         assert_eq!(rows(&mut s, contents), "1|1 2|2");
     }
+}
+
+#[test]
+fn copied_merge_insert_checks_keys_across_branches_before_after_triggers() {
+    let dir = unique_dir();
+    let (child, mut s) = start_copied(&dir);
+    for sql in [
+        "create table branch (id int primary key, parent int references branch)",
+        "create table audit (id int, visible int)",
+        "create function audit_branch() returns trigger language plpgsql as $$
+         begin
+           insert into audit select new.id, count(*)::int from branch;
+           return new;
+         end;
+         $$",
+        "create trigger audit_branch after insert on branch
+         for each row execute function audit_branch()",
+    ] {
+        ok(&mut s, sql);
+    }
+    ok(
+        &mut s,
+        "merge into branch t using (values (1,2),(2,1),(3,null)) s(id,parent) on t.id=s.id
+         when not matched and s.id=1 then insert values (s.id,s.parent)
+         when not matched then insert values (s.id,s.parent)",
+    );
+    let contents = "select * from branch order by id";
+    let audit = "select * from audit order by id";
+    assert_eq!(rows(&mut s, contents), "1|2 2|1 3|NULL");
+    assert_eq!(rows(&mut s, audit), "1|3 2|3 3|3");
+    assert_eq!(
+        refused(
+            &mut s,
+            "merge into branch t using (values (4,null::int),(5,99)) s(id,parent) on t.id=s.id
+             when not matched and s.id=4 then insert values (s.id,s.parent)
+             when not matched then insert values (s.id,s.parent) returning t.id,t.parent",
+        ),
+        "23503"
+    );
+    assert_eq!(rows(&mut s, contents), "1|2 2|1 3|NULL");
+    assert_eq!(rows(&mut s, audit), "1|3 2|3 3|3");
+
+    drop(s);
+    drop(child);
+    let (_child, mut s) = start_copied(&dir);
+    assert_eq!(rows(&mut s, contents), "1|2 2|1 3|NULL");
+    assert_eq!(rows(&mut s, audit), "1|3 2|3 3|3");
 }

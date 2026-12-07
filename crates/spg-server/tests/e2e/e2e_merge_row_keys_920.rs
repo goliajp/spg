@@ -149,7 +149,9 @@ fn a_merge_inserting_between_its_updates_takes_its_keys_at_the_end() {
     assert_eq!(rows(&mut s, "select k from u order by k"), "2 3 70");
 }
 
-fn start_copied(dir: &std::path::Path) -> (crate::common::ChildGuard, std::net::TcpStream) {
+pub(super) fn start_copied(
+    dir: &std::path::Path,
+) -> (crate::common::ChildGuard, std::net::TcpStream) {
     let (child, addrs) = crate::common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
         .arg("-")
