@@ -137,3 +137,35 @@ fn qualified_statistics_columns_survive_statement_replay() {
         format!("{before:?}")
     );
 }
+
+#[test]
+fn sampled_views_keep_their_definition_and_seed_after_reopening() {
+    let scratch = Scratch::new("sampled-view");
+    let path = scratch.0.join("app.db");
+    let mut db = Database::open_path(&path).unwrap();
+    for sql in [
+        "CREATE TABLE t (id int)",
+        "INSERT INTO t SELECT generate_series(1, 64)",
+        "CREATE VIEW picked AS SELECT id AS chosen FROM t \
+         TABLESAMPLE BERNOULLI (40) REPEATABLE (1) WHERE id > 2",
+    ] {
+        db.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let definition = "SELECT definition FROM pg_views WHERE viewname = 'picked'";
+    let selected = "SELECT chosen FROM picked ORDER BY chosen";
+    let before = db.query(selected).unwrap();
+    assert!(!before.is_empty());
+    assert!(before.len() < 62);
+    assert_eq!(db.query(selected).unwrap(), before);
+    let text = format!("{:?}", db.query(definition).unwrap());
+    assert!(
+        text.contains("TABLESAMPLE bernoulli (40) REPEATABLE (1)"),
+        "{text}"
+    );
+    assert!(!text.contains("__tsm_fract"), "{text}");
+    drop(db);
+
+    let mut reopened = Database::open_path(&path).unwrap();
+    assert_eq!(reopened.query(selected).unwrap(), before);
+    assert_eq!(format!("{:?}", reopened.query(definition).unwrap()), text);
+}

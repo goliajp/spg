@@ -56,3 +56,109 @@ fn viewdef_unknown_view_is_refused_and_null_is_null() {
         spg_storage::Value::Null
     ));
 }
+
+#[test]
+fn sampled_view_keeps_the_clause_projection_and_filter() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE t (id int, note text)",
+        "INSERT INTO t VALUES (1, 'one'), (2, 'two'), (3, 'three')",
+        "CREATE VIEW picked AS SELECT s.id AS chosen FROM t s \
+         TABLESAMPLE BERNOULLI (100) REPEATABLE (1) WHERE s.id > 1",
+        "CREATE VIEW none AS SELECT id FROM t TABLESAMPLE SYSTEM (0)",
+        "CREATE VIEW all_rows AS SELECT id FROM t TABLESAMPLE BERNOULLI (100)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let stored = &e.catalog().view("picked").unwrap().body;
+    assert!(
+        stored.contains("TABLESAMPLE bernoulli (100) REPEATABLE (1) WHERE"),
+        "{stored}"
+    );
+    assert!(!stored.contains("__tsm_fract"), "{stored}");
+    let expected = " SELECT id AS chosen\n   FROM t s TABLESAMPLE bernoulli (100) REPEATABLE (1)\n  WHERE (id > 1);";
+    assert_eq!(
+        text(&first(&mut e, "SELECT pg_get_viewdef('picked'::regclass)")),
+        expected
+    );
+    assert_eq!(
+        text(&first(
+            &mut e,
+            "SELECT definition FROM pg_views WHERE viewname = 'picked'"
+        )),
+        expected
+    );
+    assert_eq!(
+        text(&first(
+            &mut e,
+            "SELECT pg_get_viewdef('picked'::regclass, true)"
+        )),
+        expected.replace("(id > 1)", "id > 1")
+    );
+    for (name, clause, n) in [
+        ("none", "system (0)", 0),
+        ("all_rows", "bernoulli (100)", 3),
+    ] {
+        assert_eq!(
+            text(&first(
+                &mut e,
+                &format!("SELECT pg_get_viewdef('{name}'::regclass)")
+            )),
+            format!(" SELECT id\n   FROM t TABLESAMPLE {clause};")
+        );
+        assert_eq!(
+            first(&mut e, &format!("SELECT count(*) FROM {name}")),
+            spg_storage::Value::BigInt(n)
+        );
+    }
+    e.execute(&format!("CREATE VIEW restored AS {expected}"))
+        .unwrap();
+    assert_eq!(
+        first(
+            &mut e,
+            "SELECT array_agg(chosen ORDER BY chosen)::text FROM restored"
+        ),
+        first(
+            &mut e,
+            "SELECT array_agg(chosen ORDER BY chosen)::text FROM picked"
+        )
+    );
+    assert_eq!(
+        text(&first(
+            &mut e,
+            "SELECT array_agg(chosen ORDER BY chosen)::text FROM picked"
+        )),
+        "{2,3}"
+    );
+}
+
+#[test]
+fn written_predicates_are_not_deparsed_as_a_table_sample() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE t (id int)",
+        "INSERT INTO t VALUES (1)",
+        "CREATE VIEW explicit_draw AS SELECT id FROM t WHERE __tsm_fract(1) < 0 / 100.0",
+        "CREATE VIEW explicit_random AS SELECT id FROM t WHERE random() < 0 / 100.0",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    for (view, call) in [
+        ("explicit_draw", "__tsm_fract(1)"),
+        ("explicit_random", "random()"),
+    ] {
+        let definition = text(&first(
+            &mut e,
+            &format!("SELECT pg_get_viewdef('{view}'::regclass)"),
+        ));
+        assert!(
+            definition.contains(&format!("WHERE ({call} <")),
+            "{definition}"
+        );
+        assert!(!definition.contains("TABLESAMPLE"), "{definition}");
+        assert_eq!(
+            first(&mut e, &format!("SELECT count(*) FROM {view}")),
+            spg_storage::Value::BigInt(0)
+        );
+    }
+}
