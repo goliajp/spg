@@ -118,6 +118,7 @@ fn rows_from_view_stars_use_bound_output_columns() {
                  string_to_table('a,b', ','), unnest(string_to_array('x,y', ','))) AS zipper",
                 "CREATE VIEW rf_empty AS SELECT * FROM ROWS FROM (generate_series(NULL::integer, 2), \
                  unnest(ARRAY[]::bigint[]), unnest(ARRAY[NULL::integer])) AS z(i, empty_big, null_int)",
+                "CREATE VIEW rf_single_alias AS SELECT * FROM ROWS FROM (generate_series(1, 2)) AS solo",
                 "CREATE VIEW rf_ambiguous(x, y) AS SELECT * FROM ROWS FROM (generate_series(1, 2), \
                  generate_series(3, 4))",
             ] {
@@ -166,6 +167,9 @@ fn check_bound_columns(s: &mut TcpStream) {
         ["i|integer", "empty_big|bigint", "null_int|integer"]
     );
     assert_eq!(rows(s, "SELECT * FROM rf_empty"), ["||"]);
+    let single = rows(s, "SELECT pg_get_viewdef('rf_single_alias')");
+    assert!(single[0].contains("SELECT *"), "{single:?}");
+    assert_eq!(rows(s, "SELECT * FROM rf_single_alias"), ["1", "2"]);
     let ambiguous = rows(s, "SELECT pg_get_viewdef('rf_ambiguous')");
     assert!(ambiguous[0].contains("SELECT *"), "{ambiguous:?}");
     assert_eq!(

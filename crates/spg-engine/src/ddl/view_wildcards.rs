@@ -39,7 +39,8 @@ impl Engine {
         let mut rels: alloc::vec::Vec<(String, alloc::vec::Vec<String>)> = alloc::vec::Vec::new();
         for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
             let label = r.alias.clone().unwrap_or_else(|| r.name.clone());
-            if from.joins.is_empty() && (r.written_values || r.rows_from.is_some()) {
+            let mixed_rows = r.rows_from.as_ref().is_some_and(|items| items.len() > 1);
+            if from.joins.is_empty() && (r.written_values || mixed_rows) {
                 let Some(cols) = crate::describe::relation_columns(
                     r,
                     self.active_catalog(),
@@ -52,7 +53,7 @@ impl Engine {
                 let names: alloc::vec::Vec<_> = cols.into_iter().map(|col| col.name).collect();
                 if names.iter().enumerate().any(|(i, name)| {
                     names[..i].iter().any(|prior| {
-                        if r.rows_from.is_some() {
+                        if mixed_rows {
                             prior.eq_ignore_ascii_case(name)
                         } else {
                             prior == name
