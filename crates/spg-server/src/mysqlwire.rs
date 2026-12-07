@@ -47,6 +47,8 @@ use spg_engine::QueryResult;
 
 mod errno;
 mod lock_wait;
+mod prepared_state;
+use prepared_state::{PreparedEntry, PreparedState};
 use spg_storage::{ColumnSchema, DataType, Value};
 
 use crate::ServerState;
@@ -603,29 +605,6 @@ fn load_operator_pem(
     let key = rustls::pki_types::PrivateKeyDer::from_pem_file(key_path)
         .map_err(|e| format!("SPG_TLS_KEY {key_path:?}: {e}"))?;
     Ok((certs, key))
-}
-
-/// v7.17.0 Phase 3.P0-74 — per-session prepared-statement state. `stmt_id` is server-assigned,
-/// 1-based; we never recycle slots within one session so a stale id from a long-running connector
-/// never lands on a fresh statement.
-#[derive(Default)]
-struct PreparedState {
-    next_id: u32,
-    by_id: std::collections::HashMap<u32, PreparedEntry>,
-}
-
-struct PreparedEntry {
-    /// r1067 — the (type, flags) byte pairs from the last EXECUTE with
-    /// new_params_bound_flag=1. MySQL clients (sysbench, connectors)
-    /// send types once and set the flag to 0 on every later EXECUTE.
-    last_param_types: Vec<(u8, u8)>,
-    numeric_row_params: Vec<bool>,
-    sql: String,
-    /// Output column schemas captured at PREPARE so EXECUTE
-    /// returns the same column shape without re-describing.
-    columns: Vec<ColumnSchema>,
-    /// Number of `$N` / `?` placeholders the SQL declares.
-    param_count: u16,
 }
 
 /// v7.39 (round 302, V15) — the shared engine keys per-connection state (string-literal dialect,
@@ -2306,41 +2285,6 @@ fn ymd_from_days_since_epoch(days: i32) -> (u16, u8, u8) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
     (year, month, day)
-}
-
-impl PreparedEntry {
-    fn row_params<'a>(
-        &mut self,
-        params: &'a [Value<'static>],
-    ) -> Vec<spg_engine::MysqlRowParam<'a>> {
-        use spg_engine::MysqlRowParam;
-        params
-            .iter()
-            .zip(&self.last_param_types)
-            .zip(&mut self.numeric_row_params)
-            .map(|((value, &(ty, _)), numeric)| {
-                if !value.is_null() {
-                    // a non-null numeric execution establishes the comparator for later NULLs
-                    *numeric |= matches!(ty, 0x00..=0x05 | 0x08 | 0x09 | 0x0d | 0xf6);
-                }
-                match (ty, value) {
-                    (_, Value::Null) if *numeric => MysqlRowParam::NullAfterNumber,
-                    (0x00 | 0xf6, Value::Text(text)) => MysqlRowParam::Decimal(text),
-                    _ => MysqlRowParam::Value(value),
-                }
-            })
-            .collect()
-    }
-
-    fn clone_for_exec(&self) -> Self {
-        Self {
-            last_param_types: self.last_param_types.clone(),
-            numeric_row_params: self.numeric_row_params.clone(),
-            sql: self.sql.clone(),
-            columns: self.columns.clone(),
-            param_count: self.param_count,
-        }
-    }
 }
 
 /// Parse the bind-time payload of COM_STMT_EXECUTE.

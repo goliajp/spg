@@ -25,6 +25,7 @@ use crate::{
 
 mod maintenance_stats;
 mod panic_payload;
+mod prepared_parse;
 mod statement_boundary;
 use panic_payload::panic_payload_to_engine_error;
 
@@ -242,38 +243,6 @@ impl Engine {
         self.current_tx = saved;
         self.stmt_writer_version = saved_stmt_wv;
         result
-    }
-
-    /// Parse and pre-process a SQL string once, for [`Engine::execute_prepared`] to run again:
-    /// ORDER BY positions are resolved, `$N` placeholders stay for each call to fill, and clock
-    /// calls stay so the statement reads the clock when it runs. Pgwire's `Parse` lands here.
-    pub fn prepare(&self, sql: &str) -> Result<Statement, ParseError> {
-        self.prepare_noting(sql).map(|(stmt, _)| stmt)
-    }
-
-    /// [`Self::prepare`], and the NOTICEs its parse raised.
-    pub(crate) fn prepare_noting(&self, sql: &str) -> Result<(Statement, Vec<String>), ParseError> {
-        self.prepare_noting_bound_rows(sql, &[])
-    }
-
-    /// Prepare a binary MySQL execution with the types of its directly bound row operands.
-    pub fn prepare_mysql_execute(
-        &self,
-        sql: &str,
-        params: &[crate::MysqlRowParam<'_>],
-    ) -> Result<Statement, ParseError> {
-        self.prepare_noting_bound_rows(sql, params)
-            .map(|(stmt, _)| stmt)
-    }
-
-    fn prepare_noting_bound_rows(
-        &self,
-        sql: &str,
-        params: &[crate::MysqlRowParam<'_>],
-    ) -> Result<(Statement, Vec<String>), ParseError> {
-        let (mut stmt, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
-        self.preprocess_rest_bound_rows(&mut stmt, params);
-        Ok((stmt, notices))
     }
 
     fn queue_parse_notices(&mut self, notices: Vec<String>) {
