@@ -239,3 +239,39 @@ fn signed_text_cast_keeps_binary_parameter_precision() {
         );
     }
 }
+
+#[test]
+fn unsigned_text_cast_keeps_significant_digits_in_literals_and_columns() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "unsigned_text");
+    let cases = [
+        ("000000000000000000000000000000000000000017", "17"),
+        (
+            "\t  +00018446744073709551615\r\n\x0b\x0c\t ",
+            "18446744073709551615",
+        ),
+    ];
+    exec_ok(
+        &mut s,
+        "create table t (text_value varchar(64), int_value bigint unsigned)",
+    );
+    for (text, want) in cases {
+        assert_eq!(
+            cells(&mut s, &format!("select cast('{text}' as unsigned)")),
+            [want]
+        );
+        assert_eq!(warnings(&mut s), Vec::<String>::new());
+        exec_ok(
+            &mut s,
+            &format!("insert into t values ('{text}', '{text}')"),
+        );
+    }
+    assert_eq!(
+        cells(
+            &mut s,
+            "select text_value, cast(text_value as unsigned), int_value from t order by int_value"
+        ),
+        cases.map(|(text, want)| format!("{text} {want} {want}"))
+    );
+    assert_eq!(warnings(&mut s), Vec::<String>::new());
+}
