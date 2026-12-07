@@ -8,6 +8,58 @@ use crate::e2e_fk_internal_triggers_920::run;
 use spg_engine::Engine;
 
 #[test]
+fn partition_keys_use_their_own_relation_oids() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE SCHEMA typed",
+        "CREATE TABLE public.parent (b int) PARTITION BY RANGE (b)",
+        "CREATE TABLE typed.parent (a int, b int) PARTITION BY RANGE (a,b)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT n.nspname, p.partattrs::text FROM pg_partitioned_table p
+             JOIN pg_class c ON c.oid = p.partrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relname = 'parent' ORDER BY 1,2"
+        ),
+        "public|1\ntyped|1 2"
+    );
+}
+
+#[test]
+fn partition_key_dependencies_follow_catalog_attnums() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE SCHEMA parts",
+        "CREATE TABLE parts.parent (pad int, a int, b int) PARTITION BY RANGE (a,b)",
+        "ALTER TABLE parts.parent DROP COLUMN pad",
+        "CREATE TABLE parts.child PARTITION OF parts.parent
+         FOR VALUES FROM (0,0) TO (10,10) PARTITION BY LIST (b)",
+        "CREATE TABLE parts.leaf PARTITION OF parts.child FOR VALUES IN (3)",
+        "CREATE TABLE parts.plain (a int, b int)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    let sql = "SELECT c.relname, a.attname, d.objsubid
+               FROM pg_depend d JOIN pg_class c ON c.oid = d.objid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid
+               WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
+               AND d.objid = d.refobjid AND d.refobjsubid = 0 AND d.deptype = 'i'
+               AND n.nspname = 'parts' ORDER BY 1,3";
+    assert_eq!(run(&mut e, sql), "child|b|2\nparent|a|2\nparent|b|3");
+    e.execute("ALTER TABLE parts.parent RENAME COLUMN b TO renamed")
+        .unwrap();
+    assert_eq!(
+        run(&mut e, sql),
+        "child|renamed|2\nparent|a|2\nparent|renamed|3"
+    );
+}
+
+#[test]
 fn a_partition_in_its_own_order() {
     let mut e = Engine::new();
     let cases = [
