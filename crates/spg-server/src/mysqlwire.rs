@@ -1850,15 +1850,13 @@ fn handle_com_stmt_prepare(
     let num_columns = columns.len() as u16;
     let entry = PreparedEntry {
         last_param_types: Vec::new(),
-        numeric_row_params: vec![false; usize::from(param_count)],
+        numeric_row_params: vec![Default::default(); usize::from(param_count)],
         sql: sql.to_string(),
         columns: columns.clone(),
         param_count,
     };
     prepared.by_id.insert(id, entry);
 
-    // COM_STMT_PREPARE_OK: status(1) + stmt_id(4) + num_columns(2) +
-    // num_params(2) + reserved(1) + warning_count(2)
     let mut payload = Vec::with_capacity(12);
     payload.push(0x00);
     payload.extend_from_slice(&id.to_le_bytes());

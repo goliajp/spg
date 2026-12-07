@@ -1,6 +1,9 @@
 use std::net::TcpStream;
 
-use super::{assert_truncation_warnings, connect, execute, prepare, query_ok, spawn};
+use super::{
+    assert_truncation_warnings, connect, execute, prepare, query_ok, read_packet, spawn,
+    write_packet,
+};
 
 fn assert_row_binding(
     stream: &mut TcpStream,
@@ -45,37 +48,26 @@ fn row_order_retains_number_type_when_rebound_with_text() {
         ] {
             let sql = format!("SELECT CAST({comparison} AS SIGNED) FROM retyped ORDER BY id");
             let id = prepare(&mut stream, &sql, modern);
-            for binding in [NUMERIC_ONE, TEXT_ONE] {
-                assert_row_binding(
-                    &mut stream,
-                    id,
-                    binding,
-                    modern,
-                    (NUMERIC_ROWS, COLUMN_WARNINGS),
-                );
-            }
-            let retyped_rows = &[Some(0), Some(0), None, Some(0)];
             assert_row_binding(
                 &mut stream,
                 id,
-                REUSED_TWO_WITH_SUFFIX,
-                modern,
-                (retyped_rows, &warnings),
-            );
-            assert_row_binding(
-                &mut stream,
-                id,
-                REUSED_TWO_WITH_SUFFIX,
-                modern,
-                (retyped_rows, &warnings),
-            );
-            assert_row_binding(
-                &mut stream,
-                id,
-                REUSED_ONE,
+                NUMERIC_ONE,
                 modern,
                 (NUMERIC_ROWS, COLUMN_WARNINGS),
             );
+            let mut reset = vec![0x1a];
+            reset.extend_from_slice(&id.to_le_bytes());
+            write_packet(&mut stream, 0, &reset);
+            assert_eq!(read_packet(&mut stream).1[0], 0);
+            let retyped_rows = &[Some(0), Some(0), None, Some(0)];
+            for (binding, expected) in [
+                (TEXT_ONE, (NUMERIC_ROWS, COLUMN_WARNINGS)),
+                (REUSED_TWO_WITH_SUFFIX, (&retyped_rows[..], &warnings[..])),
+                (REUSED_TWO_WITH_SUFFIX, (&retyped_rows[..], &warnings[..])),
+                (REUSED_ONE, (NUMERIC_ROWS, COLUMN_WARNINGS)),
+            ] {
+                assert_row_binding(&mut stream, id, binding, modern, expected);
+            }
         }
         query_ok(&mut stream, "DROP TABLE retyped");
     }

@@ -17,13 +17,31 @@ pub(super) struct PreparedEntry {
     /// new_params_bound_flag=1. MySQL clients (sysbench, connectors)
     /// send types once and set the flag to 0 on every later EXECUTE.
     pub(super) last_param_types: Vec<(u8, u8)>,
-    pub(super) numeric_row_params: Vec<bool>,
+    pub(super) numeric_row_params: Vec<NumericRowParam>,
     pub(super) sql: String,
     /// Output column schemas captured at PREPARE so EXECUTE
     /// returns the same column shape without re-describing.
     pub(super) columns: Vec<ColumnSchema>,
     /// Number of `$N` / `?` placeholders the SQL declares.
     pub(super) param_count: u16,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum NumericRowParam {
+    #[default]
+    Unset,
+    Integer,
+    OtherNumber,
+}
+
+impl NumericRowParam {
+    fn note_type(&mut self, wire_type: u8) {
+        *self = match (*self, wire_type) {
+            (Self::OtherNumber, _) | (_, 0x00 | 0x04 | 0x05 | 0x0d | 0xf6) => Self::OtherNumber,
+            (_, 0x01..=0x03 | 0x08 | 0x09) => Self::Integer,
+            _ => *self,
+        };
+    }
 }
 
 impl PreparedEntry {
@@ -37,12 +55,16 @@ impl PreparedEntry {
             .zip(&mut self.numeric_row_params)
             .map(|((value, &(ty, _)), numeric)| {
                 if !value.is_null() {
-                    // a non-null numeric execution establishes the comparator for later bindings
-                    *numeric |= matches!(ty, 0x00..=0x05 | 0x08 | 0x09 | 0x0d | 0xf6);
+                    numeric.note_type(ty);
                 }
                 match (ty, value) {
-                    (_, Value::Null) if *numeric => MysqlRowParam::NullAfterNumber,
-                    (0x0f | 0xfd | 0xfe, Value::Text(text)) if *numeric => {
+                    (_, Value::Null) if *numeric != NumericRowParam::Unset => {
+                        MysqlRowParam::NullAfterNumber
+                    }
+                    // approximate bindings can warn for the parameter on every row read
+                    (0x0f | 0xfd | 0xfe, Value::Text(text))
+                        if *numeric == NumericRowParam::Integer =>
+                    {
                         MysqlRowParam::TextAfterNumber(text)
                     }
                     (0x00 | 0xf6, Value::Text(text)) => MysqlRowParam::Decimal(text),
