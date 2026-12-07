@@ -3679,7 +3679,6 @@ impl Engine {
         from: &FromClause,
         cancel: CancelToken<'_>,
     ) -> Result<Option<QueryResult>, EngineError> {
-        // Shape gate — any bail lands on the general path.
         let Some(limit) = stmt.limit_literal() else {
             return Ok(None);
         };
@@ -3690,6 +3689,12 @@ impl Engine {
             || stmt.group_by.is_some()
             || stmt.having.is_some()
             || aggregate::uses_aggregate(stmt)
+        {
+            return Ok(None);
+        }
+        // This path evaluates sort keys before projecting the retained rows.
+        if self.sess().speaks_mysql
+            && crate::orderby::mysql_distinct::requires_projected_sort(stmt, self.active_catalog())
         {
             return Ok(None);
         }
@@ -3832,17 +3837,8 @@ impl Engine {
             alloc::collections::BinaryHeap::new();
         let mut plain_sink: Vec<Row<'static>> = Vec::new();
         let mut seq: u64 = 0;
-        // v7.36 (cold-tier coverage) — extend the primary scan with
-        // the cold-tier rows so `ORDER BY <non-indexed> LIMIT N`
-        // doesn't lose half a freezer-promoted table when the walker
-        // shape isn't a match. Hot rows borrow from `PersistentVec`;
-        // cold rows are pre-materialised once and yielded in order.
+        // Include cold rows and apply MVCC visibility to the hot scan.
         let primary_cold = self.iter_cold_rows_of_table(primary_table);
-        // v7.37.15 Phase B — visibility gate the primary join scan.
-        // The cold tier still iterates directly because cold rows have
-        // no per-row header (they're frozen segments — equivalent to
-        // RowHeader::frozen() for visibility purposes). Phase D wires
-        // per-segment all-visible bitmaps so cold scans skip the visibility check entirely.
         let snap = self.current_snapshot();
         'scan: for left in primary_table
             .scan_visible(&snap)

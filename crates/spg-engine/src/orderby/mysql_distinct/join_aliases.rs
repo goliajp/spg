@@ -81,6 +81,30 @@ impl JoinAliases {
     }
 }
 
+pub(crate) fn requires_projected_sort(stmt: &SelectStatement, catalog: &Catalog) -> bool {
+    let Some(sources) = alias_sources(stmt, &stmt.order_by, catalog) else {
+        return false;
+    };
+    stmt.order_by.iter().any(|term| {
+        !matches!(term.expr, Expr::Column(_))
+            && term
+                .expr
+                .clone()
+                .for_each_node_mut(
+                    &mut |node| match node {
+                        Expr::Column(column)
+                            if sources.nested_alias(&stmt.items, column).is_some() =>
+                        {
+                            Err(())
+                        }
+                        _ => Ok(()),
+                    },
+                    &mut |_| Ok(()),
+                )
+                .is_err()
+    })
+}
+
 fn alias_sources<'a>(
     stmt: &'a SelectStatement,
     order: &[OrderBy],

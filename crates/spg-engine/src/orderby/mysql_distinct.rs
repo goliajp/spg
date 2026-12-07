@@ -3,7 +3,7 @@
 mod join_aliases;
 mod sources;
 
-pub(crate) use join_aliases::JoinAliases;
+pub(crate) use join_aliases::{JoinAliases, requires_projected_sort};
 
 use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement};
 use spg_storage::Catalog;
