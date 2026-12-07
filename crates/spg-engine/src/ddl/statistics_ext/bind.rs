@@ -132,28 +132,43 @@ fn unsupported_expression(token: SrcToken) -> EngineError {
 fn is_identity_cast(cat: &Catalog, column: &ColumnSchema, oid: i64, cast: &StatisticsCast) -> bool {
     use crate::system_catalog::{column_atttypmod, pg_type_oid};
 
-    let target = match &cast.target {
-        CastTarget::Uuid => DataType::Uuid,
-        CastTarget::Bytea => DataType::Bytes,
-        CastTarget::Named(name) => {
-            let Some(target) = crate::conversions::type_name_to_data_type(name) else {
-                return false;
-            };
-            target
-        }
-        target => {
-            let Some(target) = crate::orderby::cast_target_type(target) else {
-                return false;
-            };
-            target
-        }
+    let Some((target, typmod)) = identity_target(&cast.target) else {
+        return false;
     };
-    // a storage type is also used for domains and some other user types
+    // A storage type is also used for domains and some other user types.
     oid == pg_type_oid(target)
         && column.ty == target
-        && column_atttypmod(column) == -1
+        && column_atttypmod(column) == typmod
         && cast
             .unqualified_name
             .as_deref()
             .is_none_or(|name| cat.user_type_key(name).is_none())
+}
+
+fn identity_target(cast: &CastTarget) -> Option<(DataType, i32)> {
+    use crate::system_catalog::pg_atttypmod;
+
+    let mut temporal = None;
+    let target = match cast {
+        CastTarget::Uuid => DataType::Uuid,
+        CastTarget::Bytea => DataType::Bytes,
+        CastTarget::Named(name) => {
+            let target = crate::conversions::type_name_to_data_type(name)?;
+            match target {
+                // An explicit length outside the cast resolver's range comes
+                // back as unbounded; it cannot establish an identity.
+                DataType::Varchar(0) => return None,
+                DataType::Timestamp | DataType::Timestamptz => {
+                    temporal = Some(crate::eval::cast::temporal_typmod(name).filter(|n| *n <= 6)?);
+                }
+                _ => {}
+            }
+            target
+        }
+        target => crate::orderby::cast_target_type(target)?,
+    };
+    Some((
+        target,
+        temporal.map_or_else(|| pg_atttypmod(target), i32::from),
+    ))
 }
