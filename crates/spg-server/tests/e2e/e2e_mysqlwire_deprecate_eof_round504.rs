@@ -14,9 +14,7 @@
 //! column definitions for every client alive, and its own e2e suite pinned
 //! that, because the suite asserted SPG's output rather than a measurement.
 //!
-//! Both expectations below are hexdumps off MariaDB 11 (`spg-bench-mariadb`)
-//! answering `SELECT 1`, once per branch:
-//!
+//! MariaDB 11 answers `SELECT 1` with these packet layouts:
 //!   without CLIENT_DEPRECATE_EOF     with CLIENT_DEPRECATE_EOF
 //!     01                               01                        column count
 //!     03 64 65 66 …                    03 64 65 66 …             column def
@@ -35,6 +33,8 @@ use std::time::Duration;
 
 use crate::common;
 
+#[path = "mysqlwire_deprecate_eof/alter_copy.rs"]
+mod alter_copy;
 #[path = "mysqlwire_deprecate_eof/alter_records.rs"]
 mod alter_records;
 #[path = "mysqlwire_deprecate_eof/diagnostics.rs"]
