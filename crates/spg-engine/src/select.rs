@@ -9633,9 +9633,7 @@ impl Engine {
         let order_keys = join_order::JoinOrderKeys::new(stmt, &order_by, &projection, &ctx);
         let alias_ctx = order_keys.alias_context(&ctx);
         let sort_ctx = alias_ctx.as_ref().unwrap_or(&ctx);
-        let collated_keys = (ctx.mysql_dialect && stmt.distinct)
-            .then(|| crate::orderby::order_by_collations(order_keys.order(), sort_ctx))
-            .transpose()?;
+        let collated_keys = order_keys.key_collations(stmt.distinct, sort_ctx)?;
         let key_collations = collated_keys.as_deref().unwrap_or_default();
         let mut tagged: Vec<(Vec<OrderKey>, Row<'static>)> = Vec::new();
         let mut proj_memo = memoize::MemoizeCache::default();

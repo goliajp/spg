@@ -29,9 +29,8 @@ impl crate::Engine {
     }
 }
 
-fn ordinary_mysql_distinct_order(stmt: &SelectStatement) -> bool {
-    stmt.distinct
-        && !stmt.order_by.is_empty()
+fn ordinary_mysql_order(stmt: &SelectStatement) -> bool {
+    !stmt.order_by.is_empty()
         && stmt.distinct_on.is_empty()
         && stmt.ctes.is_empty()
         && stmt.unions.is_empty()
@@ -45,7 +44,7 @@ fn ordinary_mysql_distinct_order(stmt: &SelectStatement) -> bool {
 
 /// A sort expression may refer to an output alias of a selected column.
 pub(crate) fn bind_mysql_distinct_order_aliases(stmt: &mut SelectStatement, cat: &Catalog) {
-    if !ordinary_mysql_distinct_order(stmt) {
+    if !stmt.distinct || !ordinary_mysql_order(stmt) {
         return;
     }
     let Some(sources) = stmt.from.as_ref().and_then(|from| Sources::of(cat, from)) else {
@@ -86,7 +85,7 @@ pub(super) fn check(
     cat: &Catalog,
     database: Option<&str>,
 ) -> Option<Result<(), EngineError>> {
-    if !ordinary_mysql_distinct_order(stmt) {
+    if !stmt.distinct || !ordinary_mysql_order(stmt) {
         return None;
     }
     let sources = stmt.from.as_ref().and_then(|from| Sources::of(cat, from))?;

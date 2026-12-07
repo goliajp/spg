@@ -130,18 +130,18 @@ fn mysql_join_sorts_nested_names_by_input_before_projection() {
     let mut conn = auth_open_mode(&addr);
     create_join_sources(&mut conn);
     let from = "FROM t AS l JOIN u AS r ON l.id = r.id";
-    for (select, order, expected) in [
+    for (select, order, columns, expected) in [
         (
             "l.id, lower(l.s) AS extra",
             "concat(extra, '!') DESC, l.id",
+            2,
             "5",
         ),
-        ("l.id, lower(l.s) AS extra", "extra DESC, l.id", "1"),
-        ("l.id, l.other + 1 AS k, -l.other AS k", "-k, l.id", "1"),
-        ("l.id, lower(l.s)", "concat(lower(l.s), '!'), l.id", "5"),
+        ("l.id, lower(l.s) AS extra", "extra DESC, l.id", 2, "1"),
+        ("l.id, l.other + 1 AS k, -l.other AS k", "-k, l.id", 3, "1"),
+        ("l.id, lower(l.s)", "concat(lower(l.s), '!'), l.id", 2, "5"),
     ] {
         let sql = format!("SELECT {select} {from} ORDER BY {order} LIMIT 1");
-        let columns = if select.contains("-l.other") { 3 } else { 2 };
         assert_eq!(
             sorted_rows(&mut conn, &sql, columns)[0][0].as_deref(),
             Some(expected),

@@ -43,6 +43,16 @@ impl<'a> JoinOrderKeys<'a> {
             .map_or(self.order, |aliases| &aliases.order)
     }
 
+    pub(super) fn key_collations(
+        &self,
+        distinct: bool,
+        context: &EvalContext<'_>,
+    ) -> Result<Option<Vec<Option<Collated>>>, EngineError> {
+        (context.mysql_dialect && (distinct || self.aliases.is_some()))
+            .then(|| orderby::order_by_collations(self.order(), context))
+            .transpose()
+    }
+
     pub(super) fn alias_context<'ctx>(
         &'ctx self,
         base: &EvalContext<'ctx>,

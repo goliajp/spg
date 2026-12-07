@@ -6,13 +6,13 @@ use alloc::{
     vec::Vec,
 };
 
-use spg_sql::ast::{ColumnName, Expr, OrderBy, SelectStatement};
-use spg_storage::ColumnSchema;
+use spg_sql::ast::{ColumnName, Expr, JoinKind, OrderBy, SelectItem, SelectStatement};
+use spg_storage::{Catalog, ColumnSchema};
 
 use crate::eval::EvalContext;
 use crate::select::ProjectedItem;
 
-use super::{Sources, ordinary_mysql_distinct_order};
+use super::{Sources, ordinary_mysql_order};
 
 const PROJECTION: &str = "\0projection";
 
@@ -34,11 +34,10 @@ impl JoinAliases {
         projection: &[ProjectedItem],
         ctx: &EvalContext<'_>,
     ) -> Option<Self> {
-        if !ctx.mysql_dialect || !ordinary_mysql_distinct_order(stmt) {
+        if !ctx.mysql_dialect {
             return None;
         }
-        let from = stmt.from.as_ref().filter(|from| !from.joins.is_empty())?;
-        let sources = Sources::of(ctx.catalog?, from)?;
+        let sources = alias_sources(stmt, order, ctx.catalog?)?;
         let mut terms = order.to_vec();
         let mut changed = false;
         for term in &mut terms {
@@ -80,6 +79,34 @@ impl JoinAliases {
         context.columns = &self.columns;
         context
     }
+}
+
+fn alias_sources<'a>(
+    stmt: &'a SelectStatement,
+    order: &[OrderBy],
+    catalog: &'a Catalog,
+) -> Option<Sources<'a>> {
+    let from = stmt.from.as_ref().filter(|from| !from.joins.is_empty())?;
+    if !order
+        .iter()
+        .any(|term| !matches!(term.expr, Expr::Column(_) | Expr::Literal(_)))
+        || !stmt
+            .items
+            .iter()
+            .any(|item| matches!(item, SelectItem::Expr { alias: Some(_), .. }))
+        || !ordinary_mysql_order(stmt)
+    {
+        return None;
+    }
+    if !stmt.distinct
+        && !from
+            .joins
+            .iter()
+            .all(|join| matches!(join.kind, JoinKind::Inner | JoinKind::Left) && join.on.is_some())
+    {
+        return None;
+    }
+    Sources::of(catalog, from)
 }
 
 fn projected_expr(index: usize, selected: &Expr) -> Expr {
