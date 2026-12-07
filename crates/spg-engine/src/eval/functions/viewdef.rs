@@ -8,6 +8,7 @@ mod fn_items;
 mod from;
 pub(crate) use subquery::sub_select_text;
 mod qualify_columns;
+mod rows_from;
 mod rule_select;
 pub(crate) use rule_select::rule_select_text;
 mod json_table;
@@ -114,7 +115,7 @@ fn select_text(
     }
     // a body with no FROM is laid out the same way, without it
     let from = stmt.from.as_ref();
-    let laid_out = from::lays_out(stmt);
+    let laid_out = from::lays_out(stmt, cat);
     if !laid_out {
         return None;
     }

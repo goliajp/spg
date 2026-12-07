@@ -103,6 +103,11 @@ fn item_text(
     {
         return text;
     }
+    if from.joins.is_empty()
+        && let Some(text) = cat.and_then(|c| super::rows_from::text(r, c, qualify_in, pretty))
+    {
+        return text;
+    }
     if let Some(text) = cat.and_then(|c| super::fn_items::text(r, c, qualify_in, pretty)) {
         return text;
     }
@@ -147,13 +152,16 @@ fn item_text(
 
 /// Whether `stmt` is a shape the layout writes: no CTE, each FROM item a
 /// relation, an XMLTABLE or a derived table of such a shape.
-pub(super) fn lays_out(stmt: &spg_sql::ast::SelectStatement) -> bool {
+pub(super) fn lays_out(
+    stmt: &spg_sql::ast::SelectStatement,
+    cat: Option<&spg_storage::Catalog>,
+) -> bool {
     let item_ok = |t: &spg_sql::ast::TableRef| {
         if super::fn_items::is_function_item(t) {
             return true;
         }
         let derived = t.lateral_subquery.as_deref().is_none_or(|q| {
-            t.wrapped_xml_table().is_some() || (q.unions.is_empty() && lays_out(q))
+            t.wrapped_xml_table().is_some() || (q.unions.is_empty() && lays_out(q, cat))
         });
         derived
             && t.rows_from.is_none()
@@ -164,7 +172,9 @@ pub(super) fn lays_out(stmt: &spg_sql::ast::SelectStatement) -> bool {
     };
     stmt.ctes.is_empty()
         && stmt.from.as_ref().is_none_or(|f| {
-            (f.joins.is_empty() && f.primary.written_values)
+            (f.joins.is_empty()
+                && (f.primary.written_values
+                    || cat.is_some_and(|cat| super::rows_from::can_render(&f.primary, cat))))
                 || (item_ok(&f.primary) && f.joins.iter().all(|j| item_ok(&j.table)))
         })
 }
