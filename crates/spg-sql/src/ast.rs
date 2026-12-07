@@ -4433,8 +4433,8 @@ impl TableRef {
         // One callback rather than two, so a caller that needs the same state for both — every
         // caller so far — does not have to lend it twice.
         let Self {
-            // Not expressions — named so the destructure stays total.
             token: _,
+            written_values: _,
             name: _,
             qualified: _,
             alias: _,
@@ -4517,6 +4517,7 @@ impl TableRef {
     ) -> Result<(), E> {
         let Self {
             token: _,
+            written_values: _,
             name: _,
             qualified: _,
             alias: _,

@@ -34,6 +34,7 @@ impl TableRef {
             unnest_expr,
             generate_series_args,
             lateral_subquery,
+            written_values: _,
             lateral: _,
             srf_wrapper: _,
             nested_join: _,

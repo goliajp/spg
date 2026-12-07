@@ -1,6 +1,10 @@
 use alloc::{boxed::Box, string::String, vec::Vec};
 
-use super::{CastTarget, Expr, JsonTable, SampleMethod, SelectStatement, SrcToken, XmlTable};
+use core::fmt;
+
+use super::{
+    CastTarget, Expr, JsonTable, SampleMethod, SelectItem, SelectStatement, SrcToken, XmlTable,
+};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TableRef {
@@ -40,6 +44,8 @@ pub struct TableRef {
     /// `LATERAL (SELECT …)`: run per row of the preceding FROM items with
     /// their columns substituted; exclusive with `name` and the other sources.
     pub lateral_subquery: Option<Box<SelectStatement>>,
+    /// The parser lowered a written `FROM (VALUES …)` into the derived query.
+    pub written_values: bool,
     /// The item may read the FROM items before it: written `LATERAL`, or a function call.
     pub lateral: bool,
     /// The parser's wrapper around a function reading an earlier item, `LATERAL f(…) AS e`.
@@ -79,4 +85,42 @@ pub struct TableRef {
     /// A relation written with a column list, `t AS x(a, b)`, carried as
     /// the derived table `(SELECT * FROM t) x(a, b)` and written back as it was written.
     pub renamed_relation: bool,
+}
+
+impl TableRef {
+    /// Rows of a written VALUES source, held in its lowered query.
+    pub fn values_rows(&self) -> Option<impl Iterator<Item = &[SelectItem]>> {
+        let query = self
+            .lateral_subquery
+            .as_deref()
+            .filter(|_| self.written_values)?;
+        Some(
+            core::iter::once(query.items.as_slice())
+                .chain(query.unions.iter().map(|(_, row)| row.items.as_slice())),
+        )
+    }
+}
+
+pub(super) fn write_values<'a>(
+    f: &mut fmt::Formatter<'_>,
+    rows: impl Iterator<Item = &'a [SelectItem]>,
+) -> fmt::Result {
+    f.write_str("VALUES ")?;
+    for (i, row) in rows.enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        f.write_str("(")?;
+        for (j, item) in row.iter().enumerate() {
+            if j > 0 {
+                f.write_str(", ")?;
+            }
+            let SelectItem::Expr { expr, .. } = item else {
+                return Err(fmt::Error);
+            };
+            write!(f, "{expr}")?;
+        }
+        f.write_str(")")?;
+    }
+    Ok(())
 }

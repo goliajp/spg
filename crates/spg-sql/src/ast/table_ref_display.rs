@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use super::table_ref::write_values;
 use super::{Expr, TableRef, fmt_json_table_columns, quote_ident};
 
 impl fmt::Display for TableRef {
@@ -69,24 +70,15 @@ impl fmt::Display for TableRef {
         if let Some(inner) = &self.lateral_subquery {
             // LATERAL only where it was written: a stored view body keeps the distinction
             f.write_str(if self.lateral { "LATERAL (" } else { "(" })?;
-            write!(f, "{inner})")?;
+            if let Some(rows) = self.values_rows() {
+                write_values(f, rows)?;
+            } else {
+                write!(f, "{inner}")?;
+            }
+            f.write_str(")")?;
             if let Some(a) = &self.alias {
                 write!(f, " AS {}", quote_ident(a))?;
-                // v7.37 D.28 — a derived table on the lateral_subquery channel
-                // may carry `AS t(cols)` column aliases (e.g. `(VALUES …) t(g)`
-                // lowers here). Rendering the alias without the column list lost
-                // the column names on re-parse (a view body round-trips through
-                // Display), so `SELECT g FROM the_view` failed ColumnNotFound.
-                if !self.unnest_column_aliases.is_empty() {
-                    f.write_str(" (")?;
-                    for (i, c) in self.unnest_column_aliases.iter().enumerate() {
-                        if i > 0 {
-                            f.write_str(", ")?;
-                        }
-                        f.write_str(&quote_ident(c))?;
-                    }
-                    f.write_str(")")?;
-                }
+                write_column_aliases(f, &self.unnest_column_aliases)?;
             }
             return Ok(());
         }

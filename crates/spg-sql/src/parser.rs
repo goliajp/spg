@@ -736,6 +736,7 @@ mod default_privileges;
 mod event_trigger;
 mod field_assign;
 pub use field_assign::{FIELD_SEP, SUBSCRIPT_SEP};
+mod derived_values;
 mod fn_column_defs;
 mod grant_routines;
 mod grant_tail;
@@ -15748,35 +15749,10 @@ impl Parser {
                 ..Default::default()
             });
         }
-        // `LATERAL ( SELECT … )` is detected first, ahead of every other
-        // table-ref shape.
-        // v7.37.17 (17.6 siblings) — `FROM ( VALUES (…), (…) ) [AS]
-        // t(cols)`. Each row lowers to a constant SELECT with PG's
-        // default column1..columnN names; subsequent rows chain as
-        // UNION ALL peers. The result rides the derived-table
-        // lateral_subquery channel — zero executor work.
         if matches!(self.peek(), Token::LParen)
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Values))
         {
-            self.advance(); // (
-            self.advance(); // VALUES
-            let head = self.parse_values_rows_body()?;
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ')' after VALUES list, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let (alias_ident, column_aliases) = self.parse_optional_alias_with_columns()?;
-            let name = alias_ident.clone().unwrap_or_else(|| "values".to_string());
-            return Ok(TableRef {
-                name,
-                alias: alias_ident,
-                unnest_column_aliases: column_aliases,
-                lateral_subquery: Some(Box::new(head)),
-                ..Default::default()
-            });
+            return self.parse_derived_values();
         }
         // a derived table `FROM ( … ) [AS] alias`, its inner a SELECT, a
         // parenthesised set operation, a CTE or `TABLE t`, on the lateral channel
