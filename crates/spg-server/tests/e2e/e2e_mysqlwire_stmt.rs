@@ -358,3 +358,45 @@ fn a_prepared_write_with_autocommit_off_is_rolled_back() {
     let (val, _) = read_lenenc_string(&row, 0);
     assert_eq!(val, b"0", "the rolled-back row is gone");
 }
+
+#[test]
+fn mysql_scalar_subquery_cardinality_error_matches_on_both_protocols() {
+    use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, err_parts, exec_ok, query_rows};
+
+    let (_guard, addr) = spawn();
+    let mut stream = auth_open_mode(&addr);
+    exec_ok(&mut stream, "CREATE TABLE scalar_input (i int PRIMARY KEY)");
+    exec_ok(&mut stream, "INSERT INTO scalar_input VALUES (1), (2)");
+
+    let sql = "SELECT (SELECT i FROM scalar_input)";
+    let expected = (
+        1242,
+        "21000".into(),
+        "Subquery returns more than 1 row".into(),
+    );
+    assert_eq!(err_of(&mut stream, sql), expected);
+
+    send_prepare(&mut stream, sql);
+    let (id, columns, params) = read_prepare_ok(&mut stream);
+    assert_eq!((columns, params), (1, 0));
+    let mut execute = vec![0x17];
+    execute.extend_from_slice(&id.to_le_bytes());
+    execute.extend_from_slice(&[0, 1, 0, 0, 0]);
+    write_packet(&mut stream, 0, &execute);
+    assert_eq!(err_parts(&read_packet(&mut stream).1), expected);
+
+    assert_eq!(
+        query_rows(
+            &mut stream,
+            "SELECT (SELECT i FROM scalar_input WHERE i = 1)"
+        ),
+        [[Some("1".into())]]
+    );
+    assert_eq!(
+        query_rows(
+            &mut stream,
+            "SELECT (SELECT i FROM scalar_input WHERE i = 0)"
+        ),
+        [[None]]
+    );
+}

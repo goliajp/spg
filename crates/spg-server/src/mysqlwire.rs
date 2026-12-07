@@ -1127,6 +1127,11 @@ fn mysql_error_parts_inner(
                 "The used SELECT statements have a different number of columns".to_string(),
             )
         }
+        spg_engine::EngineError::CardinalityViolation => (
+            1242,
+            "21000",
+            "Subquery returns more than 1 row".to_string(),
+        ),
         // A date or time literal outside the calendar. MySQL 9.7.2: `ERROR 1292 (22007) Incorrect
         // datetime value: '2020-99-99' for column 'made' at row 1`; SPG answered 1064 — a PARSE
         // error, which is not what happened — with PostgreSQL's sentence and its `HINT:` line. The
