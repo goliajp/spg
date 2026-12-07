@@ -1,9 +1,13 @@
 //! MySQL's `MODIFY COLUMN c <definition>` and `CHANGE COLUMN old new
 //! <definition>`: the definition replaces the column's whole, so what it
-//! does not say again is gone, and each row's value is stored again as an
-//! INSERT would store it.
+//! does not say again is gone. Changes that alter the stored representation
+//! convert values as an INSERT would.
+
+mod varchar;
 
 use super::*;
+use crate::mysql_command_info::integer_alter_records;
+use varchar::widens_varchar_in_place;
 
 /// The `row`-th value of a column whose definition becomes another.
 struct Converted<'a> {
@@ -21,21 +25,6 @@ fn same_string(from: &ColumnSchema, to: &ColumnSchema) -> bool {
         && collation(from) == collation(to)
         && !matches!(from.ty, DataType::Text)
         && to.mysql_members().is_none()
-}
-
-fn integer_alter_records(
-    old: &ColumnSchema,
-    new: &ColumnSchema,
-    converted: usize,
-) -> Option<usize> {
-    use crate::show::mysql_int_base_name;
-    let before = mysql_int_base_name(old.ty, old.mysql_int_width)?;
-    let after = mysql_int_base_name(new.ty, new.mysql_int_width)?;
-    if before != after {
-        Some(converted)
-    } else {
-        (old == new).then_some(0)
-    }
 }
 
 /// MySQL's refusal to shorten a value, which is not the one of an INSERT.
@@ -111,6 +100,7 @@ impl Engine {
             })?;
         let old = cols[pos].clone();
         let key = table.schema().name.clone();
+        let ordinary = table.schema().partition_role.is_none();
         let primary = (table.schema().uniqueness_constraints.iter())
             .any(|uc| uc.is_primary_key && uc.columns.contains(&pos));
         let mut warns = alloc::vec::Vec::new();
@@ -136,14 +126,25 @@ impl Engine {
         self.bind_column_collation(&mut new);
         cols[pos] = new.clone();
         self.refuse_stored_change(&old, &new, &cols)?;
+        let plain_alter =
+            mysql && inline_key.is_none() && inline_check.is_none() && position.is_none();
+        if plain_alter
+            && ordinary
+            && rename_to.is_none()
+            && !cols.iter().any(|c| c.generated_stored_expr.is_some())
+            && widens_varchar_in_place(&old, &new)
+        {
+            let table = self
+                .active_catalog_mut()
+                .get_by_key_mut(&key)
+                .expect("found above");
+            table.schema_mut().columns[pos] = new;
+            self.mysql_note_alter_records(0);
+            return Ok(());
+        }
         let generated = new.generated_stored_expr.is_some();
         let converted_rows = self.replace_column(&key, pos, &old, &new, !generated)?;
-        let records = if mysql
-            && !generated
-            && inline_key.is_none()
-            && inline_check.is_none()
-            && position.is_none()
-        {
+        let records = if plain_alter && !generated {
             integer_alter_records(&old, &new, converted_rows)
         } else {
             None

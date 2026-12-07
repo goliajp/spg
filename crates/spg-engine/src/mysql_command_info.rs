@@ -1,6 +1,22 @@
 use spg_sql::ast::{AlterTableTarget, ColumnTypeName, OnConflictAction, Statement};
+use spg_storage::ColumnSchema;
 
 use crate::{Engine, QueryResult};
+
+pub(crate) fn integer_alter_records(
+    old: &ColumnSchema,
+    new: &ColumnSchema,
+    converted: usize,
+) -> Option<usize> {
+    use crate::show::mysql_int_base_name;
+    let before = mysql_int_base_name(old.ty, old.mysql_int_width)?;
+    let after = mysql_int_base_name(new.ty, new.mysql_int_width)?;
+    if before != after {
+        Some(converted)
+    } else {
+        (old == new).then_some(0)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CommandInfo {
