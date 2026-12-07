@@ -17,6 +17,8 @@ mod lateral_probe;
 mod outer_reads;
 mod outer_stars;
 mod record_keys;
+#[cfg(test)]
+mod stage_tests;
 
 use crate::eval::EvalContext;
 use crate::{
@@ -655,6 +657,8 @@ impl<'a> JoinPipeline<'a> {
     ) {
         self.working = next;
         self.stride += 1;
+        #[cfg(test)]
+        stage_tests::record_stage_rows(self.rows());
         self.sources.push(source);
         self.masks.push(mask);
         self.consumed_cols += right_arity;
