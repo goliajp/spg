@@ -2279,21 +2279,20 @@ impl Engine {
                     self.record_database_owner(n, owner.as_deref());
                     modified_catalog = true;
                 }
-                if let Some(c) = collation
-                    && c != self.database_collation()
-                {
-                    if self.declare_database_collation(&c)? {
-                        modified_catalog = true;
-                        // the collation is one setting for the whole datadir, as index keys are
-                        // built under it; on PostgreSQL it is the new database's alone
+                if let Some(c) = collation {
+                    let current = self.database_collation();
+                    let unchanged = c == current;
+                    let template0_alias = template.as_deref() == Some("template0")
+                        && crate::collate::names::same_utf8_locale(&c, current);
+                    let applied = self.declare_database_collation(&c)?;
+                    modified_catalog |= applied;
+                    if applied && !unchanged {
                         self.warning(alloc::format!(
                             "SPG stores one collation per datadir, so {c:?} now \
                              applies to every database it holds. PostgreSQL \
                              keeps one per database"
                         ));
-                    } else if !(template.as_deref() == Some("template0")
-                        && crate::collate::names::same_utf8_locale(&c, self.database_collation()))
-                    {
+                    } else if !applied && !unchanged && !template0_alias {
                         self.warning(alloc::format!(
                             "collation {c:?} was not applied: this database \
                              already has tables, and their index keys were \

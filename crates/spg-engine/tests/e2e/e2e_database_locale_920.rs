@@ -82,3 +82,13 @@ fn a_locale_declaration_before_tables_preserves_its_spelling() {
 
     assert_eq!(engine.database_collation(), "en_US.utf8");
 }
+
+#[test]
+fn declaring_the_default_locale_still_records_it() {
+    let mut engine = Engine::new();
+    engine.execute("CREATE DATABASE copied LOCALE 'C'").unwrap();
+
+    assert!(engine.take_notices().is_empty());
+    assert!(engine.set_database_collation("en_US.utf8").is_err());
+    assert_eq!(engine.database_collation(), "C");
+}
