@@ -259,3 +259,68 @@ fn create_schema_inherits_from_the_parent_in_the_new_schema() {
     );
     assert_eq!(scalar(&mut e, "SHOW search_path"), Value::text("public"));
 }
+
+#[test]
+fn create_schema_builds_a_partition_tree_and_routes_rows() {
+    let mut e = Engine::new();
+    e.execute(
+        "CREATE SCHEMA buckets
+           CREATE TABLE items (id int, label text) PARTITION BY RANGE (id)
+           CREATE TABLE low PARTITION OF buckets.items FOR VALUES FROM (0) TO (10)
+           CREATE TABLE rest PARTITION OF items DEFAULT
+           CREATE INDEX item_label ON items (label)",
+    )
+    .unwrap();
+    e.execute("INSERT INTO buckets.items VALUES (7, 'low'), (21, 'rest')")
+        .unwrap();
+    assert_eq!(
+        scalar(&mut e, "SELECT id FROM ONLY buckets.low"),
+        Value::Int(7)
+    );
+    assert_eq!(
+        scalar(&mut e, "SELECT id FROM ONLY buckets.rest"),
+        Value::Int(21)
+    );
+    assert_eq!(
+        scalar(
+            &mut e,
+            "SELECT count(*) FROM pg_inherits
+             WHERE inhparent = 'buckets.items'::regclass",
+        ),
+        Value::BigInt(2)
+    );
+}
+
+#[test]
+fn create_schema_unlinks_partition_if_a_later_child_fails() {
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE items (id int) PARTITION BY RANGE (id)")
+        .unwrap();
+    e.execute("CREATE TABLE rest PARTITION OF items DEFAULT")
+        .unwrap();
+    let error = e
+        .execute(
+            "CREATE SCHEMA gone
+               CREATE TABLE low PARTITION OF public.items FOR VALUES FROM (0) TO (10)
+               CREATE TABLE missing_child () INHERITS (missing_parent)",
+        )
+        .unwrap_err();
+    assert_eq!(error_to_wire(&error).0, "42P01");
+    assert_eq!(
+        scalar(
+            &mut e,
+            "SELECT count(*) FROM pg_namespace WHERE nspname = 'gone'",
+        ),
+        Value::BigInt(0)
+    );
+    assert_eq!(
+        scalar(
+            &mut e,
+            "SELECT count(*) FROM pg_inherits
+             WHERE inhparent = 'public.items'::regclass",
+        ),
+        Value::BigInt(1)
+    );
+    e.execute("INSERT INTO items VALUES (7)").unwrap();
+    assert_eq!(scalar(&mut e, "SELECT id FROM ONLY rest"), Value::Int(7));
+}
