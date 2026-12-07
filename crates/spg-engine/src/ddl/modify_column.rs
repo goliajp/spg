@@ -138,12 +138,7 @@ impl Engine {
             None
         };
         if matches!(varchar_growth, Some(VarcharGrowth::SamePrefix)) {
-            let table = self
-                .active_catalog_mut()
-                .get_by_key_mut(&key)
-                .expect("found above");
-            table.schema_mut().columns[pos] = new;
-            self.mysql_note_alter_records(0);
+            self.widen_varchar_metadata(&key, pos, new);
             return Ok(());
         }
         let generated = new.generated_stored_expr.is_some();

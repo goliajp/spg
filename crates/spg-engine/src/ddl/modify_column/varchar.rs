@@ -1,5 +1,7 @@
 use spg_storage::{ColumnSchema, DataType};
 
+use crate::Engine;
+
 pub(super) enum VarcharGrowth {
     SamePrefix,
     WiderPrefix,
@@ -28,5 +30,16 @@ impl VarcharGrowth {
         } else {
             Self::SamePrefix
         })
+    }
+}
+
+impl Engine {
+    pub(super) fn widen_varchar_metadata(&mut self, key: &str, pos: usize, new: ColumnSchema) {
+        let table = self
+            .active_catalog_mut()
+            .get_by_key_mut(key)
+            .expect("column's table still exists");
+        table.schema_mut().columns[pos] = new;
+        self.mysql_note_alter_records(0);
     }
 }
