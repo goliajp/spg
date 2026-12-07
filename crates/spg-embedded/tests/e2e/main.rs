@@ -18,6 +18,7 @@ mod e2e_cold_tier_manifest;
 mod e2e_embedded_keyed_redo_920;
 mod e2e_embedded_volatile_replay_920;
 
+mod e2e_array_view_920;
 mod e2e_explain_hook;
 mod e2e_file_lock;
 mod e2e_freeze_visible;
