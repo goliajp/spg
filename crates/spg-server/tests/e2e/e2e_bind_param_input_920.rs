@@ -130,3 +130,29 @@ fn a_text_parameter_is_read_as_its_type_at_bind() {
         assert_eq!(e[&b'P'], at.to_string(), "{sql}");
     }
 }
+
+#[test]
+fn bigint_text_parameters_accept_the_signed_decimal_minimum() {
+    let dir = unique_tmpdir();
+    let (raw, addrs) = local_spawn(&dir.join("spg.db"));
+    let _guard = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    for sql in ["SELECT $1::bigint", "SELECT $1::text::bigint"] {
+        let msgs = bound(&mut s, sql, "  -0009223372036854775808  ");
+        assert_eq!(error(&msgs), None, "{sql}");
+        assert_eq!(rows(&msgs), 1, "{sql}");
+        let row = msgs.iter().find(|m| m.ty == b'D').unwrap();
+        assert_eq!(&row.body[..6], &[0, 1, 0, 0, 0, 20]);
+        assert_eq!(&row.body[6..], i64::MIN.to_string().as_bytes());
+    }
+    refused(
+        &bound(&mut s, "SELECT $1::bigint", "-9223372036854775809"),
+        "22003",
+        "value \"-9223372036854775809\" is out of range for type bigint",
+    );
+    refused(
+        &bound(&mut s, "SELECT $1::bigint", "-x"),
+        "22P02",
+        "invalid input syntax for type bigint: \"-x\"",
+    );
+}
