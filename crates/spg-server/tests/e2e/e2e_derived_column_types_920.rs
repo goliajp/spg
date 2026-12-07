@@ -109,3 +109,16 @@ fn derived_columns_keep_their_types() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn bit_cast_description_preserves_explicit_width() {
+    let (_child, mut s) = bit_typmod_server();
+    let sql = "SELECT 10::bit(4), 42::bit(8) AS chosen, '101'::bit varying(5), NULL::bit(9)";
+    assert_eq!(q(&mut s, sql).unwrap(), ["1010|00101010|101|"]);
+    assert_eq!(described_typmods(&mut s, sql), [4, 8, 5, 9]);
+}
+
+fn bit_typmod_server() -> (crate::common::ChildGuard, TcpStream) {
+    let (child, stream) = start(&unique_dir());
+    (crate::common::ChildGuard(child), stream)
+}
