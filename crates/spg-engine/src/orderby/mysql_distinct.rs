@@ -1,6 +1,9 @@
 //! MySQL legality rules for sorting an ordinary DISTINCT result.
 
+mod join_aliases;
 mod sources;
+
+pub(crate) use join_aliases::JoinAliases;
 
 use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement};
 use spg_storage::Catalog;
@@ -120,7 +123,12 @@ fn check_term(
     if !sources.is_joined() && lists_expression(stmt, order, sources, &order.expr) {
         return Ok(());
     }
-    let (expression, columns) = sources.bind_term(&order.expr)?;
+    let aliases = if sources.is_joined() && !matches!(order.expr, Expr::Column(_)) {
+        &stmt.items[..]
+    } else {
+        &[]
+    };
+    let (expression, columns) = sources.bind_term(&order.expr, aliases)?;
     if sources.is_joined() && lists_expression(stmt, order, sources, &expression) {
         return Ok(());
     }

@@ -11,7 +11,7 @@
 
 mod compact_bytes;
 mod legality;
-mod mysql_distinct;
+pub(crate) mod mysql_distinct;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 pub(crate) use compact_bytes::CompactBytes;

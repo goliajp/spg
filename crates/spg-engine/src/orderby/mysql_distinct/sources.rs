@@ -6,7 +6,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use spg_sql::ast::{ColumnName, Expr, FromClause, SelectStatement, TableRef};
+use spg_sql::ast::{ColumnName, Expr, FromClause, SelectItem, SelectStatement, TableRef};
 use spg_sql::namespace::{bare_of, database_of};
 use spg_storage::{Catalog, ColumnSchema};
 
@@ -135,12 +135,36 @@ impl<'a> Sources<'a> {
         }
     }
 
-    pub(super) fn bind_term(&self, expr: &Expr) -> Result<(Expr, Vec<usize>), BindError> {
+    pub(super) fn nested_alias<'i>(
+        &self,
+        items: &'i [SelectItem],
+        column: &ColumnName,
+    ) -> Option<&'i str> {
+        if items.is_empty() || column.qualifier.is_some() || self.has_name(&column.name) {
+            return None;
+        }
+        items.iter().find_map(|item| match item {
+            SelectItem::Expr {
+                alias: Some(alias), ..
+            } if alias.eq_ignore_ascii_case(&column.name) => Some(alias.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn bind_term(
+        &self,
+        expr: &Expr,
+        aliases: &[SelectItem],
+    ) -> Result<(Expr, Vec<usize>), BindError> {
         let mut bound = expr.clone();
         let mut columns = Vec::new();
         bound.for_each_node_mut(
             &mut |node| {
                 if let Expr::Column(c) = node {
+                    if let Some(alias) = self.nested_alias(aliases, c) {
+                        *c = super::join_aliases::projected_column(alias.to_string());
+                        return Ok(());
+                    }
                     let position = self.column(c)?;
                     columns.push(position);
                     if self.is_joined() {
@@ -156,7 +180,7 @@ impl<'a> Sources<'a> {
 
     pub(super) fn same_expression(&self, selected: &Expr, bound: &Expr) -> bool {
         if self.is_joined() {
-            self.bind_term(selected)
+            self.bind_term(selected, &[])
                 .is_ok_and(|(expr, _)| expr == *bound)
         } else {
             selected == bound

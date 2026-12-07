@@ -9564,7 +9564,6 @@ impl Engine {
         )?;
         // a position names the Nth column `*` expanded to
         let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
-        let order_keys = join_order::JoinOrderKeys::new(&order_by, &projection, ctx.columns.len());
         // expand SRFs over the joined survivors after applying WHERE
         if !self.srf_target_idxs(&projection).is_empty() {
             let refs = deferred.row_refs();
@@ -9630,12 +9629,12 @@ impl Engine {
                     .checked_sub(1)
             })
             .collect();
-        // ORDER BY (when present) still evaluates against a materialised
-        // Row — keep the order-key encoder correct rather than fork it.
         let need_eval_row = !all_proj_bound || !stmt.order_by.is_empty();
-        // the comparator cannot recover letter case once the key has folded it
+        let order_keys = join_order::JoinOrderKeys::new(stmt, &order_by, &projection, &ctx);
+        let alias_ctx = order_keys.alias_context(&ctx);
+        let sort_ctx = alias_ctx.as_ref().unwrap_or(&ctx);
         let collated_keys = (ctx.mysql_dialect && stmt.distinct)
-            .then(|| crate::orderby::order_by_collations(&order_by, &ctx))
+            .then(|| crate::orderby::order_by_collations(order_keys.order(), sort_ctx))
             .transpose()?;
         let key_collations = collated_keys.as_deref().unwrap_or_default();
         let mut tagged: Vec<(Vec<OrderKey>, Row<'static>)> = Vec::new();
@@ -9659,7 +9658,6 @@ impl Engine {
         } else {
             None
         };
-        // v7.37.16 — streaming DISTINCT seen-set (see scan-path twin).
         let mut seen_distinct: hashbrown::HashMap<u64, crate::distinct::DistinctBucket> =
             hashbrown::HashMap::new();
         let distinct_hb = hashbrown::DefaultHashBuilder::default();
@@ -9761,7 +9759,8 @@ impl Engine {
                 }
                 bucket.push(tagged.len());
             }
-            let keys = order_keys.build(materialised.as_deref(), &out_row, key_collations, &ctx)?;
+            let keys =
+                order_keys.build(materialised.as_deref(), &out_row, key_collations, sort_ctx)?;
             budget.charge(approx_row_bytes(&out_row))?;
             tagged.push((keys, out_row));
             self.mark_row(&mut marks, surv_i);
@@ -9781,7 +9780,7 @@ impl Engine {
             let descs: Vec<bool> = stmt.order_by.iter().map(|o| o.desc).collect();
             let colls = match collated_keys {
                 Some(colls) => colls,
-                None => crate::orderby::order_by_collations(&order_by, &ctx)?,
+                None => crate::orderby::order_by_collations(order_keys.order(), sort_ctx)?,
             };
             crate::orderby::partial_sort_tagged_in(
                 &mut tagged,
