@@ -275,3 +275,39 @@ fn unsigned_text_cast_keeps_significant_digits_in_literals_and_columns() {
     );
     assert_eq!(warnings(&mut s), Vec::<String>::new());
 }
+
+#[test]
+fn unsigned_text_cast_reports_overflow_and_suffix_in_order() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "unsigned_warnings");
+    let cases = [
+        ("  -00000000000000000000000017xyz", "18446744073709551599"),
+        ("1y", "1"),
+        ("00018446744073709551616", "18446744073709551615"),
+        ("-0009223372036854775809xyz", "9223372036854775808"),
+        ("-18446744073709551616", "9223372036854775808"),
+        ("\n+00000000000000000000000017", "0"),
+        ("-00000000000000000000000000", "0"),
+        ("-0009223372036854775808", "9223372036854775808"),
+    ];
+    let expressions = cases.map(|(text, _)| format!("cast('{text}' as unsigned)"));
+    assert_eq!(
+        cells(&mut s, &format!("select {}", expressions.join(", "))),
+        [cases.map(|(_, want)| want).join(" ")]
+    );
+    let complement = "1105 Cast to unsigned converted negative integer to its positive complement";
+    assert_eq!(
+        warnings(&mut s),
+        [
+            "1292 Truncated incorrect INTEGER value: '  -00000000000000000000000017xyz'",
+            complement,
+            "1292 Truncated incorrect INTEGER value: '1y'",
+            "1292 Truncated incorrect INTEGER value: '00018446744073709551616'",
+            "1292 Truncated incorrect INTEGER value: '-0009223372036854775809xyz'",
+            "1292 Truncated incorrect INTEGER value: '-18446744073709551616'",
+            "1292 Truncated incorrect INTEGER value: '\n+00000000000000000000000017'",
+            complement,
+            complement,
+        ]
+    );
+}
