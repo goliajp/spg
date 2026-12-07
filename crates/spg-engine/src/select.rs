@@ -9567,15 +9567,7 @@ impl Engine {
             .into_iter()
             .map(|c| c.filter(|&j| !matches!(projection[j].expr, Expr::Column(_))))
             .collect();
-        // v7.39 (round 734) — a set-returning projection over a JOIN.
-        // This executor's projection loop treats every item as a scalar,
-        // so `SELECT unnest(ARRAY[a.id, b.g]) FROM a JOIN b …` died with
-        // "function unnest(integer[]) does not exist" where PG expands
-        // it. The row-set executor already carries the full SRF pipeline
-        // (lockstep expansion, ORDER-BY-on-expanded-rows, the round-733
-        // sharding): materialise the joined survivors and hand over. The
-        // WHERE is cleared — the join already applied it, and combined
-        // columns resolve identically in both executors.
+        // expand SRFs over the joined survivors after applying WHERE
         if !self.srf_target_idxs(&projection).is_empty() {
             let refs = deferred.row_refs();
             let rows: Vec<Row<'static>> = refs.iter().map(|r| r.as_row().into_owned()).collect();
@@ -9584,18 +9576,7 @@ impl Engine {
             let schema = combined_schema.clone();
             return self.exec_select_over_rows(&s2, rows, schema, "", cancel);
         }
-        // v7.33 (P4 borrow channel, increment 3) — project directly off
-        // the deferred row-index tuples instead of materialising an
-        // intermediate combined Row per survivor. A bound qualified
-        // column is read by reference (`RowRef::get` → `tuple_value`) and
-        // cloned ONCE into the output row; the old `materialise()` (a full
-        // combined Row plus a source→intermediate clone per referenced
-        // cell, for every survivor) is gone. A row materialises on demand
-        // only when a projection or ORDER BY expression needs the eval
-        // path (subquery / function / arithmetic / unqualified column).
-        // Same bind-once classification the aggregate input fast path uses
-        // (`accumulate_groups`), reading the same `tuple_value` mapping the
-        // differential gate already covers.
+        // read bound projection columns directly from the join tuples
         let refs = deferred.row_refs();
         let bound_pos = |e: &Expr| -> Option<usize> {
             match e {
@@ -9654,6 +9635,11 @@ impl Engine {
         // ORDER BY (when present) still evaluates against a materialised
         // Row — keep the order-key encoder correct rather than fork it.
         let need_eval_row = !all_proj_bound || !stmt.order_by.is_empty();
+        // the comparator cannot recover letter case once the key has folded it
+        let collated_keys = (ctx.mysql_dialect && stmt.distinct)
+            .then(|| crate::orderby::order_by_collations(&order_by, &ctx))
+            .transpose()?;
+        let key_collations = collated_keys.as_deref().unwrap_or_default();
         let mut tagged: Vec<(Vec<OrderKey>, Row<'static>)> = Vec::new();
         let mut proj_memo = memoize::MemoizeCache::default();
         let sources_ref = &deferred.sources;
@@ -9793,7 +9779,7 @@ impl Engine {
                 crate::orderby::build_order_keys_bound(
                     &order_by,
                     &bound,
-                    &[],
+                    key_collations,
                     &both,
                     &ctx,
                     &mut keys,
@@ -9801,7 +9787,16 @@ impl Engine {
                 keys
             } else {
                 let mrow = materialised.as_deref().expect("materialised for order by");
-                build_order_keys(&order_by, mrow, &ctx)?
+                let mut keys = Vec::new();
+                crate::orderby::build_order_keys_bound(
+                    &order_by,
+                    &[],
+                    key_collations,
+                    mrow,
+                    &ctx,
+                    &mut keys,
+                )?;
+                keys
             };
             budget.charge(approx_row_bytes(&out_row))?;
             tagged.push((order_keys, out_row));
@@ -9820,13 +9815,10 @@ impl Engine {
                     .map(|l| l as usize + stmt.offset_literal().map_or(0, |o| o as usize))
             };
             let descs: Vec<bool> = stmt.order_by.iter().map(|o| o.desc).collect();
-            // v7.39 (round 688) — the join's ORDER BY resolves its keys
-            // against `ctx`, which is built from `build_combined_schema`, so
-            // this is where a declared collation reaches the sort. There was
-            // exactly ONE resolver call in the engine before this — the
-            // single-table scan's — which is why every other shape sorted by
-            // bytes no matter what the schemas carried.
-            let colls = crate::orderby::order_by_collations(&order_by, &ctx)?;
+            let colls = match collated_keys {
+                Some(colls) => colls,
+                None => crate::orderby::order_by_collations(&order_by, &ctx)?,
+            };
             crate::orderby::partial_sort_tagged_in(
                 &mut tagged,
                 keep,

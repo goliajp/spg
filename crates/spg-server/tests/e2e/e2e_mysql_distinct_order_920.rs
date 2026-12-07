@@ -216,6 +216,7 @@ fn mysql_distinct_join_resolves_order_names_before_checking_selection() {
         ("abs(other)", "abs(l.other) DESC LIMIT 1", "7"),
         ("abs(l.other)", "abs(other) DESC LIMIT 1", "7"),
         ("l.s", "s DESC LIMIT 1", "a"),
+        ("l.s", "l.s COLLATE utf8mb4_bin DESC LIMIT 1", "a"),
     ] {
         let sql = format!(
             "SELECT DISTINCT {select} FROM t AS l JOIN u AS r ON l.id = r.id ORDER BY {order}"
