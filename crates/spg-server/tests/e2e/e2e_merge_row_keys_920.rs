@@ -226,3 +226,44 @@ fn copied_merge_checks_inserted_references_after_rows_shift() {
         "1|5 4|NULL 5|NULL"
     );
 }
+
+#[test]
+fn copied_merge_insert_single_branch_resolves_same_statement_keys() {
+    let dir = unique_dir();
+    let (child, mut s) = start_copied(&dir);
+    ok(
+        &mut s,
+        "create table ordinary (id int primary key, parent int references ordinary)",
+    );
+    ok(&mut s, "insert into ordinary values (1,2),(2,1),(3,null)");
+    let contents = "1|2 2|1 3|NULL";
+    assert_eq!(rows(&mut s, "select * from ordinary order by id"), contents);
+    ok(
+        &mut s,
+        "create table single_row (id int primary key, parent int references single_row)",
+    );
+    ok(
+        &mut s,
+        "merge into single_row t using (values (1,1)) s(id,parent) on t.id=s.id
+                when not matched then insert values (s.id,s.parent)",
+    );
+    assert_eq!(rows(&mut s, "select * from single_row"), "1|1");
+    ok(
+        &mut s,
+        "create table single_branch (id int primary key, parent int references single_branch)",
+    );
+    let mut returned = ok(
+        &mut s,
+        "merge into single_branch t using (values (1,2),(2,1),(3,null)) s(id,parent) on t.id=s.id
+         when not matched then insert values (s.id,s.parent) returning t.id,t.parent",
+    );
+    returned.sort_unstable();
+    assert_eq!(returned.join(" "), contents);
+    drop(s);
+    drop(child);
+    let (_child, mut s) = start_copied(&dir);
+    assert_eq!(
+        rows(&mut s, "select * from single_branch order by id"),
+        contents
+    );
+}
