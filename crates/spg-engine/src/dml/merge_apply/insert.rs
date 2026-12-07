@@ -4,13 +4,32 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
-use spg_storage::Value;
+use spg_storage::{Table, Value, row_header::RowId};
 
 use super::super::merge_returning::{MergeRetRecord, stored_and_where};
 use super::super::{merge_hierarchy, returning};
-use super::{Applied, MergeAct, MergeTarget, missing};
+use super::{Applied, MergeAct, MergeTarget};
 use crate::merge_after::MergeFired;
 use crate::{Engine, EngineError, QueryResult};
+
+pub(super) enum InsertedRow {
+    Version(returning::Version),
+    Copied { id: RowId, hint: u32 },
+}
+
+impl InsertedRow {
+    fn capture(table: &Table, in_place: bool, offset: u32, xmin: u32) -> Self {
+        if in_place {
+            Self::Version(returning::Version::from_cells(offset, xmin))
+        } else {
+            let hint = offset - 1;
+            Self::Copied {
+                id: table.rowids()[hint as usize],
+                hint,
+            }
+        }
+    }
+}
 
 impl Engine {
     /// The INSERT actions, through the INSERT executor: their omitted columns
@@ -65,7 +84,12 @@ impl Engine {
                     Some([stored @ .., Value::Tid(_, off), Value::Xid(xmin), oid]) => {
                         let version = returning::Version::from_cells(*off, *xmin);
                         if st.collect_inserted_keys {
-                            st.inserted.push(version);
+                            st.inserted.push(InsertedRow::capture(
+                                self.merge_table(t.name)?,
+                                self.mvcc_inplace(),
+                                *off,
+                                *xmin,
+                            ));
                         }
                         if st.after_insert {
                             st.fired.push(MergeFired::Insert(stored.to_vec()));
@@ -95,19 +119,19 @@ impl Engine {
     pub(super) fn merge_inserted_keys(
         &mut self,
         name: &str,
-        inserted: &[returning::Version],
+        inserted: &[InsertedRow],
     ) -> Result<(), EngineError> {
         if inserted.is_empty() {
             return Ok(());
         }
-        let table = self
-            .active_catalog()
-            .get(name)
-            .ok_or_else(|| missing(name))?;
+        let table = self.merge_table(name)?;
         let live = self.check_snapshot();
         let values: Vec<_> = inserted
             .iter()
-            .filter_map(|version| version.live_row(table, &live))
+            .filter_map(|row| match row {
+                InsertedRow::Version(version) => version.live_row(table, &live),
+                InsertedRow::Copied { id, hint } => table.row_of_rowid(*id, *hint),
+            })
             .map(|row| row.values.clone())
             .collect();
         self.inserted_keys_hold(name, table.schema().foreign_keys.clone(), &values)

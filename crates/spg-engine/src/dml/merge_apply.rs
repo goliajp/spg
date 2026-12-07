@@ -7,7 +7,6 @@
 //! Without BEFORE row triggers on the target, a run of actions of one kind
 //! is written as one batch, as the UPDATE and DELETE executors write theirs.
 
-use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -16,13 +15,16 @@ use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
 use super::merge_returning::MergeRetRecord;
 use super::merge_stats::MergeStats;
+use super::update_keys::UpdateChecks;
 use super::{InsertScope, child_rows, returning};
 use crate::constraints::ParentKeyView;
 use crate::merge_after::MergeFired;
 use crate::{CancelToken, Engine, EngineError};
 
+mod delete;
 mod insert;
 mod once;
+use insert::InsertedRow;
 pub(super) use once::first_touch;
 
 /// One action a source row (or, for BY SOURCE, a target row) took.
@@ -86,11 +88,11 @@ struct Applied {
     after_insert: bool,
     insert_scope: InsertScope,
     collect_inserted_keys: bool,
-    inserted: Vec<returning::Version>,
+    inserted: Vec<InsertedRow>,
     /// The UPDATE actions' rows (position, old, new), whose foreign keys
     /// and deferrable keys are checked once every action is written, as
-    /// PostgreSQL 18.6 checks them at the end of the statement; `None`
-    /// without in-place versions, where each run checks its own.
+    /// PostgreSQL checks them at the end of the statement. On the copied
+    /// path only the foreign keys wait, and only across UPDATE and INSERT.
     at_end: Option<Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>>,
 }
 
@@ -129,8 +131,23 @@ impl Engine {
                 .collect()
         };
         let inplace = self.mvcc_inplace();
+        let before_update = self.update_triggers(t.name, "BEFORE", &set);
+        let before_delete = row_list(self, "DELETE", "BEFORE");
+        let by_row = !before_update.is_empty()
+            || !before_delete.is_empty()
+            || !row_list(self, "INSERT", "BEFORE").is_empty();
+        let copied_mixed = !inplace
+            && !by_row
+            && acts
+                .iter()
+                .any(|act| matches!(act, MergeAct::Update { .. }))
+            && acts
+                .iter()
+                .any(|act| matches!(act, MergeAct::Insert { .. }));
         let insert_scope = if inplace {
             InsertScope::MergeAtEnd
+        } else if copied_mixed {
+            InsertScope::MergeForeignKeysAtEnd
         } else {
             InsertScope::Merge
         };
@@ -141,22 +158,19 @@ impl Engine {
             cfg: (self.sess().session_params)
                 .get("default_text_search_config")
                 .cloned(),
-            before_update: self.update_triggers(t.name, "BEFORE", &set),
-            before_delete: row_list(self, "DELETE", "BEFORE"),
+            before_update,
+            before_delete,
             after_update: !self.update_triggers(t.name, "AFTER", &set).is_empty(),
             after_delete: !row_list(self, "DELETE", "AFTER").is_empty(),
             after_insert: !row_list(self, "INSERT", "AFTER").is_empty(),
             insert_scope,
-            collect_inserted_keys: inplace
+            collect_inserted_keys: (inplace || copied_mixed)
                 && (self.active_catalog().get(t.name))
                     .is_some_and(|table| !table.schema().foreign_keys.is_empty()),
             inserted: Vec::new(),
-            at_end: inplace.then(Vec::new),
+            at_end: (inplace || copied_mixed).then(Vec::new),
             set,
         };
-        let by_row = !st.before_update.is_empty()
-            || !st.before_delete.is_empty()
-            || !row_list(self, "INSERT", "BEFORE").is_empty();
         let mut rest = acts.as_mut_slice();
         while !rest.is_empty() {
             let run = if by_row {
@@ -173,6 +187,16 @@ impl Engine {
             }
             rest = later;
         }
+        self.finish_merge_actions(t, st, xmin, cancel)
+    }
+
+    fn finish_merge_actions(
+        &mut self,
+        t: &MergeTarget<'_>,
+        mut st: Applied,
+        xmin: u64,
+        cancel: CancelToken<'_>,
+    ) -> Result<MergeStats, EngineError> {
         if let Some(plan) = st
             .at_end
             .take()
@@ -184,7 +208,18 @@ impl Engine {
                 cols: t.cols,
                 cfg: st.cfg.as_deref(),
             };
-            self.update_ends(&target, &plan, xmin)?;
+            if matches!(st.insert_scope, InsertScope::MergeForeignKeysAtEnd) {
+                let fks = self.merge_table(t.name)?.schema().foreign_keys.clone();
+                self.update_fk_checks(
+                    t.name,
+                    fks,
+                    &plan,
+                    ParentKeyView::Written,
+                    &mut Default::default(),
+                )?;
+            } else {
+                self.update_ends(&target, &plan, xmin)?;
+            }
         }
         // the referencing keys take their actions once every action is
         // written, as PostgreSQL's run at the end of the statement: a row a
@@ -247,29 +282,7 @@ impl Engine {
             }
         }
         if !updates.is_empty() {
-            // every check an UPDATE makes, on what the BEFORE triggers left
-            let mut moved = child_rows::Moved::default();
-            let checked = self.check_update_plan(
-                (t.name, false),
-                t.cols,
-                &mut updates,
-                t.sess,
-                None,
-                None,
-                st.at_end.is_none().then_some(&mut moved),
-            )?;
-            if let Some(plan) = st.at_end.as_mut() {
-                plan.extend(checked);
-            } else {
-                // a row a later action takes may be one their cascade wrote again
-                let unread = ret.iter_mut().filter(|r| r.old_version.is_none());
-                let positions = later.iter_mut().filter_map(MergeAct::pos_mut);
-                moved.follow(
-                    self,
-                    t.name,
-                    positions.chain(unread.filter_map(|r| r.old_pos.as_mut())),
-                );
-            }
+            self.check_merge_update_run(t, st, &mut updates, (later, ret))?;
         }
         self.note_merge_rows(t.name, &updates, &[]);
         self.count_writes(t.name, 0, updates.len(), 0);
@@ -326,74 +339,35 @@ impl Engine {
         self.execute_deferred_trigger_stmts(deferred, cancel)
     }
 
-    fn merge_deletes(
+    fn check_merge_update_run(
         &mut self,
         t: &MergeTarget<'_>,
-        seg: &mut [MergeAct],
-        later: &mut [MergeAct],
-        ret: &mut [MergeRetRecord],
         st: &mut Applied,
-        (xmin, cancel): (u64, CancelToken<'_>),
+        updates: &mut Vec<(usize, Vec<Value<'static>>)>,
+        (later, ret): (&mut [MergeAct], &mut [MergeRetRecord]),
     ) -> Result<(), EngineError> {
-        let mut kept: Vec<(usize, Row<'static>, Option<usize>)> = Vec::new();
-        let (mut deferred, mut notices) = (Vec::new(), Vec::new());
-        for act in seg.iter() {
-            let MergeAct::Delete { pos, ret: slot } = act else {
-                continue;
-            };
-            let fires = !st.before_delete.is_empty();
-            let old = self.merge_target_row(t.name, *pos, (xmin, fires))?;
-            let fired = self.merge_before(
-                t,
-                (&st.before_delete, "DELETE"),
-                (None, &old),
-                st.cfg.as_deref(),
-                (&mut deferred, &mut notices),
-            )?;
-            if fired.is_some() || st.before_delete.is_empty() {
-                kept.push((*pos, old, *slot));
-            }
-        }
-        let positions: Vec<usize> = kept.iter().map(|(p, ..)| *p).collect();
-        self.note_merge_rows(t.name, &[], &positions);
-        self.count_writes(t.name, 0, 0, positions.len());
-        let inplace = self.mvcc_inplace();
-        let prune_horizon = self.version_prune_horizon();
-        let table = self.merge_table_mut(t.name)?;
-        table.set_prune_horizon(prune_horizon);
-        for (pos, _, slot) in &kept {
-            if let Some(s) = slot {
-                ret[*s].old_version = Some((returning::Version::at(table, *pos), xmin));
-            }
-        }
-        if inplace {
-            // tombstoned, as a DELETE's rows are: removed outright, they would
-            // leave the snapshot of every reader sharing the committed tables
-            for &idx in &positions {
-                super::not_updated_concurrently(table, idx, xmin)?;
-                let _ = table.mark_row_deleted(idx, xmin);
-            }
-        } else if !positions.is_empty() {
-            table.delete_rows(&positions);
-            // the rows after a removed one moved up
-            let gone: BTreeSet<usize> = positions.iter().copied().collect();
-            let shift = |p: &mut usize| *p -= gone.range(..*p).count();
-            later
-                .iter_mut()
-                .filter_map(MergeAct::pos_mut)
-                .for_each(shift);
+        // every check an UPDATE makes, on what the BEFORE triggers left
+        let mut moved = child_rows::Moved::default();
+        let checks = match st.insert_scope {
+            InsertScope::MergeAtEnd => UpdateChecks::AtEnd,
+            InsertScope::MergeForeignKeysAtEnd => UpdateChecks::ForeignKeysAtEnd,
+            _ => UpdateChecks::Now(&mut moved),
+        };
+        let checked =
+            self.check_update_plan((t.name, false), t.cols, updates, t.sess, None, None, checks)?;
+        if let Some(plan) = st.at_end.as_mut() {
+            plan.extend(checked);
+        } else {
+            // a row a later action takes may be one their cascade wrote again
             let unread = ret.iter_mut().filter(|r| r.old_version.is_none());
-            unread.filter_map(|r| r.old_pos.as_mut()).for_each(shift);
+            let positions = later.iter_mut().filter_map(MergeAct::pos_mut);
+            moved.follow(
+                self,
+                t.name,
+                positions.chain(unread.filter_map(|r| r.old_pos.as_mut())),
+            );
         }
-        st.stats.deleted += kept.len();
-        st.gone
-            .extend(kept.iter().map(|(_, r, _)| r.values.clone()));
-        if st.after_delete {
-            st.fired
-                .extend(kept.into_iter().map(|(_, old, _)| MergeFired::Delete(old)));
-        }
-        self.queue_raised(notices);
-        self.execute_deferred_trigger_stmts(deferred, cancel)
+        Ok(())
     }
 
     /// A row's BEFORE triggers. They exist only when every action is
@@ -440,6 +414,10 @@ impl Engine {
 
     fn merge_table_mut(&mut self, name: &str) -> Result<&mut spg_storage::Table, EngineError> {
         (self.active_catalog_mut().get_mut(name)).ok_or_else(|| missing(name))
+    }
+
+    fn merge_table(&self, name: &str) -> Result<&spg_storage::Table, EngineError> {
+        self.active_catalog().get(name).ok_or_else(|| missing(name))
     }
 }
 

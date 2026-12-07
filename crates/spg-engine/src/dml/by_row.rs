@@ -75,7 +75,7 @@ impl Engine {
                 sess,
                 view_check,
                 None,
-                None,
+                super::update_keys::UpdateChecks::AtEnd,
             )?;
             let at = one.iter().map(|(p, _)| *p);
             let all = matched.iter().copied();

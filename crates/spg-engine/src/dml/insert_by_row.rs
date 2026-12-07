@@ -173,7 +173,7 @@ impl Engine {
                     &sess,
                     u.view_check,
                     None,
-                    None,
+                    super::update_keys::UpdateChecks::AtEnd,
                 )?;
                 plan.extend(checked);
                 *new = planned.swap_remove(0).1;

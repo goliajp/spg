@@ -12,6 +12,13 @@ pub(super) enum InsertScope {
     Statement,
     Merge,
     MergeAtEnd,
+    MergeForeignKeysAtEnd,
+}
+
+impl InsertScope {
+    fn foreign_keys_at_end(self) -> bool {
+        matches!(self, Self::MergeAtEnd | Self::MergeForeignKeysAtEnd)
+    }
 }
 
 impl Engine {
@@ -49,7 +56,7 @@ impl Engine {
         // a key is checked last, after CHECK, row security and uniqueness, and
         // only for the rows ON CONFLICT kept: PostgreSQL checks it once the
         // row is in, so a row DO NOTHING skipped is never checked
-        if !matches!(scope, InsertScope::MergeAtEnd) {
+        if !scope.foreign_keys_at_end() {
             self.inserted_keys_hold(name, fks, values)?;
         }
         Ok(())
