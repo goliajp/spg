@@ -16,7 +16,7 @@ pub(super) enum InsertScope {
 }
 
 impl InsertScope {
-    fn foreign_keys_at_end(self) -> bool {
+    pub(super) fn foreign_keys_at_end(self) -> bool {
         matches!(self, Self::MergeAtEnd | Self::MergeForeignKeysAtEnd)
     }
 }

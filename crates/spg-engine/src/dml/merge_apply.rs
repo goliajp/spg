@@ -92,7 +92,7 @@ struct Applied {
     /// The UPDATE actions' rows (position, old, new), whose foreign keys
     /// and deferrable keys are checked once every action is written, as
     /// PostgreSQL checks them at the end of the statement. On the copied
-    /// path only the foreign keys wait, and only across UPDATE and INSERT.
+    /// path only the foreign keys wait across UPDATE and INSERT.
     at_end: Option<Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>>,
 }
 
@@ -136,20 +136,12 @@ impl Engine {
         let by_row = !before_update.is_empty()
             || !before_delete.is_empty()
             || !row_list(self, "INSERT", "BEFORE").is_empty();
-        let copied_mixed = !inplace
-            && !by_row
-            && acts
-                .iter()
-                .any(|act| matches!(act, MergeAct::Update { .. }))
-            && acts
-                .iter()
-                .any(|act| matches!(act, MergeAct::Insert { .. }));
-        let insert_scope = if inplace {
-            InsertScope::MergeAtEnd
-        } else if copied_mixed {
-            InsertScope::MergeForeignKeysAtEnd
+        let (insert_scope, checks_updates_at_end) = if inplace {
+            (InsertScope::MergeAtEnd, true)
+        } else if by_row {
+            (InsertScope::Merge, false)
         } else {
-            InsertScope::Merge
+            insert::copied_insert_scope(&acts)
         };
         let mut st = Applied {
             stats: MergeStats::default(),
@@ -164,11 +156,11 @@ impl Engine {
             after_delete: !row_list(self, "DELETE", "AFTER").is_empty(),
             after_insert: !row_list(self, "INSERT", "AFTER").is_empty(),
             insert_scope,
-            collect_inserted_keys: (inplace || copied_mixed)
+            collect_inserted_keys: insert_scope.foreign_keys_at_end()
                 && (self.active_catalog().get(t.name))
                     .is_some_and(|table| !table.schema().foreign_keys.is_empty()),
             inserted: Vec::new(),
-            at_end: (inplace || copied_mixed).then(Vec::new),
+            at_end: checks_updates_at_end.then(Vec::new),
             set,
         };
         let mut rest = acts.as_mut_slice();

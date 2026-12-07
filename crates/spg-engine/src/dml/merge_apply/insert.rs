@@ -8,9 +8,25 @@ use spg_storage::{Table, Value, row_header::RowId};
 
 use super::super::merge_returning::{MergeRetRecord, stored_and_where};
 use super::super::{merge_hierarchy, returning};
-use super::{Applied, MergeAct, MergeTarget};
+use super::{Applied, InsertScope, MergeAct, MergeTarget};
 use crate::merge_after::MergeFired;
 use crate::{Engine, EngineError, QueryResult};
+
+pub(super) fn copied_insert_scope(acts: &[MergeAct]) -> (InsertScope, bool) {
+    let is_insert = |act: &MergeAct| matches!(act, MergeAct::Insert { .. });
+    if !acts.iter().any(is_insert) {
+        return (InsertScope::Merge, false);
+    }
+    let has_updates = acts
+        .iter()
+        .any(|act| matches!(act, MergeAct::Update { .. }));
+    let scope = if has_updates || acts.iter().all(is_insert) {
+        InsertScope::MergeForeignKeysAtEnd
+    } else {
+        InsertScope::Merge
+    };
+    (scope, has_updates)
+}
 
 pub(super) enum InsertedRow {
     Version(returning::Version),
