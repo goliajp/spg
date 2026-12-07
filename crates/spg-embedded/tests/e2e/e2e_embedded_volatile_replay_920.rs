@@ -178,6 +178,46 @@ fn statistics_cast_keys_survive_statement_replay() {
 }
 
 #[test]
+fn modified_statistics_cast_keys_survive_statement_replay() {
+    let scratch = Scratch::new("statistics-modified-casts");
+    let path = scratch.0.join("app.db");
+    let mut db = Database::open_path(&path).unwrap();
+    db.set_checkpoint_threshold_bytes(u64::MAX);
+    for sql in [
+        "CREATE TABLE measurements (id int, label varchar(10), amount numeric(8,2), measured timestamp(3))",
+        "CREATE STATISTICS measured_keys ON id, (CAST(label AS character varying(10))), (amount::numeric(8,2)), (measured::timestamp(3) without time zone) FROM measurements",
+    ] {
+        db.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let catalog = "SELECT stxkeys::text, stxexprs IS NULL, pg_get_statisticsobjdef(oid) FROM pg_statistic_ext WHERE stxname='measured_keys'";
+    let before = db.query(catalog).unwrap();
+    assert_eq!(before.len(), 1);
+    let written_casts: [&[u8]; 3] = [
+        b"::character varying(10)",
+        b"::numeric(8,2)",
+        b"::timestamp(3) without time zone",
+    ];
+    assert!(
+        sorted_wal_chunks(&wal_dir_of(&path))
+            .unwrap()
+            .iter()
+            .any(|chunk| {
+                let bytes = std::fs::read(chunk).unwrap();
+                parse_wal_records(&bytes).unwrap().iter().any(|r| {
+                    r.type_byte == 0x10
+                        && written_casts
+                            .iter()
+                            .all(|cast| r.sql.windows(cast.len()).any(|part| part == *cast))
+                })
+            })
+    );
+    db.simulate_crash();
+    Database::force_unlock(&path).unwrap();
+    let mut recovered = Database::open_path(&path).unwrap();
+    assert_eq!(recovered.query(catalog).unwrap(), before);
+}
+
+#[test]
 fn sampled_views_keep_their_definition_and_seed_after_reopening() {
     let scratch = Scratch::new("sampled-view");
     let path = scratch.0.join("app.db");
