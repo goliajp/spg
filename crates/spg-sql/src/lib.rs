@@ -30,6 +30,9 @@ mod plpgsql_jumps;
 pub mod plpgsql_scope;
 pub mod tx_control;
 
+/// PostgreSQL's maximum identifier and operator name length in bytes.
+const MAX_NAME_BYTES: usize = 63;
+
 /// v7.12.4 — convenience re-export of the PL/pgSQL body parser.
 /// Used by the engine-side trigger executor to lazy-re-parse the
 /// function body that the catalog stores as raw source text.

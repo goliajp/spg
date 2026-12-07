@@ -334,6 +334,8 @@ pub enum LexErrorKind {
     /// A radix prefix with no digits (`0x`, `0o`, `0b`): (radix name, literal).
     InvalidRadixLiteral(&'static str, String),
     InvalidUnicodeEscape,
+    /// A PostgreSQL operator longer than the catalog name limit.
+    OperatorTooLong(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,6 +374,9 @@ impl fmt::Display for LexError {
             }
             LexErrorKind::InvalidUnicodeEscape => {
                 write!(f, "invalid Unicode escape at byte {}", self.pos)
+            }
+            LexErrorKind::OperatorTooLong(op) => {
+                write!(f, "operator too long at or near \"{op}\"")
             }
         }
     }
@@ -1275,8 +1280,15 @@ pub fn tokenize_with_merges(
         if !speaks_mysql && out.len() == pushed_before + 1 {
             let run = pg_operator_len(bytes, start);
             if run > i - start {
+                let op = &input[start..start + run];
+                if !dialect.older_release && run > crate::MAX_NAME_BYTES {
+                    return Err(LexError {
+                        kind: LexErrorKind::OperatorTooLong(op.to_string()),
+                        pos: start,
+                    });
+                }
                 out.pop();
-                out.push(Token::Op(input[start..start + run].to_string()));
+                out.push(Token::Op(op.to_string()));
                 i = start + run;
             }
         }

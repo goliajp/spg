@@ -566,14 +566,8 @@ fn shape_lex_error(e: &lexer::LexError, input: &str, whole: bool) -> ParseError 
         // is skipped and the parser reports the next token. SPG stops at
         // the character itself and names it, which is the same shape.
         K::UnknownChar(c) => alloc::format!("syntax error at or near \"{c}\""),
-        // The number-literal kinds already carry PG's `at or near` form.
-        other => alloc::format!(
-            "{}",
-            lexer::LexError {
-                kind: other.clone(),
-                pos: e.pos,
-            }
-        ),
+        // The lexer errors that name their own lexeme already carry PG's wording.
+        _ => alloc::format!("{e}"),
     };
     ParseError {
         message,

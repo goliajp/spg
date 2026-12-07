@@ -148,14 +148,6 @@ impl Parser {
             return Ok(Statement::Empty);
         }
         let name = self.parse_operator_name()?;
-        let op = crate::namespace::bare_of(&name);
-        if !self.mysql_dialect && !self.older_release && op.len() > super::truncate::MAX_NAME_BYTES
-        {
-            return Err(self.err_at(
-                self.consumed_pos(),
-                alloc::format!("operator too long at or near \"{op}\""),
-            ));
-        }
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(String::from("expected ( after the operator name")));
         }
