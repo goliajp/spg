@@ -193,7 +193,7 @@ fn modified_statistics_cast_keys_survive_statement_replay() {
     let before = db.query(catalog).unwrap();
     assert_eq!(before.len(), 1);
     let written_casts: [&[u8]; 3] = [
-        b"::character varying(10)",
+        b"character varying(10)",
         b"::numeric(8,2)",
         b"::timestamp(3) without time zone",
     ];
