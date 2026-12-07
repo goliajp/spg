@@ -46,6 +46,13 @@ impl fmt::Display for CreateTableStatement {
             write!(f, "{tc}")?;
         }
         f.write_str(")")?;
+        if let Some((first, rest)) = self.inherits.split_first() {
+            write!(f, " INHERITS ({first}", first = quote_ident(first))?;
+            for parent in rest {
+                write!(f, ", {}", quote_ident(parent))?;
+            }
+            f.write_str(")")?;
+        }
         write_partition_by(f, self.partition_by.as_ref())
     }
 }
