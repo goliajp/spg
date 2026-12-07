@@ -7,6 +7,8 @@ use super::super::{ParseError, Parser, unreserved_keyword_text};
 use crate::ast::{CastTarget, Expr, SrcToken, StatisticsCast, StatisticsKey};
 use crate::lexer::Token;
 
+mod modifiers;
+
 impl Parser {
     pub(super) fn parse_statistics_expression(
         &mut self,
@@ -102,6 +104,15 @@ fn statistics_cast(written: &[Token], target: CastTarget) -> Option<StatisticsCa
         [_, Token::Dot, ..] => return None,
         _ => (written, false),
     };
+    if let CastTarget::Named(name) = &target
+        && let Some((spelling, unqualified_name)) = modifiers::spelling(written, name, qualified)
+    {
+        return Some(StatisticsCast {
+            target,
+            spelling,
+            unqualified_name,
+        });
+    }
     let [name, Token::RParen | Token::As | Token::DoubleColon, ..] = written else {
         return None;
     };
