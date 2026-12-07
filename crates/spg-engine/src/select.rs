@@ -11285,6 +11285,10 @@ pub(crate) fn build_projection_hiding_tail(
                 }
             }
             SelectItem::Expr { expr, alias } => {
+                let explicit_collation = match expr {
+                    Expr::Collate { collation, .. } if mysql => Some(collation.as_str()),
+                    _ => None,
+                };
                 // Plain column ref keeps full schema info (real type +
                 // nullability). For compound expressions try the
                 // describe-side function-return-type table first
@@ -11353,23 +11357,11 @@ pub(crate) fn build_projection_hiding_tail(
                         time_precision: describe::sibling_type::time_precision(expr, schema_cols),
                         interval_fields: describe::sibling_type::interval_fields(expr, schema_cols),
                         elem_len: None,
-                        collation_name: crate::ddl::domain_type::projected(
-                            cat,
-                            expr,
-                            schema_cols,
-                            mysql,
-                        ),
-                        fold_exempt: match expr {
-                            Expr::Column(c) => schema_cols
-                                .iter()
-                                .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
-                                .is_some_and(|sc| {
-                                    matches!(sc.collation, spg_storage::Collation::Binary)
-                                }),
-                            // Not a column: the session default applies, which
-                            // folds case in MySQL only.
-                            _ => !mysql,
-                        },
+                        collation_name: explicit_collation.map(String::from).or_else(|| {
+                            crate::ddl::domain_type::projected(cat, expr, schema_cols, mysql)
+                        }),
+                        fold_exempt: explicit_collation
+                            .map_or(!mysql, crate::collate::is_byte_wise),
                     });
                 } else {
                     let output_name = alias
@@ -11400,23 +11392,11 @@ pub(crate) fn build_projection_hiding_tail(
                         time_precision: None,
                         interval_fields: None,
                         elem_len: None,
-                        collation_name: crate::ddl::domain_type::projected(
-                            cat,
-                            expr,
-                            schema_cols,
-                            mysql,
-                        ),
-                        fold_exempt: match expr {
-                            Expr::Column(c) => schema_cols
-                                .iter()
-                                .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
-                                .is_some_and(|sc| {
-                                    matches!(sc.collation, spg_storage::Collation::Binary)
-                                }),
-                            // Not a column: the session default applies, which
-                            // folds case in MySQL only.
-                            _ => !mysql,
-                        },
+                        collation_name: explicit_collation.map(String::from).or_else(|| {
+                            crate::ddl::domain_type::projected(cat, expr, schema_cols, mysql)
+                        }),
+                        fold_exempt: explicit_collation
+                            .map_or(!mysql, crate::collate::is_byte_wise),
                     });
                 }
             }
