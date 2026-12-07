@@ -52,18 +52,7 @@ impl Parser {
         while self.starts_schema_element() {
             let start = self.pos;
             let element = match self.parse_create_stmt()? {
-                Statement::CreateTable(table) => {
-                    if !table.inherits.is_empty()
-                        || table.partition_by.is_some()
-                        || table.partition_of.is_some()
-                    {
-                        return Err(self.err_at(
-                            start,
-                            String::from("CREATE SCHEMA only supports ordinary table declarations"),
-                        ));
-                    }
-                    CreateSchemaElement::Table(Box::new(table))
-                }
+                Statement::CreateTable(table) => CreateSchemaElement::Table(Box::new(table)),
                 Statement::CreateView(view)
                     if view.options.is_empty()
                         && view.check_option.is_none()

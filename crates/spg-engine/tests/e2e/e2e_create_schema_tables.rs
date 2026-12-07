@@ -227,3 +227,35 @@ fn assert_schema_absent(e: &mut Engine) {
         Value::BigInt(0)
     );
 }
+
+#[test]
+fn create_schema_inherits_from_the_parent_in_the_new_schema() {
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE public.parent (wrong text)").unwrap();
+    e.execute("SET search_path TO public").unwrap();
+    e.execute(
+        "CREATE SCHEMA family
+            CREATE VIEW all_rows AS SELECT id FROM parent
+            CREATE TABLE parent (id int NOT NULL)
+            CREATE TABLE child (note text) INHERITS (parent)
+            CREATE INDEX child_note ON child (note)",
+    )
+    .unwrap();
+    e.execute("INSERT INTO family.parent VALUES (1)").unwrap();
+    e.execute("INSERT INTO family.child VALUES (2, 'child')")
+        .unwrap();
+    assert_eq!(
+        scalar(&mut e, "SELECT sum(id) FROM family.all_rows"),
+        Value::BigInt(3)
+    );
+    assert_eq!(
+        scalar(
+            &mut e,
+            "SELECT count(*) FROM pg_inherits
+             WHERE inhrelid = 'family.child'::regclass
+               AND inhparent = 'family.parent'::regclass",
+        ),
+        Value::BigInt(1)
+    );
+    assert_eq!(scalar(&mut e, "SHOW search_path"), Value::text("public"));
+}
