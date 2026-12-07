@@ -736,6 +736,7 @@ mod default_privileges;
 mod event_trigger;
 mod field_assign;
 pub use field_assign::{FIELD_SEP, SUBSCRIPT_SEP};
+mod array_subquery;
 mod derived_values;
 mod fn_column_defs;
 mod grant_routines;
@@ -18495,42 +18496,6 @@ impl Parser {
         }
         self.advance(); // consume `]`
         Ok(Expr::Array(items))
-    }
-
-    /// `ARRAY(<subquery>)` after `array`, as the scalar subquery `SELECT
-    /// array_agg(c) FROM (<subquery>) AS t(c)`; out of line to keep the large
-    /// `Statement` off parse_atom's recursive frame.
-    #[inline(never)]
-    fn parse_array_subquery(&mut self) -> Result<Expr, ParseError> {
-        self.advance(); // consume `(`
-        let is_with = matches!(self.peek(), Token::Ident(w) | Token::QuotedIdent(w)
-            if w.eq_ignore_ascii_case("with"));
-        let sub = if is_with {
-            self.advance(); // WITH
-            self.parse_with_cte_then_select()?
-        } else {
-            self.parse_select_stmt()?
-        };
-        if !matches!(self.peek(), Token::RParen) {
-            return Err(self.err(alloc::format!(
-                "expected ')' to close ARRAY(subquery), got {:?}",
-                self.peek()
-            )));
-        }
-        self.advance(); // consume `)`
-        // the subquery goes into the wrapper as parsed, so its tokens keep
-        // their places in the statement as written
-        let Statement::Select(inner) = sub else {
-            return Err(self.err("ARRAY(subquery) body must be a SELECT".into()));
-        };
-        let wrapper =
-            "SELECT array_agg(\"__spg_arr_c\") FROM (SELECT 1) AS \"__spg_arr_t\"(\"__spg_arr_c\")";
-        let Ok(Statement::Select(mut sel)) = parse_statement(wrapper) else {
-            unreachable!("the ARRAY(subquery) wrapper parses");
-        };
-        let from = sel.from.as_mut().expect("the wrapper has a FROM");
-        from.primary.lateral_subquery = Some(alloc::boxed::Box::new(inner));
-        Ok(Expr::ScalarSubquery(alloc::boxed::Box::new(sel)))
     }
 
     #[inline(never)]

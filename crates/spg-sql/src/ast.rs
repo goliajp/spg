@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod alter_object;
+mod array_subquery;
 mod call_names;
 mod call_syntax;
 pub use call_names::canonical_function_name;
@@ -9266,7 +9267,7 @@ impl fmt::Display for Expr {
                 }
                 f.write_str(")")
             }
-            Self::ScalarSubquery(s) => write!(f, "({s})"),
+            Self::ScalarSubquery(s) => array_subquery::fmt_scalar_subquery(s, f),
             Self::Exists { subquery, negated } => {
                 if *negated {
                     write!(f, "NOT EXISTS ({subquery})")

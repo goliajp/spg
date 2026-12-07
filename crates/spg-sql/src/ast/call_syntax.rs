@@ -12,6 +12,8 @@ pub enum CallSyntax {
     Catalog,
     /// `a AT TIME ZONE z` — a built-in written in SQL's own syntax, and shown back in it.
     Sql,
+    /// The aggregate in the parser's lowered `ARRAY(SELECT …)` constructor.
+    ArraySubquery,
     /// MySQL compound interval operands whose syntax matters to diagnostics.
     MysqlCompoundInterval {
         base_cast: Option<crate::mysql_interval::ExplicitBaseCast>,
