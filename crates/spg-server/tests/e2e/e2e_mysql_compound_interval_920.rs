@@ -220,5 +220,8 @@ fn mysql_oversized_interval_digit_group_warns_for_datetime() {
         ),
         [[None]]
     );
-    assert!(query_rows(&mut stream, "SHOW WARNINGS").is_empty());
+    assert_eq!(
+        query_rows(&mut stream, "SHOW WARNINGS"),
+        Vec::<Vec<Option<String>>>::new()
+    );
 }
