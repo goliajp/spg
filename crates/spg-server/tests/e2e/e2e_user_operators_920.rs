@@ -11,6 +11,7 @@ use crate::e2e_drop_column_920::{across_restarts, one, reconnect, start};
 use crate::e2e_error_position_900::refused;
 use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 
+mod bigint_declarations;
 mod declarations;
 
 #[test]
