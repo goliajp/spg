@@ -128,15 +128,16 @@ impl Engine {
         self.refuse_stored_change(&old, &new, &cols)?;
         let plain_alter =
             mysql && inline_key.is_none() && inline_check.is_none() && position.is_none();
-        if plain_alter
+        let varchar_growth = if plain_alter
             && ordinary
             && rename_to.is_none()
             && !cols.iter().any(|c| c.generated_stored_expr.is_some())
-            && matches!(
-                VarcharGrowth::between(&old, &new),
-                Some(VarcharGrowth::SamePrefix)
-            )
         {
+            VarcharGrowth::between(&old, &new)
+        } else {
+            None
+        };
+        if matches!(varchar_growth, Some(VarcharGrowth::SamePrefix)) {
             let table = self
                 .active_catalog_mut()
                 .get_by_key_mut(&key)
@@ -147,10 +148,10 @@ impl Engine {
         }
         let generated = new.generated_stored_expr.is_some();
         let converted_rows = self.replace_column(&key, pos, &old, &new, !generated)?;
-        let records = if plain_alter && !generated {
-            integer_alter_records(&old, &new, converted_rows)
-        } else {
-            None
+        let records = match varchar_growth {
+            Some(VarcharGrowth::WiderPrefix) => Some(converted_rows),
+            _ if plain_alter && !generated => integer_alter_records(&old, &new, converted_rows),
+            _ => None,
         };
         match (old.auto_increment, new.auto_increment) {
             (false, true) => {
