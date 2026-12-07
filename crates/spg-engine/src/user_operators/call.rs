@@ -76,7 +76,7 @@ pub(crate) fn binary_builtin_type(
     let def = operator_with_types(cat, name, |l, r| {
         !l.is_empty() && fits(left, l) && fits(right, r)
     })?;
-    (def.function == super::builtin::INT4PL_KEY).then_some(super::builtin::INT4PL_RESULT)
+    super::builtin::by_key(&def.function).map(|builtin| builtin.result)
 }
 
 /// `left op right` (or `op right`) by the user operator its name and its
@@ -180,8 +180,8 @@ pub(crate) fn eval(
     })
     .ok_or_else(|| missing(Some(cat)))?;
     let args: Vec<Value<'static>> = lv.into_iter().chain([rv]).collect();
-    if def.function == super::builtin::INT4PL_KEY {
-        return super::builtin::call(&args)?.ok_or_else(|| missing(Some(cat)));
+    if let Some(builtin) = super::builtin::by_key(&def.function) {
+        return builtin.call(&args)?.ok_or_else(|| missing(Some(cat)));
     }
     let f = cat
         .function_by_key(&def.function)

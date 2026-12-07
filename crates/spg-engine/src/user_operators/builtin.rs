@@ -6,25 +6,43 @@ use spg_storage::{DataType, Value};
 
 use crate::{Engine, EngineError, eval::EvalError};
 
-// Built-in keys have no argument list, unlike every stored user routine key.
-pub(super) const INT4PL_KEY: &str = "pg_catalog\0int4pl";
-pub(super) const INT4PL_OID: i64 = 177;
-pub(super) const INT4PL_RESULT: DataType = DataType::Int;
-pub(super) const INT4PL_NAME: &str = "int4pl";
+// built-in keys have no argument list, unlike stored user routine keys
+pub(super) struct Builtin {
+    key: &'static str,
+    pub(super) oid: i64,
+    pub(super) result: DataType,
+}
+
+const BUILTINS: &[Builtin] = &[Builtin {
+    key: "pg_catalog\0int4pl",
+    oid: 177,
+    result: DataType::Int,
+}];
+
+pub(super) fn by_key(key: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|builtin| builtin.key == key)
+}
+
+impl Builtin {
+    pub(super) fn name(&self) -> &str {
+        spg_sql::namespace::bare_of(self.key)
+    }
+
+    pub(super) fn call(&self, args: &[Value<'_>]) -> Result<Option<Value<'static>>, EvalError> {
+        crate::eval::functions::operator_call::call(self.name(), args)
+    }
+}
 
 pub(super) fn resolve(
     engine: &Engine,
     name: &str,
     args: &[String],
 ) -> Result<Option<String>, EngineError> {
-    if spg_sql::namespace::bare_of(name) != INT4PL_NAME {
+    let bare = spg_sql::namespace::bare_of(name);
+    let Some(builtin) = BUILTINS.iter().find(|builtin| builtin.name() == bare) else {
         return Ok(None);
-    }
+    };
     Ok(crate::system_catalog::builtin_function(name, Some(args))?
-        .filter(|(oid, _)| *oid == INT4PL_OID && !engine.builtin_taken(*oid))
-        .map(|_| String::from(INT4PL_KEY)))
-}
-
-pub(super) fn call(args: &[Value<'_>]) -> Result<Option<Value<'static>>, EvalError> {
-    crate::eval::functions::operator_call::call(INT4PL_NAME, args)
+        .filter(|(oid, _)| *oid == builtin.oid && !engine.builtin_taken(*oid))
+        .map(|_| String::from(builtin.key)))
 }

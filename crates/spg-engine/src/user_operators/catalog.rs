@@ -40,11 +40,11 @@ pub(crate) fn pg_operator_rows(
     cat.user_operators()
         .map(|(key, def)| {
             let (name, left, right) = key;
-            let (code_oid, code, result) = if def.function == builtin::INT4PL_KEY {
+            let (code_oid, code, result) = if let Some(builtin) = builtin::by_key(&def.function) {
                 (
-                    builtin::INT4PL_OID,
-                    String::from(builtin::INT4PL_NAME),
-                    crate::system_catalog::pg_type_oid(builtin::INT4PL_RESULT),
+                    builtin.oid,
+                    String::from(builtin.name()),
+                    crate::system_catalog::pg_type_oid(builtin.result),
                 )
             } else if let Some(f) = cat.function_by_key(&def.function) {
                 (
