@@ -619,6 +619,7 @@ struct PreparedEntry {
     /// new_params_bound_flag=1. MySQL clients (sysbench, connectors)
     /// send types once and set the flag to 0 on every later EXECUTE.
     last_param_types: Vec<(u8, u8)>,
+    numeric_row_params: Vec<bool>,
     sql: String,
     /// Output column schemas captured at PREPARE so EXECUTE
     /// returns the same column shape without re-describing.
@@ -1862,6 +1863,7 @@ fn handle_com_stmt_prepare(
     let num_columns = columns.len() as u16;
     let entry = PreparedEntry {
         last_param_types: Vec::new(),
+        numeric_row_params: vec![false; usize::from(param_count)],
         sql: sql.to_string(),
         columns: columns.clone(),
         param_count,
@@ -1967,14 +1969,11 @@ fn handle_com_stmt_execute(
         }
     };
 
-    let row_params: Vec<_> = params
-        .iter()
-        .zip(&entry.last_param_types)
-        .map(|(value, &(ty, _))| match (ty, value) {
-            (0x00 | 0xf6, Value::Text(text)) => spg_engine::MysqlRowParam::Decimal(text),
-            _ => spg_engine::MysqlRowParam::Value(value),
-        })
-        .collect();
+    let row_params = entry.row_params(&params);
+    if let Some(orig) = prepared.by_id.get_mut(&stmt_id) {
+        orig.numeric_row_params
+            .clone_from(&entry.numeric_row_params);
+    }
 
     // Bind + execute via engine; 7.38.1 S2.2 — lock wait loop (see handle_com_query).
     let mut wait = lock_wait::LockWait::begin(conn_state);
@@ -2310,9 +2309,33 @@ fn ymd_from_days_since_epoch(days: i32) -> (u16, u8, u8) {
 }
 
 impl PreparedEntry {
+    fn row_params<'a>(
+        &mut self,
+        params: &'a [Value<'static>],
+    ) -> Vec<spg_engine::MysqlRowParam<'a>> {
+        use spg_engine::MysqlRowParam;
+        params
+            .iter()
+            .zip(&self.last_param_types)
+            .zip(&mut self.numeric_row_params)
+            .map(|((value, &(ty, _)), numeric)| {
+                if !value.is_null() {
+                    // a non-null numeric execution establishes the comparator for later NULLs
+                    *numeric |= matches!(ty, 0x00..=0x05 | 0x08 | 0x09 | 0x0d | 0xf6);
+                }
+                match (ty, value) {
+                    (_, Value::Null) if *numeric => MysqlRowParam::NullAfterNumber,
+                    (0x00 | 0xf6, Value::Text(text)) => MysqlRowParam::Decimal(text),
+                    _ => MysqlRowParam::Value(value),
+                }
+            })
+            .collect()
+    }
+
     fn clone_for_exec(&self) -> Self {
         Self {
             last_param_types: self.last_param_types.clone(),
+            numeric_row_params: self.numeric_row_params.clone(),
             sql: self.sql.clone(),
             columns: self.columns.clone(),
             param_count: self.param_count,

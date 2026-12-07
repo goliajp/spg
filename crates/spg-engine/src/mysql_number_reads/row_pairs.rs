@@ -12,6 +12,7 @@ use super::Scope;
 pub enum MysqlRowParam<'a> {
     Value(&'a Value<'static>),
     Decimal(&'a str),
+    NullAfterNumber,
 }
 
 impl Scope<'_> {
@@ -24,6 +25,13 @@ impl Scope<'_> {
             return;
         }
         self.read_dates(lhs, rhs);
+        if matches!(self.row_param(rhs), Some(MysqlRowParam::NullAfterNumber))
+            && matches!(lhs, Expr::Column(_))
+            && matches!(self.operand_type(lhs), Some(DataType::Varchar(_)))
+        {
+            // the retained numeric comparison reads its left operand before seeing a null on the right
+            super::as_double(lhs, super::Kind::Plain);
+        }
         if self.is_number(rhs) || self.is_year(rhs) {
             self.read_non_plain_string(lhs);
         }
