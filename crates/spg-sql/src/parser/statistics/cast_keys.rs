@@ -124,11 +124,13 @@ fn statistics_cast(written: &[Token], target: CastTarget) -> Option<StatisticsCa
             | "uuid"
             | "bytea"
     );
-    let is_type_keyword = matches!(
-        name.as_str(),
-        "smallint" | "int" | "integer" | "bigint" | "real" | "float" | "boolean"
-    );
-    if !(is_type_ident || is_type_keyword && !quoted && !qualified) {
+    let is_type_keyword = !quoted
+        && !qualified
+        && matches!(
+            name.as_str(),
+            "smallint" | "int" | "integer" | "bigint" | "real" | "float" | "boolean"
+        );
+    if !is_type_ident && !is_type_keyword {
         return None;
     }
     let mut spelling = String::new();
