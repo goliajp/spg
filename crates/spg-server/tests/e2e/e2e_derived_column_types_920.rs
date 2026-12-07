@@ -122,3 +122,24 @@ fn bit_typmod_server() -> (crate::common::ChildGuard, TcpStream) {
     let (child, stream) = start(&unique_dir());
     (crate::common::ChildGuard(child), stream)
 }
+
+#[test]
+fn bit_typmods_survive_derived_tables_and_views() {
+    let (_child, mut s) = bit_typmod_server();
+    let derived = "SELECT * FROM (SELECT 10::bit(4)) AS d";
+    assert_eq!(q(&mut s, derived).unwrap(), ["1010"]);
+    assert_eq!(described_typmods(&mut s, derived), [4]);
+
+    ok(&mut s, "CREATE VIEW r99_bits AS SELECT 10::bit(4)");
+    let view = "SELECT * FROM r99_bits";
+    assert_eq!(q(&mut s, view).unwrap(), ["1010"]);
+    assert_eq!(described_typmods(&mut s, view), [4]);
+    assert_eq!(
+        q(
+            &mut s,
+            "SELECT attname, atttypid, atttypmod FROM pg_attribute              WHERE attrelid = 'r99_bits'::regclass AND attnum > 0 ORDER BY attnum"
+        )
+        .unwrap(),
+        ["bit|1560|4"]
+    );
+}
