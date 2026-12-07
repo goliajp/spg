@@ -6,7 +6,7 @@
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, SelectItem, SelectStatement, TableRef};
+use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, TableRef};
 use spg_sql::namespace::bare_of;
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
@@ -15,7 +15,13 @@ pub(crate) fn item_columns<'a>(
     cat: &'a Catalog,
     item: &TableRef,
 ) -> Option<Cow<'a, [ColumnSchema]>> {
-    if item.written_values && !item.lateral {
+    if !item.lateral
+        && let Some(rows) = item.values_rows()
+    {
+        // correlated cells and parameters are typed once the caller supplies their scope
+        if !rows.flatten().all(scope_independent) {
+            return None;
+        }
         return super::relation_columns(item, cat, super::Typing::Static, &[], 0).map(Cow::Owned);
     }
     if !item.names_a_relation() {
@@ -23,6 +29,24 @@ pub(crate) fn item_columns<'a>(
     }
     let table = cat.get_written(&item.name, item.qualified)?;
     Some(Cow::Borrowed(&table.schema().columns))
+}
+
+fn scope_independent(item: &SelectItem) -> bool {
+    let SelectItem::Expr { expr, .. } = item else {
+        return false;
+    };
+    let mut independent = true;
+    super::walk_expr(expr, &mut |node| {
+        independent &= !matches!(
+            node,
+            Expr::Column(_)
+                | Expr::Placeholder(_)
+                | Expr::ScalarSubquery(_)
+                | Expr::Exists { .. }
+                | Expr::InSubquery { .. }
+        );
+    });
+    independent
 }
 
 /// Columns in FROM order, borrowing a lone catalog table's schema.
