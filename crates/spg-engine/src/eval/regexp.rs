@@ -362,10 +362,10 @@ fn re_parse_concat(
         if c == '|' || c == ')' {
             break;
         }
-        // PG 18.6: a quantifier with nothing before it, after another
-        // quantifier or after a constraint (`^`, `$`, `\m`, a lookahead)
-        // has no operand
         if quantifier_at(chars, *p)? {
+            if o.mysql_anchors.is_some() {
+                return Err(mysql::quantifier_without_operand(&chars[..*p]));
+            }
             return Err(EvalError::TypeMismatch {
                 detail: "invalid regular expression: quantifier operand invalid".into(),
             });

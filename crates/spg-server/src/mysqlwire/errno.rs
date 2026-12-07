@@ -79,6 +79,22 @@ const SENTENCES: &[(&str, u16, &str)] = &[
         "HY000",
     ),
     ("Illegal argument to a regular expression.", 3685, "HY000"),
+    ("Syntax error in regular expression on line ", 3688, "HY000"),
+    (
+        "Mismatched parenthesis in regular expression.",
+        3691,
+        "HY000",
+    ),
+    (
+        "The maximum is less than the minumum in a {min,max} interval.",
+        3693,
+        "HY000",
+    ),
+    (
+        "The regular expression contains an unclosed bracket expression.",
+        3696,
+        "HY000",
+    ),
     ("A capture group has an invalid name.", 3887, "HY000"),
     // DROP PRIMARY KEY under an AUTO_INCREMENT column no other key covers
     (

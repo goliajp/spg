@@ -332,3 +332,48 @@ fn mysql_end_anchors_keep_final_terminators_separate_from_multiline_matching() {
         .collect();
     assert_eq!(got, ["0", "1", "2", "4", "a", "X\n"]);
 }
+
+#[test]
+fn mysql_regexp_compile_errors_use_mysql_diagnostics() {
+    use crate::e2e_mysqlwire_query::{err_parts, read_packet, write_packet};
+    use crate::e2e_mysqlwire_stmt::{read_prepare_ok, send_prepare};
+
+    let (_guard, addr) = spawn();
+    let mut stream = auth_open_mode(&addr);
+    for (pattern, errno, message) in [
+        (
+            "*abc",
+            3688,
+            "Syntax error in regular expression on line 1, character 1.",
+        ),
+        (
+            "😀|*b",
+            3688,
+            "Syntax error in regular expression on line 1, character 3.",
+        ),
+        (
+            "[abc",
+            3696,
+            "The regular expression contains an unclosed bracket expression.",
+        ),
+        ("(", 3691, "Mismatched parenthesis in regular expression."),
+        (
+            "a{4,2}",
+            3693,
+            "The maximum is less than the minumum in a {min,max} interval.",
+        ),
+    ] {
+        let sql = format!("SELECT regexp_like('abc', '{pattern}')");
+        let expected = (errno, "HY000".into(), message.into());
+        assert_eq!(err_of(&mut stream, &sql), expected, "{sql}");
+
+        send_prepare(&mut stream, &sql);
+        let (id, columns, params) = read_prepare_ok(&mut stream);
+        assert_eq!((columns, params), (1, 0));
+        let mut execute = vec![0x17];
+        execute.extend_from_slice(&id.to_le_bytes());
+        execute.extend_from_slice(&[0, 1, 0, 0, 0]);
+        write_packet(&mut stream, 0, &execute);
+        assert_eq!(err_parts(&read_packet(&mut stream).1), expected, "{sql}");
+    }
+}

@@ -192,7 +192,8 @@ fn build(
             mysql_anchors: Some(anchors),
             ..Opts::DEFAULT
         },
-    )?;
+    )
+    .map_err(pattern_error)?;
     if ci {
         fold_case(&mut node, false);
     }
@@ -200,6 +201,34 @@ fn build(
         restrict_dot(&mut node, unix_lines);
     }
     Ok(node)
+}
+
+pub(super) fn quantifier_without_operand(prefix: &[char]) -> EvalError {
+    let line = 1 + prefix.iter().filter(|&&c| c == '\n').count();
+    let character = 1 + prefix.iter().rev().take_while(|&&c| c != '\n').count();
+    raised(
+        "HY000",
+        alloc::format!("Syntax error in regular expression on line {line}, character {character}."),
+    )
+}
+
+fn pattern_error(error: EvalError) -> EvalError {
+    let EvalError::TypeMismatch { detail } = &error else {
+        return error;
+    };
+    let message = match detail.as_str() {
+        "invalid regular expression: parentheses () not balanced" => {
+            "Mismatched parenthesis in regular expression."
+        }
+        "invalid regular expression: {m,n} quantifier with n < m" => {
+            "The maximum is less than the minumum in a {min,max} interval."
+        }
+        "invalid regular expression: brackets [] not balanced" => {
+            "The regular expression contains an unclosed bracket expression."
+        }
+        _ => return error,
+    };
+    raised("HY000", message.into())
 }
 
 /// `regexp_like(subject, pattern[, match type])` in a MySQL session with a
