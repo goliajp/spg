@@ -72,6 +72,39 @@ fn an_operator_can_call_builtin_integer_addition() {
 }
 
 #[test]
+fn qualified_builtin_operator_keeps_its_type_and_identity_after_reopen() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    ok(&mut s, "CREATE SCHEMA ops");
+    ok(
+        &mut s,
+        "CREATE OPERATOR ops.#++ \
+         (LEFTARG = integer, RIGHTARG = int4, PROCEDURE = pg_catalog.int4pl)",
+    );
+    let mut child = across_restarts(&dir, child, |s| {
+        let query = "SELECT 2 OPERATOR(ops.#++) 8, 2 OPERATOR(ops.#++) NULL";
+        assert_eq!(
+            crate::e2e_range_arrays_920::described_oids(s, query),
+            [23, 23]
+        );
+        assert_eq!(one(s, query), "10|NULL");
+        assert_eq!(
+            one(
+                s,
+                "SELECT 'ops.#++(int,int)'::regoperator::oid = oid, oprcode::oid \
+                 FROM pg_operator WHERE oprname = '#++'"
+            ),
+            "t|177"
+        );
+    });
+    let mut s = reconnect(&dir);
+    ok(&mut s, "DROP OPERATOR ops.#++ (int, int)");
+    assert_eq!(refused(&mut s, "SELECT 3 OPERATOR(ops.#++) 4").0, "42883");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
 fn an_operator_is_made_used_listed_and_dropped() {
     let dir = unique_dir();
     let (child, mut s) = start(&dir);

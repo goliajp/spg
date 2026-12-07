@@ -794,6 +794,16 @@ pub(crate) fn describe_expr_in(
         {
             distances::over(lhs, schema_cols, cat)
         }
+        Expr::UserOperator {
+            name,
+            left: Some(lhs),
+            right,
+            ..
+        } => Some(ExprShape {
+            name: String::from("?column?"),
+            ty: crate::user_operators::binary_builtin_type(cat?, name, lhs, right, schema_cols)?,
+            nullable: true,
+        }),
         Expr::IsNull { .. }
         | Expr::BoolTest { .. }
         | Expr::Like { .. }

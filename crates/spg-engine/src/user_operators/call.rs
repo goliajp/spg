@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
-use spg_storage::{Catalog, ColumnSchema, FunctionDef, OperatorDef, Row, Value};
+use spg_storage::{Catalog, ColumnSchema, DataType, FunctionDef, OperatorDef, Row, Value};
 
 use super::symbol;
 use crate::default_text::{Arg, user_call_args::arg_kind};
@@ -55,6 +55,28 @@ pub(crate) fn prefix_function<'a>(
             }
     })?;
     cat.function_by_key(&def.function)
+}
+
+pub(crate) fn binary_builtin_type(
+    cat: &Catalog,
+    name: &str,
+    left: &Expr,
+    right: &Expr,
+    columns: &[ColumnSchema],
+) -> Option<DataType> {
+    if !cat.has_user_operators() {
+        return None;
+    }
+    let fits = |arg, ty: &str| match arg {
+        Arg::Unknown => true,
+        Arg::Known(oid) => oid == crate::user_casts::type_oid(cat, ty),
+    };
+    let left = arg_kind(left, columns, cat)?;
+    let right = arg_kind(right, columns, cat)?;
+    let def = operator_with_types(cat, name, |l, r| {
+        !l.is_empty() && fits(left, l) && fits(right, r)
+    })?;
+    (def.function == super::builtin::INT4PL_KEY).then_some(super::builtin::INT4PL_RESULT)
 }
 
 /// `left op right` (or `op right`) by the user operator its name and its
