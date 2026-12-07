@@ -1,0 +1,82 @@
+use alloc::{boxed::Box, string::String, vec::Vec};
+
+use super::{CastTarget, Expr, JsonTable, SampleMethod, SelectStatement, SrcToken, XmlTable};
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TableRef {
+    /// 9.0.0 — where this relation is named; see [`SrcToken`].
+    pub token: SrcToken,
+    pub name: String,
+    /// The client wrote a schema in front of this name: a relation in
+    /// `public` is keyed by its bare name, yet `public.t` and `t` resolve
+    /// apart once another schema on the `search_path` has a `t`.
+    pub qualified: bool,
+    pub alias: Option<String>,
+    /// The sample syntax behind this relation's execution predicate.
+    pub sample_method: Option<SampleMethod>,
+    /// `FROM ONLY t`: do not descend into `t`'s children
+    pub only: bool,
+    /// `AS OF SEGMENT '<id>'`: read only the rows of that cold-tier segment
+    pub as_of_segment: Option<u32>,
+    /// `FROM unnest(<expr>) [AS] <alias>` set-returning source. When `Some`, `name` is the alias
+    /// (defaulting to `"unnest"` when no `AS` is given) and the engine builds a synthetic
+    /// single-column table by evaluating the expression once at SELECT entry. Each TEXT[] element
+    /// becomes one row; NULL elements become NULL cells. v7.11 supported uncorrelated UNNEST only
+    /// as the FROM primary; v7.13.2 (mailrs round-6 S5) widens to UNNEST in any FROM-list position
+    /// (cross-join with regular tables).
+    pub unnest_expr: Option<Box<Expr>>,
+    /// `f(…) AS alias(col, …)`: the names the item's columns take; empty for none
+    pub unnest_column_aliases: Vec<String>,
+    /// 9.2.0 — `f(…) AS [alias](col type, …)`: the column definition list a
+    /// function returning `record` takes
+    pub column_defs: Vec<(String, CastTarget)>,
+    /// `WITH ORDINALITY` on an unnest-channel SRF — when true, the row-stream gains a trailing
+    /// BIGINT column counting rows from 1 in element order. PG names it `ordinality`; a second
+    /// entry in the column-alias list renames it.
+    pub with_ordinality: bool,
+    /// `FROM generate_series(start, stop [, step])`: integers by an integer
+    /// step, timestamps by an interval; exclusive with `unnest_expr`.
+    pub generate_series_args: Option<Vec<Expr>>,
+    /// `LATERAL (SELECT …)`: run per row of the preceding FROM items with
+    /// their columns substituted; exclusive with `name` and the other sources.
+    pub lateral_subquery: Option<Box<SelectStatement>>,
+    /// The item may read the FROM items before it: written `LATERAL`, or a function call.
+    pub lateral: bool,
+    /// The parser's wrapper around a function reading an earlier item, `LATERAL f(…) AS e`.
+    pub srf_wrapper: bool,
+    /// `jsonb_each_text(<expr>)` as a FROM item: one (key, value) text row per member, per outer
+    /// row under LATERAL. The first slot is the lowercase function (`jsonb_each`,
+    /// `jsonb_each_text`, `json_each`, `json_each_text`), so the executor renders the value
+    /// column as JSON text or unwrapped text.
+    pub jsonb_each_text_arg: Option<(String, Box<Expr>)>,
+    /// v7.39 (read01 partitionfuncs.c) — generic FROM-position table
+    /// function channel: `(lowercase fn name, args)`. Carries
+    /// `pg_partition_tree` / `pg_partition_ancestors`; the executor dispatches by name.
+    pub table_fn_call: Option<Box<(String, Vec<Expr>)>>,
+    /// The function a FROM item was written as calling, lower case, whatever it was rewritten to.
+    pub written_function: Option<String>,
+    /// v7.39 (read01 round 78) — this FROM item is a call to a function that returns a BASE type,
+    /// so the item's row type IS that scalar: a whole-row reference to it yields the value, not a
+    /// one-field composite (`SELECT j FROM jsonb_array_elements('[1]') AS j` → `1`, PG). The
+    /// desugared shape is indistinguishable from a hand-written `FROM (SELECT unnest(…)) s`, which
+    /// is a subquery and does NOT collapse — only the parser knows which one it built, so it says
+    /// so here.
+    pub scalar_fn_item: bool,
+    /// The parser moved this set-returning call here from a select list with no FROM (`SELECT
+    /// generate_series(1, 2)`): no one wrote it in FROM, which PostgreSQL tells apart (a locking
+    /// clause over it is refused as over a target-list SRF).
+    pub from_target_list: bool,
+    /// `ROWS FROM (f(a), g(b))`: table functions zipped row by row, the shorter padded with NULLs
+    pub rows_from: Option<Vec<(String, Vec<Expr>)>>,
+    /// `JSON_TABLE(doc, '$path' COLUMNS (...))`, whose doc may read the items to its left
+    pub json_table: Option<Box<JsonTable>>,
+    /// `XMLTABLE(…)`, which reads the items to its left like JSON_TABLE
+    pub xml_table: Option<Box<XmlTable>>,
+    /// A parenthesised join on the right of an outer join, `x LEFT JOIN (a
+    /// JOIN b ON …) ON …`, carried as the derived table `lateral_subquery`
+    /// until the engine names its columns after `a` and `b`.
+    pub nested_join: bool,
+    /// A relation written with a column list, `t AS x(a, b)`, carried as
+    /// the derived table `(SELECT * FROM t) x(a, b)` and written back as it was written.
+    pub renamed_relation: bool,
+}
