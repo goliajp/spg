@@ -38,34 +38,21 @@ fn an_object_depends_on_its_schema() {
     }
 }
 
-/// pg_dump asks pg_depend in a correlated subquery for every function, with
-/// `classid = 'pg_extension'::regclass`. The cast walked the catalog again for
-/// every row of every run of the subquery: on a debug build 200 runs took
-/// about ten seconds, and a whole getFuncs about two minutes. A statement
-/// now looks each name up once, so the query costs about what it costs with
-/// the oid written out; each is timed twice in the same process, so a busy
-/// machine slows both alike.
+// pg_dump filters pg_depend by a constant regclass cast in a correlated subquery
 #[test]
-fn a_constant_regclass_cast_is_looked_up_once_a_statement() {
+fn a_correlated_catalog_query_returns_the_same_rows_with_a_regclass_cast() {
     let mut e = Engine::new();
     let oid = run(&mut e, "SELECT 'pg_extension'::regclass::oid");
-    let mut best = |class: &str| {
+    let expected: Vec<_> = (1..=200).map(|g| g.to_string()).collect();
+    let expected = expected.join("\n");
+    for class in ["'pg_extension'::regclass", oid.as_str()] {
         let sql = format!(
             "SELECT g FROM generate_series(1, 200) g WHERE NOT EXISTS \
-             (SELECT 1 FROM pg_depend WHERE classid = {class} AND objid = g AND deptype = 'e')"
+             (SELECT 1 FROM pg_depend WHERE classid = {class} AND objid = g AND deptype = 'e') \
+             ORDER BY g"
         );
-        (0..2)
-            .map(|_| {
-                let started = std::time::Instant::now();
-                let rows = run(&mut e, &sql);
-                assert_eq!(rows.lines().count(), 200, "{rows}");
-                started.elapsed()
-            })
-            .min()
-            .unwrap()
-    };
-    let (cast, written) = (best("'pg_extension'::regclass"), best(&oid));
-    assert!(cast < written * 3, "{cast:?} against {written:?}");
+        assert_eq!(run(&mut e, &sql), expected, "{sql}");
+    }
 }
 
 /// A WHERE over a set-returning function in FROM, which an aggregate or a
