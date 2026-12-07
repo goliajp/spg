@@ -88,6 +88,8 @@ fn uncached(v: &Value<'_>, ctx: &EvalContext<'_>) -> Result<Option<Value<'static
             let name = crate::system_catalog::relation_display_for_oid(cat, oid).unwrap_or(bare);
             return Ok(Some(Value::RegClass(oid, name.into())));
         }
+        #[cfg(all(test, feature = "std"))]
+        tests::record_name_lookup();
         if let Some(oid) = regclass_oid_for(cat, &bare, written_qualified) {
             // a RegClass carries the name a client reads, qualified only
             // when a client would need it, as the oid form is
@@ -143,4 +145,66 @@ fn numeric_name(cat: &Catalog, oid: i64) -> Option<String> {
                 .map(|name| alloc::format!("information_schema.{name}"))
         })
         .or_else(|| relation_name_for_oid(cat, oid))
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    extern crate std;
+
+    use alloc::vec::Vec;
+    use core::cell::Cell;
+
+    use spg_storage::Value;
+
+    use crate::{Engine, QueryResult};
+
+    std::thread_local! {
+        static NAME_LOOKUPS: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn record_name_lookup() {
+        if let Some(count) = NAME_LOOKUPS.get() {
+            NAME_LOOKUPS.set(Some(count + 1));
+        }
+    }
+
+    fn engine_with_relations() -> Engine {
+        let mut engine = Engine::new();
+        for sql in [
+            "CREATE SCHEMA regclass_checks",
+            "CREATE TABLE regclass_checks.source (id int PRIMARY KEY)",
+            "CREATE TABLE regclass_checks.target (id int)",
+            "INSERT INTO regclass_checks.source VALUES (1), (2), (3)",
+        ] {
+            engine.execute(sql).unwrap();
+        }
+        engine
+    }
+
+    fn assert_single_lookup(engine: &mut Engine) {
+        NAME_LOOKUPS.set(Some(0));
+        let result = engine.execute(
+            "SELECT id, 'regclass_checks.target'::regclass::text
+             FROM regclass_checks.source ORDER BY id",
+        );
+        let count = NAME_LOOKUPS.take().unwrap();
+
+        let QueryResult::Rows { rows, .. } = result.unwrap() else {
+            panic!("expected regclass cast rows");
+        };
+        let values: Vec<_> = rows.iter().map(|row| row.values.as_slice()).collect();
+        let target = Value::text("regclass_checks.target");
+        let expected: [&[Value<'_>]; 3] = [
+            &[Value::Int(1), target.clone()],
+            &[Value::Int(2), target.clone()],
+            &[Value::Int(3), target],
+        ];
+        assert_eq!(values, expected);
+        assert_eq!(count, 1, "regclass catalog name lookups");
+    }
+
+    #[test]
+    fn a_constant_regclass_cast_is_looked_up_once_a_statement() {
+        assert_single_lookup(&mut engine_with_relations());
+    }
 }
