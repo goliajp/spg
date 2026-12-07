@@ -27,15 +27,7 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
     use spg_storage::{PartitionKind, PartitionRole};
     let schema = pg_partitioned_table_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
-        let key = tname;
-        let nsp = alloc::string::String::from(cat.listed_schema(&key));
-        let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
-            continue;
-        };
+    for key in cat.visible_relation_keys() {
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
@@ -47,7 +39,7 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
         else {
             continue;
         };
-        let Some(oid) = relation_oid(cat, &tname) else {
+        let Some(oid) = relation_oid(cat, &key) else {
             continue;
         };
         let strat = match kind {
