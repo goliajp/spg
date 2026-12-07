@@ -177,3 +177,48 @@ fn mysql_excess_interval_fields_warn_once_per_evaluated_datetime() {
         Vec::<Vec<Option<String>>>::new()
     );
 }
+
+#[test]
+fn mysql_oversized_interval_digit_group_warns_for_datetime() {
+    use crate::e2e_mysqlwire_query::{read_packet, write_packet};
+    use crate::e2e_mysqlwire_stmt::{read_prepare_ok, send_prepare};
+
+    let (_guard, addr) = spawn();
+    let mut stream = auth_open_mode_with_db(&addr, "compound_overflow");
+    for digits in ["92233720368547758080", "-92233720368547758080"] {
+        let sql =
+            format!("SELECT timestamp '2020-01-01 01:00:00' + interval '{digits}' minute_second");
+        let warning = [[
+            Some("Warning".into()),
+            Some("6527".into()),
+            Some(format!(
+                "DATETIME value is out of range in '(TIMESTAMP'2020-01-01 01:00:00' + interval '{digits}' minute_second)'"
+            )),
+        ]];
+        assert_eq!(query_rows(&mut stream, &sql), [[None]]);
+        assert_eq!(query_rows(&mut stream, "SHOW WARNINGS"), warning);
+
+        send_prepare(&mut stream, &sql);
+        let (id, columns, params) = read_prepare_ok(&mut stream);
+        assert_eq!((columns, params), (1, 0));
+        let mut execute = vec![0x17];
+        execute.extend_from_slice(&id.to_le_bytes());
+        execute.extend_from_slice(&[0, 1, 0, 0, 0]);
+        write_packet(&mut stream, 0, &execute);
+        assert_eq!(read_packet(&mut stream).1, [1]);
+        read_packet(&mut stream);
+        assert_eq!(read_packet(&mut stream).1[0], 0xfe);
+        assert_eq!(read_packet(&mut stream).1, [0, 4]);
+        let eof = read_packet(&mut stream).1;
+        assert_eq!(&eof[..3], &[0xfe, 1, 0]);
+        assert_eq!(query_rows(&mut stream, "SHOW WARNINGS"), warning);
+    }
+    assert_eq!(
+        query_rows(
+            &mut stream,
+            "SELECT date '2020-01-01' + interval '92233720368547758080' year_month"
+        ),
+        [[None]]
+    );
+    assert!(query_rows(&mut stream, "SHOW WARNINGS").is_empty());
+}

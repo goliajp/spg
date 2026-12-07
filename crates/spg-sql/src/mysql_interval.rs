@@ -128,6 +128,14 @@ impl CompoundUnit {
         digit_groups(quantity).nth(self.fields.len()).is_some()
     }
 
+    /// Whether a digit group assigned to an interval field exceeds the parser's integer range.
+    #[must_use]
+    pub fn has_overflowing_fields(self, quantity: &str) -> bool {
+        digit_groups(quantity)
+            .take(self.fields.len())
+            .any(|digits| digits.parse::<i64>().is_err())
+    }
+
     /// Abbreviated intervals omit the leading fields. Excess groups or arithmetic overflow give no interval.
     pub fn read(self, s: &str) -> Option<(i32, i32, i64)> {
         const SECOND: i64 = 1_000_000;

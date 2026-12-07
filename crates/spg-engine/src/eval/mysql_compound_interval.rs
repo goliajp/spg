@@ -134,9 +134,10 @@ fn read_operand(
     } else if let Some(interval) = read_quantity(unit, &quantity) {
         (interval, false)
     } else {
+        let text = quantity_text(&quantity);
         (
             Value::Null,
-            unit.has_excess_fields(&quantity_text(&quantity)),
+            unit.has_excess_fields(&text) || unit.has_overflowing_fields(&text),
         )
     })
 }
