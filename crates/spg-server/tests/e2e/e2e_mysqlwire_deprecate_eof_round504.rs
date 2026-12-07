@@ -420,3 +420,6 @@ fn alter_add_int_column_reports_its_ddl_info_and_warnings() {
     send_query(&mut s, "SHOW WARNINGS");
     assert_warning_rows(&mut s, false, 0, 2);
 }
+
+#[path = "e2e_mysqlwire_deprecate_eof_round504/prepared_rows.rs"]
+mod prepared_rows;
