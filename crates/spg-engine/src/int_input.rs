@@ -11,11 +11,16 @@ pub(crate) fn int_input(
     ty: &str,
     range: core::ops::RangeInclusive<i64>,
 ) -> Result<i64, EngineError> {
-    if let Some(n) = crate::conversions::parse_pg_int(s).filter(|n| range.contains(n)) {
+    let t = s.trim();
+    // parse plain decimals with the sign intact so the minimum fits in i64
+    let parsed = t
+        .parse::<i64>()
+        .ok()
+        .or_else(|| crate::conversions::parse_pg_int(t));
+    if let Some(n) = parsed.filter(|n| range.contains(n)) {
         return Ok(n);
     }
     // well written but too large: with every digit a zero, it parses
-    let t = s.trim();
     let hex = t
         .trim_start_matches(['+', '-'])
         .get(..2)
