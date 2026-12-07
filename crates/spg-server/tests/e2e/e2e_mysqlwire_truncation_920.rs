@@ -189,3 +189,5 @@ fn a_string_past_doubles_range_is_its_largest() {
         (1292, "Truncated incorrect DOUBLE value: '-1e400'")
     );
 }
+
+mod strict_dml;
