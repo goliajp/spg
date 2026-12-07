@@ -78,3 +78,58 @@ fn single_entry_and_srfs_without_an_array_form() {
     assert_eq!(got.len(), 3);
     assert_eq!(as_i64(&got[2][0]), 3);
 }
+
+#[test]
+fn single_string_to_table_view_keeps_the_written_call() {
+    let mut e = Engine::new();
+    e.execute(
+        "CREATE VIEW split_words AS SELECT txt.* \
+         FROM ROWS FROM (string_to_table('a,b', ',')) AS txt",
+    )
+    .unwrap();
+    let def = rows(&mut e, "SELECT pg_get_viewdef('split_words'::regclass)");
+    assert_eq!(
+        text(&def[0][0]),
+        " SELECT txt\n   FROM string_to_table('a,b'::text, ','::text) txt(txt);"
+    );
+    let got = rows(&mut e, "SELECT txt FROM split_words ORDER BY txt");
+    assert_eq!(got.len(), 2);
+    assert_eq!(text(&got[0][0]), "a");
+    assert_eq!(text(&got[1][0]), "b");
+}
+
+#[test]
+fn single_string_to_table_view_keeps_the_null_marker_and_column_alias() {
+    let mut e = Engine::new();
+    e.execute(
+        "CREATE VIEW split_words AS SELECT * \
+         FROM ROWS FROM (string_to_table('a,-', ',', '-')) AS s(word)",
+    )
+    .unwrap();
+    let def = rows(&mut e, "SELECT pg_get_viewdef('split_words'::regclass)");
+    assert_eq!(
+        text(&def[0][0]),
+        " SELECT word\n   FROM string_to_table('a,-'::text, ','::text, '-'::text) s(word);"
+    );
+    let got = rows(
+        &mut e,
+        "SELECT word FROM split_words ORDER BY word NULLS LAST",
+    );
+    assert_eq!(got.len(), 2);
+    assert_eq!(text(&got[0][0]), "a");
+    assert_eq!(got[1][0], spg_storage::Value::Null);
+}
+
+#[test]
+fn explicit_unnest_of_string_to_array_is_preserved_in_a_view() {
+    let mut e = Engine::new();
+    e.execute(
+        "CREATE VIEW split_words AS SELECT * FROM unnest(string_to_array('a,b', ',')) AS txt",
+    )
+    .unwrap();
+    let def = rows(&mut e, "SELECT pg_get_viewdef('split_words'::regclass)");
+    assert_eq!(
+        text(&def[0][0]),
+        " SELECT txt\n   FROM unnest(string_to_array('a,b'::text, ','::text)) txt(txt);"
+    );
+}
