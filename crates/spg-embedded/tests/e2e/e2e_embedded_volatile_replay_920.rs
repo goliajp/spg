@@ -154,8 +154,11 @@ fn sampled_views_keep_their_definition_and_seed_after_reopening() {
     let definition = "SELECT definition FROM pg_views WHERE viewname = 'picked'";
     let selected = "SELECT chosen FROM picked ORDER BY chosen";
     let before = db.query(selected).unwrap();
-    assert!(!before.is_empty());
-    assert!(before.len() < 62);
+    assert!(
+        (1..62).contains(&before.len()),
+        "sample size: {}",
+        before.len()
+    );
     assert_eq!(db.query(selected).unwrap(), before);
     let text = format!("{:?}", db.query(definition).unwrap());
     assert!(
