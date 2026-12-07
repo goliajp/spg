@@ -22,6 +22,7 @@ pub(crate) mod series;
 mod set_types;
 pub(crate) mod sibling_type;
 pub(crate) mod srf_types;
+mod user_operator;
 mod whole_row;
 mod wire_names;
 mod with_query;
@@ -670,26 +671,9 @@ pub(crate) fn describe_expr_in(
     cat: Option<&Catalog>,
 ) -> Option<ExprShape> {
     match e {
-        // `OPERATOR(pg_catalog.op)` is typed as the built-in it names
         Expr::UserOperator {
             name, left, right, ..
-        } if let Some(b) = crate::user_operators::extension_spelling::catalog_builtin(
-            name,
-            left.as_deref(),
-            right,
-        ) =>
-        {
-            describe_expr_in(&b, schema_cols, cat)
-        }
-        Expr::UserOperator {
-            name,
-            left: None,
-            right,
-            ..
-        } => {
-            let function = crate::user_operators::prefix_function(cat?, name, right, schema_cols)?;
-            routine_shape::declared_shape("?column?", &function.returns)
-        }
+        } => user_operator::shape(name, left.as_deref(), right, schema_cols, cat),
         // a field of a composite column takes the field's type
         Expr::FieldAccess { base, field }
             if let Some(ty) = whole_row::field_type(base, field, schema_cols, cat) =>
@@ -780,30 +764,6 @@ pub(crate) fn describe_expr_in(
                 nullable: true,
             })
         }
-        // the predicate shapes, each boolean; without an arm a top-level one
-        // left Describe with no columns at all
-        // also an extension's distance operator its schema names (`OPERATOR(public.<->)`)
-        Expr::UserOperator {
-            name,
-            left: Some(lhs),
-            ..
-        } if matches!(
-            spg_sql::namespace::bare_of(name),
-            "<+>" | "<~>" | "<%>" | "<->" | "<#>" | "<=>"
-        ) =>
-        {
-            distances::over(lhs, schema_cols, cat)
-        }
-        Expr::UserOperator {
-            name,
-            left: Some(lhs),
-            right,
-            ..
-        } => Some(ExprShape {
-            name: String::from("?column?"),
-            ty: crate::user_operators::binary_builtin_type(cat?, name, lhs, right, schema_cols)?,
-            nullable: true,
-        }),
         Expr::IsNull { .. }
         | Expr::BoolTest { .. }
         | Expr::Like { .. }
