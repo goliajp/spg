@@ -39,7 +39,7 @@ pub(super) fn make_interval_call(qty: Expr, unit: &str) -> Expr {
         };
     }
     let zero = || Expr::Literal(Literal::Integer(0));
-    let scaled = |op: crate::ast::BinOp, by: Expr| Expr::Binary {
+    let scaled = |op: BinOp, by: Expr| Expr::Binary {
         lhs: alloc::boxed::Box::new(qty.clone()),
         op,
         rhs: alloc::boxed::Box::new(by),
@@ -49,7 +49,7 @@ pub(super) fn make_interval_call(qty: Expr, unit: &str) -> Expr {
     match unit {
         "year" => args[0] = qty,
         "quarter" => {
-            args[1] = scaled(crate::ast::BinOp::Mul, Expr::Literal(Literal::Integer(3)));
+            args[1] = scaled(BinOp::Mul, Expr::Literal(Literal::Integer(3)));
         }
         "month" => args[1] = qty,
         "week" => args[2] = qty,
