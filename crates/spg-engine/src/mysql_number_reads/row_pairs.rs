@@ -1,14 +1,13 @@
 use alloc::boxed::Box;
-
 use alloc::string::ToString;
-use spg_sql::ast::{BinOp, Expr, Literal};
 
+use spg_sql::ast::{BinOp, Expr, Literal};
 use spg_storage::{DataType, Value};
 
 use super::Scope;
 
 /// The value and wire type information needed by MySQL row comparisons.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum MysqlRowParam<'a> {
     Value(&'a Value<'static>),
     Decimal(&'a str),
@@ -47,7 +46,9 @@ impl Scope<'_> {
         else {
             return;
         };
-        if self.operand_type(date) != Some(DataType::Date) {
+        if !(1..=99_991_231_235_959).contains(&number)
+            || self.operand_type(date) != Some(DataType::Date)
+        {
             return;
         }
         // date comparisons use the calendar value of an encoded numeric parameter
