@@ -30,9 +30,12 @@ pub mod plpgsql_cursor;
 pub mod row_compare;
 pub use row_compare::{ROW_STAR, is_row_star, row_comparison, subquery_width};
 mod range_type;
+mod select_display;
 mod sql_syntax_display;
 mod table_display;
 mod table_ref_display;
+mod tablesample;
+pub use tablesample::{SampleMethod, TableSample};
 mod table_ref_kind;
 mod with_display;
 use with_display::fmt_with_clause;
@@ -4390,6 +4393,8 @@ pub struct TableRef {
     /// apart once another schema on the `search_path` has a `t`.
     pub qualified: bool,
     pub alias: Option<String>,
+    /// The sample syntax behind this relation's execution predicate.
+    pub sample_method: Option<SampleMethod>,
     /// `FROM ONLY t`: do not descend into `t`'s children
     pub only: bool,
     /// `AS OF SEGMENT '<id>'`: read only the rows of that cold-tier segment
@@ -4523,6 +4528,7 @@ impl TableRef {
             name: _,
             qualified: _,
             alias: _,
+            sample_method: _,
             only: _,
             as_of_segment: _,
             unnest_column_aliases: _,
@@ -4604,6 +4610,7 @@ impl TableRef {
             name: _,
             qualified: _,
             alias: _,
+            sample_method: _,
             only: _,
             as_of_segment: _,
             unnest_column_aliases: _,
@@ -8587,7 +8594,7 @@ impl fmt::Display for SelectStatement {
             })
             .collect();
         f.write_str(&"(".repeat(closes.iter().filter(|c| **c).count()))?;
-        write_bare_select(self, f)?;
+        select_display::write_bare_select(self, f)?;
         for ((kind, peer), close) in self.unions.iter().zip(&closes) {
             if *close {
                 f.write_str(")")?;
@@ -8602,7 +8609,7 @@ impl fmt::Display for SelectStatement {
             })?;
             // a peer carrying its own operations is one operand
             if peer.unions.is_empty() {
-                write_bare_select(peer, f)?;
+                select_display::write_bare_select(peer, f)?;
             } else {
                 write!(f, "({peer})")?;
             }
@@ -8663,49 +8670,6 @@ impl fmt::Display for SelectStatement {
         }
         Ok(())
     }
-}
-
-fn write_bare_select(s: &SelectStatement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.write_str("SELECT ")?;
-    // DISTINCT ON keeps its keys: a view is stored as this text
-    if let [first, rest @ ..] = s.distinct_on.as_slice() {
-        write!(f, "DISTINCT ON ({first}")?;
-        rest.iter().try_for_each(|e| write!(f, ", {e}"))?;
-        f.write_str(") ")?;
-    } else if s.distinct {
-        f.write_str("DISTINCT ")?;
-    }
-    write_bare_select_body(s, f)
-}
-
-fn write_bare_select_body(s: &SelectStatement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    for (i, item) in s.items.iter().enumerate() {
-        if i > 0 {
-            f.write_str(", ")?;
-        }
-        write!(f, "{item}")?;
-    }
-    if let Some(t) = &s.from {
-        write!(f, " FROM {t}")?;
-    }
-    if let Some(e) = &s.where_ {
-        write!(f, " WHERE {e}")?;
-    }
-    if let Some(gs) = &s.group_by {
-        let keys: Vec<String> = gs.iter().map(|g| format!("{g}")).collect();
-        let keys = keys.join(", ");
-        let keys: &str = if keys.is_empty() { "()" } else { &keys };
-        write!(f, " GROUP BY {keys}")?;
-    } else if s.group_by_all {
-        // v7.30.1 (mailrs round-24 class audit) — the GROUP BY ALL shortcut parses to group_by:
-        // None + this flag; dropping it turned an aggregate query into a bare projection on
-        // re-parse.
-        f.write_str(" GROUP BY ALL")?;
-    }
-    if let Some(h) = &s.having {
-        write!(f, " HAVING {h}")?;
-    }
-    Ok(())
 }
 
 impl fmt::Display for SelectItem {

@@ -877,7 +877,7 @@ struct Parser {
     /// here; the enclosing SELECT drains the list after its WHERE parses and ANDs the predicates
     /// in. parse_bare_select save/restores around its FROM+WHERE so nested selects only drain their
     /// own.
-    pending_sample_preds: Vec<Expr>,
+    pending_sample_preds: Vec<(crate::ast::SampleMethod, Expr)>,
     /// v7.38.19 — the target of a `SELECT … INTO <table>`, carried out of `parse_bare_select`
     /// (which returns a `SelectStatement` and has nowhere to put it) to the caller that lowers the
     /// pair to the CTAS node, with `TEMP` and `UNLOGGED`.
@@ -11423,7 +11423,7 @@ impl Parser {
         } else {
             None
         };
-        let where_ = tablesample::sampled_where(where_, sample_preds);
+        let where_ = tablesample::sampled_where(from.as_mut(), where_, sample_preds);
         self.pending_sample_preds = enclosing_sample_preds;
         let mut group_by_all = false;
         // v7.37.17 (17.6 siblings) — ROLLUP / CUBE / GROUPING SETS
@@ -16533,15 +16533,6 @@ impl Parser {
             (None, Some(orig)) if *orig != name => Some(orig.clone()),
             _ => alias,
         };
-        // `TABLESAMPLE BERNOULLI(p) | SYSTEM(p)` follows the alias
-        // (PG grammar). BERNOULLI lowers to a per-row
-        // `random() < p/100` conjunct on the enclosing SELECT's
-        // WHERE — exact row-level Bernoulli semantics. SYSTEM
-        // shares the lowering: SPG has no page structure to
-        // sample, and the row-level form returns the same expected
-        // fraction. REPEATABLE(seed) promises a deterministic
-        // sample SPG cannot honour yet — honest error rather than
-        // a silently ignored seed.
         self.parse_tablesample()?;
         self.finish_relation(TableRef {
             qualified: written_qualified,

@@ -23,6 +23,7 @@ impl TableRef {
             name: _,
             qualified: _,
             alias: _,
+            sample_method: _,
             only: _,
             as_of_segment: _,
             unnest_column_aliases: _,

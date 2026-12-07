@@ -6,7 +6,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{BinOp, CallSyntax, Expr, Literal};
+use crate::ast::{BinOp, CallSyntax, Expr, FromClause, Literal, SampleMethod};
 use crate::lexer::Token;
 
 impl Parser {
@@ -17,15 +17,19 @@ impl Parser {
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("tablesample")) {
             self.advance();
             let method = self.expect_ident_like()?;
-            if !method.eq_ignore_ascii_case("bernoulli") && !method.eq_ignore_ascii_case("system") {
+            let method = if method.eq_ignore_ascii_case("bernoulli") {
+                SampleMethod::Bernoulli
+            } else if method.eq_ignore_ascii_case("system") {
+                SampleMethod::System
+            } else {
                 return Err(self.err(alloc::format!(
                     "TABLESAMPLE method {method:?} not supported; use BERNOULLI or SYSTEM"
                 )));
-            }
+            };
             if !matches!(self.peek(), Token::LParen) {
                 return Err(self.err(alloc::format!(
                     "expected '(' after TABLESAMPLE {}, got {:?}",
-                    method.to_ascii_uppercase(),
+                    method.to_string().to_ascii_uppercase(),
                     self.peek()
                 )));
             }
@@ -73,22 +77,38 @@ impl Parser {
                     args: Vec::new(),
                 },
             };
-            self.pending_sample_preds.push(Expr::Binary {
-                lhs: Box::new(draw),
-                op: BinOp::Lt,
-                rhs: Box::new(Expr::Binary {
-                    lhs: Box::new(percent),
-                    op: BinOp::Div,
-                    rhs: Box::new(Expr::Literal(Literal::Float(100.0))),
-                }),
-            });
+            self.pending_sample_preds.push((
+                method,
+                Expr::Binary {
+                    lhs: Box::new(draw),
+                    op: BinOp::Lt,
+                    rhs: Box::new(Expr::Binary {
+                        lhs: Box::new(percent),
+                        op: BinOp::Div,
+                        rhs: Box::new(Expr::Literal(Literal::Float(100.0))),
+                    }),
+                },
+            ));
         }
         Ok(())
     }
 }
 
-pub(super) fn sampled_where(where_: Option<Expr>, sample_preds: Vec<Expr>) -> Option<Expr> {
-    sample_preds.into_iter().fold(where_, |acc, pred| {
+pub(super) fn sampled_where(
+    from: Option<&mut FromClause>,
+    where_: Option<Expr>,
+    sample_preds: Vec<(SampleMethod, Expr)>,
+) -> Option<Expr> {
+    // The existing lowering filters the entire SELECT. It can stand for
+    // written sampling only where that SELECT scans a single relation.
+    if let (Some(from), [(method, _)]) = (from, sample_preds.as_slice())
+        && from.joins.is_empty()
+        && !from.primary.only
+        && (from.primary.lateral_subquery.is_none() || from.primary.renamed_relation)
+    {
+        from.primary.sample_method = Some(*method);
+    }
+    sample_preds.into_iter().fold(where_, |acc, (_, pred)| {
         Some(match acc {
             Some(w) => Expr::Binary {
                 lhs: Box::new(pred),

@@ -165,10 +165,14 @@ fn select_text(
         })
         .collect();
     out.push_str(&items.join(",\n    "));
+    let (sample, filter) = stmt.written_filters();
     if let Some(from) = from {
         out.push_str(&viewdef_from_text(from, cat, qualify_in, pretty));
+        if let Some(sample) = sample {
+            out.push_str(&alloc::format!(" {sample}"));
+        }
     }
-    if let Some(w) = &stmt.where_ {
+    if let Some(w) = filter {
         out.push_str("\n  WHERE ");
         out.push_str(&viewdef_predicate_text(w, &cols, (qualify_in, cat), pretty));
     }
