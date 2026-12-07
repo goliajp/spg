@@ -122,7 +122,7 @@ impl Engine {
         cols[pos] = new.clone();
         self.refuse_stored_change(&old, &new, &cols)?;
         let generated = new.generated_stored_expr.is_some();
-        self.replace_column(&key, pos, &old, &new, !generated)?;
+        let _converted_rows = self.replace_column(&key, pos, &old, &new, !generated)?;
         match (old.auto_increment, new.auto_increment) {
             (false, true) => {
                 self.serials_take_defaults(&key, Some(&old.name));
@@ -179,7 +179,7 @@ impl Engine {
         self.refuse_mutable_column(new, cols)
     }
 
-    /// Column `pos` as `new`, each row's value converted when `convert`.
+    /// Replace the column and return the number of visible rows converted.
     fn replace_column(
         &mut self,
         key: &str,
@@ -187,7 +187,7 @@ impl Engine {
         old: &ColumnSchema,
         new: &ColumnSchema,
         convert: bool,
-    ) -> Result<(), EngineError> {
+    ) -> Result<usize, EngineError> {
         let snapshot = self.current_snapshot();
         let strict = self.sess().mysql_strict;
         let table = (self.active_catalog().get_by_key(key)).expect("found above");
@@ -229,7 +229,7 @@ impl Engine {
         table.set_column_values(pos, values);
         table.rebuild_indices_pub();
         self.sess_mut().mysql_stmt_warnings.extend(warnings);
-        Ok(())
+        Ok(nth)
     }
 
     /// Refuses a table whose converted values now share a unique key.
