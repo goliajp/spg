@@ -1,5 +1,5 @@
 use crate::e2e_drop_column_920::{across_restarts, one, reconnect, start};
-use crate::e2e_error_position_900::refused;
+use crate::e2e_error_position_900::{refused, refused_at_parse};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
@@ -28,6 +28,38 @@ fn operator_declarations_reject_overlong_names_without_truncating() {
     );
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+#[test]
+fn overlong_operator_errors_point_to_the_symbol_in_queries_and_ddl() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _child = crate::common::ChildGuard(child);
+    let operator = "#".repeat(64);
+    let message = format!("operator too long at or near \"{operator}\"");
+    for (prefix, suffix) in [
+        ("SELECT 1 ", " 2"),
+        ("SELECT ", " 2"),
+        ("SELECT 'é', 1 OPERATOR(public.", ") 2"),
+        ("DROP OPERATOR IF EXISTS public.", " (integer, integer)"),
+        (
+            "ALTER OPERATOR public.",
+            " (integer, integer) SET SCHEMA public",
+        ),
+    ] {
+        let sql = format!("{prefix}{operator}{suffix}");
+        let position = (prefix.chars().count() + 1).to_string();
+        assert_eq!(
+            refused(&mut s, &sql),
+            ("42601".to_owned(), message.clone(), Some(position.clone())),
+            "{sql}"
+        );
+        assert_eq!(
+            refused_at_parse(&mut s, &sql),
+            ("42601".to_owned(), Some(position)),
+            "{sql}"
+        );
+    }
 }
 
 #[test]
