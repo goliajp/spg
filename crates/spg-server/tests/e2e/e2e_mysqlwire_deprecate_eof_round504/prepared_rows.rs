@@ -22,6 +22,7 @@ fn prepare(s: &mut TcpStream, sql: &str, modern: bool) -> u32 {
     let ok = read_packet(s).1;
     assert_eq!(ok[0], 0, "{}", String::from_utf8_lossy(&ok));
     assert_eq!(&ok[5..9], &[1, 0, 1, 0]);
+    assert_eq!(&ok[10..12], &[0, 0]);
     for _ in 0..2 {
         assert_eq!(read_packet(s).1[0], 3);
         if !modern {
@@ -61,7 +62,7 @@ fn execute(s: &mut TcpStream, id: u32, binding: &[u8], modern: bool) -> (Vec<Opt
     }
 }
 
-fn assert_truncation_warnings(s: &mut TcpStream, modern: bool, input: &[&str]) {
+fn assert_warnings(s: &mut TcpStream, modern: bool, messages: &[String]) {
     use crate::e2e_mysqlwire_stmt::read_lenenc_string;
 
     send_query(s, "SHOW WARNINGS");
@@ -72,19 +73,24 @@ fn assert_truncation_warnings(s: &mut TcpStream, modern: bool, input: &[&str]) {
     if !modern {
         assert_eq!(read_packet(s).1[0], 0xfe);
     }
-    for value in input {
+    for expected in messages {
         let row = read_packet(s).1;
         let (level, level_bytes) = read_lenenc_string(&row, 0);
         let (code, code_bytes) = read_lenenc_string(&row, level_bytes);
         let (message, _) = read_lenenc_string(&row, level_bytes + code_bytes);
         assert_eq!(level, b"Warning");
         assert_eq!(code, b"1292");
-        assert_eq!(
-            message,
-            format!("Truncated incorrect DOUBLE value: '{value}'").as_bytes()
-        );
+        assert_eq!(message, expected.as_bytes());
     }
     assert_eq!(read_packet(s).1[0], 0xfe);
+}
+
+fn assert_truncation_warnings(s: &mut TcpStream, modern: bool, input: &[&str]) {
+    let messages: Vec<_> = input
+        .iter()
+        .map(|value| format!("Truncated incorrect DOUBLE value: '{value}'"))
+        .collect();
+    assert_warnings(s, modern, &messages);
 }
 
 #[test]
