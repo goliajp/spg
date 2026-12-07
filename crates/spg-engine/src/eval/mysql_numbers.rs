@@ -106,31 +106,70 @@ pub(crate) fn mysql_cast_text(s: &str, decimal: bool) -> Value<'static> {
 /// point or exponent (`'2.7'` is 2, `'1e3'` 1), noting what was dropped.
 #[inline(never)]
 pub(crate) fn mysql_cast_integer_text(s: &str, unsigned: bool) -> Result<i128, EvalError> {
-    let t = s.trim_start();
-    let sign = usize::from(t.starts_with(['-', '+']));
-    let digits = t[sign..].len()
-        - t[sign..]
-            .trim_start_matches(|c: char| c.is_ascii_digit())
-            .len();
-    if digits == 0 || !t[sign + digits..].trim_end().is_empty() {
-        crate::mysql_truncation::note_message(alloc::format!(
-            "Truncated incorrect INTEGER value: '{s}'"
-        ));
+    if !unsigned {
+        return mysql_cast_signed_text(s);
     }
-    let n: i128 = t[sign..sign + digits]
-        .get(..digits.min(20))
-        .unwrap_or("")
-        .parse()
-        .unwrap_or(0);
+    let text = s.trim_start();
+    let (digits, suffix) = integer_prefix(text);
+    if digits.is_empty() || !suffix.trim_end().is_empty() {
+        note_integer_truncation(s);
+    }
+    let n: i128 = digits[..digits.len().min(20)].parse().unwrap_or(0);
     crate::mysql_truncation::check()?;
-    if !t.starts_with('-') {
+    if !text.starts_with('-') {
         return Ok(n);
     }
-    if unsigned && n != 0 {
+    if n != 0 {
         let to = "Cast to unsigned converted negative integer to its positive complement";
         crate::mysql_truncation::note_warning(1105, to);
     }
     Ok(-n)
+}
+
+fn integer_prefix(text: &str) -> (&str, &str) {
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let suffix = unsigned.trim_start_matches(|c: char| c.is_ascii_digit());
+    unsigned.split_at(unsigned.len() - suffix.len())
+}
+
+fn mysql_cast_signed_text(s: &str) -> Result<i128, EvalError> {
+    // The integer reader accepts space and tab before the sign. The
+    // truncation check accepts the full ASCII whitespace set after the digits.
+    let text = s.trim_start_matches([' ', '\t']);
+    let negative = text.starts_with('-');
+    let (digits, suffix) = integer_prefix(text);
+    let magnitude = digits.parse::<u64>().ok();
+    let limit = if negative {
+        i64::MIN.unsigned_abs()
+    } else {
+        u64::MAX
+    };
+    let in_range = magnitude.filter(|&n| n <= limit);
+    if in_range.is_none()
+        || !suffix
+            .trim_end_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
+            .is_empty()
+    {
+        note_integer_truncation(s);
+    }
+    crate::mysql_truncation::check()?;
+    let n = in_range.unwrap_or(if digits.is_empty() { 0 } else { limit });
+    if negative {
+        return Ok(-i128::from(n));
+    }
+    let signed = n.cast_signed();
+    if signed < 0 && in_range.is_some() {
+        let to =
+            "Cast to signed converted positive out-of-range integer to its negative complement";
+        crate::mysql_truncation::note_warning(1105, to);
+    }
+    Ok(i128::from(signed))
+}
+
+fn note_integer_truncation(s: &str) {
+    crate::mysql_truncation::note_message(alloc::format!(
+        "Truncated incorrect INTEGER value: '{s}'"
+    ));
 }
 
 /// A string MySQL casts to `target` when that is DOUBLE or DECIMAL: what
