@@ -160,7 +160,7 @@ fn signed_text_cast_keeps_all_significant_digits() {
         ),
         ["-9223372036854775808 -9223372036854775808 9223372036854775807 17"]
     );
-    assert!(warnings(&mut s).is_empty());
+    assert_eq!(warnings(&mut s), Vec::<String>::new());
 
     exec_ok(
         &mut s,
@@ -177,7 +177,7 @@ fn signed_text_cast_keeps_all_significant_digits() {
         ),
         ["-9223372036854775808 -9223372036854775808"]
     );
-    assert!(warnings(&mut s).is_empty());
+    assert_eq!(warnings(&mut s), Vec::<String>::new());
 }
 
 #[test]
