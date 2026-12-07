@@ -70,3 +70,15 @@ fn a_different_creation_locale_keeps_its_diagnostic() {
         assert_eq!(engine.database_collation(), "en_US.UTF-8", "{sql}");
     }
 }
+
+#[test]
+fn a_locale_declaration_before_tables_preserves_its_spelling() {
+    let mut engine = Engine::new();
+    engine.set_database_collation("en_US.UTF-8").unwrap();
+
+    engine
+        .execute("CREATE DATABASE copied TEMPLATE template0 LOCALE 'en_US.utf8'")
+        .unwrap();
+
+    assert_eq!(engine.database_collation(), "en_US.utf8");
+}

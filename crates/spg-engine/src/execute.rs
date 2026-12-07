@@ -2281,8 +2281,6 @@ impl Engine {
                 }
                 if let Some(c) = collation
                     && c != self.database_collation()
-                    && !(template.as_deref() == Some("template0")
-                        && crate::collate::names::same_utf8_locale(&c, self.database_collation()))
                 {
                     if self.declare_database_collation(&c)? {
                         modified_catalog = true;
@@ -2293,7 +2291,9 @@ impl Engine {
                              applies to every database it holds. PostgreSQL \
                              keeps one per database"
                         ));
-                    } else {
+                    } else if !(template.as_deref() == Some("template0")
+                        && crate::collate::names::same_utf8_locale(&c, self.database_collation()))
+                    {
                         self.warning(alloc::format!(
                             "collation {c:?} was not applied: this database \
                              already has tables, and their index keys were \
