@@ -1,10 +1,12 @@
 use alloc::boxed::Box;
 use alloc::string::ToString;
 
-use spg_sql::ast::{BinOp, Expr, Literal};
+use spg_sql::ast::{BinOp, CallSyntax, CastTarget, Expr, Literal};
 use spg_storage::{DataType, Value};
 
 use super::Scope;
+
+const LAST_DATETIME_NUMBER: i64 = 99_991_231_235_959;
 
 /// The value and wire type information needed by MySQL row comparisons.
 #[derive(Clone, Copy, Debug)]
@@ -15,6 +17,61 @@ pub enum MysqlRowParam<'a> {
 }
 
 impl Scope<'_> {
+    pub(super) fn rewrite_select_item(&self, expr: &mut Expr) {
+        if !self.params.is_empty() {
+            crate::expr_analysis::rewrite_nodes_mut(expr, &mut |expr| {
+                if let Expr::Binary {
+                    lhs,
+                    op: BinOp::Eq,
+                    rhs,
+                } = expr
+                    && let Some(pairs) = crate::row_compare::pairs_mut(BinOp::Eq, lhs, rhs)
+                {
+                    for (left, right) in pairs {
+                        self.bind_invalid_date_number(left, right, true);
+                        self.bind_invalid_date_number(right, left, false);
+                    }
+                }
+                false
+            });
+        }
+        self.rewrite(expr);
+    }
+
+    fn bind_invalid_date_number(&self, date: &Expr, parameter: &mut Expr, date_first: bool) {
+        let Expr::Placeholder(index) = parameter else {
+            return;
+        };
+        let index = *index;
+        let Some(message_value) = self
+            .row_param(parameter)
+            .and_then(MysqlRowParam::out_of_range_date_number)
+        else {
+            return;
+        };
+        if !matches!(date, Expr::Column(_)) || self.operand_type(date) != Some(DataType::Date) {
+            return;
+        }
+        // A NULL DATE on the left stops the comparison before the binding is read.
+        let first = if date_first {
+            date.clone()
+        } else {
+            Expr::Literal(Literal::Bool(true))
+        };
+        *parameter = Expr::Cast {
+            expr: Box::new(Expr::FunctionCall {
+                name: crate::eval::mysql_temporal_cmp::INVALID_DATE_ROW_BIND.into(),
+                syntax: CallSyntax::Sql,
+                args: alloc::vec![
+                    first,
+                    Expr::Literal(Literal::Integer(i64::from(index))),
+                    Expr::Literal(Literal::String(message_value)),
+                ],
+            }),
+            target: CastTarget::Date,
+        };
+    }
+
     pub(super) fn row_pair(&self, lhs: &mut Expr, op: BinOp, rhs: &mut Expr) {
         if op == BinOp::Eq {
             self.bind_date_number(lhs, rhs);
@@ -46,7 +103,7 @@ impl Scope<'_> {
         else {
             return;
         };
-        if !(1..=99_991_231_235_959).contains(&number)
+        if !(1..=LAST_DATETIME_NUMBER).contains(&number)
             || self.operand_type(date) != Some(DataType::Date)
         {
             return;
@@ -101,6 +158,23 @@ impl Scope<'_> {
 }
 
 impl MysqlRowParam<'_> {
+    fn out_of_range_date_number(self) -> Option<alloc::string::String> {
+        let Self::Value(value) = self else {
+            return None;
+        };
+        match value {
+            Value::Float(n)
+                if n.is_finite() && (*n <= -1.0 || *n >= (LAST_DATETIME_NUMBER + 1) as f64) =>
+            {
+                Some(crate::eval::format_float_mysql(*n))
+            }
+            _ => self
+                .whole_number()
+                .filter(|n| *n < 0 || *n > LAST_DATETIME_NUMBER)
+                .map(|n| n.to_string()),
+        }
+    }
+
     fn whole_number(self) -> Option<i64> {
         match self {
             Self::Value(Value::SmallInt(n)) => Some(i64::from(*n)),

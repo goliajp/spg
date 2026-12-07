@@ -3150,11 +3150,10 @@ fn eval_function_call_arm(
     {
         return Ok(row_type);
     }
-    // case mapped by the arguments' collation
     if let Some(answer) = case_rules::call(name, args, row, ctx) {
         return answer;
     }
-    if let Some(answer) = session_calls::zoned_call(name, args, row, ctx) {
+    if let Some(answer) = session_calls::session_call(name, args, row, ctx) {
         return answer;
     }
     if let Some(refused) = session_calls::unknown_call(name, args) {

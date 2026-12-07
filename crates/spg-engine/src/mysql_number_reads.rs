@@ -293,14 +293,13 @@ impl Scope<'_> {
         crate::mysql_invisible::expand(s, self.cat, &ctes);
         let cols = self.columns_of(s, &ctes);
         let here = Scope {
-            cat: self.cat,
             cols: &cols,
             ctes: &ctes,
             ..*self
         };
         for item in &mut s.items {
             if let SelectItem::Expr { expr, .. } = item {
-                here.rewrite(expr);
+                here.rewrite_select_item(expr);
             }
         }
         let joins = s.from.iter_mut().flat_map(|f| f.joins.iter_mut());

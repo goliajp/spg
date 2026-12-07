@@ -14,15 +14,19 @@ fn is_tstz(e: &Expr, ctx: &EvalContext<'_>) -> bool {
     ctx.is_timestamptz(e)
 }
 
-/// The answer to `name(args)` when a timestamptz argument decides it; none
-/// for any other call.
+/// Calls that read session state or publish a statement diagnostic.
 #[inline(never)]
-pub(super) fn zoned_call(
+pub(super) fn session_call(
     name: &str,
     args: &[Expr],
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
+    if ctx.mysql_dialect && name == super::mysql_temporal_cmp::INVALID_DATE_ROW_BIND {
+        return Some(super::mysql_temporal_cmp::invalid_date_row_bind(
+            args, row, ctx,
+        ));
+    }
     let lower = name.to_ascii_lowercase();
     if !matches!(lower.as_str(), "date_part" | "age" | "date_bin")
         || !args.iter().any(|a| is_tstz(a, ctx))
