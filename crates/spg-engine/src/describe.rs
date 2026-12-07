@@ -1259,8 +1259,7 @@ fn function_return_shape(
         // the predicates, `~`, `SIMILAR TO` and `IS DOCUMENT` among them
         "starts_with" | "regexp_like" | "__similar_to" | "__xml_is_document" => (DataType::Bool, true),
         "xmlelement" | "xmlforest" | "__xmlparse" | "__xmlpi" | "__xmlroot" => (DataType::Xml, true),
-        // XMLSERIALIZE's type travels as a cast of NULL
-        "__xmlserialize" => return args.get(2).and_then(|t| describe_expr_in(t, schema_cols, cat)),
+        "__xmlserialize" => (describe_expr_in(args.get(2)?, schema_cols, cat)?.ty, true),
         // a SQL/JSON query call's RETURNING type travels the same way
         "__json_value" | "__json_query" => match args.get(2) {
             Some(t @ Expr::Cast { .. }) => return describe_expr_in(t, schema_cols, cat),
