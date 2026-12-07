@@ -248,3 +248,6 @@ fn null_row_bound_warnings_require_an_earlier_numeric_execution() {
         query_ok(&mut s, "DROP TABLE cmp_text");
     }
 }
+
+#[path = "prepared_rows/retyping.rs"]
+mod retyping;
