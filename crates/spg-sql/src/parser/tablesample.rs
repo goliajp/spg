@@ -6,7 +6,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{CallSyntax, Expr};
+use crate::ast::{BinOp, CallSyntax, Expr, Literal};
 use crate::lexer::Token;
 
 impl Parser {
@@ -75,14 +75,27 @@ impl Parser {
             };
             self.pending_sample_preds.push(Expr::Binary {
                 lhs: Box::new(draw),
-                op: crate::ast::BinOp::Lt,
+                op: BinOp::Lt,
                 rhs: Box::new(Expr::Binary {
                     lhs: Box::new(percent),
-                    op: crate::ast::BinOp::Div,
-                    rhs: Box::new(Expr::Literal(crate::ast::Literal::Float(100.0))),
+                    op: BinOp::Div,
+                    rhs: Box::new(Expr::Literal(Literal::Float(100.0))),
                 }),
             });
         }
         Ok(())
     }
+}
+
+pub(super) fn sampled_where(where_: Option<Expr>, sample_preds: Vec<Expr>) -> Option<Expr> {
+    sample_preds.into_iter().fold(where_, |acc, pred| {
+        Some(match acc {
+            Some(w) => Expr::Binary {
+                lhs: Box::new(pred),
+                op: BinOp::And,
+                rhs: Box::new(w),
+            },
+            None => pred,
+        })
+    })
 }

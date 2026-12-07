@@ -11423,16 +11423,7 @@ impl Parser {
         } else {
             None
         };
-        let where_ = sample_preds.into_iter().fold(where_, |acc, pred| {
-            Some(match acc {
-                Some(w) => Expr::Binary {
-                    lhs: Box::new(pred),
-                    op: crate::ast::BinOp::And,
-                    rhs: Box::new(w),
-                },
-                None => pred,
-            })
-        });
+        let where_ = tablesample::sampled_where(where_, sample_preds);
         self.pending_sample_preds = enclosing_sample_preds;
         let mut group_by_all = false;
         // v7.37.17 (17.6 siblings) — ROLLUP / CUBE / GROUPING SETS
