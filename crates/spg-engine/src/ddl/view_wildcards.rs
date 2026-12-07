@@ -6,8 +6,7 @@ use super::view_columns;
 
 impl Engine {
     /// Every `*` in a view body replaced with the columns it stands for,
-    /// as PostgreSQL stores them, where the FROM is plain relations; over a
-    /// subquery, a table function or a set operation the `*` stays.
+    /// as PostgreSQL stores them, when the FROM columns can be named unambiguously.
     ///
     /// # Errors
     /// The qualifier of `q.*` naming no relation in the FROM.
@@ -40,7 +39,7 @@ impl Engine {
         let mut rels: alloc::vec::Vec<(String, alloc::vec::Vec<String>)> = alloc::vec::Vec::new();
         for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
             let label = r.alias.clone().unwrap_or_else(|| r.name.clone());
-            if from.joins.is_empty() && r.written_values {
+            if from.joins.is_empty() && (r.written_values || r.rows_from.is_some()) {
                 let Some(cols) = crate::describe::relation_columns(
                     r,
                     self.active_catalog(),
@@ -51,11 +50,15 @@ impl Engine {
                     return Ok(());
                 };
                 let names: alloc::vec::Vec<_> = cols.into_iter().map(|col| col.name).collect();
-                if names
-                    .iter()
-                    .enumerate()
-                    .any(|(i, name)| names[..i].contains(name))
-                {
+                if names.iter().enumerate().any(|(i, name)| {
+                    names[..i].iter().any(|prior| {
+                        if r.rows_from.is_some() {
+                            prior.eq_ignore_ascii_case(name)
+                        } else {
+                            prior == name
+                        }
+                    })
+                }) {
                     return Ok(());
                 }
                 rels.push((label, names));
