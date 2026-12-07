@@ -148,3 +148,57 @@ fn a_write_reads_a_cast_string_as_mysql_does() {
     }
     assert_eq!(cells(&mut s, "select d from n order by d"), ["2", "2", "2"]);
 }
+
+#[test]
+fn signed_text_cast_keeps_all_significant_digits() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "signed_text");
+    assert_eq!(
+        cells(
+            &mut s,
+            "select cast(-9223372036854775808 as signed),              cast('  -0009223372036854775808  ' as signed),              cast('	+0009223372036854775807	' as signed),              cast('000000000000000000000000000000000000000017' as signed)"
+        ),
+        ["-9223372036854775808 -9223372036854775808 9223372036854775807 17"]
+    );
+    assert!(warnings(&mut s).is_empty());
+
+    exec_ok(
+        &mut s,
+        "create table t (text_value varchar(48), int_value bigint)",
+    );
+    exec_ok(
+        &mut s,
+        "insert into t values ('  -0009223372036854775808  ', '  -0009223372036854775808  ')",
+    );
+    assert_eq!(
+        cells(
+            &mut s,
+            "select cast(text_value as signed), int_value from t"
+        ),
+        ["-9223372036854775808 -9223372036854775808"]
+    );
+    assert!(warnings(&mut s).is_empty());
+}
+
+#[test]
+fn signed_text_cast_reports_truncation_before_complement() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "signed_warnings");
+    assert_eq!(
+        cells(
+            &mut s,
+            "select cast('-0009223372036854775808x' as signed),              cast('+0009223372036854775808y' as signed),              cast('18446744073709551616' as signed),              cast('-0009223372036854775809' as signed)"
+        ),
+        ["-9223372036854775808 -9223372036854775808 -1 -9223372036854775808"]
+    );
+    assert_eq!(
+        warnings(&mut s),
+        [
+            "1292 Truncated incorrect INTEGER value: '-0009223372036854775808x'",
+            "1292 Truncated incorrect INTEGER value: '+0009223372036854775808y'",
+            "1105 Cast to signed converted positive out-of-range integer to its negative complement",
+            "1292 Truncated incorrect INTEGER value: '18446744073709551616'",
+            "1292 Truncated incorrect INTEGER value: '-0009223372036854775809'",
+        ]
+    );
+}
