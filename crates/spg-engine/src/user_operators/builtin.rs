@@ -59,6 +59,11 @@ const BUILTINS: &[Builtin] = &[
         oid: 466,
         result: DataType::BigInt,
     },
+    Builtin {
+        key: "pg_catalog\0int8eq",
+        oid: 467,
+        result: DataType::Bool,
+    },
 ];
 
 pub(super) fn by_key(key: &str) -> Option<&'static Builtin> {
