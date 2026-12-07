@@ -956,17 +956,13 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                             continue;
                         }
                         order.expr = match (has_unions, alias) {
-                            (true, Some(a)) => Expr::Column(ColumnName {
-                                token: spg_sql::ast::SrcToken::NONE,
-                                qualifier: None,
-                                name: a.clone(),
-                            }),
-                            // Unions + no alias: leave the positional
-                            // literal for the union sort path to map
-                            // onto the Nth projected column —
-                            // substituting the HEAD's expr would sort
-                            // every combined row by the head's value.
-                            (true, None) => continue,
+                            (true, Some(a))
+                                if !crate::ambiguity::shared_alias(&s.items, idx, a) =>
+                            {
+                                Expr::Column(ColumnName::bare(a.clone()))
+                            }
+                            // With peers, keep the ordinal unless a unique alias identifies it.
+                            (true, _) => continue,
                             _ => expr.clone(),
                         };
                     }
