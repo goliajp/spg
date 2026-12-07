@@ -2,6 +2,8 @@
 //! Lifted out of `lib.rs` (v7.32 engine modularisation). These `impl Engine` methods are dispatched
 //! from the bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
+pub(crate) use crate::describe::columns::from_columns;
+
 mod call_names;
 use call_names::collect_function_calls;
 pub(crate) mod flatten_derived;
@@ -14390,32 +14392,4 @@ fn written_where(
         }),
         (a, b) => a.or(b),
     }
-}
-
-/// 9.2.0 — the columns of the tables a SELECT's FROM names, in order: the
-/// one table's own list when there is one, joined only for a join. Each of
-/// the checks before a scan built this list by copying every column of
-/// every table, five copies per single-table query.
-pub(crate) fn from_columns<'a>(
-    cat: &'a spg_storage::Catalog,
-    stmt: &SelectStatement,
-) -> alloc::borrow::Cow<'a, [ColumnSchema]> {
-    let Some(from) = &stmt.from else {
-        return alloc::borrow::Cow::Borrowed(&[]);
-    };
-    let mut tables = core::iter::once(&from.primary)
-        .chain(from.joins.iter().map(|j| &j.table))
-        .filter_map(|t| cat.get_written(&t.name, t.qualified))
-        .peekable();
-    let Some(first) = tables.next() else {
-        return alloc::borrow::Cow::Borrowed(&[]);
-    };
-    if tables.peek().is_none() {
-        return alloc::borrow::Cow::Borrowed(first.schema().columns.as_slice());
-    }
-    let mut cols = first.schema().columns.clone();
-    for t in tables {
-        cols.extend(t.schema().columns.iter().cloned());
-    }
-    alloc::borrow::Cow::Owned(cols)
 }

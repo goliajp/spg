@@ -10,6 +10,46 @@ use spg_sql::ast::{ColumnName, SelectItem, SelectStatement, TableRef};
 use spg_sql::namespace::bare_of;
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
+/// Columns of a catalog table or of a standalone VALUES item.
+pub(crate) fn item_columns<'a>(
+    cat: &'a Catalog,
+    item: &TableRef,
+) -> Option<Cow<'a, [ColumnSchema]>> {
+    if item.written_values && !item.lateral {
+        return super::relation_columns(item, cat, super::Typing::Static, &[], 0).map(Cow::Owned);
+    }
+    if !item.names_a_relation() {
+        return None;
+    }
+    let table = cat.get_written(&item.name, item.qualified)?;
+    Some(Cow::Borrowed(&table.schema().columns))
+}
+
+/// Columns in FROM order, borrowing a lone catalog table's schema.
+pub(crate) fn from_columns<'a>(
+    cat: &'a Catalog,
+    stmt: &SelectStatement,
+) -> Cow<'a, [ColumnSchema]> {
+    let Some(from) = &stmt.from else {
+        return Cow::Borrowed(&[]);
+    };
+    let mut items = core::iter::once(&from.primary)
+        .chain(from.joins.iter().map(|j| &j.table))
+        .filter_map(|item| item_columns(cat, item))
+        .peekable();
+    let Some(first) = items.next() else {
+        return Cow::Borrowed(&[]);
+    };
+    if items.peek().is_none() {
+        return first;
+    }
+    let mut cols = first.into_owned();
+    for item in items {
+        cols.extend_from_slice(&item);
+    }
+    Cow::Owned(cols)
+}
+
 /// `ns`, the FROM items' columns in order (`widths` each), followed by a
 /// `q.c` copy of each, `q` the item's alias or bare name. They go before
 /// any outer columns, so an inner item shadows an outer one of the same
@@ -50,7 +90,7 @@ pub(crate) fn in_scope<'a>(
     let Some(from) = &s.from else {
         return Cow::Borrowed(outer);
     };
-    let lone = from.joins.is_empty() && outer.is_empty() && from.primary.lateral_subquery.is_none();
+    let lone = from.joins.is_empty() && outer.is_empty() && from.primary.names_a_relation();
     if let Some(t) = lone
         .then(|| cat.get_written(&from.primary.name, from.primary.qualified))
         .flatten()
@@ -107,10 +147,7 @@ pub(crate) fn copied(
     };
     let tables = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
     let widths: Vec<usize> = tables
-        .map(|t| {
-            cat.get_written(&t.name, t.qualified)
-                .map_or(0, |t| t.schema().columns.len())
-        })
+        .map(|t| item_columns(cat, t).map_or(0, |cols| cols.len()))
         .collect();
     qualify(&mut ns, s, &widths);
     ns
@@ -119,7 +156,7 @@ pub(crate) fn copied(
 /// `from_columns`, where a qualified name reads its own FROM item's
 /// column rather than the first of that name.
 pub(crate) fn named<'a>(cat: &'a Catalog, stmt: &SelectStatement) -> Cow<'a, [ColumnSchema]> {
-    let cols = crate::select::from_columns(cat, stmt);
+    let cols = from_columns(cat, stmt);
     if stmt.from.as_ref().is_none_or(|f| f.joins.is_empty()) {
         return cols;
     }
