@@ -35,6 +35,8 @@ use std::time::Duration;
 
 use crate::common;
 
+#[path = "mysqlwire_deprecate_eof/alter_records.rs"]
+mod alter_records;
 #[path = "mysqlwire_deprecate_eof/diagnostics.rs"]
 mod diagnostics;
 #[path = "mysqlwire_deprecate_eof/insert_conflicts.rs"]
