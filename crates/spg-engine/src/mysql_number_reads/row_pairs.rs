@@ -4,6 +4,8 @@ use alloc::string::ToString;
 use spg_sql::ast::{BinOp, CallSyntax, CastTarget, Expr, Literal};
 use spg_storage::{DataType, Value};
 
+use crate::eval::mysql_numbers::MYSQL_NUMBER_SPACE;
+
 use super::Scope;
 
 const LAST_DATETIME_NUMBER: i64 = 99_991_231_235_959;
@@ -21,6 +23,7 @@ impl Scope<'_> {
     pub(super) fn rewrite_select_item(&self, expr: &mut Expr, bind_projected_rows: bool) {
         if bind_projected_rows {
             crate::expr_analysis::rewrite_nodes_mut(expr, &mut |expr| {
+                self.bind_unsigned_integer_cast(expr);
                 if let Expr::Binary { lhs, op, rhs } = expr
                     && let Some(pairs) = crate::row_compare::pairs_mut(*op, lhs, rhs)
                 {
@@ -42,6 +45,31 @@ impl Scope<'_> {
             });
         }
         self.rewrite(expr);
+    }
+
+    fn bind_unsigned_integer_cast(&self, expr: &mut Expr) {
+        let Expr::Cast {
+            expr,
+            target: CastTarget::Named(name),
+        } = expr
+        else {
+            return;
+        };
+        if !name.eq_ignore_ascii_case("unsigned") {
+            return;
+        }
+        let text: &str = match self.row_param(expr) {
+            Some(MysqlRowParam::Value(Value::Text(text))) => text,
+            Some(MysqlRowParam::TextAfterNumber(text)) => text,
+            _ => return,
+        };
+        if let Ok(number) = text.trim_matches(MYSQL_NUMBER_SPACE).parse::<i64>() {
+            **expr = Expr::Literal(Literal::Integer(number));
+        } else if text.trim_start_matches([' ', '\t']).starts_with('-') {
+            // a negative parameter retains the integer truncation diagnostic
+            // but does not warn about the unsigned complement
+            super::wrap(expr, CastTarget::Named("signed".into()));
+        }
     }
 
     fn bind_order_text(&self, column: &mut Expr, parameter: &mut Expr) {

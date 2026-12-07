@@ -106,33 +106,6 @@ pub(crate) fn mysql_cast_text(s: &str, decimal: bool) -> Value<'static> {
 /// point or exponent (`'2.7'` is 2, `'1e3'` 1), noting what was dropped.
 #[inline(never)]
 pub(crate) fn mysql_cast_integer_text(s: &str, unsigned: bool) -> Result<i128, EvalError> {
-    if !unsigned {
-        return mysql_cast_signed_text(s);
-    }
-    let text = s.trim_start();
-    let (digits, suffix) = integer_prefix(text);
-    if digits.is_empty() || !suffix.trim_end().is_empty() {
-        note_integer_truncation(s);
-    }
-    let n: i128 = digits[..digits.len().min(20)].parse().unwrap_or(0);
-    crate::mysql_truncation::check()?;
-    if !text.starts_with('-') {
-        return Ok(n);
-    }
-    if n != 0 {
-        let to = "Cast to unsigned converted negative integer to its positive complement";
-        crate::mysql_truncation::note_warning(1105, to);
-    }
-    Ok(-n)
-}
-
-fn integer_prefix(text: &str) -> (&str, &str) {
-    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
-    let suffix = unsigned.trim_start_matches(|c: char| c.is_ascii_digit());
-    unsigned.split_at(unsigned.len() - suffix.len())
-}
-
-fn mysql_cast_signed_text(s: &str) -> Result<i128, EvalError> {
     // The integer reader accepts space and tab before the sign. The
     // truncation check accepts the full ASCII whitespace set after the digits.
     let text = s.trim_start_matches([' ', '\t']);
@@ -145,15 +118,24 @@ fn mysql_cast_signed_text(s: &str) -> Result<i128, EvalError> {
         u64::MAX
     };
     let in_range = magnitude.filter(|&n| n <= limit);
-    if in_range.is_none()
-        || !suffix
-            .trim_end_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
-            .is_empty()
-    {
+    if in_range.is_none() || !suffix.trim_end_matches(MYSQL_NUMBER_SPACE).is_empty() {
         note_integer_truncation(s);
     }
     crate::mysql_truncation::check()?;
     let n = in_range.unwrap_or(if digits.is_empty() { 0 } else { limit });
+    if unsigned {
+        if negative && in_range.is_some() {
+            crate::mysql_truncation::note_warning(
+                1105,
+                "Cast to unsigned converted negative integer to its positive complement",
+            );
+        }
+        return Ok(if negative {
+            -i128::from(n)
+        } else {
+            i128::from(n)
+        });
+    }
     if negative {
         return Ok(-i128::from(n));
     }
@@ -164,6 +146,14 @@ fn mysql_cast_signed_text(s: &str) -> Result<i128, EvalError> {
         crate::mysql_truncation::note_warning(1105, to);
     }
     Ok(i128::from(signed))
+}
+
+pub(crate) const MYSQL_NUMBER_SPACE: [char; 6] = [' ', '\t', '\n', '\r', '\x0b', '\x0c'];
+
+fn integer_prefix(text: &str) -> (&str, &str) {
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let suffix = unsigned.trim_start_matches(|c: char| c.is_ascii_digit());
+    unsigned.split_at(unsigned.len() - suffix.len())
 }
 
 fn note_integer_truncation(s: &str) {
