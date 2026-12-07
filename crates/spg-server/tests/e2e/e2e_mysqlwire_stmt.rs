@@ -157,7 +157,7 @@ pub(crate) fn build_execute_int(stmt_id: u32, value: i32) -> Vec<u8> {
 }
 
 /// Build COM_STMT_EXECUTE with one TEXT param.
-fn build_execute_text(stmt_id: u32, value: &str) -> Vec<u8> {
+pub(crate) fn build_execute_text(stmt_id: u32, value: &str) -> Vec<u8> {
     let mut p = vec![0x17];
     p.extend_from_slice(&stmt_id.to_le_bytes());
     p.push(0);

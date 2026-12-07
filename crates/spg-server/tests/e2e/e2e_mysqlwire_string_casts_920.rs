@@ -202,3 +202,40 @@ fn signed_text_cast_reports_truncation_before_complement() {
         ]
     );
 }
+
+#[test]
+fn signed_text_cast_keeps_binary_parameter_precision() {
+    use crate::e2e_mysqlwire_stmt::{
+        build_execute_text, read_packet, read_prepare_ok, send_prepare, write_packet,
+    };
+
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "signed_bind");
+    send_prepare(&mut s, "select cast(? as signed)");
+    let (id, columns, params) = read_prepare_ok(&mut s);
+    assert_eq!((columns, params), (1, 1));
+
+    for (text, want, warning) in [
+        ("  -0009223372036854775808  ", i64::MIN, None),
+        ("+0009223372036854775807", i64::MAX, None),
+        (
+            "-0009223372036854775808x",
+            i64::MIN,
+            Some("1292 Truncated incorrect INTEGER value: '-0009223372036854775808x'"),
+        ),
+    ] {
+        write_packet(&mut s, 0, &build_execute_text(id, text));
+        assert_eq!(read_packet(&mut s).1, [1]);
+        assert_eq!(read_packet(&mut s).1[0], 3);
+        assert_eq!(read_packet(&mut s).1[0], 0xfe);
+        let (_, row) = read_packet(&mut s);
+        assert_eq!(&row[..2], &[0, 0]);
+        assert_eq!(&row[2..], &want.to_le_bytes(), "{text}");
+        assert_eq!(read_packet(&mut s).1[0], 0xfe);
+        assert_eq!(
+            warnings(&mut s),
+            warning.into_iter().collect::<Vec<_>>(),
+            "{text}"
+        );
+    }
+}
