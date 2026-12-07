@@ -37,7 +37,7 @@ fn matching_modifiers_keep_column_identity() {
             "SELECT stxkeys::text,stxkind,stxexprs IS NULL,pg_get_statisticsobjdef(oid) FROM pg_statistic_ext"
         ),
         [
-            "1 2 3 4 5 6|{d,f,m}|true|CREATE STATISTICS public.identical ON id, label, amount, at_time, zoned, units FROM public.measurements"
+            "1 2 3 4 5 6|{d,f,m}|true|CREATE STATISTICS public.identical ON id, label, amount, at_time, zoned, units FROM measurements"
         ]
     );
     assert_eq!(
