@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::lexer::Token;
 
 /// PostgreSQL keeps 63 bytes of a name (NAMEDATALEN - 1).
-const MAX_NAME_BYTES: usize = 63;
+pub(super) const MAX_NAME_BYTES: usize = 63;
 
 /// Cut each identifier longer than 63 bytes back to the last character
 /// boundary within them, quoted or not, and return the NOTICE each cut
