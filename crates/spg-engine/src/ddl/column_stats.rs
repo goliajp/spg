@@ -43,9 +43,9 @@ impl Engine {
         let table = self
             .active_catalog()
             .get(tbl)
-            .map(|t| t.schema().name.clone());
+            .map(|t| (t.schema().name.clone(), t.schema().partition_role.is_none()));
         self.alter_rename_column(tbl, old, new)?;
-        if let (Some(table), Some((_, col))) = (&table, &noted) {
+        if let (Some((table, _)), Some((_, col))) = (&table, &noted) {
             let renamed = self.column_of(tbl, &to).map_or(to.clone(), |(_, c)| c);
             self.rename_published_column(table, col, &renamed)?;
         }
@@ -60,6 +60,9 @@ impl Engine {
             let renamed = self.column_of(tbl, &to).map_or(to, |(_, c)| c);
             self.active_catalog_mut()
                 .rename_column_comment(table, &col, &renamed);
+        }
+        if self.sess().speaks_mysql && table.is_some_and(|(_, ordinary)| ordinary) {
+            self.mysql_note_alter_records(0);
         }
         Ok(())
     }
