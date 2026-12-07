@@ -11,10 +11,12 @@
 
 mod compact_bytes;
 mod legality;
+mod mysql_distinct;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 pub(crate) use compact_bytes::CompactBytes;
 pub(crate) use legality::{ambiguous_output_name, check_order_by_positions, named_item};
+pub(crate) use mysql_distinct::bind_mysql_distinct_order_aliases;
 
 use spg_sql::ast::{ColumnName, Expr, Literal, OrderBy, SelectItem, SelectStatement};
 use spg_storage::{ColumnSchema, Row, Value};

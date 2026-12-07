@@ -478,6 +478,9 @@ impl Engine {
             // `GROUP BY ALL` and `*` widened before positions resolve
             expand_group_by_all(s);
             self.resolve_wildcard_positions(s);
+            if mysql {
+                crate::orderby::bind_mysql_distinct_order_aliases(s, self.active_catalog());
+            }
             resolve_order_by_position(s);
             // cost-based JOIN reorder, none for one table or non-INNER joins;
             // `SPG_TEST_PLAN_DETERMINISTIC=1` pins it for tests

@@ -1831,6 +1831,9 @@ fn handle_com_stmt_prepare(
         engine.set_current_session(session_id);
         match engine.prepare(sql) {
             Ok(stmt) => {
+                if let Err(error) = engine.check_mysql_prepared_distinct_order(&stmt) {
+                    return write_packet(stream, start_seqno, &errno::err_packet(&error, sql));
+                }
                 let (param_oids, mut cols) = engine.describe_prepared(&stmt);
                 engine.mysql_columns(&mut cols, sql);
                 let warnings = engine.mysql_prepare_diagnostics(&stmt);

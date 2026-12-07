@@ -109,6 +109,9 @@ pub(super) fn of_sentence(msg: &str) -> Option<(u16, &'static str)> {
     if msg.contains(" command denied to user '") {
         return Some((1142, "42000"));
     }
+    if msg.starts_with("Expression #") && msg.ends_with("this is incompatible with DISTINCT") {
+        return Some((3065, "HY000"));
+    }
     if msg.ends_with(", hence column cannot be dropped or renamed.") {
         return Some((3959, "HY000"));
     }
