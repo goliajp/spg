@@ -6842,12 +6842,12 @@ impl Engine {
                 tagged.push((order_keys, out));
                 self.mark_row(&mut marks, 0);
             }
-            // Streaming top-N: bound the accumulator to O(keep) rows.
             if let Some((k, descs)) = &topk_stream {
                 crate::orderby::topk_trim_recycling(
                     &mut tagged,
                     *k,
                     descs,
+                    &[],
                     &mut proj_pool,
                     &mut key_pool,
                     &mut topk_boundary,
@@ -9765,7 +9765,7 @@ impl Engine {
             tagged.push((keys, out_row));
             self.mark_row(&mut marks, surv_i);
             if let Some((k, descs)) = &topk_stream {
-                topk_trim(&mut tagged, *k, descs);
+                topk_trim(&mut tagged, *k, descs, key_collations);
             }
         }
         self.finish_row_marks(marks);

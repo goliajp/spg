@@ -1980,37 +1980,30 @@ pub(crate) fn order_by_collations(
 /// scans) while staying O(N) total time — the same top-N-heap complexity
 /// PG's tuplesort uses, without a per-row heap sift.
 ///
-/// The retained set after every trim is exactly the running top-`keep`,
-/// so a final [`partial_sort_tagged`] over the ≤ `2·keep` survivors
-/// yields the identical rows a full sort would. Rows sharing an ORDER BY
-/// key may be retained in a different order than a full sort would pick —
-/// but `select_nth_unstable_by` is already unstable, so no tie order was
-/// ever guaranteed. A no-op when `keep == 0` (LIMIT 0 is handled by the
-/// caller's truncation).
-pub(crate) fn topk_trim(tagged: &mut Vec<(Vec<OrderKey>, Row)>, keep: usize, descs: &[bool]) {
+/// The retained set after every trim is exactly the running top-`keep`.
+pub(crate) fn topk_trim(
+    tagged: &mut Vec<(Vec<OrderKey>, Row)>,
+    keep: usize,
+    descs: &[bool],
+    collations: &[Option<crate::collate::Collated>],
+) {
     topk_trim_recycling(
         tagged,
         keep,
         descs,
+        collations,
         &mut Vec::new(),
         &mut Vec::new(),
         &mut None,
     );
 }
 
-/// v7.39 (round 571) — the same trim, handing the dropped rows' value
-/// buffers back to the caller instead of freeing them.
-///
-/// A streaming top-N scan allocates a projection `Vec` per input row
-/// and keeps `keep` of them: on 500k rows with `LIMIT 10`, 499,990 are
-/// built and dropped almost at once, and a profile of that query put a
-/// quarter of the connection thread in the allocator. The accumulator
-/// is bounded at `2 * keep`, so every trim frees `keep` buffers with
-/// their capacity already grown — exactly what the next rows need.
+/// Trim the buffer and return the dropped rows' allocations to the scan.
 pub(crate) fn topk_trim_recycling<'a>(
     tagged: &mut Vec<(Vec<OrderKey>, Row<'a>)>,
     keep: usize,
     descs: &[bool],
+    collations: &[Option<crate::collate::Collated>],
     pool: &mut Vec<Vec<Value<'a>>>,
     key_pool: &mut Vec<Vec<OrderKey>>,
     boundary: &mut Option<Vec<OrderKey>>,
@@ -2028,7 +2021,7 @@ pub(crate) fn topk_trim_recycling<'a>(
     let trigger = keep.saturating_mul(2).max(TRIM_FLOOR);
     if keep > 0 && tagged.len() >= trigger {
         let cmp = |a: &(Vec<OrderKey>, Row<'a>), b: &(Vec<OrderKey>, Row<'a>)| {
-            cmp_multi_key(&a.0, &b.0, descs)
+            cmp_multi_key_in(&a.0, &b.0, descs, collations)
         };
         tagged.select_nth_unstable_by(keep - 1, cmp);
         for (mut keys, row) in tagged.drain(keep..) {
