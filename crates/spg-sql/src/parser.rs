@@ -785,6 +785,7 @@ mod routine_body;
 mod row_distinct;
 mod row_overlaps;
 mod row_source;
+mod rows_from;
 mod schema;
 mod script;
 mod sequence_options;
@@ -16098,188 +16099,11 @@ impl Parser {
                 tref
             });
         }
-        // `ROWS FROM ( srf(args) [, srf(args)]* )` — SQL-standard
-        // explicit parallel-zip syntax. Each entry lowers to its
-        // array-returning scalar form (unnest(x) → x itself; the
-        // FROM-SRF rewrite family → their scalar array calls) and
-        // the list rides the multi-arg unnest zip channel:
-        // NULL-padded to the longest, WITH ORDINALITY appends the
-        // counter. generate_series has no scalar array form and
-        // errors honestly.
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("rows"))
             && matches!(self.tokens.get(self.pos + 1), Some(Token::From))
             && matches!(self.tokens.get(self.pos + 2), Some(Token::LParen))
         {
-            self.advance(); // ROWS
-            self.advance(); // FROM
-            self.advance(); // (
-            let mut entries: Vec<Expr> = Vec::new();
-            // v7.39 (read01 round 74) — the generic channel, filled in parallel.
-            // Used only when some entry has no array form.
-            let mut generic: Vec<(String, Vec<Expr>)> = Vec::new();
-            loop {
-                let fn_name = self.expect_ident_like()?.to_ascii_lowercase();
-                if !matches!(self.peek(), Token::LParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected '(' after {fn_name} in ROWS FROM, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let mut fn_args: Vec<Expr> = Vec::new();
-                if !matches!(self.peek(), Token::RParen) {
-                    loop {
-                        fn_args.push(self.parse_expr(0)?);
-                        if matches!(self.peek(), Token::Comma) {
-                            self.advance();
-                            continue;
-                        }
-                        break;
-                    }
-                }
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected ')' after {fn_name}() arguments in ROWS FROM, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let entry = match fn_name.as_str() {
-                    "unnest" => {
-                        if fn_args.len() != 1 {
-                            return Err(
-                                self.err("unnest inside ROWS FROM takes exactly one array".into())
-                            );
-                        }
-                        fn_args.pop().expect("len checked")
-                    }
-                    "jsonb_array_elements"
-                    | "json_array_elements"
-                    | "jsonb_array_elements_text"
-                    | "json_array_elements_text"
-                    | "jsonb_object_keys"
-                    | "json_object_keys"
-                    | "skeys"
-                    | "svals"
-                    | "generate_subscripts" => crate::ast::Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: fn_name,
-                        args: fn_args,
-                    },
-                    "string_to_table" => crate::ast::Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: "string_to_array".to_string(),
-                        args: fn_args,
-                    },
-                    "regexp_split_to_table" => crate::ast::Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: "__regexp_split_to_table".to_string(),
-                        args: fn_args,
-                    },
-                    // v7.39 (read01 round 74) — an SRF with no array form
-                    // (`generate_series`, a user `RETURNS SETOF` function) has no
-                    // scalar expression to zip, so the WHOLE list switches to the
-                    // rows_from channel, which runs each function and zips the
-                    // rows themselves. The all-array case keeps the old lowering:
-                    // it is well-trodden and this must not disturb it.
-                    _ => {
-                        generic.push((fn_name, fn_args));
-                        if matches!(self.peek(), Token::Comma) {
-                            self.advance();
-                            continue;
-                        }
-                        break;
-                    }
-                };
-                generic.push((
-                    // The array-able entries carry their lowered expr along, so a
-                    // MIXED list still works: the engine sees the scalar array
-                    // form and unnests it.
-                    "__array".to_string(),
-                    alloc::vec![entry.clone()],
-                ));
-                entries.push(entry);
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    continue;
-                }
-                break;
-            }
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ')' to close ROWS FROM, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let with_ordinality = self.absorb_with_ordinality();
-            let (alias_ident, unnest_column_aliases) = self.parse_optional_alias_with_columns()?;
-            let name = alias_ident.clone().unwrap_or_else(|| "rows".to_string());
-            // v7.39 (read01 round 74) — some entry had no array form, so the whole
-            // list rides the generic channel.
-            if generic.iter().any(|(n, _)| n != "__array") {
-                let correlated = generic
-                    .iter()
-                    .any(|(_, a)| a.iter().any(Self::expr_has_any_column));
-                let tref = TableRef {
-                    qualified: false,
-                    token: crate::ast::SrcToken::NONE,
-                    name,
-                    alias: alias_ident,
-                    only: false,
-                    as_of_segment: None,
-                    unnest_expr: None,
-                    unnest_column_aliases,
-                    with_ordinality,
-                    generate_series_args: None,
-                    lateral_subquery: None,
-                    jsonb_each_text_arg: None,
-                    table_fn_call: None,
-                    rows_from: Some(generic),
-                    json_table: None,
-                    scalar_fn_item: false,
-                    ..Default::default()
-                };
-                return Ok(if correlated {
-                    Self::wrap_correlated_srf(tref)
-                } else {
-                    tref
-                });
-            }
-            let correlated = entries.iter().any(Self::expr_has_any_column);
-            let expr = if entries.len() == 1 {
-                entries.pop().expect("len checked")
-            } else {
-                crate::ast::Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: "__unnest_zip".to_string(),
-                    args: entries,
-                }
-            };
-            let tref = TableRef {
-                qualified: false,
-                token: crate::ast::SrcToken::NONE,
-                name,
-                alias: alias_ident,
-                only: false,
-                as_of_segment: None,
-                unnest_expr: Some(Box::new(expr)),
-                unnest_column_aliases,
-                with_ordinality,
-                generate_series_args: None,
-                lateral_subquery: None,
-                jsonb_each_text_arg: None,
-                table_fn_call: None,
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
-                ..Default::default()
-            };
-            return Ok(if correlated {
-                Self::wrap_correlated_srf(tref)
-            } else {
-                tref
-            });
+            return self.parse_rows_from();
         }
         // v7.11.7 — `FROM unnest(<expr>) [AS] <alias>` set-returning
         // source. Detect at the head before the bare-ident fallback;

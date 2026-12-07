@@ -197,31 +197,42 @@ fn write_ordinality(f: &mut fmt::Formatter<'_>, on: bool) -> fmt::Result {
     f.write_str(if on { " WITH ORDINALITY" } else { "" })
 }
 
-/// A ROWS FROM item in the spelling it was written in: an array item is
-/// a set-returning call kept as is, an array-backed split call, or an array to unnest.
-fn rows_from_item(name: &str, args: &[Expr]) -> String {
-    let list = |args: &[Expr]| {
-        let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
-        args.join(", ")
-    };
-    match (name, args) {
-        ("__array", [Expr::FunctionCall { name, args, .. }]) => match name.as_str() {
-            "string_to_array" => format!("string_to_table({})", list(args)),
-            "__regexp_split_to_table" => format!("regexp_split_to_table({})", list(args)),
-            "jsonb_array_elements"
-            | "json_array_elements"
-            | "jsonb_array_elements_text"
-            | "json_array_elements_text"
-            | "jsonb_object_keys"
-            | "json_object_keys"
-            | "skeys"
-            | "svals"
-            | "generate_subscripts" => format!("{name}({})", list(args)),
-            _ => format!("unnest({name}({}))", list(args)),
-        },
-        ("__array", args) => format!("unnest({})", list(args)),
-        (name, args) => format!("{name}({})", list(args)),
+impl TableRef {
+    /// The written call behind one entry of the ROWS FROM execution list.
+    #[must_use]
+    pub fn rows_from_call<'a>(name: &'a str, args: &'a [Expr]) -> (&'a str, &'a [Expr]) {
+        match (name, args) {
+            (
+                "__array",
+                [
+                    Expr::FunctionCall {
+                        name, args: inner, ..
+                    },
+                ],
+            ) => match name.as_str() {
+                "string_to_array" => ("string_to_table", inner),
+                "__regexp_split_to_table" => ("regexp_split_to_table", inner),
+                "jsonb_array_elements"
+                | "json_array_elements"
+                | "jsonb_array_elements_text"
+                | "json_array_elements_text"
+                | "jsonb_object_keys"
+                | "json_object_keys"
+                | "skeys"
+                | "svals"
+                | "generate_subscripts" => (name, inner),
+                _ => ("unnest", args),
+            },
+            ("__array" | "__rows_from_unnest", _) => ("unnest", args),
+            (name, args) => (name, args),
+        }
     }
+}
+
+fn rows_from_item(name: &str, args: &[Expr]) -> String {
+    let (name, args) = TableRef::rows_from_call(name, args);
+    let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
+    format!("{name}({})", args.join(", "))
 }
 
 /// A relation's name as the text must spell it to name the same relation:
