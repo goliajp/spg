@@ -6,7 +6,8 @@
 //! constraint ('i'), any other on its columns and the columns its
 //! expressions and predicate read ('a'), and on the table when it has no
 //! plain column; a generated column's expression on its own column ('i')
-//! and the columns it reads ('n').
+//! and the columns it reads ('n'); a partition key column is internal
+//! to its partitioned table ('i').
 
 use alloc::vec::Vec;
 
@@ -45,7 +46,7 @@ fn smallints(v: &Value<'_>) -> Vec<i32> {
 }
 
 pub(super) fn column_dependencies(cat: &Catalog) -> Vec<Dep> {
-    let mut out: Vec<Dep> = Vec::new();
+    let mut out = partition_key_dependencies(cat);
     let (cs, rows) = super::synth_pg_constraint(cat);
     let col = |n| at(&cs, n);
     let (o, ty, rel, key, frel, fkey, ind) = (
@@ -125,6 +126,32 @@ pub(super) fn column_dependencies(cat: &Catalog) -> Vec<Dep> {
                 out.push((me, (PG_CLASS, table, k), "a"));
             }
         }
+    }
+    out
+}
+
+fn partition_key_dependencies(cat: &Catalog) -> Vec<Dep> {
+    let mut out = Vec::new();
+    for key in cat.visible_relation_keys() {
+        let Some(table) = cat.get_by_key(&key) else {
+            continue;
+        };
+        let schema = table.schema();
+        let Some(spg_storage::PartitionRole::Parent {
+            key_column_positions,
+            ..
+        }) = schema.partitioned_as()
+        else {
+            continue;
+        };
+        let Some(oid) = super::relation_oid(cat, &key) else {
+            continue;
+        };
+        let table = (PG_CLASS, oid, 0);
+        out.extend(key_column_positions.iter().map(|&pos| {
+            let attnum = i32::from(schema.attnum_of(pos));
+            ((PG_CLASS, oid, attnum), table, "i")
+        }));
     }
     out
 }
