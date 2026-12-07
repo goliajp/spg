@@ -296,3 +296,49 @@ fn create_schema_with_view_and_index_replays_from_wal() {
         vec![vec![Value::text("items")]]
     );
 }
+
+#[test]
+fn create_schema_with_table_hierarchies_replays_from_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spg.db");
+    let mut db = Database::open_path(&path).unwrap();
+    db.execute("CREATE TABLE public.parent (wrong text)")
+        .unwrap();
+    db.execute(
+        "CREATE SCHEMA forest
+            CREATE TABLE parent (id int)
+            CREATE TABLE child () INHERITS (parent)
+            CREATE TABLE items (id int) PARTITION BY RANGE (id)
+            CREATE TABLE low PARTITION OF forest.items FOR VALUES FROM (0) TO (10)
+            CREATE TABLE rest PARTITION OF items DEFAULT",
+    )
+    .unwrap();
+    db.execute("INSERT INTO forest.child VALUES (7)").unwrap();
+    db.execute("INSERT INTO forest.items VALUES (8), (21)")
+        .unwrap();
+    db.simulate_crash();
+    Database::force_unlock(&path).unwrap();
+
+    let mut reopened = Database::open_path(&path).unwrap();
+    assert_eq!(
+        reopened.query("SELECT id FROM forest.parent").unwrap(),
+        vec![vec![Value::Int(7)]]
+    );
+    assert_eq!(
+        reopened.query("SELECT id FROM ONLY forest.low").unwrap(),
+        vec![vec![Value::Int(8)]]
+    );
+    assert_eq!(
+        reopened.query("SELECT id FROM ONLY forest.rest").unwrap(),
+        vec![vec![Value::Int(21)]]
+    );
+    reopened
+        .execute("INSERT INTO forest.items VALUES (9)")
+        .unwrap();
+    assert_eq!(
+        reopened
+            .query("SELECT id FROM ONLY forest.low ORDER BY id")
+            .unwrap(),
+        vec![vec![Value::Int(8)], vec![Value::Int(9)]]
+    );
+}

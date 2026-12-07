@@ -231,7 +231,8 @@ fn assert_schema_absent(e: &mut Engine) {
 #[test]
 fn create_schema_inherits_from_the_parent_in_the_new_schema() {
     let mut e = Engine::new();
-    e.execute("CREATE TABLE public.parent (wrong text)").unwrap();
+    e.execute("CREATE TABLE public.parent (wrong text)")
+        .unwrap();
     e.execute("SET search_path TO public").unwrap();
     e.execute(
         "CREATE SCHEMA family
