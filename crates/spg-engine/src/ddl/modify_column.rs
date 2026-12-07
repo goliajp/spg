@@ -7,7 +7,7 @@ mod varchar;
 
 use super::*;
 use crate::mysql_command_info::integer_alter_records;
-use varchar::widens_varchar_in_place;
+use varchar::VarcharGrowth;
 
 /// The `row`-th value of a column whose definition becomes another.
 struct Converted<'a> {
@@ -132,7 +132,10 @@ impl Engine {
             && ordinary
             && rename_to.is_none()
             && !cols.iter().any(|c| c.generated_stored_expr.is_some())
-            && widens_varchar_in_place(&old, &new)
+            && matches!(
+                VarcharGrowth::between(&old, &new),
+                Some(VarcharGrowth::SamePrefix)
+            )
         {
             let table = self
                 .active_catalog_mut()
