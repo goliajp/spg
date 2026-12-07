@@ -74,9 +74,9 @@ fn assert_truncation_warnings(s: &mut TcpStream, modern: bool, input: &[&str]) {
     }
     for value in input {
         let row = read_packet(s).1;
-        let (level, pos) = read_lenenc_string(&row, 0);
-        let (code, pos) = read_lenenc_string(&row, pos);
-        let (message, _) = read_lenenc_string(&row, pos);
+        let (level, level_bytes) = read_lenenc_string(&row, 0);
+        let (code, code_bytes) = read_lenenc_string(&row, level_bytes);
+        let (message, _) = read_lenenc_string(&row, level_bytes + code_bytes);
         assert_eq!(level, b"Warning");
         assert_eq!(code, b"1292");
         assert_eq!(
