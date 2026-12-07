@@ -92,3 +92,79 @@ fn a_written_set_operation_does_not_become_values() {
         ]
     );
 }
+
+#[test]
+fn a_values_alias_shadows_an_existing_tables_columns() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("scope.db");
+    let mut db = Database::open_path(&path).unwrap();
+    db.execute("CREATE TABLE src (label integer, n text)")
+        .unwrap();
+    db.execute("INSERT INTO src VALUES (7, 'table')").unwrap();
+
+    let values = "(VALUES ('x', 7), ('y', 8))";
+    for (name, projection, relation, predicate, expected) in [
+        (
+            "bare",
+            "*",
+            "src",
+            "label = 'x'",
+            vec![Value::text("x"), Value::Int(7)],
+        ),
+        (
+            "qualified",
+            "src.*",
+            "src",
+            "src.label = 'x'",
+            vec![Value::text("x"), Value::Int(7)],
+        ),
+        (
+            "expressions",
+            "label, src.n + 1 AS next",
+            "src",
+            "src.n > 7",
+            vec![Value::text("y"), Value::Int(9)],
+        ),
+        (
+            "distinct_name",
+            "label, other.n + 1 AS next",
+            "other",
+            "other.n > 7",
+            vec![Value::text("y"), Value::Int(9)],
+        ),
+    ] {
+        db.execute(&format!(
+            "CREATE VIEW {name} AS SELECT {projection} FROM {values} AS {relation}(label, n) WHERE {predicate}"
+        ))
+        .unwrap();
+        assert_eq!(
+            db.query(&format!("SELECT * FROM {name}")).unwrap(),
+            vec![expected]
+        );
+    }
+    db.execute("CREATE VIEW real_table AS SELECT t.label + 1 AS next, t.n FROM public.src AS t WHERE t.n = 'table'")
+        .unwrap();
+    drop(db);
+
+    let mut db = Database::open_path(&path).unwrap();
+    assert_eq!(
+        definition(&mut db, "qualified"),
+        vec![vec![Value::text(
+            " SELECT label,\n    n\n   FROM ( VALUES ('x'::text,7), ('y'::text,8)) src(label, n)\n  WHERE (label = 'x'::text);",
+        )]]
+    );
+    assert_eq!(
+        db.query("SELECT label, n, pg_typeof(label)::text, pg_typeof(n)::text FROM qualified")
+            .unwrap(),
+        vec![vec![
+            Value::text("x"),
+            Value::Int(7),
+            Value::text("text"),
+            Value::text("integer")
+        ]]
+    );
+    assert_eq!(
+        db.query("SELECT * FROM real_table").unwrap(),
+        vec![vec![Value::Int(8), Value::text("table")]]
+    );
+}
