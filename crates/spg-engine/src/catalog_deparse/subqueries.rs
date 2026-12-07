@@ -1,7 +1,4 @@
-//! A view's subqueries as PostgreSQL 18.6's deparse lays them out: each a
-//! query of its own, its lines indented eight more than the query around
-//! it (`( SELECT max(b1.y) AS max\n           FROM b1`), an `EXISTS` and an
-//! `IN` parenthesised as an operand.
+//! A view's subqueries, indented eight spaces inside the surrounding query.
 
 use alloc::format;
 use alloc::string::String;
@@ -22,7 +19,10 @@ pub(super) fn render(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> Option<String> {
         _ => format!("({text})"),
     };
     Some(match e {
-        Expr::ScalarSubquery(s) => format!("({})", body(s)?),
+        Expr::ScalarSubquery(s) => match s.written_array_query() {
+            Some(query) => format!("ARRAY({})", body(query)?),
+            None => format!("({})", body(s)?),
+        },
         Expr::Exists { subquery, negated } => {
             let exists = format!("EXISTS ({})", body(subquery)?);
             match negated {

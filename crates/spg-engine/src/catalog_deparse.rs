@@ -339,8 +339,10 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                         None => render(array, cx),
                     }
                 }
-                // a subquery brings its own pair
-                Expr::ScalarSubquery(_) if cx.view.is_some() => {
+                // a bare subquery brings its own parentheses
+                Expr::ScalarSubquery(s)
+                    if cx.view.is_some() && s.written_array_query().is_none() =>
+                {
                     let laid = render(array, cx);
                     String::from(&laid[1..laid.len().saturating_sub(1)])
                 }
