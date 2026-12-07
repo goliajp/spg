@@ -76,3 +76,65 @@ fn grouping_function_bitmask_multi_arg() {
         "0:x1:10,0:x2:20,1:x*:30,0:y1:30,1:y*:30,2:*1:40,2:*2:20,3:**:60"
     );
 }
+
+#[test]
+fn grouping_mask_keeps_its_implicit_column_name() {
+    use spg_sql::parser::parse_statement;
+    use spg_storage::{DataType, Value};
+
+    let mut engine = Engine::new();
+    setup(&mut engine);
+    for (group_by, masks) in [
+        ("a", vec![Value::Int(0), Value::Int(0)]),
+        (
+            "ROLLUP(a)",
+            vec![Value::Int(0), Value::Int(0), Value::Int(1)],
+        ),
+        (
+            "GROUPING SETS ((), (a))",
+            vec![Value::Int(0), Value::Int(0), Value::Int(1)],
+        ),
+    ] {
+        let sql = format!(
+            "SELECT GROUPING(a), GROUPING(a)::bigint, (GROUPING(a) + 1)::bigint, \
+             GROUPING(a) AS chosen FROM t GROUP BY {group_by} ORDER BY 1"
+        );
+        let expected = [
+            ("grouping", DataType::Int),
+            ("grouping", DataType::BigInt),
+            ("int8", DataType::BigInt),
+            ("chosen", DataType::Int),
+        ];
+        let (_, described) = engine.describe_prepared(&parse_statement(&sql).unwrap());
+        let QueryResult::Rows { columns, rows } = engine.execute(&sql).unwrap() else {
+            panic!("{sql} did not return rows");
+        };
+        for schema in [&described, &columns] {
+            let actual: Vec<_> = schema.iter().map(|c| (c.name.as_str(), c.ty)).collect();
+            assert_eq!(actual, expected, "{sql}");
+        }
+        let values: Vec<_> = rows.into_iter().map(|r| r.values[0].clone()).collect();
+        assert_eq!(values, masks, "{sql}");
+    }
+}
+
+#[test]
+fn grouping_mask_name_is_visible_in_derived_relations() {
+    let mut engine = Engine::new();
+    setup(&mut engine);
+    engine
+        .execute("CREATE VIEW masks AS SELECT GROUPING(a) FROM t GROUP BY ROLLUP(a)")
+        .unwrap();
+    assert_eq!(text(&mut engine, "SELECT MAX(grouping) FROM masks"), "1");
+    assert_eq!(
+        text(
+            &mut engine,
+            "SELECT MAX(grouping) FROM (SELECT GROUPING(a) FROM t GROUP BY ROLLUP(a)) q",
+        ),
+        "1"
+    );
+    engine
+        .execute("CREATE VIEW old_masks AS SELECT 1::int")
+        .unwrap();
+    assert_eq!(text(&mut engine, "SELECT int4 FROM old_masks"), "1");
+}

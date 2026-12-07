@@ -93,3 +93,30 @@ fn xml_null_passthrough() {
         spg_storage::Value::Null
     ));
 }
+
+#[test]
+fn xmlserialize_keeps_its_implicit_column_name_and_result_type() {
+    use spg_sql::parser::parse_statement;
+    use spg_storage::DataType;
+
+    let mut engine = spg_engine::Engine::new();
+    let sql = "SELECT XMLSERIALIZE(CONTENT '<tag/>'::xml AS text), \
+               XMLSERIALIZE(DOCUMENT '<tag/>'::xml AS varchar(12)) AS serialized, \
+               XMLPI(NAME example), XMLROOT('<tag/>'::xml, VERSION '1.1')";
+    let expected = [
+        ("xmlserialize", DataType::Text),
+        ("serialized", DataType::Varchar(12)),
+        ("xmlpi", DataType::Xml),
+        ("xmlroot", DataType::Xml),
+    ];
+    let (_, described) = engine.describe_prepared(&parse_statement(sql).unwrap());
+    let spg_engine::QueryResult::Rows { columns, rows } = engine.execute(sql).unwrap() else {
+        panic!("{sql} did not return rows");
+    };
+    for schema in [&described, &columns] {
+        let actual: Vec<_> = schema.iter().map(|c| (c.name.as_str(), c.ty)).collect();
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].values[0], spg_storage::Value::text("<tag/>"));
+}
