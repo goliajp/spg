@@ -2278,7 +2278,9 @@ impl Engine {
                     self.record_database_owner(n, owner.as_deref());
                     modified_catalog = true;
                 }
-                if let Some(c) = collation {
+                if let Some(c) = collation
+                    && c != self.database_collation()
+                {
                     if self.declare_database_collation(&c)? {
                         modified_catalog = true;
                         // the collation is one setting for the whole datadir, as index keys are
