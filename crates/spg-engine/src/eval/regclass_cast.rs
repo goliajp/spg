@@ -207,4 +207,11 @@ mod tests {
     fn a_constant_regclass_cast_is_looked_up_once_a_statement() {
         assert_single_lookup(&mut engine_with_relations());
     }
+
+    #[test]
+    fn a_fresh_statement_looks_up_the_same_regclass_name_again() {
+        let mut engine = engine_with_relations();
+        assert_single_lookup(&mut engine);
+        assert_single_lookup(&mut engine);
+    }
 }
