@@ -80,3 +80,83 @@ fn row_order_retains_number_type_when_rebound_with_text() {
         query_ok(&mut stream, "DROP TABLE retyped");
     }
 }
+
+#[test]
+fn row_order_retyping_is_local_to_the_prepared_statement() {
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let mut stream = connect(&addr, modern);
+        setup_text_rows(&mut stream);
+        let sql = "SELECT CAST((v,b) >= (?,1) AS SIGNED) FROM retyped ORDER BY id";
+        let earlier = prepare(&mut stream, sql, modern);
+        assert_row_binding(
+            &mut stream,
+            earlier,
+            NUMERIC_ONE,
+            modern,
+            (NUMERIC_ROWS, COLUMN_WARNINGS),
+        );
+
+        let id = prepare(&mut stream, sql, modern);
+        assert_row_binding(
+            &mut stream,
+            id,
+            TEXT_ONE,
+            modern,
+            (&[Some(1), Some(0), None, Some(1)], &[]),
+        );
+        assert_row_binding(
+            &mut stream,
+            id,
+            REUSED_ONE,
+            modern,
+            (&[Some(1), Some(0), None, Some(1)], &[]),
+        );
+        let null_rows = &[None; 4];
+        assert_row_binding(&mut stream, id, &[1, 0], modern, (null_rows, &[]));
+        assert_row_binding(
+            &mut stream,
+            id,
+            NUMERIC_ONE,
+            modern,
+            (NUMERIC_ROWS, COLUMN_WARNINGS),
+        );
+        assert_row_binding(
+            &mut stream,
+            id,
+            TEXT_ONE,
+            modern,
+            (NUMERIC_ROWS, COLUMN_WARNINGS),
+        );
+        assert_row_binding(
+            &mut stream,
+            id,
+            &[1, 0],
+            modern,
+            (null_rows, COLUMN_WARNINGS),
+        );
+        query_ok(&mut stream, "DROP TABLE retyped");
+    }
+}
+
+#[test]
+fn row_order_warns_only_when_a_retyped_operand_is_read() {
+    let (_guard, addr) = spawn();
+    for modern in [false, true] {
+        let mut stream = connect(&addr, modern);
+        setup_text_rows(&mut stream);
+        for (expr, filter, expected) in [
+            ("(v,b) >= (?,1)", "id=3", (&[None][..], &[][..])),
+            ("(?,1) <= (v,b)", "id=3", (&[None], &["2x"])),
+            ("(v,b) >= (?,1)", "id=0", (&[], &[])),
+            ("(id,v) >= (0,?)", "id > 0", (&[Some(1); 4], &[])),
+        ] {
+            let sql =
+                format!("SELECT CAST({expr} AS SIGNED) FROM retyped WHERE {filter} ORDER BY id");
+            let id = prepare(&mut stream, &sql, modern);
+            assert_row_binding(&mut stream, id, NUMERIC_ONE, modern, (expected.0, &[]));
+            assert_row_binding(&mut stream, id, b"\x00\x01\xfd\x00\x022x", modern, expected);
+        }
+        query_ok(&mut stream, "DROP TABLE retyped");
+    }
+}
