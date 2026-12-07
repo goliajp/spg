@@ -104,15 +104,19 @@ fn statistics_cast(written: &[Token], target: CastTarget) -> Option<StatisticsCa
         [_, Token::Dot, ..] => return None,
         _ => (written, false),
     };
-    if let CastTarget::Named(name) = &target
-        && let Some((spelling, unqualified_name)) = modifiers::spelling(written, name, qualified)
-    {
-        return Some(StatisticsCast {
-            target,
-            spelling,
-            unqualified_name,
-        });
-    }
+    let modified = match &target {
+        CastTarget::Named(name) => modifiers::spelling(written, name, qualified),
+        _ => None,
+    };
+    let (spelling, unqualified_name) = modified.or_else(|| scalar_spelling(written, qualified))?;
+    Some(StatisticsCast {
+        target,
+        spelling,
+        unqualified_name,
+    })
+}
+
+fn scalar_spelling(written: &[Token], qualified: bool) -> Option<(String, Option<String>)> {
     let [name, Token::RParen | Token::As | Token::DoubleColon, ..] = written else {
         return None;
     };
@@ -155,9 +159,8 @@ fn statistics_cast(written: &[Token], target: CastTarget) -> Option<StatisticsCa
     if quoted {
         spelling.push('"');
     }
-    Some(StatisticsCast {
-        target,
+    Some((
         spelling,
-        unqualified_name: (is_type_ident && !qualified).then(|| name.clone()),
-    })
+        (is_type_ident && !qualified).then(|| name.clone()),
+    ))
 }
