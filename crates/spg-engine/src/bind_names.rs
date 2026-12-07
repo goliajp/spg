@@ -285,12 +285,12 @@ fn written_names<'a>(
             rel.extend(table.as_mut());
         }
         Statement::AlterIndex(a) => idx.push(&mut a.name),
+        Statement::CreateStatistics { table, .. } => rel.push(table),
         Statement::CreatePolicy(p) => rel.push(&mut p.table),
         Statement::AlterPolicy(p) => rel.push(&mut p.table),
         Statement::DropPolicy(p) => rel.push(&mut p.table),
         Statement::CreateTrigger(c) => rel.push(&mut c.table),
         Statement::CreateRule(c) => rel.push(&mut c.table),
-        Statement::CreateStatistics { table, .. } => kept.push(table),
         Statement::AlterSequence(s) => rel.push(&mut s.name),
         Statement::AlterViewOptions(a) => rel.push(&mut a.name),
         Statement::AlterTable(a) => {

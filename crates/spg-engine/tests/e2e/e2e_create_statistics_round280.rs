@@ -290,6 +290,7 @@ fn qualified_statistics_keys_reject_unbound_columns_even_for_duplicates() {
         let error = e.execute(&sql).unwrap_err();
         let (actual_code, message) = spg_engine::sqlstate::error_to_wire(&error);
         assert_eq!(actual_code, code, "{sql}: {message}");
+        let message = message.strip_prefix("parse: ").unwrap_or(&message);
         assert!(message.starts_with(text), "{sql}: {message}");
     }
     assert_eq!(
