@@ -62,8 +62,8 @@ pub(crate) fn bind_ddl(stmt: &mut Statement, cat: &Catalog) {
         Statement::AlterTable(s) => {
             for t in &mut s.targets {
                 match t {
-                    AlterTableTarget::AddColumn { column: c, .. }
-                    | AlterTableTarget::ModifyColumn { definition: c, .. } => column(c, &mut bind),
+                    AlterTableTarget::AddColumn { column: c, .. } => column(c, &mut bind),
+                    AlterTableTarget::ModifyColumn(c) => column(&mut c.definition, &mut bind),
                     AlterTableTarget::AddTableConstraint { constraint: t, .. } => {
                         constraint(t, &mut bind);
                     }

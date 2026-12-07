@@ -3,7 +3,7 @@
 use alloc::string::String;
 
 use alloc::vec::Vec;
-use spg_sql::ast::{AlterTableTarget, Statement};
+use spg_sql::ast::{AlterTableTarget, ModifyColumn, Statement};
 use spg_storage::Value;
 
 use crate::{CancelToken, Engine, EngineError, QueryResult, TxId};
@@ -31,9 +31,9 @@ impl Engine {
             Statement::AlterTable(alter) => {
                 for target in &alter.targets {
                     if let AlterTableTarget::AddColumn { column, .. }
-                    | AlterTableTarget::ModifyColumn {
+                    | AlterTableTarget::ModifyColumn(ModifyColumn {
                         definition: column, ..
-                    } = target
+                    }) = target
                     {
                         crate::mysql_decl::number_warnings(column, &mut warnings);
                     }

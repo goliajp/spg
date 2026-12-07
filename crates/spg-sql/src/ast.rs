@@ -50,6 +50,8 @@ mod xml_table;
 use literal_display::interval_text;
 pub use range_type::RangeTypeOptions;
 mod maintain;
+mod modify_column;
+pub use modify_column::ModifyColumn;
 mod objects;
 mod statistics_key;
 pub use statistics_key::{StatisticsCast, StatisticsKey};
@@ -1533,18 +1535,6 @@ pub struct AlterTableStatement {
     /// Written `ALTER VIEW`, which reaches only a view.
     pub view: bool,
 }
-/// v7.39.9 — the `FIRST` / `AFTER c` trailer, written back the way it was read.
-fn write_column_position(
-    f: &mut core::fmt::Formatter<'_>,
-    pos: Option<&ColumnPosition>,
-) -> core::fmt::Result {
-    match pos {
-        Some(ColumnPosition::First) => f.write_str(" FIRST"),
-        Some(ColumnPosition::After(c)) => write!(f, " AFTER {}", quote_ident(c)),
-        None => Ok(()),
-    }
-}
-
 /// v7.39.9 — where MySQL's `ADD` / `MODIFY` / `CHANGE` puts a column.
 ///
 /// The row encoding is positional and `SELECT *` reads it in order, so
@@ -1597,18 +1587,7 @@ pub enum AlterTableTarget {
         /// the column goes. `None` is the PostgreSQL form and appends.
         position: Option<ColumnPosition>,
     },
-    /// MySQL's `MODIFY COLUMN c <definition>` and `CHANGE COLUMN old new
-    /// <definition>`: the definition is replaced, so NOT NULL and DEFAULT
-    /// not restated are dropped (MySQL 9.7.2); CHANGE also renames.
-    ModifyColumn {
-        /// The column as it is named now.
-        column: String,
-        /// `CHANGE`'s new name; `None` for `MODIFY`, which keeps it.
-        rename_to: Option<String>,
-        /// The whole new definition, exactly as written.
-        definition: ColumnDef,
-        position: Option<ColumnPosition>,
-    },
+    ModifyColumn(ModifyColumn),
     /// v7.39.9 — MySQL's `RENAME {INDEX|KEY} old TO new`.
     RenameIndex {
         old: String,
@@ -7733,28 +7712,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             }
             write!(f, "{}", quote_ident(name))
         }
-        AlterTableTarget::ModifyColumn {
-            column,
-            rename_to,
-            definition,
-            position,
-        } => {
-            if let Some(new) = rename_to {
-                write!(
-                    f,
-                    "CHANGE COLUMN {} {} {}",
-                    quote_ident(column),
-                    quote_ident(new),
-                    definition.ty
-                )?;
-            } else {
-                write!(f, "MODIFY COLUMN {} {}", quote_ident(column), definition.ty)?;
-            }
-            if !definition.nullable {
-                f.write_str(" NOT NULL")?;
-            }
-            write_column_position(f, position.as_ref())
-        }
+        AlterTableTarget::ModifyColumn(change) => write!(f, "{change}"),
         AlterTableTarget::RenameIndex { old, new } => {
             write!(
                 f,

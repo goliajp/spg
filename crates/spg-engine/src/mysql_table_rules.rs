@@ -214,7 +214,7 @@ impl Engine {
             } if !if_exists && named(column).is_none() => {
                 alloc::format!("Can't DROP '{column}'; check that column/key exists")
             }
-            T::ModifyColumn { column: c, .. }
+            T::ModifyColumn(spg_sql::ast::ModifyColumn { column: c, .. })
             | T::RenameColumn { old: c, .. }
             | T::AlterColumnSetDefault { column: c, .. }
             | T::AlterColumnDropDefault { column: c }

@@ -443,12 +443,7 @@ impl Engine {
                 if_not_exists,
                 position,
             } => self.add_column_to_row_type(tbl, column, if_not_exists, position),
-            T::ModifyColumn {
-                column,
-                rename_to,
-                definition,
-                position,
-            } => self.alter_modify_column(tbl, column, rename_to, definition, position),
+            T::ModifyColumn(change) => self.alter_modify_column(tbl, change),
             T::RenameIndex { old, new } => self.rename_mysql_key(tbl, &old, &new),
             T::SetTableAutoIncrement(n) => self.alter_set_table_auto_increment(tbl, n),
             T::SetEngine(name) => Self::alter_set_engine(&name),

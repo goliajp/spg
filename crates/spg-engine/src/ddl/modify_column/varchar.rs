@@ -8,17 +8,16 @@ pub(super) enum VarcharGrowth {
 }
 
 impl VarcharGrowth {
-    pub(super) fn between(old: &ColumnSchema, new: &ColumnSchema) -> Option<Self> {
+    pub(super) fn between(old: &ColumnSchema, new: &ColumnSchema, copy: bool) -> Option<Self> {
         let (DataType::Varchar(before), DataType::Varchar(after)) = (old.ty, new.ty) else {
             return None;
         };
-        if before == 0
-            || before >= after
-            || (ColumnSchema {
-                ty: old.ty,
-                ..new.clone()
-            }) != *old
-        {
+        let mut same_type = new.clone();
+        same_type.ty = old.ty;
+        if copy {
+            same_type.default.clone_from(&old.default);
+        }
+        if before == 0 || before >= after || same_type != *old {
             return None;
         }
         let collation = crate::system_catalog::mysql_collation_name(old);
