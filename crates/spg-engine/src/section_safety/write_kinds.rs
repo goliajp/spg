@@ -11,6 +11,16 @@ pub(super) const UPDATES: u8 = 2;
 pub(super) const DEFAULTS: u8 = 8;
 pub(super) const DELETES: u8 = 4;
 
+/// Whether `stmt` only inserts into each of `tables`: no update, delete
+/// or upsert of any of them, in itself or in a data-modifying CTE.
+pub(super) fn inserts_only(stmt: &Statement, tables: &[String]) -> bool {
+    let kinds = write_kinds(stmt);
+    tables.iter().all(|t| {
+        let kind = (kinds.iter().filter(|(name, _)| name == t)).fold(0, |acc, (_, k)| acc | k);
+        kind == INSERTS
+    })
+}
+
 /// The tables `stmt` writes and how: its own target and those of its
 /// data-modifying CTEs. `ON CONFLICT DO UPDATE` inserts and updates.
 pub(super) fn write_kinds(stmt: &Statement) -> Vec<(String, u8)> {

@@ -1,6 +1,5 @@
-//! A string where MySQL takes a number, in a MySQL session: the string a
-//! column holds is read as a DOUBLE, and the cast that reads it is written
-//! there before the statement is planned.
+//! Where MySQL reads a string column as a number, cast it to DOUBLE before
+//! the statement is planned.
 //!
 //! Measured on MySQL 9.7. A TEXT or BLOB column read so warns of nothing
 //! (`x + 0` over `'a'` is 0), where a VARCHAR, VARBINARY or an expression
@@ -37,9 +36,10 @@ pub(crate) fn rewrite(
     cat: &Catalog,
     dialect: Dialect,
     params: &[MysqlRowParam<'_>],
+    bind_date_warnings: bool,
 ) {
     zerofill::rewrite(stmt, cat, dialect);
-    statements::rewrite(stmt, cat, params);
+    statements::rewrite(stmt, cat, params, bind_date_warnings);
 }
 
 use kind::{Kind, as_double, wrap};
@@ -198,15 +198,15 @@ impl Scope<'_> {
                 Expr::FunctionCall { name, args, .. } | Expr::WindowFunction { name, args, .. } => {
                     self.call(&name.to_ascii_lowercase(), args);
                 }
-                Expr::ScalarSubquery(q) | Expr::Exists { subquery: q, .. } => self.select(q),
+                Expr::ScalarSubquery(q) | Expr::Exists { subquery: q, .. } => self.select(q, false),
                 Expr::InSubquery { expr, subquery, .. } => {
                     self.rewrite(expr);
-                    self.select(subquery);
+                    self.select(subquery, false);
                 }
                 Expr::RowInSubquery { row, subquery, .. }
                 | Expr::RowCmpSubquery { row, subquery, .. } => {
                     row.iter_mut().for_each(|e| self.rewrite(e));
-                    self.select(subquery);
+                    self.select(subquery, false);
                 }
                 _ => {}
             }
@@ -264,14 +264,14 @@ impl Scope<'_> {
     }
 
     /// A query with the columns of its FROM in scope, then this scope's.
-    fn select(&self, s: &mut SelectStatement) {
+    fn select(&self, s: &mut SelectStatement, bind_date_warnings: bool) {
         for c in &mut s.ctes {
             if let CteBody::Select(body) = &mut c.body {
-                self.select(body);
+                self.select(body, false);
             }
         }
         for (_, u) in &mut s.unions {
-            self.select(u);
+            self.select(u, false);
         }
         self.union_literals(s);
         self.union_truths(s);
@@ -288,7 +288,7 @@ impl Scope<'_> {
             core::iter::once(&mut from.primary)
                 .chain(from.joins.iter_mut().map(|j| &mut j.table))
                 .filter_map(|t| t.lateral_subquery.as_deref_mut())
-                .for_each(|q| outer.select(q));
+                .for_each(|q| outer.select(q, false));
         }
         crate::mysql_invisible::expand(s, self.cat, &ctes);
         let cols = self.columns_of(s, &ctes);
@@ -299,7 +299,7 @@ impl Scope<'_> {
         };
         for item in &mut s.items {
             if let SelectItem::Expr { expr, .. } = item {
-                here.rewrite_select_item(expr);
+                here.rewrite_select_item(expr, bind_date_warnings);
             }
         }
         let joins = s.from.iter_mut().flat_map(|f| f.joins.iter_mut());

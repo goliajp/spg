@@ -448,7 +448,6 @@ impl Engine {
     ) -> bool {
         let by_functions = self.resolve_attribute_calls(stmt)
             | crate::info_schema_calls::bind_statement(self.active_catalog(), stmt);
-        // a row comparison is expanded before the casts its pairs take
         crate::row_stars::expand(self.active_catalog(), stmt);
         let mysql = self.sess().speaks_mysql;
         if !mysql {
@@ -457,12 +456,7 @@ impl Engine {
         self.cast_zone_free_operands(stmt);
         if mysql {
             crate::mysql_collate_casts::rewrite(stmt, self.active_catalog());
-            crate::mysql_number_reads::rewrite(
-                stmt,
-                self.active_catalog(),
-                self.sql_dialect(),
-                params,
-            );
+            self.rewrite_mysql_number_reads(stmt, params);
             crate::row_compare::expand_statement(self.active_catalog(), stmt, mysql);
         }
         // constants are folded once, here: a cast on one hides an index (`id = 7::int`)

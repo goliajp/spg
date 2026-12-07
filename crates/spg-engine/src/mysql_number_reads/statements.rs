@@ -54,7 +54,12 @@ pub(super) fn item_columns(cat: &Catalog, t: &TableRef, ctes: &[&Cte]) -> Vec<Co
 }
 
 /// The casts of `stmt`'s strings that stand where MySQL takes a number.
-pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog, params: &[MysqlRowParam<'_>]) {
+pub(crate) fn rewrite(
+    stmt: &mut Statement,
+    cat: &Catalog,
+    params: &[MysqlRowParam<'_>],
+    bind_date_warnings: bool,
+) {
     let none = Scope {
         cat,
         cols: &[],
@@ -69,9 +74,9 @@ pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog, params: &[MysqlRowPar
         }
     };
     match stmt {
-        Statement::Select(s) => none.select(s),
-        Statement::Explain(x) => rewrite(&mut x.inner, cat, params),
-        Statement::CreateMaterializedView(m) if m.as_plain_table => none.select(&mut m.body),
+        Statement::Select(s) => none.select(s, bind_date_warnings),
+        Statement::Explain(x) => rewrite(&mut x.inner, cat, params, false),
+        Statement::CreateMaterializedView(m) if m.as_plain_table => none.select(&mut m.body, false),
         Statement::Insert(i) => {
             crate::mysql_invisible::name_columns(i, cat);
             let target = of(&i.table, i.table_qualified);
@@ -86,7 +91,7 @@ pub(crate) fn rewrite(stmt: &mut Statement, cat: &Catalog, params: &[MysqlRowPar
                 }
             }
             if let Some(q) = &mut i.select_source {
-                none.select(q);
+                none.select(q, false);
             }
             if let Some(OnConflictAction::Update { assignments, .. }) =
                 i.on_conflict.as_mut().map(|c| &mut c.action)

@@ -17,8 +17,8 @@ pub enum MysqlRowParam<'a> {
 }
 
 impl Scope<'_> {
-    pub(super) fn rewrite_select_item(&self, expr: &mut Expr) {
-        if !self.params.is_empty() {
+    pub(super) fn rewrite_select_item(&self, expr: &mut Expr, bind_date_warnings: bool) {
+        if bind_date_warnings {
             crate::expr_analysis::rewrite_nodes_mut(expr, &mut |expr| {
                 if let Expr::Binary {
                     lhs,

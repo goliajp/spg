@@ -7,6 +7,24 @@ use spg_sql::parser::{self, ParseError};
 use crate::{Engine, MysqlRowParam};
 
 impl Engine {
+    pub(super) fn rewrite_mysql_number_reads(
+        &self,
+        stmt: &mut Statement,
+        params: &[MysqlRowParam<'_>],
+    ) {
+        // The diagnostic call has an AST-only marker. A write can be replayed as SQL.
+        let bind_date_warnings = !params.is_empty()
+            && matches!(stmt, Statement::Select(_))
+            && self.section_facts(stmt).is_read_only();
+        crate::mysql_number_reads::rewrite(
+            stmt,
+            self.active_catalog(),
+            self.sql_dialect(),
+            params,
+            bind_date_warnings,
+        );
+    }
+
     /// Parse and pre-process a SQL string once, for [`Engine::execute_prepared`] to run again:
     /// ORDER BY positions are resolved, `$N` placeholders stay for each call to fill, and clock
     /// calls stay so the statement reads the clock when it runs. Pgwire's `Parse` lands here.

@@ -40,7 +40,7 @@ use spg_sql::ast::{Expr, Statement};
 use spg_storage::FkAction;
 
 mod write_kinds;
-use write_kinds::{DEFAULTS, DELETES, INSERTS, UPDATES, write_kinds};
+use write_kinds::{DEFAULTS, DELETES, INSERTS, UPDATES, inserts_only, write_kinds};
 
 use crate::transaction::{TxStmtClass, classify_stmt_for_tx};
 
@@ -58,6 +58,12 @@ pub(crate) struct SectionFacts {
     only_its_tables: bool,
     /// For DML: every table it names it only inserts into.
     inserts_only: bool,
+}
+
+impl SectionFacts {
+    pub(crate) fn is_read_only(&self) -> bool {
+        matches!(self.class, TxStmtClass::ReadOnly) && !self.calls_writer && !self.locks_rows
+    }
 }
 
 impl crate::Engine {
@@ -92,16 +98,6 @@ impl crate::Engine {
                 })
             })
     }
-}
-
-/// Whether `stmt` only inserts into each of `tables`: no update, delete
-/// or upsert of any of them, in itself or in a data-modifying CTE.
-fn inserts_only(stmt: &Statement, tables: &[String]) -> bool {
-    let kinds = write_kinds(stmt);
-    tables.iter().all(|t| {
-        let kind = (kinds.iter().filter(|(name, _)| name == t)).fold(0, |acc, (_, k)| acc | k);
-        kind == INSERTS
-    })
 }
 
 /// Whether a key's action writes the child table.
@@ -162,7 +158,7 @@ impl crate::Engine {
         match &f.class {
             TxStmtClass::TxControl => matches!(stmt, Statement::Begin(_)),
             TxStmtClass::ReadOnly if matches!(stmt, Statement::Explain { .. }) => false,
-            TxStmtClass::ReadOnly => !f.calls_writer && !f.locks_rows,
+            TxStmtClass::ReadOnly => f.is_read_only(),
             TxStmtClass::Dml(_) | TxStmtClass::Other => false,
         }
     }
