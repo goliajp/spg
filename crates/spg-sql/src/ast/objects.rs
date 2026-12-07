@@ -261,7 +261,14 @@ pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             if !kinds.is_empty() {
                 write!(f, "({}) ", kinds.join(", "))?;
             }
-            write!(f, "ON {} FROM {}", columns.join(", "), quote_ident(table))
+            f.write_str("ON ")?;
+            for (i, key) in columns.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{key}")?;
+            }
+            write!(f, " FROM {}", quote_ident(table))
         }
         Statement::AlterStatisticsTarget {
             name,

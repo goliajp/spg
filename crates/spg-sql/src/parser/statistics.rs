@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{AlterObjectKind, Expr, Statement};
+use crate::ast::{AlterObjectKind, Expr, SrcToken, Statement, StatisticsKey};
 use crate::lexer::Token;
 
 impl Parser {
@@ -40,6 +40,7 @@ impl Parser {
         }
         self.expect_token(&Token::From, "FROM")?;
         let table = self.expect_relation_name()?;
+        self.parse_statistics_alias()?;
         Ok(Statement::CreateStatistics {
             name,
             if_not_exists,
@@ -49,17 +50,96 @@ impl Parser {
         })
     }
 
-    fn parse_statistics_column(&mut self) -> Result<String, ParseError> {
+    fn parse_statistics_column(&mut self) -> Result<StatisticsKey, ParseError> {
         if !matches!(self.peek(), Token::LParen) {
-            return self.expect_ident_like();
+            let name = if self.older_release || self.mysql_dialect {
+                self.expect_ident_like()?
+            } else {
+                let name = self.expect_one_ident()?;
+                if matches!(self.peek(), Token::Dot) {
+                    while matches!(self.peek(), Token::Dot) {
+                        self.advance();
+                        self.expect_one_ident()?;
+                    }
+                    return Err(self.err("expected a parenthesized statistics key".into()));
+                }
+                name
+            };
+            return Ok(StatisticsKey::Name(name));
+        }
+        if let Some(key) = self.parse_qualified_statistics_column()? {
+            return Ok(key);
         }
         let unsupported = self.err(String::from(
             "CREATE STATISTICS supports only plain column keys",
         ));
         match self.parse_paren_expr("statistics key")? {
-            Expr::Column(c) if c.qualifier.is_none() && !c.token.is_whole_row() => Ok(c.name),
+            Expr::Column(c) if c.qualifier.is_none() && !c.token.is_whole_row() => {
+                Ok(StatisticsKey::Parenthesized {
+                    qualifier: Vec::new(),
+                    name: c.name,
+                    token: c.token,
+                })
+            }
             _ => Err(unsupported),
         }
+    }
+
+    fn parse_qualified_statistics_column(&mut self) -> Result<Option<StatisticsKey>, ParseError> {
+        let start = self.pos;
+        let mut token = start;
+        while matches!(self.tokens.get(token), Some(Token::LParen)) {
+            token += 1;
+        }
+        if !matches!(self.tokens.get(token + 1), Some(Token::Dot)) {
+            return Ok(None);
+        }
+        let last_consumed = self.last_consumed;
+        let parentheses = token - start;
+        self.pos = token;
+        let mut parts = alloc::vec![self.expect_one_ident()?];
+        while matches!(self.peek(), Token::Dot) {
+            self.advance();
+            let Ok(part) = self.expect_one_ident() else {
+                self.pos = start;
+                self.last_consumed = last_consumed;
+                return Ok(None);
+            };
+            parts.push(part);
+        }
+        if !(0..parentheses).all(|n| matches!(self.tokens.get(self.pos + n), Some(Token::RParen))) {
+            self.pos = start;
+            self.last_consumed = last_consumed;
+            return Ok(None);
+        }
+        if parts.len() > 4 {
+            return Err(self.err_at(token, "improper qualified statistics key".into()));
+        }
+        for _ in 0..parentheses {
+            self.advance();
+        }
+        let name = parts.pop().expect("read at least one identifier");
+        Ok(Some(StatisticsKey::Parenthesized {
+            qualifier: parts,
+            name,
+            token: SrcToken::at(token),
+        }))
+    }
+
+    fn parse_statistics_alias(&mut self) -> Result<(), ParseError> {
+        // the alias is accepted in FROM but does not enter the statistics key scope
+        if self.parse_optional_alias()?.is_some() && matches!(self.peek(), Token::LParen) {
+            self.advance();
+            loop {
+                self.expect_one_ident()?;
+                if !matches!(self.peek(), Token::Comma) {
+                    break;
+                }
+                self.advance();
+            }
+            self.expect_token(&Token::RParen, ")")?;
+        }
+        Ok(())
     }
 
     /// At `STATISTICS`, after `DROP`.

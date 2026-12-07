@@ -43,6 +43,8 @@ use literal_display::interval_text;
 pub use range_type::RangeTypeOptions;
 mod maintain;
 mod objects;
+mod statistics_key;
+pub use statistics_key::StatisticsKey;
 mod operator;
 mod publication;
 mod replica_identity;
@@ -705,13 +707,11 @@ pub enum Statement {
     },
     /// v7.39 (round 277) — `DEALLOCATE {<name> | ALL}`. `None` = ALL.
     Deallocate(Option<String>),
-    /// `CREATE STATISTICS [IF NOT EXISTS] [<name>] [(kind, …)] ON <col>, … FROM <table>`: the kinds
-    /// as written, none being every kind. The planner does not consult the object.
     CreateStatistics {
         name: Option<String>,
         if_not_exists: bool,
         kinds: Vec<String>,
-        columns: Vec<String>,
+        columns: Vec<StatisticsKey>,
         table: String,
     },
     /// `ALTER STATISTICS [IF EXISTS] <name> SET STATISTICS {<n> | DEFAULT}`.
