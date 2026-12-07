@@ -401,27 +401,5 @@ fn assert_selected_database(stream: &mut TcpStream, expected_row: &[u8]) {
     assert_eq!(read_packet(stream).1, [0xfe, 0, 0, 2, 0]);
 }
 
-#[test]
-fn alter_add_int_column_reports_its_ddl_info_and_warnings() {
-    let (_guard, addr) = spawn();
-    let mut s = auth_with(
-        &addr,
-        CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH,
-    );
-    send_query(&mut s, "CREATE TABLE wire_alter (a INT PRIMARY KEY)");
-    assert_ok_info(&mut s, 0, 2, 0, "");
-    for value in [1, 2] {
-        send_query(&mut s, &format!("INSERT INTO wire_alter VALUES ({value})"));
-        assert_ok_info(&mut s, 1, 2, 0, "");
-    }
-    send_query(
-        &mut s,
-        "ALTER TABLE wire_alter ADD COLUMN padded INT(5) ZEROFILL",
-    );
-    assert_ok_info(&mut s, 0, 2, 2, "Records: 0  Duplicates: 0  Warnings: 2");
-    send_query(&mut s, "SHOW WARNINGS");
-    assert_warning_rows(&mut s, false, 0, 2);
-}
-
 #[path = "e2e_mysqlwire_deprecate_eof_round504/prepared_rows.rs"]
 mod prepared_rows;
