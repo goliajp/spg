@@ -106,6 +106,8 @@ fn statistics_cast(written: &[Token], target: CastTarget) -> Option<StatisticsCa
     };
     let modified = match &target {
         CastTarget::Named(name) => modifiers::spelling(written, name, qualified),
+        CastTarget::Timestamp => modifiers::spelling(written, "timestamp", qualified),
+        CastTarget::Timestamptz => modifiers::spelling(written, "timestamptz", qualified),
         _ => None,
     };
     let (spelling, unqualified_name) = modified.or_else(|| scalar_spelling(written, qualified))?;
