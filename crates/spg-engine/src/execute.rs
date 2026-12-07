@@ -2261,6 +2261,7 @@ impl Engine {
             Statement::NoOpPreventedInTransaction {
                 what,
                 collation,
+                template,
                 name,
                 owner,
             } => {
@@ -2280,6 +2281,8 @@ impl Engine {
                 }
                 if let Some(c) = collation
                     && c != self.database_collation()
+                    && !(template.as_deref() == Some("template0")
+                        && crate::collate::names::same_utf8_locale(&c, self.database_collation()))
                 {
                     if self.declare_database_collation(&c)? {
                         modified_catalog = true;

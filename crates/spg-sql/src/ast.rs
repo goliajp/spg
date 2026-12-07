@@ -492,6 +492,7 @@ pub enum Statement {
         what: String,
         /// `LOCALE` / `LC_COLLATE`, which every text comparison follows.
         collation: Option<String>,
+        template: Option<String>,
         /// The database's name, which `pg_database` lists.
         name: Option<String>,
         /// `OWNER role`; `None` for the role running it.

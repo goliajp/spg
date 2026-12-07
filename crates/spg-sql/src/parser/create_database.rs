@@ -1,5 +1,5 @@
 //! `CREATE DATABASE name [WITH] [option [=] value …]`: SPG keeps the name,
-//! the collation and the owner; the other options have nothing to act on.
+//! the collation, the template name and the owner; the other options have nothing to act on.
 //! And `DROP DATABASE`'s options.
 
 use alloc::string::String;
@@ -12,10 +12,11 @@ impl Parser {
     /// At `DATABASE`, after `CREATE`.
     pub(super) fn parse_create_database(&mut self) -> Result<Statement, ParseError> {
         let name = self.scan_database_name();
-        let (collation, owner) = self.scan_database_options()?;
+        let (collation, template, owner) = self.scan_database_options()?;
         Ok(Statement::NoOpPreventedInTransaction {
             what: String::from("CREATE DATABASE"),
             collation,
+            template,
             name,
             owner,
         })
@@ -58,10 +59,13 @@ impl Parser {
     ///
     /// The whole statement used to be thrown away. Being single-database
     /// makes the NAME a no-op; it does not make the collation one.
-    fn scan_database_options(&mut self) -> Result<(Option<String>, Option<String>), ParseError> {
+    fn scan_database_options(
+        &mut self,
+    ) -> Result<(Option<String>, Option<String>, Option<String>), ParseError> {
         let mut want_value = false;
         let mut found: Option<String> = None;
         let mut owner = None;
+        let mut template = None;
         loop {
             let tok = self.peek().clone();
             match &tok {
@@ -72,6 +76,19 @@ impl Parser {
                         self.advance();
                     }
                     owner = self.database_owner()?;
+                    continue;
+                }
+                Token::Ident(w) | Token::QuotedIdent(w) if w.eq_ignore_ascii_case("template") => {
+                    self.advance();
+                    if matches!(self.peek(), Token::Eq) {
+                        self.advance();
+                    }
+                    if let Token::Ident(w) | Token::QuotedIdent(w) | Token::String(w) = self.peek()
+                    {
+                        template = Some(w.clone());
+                        self.advance();
+                    }
+                    want_value = false;
                     continue;
                 }
                 Token::Ident(w) | Token::QuotedIdent(w)
@@ -92,7 +109,7 @@ impl Parser {
             }
             self.advance();
         }
-        Ok((found, owner))
+        Ok((found, template, owner))
     }
 
     /// The role after `OWNER [=]`; `None` for `DEFAULT`, the role running it.

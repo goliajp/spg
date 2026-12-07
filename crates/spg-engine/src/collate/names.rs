@@ -15,6 +15,15 @@ use alloc::vec::Vec;
 #[cfg(feature = "std")]
 extern crate std;
 
+/// Whether two locale names differ only in their UTF-8 suffix.
+pub(crate) fn same_utf8_locale(a: &str, b: &str) -> bool {
+    fn utf8_base(name: &str) -> Option<&str> {
+        name.strip_suffix(".utf8")
+            .or_else(|| name.strip_suffix(".UTF-8"))
+    }
+    utf8_base(a).zip(utf8_base(b)).is_some_and(|(a, b)| a == b)
+}
+
 /// `(name as written, performed as)`.
 pub(crate) type Names = Vec<(String, String)>;
 
