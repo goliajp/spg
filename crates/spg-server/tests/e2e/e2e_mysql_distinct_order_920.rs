@@ -271,3 +271,130 @@ fn mysql_distinct_join_resolves_order_names_before_checking_selection() {
         assert_eq!(err_parts(&read_packet(&mut conn).1), want, "{sql}");
     }
 }
+
+#[test]
+fn mysql_distinct_join_sorts_by_nested_computed_aliases() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    for (select, join, order, expected) in [
+        (
+            "lower(l.s) AS k",
+            "JOIN",
+            "concat(k, '!') DESC",
+            [Some("z"), Some("b"), Some("a"), None],
+        ),
+        (
+            "lower(r.s) AS k",
+            "LEFT JOIN",
+            "concat(k, '!') DESC",
+            [Some("p"), Some("g"), Some("c"), None],
+        ),
+        (
+            "concat(l.s, '') COLLATE utf8mb4_bin AS k",
+            "JOIN",
+            "concat(k, '!')",
+            [None, Some("B"), Some("Z"), Some("a")],
+        ),
+    ] {
+        let sql = format!(
+            "SELECT DISTINCT {select} FROM t AS l {join} u AS r ON l.id = r.id ORDER BY {order}"
+        );
+        send_query(&mut conn, &sql);
+        let (_, header) = read_packet(&mut conn);
+        assert_eq!(header, [1], "{sql}: {}", String::from_utf8_lossy(&header));
+        let rows = read_rows(&mut conn, &header);
+        assert_eq!(
+            rows.iter().map(|row| row[0].as_deref()).collect::<Vec<_>>(),
+            expected,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn mysql_distinct_join_prepares_sort_by_nested_computed_alias() {
+    use crate::e2e_mysqlwire_query::{is_result_eof, read_columns_eof};
+    use crate::e2e_mysqlwire_stmt::{read_prepare_ok, send_prepare};
+
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    send_prepare(
+        &mut conn,
+        "SELECT DISTINCT lower(r.s) AS k FROM t AS l LEFT JOIN u AS r ON l.id = r.id ORDER BY concat(k, '!') DESC",
+    );
+    let (id, cols, params) = read_prepare_ok(&mut conn);
+    assert_eq!((cols, params), (1, 0));
+    let mut payload = vec![0x17];
+    payload.extend_from_slice(&id.to_le_bytes());
+    payload.push(0);
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    write_packet(&mut conn, 0, &payload);
+    assert_eq!(read_packet(&mut conn).1, [1]);
+    read_packet(&mut conn);
+    read_columns_eof(&mut conn);
+    for row in [
+        b"\0\0\x01p".as_slice(),
+        b"\0\0\x01g",
+        b"\0\0\x01c",
+        b"\0\x04",
+    ] {
+        assert_eq!(read_packet(&mut conn).1, row);
+    }
+    assert!(is_result_eof(&read_packet(&mut conn).1));
+}
+
+#[test]
+fn mysql_distinct_join_prefers_sources_then_the_first_nested_alias() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    let from = "FROM t AS l JOIN u AS r ON l.id = r.id";
+    for (select, order, expected) in [
+        ("l.other + 1 AS k, -l.other AS k", "-k", Some("8")),
+        ("lower(l.s) AS extra, r.extra", "abs(extra) DESC", None),
+    ] {
+        let sql = format!("SELECT DISTINCT {select} {from} ORDER BY {order} LIMIT 1");
+        send_query(&mut conn, &sql);
+        let (_, header) = read_packet(&mut conn);
+        assert_eq!(header, [2], "{sql}: {}", String::from_utf8_lossy(&header));
+        assert_eq!(read_rows(&mut conn, &header)[0][0].as_deref(), expected);
+    }
+    for (select, order, want) in [
+        (
+            "lower(l.s) AS k",
+            "concat(k, r.extra)",
+            (
+                3065,
+                "HY000",
+                "Expression #1 of ORDER BY clause is not in SELECT list, references column 'join_distinct.r.extra' which is not in SELECT list; this is incompatible with DISTINCT",
+            ),
+        ),
+        (
+            "lower(l.s) AS extra",
+            "concat(extra, '!')",
+            (
+                3065,
+                "HY000",
+                "Expression #1 of ORDER BY clause is not in SELECT list, references column 'join_distinct.r.extra' which is not in SELECT list; this is incompatible with DISTINCT",
+            ),
+        ),
+        (
+            "lower(l.s) AS s",
+            "concat(s, '!')",
+            (1052, "23000", "Column 's' in order clause is ambiguous"),
+        ),
+        (
+            "lower(l.s) AS k",
+            "concat(r.k, '!')",
+            (1054, "42S22", "Unknown column 'r.k' in 'order clause'"),
+        ),
+    ] {
+        let sql = format!("SELECT DISTINCT {select} {from} ORDER BY {order}");
+        let want = (want.0, want.1.to_string(), want.2.to_string());
+        assert_eq!(err_of(&mut conn, &sql), want, "{sql}");
+        crate::e2e_mysqlwire_stmt::send_prepare(&mut conn, &sql);
+        assert_eq!(err_parts(&read_packet(&mut conn).1), want, "{sql}");
+    }
+}
