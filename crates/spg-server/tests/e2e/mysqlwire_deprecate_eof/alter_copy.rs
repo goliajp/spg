@@ -226,6 +226,13 @@ fn copy_modify_rejects_other_algorithms_and_mixed_subactions() {
             super::write_packet(conn, 0, &[&[command], sql.as_bytes()].concat());
             assert_error(conn, 1064);
         }
+        alter(
+            conn,
+            modern,
+            prepared,
+            "MODIFY c BIGINT DEFAULT (41 + 1), ALGORITHM=COPY",
+        );
+        assert_error(conn, 1064);
         retained_rows(conn, modern);
         query_ok(conn, "DROP TABLE copy_t");
     });

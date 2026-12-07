@@ -47,7 +47,11 @@ pub(super) fn require_copy_column(
 ) -> Result<(), EngineError> {
     let integer_change = matches!((signed_integer(old), signed_integer(new)),
         (Some(before), Some(after)) if before != after);
+    let literal_defaults = [old, new].into_iter().all(|c| {
+        c.runtime_default.is_none() && !c.mysql.as_ref().is_some_and(|meta| meta.expr_default)
+    });
     if plain
+        && literal_defaults
         && !old.auto_increment
         && !new.auto_increment
         && new.generated_stored_expr.is_none()

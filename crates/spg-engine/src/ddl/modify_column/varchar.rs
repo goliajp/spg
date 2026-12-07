@@ -14,7 +14,7 @@ impl VarcharGrowth {
         };
         let mut same_type = new.clone();
         same_type.ty = old.ty;
-        if copy && new.runtime_default.is_none() && old.runtime_default.is_none() {
+        if copy {
             same_type.default.clone_from(&old.default);
             same_type.default_text.clone_from(&old.default_text);
         }

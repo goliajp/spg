@@ -99,6 +99,25 @@ impl Engine {
             None
         };
         self.install_rewritten_column(&key, &old, &new, &cols)?;
+        self.install_modified_column_constraints(tbl, inline_key, inline_check)?;
+        if let Some(p) = position {
+            self.move_column(tbl, &old.name, &p)?;
+        }
+        if let Some(n) = rename_to.filter(|n| *n != old.name) {
+            self.alter_rename_column(tbl, old.name, n)?;
+        }
+        if let Some(records) = records {
+            self.mysql_note_alter_records(records);
+        }
+        Ok(())
+    }
+
+    fn install_modified_column_constraints(
+        &mut self,
+        tbl: &str,
+        inline_key: Option<spg_sql::ast::TableConstraint>,
+        inline_check: Option<spg_sql::ast::Expr>,
+    ) -> Result<(), EngineError> {
         if let Some(k) = inline_key {
             self.alter_add_table_constraint(tbl, k, spg_sql::ast::SrcToken::NONE)?;
         }
@@ -110,15 +129,6 @@ impl Engine {
                 no_inherit: false,
             };
             self.alter_add_table_constraint(tbl, check, spg_sql::ast::SrcToken::NONE)?;
-        }
-        if let Some(p) = position {
-            self.move_column(tbl, &old.name, &p)?;
-        }
-        if let Some(n) = rename_to.filter(|n| *n != old.name) {
-            self.alter_rename_column(tbl, old.name, n)?;
-        }
-        if let Some(records) = records {
-            self.mysql_note_alter_records(records);
         }
         Ok(())
     }
