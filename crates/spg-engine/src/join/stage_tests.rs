@@ -57,3 +57,13 @@ fn explicit_join_keys_beside_a_left_join() {
         &[3, 2, 3],
     );
 }
+
+#[test]
+fn where_join_keys_beside_a_left_join() {
+    assert_join(
+        "SELECT c2.id, i.id, con.id FROM ka c, ka c2, kb i
+         LEFT JOIN kc con ON con.b = i.id
+         WHERE c.id = 2 AND c.id = i.a AND c2.id = i.tag ORDER BY 1, 2, 3",
+        &[3, 2, 3],
+    );
+}
