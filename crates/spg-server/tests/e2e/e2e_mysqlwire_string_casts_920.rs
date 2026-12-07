@@ -311,3 +311,33 @@ fn unsigned_text_cast_reports_overflow_and_suffix_in_order() {
         ]
     );
 }
+
+#[test]
+fn unsigned_text_cast_preserves_padded_binary_integer_parameters() {
+    use crate::e2e_mysqlwire_stmt::{
+        build_execute_text, read_packet, read_prepare_ok, send_prepare, write_packet,
+    };
+
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "unsigned_bind");
+    send_prepare(&mut s, "select cast(? as unsigned)");
+    let (id, columns, params) = read_prepare_ok(&mut s);
+    assert_eq!((columns, params), (1, 1));
+
+    for (text, want) in [
+        ("000000000000000000000000000000000000000017", 17_u64),
+        ("\t-00000000000000000000000017\t", u64::MAX - 16),
+        ("-0009223372036854775808", 1 << 63),
+        ("-00000000000000000000000000", 0),
+    ] {
+        write_packet(&mut s, 0, &build_execute_text(id, text));
+        assert_eq!(read_packet(&mut s).1, [1]);
+        assert_eq!(read_packet(&mut s).1[0], 3);
+        assert_eq!(read_packet(&mut s).1[0], 0xfe);
+        let (_, row) = read_packet(&mut s);
+        assert_eq!(&row[..2], &[0, 0]);
+        assert_eq!(&row[2..], &want.to_le_bytes(), "{text}");
+        assert_eq!(read_packet(&mut s).1[0], 0xfe);
+        assert_eq!(warnings(&mut s), Vec::<String>::new(), "{text}");
+    }
+}
