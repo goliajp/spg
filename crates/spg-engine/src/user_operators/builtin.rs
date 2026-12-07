@@ -13,11 +13,33 @@ pub(super) struct Builtin {
     pub(super) result: DataType,
 }
 
-const BUILTINS: &[Builtin] = &[Builtin {
-    key: "pg_catalog\0int4pl",
-    oid: 177,
-    result: DataType::Int,
-}];
+const BUILTINS: &[Builtin] = &[
+    Builtin {
+        key: "pg_catalog\0int4pl",
+        oid: 177,
+        result: DataType::Int,
+    },
+    Builtin {
+        key: "pg_catalog\0int4mi",
+        oid: 181,
+        result: DataType::Int,
+    },
+    Builtin {
+        key: "pg_catalog\0int4mul",
+        oid: 141,
+        result: DataType::Int,
+    },
+    Builtin {
+        key: "pg_catalog\0int4div",
+        oid: 154,
+        result: DataType::Int,
+    },
+    Builtin {
+        key: "pg_catalog\0int4eq",
+        oid: 65,
+        result: DataType::Bool,
+    },
+];
 
 pub(super) fn by_key(key: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|builtin| builtin.key == key)
