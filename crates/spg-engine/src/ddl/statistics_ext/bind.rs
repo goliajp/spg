@@ -152,8 +152,8 @@ fn is_identity_cast(cat: &Catalog, column: &ColumnSchema, oid: i64, cast: &Stati
     oid == pg_type_oid(target)
         && column.ty == target
         && column_atttypmod(column) == -1
-        && !cast
+        && cast
             .unqualified_name
             .as_deref()
-            .is_some_and(|name| cat.user_type_key(name).is_some())
+            .is_none_or(|name| cat.user_type_key(name).is_none())
 }
