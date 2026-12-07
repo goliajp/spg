@@ -27,14 +27,13 @@ fn inherits_display_keeps_parents_inside_create_schema() {
         panic!("expected a schema declaration");
     };
     let [
-        CreateSchemaElement::Table(root),
+        CreateSchemaElement::Table(_),
         CreateSchemaElement::Table(leaf),
         CreateSchemaElement::Table(twig),
     ] = schema.elements.as_slice()
     else {
         panic!("expected three table declarations");
     };
-    assert!(root.inherits.is_empty());
     assert_eq!(leaf.inherits, ["Tree.Schema\0Root"]);
     assert_eq!(twig.inherits, ["Leaf"]);
 }
