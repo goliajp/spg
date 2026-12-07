@@ -8795,8 +8795,6 @@ fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
         // what the column is called. It had no arm, so `SELECT s COLLATE "C" FROM w` named its
         // column `?column?` where PostgreSQL 18.6 names it `s` (sentori, 9.0.1).
         Expr::Collate { expr: inner, .. } => figure_name_inner(inner),
-        // A scalar subquery reports whatever its single output column
-        // reports: `(SELECT max(b) …)` is `max`, `(SELECT a+b …)` is not.
         Expr::ScalarSubquery(sel) => scalar_subquery_name(sel),
         // `CASE …` names itself, but weakly — a cast around it wins.
         Expr::Case { .. } => (Some("case".to_string()), NameStrength::Weak),

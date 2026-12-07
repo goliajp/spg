@@ -319,35 +319,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             is_any,
         } => {
             let kw = if *is_any { "ANY" } else { "ALL" };
-            let ty = literal_type(expr, cx);
-            let array = match array.as_ref() {
-                Expr::Array(items) => {
-                    let items: Vec<String> = items
-                        .iter()
-                        .map(|i| typed_literal(i, ty.as_deref(), cx))
-                        .collect();
-                    format!("ARRAY[{}]", items.join(", "))
-                }
-                // an array constant written as a string is typed as one
-                Expr::Literal(Literal::String(text)) => {
-                    let elem = match crate::describe::describe_expr_type(expr, cx.cols) {
-                        Some(DataType::Varchar(_)) => Some(String::from("text")),
-                        ty => ty.map(crate::system_catalog::pg_data_type_text),
-                    };
-                    match elem {
-                        Some(t) => format!("'{}'::{t}[]", text.replace('\'', "''")),
-                        None => render(array, cx),
-                    }
-                }
-                // a bare subquery brings its own parentheses
-                Expr::ScalarSubquery(s)
-                    if cx.view.is_some() && s.written_array_query().is_none() =>
-                {
-                    let laid = render(array, cx);
-                    String::from(&laid[1..laid.len().saturating_sub(1)])
-                }
-                other => render(other, cx),
-            };
+            let array = arrays::comparison_source(array, expr, cx);
             wrap(
                 format!("{} {op} {kw} ({array})", operand(expr, cx)),
                 cx,
