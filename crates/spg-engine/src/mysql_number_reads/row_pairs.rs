@@ -170,7 +170,7 @@ impl MysqlRowParam<'_> {
             }
             _ => self
                 .whole_number()
-                .filter(|n| *n < 0 || *n > LAST_DATETIME_NUMBER)
+                .filter(|n| !(0..=LAST_DATETIME_NUMBER).contains(n))
                 .map(|n| n.to_string()),
         }
     }
