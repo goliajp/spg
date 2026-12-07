@@ -1,7 +1,7 @@
 use alloc::string::String;
 
 use super::Parser;
-use crate::ast::{BinOp, CallSyntax, CastTarget, Expr, Literal};
+use crate::ast::{BinOp, CallSyntax, Expr, Literal};
 use crate::lexer::Token;
 use crate::mysql_interval::{CompoundUnit, ExplicitBaseCast};
 
@@ -67,56 +67,72 @@ pub(super) fn make_interval_call(qty: Expr, unit: &str) -> Expr {
 }
 
 impl Parser {
-    pub(super) fn note_interval_base(
-        tokens: &[Token],
-        op: BinOp,
-        lhs: &mut Expr,
-        rhs: &mut Expr,
-        right_start: usize,
-    ) {
-        let (base, interval, written) = if CompoundUnit::in_expr(rhs).is_some() {
-            (lhs, rhs, &tokens[..right_start - 1])
-        } else if op == BinOp::Add {
-            (rhs, lhs, &tokens[right_start..])
-        } else {
-            return;
+    // advance() consumes token slots, so only look ahead at written casts.
+    #[inline(never)]
+    pub(super) fn peek_interval_base_cast(&self) -> Option<(ExplicitBaseCast, usize)> {
+        let tokens = &self.tokens[self.pos..];
+        let groups = tokens
+            .iter()
+            .take_while(|t| matches!(t, Token::LParen))
+            .count();
+        let [Token::Ident(cast), Token::LParen, body @ ..] = &tokens[groups..] else {
+            return None;
         };
-        if let Expr::FunctionCall {
-            syntax: CallSyntax::MysqlCompoundInterval { base_cast, .. },
-            ..
-        } = interval
-        {
-            *base_cast = explicit_base_cast(base, written);
+        if !cast.eq_ignore_ascii_case("cast") {
+            return None;
+        }
+        let mut depth = 1;
+        for (index, token) in body.iter().enumerate() {
+            match token {
+                Token::LParen => depth += 1,
+                Token::RParen => depth -= 1,
+                Token::As if depth == 1 => {
+                    let [Token::Ident(ty), rest @ ..] = &body[index + 1..] else {
+                        return None;
+                    };
+                    let cast = if ty.eq_ignore_ascii_case("date") {
+                        ExplicitBaseCast::Date
+                    } else if ty.eq_ignore_ascii_case("datetime") {
+                        ExplicitBaseCast::Datetime
+                    } else {
+                        return None;
+                    };
+                    let closing = rest.get(..groups + 1)?;
+                    return closing
+                        .iter()
+                        .all(|t| matches!(t, Token::RParen))
+                        .then_some((cast, self.pos + groups + 2 + index + 2 + closing.len()));
+                }
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        None
+    }
+
+    pub(super) fn note_interval_base(
+        lhs: &mut Expr,
+        lhs_cast: Option<ExplicitBaseCast>,
+        rhs: &mut Expr,
+        rhs_cast: Option<ExplicitBaseCast>,
+    ) {
+        if let (Expr::Cast { .. }, Some(cast)) = (&*lhs, lhs_cast) {
+            note_base_cast(rhs, cast);
+        }
+        if let (Expr::Cast { .. }, Some(cast)) = (&*rhs, rhs_cast) {
+            note_base_cast(lhs, cast);
         }
     }
 }
 
-fn explicit_base_cast(base: &Expr, mut written: &[Token]) -> Option<ExplicitBaseCast> {
-    let Expr::Cast { target, .. } = base else {
-        return None;
-    };
-    while let [Token::LParen, middle @ .., Token::RParen] = written {
-        written = middle;
-    }
-    let [
-        Token::Ident(cast),
-        Token::LParen,
-        ..,
-        Token::As,
-        Token::Ident(ty),
-        Token::RParen,
-    ] = written
-    else {
-        return None;
-    };
-    if !cast.eq_ignore_ascii_case("cast") {
-        return None;
-    }
-    match target {
-        CastTarget::Date if ty.eq_ignore_ascii_case("date") => Some(ExplicitBaseCast::Date),
-        CastTarget::Timestamp if ty.eq_ignore_ascii_case("datetime") => {
-            Some(ExplicitBaseCast::Datetime)
-        }
-        _ => None,
+fn note_base_cast(interval: &mut Expr, cast: ExplicitBaseCast) {
+    if let Expr::FunctionCall {
+        syntax: CallSyntax::MysqlCompoundInterval { base_cast, .. },
+        ..
+    } = interval
+    {
+        *base_cast = Some(cast);
     }
 }

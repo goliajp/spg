@@ -18181,8 +18181,14 @@ impl Parser {
     }
 
     fn parse_expr_inner(&mut self, min_prec: u8) -> Result<Expr, ParseError> {
-        let start = self.pos;
+        let lhs_cast = self
+            .mysql_dialect
+            .then(|| self.peek_interval_base_cast())
+            .flatten();
         let mut lhs = self.parse_unary()?;
+        let lhs_cast = lhs_cast
+            .filter(|(_, end)| *end == self.pos)
+            .map(|(cast, _)| cast);
         let mut chain_len = 0usize;
         loop {
             if let Some(e) = self.parse_user_binary(&lhs, min_prec)? {
@@ -18256,16 +18262,20 @@ impl Parser {
                 lhs = self.parse_any_all_rhs(lhs, op, is_any)?;
                 continue;
             }
-            let right_start = self.pos;
+            let rhs_cast = if self.mysql_dialect
+                && op == BinOp::Add
+                && crate::mysql_interval::CompoundUnit::in_expr(&lhs).is_some()
+            {
+                self.peek_interval_base_cast()
+            } else {
+                None
+            };
             let mut rhs = self.parse_expr(prec + 1)?;
-            if self.mysql_dialect && matches!(op, BinOp::Add | BinOp::Sub) {
-                Self::note_interval_base(
-                    &self.tokens[start..self.pos],
-                    op,
-                    &mut lhs,
-                    &mut rhs,
-                    right_start - start,
-                );
+            let rhs_cast = rhs_cast
+                .filter(|(_, end)| *end == self.pos)
+                .map(|(cast, _)| cast);
+            if matches!(op, BinOp::Add | BinOp::Sub) {
+                Self::note_interval_base(&mut lhs, lhs_cast, &mut rhs, rhs_cast);
             }
             lhs = Expr::Binary {
                 lhs: Box::new(lhs),
