@@ -4428,7 +4428,7 @@ pub fn pg_atttypmod(ty: DataType) -> i32 {
         DataType::Varchar(n) | DataType::Char(n) => {
             i32::try_from(n).map_or(-1, |n| n.saturating_add(4))
         }
-        // precision 0 is a NUMERIC declared without one
+        DataType::Bit(n) | DataType::BitVarying(n) if n > 0 => i32::try_from(n).unwrap_or(-1),
         DataType::Numeric { precision: 0, .. } => -1,
         DataType::Vector { dim: 0, .. } => -1,
         DataType::Vector { dim, .. } => i32::try_from(dim).unwrap_or(-1),
