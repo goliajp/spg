@@ -713,6 +713,7 @@ mod alter_domain;
 mod alter_other;
 mod alter_relation;
 mod alter_storage;
+mod alter_table;
 mod array_names;
 mod assignments;
 mod cast;
@@ -8439,62 +8440,6 @@ impl Parser {
         }))
     }
 
-    /// `ALTER TABLE [IF EXISTS] [ONLY] <name> <subaction>[, …]`.
-    fn parse_alter_table_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        let if_exists = self.parse_if_exists();
-        let only = matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("only"));
-        if only {
-            self.advance();
-        }
-        let table_name = self.expect_relation_name()?;
-        let mut targets: Vec<crate::ast::AlterTableTarget> = Vec::new();
-        let mut has_ignored_subaction = false;
-        loop {
-            let subaction = self.parse_alter_table_subaction()?;
-            has_ignored_subaction |= subaction.is_empty();
-            // ADD COLUMN with inline REFERENCES emits both an
-            // AddColumn and an AddForeignKey subaction; the helper returns 1 or 2 items.
-            targets.extend(subaction);
-            if matches!(self.peek(), Token::Comma) {
-                self.advance();
-                continue;
-            }
-            break;
-        }
-        if has_ignored_subaction {
-            // an ignored subaction might require a stronger lock than fillfactor does
-            targets
-                .retain(|target| !matches!(target, crate::ast::AlterTableTarget::SetFillFactor(_)));
-        }
-        Ok(Statement::AlterTable(crate::ast::AlterTableStatement {
-            name: table_name,
-            if_exists,
-            only,
-            targets,
-            view: false,
-        }))
-    }
-
-    /// Parse one ALTER TABLE subaction. Returns a Vec because
-    /// inline `REFERENCES` on `ADD COLUMN` produces both an
-    /// AddColumn and an AddForeignKey entry (mailrs round-6 S3).
-    /// v7.39.9 — MySQL's `FIRST` / `AFTER <col>` trailer on ADD /
-    /// MODIFY / CHANGE COLUMN. Absent is the PostgreSQL form, which appends.
-    fn parse_column_position(&mut self) -> Option<crate::ast::ColumnPosition> {
-        match self.peek() {
-            Token::Ident(s) if s.eq_ignore_ascii_case("first") => {
-                self.advance();
-                Some(crate::ast::ColumnPosition::First)
-            }
-            Token::Ident(s) if s.eq_ignore_ascii_case("after") => {
-                self.advance();
-                let name = self.expect_ident_like().ok()?;
-                Some(crate::ast::ColumnPosition::After(name))
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn parse_alter_table_subaction(
         &mut self,
     ) -> Result<Vec<crate::ast::AlterTableTarget>, ParseError> {
@@ -8502,39 +8447,11 @@ impl Parser {
             return Ok(targets);
         }
         match self.peek() {
-            // v7.39.9 — MySQL's own ALTER TABLE vocabulary. Each one is
-            // a statement a real migration emits and SPG answered 1064
-            // for; measured against MySQL 9.7.2, one at a time, beside the published image.
             Token::Ident(s)
                 if s.eq_ignore_ascii_case("modify") || s.eq_ignore_ascii_case("change") =>
             {
-                let changing = s.eq_ignore_ascii_case("change");
-                self.advance();
-                if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("column")) {
-                    self.advance();
-                }
-                // `parse_column_def_with_fk` reads the NAME itself, so
-                // `MODIFY` hands it the column and `CHANGE` eats the old
-                // name first and lets it read the new one.
-                let old_name = if changing {
-                    Some(self.expect_ident_like()?)
-                } else {
-                    None
-                };
-                let (definition, _fks) = self.parse_column_def_with_fk()?;
-                let column = old_name.clone().unwrap_or_else(|| definition.name.clone());
-                let rename_to = if changing {
-                    Some(definition.name.clone())
-                } else {
-                    None
-                };
-                let position = self.parse_column_position();
-                Ok(alloc::vec![crate::ast::AlterTableTarget::ModifyColumn {
-                    column,
-                    rename_to,
-                    definition,
-                    position,
-                }])
+                let (target, _) = self.parse_modify_column()?;
+                Ok(alloc::vec![target])
             }
             Token::Ident(s) if s.eq_ignore_ascii_case("convert") => {
                 self.advance();
