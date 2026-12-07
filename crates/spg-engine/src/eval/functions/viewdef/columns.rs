@@ -12,7 +12,11 @@ pub(super) fn viewdef_columns(
     for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
         use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
         let key = qualified_key(schema_of(&r.name), bare_of(&r.name));
-        if let Some(cols) = crate::select::rows_from::columns(r, cat) {
+        if r.written_values && !r.lateral {
+            if let Some(cols) = crate::describe::columns::item_columns(cat, r) {
+                out.extend_from_slice(&cols);
+            }
+        } else if let Some(cols) = crate::select::rows_from::columns(r, cat) {
             out.extend(cols);
         } else if let Some(t) = cat.get_written(&key, r.qualified || is_qualified(&r.name)) {
             out.extend(t.schema().columns.iter().cloned());
