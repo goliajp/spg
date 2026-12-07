@@ -8,6 +8,7 @@ use crate::e2e_mysqlwire_stmt::{
     build_execute_text, read_packet, read_prepare_ok, send_prepare, write_packet,
 };
 
+const EMPTY_ROWS: [Vec<Option<String>>; 0] = [];
 const RANGE: (u16, &str, &str) = (1264, "22003", "Out of range value for column 'n' at row 1");
 const DATE: (u16, &str, &str) = (
     1292,
@@ -51,14 +52,14 @@ fn strict_text_assignment_errors_are_readable_and_replaced() {
         "INSERT INTO t VALUES (2, '300', '2024-02-29')",
     );
     assert_eq!(query_rows(&mut s, "SELECT 1"), [row(&["1"])]);
-    assert!(query_rows(&mut s, "SHOW WARNINGS").is_empty());
+    assert_eq!(query_rows(&mut s, "SHOW WARNINGS"), EMPTY_ROWS);
 
     errors(&mut s, DATE, "UPDATE t SET d = '2024-02-30' WHERE id = 1");
     assert_eq!(
         query_rows(&mut s, "SELECT @@warning_count, @@error_count"),
         [row(&["1", "1"])]
     );
-    assert!(query_rows(&mut s, "SHOW WARNINGS").is_empty());
+    assert_eq!(query_rows(&mut s, "SHOW WARNINGS"), EMPTY_ROWS);
     assert_eq!(
         query_rows(&mut s, "SELECT id, n, d FROM t"),
         [row(&["1", "32", "2024-02-29"])]
@@ -133,7 +134,7 @@ fn strict_assignment_diagnostics_are_session_local() {
         query_rows(&mut b, "SHOW WARNINGS"),
         [row(&["Warning", "1264", RANGE.2])]
     );
-    assert!(query_rows(&mut b, "SHOW ERRORS").is_empty());
+    assert_eq!(query_rows(&mut b, "SHOW ERRORS"), EMPTY_ROWS);
     assert_eq!(query_rows(&mut b, "SHOW COUNT(*) WARNINGS"), [row(&["1"])]);
     assert_eq!(query_rows(&mut b, "SHOW COUNT(*) ERRORS"), [row(&["0"])]);
 }
