@@ -357,6 +357,7 @@ impl Engine {
         }
         let before = key.as_deref().and_then(|k| self.mysql_table_before(k));
         let mut cluster_actions = Vec::new();
+        let subactions = s.targets.len();
         for target in s.targets {
             if matches!(target, spg_sql::ast::AlterTableTarget::ClusterOn { .. }) {
                 cluster_actions.push(target);
@@ -387,7 +388,7 @@ impl Engine {
         // range-exclusion indexes are rebuilt after any ALTER that moves their columns
         self.install_excl_range_indexes(&table_name);
         Ok(QueryResult::CommandOk {
-            affected: 0,
+            affected: self.mysql_alter_affected(subactions),
             modified_catalog: self.catalog_change_is_committed(),
         })
     }

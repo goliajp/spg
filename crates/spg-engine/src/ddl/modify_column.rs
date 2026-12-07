@@ -23,6 +23,21 @@ fn same_string(from: &ColumnSchema, to: &ColumnSchema) -> bool {
         && to.mysql_members().is_none()
 }
 
+fn integer_alter_records(
+    old: &ColumnSchema,
+    new: &ColumnSchema,
+    converted: usize,
+) -> Option<usize> {
+    use crate::show::mysql_int_base_name;
+    let before = mysql_int_base_name(old.ty, old.mysql_int_width)?;
+    let after = mysql_int_base_name(new.ty, new.mysql_int_width)?;
+    if before != after {
+        Some(converted)
+    } else {
+        (old == new).then_some(0)
+    }
+}
+
 /// MySQL's refusal to shorten a value, which is not the one of an INSERT.
 fn truncated(e: &EngineError, to: &ColumnSchema, row: usize) -> EngineError {
     let message = alloc::format!("{e}");
@@ -122,7 +137,17 @@ impl Engine {
         cols[pos] = new.clone();
         self.refuse_stored_change(&old, &new, &cols)?;
         let generated = new.generated_stored_expr.is_some();
-        let _converted_rows = self.replace_column(&key, pos, &old, &new, !generated)?;
+        let converted_rows = self.replace_column(&key, pos, &old, &new, !generated)?;
+        let records = if mysql
+            && !generated
+            && inline_key.is_none()
+            && inline_check.is_none()
+            && position.is_none()
+        {
+            integer_alter_records(&old, &new, converted_rows)
+        } else {
+            None
+        };
         match (old.auto_increment, new.auto_increment) {
             (false, true) => {
                 self.serials_take_defaults(&key, Some(&old.name));
@@ -152,10 +177,13 @@ impl Engine {
         if let Some(p) = position {
             self.move_column(tbl, &old.name, &p)?;
         }
-        match rename_to {
-            Some(n) if n != old.name => self.alter_rename_column(tbl, old.name, n),
-            _ => Ok(()),
+        if let Some(n) = rename_to.filter(|n| *n != old.name) {
+            self.alter_rename_column(tbl, old.name, n)?;
         }
+        if let Some(records) = records {
+            self.mysql_note_alter_records(records);
+        }
+        Ok(())
     }
 
     /// A column computed when read cannot become a stored one, nor the other

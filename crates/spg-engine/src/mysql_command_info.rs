@@ -6,6 +6,7 @@ use crate::{Engine, QueryResult};
 pub(crate) enum CommandInfo {
     DropDatabase,
     Records { records: usize, duplicates: usize },
+    AlterRecords { records: usize },
     Update { matched: usize },
 }
 
@@ -28,6 +29,21 @@ impl InsertConflictInfo {
 }
 
 impl Engine {
+    pub(crate) fn mysql_note_alter_records(&mut self, records: usize) {
+        self.sess_mut().mysql_dml_info = Some(CommandInfo::AlterRecords { records });
+    }
+
+    pub(crate) fn mysql_alter_affected(&mut self, subactions: usize) -> usize {
+        match self.sess().mysql_dml_info {
+            Some(CommandInfo::AlterRecords { records }) if subactions == 1 => records,
+            Some(CommandInfo::AlterRecords { .. }) => {
+                self.sess_mut().mysql_dml_info = None;
+                0
+            }
+            _ => 0,
+        }
+    }
+
     pub(crate) fn mysql_note_update(&mut self, matched: usize) {
         self.sess_mut().mysql_dml_info = Some(CommandInfo::Update { matched });
     }
@@ -133,6 +149,9 @@ impl Engine {
                 duplicates,
             } => Some(alloc::format!(
                 "Records: {records}  Duplicates: {duplicates}  Warnings: {warnings}"
+            )),
+            CommandInfo::AlterRecords { records } => Some(alloc::format!(
+                "Records: {records}  Duplicates: 0  Warnings: {warnings}"
             )),
             CommandInfo::Update { matched } => Some(alloc::format!(
                 "Rows matched: {matched}  Changed: {affected}  Warnings: {warnings}"
