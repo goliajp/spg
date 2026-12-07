@@ -83,24 +83,7 @@ impl fmt::Display for TableRef {
             return Ok(());
         }
         if let Some(expr) = &self.unnest_expr {
-            // a several-array UNNEST lowers onto one zipped argument
-            match expr.as_ref() {
-                Expr::FunctionCall { name, args, .. } if name == "__unnest_zip" => {
-                    let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
-                    write!(f, "UNNEST({})", args.join(", "))?;
-                }
-                Expr::FunctionCall { name, args, .. } if name == "__regexp_split_to_table" => {
-                    let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
-                    write!(f, "regexp_split_to_table({})", args.join(", "))?;
-                }
-                expr => write!(f, "UNNEST({expr})")?,
-            }
-            write_ordinality(f, self.with_ordinality)?;
-            if let Some(a) = &self.alias {
-                write!(f, " AS {}", quote_ident(a))?;
-                write_column_aliases(f, &self.unnest_column_aliases)?;
-            }
-            return write_column_defs(f, self.alias.as_deref(), &self.column_defs);
+            return write_unnest(f, self, expr);
         }
         // `jsonb_each(…)` alone in FROM, held apart from the other calls
         if let Some((fn_name, arg)) = &self.jsonb_each_text_arg {
@@ -190,6 +173,27 @@ impl fmt::Display for TableRef {
         }
         Ok(())
     }
+}
+
+fn write_unnest(f: &mut fmt::Formatter<'_>, item: &TableRef, expr: &Expr) -> fmt::Result {
+    // a several-array UNNEST lowers onto one zipped argument
+    match expr {
+        Expr::FunctionCall { name, args, .. } if name == "__unnest_zip" => {
+            let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
+            write!(f, "UNNEST({})", args.join(", "))?;
+        }
+        Expr::FunctionCall { name, args, .. } if name == "__regexp_split_to_table" => {
+            let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
+            write!(f, "regexp_split_to_table({})", args.join(", "))?;
+        }
+        expr => write!(f, "UNNEST({expr})")?,
+    }
+    write_ordinality(f, item.with_ordinality)?;
+    if let Some(a) = &item.alias {
+        write!(f, " AS {}", quote_ident(a))?;
+        write_column_aliases(f, &item.unnest_column_aliases)?;
+    }
+    write_column_defs(f, item.alias.as_deref(), &item.column_defs)
 }
 
 /// ` WITH ORDINALITY` after a table function that carries it.
