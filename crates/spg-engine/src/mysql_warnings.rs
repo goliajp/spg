@@ -3,10 +3,10 @@
 use alloc::string::String;
 
 use alloc::vec::Vec;
-use spg_sql::ast::{AlterTableTarget, ModifyColumn, Statement};
-use spg_storage::Value;
+use spg_sql::ast::{AlterTableTarget, BinOp, Expr, ModifyColumn, Statement};
+use spg_storage::{ColumnSchema, DataType, Row, Value};
 
-use crate::{CancelToken, Engine, EngineError, QueryResult, TxId};
+use crate::{CancelToken, Engine, EngineError, MysqlWarning, QueryResult, TxId};
 
 impl Engine {
     pub(crate) fn mysql_note(&mut self, code: u16, message: String) {
@@ -72,5 +72,180 @@ impl Engine {
         let opened = self.execute_in("BEGIN", tx).is_ok();
         self.sess_mut().mysql_warnings = warnings;
         opened
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ShowDiagnostics {
+    Warnings,
+    Errors,
+    WarningCount,
+    ErrorCount,
+}
+
+impl ShowDiagnostics {
+    fn named(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("warnings") {
+            Some(Self::Warnings)
+        } else if name.eq_ignore_ascii_case("errors") {
+            Some(Self::Errors)
+        } else if name.eq_ignore_ascii_case("count(*) warnings") {
+            Some(Self::WarningCount)
+        } else if name.eq_ignore_ascii_case("count(*) errors") {
+            Some(Self::ErrorCount)
+        } else {
+            None
+        }
+    }
+
+    fn columns(self) -> Vec<ColumnSchema> {
+        match self {
+            Self::Warnings | Self::Errors => {
+                crate::system_catalog::show_parameter_columns("warnings")
+            }
+            Self::WarningCount => {
+                crate::system_catalog::show_parameter_columns("count(*) warnings")
+            }
+            Self::ErrorCount => alloc::vec![ColumnSchema::new(
+                "@@session.error_count",
+                DataType::BigInt,
+                false
+            )],
+        }
+    }
+
+    fn rows(self, warnings: &[MysqlWarning]) -> Vec<Row<'static>> {
+        match self {
+            Self::WarningCount => alloc::vec![Row::new(alloc::vec![count_value(warnings.len())])],
+            Self::ErrorCount => {
+                alloc::vec![Row::new(alloc::vec![count_value(error_count(warnings))])]
+            }
+            Self::Warnings | Self::Errors => warnings
+                .iter()
+                .filter(|w| matches!(self, Self::Warnings) || w.level == "Error")
+                .map(|w| {
+                    Row::new(alloc::vec![
+                        Value::text(w.level),
+                        Value::Int(i32::from(w.code)),
+                        Value::text(w.message.clone()),
+                    ])
+                })
+                .collect(),
+        }
+    }
+}
+
+pub(crate) fn diagnostic_columns(name: &str) -> Option<Vec<ColumnSchema>> {
+    ShowDiagnostics::named(name).map(ShowDiagnostics::columns)
+}
+
+fn error_count(warnings: &[MysqlWarning]) -> usize {
+    warnings.iter().filter(|w| w.level == "Error").count()
+}
+
+fn count_value(n: usize) -> Value<'static> {
+    Value::BigInt(i64::try_from(n).unwrap_or(i64::MAX))
+}
+
+pub(crate) fn variable_count(engine: Option<&Engine>, name: &str) -> Option<Value<'static>> {
+    let n = match name {
+        "warning_count" => engine.map_or(0, Engine::mysql_warning_count),
+        "error_count" => engine.map_or(0, |e| error_count(e.mysql_warnings())),
+        _ => return None,
+    };
+    Some(count_value(n))
+}
+
+impl Engine {
+    pub(crate) fn mysql_show_diagnostics(&self, name: &str) -> Option<QueryResult> {
+        if !self.sess().speaks_mysql {
+            return None;
+        }
+        let show = ShowDiagnostics::named(name)?;
+        Some(QueryResult::Rows {
+            columns: show.columns(),
+            rows: show.rows(self.mysql_warnings()),
+        })
+    }
+
+    pub(crate) fn mysql_reads_diagnostics(&self, stmt: &Statement) -> bool {
+        self.sess().speaks_mysql
+            && matches!(stmt, Statement::ShowParameter(name) if ShowDiagnostics::named(name).is_some())
+    }
+
+    pub(crate) fn mysql_keeps_assignment_error(&self, stmt: &Statement) -> bool {
+        let session = self.sess();
+        if !session.speaks_mysql || !session.mysql_strict {
+            return false;
+        }
+        match stmt {
+            Statement::Insert(i) => {
+                i.ctes.is_empty()
+                    && i.select_source.is_none()
+                    && i.on_conflict.is_none()
+                    && i.returning.is_none()
+                    && !i.mysql_ignore
+                    && matches!(i.rows.as_slice(), [row] if row.iter().all(is_literal))
+            }
+            Statement::Update(u) => {
+                u.ctes.is_empty()
+                    && u.from_sources.is_none()
+                    && u.order_limit.is_none()
+                    && u.returning.is_none()
+                    && !u.mysql_ignore
+                    && u.assignments.iter().all(|(_, val)| is_literal(val))
+                    && u.where_.as_ref().is_none_or(is_column_literal_eq)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn mysql_publish_diagnostics(
+        &mut self,
+        replace: bool,
+        keep_assignment_error: bool,
+        result: &Result<QueryResult, EngineError>,
+    ) {
+        let session = self.sess_mut();
+        if !replace {
+            session.mysql_statement_warning_count = 0;
+            return;
+        }
+        // complex assignments can produce conditions in different evaluation phases
+        if keep_assignment_error
+            && session.mysql_stmt_warnings.is_empty()
+            && let Err(EngineError::Unsupported(message)) = result
+            && let Some(code) = assignment_error_code(message)
+        {
+            session.mysql_stmt_warnings.push(MysqlWarning {
+                level: "Error",
+                code,
+                message: message.clone(),
+            });
+        }
+        session.mysql_warnings = core::mem::take(&mut session.mysql_stmt_warnings);
+        session.mysql_statement_warning_count = session.mysql_warnings.len();
+    }
+}
+
+fn is_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Literal(_))
+}
+
+fn is_column_literal_eq(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Binary { lhs, op: BinOp::Eq, rhs }
+            if matches!(lhs.as_ref(), Expr::Column(_)) && is_literal(rhs)
+    )
+}
+
+fn assignment_error_code(message: &str) -> Option<u16> {
+    if message.starts_with("Out of range value for column '") {
+        Some(1264)
+    } else if message.starts_with("Incorrect date value: '") && message.contains(" for column '") {
+        Some(1292)
+    } else {
+        None
     }
 }

@@ -58,9 +58,7 @@ pub(crate) fn describe_prepared_in(
     (params, columns)
 }
 
-/// 9.2.0 — the result columns alone, for a caller that already has the
-/// parameter types: a Describe of a portal, which libpq (and pgbench) send before every Execute.
-/// Inferring the parameters again was 4.5% of sentori's ingest transaction.
+/// Result columns for a caller that already knows the parameter types.
 pub(crate) fn describe_columns_in(
     stmt: &Statement,
     catalog: &Catalog,
@@ -78,17 +76,19 @@ fn describe_output_columns(
     catalog: &Catalog,
     typing: Typing,
 ) -> Vec<ColumnSchema> {
-    // DML with RETURNING produces rows, and a driver sizes them by this
-    // answer: NoData put DataRows on the wire with no RowDescription.
     let (table, items) = match stmt {
         Statement::Select(s) => return describe_select_columns(s, catalog, typing, &[], 0),
         Statement::Insert(i) => (&i.table, i.returning.as_ref()),
         Statement::Update(u) => (&u.table, u.returning.as_ref()),
         Statement::Delete(d) => (&d.table, d.returning.as_ref()),
-        // the two other statement kinds that produce rows, shaped by the
-        // function the executor builds its columns with (no NoData for rows)
         Statement::ShowParameter(name) => {
-            return crate::system_catalog::show_parameter_columns(name);
+            return match typing {
+                Typing::Evaluated(Dialect::MySql) => {
+                    crate::mysql_warnings::diagnostic_columns(name)
+                }
+                _ => None,
+            }
+            .unwrap_or_else(|| crate::system_catalog::show_parameter_columns(name));
         }
         Statement::Explain(e) => return crate::explain::explain_columns(e),
         Statement::Merge(m) => {

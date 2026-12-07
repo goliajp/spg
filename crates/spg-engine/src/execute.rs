@@ -927,39 +927,8 @@ impl Engine {
                 rows,
             });
         }
-        // `SHOW WARNINGS`: what non-strict `sql_mode` bent, in MySQL's three columns; reading does
-        // not clear them, the next warning does. MySQL only: PostgreSQL 18 answers `unrecognized
-        // configuration parameter "warnings"`, and a PG session must keep getting that. `SHOW
-        // COUNT(*) WARNINGS` is one row of one column named `@@session.warning_count`, the name
-        // client libraries key on; the parser folds the phrase to a sentinel no GUC can collide
-        // with.
-        if self.sess().speaks_mysql && name.eq_ignore_ascii_case("count(*) warnings") {
-            let cols = crate::system_catalog::show_parameter_columns(&name);
-            let n = i64::try_from(self.sess().mysql_warnings.len()).unwrap_or(i64::MAX);
-            return Ok(QueryResult::Rows {
-                columns: cols,
-                rows: alloc::vec![Row::new(alloc::vec![Value::BigInt(n)])],
-            });
-        }
-
-        if self.sess().speaks_mysql && name.eq_ignore_ascii_case("warnings") {
-            let cols = crate::system_catalog::show_parameter_columns(&name);
-            let rows: Vec<Row> = self
-                .sess()
-                .mysql_warnings
-                .iter()
-                .map(|w| {
-                    Row::new(alloc::vec![
-                        Value::text(w.level),
-                        Value::Int(i32::from(w.code)),
-                        Value::text(w.message.clone()),
-                    ])
-                })
-                .collect();
-            return Ok(QueryResult::Rows {
-                columns: cols,
-                rows,
-            });
+        if let Some(result) = self.mysql_show_diagnostics(&name) {
+            return Ok(result);
         }
 
         self.require_setting_readable(&name)?;
@@ -1789,11 +1758,8 @@ impl Engine {
         cancel: CancelToken<'_>,
         merge_stats: Option<&mut crate::dml::merge_stats::MergeStats>,
     ) -> Result<QueryResult, EngineError> {
-        // MySQL's warnings belong to one statement and are published when it ends, so a read sees
-        // the previous statement's; SHOW WARNINGS publishes nothing.
-        let publishes_warnings = !matches!(&stmt, Statement::ShowParameter(n)
-            if n.eq_ignore_ascii_case("warnings")
-                || n.eq_ignore_ascii_case("count(*) warnings"));
+        let publishes_warnings = !self.mysql_reads_diagnostics(&stmt);
+        let keeps_assignment_error = self.mysql_keeps_assignment_error(&stmt);
         let strict = self.relax_for_ignore(&stmt);
         let _div_zero = crate::mysql_div_zero::enter_for(self, &stmt);
         let _truncation = crate::mysql_truncation::enter_for(self, &stmt);
@@ -1826,13 +1792,7 @@ impl Engine {
         }
         crate::mysql_div_zero::publish(self);
         crate::mysql_truncation::publish(self);
-        let sess = self.sess_mut();
-        sess.mysql_statement_warning_count = if publishes_warnings {
-            sess.mysql_warnings = core::mem::take(&mut sess.mysql_stmt_warnings);
-            sess.mysql_warnings.len()
-        } else {
-            0
-        };
+        self.mysql_publish_diagnostics(publishes_warnings, keeps_assignment_error, &result);
         self.mysql_finish_command_info(command, dml_info, &result);
         match result {
             Err(e) if self.sess().speaks_mysql => {

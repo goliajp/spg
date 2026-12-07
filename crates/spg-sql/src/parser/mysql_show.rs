@@ -1,7 +1,7 @@
 //! MySQL's SHOW statements and DESCRIBE.
 
 use alloc::boxed::Box;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 
 use super::{ParseError, Parser};
 use crate::ast::Statement;
@@ -10,6 +10,26 @@ use crate::mysql_show::{MysqlShow, MysqlShowFilter, MysqlShown};
 use crate::namespace::{PUBLIC, database_key};
 
 impl Parser {
+    pub(super) fn show_diagnostics_count(&mut self) -> Result<Statement, ParseError> {
+        self.advance();
+        if matches!(self.peek(), Token::Star) {
+            self.advance();
+        }
+        if matches!(self.peek(), Token::RParen) {
+            self.advance();
+        }
+        let name = match self.advance() {
+            Token::Ident(w) if w.eq_ignore_ascii_case("warnings") => "count(*) warnings",
+            Token::Ident(w) if w.eq_ignore_ascii_case("errors") => "count(*) errors",
+            other => {
+                return Err(self.err(alloc::format!(
+                    "expected WARNINGS or ERRORS after SHOW COUNT(*), got {other:?}"
+                )));
+            }
+        };
+        Ok(Statement::ShowParameter(name.to_string()))
+    }
+
     /// The keyword or name `n` tokens on, in lower case.
     pub(super) fn show_word(&self, n: usize) -> String {
         match self.tokens.get(self.pos + n) {

@@ -13418,9 +13418,8 @@ fn apply_builtin_arms(
                     if e.default_read_only() { "1" } else { "0" }.into(),
                 ));
             }
-            if lname == "warning_count" {
-                let n = ctx.engine.map_or(0, crate::Engine::mysql_warning_count);
-                return Ok(Value::BigInt(n as i64));
+            if let Some(value) = crate::mysql_warnings::variable_count(ctx.engine, lname.as_str()) {
+                return Ok(value);
             }
             if let Some(v) = ctx.engine.and_then(|e| e.mysql_database_variable(&lname)) {
                 return Ok(Value::text(String::from(v)));
