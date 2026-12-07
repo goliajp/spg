@@ -579,6 +579,7 @@ mod e2e_mysql_having_filter_920;
 mod e2e_mysql_identity_920;
 mod e2e_mysql_index_key_shape_920;
 mod e2e_mysql_index_prefix_920;
+mod e2e_mysql_join_order_920;
 mod e2e_mysql_join_temporal_with_string_920;
 mod e2e_mysql_key_names_920;
 mod e2e_mysql_label_case_920;
@@ -1359,7 +1360,6 @@ mod e2e_xmltable_920;
 mod e2e_zone_name_position_920;
 #[path = "../../src/tempstore.rs"]
 mod tempstore_shim;
-
 #[allow(unsafe_code)]
 mod chaos_compact_atomic;
 #[allow(unsafe_code)]

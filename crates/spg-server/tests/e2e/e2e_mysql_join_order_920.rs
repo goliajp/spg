@@ -1,0 +1,160 @@
+use crate::e2e_mysql_distinct_order_920::create_join_sources;
+use crate::e2e_mysqlwire_query::{
+    auth_open_mode, err_of, read_packet, read_rows, send_query, spawn, write_packet,
+};
+
+fn sorted_rows(conn: &mut std::net::TcpStream, sql: &str, columns: u8) -> Vec<Vec<Option<String>>> {
+    send_query(conn, sql);
+    let (_, header) = read_packet(conn);
+    assert_eq!(
+        header,
+        [columns],
+        "{sql}: {}",
+        String::from_utf8_lossy(&header)
+    );
+    read_rows(conn, &header)
+}
+
+#[test]
+fn mysql_join_sorts_by_nested_projection_aliases() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    let join = "FROM t AS l JOIN u AS r ON l.id = r.id";
+    let left_join = "FROM t AS l LEFT JOIN u AS r ON l.id = r.id";
+    for (select, from, order, expected) in [
+        (
+            "l.id, lower(l.s) AS k",
+            join,
+            "concat(k, '!') DESC, l.id",
+            &[
+                ("1", Some("z")),
+                ("3", Some("b")),
+                ("2", Some("a")),
+                ("4", Some("a")),
+                ("5", None),
+            ][..],
+        ),
+        (
+            "l.id, lower(r.s) AS k",
+            left_join,
+            "ifnull(k, 'zz') DESC, l.id",
+            &[
+                ("5", None),
+                ("6", None),
+                ("3", Some("p")),
+                ("1", Some("g")),
+                ("2", Some("c")),
+                ("4", Some("c")),
+            ],
+        ),
+        (
+            "l.id, l.other + 1 AS k",
+            join,
+            "-k, l.id LIMIT 2 OFFSET 1",
+            &[("5", Some("6")), ("4", Some("5"))],
+        ),
+        (
+            "l.id, concat(l.s, '') COLLATE utf8mb4_bin AS k",
+            join,
+            "concat(k, '!'), l.id",
+            &[
+                ("5", None),
+                ("3", Some("B")),
+                ("1", Some("Z")),
+                ("2", Some("a")),
+                ("4", Some("a")),
+            ],
+        ),
+        (
+            "l.id, l.s AS k",
+            join,
+            "concat(k, r.extra), r.extra DESC, l.id",
+            &[
+                ("5", None),
+                ("3", Some("B")),
+                ("1", Some("Z")),
+                ("2", Some("a")),
+                ("4", Some("a")),
+            ],
+        ),
+    ] {
+        let sql = format!("SELECT {select} {from} ORDER BY {order}");
+        let rows = sorted_rows(&mut conn, &sql, 2);
+        let actual: Vec<_> = rows
+            .iter()
+            .map(|r| (r[0].as_deref().unwrap(), r[1].as_deref()))
+            .collect();
+        assert_eq!(actual, expected, "{sql}");
+    }
+}
+
+#[test]
+fn mysql_join_prepares_sort_by_nested_projection_alias() {
+    use crate::e2e_mysqlwire_query::{is_result_eof, read_columns_eof};
+    use crate::e2e_mysqlwire_stmt::{read_prepare_ok, send_prepare};
+
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    send_prepare(
+        &mut conn,
+        "SELECT lower(r.s) AS k FROM t AS l LEFT JOIN u AS r ON l.id = r.id ORDER BY concat(k, '!') DESC, l.id",
+    );
+    let (id, cols, params) = read_prepare_ok(&mut conn);
+    assert_eq!((cols, params), (1, 0));
+    let mut payload = vec![0x17];
+    payload.extend_from_slice(&id.to_le_bytes());
+    payload.push(0);
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    write_packet(&mut conn, 0, &payload);
+    assert_eq!(read_packet(&mut conn).1, [1]);
+    read_packet(&mut conn);
+    read_columns_eof(&mut conn);
+    for row in [
+        b"\0\0\x01p".as_slice(),
+        b"\0\0\x01g",
+        b"\0\0\x01c",
+        b"\0\0\x01c",
+        b"\0\x04",
+        b"\0\x04",
+    ] {
+        assert_eq!(read_packet(&mut conn).1, row);
+    }
+    assert!(is_result_eof(&read_packet(&mut conn).1));
+}
+
+#[test]
+fn mysql_join_sorts_nested_names_by_input_before_projection() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    create_join_sources(&mut conn);
+    let from = "FROM t AS l JOIN u AS r ON l.id = r.id";
+    for (select, order, expected) in [
+        (
+            "l.id, lower(l.s) AS extra",
+            "concat(extra, '!') DESC, l.id",
+            "5",
+        ),
+        ("l.id, lower(l.s) AS extra", "extra DESC, l.id", "1"),
+        ("l.id, l.other + 1 AS k, -l.other AS k", "-k, l.id", "1"),
+        ("l.id, lower(l.s)", "concat(lower(l.s), '!'), l.id", "5"),
+    ] {
+        let sql = format!("SELECT {select} {from} ORDER BY {order} LIMIT 1");
+        let columns = if select.contains("-l.other") { 3 } else { 2 };
+        assert_eq!(
+            sorted_rows(&mut conn, &sql, columns)[0][0].as_deref(),
+            Some(expected),
+            "{sql}"
+        );
+    }
+    for name in ["l.k", "missing"] {
+        let sql = format!("SELECT lower(l.s) AS k {from} ORDER BY concat({name}, '!')");
+        let expected = (
+            1054,
+            "42S22".to_string(),
+            format!("Unknown column '{name}' in 'order clause'"),
+        );
+        assert_eq!(err_of(&mut conn, &sql), expected, "{sql}");
+    }
+}

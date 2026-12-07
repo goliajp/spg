@@ -116,7 +116,7 @@ fn mysql_distinct_deduplication_uses_the_projection_collation() {
     }
 }
 
-fn create_join_sources(conn: &mut std::net::TcpStream) {
+pub(super) fn create_join_sources(conn: &mut std::net::TcpStream) {
     for sql in [
         "CREATE DATABASE join_distinct",
         "USE join_distinct",
