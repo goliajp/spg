@@ -3,6 +3,8 @@
 use super::xml_table::xml_table_text;
 use super::*;
 
+pub(super) use super::columns::viewdef_columns;
+
 /// 9.0.0 — the FROM clause as PostgreSQL's deparse lays it out.
 ///
 /// Measured on 18.6. Each comma-separated ITEM is a join tree of its
@@ -117,6 +119,11 @@ fn item_text(
             tree
         };
     }
+    if from.joins.is_empty()
+        && let Some(body) = super::values::text(r, (cat, qualify_in), pretty)
+    {
+        return body;
+    }
     // a derived table, laid out as a query of its own eight columns further in
     if let (Some(q), Some(cat)) = (r.lateral_subquery.as_deref(), cat)
         && let Some(body) = super::sub_select_text(q, cat, qualify_in, pretty, false)
@@ -156,10 +163,10 @@ pub(super) fn lays_out(stmt: &spg_sql::ast::SelectStatement) -> bool {
             && t.table_fn_call.is_none()
     };
     stmt.ctes.is_empty()
-        && stmt
-            .from
-            .as_ref()
-            .is_none_or(|f| item_ok(&f.primary) && f.joins.iter().all(|j| item_ok(&j.table)))
+        && stmt.from.as_ref().is_none_or(|f| {
+            (f.joins.is_empty() && f.primary.written_values)
+                || (item_ok(&f.primary) && f.joins.iter().all(|j| item_ok(&j.table)))
+        })
 }
 
 /// `t alias`, the spelling PostgreSQL's deparse uses — no `AS`.
@@ -262,39 +269,4 @@ fn viewdef_join_using(
         }
     }
     Some(common)
-}
-
-/// Every column the FROM's relations bring, for typing a constant.
-pub(super) fn viewdef_columns(
-    from: &spg_sql::ast::FromClause,
-    cat: Option<&spg_storage::Catalog>,
-) -> Vec<spg_storage::ColumnSchema> {
-    let Some(cat) = cat else { return Vec::new() };
-    let mut out: Vec<spg_storage::ColumnSchema> = Vec::new();
-    // by the name as the body was bound (a written `public\0t` is stored as `t`),
-    // so the empty search path pg_dump sets still finds it
-    for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-        use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
-        let key = qualified_key(schema_of(&r.name), bare_of(&r.name));
-        if let Some(t) = cat.get_written(&key, r.qualified || is_qualified(&r.name)) {
-            out.extend(t.schema().columns.iter().cloned());
-        } else if let Some(cols) = builtin_columns(&r.name, cat) {
-            out.extend(cols);
-        }
-    }
-    out
-}
-
-/// A system catalog's or an `information_schema` view's own columns, the latter each typed as
-/// the domain PostgreSQL declares it over.
-fn builtin_columns(
-    name: &str,
-    cat: &spg_storage::Catalog,
-) -> Option<Vec<spg_storage::ColumnSchema>> {
-    // an information_schema view is bound as `__spg_info_<name>`, a catalog as `__spg_<name>`
-    if let Some(view) = name.strip_prefix("__spg_info_") {
-        return crate::system_catalog::information_schema_columns(view);
-    }
-    let catalog = name.strip_prefix("__spg_")?;
-    crate::system_catalog::catalog_relation_columns(catalog, cat)
 }

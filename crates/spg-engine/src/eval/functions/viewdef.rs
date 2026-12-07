@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod columns;
 mod fn_items;
 mod from;
 pub(crate) use subquery::sub_select_text;
@@ -14,6 +15,7 @@ mod set_ops;
 mod subquery;
 mod tail;
 mod unique_aliases;
+mod values;
 mod xml_table;
 use from::{viewdef_columns, viewdef_from_text};
 use set_ops::{output_name, set_operation_text};

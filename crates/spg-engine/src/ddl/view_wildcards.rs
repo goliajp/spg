@@ -40,6 +40,27 @@ impl Engine {
         let mut rels: alloc::vec::Vec<(String, alloc::vec::Vec<String>)> = alloc::vec::Vec::new();
         for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
             let label = r.alias.clone().unwrap_or_else(|| r.name.clone());
+            if from.joins.is_empty() && r.written_values {
+                let Some(cols) = crate::describe::relation_columns(
+                    r,
+                    self.active_catalog(),
+                    crate::describe::Typing::Static,
+                    &[],
+                    0,
+                ) else {
+                    return Ok(());
+                };
+                let names: alloc::vec::Vec<_> = cols.into_iter().map(|col| col.name).collect();
+                if names
+                    .iter()
+                    .enumerate()
+                    .any(|(i, name)| names[..i].contains(name))
+                {
+                    return Ok(());
+                }
+                rels.push((label, names));
+                continue;
+            }
             if let Some(x) = r.wrapped_xml_table() {
                 let cols = crate::select::xml_table::schema(x, Some(self.active_catalog()))?;
                 rels.push((label, cols.into_iter().map(|c| c.name).collect()));
