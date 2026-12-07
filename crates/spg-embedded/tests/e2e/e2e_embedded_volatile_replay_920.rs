@@ -98,3 +98,42 @@ fn revert_replays_a_statement_on_the_clock_and_random_state_it_drew() {
     let mut db = Database::restore(&std::fs::read(&out).unwrap()).unwrap();
     assert_eq!(rows(&mut db), before);
 }
+
+#[test]
+fn qualified_statistics_columns_survive_statement_replay() {
+    let scratch = Scratch::new("statistics");
+    let path = scratch.0.join("app.db");
+    let mut db = Database::open_path(&path).unwrap();
+    db.set_checkpoint_threshold_bytes(u64::MAX);
+    for sql in [
+        "CREATE SCHEMA s",
+        "CREATE TABLE s.t (a int, b int)",
+        "CREATE STATISTICS ON (spg.s.t.a), (t.b) FROM s.t AS ignored",
+        "BEGIN",
+        "CREATE STATISTICS rolled_back ON (s.t.a), b FROM s.t",
+        "ROLLBACK",
+    ] {
+        db.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let catalog = "SELECT stxname, stxkeys::text, stxexprs IS NULL FROM pg_statistic_ext";
+    let before = db.query(catalog).unwrap();
+    assert_eq!(before.len(), 1);
+    db.simulate_crash();
+    Database::force_unlock(&path).unwrap();
+    assert!(
+        sorted_wal_chunks(&wal_dir_of(&path))
+            .unwrap()
+            .iter()
+            .any(|chunk| {
+                let bytes = std::fs::read(chunk).unwrap();
+                parse_wal_records(&bytes).unwrap().iter().any(|r| {
+                    r.type_byte == 0x10 && r.sql.starts_with(b"CREATE STATISTICS ON (spg.s.t.a)")
+                })
+            })
+    );
+    let mut recovered = Database::open_path(&path).unwrap();
+    assert_eq!(
+        format!("{:?}", recovered.query(catalog).unwrap()),
+        format!("{before:?}")
+    );
+}

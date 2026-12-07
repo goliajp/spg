@@ -206,3 +206,98 @@ fn the_object_survives_a_catalog_round_trip() {
         vec!["s1|{d,m}"],
     );
 }
+
+#[test]
+fn qualified_statistics_keys_bind_to_the_resolved_table() {
+    let mut e = fixture();
+    for sql in [
+        "CREATE SCHEMA s",
+        "CREATE TABLE s.stt (a int, b int)",
+        "CREATE TABLE s.\"Dot.T\" (\"Dot.A\" int, b int)",
+        "SET search_path TO s, public",
+        "CREATE STATISTICS ON (spg.s.stt.b), ((stt.a)) FROM stt AS ignored(a1,b1)",
+        "CREATE STATISTICS exact_public ON (public.stt.a), b FROM public.stt",
+        "CREATE STATISTICS quoted ON (s.\"Dot.T\".\"Dot.A\"), b FROM s.\"Dot.T\"",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    assert_eq!(
+        lines(
+            &mut e,
+            "SELECT stxname, stxkeys, stxexprs IS NULL, pg_get_statisticsobjdef(oid)              FROM pg_statistic_ext ORDER BY stxname",
+        ),
+        [
+            "exact_public|1 2|true|CREATE STATISTICS s.exact_public ON a, b FROM public.stt",
+            "quoted|1 2|true|CREATE STATISTICS s.quoted ON \"Dot.A\", b FROM \"Dot.T\"",
+            "stt_expr_expr_stat|1 2|true|CREATE STATISTICS s.stt_expr_expr_stat ON a, b FROM stt",
+        ],
+    );
+    assert_eq!(
+        lines(
+            &mut e,
+            "SELECT s.stxname, d.refobjsubid, d.deptype              FROM pg_depend d JOIN pg_statistic_ext s ON s.oid=d.objid              WHERE d.classid='pg_statistic_ext'::regclass                AND d.refclassid='pg_class'::regclass ORDER BY 1, 2, 3",
+        ),
+        [
+            "exact_public|1|a",
+            "exact_public|2|a",
+            "quoted|1|a",
+            "quoted|2|a",
+            "stt_expr_expr_stat|1|a",
+            "stt_expr_expr_stat|2|a",
+        ],
+    );
+}
+
+#[test]
+fn qualified_statistics_keys_reject_unbound_columns_even_for_duplicates() {
+    let mut e = fixture();
+    e.execute("CREATE SCHEMA s").unwrap();
+    e.execute("CREATE TABLE s.stt (a int, b int)").unwrap();
+    e.execute("CREATE STATISTICS s1 ON a, b FROM stt").unwrap();
+    for (body, code, text) in [
+        (
+            "ON stt.a, b FROM stt",
+            "42601",
+            "syntax error at or near \",\"",
+        ),
+        (
+            "ON (s.stt.a), b FROM stt",
+            "42P01",
+            "invalid reference to FROM-clause entry for table \"stt\"",
+        ),
+        (
+            "ON (alias.a), b FROM stt AS alias",
+            "42P01",
+            "missing FROM-clause entry for table \"alias\"",
+        ),
+        (
+            "ON (other.public.stt.a), b FROM stt",
+            "0A000",
+            "cross-database references are not implemented",
+        ),
+        (
+            "ON (stt.missing), b FROM stt",
+            "42703",
+            "column stt.missing does not exist",
+        ),
+        (
+            "ON (stt.ctid), b FROM stt",
+            "0A000",
+            "statistics creation on system columns is not supported",
+        ),
+    ] {
+        let sql = format!("CREATE STATISTICS IF NOT EXISTS s1 {body}");
+        let error = e.execute(&sql).unwrap_err();
+        let (actual_code, message) = spg_engine::sqlstate::error_to_wire(&error);
+        assert_eq!(actual_code, code, "{sql}: {message}");
+        assert!(message.starts_with(text), "{sql}: {message}");
+    }
+    assert_eq!(
+        err(&mut e, "CREATE STATISTICS duplicate ON a, (stt.a) FROM stt"),
+        "duplicate column name in statistics definition"
+    );
+    assert_eq!(
+        lines(&mut e, "SELECT count(*) FROM pg_statistic_ext"),
+        ["1"]
+    );
+}
