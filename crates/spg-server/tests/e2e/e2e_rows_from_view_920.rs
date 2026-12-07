@@ -91,3 +91,82 @@ fn a_rows_from_view_keeps_its_items() {
     let mut s = open(addrs.pgwire.as_ref().unwrap());
     check(&mut s, "after a restart");
 }
+
+#[test]
+fn rows_from_view_stars_use_bound_output_columns() {
+    let dir = common::tmp_base().join(format!("spg-e2e-rows-from-columns-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("spg.db");
+
+    for reopened in [false, true] {
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&db)
+            .with_pgwire()
+            .spawn();
+        let _child = common::ChildGuard(raw);
+        let mut s = open(addrs.pgwire.as_ref().unwrap());
+        if !reopened {
+            for sql in [
+                "CREATE TABLE rows (unrelated integer)",
+                "CREATE VIEW rf_star AS SELECT * FROM ROWS FROM (generate_series(1, 2), unnest(ARRAY['a']))",
+                "CREATE VIEW rf_named AS SELECT z.* FROM ROWS FROM (generate_series(1, 2), \
+                 unnest(ARRAY['a'])) WITH ORDINALITY AS z(i)",
+                "CREATE VIEW rf_split AS SELECT * FROM ROWS FROM (generate_series(1, 2), \
+                 string_to_table('a,b', ','), unnest(string_to_array('x,y', ','))) AS zipper",
+                "CREATE VIEW rf_empty AS SELECT * FROM ROWS FROM (generate_series(NULL::integer, 2), \
+                 unnest(ARRAY[]::bigint[]), unnest(ARRAY[NULL::integer])) AS z(i, empty_big, null_int)",
+                "CREATE VIEW rf_ambiguous(x, y) AS SELECT * FROM ROWS FROM (generate_series(1, 2), \
+                 generate_series(3, 4))",
+            ] {
+                run(&mut s, sql);
+            }
+        }
+        check_bound_columns(&mut s);
+    }
+}
+
+fn check_bound_columns(s: &mut TcpStream) {
+    assert_eq!(
+        rows(
+            s,
+            "SELECT definition FROM pg_views WHERE viewname = 'rf_star'"
+        ),
+        [
+            " SELECT generate_series,\n    unnest\n   FROM ROWS FROM(generate_series(1, 2), \
+          unnest(ARRAY['a'::text])) generate_series(generate_series, unnest);"
+        ]
+    );
+    assert_eq!(
+        rows(s, "SELECT pg_get_viewdef('rf_named'::regclass, true)"),
+        [
+            " SELECT i,\n    unnest,\n    ordinality\n   FROM ROWS FROM(generate_series(1, 2), \
+          unnest(ARRAY['a'::text])) WITH ORDINALITY z(i, unnest, ordinality);"
+        ]
+    );
+    assert_eq!(
+        rows(s, "SELECT * FROM rf_named ORDER BY i"),
+        ["1|a|1", "2||2"]
+    );
+    assert_eq!(
+        rows(
+            s,
+            "SELECT string_to_table, unnest FROM rf_split ORDER BY generate_series"
+        ),
+        ["a|x", "b|y"]
+    );
+    assert_eq!(
+        rows(
+            s,
+            "SELECT column_name, data_type FROM information_schema.columns \
+         WHERE table_name = 'rf_empty' ORDER BY ordinal_position"
+        ),
+        ["i|integer", "empty_big|bigint", "null_int|integer"]
+    );
+    assert_eq!(rows(s, "SELECT * FROM rf_empty"), ["||"]);
+    let ambiguous = rows(s, "SELECT pg_get_viewdef('rf_ambiguous')");
+    assert!(ambiguous[0].contains("SELECT *"), "{ambiguous:?}");
+    assert_eq!(
+        rows(s, "SELECT * FROM rf_ambiguous ORDER BY x"),
+        ["1|3", "2|4"]
+    );
+}
