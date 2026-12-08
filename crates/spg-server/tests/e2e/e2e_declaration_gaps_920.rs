@@ -177,6 +177,29 @@ fn a_sequence_type_must_be_an_integer_type() {
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
 
+/// A type that exists but is not an integer one, written in two words,
+/// built in but not listed by the parser, or made by a user (a domain
+/// over integer too), is refused as not an integer type.
+#[test]
+fn a_sequence_of_an_existing_type_is_refused_as_not_an_integer() {
+    let not_int = "sequence type must be smallint, integer, or bigint";
+    let at = |sql| -> Case<'_> { (sql, &[], &[], "22023", not_int, None) };
+    let cases: [Case<'_>; 4] = [
+        at("CREATE SEQUENCE sq AS double precision"),
+        at("CREATE SEQUENCE sq AS character varying"),
+        at("CREATE SEQUENCE sq AS bit varying"),
+        at("CREATE SEQUENCE sq AS int4range"),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+    let (_guard, mut s) = server();
+    run(&mut s, "CREATE DOMAIN dmi AS int");
+    let msgs = query(&mut s, "CREATE SEQUENCE sq AS dmi");
+    let e = msgs.iter().find(|m| m.ty == b'E').expect("an error");
+    assert_eq!(field(&e.body, b'C').as_deref(), Some("22023"));
+    assert_eq!(field(&e.body, b'M').as_deref(), Some(not_int));
+    assert_eq!(field(&e.body, b'P'), None);
+}
+
 /// A policy's USING and WITH CHECK are analysed when the policy is made.
 #[test]
 fn a_policy_qualifier_is_analysed_at_create() {
