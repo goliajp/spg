@@ -45,6 +45,7 @@
 //! the later writes by replay. 9.1.0 kept no `p_decl` in its image, so
 //! only `wal` has it.
 
+use std::net::TcpStream;
 use std::path::Path;
 
 use crate::e2e_comments_920::copy_dir;
@@ -152,4 +153,122 @@ fn collation_names_an_earlier_build_logged_and_stored_still_resolve() {
             );
         }
     }
+}
+
+// a dump of those bodies restores into this release: the definitions
+// pg_dump reads spell each collation name as the pg_collation row it
+// resolved to (`c` as `"C"`, `de_DE.utf8` as `"de-DE-x-icu"`)
+const VIEWS: [&str; 3] = ["v_c", "v_de", "v_cat"];
+const ROUTINES: [&str; 4] = ["f_decl", "f_sql", "f_body", "f_ret"];
+const ROWS: &str = "INSERT INTO k VALUES ('B'), ('ä')";
+
+/// What each view and routine answers.
+fn answers(s: &mut TcpStream) -> Vec<Vec<String>> {
+    let views = VIEWS.map(|v| ok(s, &format!("SELECT a FROM {v} ORDER BY a")));
+    let ordered = ok(s, "SELECT a FROM v_de");
+    let calls = ROUTINES.map(|f| ok(s, &format!("SELECT {f}()")));
+    views.into_iter().chain([ordered]).chain(calls).collect()
+}
+
+/// The statements pg_dump writes for the views, routines and the index
+/// keyed `COLLATE c`: the view's `pg_get_viewdef`, the routine's `prosrc`
+/// in a `CREATE FUNCTION`, the index's `pg_get_indexdef`.
+fn dumped(s: &mut TcpStream) -> Vec<String> {
+    let index = ok(s, "SELECT pg_get_indexdef('k_a'::regclass)");
+    let views = VIEWS.map(|v| {
+        let def = ok(s, &format!("SELECT pg_get_viewdef('{v}'::regclass)"));
+        format!("CREATE VIEW {v} AS{}", def[0])
+    });
+    let routines = ROUTINES.map(|f| {
+        let row = ok(
+            s,
+            &format!(
+                "SELECT l.lanname, p.prosrc FROM pg_proc p JOIN pg_language l \
+                 ON l.oid = p.prolang WHERE p.proname = '{f}'"
+            ),
+        );
+        let (lang, src) = row[0].split_once('|').unwrap();
+        format!("CREATE FUNCTION {f}() RETURNS text LANGUAGE {lang} AS $f${src}$f$")
+    });
+    views.into_iter().chain(routines).chain(index).collect()
+}
+
+#[test]
+fn an_older_release_body_restores_from_its_dump_resolving_the_same_collations() {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtests/upgrade-fixtures/collation-names");
+    for case in ["wal", "checkpoint"] {
+        let dir = unique_dir();
+        copy_dir(&fixtures.join(case), &dir);
+        let (_old, addr, _) = start_logged(&dir, &dir.join("server.log"), &[]);
+        let mut s = connect(&addr);
+        // rows ordered apart by C, the database's collation and German
+        ok(&mut s, "DELETE FROM k WHERE strpos(a, 'ul') > 0");
+        ok(&mut s, ROWS);
+        let before = answers(&mut s);
+        let rows = ok(&mut s, "SELECT a FROM k");
+        let ddl = dumped(&mut s);
+
+        let fresh = unique_dir();
+        // the database collation the fixture was written under
+        std::fs::copy(dir.join("d.wal.collation"), fresh.join("d.wal.collation")).unwrap();
+        let (_new, addr, _) = start_logged(&fresh, &fresh.join("server.log"), &[]);
+        let mut r = connect(&addr);
+        ok(&mut r, "CREATE TABLE k(a text)");
+        for a in &rows {
+            ok(&mut r, &format!("INSERT INTO k VALUES ('{a}')"));
+        }
+        ok(&mut r, "SET check_function_bodies = off");
+        for sql in &ddl {
+            ok(&mut r, sql);
+        }
+        assert_eq!(answers(&mut r), before, "{case}: {ddl:#?}");
+    }
+}
+
+// `cursor-execute` is what 9.1.0 left after SIGKILL, having run:
+//   CREATE TABLE k(a text);  INSERT INTO k VALUES ('a'), ('B')
+//   CREATE FUNCTION fc(q text) … plpgsql:
+//     DECLARE c refcursor; r text; BEGIN OPEN c FOR EXECUTE q; FETCH c INTO r; …
+//   CREATE FUNCTION fc2(q text) … plpgsql: the same, fetching every row
+// a writing statement the cursor was opened for runs at the first FETCH,
+// still read as a client's statement; each answer is PostgreSQL 18.6's
+#[test]
+fn a_cursor_an_older_body_opens_for_execute_reads_its_text_as_a_clients() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/cursor-execute/wal");
+    let dir = unique_dir();
+    copy_dir(&fixture, &dir);
+    let (_guard, addr, _) = start_logged(&dir, &dir.join("server.log"), &[]);
+    let mut s = connect(&addr);
+    let no_c = "42704 collation \"c\" for encoding \"UTF8\" does not exist";
+    for sql in [
+        "SELECT fc('INSERT INTO k VALUES (''y'' COLLATE c) RETURNING a')",
+        "SELECT fc('UPDATE k SET a = a COLLATE c RETURNING a')",
+        "SELECT fc('SELECT a COLLATE c FROM k')",
+        "SELECT fc2('SELECT a FROM k ORDER BY a COLLATE c')",
+    ] {
+        assert_eq!(err(&mut s, sql), no_c, "{sql}");
+    }
+    assert_eq!(
+        err(
+            &mut s,
+            "SELECT fc('INSERT INTO k VALUES (''z'' COLLATE \"de_DE.utf8\") RETURNING a')"
+        ),
+        "42704 collation \"de_DE.utf8\" for encoding \"UTF8\" does not exist"
+    );
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT fc('INSERT INTO k VALUES (''x'') RETURNING a')"
+        ),
+        ["x"]
+    );
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT fc2('SELECT a FROM k ORDER BY a COLLATE \"C\"')"
+        ),
+        ["Bax"]
+    );
 }

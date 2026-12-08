@@ -198,3 +198,104 @@ fn a_string_escape_to_nul_in_a_routine_body_is_refused_at_create() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn a_nul_escape_in_a_body_made_unchecked_is_refused_when_it_runs() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "SET check_function_bodies = off",
+        "CREATE FUNCTION n_sql() RETURNS text LANGUAGE sql AS $$ SELECT E'n\\000ul' $$",
+        "CREATE FUNCTION n_pl() RETURNS text LANGUAGE plpgsql AS $$ \
+         BEGIN RETURN E'n\\000ul'; END $$",
+        "CREATE FUNCTION n_u() RETURNS text LANGUAGE sql AS $$ SELECT E'\\u0000' $$",
+        "CREATE FUNCTION n_dead() RETURNS text LANGUAGE sql AS $$ \
+         SELECT CASE WHEN false THEN E'\\000' ELSE 'x' END $$",
+        "CREATE FUNCTION n_set() RETURNS SETOF text LANGUAGE sql AS $$ SELECT E'n\\000ul' $$",
+        "CREATE PROCEDURE n_proc() LANGUAGE sql AS $$ SELECT E'n\\000ul' $$",
+        "CREATE TABLE nt(a text)",
+        "CREATE FUNCTION n_trg() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN NEW.a := E'n\\000ul'; RETURN NEW; END $$",
+        "CREATE TRIGGER nt_b BEFORE INSERT ON nt FOR EACH ROW EXECUTE FUNCTION n_trg()",
+        "RESET check_function_bodies",
+    ] {
+        ok(&mut s, sql);
+    }
+    let mut child = across_restarts(&dir, child, |s| {
+        for (sql, want) in [
+            ("SELECT n_sql()", NUL),
+            ("SELECT n_pl()", NUL),
+            (
+                "SELECT n_u()",
+                "42601 invalid Unicode escape value at or near \"\\u0000\" P=None",
+            ),
+            ("SELECT n_dead()", NUL),
+            ("SELECT * FROM n_set()", NUL),
+            ("CALL n_proc()", NUL),
+            ("INSERT INTO nt VALUES ('q')", NUL),
+        ] {
+            assert_eq!(refused(s, sql), want, "{sql}");
+        }
+        assert_eq!(ok(s, "SELECT count(*) FROM nt"), ["0"]);
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_body_this_release_stored_runs_with_exact_and_user_made_collations() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE COLLATION myc (provider = icu, locale = 'und')",
+        "CREATE SCHEMA s",
+        "CREATE COLLATION s.sc (provider = icu, locale = 'de-DE')",
+        "CREATE TABLE ct(a text)",
+        "CREATE FUNCTION c_trg() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN NEW.a := NEW.a COLLATE myc; \
+         IF NEW.a COLLATE \"C\" < 'b' THEN NEW.a := NEW.a || '!'; END IF; \
+         IF NEW.a COLLATE pg_catalog.\"C\" < 'c' THEN NEW.a := NEW.a || '?'; END IF; \
+         IF NEW.a COLLATE s.sc < 'c' THEN NEW.a := NEW.a || '#'; END IF; RETURN NEW; END $$",
+        "CREATE TRIGGER ct_b BEFORE INSERT ON ct FOR EACH ROW EXECUTE FUNCTION c_trg()",
+        "CREATE FUNCTION c_sql1() RETURNS text LANGUAGE sql AS $$ \
+         SELECT min(x COLLATE myc) FROM (VALUES ('b'), ('A')) v(x) $$",
+        "CREATE FUNCTION c_sql2() RETURNS text LANGUAGE sql AS $$ \
+         SELECT min(x COLLATE \"C\") FROM (VALUES ('b'), ('A')) v(x) $$",
+        "CREATE FUNCTION c_sql3() RETURNS text LANGUAGE sql AS $$ \
+         SELECT min(x COLLATE pg_catalog.\"C\") FROM (VALUES ('b'), ('A')) v(x) $$",
+        "CREATE FUNCTION c_sql4() RETURNS text LANGUAGE sql AS $$ \
+         SELECT min(x COLLATE s.sc) FROM (VALUES ('b'), ('A')) v(x) $$",
+        "CREATE FUNCTION c_pl() RETURNS text LANGUAGE plpgsql AS $$ \
+         DECLARE y text COLLATE myc := 'b'; z text COLLATE pg_catalog.\"C\" := 'b'; \
+         w text COLLATE s.sc := 'b'; \
+         BEGIN RETURN (y < 'A')::text || (z < 'A')::text || (w < 'A')::text \
+         || (('b' COLLATE myc) < 'A')::text || (('b' COLLATE \"C\") < 'A')::text \
+         || (('b' COLLATE pg_catalog.\"C\") < 'A')::text; END $$",
+        "CREATE PROCEDURE c_proc() LANGUAGE plpgsql AS $$ \
+         BEGIN INSERT INTO ct VALUES ('p' COLLATE myc); \
+         INSERT INTO ct VALUES ('q' COLLATE pg_catalog.\"C\"); END $$",
+        "SET check_function_bodies = off",
+        "CREATE FUNCTION c_off() RETURNS text LANGUAGE sql AS $$ \
+         SELECT min(x COLLATE myc) FROM (VALUES ('b'), ('A')) v(x) $$",
+        "RESET check_function_bodies",
+    ] {
+        ok(&mut s, sql);
+    }
+    // each answer is PostgreSQL 18.6's
+    let mut child = across_restarts(&dir, child, |s| {
+        ok(s, "INSERT INTO ct VALUES ('a'), ('B')");
+        ok(s, "CALL c_proc()");
+        assert_eq!(
+            ok(s, "SELECT a FROM ct ORDER BY a COLLATE \"C\""),
+            ["B!?#", "a!?#", "p", "q"]
+        );
+        ok(s, "DELETE FROM ct");
+        assert_eq!(
+            ok(s, "SELECT c_sql1(), c_sql2(), c_sql3(), c_sql4(), c_off()"),
+            ["A|A|A|A|A"]
+        );
+        assert_eq!(ok(s, "SELECT c_pl()"), ["falsefalsefalsefalsefalsefalse"]);
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
