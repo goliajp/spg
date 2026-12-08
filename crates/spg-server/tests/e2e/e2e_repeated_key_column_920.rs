@@ -73,6 +73,15 @@ fn a_key_naming_a_column_twice_is_refused_at_the_constraint() {
             "CREATE TABLE b12 (t timestamp(7), PRIMARY KEY (t, t))",
             twice("t", pk, 35),
         ),
+        // only ASCII letters fold: an unquoted É is the quoted one
+        (
+            "CREATE TABLE b16 (É int, UNIQUE (É, \"É\"))",
+            twice("É", "unique", 26),
+        ),
+        (
+            "CREATE TABLE b17 (b int, É int, CONSTRAINT k PRIMARY KEY (É, \"É\"))",
+            twice("É", pk, 33),
+        ),
         ("CREATE TABLE b4 (x int, y int)", String::new()),
         ("ALTER TABLE b4 ADD PRIMARY KEY (x, x)", twice("x", pk, 20)),
         ("ALTER TABLE b4 ADD UNIQUE (x, x)", twice("x", "unique", 20)),
@@ -114,6 +123,7 @@ fn a_key_naming_a_column_twice_is_refused_at_the_constraint() {
     }
     for sql in [
         "CREATE TABLE b11 (\"X\" int, x int, UNIQUE (\"X\", x))",
+        "CREATE TABLE b18 (É int, \"é\" int, UNIQUE (É, \"é\"))",
         "ALTER TABLE b4 ADD UNIQUE (x) INCLUDE (x)",
         "CREATE TABLE b6 (x int, UNIQUE (x) INCLUDE (x))",
         "CREATE TABLE b7 (x int, PRIMARY KEY (x) INCLUDE (x))",
