@@ -17,6 +17,8 @@ impl super::Parser {
 
 use alloc::vec::Vec;
 
+mod unit_fraction;
+
 /// ISO 8601 duration input for INTERVAL: `P1Y2M3DT4H5M6S`. Before the `T`,
 /// `M` is months; after it, `M` is minutes. Returns `(months, days, micros)`.
 #[allow(clippy::cast_possible_truncation)]
@@ -126,15 +128,8 @@ fn decimal_seconds(text: &str, round: bool) -> Option<i64> {
     Some(us)
 }
 
-/// v7.39 (read01 round 77) — one canonical name per interval unit, covering
-/// every spelling PG accepts (measured against live PG18.4, not guessed):
-/// `min` / `mins` / `m` are minutes, `mon` / `mons` are months, `y` is years.
-/// Before this, the unit table matched long names only, with an ad-hoc
-/// `strip_suffix('s')` in front of it — so `'15 min'` (and `hrs`, `secs`,
-/// `yrs`, every abbreviation anyone actually types) was "cannot parse as
-/// INTERVAL", and it had also grown arms for the debris that stripping leaves
-/// behind (`centurie`, `millenniu`). Two parallel unit matches (integer and
-/// fractional) both read from this one table now.
+/// One canonical name per interval unit, for every spelling PostgreSQL accepts: `min` / `mins`
+/// / `m` are minutes, `mon` / `mons` months, `y` years.
 fn canonical_interval_unit(raw: &str) -> Option<&'static str> {
     let u = raw.to_ascii_lowercase();
     Some(match u.as_str() {
@@ -336,6 +331,8 @@ fn read(s: &str, round: bool) -> Option<(i32, i32, i64)> {
                 }
                 _ => return None,
             }
+        } else if let Some(amount) = unit_fraction::split(parts[i]).filter(|_| round) {
+            unit_fraction::add(amount, unit_stripped, (&mut months, &mut days, &mut micros))?;
         } else if let Ok(f) = parts[i].parse::<f64>() {
             // Fractional units cascade down to the next-finer field the way
             // PG does: `1.5 days` -> `1 day 12:00:00`, `1.5 months` ->
