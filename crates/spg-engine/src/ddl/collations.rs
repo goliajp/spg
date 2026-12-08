@@ -361,6 +361,7 @@ impl Engine {
             )));
         }
         self.active_catalog_mut().rekey_collation(key, new_key);
+        self.follow_collation(key, new_key);
         Ok(())
     }
 

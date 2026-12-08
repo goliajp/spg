@@ -9,6 +9,9 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{CreateFunctionStatement, Expr, FunctionBody, SelectStatement, Statement};
 
+use spg_sql::namespace::{bare_of, is_qualified, schema_of, written_key};
+
+use super::schema_rename_exprs::{Edit, expr_edited, statement_edited};
 use crate::substitute::{walk_delete_exprs_mut, walk_insert_exprs_mut, walk_update_exprs_mut};
 use crate::{Engine, EngineError};
 
@@ -17,6 +20,26 @@ use crate::{Engine, EngineError};
 fn printed(stmts: &[Statement]) -> String {
     let each: Vec<String> = stmts.iter().map(ToString::to_string).collect();
     each.join(";\n")
+}
+
+/// `body`, when it is a SQL-standard one, edited; `None` when it is a
+/// string body or the edit changes nothing.
+fn standard_edited(body: &str, ed: &Edit<'_>) -> Option<String> {
+    let stmts = spg_sql::parser::parse_stored_statements(body).ok()?;
+    if printed(&stmts) != body {
+        return None;
+    }
+    let mut changed = false;
+    let each: Vec<String> = (stmts.iter().map(ToString::to_string))
+        .map(|text| match statement_edited(&text, ed) {
+            Some(edited) => {
+                changed = true;
+                edited
+            }
+            None => text,
+        })
+        .collect();
+    changed.then(|| each.join(";\n"))
 }
 
 impl Engine {
@@ -41,6 +64,41 @@ impl Engine {
             self.bind_statement_collations(stmt);
         }
         printed(&stmts)
+    }
+
+    /// Each SQL-standard body edited through `ed`, as PostgreSQL 18.6's
+    /// follow what they name by oid; a string body is left as written.
+    pub(super) fn edit_standard_bodies(&mut self, ed: &Edit<'_>) {
+        let cat = self.active_catalog();
+        let edited: Vec<(String, String)> = (cat.functions().iter())
+            .filter(|(k, f)| cat.in_current_database(k) && f.language.eq_ignore_ascii_case("sql"))
+            .filter_map(|(k, f)| Some((k.clone(), standard_edited(&f.body, ed)?)))
+            .collect();
+        for (key, body) in edited {
+            if let Some(f) = self.active_catalog_mut().function_mut(&key) {
+                f.body = body;
+            }
+        }
+    }
+
+    /// A user collation now under `new`, once `old`: what names it by its
+    /// schema follows it, as PostgreSQL 18.6's views and SQL-standard
+    /// bodies follow its oid.
+    pub(super) fn follow_collation(&mut self, old: &str, new: &str) {
+        let coll = |c: &mut String| {
+            let hit = is_qualified(c)
+                && schema_of(c) == schema_of(old)
+                && bare_of(c) == bare_of(old);
+            if hit {
+                *c = written_key(new);
+            }
+            hit
+        };
+        let ed = Edit::new(&|_| false, &|_| false).with_collation(&coll);
+        let expr = |text: &str, _: &[spg_storage::ColumnSchema]| expr_edited(text, &ed);
+        self.edit_stored_texts(&expr, &|text| statement_edited(text, &ed));
+        self.rewrite_view_bodies(|body| statement_edited(body, &ed));
+        self.edit_standard_bodies(&ed);
     }
 
     fn bind_statement_collations(&self, stmt: &mut Statement) {

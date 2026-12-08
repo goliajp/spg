@@ -19,11 +19,17 @@ use crate::substitute::{
 };
 
 /// How a stored text's names change: `node` edits a call, a cast or any
-/// other node, `table` a relation's name; each says whether it changed it.
+/// other node, `table` a relation's name, `collation` a collation's; each
+/// says whether it changed it.
 pub(super) struct Edit<'a> {
     pub(super) node: &'a dyn Fn(&mut Expr) -> bool,
     pub(super) table: &'a dyn Fn(&mut String) -> bool,
+    collation: &'a dyn Fn(&mut String) -> bool,
     changed: core::cell::Cell<bool>,
+}
+
+fn untouched(_: &mut String) -> bool {
+    false
 }
 
 impl<'a> Edit<'a> {
@@ -34,7 +40,18 @@ impl<'a> Edit<'a> {
         Self {
             node,
             table,
+            collation: &untouched,
             changed: core::cell::Cell::new(false),
+        }
+    }
+
+    pub(super) fn with_collation(self, collation: &'a dyn Fn(&mut String) -> bool) -> Self {
+        Self { collation, ..self }
+    }
+
+    fn collation(&self, name: &mut String) {
+        if (self.collation)(name) {
+            self.changed.set(true);
         }
     }
 
@@ -62,6 +79,9 @@ fn edit_expr(e: &mut Expr, ed: &Edit<'_>) {
         &mut |n| {
             if (ed.node)(n) {
                 ed.changed.set(true);
+            }
+            if let Expr::Collate { collation, .. } = n {
+                ed.collation(collation);
             }
             Ok(())
         },
@@ -92,6 +112,9 @@ fn edit_select(s: &mut SelectStatement, ed: &Edit<'_>) {
     }
     for (_, peer) in &mut s.unions {
         edit_select(peer, ed);
+    }
+    for c in s.order_by.iter_mut().filter_map(|o| o.collation.as_mut()) {
+        ed.collation(c);
     }
     let _ = walk_select_exprs_mut(s, &mut |e| {
         edit_expr(e, ed);
@@ -166,13 +189,15 @@ impl Engine {
             _ => false,
         };
         let table = |t: &mut String| rename_name(t, old, new);
-        let ed = Edit::new(&node, &table);
+        let coll = |c: &mut String| rename_name(c, old, new);
+        let ed = Edit::new(&node, &table).with_collation(&coll);
         let expr = |text: &str, _: &[ColumnSchema]| expr_edited(text, &ed);
         let stmt = |text: &str| statement_edited(text, &ed);
         self.edit_stored_texts(&expr, &stmt);
         // the relation references have already followed the individual moves
-        let view = Edit::new(&node, &|_| false);
+        let view = Edit::new(&node, &|_| false).with_collation(&coll);
         self.rewrite_view_bodies(|body| statement_edited(body, &view));
+        self.edit_standard_bodies(&Edit::new(&|_| false, &|_| false).with_collation(&coll));
     }
 
     /// Every expression the catalog keeps as text through `expr`, and each
