@@ -72,10 +72,17 @@ fn unlisted_in_new_body(collation: &str, ctx: &EvalContext<'_>) -> bool {
     if schema.is_none_or(|s| s == "pg_catalog") && crate::ddl::collations::builtin(bare).is_some() {
         return false;
     }
-    // a trigger's expressions evaluate with no catalog: the statement's names table has them
-    let made = |key: &str| bare_of(key) == bare && schema.is_none_or(|s| schema_of(key) == s);
+    // a trigger's expressions evaluate with no catalog: the statement's names table has them;
+    // a bare name reaches only a collation in a schema of the caller's path
+    let made = |cat: &spg_storage::Catalog, key: &str| {
+        bare_of(key) == bare
+            && match schema {
+                Some(s) => schema_of(key) == s,
+                None => cat.effective_search_path().iter().any(|s| s == schema_of(key)),
+            }
+    };
     !(crate::collate::names::made(collation)
-        || (ctx.catalog).is_some_and(|cat| cat.collations().any(|c| made(&c.key))))
+        || (ctx.catalog).is_some_and(|cat| cat.collations().any(|c| made(cat, &c.key))))
 }
 
 /// `COLLATE collation` over an expression: refused when it names nothing,
