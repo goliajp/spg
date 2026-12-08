@@ -66,9 +66,11 @@ impl Parser {
     /// An element of an ON CONFLICT target: PG's grammar reads a full index
     /// element and then refuses the ordering clauses (measured on 18.6). A
     /// qualified name is not an element; it starts a call, so the token
-    /// after it is the error.
+    /// after it is the error. A release before 9.2.0 took one, and logged
+    /// a rule holding it, so a statement it logged reads as it did.
     pub(super) fn parse_conflict_target_elem(&mut self) -> Result<IndexElem, ParseError> {
         if !self.mysql_dialect
+            && !self.older_release
             && let Some(at) = self.after_qualified_name()
         {
             return Err(self.err_at(at, String::from("unexpected token in an index key")));
@@ -97,5 +99,41 @@ impl Parser {
         }
         let call = matches!(self.tokens.get(k + 1), Some(Token::LParen));
         (k > self.pos && !call).then_some(k + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use crate::lexer::Dialect;
+    use crate::parser::{parse_statement, parse_statement_with, parse_stored_statement};
+
+    const RULE: &str = "CREATE RULE r AS ON INSERT TO src DO ALSO \
+                        INSERT INTO u VALUES (new.a, 'r') ON CONFLICT (u.a) DO NOTHING";
+    const INSERT: &str = "INSERT INTO u VALUES (1, 'x') ON CONFLICT (public.u.a) DO NOTHING";
+
+    #[test]
+    fn a_client_qualified_conflict_target_is_a_syntax_error() {
+        for sql in [RULE, INSERT] {
+            let e = parse_statement(sql).unwrap_err();
+            assert!(
+                e.message.contains("syntax error at or near \")\""),
+                "{sql}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_release_qualified_conflict_target_reads_as_it_did() {
+        let older = Dialect {
+            older_release: true,
+            ..Dialect::PG
+        };
+        for sql in [RULE, INSERT] {
+            // a rule keeps its commands as printed, the target parenthesised
+            let stmt = parse_statement_with(sql, older).unwrap();
+            assert_eq!(parse_stored_statement(&stmt.to_string()).unwrap(), stmt);
+        }
     }
 }

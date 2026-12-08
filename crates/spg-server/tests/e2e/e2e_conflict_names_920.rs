@@ -212,3 +212,42 @@ fn a_sign_on_an_untyped_parameter_is_ambiguous_under_explain_and_in_merge() {
     ];
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
+
+/// The log the published 9.1.0 server left when killed after these
+/// statements, before any checkpoint, replays to what it committed; 9.1.0
+/// took the rule's qualified target, so it is not a syntax error here:
+///
+/// ```text
+///   CREATE TABLE u (a int PRIMARY KEY, b text)
+///   CREATE TABLE src (a int)
+///   CREATE RULE r AS ON INSERT TO src DO ALSO
+///       INSERT INTO u VALUES (new.a, 'r') ON CONFLICT (u.a) DO NOTHING
+///   INSERT INTO u VALUES (5, 'z')
+///   INSERT INTO u VALUES (6, 'y')
+/// ```
+#[test]
+fn an_older_release_log_with_a_qualified_conflict_target_replays() {
+    use crate::e2e_drop_column_920::{one, start};
+    use crate::e2e_error_position_900::{field, query};
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/replay-resolution/910-wal-conflict-target");
+    let dir = crate::e2e_table_locks_920::unique_dir();
+    crate::e2e_comments_920::copy_dir(&fixture, &dir);
+    // the second start reads the rule from the checkpoint the first took
+    for _ in 0..2 {
+        let (mut child, mut s) = start(&dir);
+        let u = "SELECT string_agg(a || b, ',' ORDER BY a) FROM u";
+        assert_eq!(one(&mut s, u), "5z,6y");
+        let rules = "SELECT rulename FROM pg_rules WHERE tablename = 'src'";
+        assert_eq!(one(&mut s, rules), "r");
+        // what a client sends now is read by this release's grammar
+        let msgs = query(
+            &mut s,
+            "INSERT INTO u VALUES (7, 'c') ON CONFLICT (u.a) DO NOTHING",
+        );
+        let e = msgs.iter().find(|m| m.ty == b'E').expect("refused");
+        assert_eq!(field(&e.body, b'C').as_deref(), Some("42601"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
