@@ -22,7 +22,7 @@ const T300: &str = "TIMESTAMP(300) precision reduced to maximum allowed, 6";
 const CREATED: &str = "COMPLETE CREATE TABLE";
 
 /// Each notice, error and completion a statement answered, in order.
-fn answered(messages: &[PgMessage]) -> Vec<String> {
+pub(crate) fn answered(messages: &[PgMessage]) -> Vec<String> {
     let f = |m: &PgMessage, code| field(&m.body, code).unwrap_or_default();
     messages
         .iter()
@@ -42,16 +42,16 @@ fn answered(messages: &[PgMessage]) -> Vec<String> {
 }
 
 /// The warning as a column's type is bound, at character `at`.
-fn bound(message: &str, at: usize) -> String {
+pub(crate) fn bound(message: &str, at: usize) -> String {
     format!("WARNING 22023 {message} @{at}")
 }
 
 /// The warning as the row is described.
-fn described(message: &str) -> String {
+pub(crate) fn described(message: &str) -> String {
     format!("WARNING 22023 {message}")
 }
 
-fn error(text: &str) -> String {
+pub(crate) fn error(text: &str) -> String {
     format!("ERROR {text}")
 }
 
@@ -292,7 +292,7 @@ fn assert_answer(sql: &str, got: &[String], expected: &[String]) {
 }
 
 /// `sql` parsed, then bound and executed, each followed by Sync.
-fn extended(s: &mut TcpStream, sql: &str) -> (Vec<String>, Vec<String>) {
+pub(crate) fn extended(s: &mut TcpStream, sql: &str) -> (Vec<String>, Vec<String>) {
     send_msg(s, b'P', format!("\0{sql}\0\0\0").as_bytes());
     send_msg(s, b'S', &[]);
     let parsed = read_until_ready(s);
@@ -363,9 +363,10 @@ fn execute_sends_the_warnings_parse_does_not() {
     });
 }
 
-/// ADD COLUMN reads the added column's type three times: bound with its
-/// position, then twice more around the default. A column already there is
-/// refused before any of them, and each subcommand runs before the next.
+/// ADD COLUMN reads the added column's type bound with its position, then
+/// described before the default, then once more for `{p}inherits`, the one
+/// child, after the default. A column already there is refused before any of
+/// them, and each subcommand runs before the next.
 fn alter_cases(p: &str) -> Vec<(String, Vec<String>)> {
     let altered = || "COMPLETE ALTER TABLE".to_string();
     let added =
@@ -425,7 +426,7 @@ fn alter_cases(p: &str) -> Vec<(String, Vec<String>)> {
 }
 
 #[test]
-fn add_column_warns_three_times_for_each_over_limit_column() {
+fn add_column_warns_for_the_table_and_each_child() {
     let (child, mut s) = start(&unique_dir());
     let _guard = crate::common::ChildGuard(child);
     let simple = |s: &mut TcpStream, sql: &str| answered(&query(s, sql));

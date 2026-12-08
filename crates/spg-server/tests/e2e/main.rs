@@ -1178,6 +1178,7 @@ mod e2e_temp_rename_920;
 mod e2e_temp_schema_and_acl_arrays_920;
 mod e2e_tempstore_round786;
 mod e2e_three_part_references_920;
+mod e2e_time_interval_precision_920;
 mod e2e_timeouts;
 mod e2e_timestamp_column_precision_920;
 mod e2e_timestamptz_in_row_920;
