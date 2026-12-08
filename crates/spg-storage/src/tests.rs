@@ -1108,18 +1108,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_view_defaults(&mut buf);
         c.write_builtin_acls(&mut buf);
         c.write_database_large_objects(&mut buf);
-        c.write_routine_config(&mut buf);
-        c.write_home_database(&mut buf);
-        c.write_temp_slots(&mut buf);
-        c.write_domain_modifiers(&mut buf);
-        c.write_range_types(&mut buf);
-        c.write_range_subtypes(&mut buf);
-        c.write_composite_collations(&mut buf);
-        c.write_index_part_prefixes(&mut buf);
-        c.write_mysql_collations(&mut buf);
-        c.write_field_ndims(&mut buf);
-        c.write_cluster_indexes(&mut buf);
-        c.write_body_releases(&mut buf);
+        c.write_tail_sections(FILE_VERSION, &mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

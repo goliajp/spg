@@ -95,6 +95,7 @@ mod shadowing;
 mod shaped;
 pub mod signature;
 mod statistics_ext;
+mod tail_sections;
 mod temp_slots;
 pub use temp_slots::shown_relname;
 mod text_kind;
@@ -10926,40 +10927,7 @@ impl Catalog {
         if version >= 134 {
             self.write_database_large_objects(&mut out);
         }
-        if version >= 135 {
-            self.write_routine_config(&mut out);
-        }
-        if version >= 136 {
-            self.write_home_database(&mut out);
-        }
-        if version >= 141 {
-            self.write_temp_slots(&mut out);
-        }
-        if version >= 144 {
-            self.write_domain_modifiers(&mut out);
-            self.write_range_types(&mut out);
-        }
-        if version >= 148 {
-            self.write_range_subtypes(&mut out);
-        }
-        if version >= 149 {
-            self.write_composite_collations(&mut out);
-        }
-        if version >= 150 {
-            self.write_index_part_prefixes(&mut out);
-        }
-        if version >= 152 {
-            self.write_mysql_collations(&mut out);
-        }
-        if version >= 153 {
-            self.write_field_ndims(&mut out);
-        }
-        if version >= 154 {
-            self.write_cluster_indexes(&mut out);
-        }
-        if version >= 155 {
-            self.write_body_releases(&mut out);
-        }
+        self.write_tail_sections(version, &mut out);
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11639,40 +11607,7 @@ impl Catalog {
         } else {
             cat.file_shared_large_object_comments();
         }
-        if version >= 135 {
-            cat.read_routine_config(&mut cur)?;
-        }
-        if version >= 136 {
-            cat.read_home_database(&mut cur)?;
-        }
-        if version >= 141 {
-            cat.read_temp_slots(&mut cur)?;
-        }
-        if version >= 144 {
-            cat.read_domain_modifiers(&mut cur)?;
-            cat.read_range_types(&mut cur)?;
-        }
-        if version >= 148 {
-            cat.read_range_subtypes(&mut cur)?;
-        }
-        if version >= 149 {
-            cat.read_composite_collations(&mut cur)?;
-        }
-        if version >= 150 {
-            cat.read_index_part_prefixes(&mut cur)?;
-        }
-        if version >= 152 {
-            cat.read_mysql_collations(&mut cur)?;
-        }
-        if version >= 153 {
-            cat.read_field_ndims(&mut cur)?;
-        }
-        if version >= 154 {
-            cat.read_cluster_indexes(&mut cur)?;
-        }
-        if version >= 155 {
-            cat.read_body_releases(&mut cur)?;
-        }
+        cat.read_tail_sections(version, &mut cur)?;
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it
         let db_coll = cat.db_collation().to_string();
