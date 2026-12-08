@@ -278,9 +278,18 @@ pub(super) fn nested(e: &Expr) -> String {
         } => negation::negated(inner),
         Expr::FunctionCall { name, args, .. } => call(e, name, args),
         // a string constant under COLLATE is a text one: `('f'::text COLLATE "C")`
-        Expr::Collate { expr, .. } if matches!(**expr, Expr::Literal(Literal::String(_))) => {
-            let (whole, operand) = (alloc::format!("{e}"), alloc::format!("{expr}"));
-            alloc::format!("({operand}::text{}", &whole[1 + operand.len()..])
+        Expr::Collate {
+            expr, collation, ..
+        } if matches!(**expr, Expr::Literal(Literal::String(_))) => {
+            use spg_sql::keywords::quote;
+            let name = match collation.split_once(spg_sql::namespace::SEP) {
+                Some(_) => {
+                    let (schema, bare) = spg_sql::namespace::split_key(collation);
+                    alloc::format!("{}.{}", quote(schema), quote(bare))
+                }
+                None => quote(collation),
+            };
+            alloc::format!("({expr}::text COLLATE {name})")
         }
         Expr::Binary { lhs, op, rhs } => {
             // an integer beside a numeric is converted to it
