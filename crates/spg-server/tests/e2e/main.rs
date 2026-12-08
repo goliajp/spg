@@ -574,6 +574,7 @@ mod e2e_mysql_date_add_microsecond_920;
 mod e2e_mysql_ddl_crash_920;
 mod e2e_mysql_distinct_order_920;
 mod e2e_mysql_format_decimal_920;
+mod e2e_mysql_fraction_rounding_920;
 mod e2e_mysql_from_unixtime_range_920;
 mod e2e_mysql_get_lock_waits_920;
 mod e2e_mysql_having_filter_920;
@@ -999,9 +1000,9 @@ mod e2e_relation_name_text_920;
 mod e2e_relative_dates_920;
 mod e2e_repeated_key_column_920;
 mod e2e_replay_older_release_log_920;
-mod e2e_replay_precision_upgrade_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_replay_only;
+mod e2e_replay_precision_upgrade_920;
 #[allow(
     clippy::doc_markdown,
     clippy::manual_assert,

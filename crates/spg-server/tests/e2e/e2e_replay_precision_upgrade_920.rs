@@ -62,7 +62,10 @@ fn an_older_release_log_replays_its_fractions_and_keys_as_committed() {
              2|2020-12-31 23:59:59.999999|2020-12-31 23:59:59.123456";
     assert_eq!(one(&mut s, F), f);
     assert_eq!(
-        one(&mut s, "SELECT string_agg(a || ':' || b, ',' ORDER BY a) FROM u"),
+        one(
+            &mut s,
+            "SELECT string_agg(a || ':' || b, ',' ORDER BY a) FROM u"
+        ),
         "1:1,2:2"
     );
     assert_eq!(
@@ -78,7 +81,10 @@ fn an_older_release_log_replays_its_fractions_and_keys_as_committed() {
     );
     assert_eq!(one(&mut s, "SELECT a || ':' || b FROM ic"), "7:8");
     assert_eq!(
-        one(&mut s, "SELECT string_agg(k || '|' || a, ',' ORDER BY k) FROM m"),
+        one(
+            &mut s,
+            "SELECT string_agg(k || '|' || a, ',' ORDER BY k) FROM m"
+        ),
         "1|2020-01-01 00:00:00.123456,2|2020-01-01 00:00:00.123456"
     );
     // what this release writes runs by its own rule, after a crash too
@@ -90,10 +96,7 @@ fn an_older_release_log_replays_its_fractions_and_keys_as_committed() {
     child.kill().unwrap();
     child.wait().unwrap();
     let (mut child, mut s) = start(&dir);
-    assert_eq!(
-        one(&mut s, F),
-        format!("{f},3|2020-01-01 00:00:00.123457")
-    );
+    assert_eq!(one(&mut s, F), format!("{f},3|2020-01-01 00:00:00.123457"));
     child.kill().unwrap();
     child.wait().unwrap();
 }

@@ -4,7 +4,7 @@
 //! digits, refused more than nine, and refused more than six in a time or
 //! timetz. Expected values are PostgreSQL 18.6's.
 
-use crate::e2e_drop_column_920::{across_restarts, one, start};
+use crate::e2e_drop_column_920::{across_restarts, err, one, start};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 const STORED: &str = "SELECT t, t6, t3, t0, z, z3 FROM fr ORDER BY k";
@@ -88,4 +88,63 @@ fn extra_fractional_digits_round_to_the_microsecond() {
     })
     .kill()
     .unwrap();
+}
+
+/// A point with no digits after it is a zero fraction; a fraction that
+/// rounds past the last microsecond a timestamp holds is `timestamp out
+/// of range`; a date read from a timestamp's text keeps its own day,
+/// whatever the time and zone after it say.
+#[test]
+fn a_fraction_at_the_edges() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT '12:00:00.'::time, '2020-01-01 12:00:00.'::timestamp, '12:00:00.+01'::timetz"
+        ),
+        "12:00:00|2020-01-01 12:00:00|12:00:00+01"
+    );
+    let past = "22008 timestamp out of range: \"294276-12-31 23:59:59.9999995\"";
+    assert_eq!(
+        err(&mut s, "SELECT '294276-12-31 23:59:59.9999995'::timestamp"),
+        past
+    );
+    assert_eq!(
+        err(&mut s, "SELECT timestamp '294276-12-31 23:59:59.9999995'"),
+        past
+    );
+    assert_eq!(
+        err(
+            &mut s,
+            "SELECT '294276-12-31 22:59:59.9999995-01'::timestamptz"
+        ),
+        "22008 timestamp out of range: \"294276-12-31 22:59:59.9999995-01\""
+    );
+    ok(&mut s, "CREATE TABLE te (a timestamp, d date)");
+    assert_eq!(
+        err(
+            &mut s,
+            "INSERT INTO te (a) VALUES ('294276-12-31 23:59:59.9999995')"
+        ),
+        past
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT '2020-12-31 23:59:59.9999995'::date, \
+             '2020-12-31 23:59:59.9999995+00'::date, date '2020-12-31 23:59:59.9999995', \
+             '2020-01-01 23:00-05'::date, '294276-12-31 23:59:59.9999995'::date"
+        ),
+        "2020-12-31|2020-12-31|2020-12-31|2020-01-01|294276-12-31"
+    );
+    ok(
+        &mut s,
+        "INSERT INTO te (d) VALUES ('2020-12-31 23:59:59.9999995'), ('2020-01-01 23:00-05')",
+    );
+    assert_eq!(
+        one(&mut s, "SELECT string_agg(d::text, ',' ORDER BY d) FROM te"),
+        "2020-01-01,2020-12-31"
+    );
+    child.kill().unwrap();
 }

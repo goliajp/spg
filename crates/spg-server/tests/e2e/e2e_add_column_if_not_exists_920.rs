@@ -108,3 +108,30 @@ fn a_skipped_column_is_not_taken_to_the_children() {
     );
     child.kill().unwrap();
 }
+
+/// The skipped column stays the parent's: dropping it there drops it from
+/// the child too, which then reads only its own columns.
+#[test]
+fn a_skipped_column_leaves_the_child_inheriting_it() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE c1 (a int)",
+        "CREATE TABLE c2 (b int) INHERITS (c1)",
+        "ALTER TABLE c1 ADD COLUMN IF NOT EXISTS a int",
+        "ALTER TABLE c1 DROP COLUMN a",
+        "INSERT INTO c2 VALUES (5)",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(attname, ',' ORDER BY attnum) FROM pg_attribute \
+             WHERE attrelid = 'c2'::regclass AND attnum > 0 AND NOT attisdropped"
+        ),
+        "b"
+    );
+    assert_eq!(one(&mut s, "SELECT b FROM c2"), "5");
+    child.kill().unwrap();
+}
