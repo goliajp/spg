@@ -8,8 +8,10 @@ use spg_sql::element_position::ungrouped_column_position;
 
 mod aggregates;
 mod collate_refusal;
+mod conflict_target;
 mod literals;
 mod unlocated;
+pub(super) use conflict_target::widen;
 pub(super) use literals::raised_position;
 use literals::{
     array_literal_holding, cast_elsewhere, cast_spellings, reg_cast_literal_position,

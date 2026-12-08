@@ -1,0 +1,185 @@
+//! Errors whose SQLSTATE, message or position differed from PostgreSQL
+//! 18.6, measured over the wire with the simple protocol and with Parse,
+//! Bind and Execute, in autocommit and inside a transaction block.
+
+use std::net::TcpStream;
+
+use crate::common;
+use crate::e2e_error_position_900::{
+    PgMessage, field, open, query, read_until_ready, run, send_msg,
+};
+
+pub(crate) fn server() -> (common::ChildGuard, TcpStream) {
+    let dir = common::tmp_base().join(format!("spg-e2e-posgaps-{}", common::unique_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("spg.db"))
+        .arg("-")
+        .arg_path(&dir.join("spg.wal"))
+        .with_pgwire()
+        .spawn();
+    let guard = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    run(
+        &mut s,
+        "CREATE TABLE t (id int PRIMARY KEY, n int, s varchar(3), a text, d date)",
+    );
+    run(&mut s, "INSERT INTO t VALUES (1, 1, 'x', 'a')");
+    run(&mut s, "CREATE TABLE t2 (id int PRIMARY KEY, n int)");
+    run(&mut s, "INSERT INTO t2 VALUES (1, 5), (2, 6)");
+    run(&mut s, "CREATE TABLE \"表\" (n int)");
+    (guard, s)
+}
+
+/// `sql` parsed with the parameter types `oids`, bound with `params` as
+/// text and executed under one Sync.
+fn bound(s: &mut TcpStream, sql: &str, params: &[&str], oids: &[u32]) -> Vec<PgMessage> {
+    let mut parse = format!("\0{sql}\0").into_bytes();
+    parse.extend_from_slice(&u16::try_from(oids.len()).unwrap().to_be_bytes());
+    for o in oids {
+        parse.extend_from_slice(&o.to_be_bytes());
+    }
+    send_msg(s, b'P', &parse);
+    let mut bind = b"\0\0\0\0".to_vec();
+    bind.extend_from_slice(&u16::try_from(params.len()).unwrap().to_be_bytes());
+    for p in params {
+        bind.extend_from_slice(&u32::try_from(p.len()).unwrap().to_be_bytes());
+        bind.extend_from_slice(p.as_bytes());
+    }
+    bind.extend_from_slice(b"\0\0");
+    send_msg(s, b'B', &bind);
+    send_msg(s, b'E', b"\0\0\0\0\0");
+    send_msg(s, b'S', &[]);
+    read_until_ready(s)
+}
+
+/// The first error's `SQLSTATE @position: message`, or `ok`.
+fn answer(msgs: &[PgMessage]) -> String {
+    msgs.iter().find(|m| m.ty == b'E').map_or_else(
+        || "ok".to_string(),
+        |e| {
+            let p = field(&e.body, b'P').map(|p| p.parse::<u32>().unwrap());
+            let m = field(&e.body, b'M').unwrap_or_default();
+            format!("{} @{p:?}: {m}", field(&e.body, b'C').unwrap_or_default())
+        },
+    )
+}
+
+/// A statement, its parameters as text, their types, and PostgreSQL's
+/// SQLSTATE, message and position (`None` when it sends none).
+pub(crate) type Case<'a> = (
+    &'a str,
+    &'a [&'a str],
+    &'a [u32],
+    &'a str,
+    &'a str,
+    Option<u32>,
+);
+
+/// Each case's answer that differs from PostgreSQL's: over the simple
+/// protocol (cases with no parameters) and bound, in autocommit and in a
+/// transaction block; every attempt is rolled back or fails.
+pub(crate) fn differences(cases: &[Case<'_>]) -> Vec<String> {
+    let (_guard, mut s) = server();
+    let mut wrong = Vec::new();
+    for &(sql, params, oids, code, message, position) in cases {
+        let want = if code == "ok" {
+            "ok".to_string()
+        } else {
+            format!("{code} @{position:?}: {message}")
+        };
+        let mut got = Vec::new();
+        if params.is_empty() {
+            run(&mut s, "BEGIN");
+            got.push(("simple", answer(&query(&mut s, sql))));
+            run(&mut s, "ROLLBACK");
+        }
+        run(&mut s, "BEGIN");
+        got.push((
+            "in a transaction",
+            answer(&bound(&mut s, sql, params, oids)),
+        ));
+        run(&mut s, "ROLLBACK");
+        if code != "ok" {
+            got.push(("autocommit", answer(&bound(&mut s, sql, params, oids))));
+        }
+        for (how, got) in got {
+            if got != want {
+                wrong.push(format!(
+                    "{how} {sql:?} {params:?}: {got}, PostgreSQL {want}"
+                ));
+            }
+        }
+    }
+    wrong
+}
+
+const NOPE: &str = "column \"nope\" does not exist";
+
+/// A bare column of an ON CONFLICT target is reported at the target's
+/// parenthesis.
+#[test]
+fn a_missing_conflict_target_column_is_at_the_target() {
+    let cases: [Case<'_>; 7] = [
+        (
+            "INSERT INTO t (id, n) VALUES (5, 1) ON CONFLICT (nope) DO NOTHING",
+            &[],
+            &[],
+            "42703",
+            NOPE,
+            Some(49),
+        ),
+        (
+            "INSERT INTO t (id, n) VALUES (5, 1) ON CONFLICT (id, nope) DO NOTHING",
+            &[],
+            &[],
+            "42703",
+            NOPE,
+            Some(49),
+        ),
+        (
+            "INSERT INTO t (id, n) VALUES (5, 1) ON CONFLICT ( \"nope\" COLLATE \"C\") DO NOTHING",
+            &[],
+            &[],
+            "42703",
+            NOPE,
+            Some(49),
+        ),
+        (
+            "INSERT INTO t AS x (id, n) VALUES (5, 1) ON CONFLICT (nope) DO UPDATE SET n = 2",
+            &[],
+            &[],
+            "42703",
+            NOPE,
+            Some(54),
+        ),
+        (
+            "INSERT INTO \"表\" (n) VALUES (1) ON CONFLICT (nope) DO NOTHING",
+            &[],
+            &[],
+            "42703",
+            NOPE,
+            Some(44),
+        ),
+        (
+            "  INSERT INTO t (id, n) SELECT 5, 1 ON CONFLICT (nope) DO NOTHING",
+            &[],
+            &[],
+            "42703",
+            NOPE,
+            Some(49),
+        ),
+        (
+            "INSERT INTO t (id, n) VALUES ($1, 1) ON CONFLICT (nope) DO NOTHING",
+            &["5"],
+            &[],
+            "42703",
+            NOPE,
+            Some(50),
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
+const ABC: &str = "invalid input syntax for type integer: \"abc\"";
+

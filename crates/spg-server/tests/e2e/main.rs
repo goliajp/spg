@@ -365,6 +365,7 @@ mod e2e_epq_link_overflow_920;
 mod e2e_epq_reinserted_key_920;
 mod e2e_error_caret_900;
 mod e2e_error_position_900;
+mod e2e_error_position_gaps_920;
 mod e2e_error_position_round95;
 mod e2e_error_wording_920;
 mod e2e_event_trigger_command_functions_920;

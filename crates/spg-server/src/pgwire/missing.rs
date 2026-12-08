@@ -9,6 +9,12 @@ use spg_sql::lexer::{self, Dialect, Token};
 use spg_sql::parser::{identifier_position, string_literal_position};
 
 pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> {
+    located_position(e, sql).map(|at| super::position::widen(e, sql, at))
+}
+
+/// [`parse_error_position`] at the token itself, before an element PostgreSQL
+/// reports at its enclosing list is moved there.
+pub(crate) fn located_position(e: &EngineError, sql: &str) -> Option<usize> {
     // one raised with its own code, or inside a called routine: see raised_position
     use spg_engine::{EngineError as E, eval::EvalError as V};
     if let E::Raised { .. } | E::Eval(V::InContext { .. } | V::Raised { .. }) = e {

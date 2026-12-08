@@ -12,7 +12,9 @@ use spg_sql::lexer::{Dialect, Token, tokenize_with_offsets};
 use spg_sql::parser::parse_statement;
 use spg_storage::Value;
 
-use super::{Portal, PreparedStmt, engine_error_to_wire_conn, parse_error_position, read_cstring};
+use super::{
+    Portal, PreparedStmt, engine_error_to_wire_conn, missing, parse_error_position, read_cstring,
+};
 
 /// What the client sent for the statement the Execute in `body` runs.
 pub(super) fn executed_text<'a>(
@@ -50,8 +52,9 @@ pub(super) fn refusal(
     params: &[Value<'static>],
 ) -> ExecuteError {
     let (code, msg) = engine_error_to_wire_conn(e, conn_state);
-    let at = parse_error_position(e, &stmt.sql)
-        .filter(|&at| params.is_empty() || in_both(e, stmt, params, at).is_some());
+    let at = missing::located_position(e, &stmt.sql)
+        .filter(|&at| params.is_empty() || in_both(e, stmt, params, at).is_some())
+        .map(|at| super::position::widen(e, &stmt.sql, at));
     let lead = stmt.text.chars().take_while(|c| c.is_whitespace()).count();
     (code, msg, at.map(|at| at + lead))
 }
@@ -67,7 +70,7 @@ fn in_both(
         Some(ast.to_string())
     };
     let rendered = render(stmt.ast.clone())?;
-    let there = parse_error_position(e, &rendered)?;
+    let there = missing::located_position(e, &rendered)?;
     let tokenize = |s: &str| tokenize_with_offsets(s, Dialect::PG).ok();
     let (written, written_at) = tokenize(&stmt.sql)?;
     let (run, run_at) = tokenize(&rendered)?;
