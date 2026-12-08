@@ -11,7 +11,10 @@ use crate::e2e_table_locks_920::unique_dir;
 const SETUP: &[(&str, &str)] = &[
     ("create schema s", ""),
     ("create collation s.c (provider = icu, locale = 'und')", ""),
-    ("create collation public.pc (provider = icu, locale = 'und')", ""),
+    (
+        "create collation public.pc (provider = icu, locale = 'und')",
+        "",
+    ),
     ("create table public.t (x text)", ""),
     ("insert into public.t values ('B'), ('a'), ('C'), ('b')", ""),
     ("set search_path = s, public", ""),
@@ -74,7 +77,11 @@ fn a_bound_collation_is_written_for_the_path() {
     let cases = [
         ("s, public", mv("c", "t"), v("c", "pc", "t")),
         ("public", mv("s.c", "t"), v("s.c", "pc", "t")),
-        ("''", mv("s.c", "public.t"), v("s.c", "public.pc", "public.t")),
+        (
+            "''",
+            mv("s.c", "public.t"),
+            v("s.c", "public.pc", "public.t"),
+        ),
     ];
     for (path, mv, v) in cases {
         check(
@@ -91,4 +98,31 @@ fn a_bound_collation_is_written_for_the_path() {
             ],
         );
     }
+}
+
+/// A body given as a string is not bound: PostgreSQL 18.6 resolves its
+/// collation names when it runs, under the caller's path.
+#[test]
+fn a_string_body_resolves_its_collation_under_the_callers_path() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(&mut s, SETUP);
+    let missing = "ERROR:  42704: collation \"c\" for encoding \"UTF8\" does not exist";
+    check(
+        &mut s,
+        &[
+            (
+                "create function public.fq(text, text) returns boolean language sql as 'select $1 < $2 collate c'",
+                "",
+            ),
+            (
+                "create function public.fp(text, text) returns boolean language plpgsql as $$ begin return $1 < $2 collate c; end $$",
+                "",
+            ),
+            ("select public.fq('a', 'B'), public.fp('a', 'B')", "t|t"),
+            ("set search_path = public", ""),
+            ("select public.fq('a', 'B')", missing),
+            ("select public.fp('a', 'B')", missing),
+        ],
+    );
 }
