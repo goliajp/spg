@@ -7,9 +7,9 @@
 //! and said nothing. Every expected answer is PostgreSQL 18.6's, measured over the wire.
 
 use crate::e2e_drop_column_920::{one, start};
-use crate::e2e_error_position_900::query;
+use crate::e2e_error_position_900::{query, read_until_ready, send_msg};
 use crate::e2e_table_locks_920::{ok, unique_dir};
-use crate::e2e_timestamp_column_precision_920::{answered, bound, described, error};
+use crate::e2e_timestamp_column_precision_920::{answered, bound, described, error, extended};
 
 const SUFFIX: &str = "precision reduced to maximum allowed, 6";
 
@@ -114,4 +114,123 @@ fn a_retyped_column_warns_as_postgres_does() {
         "time(6) without time zone,time(6) with time zone,interval(6),\
          timestamp(6) without time zone,timestamp(6) with time zone"
     );
+}
+
+#[test]
+fn each_retyped_column_warns_until_the_first_refusal() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "CREATE TABLE p5 (a time, b time)");
+    let time = |n: u8| format!("TIME({n}) {SUFFIX}");
+    let no_zz = error("42703 column \"zz\" of relation \"p5\" does not exist");
+    let no_nope = error("42P01 relation \"nope\" does not exist");
+    for (sql, want) in [
+        // a column bound before the missing one warns at its type, and nothing is described
+        (
+            "ALTER TABLE p5 ALTER COLUMN a TYPE time(7), ALTER COLUMN zz TYPE time(8)",
+            vec![bound(&time(7), 36), no_zz.clone()],
+        ),
+        (
+            "ALTER TABLE p5 ALTER COLUMN zz TYPE time(8), ALTER COLUMN a TYPE time(7)",
+            vec![no_zz.clone()],
+        ),
+        (
+            "ALTER TABLE p5 ALTER COLUMN a TYPE time(7), ADD COLUMN c int, \
+             ALTER COLUMN zz TYPE time(8)",
+            vec![bound(&time(7), 36), no_zz.clone()],
+        ),
+        (
+            "ALTER TABLE p5 ALTER COLUMN a TYPE time(7), ALTER COLUMN zz TYPE int",
+            vec![bound(&time(7), 36), no_zz.clone()],
+        ),
+        // the statements of one query each warn as they run, a later refusal withdraws none
+        (
+            "ALTER TABLE p5 ALTER COLUMN a TYPE time(9); \
+             ALTER TABLE nope ALTER COLUMN b TYPE time(8)",
+            vec![
+                bound(&time(9), 36),
+                described(&time(9)),
+                "COMPLETE ALTER TABLE".into(),
+                no_nope.clone(),
+            ],
+        ),
+        (
+            "ALTER TABLE p5 ALTER COLUMN a TYPE time(7); \
+             ALTER TABLE p5 ALTER COLUMN b TYPE time(8)",
+            vec![
+                bound(&time(7), 36),
+                described(&time(7)),
+                "COMPLETE ALTER TABLE".into(),
+                bound(&time(8), 80),
+                described(&time(8)),
+                "COMPLETE ALTER TABLE".into(),
+            ],
+        ),
+    ] {
+        assert_eq!(answered(&query(&mut s, sql)), want, "{sql}");
+    }
+    // over Parse, Bind and Execute the warnings come with the execution, not the parse
+    let sql = "ALTER TABLE p5 ALTER COLUMN a TYPE time(7), ALTER COLUMN zz TYPE time(8)";
+    assert_eq!(
+        extended(&mut s, sql),
+        (vec![], vec![bound(&time(7), 36), no_zz.clone()]),
+        "{sql}"
+    );
+    let sql = "ALTER TABLE nope ALTER COLUMN b TYPE time(8)";
+    assert_eq!(extended(&mut s, sql), (vec![], vec![no_nope]), "{sql}");
+    let sql = "ALTER TABLE p5 ALTER COLUMN a TYPE time(7)";
+    assert_eq!(
+        extended(&mut s, sql),
+        (
+            vec![],
+            vec![
+                bound(&time(7), 36),
+                described(&time(7)),
+                "COMPLETE ALTER TABLE".into()
+            ]
+        ),
+        "{sql}"
+    );
+}
+
+/// What each Execute of the statement `sql` answers, Parse once as `r` and a simple query sent
+/// between.
+fn executed_twice(s: &mut std::net::TcpStream, sql: &str) -> Vec<Vec<String>> {
+    send_msg(s, b'P', format!("r\0{sql}\0\0\0").as_bytes());
+    send_msg(s, b'S', &[]);
+    assert_eq!(
+        answered(&read_until_ready(s)),
+        Vec::<String>::new(),
+        "{sql}"
+    );
+    assert_eq!(answered(&query(s, "SELECT 1")), ["COMPLETE SELECT 1"]);
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        send_msg(s, b'B', b"\0r\0\0\0\0\0\0\0");
+        send_msg(s, b'E', b"\0\0\0\0\0");
+        send_msg(s, b'S', &[]);
+        answers.push(answered(&read_until_ready(s)));
+    }
+    send_msg(s, b'C', b"Sr\0");
+    send_msg(s, b'S', &[]);
+    read_until_ready(s);
+    answers
+}
+
+#[test]
+fn a_prepared_retype_warns_at_each_execution() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "CREATE TABLE p6 (a time, b time)");
+    let sql = "ALTER TABLE p6 ALTER COLUMN a TYPE time(7)";
+    let each = warned_twice("TIME(7)", 36);
+    assert_eq!(executed_twice(&mut s, sql), [each.clone(), each], "{sql}");
+    let sql = "ALTER TABLE p6 ALTER COLUMN a TYPE time(7), ALTER COLUMN zz TYPE time(8)";
+    let each = vec![
+        bound(&format!("TIME(7) {SUFFIX}"), 36),
+        error("42703 column \"zz\" of relation \"p6\" does not exist"),
+    ];
+    assert_eq!(executed_twice(&mut s, sql), [each.clone(), each], "{sql}");
 }
