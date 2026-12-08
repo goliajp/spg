@@ -156,6 +156,18 @@ pub(crate) fn variable_count(engine: Option<&Engine>, name: &str) -> Option<Valu
     Some(count_value(n))
 }
 
+pub(crate) enum DiagnosticsUpdate {
+    Preserve,
+    Replace,
+    CaptureAssignmentError,
+}
+
+impl DiagnosticsUpdate {
+    pub(crate) fn replaces(&self) -> bool {
+        !matches!(self, Self::Preserve)
+    }
+}
+
 impl Engine {
     pub(crate) fn mysql_show_diagnostics(&self, name: &str) -> Option<QueryResult> {
         if !self.sess().speaks_mysql {
@@ -168,51 +180,33 @@ impl Engine {
         })
     }
 
-    pub(crate) fn mysql_reads_diagnostics(&self, stmt: &Statement) -> bool {
-        self.sess().speaks_mysql
-            && matches!(stmt, Statement::ShowParameter(name) if ShowDiagnostics::named(name).is_some())
-    }
-
-    pub(crate) fn mysql_keeps_assignment_error(&self, stmt: &Statement) -> bool {
+    pub(crate) fn mysql_diagnostics_update(&self, stmt: &Statement) -> DiagnosticsUpdate {
         let session = self.sess();
-        if !session.speaks_mysql || !session.mysql_strict {
-            return false;
+        if !session.speaks_mysql {
+            return DiagnosticsUpdate::Replace;
         }
-        match stmt {
-            Statement::Insert(i) => {
-                i.ctes.is_empty()
-                    && i.select_source.is_none()
-                    && i.on_conflict.is_none()
-                    && i.returning.is_none()
-                    && !i.mysql_ignore
-                    && matches!(i.rows.as_slice(), [row] if row.iter().all(is_literal))
-            }
-            Statement::Update(u) => {
-                u.ctes.is_empty()
-                    && u.from_sources.is_none()
-                    && u.order_limit.is_none()
-                    && u.returning.is_none()
-                    && !u.mysql_ignore
-                    && u.assignments.iter().all(|(_, val)| is_literal(val))
-                    && u.where_.as_ref().is_none_or(is_column_literal_eq)
-            }
-            _ => false,
+        if matches!(stmt, Statement::ShowParameter(name) if ShowDiagnostics::named(name).is_some())
+        {
+            return DiagnosticsUpdate::Preserve;
         }
+        if session.mysql_strict && is_direct_assignment(stmt) {
+            return DiagnosticsUpdate::CaptureAssignmentError;
+        }
+        DiagnosticsUpdate::Replace
     }
 
     pub(crate) fn mysql_publish_diagnostics(
         &mut self,
-        replace: bool,
-        keep_assignment_error: bool,
+        update: DiagnosticsUpdate,
         result: &Result<QueryResult, EngineError>,
     ) {
         let session = self.sess_mut();
-        if !replace {
+        if !update.replaces() {
             session.mysql_statement_warning_count = 0;
             return;
         }
         // complex assignments can produce conditions in different evaluation phases
-        if keep_assignment_error
+        if matches!(update, DiagnosticsUpdate::CaptureAssignmentError)
             && session.mysql_stmt_warnings.is_empty()
             && let Err(EngineError::Unsupported(message)) = result
             && let Some(code) = assignment_error_code(message)
@@ -225,6 +219,29 @@ impl Engine {
         }
         session.mysql_warnings = core::mem::take(&mut session.mysql_stmt_warnings);
         session.mysql_statement_warning_count = session.mysql_warnings.len();
+    }
+}
+
+fn is_direct_assignment(stmt: &Statement) -> bool {
+    match stmt {
+        Statement::Insert(i) => {
+            i.ctes.is_empty()
+                && i.select_source.is_none()
+                && i.on_conflict.is_none()
+                && i.returning.is_none()
+                && !i.mysql_ignore
+                && matches!(i.rows.as_slice(), [row] if row.iter().all(is_literal))
+        }
+        Statement::Update(u) => {
+            u.ctes.is_empty()
+                && u.from_sources.is_none()
+                && u.order_limit.is_none()
+                && u.returning.is_none()
+                && !u.mysql_ignore
+                && u.assignments.iter().all(|(_, val)| is_literal(val))
+                && u.where_.as_ref().is_none_or(is_column_literal_eq)
+        }
+        _ => false,
     }
 }
 

@@ -1758,12 +1758,11 @@ impl Engine {
         cancel: CancelToken<'_>,
         merge_stats: Option<&mut crate::dml::merge_stats::MergeStats>,
     ) -> Result<QueryResult, EngineError> {
-        let publishes_warnings = !self.mysql_reads_diagnostics(&stmt);
-        let keeps_assignment_error = self.mysql_keeps_assignment_error(&stmt);
+        let diagnostics_update = self.mysql_diagnostics_update(&stmt);
         let strict = self.relax_for_ignore(&stmt);
         let _div_zero = crate::mysql_div_zero::enter_for(self, &stmt);
         let _truncation = crate::mysql_truncation::enter_for(self, &stmt);
-        if publishes_warnings {
+        if diagnostics_update.replaces() {
             self.sess_mut().mysql_stmt_warnings.clear();
         }
         self.regclass_casts.lock().clear();
@@ -1792,7 +1791,7 @@ impl Engine {
         }
         crate::mysql_div_zero::publish(self);
         crate::mysql_truncation::publish(self);
-        self.mysql_publish_diagnostics(publishes_warnings, keeps_assignment_error, &result);
+        self.mysql_publish_diagnostics(diagnostics_update, &result);
         self.mysql_finish_command_info(command, dml_info, &result);
         match result {
             Err(e) if self.sess().speaks_mysql => {
