@@ -58,7 +58,9 @@ pub(crate) fn rows(
             _ => m,
         })
     });
-    let Statement::Select(stmt) = spg_sql::parser::parse_statement(&query)? else {
+    let Statement::Select(stmt) =
+        spg_sql::parser::parse_statement_with(&query, spg_sql::lexer::Dialect::PG)?
+    else {
         return Err(refused());
     };
     let QueryResult::Rows { columns, rows } =

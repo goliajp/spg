@@ -68,9 +68,18 @@ impl Engine {
         }
         let mut col_schema = self.column_schema_of(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
+        let written = col_schema.collation_name.clone();
         crate::collate_column::refuse_on_column(&col_schema, self.active_catalog())
             .and_then(|()| super::column_storage::check(self.active_catalog(), &col_schema))
             .map(|()| self.bind_column_collation(&mut col_schema))?;
+        // as CREATE TABLE refuses it; a statement a log replays adds what its release added
+        if let (Some(w), Some(bound)) = (&written, &col_schema.collation_name)
+            && !add_mysql
+            && !crate::replay_mode::active()
+            && (!crate::collate::is_known(bound) || self.miscased_builtin(w))
+        {
+            return Err(self.undeclarable_collation(w, bound, 0));
+        }
         *cols.last_mut().expect("the column just pushed") = col_schema.clone();
         for (e, _) in &stored {
             crate::operand_types::check_stored(e, &cols, self.active_catalog(), add_mysql)?;

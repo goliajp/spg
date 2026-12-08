@@ -104,10 +104,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed("55P03"), msg);
         }
-    }
-    // COPY's refusals, ahead of Parse→42601, and a vector input's refusals
-    {
-        let msg = e.to_string();
+        // COPY's refusals, ahead of Parse→42601, and a vector input's refusals
         if let Some(code) = copy_sqlstate(&msg).or_else(|| crate::eval::vector_text::sqlstate(&msg))
         {
             return (alloc::borrow::Cow::Borrowed(code), msg);
@@ -212,6 +209,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 "42939"
             } else if msg.contains("collation mismatch between explicit collations") {
                 "42P21"
+            } else if msg.contains("invalid byte sequence for encoding") {
+                "22021"
             } else if msg.contains("\" is declared CONSTANT") {
                 "22005"
             } else if msg.contains("invalid input syntax for type integer: ") {

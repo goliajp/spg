@@ -14,7 +14,8 @@ impl Engine {
         &self,
         block: &PlPgSqlBlock,
     ) -> Result<(), EngineError> {
-        if self.sess().speaks_mysql {
+        // a body a log replays is made as the release that logged it made it
+        if self.sess().speaks_mysql || crate::replay_mode::active() {
             return Ok(());
         }
         for d in &block.declarations {

@@ -1,7 +1,7 @@
 //! The `COLLATE` clause after an expression.
 
 use alloc::boxed::Box;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 
 use super::{ParseError, Parser};
 use crate::ast::{CastTarget, Expr, SrcToken};
@@ -84,7 +84,8 @@ impl Parser {
         // A MySQL or SPG spelling names no collation on the PostgreSQL wire, in
         // any statement; refusing it here, ahead of the ORDER BY key channel,
         // covers every expression position. A stored expression keeps it.
-        let left = !in_catalog && self.left_collations.contains(&cname);
+        let left =
+            !in_catalog && (self.left_collations.as_ref()).is_none_or(|l| l.contains(&cname));
         if !self.mysql_dialect
             && !self.stored_text
             && !left
@@ -115,9 +116,18 @@ impl Parser {
             cname = alloc::format!("pg_catalog{}{cname}", crate::namespace::SEP);
         }
         if self.in_order_by_key && !mysql_ci {
-            if let Some(first) = self.order_key_collation.as_ref().filter(|f| **f != cname) {
+            // `pg_catalog."C"` is `"C"`
+            let bare = |n: &str| {
+                let at = n
+                    .strip_prefix("pg_catalog")
+                    .and_then(|r| r.strip_prefix(crate::namespace::SEP));
+                String::from(at.unwrap_or(n))
+            };
+            let then = self.order_key_collation.as_deref().map(bare);
+            if let Some(first) = then.filter(|f| *f != bare(&cname)) {
                 let msg = alloc::format!(
-                    "collation mismatch between explicit collations \"{first}\" and \"{cname}\""
+                    "collation mismatch between explicit collations \"{first}\" and \"{}\"",
+                    bare(&cname)
                 );
                 return Err(self.err_at(keyword, msg));
             }

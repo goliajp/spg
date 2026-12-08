@@ -13,23 +13,33 @@ mod imp {
     std::thread_local! {
         static REPLAYING: Cell<bool> = const { Cell::new(false) };
         static OLDER: Cell<bool> = const { Cell::new(false) };
+        static STORED: Cell<bool> = const { Cell::new(false) };
     }
 
-    struct Restore(bool);
+    struct Restore(&'static std::thread::LocalKey<Cell<bool>>, bool);
 
     impl Drop for Restore {
         fn drop(&mut self) {
-            REPLAYING.with(|r| r.set(self.0));
+            self.0.with(|r| r.set(self.1));
         }
     }
 
     pub fn replaying_committed<R>(run: impl FnOnce() -> R) -> R {
-        let _restore = Restore(REPLAYING.with(|r| r.replace(true)));
+        let _restore = Restore(&REPLAYING, REPLAYING.with(|r| r.replace(true)));
         run()
     }
 
     pub(crate) fn active() -> bool {
         REPLAYING.with(Cell::get)
+    }
+
+    #[must_use]
+    pub(crate) fn running_stored() -> impl Sized {
+        Restore(&STORED, STORED.with(|r| r.replace(true)))
+    }
+
+    pub(crate) fn stored() -> bool {
+        STORED.with(Cell::get)
     }
 
     pub(crate) fn set_older_release(on: bool) {
@@ -51,6 +61,12 @@ mod imp {
         false
     }
 
+    pub(crate) fn running_stored() -> impl Sized {}
+
+    pub(crate) const fn stored() -> bool {
+        false
+    }
+
     pub(crate) fn set_older_release(_on: bool) {}
 
     pub(crate) const fn older_release() -> bool {
@@ -66,3 +82,7 @@ pub use imp::replaying_committed;
 /// this one logged: a call resolves as that release resolved it, and no
 /// construct or GROUP BY key is judged before a row.
 pub(crate) use imp::{older_release, set_older_release};
+/// While the value `running_stored` answers lives, a view's or a routine's
+/// stored body runs on this thread, and its collation names resolve as the
+/// release that stored it resolved them; `stored` says whether one does.
+pub(crate) use imp::{running_stored, stored};

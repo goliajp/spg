@@ -1680,6 +1680,7 @@ impl Engine {
             } else {
                 let mut body_engine = self.cte_engine(catalog.clone(), as_role);
                 self.read_as_view_owner(&mut body_engine, cte.view.as_deref());
+                let _stored = cte.view.is_some().then(crate::replay_mode::running_stored);
                 let body_result = body_engine.exec_select_cancel(body_select, cancel)?;
                 let QueryResult::Rows { columns, rows } = body_result else {
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -4368,8 +4369,7 @@ impl Engine {
         if references_ctid(stmt) {
             let snapshot = self.current_snapshot();
             let mut ext_cols = schema_cols.to_vec();
-            // 9.0.0 — each system column's own type; see
-            // `SYSTEM_COLUMN_TYPES`.
+            // 9.0.0 — each system column's own type; see `SYSTEM_COLUMN_TYPES`.
             for (name, ty) in SYSTEM_COLUMNS.iter().zip(SYSTEM_COLUMN_TYPES) {
                 ext_cols.push(ColumnSchema::new(name.to_string(), ty, false));
             }
@@ -5425,8 +5425,7 @@ impl Engine {
                     })
                     .collect();
                 let descs: Vec<bool> = resolved.iter().map(|o| o.desc).collect();
-                // 9.0.1 — and the collation, as every other ORDER BY
-                // does; see the sibling paths.
+                // 9.0.1 — and the collation, as every other ORDER BY does; see the sibling paths.
                 let order_colls = crate::orderby::order_by_collations(&resolved, &synth_ctx)?;
                 let mut tagged: Vec<(Vec<OrderKey>, Row)> = Vec::with_capacity(rows.len());
                 for r in rows {

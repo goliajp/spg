@@ -436,12 +436,6 @@ impl From<LexError> for ParseError {
     }
 }
 
-/// Parse exactly one statement, swallow an optional trailing `;`, and require
-/// the token stream to end there. PG string semantics.
-pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
-    parse_statement_with(input, lexer::Dialect::PG)
-}
-
 /// 9.0.3 — the option trailer of a COPY statement, alone: whatever
 /// follows the endpoint (`STDIN` / `STDOUT` / the file name). Hosts that
 /// take a COPY apart themselves read the options with the same grammar the statement parser uses.
@@ -472,7 +466,7 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
 }
 
 pub use statement_text::{
-    parse_expression, parse_noting_leaving_collations, parse_readonly_noting,
+    parse_expression, parse_noting_leaving_collations, parse_readonly_noting, parse_statement,
     parse_statement_noting,
 };
 
@@ -865,8 +859,8 @@ struct Parser {
     /// `eval_expr`); anywhere else an unperformable collation is still refused.
     in_order_by_key: bool,
     order_key_collation: Option<String>,
-    /// see [`parse_noting_leaving_collations`]
-    left_collations: Vec<String>,
+    /// see [`parse_noting_leaving_collations`]; `None` leaves every name, in stored text
+    left_collations: Option<Vec<String>>,
     /// POSITION(sub IN str) — while parsing the needle, the IN keyword is the argument separator,
     /// not a membership test. The postfix loop leaves IN unconsumed when this is set.
     suppress_in_tail: bool,
@@ -986,7 +980,7 @@ impl Parser {
             readonly_input: false,
             in_order_by_key: false,
             order_key_collation: None,
-            left_collations: Vec::new(),
+            left_collations: Some(Vec::new()),
             pos: 0,
             written_aliases: false,
             ctes_in_scope: Vec::new(),
@@ -2015,7 +2009,7 @@ impl Parser {
                     }
                     e
                 };
-                let block = parse_plpgsql_body(&body_text).map_err(at_body)?;
+                let block = parse_plpgsql_body(&body_text, self.left_collations.is_none()).map_err(at_body)?;
                 crate::plpgsql_scope::check_body(&block, &body_text, &[]).map_err(at_body)?;
                 Ok(Statement::DoBlock(block))
             }
@@ -4191,7 +4185,7 @@ impl Parser {
         // parser doesn't yet recognise) round-trip as Raw text — the executor errors when invoked
         // with a clear unsupported message.
         let body = if language.eq_ignore_ascii_case("plpgsql") {
-            match parse_plpgsql_body(&body_text) {
+            match parse_plpgsql_body(&body_text, self.left_collations.is_none()) {
                 Ok(block) => FunctionBody::PlPgSql {
                     block,
                     src: body_text.clone(),
@@ -22239,14 +22233,14 @@ fn map_type_ident_to_column_type_name(ident: &str) -> Option<ColumnTypeName> {
     })
 }
 
-/// A PL/pgSQL body (the text between the dollar quotes) as its `BEGIN …
-/// END` block. A body that does not parse is kept as raw text by the
-/// caller, and refused when the routine runs.
+/// A stored PL/pgSQL body (the text between the dollar quotes) as its
+/// `BEGIN … END` block. A body that does not parse is kept as raw text by
+/// the caller, and refused when the routine runs.
 pub fn parse_function_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
-    parse_plpgsql_body(body)
+    parse_plpgsql_body(body, true)
 }
 
-fn parse_plpgsql_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
+fn parse_plpgsql_body(body: &str, stored: bool) -> Result<PlPgSqlBlock, ParseError> {
     // Use the regular lexer on the body text. The trailing
     // `END;` may or may not have a semicolon; the lexer treats
     // both forms identically.
@@ -22255,8 +22249,8 @@ fn parse_plpgsql_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
     // WHERE inside the body. The body's token indices mean nothing to
     // the outer statement; its byte offsets, added to where the body
     // starts, are what PostgreSQL's caret points at.
-    let (tokens, offsets) =
-        lexer::tokenize_with_offsets(body, lexer::Dialect::PG).map_err(|e| ParseError {
+    let (tokens, offsets, _) =
+        lexer::tokenize_reading(body, lexer::Dialect::PG, stored).map_err(|e| ParseError {
             body_pos: u32::try_from(e.pos).ok(),
             ..shape_lex_error(&e, body, true)
         })?;

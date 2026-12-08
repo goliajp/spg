@@ -69,6 +69,18 @@ impl Engine {
             }
             spg_sql::plpgsql_scope::check_body(block, src, &params).map_err(EngineError::Parse)?;
         }
+        // the body a client wrote is lexed as its statement is; a log keeps what it logged
+        if let (false, FunctionBody::Raw(body)) = (off || crate::replay_mode::active(), &s.body)
+            && (["sql", "plpgsql"].iter()).any(|l| s.language.eq_ignore_ascii_case(l))
+        {
+            spg_sql::lexer::tokenize(body).map_err(|e| {
+                EngineError::Parse(spg_sql::parser::ParseError {
+                    message: alloc::format!("{e}"),
+                    token_pos: 0,
+                    body_pos: None,
+                })
+            })?;
+        }
         // a PL/pgSQL body that does not parse is refused here, as PG does
         if let (false, FunctionBody::Raw(body)) = (off, &s.body)
             && s.language.eq_ignore_ascii_case("plpgsql")

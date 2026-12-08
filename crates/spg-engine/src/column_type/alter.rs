@@ -71,7 +71,7 @@ impl Engine {
         }
         // a collation PostgreSQL does not have is refused, by the dialect's own catalogue
         if let Some((_, name)) = &collation
-            && !crate::collate::is_known(name)
+            && (!crate::collate::is_known(name) || self.miscased_builtin(name))
         {
             return Err(crate::collate::unknown_collation_error(
                 name,

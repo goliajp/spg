@@ -61,7 +61,7 @@ impl Engine {
         {
             Some(Found::Builtin(_, name)) => name.to_string(),
             Some(Found::User(key)) => key,
-            None if crate::collate::is_known(written) => {
+            None if crate::collate::is_known(written) && !self.miscased_builtin(written) => {
                 self.warning(alloc::format!(
                     "domain \"{}\" declares COLLATE \"{written}\", which this build cannot \
                      perform; SPG records the declaration and orders its columns by bytes \

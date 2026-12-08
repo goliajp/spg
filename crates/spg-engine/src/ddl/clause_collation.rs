@@ -22,6 +22,22 @@ impl Engine {
         name: &str,
         token: SrcToken,
     ) -> Result<String, EngineError> {
+        self.resolve_clause_collation_in(name, token, false)
+    }
+
+    /// [`Self::resolve_clause_collation`]; `stored` for text SPG stored (a
+    /// view's body), which, like a statement a log replays, resolves as the
+    /// release that accepted it did: a locale this build performs under a
+    /// name pg_collation does not list (`de_DE.utf8`, `c`) is that locale.
+    pub(crate) fn resolve_clause_collation_in(
+        &self,
+        name: &str,
+        token: SrcToken,
+        stored: bool,
+    ) -> Result<String, EngineError> {
+        if stored || crate::replay_mode::active() || crate::replay_mode::stored() {
+            return self.resolve_accepted_collation(name, token);
+        }
         // `pg_catalog.name`, on the node's token or (an ORDER BY key's) in the
         // name: a built-in, or nothing, whatever the search path finds
         let bare = name.strip_prefix(crate::collate::names::IN_CATALOG);
@@ -50,20 +66,48 @@ impl Engine {
         })
     }
 
+    /// The collation `name` names as releases before this one resolved it:
+    /// the `pg_catalog.` dropped, and a locale this build knows accepted
+    /// under any spelling but MySQL's and SPG's own.
+    fn resolve_accepted_collation(
+        &self,
+        name: &str,
+        token: SrcToken,
+    ) -> Result<String, EngineError> {
+        let name = name
+            .strip_prefix(crate::collate::names::IN_CATALOG)
+            .unwrap_or(name);
+        let refusal = match self.find_collation(name) {
+            Ok(Some(Found::User(key))) => return Ok(self.made_identity(key)),
+            Ok(Some(Found::Builtin(_, builtin))) => return Ok(String::from(builtin)),
+            Err(schema) => refused(schema),
+            Ok(None) if crate::collate::is_known(name) && !foreign(name) => {
+                return Ok(String::from(name));
+            }
+            Ok(None) => crate::collate::unknown_collation_error(name, false),
+        };
+        Err(EngineError::At {
+            token,
+            inner: Box::new(refusal),
+        })
+    }
+
     /// `sql` parsed as the session speaks it, `readonly` as
     /// [`spg_sql::parser::parse_readonly_noting`] reads it. On PostgreSQL's
     /// wire the parser refuses MySQL's and SPG's collation spellings wherever
     /// they stand; a name a user made a collation under is left to resolve to
     /// it, and one over an operand whose type takes no collation to the type
-    /// check, as PostgreSQL 18.6 refuses the type first.
+    /// check, as PostgreSQL 18.6 refuses the type first. A statement a log
+    /// replays is read as the release that logged it read it.
     pub(crate) fn parse_leaving_collations(
         &self,
         sql: &str,
         readonly: bool,
     ) -> Result<(Statement, Vec<String>), ParseError> {
         let dialect = self.sql_dialect();
+        let logged = crate::replay_mode::active();
         let parse = |left: &[String]| {
-            spg_sql::parser::parse_noting_leaving_collations(sql, dialect, readonly, left)
+            spg_sql::parser::parse_noting_leaving_collations(sql, dialect, (readonly, logged), left)
         };
         let mut left = Vec::new();
         loop {
@@ -87,21 +131,28 @@ impl Engine {
         }
     }
 
-    /// Whether `stmt` is a SELECT whose operand types refuse a COLLATE.
+    /// Whether `stmt` is refused for a type that takes no COLLATE before
+    /// any collation name is resolved.
     fn type_refused_first(&self, stmt: &Statement) -> bool {
-        let Statement::Select(s) = stmt else {
-            return false;
-        };
+        let refused =
+            |e: EngineError| alloc::format!("{e}").contains("collations are not supported by type");
         let cat = self.active_catalog();
-        crate::operand_types::check(s, &crate::select::from_columns(cat, s), cat, false)
-            .is_err_and(|e| alloc::format!("{e}").contains("collations are not supported by type"))
+        match stmt {
+            Statement::Select(s) => {
+                crate::operand_types::check(s, &crate::select::from_columns(cat, s), cat, false)
+                    .is_err_and(refused)
+            }
+            _ => crate::collate_assign::dml_types::refused_first(self, stmt).is_err_and(refused),
+        }
     }
 
     /// Whether `written` differs only in case from a row of pg_collation, as
     /// an unquoted `C` or `POSIX` does once folded: on PostgreSQL's wire it
-    /// names nothing.
-    pub(super) fn miscased_builtin(&self, written: &str) -> bool {
+    /// names nothing. A statement a log replays declares it as the release
+    /// that logged it did.
+    pub(crate) fn miscased_builtin(&self, written: &str) -> bool {
         !self.sess().speaks_mysql
+            && !crate::replay_mode::active()
             && matches!(self.find_collation(written), Ok(None))
             && crate::collation_catalog::PG_COLLATIONS
                 .iter()
@@ -123,7 +174,7 @@ impl Engine {
     /// The refusal of a column's `COLLATE written` (resolved to `name`),
     /// the `nth` COLLATE of the statement: on PostgreSQL's wire a missing
     /// schema is named (3F000), and either error points at the clause.
-    pub(super) fn undeclarable_collation(
+    pub(crate) fn undeclarable_collation(
         &self,
         written: &str,
         name: &str,
@@ -145,6 +196,13 @@ impl Engine {
             inner: Box::new(inner),
         }
     }
+}
+
+/// SPG's and MySQL's spellings, which PostgreSQL has no collation for.
+fn foreign(name: &str) -> bool {
+    let lc = name.to_ascii_lowercase();
+    spg_sql::charset::is_mysql_collation(&lc)
+        || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase")
 }
 
 /// The name the parser's refusal of a MySQL or SPG collation spelling gives.

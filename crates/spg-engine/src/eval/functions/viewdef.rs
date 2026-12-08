@@ -206,7 +206,11 @@ fn order_by_text(stmt: &spg_sql::ast::SelectStatement) -> String {
             let mut t = viewdef_expr_text(&match &o.collation {
                 Some(c) => spg_sql::ast::Expr::Collate {
                     expr: alloc::boxed::Box::new(o.expr.clone()),
-                    collation: c.clone(),
+                    // PostgreSQL 18.6 prints a built-in unqualified
+                    collation: c
+                        .strip_prefix(crate::collate::names::IN_CATALOG)
+                        .unwrap_or(c)
+                        .into(),
                     token: spg_sql::ast::SrcToken::NONE,
                 },
                 None => o.expr.clone(),

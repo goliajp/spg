@@ -7,6 +7,7 @@
 //! grouping by it is refused too. A comparison over two different
 //! implicit ones is refused only when it runs, by the evaluator.
 
+pub(crate) mod dml_types;
 mod expr;
 mod scope;
 
@@ -26,6 +27,8 @@ use crate::{Engine, EngineError};
 
 struct Walk<'a> {
     engine: &'a Engine,
+    /// In a view's stored body, whose names resolve as when it was stored.
+    stored: bool,
 }
 
 /// Refuse `stmt` where PostgreSQL's collation assignment would; MySQL
@@ -34,7 +37,11 @@ pub(crate) fn check_statement(engine: &Engine, stmt: &Statement) -> Result<(), E
     if engine.sess().speaks_mysql {
         return Ok(());
     }
-    let w = Walk { engine };
+    dml_types::refused_first(engine, stmt)?;
+    let w = Walk {
+        engine,
+        stored: false,
+    };
     let none = &Scope::EMPTY;
     match stmt {
         Statement::Select(s) => w.select(s, none).map(drop),
@@ -135,7 +142,11 @@ pub(crate) fn check_select(engine: &Engine, s: &SelectStatement) -> Result<(), E
     if engine.sess().speaks_mysql {
         return Ok(());
     }
-    Walk { engine }.select(s, &Scope::EMPTY).map(drop)
+    let w = Walk {
+        engine,
+        stored: false,
+    };
+    w.select(s, &Scope::EMPTY).map(drop)
 }
 
 pub(super) fn indeterminate(what: &str) -> EngineError {
@@ -149,6 +160,11 @@ pub(super) fn indeterminate(what: &str) -> EngineError {
 }
 
 impl Walk<'_> {
+    fn resolve(&self, name: &str, token: SrcToken) -> Result<String, EngineError> {
+        self.engine
+            .resolve_clause_collation_in(name, token, self.stored)
+    }
+
     fn items(&self, items: &[SelectItem], sc: &Scope<'_>) -> Result<Vec<Derived>, EngineError> {
         items
             .iter()
@@ -167,7 +183,11 @@ impl Walk<'_> {
         let mut out = Vec::new();
         for c in ctes {
             if let CteBody::Select(s) = &c.body {
-                let mut cols = self.select(s, sc)?;
+                let stored = Walk {
+                    engine: self.engine,
+                    stored: self.stored || c.view.is_some(),
+                };
+                let mut cols = stored.select(s, sc)?;
                 for (col, name) in cols.iter_mut().zip(&c.column_overrides) {
                     col.0.clone_from(name);
                 }
@@ -257,7 +277,7 @@ impl Walk<'_> {
             match &o.collation {
                 None => self.output_key(&o.expr, &s.items, &cols, &sc, false)?,
                 Some(name) => {
-                    self.engine.resolve_clause_collation(name, SrcToken::NONE)?;
+                    self.resolve(name, SrcToken::NONE)?;
                 }
             }
         }

@@ -132,7 +132,7 @@ impl Engine {
     /// `false`, so the writer path reports it as it always does.
     #[must_use]
     pub fn is_readonly_sql(sql: &str) -> bool {
-        parser::parse_statement(sql)
+        parser::parse_statement_with(sql, spg_sql::lexer::Dialect::PG)
             .as_ref()
             .map(spg_sql::ast::Statement::is_readonly)
             .unwrap_or(false)
@@ -146,7 +146,7 @@ impl Engine {
         snapshot: &CatalogSnapshot,
         sql: &str,
     ) -> Result<Statement, ParseError> {
-        let mut stmt = parser::parse_statement(sql)?;
+        let mut stmt = parser::parse_statement_with(sql, spg_sql::lexer::Dialect::PG)?;
         let now_micros = snapshot.clock.map(|f| f());
         // A snapshot carries no session, so PG's reading — the stricter one — is the honest default
         // here. A snapshot carries no session, so there is no zone to read the local-clock family

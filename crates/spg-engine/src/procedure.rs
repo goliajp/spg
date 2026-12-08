@@ -287,6 +287,7 @@ impl Engine {
         declared: &[String],
         values: &[Value<'static>],
     ) -> Result<QueryResult, EngineError> {
+        let _stored = crate::replay_mode::running_stored();
         let body = spg_sql::parser::parse_statements(&def.body)
             .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
         let mut last = None;
@@ -331,6 +332,7 @@ impl Engine {
         def: &FunctionDef,
         values: Vec<Value<'static>>,
     ) -> Result<QueryResult, EngineError> {
+        let _stored = crate::replay_mode::running_stored();
         let outer = crate::plpgsql::with_arguments(def, values.clone())?;
         let label = crate::plpgsql::routine_label(def);
         if out_slots(def).is_empty() {

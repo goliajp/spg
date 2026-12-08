@@ -5,12 +5,30 @@ use super::{
     truncate,
 };
 
+/// Parse exactly one statement, swallow an optional trailing `;`, and require
+/// the token stream to end there. PG string semantics.
+///
+/// This reads text SPG stored (a view's or a routine's body), which was
+/// checked when it was stored: a MySQL or SPG collation spelling in it
+/// names the collation a user made under that name, and is left to the
+/// engine. A client's statement is read by [`parse_statement_noting`].
+///
+/// # Errors
+/// PostgreSQL's lexical or syntax error.
+pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
+    let read = Reading {
+        collations: None,
+        ..Reading::FRESH
+    };
+    parse_noting(input, lexer::Dialect::PG, read).map(|(stmt, _)| stmt)
+}
+
 /// [`super::parse_statement_with`], with any diagnostics produced by parsing.
 pub fn parse_statement_noting(
     input: &str,
     dialect: lexer::Dialect,
 ) -> Result<(Statement, Vec<String>), ParseError> {
-    parse_noting(input, dialect, false, &[])
+    parse_noting(input, dialect, Reading::FRESH)
 }
 
 /// Parses fresh read-only SQL with its diagnostics. Scalar aggregate syntax
@@ -22,47 +40,68 @@ pub fn parse_readonly_noting(
     input: &str,
     dialect: lexer::Dialect,
 ) -> Result<(Statement, Vec<String>), ParseError> {
-    parse_noting(input, dialect, !dialect.speaks_mysql, &[])
+    let read = Reading {
+        readonly: !dialect.speaks_mysql,
+        ..Reading::FRESH
+    };
+    parse_noting(input, dialect, read)
 }
 
 /// [`parse_statement_noting`], or with `readonly` [`parse_readonly_noting`],
 /// leaving each name in `collations` to the engine where the parser refuses
 /// MySQL's and SPG's collation spellings on PostgreSQL's wire: one a user
 /// made a collation under, or one over an operand whose type takes none,
-/// which is refused for its type first.
+/// which is refused for its type first. With `logged`, the statement is
+/// one a log holds, read as stored text is: every collation spelling is
+/// left, and a string escape decoding to NUL is kept.
 ///
 /// # Errors
 /// Returns the same lexical and syntax errors as [`parse_statement_noting`].
 pub fn parse_noting_leaving_collations(
     input: &str,
     dialect: lexer::Dialect,
-    readonly: bool,
+    (readonly, logged): (bool, bool),
     collations: &[String],
 ) -> Result<(Statement, Vec<String>), ParseError> {
-    parse_noting(
-        input,
-        dialect,
-        readonly && !dialect.speaks_mysql,
-        collations,
-    )
+    let read = Reading {
+        readonly: readonly && !dialect.speaks_mysql,
+        collations: (!logged).then_some(collations),
+    };
+    parse_noting(input, dialect, read)
+}
+
+/// How a statement's text is read.
+#[derive(Clone, Copy)]
+pub(super) struct Reading<'a> {
+    pub(super) readonly: bool,
+    /// The collation spellings left to the engine; `None` for every one, in
+    /// text SPG stored or logged, which also keeps a NUL a string escape makes.
+    pub(super) collations: Option<&'a [String]>,
+}
+
+impl Reading<'_> {
+    pub(super) const FRESH: Self = Self {
+        readonly: false,
+        collations: Some(&[]),
+    };
 }
 
 fn parse_noting(
     input: &str,
     dialect: lexer::Dialect,
-    readonly_input: bool,
-    collations: &[String],
+    read: Reading<'_>,
 ) -> Result<(Statement, Vec<String>), ParseError> {
-    let (mut tokens, offsets, merges) = lexer::tokenize_with_merges(input, dialect)
-        .map_err(|e| shape_lex_error(&e, input, false))?;
+    let (mut tokens, offsets, merges) =
+        lexer::tokenize_reading(input, dialect, read.collations.is_none())
+            .map_err(|e| shape_lex_error(&e, input, false))?;
     let notices = truncate::identifiers(&mut tokens, dialect.speaks_mysql);
     let mut p = Parser::new_with_dialect(tokens, dialect.speaks_mysql)
         .with_source(input, &offsets)
         .with_merges(merges);
     p.older_release = dialect.older_release;
     p.notices = notices;
-    p.readonly_input = readonly_input;
-    p.left_collations = collations.to_vec();
+    p.readonly_input = read.readonly;
+    p.left_collations = read.collations.map(<[String]>::to_vec);
     let stmt = (|| {
         let stmt = p.parse_one_statement()?;
         if matches!(p.peek(), Token::Semicolon) {

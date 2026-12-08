@@ -21,9 +21,13 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
 }
 
 fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
-    let found = super::position::raw_error_position(e, sql);
     let wire = super::engine_error_to_wire(e).1;
     let msg = crate::strip_internal_error_prefixes(&wire);
+    // the text's encoding is checked whole, with no place to point at
+    if msg.starts_with("invalid byte sequence for encoding") {
+        return None;
+    }
+    let found = super::position::raw_error_position(e, sql);
     // a token the engine carried is where it was raised; a name read back out
     // of the message can land on the wrong statement part
     let carried = matches!(e, EngineError::Parse(_) | EngineError::Located { .. })

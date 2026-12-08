@@ -40,7 +40,7 @@ pub struct CopyFromStdinSpec {
 /// words — so a bad option is reported rather than the statement being
 /// taken for something else.
 pub fn parse_copy_from_stdin(sql: &str) -> Result<Option<CopyFromStdinSpec>, crate::EngineError> {
-    match spg_sql::parser::parse_statement(sql) {
+    match spg_sql::parser::parse_statement_with(sql, spg_sql::lexer::Dialect::PG) {
         Ok(spg_sql::ast::Statement::CopyFromStdin {
             table,
             table_qualified,
@@ -87,7 +87,7 @@ pub struct CopyToFileSpec {
 /// statement (any other statement, or a parse error, returns `None`).
 #[must_use]
 pub fn parse_copy_to_file(sql: &str) -> Option<CopyToFileSpec> {
-    match spg_sql::parser::parse_statement(sql) {
+    match spg_sql::parser::parse_statement_with(sql, spg_sql::lexer::Dialect::PG) {
         Ok(spg_sql::ast::Statement::CopyToFile {
             table,
             table_qualified,
@@ -314,7 +314,7 @@ pub struct CopyFromFileSpec {
 /// normally).
 #[must_use]
 pub fn parse_copy_from_file(sql: &str) -> Option<CopyFromFileSpec> {
-    match spg_sql::parser::parse_statement(sql) {
+    match spg_sql::parser::parse_statement_with(sql, spg_sql::lexer::Dialect::PG) {
         Ok(spg_sql::ast::Statement::CopyFromFile {
             table,
             table_qualified,

@@ -12,6 +12,9 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod operator;
+mod unicode_string;
+
+use unicode_string::{lex_unicode_string, refuse_nul};
 
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -336,6 +339,9 @@ pub enum LexErrorKind {
     /// A radix prefix with no digits (`0x`, `0o`, `0b`): (radix name, literal).
     InvalidRadixLiteral(&'static str, String),
     InvalidUnicodeEscape,
+    /// A Unicode escape whose value no text holds (`\u0000`), as an `E'…'`
+    /// literal wrote it; a `U&'…'` literal's is not named.
+    InvalidUnicodeEscapeValue(Option<String>),
     /// A PostgreSQL operator longer than the catalog name limit.
     OperatorTooLong(String),
 }
@@ -376,6 +382,12 @@ impl fmt::Display for LexError {
             }
             LexErrorKind::InvalidUnicodeEscape => {
                 write!(f, "invalid Unicode escape at byte {}", self.pos)
+            }
+            LexErrorKind::InvalidUnicodeEscapeValue(Some(w)) => {
+                write!(f, "invalid Unicode escape value at or near \"{w}\"")
+            }
+            LexErrorKind::InvalidUnicodeEscapeValue(None) => {
+                f.write_str("invalid Unicode escape value")
             }
             LexErrorKind::OperatorTooLong(op) => {
                 write!(f, "operator too long at or near \"{op}\"")
@@ -522,10 +534,21 @@ pub fn tokenize_with_offsets(
 /// it from the source afterwards would mean decoding escapes a second
 /// time, in a second place, which is exactly the kind of pair that
 /// drifts.
-#[allow(clippy::too_many_lines)] // big match — splitting would obscure the dispatch table
 pub fn tokenize_with_merges(
     input: &str,
     dialect: Dialect,
+) -> Result<(Vec<Token>, Vec<usize>, Vec<(usize, usize)>), LexError> {
+    tokenize_reading(input, dialect, false)
+}
+
+/// [`tokenize_with_merges`]; with `keep_nul` an escape that decodes to NUL
+/// is kept, as releases before 9.2.0 kept it, for a statement their log
+/// holds. PostgreSQL refuses it otherwise.
+#[allow(clippy::too_many_lines)] // big match — splitting would obscure the dispatch table
+pub(crate) fn tokenize_reading(
+    input: &str,
+    dialect: Dialect,
+    keep_nul: bool,
 ) -> Result<(Vec<Token>, Vec<usize>, Vec<(usize, usize)>), LexError> {
     let backslash_escapes = dialect.backslash_escapes;
     // three of the rules below are about MySQL's GRAMMAR, not about what `\` does inside a string:
@@ -722,6 +745,9 @@ pub fn tokenize_with_merges(
             // string literal.
             b'E' | b'e' if peek_eq(bytes, i + 1, b'\'') => {
                 let (tok, consumed) = lex_escape_string(input, i + 1, false, b'\'')?;
+                if !keep_nul && !speaks_mysql {
+                    refuse_nul(&tok, input, (i + 1, i + 1 + consumed), true)?;
+                }
                 out.push(tok);
                 i += 1 + consumed;
                 // r1038 — an `E'…'` may LEAD a continued literal (PG18.4:
@@ -734,6 +760,9 @@ pub fn tokenize_with_merges(
             // a `U&'...'` Unicode string literal
             b'U' | b'u' if peek_eq(bytes, i + 1, b'&') && peek_eq(bytes, i + 2, b'\'') => {
                 let (tok, consumed) = lex_unicode_string(input, i + 2)?;
+                if !keep_nul && !speaks_mysql {
+                    refuse_nul(&tok, input, (i + 2, i + 2 + consumed), false)?;
+                }
                 out.push(tok);
                 i += 2 + consumed;
             }
@@ -2003,68 +2032,6 @@ fn lex_escape_string(
             })
         }
     }
-}
-
-/// Lex a PG `U&'...'` Unicode string literal. `start` points at the opening quote. Decodes `\XXXX`
-/// (4 hex), `\+XXXXXX` (6 hex), `\\` → backslash, `''` → quote; the default escape is `\`. (A
-/// trailing `UESCAPE 'c'` clause and the `U&"..."` identifier form are separate follow-ups.)
-fn lex_unicode_string(input: &str, start: usize) -> Result<(Token, usize), LexError> {
-    let bytes = input.as_bytes();
-    debug_assert_eq!(bytes[start], b'\'');
-    let hex_char = |hex: &str, pos: usize| -> Result<char, LexError> {
-        u32::from_str_radix(hex, 16)
-            .ok()
-            .and_then(char::from_u32)
-            .ok_or(LexError {
-                kind: LexErrorKind::InvalidUnicodeEscape,
-                pos,
-            })
-    };
-    let mut i = start + 1;
-    let mut s = String::new();
-    loop {
-        if i >= bytes.len() {
-            return Err(LexError {
-                kind: LexErrorKind::UnterminatedString,
-                pos: start,
-            });
-        }
-        let b = bytes[i];
-        if b == b'\'' {
-            if peek_eq(bytes, i + 1, b'\'') {
-                s.push('\'');
-                i += 2;
-                continue;
-            }
-            i += 1;
-            break;
-        }
-        if b == b'\\' {
-            if peek_eq(bytes, i + 1, b'\\') {
-                s.push('\\');
-                i += 2;
-                continue;
-            }
-            let (lo, hi) = if peek_eq(bytes, i + 1, b'+') {
-                (i + 2, i + 8) // \+XXXXXX
-            } else {
-                (i + 1, i + 5) // \XXXX
-            };
-            if hi > bytes.len() || !input.is_char_boundary(lo) || !input.is_char_boundary(hi) {
-                return Err(LexError {
-                    kind: LexErrorKind::InvalidUnicodeEscape,
-                    pos: i,
-                });
-            }
-            s.push(hex_char(&input[lo..hi], i)?);
-            i = hi;
-            continue;
-        }
-        let ch = input[i..].chars().next().expect("valid utf-8 boundary");
-        s.push(ch);
-        i += ch.len_utf8();
-    }
-    Ok((Token::String(s), i - start))
 }
 
 /// Read exactly `n` hex digits starting at `start`, returning their value

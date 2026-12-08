@@ -8583,8 +8583,7 @@ fn apply_builtin_arms(
         // into a BigInt literal — this arm only handles the 1-arg
         // form (TIMESTAMP / DATE → epoch seconds).
         ids::date_format => date_format_mysql(args),
-        // v7.37.17 (17.6 siblings) — inverse/companion of
-        // date_format.
+        // v7.37.17 (17.6 siblings) — inverse/companion of date_format.
         ids::str_to_date => super::datetime::str_to_date_mysql(args),
         ids::time_format => super::datetime::time_format_mysql(args),
         ids::timestampadd => super::datetime::timestampadd_mysql(args),
@@ -9014,8 +9013,7 @@ fn apply_builtin_arms(
             };
             Ok(Value::Float(r))
         }
-        // cot(x) — cotangent. PG builtin missing from the trig
-        // batch above.
+        // cot(x) — cotangent. PG builtin missing from the trig batch above.
         ids::cot => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("cot"), types: arg_type_list(args) });
@@ -17095,6 +17093,7 @@ pub(crate) fn call_user_function_body<'v>(
     args: &[Value<'v>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    let _stored = crate::replay_mode::running_stored();
     // the stand-in for a built-in function (an aggregate's support function)
     if def.language == "internal" {
         let runs = if def.body.is_empty() {

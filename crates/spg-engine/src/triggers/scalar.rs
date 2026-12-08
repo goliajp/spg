@@ -59,6 +59,7 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
         Option<&'a super::Trace<'a>>,
     ),
 ) -> Result<Option<Value<'static>>, TriggerError> {
+    let _stored = crate::replay_mode::running_stored();
     check_exception_conditions(function, block)?;
     let mut locals: BTreeMap<String, Value<'static>> = arg_names
         .iter()
