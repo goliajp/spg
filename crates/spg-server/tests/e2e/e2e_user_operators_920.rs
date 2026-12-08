@@ -13,6 +13,7 @@ use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 
 mod bigint_declarations;
 mod declarations;
+mod int_declarations;
 
 #[test]
 fn an_operator_is_made_used_listed_and_dropped() {
