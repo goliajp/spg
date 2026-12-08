@@ -1443,6 +1443,7 @@ mod e2e_row_type_oids_920;
 mod e2e_schema_dump_920;
 mod e2e_schema_rename_expressions_920;
 mod e2e_schema_rename_objects_920;
+mod e2e_schema_rename_with_queries_920;
 mod e2e_schema_usage_920;
 mod e2e_scram_client;
 mod e2e_search_path_user_920;
