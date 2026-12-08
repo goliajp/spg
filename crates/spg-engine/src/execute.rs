@@ -485,7 +485,7 @@ impl Engine {
         const PLAN_CACHE_MAX_SQL_BYTES: usize = 4096;
         if sql.len() > PLAN_CACHE_MAX_SQL_BYTES || self.sess().older_release_statement {
             let (stmt, notices) = self.prepare_noting(sql)?;
-            self.queue_parse_notices(notices);
+            self.queue_uncached_parse_notices(sql, notices);
             return Ok(stmt);
         }
         // 9.2.0 — plans another connection's DDL made stale.

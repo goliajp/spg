@@ -55,6 +55,19 @@ impl Engine {
         self.sess_mut().retype_warnings = warnings;
     }
 
+    /// [`Self::queue_parse_notices`] for a statement the plan cache does not keep, its retype
+    /// warnings kept under its text where its Execute finds them.
+    pub(super) fn queue_uncached_parse_notices(&mut self, sql: &str, notices: Vec<String>) {
+        let kept: Vec<String> = (notices.iter())
+            .filter(|n| spg_sql::parser::retype_notice(n).is_some())
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            self.sess_mut().plan_notices.insert(String::from(sql), kept);
+        }
+        self.queue_parse_notices(notices);
+    }
+
     pub(super) fn queue_parse_notices(&mut self, mut notices: Vec<String>) {
         // a retyped column's warning waits for the statement to run
         self.sess_mut().retype_warnings = retype_warnings(&notices);
