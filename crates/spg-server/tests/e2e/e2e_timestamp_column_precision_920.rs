@@ -368,3 +368,97 @@ fn execute_sends_the_warnings_parse_does_not() {
         executed
     });
 }
+
+/// ADD COLUMN reads the added column's type three times: bound with its
+/// position, then twice more around the default. A column already there is
+/// refused before any of them, and each subcommand runs before the next.
+fn alter_cases(p: &str) -> Vec<(String, Vec<String>)> {
+    let altered = || "COMPLETE ALTER TABLE".to_string();
+    let added =
+        |message: &str, at: usize| vec![bound(message, at), described(message), described(message)];
+    let mut both = added(T7, 36);
+    both.extend(added(Z8, 63));
+    both.push(altered());
+    let mut repeated = added(T7, 36);
+    repeated.push(error(&format!(
+        "42701 column \"g\" of relation \"{p}single\" already exists"
+    )));
+    vec![
+        (
+            format!("ALTER TABLE {p}single ADD COLUMN a timestamp(7)"),
+            [added(T7, 36), vec![altered()]].concat(),
+        ),
+        (
+            format!("ALTER TABLE {p}single ADD COLUMN a timestamp(7)"),
+            vec![error(&format!(
+                "42701 column \"a\" of relation \"{p}single\" already exists"
+            ))],
+        ),
+        (
+            format!("ALTER TABLE {p}single ADD COLUMN b timestamp(7), ADD COLUMN c timestamptz(8)"),
+            both,
+        ),
+        (
+            format!("ALTER TABLE {p}single ADD COLUMN d timestamp(7) DEFAULT 'invalid timestamp'"),
+            vec![
+                bound(T7, 36),
+                described(T7),
+                error("22007 invalid input syntax for type timestamp: \"invalid timestamp\""),
+            ],
+        ),
+        (
+            format!(
+                "ALTER TABLE {p}single ADD COLUMN e nonexistent_r113, ADD COLUMN f timestamp(7)"
+            ),
+            vec![error("42704 type \"nonexistent_r113\" does not exist")],
+        ),
+        (
+            format!("ALTER TABLE {p}single ADD COLUMN g timestamp(7), ADD COLUMN g timestamp(7)"),
+            repeated,
+        ),
+        (
+            "ALTER TABLE r113_nonexistent ADD COLUMN a timestamp(7)".into(),
+            vec![error("42P01 relation \"r113_nonexistent\" does not exist")],
+        ),
+        (
+            "ALTER TABLE IF EXISTS r113_nonexistent ADD COLUMN a timestamp(7)".into(),
+            vec![
+                "NOTICE 00000 relation \"r113_nonexistent\" does not exist, skipping".into(),
+                altered(),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn add_column_warns_three_times_for_each_over_limit_column() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    let simple = |s: &mut TcpStream, sql: &str| answered(&query(s, sql));
+    let parsed_then_executed = |s: &mut TcpStream, sql: &str| {
+        let (parsed, executed) = extended(s, sql);
+        assert_eq!(parsed, Vec::<String>::new(), "{sql}");
+        executed
+    };
+    for (p, run) in [
+        (
+            "r_s",
+            &simple as &dyn Fn(&mut TcpStream, &str) -> Vec<String>,
+        ),
+        ("r_e", &parsed_then_executed),
+    ] {
+        run_all(&mut s, p, run);
+        for (sql, expected) in alter_cases(p) {
+            assert_answer(&sql, &run(&mut s, &sql), &expected);
+        }
+    }
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(attname || ':' || atttypid || ':' || atttypmod, ',' \
+             ORDER BY attnum) FROM pg_attribute \
+             WHERE attrelid = 'r_esingle'::regclass AND attnum > 0 AND NOT attisdropped"
+        ),
+        "t:1114:6,a:1114:6,b:1114:6,c:1184:6"
+    );
+}
