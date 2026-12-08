@@ -10,6 +10,15 @@ use crate::{Engine, Notice, NoticeSeverity};
 
 pub(crate) type Raised = Arc<crate::sync::Lock<Vec<(NoticeSeverity, String)>>>;
 
+pub(crate) fn parse_notice(message: String) -> (NoticeSeverity, String) {
+    let severity = if spg_sql::parser::is_timestamp_precision_warning(&message) {
+        NoticeSeverity::Warning
+    } else {
+        NoticeSeverity::Notice
+    };
+    (severity, message)
+}
+
 /// A handle on the notices a statement raises, filtered as the session's
 /// `client_min_messages` filters them.
 #[derive(Clone, Debug)]

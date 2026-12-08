@@ -130,8 +130,8 @@ impl Parser {
             Token::Interval => Some(String::from("interval")),
             _ => None,
         };
-        let mut target = self.parse_cast_target_bare()?;
-        // a further dimension, or a size in any, names the same array type (`::int[3][]`)
+        let target = self.parse_cast_target_bare()?;
+        let mut target = self.normalize_timestamp_cast(target, bare.as_deref(), schema.as_deref());
         while matches!(self.peek(), Token::LBracket) {
             let width = match (self.tokens.get(self.pos + 1), self.tokens.get(self.pos + 2)) {
                 (Some(Token::RBracket), _) => 2,

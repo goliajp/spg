@@ -245,17 +245,6 @@ impl Engine {
         result
     }
 
-    fn queue_parse_notices(&mut self, notices: Vec<String>) {
-        if !notices.is_empty() {
-            self.queue_raised(
-                notices
-                    .into_iter()
-                    .map(|m| (crate::NoticeSeverity::Notice, m))
-                    .collect(),
-            );
-        }
-    }
-
     /// 9.2.0 — whether the statement just run was a COMMIT that its
     /// aborted transaction turned into a ROLLBACK. A host that logs statements must log it as
     /// ROLLBACK: the statement that failed was never logged, so a replay of `COMMIT` would commit

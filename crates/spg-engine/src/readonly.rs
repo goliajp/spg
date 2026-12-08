@@ -167,12 +167,21 @@ impl Engine {
         self.execute_readonly_with_cancel(sql, CancelToken::none())
     }
 
+    fn parse_for_streaming(&self, sql: &str) -> Result<Statement, EngineError> {
+        let (stmt, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
+        if !notices.is_empty() {
+            // The canonical path delivers diagnostics from parsing before executing rows.
+            return Err(EngineError::NeedsWriteSection);
+        }
+        Ok(stmt)
+    }
+
     /// A SELECT parsed and pre-passed for a caller's statement cache;
     /// `clock_folded` says it holds this run's instant and may not be
     /// cached. Constant casts to timestamptz stay unfolded here: each run
     /// folds them in its session zone (`Engine::zone_folded`).
     pub fn prepare_select_streaming(&self, sql: &str) -> Result<PreparedSelect, EngineError> {
-        let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
+        let mut stmt = self.parse_for_streaming(sql)?;
         // r1043 — the shared pre-pass. This was the third copy of the
         // list; see `Engine::preprocess`.
         let clock_folded = self.fold_clock_calls(&mut stmt);
@@ -358,7 +367,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
-        let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
+        let mut stmt = self.parse_for_streaming(sql)?;
         // r1043 — the shared pre-pass. THIS is the route every autocommit SELECT takes over the
         // wire, and it was the copy that mattered: `WHERE b = decode(lpad(to_hex(7),16,'0'),'hex')`
         // came through here unfolded and cost 198 ms against 0.013 ms for the same statement's
@@ -406,13 +415,19 @@ impl Engine {
         cancel.check()?;
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
-        let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
+        let (mut stmt, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
         // the same pre-pass `prepare` runs: every autocommit SELECT over
         // the wire comes through here
         self.preprocess(&mut stmt);
         self.rewrite_for_run(&mut stmt);
-        self.execute_readonly_stmt_with_cancel(stmt, cancel)
-            .map_err(|e| self.as_written(e, sql))
+        let result = self.execute_readonly_stmt_with_cancel(stmt, cancel);
+        if !notices.is_empty() {
+            self.eval_notices.lock().splice(
+                ..0,
+                notices.into_iter().map(crate::eval_notices::parse_notice),
+            );
+        }
+        result.map_err(|e| self.as_written(e, sql))
     }
 
     /// v7.18 — readonly dispatch on a pre-parsed `Statement`.

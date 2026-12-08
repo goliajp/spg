@@ -32,7 +32,7 @@ impl Engine {
         self.prepare_noting(sql).map(|(stmt, _)| stmt)
     }
 
-    /// [`Self::prepare`], and the NOTICEs its parse raised.
+    /// [`Self::prepare`], with the diagnostics its parse raised.
     pub(crate) fn prepare_noting(&self, sql: &str) -> Result<(Statement, Vec<String>), ParseError> {
         self.prepare_noting_bound_rows(sql, &[])
     }
@@ -45,6 +45,18 @@ impl Engine {
     ) -> Result<Statement, ParseError> {
         self.prepare_noting_bound_rows(sql, params)
             .map(|(stmt, _)| stmt)
+    }
+
+    pub(super) fn queue_parse_notices(&mut self, notices: Vec<String>) {
+        if notices.is_empty() {
+            return;
+        }
+        self.queue_raised(
+            notices
+                .into_iter()
+                .map(crate::eval_notices::parse_notice)
+                .collect(),
+        );
     }
 
     fn prepare_noting_bound_rows(

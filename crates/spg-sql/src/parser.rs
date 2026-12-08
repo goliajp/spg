@@ -486,8 +486,7 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
     parse_statement_noting(input, dialect).map(|(stmt, _)| stmt)
 }
 
-/// [`parse_statement_with`], and the NOTICE each name cut to 63 bytes
-/// raises (`identifier "…" will be truncated to "…"`), in order.
+/// [`parse_statement_with`], with any diagnostics produced by parsing.
 pub fn parse_statement_noting(
     input: &str,
     dialect: lexer::Dialect,
@@ -495,11 +494,11 @@ pub fn parse_statement_noting(
     let (mut tokens, offsets, merges) = lexer::tokenize_with_merges(input, dialect)
         .map_err(|e| shape_lex_error(&e, input, false))?;
     let notices = truncate::identifiers(&mut tokens, dialect.speaks_mysql);
-    // the grammar follows "is this MySQL", the lexer "does backslash escape"
     let mut p = Parser::new_with_dialect(tokens, dialect.speaks_mysql)
         .with_source(input, &offsets)
         .with_merges(merges);
     p.older_release = dialect.older_release;
+    p.notices = notices;
     let stmt = (|| {
         let stmt = p.parse_one_statement()?;
         if matches!(p.peek(), Token::Semicolon) {
@@ -509,7 +508,7 @@ pub fn parse_statement_noting(
         Ok(stmt)
     })()
     .map_err(|e: ParseError| shape_syntax_error(e, input, &offsets))?;
-    Ok((stmt, notices))
+    Ok((stmt, p.notices))
 }
 
 /// PG has two syntax-error wordings, `syntax error at or near "<token>"` and `syntax error at end
@@ -803,6 +802,8 @@ pub use set_list::LISTS as LIST_PARAMETERS;
 mod signature;
 mod sql_syntax_calls;
 mod statistics;
+mod timestamp_precision;
+pub use timestamp_precision::is_timestamp_precision_warning;
 mod time_zone_value;
 mod transaction_end;
 mod typed_literal;
@@ -870,7 +871,8 @@ struct Parser {
     plpgsql_vars: Vec<(String, plpgsql_cursor::CursorVar)>,
     /// the session speaks MySQL; the two dialects disagree about, e.g., what `REAL` means
     mysql_dialect: bool,
-    /// where the last inline `PRIMARY KEY` of a column was written
+    /// Diagnostics raised by this statement.
+    notices: Vec<String>,
     inline_pk_at: usize,
     /// [`lexer::Dialect::older_release`]
     older_release: bool,
@@ -1019,6 +1021,7 @@ impl Parser {
             last_consumed: 0,
             src: None,
             merges: Vec::new(),
+            notices: Vec::new(),
             time_precision: None,
             interval_fields: None,
             elem_len: None,
@@ -18551,19 +18554,6 @@ impl Parser {
     /// If the next tokens are `( N )`, consume them and return the canonical
     /// `base(N)` name so a temporal cast (`::timestamp(2)`) carries its
     /// fractional-seconds precision into `CastTarget::Named`; otherwise `None`.
-    /// `WITH TIME ZONE` (true) or `WITHOUT TIME ZONE` (false) after a
-    /// time or timestamp type name, consumed when present.
-    fn take_zone_suffix(&mut self) -> Option<bool> {
-        let word = |t: Option<&Token>, w: &str| matches!(t, Some(Token::Ident(s)) if s.eq_ignore_ascii_case(w));
-        let at = |i: usize| self.tokens.get(self.pos + i);
-        let with = word(at(0), "with");
-        if !(with || word(at(0), "without")) || !word(at(1), "time") || !word(at(2), "zone") {
-            return None;
-        }
-        self.pos += 3;
-        Some(with)
-    }
-
     fn consume_temporal_typmod(&mut self, base: &str) -> Option<alloc::string::String> {
         if !matches!(self.peek(), Token::LParen) {
             return None;
