@@ -184,8 +184,8 @@ fn modified_statistics_cast_keys_survive_statement_replay() {
     let mut db = Database::open_path(&path).unwrap();
     db.set_checkpoint_threshold_bytes(u64::MAX);
     for sql in [
-        "CREATE TABLE measurements (id int, label varchar(10), amount numeric(8,2), measured timestamp(3), raw timestamp, zoned timestamptz, rounded numeric(8,-2))",
-        "CREATE STATISTICS measured_keys ON id, (CAST(label AS character varying(10))), (amount::numeric(8,2)), (measured::timestamp(3) without time zone), (raw::timestamp without time zone), (zoned::pg_catalog.timestamptz), (rounded::numeric(8,-2)) FROM measurements",
+        "CREATE TABLE measurements (id int, label varchar(1000), amount numeric(8,2), measured timestamp(3), raw timestamp, zoned timestamptz, rounded numeric(8,-2))",
+        "CREATE STATISTICS measured_keys ON id, (CAST(label AS character varying(1000))), (amount::numeric(8,2)), (measured::timestamp(3) without time zone), (raw::timestamp without time zone), (zoned::pg_catalog.timestamptz), (rounded::numeric(8,-2)) FROM measurements",
     ] {
         db.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
     }
@@ -193,7 +193,7 @@ fn modified_statistics_cast_keys_survive_statement_replay() {
     let before = db.query(catalog).unwrap();
     assert_eq!(before.len(), 1);
     let written_casts: [&[u8]; 6] = [
-        b"character varying(10)",
+        b"character varying(1000)",
         b"::numeric(8,2)",
         b"::timestamp(3) without time zone",
         b"::timestamp without time zone",
