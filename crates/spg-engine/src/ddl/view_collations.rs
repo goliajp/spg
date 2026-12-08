@@ -108,7 +108,7 @@ impl Engine {
 }
 
 /// The key of the user collation `bare` names on `cat`'s search path.
-fn reached(cat: &Catalog, bare: &str) -> Option<String> {
+pub(crate) fn reached(cat: &Catalog, bare: &str) -> Option<String> {
     if builtin(bare).is_some() {
         return None;
     }
@@ -128,13 +128,17 @@ fn in_database(cat: &Catalog, key: &str) -> String {
 /// Write each bound collation of a body bare where `cat`'s path finds the
 /// same collation by its bare name.
 pub(crate) fn write_collations_for_path(s: &mut SelectStatement, cat: &Catalog) {
-    each_name(s, &mut |c| {
-        if !is_qualified(c) || schema_of(c) == "pg_catalog" {
-            return;
-        }
-        let key = in_database(cat, &qualified_key(schema_of(c), bare_of(c)));
-        if reached(cat, bare_of(c)).is_some_and(|k| k == key) {
-            *c = String::from(bare_of(c));
-        }
-    });
+    each_name(s, &mut |c| write_collation_for_path(c, cat));
+}
+
+/// A bound collation name written bare where `cat`'s path finds the same
+/// collation by its bare name.
+pub(crate) fn write_collation_for_path(c: &mut String, cat: &Catalog) {
+    if !is_qualified(c) || schema_of(c) == "pg_catalog" {
+        return;
+    }
+    let key = in_database(cat, &qualified_key(schema_of(c), bare_of(c)));
+    if reached(cat, bare_of(c)).is_some_and(|k| k == key) {
+        *c = String::from(bare_of(c));
+    }
 }

@@ -1,8 +1,8 @@
 //! The expressions a table keeps (a column's default, a generated column,
 //! a CHECK, an index's expression and predicate, and a domain's, a
-//! policy's and a trigger's) name the user functions,
-//! types and operators the search path reached when they were made, as a
-//! view does and as PostgreSQL 18.6 does: a later path, or a namesake made
+//! policy's and a trigger's) name the user functions, types, operators and
+//! collations the search path reached when they were made, as a view does
+//! and as PostgreSQL 18.6 does: a later path, or a namesake made
 //! in a schema ahead on it, changes nothing. They are stored bound to their
 //! schemas, and shown bare where the session's path reaches the same one.
 
@@ -11,14 +11,25 @@ use spg_sql::ast::{
 };
 use spg_storage::{Catalog, ColumnSchema};
 
-use super::{view_operators, view_routines};
+use super::{view_collations, view_operators, view_routines};
 
 /// Bind what each expression `e` and its subqueries name.
 pub(crate) fn bind_expr(e: &mut Expr, cat: &Catalog) {
     walk(e, &mut |n| {
         view_routines::bind_node(n, cat);
         view_operators::bind_node(n, cat, &[]);
+        bind_collation(n, cat);
     });
+}
+
+/// A bare user collation name bound to the schema the path found it in.
+fn bind_collation(n: &mut Expr, cat: &Catalog) {
+    if let Expr::Collate { collation, .. } = n
+        && !spg_sql::namespace::is_qualified(collation)
+        && let Some(key) = view_collations::reached(cat, collation)
+    {
+        *collation = spg_sql::namespace::written_key(&key);
+    }
 }
 
 /// Write each bound name of `e` bare where `cat`'s path reaches it, and
@@ -29,6 +40,9 @@ pub(crate) fn write_expr_for_path(e: &mut Expr, cat: &Catalog, cols: &[ColumnSch
         view_routines::write_node(n, cat);
         view_operators::write_node(n, cat, cols);
         super::extension_names::write_node(n, cat, cols);
+        if let Expr::Collate { collation, .. } = n {
+            view_collations::write_collation_for_path(collation, cat);
+        }
     });
 }
 
@@ -127,6 +141,20 @@ fn column(c: &mut ColumnDef, bind: &mut dyn FnMut(&mut Expr)) {
 fn constraint(t: &mut TableConstraint, bind: &mut dyn FnMut(&mut Expr)) {
     if let TableConstraint::Check { expr, .. } = t {
         bind(expr);
+    }
+}
+
+/// Stored text `src`, in an older release's spelling or this one's, with
+/// its bound names written for `cat`'s path.
+pub(crate) fn stored_for_path<'a>(
+    cat: &Catalog,
+    src: &'a str,
+    cols: &[ColumnSchema],
+) -> alloc::borrow::Cow<'a, str> {
+    let s = super::older_spelling::stored_text(cat, src);
+    match shown_for_path(&s, cat, cols) {
+        Some(shown) => alloc::borrow::Cow::Owned(shown),
+        None => s,
     }
 }
 

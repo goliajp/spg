@@ -1887,7 +1887,7 @@ pub(crate) fn synth_pg_policy(
 /// CHECK's is: `((a > '-1'::integer) AND (b IS NOT NULL))`.
 fn policy_qual(cat: &Catalog, src: Option<&str>, t: &spg_storage::Table) -> Value<'static> {
     src.map_or(Value::Null, |s| {
-        let s = crate::ddl::older_spelling::stored_text(cat, s);
+        let s = crate::ddl::stored_names::stored_for_path(cat, s, &t.schema().columns);
         let deparsed = crate::catalog_deparse::predicate_text(&s, &t.schema().columns, None);
         Value::text(deparsed.unwrap_or_else(|| s.into_owned()))
     })
