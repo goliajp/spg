@@ -39,8 +39,8 @@ impl Engine {
         if let spg_sql::ast::TableConstraint::Check { expr, .. } = tc {
             self.check_table_expr(tbl, expr, crate::expr_names::Place::Row)?;
         }
-        // a log replays a key an older build accepted with a column named twice
-        if crate::replay_mode::active() {
+        // a log replays a key a release before 9.2.0 accepted with a column named twice
+        if crate::replay_mode::older_release() {
             return Ok(());
         }
         repeated_key_column(tc, self.sess().speaks_mysql)

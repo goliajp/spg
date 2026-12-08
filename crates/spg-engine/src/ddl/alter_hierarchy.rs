@@ -282,9 +282,9 @@ impl Engine {
             T::AddColumn { column: def, .. } => match column(t, &def.name) {
                 Some(own) => {
                     let added = super::column_def_to_schema(def.clone(), false)?;
-                    // a log replays a merge an older build made over a precision alone
-                    let precision_differs =
-                        own.time_precision != added.time_precision && !crate::replay_mode::active();
+                    // a log replays a merge a release before 9.2.0 made over a precision alone
+                    let precision_differs = own.time_precision != added.time_precision
+                        && !crate::replay_mode::older_release();
                     if own.ty != added.ty || precision_differs {
                         return Ok(Some(Step::Refuse(EngineError::Unsupported(
                             alloc::format!(
