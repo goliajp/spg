@@ -153,3 +153,65 @@ fn matching_negative_numeric_modifiers_keep_statistics_column_keys() {
         );
     }
 }
+
+#[test]
+fn wide_varchar_casts_keep_the_declared_modifier_and_clip_values() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    let cast = "SELECT repeat('a',260)::varchar(255) AS narrow,                        CAST(repeat('é',260) AS character varying(256)) AS boundary,                        repeat('c',1002)::pg_catalog.varchar(1000) AS wide";
+    assert_eq!(described_typmods(&mut s, cast), [259, 260, 1004]);
+    assert_eq!(executed_typmods(&mut s, cast), [259, 260, 1004]);
+    assert_eq!(
+        ok(
+            &mut s,
+            &format!(
+                "SELECT pg_typeof(wide)::oid, length(narrow), length(boundary), length(wide) FROM ({cast}) AS v"
+            ),
+        ),
+        ["1043|255|256|1000"]
+    );
+}
+
+#[test]
+fn matching_wide_varchar_modifiers_keep_statistics_column_keys() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "CREATE DOMAIN label_domain AS varchar(256)",
+        "CREATE TABLE labels (id int, a varchar(255), b varchar(256), c varchar(1000), d label_domain)",
+        "CREATE STATISTICS matching ON id, (a::varchar(255)), (CAST(b AS character varying(256))),          (c::pg_catalog.varchar(1000)::varchar(1000)) FROM labels",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT stxkeys::text, stxexprs IS NULL, pg_get_statisticsobjdef(oid)              FROM pg_statistic_ext WHERE stxname='matching'",
+        ),
+        ["1 2 3 4|t|CREATE STATISTICS public.matching ON id, a, b, c FROM labels"]
+    );
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT d.refobjsubid, d.deptype FROM pg_statistic_ext s              JOIN pg_depend d ON d.objid=s.oid WHERE s.stxname='matching'              AND d.refobjid='labels'::regclass ORDER BY d.refobjsubid",
+        ),
+        ["1|a", "2|a", "3|a", "4|a"]
+    );
+    for expr in [
+        "c::varchar(256)",
+        "b::varchar(1000)",
+        "c::text",
+        "c::char(1000)",
+        "d::varchar(256)",
+        "b::label_domain",
+        "b::varchar(256) COLLATE \"C\"",
+    ] {
+        let sql = format!("CREATE STATISTICS other ON id, ({expr}) FROM labels");
+        assert_eq!(
+            q(&mut s, &sql).expect_err(&sql),
+            "42601 CREATE STATISTICS supports only plain column keys"
+        );
+    }
+}
