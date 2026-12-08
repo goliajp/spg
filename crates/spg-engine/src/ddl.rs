@@ -8,6 +8,7 @@ pub(crate) mod aggregates;
 mod alter_domain;
 mod alter_hierarchy;
 pub(crate) mod alter_privileges;
+mod body_collations;
 mod builtin_functions;
 mod builtin_objects;
 mod clause_collation;
@@ -4389,10 +4390,7 @@ impl Engine {
             },
             spg_sql::ast::FunctionReturn::Procedure => crate::procedure::PROCEDURE.into(),
         };
-        let body_text = match &s.body {
-            spg_sql::ast::FunctionBody::PlPgSql { src, .. } => src.clone(),
-            spg_sql::ast::FunctionBody::Raw(s) => s.clone(),
-        };
+        let body_text = self.stored_body_text(&s);
         self.check_internal_body(&s.language, &body_text)?;
         let def = spg_storage::FunctionDef {
             name,

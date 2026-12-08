@@ -93,14 +93,17 @@ impl Engine {
         if self.sess().speaks_mysql {
             return;
         }
-        each_name(s, &mut |c| {
-            if is_qualified(c) {
-                return;
-            }
-            if let Ok(Some(Found::User(key))) = self.find_collation(c) {
-                *c = written_key(&key);
-            }
-        });
+        each_name(s, &mut |c| self.bind_collation_name(c));
+    }
+
+    /// Bind `c` when it is the bare name of a user collation.
+    pub(super) fn bind_collation_name(&self, c: &mut String) {
+        if is_qualified(c) {
+            return;
+        }
+        if let Ok(Some(Found::User(key))) = self.find_collation(c) {
+            *c = written_key(&key);
+        }
     }
 }
 
