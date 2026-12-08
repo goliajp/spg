@@ -57,7 +57,10 @@ fn a_collate_after_a_default_replays_as_9_1_0_read_it() {
         "z,a,B"
     );
     // a statement this release writes takes the COLLATE as the column's
-    ok(&mut s, "CREATE TABLE n1 (id int, a text DEFAULT 'x' COLLATE \"C\")");
+    ok(
+        &mut s,
+        "CREATE TABLE n1 (id int, a text DEFAULT 'x' COLLATE \"C\")",
+    );
     ok(&mut s, "INSERT INTO n1 VALUES (1, 'a'), (2, 'B')");
     assert_eq!(one(&mut s, &sorted("n1", "a")), "B,a");
 }

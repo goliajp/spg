@@ -193,7 +193,10 @@ fn a_bound_collation_follows_a_rename() {
             ("refresh materialized view public.mv", String::new()),
             ("select string_agg(x, ',') from public.mv", "a,b,B,C".into()),
             ("select public.fr('a', 'B')", "t".into()),
-            ("select definition from pg_matviews where matviewname = 'mv'", def),
+            (
+                "select definition from pg_matviews where matviewname = 'mv'",
+                def,
+            ),
         ]
     };
     for (alter, at) in [

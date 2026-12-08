@@ -86,9 +86,8 @@ impl Engine {
     /// bodies follow its oid.
     pub(super) fn follow_collation(&mut self, old: &str, new: &str) {
         let coll = |c: &mut String| {
-            let hit = is_qualified(c)
-                && schema_of(c) == schema_of(old)
-                && bare_of(c) == bare_of(old);
+            let hit =
+                is_qualified(c) && schema_of(c) == schema_of(old) && bare_of(c) == bare_of(old);
             if hit {
                 *c = written_key(new);
             }
