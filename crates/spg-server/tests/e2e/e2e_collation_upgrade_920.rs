@@ -26,6 +26,12 @@
 //!   CREATE FUNCTION f_sql() … sql: SELECT 'a' COLLATE "de_DE.utf8"
 //!   CREATE FUNCTION f_body() … plpgsql: RETURN (SELECT min(a COLLATE c) FROM k)
 //!   CREATE PROCEDURE p_decl() … plpgsql: DECLARE x text COLLATE "de_DE.utf8" := 'p'; INSERT
+//!   CREATE FUNCTION f_int() … plpgsql: DECLARE n int COLLATE "C" := 1  -- refused when called
+//!   CREATE TABLE k2(a text) with a BEFORE INSERT trigger: NEW.a := NEW.a COLLATE c
+//!   CREATE FUNCTION f_w() … plpgsql: INSERT INTO k2 VALUES ('w' COLLATE c);
+//!     RETURN (SELECT max(a COLLATE c) FROM k2)  -- a function that writes
+//!   SQL and PL/pgSQL functions returning E'n\0ul' (and a view selecting it,
+//!     which that build could not read back either)
 //!   rows, then UPDATE / DELETE whose WHERE spells the same names, CALL p_decl(),
 //!   a DO declaring one, and INSERT INTO k VALUES (E'n\0ul')
 //! ```
@@ -87,6 +93,25 @@ fn collation_names_an_earlier_build_logged_and_stored_still_resolve() {
             "{case}"
         );
         ok(&mut s, "CALL p_decl()");
+        ok(&mut s, "INSERT INTO k2 VALUES ('z')");
+        assert_eq!(ok(&mut s, "SELECT a FROM k2"), ["z"], "{case}");
+        assert_eq!(ok(&mut s, "SELECT f_w()"), ["z"], "{case}");
+        assert_eq!(
+            ok(&mut s, "SELECT a FROM k2 ORDER BY 1"),
+            ["w", "z"],
+            "{case}"
+        );
+        assert_eq!(
+            ok(&mut s, "SELECT f_nul(), f_nulp()"),
+            ["n\0ul|n\0ul"],
+            "{case}"
+        );
+        // that build refused it at the call too
+        assert_eq!(
+            err(&mut s, "SELECT f_int()"),
+            "42804 collations are not supported by type integer",
+            "{case}"
+        );
         assert_eq!(ok(&mut s, "SELECT count(*) FROM k"), ["8"], "{case}");
         // a client's statement is answered as PostgreSQL 18.6 answers it
         for sql in [

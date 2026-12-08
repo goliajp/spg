@@ -186,6 +186,14 @@ fn collation_names_answer_as_postgres_does() {
         })
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // a body a client writes is lexed as its statement is
+    for sql in [
+        "CREATE FUNCTION fz() RETURNS text LANGUAGE sql AS $$ SELECT E'\\0' $$",
+        "CREATE FUNCTION fzp() RETURNS text LANGUAGE plpgsql AS $$ BEGIN RETURN E'\\0'; END $$",
+    ] {
+        let want = "22021 invalid byte sequence for encoding \"UTF8\": 0x00";
+        assert!(refused(&mut s, sql).starts_with(want), "{sql}");
+    }
     // a stored body still refuses a name no collation has
     for sql in [
         "CREATE FUNCTION fx() RETURNS text LANGUAGE sql AS $$ SELECT 'a' COLLATE utf8mb4_general_ci $$",
