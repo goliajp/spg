@@ -80,13 +80,16 @@ impl Parser {
         }
         let name_tok = self.pos;
         let name = self.expect_ident_like()?;
-        // retain the declared spelling for MySQL diagnostics
         let name = self
             .source_span(name_tok, name_tok)
             .map(|raw| raw.trim().trim_matches('`').trim_matches('"'))
             .filter(|raw| raw.eq_ignore_ascii_case(&name))
             .map_or(name, alloc::string::String::from);
-        let type_start = self.pos;
+        let type_end = self.pos + 4;
+        let written_fsp = match self.tokens.get(self.pos..type_end) {
+            Some([Ident(_), LParen, Integer(n), RParen]) => Some(*n),
+            _ => None,
+        };
         let (
             ty,
             implied_auto_increment,
@@ -103,10 +106,7 @@ impl Parser {
             mysql_declared_timestamp,
             mysql_float_md,
         ) = self.parse_type_with_implied_flags()?;
-        let mysql_written_fsp = mysql_fsp.and_then(|_| match &self.tokens[type_start..self.pos] {
-            [Ident(_), LParen, Integer(n), RParen] => Some(*n),
-            _ => None,
-        });
+        let mysql_written_fsp = written_fsp.filter(|_| mysql_fsp.is_some() && self.pos == type_end);
         let time_precision = self.time_precision.take();
         let interval_fields = self.interval_fields.take();
         let (elem_len, array_ndims) = (self.elem_len.take(), self.array_ndims);
