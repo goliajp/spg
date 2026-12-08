@@ -53,6 +53,8 @@ use crate::e2e_drop_column_920::err;
 use crate::e2e_table_locks_920::{connect, ok, unique_dir};
 use crate::e2e_wal_quarantine_visible_920::start_logged;
 
+mod stored_text;
+
 const K: [&str; 5] = ["a", "from-b", "last", "n\0ul", "y"];
 
 fn sorted(mut rows: Vec<String>) -> Vec<String> {
