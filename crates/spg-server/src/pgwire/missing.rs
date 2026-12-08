@@ -14,7 +14,10 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     if let E::Raised { .. } | E::Eval(V::InContext { .. } | V::Raised { .. }) = e {
         return super::position::raised_position(e, sql);
     }
-    statement_position(e, sql).filter(|&at| !super::position::unlocated(sql, at))
+    // the raw parser reads those clauses with the statement: a syntax error keeps its
+    // position, while a name the parser looks up (a collation) is analysis's
+    let parsed = matches!(e, E::Parse(p) if !p.message.contains("does not exist"));
+    statement_position(e, sql).filter(|&at| parsed || !super::position::unlocated(sql, at))
 }
 
 fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
@@ -77,7 +80,9 @@ fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
         return Some(found);
     }
     // a column's, an argument's or an attribute's type, not one acted on or a cast's
-    let at = offsets.iter().position(|&o| o == found - 1);
+    let at = offsets
+        .iter()
+        .position(|&o| sql[..o].chars().count() + 1 == found);
     if msg.starts_with("type ") {
         // a routine's return type is not pointed at
         let returned = super::field_position::follows_word(&tokens, at, "returns");
@@ -102,7 +107,7 @@ fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
         let altered = first == "alter" && second == "table" && column_type;
         return (altered
             || (first == "create"
-                && (created_table_at(&tokens, &offsets) == Some(found - 1) || qualifier)))
+                && ((at.is_some() && created_table_at(&tokens) == at) || qualifier)))
             .then_some(found);
     }
     // an ALTER TABLE's column collation, at its COLLATE
@@ -113,9 +118,7 @@ fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
     // uses: a CHECK, a DEFAULT, a generated column, an index key, a LIKE source
     let creates = ["table", "index", "unique", "temp", "temporary", "unlogged"];
     if first == "create" && creates.contains(&second.as_str()) {
-        let at = offsets
-            .iter()
-            .position(|&o| sql[..o].chars().count() + 1 == found)?;
+        let at = at?;
         // a key's missing column is pointed at its UNIQUE / PRIMARY KEY
         if msg.contains("named in key") {
             let open = (0..at)
@@ -189,9 +192,9 @@ fn in_an_expression(tokens: &[Token], at: usize, word: &dyn Fn(&Token) -> String
 }
 
 /// Where the name of the table `CREATE [TEMP | UNLOGGED] TABLE name (…)`
-/// makes starts, as a byte offset: the only schema lookup PostgreSQL
+/// makes starts, as a token index: the only schema lookup PostgreSQL
 /// draws a caret for (not `AS SELECT`, not a `REFERENCES` target).
-fn created_table_at(tokens: &[Token], offsets: &[usize]) -> Option<usize> {
+fn created_table_at(tokens: &[Token]) -> Option<usize> {
     let table = tokens
         .iter()
         .take(4)
@@ -205,7 +208,7 @@ fn created_table_at(tokens: &[Token], offsets: &[usize]) -> Option<usize> {
     if word(name, "if") {
         name += 3;
     }
-    (!ctas).then(|| offsets.get(name).copied()).flatten()
+    (!ctas && name < tokens.len()).then_some(name)
 }
 
 /// `COPY (<query>) TO STDOUT` runs its query alone; the caret is the client's statement's.
