@@ -43,25 +43,48 @@ fn a_skipped_column_is_not_taken_to_the_children() {
         ok(&mut s, sql);
     }
     let cases = [
-        ("ALTER TABLE c1 ADD COLUMN IF NOT EXISTS a int", vec![skipped("a", "c1"), done()]),
-        ("ALTER TABLE c1 ADD COLUMN IF NOT EXISTS a text", vec![skipped("a", "c1"), done()]),
+        (
+            "ALTER TABLE c1 ADD COLUMN IF NOT EXISTS a int",
+            vec![skipped("a", "c1"), done()],
+        ),
+        (
+            "ALTER TABLE c1 ADD COLUMN IF NOT EXISTS a text",
+            vec![skipped("a", "c1"), done()],
+        ),
         (
             "ALTER TABLE c1 ADD COLUMN IF NOT EXISTS a timestamp(7)",
             vec![skipped("a", "c1"), done()],
         ),
-        ("ALTER TABLE c1 ADD COLUMN IF NOT EXISTS z int", vec![done()]),
-        ("ALTER TABLE c1 ADD COLUMN IF NOT EXISTS z int", vec![skipped("z", "c1"), done()]),
-        ("ALTER TABLE c2 ADD COLUMN IF NOT EXISTS z int", vec![skipped("z", "c2"), done()]),
+        (
+            "ALTER TABLE c1 ADD COLUMN IF NOT EXISTS z int",
+            vec![done()],
+        ),
+        (
+            "ALTER TABLE c1 ADD COLUMN IF NOT EXISTS z int",
+            vec![skipped("z", "c1"), done()],
+        ),
+        (
+            "ALTER TABLE c2 ADD COLUMN IF NOT EXISTS z int",
+            vec![skipped("z", "c2"), done()],
+        ),
         ("ALTER TABLE c4 INHERIT c1", vec![done()]),
-        ("ALTER TABLE c1 ADD COLUMN w int", vec![merging("w", "c4"), done()]),
-        ("ALTER TABLE c1 ADD COLUMN IF NOT EXISTS w int", vec![skipped("w", "c1"), done()]),
+        (
+            "ALTER TABLE c1 ADD COLUMN w int",
+            vec![merging("w", "c4"), done()],
+        ),
+        (
+            "ALTER TABLE c1 ADD COLUMN IF NOT EXISTS w int",
+            vec![skipped("w", "c1"), done()],
+        ),
         (
             "ALTER TABLE ONLY c1 ADD COLUMN IF NOT EXISTS a int",
             vec![skipped("a", "c1"), done()],
         ),
         (
             "ALTER TABLE ONLY c1 ADD COLUMN IF NOT EXISTS nn int",
-            vec![String::from("ERROR 42P16 column must be added to child tables too")],
+            vec![String::from(
+                "ERROR 42P16 column must be added to child tables too",
+            )],
         ),
         (
             "ALTER TABLE c1 ADD COLUMN IF NOT EXISTS a int, ADD COLUMN IF NOT EXISTS a2 int",

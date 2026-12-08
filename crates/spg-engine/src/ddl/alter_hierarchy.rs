@@ -102,6 +102,17 @@ impl Engine {
         else {
             return self.apply_subaction(tbl, target, reach);
         };
+        // a column IF NOT EXISTS skips goes to no child, and ONLY is not refused for it
+        if let T::AddColumn {
+            column: def,
+            if_not_exists: true,
+            ..
+        } = &target
+            && let Some(t) = self.active_catalog().get_by_key(&key)
+            && column(t, &def.name).is_some()
+        {
+            return self.apply_subaction(tbl, target, reach);
+        }
         let children = crate::partition::children_of_parent(self.active_catalog(), &key);
         self.refuse_in_hierarchy(&key, &target, reach, &children)?;
         let mut steps = Vec::new();
