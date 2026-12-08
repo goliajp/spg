@@ -1,6 +1,6 @@
 //! `make_timestamp`'s fields read as a wall clock, and PG's words for those out of range.
 
-use super::{TS_MIN, ZoneInstant, day_wall, in_range};
+use super::{DAY, TS_MIN, ZoneInstant, day_wall, in_range};
 use crate::eval::EvalError;
 
 /// `make_timestamp`'s fields as a wall clock, a negative year counting back from 1 BC as PG's
@@ -31,12 +31,31 @@ pub(crate) fn make_wall(
             "date field value out of range: {y}-{mo:02}-{d:02}"
         )));
     };
-    if !(0..=23).contains(&h) || !(0..=59).contains(&mi) || !(0.0..60.0).contains(&s) {
-        return Err(field("make_timestamp(): time field out of range".into()));
+    // a statement a release before 9.2.0 logged cut the seconds at the microsecond and took
+    // no hour 24 or 60th second
+    let older = crate::replay_mode::older_release();
+    let micros = if older {
+        (s * 1_000_000.0) as i64
+    } else {
+        (s * 1_000_000.0).round_ties_even() as i64
+    };
+    let clock = if older {
+        (0..=23).contains(&h) && (0..=59).contains(&mi) && (0.0..60.0).contains(&s)
+    } else {
+        // the clock may read the next day's midnight, `24:00:00` or `23:59:60`
+        (0..=24).contains(&h)
+            && (0..=59).contains(&mi)
+            && (0.0..=60.0).contains(&s)
+            && (h * 60 + mi) * 60_000_000 + micros <= DAY
+    };
+    if !clock {
+        return Err(field(alloc::format!(
+            "time field value out of range: {h}:{mi:02}:{}",
+            seconds_g(s)
+        )));
     }
     let days = crate::eval::days_from_civil(astro, mo as u32, d as u32);
-    let wall =
-        day_wall(days) + i128::from(h * 3_600_000_000 + mi * 60_000_000 + (s * 1_000_000.0) as i64);
+    let wall = day_wall(days) + i128::from(h * 3_600_000_000 + mi * 60_000_000 + micros);
     let end = if plain {
         i128::from(i64::MAX)
     } else {
@@ -51,14 +70,42 @@ pub(crate) fn make_wall(
     )))
 }
 
-/// Seconds as C's `%02g` prints them: six significant digits, no trailing zeros.
+/// Seconds as C's `%02g` prints them: six significant digits, trailing zeros dropped, an
+/// exponent below 1e-4 or from 1e6, at least two characters (matches PG18 behavior).
 fn seconds_g(s: f64) -> alloc::string::String {
-    if s.fract() == 0.0 {
-        return alloc::format!("{:02}", s as i64);
+    use alloc::string::String;
+    if s.is_nan() {
+        return "NaN".into();
     }
-    let decimals = if s >= 10.0 { 4 } else { 5 };
-    let t = alloc::format!("{s:.decimals$}");
-    alloc::string::String::from(t.trim_end_matches('0'))
+    if s.is_infinite() {
+        return (if s > 0.0 { "Infinity" } else { "-Infinity" }).into();
+    }
+    if s == 0.0 {
+        return "00".into();
+    }
+    // the exponent of the value rounded to six significant digits
+    let sci = alloc::format!("{s:.5e}");
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let trim = |t: &str| -> String {
+        if t.contains('.') {
+            String::from(t.trim_end_matches('0').trim_end_matches('.'))
+        } else {
+            String::from(t)
+        }
+    };
+    let out = if (-4..6).contains(&exp) {
+        let decimals = (5 - exp) as usize;
+        trim(&alloc::format!("{s:.decimals$}"))
+    } else {
+        let sign = if exp < 0 { '-' } else { '+' };
+        alloc::format!("{}e{sign}{:02}", trim(mantissa), exp.unsigned_abs())
+    };
+    if out.len() < 2 {
+        alloc::format!("0{out}")
+    } else {
+        out
+    }
 }
 
 /// A made timestamp's instant, or PG's sentence for one the zone puts out of range.
