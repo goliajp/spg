@@ -259,18 +259,17 @@ pub(crate) fn info_column_row_in(
             information_schema_data_type(col.ty)
         })
     };
-    let collation_name = if mysql {
-        mysql_column_collation(col)
-    } else {
-        match col.collation_name.as_deref() {
-            Some(n) => Value::text::<&str>(n),
-            None => Value::Null,
+    let (collation_catalog, collation_schema, collation_name) = match &col.collation_name {
+        _ if mysql => match mysql_column_collation(col) {
+            Value::Null => (Value::Null, Value::Null, Value::Null),
+            n => (Value::text("spg"), Value::text("pg_catalog"), n),
+        },
+        None => (Value::Null, Value::Null, Value::Null),
+        Some(n) => {
+            let (schema, name) =
+                crate::info_schema_collation::schema_and_name(cat, n, col.collation_oid);
+            (Value::text("spg"), schema, name)
         }
-    };
-    let (collation_catalog, collation_schema) = if matches!(collation_name, Value::Null) {
-        (Value::Null, Value::Null)
-    } else {
-        (Value::text("spg"), Value::text("pg_catalog"))
     };
     let char_len: Option<u32> = match col.ty {
         DataType::Varchar(n) | DataType::Char(n) if n > 0 && user_type.is_none() => Some(n),

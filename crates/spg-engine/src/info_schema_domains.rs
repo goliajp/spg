@@ -71,9 +71,9 @@ fn row(cat: &Catalog, catalog_name: &str, d: &DomainDef) -> Row<'static> {
     );
     let mut col = row.values;
     let mut take = |i: usize| core::mem::replace(&mut col[i], Value::Null);
-    let collation = match take(21) {
-        Value::Null => [Value::Null, Value::Null, Value::Null],
-        name => [catalog(), Value::text("pg_catalog"), name],
+    let collation = match (take(20), take(21)) {
+        (_, Value::Null) => [Value::Null, Value::Null, Value::Null],
+        (schema, name) => [catalog(), schema, name],
     };
     let (described, udt) = match d.base_domain.as_deref() {
         Some(over) => {

@@ -6031,30 +6031,15 @@ pub(crate) fn synth_derived_info_schema(
         // `NO PAD` for all of them (the SQL standard's other value,
         // `PAD SPACE`, is what `bpchar` comparison does, and PG models
         // that on the TYPE rather than the collation).
-        "collations" => published_collations()
-            .map(|name| {
-                Row::new(alloc::vec![
-                    cat_name(),
-                    Value::text("pg_catalog"),
-                    Value::text(name),
-                    Value::text("NO PAD"),
-                ])
-            })
-            .collect(),
+        "collations" => {
+            crate::info_schema_collation::rows(cat, catalog_name, &[Value::text("NO PAD")])
+        }
         // One row per collation, naming the one character set. PG's
         // three character-set columns read NULL, NULL, 'UTF8'.
-        "collation_character_set_applicability" => published_collations()
-            .map(|name| {
-                Row::new(alloc::vec![
-                    cat_name(),
-                    Value::text("pg_catalog"),
-                    Value::text(name),
-                    Value::Null,
-                    Value::Null,
-                    Value::text("UTF8"),
-                ])
-            })
-            .collect(),
+        "collation_character_set_applicability" => {
+            let tail = [Value::Null, Value::Null, Value::text("UTF8")];
+            crate::info_schema_collation::rows(cat, catalog_name, &tail)
+        }
         // The roles the session can use. PG lists the current role and
         // everything it inherits; SPG's directory is the same source
         // `pg_roles` answers from.
