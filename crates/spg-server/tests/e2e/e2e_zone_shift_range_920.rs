@@ -194,3 +194,79 @@ fn a_negative_year_counts_back_from_one_bc() {
         assert_eq!(refused(&mut s, sql), plain("22008", msg), "{sql}");
     }
 }
+
+#[test]
+fn a_made_timestamp_names_its_seconds_as_c_g_prints_them() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    let end = "make_timestamp(294277, 1, 1, 5, 7, ";
+    for (secs, shown) in [
+        ("9.999999", "10"),
+        ("12.00004", "12"),
+        ("0.000001", "1e-06"),
+        ("59.9999999", "60"),
+        ("0.00000015", "1.5e-07"),
+        ("7.25", "7.25"),
+        ("0", "00"),
+        ("1.234567", "1.23457"),
+        ("59.999995", "60"),
+        ("0.0001", "0.0001"),
+        ("0.00001", "1e-05"),
+        ("1.0000005", "01"),
+        ("5.000001", "05"),
+        ("0.123456789", "0.123457"),
+        ("45.678901", "45.6789"),
+    ] {
+        let sql = format!("SELECT {end}{secs})");
+        let msg = format!("timestamp out of range: 294277-01-01 5:07:{shown}");
+        assert_eq!(refused(&mut s, &sql), plain("22008", &msg), "{sql}");
+    }
+    for (sql, msg) in [
+        (
+            "SELECT make_timestamptz(294277, 1, 1, 5, 7, 0.000001, 'UTC')",
+            "timestamp out of range: 294277-01-01 5:07:1e-06",
+        ),
+        (
+            "SELECT make_timestamp(-4714, 11, 23, 0, 0, 9.9999999)",
+            "timestamp out of range: -4714-11-23 0:00:10",
+        ),
+        (
+            "SELECT make_timestamp(2024, 1, 1, 25, 0, 0)",
+            "time field value out of range: 25:00:00",
+        ),
+        (
+            "SELECT make_timestamp(2024, 1, 1, 0, 60, 0)",
+            "time field value out of range: 0:60:00",
+        ),
+        (
+            "SELECT make_timestamp(2024, 1, 1, 0, 0, -0.000001)",
+            "time field value out of range: 0:00:-1e-06",
+        ),
+        (
+            "SELECT make_timestamp(2024, 1, 1, 0, 0, 123456789.5)",
+            "time field value out of range: 0:00:1.23457e+08",
+        ),
+        (
+            "SELECT make_timestamp(294277, 1, 1, 5, 7, 99.5)",
+            "time field value out of range: 5:07:99.5",
+        ),
+        (
+            "SELECT make_timestamptz(2024, 1, 1, 3, 7, 61.5, 'UTC')",
+            "time field value out of range: 3:07:61.5",
+        ),
+    ] {
+        assert_eq!(refused(&mut s, sql), plain("22008", msg), "{sql}");
+    }
+    // the hour 24 and the 60th second are the next day's or minute's start, and a fraction
+    // past the microsecond rounds
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT make_timestamp(2024, 1, 1, 24, 0, 0), make_timestamp(2024, 1, 1, 0, 0, 60), \
+             make_timestamp(2024, 1, 1, 0, 0, 59.9999999), \
+             make_timestamp(2024, 1, 1, 0, 0, 1.0000005)"
+        ),
+        "2024-01-02 00:00:00|2024-01-01 00:01:00|2024-01-01 00:01:00|2024-01-01 00:00:01.000001"
+    );
+}
