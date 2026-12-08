@@ -167,29 +167,43 @@ fn edit_table_ref(t: &mut TableRef, ed: &Edit<'_>) {
 }
 
 fn edit_select(s: &mut SelectStatement, ed: &Edit<'_>) {
-    each_dml_part(
-        &mut s.ctes,
-        None,
-        &mut |q| edit_select(q, ed),
-        &mut |t| edit_table_ref(t, ed),
-        &mut |e| edit_expr(e, ed),
-    );
-    if let Some(from) = &mut s.from {
-        edit_table_ref(&mut from.primary, ed);
-        for j in &mut from.joins {
-            edit_table_ref(&mut j.table, ed);
-        }
-    }
-    for (_, peer) in &mut s.unions {
-        edit_select(peer, ed);
-    }
-    for c in s.order_by.iter_mut().filter_map(|o| o.collation.as_mut()) {
-        ed.collation(c);
-    }
+    edit_select_rest(s, ed);
     let _ = walk_select_exprs_mut(s, &mut |e| {
         edit_expr(e, ed);
         Ok(())
     });
+}
+
+/// What `s` holds beside the expressions its walker visits, which already
+/// reaches every WITH query, FROM subquery and UNION peer: an edit is not
+/// idempotent (`s` renamed to `"s.y"`), so each node is edited once.
+fn edit_select_rest(s: &mut SelectStatement, ed: &Edit<'_>) {
+    each_dml_part(
+        &mut s.ctes,
+        None,
+        &mut |q| edit_select_rest(q, ed),
+        &mut |t| edit_table_ref(t, ed),
+        &mut |e| edit_expr(e, ed),
+    );
+    if let Some(from) = &mut s.from {
+        let items =
+            core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table));
+        for t in items {
+            ed.name(&mut t.name);
+            let _ = t.try_for_each_slot_mut::<()>(&mut |slot| {
+                if let spg_sql::ast::FromSlot::Select(q) = slot {
+                    edit_select_rest(q, ed);
+                }
+                Ok(())
+            });
+        }
+    }
+    for (_, peer) in &mut s.unions {
+        edit_select_rest(peer, ed);
+    }
+    for c in s.order_by.iter_mut().filter_map(|o| o.collation.as_mut()) {
+        ed.collation(c);
+    }
 }
 
 /// `text`, an expression as the catalog keeps it, edited; `None` when the
@@ -209,7 +223,9 @@ pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
         edit_expr(e, ed);
         Ok(())
     };
-    let mut select = |q: &mut SelectStatement| edit_select(q, ed);
+    // the walkers below reach the expressions of each WITH query and source
+    // query, not an UPDATE's FROM or a DELETE's USING
+    let mut select = |q: &mut SelectStatement| edit_select_rest(q, ed);
     let mut table = |t: &mut TableRef| edit_table_ref(t, ed);
     let mut on = |e: &mut Expr| edit_expr(e, ed);
     let _ = match &mut stmt {
@@ -220,7 +236,7 @@ pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
         Statement::Insert(i) => {
             ed.name(&mut i.table);
             if let Some(src) = &mut i.select_source {
-                edit_select(src, ed);
+                edit_select_rest(src, ed);
             }
             each_dml_part(&mut i.ctes, None, &mut select, &mut table, &mut on);
             walk_insert_exprs_mut(i, &mut exprs)
