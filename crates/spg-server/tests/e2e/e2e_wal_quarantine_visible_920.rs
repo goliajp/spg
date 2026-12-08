@@ -71,7 +71,11 @@ fn frame_of(frames: &[u8], tag: u8) -> usize {
 
 /// A server on `dir` whose stderr goes to `log`, once it listens on both
 /// wires: the server, its pg-wire address and its MySQL-wire address.
-fn start_logged(dir: &Path, log: &Path, env: &[(&str, &str)]) -> (ChildGuard, String, String) {
+pub(crate) fn start_logged(
+    dir: &Path,
+    log: &Path,
+    env: &[(&str, &str)],
+) -> (ChildGuard, String, String) {
     let child = Command::new(env!("CARGO_BIN_EXE_spg-server"))
         .envs(env.iter().copied())
         .arg("127.0.0.1:0")
