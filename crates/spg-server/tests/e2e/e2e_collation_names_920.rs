@@ -268,3 +268,28 @@ fn every_position_is_resolved_at_parse() {
         &["MERGE INTO t USING e ON t.a = e.a COLLATE \"C\" WHEN MATCHED THEN DELETE"],
     );
 }
+
+/// The operand's type is refused before the name is looked up, a MySQL
+/// spelling included.
+#[test]
+fn a_collation_on_an_integer_is_a_type_error_first() {
+    let (_guard, mut s) = server();
+    for sql in [
+        "SELECT n COLLATE utf8mb4_bin FROM t",
+        "SELECT n COLLATE nocase FROM t",
+        "SELECT 1 COLLATE utf8mb4_bin",
+        "SELECT n COLLATE pg_catalog.nope FROM t",
+    ] {
+        let want = [
+            "42804".to_string(),
+            "collations are not supported by type integer".to_string(),
+            "10".to_string(),
+        ];
+        assert_eq!(error_of(&query(&mut s, sql), sql), want, "{sql} (simple)");
+        assert_eq!(
+            error_of(&parse_only(&mut s, sql), sql),
+            want,
+            "{sql} (Parse)"
+        );
+    }
+}
