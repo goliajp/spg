@@ -1219,6 +1219,7 @@ mod e2e_type_precision_920;
 mod e2e_type_rows_920;
 mod e2e_tz_abbrevs_zone_920;
 mod e2e_uncorrelated_once_920;
+mod e2e_undefined_collation_920;
 mod e2e_ungrouped_caret_920;
 mod e2e_uninstalled_calls_920;
 mod e2e_unique_build_duplicate_920;
