@@ -17,15 +17,18 @@ mod lateral_probe;
 mod outer_reads;
 mod outer_stars;
 mod record_keys;
+mod topn;
+
+use topn::TopNSort;
 #[cfg(test)]
 mod stage_tests;
 
 use crate::eval::EvalContext;
 use crate::{
-    ByteBudget, CancelToken, Engine, EngineError, OrderKey, QueryResult, aggregate,
-    apply_offset_and_limit, approx_row_bytes, approx_rows_bytes, approx_value_bytes,
-    build_order_keys, build_projection, cmp_multi_key, collect_column_qualifiers,
-    collect_qualified_refs, eval, expr_has_subquery, memoize, reorder, value_cmp,
+    ByteBudget, CancelToken, Engine, EngineError, QueryResult, aggregate, apply_offset_and_limit,
+    approx_row_bytes, approx_rows_bytes, approx_value_bytes, build_projection,
+    collect_column_qualifiers, collect_qualified_refs, eval, expr_has_subquery, memoize, reorder,
+    value_cmp,
 };
 
 /// v7.17.0 Phase 3.P0-41 — LATERAL peer descriptor. Either eagerly
@@ -543,42 +546,6 @@ pub(crate) fn approx_tuple_bytes(
         }
     }
     bytes
-}
-
-/// v7.30.3 (mailrs round-26) — bounded top-N sink entry for the
-/// streamed single-join path. `keys` are the `OrderKey`s
-/// `build_order_keys` emits; `descs` (shared across all entries via
-/// `Rc`) drives the per-key reverse so ordering matches the general
-/// path's `cmp_multi_key` exactly (including the ±INF NULL placements
-/// and full-precision text keys). `seq` is production order: ties keep
-/// the earliest-produced rows, matching what the general path's stable
-/// in-budget sort yields. The `BinaryHeap` is a max-heap, so `peek()` is the worst kept row.
-///
-/// v7.37.16 — `keys` moved from `Vec<f64>` (DESC pre-encoded by
-/// negation) to `Vec<OrderKey>`: text keys can't be negated, so DESC
-/// is now applied by `cmp_multi_key` via the carried `descs`.
-struct TopNEntry {
-    keys: Vec<OrderKey>,
-    descs: alloc::rc::Rc<[bool]>,
-    seq: u64,
-    row: Row<'static>,
-}
-
-impl PartialEq for TopNEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == core::cmp::Ordering::Equal
-    }
-}
-impl Eq for TopNEntry {}
-impl PartialOrd for TopNEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for TopNEntry {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        cmp_multi_key(&self.keys, &other.keys, &self.descs).then(self.seq.cmp(&other.seq))
-    }
 }
 
 /// `cols` named `alias.col`, every other property kept: rebuilt from name,
@@ -3826,15 +3793,9 @@ impl Engine {
             .map(|c| !prunable || needed.contains(&(primary_alias.clone(), c.name.clone())))
             .collect();
         let keep = (limit as usize).saturating_add(stmt.offset_literal().map_or(0, |o| o as usize));
-        let descs: alloc::rc::Rc<[bool]> = stmt
-            .order_by
-            .iter()
-            .map(|o| o.desc)
-            .collect::<Vec<bool>>()
-            .into();
+        let sort = TopNSort::new(stmt, &ctx);
         let mut where_memo = memoize::MemoizeCache::default();
-        let mut heap: alloc::collections::BinaryHeap<TopNEntry> =
-            alloc::collections::BinaryHeap::new();
+        let mut heap = alloc::collections::BinaryHeap::new();
         let mut plain_sink: Vec<Row<'static>> = Vec::new();
         let mut seq: u64 = 0;
         // Include cold rows and apply MVCC visibility to the hot scan.
@@ -3908,13 +3869,7 @@ impl Engine {
                         break 'scan;
                     }
                 } else {
-                    let keys = build_order_keys(&stmt.order_by, &combined, &ctx)?;
-                    let entry = TopNEntry {
-                        keys,
-                        descs: alloc::rc::Rc::clone(&descs),
-                        seq,
-                        row: combined,
-                    };
+                    let entry = sort.entry(combined, &ctx, seq)?;
                     seq += 1;
                     if heap.len() < keep {
                         budget.charge(approx_row_bytes(&entry.row))?;

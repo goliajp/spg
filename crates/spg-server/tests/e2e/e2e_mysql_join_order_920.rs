@@ -190,3 +190,14 @@ fn mysql_join_concat_uses_binary_source_order() {
         assert_eq!(sorted_ids(&mut conn, &sql), [5, 7, 3, 1, 2, 4, 6], "{sql}");
     }
 }
+
+#[test]
+fn mysql_inner_join_concat_uses_binary_order_before_limit() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    binary_concat_fixture(&mut conn);
+
+    let sql =
+        "SELECT l.id FROM t l JOIN u r ON l.id=r.id ORDER BY concat(l.s,'!'),l.id LIMIT 4 OFFSET 1";
+    assert_eq!(sorted_ids(&mut conn, sql), [7, 3, 1, 2]);
+}
