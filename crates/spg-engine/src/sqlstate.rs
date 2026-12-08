@@ -211,6 +211,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 "42P21"
             } else if msg.contains("invalid byte sequence for encoding") {
                 "22021"
+            } else if msg.ends_with("sequence type must be smallint, integer, or bigint")
+            {
+                "22023"
             } else if msg.contains("\" is declared CONSTANT") {
                 "22005"
             } else if msg.contains("invalid input syntax for type integer: ") {

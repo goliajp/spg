@@ -135,3 +135,28 @@ fn a_sign_on_an_untyped_parameter_is_ambiguous() {
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
 
+/// A sequence's AS type is looked up, then required to be an integer type.
+#[test]
+fn a_sequence_type_must_be_an_integer_type() {
+    let cases: [Case<'_>; 3] = [
+        (
+            "CREATE SEQUENCE sq AS nosuchtype",
+            &[],
+            &[],
+            "42704",
+            "type \"nosuchtype\" does not exist",
+            Some(23),
+        ),
+        (
+            "CREATE SEQUENCE sq AS text",
+            &[],
+            &[],
+            "22023",
+            "sequence type must be smallint, integer, or bigint",
+            None,
+        ),
+        ("CREATE SEQUENCE sq AS bigint", &[], &[], "ok", "", None),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+

@@ -206,4 +206,66 @@ impl Parser {
         }
         Ok(opts)
     }
+
+    /// `AS type` of `CREATE SEQUENCE`. Another type is refused as
+    /// PostgreSQL refuses it: one it has as not an integer type, at no
+    /// position, and a name it has no type of at that name (18.6).
+    pub(super) fn parse_sequence_data_type(
+        &mut self,
+    ) -> Result<crate::ast::SequenceDataType, ParseError> {
+        let at = self.pos;
+        let kw = self.expect_ident_like()?;
+        match kw.to_ascii_lowercase().as_str() {
+            "smallint" | "int2" => Ok(crate::ast::SequenceDataType::SmallInt),
+            "integer" | "int" | "int4" => Ok(crate::ast::SequenceDataType::Int),
+            "bigint" | "int8" => Ok(crate::ast::SequenceDataType::BigInt),
+            other if NOT_INTEGERS.contains(&other) => {
+                Err(self.err_at(at, String::from(NOT_AN_INTEGER_TYPE)))
+            }
+            _ => Err(self.err_at(at, alloc::format!("type \"{kw}\" does not exist"))),
+        }
+    }
 }
+
+/// The message for a sequence of a type that is not an integer one.
+const NOT_AN_INTEGER_TYPE: &str = "sequence type must be smallint, integer, or bigint";
+
+/// Built-in types that are not integers, by the names they are written with.
+const NOT_INTEGERS: &[&str] = &[
+    "text",
+    "varchar",
+    "character",
+    "char",
+    "bpchar",
+    "name",
+    "numeric",
+    "decimal",
+    "real",
+    "float",
+    "float4",
+    "float8",
+    "boolean",
+    "bool",
+    "date",
+    "time",
+    "timetz",
+    "timestamp",
+    "timestamptz",
+    "interval",
+    "json",
+    "jsonb",
+    "uuid",
+    "bytea",
+    "money",
+    "oid",
+    "xml",
+    "inet",
+    "cidr",
+    "macaddr",
+    "bit",
+    "varbit",
+    "tsvector",
+    "tsquery",
+    "point",
+    "regclass",
+];

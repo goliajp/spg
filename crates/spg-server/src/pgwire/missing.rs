@@ -22,6 +22,11 @@ pub(crate) fn located_position(e: &EngineError, sql: &str) -> Option<usize> {
     }
     // the raw parser reads those clauses with the statement: a syntax error keeps its
     // position, while a name the parser looks up (a collation) is analysis's
+    // a sequence's type is checked as the statement runs, not where it is written
+    if matches!(e, E::Parse(p) if p.message == "sequence type must be smallint, integer, or bigint")
+    {
+        return None;
+    }
     let parsed = matches!(e, E::Parse(p) if !p.message.starts_with("collation \""));
     statement_position(e, sql).filter(|&at| parsed || !super::position::unlocated(sql, at))
 }

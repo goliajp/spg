@@ -4962,18 +4962,6 @@ impl Parser {
         }
     }
 
-    fn parse_sequence_data_type(&mut self) -> Result<crate::ast::SequenceDataType, ParseError> {
-        let kw = self.expect_ident_like()?;
-        match kw.to_ascii_lowercase().as_str() {
-            "smallint" | "int2" => Ok(crate::ast::SequenceDataType::SmallInt),
-            "integer" | "int" | "int4" => Ok(crate::ast::SequenceDataType::Int),
-            "bigint" | "int8" => Ok(crate::ast::SequenceDataType::BigInt),
-            other => Err(self.err(alloc::format!(
-                "expected SMALLINT / INTEGER / BIGINT after SEQUENCE AS, got {other:?}"
-            ))),
-        }
-    }
-
     fn expect_signed_int(&mut self) -> Result<i64, ParseError> {
         let neg = if matches!(self.peek(), Token::Minus) {
             self.advance();
