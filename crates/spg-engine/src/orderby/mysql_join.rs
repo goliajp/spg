@@ -45,7 +45,10 @@ fn concat_collation(term: &OrderBy, ctx: &EvalContext<'_>) -> Option<Collated> {
     if !matches!(column.ty, DataType::Text | DataType::Varchar(_)) {
         return None;
     }
-    let name = column.collation_name.as_deref()?;
+    let name = term
+        .collation
+        .as_deref()
+        .or(column.collation_name.as_deref())?;
     if !name.eq_ignore_ascii_case("utf8mb4_bin") {
         return None;
     }
@@ -56,7 +59,13 @@ fn concat_column(term: &OrderBy) -> Option<&ColumnName> {
     let Expr::FunctionCall { name, args, .. } = &term.expr else {
         return None;
     };
-    if term.collation.is_some() || !name.eq_ignore_ascii_case("concat") || args.len() < 2 {
+    if term
+        .collation
+        .as_ref()
+        .is_some_and(|name| !name.eq_ignore_ascii_case("utf8mb4_bin"))
+        || !name.eq_ignore_ascii_case("concat")
+        || args.len() < 2
+    {
         return None;
     }
     let mut column = None;
