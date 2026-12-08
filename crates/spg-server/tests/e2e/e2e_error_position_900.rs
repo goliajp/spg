@@ -430,3 +430,30 @@ fn an_error_at_parse_carries_its_position() {
         );
     }
 }
+
+#[test]
+fn collate_position_on_simple_query() {
+    let (_child, mut stream) =
+        crate::e2e_drop_column_920::start(&crate::e2e_table_locks_920::unique_dir());
+    let sql = "SELECT 'x' COLLATE utf8mb4_bin";
+    let (_, _, position) = refused(&mut stream, sql);
+    assert_eq!(position.as_deref(), Some("12"), "{sql}");
+}
+
+#[test]
+fn collate_position_on_extended_parse() {
+    let (_child, mut stream) =
+        crate::e2e_drop_column_920::start(&crate::e2e_table_locks_920::unique_dir());
+    let sql = "SELECT 'é' /* comment */ COLLATE pg_catalog.utf8mb4_bin";
+    let mut parse = vec![0];
+    parse.extend_from_slice(sql.as_bytes());
+    parse.extend_from_slice(&[0, 0, 0]);
+    send_msg(&mut stream, b'P', &parse);
+    send_msg(&mut stream, b'S', &[]);
+    let messages = read_until_ready(&mut stream);
+    let error = messages
+        .iter()
+        .find(|message| message.ty == b'E')
+        .expect("Parse ErrorResponse");
+    assert_eq!(field(&error.body, b'P').as_deref(), Some("26"), "{sql}");
+}
