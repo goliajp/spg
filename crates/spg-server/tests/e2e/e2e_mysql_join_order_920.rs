@@ -260,3 +260,54 @@ fn mysql_join_concat_respects_explicit_collation() {
         assert_eq!(sorted_ids(&mut conn, &sql), expected, "{sql}");
     }
 }
+
+fn binary_column_fixture(conn: &mut std::net::TcpStream) {
+    for sql in [
+        "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20) COLLATE utf8mb4_bin)",
+        "CREATE TABLE u (id INT PRIMARY KEY, extra INT)",
+        "INSERT INTO t VALUES (1,'Z'),(2,'a'),(3,'A '),(4,'A'),(5,NULL),(6,'b'),(7,'B'),(8,'A')",
+        "INSERT INTO u VALUES (1,20),(2,10),(3,40),(4,30),(5,50),(6,60),(7,70)",
+    ] {
+        send_query(conn, sql);
+        let (_, packet) = read_packet(conn);
+        assert_eq!(packet[0], 0, "{sql}: {packet:?}");
+    }
+}
+
+#[test]
+fn mysql_join_binary_column_respects_projection_names() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    binary_column_fixture(&mut conn);
+
+    for (order, expected) in [("l.s", [5, 3, 4, 7, 1, 2, 6]), ("s", [2, 1, 4, 3, 5, 6, 7])] {
+        let sql = format!(
+            "SELECT l.id,r.extra AS s FROM t l JOIN u r ON l.id=r.id ORDER BY {order},l.id"
+        );
+        let rows = sorted_rows(&mut conn, &sql, 2);
+        let ids: Vec<u8> = rows
+            .iter()
+            .map(|row| row[0].as_ref().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(ids, expected, "{sql}");
+    }
+}
+
+#[test]
+fn mysql_inner_join_binary_column_sorts_before_limit() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    binary_column_fixture(&mut conn);
+
+    for key in ["l.s", "s"] {
+        let sql = format!(
+            "SELECT l.id,r.extra FROM t l JOIN u r ON l.id=r.id ORDER BY {key},l.id LIMIT 4 OFFSET 1"
+        );
+        let rows = sorted_rows(&mut conn, &sql, 2);
+        let ids: Vec<u8> = rows
+            .iter()
+            .map(|row| row[0].as_ref().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(ids, [3, 4, 7, 1], "{sql}");
+    }
+}
