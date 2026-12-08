@@ -231,7 +231,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 "0A000"
             } else if msg.contains("relation \"") && msg.ends_with("\" does not exist") {
                 "42P01"
-            } else if msg.contains("type \"") && msg.ends_with("\" does not exist") {
+            } else if (msg.contains("type \"") && msg.ends_with("\" does not exist"))
+                || (msg.contains("collation \"")
+                    && msg.ends_with("\" for encoding \"UTF8\" does not exist"))
+            {
                 "42704"
             } else if msg.ends_with(" for hash partition provided more than once") {
                 "42710"

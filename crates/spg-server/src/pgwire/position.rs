@@ -154,6 +154,14 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 if bare.starts_with("collations are not supported by type ") {
                     return collate_refusal::position(sql);
                 }
+                // an ORDER BY key's collation has no token: at the COLLATE naming it
+                if let Some(name) = bare
+                    .strip_prefix("collation \"")
+                    .and_then(|r| r.strip_suffix("\" for encoding \"UTF8\" does not exist"))
+                    && let Some(pos) = spg_sql::element_position::collate_naming(sql, PG, name)
+                {
+                    return Some(pos);
+                }
                 // `OPERATOR(s.===)` is named `s.===`
                 if let Some(op) = bare
                     .strip_prefix("operator does not exist: ")

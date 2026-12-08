@@ -235,7 +235,9 @@ impl Walk<'_> {
         for o in &s.order_by {
             match &o.collation {
                 None => self.output_key(&o.expr, &s.items, &cols, &sc, false)?,
-                Some(name) => self.engine.resolve_clause_collation(name, SrcToken::NONE)?,
+                Some(name) => {
+                    self.engine.resolve_clause_collation(name, SrcToken::NONE)?;
+                }
             }
         }
         let names = s.items.iter().map(|i| match i {

@@ -4,10 +4,11 @@
 //! that does not exist is 3F000, at Parse as much as at a simple Query.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 
 use spg_sql::ast::SrcToken;
 
-use super::collations::refused;
+use super::collations::{Found, refused};
 use crate::{Engine, EngineError};
 
 /// SPG's and MySQL's spellings, which PostgreSQL has no collation for.
@@ -18,23 +19,40 @@ fn foreign(name: &str) -> bool {
 }
 
 impl Engine {
-    /// Refuse `name`, written at `token`, when it names no collation.
+    /// The identity of the collation `name`, written at `token`, names, so
+    /// that two spellings of one collation compare equal; refused when it
+    /// names none.
     pub(crate) fn resolve_clause_collation(
         &self,
         name: &str,
         token: SrcToken,
-    ) -> Result<(), EngineError> {
+    ) -> Result<String, EngineError> {
         let refusal = match self.find_collation(name) {
-            Ok(Some(_)) => return Ok(()),
+            Ok(Some(Found::User(key))) => return Ok(self.made_identity(key)),
+            Ok(Some(Found::Builtin(_, builtin))) => return Ok(String::from(builtin)),
             Err(schema) => refused(schema),
             // a locale this build performs, spelled the POSIX way
-            Ok(None) if crate::collate::is_known(name) && !foreign(name) => return Ok(()),
+            Ok(None) if crate::collate::is_known(name) && !foreign(name) => {
+                return Ok(String::from(name));
+            }
             Ok(None) => crate::collate::unknown_collation_error(name, false),
         };
         Err(EngineError::At {
             token,
             inner: Box::new(refusal),
         })
+    }
+
+    /// The identity a column declaring the collation keyed `key` brings.
+    fn made_identity(&self, key: String) -> String {
+        let cat = self.active_catalog();
+        let performed = cat.collation(&key).map(|c| c.performed_as.as_str());
+        match (self.collation_oid(&key), performed) {
+            (Some(oid), Some(performed)) => {
+                crate::collate_identity::made(oid, performed, spg_sql::namespace::bare_of(&key))
+            }
+            _ => key,
+        }
     }
 
     /// The refusal of a column's `COLLATE written` (resolved to `name`),

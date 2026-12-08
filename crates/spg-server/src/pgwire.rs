@@ -3348,8 +3348,11 @@ fn handle_parse(
         .prepare_cached(&sql)
         // 8.0.2 — the parser's own sentence, as PostgreSQL answers it, with no stage label
         .map_err(|e| {
-            *error_position = parse_error_position(&EngineError::Parse(e.clone()), &sql);
-            (std::borrow::Cow::Borrowed("42601"), format!("{e}"))
+            let message = format!("{e}");
+            let e = EngineError::Parse(e);
+            *error_position = parse_error_position(&e, &sql);
+            // the class a simple Query gives the same refusal (42704 for an unknown collation)
+            (engine_error_to_wire(&e).0, message)
         })?;
     // v7.37 (SPGS small-query bar) — describe at Parse time and
     // cache the wire-format RowDescription body. For repeated

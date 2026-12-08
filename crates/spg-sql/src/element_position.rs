@@ -261,6 +261,29 @@ pub fn word_position(input: &str, dialect: lexer::Dialect, w: &str) -> Option<us
     text.position(i)
 }
 
+/// The 1-based position of the first `COLLATE` that names `name`, written
+/// bare or schema-qualified (`public.x`), outside quotes.
+#[must_use]
+pub fn collate_naming(input: &str, dialect: lexer::Dialect, name: &str) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    fn part(t: &Token) -> Option<&str> {
+        match t {
+            Token::Ident(s) | Token::QuotedIdent(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+    let names = |rest: &[Token]| match rest {
+        [a, Token::Dot, b, ..] => part(a).zip(part(b)).is_some_and(|(a, b)| {
+            alloc::format!("{a}.{b}").eq_ignore_ascii_case(name) || b.eq_ignore_ascii_case(name)
+        }),
+        [a, ..] => part(a).is_some_and(|a| a.eq_ignore_ascii_case(name)),
+        [] => false,
+    };
+    let i = (0..text.tokens.len())
+        .find(|&i| word(&text.tokens[i], "collate") && names(&text.tokens[i + 1..]))?;
+    text.position(i)
+}
+
 /// The 1-based position of the first `(` that opens a subquery, in PG text.
 #[must_use]
 pub fn subquery_position(input: &str) -> Option<usize> {

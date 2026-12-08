@@ -12,13 +12,18 @@ const MADE: char = '\u{1}';
 
 /// The collation column `col` brings into an expression, as its identity.
 pub(crate) fn of_column(col: &ColumnSchema, cat: Option<&Catalog>) -> Option<String> {
-    let made = col.collation_oid.and_then(|oid| {
+    let found = col.collation_oid.and_then(|oid| {
         let key = cat?.object_for_oid(OidClass::Collation, oid)?;
         let performed = col.collation_name.as_deref()?;
-        let shown = spg_sql::namespace::bare_of(key);
-        Some(alloc::format!("{MADE}{oid}{MADE}{performed}{MADE}{shown}"))
+        Some(made(oid, performed, spg_sql::namespace::bare_of(key)))
     });
-    made.or_else(|| crate::collate::column_implicit_collation(col))
+    found.or_else(|| crate::collate::column_implicit_collation(col))
+}
+
+/// The identity of the collation `CREATE COLLATION` made with `oid`,
+/// performed by `performed` and shown as `shown`.
+pub(crate) fn made(oid: u32, performed: &str, shown: &str) -> String {
+    alloc::format!("{MADE}{oid}{MADE}{performed}{MADE}{shown}")
 }
 
 fn part(identity: &str, n: usize) -> &str {

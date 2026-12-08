@@ -156,8 +156,11 @@ impl Walk<'_> {
                 token,
             } => {
                 self.expr(expr, sc)?;
-                self.engine.resolve_clause_collation(collation, *token)?;
-                Derived::Explicit(collation.clone(), *token)
+                // by identity: `my_ci` and `public.my_ci` are one collation
+                Derived::Explicit(
+                    self.engine.resolve_clause_collation(collation, *token)?,
+                    *token,
+                )
             }
             Expr::Binary { lhs, op, rhs } => {
                 let held = self.merged([&**lhs, &**rhs].into_iter(), sc)?;
@@ -212,8 +215,13 @@ impl Walk<'_> {
                         self.key(a, &[], sc)?;
                     }
                 }
-                for o in order_by.iter().filter(|o| o.collation.is_none()) {
-                    self.key(&o.expr, args, sc)?;
+                for o in order_by {
+                    match &o.collation {
+                        None => self.key(&o.expr, args, sc)?,
+                        Some(name) => {
+                            self.engine.resolve_clause_collation(name, SrcToken::NONE)?;
+                        }
+                    }
                 }
                 self.each(filter.as_deref().into_iter(), sc)?;
                 held
