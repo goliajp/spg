@@ -9,13 +9,17 @@ impl Engine {
     /// PostgreSQL 18.6 reads a quoted DEFAULT, or a cast of one, with the base type's input
     /// when `CREATE DOMAIN` runs, so `CREATE DOMAIN d AS date DEFAULT 'nope'` is refused there
     /// (22007, at the literal) rather than by the first row that takes the default. A domain
-    /// over another domain, an enum or a composite type is left to its uses.
+    /// over another domain, an enum or a composite type is left to its uses. A statement a log
+    /// replays committed when it ran, so it is not refused here.
     pub(crate) fn read_domain_default(
         &self,
         default: Option<&Expr>,
         base: DataType,
         parent: Option<&str>,
     ) -> Result<(), EngineError> {
+        if crate::replay_mode::active() {
+            return Ok(());
+        }
         let cat = self.active_catalog();
         let Some(e) = default.filter(|_| parent.is_none_or(|p| cat.domain_types().contains_key(p)))
         else {
