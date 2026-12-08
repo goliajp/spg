@@ -40,6 +40,26 @@ const BUILTINS: &[Builtin] = &[
         result: DataType::Bool,
     },
     Builtin {
+        key: "pg_catalog\0int4lt",
+        oid: 66,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int4gt",
+        oid: 147,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int4le",
+        oid: 149,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int4ge",
+        oid: 150,
+        result: DataType::Bool,
+    },
+    Builtin {
         key: "pg_catalog\0int8pl",
         oid: 463,
         result: DataType::BigInt,
