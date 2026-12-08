@@ -4667,21 +4667,7 @@ pub(crate) fn coerce_value(
         },
         // INSERT / assignment of a text literal into an INTERVAL column
         // parses it, matching the `::interval` cast (mirrors macaddr/inet).
-        (Value::Text(s), DataType::Interval) => {
-            match crate::eval::fraction_seconds::interval_text(&s) {
-                Some((months, days, micros)) => Some(Value::Interval {
-                    months,
-                    days,
-                    micros,
-                    kind: spg_storage::IntervalKind::from_fields(months, days, micros),
-                }),
-                None => {
-                    return Err(EngineError::Eval(EvalError::TypeMismatch {
-                        detail: spg_sql::interval_typmod::input_error(&s),
-                    }));
-                }
-            }
-        }
+        (Value::Text(s), DataType::Interval) => Some(crate::eval::fraction_seconds::interval(&s)?),
         (Value::Text(s), DataType::Macaddr) => match parse_macaddr_text(&s) {
             Some(m) => Some(Value::Macaddr(m)),
             None => {

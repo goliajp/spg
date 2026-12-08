@@ -1926,27 +1926,7 @@ pub(super) fn timezone_pg(
     }
     // only values reach here: a timestamp is a wall clock, a date or a
     // text an instant
-    let src = match &args[1] {
-        Value::Date(i32::MAX) => Value::Timestamp(i64::MAX),
-        Value::Date(i32::MIN) => Value::Timestamp(i64::MIN),
-        Value::Date(d) => Value::Timestamp(session_instant(super::zone_wall::day_wall(*d), ctx)?),
-        Value::Text(s) => {
-            let coercion = super::SessionCoercion::from_ctx(ctx);
-            let order = ctx.render_style.date_order;
-            let utc = crate::tz_abbrevs::zoned_text_instant(s, coercion.as_ref())
-                .map(Ok)
-                .or_else(|| {
-                    let (m, had_tz) = super::parse_timestamp_literal_tz_ordered_pub(s, order)?;
-                    Some(if had_tz {
-                        Ok(m)
-                    } else {
-                        session_instant(i128::from(m), ctx)
-                    })
-                });
-            utc.transpose()?.map_or(Value::Null, Value::Timestamp)
-        }
-        other => other.clone().into_owned(),
-    };
+    let src = super::zone_wall::timezone_source(&args[1], ctx)?;
     let instant = !matches!(args[1], Value::Timestamp(_));
     if matches!(src, Value::Null) {
         return Err(EvalError::TypeMismatch {
@@ -1954,11 +1934,6 @@ pub(super) fn timezone_pg(
         });
     }
     super::at_time_zone::shift(&args[0], &src, instant, ctx)
-}
-
-/// The instant a wall clock names in the session zone.
-fn session_instant(wall: i128, ctx: &super::EvalContext<'_>) -> Result<i64, EvalError> {
-    super::zone_wall::wall_in_zone(ctx, ctx.session_zone(), wall, 0)
 }
 
 /// A timetz's instant at `zone`'s offset, the offset a named zone has now

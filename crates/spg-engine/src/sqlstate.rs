@@ -31,9 +31,11 @@ mod notices;
 
 mod topics;
 mod undefined_column;
+mod wire_text;
 
 pub use notices::notice_sqlstate;
 use topics::{copy_sqlstate, object_sqlstate, window_sqlstate};
+pub use wire_text::{split_detail_and_hint, without_table_suffix};
 
 /// A relation key in the message shows as its name was written.
 pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
@@ -663,28 +665,4 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // PG sends a bare message: the class prefix ("eval: …") goes, the SQLSTATE read before it
     let msg = strip_error_class(&msg);
     (alloc::borrow::Cow::Borrowed(code), msg)
-}
-
-/// A message split as the wire sends it: primary text, DETAIL, HINT (SQLERRM reads the first).
-pub fn split_detail_and_hint(msg: &str) -> (&str, Option<&str>, Option<&str>) {
-    let (msg, hint) = match msg.split_once("\nHINT:  ") {
-        Some((m, h)) => (m, Some(h)),
-        None => (msg, None),
-    };
-    // written either inline or on a line of its own, as psql prints it
-    match msg
-        .split_once("\nDETAIL:  ")
-        .or_else(|| msg.split_once(" DETAIL: "))
-    {
-        Some((m, d)) => (m, Some(d), hint),
-        None => (msg, None, hint),
-    }
-}
-
-/// PG's 23505 / 23P01 text has no ` on table "t"`; the engine appends it to lift the table field.
-pub fn without_table_suffix<'a>(sqlstate: &str, msg: &'a str) -> &'a str {
-    match (sqlstate, msg.find(" on table \"")) {
-        ("23505" | "23P01", Some(cut)) => &msg[..cut],
-        _ => msg,
-    }
 }

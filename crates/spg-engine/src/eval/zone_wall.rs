@@ -1,5 +1,9 @@
 //! A wall clock read in a zone as a UTC instant, checked against the timestamp range.
 
+use spg_storage::Value;
+
+use super::EvalError;
+
 const DAY: i64 = 86_400_000_000;
 
 /// 400 gregorian years: a wall clock moved by whole cycles keeps its date and weekday, and a
@@ -282,4 +286,38 @@ pub(crate) fn wall_in_zone(
         None | Some(ZoneInstant::UnknownZone) => instant(wall - i128::from(east)),
         Some(at) => at,
     })
+}
+
+/// The value `timezone(zone, v)` shifts for a date or a text: the instant it names, a date's
+/// midnight and a zoneless text read in the session zone; any other value as it is.
+pub(crate) fn timezone_source(
+    arg: &Value<'_>,
+    ctx: &super::EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    Ok(match arg {
+        Value::Date(i32::MAX) => Value::Timestamp(i64::MAX),
+        Value::Date(i32::MIN) => Value::Timestamp(i64::MIN),
+        Value::Date(d) => Value::Timestamp(session_instant(day_wall(*d), ctx)?),
+        Value::Text(s) => {
+            let coercion = super::SessionCoercion::from_ctx(ctx);
+            let order = ctx.render_style.date_order;
+            let utc = crate::tz_abbrevs::zoned_text_instant(s, coercion.as_ref())
+                .map(Ok)
+                .or_else(|| {
+                    let (m, had_tz) = super::parse_timestamp_literal_tz_ordered_pub(s, order)?;
+                    Some(if had_tz {
+                        Ok(m)
+                    } else {
+                        session_instant(i128::from(m), ctx)
+                    })
+                });
+            utc.transpose()?.map_or(Value::Null, Value::Timestamp)
+        }
+        other => other.clone().into_owned(),
+    })
+}
+
+/// The instant a wall clock names in the session zone.
+fn session_instant(wall: i128, ctx: &super::EvalContext<'_>) -> Result<i64, EvalError> {
+    wall_in_zone(ctx, ctx.session_zone(), wall, 0)
 }

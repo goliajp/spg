@@ -36,6 +36,21 @@ pub(crate) fn interval_text(s: &str) -> Option<(i32, i32, i64)> {
     spg_sql::parser::parse_interval_text(s)
 }
 
+/// An interval's text as this statement reads it, as a value; a refusal names the text.
+pub(crate) fn interval(s: &str) -> Result<spg_storage::Value<'static>, super::EvalError> {
+    let (months, days, micros) =
+        interval_text(s).ok_or_else(|| super::EvalError::TypeMismatch {
+            detail: spg_sql::interval_typmod::input_error(s),
+        })?;
+    let kind = spg_storage::IntervalKind::from_fields(months, days, micros);
+    Ok(spg_storage::Value::Interval {
+        months,
+        days,
+        micros,
+        kind,
+    })
+}
+
 /// A well-formed timestamp whose wall clock or instant, its fraction rounded, is past the
 /// last microsecond SPG's timestamp holds, `294247-01-10 04:00:54.775806`:
 /// `294247-01-10 04:00:54.7758066` rounds onto the extreme. PostgreSQL's own range runs on to
