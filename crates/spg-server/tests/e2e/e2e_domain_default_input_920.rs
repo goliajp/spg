@@ -143,3 +143,59 @@ fn a_domain_default_is_read_as_the_base_type() {
         "d1,d2,d3,d4,d5,d6"
     );
 }
+
+#[test]
+fn a_domain_default_is_read_in_the_session_date_order() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    let out_of_range = |sql: &str, text: &str| {
+        (
+            "22008".to_owned(),
+            format!("date/time field value out of range: \"{text}\""),
+            Some(at(sql, &format!("'{text}'"))),
+        )
+    };
+    ok(&mut s, "SET datestyle = 'ISO, DMY'");
+    for sql in [
+        "CREATE DOMAIN d1 AS date DEFAULT '13/01/2024'",
+        "CREATE DOMAIN d2 AS timestamp DEFAULT '13/01/2024 10:00'",
+        "CREATE DOMAIN d3 AS timestamptz DEFAULT '13/01/2024 10:00'",
+        "CREATE TABLE t1 (x d1)",
+        "INSERT INTO t1 DEFAULT VALUES",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(one(&mut s, "SELECT x FROM t1"), "2024-01-13");
+    ok(&mut s, "CREATE DOMAIN dd AS date DEFAULT '05/01/2024'");
+    ok(&mut s, "SET datestyle = 'ISO, MDY'");
+    ok(&mut s, "SET TIME ZONE 'UTC'");
+    // the domain keeps the value it read, whatever DateStyle a later use runs under
+    ok(&mut s, "CREATE TABLE t2 (w d1, x d2, y d3, z dd)");
+    ok(&mut s, "INSERT INTO t2 DEFAULT VALUES");
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT w || '|' || x || '|' || y || '|' || z FROM t2"
+        ),
+        "2024-01-13|2024-01-13 10:00:00|2024-01-13 10:00:00+00|2024-01-05"
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(typdefault, ' ' ORDER BY typname) FROM pg_type \
+             WHERE typname IN ('d1', 'd2', 'd3', 'dd')"
+        ),
+        "'2024-01-13'::date '2024-01-13 10:00:00'::timestamp without time zone \
+         '2024-01-13 10:00:00+00'::timestamp with time zone '2024-01-05'::date"
+    );
+    ok(&mut s, "CREATE DOMAIN d5 AS date DEFAULT '01/13/2024'");
+    let sql = "CREATE DOMAIN d6 AS date DEFAULT '13/01/2024'";
+    assert_eq!(refused(&mut s, sql), out_of_range(sql, "13/01/2024"));
+    ok(&mut s, "SET datestyle = 'German'");
+    ok(&mut s, "CREATE DOMAIN d7 AS date DEFAULT '13.01.2024'");
+    ok(&mut s, "SET datestyle = 'ISO, YMD'");
+    ok(&mut s, "CREATE DOMAIN d9 AS date DEFAULT '24/01/13'");
+    let sql = "CREATE DOMAIN d10 AS date DEFAULT '13/01/2024'";
+    assert_eq!(refused(&mut s, sql), out_of_range(sql, "13/01/2024"));
+}
