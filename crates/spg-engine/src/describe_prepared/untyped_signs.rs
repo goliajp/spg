@@ -11,7 +11,8 @@ use spg_sql::ast::{Expr, Statement, UnOp};
 use crate::EngineError;
 use crate::eval::EvalError;
 use crate::substitute::{
-    walk_delete_exprs_mut, walk_insert_exprs_mut, walk_select_exprs_mut, walk_update_exprs_mut,
+    walk_delete_exprs_mut, walk_insert_exprs_mut, walk_merge_exprs_mut, walk_select_exprs_mut,
+    walk_update_exprs_mut,
 };
 
 /// Refuse `stmt` when it negates a parameter `types` declares no type for.
@@ -35,11 +36,16 @@ pub(super) fn refuse(stmt: &Statement, types: &[String]) -> Result<(), EngineErr
     };
     let mut each = |e: &mut Expr| super::every_node(e, &on);
     let mut stmt = stmt.clone();
+    // EXPLAIN prepares the statement it explains
+    while let Statement::Explain(x) = stmt {
+        stmt = *x.inner;
+    }
     let _ = match &mut stmt {
         Statement::Select(s) => walk_select_exprs_mut(s, &mut each),
         Statement::Insert(i) => walk_insert_exprs_mut(i, &mut each),
         Statement::Update(u) => walk_update_exprs_mut(u, &mut each),
         Statement::Delete(d) => walk_delete_exprs_mut(d, &mut each),
+        Statement::Merge(m) => walk_merge_exprs_mut(m, &mut each),
         _ => Ok(()),
     };
     if !found.get() {
