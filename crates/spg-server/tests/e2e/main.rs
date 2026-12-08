@@ -363,6 +363,7 @@ mod e2e_event_triggers_920;
 mod e2e_exclude_wire_round217;
 mod e2e_exclusion_constraint_dump_920;
 mod e2e_execute_char_param_920;
+mod e2e_execute_error_positions_920;
 mod e2e_execute_in_tx_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_explain;
