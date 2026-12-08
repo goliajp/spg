@@ -147,7 +147,9 @@ pub(super) fn check_unary(
         return Ok(());
     }
     // a bare NULL may be a typed parameter or variable substituted in
-    if matches!(e, Expr::Literal(Literal::String(_))) && !crate::replay_mode::active() {
+    // an untyped parameter is as unknown as a quoted literal (PG18 refuses both)
+    let unknown = matches!(e, Expr::Literal(Literal::String(_)) | Expr::Placeholder(_));
+    if unknown && !crate::replay_mode::active() {
         return Err(EngineError::Eval(EvalError::TypeMismatch {
             detail: alloc::string::String::from(
                 "operator is not unique: - unknown\nHINT:  Could not choose a best candidate \

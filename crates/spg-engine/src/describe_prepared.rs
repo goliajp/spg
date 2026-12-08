@@ -271,6 +271,7 @@ fn in_expr(e: &mut Expr, arg: &dyn Fn(&mut Expr)) -> Result<(), EngineError> {
                     }
                     arg(right);
                 }
+                Expr::Unary { expr, .. } => arg(expr),
                 _ => {}
             }
             Ok(())

@@ -94,3 +94,44 @@ fn a_literal_is_reported_where_its_column_reads_it() {
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
 
+/// A sign on a parameter with no declared type has no operator to choose,
+/// before any value is fitted to its column.
+#[test]
+fn a_sign_on_an_untyped_parameter_is_ambiguous() {
+    let cases: [Case<'_>; 4] = [
+        (
+            "INSERT INTO t (id, n) VALUES (-$1, 'abc')",
+            &["5"],
+            &[],
+            "42725",
+            "operator is not unique: - unknown",
+            Some(31),
+        ),
+        (
+            "INSERT INTO t (id, n) VALUES (-$1, 'abc')",
+            &["5"],
+            &[23],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(36),
+        ),
+        (
+            "VALUES (-$1, nope)",
+            &["5"],
+            &[],
+            "42725",
+            "operator is not unique: - unknown",
+            Some(9),
+        ),
+        (
+            "SELECT * FROM t WHERE id = -$1",
+            &["5"],
+            &[23],
+            "ok",
+            "",
+            None,
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
