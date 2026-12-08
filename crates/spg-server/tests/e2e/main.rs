@@ -93,6 +93,7 @@ mod e2e_binary_timestamps_920;
 mod e2e_bind_param_input_920;
 mod e2e_bit_types_920;
 mod e2e_boot_and_startup_settings_v7411;
+mod e2e_bound_collations_920;
 mod e2e_bound_write_text_920;
 mod e2e_bpchar_in_subquery_920;
 mod e2e_bpchar_index_lookup_920;

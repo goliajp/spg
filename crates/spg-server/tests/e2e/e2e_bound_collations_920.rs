@@ -1,0 +1,94 @@
+//! 9.2.0 — a view or materialized view binds the user collations its body
+//! names when it is made, as PostgreSQL 18.6 does: REFRESH and every read
+//! use that collation under any search path, and pg_get_viewdef writes it
+//! bare where the path finds it and with its schema elsewhere. Expected
+//! values are PostgreSQL 18.6's.
+
+use crate::e2e_domain_modifiers_920::check;
+use crate::e2e_drop_column_920::start;
+use crate::e2e_table_locks_920::unique_dir;
+
+const SETUP: &[(&str, &str)] = &[
+    ("create schema s", ""),
+    ("create collation s.c (provider = icu, locale = 'und')", ""),
+    ("create collation public.pc (provider = icu, locale = 'und')", ""),
+    ("create table public.t (x text)", ""),
+    ("insert into public.t values ('B'), ('a'), ('C'), ('b')", ""),
+    ("set search_path = s, public", ""),
+    (
+        "create materialized view public.mv as select x from public.t order by x collate c",
+        "",
+    ),
+    (
+        "create view public.v as select x collate c as a, x collate pc as b from public.t order by x collate c",
+        "",
+    ),
+];
+
+#[test]
+fn a_refresh_sorts_by_the_collation_bound_at_create() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(&mut s, SETUP);
+    check(
+        &mut s,
+        &[
+            ("select string_agg(x, ',') from public.mv", "a,b,B,C"),
+            ("set search_path = public", ""),
+            ("refresh materialized view public.mv", ""),
+            ("select string_agg(x, ',') from public.mv", "a,b,B,C"),
+            ("set search_path = ''", ""),
+            ("refresh materialized view public.mv", ""),
+            ("select string_agg(x, ',') from public.mv", "a,b,B,C"),
+        ],
+    );
+}
+
+#[test]
+fn a_view_reads_the_collation_bound_at_create() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(&mut s, SETUP);
+    check(
+        &mut s,
+        &[
+            ("set search_path = public", ""),
+            ("select string_agg(a, ',') from public.v", "a,b,B,C"),
+            ("set search_path = ''", ""),
+            ("select string_agg(a, ',') from public.v", "a,b,B,C"),
+        ],
+    );
+}
+
+#[test]
+fn a_bound_collation_is_written_for_the_path() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(&mut s, SETUP);
+    let mv = |c: &str, t: &str| format!(" SELECT x\n   FROM {t}\n  ORDER BY (x COLLATE {c});");
+    let v = |c: &str, p: &str, t: &str| {
+        format!(
+            " SELECT (x COLLATE {c}) AS a,\n    (x COLLATE {p}) AS b\n   FROM {t}\n  ORDER BY (x COLLATE {c});"
+        )
+    };
+    let cases = [
+        ("s, public", mv("c", "t"), v("c", "pc", "t")),
+        ("public", mv("s.c", "t"), v("s.c", "pc", "t")),
+        ("''", mv("s.c", "public.t"), v("s.c", "public.pc", "public.t")),
+    ];
+    for (path, mv, v) in cases {
+        check(
+            &mut s,
+            &[
+                (&format!("set search_path = {path}"), ""),
+                ("select pg_get_viewdef('public.mv'::regclass)", &mv),
+                (
+                    "select definition from pg_matviews where matviewname = 'mv'",
+                    &mv,
+                ),
+                ("select pg_get_viewdef('public.v'::regclass)", &v),
+                ("select definition from pg_views where viewname = 'v'", &v),
+            ],
+        );
+    }
+}
