@@ -55,8 +55,10 @@ fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
         sql.to_ascii_lowercase()
             .contains(&spelled.to_ascii_lowercase())
     });
+    // a table's constraint is looked up apart from the text (ON CONSTRAINT)
     if msg.starts_with("database ")
         || msg.starts_with("text search parser ")
+        || (msg.starts_with("constraint \"") && msg.contains("\" for table \""))
         || (msg.starts_with("role ") && !cast_to_regrole)
         || (found.is_none()
             && msg.starts_with("type ")

@@ -6,6 +6,8 @@ use alloc::vec::Vec;
 
 use spg_storage::{Row, Value};
 
+mod conflict_names;
+
 use super::{auto_renumber, conflict_update, returning};
 use crate::{Engine, EngineError, lookup_row_position_by_keys};
 
@@ -71,20 +73,18 @@ impl Engine {
                 crate::system_catalog::pg_unique_conname(table, uc, table_name)
                     .eq_ignore_ascii_case(cname)
             });
-            Some(
-                found
-                    .ok_or_else(|| {
-                        EngineError::Unsupported(alloc::format!(
-                            "ON CONFLICT ON CONSTRAINT: no unique or primary key \
-                             constraint named {cname:?} on table {table_name:?}"
-                        ))
-                    })?
-                    .columns
-                    .clone(),
-            )
+            let found = found.ok_or_else(|| conflict_names::missing_constraint(cname, table_name));
+            Some(found?.columns.clone())
         } else {
             None
         };
+        // a logged statement's WHERE was not looked at by older releases
+        if !clause.mysql_lowered
+            && !crate::replay_mode::active()
+            && let Some(t) = self.active_catalog().get_by_key(table_name)
+        {
+            conflict_names::refuse_missing_columns(t.schema(), target, clause)?;
+        }
         // v7.39 (round 240) — DO UPDATE has one row to find, so PG requires
         // an explicit conflict target for it (42601).
         if clause.target.is_empty()
