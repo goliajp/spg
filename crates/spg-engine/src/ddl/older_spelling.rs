@@ -83,10 +83,6 @@ fn respelled<'a>(cat: &Catalog, text: &'a str) -> Cow<'a, str> {
             continue;
         };
         let start = offsets[at];
-        // a `U&"…"` name decodes escapes, so its text is not the name's
-        if text[start..].starts_with(['U', 'u']) && text[start + 1..].starts_with('&') {
-            continue;
-        }
         out.push_str(&text[copied..start]);
         out.push_str(&spg_sql::keywords::quote(row));
         copied = start + name_len(&text[start..]);
@@ -161,7 +157,8 @@ mod tests {
             stored_text(&cat, older),
             "SELECT a COLLATE \"C\", b COLLATE pg_catalog.\"de-DE-x-icu\" FROM t"
         );
-        // a `U&` name's text is not the name it decodes to
+        // `U&"…"` lexes as `u`, `&` and a quoted name, so the name after
+        // COLLATE is `u`, which no row answers: the text is left alone
         for text in [
             "SELECT a COLLATE U&\"c\" FROM t",
             "SELECT a COLLATE u&\"\\0063\" FROM t",
