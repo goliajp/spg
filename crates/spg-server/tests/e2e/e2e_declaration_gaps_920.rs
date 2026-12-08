@@ -273,6 +273,70 @@ fn a_failing_operator_in_a_default_is_left_to_insert() {
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
 
+/// CREATE TABLE leaves to each INSERT a default that fails in a cast, in
+/// the column's type, length or precision, while a literal the column's
+/// type cannot read is refused at once; ADD COLUMN computes a constant
+/// default once even on an empty table, a volatile one only per row.
+#[test]
+fn a_default_fails_where_postgresql_computes_it() {
+    let ok = |sql| -> Case<'_> { (sql, &[], &[], "ok", "", None) };
+    let cases: [Case<'_>; 8] = [
+        ok("CREATE TABLE x3 (a int DEFAULT (1/0)::int)"),
+        ok("CREATE TABLE x3 (a smallint DEFAULT 100000)"),
+        ok("CREATE TABLE x3 (a int DEFAULT 3000000000)"),
+        ok("CREATE TABLE x3 (a numeric(2) DEFAULT 1000)"),
+        ok("CREATE TABLE x3 (a varchar(2) DEFAULT 'abcdef')"),
+        ok("CREATE TABLE x3 (a char(2) DEFAULT 'abcdef')"),
+        (
+            "CREATE TABLE x3 (a int DEFAULT '99999999999')",
+            &[],
+            &[],
+            "22003",
+            "value \"99999999999\" is out of range for type integer",
+            Some(32),
+        ),
+        (
+            "CREATE TABLE x3 (a date DEFAULT '2020-13-01')",
+            &[],
+            &[],
+            "22008",
+            "date/time field value out of range: \"2020-13-01\"",
+            Some(33),
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+    let (_guard, mut s) = server();
+    run(
+        &mut s,
+        "CREATE TABLE x3 (id int, a smallint DEFAULT 100000, b varchar(2) DEFAULT 'abcdef')",
+    );
+    run(&mut s, "CREATE TABLE te (id int)");
+    let code = |s: &mut std::net::TcpStream, sql: &str| {
+        let msgs = query(s, sql);
+        let e = msgs.iter().find(|m| m.ty == b'E');
+        e.and_then(|e| field(&e.body, b'C'))
+    };
+    for (sql, want) in [
+        ("INSERT INTO x3 (id, b) VALUES (1, 'q')", Some("22003")),
+        ("INSERT INTO x3 (id, a) VALUES (1, 1)", Some("22001")),
+        ("ALTER TABLE te ADD COLUMN z int DEFAULT 1/0", Some("22012")),
+        (
+            "ALTER TABLE te ADD COLUMN z varchar(2) DEFAULT 'abcdef'",
+            Some("22001"),
+        ),
+        (
+            "ALTER TABLE te ADD COLUMN z smallint DEFAULT 100000",
+            Some("22003"),
+        ),
+        (
+            "ALTER TABLE te ADD COLUMN z int DEFAULT random()::int / 0",
+            None,
+        ),
+    ] {
+        assert_eq!(code(&mut s, sql).as_deref(), want, "{sql}");
+    }
+}
+
 /// A string or bit type of length 0 is refused at its name.
 #[test]
 fn a_zero_length_string_or_bit_type_is_refused() {
