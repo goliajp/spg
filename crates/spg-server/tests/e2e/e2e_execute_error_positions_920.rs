@@ -19,6 +19,8 @@ fn server() -> (common::ChildGuard, TcpStream) {
     std::fs::create_dir_all(&dir).unwrap();
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("spg.db"))
+        .arg("-")
+        .arg_path(&dir.join("spg.wal"))
         .with_pgwire()
         .spawn();
     let guard = common::ChildGuard(raw);
@@ -28,6 +30,7 @@ fn server() -> (common::ChildGuard, TcpStream) {
         "CREATE TABLE t (id int PRIMARY KEY, n int, s varchar(3), a text)",
     );
     run(&mut s, "INSERT INTO t VALUES (1, 1, 'x', 'a')");
+    run(&mut s, "CREATE TABLE \"表\" (n int)");
     (guard, s)
 }
 
@@ -38,6 +41,37 @@ fn extended(s: &mut TcpStream, sql: &str) -> Vec<crate::e2e_error_position_900::
     send_msg(s, b'E', b"\0\0\0\0\0");
     send_msg(s, b'S', &[]);
     read_until_ready(s)
+}
+
+/// `sql` parsed, bound with `params` as text and executed under one Sync.
+fn bound(
+    s: &mut TcpStream,
+    sql: &str,
+    params: &[&str],
+) -> Vec<crate::e2e_error_position_900::PgMessage> {
+    send_msg(s, b'P', format!("\0{sql}\0\0\0").as_bytes());
+    let mut bind = b"\0\0\0\0".to_vec();
+    bind.extend_from_slice(&u16::try_from(params.len()).unwrap().to_be_bytes());
+    for p in params {
+        bind.extend_from_slice(&u32::try_from(p.len()).unwrap().to_be_bytes());
+        bind.extend_from_slice(p.as_bytes());
+    }
+    bind.extend_from_slice(b"\0\0");
+    send_msg(s, b'B', &bind);
+    send_msg(s, b'E', b"\0\0\0\0\0");
+    send_msg(s, b'S', &[]);
+    read_until_ready(s)
+}
+
+/// The first error's `SQLSTATE @position`.
+fn answer(msgs: &[crate::e2e_error_position_900::PgMessage]) -> String {
+    msgs.iter().find(|m| m.ty == b'E').map_or_else(
+        || "no error".to_string(),
+        |e| {
+            let p = field(&e.body, b'P').map(|p| p.parse::<u32>().unwrap());
+            format!("{} @{p:?}", field(&e.body, b'C').unwrap_or_default())
+        },
+    )
 }
 
 /// Each statement's `SQLSTATE @position` over each protocol that differs
@@ -51,13 +85,7 @@ fn differences(cases: &[(&str, &str, Option<u32>)]) -> Vec<String> {
             ("simple", query(&mut s, sql)),
             ("extended", extended(&mut s, sql)),
         ] {
-            let got = msgs.iter().find(|m| m.ty == b'E').map_or_else(
-                || "no error".to_string(),
-                |e| {
-                    let p = field(&e.body, b'P').map(|p| p.parse::<u32>().unwrap());
-                    format!("{} @{p:?}", field(&e.body, b'C').unwrap_or_default())
-                },
-            );
+            let got = answer(&msgs);
             if got != want {
                 wrong.push(format!("{protocol} {sql:?}: {got}, PostgreSQL {want}"));
             }
@@ -174,4 +202,166 @@ fn a_clause_postgres_analyses_apart_has_no_position() {
         ),
     ];
     assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
+#[test]
+fn a_syntax_error_in_a_clause_analysed_apart_keeps_its_position() {
+    let cases = [
+        ("CREATE POLICY p ON t USING (a = )", "42601", Some(33)),
+        (
+            "CREATE POLICY p ON t USING (a = ) WITH CHECK (true)",
+            "42601",
+            Some(33),
+        ),
+        (
+            "CREATE POLICY p ON t WITH CHECK (a = = 1)",
+            "42601",
+            Some(38),
+        ),
+        ("ALTER TABLE t ALTER n SET DEFAULT (1 +)", "42601", Some(39)),
+        (
+            "ALTER TABLE t ALTER COLUMN n SET DEFAULT 1 +",
+            "42601",
+            Some(45),
+        ),
+        (
+            "ALTER TABLE t ADD COLUMN z int DEFAULT (1 +)",
+            "42601",
+            Some(44),
+        ),
+        (
+            "ALTER TABLE t ADD CONSTRAINT k CHECK (n > )",
+            "42601",
+            Some(43),
+        ),
+        (
+            "CREATE DOMAIN dm2 AS int CHECK (VALUE > )",
+            "42601",
+            Some(41),
+        ),
+        // an analysis error there still has none
+        ("CREATE POLICY p ON t USING (nope = 1)", "42703", None),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
+#[test]
+fn a_position_after_multibyte_text_is_counted_in_characters() {
+    let cases = [
+        (
+            "ALTER TABLE \"表\" ADD COLUMN z nosuchschema.t",
+            "3F000",
+            Some(30),
+        ),
+        (
+            "ALTER TABLE \"表\" ALTER COLUMN n TYPE nosuchschema.t",
+            "3F000",
+            Some(37),
+        ),
+        (
+            "ALTER TABLE \"表\" ADD COLUMN z nosuchtype",
+            "42704",
+            Some(30),
+        ),
+        ("CREATE TABLE \"é1\" (a nosuchschema.t)", "3F000", Some(22)),
+        (
+            "/* 表 */ CREATE TABLE nosuchschema.x1 (a int)",
+            "3F000",
+            Some(22),
+        ),
+        (
+            "CREATE TABLE nosuchschema.\"表x\" (a int)",
+            "3F000",
+            Some(14),
+        ),
+        (
+            "CREATE FUNCTION \"é\"() RETURNS nosuchtype AS 'select 1' LANGUAGE sql",
+            "42704",
+            None,
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
+#[test]
+fn a_bound_statement_keeps_the_position_of_its_text() {
+    let cases: [(&str, &[&str], &str, Option<u32>); 11] = [
+        (
+            "INSERT INTO t (id, n) VALUES ($1, 'abc')",
+            &["10"],
+            "22P02",
+            Some(35),
+        ),
+        (
+            "INSERT INTO t (id, n) VALUES ($1, nope)",
+            &["10"],
+            "42703",
+            Some(35),
+        ),
+        (
+            "INSERT INTO t (id, n) VALUES ($1, 'abc'::int)",
+            &["10"],
+            "22P02",
+            Some(35),
+        ),
+        (
+            "UPDATE t SET n = 'abc' WHERE id = $1",
+            &["1"],
+            "22P02",
+            Some(18),
+        ),
+        (
+            "UPDATE t SET n = $1 WHERE nope = 1",
+            &["1"],
+            "42703",
+            Some(27),
+        ),
+        (
+            "   UPDATE t SET n = 'abc' WHERE id = $1",
+            &["1"],
+            "22P02",
+            Some(21),
+        ),
+        (
+            "INSERT INTO \"表\" (n) VALUES ($1), ('abc')",
+            &["1"],
+            "22P02",
+            Some(35),
+        ),
+        ("INSERT INTO t (id) VALUES ($1)", &["1"], "23505", None),
+        (
+            "INSERT INTO t (id, n) VALUES ($1, $2)",
+            &["11", "abc"],
+            "22P02",
+            None,
+        ),
+        (
+            "INSERT INTO t (id, n) VALUES ($1, 1/0)",
+            &["10"],
+            "22012",
+            None,
+        ),
+        (
+            "DELETE FROM t WHERE n = 'abc' AND id = $1",
+            &["1"],
+            "22P02",
+            Some(25),
+        ),
+    ];
+    let (_guard, mut s) = server();
+    let mut wrong = Vec::new();
+    for (sql, params, code, position) in cases {
+        let want = format!("{code} @{position:?}");
+        // autocommit, then inside a transaction block
+        let alone = answer(&bound(&mut s, sql, params));
+        run(&mut s, "BEGIN");
+        let in_block = answer(&bound(&mut s, sql, params));
+        run(&mut s, "ROLLBACK");
+        for (how, got) in [("autocommit", alone), ("in a transaction", in_block)] {
+            if got != want {
+                wrong.push(format!("{how} {sql:?}: {got}, PostgreSQL {want}"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
