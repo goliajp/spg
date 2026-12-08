@@ -1380,6 +1380,7 @@ mod e2e_xml_input_920;
 mod e2e_xml_syntax_920;
 mod e2e_xmltable_920;
 mod e2e_zone_name_position_920;
+mod e2e_zone_shift_range_920;
 #[path = "../../src/tempstore.rs"]
 mod tempstore_shim;
 
