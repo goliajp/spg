@@ -80,3 +80,37 @@ fn an_array_of_no_rows_is_empty() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn a_written_array_aggregate_over_no_rows_is_null() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(&mut s, "CREATE TABLE scores (id integer, score bigint)");
+    ok(
+        &mut s,
+        "INSERT INTO scores VALUES (3, 10000000001), (1, 10000000002), (2, NULL)",
+    );
+
+    for (sql, want) in [
+        (
+            "SELECT x, x IS NULL, pg_typeof(x)::oid FROM (             SELECT (SELECT array_agg(__spg_arr_c) FROM (             SELECT score FROM scores WHERE id < 0) AS __spg_arr_t(__spg_arr_c)) AS x) d",
+            "NULL|t|1016",
+        ),
+        (
+            "SELECT x, x IS NULL, pg_typeof(x)::oid FROM (             SELECT ARRAY(SELECT score FROM scores WHERE id < 0) AS x) d",
+            "{}|f|1016",
+        ),
+        (
+            "SELECT x, pg_typeof(x)::oid FROM (             SELECT (SELECT array_agg(__spg_arr_c ORDER BY __spg_arr_c DESC NULLS LAST) FROM (             SELECT score FROM scores) AS __spg_arr_t(__spg_arr_c)) AS x) d",
+            "{10000000002,10000000001,NULL}|1016",
+        ),
+        (
+            "SELECT x, pg_typeof(x)::oid FROM (             SELECT ARRAY(SELECT score FROM scores ORDER BY score DESC NULLS LAST) AS x) d",
+            "{10000000002,10000000001,NULL}|1016",
+        ),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
