@@ -768,7 +768,7 @@ mod signature;
 mod sql_syntax_calls;
 mod statistics;
 mod timestamp_precision;
-pub use timestamp_precision::{is_timestamp_precision_warning, placed_notice};
+pub use timestamp_precision::{is_timestamp_precision_warning, parse_noting_placed, retype_notice};
 mod time_zone_value;
 mod transaction_end;
 mod typed_literal;
@@ -885,7 +885,7 @@ struct Parser {
     /// A column definition carries a [`crate::ast::PrecisionWarning`] to place.
     precision_warned: bool,
     /// The precision warnings of `ALTER COLUMN … TYPE`s, sent as the statement's notices.
-    retype_warnings: Vec<crate::ast::PrecisionWarning>,
+    retype_warnings: Vec<(String, crate::ast::PrecisionWarning)>,
     /// The fields an `interval` column type keeps, beside `time_precision`.
     interval_fields: Option<crate::interval_typmod::IntervalFields>,
     /// The element length of the `char(n)[]` / `varchar(n)[]`, and the MySQL `BINARY(n)` /

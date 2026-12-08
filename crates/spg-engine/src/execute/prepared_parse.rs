@@ -47,20 +47,21 @@ impl Engine {
             .map(|(stmt, _)| stmt)
     }
 
+    /// The retyped columns' warnings of the statement `sql` Parse prepared, for it to send as it
+    /// runs: PostgreSQL 18.6 binds an `ALTER COLUMN … TYPE` at Execute, not at Parse.
+    pub(super) fn stash_retype_warnings(&mut self, sql: Option<&str>) {
+        let parsed = sql.and_then(|q| self.sess().plan_notices.get(q));
+        let warnings = parsed.map(|n| retype_warnings(n)).unwrap_or_default();
+        self.sess_mut().retype_warnings = warnings;
+    }
+
     pub(super) fn queue_parse_notices(&mut self, mut notices: Vec<String>) {
+        // a retyped column's warning waits for the statement to run
+        self.sess_mut().retype_warnings = retype_warnings(&notices);
+        notices.retain(|n| spg_sql::parser::retype_notice(n).is_none());
         if notices.is_empty() {
             return;
         }
-        // a notice the parser placed keeps its position
-        notices.retain(|n| match spg_sql::parser::placed_notice(n) {
-            (message, Some(at)) => {
-                if self.notice_severity_reaches_client(crate::NoticeSeverity::Warning) {
-                    self.warning_at(String::from(message), Some(at));
-                }
-                false
-            }
-            (_, None) => true,
-        });
         self.queue_raised(
             notices
                 .into_iter()
@@ -78,4 +79,12 @@ impl Engine {
         self.preprocess_rest_bound_rows(&mut stmt, params);
         Ok((stmt, notices))
     }
+}
+
+/// The retyped-column warnings among a parse's notices.
+pub(crate) fn retype_warnings(notices: &[String]) -> Vec<(usize, String, String)> {
+    let owned = |(at, column, message): (usize, &str, &str)| (at, column.into(), message.into());
+    (notices.iter())
+        .filter_map(|n| spg_sql::parser::retype_notice(n).map(owned))
+        .collect()
 }

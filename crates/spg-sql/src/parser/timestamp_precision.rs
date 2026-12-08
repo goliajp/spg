@@ -171,40 +171,58 @@ impl Parser {
     }
 }
 
-/// The notices `ALTER COLUMN … TYPE`s with a precision above 6 send, as PostgreSQL 18.6 sends
-/// them: each type's warning placed at its type name as it is bound, then each again, unplaced,
-/// as the new row is described. A placed one carries its position as
-/// [`placed_notice`] writes it.
+/// [`super::parse_noting_leaving_collations`], its notices also carrying each `ALTER COLUMN …
+/// TYPE` precision warning, which [`retype_notice`] reads: PostgreSQL 18.6 sends that warning
+/// as it binds the type, after it finds the table and the column, so the engine places and
+/// sends it as it runs the statement.
+///
+/// # Errors
+/// Returns the same lexical and syntax errors as [`super::parse_statement_noting`].
+pub fn parse_noting_placed(
+    input: &str,
+    dialect: crate::lexer::Dialect,
+    (readonly, logged): (bool, bool),
+    collations: &[String],
+) -> Result<(Statement, alloc::vec::Vec<String>), super::ParseError> {
+    let read = super::statement_text::Reading {
+        readonly: readonly && !dialect.speaks_mysql,
+        collations: (!logged).then_some(collations),
+    };
+    super::statement_text::parse_noting(input, dialect, read, true)
+}
+
+/// Each retyped column's warning, as `\u{1}position\u{1}column\u{1}message` with the
+/// 1-based character position of its type name.
 pub(super) fn retype_notices(
-    warnings: &[PrecisionWarning],
+    warnings: &[(String, PrecisionWarning)],
     input: &str,
     offsets: &[usize],
     notices: &mut alloc::vec::Vec<String>,
 ) {
-    for w in warnings {
+    for (column, w) in warnings {
         let at = offsets
             .get(w.token)
             .and_then(|&at| input.get(..at))
             .map(|before| before.chars().count() + 1);
-        notices.push(match at {
-            Some(at) => alloc::format!("{PLACED}{at}{PLACED}{}", w.message),
-            None => w.message.clone(),
-        });
+        if let Some(at) = at {
+            notices.push(alloc::format!(
+                "{RETYPED}{at}{RETYPED}{column}{RETYPED}{}",
+                w.message
+            ));
+        }
     }
-    notices.extend(warnings.iter().map(|w| w.message.clone()));
 }
 
-/// Marks a parser notice's statement position, which no message text holds.
-const PLACED: char = '\u{1}';
+/// Marks a retyped column's notice, which no message text holds.
+const RETYPED: char = '\u{1}';
 
-/// A parser notice's message, and the 1-based character position it was placed at.
+/// A notice [`parse_noting_placed`] returns for a retyped column: the 1-based character
+/// position of its type name, the column, and the message.
 #[must_use]
-pub fn placed_notice(notice: &str) -> (&str, Option<usize>) {
-    let placed = notice
-        .strip_prefix(PLACED)
-        .and_then(|rest| rest.split_once(PLACED))
-        .and_then(|(at, message)| Some((message, Some(at.parse().ok()?))));
-    placed.unwrap_or((notice, None))
+pub fn retype_notice(notice: &str) -> Option<(usize, &str, &str)> {
+    let mut parts = notice.strip_prefix(RETYPED)?.splitn(3, RETYPED);
+    let at = parts.next()?.parse().ok()?;
+    Some((at, parts.next()?, parts.next()?))
 }
 
 /// Gives each column or domain warning in `stmt` the character position of its type name in

@@ -111,30 +111,49 @@ impl Engine {
 }
 
 impl Engine {
-    /// The warnings an `ALTER COLUMN … TYPE` with a precision above 6 queued as it was parsed,
-    /// withdrawn when the table or a retyped column is not there: PostgreSQL 18.6 binds the
-    /// type only after it finds both, so it refuses without warning.
-    pub(crate) fn unbind_retype_warnings(&mut self, s: &spg_sql::ast::AlterTableStatement) {
-        if s.targets.iter().all(|t| retyped(t).is_none()) {
+    /// The warnings of an `ALTER COLUMN … TYPE` with a precision above 6, sent as PostgreSQL
+    /// 18.6 sends them: it binds each retyped column's type in turn, warning at the type name,
+    /// and stops at the first column or type it cannot find; when it found them all, it warns
+    /// again, unplaced, for each as it describes the new row. A missing table warns nothing.
+    pub(crate) fn bind_retype_warnings(&mut self, s: &spg_sql::ast::AlterTableStatement) {
+        let mut parsed = core::mem::take(&mut self.sess_mut().retype_warnings);
+        if parsed.is_empty() || !self.notice_severity_reaches_client(crate::NoticeSeverity::Warning)
+        {
             return;
         }
-        let found = self.active_catalog().get(&s.name).is_some_and(|t| {
-            let columns = &t.schema().columns;
-            (s.targets.iter().filter_map(retyped)).all(|n| columns.iter().any(|c| &c.name == n))
-        });
-        if !found {
-            let warned =
-                |n: &crate::Notice| spg_sql::parser::is_timestamp_precision_warning(&n.message);
-            self.sess_mut().pending_notices.retain(|n| !warned(n));
+        let cat = self.active_catalog();
+        let Some(table) = cat.get(&s.name) else {
+            return;
+        };
+        let columns = &table.schema().columns;
+        let mut bound = alloc::vec::Vec::new();
+        let mut all_found = true;
+        for t in &s.targets {
+            let spg_sql::ast::AlterTableTarget::AlterColumnType {
+                column, user_type, ..
+            } = t
+            else {
+                continue;
+            };
+            let known = user_type
+                .as_ref()
+                .is_none_or(|u| cat.user_type_key(u).is_some());
+            if !known || !columns.iter().any(|c| &c.name == column) {
+                all_found = false;
+                break;
+            }
+            if let Some(i) = parsed.iter().position(|(_, c, _)| c == column) {
+                bound.push(parsed.remove(i));
+            }
         }
-    }
-}
-
-/// The column an `ALTER COLUMN … TYPE` retypes.
-fn retyped(t: &spg_sql::ast::AlterTableTarget) -> Option<&String> {
-    match t {
-        spg_sql::ast::AlterTableTarget::AlterColumnType { column, .. } => Some(column),
-        _ => None,
+        for (at, _, message) in &bound {
+            self.warning_at(message.clone(), Some(*at));
+        }
+        if all_found {
+            for (_, _, message) in bound {
+                self.warning_at(message, None);
+            }
+        }
     }
 }
 

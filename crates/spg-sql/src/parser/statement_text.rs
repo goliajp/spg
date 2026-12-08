@@ -13,7 +13,7 @@ use super::{
 /// # Errors
 /// PostgreSQL's lexical or syntax error.
 pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
-    parse_noting(input, lexer::Dialect::PG, Reading::FRESH).map(|(stmt, _)| stmt)
+    parse_noting(input, lexer::Dialect::PG, Reading::FRESH, false).map(|(stmt, _)| stmt)
 }
 
 /// [`parse_statement`] for text SPG stored (a view's, a rule's or a
@@ -29,7 +29,7 @@ pub fn parse_stored_statement(input: &str) -> Result<Statement, ParseError> {
         collations: None,
         ..Reading::FRESH
     };
-    parse_noting(input, lexer::Dialect::PG, read).map(|(stmt, _)| stmt)
+    parse_noting(input, lexer::Dialect::PG, read, false).map(|(stmt, _)| stmt)
 }
 
 /// [`super::parse_statement_with`], with any diagnostics produced by parsing.
@@ -37,7 +37,7 @@ pub fn parse_statement_noting(
     input: &str,
     dialect: lexer::Dialect,
 ) -> Result<(Statement, Vec<String>), ParseError> {
-    parse_noting(input, dialect, Reading::FRESH)
+    parse_noting(input, dialect, Reading::FRESH, false)
 }
 
 /// Parses fresh read-only SQL with its diagnostics. Scalar aggregate syntax
@@ -53,7 +53,7 @@ pub fn parse_readonly_noting(
         readonly: !dialect.speaks_mysql,
         ..Reading::FRESH
     };
-    parse_noting(input, dialect, read)
+    parse_noting(input, dialect, read, false)
 }
 
 /// [`parse_statement_noting`], or with `readonly` [`parse_readonly_noting`],
@@ -76,7 +76,7 @@ pub fn parse_noting_leaving_collations(
         readonly: readonly && !dialect.speaks_mysql,
         collations: (!logged).then_some(collations),
     };
-    parse_noting(input, dialect, read)
+    parse_noting(input, dialect, read, false)
 }
 
 /// How a statement's text is read.
@@ -95,10 +95,13 @@ impl Reading<'_> {
     };
 }
 
-fn parse_noting(
+/// With `placed`, the notices also carry each retyped column's precision warning as
+/// [`super::retype_notice`] reads it.
+pub(super) fn parse_noting(
     input: &str,
     dialect: lexer::Dialect,
     read: Reading<'_>,
+    placed: bool,
 ) -> Result<(Statement, Vec<String>), ParseError> {
     let (mut tokens, offsets, merges) =
         lexer::tokenize_reading(input, dialect, read.collations.is_none())
@@ -125,7 +128,14 @@ fn parse_noting(
         super::timestamp_precision::place_precision_warnings(&mut stmt, input, &offsets);
     }
     let mut notices = p.notices;
-    super::timestamp_precision::retype_notices(&p.retype_warnings, input, &offsets, &mut notices);
+    if placed {
+        super::timestamp_precision::retype_notices(
+            &p.retype_warnings,
+            input,
+            &offsets,
+            &mut notices,
+        );
+    }
     Ok((stmt, notices))
 }
 

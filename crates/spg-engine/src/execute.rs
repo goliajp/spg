@@ -1214,9 +1214,9 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.sess_mut().mysql_statement_warning_count = 0;
         self.sess_mut().mysql_command_info = None;
-        // the folding below resolves names: on this session's path, not the
-        // one the thread last ran for
+        // the folding below resolves names: on this session's path, not the last statement's
         self.install_statement_names();
+        self.stash_retype_warnings(sql);
         // 9.0.0 — one clock reading for this statement; see `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
         // a timestamp bound without a type takes the one its place

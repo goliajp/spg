@@ -157,7 +157,7 @@ impl Parser {
         let (new_type, _, _, user_type, coll, coll_explicit, coll_name, _, _, _, _, _, _, _) =
             self.parse_type_with_implied_flags()?;
         if let Some(w) = self.take_precision_warning(type_at) {
-            self.retype_warnings.push(w);
+            self.retype_warnings.push((col_name.clone(), w));
         }
         let (time_precision, interval_fields) =
             (self.time_precision.take(), self.interval_fields.take());

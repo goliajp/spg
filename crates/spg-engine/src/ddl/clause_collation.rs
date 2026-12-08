@@ -130,7 +130,7 @@ impl Engine {
         let dialect = self.sql_dialect();
         let logged = crate::replay_mode::active();
         let parse = |left: &[String]| {
-            spg_sql::parser::parse_noting_leaving_collations(sql, dialect, (readonly, logged), left)
+            spg_sql::parser::parse_noting_placed(sql, dialect, (readonly, logged), left)
         };
         let mut left = Vec::new();
         loop {
