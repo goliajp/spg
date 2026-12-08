@@ -61,7 +61,7 @@ fn differing_or_unverified_modifiers_do_not_become_column_keys() {
     let mut e = Engine::new();
     for sql in [
         "CREATE DOMAIN label AS varchar(10)",
-        "CREATE TABLE measurements (id int, v varchar(10), raw varchar, n numeric(8,2), ts timestamp(3), raw_ts timestamp, exact_ts timestamp(6), d label)",
+        "CREATE TABLE measurements (id int, v varchar(10), raw varchar, n numeric(8,2), ts timestamp(3), raw_ts timestamp, d label)",
     ] {
         e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
     }
@@ -82,7 +82,7 @@ fn differing_or_unverified_modifiers_do_not_become_column_keys() {
         "ts::timestamp(4)",
         "ts::timestamp(3) with time zone",
         "raw_ts::timestamp(6)",
-        "exact_ts::timestamp(7)",
+        "ts::timestamp(7)",
         "d::varchar(10)",
     ] {
         let sql = format!("CREATE STATISTICS refused ON ({expr}),id FROM measurements");

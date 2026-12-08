@@ -124,3 +124,126 @@ fn a_column_keeps_its_declared_type() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+const TIMESTAMP_CASTS: &str = "SELECT CAST('2024-01-02 03:04:05.123789' AS timestamp(7)) AS local_time, \
+     '2024-01-02 03:04:05.123789+00'::timestamp(7) with time zone AS utc_time";
+const TIMESTAMP_WARNINGS: [&str; 2] = [
+    "TIMESTAMP(7) precision reduced to maximum allowed, 6",
+    "TIMESTAMP(7) WITH TIME ZONE precision reduced to maximum allowed, 6",
+];
+
+fn precision_warnings(messages: &[crate::e2e_error_position_900::PgMessage]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|m| m.ty == b'N')
+        .map(|m| {
+            assert_eq!(field(&m.body, b'S').as_deref(), Some("WARNING"));
+            assert_eq!(field(&m.body, b'C').as_deref(), Some("22023"));
+            field(&m.body, b'M').expect("warning message")
+        })
+        .collect()
+}
+
+#[test]
+fn timestamp_casts_warn_and_keep_the_effective_precision() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "SET TIME ZONE 'UTC'");
+    let direct = query(&mut s, TIMESTAMP_CASTS);
+    assert_eq!(precision_warnings(&direct), TIMESTAMP_WARNINGS);
+    assert_eq!(
+        one(&mut s, TIMESTAMP_CASTS),
+        "2024-01-02 03:04:05.123789|2024-01-02 03:04:05.123789+00"
+    );
+    let sql_prepare = query(&mut s, &format!("PREPARE time_casts AS {TIMESTAMP_CASTS}"));
+    assert_eq!(precision_warnings(&sql_prepare), TIMESTAMP_WARNINGS);
+    assert_eq!(
+        precision_warnings(&query(&mut s, "EXECUTE time_casts")),
+        Vec::<String>::new()
+    );
+    assert_extended_timestamp_precision(&mut s);
+}
+
+fn assert_extended_timestamp_precision(s: &mut std::net::TcpStream) {
+    use crate::e2e_error_position_900::{read_until_ready, send_msg};
+
+    for statement in ["first", "second"] {
+        send_msg(
+            s,
+            b'P',
+            format!("{statement}\0{TIMESTAMP_CASTS}\0\0\0").as_bytes(),
+        );
+        send_msg(s, b'D', format!("S{statement}\0").as_bytes());
+        send_msg(s, b'S', &[]);
+        let messages = read_until_ready(s);
+        assert_eq!(precision_warnings(&messages), TIMESTAMP_WARNINGS);
+        let complete = messages
+            .iter()
+            .position(|m| m.ty == b'1')
+            .expect("ParseComplete");
+        assert!(messages[..complete].iter().any(|m| m.ty == b'N'));
+        let row = &messages
+            .iter()
+            .find(|m| m.ty == b'T')
+            .expect("RowDescription")
+            .body;
+        assert_eq!(&row[..2], &2_i16.to_be_bytes());
+        let mut fields = &row[2..];
+        for (name, oid) in [("local_time", 1114_u32), ("utc_time", 1184)] {
+            let end = fields.iter().position(|&b| b == 0).expect("field name");
+            assert_eq!(&fields[..end], name.as_bytes());
+            let metadata = &fields[end + 1..];
+            assert_eq!(&metadata[6..10], &oid.to_be_bytes());
+            assert_eq!(&metadata[12..16], &6_i32.to_be_bytes());
+            fields = &metadata[18..];
+        }
+        assert_eq!(fields, &[] as &[u8]);
+    }
+}
+
+#[test]
+fn statistics_casts_warn_when_executed() {
+    use crate::e2e_error_position_900::{read_until_ready, send_msg};
+
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "CREATE TABLE times (i int, t timestamp(6), z timestamptz(6), narrow timestamp(3))",
+    );
+    let create = "CREATE STATISTICS time_stats ON i, (t::timestamp(7)), \
+                  (CAST(z AS timestamptz(7))) FROM times";
+    send_msg(&mut s, b'P', format!("stats\0{create}\0\0\0").as_bytes());
+    send_msg(&mut s, b'D', b"Sstats\0");
+    send_msg(&mut s, b'S', &[]);
+    let parsed = read_until_ready(&mut s);
+    assert_eq!(precision_warnings(&parsed), Vec::<String>::new());
+    assert!(parsed.iter().any(|m| m.ty == b'1'));
+    send_msg(&mut s, b'B', b"\0stats\0\0\0\0\0\0\0");
+    send_msg(&mut s, b'E', b"\0\0\0\0\0");
+    send_msg(&mut s, b'S', &[]);
+    let executed = read_until_ready(&mut s);
+    assert_eq!(precision_warnings(&executed), TIMESTAMP_WARNINGS);
+    assert!(executed.iter().any(|m| m.ty == b'C'));
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT stxkeys::text, stxexprs IS NULL, pg_get_statisticsobjdef(oid)              FROM pg_statistic_ext WHERE stxname = 'time_stats'"
+        ),
+        "1 2 3|t|CREATE STATISTICS public.time_stats ON i, t, z FROM times"
+    );
+    let direct = query(
+        &mut s,
+        "CREATE STATISTICS time_direct ON i, (t::timestamp(7)) FROM times",
+    );
+    assert_eq!(precision_warnings(&direct), [TIMESTAMP_WARNINGS[0]]);
+    let different = query(
+        &mut s,
+        "CREATE STATISTICS time_other ON i, (narrow::timestamp(7)) FROM times",
+    );
+    let err = different
+        .iter()
+        .find(|m| m.ty == b'E')
+        .expect("expression unsupported");
+    assert_eq!(field(&err.body, b'C').as_deref(), Some("42601"));
+}
