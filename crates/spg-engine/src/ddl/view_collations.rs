@@ -7,21 +7,41 @@
 
 use alloc::string::String;
 
-use spg_sql::ast::{CteBody, Expr, SelectStatement};
+use spg_sql::ast::{Cte, Expr, FromSlot, SelectStatement, TableRef};
 use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of, written_key};
 use spg_storage::Catalog;
 
 use super::collations::{Found, builtin};
+use super::schema_rename_exprs::each_dml_part;
 use crate::{Engine, EngineError};
+
+/// Each SELECT a WITH query holds, a data-modifying one's source query and
+/// the subqueries of its FROM or USING included.
+fn each_cte_select(ctes: &mut [Cte], f: &mut dyn FnMut(&mut SelectStatement)) {
+    let f = core::cell::RefCell::new(f);
+    let one = |q: &mut SelectStatement| each_select(q, &mut **f.borrow_mut());
+    let below = |e: &mut Expr| {
+        let _ = e.for_each_subquery_mut::<EngineError>(&mut |q| {
+            one(q);
+            Ok(())
+        });
+    };
+    let mut table = |t: &mut TableRef| {
+        let _ = t.try_for_each_slot_mut::<EngineError>(&mut |slot| {
+            match slot {
+                FromSlot::Select(q) => one(q),
+                FromSlot::Expr(e) => below(e),
+            }
+            Ok(())
+        });
+    };
+    each_dml_part(ctes, None, &mut |q| one(q), &mut table, &mut |e| below(e));
+}
 
 /// Each SELECT in `s`, `s` first, each possibly more than once.
 fn each_select(s: &mut SelectStatement, f: &mut dyn FnMut(&mut SelectStatement)) {
     f(s);
-    for c in &mut s.ctes {
-        if let CteBody::Select(b) = &mut c.body {
-            each_select(b, f);
-        }
-    }
+    each_cte_select(&mut s.ctes, f);
     if let Some(from) = &mut s.from {
         let items =
             core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table));

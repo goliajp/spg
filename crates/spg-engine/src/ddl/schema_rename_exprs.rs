@@ -87,8 +87,8 @@ fn rename_collation(name: &mut String, old: &str, new: &str) -> bool {
     hit
 }
 
-/// What a data-modifying statement holds beside the expressions its walker
-/// visits: each WITH query, the query an INSERT in a WITH reads, and the
+/// What a statement holds beside the expressions its walker visits: each
+/// WITH query, the query an INSERT or a MERGE in a WITH reads, and the
 /// FROM of an UPDATE or the USING of a DELETE.
 pub(super) fn each_dml_part(
     ctes: &mut [Cte],
@@ -118,7 +118,12 @@ pub(super) fn each_dml_part(
             CteBody::Delete(d) => {
                 each_dml_part(&mut d.ctes, d.using.as_deref_mut(), select, table, on)
             }
-            CteBody::Merge(_) => {}
+            CteBody::Merge(m) => {
+                each_dml_part(&mut m.ctes, None, select, table, on);
+                if let Some(q) = &mut m.source_select {
+                    select(q);
+                }
+            }
         }
     }
     if let Some(src) = from {
@@ -162,6 +167,13 @@ fn edit_table_ref(t: &mut TableRef, ed: &Edit<'_>) {
 }
 
 fn edit_select(s: &mut SelectStatement, ed: &Edit<'_>) {
+    each_dml_part(
+        &mut s.ctes,
+        None,
+        &mut |q| edit_select(q, ed),
+        &mut |t| edit_table_ref(t, ed),
+        &mut |e| edit_expr(e, ed),
+    );
     if let Some(from) = &mut s.from {
         edit_table_ref(&mut from.primary, ed);
         for j in &mut from.joins {
