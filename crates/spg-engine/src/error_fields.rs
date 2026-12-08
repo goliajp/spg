@@ -81,14 +81,29 @@ pub fn error_fields(sqlstate: &str, main: &str, table: Option<&str>) -> ErrorFie
 }
 
 /// Fields a statement named itself (`RAISE … USING TABLE = …`) ride after
-/// the message text, each as a unit separator (U+001F), its wire code
-/// (`s t c d n`) and the value. NUL would be safer from user text but
-/// already separates schema from name in relation keys, which messages
-/// show with a dot.
+/// the message text, each as [`FIELD`], its wire code (`s t c d n`) and the
+/// value.
 pub const NAMED: char = '\u{1f}';
 
+/// What starts each named field: NUL, which no text a client sends holds
+/// (a RAISE message may hold a unit separator), then [`NAMED`].
+pub(crate) const FIELD: &str = "\0\u{1f}";
+
+/// `msg` with its relation keys shown dotted
+/// ([`spg_sql::namespace::shown_keys`]), the NUL of each [`FIELD`] kept.
+pub(crate) fn shown_keys(msg: String) -> String {
+    if !msg.contains(FIELD) {
+        return spg_sql::namespace::shown_keys(msg);
+    }
+    let parts: alloc::vec::Vec<String> = msg
+        .split(FIELD)
+        .map(|p| spg_sql::namespace::shown_keys(String::from(p)))
+        .collect();
+    parts.join(FIELD)
+}
+
 pub fn write_named(msg: &mut String, code: u8, value: &str) {
-    msg.push(NAMED);
+    msg.push_str(FIELD);
     msg.push(char::from(code));
     msg.push_str(value);
 }
@@ -97,10 +112,10 @@ pub fn write_named(msg: &mut String, code: u8, value: &str) {
 #[must_use]
 pub fn take_named(main: &str) -> (&str, ErrorFields) {
     let mut f = ErrorFields::default();
-    let Some((text, rest)) = main.split_once(NAMED) else {
+    let Some((text, rest)) = main.split_once(FIELD) else {
         return (main, f);
     };
-    for part in rest.split(NAMED) {
+    for part in rest.split(FIELD) {
         let mut chars = part.chars();
         let slot = match chars.next() {
             Some('s') => &mut f.schema,

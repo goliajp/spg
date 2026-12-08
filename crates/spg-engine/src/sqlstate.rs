@@ -38,7 +38,7 @@ use topics::{copy_sqlstate, object_sqlstate, window_sqlstate};
 /// A relation key in the message shows as its name was written.
 pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     let (code, msg) = classify(e);
-    (code, spg_sql::namespace::shown_keys(msg))
+    (code, crate::error_fields::shown_keys(msg))
 }
 
 fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {

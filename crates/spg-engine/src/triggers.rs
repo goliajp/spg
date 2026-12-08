@@ -789,7 +789,7 @@ fn run_stmts<'s>(
                 let format = raise_options::has_format(message, errcode.as_ref());
                 raise_options::apply(options, format, ctx.function, &mut eval_opt, &mut resolved)?;
                 // with no message at all, PG's is the SQLSTATE itself
-                let bare = resolved.is_empty() || resolved.starts_with(crate::error_fields::NAMED);
+                let bare = resolved.is_empty() || resolved.starts_with(crate::error_fields::FIELD);
                 if let Some(d) = eval_opt(detail)? {
                     resolved.push_str(" DETAIL: ");
                     resolved.push_str(&d);
