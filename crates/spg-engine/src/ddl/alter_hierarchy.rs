@@ -126,7 +126,11 @@ impl Engine {
         }
         for (child, step) in steps {
             match step {
-                Step::Run(t) => {
+                Step::Run(mut t) => {
+                    // the parent's declaration warned; a child's copy of it does not
+                    if let T::AddColumn { column, .. } = &mut *t {
+                        column.precision_warning = None;
+                    }
                     let target_name = exact_name(self.active_catalog(), &child);
                     self.alter_in_hierarchy(&target_name, *t, Reach::FromParent)
                         .map_err(|err| err.on_table(&child))?;

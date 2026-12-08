@@ -57,6 +57,11 @@ impl Engine {
             .map(|_| column.identity_options.clone().unwrap_or_default());
         let mut cols = table.schema().columns.clone();
         cols.push(ColumnSchema::new(column.name.clone(), DataType::Text, true));
+        // PostgreSQL 18.6 reads an added column's type three times: bound with
+        // its position, then twice more around the default
+        let declared = self.declared_precision(core::slice::from_ref(&column));
+        self.warn_bound_precision(declared.as_ref());
+        self.warn_described_precision(declared.as_ref());
         let stored = crate::expr_names::stored_exprs_of(core::slice::from_ref(&column), &[]);
         for (e, place) in &stored {
             self.check_expr_names(e, &cols, *place)?;
@@ -79,6 +84,7 @@ impl Engine {
         } else {
             None
         };
+        self.warn_described_precision(declared.as_ref());
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
