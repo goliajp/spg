@@ -229,22 +229,6 @@ impl Engine {
             spg_sql::ast::Statement::Insert(ins) if !types.is_empty() => {
                 let mut ins = ins.clone();
                 ins.rows.iter_mut().flatten().for_each(typed);
-                // and under a sign, whose operator the type chooses
-                for cell in ins.rows.iter_mut().flatten() {
-                    let signed = |n: &mut Expr| {
-                        // an undeclared one stays unknown, which a sign refuses
-                        if let Expr::Unary { expr, .. } = n
-                            && let Expr::Placeholder(k) = **expr
-                            && types
-                                .get(usize::from(k).wrapping_sub(1))
-                                .is_some_and(|t| !t.is_empty())
-                        {
-                            typed(expr);
-                        }
-                        Ok::<(), EngineError>(())
-                    };
-                    cell.for_each_node_mut(&mut { signed }, &mut |_| Ok(()))?;
-                }
                 if let Some(sel) = ins.select_source.as_deref_mut() {
                     for item in &mut sel.items {
                         if let SelectItem::Expr { expr, .. } = item {

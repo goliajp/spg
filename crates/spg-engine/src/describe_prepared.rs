@@ -1,6 +1,8 @@
 //! Describing a prepared statement, with the analysis PostgreSQL does at
 //! Parse: a parameter handed to a function has the type declared for it.
 
+mod untyped_signs;
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -28,6 +30,7 @@ impl Engine {
         &self,
         stmt: &Statement,
     ) -> Result<(Vec<u32>, Vec<ColumnSchema>), EngineError> {
+        untyped_signs::refuse(stmt, &[])?;
         self.analyse(stmt)?;
         Ok(self.describe_prepared(stmt))
     }
@@ -56,6 +59,7 @@ impl Engine {
         stmt: &Statement,
         types: &[String],
     ) -> Result<(Vec<u32>, Vec<ColumnSchema>), EngineError> {
+        untyped_signs::refuse(stmt, types)?;
         let typed = with_typed_arguments(stmt, types);
         self.analyse(typed.as_ref().unwrap_or(stmt))?;
         let (params, mut columns) = self.describe_prepared(stmt);
@@ -271,7 +275,6 @@ fn in_expr(e: &mut Expr, arg: &dyn Fn(&mut Expr)) -> Result<(), EngineError> {
                     }
                     arg(right);
                 }
-                Expr::Unary { expr, .. } => arg(expr),
                 _ => {}
             }
             Ok(())
