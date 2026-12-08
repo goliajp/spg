@@ -2632,18 +2632,8 @@ fn eval_cast_arm(
         && let Value::Timestamp(t) = &v
         && ctx.is_timestamptz(expr)
     {
-        let local = match *t {
-            i64::MAX | i64::MIN => i128::from(*t),
-            t => i128::from(t) + i128::from(ctx.session_tz_offset_at(t)),
-        };
-        let local = match target {
-            CastTarget::Date if *t == i64::MAX => Value::Date(i32::MAX),
-            CastTarget::Date if *t == i64::MIN => Value::Date(i32::MIN),
-            CastTarget::Date => Value::Date(local.div_euclid(86_400_000_000) as i32),
-            _ if to_time => Value::Time(local.rem_euclid(86_400_000_000) as i64),
-            _ if *t == i64::MAX || *t == i64::MIN => Value::Timestamp(*t),
-            _ => Value::Timestamp(zone_wall::in_range(zone_wall::instant(local))?),
-        };
+        let off = ctx.session_tz_offset_at(*t);
+        let local = zone_wall::cast_wall(*t, off, target, to_time)?;
         return if named.is_some() {
             cast::cast_value_ref_in(local, target, false)
         } else {

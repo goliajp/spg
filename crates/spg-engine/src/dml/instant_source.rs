@@ -108,6 +108,7 @@ pub(super) fn values_cell_to_value(
     {
         return in_session(&e, catalog, sess);
     }
+    // a release before 9.2.0 read an instant's cast in VALUES on UTC
     if let Some(sess) = sess
         && let Expr::Cast { expr, target } = &e
         && ((matches!(
@@ -115,7 +116,8 @@ pub(super) fn values_cell_to_value(
             spg_sql::ast::CastTarget::Timestamp
                 | spg_sql::ast::CastTarget::Date
                 | spg_sql::ast::CastTarget::Text
-        ) && values_source_names_an_instant(expr, catalog, order))
+        ) && !crate::replay_mode::older_release()
+            && values_source_names_an_instant(expr, catalog, order))
             // `today` and its kin read the session's calendar
             || matches!(expr.as_ref(), Expr::Literal(spg_sql::ast::Literal::String(w))
                 if crate::eval::relative_dates::relative_word_target(w, spg_storage::DataType::Date).is_some()))
@@ -203,11 +205,18 @@ pub(super) fn naive_assignment_from_tstz(
 }
 
 /// The wall clock a finite instant shows in the session zone, `None` on UTC; an error when that
-/// reading lies past the timestamp range.
+/// reading lies past the timestamp range. A statement a release before 9.2.0 logged replays as
+/// it stored then: an infinity shifted too, and a reading past an i64 leaving the instant.
 fn session_wall(z: &crate::eval::SessionCoercion, utc: i64) -> Result<Option<i64>, EngineError> {
     let Some(zone) = z.zone.as_deref() else {
         return Ok(None);
     };
+    if crate::replay_mode::older_release() {
+        return Ok(z
+            .offset
+            .and_then(|f| f(zone, utc))
+            .and_then(|off| utc.checked_add(off)));
+    }
     if utc == i64::MAX || utc == i64::MIN {
         return Ok(None);
     }
