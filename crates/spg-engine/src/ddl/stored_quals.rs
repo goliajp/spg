@@ -6,6 +6,7 @@
 //! operators fails, which each INSERT using it reports (matches PG18
 //! behavior).
 
+use alloc::string::String;
 use spg_sql::ast::{CreateIndexStatement, Expr};
 use spg_storage::ColumnSchema;
 
@@ -55,4 +56,46 @@ impl Engine {
         crate::operand_types::check_stored(e, cols, cat, self.sess().speaks_mysql)?;
         crate::operand_types::boolean(clause, e, cols, cat)
     }
+}
+
+/// `schema` with the constant `default` computed once now, or, where an
+/// operator in it fails, computed by each INSERT that uses it.
+pub(super) fn constant_default(
+    mut schema: ColumnSchema,
+    default: Expr,
+    written: Option<String>,
+    mysql: bool,
+    catalog: Option<&spg_storage::Catalog>,
+) -> Result<ColumnSchema, EngineError> {
+    let folded = crate::dml::mysql_assign::constant(default.clone(), mysql, catalog);
+    // a user-typed column is still the parser's Text placeholder
+    // here; its default is coerced once the type is bound
+    let coerced = match folded {
+        Ok(raw) if schema.user_enum_type.is_some() => Ok(raw),
+        Ok(raw) if mysql => {
+            let (v, text) = crate::dml::mysql_assign::default(raw, &schema)?;
+            schema.default_text = written.or(text);
+            Ok(v)
+        }
+        Ok(raw) => crate::coerce_value(raw, schema.ty, &schema.name, 0),
+        Err(e) => Err(e),
+    };
+    match coerced {
+        Ok(v) => Ok(schema.with_default(v)),
+        Err(e) if !mysql && computed_later(&default, &e) => {
+            Ok(schema.with_runtime_default(alloc::format!("{default}")))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `e`, refused computing the default `default` once when its
+/// column was declared, is the error of an operator the default applies,
+/// which every INSERT computing the default raises instead, rather than a
+/// constant the declaration reads (`DEFAULT 1/0` is declared, `DEFAULT
+/// 'abc'` on an integer is not; matches PG18 behavior).
+fn computed_later(default: &Expr, e: &EngineError) -> bool {
+    let operator = matches!(default, Expr::Binary { .. } | Expr::Unary { .. });
+    let (code, _) = crate::sqlstate::error_to_wire(e);
+    operator && matches!(&*code, "22012" | "22003")
 }

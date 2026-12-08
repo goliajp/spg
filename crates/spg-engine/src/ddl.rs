@@ -6105,19 +6105,7 @@ pub(crate) fn column_def_to_schema_in(
                 }
                 other => other,
             };
-            let raw = crate::dml::mysql_assign::constant(default_expr, mysql, catalog)?;
-            // a user-typed column is still the parser's Text placeholder
-            // here; its default is coerced once the type is bound
-            let coerced = if schema.user_enum_type.is_some() {
-                raw
-            } else if mysql {
-                let (v, text) = crate::dml::mysql_assign::default(raw, &schema)?;
-                schema.default_text = written.or(text);
-                v
-            } else {
-                coerce_value(raw, ty, &c.name, 0)?
-            };
-            schema = schema.with_default(coerced);
+            schema = stored_quals::constant_default(schema, default_expr, written, mysql, catalog)?;
         }
     }
     if c.auto_increment {

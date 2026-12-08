@@ -3,7 +3,24 @@
 //! cannot read, a sign on an untyped parameter, a sequence's type, a
 //! policy's qualifiers, a column default, a type's length.
 
+use crate::e2e_error_position_900::{field, query, run};
 use crate::e2e_error_position_gaps_920::{Case, differences, server};
+
+/// A column default whose operator fails is kept, and each INSERT that
+/// computes it fails with the operator's error.
+#[test]
+fn an_insert_computes_a_failing_default() {
+    let (_guard, mut s) = server();
+    run(&mut s, "CREATE TABLE x1 (id int, a int DEFAULT 1/0)");
+    let msgs = query(&mut s, "INSERT INTO x1 (id) VALUES (1)");
+    let e = msgs.iter().find(|m| m.ty == b'E').expect("an error");
+    assert_eq!(field(&e.body, b'C').as_deref(), Some("22012"));
+    let msgs = query(&mut s, "INSERT INTO x1 VALUES (1, 5)");
+    assert!(
+        msgs.iter().all(|m| m.ty != b'E'),
+        "an explicit value needs no default"
+    );
+}
 
 /// A quoted literal a column cannot read is reported at that literal, not at
 /// an earlier one with the same text, and not at all where a cast reads it.
@@ -195,6 +212,39 @@ fn a_policy_qualifier_is_analysed_at_create() {
             "ok",
             "",
             None,
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
+/// An operator failing in a column default fails each INSERT using it, not
+/// the CREATE TABLE; a literal its column cannot read fails at once.
+#[test]
+fn a_failing_operator_in_a_default_is_left_to_insert() {
+    let cases: [Case<'_>; 3] = [
+        (
+            "CREATE TABLE x1 (a int DEFAULT 1/0)",
+            &[],
+            &[],
+            "ok",
+            "",
+            None,
+        ),
+        (
+            "CREATE TABLE x1 (a int DEFAULT -(-2147483648))",
+            &[],
+            &[],
+            "ok",
+            "",
+            None,
+        ),
+        (
+            "CREATE TABLE x1 (a int DEFAULT 1/0, b int DEFAULT 'abc')",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(51),
         ),
     ];
     assert_eq!(differences(&cases), Vec::<String>::new());
