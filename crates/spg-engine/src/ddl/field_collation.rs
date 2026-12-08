@@ -31,7 +31,7 @@ impl Engine {
             {
                 Some(Found::Builtin(_, name)) => name.to_string(),
                 Some(Found::User(key)) => key,
-                None if crate::collate::is_known(&written) && !self.miscased_builtin(&written) => {
+                None if crate::collate::is_known(&written) && !self.unlisted_declared(&written) => {
                     written
                 }
                 None => return Err(crate::collate::unknown_collation_error(&written, false)),

@@ -94,7 +94,7 @@ impl Engine {
         let written = col.collation_name.clone()?;
         let name: String = self.bound_collation(&written).0;
         // the collation is looked up before whether the type takes one is asked
-        if !crate::collate::is_known(&name) {
+        if !crate::collate::is_known(&name) || self.unlisted_declared(&written) {
             return Some(self.undeclarable_collation(&written, &name, nth));
         }
         col.collation_name = Some(name);

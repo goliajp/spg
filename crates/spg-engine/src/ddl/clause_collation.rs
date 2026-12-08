@@ -151,17 +151,18 @@ impl Engine {
         }
     }
 
-    /// Whether `written` differs only in case from a row of pg_collation, as
-    /// an unquoted `C` or `POSIX` does once folded: on PostgreSQL's wire it
-    /// names nothing. A statement a log replays declares it as the release
-    /// that logged it did.
-    pub(crate) fn miscased_builtin(&self, written: &str) -> bool {
+    /// Whether a declared `written` names no row of pg_collation and no
+    /// collation a user made, as an unquoted `C` folded to `c` or a locale's
+    /// other spelling (`de_DE.utf8`) does: on PostgreSQL's wire it names
+    /// nothing. MySQL's and SPG's own spellings are left to the dialect, and
+    /// text an older release logged or stored declares it as that release did.
+    pub(crate) fn unlisted_declared(&self, written: &str) -> bool {
         !self.sess().speaks_mysql
             && !crate::replay_mode::active()
+            && !crate::replay_mode::older_release()
+            && !crate::replay_mode::stored()
+            && !foreign(written)
             && matches!(self.find_collation(written), Ok(None))
-            && crate::collation_catalog::PG_COLLATIONS
-                .iter()
-                .any(|r| r.1.eq_ignore_ascii_case(written))
     }
 
     /// The identity a column declaring the collation keyed `key` brings.

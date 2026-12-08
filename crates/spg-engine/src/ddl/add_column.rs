@@ -76,7 +76,7 @@ impl Engine {
         if let (Some(w), Some(bound)) = (&written, &col_schema.collation_name)
             && !add_mysql
             && !crate::replay_mode::active()
-            && (!crate::collate::is_known(bound) || self.miscased_builtin(w))
+            && (!crate::collate::is_known(bound) || self.unlisted_declared(w))
         {
             return Err(self.undeclarable_collation(w, bound, 0));
         }

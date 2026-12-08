@@ -3672,7 +3672,7 @@ impl Engine {
                 }
             })?;
             // PG 18.4 refuses a name not in its catalogue, an unquoted `C` folded to `c` too
-            if !crate::collate::is_known(name) || self.miscased_builtin(&written) {
+            if !crate::collate::is_known(name) || self.unlisted_declared(&written) {
                 return Err(self.undeclarable_collation(&written, name, nth));
             }
             if !crate::collate::is_supported(name) {
