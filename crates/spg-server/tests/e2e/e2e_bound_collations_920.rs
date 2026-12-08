@@ -126,3 +126,44 @@ fn a_string_body_resolves_its_collation_under_the_callers_path() {
         ],
     );
 }
+
+/// A SQL-standard body, `RETURN …` or `BEGIN ATOMIC … END`, is bound when
+/// the routine is made, as a view is: PostgreSQL 18.6 calls it under any
+/// path with the collation the path found then.
+#[test]
+fn a_standard_body_uses_the_collation_bound_at_create() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(&mut s, SETUP);
+    let calls = [
+        ("select public.fr('a', 'B'), public.fa('a', 'B')", "t|t"),
+        ("select string_agg(x, ',') from public.fs() x", "a,b,B,C"),
+        ("call public.pa(null)", "t"),
+    ];
+    check(
+        &mut s,
+        &[
+            (
+                "create function public.fr(text, text) returns boolean language sql return $1 < $2 collate c",
+                "",
+            ),
+            (
+                "create function public.fa(text, text) returns boolean language sql begin atomic select $1 < $2 collate c; end",
+                "",
+            ),
+            (
+                "create function public.fs() returns setof text language sql begin atomic select x from (values ('B'), ('a'), ('C'), ('b')) v(x) order by x collate c; end",
+                "",
+            ),
+            (
+                "create procedure public.pa(inout r boolean) language sql begin atomic select 'a' < 'B' collate c; end",
+                "",
+            ),
+        ],
+    );
+    check(&mut s, &calls);
+    check(&mut s, &[("set search_path = public", "")]);
+    check(&mut s, &calls);
+    check(&mut s, &[("set search_path = ''", "")]);
+    check(&mut s, &calls);
+}
