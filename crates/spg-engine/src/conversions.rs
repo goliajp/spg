@@ -1916,8 +1916,7 @@ pub(crate) fn coerce_int_to_year(n: i64, col_name: &str) -> Result<Value<'static
 ///
 /// Accepts:
 ///   * `HH:MM:SS`            — exact-second precision
-///   * `HH:MM:SS.f` .. `.ffffff` — 1-6 fractional digits, right-padded
-///     with zeros to microseconds
+///   * `HH:MM:SS.f…` — fractional digits, rounded to microseconds
 ///
 /// Range: hour 0..=24 (`24:00:00` is PG's day-end special, measured
 /// round 764), minute 0..=59, second 0..=59. Anything else returns
@@ -1960,21 +1959,7 @@ pub(crate) fn parse_time_str(s: &str) -> Option<i64> {
     if hh > 24 || mm > 59 || ss > 59 || (hh == 24 && (mm != 0 || ss != 0)) {
         return None;
     }
-    let frac_us: i64 = match frac {
-        None => 0,
-        Some(f) => {
-            if f.is_empty() || f.len() > 6 || !f.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            // Right-pad with zeros so '.5' = 500000 µsec.
-            let mut padded = alloc::string::String::with_capacity(6);
-            padded.push_str(f);
-            while padded.len() < 6 {
-                padded.push('0');
-            }
-            padded.parse().ok()?
-        }
-    };
+    let frac_us = frac.map_or(Some(0), crate::eval::fraction_seconds::fraction_micros)?;
     if hh == 24 && frac_us != 0 {
         return None;
     }

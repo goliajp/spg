@@ -1240,8 +1240,7 @@ fn parse_month_name_date(s: &str, order: DateOrder) -> Option<i32> {
 
 /// Parse `YYYY-MM-DD[ HH:MM:SS[.ffffff]]` into a `Timestamp`
 /// (microseconds since Unix epoch). The time portion is optional;
-/// missing → midnight. The fractional portion accepts 1–6 digits and
-/// pads with zeros to microseconds.
+/// missing → midnight. The fractional portion rounds to microseconds.
 pub fn parse_timestamp_literal(s: &str) -> Option<i64> {
     parse_timestamp_literal_ordered(s, DateOrder::Mdy)
 }
@@ -1616,21 +1615,7 @@ fn parse_time_of_day_micros_tz(t: &str) -> Option<(i64, Option<i64>)> {
     if !(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss) {
         return None;
     }
-    let frac_micros: i64 = match frac_str {
-        None => 0,
-        Some(f) => {
-            // Pad right with zeros to 6 digits, then truncate extras.
-            if f.is_empty() || f.len() > 9 {
-                return None;
-            }
-            let mut padded = String::with_capacity(6);
-            padded.push_str(&f[..f.len().min(6)]);
-            while padded.len() < 6 {
-                padded.push('0');
-            }
-            padded.parse().ok()?
-        }
-    };
+    let frac_micros = frac_str.map_or(Some(0), super::fraction_seconds::fraction_micros)?;
     Some((
         ((hh * 3600 + mm * 60 + ss) * 1_000_000) + frac_micros,
         tz_micros,

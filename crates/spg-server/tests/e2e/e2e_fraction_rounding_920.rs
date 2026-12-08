@@ -70,7 +70,10 @@ fn extra_fractional_digits_round_to_the_microsecond() {
         ),
         "03:04:05.123457|03:04:05.123457+01|24:00:00|01:02:03.123457"
     );
-    ok(&mut s, "CREATE TABLE ft (k int, a time, b timetz, c time(2))");
+    ok(
+        &mut s,
+        "CREATE TABLE ft (k int, a time, b timetz, c time(2))",
+    );
     ok(
         &mut s,
         "INSERT INTO ft VALUES (1, '03:04:05.1234567', '03:04:05.1234567+01', \
