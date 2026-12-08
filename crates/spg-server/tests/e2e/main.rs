@@ -1009,6 +1009,7 @@ mod e2e_relation_column_lists_wire_920;
 mod e2e_relation_name_text_920;
 mod e2e_relative_dates_920;
 mod e2e_repeated_key_column_920;
+mod e2e_replay_default_collate_920;
 mod e2e_replay_older_release_log_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_replay_only;
