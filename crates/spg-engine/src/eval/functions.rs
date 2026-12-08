@@ -17093,7 +17093,7 @@ pub(crate) fn call_user_function_body<'v>(
     args: &[Value<'v>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    let _stored = crate::replay_mode::running_stored();
+    let _stored = crate::replay_mode::running_stored(def.older_release);
     // the stand-in for a built-in function (an aggregate's support function)
     if def.language == "internal" {
         let runs = if def.body.is_empty() {
@@ -17294,7 +17294,8 @@ fn user_fn_body_query(
         return Ok(None);
     }
     let body = def.body.trim().trim_end_matches(';');
-    let Ok(spg_sql::ast::Statement::Select(s)) = spg_sql::parser::parse_statement(body) else {
+    let Ok(spg_sql::ast::Statement::Select(s)) = spg_sql::parser::parse_stored_statement(body)
+    else {
         return Ok(None);
     };
     if s.from.is_none() && s.items.len() == 1 {
@@ -17310,11 +17311,12 @@ fn user_fn_body_expr(def: &spg_storage::FunctionDef) -> Result<Expr, EvalError> 
         detail: format!("function {:?}: {detail}", def.name),
     };
     if def.language.eq_ignore_ascii_case("sql") {
-        let stmt = spg_sql::parser::parse_statement(body.trim_end_matches(';')).map_err(|e| {
-            EvalError::TypeMismatch {
-                detail: format!("function {:?} body does not parse: {e}", def.name),
-            }
-        })?;
+        let stmt =
+            spg_sql::parser::parse_stored_statement(body.trim_end_matches(';')).map_err(|e| {
+                EvalError::TypeMismatch {
+                    detail: format!("function {:?} body does not parse: {e}", def.name),
+                }
+            })?;
         let spg_sql::ast::Statement::Select(s) = stmt else {
             return Err(unsupported("a LANGUAGE sql body must be a SELECT"));
         };

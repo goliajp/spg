@@ -1119,6 +1119,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_mysql_collations(&mut buf);
         c.write_field_ndims(&mut buf);
         c.write_cluster_indexes(&mut buf);
+        c.write_body_releases(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
@@ -1222,6 +1223,7 @@ fn v68_overloads_are_separate_functions_with_separate_acls() {
         rows: None,
         arg_defaults: Vec::new(),
         config: Vec::new(),
+        older_release: false,
         acl: Some(alloc::vec![AclItem {
             grantee: grantee.into(),
             privs: priv_bits::EXECUTE,
@@ -1278,6 +1280,7 @@ fn v67_roundtrip_preserves_function_owner_and_acl() {
             rows: None,
             arg_defaults: Vec::new(),
             config: Vec::new(),
+            older_release: false,
             acl: Some(alloc::vec![AclItem {
                 grantee: "fred".into(),
                 privs: priv_bits::EXECUTE,

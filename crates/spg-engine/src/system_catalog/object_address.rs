@@ -220,7 +220,7 @@ impl Engine {
             return c.fields.get(at).map(|(n, _)| n.clone());
         }
         let view = cat.view(key)?;
-        let body = match spg_sql::parser::parse_statement(&view.body).ok()? {
+        let body = match spg_sql::parser::parse_stored_statement(&view.body).ok()? {
             spg_sql::ast::Statement::Select(s) => s,
             _ => return None,
         };

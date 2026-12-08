@@ -968,11 +968,10 @@ fn run_stmts<'s>(
                         ),
                     });
                 };
+                // the text is a client's statement, whatever body runs it
+                let _client = crate::replay_mode::running_client();
                 let stmt = spg_sql::parser::parse_statement(text.as_ref()).map_err(|e| {
-                    TriggerError::UnparseableBody {
-                        function: ctx.function.into(),
-                        detail: alloc::format!("RETURN QUERY EXECUTE: {e}"),
-                    }
+                    crate::plpgsql::errors::sql_error(ctx.function, &EngineError::Parse(e))
                 })?;
                 let (_cols, rows) = resolver(&stmt)?;
                 diagnostics::set_found(locals, !rows.is_empty());
@@ -1015,11 +1014,9 @@ fn run_stmts<'s>(
                 if let Some(t) = ctx.trace {
                     *t.text.borrow_mut() = Some(alloc::format!("SQL statement \"{sql_text}\""));
                 }
+                let _client = crate::replay_mode::running_client();
                 let mut parsed = spg_sql::parser::parse_statement(&sql_text).map_err(|e| {
-                    TriggerError::UnparseableBody {
-                        function: ctx.function.into(),
-                        detail: alloc::format!("EXECUTE {sql_text:?}: parse failed: {}", e.message),
-                    }
+                    crate::plpgsql::errors::sql_error(ctx.function, &EngineError::Parse(e))
                 })?;
                 let params =
                     into::using_values(ctx, (current_new.as_ref(), old_row, locals), using)?;

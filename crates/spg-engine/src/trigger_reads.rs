@@ -127,7 +127,7 @@ impl Engine {
         use spg_sql::lexer::Token;
         let cat = self.active_catalog();
         let reads = |def: &spg_storage::FunctionDef| {
-            let Ok(tokens) = spg_sql::lexer::tokenize(&def.body) else {
+            let Ok(tokens) = spg_sql::lexer::tokenize_stored(&def.body) else {
                 return true;
             };
             tokens.iter().any(|t| matches!(t, Token::Select))
@@ -198,7 +198,7 @@ impl TriggerReader {
         use spg_sql::lexer::Token;
         let cat = self.engine.active_catalog();
         let bare = spg_sql::namespace::bare_of(&self.target);
-        let names = |text: &str| spg_sql::lexer::tokenize(text).unwrap_or_default();
+        let names = |text: &str| spg_sql::lexer::tokenize_stored(text).unwrap_or_default();
         let tokens = names(&alloc::format!("{stmt}"));
         let relation = |n: &str| {
             cat.view(n).is_some()

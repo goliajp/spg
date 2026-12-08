@@ -15,7 +15,8 @@ impl Engine {
     ) -> Vec<(alloc::string::String, alloc::string::String)> {
         use spg_sql::ast::Statement;
         let reads = |body: &str, target: &str| -> bool {
-            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(body)
+            else {
                 return false;
             };
             // the body's names as catalog keys, which carry a created database's name

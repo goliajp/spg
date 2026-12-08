@@ -55,6 +55,29 @@ pub(super) fn collation_for(arg: &Expr, ctx: &EvalContext<'_>) -> Value<'static>
     }
 }
 
+/// Whether `collation`, in an expression a body this release stored
+/// evaluates, names no row of `pg_collation` and no collation a user made:
+/// PostgreSQL 18.6 resolves the names in such a body when it runs, as it
+/// resolves a client's.
+#[inline(never)]
+pub(super) fn unlisted_in_new_body(collation: &str, ctx: &EvalContext<'_>) -> bool {
+    use spg_sql::namespace::{SEP, bare_of, schema_of};
+    if ctx.mysql_dialect || !crate::replay_mode::in_new_body() || crate::replay_mode::active() {
+        return false;
+    }
+    let (schema, bare) = match collation.rsplit_once(SEP) {
+        Some((s, b)) => (Some(s.rsplit_once(SEP).map_or(s, |(_, s)| s)), b),
+        None => (None, collation),
+    };
+    if schema.is_none_or(|s| s == "pg_catalog") && crate::ddl::collations::builtin(bare).is_some() {
+        return false;
+    }
+    // a trigger's expressions evaluate with no catalog, and so with no collation a user made
+    let made = |key: &str| bare_of(key) == bare && schema.is_none_or(|s| schema_of(key) == s);
+    !ctx.catalog
+        .is_some_and(|cat| cat.collations().any(|c| made(&c.key)))
+}
+
 /// A `COLLATE` naming nothing: its schema when that is what is missing.
 #[inline(never)]
 pub(super) fn unknown_collation(collation: &str, ctx: &EvalContext<'_>) -> EvalError {

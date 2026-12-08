@@ -422,7 +422,8 @@ fn table_keys(cat: &Catalog, names: BTreeSet<Named>, mysql: bool) -> BTreeSet<St
         if !views.insert(view.name.clone()) {
             continue;
         }
-        if let Ok(Statement::Select(mut body)) = spg_sql::parser::parse_statement(&view.body) {
+        if let Ok(Statement::Select(mut body)) = spg_sql::parser::parse_stored_statement(&view.body)
+        {
             crate::view_database::qualify(&mut body, &view.name, cat, mysql);
             let mut reads = BTreeSet::new();
             reads_of(CteBody::Select(body), &[], &mut reads);

@@ -241,6 +241,7 @@ impl Engine {
         self.with_session_facts(Some(def), &mut block);
         self.ran_writing_call = true;
         let routine = crate::plpgsql::routine_label(def);
+        let _stored = crate::replay_mode::running_stored(def.older_release);
         let out = self.run_plpgsql_live((&routine, true), |h| {
             triggers::call_plpgsql_scalar_live(
                 &def.name,

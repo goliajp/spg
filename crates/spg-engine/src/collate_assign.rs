@@ -185,7 +185,10 @@ impl Walk<'_> {
             if let CteBody::Select(s) = &c.body {
                 let stored = Walk {
                     engine: self.engine,
-                    stored: self.stored || c.view.is_some(),
+                    stored: self.stored
+                        || (c.view.as_deref()).is_some_and(|v| {
+                            crate::select::older_view(self.engine.active_catalog(), v)
+                        }),
                 };
                 let mut cols = stored.select(s, sc)?;
                 for (col, name) in cols.iter_mut().zip(&c.column_overrides) {

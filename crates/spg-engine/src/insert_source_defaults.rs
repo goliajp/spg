@@ -130,7 +130,8 @@ impl Engine {
         let Some(text) = col.runtime_default.as_deref() else {
             return Draw::Fixed;
         };
-        let Ok(mut stmt) = spg_sql::parser::parse_statement(&alloc::format!("SELECT {text}"))
+        let Ok(mut stmt) =
+            spg_sql::parser::parse_stored_statement(&alloc::format!("SELECT {text}"))
         else {
             return Draw::Stays;
         };

@@ -30,6 +30,7 @@ pub(crate) fn call(
     let reader = crate::trigger_reads::TriggerReader::over(cat);
     let one = |s: &spg_sql::ast::Statement| reader.select_into(&def.name, s);
     let all = |s: &spg_sql::ast::Statement| reader.for_query(&def.name, s);
+    let _stored = crate::replay_mode::running_stored(def.older_release);
     let out = crate::triggers::call_plpgsql_scalar_live(
         &def.name,
         &block,

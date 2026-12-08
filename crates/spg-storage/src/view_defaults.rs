@@ -77,6 +77,7 @@ mod tests {
             columns: alloc::vec::Vec::new(),
             body: String::from("SELECT 1 AS a, 2 AS b"),
             check_option: 0,
+            older_release: false,
         };
         c.create_view(def, false, false).unwrap();
         let oid = c.oid_of(OidClass::View, "v").unwrap();

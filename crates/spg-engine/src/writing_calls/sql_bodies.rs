@@ -25,7 +25,7 @@ pub(crate) fn as_plpgsql(def: &FunctionDef) -> Option<FunctionDef> {
     if lower.starts_with("setof") || lower.starts_with("table") || lower == "record" {
         return None;
     }
-    let stmts = spg_sql::parser::parse_statements(&def.body).ok()?;
+    let stmts = spg_sql::parser::parse_stored_statements(&def.body).ok()?;
     let dml = |s: &Statement| {
         matches!(
             s,
@@ -76,7 +76,7 @@ pub(crate) fn as_plpgsql_setof(def: &FunctionDef) -> Option<FunctionDef> {
     {
         return None;
     }
-    let stmts = spg_sql::parser::parse_statements(&def.body).ok()?;
+    let stmts = spg_sql::parser::parse_stored_statements(&def.body).ok()?;
     let dml = |s: &Statement| {
         matches!(
             s,

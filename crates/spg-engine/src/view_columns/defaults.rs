@@ -256,7 +256,7 @@ impl Engine {
                 "SELECT *, {} FROM ({sel}) AS view_defaults",
                 extra.join(", ")
             );
-            match spg_sql::parser::parse_statement(&sql)? {
+            match spg_sql::parser::parse_stored_statement(&sql)? {
                 Statement::Select(wrapped) => **sel = wrapped,
                 _ => unreachable!("a SELECT parses as one"),
             }

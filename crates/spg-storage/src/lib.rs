@@ -77,6 +77,7 @@ mod result_kind;
 pub use result_kind::ResultKind;
 mod mysql_origin;
 pub use mysql_origin::{MysqlMembers, MysqlOrigin, MysqlZerofill};
+mod body_release;
 mod cluster_index;
 mod replica_identity;
 mod role_names;
@@ -5427,6 +5428,11 @@ pub struct FunctionDef {
     pub arg_defaults: Vec<String>,
     /// The `SET` clauses as `pg_proc.proconfig` lists them (`name=value`).
     pub config: Vec<String>,
+    /// The body was stored by a release before 9.2.0 (an image from before
+    /// FILE_VERSION 155, or recovery replaying such a release's log): its
+    /// `COLLATE` names resolve as that release resolved them. A body this
+    /// release stores resolves them as PostgreSQL 18.6 does when it runs.
+    pub older_release: bool,
 }
 
 /// v7.39 (round 322, V46) — `FunctionDef.volatility` codes: PG's
@@ -5837,6 +5843,8 @@ pub struct ViewDef {
     /// 2 = CASCADED. A storage-local u8 (no dependency on the SQL AST).
     /// Persisted from FILE_VERSION 69; older catalogs read back as 0.
     pub check_option: u8,
+    /// As [`FunctionDef::older_release`], for the view's body.
+    pub older_release: bool,
 }
 
 impl Catalog {
@@ -9271,8 +9279,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v149 the collation each composite field declares.
 /// v150 the prefix of each index key part after the first; v151 the order MySQL lists the keys in;
 /// v152 what MySQL declared of a column and a table beside their types; v153 the `[]`s of an
-/// array column's and a composite field's declared type; v154 the chosen clustering index.
-const FILE_VERSION: u8 = 154;
+/// array column's and a composite field's declared type; v154 the chosen clustering index;
+/// v155 which routines and views this release stored.
+const FILE_VERSION: u8 = 155;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10948,6 +10957,9 @@ impl Catalog {
         if version >= 154 {
             self.write_cluster_indexes(&mut out);
         }
+        if version >= 155 {
+            self.write_body_releases(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11041,6 +11053,7 @@ impl Catalog {
                         rows: None,
                         arg_defaults: alloc::vec::Vec::new(),
                         config: alloc::vec::Vec::new(),
+                        older_release: true,
                     },
                 );
             }
@@ -11181,6 +11194,7 @@ impl Catalog {
                         columns,
                         body,
                         check_option,
+                        older_release: true,
                     },
                 );
             }
@@ -11655,6 +11669,9 @@ impl Catalog {
         }
         if version >= 154 {
             cat.read_cluster_indexes(&mut cur)?;
+        }
+        if version >= 155 {
+            cat.read_body_releases(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

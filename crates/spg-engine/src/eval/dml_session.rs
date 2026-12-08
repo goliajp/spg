@@ -25,7 +25,7 @@ pub(crate) fn eval_default(
             "runtime DEFAULT expression {rt:?} does not parse: {e}"
         ))
     };
-    let mut stmt = spg_sql::parser::parse_statement(&alloc::format!("SELECT {rt}"))
+    let mut stmt = spg_sql::parser::parse_stored_statement(&alloc::format!("SELECT {rt}"))
         .map_err(|e| unparsable(&e))?;
     if let Some((at, mysql, tz_offset)) = sess.and_then(|s| s.clock) {
         crate::clock::rewrite_clock_calls_at(&mut stmt, at, mysql, tz_offset);

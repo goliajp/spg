@@ -14,7 +14,7 @@ use core::fmt;
 mod operator;
 mod unicode_string;
 
-use unicode_string::{lex_unicode_string, refuse_nul};
+use unicode_string::{lex_pg_escape_string, lex_unicode_string};
 
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -541,6 +541,24 @@ pub fn tokenize_with_merges(
     tokenize_reading(input, dialect, false)
 }
 
+/// [`tokenize_with_offsets`] for text SPG stored (a routine's body): a
+/// string escape decoding to NUL, which releases before 9.2.0 kept in it,
+/// reads back rather than being refused as a client's statement's is.
+///
+/// # Errors
+/// Any other lexical error.
+pub fn tokenize_stored_with_offsets(input: &str) -> Result<(Vec<Token>, Vec<usize>), LexError> {
+    tokenize_reading(input, Dialect::PG, true).map(|(t, o, _)| (t, o))
+}
+
+/// [`tokenize_stored_with_offsets`] without the offsets.
+///
+/// # Errors
+/// As [`tokenize_stored_with_offsets`].
+pub fn tokenize_stored(input: &str) -> Result<Vec<Token>, LexError> {
+    tokenize_stored_with_offsets(input).map(|(t, _)| t)
+}
+
 /// [`tokenize_with_merges`]; with `keep_nul` an escape that decodes to NUL
 /// is kept, as releases before 9.2.0 kept it, for a statement their log
 /// holds. PostgreSQL refuses it otherwise.
@@ -556,6 +574,7 @@ pub(crate) fn tokenize_reading(
     // read the escapes flag, so `SET sql_mode='NO_BACKSLASH_ESCAPES'` took all three away with the
     // escapes; measured on MySQL 9.7.2, `0x41` then answered 65 instead of 'A'.
     let speaks_mysql = dialect.speaks_mysql;
+    let keep_nul = keep_nul || speaks_mysql;
     let bytes = input.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
@@ -744,25 +763,16 @@ pub(crate) fn tokenize_reading(
             // decoded body so downstream parser / cast paths treat it identically to a regular
             // string literal.
             b'E' | b'e' if peek_eq(bytes, i + 1, b'\'') => {
-                let (tok, consumed) = lex_escape_string(input, i + 1, false, b'\'')?;
-                if !keep_nul && !speaks_mysql {
-                    refuse_nul(&tok, input, (i + 1, i + 1 + consumed), true)?;
-                }
+                let (tok, consumed) = lex_pg_escape_string(input, i + 1, keep_nul)?;
                 out.push(tok);
                 i += 1 + consumed;
-                // r1038 — an `E'…'` may LEAD a continued literal (PG18.4:
-                // `E'a'\n'b'` is `ab`) though it may not continue one
-                // (`'a'\nE'b'` is a syntax error there, and here, because
-                // this arm never joins). Recording the end is what lets the
-                // plain-string arm above see it as the head.
+                // r1038 — an `E'…'` may lead a continued literal (`E'a'\n'b'` is `ab`) but not
+                // continue one (`'a'\nE'b'` is a syntax error): the plain arm sees it as the head
                 last_string_end = Some(i);
             }
             // a `U&'...'` Unicode string literal
             b'U' | b'u' if peek_eq(bytes, i + 1, b'&') && peek_eq(bytes, i + 2, b'\'') => {
-                let (tok, consumed) = lex_unicode_string(input, i + 2)?;
-                if !keep_nul && !speaks_mysql {
-                    refuse_nul(&tok, input, (i + 2, i + 2 + consumed), false)?;
-                }
+                let (tok, consumed) = lex_unicode_string(input, i + 2, keep_nul)?;
                 out.push(tok);
                 i += 2 + consumed;
             }

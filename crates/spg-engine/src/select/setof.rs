@@ -163,7 +163,7 @@ impl Engine {
         };
         let def: &spg_storage::FunctionDef = several.as_ref().map_or(def, |(_, last)| last);
         let body = def.body.trim().trim_end_matches(';');
-        let stmt = spg_sql::parser::parse_statement(body).map_err(|e| {
+        let stmt = spg_sql::parser::parse_stored_statement(body).map_err(|e| {
             EngineError::Unsupported(alloc::format!("function {name} body does not parse: {e}"))
         })?;
         let spg_sql::ast::Statement::Select(body_select) = stmt else {

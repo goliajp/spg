@@ -305,7 +305,7 @@ fn inlined_body(f: &FunctionDef) -> Option<(Expr, Vec<ColumnSchema>)> {
         return None;
     }
     let Ok(Statement::Select(s)) =
-        spg_sql::parser::parse_statement(f.body.trim().trim_end_matches(';'))
+        spg_sql::parser::parse_stored_statement(f.body.trim().trim_end_matches(';'))
     else {
         return None;
     };

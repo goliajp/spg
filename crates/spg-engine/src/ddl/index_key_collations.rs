@@ -24,6 +24,10 @@ impl Engine {
         &self,
         stmt: &CreateIndexStatement,
     ) -> Result<(), EngineError> {
+        // a release before 9.2.0 took any name here, and a log replays what it took
+        if crate::replay_mode::older_release() {
+            return Ok(());
+        }
         let Some(t) = self
             .active_catalog()
             .get_written(&stmt.table, stmt.table_qualified)

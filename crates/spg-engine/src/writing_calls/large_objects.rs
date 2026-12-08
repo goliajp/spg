@@ -46,7 +46,7 @@ pub(crate) fn large_object_value_expr(v: spg_storage::Value<'static>) -> Expr {
 /// reads in place wherever it is, a CHECK too.
 pub(crate) fn names_writing(text: &str) -> bool {
     use spg_sql::lexer::Token;
-    let Ok(tokens) = spg_sql::lexer::tokenize(text) else {
+    let Ok(tokens) = spg_sql::lexer::tokenize_stored(text) else {
         return false;
     };
     tokens.windows(2).any(|w| match w {

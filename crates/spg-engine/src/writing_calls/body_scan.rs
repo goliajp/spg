@@ -42,7 +42,7 @@ pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
 /// Whether `text` calls `set_config`, which changes the session.
 pub(crate) fn names_set_config(text: &str) -> bool {
     use spg_sql::lexer::Token;
-    let Ok(tokens) = spg_sql::lexer::tokenize(text) else {
+    let Ok(tokens) = spg_sql::lexer::tokenize_stored(text) else {
         return false;
     };
     tokens.windows(2).any(

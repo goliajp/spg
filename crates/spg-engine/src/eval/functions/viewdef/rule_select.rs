@@ -18,7 +18,8 @@ pub(crate) fn rule_select_text(
     quals: Option<&spg_storage::Catalog>,
     in_subquery: bool,
 ) -> Option<String> {
-    let Ok(spg_sql::ast::Statement::Select(mut stmt)) = spg_sql::parser::parse_statement(body)
+    let Ok(spg_sql::ast::Statement::Select(mut stmt)) =
+        spg_sql::parser::parse_stored_statement(body)
     else {
         return None;
     };

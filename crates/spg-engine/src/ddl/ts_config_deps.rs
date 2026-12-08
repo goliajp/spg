@@ -114,7 +114,8 @@ impl Engine {
         let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, false));
         let matviews = cat.materialized_views().iter().map(|(k, b)| (k, b, true));
         for (view, body, materialized) in views.chain(matviews) {
-            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(body)
+            else {
                 continue;
             };
             let mut hit = false;
@@ -156,7 +157,8 @@ impl Engine {
             }
         };
         let body = |text: &str| -> Option<String> {
-            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(text) else {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(text)
+            else {
                 return None;
             };
             let mut hit = false;

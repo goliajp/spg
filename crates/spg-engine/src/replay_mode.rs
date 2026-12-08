@@ -13,7 +13,24 @@ mod imp {
     std::thread_local! {
         static REPLAYING: Cell<bool> = const { Cell::new(false) };
         static OLDER: Cell<bool> = const { Cell::new(false) };
-        static STORED: Cell<bool> = const { Cell::new(false) };
+        static BODY: Cell<u8> = const { Cell::new(CLIENT) };
+    }
+
+    const CLIENT: u8 = 0;
+    const OLDER_BODY: u8 = 1;
+    const NEW_BODY: u8 = 2;
+    const DYNAMIC: u8 = 3;
+
+    struct RestoreBody(u8);
+
+    impl Drop for RestoreBody {
+        fn drop(&mut self) {
+            BODY.with(|b| b.set(self.0));
+        }
+    }
+
+    fn running(kind: u8) -> impl Sized {
+        RestoreBody(BODY.with(|b| b.replace(kind)))
     }
 
     struct Restore(&'static std::thread::LocalKey<Cell<bool>>, bool);
@@ -34,12 +51,25 @@ mod imp {
     }
 
     #[must_use]
-    pub(crate) fn running_stored() -> impl Sized {
-        Restore(&STORED, STORED.with(|r| r.replace(true)))
+    pub(crate) fn running_stored(older: bool) -> impl Sized {
+        running(if older { OLDER_BODY } else { NEW_BODY })
+    }
+
+    #[must_use]
+    pub(crate) fn running_client() -> impl Sized {
+        running(DYNAMIC)
     }
 
     pub(crate) fn stored() -> bool {
-        STORED.with(Cell::get)
+        BODY.with(Cell::get) == OLDER_BODY
+    }
+
+    pub(crate) fn in_new_body() -> bool {
+        BODY.with(Cell::get) == NEW_BODY
+    }
+
+    pub(crate) fn nested() -> bool {
+        BODY.with(Cell::get) != CLIENT
     }
 
     pub(crate) fn set_older_release(on: bool) {
@@ -61,9 +91,19 @@ mod imp {
         false
     }
 
-    pub(crate) fn running_stored() -> impl Sized {}
+    pub(crate) fn running_stored(_older: bool) -> impl Sized {}
+
+    pub(crate) fn running_client() -> impl Sized {}
 
     pub(crate) const fn stored() -> bool {
+        false
+    }
+
+    pub(crate) const fn in_new_body() -> bool {
+        false
+    }
+
+    pub(crate) const fn nested() -> bool {
         false
     }
 
@@ -78,11 +118,16 @@ pub(crate) use imp::active;
 /// Run `run`, a statement the log replays, with the refusals a newer
 /// build added at analysis left out.
 pub use imp::replaying_committed;
+/// While the value `running_stored(older)` answers lives, a view's or a
+/// routine's stored body runs on this thread: with `older`, one a release
+/// before 9.2.0 stored, whose collation names resolve as that release
+/// resolved them (`stored`); without, one this release stored, whose names
+/// resolve as a client's do, the ones its expressions evaluate included
+/// (`in_new_body`). While the value `running_client` answers lives, a
+/// statement EXECUTE runs is read as a client's. `nested` says either runs:
+/// a position in their text is not one in the client's statement.
+pub(crate) use imp::{in_new_body, nested, running_client, running_stored, stored};
 /// Whether the statement running on this thread is one a release before
 /// this one logged: a call resolves as that release resolved it, and no
 /// construct or GROUP BY key is judged before a row.
 pub(crate) use imp::{older_release, set_older_release};
-/// While the value `running_stored` answers lives, a view's or a routine's
-/// stored body runs on this thread, and its collation names resolve as the
-/// release that stored it resolved them; `stored` says whether one does.
-pub(crate) use imp::{running_stored, stored};

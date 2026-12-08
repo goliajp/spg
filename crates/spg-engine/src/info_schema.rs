@@ -6617,7 +6617,8 @@ fn view_usage(
     let c = || Value::text(alloc::string::String::from(catalog_name));
     let mut out: Vec<Row<'static>> = Vec::new();
     for (vname, def) in cat.views_all() {
-        let Ok(spg_sql::ast::Statement::Select(sel)) = spg_sql::parser::parse_statement(&def.body)
+        let Ok(spg_sql::ast::Statement::Select(sel)) =
+            spg_sql::parser::parse_stored_statement(&def.body)
         else {
             continue;
         };

@@ -244,7 +244,7 @@ impl Engine {
             header.join(", ")
         );
         let spg_sql::ast::Statement::Select(values) =
-            spg_sql::parser::parse_statement(&sql).map_err(EngineError::Parse)?
+            spg_sql::parser::parse_stored_statement(&sql).map_err(EngineError::Parse)?
         else {
             return Ok(());
         };

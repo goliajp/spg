@@ -47,7 +47,8 @@ fn as_query(cat: &spg_storage::Catalog, t: &mut TableRef) -> bool {
     let Some(view) = cat.view(&t.name) else {
         return false;
     };
-    let Ok(spg_sql::ast::Statement::Select(body)) = spg_sql::parser::parse_statement(&view.body)
+    let Ok(spg_sql::ast::Statement::Select(body)) =
+        spg_sql::parser::parse_stored_statement(&view.body)
     else {
         return false;
     };

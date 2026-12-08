@@ -73,16 +73,23 @@ impl Engine {
         if let (false, FunctionBody::Raw(body)) = (off || crate::replay_mode::active(), &s.body)
             && (["sql", "plpgsql"].iter()).any(|l| s.language.eq_ignore_ascii_case(l))
         {
-            // only the NUL: other lexical errors are the body parser's to word
-            if let Err(e) = spg_sql::lexer::tokenize(body)
-                && let message = alloc::format!("{e}")
-                && message.starts_with("invalid byte sequence for encoding")
-            {
-                return Err(EngineError::Parse(spg_sql::parser::ParseError {
-                    message,
-                    token_pos: 0,
-                    body_pos: None,
-                }));
+            // only what a string escape decodes to: other lexical errors are
+            // the body parser's to word
+            if let Err(e) = spg_sql::lexer::tokenize(body) {
+                use spg_sql::lexer::LexErrorKind as K;
+                match e.kind {
+                    K::InvalidByteSequence(_) => {
+                        return Err(EngineError::Parse(spg_sql::parser::ParseError {
+                            message: alloc::format!("{e}"),
+                            token_pos: 0,
+                            body_pos: None,
+                        }));
+                    }
+                    K::InvalidUnicodeEscapeValue(_) => {
+                        return Err(at_body(alloc::format!("{e}"), e.pos));
+                    }
+                    _ => {}
+                }
             }
         }
         // a PL/pgSQL body that does not parse is refused here, as PG does
@@ -97,7 +104,7 @@ impl Engine {
         let FunctionBody::Raw(body) = &s.body else {
             return Ok(());
         };
-        let stmts = spg_sql::parser::parse_statements(body).map_err(EngineError::Parse)?;
+        let stmts = spg_sql::parser::parse_stored_statements(body).map_err(EngineError::Parse)?;
         self.refuse_missing_reg_literals(&stmts, body)?;
         // OUT parameters are the row its last statement answers
         let answers = |st: &Statement| match st {

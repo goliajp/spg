@@ -35,6 +35,11 @@ impl Engine {
         token: SrcToken,
         stored: bool,
     ) -> Result<String, EngineError> {
+        let token = if crate::replay_mode::nested() {
+            SrcToken::NONE
+        } else {
+            token
+        };
         if stored || crate::replay_mode::active() || crate::replay_mode::stored() {
             return self.resolve_accepted_collation(name, token);
         }

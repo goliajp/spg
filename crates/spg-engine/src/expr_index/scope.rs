@@ -100,7 +100,7 @@ fn reads_its_table<'e>(
     let key = cat.get(table).map(|t| t.schema().name.clone())?;
     let sources = written.map(|e| alloc::format!("{e}")).collect();
     reached(cat, sources).into_iter().find_map(|f| {
-        let stmts = spg_sql::parser::parse_statements(&f.body).ok()?;
+        let stmts = spg_sql::parser::parse_stored_statements(&f.body).ok()?;
         let reads = stmts.into_iter().any(|s| match s {
             spg_sql::ast::Statement::Select(mut q) => {
                 crate::substitute::select_reads_relation(&mut q, &key)

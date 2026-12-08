@@ -17,7 +17,7 @@ pub(crate) fn split(def: &FunctionDef) -> Option<(Vec<SelectStatement>, Function
     if !def.language.eq_ignore_ascii_case("sql") {
         return None;
     }
-    let mut stmts = spg_sql::parser::parse_statements(&def.body).ok()?;
+    let mut stmts = spg_sql::parser::parse_stored_statements(&def.body).ok()?;
     if stmts.len() < 2 || !stmts.iter().all(|s| matches!(s, Statement::Select(_))) {
         return None;
     }

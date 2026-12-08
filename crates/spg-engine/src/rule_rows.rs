@@ -45,7 +45,7 @@ impl Engine {
         for rule in rules {
             for (at, text) in rule.commands.iter().enumerate() {
                 let mut parsed =
-                    spg_sql::parser::parse_statement(text).map_err(EngineError::Parse)?;
+                    spg_sql::parser::parse_stored_statement(text).map_err(EngineError::Parse)?;
                 keep_names(&mut parsed);
                 let mut set: Option<(Vec<ColumnSchema>, Vec<Row<'static>>)> = None;
                 let mut n = 0;
@@ -120,7 +120,7 @@ impl Engine {
         let update = matches!(parsed, Statement::Update(_));
         match joined(text, update, hits, columns) {
             Some(sql) => Ok(alloc::vec![
-                spg_sql::parser::parse_statement(&sql).map_err(EngineError::Parse)?
+                spg_sql::parser::parse_stored_statement(&sql).map_err(EngineError::Parse)?
             ]),
             None => hits.iter().map(each).collect(),
         }

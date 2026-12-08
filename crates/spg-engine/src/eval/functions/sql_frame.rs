@@ -96,7 +96,7 @@ pub(crate) fn frame(def: &FunctionDef, constant: bool, e: EvalError) -> EvalErro
             && !set
             && def.config.is_empty()
             && !def.security_definer;
-        let from = spg_sql::parser::parse_statements(&def.body)
+        let from = spg_sql::parser::parse_stored_statements(&def.body)
             .ok()
             .and_then(|s| s.into_iter().next())
             .is_some_and(|s| matches!(s, spg_sql::ast::Statement::Select(q) if q.from.is_some()));

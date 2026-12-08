@@ -198,7 +198,7 @@ fn internal_position(code: &str, main: &str, query: &str) -> Option<usize> {
         "42702" => {
             use spg_sql::lexer::Token;
             let name = quoted?;
-            let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(query, PG).ok()?;
+            let (tokens, offsets) = spg_sql::lexer::tokenize_stored_with_offsets(query).ok()?;
             let mut list = false;
             let i = (0..tokens.len()).find(|&i| {
                 let before = |k: usize| i.checked_sub(k).and_then(|j| tokens.get(j));
@@ -219,7 +219,7 @@ fn internal_position(code: &str, main: &str, query: &str) -> Option<usize> {
         }
         "42P02" => {
             let n: u16 = main.strip_prefix("there is no parameter $")?.parse().ok()?;
-            let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(query, PG).ok()?;
+            let (tokens, offsets) = spg_sql::lexer::tokenize_stored_with_offsets(query).ok()?;
             let i = tokens
                 .iter()
                 .position(|t| *t == spg_sql::lexer::Token::Placeholder(n))?;

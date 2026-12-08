@@ -178,7 +178,8 @@ fn open(
         }
         CursorSource::Execute { scroll, sql, using } => {
             let query = super::dynamic::statement(ctx, (new, old, locals), sql, using)?;
-            (*scroll, query)
+            let _client = crate::replay_mode::running_client();
+            return declare(ctx, locals, var, *scroll, query);
         }
     };
     declare(ctx, locals, var, scroll, query)

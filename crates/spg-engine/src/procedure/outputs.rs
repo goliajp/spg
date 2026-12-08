@@ -199,6 +199,7 @@ impl Engine {
         label: &str,
     ) -> Result<QueryResult, EngineError> {
         self.with_session_facts(Some(def), &mut body);
+        let _stored = crate::replay_mode::running_stored(def.older_release);
         let out = self.run_plpgsql_live((label, false), |h| {
             crate::triggers::call_plpgsql_scalar_live(
                 &def.name,

@@ -36,7 +36,7 @@ impl Engine {
         }
         path.push(String::from(table));
         for command in rules.iter().flat_map(|r| &r.commands) {
-            let Ok(stmt) = spg_sql::parser::parse_statement(command) else {
+            let Ok(stmt) = spg_sql::parser::parse_stored_statement(command) else {
                 continue;
             };
             let (next, next_event) = match &stmt {

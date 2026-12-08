@@ -22,7 +22,7 @@ pub(crate) fn writes_in(cat: &Catalog, f: &FunctionDef) -> bool {
         if writes(f) {
             return true;
         }
-        let Ok(tokens) = spg_sql::lexer::tokenize(&f.body) else {
+        let Ok(tokens) = spg_sql::lexer::tokenize_stored(&f.body) else {
             return false;
         };
         depth > 0

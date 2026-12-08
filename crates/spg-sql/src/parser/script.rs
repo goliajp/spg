@@ -6,20 +6,35 @@ use super::{ParseError, Parser, shape_lex_error, shape_syntax_error};
 use crate::ast::Statement;
 use crate::lexer::{self, Token};
 
-/// Every statement of `input`, in order. PG string semantics. A body is
-/// stored text: a MySQL or SPG collation spelling in it is left to the
-/// engine, and a NUL a string escape makes is kept.
+/// Every statement of `input`, in order. PG string semantics, read as a
+/// client's statements are (see [`super::parse_statement`]).
 ///
 /// # Errors
-/// PostgreSQL's syntax-error sentence for the first statement that does
-/// not parse.
+/// PostgreSQL's lexical error, or its syntax-error sentence for the first
+/// statement that does not parse.
 pub fn parse_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
-    let (tokens, offsets, merges) = lexer::tokenize_reading(input, lexer::Dialect::PG, true)
+    parse_all(input, false)
+}
+
+/// [`parse_statements`] for a body SPG stored (see
+/// [`super::parse_stored_statement`]): a MySQL or SPG collation spelling
+/// in it is left to the engine, and a NUL a string escape makes is kept.
+///
+/// # Errors
+/// As [`parse_statements`].
+pub fn parse_stored_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
+    parse_all(input, true)
+}
+
+fn parse_all(input: &str, stored: bool) -> Result<Vec<Statement>, ParseError> {
+    let (tokens, offsets, merges) = lexer::tokenize_reading(input, lexer::Dialect::PG, stored)
         .map_err(|e| shape_lex_error(&e, input, false))?;
     let mut p = Parser::new_with_dialect(tokens, false)
         .with_source(input, &offsets)
         .with_merges(merges);
-    p.left_collations = None;
+    if stored {
+        p.left_collations = None;
+    }
     (|| {
         let mut out = Vec::new();
         loop {

@@ -295,7 +295,7 @@ impl Engine {
         let matviews = cat.materialized_views().iter();
         let mut out = Vec::new();
         for (view, body) in views.chain(matviews) {
-            let Ok(Statement::Select(sel)) = spg_sql::parser::parse_statement(body) else {
+            let Ok(Statement::Select(sel)) = spg_sql::parser::parse_stored_statement(body) else {
                 continue;
             };
             let mut hit = false;

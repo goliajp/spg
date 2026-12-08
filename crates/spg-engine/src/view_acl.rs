@@ -158,7 +158,7 @@ impl Engine {
         let Some(view) = self.active_catalog().view(key) else {
             return Ok(());
         };
-        let parsed = spg_sql::parser::parse_statement(&view.body).map_err(|e| {
+        let parsed = spg_sql::parser::parse_stored_statement(&view.body).map_err(|e| {
             EngineError::Unsupported(alloc::format!("view {key:?} body re-parse failed: {e}"))
         })?;
         let spg_sql::ast::Statement::Select(body) = parsed else {
@@ -206,7 +206,7 @@ impl Engine {
                 return Ok(());
             };
             let Ok(spg_sql::ast::Statement::Select(body)) =
-                spg_sql::parser::parse_statement(&view.body)
+                spg_sql::parser::parse_stored_statement(&view.body)
             else {
                 return Ok(());
             };

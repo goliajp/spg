@@ -122,6 +122,7 @@ fn fire_with(
             ),
         });
     }
+    let _stored = crate::replay_mode::running_stored(function.older_release);
     let mut block = spg_sql::parse_function_body(&function.body).map_err(|e| {
         TriggerError::UnparseableBody {
             function: function.name.clone(),

@@ -1935,7 +1935,8 @@ impl Engine {
                     .map(|(n, b)| (n.clone(), b.clone())),
             );
         for (vname, body) in bodies {
-            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(&body) else {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(&body)
+            else {
                 continue;
             };
             view_dependents::key_relations(&mut sel, cat);
@@ -3483,7 +3484,8 @@ impl Engine {
         child_name: &str,
         template_source: &str,
     ) -> Result<(), EngineError> {
-        let stmt = spg_sql::parser::parse_statement(template_source).map_err(EngineError::Parse)?;
+        let stmt =
+            spg_sql::parser::parse_stored_statement(template_source).map_err(EngineError::Parse)?;
         let Statement::CreateIndex(mut ci) = stmt else {
             return Err(EngineError::Unsupported(alloc::format!(
                 "PARTITION index template is not CREATE INDEX: {template_source:?}"
@@ -4406,6 +4408,7 @@ impl Engine {
             rows: s.attrs.rows,
             arg_defaults: crate::routine_defaults::declared(&s.args)?,
             config,
+            older_release: crate::replay_mode::older_release(),
         };
         crate::procedure::refuse_replacing(self.active_catalog(), &def, s.or_replace)?;
         self.store_function(def, s.or_replace)?;
@@ -4800,6 +4803,7 @@ impl Engine {
             columns,
             body: body_repr,
             check_option,
+            older_release: crate::replay_mode::older_release(),
         };
         let stored = def.name.clone();
         self.active_catalog_mut()
@@ -4858,7 +4862,7 @@ impl Engine {
         let Some(old_def) = old_def else {
             return Ok(());
         };
-        let old_body = match spg_sql::parser::parse_statement(&old_def.body) {
+        let old_body = match spg_sql::parser::parse_stored_statement(&old_def.body) {
             Ok(spg_sql::ast::Statement::Select(b)) => b,
             // A body we can no longer parse is not something to block a replace
             // on — let the replace proceed rather than wedge the view.
@@ -5380,7 +5384,7 @@ impl Engine {
                 }));
             }
         };
-        let parsed = spg_sql::parser::parse_statement(&source).map_err(|e| {
+        let parsed = spg_sql::parser::parse_stored_statement(&source).map_err(|e| {
             EngineError::Unsupported(alloc::format!(
                 "materialized view {name:?} body re-parse failed: {e}"
             ))

@@ -4,8 +4,7 @@
 /// Where the first string literal cast to a reg* type stands in `query`.
 pub(super) fn position(query: &str) -> Option<usize> {
     use spg_sql::lexer::Token;
-    let (tokens, offsets) =
-        spg_sql::lexer::tokenize_with_offsets(query, spg_sql::lexer::Dialect::PG).ok()?;
+    let (tokens, offsets) = spg_sql::lexer::tokenize_stored_with_offsets(query).ok()?;
     let reg = |w: &[Token]| matches!(w, [Token::String(_), Token::DoubleColon, Token::Ident(t)] if t.to_ascii_lowercase().starts_with("reg"));
     let i = tokens.windows(3).position(reg)?;
     Some(query[..*offsets.get(i)?].chars().count() + 1)

@@ -134,6 +134,7 @@ fn an_old_images_acl_key_still_resolves() {
         rows: None,
         arg_defaults: Vec::new(),
         config: Vec::new(),
+        older_release: false,
     };
     let new_key = function_signature_key(&def.name, &def.args_repr);
     functions.insert(new_key.clone(), def);

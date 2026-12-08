@@ -467,7 +467,7 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
 
 pub use statement_text::{
     parse_expression, parse_noting_leaving_collations, parse_readonly_noting, parse_statement,
-    parse_statement_noting,
+    parse_statement_noting, parse_stored_statement,
 };
 
 /// PG has two syntax-error wordings, `syntax error at or near "<token>"` and `syntax error at end
@@ -783,7 +783,7 @@ mod views;
 mod written_names;
 mod xml_calls;
 mod xml_table;
-pub use script::parse_statements;
+pub use script::{parse_statements, parse_stored_statements};
 
 /// The array type a postfix `[]` makes of the cast target `target`, when
 /// the target's own arm has not already made it (`::bool[]`, `::numeric[]`).

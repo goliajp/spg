@@ -22,7 +22,7 @@ pub(super) fn append_indexes(
     {
         for src in index_template_sources {
             let Ok(spg_sql::ast::Statement::CreateIndex(ci)) =
-                spg_sql::parser::parse_statement(src)
+                spg_sql::parser::parse_stored_statement(src)
             else {
                 continue;
             };

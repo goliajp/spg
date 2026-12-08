@@ -4874,7 +4874,9 @@ pub fn eval_expr(
         } => {
             // an unknown name is refused when evaluated, as PG refuses `SELECT 'a' COLLATE
             // "nosuch"`; the dialect's own question is the parser's
-            if !crate::collate::is_known(collation) {
+            if !crate::collate::is_known(collation)
+                || collations::unlisted_in_new_body(collation, ctx)
+            {
                 return Err(collations::unknown_collation(collation, ctx));
             }
             eval_expr(expr, row, ctx)
@@ -5853,6 +5855,7 @@ impl crate::Engine {
         let trace = crate::triggers::Trace::checked(&label, &find);
         // what the body raises joins the statement's notices, those before an error included
         let raised = crate::triggers::NoticeSink::default();
+        let _stored = crate::replay_mode::running_stored(def.older_release);
         let out = crate::triggers::call_plpgsql_scalar_live(
             &def.name,
             &block,
@@ -5932,6 +5935,7 @@ impl crate::Engine {
         let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
         let trace = crate::triggers::Trace::checked(&label, &find);
         let raised = crate::triggers::NoticeSink::default();
+        let _stored = crate::replay_mode::running_stored(def.older_release);
         let out = crate::triggers::call_plpgsql_scalar_live(
             &def.name,
             &block,

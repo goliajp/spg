@@ -2,6 +2,13 @@ use alloc::string::String;
 
 use crate::Engine;
 
+/// Whether the view `v` a CTE was expanded from has a body a release before
+/// 9.2.0 stored, or is not found (see `ViewDef::older_release`).
+pub(crate) fn older_view(cat: &spg_storage::Catalog, v: &str) -> bool {
+    let def = cat.view(v).or_else(|| cat.view_written(v, true));
+    def.is_none_or(|d| d.older_release)
+}
+
 impl Engine {
     /// An engine over `catalog` that answers as this session: its clock and salt, its
     /// parameters (where the session user, the role in effect, the time zone and every `SET`

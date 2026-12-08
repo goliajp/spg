@@ -75,7 +75,7 @@ pub(crate) fn body_with_columns(body: &str, columns: &[String]) -> String {
     if columns.is_empty() {
         return String::from(body);
     }
-    let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
+    let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(body) else {
         return String::from(body);
     };
     if sel.items.len() != columns.len() {

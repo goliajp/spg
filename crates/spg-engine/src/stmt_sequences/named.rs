@@ -101,7 +101,7 @@ pub(crate) fn names_sequences(text: &str) -> bool {
 
 /// Each `nextval('s')`, `currval('s')` and `setval('s', …)` in `text`.
 pub(crate) fn calls_in(text: &str) -> Vec<(Op, String)> {
-    let Ok(tokens) = spg_sql::lexer::tokenize(text) else {
+    let Ok(tokens) = spg_sql::lexer::tokenize_stored(text) else {
         return Vec::new();
     };
     tokens

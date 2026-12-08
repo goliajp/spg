@@ -110,7 +110,7 @@ pub(super) fn expr_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
 
 /// `text`, a statement a rule runs, the same way.
 pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
-    let mut stmt = spg_sql::parser::parse_statement(text).ok()?;
+    let mut stmt = spg_sql::parser::parse_stored_statement(text).ok()?;
     ed.changed.set(false);
     let mut exprs = |e: &mut Expr| {
         edit_expr(e, ed);

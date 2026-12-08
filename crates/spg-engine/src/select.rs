@@ -18,6 +18,7 @@ pub(crate) mod record_unnest;
 mod rewritten;
 mod row_caps;
 mod session_engine;
+pub(crate) use session_engine::older_view;
 mod set_hash;
 mod subquery_calls;
 mod sum_args;
@@ -1680,7 +1681,12 @@ impl Engine {
             } else {
                 let mut body_engine = self.cte_engine(catalog.clone(), as_role);
                 self.read_as_view_owner(&mut body_engine, cte.view.as_deref());
-                let _stored = cte.view.is_some().then(crate::replay_mode::running_stored);
+                // a view this release stored resolves its names as a client's
+                let older = |v: &str| session_engine::older_view(&catalog, v);
+                let _stored = cte
+                    .view
+                    .as_deref()
+                    .map(|v| crate::replay_mode::running_stored(older(v)));
                 let body_result = body_engine.exec_select_cancel(body_select, cancel)?;
                 let QueryResult::Rows { columns, rows } = body_result else {
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -12022,7 +12028,7 @@ impl Engine {
                     "view {name:?} disappeared mid-expansion"
                 )))
             })?;
-            let mut parsed = spg_sql::parser::parse_statement(&view.body).map_err(|e| {
+            let mut parsed = spg_sql::parser::parse_stored_statement(&view.body).map_err(|e| {
                 EngineError::Unsupported(alloc::format!("view {name:?} body re-parse failed: {e}"))
             })?;
             if let Statement::Select(body) = &mut parsed {
@@ -12455,7 +12461,7 @@ pub(crate) fn quote_ident_for_sql(name: &str) -> alloc::string::String {
 }
 
 pub(crate) fn parse_select_or_corrupt(sql: &str) -> Result<SelectStatement, EngineError> {
-    let parsed = spg_sql::parser::parse_statement(sql).map_err(|e| {
+    let parsed = spg_sql::parser::parse_stored_statement(sql).map_err(|e| {
         EngineError::Unsupported(alloc::format!(
             "partition expansion: generated SQL {sql:?} failed to re-parse: {e}"
         ))

@@ -117,7 +117,7 @@ impl Engine {
         if !in_filter && !t.sets.iter().any(|e| self.writes_in(e)) {
             return Ok(None);
         }
-        let table = spg_sql::parser::parse_statement(&alloc::format!(
+        let table = spg_sql::parser::parse_stored_statement(&alloc::format!(
             "SELECT ctid, * FROM {} AS \"{}\"",
             t.table,
             t.alias.replace('"', "\"\"")

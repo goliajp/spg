@@ -261,8 +261,8 @@ impl crate::Engine {
 
 /// Where `body` first writes the dotted words `path`.
 fn written_at(body: &str, path: &[String]) -> Option<usize> {
-    use spg_sql::lexer::{Dialect, Token};
-    let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(body, Dialect::PG).ok()?;
+    use spg_sql::lexer::Token;
+    let (tokens, offsets) = spg_sql::lexer::tokenize_stored_with_offsets(body).ok()?;
     let len = path.len() * 2 - 1;
     let at = tokens.windows(len).position(|w| {
         w.iter().enumerate().all(|(i, t)| match (i % 2, t) {

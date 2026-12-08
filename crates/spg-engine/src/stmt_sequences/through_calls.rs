@@ -52,7 +52,7 @@ fn visit(cat: &Catalog, text: &str, depth: u8, seen: &mut Vec<String>, out: &mut
     if !text.contains('(') {
         return;
     }
-    let Ok(tokens) = spg_sql::lexer::tokenize(text) else {
+    let Ok(tokens) = spg_sql::lexer::tokenize_stored(text) else {
         return;
     };
     for w in tokens.windows(2) {

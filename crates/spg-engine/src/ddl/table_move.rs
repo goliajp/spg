@@ -36,7 +36,8 @@ impl Engine {
         let written = |key: &str| qualified_key(schema_of(key), bare_of(key));
         let (old, new) = (written(old), written(new));
         self.rewrite_view_bodies(|body| {
-            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(body)
+            else {
                 return None;
             };
             crate::substitute::rename_relation_in_select(&mut sel, &old, &new)

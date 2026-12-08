@@ -6,16 +6,25 @@ use super::{
 };
 
 /// Parse exactly one statement, swallow an optional trailing `;`, and require
-/// the token stream to end there. PG string semantics.
-///
-/// This reads text SPG stored (a view's or a routine's body), which was
-/// checked when it was stored: a MySQL or SPG collation spelling in it
-/// names the collation a user made under that name, and is left to the
-/// engine. A client's statement is read by [`parse_statement_noting`].
+/// the token stream to end there. PG string semantics, read as a client's
+/// statement is: a MySQL or SPG collation spelling and a string escape
+/// decoding to NUL are refused, as PostgreSQL 18.6 refuses them.
 ///
 /// # Errors
 /// PostgreSQL's lexical or syntax error.
 pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
+    parse_noting(input, lexer::Dialect::PG, Reading::FRESH).map(|(stmt, _)| stmt)
+}
+
+/// [`parse_statement`] for text SPG stored (a view's, a rule's or a
+/// routine's body), which was checked when it was stored: a MySQL or SPG
+/// collation spelling in it names the collation a user made under that
+/// name and is left to the engine, and a NUL a string escape decodes to,
+/// which releases before 9.2.0 stored, is kept.
+///
+/// # Errors
+/// PostgreSQL's lexical or syntax error.
+pub fn parse_stored_statement(input: &str) -> Result<Statement, ParseError> {
     let read = Reading {
         collations: None,
         ..Reading::FRESH
@@ -122,7 +131,8 @@ fn parse_noting(
 /// partial-index / unique-index predicates from their canonical Display form. The same Pratt parser
 /// the statement path uses; this entry point just skips the statement dispatch.
 pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
-    let (tokens, offsets) = lexer::tokenize_with_offsets(input, lexer::Dialect::PG)
+    // stored text: a NUL an older release kept in it reads back
+    let (tokens, offsets, _) = lexer::tokenize_reading(input, lexer::Dialect::PG, true)
         .map_err(|e| shape_lex_error(&e, input, false))?;
     let mut p = Parser::new(tokens);
     p.stored_text = true;

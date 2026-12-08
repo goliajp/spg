@@ -78,7 +78,7 @@ fn action_text(
     quals: Option<&Catalog>,
     new_old: &[ColumnSchema],
 ) -> String {
-    let Ok(stmt) = spg_sql::parser::parse_statement(cmd) else {
+    let Ok(stmt) = spg_sql::parser::parse_stored_statement(cmd) else {
         return alloc::format!(" {cmd}");
     };
     if matches!(stmt, Statement::Notify { .. }) {

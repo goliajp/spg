@@ -27,7 +27,7 @@ impl Engine {
         }
         let view = cat.view_written(name, qualified)?;
         let spg_sql::ast::Statement::Select(body) =
-            spg_sql::parser::parse_statement(&view.body).ok()?
+            spg_sql::parser::parse_stored_statement(&view.body).ok()?
         else {
             return None;
         };

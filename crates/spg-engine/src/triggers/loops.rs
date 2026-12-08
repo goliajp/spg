@@ -119,7 +119,7 @@ pub(super) fn for_query(
     (current_new, old_row, locals, ctx): At<'_, '_>,
     deferred: &mut Vec<DeferredEmbeddedStmt>,
 ) -> Result<BodyOutcome, TriggerError> {
-    let (var, body, label, query) = match stmt {
+    let (var, body, label, query, dynamic) = match stmt {
         PlPgSqlStmtKind::ForQuery {
             var,
             query,
@@ -135,7 +135,7 @@ pub(super) fn for_query(
                 ctx.columns,
             )
             .map_err(|c| ctx.failed(c))?;
-            (var, body, label, query)
+            (var, body, label, query, false)
         }
         PlPgSqlStmtKind::ForExecute {
             var,
@@ -146,11 +146,14 @@ pub(super) fn for_query(
         } => {
             let at = (current_new.as_ref(), old_row, &*locals);
             let query = super::dynamic::statement(ctx, at, sql_expr, using)?;
-            (var, body, label, query)
+            (var, body, label, query, true)
         }
         _ => return Ok(BodyOutcome::FellThrough),
     };
-    let rows = super::into::rows_of(ctx, &query)?;
+    let rows = {
+        let _client = dynamic.then(|| crate::replay_mode::running_client());
+        super::into::rows_of(ctx, &query)?
+    };
     let scope = labels::enter(locals, label.as_deref(), &[], false);
     let loop_ = (var.as_str(), label.as_deref(), body.as_slice());
     let r = each_row(

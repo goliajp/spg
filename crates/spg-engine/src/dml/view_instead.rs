@@ -116,7 +116,7 @@ impl Engine {
                     name: stmt.table.clone(),
                 })
             })?;
-        let body = match spg_sql::parser::parse_statement(&view_def.body) {
+        let body = match spg_sql::parser::parse_stored_statement(&view_def.body) {
             Ok(spg_sql::ast::Statement::Select(b)) => b,
             _ => {
                 return Err(EngineError::Unsupported(

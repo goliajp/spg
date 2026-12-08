@@ -308,5 +308,6 @@ pub(crate) fn builtin_support(bare: &str, types: &[&str]) -> Option<FunctionDef>
         rows: None,
         arg_defaults: alloc::vec::Vec::new(),
         config: alloc::vec::Vec::new(),
+        older_release: false,
     })
 }

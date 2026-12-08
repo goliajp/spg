@@ -267,7 +267,7 @@ impl Engine {
         };
         let columns = view.columns.clone();
         let mut parsed =
-            spg_sql::parser::parse_statement(&view.body).map_err(EngineError::Parse)?;
+            spg_sql::parser::parse_stored_statement(&view.body).map_err(EngineError::Parse)?;
         self.preprocess(&mut parsed);
         let spg_sql::ast::Statement::Select(body) = parsed else {
             return Ok(None);
@@ -355,7 +355,7 @@ fn column(shown: &str, n: usize) -> Result<Expr, EngineError> {
 }
 
 pub(super) fn parse_select(sql: &str) -> Result<SelectStatement, EngineError> {
-    match spg_sql::parser::parse_statement(sql).map_err(EngineError::Parse)? {
+    match spg_sql::parser::parse_stored_statement(sql).map_err(EngineError::Parse)? {
         spg_sql::ast::Statement::Select(s) => Ok(s),
         _ => Err(EngineError::Unsupported(alloc::format!(
             "not a SELECT: {sql}"

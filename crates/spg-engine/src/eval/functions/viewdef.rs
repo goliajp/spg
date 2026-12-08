@@ -39,7 +39,8 @@ pub(crate) fn pg_viewdef_render_in(
     qualify_in: Option<&spg_storage::Catalog>,
     cat: Option<&spg_storage::Catalog>,
 ) -> String {
-    let Ok(spg_sql::ast::Statement::Select(mut stmt)) = spg_sql::parser::parse_statement(body)
+    let Ok(spg_sql::ast::Statement::Select(mut stmt)) =
+        spg_sql::parser::parse_stored_statement(body)
     else {
         return viewdef_fallback(body);
     };

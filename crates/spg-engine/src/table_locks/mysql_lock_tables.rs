@@ -119,7 +119,7 @@ impl crate::Engine {
             ));
         };
         views.push((view.name.clone(), write));
-        if let Ok(Statement::Select(sel)) = spg_sql::parser::parse_statement(&view.body) {
+        if let Ok(Statement::Select(sel)) = spg_sql::parser::parse_stored_statement(&view.body) {
             for t in crate::transaction::read_tables_of_select(&sel) {
                 self.tables_to_lock(&t, write, wanted, views, depth + 1)?;
             }

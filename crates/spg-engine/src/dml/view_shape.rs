@@ -112,8 +112,8 @@ pub(super) fn view_redirect_for_definition(
 ) -> Result<ViewRedirect, ViewNotUpdatable> {
     let view_name = view.name.as_str();
     let this_check = view.check_option;
-    let stmt =
-        spg_sql::parser::parse_statement(&view.body).map_err(|_| ViewNotUpdatable::Unsupported)?;
+    let stmt = spg_sql::parser::parse_stored_statement(&view.body)
+        .map_err(|_| ViewNotUpdatable::Unsupported)?;
     let select = match stmt {
         spg_sql::ast::Statement::Select(s) => s,
         _ => return Err(ViewNotUpdatable::Unsupported),
