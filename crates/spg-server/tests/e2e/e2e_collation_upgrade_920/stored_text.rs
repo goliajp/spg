@@ -217,7 +217,10 @@ fn an_older_release_matview_and_stored_expressions_restore_from_their_dump() {
         let before = answers(&mut s);
         // pg_matviews shows the body as pg_get_viewdef does
         assert_eq!(
-            ok(&mut s, "SELECT definition FROM pg_matviews ORDER BY matviewname"),
+            ok(
+                &mut s,
+                "SELECT definition FROM pg_matviews ORDER BY matviewname"
+            ),
             ["mv", "mv_cat", "mv_de"].map(|m| {
                 ok(&mut s, &format!("SELECT pg_get_viewdef('{m}'::regclass)")).remove(0)
             }),
