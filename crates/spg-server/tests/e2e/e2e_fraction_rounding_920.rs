@@ -1,0 +1,88 @@
+//! 9.2.0 — a time of day written with more than six fractional digits is
+//! rounded to the microsecond, ties to even, and the rounding can carry
+//! into the next second, day or year. SPG truncated a timestamp's extra
+//! digits, refused more than nine, and refused more than six in a time or
+//! timetz. Expected values are PostgreSQL 18.6's.
+
+use crate::e2e_drop_column_920::{across_restarts, one, start};
+use crate::e2e_table_locks_920::{ok, unique_dir};
+
+const STORED: &str = "SELECT t, t6, t3, t0, z, z3 FROM fr ORDER BY k";
+
+#[test]
+fn extra_fractional_digits_round_to_the_microsecond() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    ok(&mut s, "SET TIME ZONE 'UTC'");
+    ok(
+        &mut s,
+        "CREATE TABLE fr (k int, t timestamp, t6 timestamp(6), t3 timestamp(3), \
+         t0 timestamp(0), z timestamptz, z3 timestamptz(3))",
+    );
+    ok(
+        &mut s,
+        "INSERT INTO fr VALUES \
+         (1, '2024-01-02 03:04:05.1234567', '2024-01-02 03:04:05.1234565', \
+          '2024-01-02 03:04:05.1235', '2024-01-02 03:04:05.5', \
+          '2024-01-02 03:04:05.9999995+00', '2024-01-02 03:04:05.9995+00'), \
+         (2, '2024-01-02 03:04:05.1234575', '2024-12-31 23:59:59.9999999', \
+          '2024-01-02 03:04:05.1225', '2024-01-02 03:04:04.5', \
+          '1999-01-02 03:04:05.0000005+00', '2024-01-02 03:04:05.0005+00'), \
+         (3, '1960-01-02 03:04:05.1234565', '1960-01-02 03:04:05.1234575', \
+          '1960-01-02 03:04:05.1225', '1960-01-02 03:04:04.5', \
+          '0099-01-02 03:04:05.0000005+00 BC', '1960-01-02 03:04:05.0005+00')",
+    );
+    let stored = [
+        "2024-01-02 03:04:05.123457|2024-01-02 03:04:05.123456|2024-01-02 03:04:05.124|\
+         2024-01-02 03:04:06|2024-01-02 03:04:06+00|2024-01-02 03:04:06+00",
+        "2024-01-02 03:04:05.123458|2025-01-01 00:00:00|2024-01-02 03:04:05.123|\
+         2024-01-02 03:04:05|1999-01-02 03:04:05+00|2024-01-02 03:04:05.001+00",
+        "1960-01-02 03:04:05.123456|1960-01-02 03:04:05.123458|1960-01-02 03:04:05.122|\
+         1960-01-02 03:04:04|0099-01-02 03:04:05+00 BC|1960-01-02 03:04:05+00",
+    ]
+    .join(",");
+    assert_eq!(one(&mut s, STORED), stored);
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT '2024-01-02 03:04:05.1234567'::timestamp, \
+             '2024-01-02 03:04:05.1234567'::timestamp(7), \
+             '2024-01-02 03:04:05.1234567'::timestamp(3), \
+             '2024-01-02 03:04:05.1234567+00'::timestamptz(7), \
+             CAST('2024-01-02 03:04:05.1234567' AS timestamp(7))"
+        ),
+        "2024-01-02 03:04:05.123457|2024-01-02 03:04:05.123457|2024-01-02 03:04:05.123|\
+         2024-01-02 03:04:05.123457+00|2024-01-02 03:04:05.123457"
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT '2024-01-02 03:04:05.12345678901234'::timestamp, \
+             '2024-01-02 03:04:05.99999999'::timestamp"
+        ),
+        "2024-01-02 03:04:05.123457|2024-01-02 03:04:06"
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT '03:04:05.1234567'::time, '03:04:05.1234567+01'::timetz, \
+             '23:59:59.9999999'::time, '01:02:03.1234567'::time(7)"
+        ),
+        "03:04:05.123457|03:04:05.123457+01|24:00:00|01:02:03.123457"
+    );
+    ok(&mut s, "CREATE TABLE ft (k int, a time, b timetz, c time(2))");
+    ok(
+        &mut s,
+        "INSERT INTO ft VALUES (1, '03:04:05.1234567', '03:04:05.1234567+01', \
+         '03:04:05.1250001')",
+    );
+    let times = "03:04:05.123457|03:04:05.123457+01|03:04:05.13";
+    assert_eq!(one(&mut s, "SELECT a, b, c FROM ft"), times);
+    across_restarts(&dir, child, |s| {
+        ok(s, "SET TIME ZONE 'UTC'");
+        assert_eq!(one(s, STORED), stored);
+        assert_eq!(one(s, "SELECT a, b, c FROM ft"), times);
+    })
+    .kill()
+    .unwrap();
+}
