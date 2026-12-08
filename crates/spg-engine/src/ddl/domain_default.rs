@@ -13,7 +13,18 @@ impl Engine {
         base: DataType,
         parent: &Option<alloc::string::String>,
     ) -> Result<Option<alloc::string::String>, EngineError> {
-        let read = self.read_domain_default(default, base, parent.as_deref())?;
+        // a log replays the statement in the session it ran in, under that session's DateStyle,
+        // so a value it read then reads the same now; one this build would refuse committed
+        // when it ran, and 9.1.0 kept every default as written
+        let read = if !crate::replay_mode::active() {
+            self.read_domain_default(default, base, parent.as_deref())?
+        } else if crate::replay_mode::older_release() {
+            None
+        } else {
+            self.read_domain_default(default, base, parent.as_deref())
+                .ok()
+                .flatten()
+        };
         let kept = read.as_ref().or(default);
         Ok(kept.and_then(|e| crate::default_text::deparse_default(e, base)))
     }
@@ -21,18 +32,15 @@ impl Engine {
     /// PostgreSQL 18.6 reads a quoted DEFAULT, or a cast of one, with the base type's input
     /// when `CREATE DOMAIN` runs, so `CREATE DOMAIN d AS date DEFAULT 'nope'` is refused there
     /// (22007, at the literal) rather than by the first row that takes the default. A domain
-    /// over another domain, an enum or a composite type is left to its uses. A statement a log
-    /// replays committed when it ran, so it is not refused here. A date or timestamp comes back
-    /// as the value it names, written in ISO order, which any later DateStyle reads the same.
+    /// over another domain, an enum or a composite type is left to its uses. A date or
+    /// timestamp comes back as the value it names, written in ISO order, which any later
+    /// DateStyle reads the same.
     fn read_domain_default(
         &self,
         default: Option<&Expr>,
         base: DataType,
         parent: Option<&str>,
     ) -> Result<Option<Expr>, EngineError> {
-        if crate::replay_mode::active() {
-            return Ok(None);
-        }
         let cat = self.active_catalog();
         let Some(e) = default.filter(|_| parent.is_none_or(|p| cat.domain_types().contains_key(p)))
         else {
