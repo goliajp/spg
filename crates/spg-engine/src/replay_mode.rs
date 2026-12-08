@@ -72,6 +72,18 @@ mod imp {
         BODY.with(Cell::get) != CLIENT
     }
 
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct Reading(u8);
+
+    pub(crate) fn reading() -> Reading {
+        Reading(BODY.with(Cell::get))
+    }
+
+    #[must_use]
+    pub(crate) fn running_as(r: Reading) -> impl Sized {
+        running(r.0)
+    }
+
     pub(crate) fn set_older_release(on: bool) {
         OLDER.with(|o| o.set(on));
     }
@@ -107,6 +119,15 @@ mod imp {
         false
     }
 
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct Reading;
+
+    pub(crate) const fn reading() -> Reading {
+        Reading
+    }
+
+    pub(crate) fn running_as(_r: Reading) -> impl Sized {}
+
     pub(crate) fn set_older_release(_on: bool) {}
 
     pub(crate) const fn older_release() -> bool {
@@ -118,6 +139,11 @@ pub(crate) use imp::active;
 /// Run `run`, a statement the log replays, with the refusals a newer
 /// build added at analysis left out.
 pub use imp::replaying_committed;
+/// How the text running on this thread is read (`reading`), for a part of
+/// it deferred to run later, which runs read the same way while the value
+/// `running_as` answers lives: a writing statement a cursor was opened for
+/// runs at the first FETCH.
+pub(crate) use imp::{Reading, reading, running_as};
 /// While the value `running_stored(older)` answers lives, a view's or a
 /// routine's stored body runs on this thread: with `older`, one a release
 /// before 9.2.0 stored, whose collation names resolve as that release

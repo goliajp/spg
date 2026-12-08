@@ -60,7 +60,7 @@ pub(super) fn collation_for(arg: &Expr, ctx: &EvalContext<'_>) -> Value<'static>
 /// PostgreSQL 18.6 resolves the names in such a body when it runs, as it
 /// resolves a client's.
 #[inline(never)]
-pub(super) fn unlisted_in_new_body(collation: &str, ctx: &EvalContext<'_>) -> bool {
+fn unlisted_in_new_body(collation: &str, ctx: &EvalContext<'_>) -> bool {
     use spg_sql::namespace::{SEP, bare_of, schema_of};
     if ctx.mysql_dialect || !crate::replay_mode::in_new_body() || crate::replay_mode::active() {
         return false;
@@ -72,10 +72,21 @@ pub(super) fn unlisted_in_new_body(collation: &str, ctx: &EvalContext<'_>) -> bo
     if schema.is_none_or(|s| s == "pg_catalog") && crate::ddl::collations::builtin(bare).is_some() {
         return false;
     }
-    // a trigger's expressions evaluate with no catalog, and so with no collation a user made
+    // a trigger's expressions evaluate with no catalog: the statement's names table has them
     let made = |key: &str| bare_of(key) == bare && schema.is_none_or(|s| schema_of(key) == s);
-    !ctx.catalog
-        .is_some_and(|cat| cat.collations().any(|c| made(&c.key)))
+    !(crate::collate::names::made(collation)
+        || (ctx.catalog).is_some_and(|cat| cat.collations().any(|c| made(&c.key))))
+}
+
+/// `COLLATE collation` over an expression: refused when it names nothing,
+/// as PG refuses `SELECT 'a' COLLATE "nosuch"`; the dialect's own question
+/// is the parser's.
+#[inline(never)]
+pub(super) fn known(collation: &str, ctx: &EvalContext<'_>) -> Result<(), EvalError> {
+    if !crate::collate::is_known(collation) || unlisted_in_new_body(collation, ctx) {
+        return Err(unknown_collation(collation, ctx));
+    }
+    Ok(())
 }
 
 /// A `COLLATE` naming nothing: its schema when that is what is missing.

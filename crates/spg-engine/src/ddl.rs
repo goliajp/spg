@@ -50,6 +50,7 @@ mod mysql_ctas;
 pub(crate) mod mysql_drop;
 mod mysql_widths;
 mod not_null_inherit;
+pub(crate) mod older_spelling;
 pub(crate) mod owner_checks;
 mod partition_key;
 mod persistence;

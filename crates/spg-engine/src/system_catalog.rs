@@ -1191,7 +1191,7 @@ pub(crate) fn synth_information_schema_views(
                 // worse — SPG's internal `count_star()` spelling reaching a client that introspects
                 // views (PG says `count(*)`).
                 Value::text(crate::eval::functions::pg_viewdef_render_in(
-                    &v.body,
+                    &crate::ddl::older_spelling::view_body(cat, v),
                     false,
                     None,
                     Some(cat),
@@ -5485,10 +5485,10 @@ pub(crate) fn synth_pg_proc(
                 [] => Value::Null,
                 d => Value::text(d.join(", ")),
             },
-            Value::Null,                   // protrftypes
-            Value::text(def.body.clone()), // prosrc — the real body
-            Value::Null,                   // probin
-            Value::Null,                   // prosqlbody
+            Value::Null, // protrftypes
+            Value::text(crate::ddl::older_spelling::routine_body(cat, def)), // prosrc
+            Value::Null, // probin
+            Value::Null, // prosqlbody
             crate::routine_settings::proconfig(def),
             crate::acl::list::render(def.acl.as_deref())
                 .map_or(Value::Null, crate::acl::list::acl_value),
@@ -8545,14 +8545,14 @@ pub(crate) fn render_function_def(
         attr_line.insert_str(0, &alloc::format!(" {}\n", attrs.join(" ")));
     }
     if crate::procedure::is_procedure(f) {
-        return crate::procedure::render_procedure_def(f, &list, &attr_line);
+        return crate::procedure::render_procedure_def(cat, f, &list, &attr_line);
     }
     alloc::format!(
         "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {returns}\n LANGUAGE {}\n{attr_line}AS $function${}$function$\n",
         spg_sql::keywords::quote(f.schema()),
         spg_sql::keywords::quote(f.bare_name()),
         f.language,
-        f.body,
+        crate::ddl::older_spelling::routine_body(cat, f),
     )
 }
 
@@ -8799,7 +8799,7 @@ pub(crate) fn synth_pg_views(
             Value::text(name.to_string()),
             Value::text(String::from(roles.owner_name(owner))),
             Value::text(crate::eval::functions::pg_viewdef_render_in(
-                &def.body,
+                &crate::ddl::older_spelling::view_body(cat, def),
                 false,
                 None,
                 Some(cat),
@@ -9901,7 +9901,7 @@ pub(crate) fn render_index_part_in(
         return out;
     }
     if let Some(c) = collation {
-        out.push_str(&alloc::format!(" COLLATE \"{c}\""));
+        out.push_str(&crate::ddl::older_spelling::collate_clause(cat, c));
     }
     if let Some(Some(op)) = opclasses.get(i)
         && !crate::opclass::is_default(op)

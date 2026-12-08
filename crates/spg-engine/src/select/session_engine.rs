@@ -9,6 +9,13 @@ pub(crate) fn older_view(cat: &spg_storage::Catalog, v: &str) -> bool {
     def.is_none_or(|d| d.older_release)
 }
 
+/// While the value answered lives, the body of the view `v` a CTE was
+/// expanded from runs as its release stored it: one this release stored
+/// resolves its names as a client's.
+pub(super) fn running_view(cat: &spg_storage::Catalog, v: Option<&str>) -> Option<impl Sized> {
+    v.map(|v| crate::replay_mode::running_stored(older_view(cat, v)))
+}
+
 impl Engine {
     /// An engine over `catalog` that answers as this session: its clock and salt, its
     /// parameters (where the session user, the role in effect, the time zone and every `SET`

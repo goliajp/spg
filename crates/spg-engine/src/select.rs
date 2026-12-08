@@ -1681,12 +1681,7 @@ impl Engine {
             } else {
                 let mut body_engine = self.cte_engine(catalog.clone(), as_role);
                 self.read_as_view_owner(&mut body_engine, cte.view.as_deref());
-                // a view this release stored resolves its names as a client's
-                let older = |v: &str| session_engine::older_view(&catalog, v);
-                let _stored = cte
-                    .view
-                    .as_deref()
-                    .map(|v| crate::replay_mode::running_stored(older(v)));
+                let _stored = session_engine::running_view(&catalog, cte.view.as_deref());
                 let body_result = body_engine.exec_select_cancel(body_select, cancel)?;
                 let QueryResult::Rows { columns, rows } = body_result else {
                     return Err(EngineError::Unsupported(alloc::format!(

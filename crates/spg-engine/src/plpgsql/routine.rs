@@ -14,6 +14,10 @@ pub(crate) fn with_arguments(
     values: Vec<Value<'static>>,
 ) -> Result<spg_sql::ast::PlPgSqlBlock, EngineError> {
     use spg_sql::ast::{FunctionArgType, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt};
+    crate::fn_body::nul_refused(def, |sqlstate, message| EngineError::Raised {
+        sqlstate,
+        message,
+    })?;
     let body = spg_sql::parse_function_body(def.body.trim_end())
         .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
     let names =
@@ -105,6 +109,10 @@ pub(crate) fn with_variables(
     vars: &[(&str, &str)],
 ) -> Result<spg_sql::ast::PlPgSqlBlock, EngineError> {
     use spg_sql::ast::{Expr, FunctionArgType, Literal, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt};
+    crate::fn_body::nul_refused(def, |sqlstate, message| EngineError::Raised {
+        sqlstate,
+        message,
+    })?;
     let body = spg_sql::parse_function_body(def.body.trim_end())
         .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
     let declarations = vars

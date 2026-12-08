@@ -1,5 +1,6 @@
 //! The DECLARE section of a PL/pgSQL block.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::plpgsql_cursor::CursorVar;
@@ -81,7 +82,7 @@ impl Parser {
             let collation = if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("collate"))
             {
                 self.advance();
-                Some(self.expect_ident_like()?)
+                Some(self.declared_collation_name()?)
             } else {
                 None
             };
@@ -141,5 +142,21 @@ impl Parser {
                 default_text,
             });
         }
+    }
+
+    /// The collation a declaration names, its schema kept unless it is
+    /// `pg_catalog`, which names the built-ins.
+    fn declared_collation_name(&mut self) -> Result<String, ParseError> {
+        let schema = match (self.peek(), self.tokens.get(self.pos + 1)) {
+            (Token::Ident(s) | Token::QuotedIdent(s), Some(Token::Dot)) => Some(s.clone()),
+            _ => None,
+        };
+        let name = self.expect_ident_like()?;
+        Ok(match schema {
+            Some(s) if s != "pg_catalog" => {
+                alloc::format!("{s}{}{name}", crate::namespace::SEP)
+            }
+            _ => name,
+        })
     }
 }

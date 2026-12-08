@@ -4,6 +4,7 @@
 //! FUNCTION unless `check_function_bodies` is off, which pg_dump sets. A
 //! PL/pgSQL body is checked there too: its RETURNs and its variables.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -11,7 +12,8 @@ use spg_sql::ast::{
     CreateFunctionStatement, Expr, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn,
     Statement,
 };
-use spg_sql::lexer::{Dialect, Token};
+use spg_sql::lexer::{Dialect, LexErrorKind as K, Token};
+use spg_storage::FunctionDef;
 
 use crate::{Engine, EngineError};
 
@@ -73,23 +75,14 @@ impl Engine {
         if let (false, FunctionBody::Raw(body)) = (off || crate::replay_mode::active(), &s.body)
             && (["sql", "plpgsql"].iter()).any(|l| s.language.eq_ignore_ascii_case(l))
         {
-            // only what a string escape decodes to: other lexical errors are
-            // the body parser's to word
-            if let Err(e) = spg_sql::lexer::tokenize(body) {
-                use spg_sql::lexer::LexErrorKind as K;
-                match e.kind {
-                    K::InvalidByteSequence(_) => {
-                        return Err(EngineError::Parse(spg_sql::parser::ParseError {
-                            message: alloc::format!("{e}"),
-                            token_pos: 0,
-                            body_pos: None,
-                        }));
-                    }
-                    K::InvalidUnicodeEscapeValue(_) => {
-                        return Err(at_body(alloc::format!("{e}"), e.pos));
-                    }
-                    _ => {}
-                }
+            if let Some(e) = nul_escape(body) {
+                // a byte escape is worded with no position, as PG words it
+                let at = matches!(e.kind, K::InvalidUnicodeEscapeValue(_)).then_some(e.pos);
+                return Err(EngineError::Parse(spg_sql::parser::ParseError {
+                    message: alloc::format!("{e}"),
+                    token_pos: 0,
+                    body_pos: at.and_then(|p| u32::try_from(p).ok()),
+                }));
             }
         }
         // a PL/pgSQL body that does not parse is refused here, as PG does
@@ -253,6 +246,43 @@ fn return_next_fits(src: &str, set: bool, outs: bool) -> Result<(), EngineError>
 }
 
 /// An error in a body's text at byte `at`, which the caret points to.
+/// The lexical error a string escape in `body` decoding to NUL draws, the
+/// body lexed as a client's statement is; other lexical errors are the
+/// body parser's to word.
+fn nul_escape(body: &str) -> Option<spg_sql::lexer::LexError> {
+    let e = spg_sql::lexer::tokenize(body).err()?;
+    matches!(
+        e.kind,
+        K::InvalidByteSequence(_) | K::InvalidUnicodeEscapeValue(_)
+    )
+    .then_some(e)
+}
+
+/// Refused, as `raised(sqlstate, message)` words it, when a string escape
+/// in the body of `def`, which this release stored, decodes to NUL: one
+/// made with `check_function_bodies` off is refused when it runs, as
+/// PostgreSQL 18.6 refuses it then. A body an older release stored keeps
+/// its NUL.
+pub(crate) fn nul_refused<E>(
+    def: &FunctionDef,
+    raised: impl FnOnce(Cow<'static, str>, String) -> E,
+) -> Result<(), E> {
+    let lexed = ["sql", "plpgsql"]
+        .iter()
+        .any(|l| def.language.eq_ignore_ascii_case(l));
+    if def.older_release || !lexed || !def.body.contains('\\') {
+        return Ok(());
+    }
+    let Some(e) = nul_escape(&def.body) else {
+        return Ok(());
+    };
+    let code = match e.kind {
+        K::InvalidByteSequence(_) => "22021",
+        _ => "42601",
+    };
+    Err(raised(Cow::Borrowed(code), alloc::format!("{e}")))
+}
+
 fn at_body(message: String, at: usize) -> EngineError {
     let body_pos = u32::try_from(at).ok();
     EngineError::Parse(spg_sql::parser::ParseError {

@@ -123,6 +123,11 @@ fn fire_with(
         });
     }
     let _stored = crate::replay_mode::running_stored(function.older_release);
+    crate::fn_body::nul_refused(function, |sqlstate, message| TriggerError::Sql {
+        function: function.name.clone(),
+        sqlstate,
+        message,
+    })?;
     let mut block = spg_sql::parse_function_body(&function.body).map_err(|e| {
         TriggerError::UnparseableBody {
             function: function.name.clone(),

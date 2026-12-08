@@ -70,7 +70,12 @@ pub(crate) fn refuse_replacing(
 
 /// `pg_get_functiondef` of a procedure: no RETURNS line, every argument
 /// with its mode, the body between `$procedure$`.
-pub(crate) fn render_procedure_def(f: &FunctionDef, args: &str, attr_line: &str) -> String {
+pub(crate) fn render_procedure_def(
+    cat: &spg_storage::Catalog,
+    f: &FunctionDef,
+    args: &str,
+    attr_line: &str,
+) -> String {
     let args: Vec<String> = args
         .split(", ")
         .filter(|a| !a.is_empty())
@@ -85,7 +90,7 @@ pub(crate) fn render_procedure_def(f: &FunctionDef, args: &str, attr_line: &str)
         spg_sql::keywords::quote(f.bare_name()),
         crate::routine_defaults::listed_with_defaults(f, &args.join(", ")),
         f.language,
-        f.body,
+        crate::ddl::older_spelling::routine_body(cat, f),
     )
 }
 
@@ -288,6 +293,10 @@ impl Engine {
         values: &[Value<'static>],
     ) -> Result<QueryResult, EngineError> {
         let _stored = crate::replay_mode::running_stored(def.older_release);
+        crate::fn_body::nul_refused(def, |sqlstate, message| EngineError::Raised {
+            sqlstate,
+            message,
+        })?;
         let body = spg_sql::parser::parse_stored_statements(&def.body)
             .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
         let mut last = None;

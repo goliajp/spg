@@ -1,0 +1,134 @@
+//! The text of a view or routine body, or an index key, a release before
+//! 9.2.0 stored, as the catalog shows it to pg_dump: each collation name
+//! that release resolved under a spelling pg_collation does not list
+//! (`c`, `de_DE.utf8`) is written as the row it performs (`"C"`,
+//! `"de-DE-x-icu"`), so a restore, which resolves names exactly as
+//! PostgreSQL 18.6 does, gets the same collations.
+
+use alloc::borrow::Cow;
+use alloc::string::String;
+
+use spg_sql::lexer::Token;
+use spg_storage::{Catalog, FunctionDef, ViewDef};
+
+use super::collations::builtin;
+use crate::collation_catalog::PG_COLLATIONS;
+
+/// The body of `v` as pg_dump reads it.
+pub(crate) fn view_body<'a>(cat: &Catalog, v: &'a ViewDef) -> Cow<'a, str> {
+    if v.older_release {
+        respelled(cat, &v.body)
+    } else {
+        Cow::Borrowed(&v.body)
+    }
+}
+
+/// The body of `f` as pg_dump reads it.
+pub(crate) fn routine_body(cat: &Catalog, f: &FunctionDef) -> String {
+    let lexed = ["sql", "plpgsql"]
+        .iter()
+        .any(|l| f.language.eq_ignore_ascii_case(l));
+    if f.older_release && lexed {
+        respelled(cat, &f.body).into_owned()
+    } else {
+        f.body.clone()
+    }
+}
+
+/// The ` COLLATE "…"` of an index key keyed under `c`, as pg_dump reads
+/// it: only a release before 9.2.0 keyed one under a name pg_collation
+/// does not list.
+pub(crate) fn collate_clause(cat: &Catalog, c: &str) -> String {
+    alloc::format!(" COLLATE \"{}\"", row_for(cat, c, false).unwrap_or(c))
+}
+
+/// `text` with the name after each `COLLATE` written as [`row_for`] finds
+/// it; a text that does not lex is left as it is.
+fn respelled<'a>(cat: &Catalog, text: &'a str) -> Cow<'a, str> {
+    let Ok((tokens, offsets)) = spg_sql::lexer::tokenize_stored_with_offsets(text) else {
+        return Cow::Borrowed(text);
+    };
+    let mut out = String::new();
+    let mut copied = 0;
+    for (i, t) in tokens.iter().enumerate() {
+        if !matches!(t, Token::Ident(w) if w == "collate") {
+            continue;
+        }
+        let (in_catalog, at) = match (tokens.get(i + 1), tokens.get(i + 2)) {
+            (Some(Token::Ident(s) | Token::QuotedIdent(s)), Some(Token::Dot)) => {
+                if s != "pg_catalog" {
+                    continue;
+                }
+                (true, i + 3)
+            }
+            _ => (false, i + 1),
+        };
+        let name = match tokens.get(at) {
+            Some(Token::Ident(s) | Token::QuotedIdent(s)) => s,
+            _ => continue,
+        };
+        let Some(row) = row_for(cat, name, in_catalog) else {
+            continue;
+        };
+        let start = offsets[at];
+        out.push_str(&text[copied..start]);
+        out.push_str(&spg_sql::keywords::quote(row));
+        copied = start + name_len(&text[start..]);
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
+}
+
+/// The bytes the identifier at the start of `rest` spans, quoted or not.
+fn name_len(rest: &str) -> usize {
+    let Some(quoted) = rest.strip_prefix('"') else {
+        return rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .unwrap_or(rest.len());
+    };
+    let mut i = 0;
+    loop {
+        match quoted[i..].find('"') {
+            Some(j) if quoted[i + j + 1..].starts_with('"') => i += j + 2,
+            Some(j) => return i + j + 2,
+            None => return rest.len(),
+        }
+    }
+}
+
+/// The pg_collation row `name` names as releases before 9.2.0 resolved
+/// it, when it does not name it exactly: a row differing in case (`c`), a
+/// libc locale's other UTF-8 spelling (`en_US.UTF-8`), or an ICU locale
+/// spelled the POSIX way (`de_DE.utf8`). A collation a user made, and
+/// MySQL's and SPG's spellings, are kept.
+fn row_for(cat: &Catalog, name: &str, in_catalog: bool) -> Option<&'static str> {
+    let made = || {
+        cat.collations()
+            .any(|c| spg_sql::namespace::bare_of(&c.key) == name)
+    };
+    if builtin(name).is_some() || (!in_catalog && made()) {
+        return None;
+    }
+    let lc = name.to_ascii_lowercase();
+    let foreign = spg_sql::charset::is_mysql_collation(&lc)
+        || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase");
+    if foreign || !crate::collate::is_builtin(name) {
+        return None;
+    }
+    let base = |s: &str| String::from(s.split(['.', '@']).next().unwrap_or(s));
+    let tag = base(name).replace('_', "-");
+    let lang = tag.split('-').next().unwrap_or(&tag);
+    let rows = || (PG_COLLATIONS.iter().map(|r| r.1)).filter(|r| builtin(r).is_some());
+    let icu = |t: &str| {
+        rows().find(|r| (r.strip_suffix("-x-icu")).is_some_and(|b| b.eq_ignore_ascii_case(t)))
+    };
+    rows()
+        .find(|r| r.eq_ignore_ascii_case(name))
+        .or_else(|| rows().find(|r| crate::collate::names::same_utf8_locale(r, name)))
+        .or_else(|| rows().find(|r| base(r).eq_ignore_ascii_case(&base(name))))
+        .or_else(|| icu(&tag))
+        .or_else(|| icu(lang))
+}

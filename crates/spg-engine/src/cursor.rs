@@ -28,6 +28,7 @@ use spg_sql::ast::{CursorDirection, SelectStatement};
 use spg_sql::cursor_option::CursorOption;
 use spg_storage::Row;
 
+use crate::replay_mode::{Reading, reading};
 use crate::{ColumnSchema, EngineError};
 
 /// A cursor that produces its rows on demand instead of at DECLARE.
@@ -91,8 +92,9 @@ pub(crate) struct OpenCursor {
     /// for an eagerly materialized cursor, and for a lazy one whose
     /// scan has run out (at which point the two are indistinguishable).
     pub lazy: Option<LazyScan>,
-    /// A writing statement a routine opened it for, run by the first motion.
-    pub pending: Option<alloc::boxed::Box<spg_sql::ast::Statement>>,
+    /// A writing statement a routine opened it for, run by the first motion
+    /// read as the text that opened it was.
+    pub pending: Option<(alloc::boxed::Box<spg_sql::ast::Statement>, Reading)>,
     /// The tables its rows stand for rows of; see `current_of`.
     pub sources: Vec<current_of::Source>,
     /// What `pg_cursors` reports besides.
@@ -311,7 +313,7 @@ impl crate::Engine {
             ));
         }
         let writes = in_routine && !matches!(query, spg_sql::ast::Statement::Select(_));
-        let pending = writes.then(|| alloc::boxed::Box::new(query.clone()));
+        let pending = writes.then(|| (alloc::boxed::Box::new(query.clone()), reading()));
         // A scan-shaped cursor produces its rows as the client fetches
         // them. DECLARE then costs a projection build instead of the
         // whole result set: a cursor over 300k rows that the client
@@ -414,7 +416,8 @@ impl crate::Engine {
         let Some(mut cur) = self.sess_mut().cursors.remove(name) else {
             return Err(no_such_cursor(name));
         };
-        if let Some(stmt) = cur.pending.take() {
+        if let Some((stmt, read)) = cur.pending.take() {
+            let _read = crate::replay_mode::running_as(read);
             (cur.columns, cur.rows) = self.cursor_rows(*stmt)?;
         }
         let outcome = match cur.lazy.as_mut() {

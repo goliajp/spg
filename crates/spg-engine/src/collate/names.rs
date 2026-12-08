@@ -63,3 +63,9 @@ pub(crate) fn performed(name: &str) -> Cow<'_, str> {
 pub(crate) fn performed(name: &str) -> Cow<'_, str> {
     Cow::Borrowed(name.strip_prefix(IN_CATALOG).unwrap_or(name))
 }
+
+/// Whether `name` is one this thread's statement can write for a collation
+/// `CREATE COLLATION` made.
+pub(crate) fn made(name: &str) -> bool {
+    matches!(performed(name), Cow::Owned(_))
+}

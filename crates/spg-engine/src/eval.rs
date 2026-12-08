@@ -4872,13 +4872,7 @@ pub fn eval_expr(
         Expr::Collate {
             expr, collation, ..
         } => {
-            // an unknown name is refused when evaluated, as PG refuses `SELECT 'a' COLLATE
-            // "nosuch"`; the dialect's own question is the parser's
-            if !crate::collate::is_known(collation)
-                || collations::unlisted_in_new_body(collation, ctx)
-            {
-                return Err(collations::unknown_collation(collation, ctx));
-            }
+            collations::known(collation, ctx)?;
             eval_expr(expr, row, ctx)
         }
         Expr::AggregateOrdered { .. } => Err(EvalError::TypeMismatch {
