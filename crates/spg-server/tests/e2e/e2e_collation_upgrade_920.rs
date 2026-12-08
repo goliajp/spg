@@ -9,8 +9,9 @@
 //! build accepted must not be refused on the way back in: a quarantined
 //! `CREATE TABLE` loses every row written to the table after it.
 //!
-//! The fixtures are what the build before this change (269c1a033) left
-//! after SIGKILL:
+//! The fixtures are what release 9.1.0 (`goliakk/spg:9.1.0`) left after
+//! SIGKILL; its log names no release, so every statement in it replays as an
+//! older release's, and its image marks no body as this release's:
 //!
 //! ```text
 //!   CREATE TABLE t(id int PRIMARY KEY, a text COLLATE C)
@@ -32,13 +33,17 @@
 //!     RETURN (SELECT max(a COLLATE c) FROM k2)  -- a function that writes
 //!   SQL and PL/pgSQL functions returning E'n\0ul' (and a view selecting it,
 //!     which that build could not read back either)
+//!   CREATE FUNCTION f_ret() … plpgsql: RETURN 'r' COLLATE c
+//!   CREATE FUNCTION f_exec(q text) … plpgsql: EXECUTE q INTO r
+//!   CREATE FUNCTION f_rqe(q text) … plpgsql: RETURN QUERY EXECUTE q
 //!   rows, then UPDATE / DELETE whose WHERE spells the same names, CALL p_decl(),
 //!   a DO declaring one, and INSERT INTO k VALUES (E'n\0ul')
 //! ```
 //!
 //! `wal` never checkpointed; `checkpoint` checkpointed after the DDL and
 //! the first rows, so its views and routines come back from the image and
-//! the later writes by replay.
+//! the later writes by replay. 9.1.0 kept no `p_decl` in its image, so
+//! only `wal` has it.
 
 use std::path::Path;
 
@@ -47,7 +52,7 @@ use crate::e2e_drop_column_920::err;
 use crate::e2e_table_locks_920::{connect, ok, unique_dir};
 use crate::e2e_wal_quarantine_visible_920::start_logged;
 
-const K: [&str; 7] = ["a", "do", "from-b", "last", "n\0ul", "p", "y"];
+const K: [&str; 5] = ["a", "from-b", "last", "n\0ul", "y"];
 
 fn sorted(mut rows: Vec<String>) -> Vec<String> {
     rows.sort();
@@ -92,7 +97,9 @@ fn collation_names_an_earlier_build_logged_and_stored_still_resolve() {
             ["q|a|a"],
             "{case}"
         );
-        ok(&mut s, "CALL p_decl()");
+        if case == "wal" {
+            ok(&mut s, "CALL p_decl()");
+        }
         ok(&mut s, "INSERT INTO k2 VALUES ('z')");
         assert_eq!(ok(&mut s, "SELECT a FROM k2"), ["z"], "{case}");
         assert_eq!(ok(&mut s, "SELECT f_w()"), ["z"], "{case}");
@@ -112,7 +119,26 @@ fn collation_names_an_earlier_build_logged_and_stored_still_resolve() {
             "42804 collations are not supported by type integer",
             "{case}"
         );
-        assert_eq!(ok(&mut s, "SELECT count(*) FROM k"), ["8"], "{case}");
+        assert_eq!(ok(&mut s, "SELECT f_ret()"), ["r"], "{case}");
+        // the text a stored body runs is a client's statement
+        assert_eq!(
+            ok(&mut s, "SELECT f_exec('SELECT ''x'' COLLATE \"C\"')"),
+            ["x"],
+            "{case}"
+        );
+        for (sql, code) in [
+            ("SELECT f_exec('SELECT ''x'' COLLATE c')", "42704 "),
+            ("SELECT f_exec('SELECT E''\\000''')", "22021 "),
+            (
+                "SELECT * FROM f_rqe('SELECT ''y'' COLLATE \"de_DE.utf8\"')",
+                "42704 ",
+            ),
+        ] {
+            let e = err(&mut s, sql);
+            assert!(e.starts_with(code), "{case}: {sql}: {e}");
+        }
+        let rows = if case == "wal" { "6" } else { "5" };
+        assert_eq!(ok(&mut s, "SELECT count(*) FROM k"), [rows], "{case}");
         // a client's statement is answered as PostgreSQL 18.6 answers it
         for sql in [
             "SELECT 'x' COLLATE \"de_DE.utf8\"",
