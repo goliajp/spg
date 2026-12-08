@@ -47,7 +47,7 @@ pub(crate) use logging::log_wire_statement;
 use missing::parse_error_position;
 use notices::{drain_notices, send_notice, send_row_notices};
 pub(crate) use split::split_top_level_statements;
-use statement_position::{executed_text, in_parse_text};
+use statement_position::{ExecuteError, executed_text, in_parse_text, refusal};
 use user_types::{encode_binary_node, enum_oids, wire_types};
 
 use std::cell::RefCell;
@@ -1923,7 +1923,7 @@ fn run_pg_session(
                 let _scope = crate::StatementScope::begin(&conn_state, text);
                 let describe = pending_describe.take();
                 let mark = wbuf.len();
-                let (mut described, mut error_position) = (None, None);
+                let mut described = None;
                 let executed = handle_execute(
                     body,
                     &mut portals,
@@ -1935,7 +1935,6 @@ fn run_pg_session(
                     &mut tx_state,
                     &conn_state,
                     describe.as_ref().map(|_| &mut described),
-                    &mut error_position,
                 );
                 if let Some(p) = describe {
                     let columns = match described {
@@ -1953,8 +1952,8 @@ fn run_pg_session(
                     write_portal_description(&mut answer, &columns, &p.formats, &oids)?;
                     wbuf.splice(mark..mark, answer);
                 }
-                if let Err((sqlstate, msg)) = executed {
-                    send_error_pos(&mut wbuf, &sqlstate, &msg, error_position)?;
+                if let Err((sqlstate, msg, at)) = executed {
+                    send_error_pos(&mut wbuf, &sqlstate, &msg, at)?;
                     ext_error = true;
                 }
             }
@@ -4025,8 +4024,7 @@ fn handle_execute(
     // columns from inside the section the statement runs in. Left `None`
     // on a path that takes none; the caller then asks on its own.
     mut describe: Option<&mut Option<Vec<ColumnSchema>>>,
-    error_position: &mut Option<usize>,
-) -> Result<(), (std::borrow::Cow<'static, str>, String)> {
+) -> Result<(), ExecuteError> {
     // `out` was `&mut dyn Write` pre-7.37; the simple-query Q path already wrote DataRow frames
     // into the response buffer via `encode_data_row`'s single-Vec layout, but the extended-protocol
     // path went through `send_data_row`'s per-row body Vec + `send_msg` body→frame copy. Threading
@@ -4037,7 +4035,7 @@ fn handle_execute(
     // v7.17.0 Phase 2.3 — protocol-level errors keep SQLSTATE
     // `42000` to match prior behavior; only `EngineError::Cancelled`
     // promotes to `57014` via `engine_error_to_wire`.
-    let proto = |m: String| (std::borrow::Cow::Borrowed("42000"), m);
+    let proto = |m: String| (std::borrow::Cow::Borrowed("42000"), m, None);
     let mut cur = 0;
     let portal_name = read_cstring(body, &mut cur)
         .ok_or_else(|| proto("Execute: portal name not UTF-8".to_string()))?;
@@ -4100,6 +4098,7 @@ fn handle_execute(
             Err(msg) => Err((
                 std::borrow::Cow::Borrowed(crate::commands::checkpoint_sqlstate(&msg)),
                 msg,
+                None,
             )),
         };
     }
@@ -4217,8 +4216,7 @@ fn handle_execute(
             Err(e) => {
                 // what a row raised before the error goes ahead of it
                 drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
-                *error_position = in_parse_text(&e, &stmt.text, &stmt.sql);
-                return Err(engine_error_to_wire_conn(&e, conn_state));
+                return Err(refusal(&e, conn_state, stmt, None));
             }
         };
         send_command_complete(stream, &format!("SELECT {row_count}"))
@@ -4245,9 +4243,10 @@ fn handle_execute(
         .and_then(parse_timeout_ms)
         .unwrap_or(0)
         > 0;
-    // a queued statement with parameters runs as rendered text: no position there is the client's
-    let queued = *tx_state == b'I' && state.wal.is_some() && plain_dml && !timeout_set;
-    let (result, logged) = if queued {
+    // a queued statement with parameters runs as the text its AST renders to
+    let mut rendered = None;
+    let (result, logged) = if *tx_state == b'I' && state.wal.is_some() && plain_dml && !timeout_set
+    {
         if matches!(role, Role::ReadOnly) {
             return Err(proto("permission denied: readonly role".to_string()));
         }
@@ -4276,6 +4275,7 @@ fn handle_execute(
             &queue_flag,
             lock_wait_deadline(settings),
         );
+        rendered = (!portal.params.is_empty()).then_some(bind_sql);
         if let Err(e) = wal_outcome {
             return Err(proto(format!("Execute: durability append failed: {e}")));
         }
@@ -4329,7 +4329,7 @@ fn handle_execute(
         // message's text, so the statement reaches spg_stat_query.
         let mut run = |section: &crate::handles::Section| -> Result<
             (Result<QueryResult, EngineError>, std::io::Result<Logged>),
-            (std::borrow::Cow<'static, str>, String),
+            ExecuteError,
         > {
             let mut eng = section
                 .enter(state)
@@ -4494,10 +4494,7 @@ fn handle_execute(
         Err(e) => {
             // and ahead of its error, as on the simple protocol
             drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
-            if !queued || portal.params.is_empty() {
-                *error_position = in_parse_text(&e, &stmt.text, &stmt.sql);
-            }
-            return Err(engine_error_to_wire_conn(&e, conn_state));
+            return Err(refusal(&e, conn_state, stmt, rendered.as_deref()));
         }
         // v7.5.0 — QueryResult is #[non_exhaustive].
         Ok(_) => return Err(proto("unexpected QueryResult variant".to_string())),
