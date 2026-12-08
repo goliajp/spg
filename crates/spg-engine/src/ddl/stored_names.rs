@@ -22,13 +22,10 @@ pub(crate) fn bind_expr(e: &mut Expr, cat: &Catalog) {
     });
 }
 
-/// A bare user collation name bound to the schema the path found it in. A
-/// release before 9.2.0 made no user collation, and its log replays the
-/// names as written.
+/// A bare user collation name bound to the schema the path found it in.
 fn bind_collation(n: &mut Expr, cat: &Catalog) {
     if let Expr::Collate { collation, .. } = n
         && !spg_sql::namespace::is_qualified(collation)
-        && !crate::replay_mode::older_release()
         && let Some(key) = view_collations::reached(cat, collation)
     {
         *collation = spg_sql::namespace::written_key(&key);

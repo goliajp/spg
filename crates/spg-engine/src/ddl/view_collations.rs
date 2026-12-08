@@ -118,8 +118,7 @@ impl Engine {
 
     /// Bind `c` when it is the bare name of a user collation.
     pub(super) fn bind_collation_name(&self, c: &mut String) {
-        // a release before 9.2.0 made no user collation
-        if is_qualified(c) || crate::replay_mode::older_release() {
+        if is_qualified(c) {
             return;
         }
         if let Ok(Some(Found::User(key))) = self.find_collation(c) {
