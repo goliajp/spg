@@ -85,7 +85,7 @@ fn an_explicit_collation_still_wins_over_the_types_own() {
         cells(
             &mut e,
             "SELECT x FROM (VALUES ('tj'::name),('t_pkey'::name)) v(x) \
-             ORDER BY x COLLATE \"en_US.UTF-8\""
+             ORDER BY x COLLATE \"en_US.utf8\""
         ),
         "tj t_pkey"
     );
