@@ -292,3 +292,42 @@ fn an_older_log_keeps_the_column_type_epoch_and_jsonb_rows_it_committed() {
     let error = err(&mut s, "INSERT INTO jsonb_old VALUES (3, '3.00')");
     assert!(error.starts_with("23505 "), "{error}");
 }
+
+/// Casts to a string or bit type of length 0, which builds before 9.2.0
+/// read as the unbounded type, replay from the log and read back from a
+/// view, a CHECK and a default after a checkpoint; a client's new one is
+/// refused. The fixture is the log a develop build from before the refusal
+/// left when killed after:
+///
+/// ```text
+///   CREATE TABLE t (id int, v text)
+///   INSERT INTO t VALUES (1, 'abc'::varchar(0))
+///   INSERT INTO t VALUES (2, CAST('de' AS char(0)))
+///   INSERT INTO t VALUES (3, (B'101'::bit varying(0))::text)
+///   CREATE VIEW vz AS SELECT id, v::varchar(0) AS w FROM t
+///   CREATE TABLE c (id int, a text CHECK (a <> ''::char(0)), b text DEFAULT 'q'::varchar(0))
+///   INSERT INTO c (id, a) VALUES (1, 'x')
+/// ```
+#[test]
+fn an_older_log_with_zero_length_casts_replays_and_reloads() {
+    let dir = fixture("pre920-wal-zero-length-casts");
+    let (child, mut s) = start(&dir);
+    ok(&mut s, "INSERT INTO c (id, a) VALUES (2, 'y')");
+    let error = err(&mut s, "SELECT 'a'::varchar(0)");
+    assert!(
+        error.starts_with("22023 length for type varchar must be at least 1"),
+        "{error}"
+    );
+    let check = |s: &mut std::net::TcpStream| {
+        assert_eq!(one(s, T), "1:abc,2:de,3:");
+        let w = "SELECT string_agg(id || ':' || w, ',' ORDER BY id) FROM vz";
+        assert_eq!(one(s, w), "1:abc,2:de,3:");
+        let c = "SELECT string_agg(id || ':' || a || b, ',' ORDER BY id) FROM c";
+        assert_eq!(one(s, c), "1:xq,2:yq");
+        let error = err(s, "INSERT INTO c (id, a) VALUES (3, '')");
+        assert!(error.starts_with("23514 "), "{error}");
+    };
+    let mut child = crate::e2e_drop_column_920::across_restarts(&dir, child, check);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

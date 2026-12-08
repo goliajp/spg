@@ -297,3 +297,23 @@ fn a_zero_length_string_or_bit_type_is_refused() {
     ];
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
+
+/// A cast to a string or bit type of length 0 is refused at the type's
+/// name, a qualified one at its schema, `bit varying` as varbit.
+#[test]
+fn a_zero_length_cast_is_refused_at_its_type() {
+    let at = |sql, shown, pos| -> Case<'_> { (sql, &[], &[], "22023", shown, Some(pos)) };
+    let varchar = "length for type varchar must be at least 1";
+    let varbit = "length for type varbit must be at least 1";
+    let char0 = "length for type char must be at least 1";
+    let cases: [Case<'_>; 7] = [
+        at("SELECT  'a' :: pg_catalog.varchar(0)", varchar, 16),
+        at("SELECT CAST('a' AS varchar(0))", varchar, 20),
+        at("SELECT B'1'::bit varying(0)", varbit, 14),
+        at("SELECT CAST(B'1' AS bit varying(0))", varbit, 21),
+        at("SELECT 'a'::varchar(1), 'b'::char(0)", char0, 30),
+        at("CREATE VIEW v0 AS SELECT 'a'::varchar(0) AS c", varchar, 31),
+        at("CREATE TABLE x2 (a bit varying(0))", varbit, 20),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
