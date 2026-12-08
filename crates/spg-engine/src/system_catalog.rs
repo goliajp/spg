@@ -23,6 +23,7 @@ mod partition_constraint;
 mod partitioned;
 mod range_type_rows;
 mod type_io_rows;
+pub(crate) mod type_modifiers;
 pub(crate) use databases::{current_database_oid, database_oid, databases, subscription_oid};
 pub(crate) use monitoring_views::{
     pg_replication_slots_schema, pg_stat_bgwriter_schema, pg_stat_io_schema,
@@ -36,6 +37,7 @@ pub(crate) use partition_bounds::{
 };
 pub(crate) use partition_constraint::partition_constraint_def;
 pub(crate) use partitioned::{pg_partitioned_table_schema, synth_pg_partitioned_table};
+pub use type_modifiers::{column_atttypmod, pg_atttypmod};
 mod catalog_acls;
 pub(crate) use builtin_types::{
     name as builtin_type_name, oid_of as builtin_type_oid, typname as builtin_typname,
@@ -4397,49 +4399,6 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (4537, "anymultirange", -1, "p", "P", 0, 0),
     (5078, "anycompatiblearray", -1, "p", "P", 0, 0),
 ];
-
-/// [`pg_atttypmod`] of a column, with a time type's precision and an interval's fields.
-#[must_use]
-pub fn column_atttypmod(col: &ColumnSchema) -> i32 {
-    // a domain's column has the domain's type, which takes no modifier
-    if col.user_domain_type.is_some() {
-        return -1;
-    }
-    if let Some(t) = crate::eval::cast::interval::column_typmod(col) {
-        return t.typmod();
-    }
-    if let Some(n) = col.elem_len {
-        // a bit length is the typmod itself, a character one is offset by 4
-        let offset = if matches!(col.ty, spg_storage::DataType::ElemArray(_)) {
-            0
-        } else {
-            4
-        };
-        return i32::try_from(n).map_or(-1, |n| n + offset);
-    }
-    col.time_precision
-        .map_or_else(|| pg_atttypmod(col.ty), i32::from)
-}
-
-#[must_use]
-pub fn pg_atttypmod(ty: DataType) -> i32 {
-    match ty {
-        DataType::Char(0) | DataType::Varchar(0) => -1,
-        DataType::Varchar(n) | DataType::Char(n) => {
-            i32::try_from(n).map_or(-1, |n| n.saturating_add(4))
-        }
-        DataType::Bit(n) | DataType::BitVarying(n) if n > 0 => i32::try_from(n).unwrap_or(-1),
-        DataType::Numeric { precision: 0, .. } => -1,
-        DataType::Vector { dim: 0, .. } => -1,
-        DataType::Vector { dim, .. } => i32::try_from(dim).unwrap_or(-1),
-        DataType::Numeric { precision, scale } => {
-            let p = i32::from(precision);
-            let s = i32::from(scale);
-            ((p << 16) | s).saturating_add(4)
-        }
-        _ => -1,
-    }
-}
 
 /// A column's `pg_attribute.atttypid`: a user type's or row type's own oid
 /// (pg_dump writes CREATE TABLE from it), else its stored type's.

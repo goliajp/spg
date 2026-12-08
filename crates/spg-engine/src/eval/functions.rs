@@ -15192,20 +15192,10 @@ fn apply_builtin_arms(
                 // bit typmods are the bit count directly (no varlena
                 // header offset).
                 alloc::format!("{base}({typmod})")
-            } else if typmod >= 4 && matches!(oid, 1042 | 1043 | 1700) {
-                match oid {
-                    1042 | 1043 => {
-                        alloc::format!("{base}({})", typmod - 4)
-                    }
-                    _ => {
-                        let packed = typmod - 4;
-                        alloc::format!(
-                            "{base}({},{})",
-                            (packed >> 16) & 0xFFFF,
-                            packed & 0xFFFF
-                        )
-                    }
-                }
+            } else if typmod >= 4 && oid == 1700 {
+                crate::system_catalog::type_modifiers::format_numeric_typmod(typmod)
+            } else if typmod >= 4 && matches!(oid, 1042 | 1043) {
+                alloc::format!("{base}({})", typmod - 4)
             } else if typmod >= 0 && oid == 1186 {
                 i32::try_from(typmod)
                     .ok()
