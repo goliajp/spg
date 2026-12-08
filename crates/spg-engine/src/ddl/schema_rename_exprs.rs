@@ -9,7 +9,9 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CastTarget, Expr, SelectStatement, Statement, TableRef};
+use spg_sql::ast::{
+    CastTarget, Cte, CteBody, Expr, SelectStatement, Statement, TableRef, UpdateFromSources,
+};
 use spg_sql::namespace::{SEP, bare_of, is_qualified, schema_of};
 use spg_storage::ColumnSchema;
 
@@ -85,6 +87,51 @@ fn rename_collation(name: &mut String, old: &str, new: &str) -> bool {
     hit
 }
 
+/// What a data-modifying statement holds beside the expressions its walker
+/// visits: each WITH query, the query an INSERT in a WITH reads, and the
+/// FROM of an UPDATE or the USING of a DELETE.
+pub(super) fn each_dml_part(
+    ctes: &mut [Cte],
+    from: Option<&mut UpdateFromSources>,
+    select: &mut dyn FnMut(&mut SelectStatement),
+    table: &mut dyn FnMut(&mut TableRef),
+    on: &mut dyn FnMut(&mut Expr),
+) {
+    for c in ctes {
+        match &mut c.body {
+            CteBody::Select(q) => select(q),
+            CteBody::Insert(i) => {
+                each_dml_part(&mut i.ctes, None, select, table, on);
+                if let Some(q) = &mut i.select_source {
+                    select(q);
+                }
+            }
+            CteBody::Update(u) => {
+                each_dml_part(
+                    &mut u.ctes,
+                    u.from_sources.as_deref_mut(),
+                    select,
+                    table,
+                    on,
+                );
+            }
+            CteBody::Delete(d) => {
+                each_dml_part(&mut d.ctes, d.using.as_deref_mut(), select, table, on)
+            }
+            CteBody::Merge(_) => {}
+        }
+    }
+    if let Some(src) = from {
+        table(&mut src.from.primary);
+        for j in &mut src.from.joins {
+            table(&mut j.table);
+            if let Some(e) = &mut j.on {
+                on(e);
+            }
+        }
+    }
+}
+
 fn edit_expr(e: &mut Expr, ed: &Edit<'_>) {
     let _ = e.for_each_node_mut::<()>(
         &mut |n| {
@@ -150,6 +197,9 @@ pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
         edit_expr(e, ed);
         Ok(())
     };
+    let mut select = |q: &mut SelectStatement| edit_select(q, ed);
+    let mut table = |t: &mut TableRef| edit_table_ref(t, ed);
+    let mut on = |e: &mut Expr| edit_expr(e, ed);
     let _ = match &mut stmt {
         Statement::Select(s) => {
             edit_select(s, ed);
@@ -160,14 +210,19 @@ pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
             if let Some(src) = &mut i.select_source {
                 edit_select(src, ed);
             }
+            each_dml_part(&mut i.ctes, None, &mut select, &mut table, &mut on);
             walk_insert_exprs_mut(i, &mut exprs)
         }
         Statement::Update(u) => {
             ed.name(&mut u.table);
+            let from = u.from_sources.as_deref_mut();
+            each_dml_part(&mut u.ctes, from, &mut select, &mut table, &mut on);
             walk_update_exprs_mut(u, &mut exprs)
         }
         Statement::Delete(d) => {
             ed.name(&mut d.table);
+            let from = d.using.as_deref_mut();
+            each_dml_part(&mut d.ctes, from, &mut select, &mut table, &mut on);
             walk_delete_exprs_mut(d, &mut exprs)
         }
         _ => Ok(()),
