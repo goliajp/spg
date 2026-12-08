@@ -156,12 +156,8 @@ impl Walk<'_> {
                 token,
             } => {
                 self.expr(expr, sc)?;
-                // an unknown name is the evaluator's to refuse
-                if crate::collate::is_known(collation) {
-                    Derived::Explicit(collation.clone(), *token)
-                } else {
-                    Derived::None
-                }
+                self.engine.resolve_clause_collation(collation, *token)?;
+                Derived::Explicit(collation.clone(), *token)
             }
             Expr::Binary { lhs, op, rhs } => {
                 let held = self.merged([&**lhs, &**rhs].into_iter(), sc)?;

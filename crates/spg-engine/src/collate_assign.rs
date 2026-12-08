@@ -14,7 +14,9 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CteBody, Expr, Literal, SelectItem, SelectStatement, Statement, UnionKind};
+use spg_sql::ast::{
+    CteBody, Expr, Literal, SelectItem, SelectStatement, SrcToken, Statement, UnionKind,
+};
 
 pub(crate) use self::expr::implicit_mismatch;
 use self::expr::{Derived, merge};
@@ -89,7 +91,12 @@ pub(crate) fn check_statement(engine: &Engine, stmt: &Statement) -> Result<(), E
             w.each(ix.partial_predicate.iter(), &sc)
         }
         Statement::CreateTable(t) => {
-            w.each(t.columns.iter().filter_map(|c| c.check.as_ref()), none)?;
+            w.each(
+                t.columns
+                    .iter()
+                    .flat_map(|c| c.check.iter().chain(c.default.iter())),
+                none,
+            )?;
             w.each(
                 t.table_constraints.iter().filter_map(|c| match c {
                     spg_sql::ast::TableConstraint::Check { expr, .. } => Some(expr),
@@ -225,8 +232,11 @@ impl Walk<'_> {
                 }
             }
         }
-        for o in s.order_by.iter().filter(|o| o.collation.is_none()) {
-            self.output_key(&o.expr, &s.items, &cols, &sc, false)?;
+        for o in &s.order_by {
+            match &o.collation {
+                None => self.output_key(&o.expr, &s.items, &cols, &sc, false)?,
+                Some(name) => self.engine.resolve_clause_collation(name, SrcToken::NONE)?,
+            }
         }
         let names = s.items.iter().map(|i| match i {
             SelectItem::Expr { alias: Some(a), .. } => a.clone(),

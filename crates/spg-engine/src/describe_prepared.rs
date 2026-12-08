@@ -75,6 +75,16 @@ impl Engine {
     fn analyse(&self, stmt: &Statement) -> Result<(), EngineError> {
         let Statement::Select(s) = stmt else {
             self.validate_dml(stmt, self.active_catalog())?;
+            // utility statements are analysed when they run, as on PostgreSQL
+            if matches!(
+                stmt,
+                Statement::Insert(_)
+                    | Statement::Update(_)
+                    | Statement::Delete(_)
+                    | Statement::Explain(_)
+            ) {
+                crate::collate_assign::check_statement(self, stmt)?;
+            }
             return self.refuse_nested_types(stmt);
         };
         // The catalog `describe_prepared` will answer against, chosen the same way, so the
@@ -95,6 +105,9 @@ impl Engine {
         self.validate_predicate_is_boolean(s)?;
         let mysql = self.sess().speaks_mysql;
         crate::operand_types::check(s, &crate::select::from_columns(cat, s), cat, mysql)?;
+        // after the operand types, as in `validate_before_scan`: PG refuses `n COLLATE x`
+        // over an int before it looks `x` up
+        crate::collate_assign::check_select(self, s)?;
         self.validate_subquery_qualified_columns(s)?;
         self.validate_builtin_sums(s)
     }

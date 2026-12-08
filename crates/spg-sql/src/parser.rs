@@ -18926,6 +18926,16 @@ impl Parser {
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("collate")) {
                 let keyword = self.pos;
                 self.advance();
+                // PG's grammar takes no type_func_name keyword unquoted here (`COLLATE binary`)
+                if !self.mysql_dialect
+                    && !self.stored_text
+                    && matches!(self.peek(), Token::Ident(s) if crate::keywords::is_type_func_name(s))
+                {
+                    return Err(self.err_at(
+                        self.pos,
+                        "expected collation name after COLLATE".to_string(),
+                    ));
+                }
                 let mut cname = match self.advance() {
                     Token::Ident(s) | Token::QuotedIdent(s) | Token::String(s) => s,
                     other => {
@@ -19007,19 +19017,8 @@ impl Parser {
                 // v7.39.2 — the clause becomes a node: dropping a byte-order collation
                 // changed answers (`'a' COLLATE "C" < 'B'`), and only the engine knows
                 // the database's collation, so it decides whether the clause matters.
-                // Reject MySQL collations on the PostgreSQL wire while allowing stored
-                // expressions to keep them. The engine resolves names a user can create.
-                if !self.mysql_dialect
-                    && !self.stored_text
-                    && (real || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase"))
-                {
-                    return Err(self.err_at(
-                        keyword,
-                        alloc::format!(
-                            "collation \"{cname}\" for encoding \"UTF8\" does not exist"
-                        ),
-                    ));
-                }
+                // Whether the name exists is the engine's question (42704), as name
+                // resolution is PostgreSQL's: a MySQL name is refused there on this wire.
                 // the node is built for every name, a MySQL `_ci` too: only
                 // the comparison knows which collation it would use anyway
                 expr = Expr::Collate {

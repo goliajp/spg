@@ -10,6 +10,7 @@ mod alter_hierarchy;
 pub(crate) mod alter_privileges;
 mod builtin_functions;
 mod builtin_objects;
+mod clause_collation;
 mod cluster_index;
 mod collation_deps;
 mod collation_options;
@@ -3678,10 +3679,7 @@ impl Engine {
             if !crate::collate::is_known(name) {
                 // v7.38.18 (G2) — see the ALTER site: PG 18.4 refuses a
                 // name that is not in its catalogue, and so does this.
-                return Err(crate::collate::unknown_collation_error(
-                    name,
-                    self.sess().speaks_mysql,
-                ));
+                return Err(self.undeclarable_collation(&written, name, nth));
             }
             if !crate::collate::is_supported(name) {
                 self.warning(alloc::format!(

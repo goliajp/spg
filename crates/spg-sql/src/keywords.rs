@@ -213,3 +213,39 @@ pub fn quote(s: &str) -> alloc::string::String {
     }
     alloc::format!("\"{}\"", s.replace('"', "\"\""))
 }
+
+/// The keywords whose `pg_get_keywords().catcode` is `T`, sorted: a name
+/// may not be one of them unquoted (`COLLATE binary` is a syntax error).
+const TYPE_FUNC_NAME: &[&str] = &[
+    "authorization",
+    "binary",
+    "collation",
+    "concurrently",
+    "cross",
+    "current_schema",
+    "freeze",
+    "full",
+    "ilike",
+    "inner",
+    "is",
+    "isnull",
+    "join",
+    "left",
+    "like",
+    "natural",
+    "notnull",
+    "outer",
+    "overlaps",
+    "right",
+    "similar",
+    "tablesample",
+    "verbose",
+];
+
+/// Whether `s` is a type-or-function-name keyword, in any case.
+#[must_use]
+pub fn is_type_func_name(s: &str) -> bool {
+    TYPE_FUNC_NAME
+        .binary_search(&s.to_ascii_lowercase().as_str())
+        .is_ok()
+}
