@@ -3,7 +3,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use crate::lexer::Token::{self, As, Comma, DoubleColon, Ident, Integer, LParen, RParen};
+use crate::lexer::Token::{self, As, Comma, DoubleColon, Ident, Integer, LParen, Minus, RParen};
 
 pub(super) fn spelling(
     written: &[Token],
@@ -51,6 +51,17 @@ fn arguments(name: &str, tail: &[Token], qualified: bool) -> Option<(String, &'s
             if matches!(name, "numeric" | "decimal") && *n > 0 && *scale >= 0 =>
         {
             (format!("({n},{scale})"), rest)
+        }
+        [
+            LParen,
+            Integer(n),
+            Comma,
+            Minus,
+            Integer(scale),
+            RParen,
+            rest @ ..,
+        ] if matches!(name, "numeric" | "decimal") && *n > 0 && *scale > 0 => {
+            (format!("({n},-{scale})"), rest)
         }
         _ => return None,
     };

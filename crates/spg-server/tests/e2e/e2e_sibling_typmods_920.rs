@@ -10,7 +10,7 @@ use std::net::TcpStream;
 
 use crate::e2e_derived_column_types_920::described_typmods;
 use crate::e2e_drop_column_920::start;
-use crate::e2e_table_locks_920::{msg, ok, unique_dir};
+use crate::e2e_table_locks_920::{msg, ok, q, unique_dir};
 
 /// Each column's type modifier in the RowDescription a simple query sends.
 fn executed_typmods(s: &mut TcpStream, sql: &str) -> Vec<i32> {
@@ -119,4 +119,37 @@ fn numeric_typmods_are_consistent_in_the_catalog() {
         ),
         ["neg|8|2046", "pos|8|2", "bare|NULL|NULL"]
     );
+}
+
+#[test]
+fn matching_negative_numeric_modifiers_keep_statistics_column_keys() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "CREATE TABLE measurements (id int, neg numeric(8,-2), pos numeric(8,2))",
+    );
+    ok(
+        &mut s,
+        "CREATE STATISTICS rounded ON (CAST(neg AS decimal(8,-2))::pg_catalog.numeric(8,-2)),          id FROM measurements",
+    );
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT stxkeys::text, stxexprs IS NULL, pg_get_statisticsobjdef(oid)              FROM pg_statistic_ext WHERE stxname='rounded'",
+        ),
+        ["1 2|t|CREATE STATISTICS public.rounded ON id, neg FROM measurements"]
+    );
+    for expr in [
+        "neg::numeric(9,-2)",
+        "neg::numeric(8,-3)",
+        "pos::numeric(8,-2)",
+    ] {
+        let sql = format!("CREATE STATISTICS other ON ({expr}), id FROM measurements");
+        assert_eq!(
+            q(&mut s, &sql).expect_err(&sql),
+            "42601 CREATE STATISTICS supports only plain column keys"
+        );
+    }
 }
