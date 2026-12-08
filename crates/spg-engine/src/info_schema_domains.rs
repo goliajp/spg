@@ -103,7 +103,8 @@ fn row(cat: &Catalog, catalog_name: &str, d: &DomainDef) -> Row<'static> {
     values.extend(collation);
     values.extend((10..=15).map(typed));
     let default = crate::ddl::stored_names::domain_default(cat, d);
-    values.push(default.map_or(Value::Null, Value::text));
+    let respelled = |t: String| crate::ddl::older_spelling::stored_text(cat, &t).into_owned();
+    values.push(default.map_or(Value::Null, |t| Value::text(respelled(t))));
     values.extend(udt);
     values.extend([Value::Null, Value::Null, Value::Null, Value::Null]);
     values.push(Value::text("1"));

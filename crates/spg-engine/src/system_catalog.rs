@@ -1875,8 +1875,8 @@ pub(crate) fn synth_pg_policy(
                 Value::Char1(p.cmd.as_pg_char() as u8), // polcmd
                 Value::Bool(p.permissive),
                 Value::BigIntArray(role_oids), // polroles
-                policy_qual(p.using_expr.as_deref(), t),
-                policy_qual(p.with_check_expr.as_deref(), t),
+                policy_qual(cat, p.using_expr.as_deref(), t),
+                policy_qual(cat, p.with_check_expr.as_deref(), t),
             ]));
         }
     }
@@ -1885,13 +1885,11 @@ pub(crate) fn synth_pg_policy(
 
 /// A policy's qualification as PostgreSQL's deparse prints it, as a
 /// CHECK's is: `((a > '-1'::integer) AND (b IS NOT NULL))`.
-fn policy_qual(src: Option<&str>, t: &spg_storage::Table) -> Value<'static> {
+fn policy_qual(cat: &Catalog, src: Option<&str>, t: &spg_storage::Table) -> Value<'static> {
     src.map_or(Value::Null, |s| {
-        let cols = &t.schema().columns;
-        Value::text(
-            crate::catalog_deparse::predicate_text(s, cols, None)
-                .unwrap_or_else(|| String::from(s)),
-        )
+        let s = crate::ddl::older_spelling::stored_text(cat, s);
+        let deparsed = crate::catalog_deparse::predicate_text(&s, &t.schema().columns, None);
+        Value::text(deparsed.unwrap_or_else(|| s.into_owned()))
     })
 }
 
@@ -1951,8 +1949,8 @@ pub(crate) fn synth_pg_policies(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
                 }),
                 Value::ElemArray(spg_storage::ArrayElem::Name, roles),
                 Value::text(p.cmd.as_pg_word()),
-                policy_qual(p.using_expr.as_deref(), t),
-                policy_qual(p.with_check_expr.as_deref(), t),
+                policy_qual(cat, p.using_expr.as_deref(), t),
+                policy_qual(cat, p.with_check_expr.as_deref(), t),
             ]));
         }
     }
@@ -6960,7 +6958,9 @@ pub(crate) fn synth_info_check_constraints(
                 Value::text("spg"),
                 Value::text(nsp.clone()),
                 Value::text(check_names[ci].clone()),
-                Value::text(clause.expr.clone()),
+                Value::text(
+                    crate::ddl::older_spelling::stored_text(cat, &clause.expr).into_owned()
+                ),
             ]));
         }
         // v7.39 (round 266) — PG 18 models each NOT NULL column as a real CHECK constraint, so it
@@ -10072,24 +10072,23 @@ pub(crate) fn synth_pg_indexes(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
         let Some(t) = cat.get(&ci.table) else {
             continue;
         };
-        {
-            // 9.0.0 (C9) — the index is listed under its TABLE's schema,
-            // and the table under its bare name. Both were hardcoded
-            // `public` and the stored key, so an index on a relation in
-            // another schema was listed nowhere a client would look.
-            let nsp = alloc::string::String::from(cat.listed_schema(&ci.table));
-            let Some(tname) = cat.listed_name(&ci.table).map(alloc::string::String::from) else {
-                continue;
-            };
-            let indexdef = catalog_indexdef(cat, t, &ci, None);
-            rows.push(Row::new(alloc::vec![
-                Value::text(nsp),
-                Value::text(tname.clone()),
-                Value::text(ci.name.clone()),
-                Value::Null, // tablespace — the default one
-                Value::text(indexdef),
-            ]));
-        }
+        // 9.0.0 (C9) — the index is listed under its TABLE's schema, and the table under its bare
+        // name. Both were hardcoded `public` and the stored key, so an index on a relation in
+        // another schema was listed nowhere a client would look.
+        let nsp = alloc::string::String::from(cat.listed_schema(&ci.table));
+        let Some(tname) = cat.listed_name(&ci.table).map(alloc::string::String::from) else {
+            continue;
+        };
+        // an older release's collation names as pg_get_indexdef writes them
+        let indexdef = catalog_indexdef(cat, t, &ci, None);
+        let indexdef = crate::ddl::older_spelling::stored_text(cat, &indexdef).into_owned();
+        rows.push(Row::new(alloc::vec![
+            Value::text(nsp),
+            Value::text(tname.clone()),
+            Value::text(ci.name.clone()),
+            Value::Null, // tablespace — the default one
+            Value::text(indexdef),
+        ]));
     }
     rows.extend(system_indexes::pg_indexes_rows());
     (schema, rows)

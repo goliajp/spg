@@ -159,9 +159,8 @@ pub(crate) fn info_column_row_in(
 ) -> Row<'static> {
     // column_default: the DEFAULT as pg_get_expr gives it, else a serial's nextval, else NULL
     let default_text: Value<'static> = if let Some(txt) = &col.default_text {
-        Value::text(alloc::string::String::from(
-            crate::ddl::stored_names::default_for_path(cat, col, txt),
-        ))
+        let shown = crate::ddl::stored_names::default_for_path(cat, col, txt);
+        Value::text(crate::ddl::older_spelling::stored_text(cat, &shown).into_owned())
     } else if is_serial(col) {
         // 9.0.2 (C9) — in the table's own schema; see `synth_pg_attrdef`.
         let seq = alloc::format!("{rel}_{}_seq", col.name);
@@ -355,7 +354,10 @@ pub(crate) fn info_column_row_in(
             "NEVER"
         }),
         match &col.generated_stored_expr {
-            Some(src) => Value::text(crate::catalog_deparse::generated_text(src, siblings, cat)),
+            Some(src) => {
+                let shown = crate::catalog_deparse::generated_text(src, siblings, cat);
+                Value::text(crate::ddl::older_spelling::stored_text(cat, &shown).into_owned())
+            }
             None => Value::Null,
         },
         Value::text::<&str>(match view_updatable {
