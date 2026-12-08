@@ -17,6 +17,7 @@ use spg_storage::FunctionDef;
 
 use crate::{Engine, EngineError};
 
+mod nul_verdict;
 mod reg_literals;
 mod returns;
 pub(crate) mod several;
@@ -245,7 +246,6 @@ fn return_next_fits(src: &str, set: bool, outs: bool) -> Result<(), EngineError>
     Err(at_body(String::from(message), at))
 }
 
-/// An error in a body's text at byte `at`, which the caret points to.
 /// The lexical error a string escape in `body` decoding to NUL draws, the
 /// body lexed as a client's statement is; other lexical errors are the
 /// body parser's to word.
@@ -273,7 +273,7 @@ pub(crate) fn nul_refused<E>(
     if def.older_release || !lexed || !def.body.contains('\\') {
         return Ok(());
     }
-    let Some(e) = nul_escape(&def.body) else {
+    let Some(e) = nul_verdict::nul_escape(&def.body) else {
         return Ok(());
     };
     let code = match e.kind {
@@ -283,6 +283,7 @@ pub(crate) fn nul_refused<E>(
     Err(raised(Cow::Borrowed(code), alloc::format!("{e}")))
 }
 
+/// An error in a body's text at byte `at`, which the caret points to.
 fn at_body(message: String, at: usize) -> EngineError {
     let body_pos = u32::try_from(at).ok();
     EngineError::Parse(spg_sql::parser::ParseError {
