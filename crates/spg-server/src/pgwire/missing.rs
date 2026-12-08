@@ -14,6 +14,10 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     if let E::Raised { .. } | E::Eval(V::InContext { .. } | V::Raised { .. }) = e {
         return super::position::raised_position(e, sql);
     }
+    statement_position(e, sql).filter(|&at| !super::position::unlocated(sql, at))
+}
+
+fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
     let found = super::position::raw_error_position(e, sql);
     let wire = super::engine_error_to_wire(e).1;
     let msg = crate::strip_internal_error_prefixes(&wire);
@@ -88,9 +92,22 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
         let qualifier = at.is_some_and(|i| {
             matches!(tokens.get(i + 1), Some(Token::Dot)) && tokens[..i].contains(&Token::LParen)
         });
-        return (first == "create"
-            && (created_table_at(&tokens, &offsets) == Some(found - 1) || qualifier))
+        // in an ALTER TABLE, the qualifier of the type a column is added or altered to
+        let column_type = at.is_some_and(|i| {
+            matches!(tokens.get(i + 1), Some(Token::Dot))
+                && i >= 2
+                && (word(&tokens[i - 1]) == "type"
+                    || matches!(word(&tokens[i - 2]).as_str(), "add" | "column"))
+        });
+        let altered = first == "alter" && second == "table" && column_type;
+        return (altered
+            || (first == "create"
+                && (created_table_at(&tokens, &offsets) == Some(found - 1) || qualifier)))
             .then_some(found);
+    }
+    // an ALTER TABLE's column collation, at its COLLATE
+    if msg.starts_with("collation ") && first == "alter" && second == "table" {
+        return Some(found);
     }
     // CREATE TABLE and CREATE INDEX point at a name an expression of theirs
     // uses: a CHECK, a DEFAULT, a generated column, an index key, a LIKE source

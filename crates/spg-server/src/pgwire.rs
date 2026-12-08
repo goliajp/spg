@@ -36,6 +36,7 @@ mod range_binary;
 mod rule_rows;
 mod script;
 mod split;
+mod statement_position;
 mod tags;
 mod user_types;
 mod violation;
@@ -45,6 +46,7 @@ pub(crate) use logging::log_wire_statement;
 use missing::parse_error_position;
 use notices::{drain_notices, send_notice, send_row_notices};
 pub(crate) use split::split_top_level_statements;
+use statement_position::{executed_text, in_parse_text};
 use user_types::{encode_binary_node, enum_oids, wire_types};
 
 use std::cell::RefCell;
@@ -1920,7 +1922,7 @@ fn run_pg_session(
                 let _scope = crate::StatementScope::begin(&conn_state, text);
                 let describe = pending_describe.take();
                 let mark = wbuf.len();
-                let mut described = None;
+                let (mut described, mut error_position) = (None, None);
                 let executed = handle_execute(
                     body,
                     &mut portals,
@@ -1932,6 +1934,7 @@ fn run_pg_session(
                     &mut tx_state,
                     &conn_state,
                     describe.as_ref().map(|_| &mut described),
+                    &mut error_position,
                 );
                 if let Some(p) = describe {
                     let columns = match described {
@@ -1950,7 +1953,7 @@ fn run_pg_session(
                     wbuf.splice(mark..mark, answer);
                 }
                 if let Err((sqlstate, msg)) = executed {
-                    send_error(&mut wbuf, &sqlstate, &msg)?;
+                    send_error_pos(&mut wbuf, &sqlstate, &msg, error_position)?;
                     ext_error = true;
                 }
             }
@@ -3211,19 +3214,6 @@ struct PreparedStmt {
     text: String,
 }
 
-/// What the client sent for the statement the Execute in `body` runs.
-fn executed_text<'a>(
-    body: &[u8],
-    portals: &std::collections::HashMap<String, Portal>,
-    prepared: &'a std::collections::HashMap<String, PreparedStmt>,
-) -> &'a str {
-    let mut cur = 0;
-    read_cstring(body, &mut cur)
-        .and_then(|n| portals.get(n))
-        .and_then(|p| prepared.get(&p.stmt_name))
-        .map_or("", |s| s.text.as_str())
-}
-
 #[derive(Debug, Clone)]
 struct Portal {
     /// Reference back to the prepared statement by name. Execute
@@ -3352,7 +3342,7 @@ fn handle_parse(
         .map_err(|e| {
             let message = format!("{e}");
             let e = EngineError::Parse(e);
-            *error_position = parse_error_position(&e, &sql);
+            *error_position = in_parse_text(&e, &text, &sql);
             // the class a simple Query gives the same refusal (42704 for an unknown collation)
             (engine_error_to_wire(&e).0, message)
         })?;
@@ -3370,7 +3360,7 @@ fn handle_parse(
         })
         .map_err(|e| {
             let e = eng.as_written(e, &sql);
-            *error_position = parse_error_position(&e, &sql);
+            *error_position = in_parse_text(&e, &text, &sql);
             engine_error_to_wire(&e)
         })?;
     drop(eng);
@@ -4034,6 +4024,7 @@ fn handle_execute(
     // columns from inside the section the statement runs in. Left `None`
     // on a path that takes none; the caller then asks on its own.
     mut describe: Option<&mut Option<Vec<ColumnSchema>>>,
+    error_position: &mut Option<usize>,
 ) -> Result<(), (std::borrow::Cow<'static, str>, String)> {
     // `out` was `&mut dyn Write` pre-7.37; the simple-query Q path already wrote DataRow frames
     // into the response buffer via `encode_data_row`'s single-Vec layout, but the extended-protocol
@@ -4274,6 +4265,7 @@ fn handle_execute(
             Err(e) => {
                 // what a row raised before the error goes ahead of it
                 drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
+                *error_position = in_parse_text(&e, &stmt.text, &stmt.sql);
                 return Err(engine_error_to_wire_conn(&e, conn_state));
             }
         };
@@ -4301,8 +4293,9 @@ fn handle_execute(
         .and_then(parse_timeout_ms)
         .unwrap_or(0)
         > 0;
-    let (result, logged) = if *tx_state == b'I' && state.wal.is_some() && plain_dml && !timeout_set
-    {
+    // a queued statement with parameters runs as rendered text: no position there is the client's
+    let queued = *tx_state == b'I' && state.wal.is_some() && plain_dml && !timeout_set;
+    let (result, logged) = if queued {
         if matches!(role, Role::ReadOnly) {
             return Err(proto("permission denied: readonly role".to_string()));
         }
@@ -4549,8 +4542,10 @@ fn handle_execute(
         Err(e) => {
             // and ahead of its error, as on the simple protocol
             drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
-            let (sqlstate, msg) = engine_error_to_wire_conn(&e, conn_state);
-            return Err((sqlstate, msg));
+            if !queued || portal.params.is_empty() {
+                *error_position = in_parse_text(&e, &stmt.text, &stmt.sql);
+            }
+            return Err(engine_error_to_wire_conn(&e, conn_state));
         }
         // v7.5.0 — QueryResult is #[non_exhaustive].
         Ok(_) => return Err(proto("unexpected QueryResult variant".to_string())),

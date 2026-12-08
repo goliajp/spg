@@ -139,6 +139,7 @@ fn run(
     let mut out = Vec::new();
     handle_execute(
         &execute, portals, prepared, settings, &mut out, state, role, tx_state, conn_state, None,
+        &mut None,
     )?;
     Ok(first_value(&out))
 }

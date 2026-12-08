@@ -9,11 +9,13 @@ use spg_sql::element_position::ungrouped_column_position;
 mod aggregates;
 mod collate_refusal;
 mod literals;
+mod unlocated;
 pub(super) use literals::raised_position;
 use literals::{
     array_literal_holding, cast_elsewhere, cast_spellings, reg_cast_literal_position,
     reg_input_position,
 };
+pub(super) use unlocated::unlocated;
 
 const PG: spg_sql::lexer::Dialect = spg_sql::lexer::Dialect::PG;
 
