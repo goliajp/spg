@@ -108,10 +108,10 @@ impl Engine {
         // release before 9.2.0 took it to the children, and what it logged after relies on that
         if !crate::replay_mode::older_release()
             && let T::AddColumn {
-            column: def,
-            if_not_exists: true,
-            ..
-        } = &target
+                column: def,
+                if_not_exists: true,
+                ..
+            } = &target
             && let Some(t) = self.active_catalog().get_by_key(&key)
             && column(t, &def.name).is_some()
         {
@@ -283,8 +283,8 @@ impl Engine {
                 Some(own) => {
                     let added = super::column_def_to_schema(def.clone(), false)?;
                     // a log replays a merge an older build made over a precision alone
-                    let precision_differs = own.time_precision != added.time_precision
-                        && !crate::replay_mode::active();
+                    let precision_differs =
+                        own.time_precision != added.time_precision && !crate::replay_mode::active();
                     if own.ty != added.ty || precision_differs {
                         return Ok(Some(Step::Refuse(EngineError::Unsupported(
                             alloc::format!(

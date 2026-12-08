@@ -1303,7 +1303,7 @@ pub fn parse_timestamp_literal_tz_ordered(s: &str, order: DateOrder) -> Option<(
 /// the literal carried (if any). Split out so the wall-clock reader and
 /// the UTC reader cannot drift apart — the first attempt duplicated the
 /// body and promptly lost the `BC` era handling.
-fn parse_timestamp_parts(s: &str, order: DateOrder) -> Option<(i32, i64, Option<i64>)> {
+pub(super) fn parse_timestamp_parts(s: &str, order: DateOrder) -> Option<(i32, i64, Option<i64>)> {
     let trimmed = s.trim();
     // PG special timestamp values. `infinity` / `-infinity` use the i64
     // sentinels (they compare greater/less than every finite timestamp).
@@ -1527,7 +1527,7 @@ fn datetime_text_year_is_beyond(text: &str, type_name: &str) -> bool {
         return false;
     }
     let (y, _, _) = civil_from_days(days);
-    y > 294_276
+    y > 294_276 || super::fraction_seconds::timestamp_text_overflows(t)
 }
 
 enum DatetimeInputProblem {

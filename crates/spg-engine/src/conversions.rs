@@ -4273,10 +4273,7 @@ pub(crate) fn coerce_value(
             // back to the timestamp parser (validates the time) floored
             // to the day — mirroring the ::date cast path.
             let d = eval::parse_date_literal(&s)
-                .or_else(|| {
-                    eval::parse_timestamp_literal(&s)
-                        .and_then(|t| i32::try_from(t.div_euclid(86_400_000_000)).ok())
-                })
+                .or_else(|| eval::fraction_seconds::parse_date_of_timestamp_literal(&s))
                 .ok_or_else(|| datetime_parse_error("date", &s))?;
             Some(Value::Date(d))
         }

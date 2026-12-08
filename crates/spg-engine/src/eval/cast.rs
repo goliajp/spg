@@ -20,8 +20,7 @@ use spg_storage::Value;
 
 use super::math::{f64_powi, f64_round_half_even};
 use super::{
-    EvalError, decode_tsquery_external, decode_tsvector_external, parse_date_literal,
-    parse_timestamp_literal, value_to_text,
+    EvalError, decode_tsquery_external, decode_tsvector_external, parse_date_literal, value_to_text,
 };
 
 /// The type names each family below accepts, declared once so the value
@@ -1875,14 +1874,11 @@ fn cast_to_date(v: Value) -> Result<Value, EvalError> {
             // like `'... 25:00:00'` still raises). Reuse the timestamp
             // parser — it validates the time-of-day + optional TZ — then
             // floor to the date via the same path as the Timestamp arm.
-            if let Some(t) = parse_timestamp_literal(&s) {
-                let days = t.div_euclid(86_400_000_000);
+            if let Some(d) = super::fraction_seconds::parse_date_of_timestamp_literal(&s) {
                 // 9.0.0 — this fallback bypassed the date range: a BC
                 // date one day past PostgreSQL's limit failed the date
                 // parser and then came back through the timestamp one.
-                if let Ok(d) = i32::try_from(days)
-                    && crate::eval::format::date_days_in_pg_range(d)
-                {
+                if crate::eval::format::date_days_in_pg_range(d) {
                     return Ok(Value::Date(d));
                 }
                 return Err(EvalError::TypeMismatch {

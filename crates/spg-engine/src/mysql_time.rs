@@ -48,7 +48,11 @@ pub(crate) fn micros(frac: &str) -> i64 {
     }
     // a statement a release before 9.2.0 logged replays to the value it stored: the seventh
     // digit dropped
-    let half = if crate::replay_mode::older_release() { 0 } else { 5 };
+    let half = if crate::replay_mode::older_release() {
+        0
+    } else {
+        5
+    };
     (digits.parse::<i64>().unwrap_or(0) + half) / 10
 }
 
