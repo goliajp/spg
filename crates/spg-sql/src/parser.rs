@@ -18989,18 +18989,18 @@ impl Parser {
                 // v7.39.2 — the clause becomes a node: dropping a byte-order collation
                 // changed answers (`'a' COLLATE "C" < 'B'`), and only the engine knows
                 // the database's collation, so it decides whether the clause matters.
-                // A MySQL collation name does not exist on the PostgreSQL wire; the
-                // parser knows the wire, and the INSERT-time evaluator does not; a stored
-                // expression a MySQL session made is read back with its MySQL name.
-                // Only MySQL's own names: `n_ci` may be a collation the user created,
-                // which PG 18.6 accepts here; the engine refuses one nobody created.
+                // Reject MySQL collations on the PostgreSQL wire while allowing stored
+                // expressions to keep them. The engine resolves names a user can create.
                 if !self.mysql_dialect
                     && !self.stored_text
                     && (real || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase"))
                 {
-                    return Err(self.err(alloc::format!(
-                        "collation \"{cname}\" for encoding \"UTF8\" does not exist"
-                    )));
+                    return Err(self.err_at(
+                        keyword,
+                        alloc::format!(
+                            "collation \"{cname}\" for encoding \"UTF8\" does not exist"
+                        ),
+                    ));
                 }
                 // the node is built for every name, a MySQL `_ci` too: only
                 // the comparison knows which collation it would use anyway
