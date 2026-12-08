@@ -218,7 +218,7 @@ fn mysql_left_join_concat_prepared_sort_pads_binary_collation() {
 
     send_prepare(
         &mut conn,
-        "SELECT l.s FROM t l LEFT JOIN u r ON l.id=r.id ORDER BY concat('!',l.s),l.id",
+        "SELECT l.s FROM t l LEFT JOIN u r ON l.id=r.id ORDER BY concat('!',l.s),l.id,r.id",
     );
     let (id, cols, params) = read_prepare_ok(&mut conn);
     assert_eq!((cols, params), (1, 0));
