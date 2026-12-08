@@ -142,7 +142,7 @@ fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
         matches!(tokens[i], Token::Select) && matches!(&tokens[i - 1], Token::As | Token::LParen)
     };
     let query_starts = (1..tokens.len()).find(|&i| declared(i) || select(i));
-    let query_starts = query_starts.and_then(|i| offsets.get(i).copied());
+    let query_starts = query_starts.and_then(|i| Some(sql[..*offsets.get(i)?].chars().count() + 1));
     query_starts.is_some_and(|at| found >= at).then_some(found)
 }
 
