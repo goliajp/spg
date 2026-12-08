@@ -317,6 +317,52 @@ fn a_mysql_collation_name_is_refused_in_every_statement() {
     }
 }
 
+/// An ORDER BY key's COLLATE went to the sort before the refusal, so COPY's
+/// query took `nocase` without a position, and a byte-order key ahead of it
+/// was reported as a mismatch; PostgreSQL 18.6 answers 42704 at the clause.
+#[test]
+fn an_order_by_key_refuses_a_mysql_collation_name_at_the_clause() {
+    let (_guard, mut s) = server();
+    let cases = [
+        (
+            "COPY (SELECT a FROM t ORDER BY a COLLATE nocase) TO STDOUT",
+            "nocase",
+            34,
+        ),
+        (
+            "COPY (SELECT a FROM t ORDER BY a COLLATE utf8mb4_bin) TO STDOUT",
+            "utf8mb4_bin",
+            34,
+        ),
+        (
+            "SELECT a FROM t ORDER BY a COLLATE \"C\" COLLATE nocase",
+            "nocase",
+            40,
+        ),
+        (
+            "CREATE VIEW v AS SELECT a FROM t ORDER BY a COLLATE nocase",
+            "nocase",
+            45,
+        ),
+        (
+            "SELECT string_agg(a, ',' ORDER BY a COLLATE nocase) FROM t",
+            "nocase",
+            37,
+        ),
+    ];
+    for (sql, name, pos) in cases {
+        let want = ["42704".to_string(), missing(name), pos.to_string()];
+        assert_eq!(error_of(&query(&mut s, sql), sql), want, "{sql}");
+    }
+    for name in ["nocase", "utf8mb4_bin"] {
+        run(&mut s, "BEGIN");
+        let sql = format!("DECLARE c CURSOR FOR SELECT a FROM t ORDER BY a COLLATE {name}");
+        let want = ["42704".to_string(), missing(name), "49".to_string()];
+        assert_eq!(error_of(&query(&mut s, &sql), &sql), want, "{sql}");
+        run(&mut s, "ROLLBACK");
+    }
+}
+
 /// Two spellings of one collation are one explicit collation, as on
 /// PostgreSQL 18.6; two collations made apart still mismatch (42P21).
 #[test]
