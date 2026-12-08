@@ -194,6 +194,7 @@ mod e2e_collation_identity_920;
 mod e2e_collation_names_920;
 mod e2e_collation_positions_920;
 mod e2e_collation_review_920;
+mod e2e_collation_runtime_920;
 mod e2e_collation_survives_restart;
 mod e2e_collation_upgrade_920;
 mod e2e_collations_920;
