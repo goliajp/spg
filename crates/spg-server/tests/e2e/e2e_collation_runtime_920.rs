@@ -188,12 +188,12 @@ fn a_string_escape_to_nul_in_a_routine_body_is_refused_at_create() {
     ] {
         assert_eq!(refused(&mut s, sql), want, "{sql}");
     }
-    assert!(
+    assert_eq!(
         ok(
             &mut s,
-            "SELECT proname FROM pg_proc WHERE proname ~ '^n[0-9]'"
-        )
-        .is_empty()
+            "SELECT count(*) FROM pg_proc WHERE proname ~ '^n[0-9]'"
+        ),
+        ["0"]
     );
     child.kill().unwrap();
     child.wait().unwrap();
