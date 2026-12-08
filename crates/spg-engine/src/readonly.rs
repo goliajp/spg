@@ -168,7 +168,7 @@ impl Engine {
     }
 
     fn parse_for_streaming(&self, sql: &str) -> Result<Statement, EngineError> {
-        let (stmt, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
+        let (stmt, notices) = parser::parse_readonly_noting(sql, self.sql_dialect())?;
         if !notices.is_empty() {
             // The canonical path delivers diagnostics from parsing before executing rows.
             return Err(EngineError::NeedsWriteSection);
@@ -415,7 +415,7 @@ impl Engine {
         cancel.check()?;
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
-        let (mut stmt, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
+        let (mut stmt, notices) = parser::parse_readonly_noting(sql, self.sql_dialect())?;
         // the same pre-pass `prepare` runs: every autocommit SELECT over
         // the wire comes through here
         self.preprocess(&mut stmt);

@@ -36,7 +36,7 @@ fn reached_user_shape(
     cols: &[ColumnSchema],
     cat: Option<&Catalog>,
 ) -> Option<ExprShape> {
-    let cat = cat.filter(|_| syntax == CallSyntax::Written)?;
+    let cat = cat.filter(|_| syntax.is_written())?;
     let def = crate::default_text::user_call_args::reached_over(cat, name, args, cols)?;
     declared_shape(name, &def.returns)
 }
@@ -48,7 +48,7 @@ pub(super) fn calls_user_function(e: &Expr, cols: &[ColumnSchema], cat: &Catalog
     super::walk_expr(e, &mut |n| {
         if let Expr::FunctionCall { name, args, syntax } = n {
             found = found
-                || *syntax == CallSyntax::Written
+                || syntax.is_written()
                     && crate::default_text::user_call_args::reached_over(cat, name, args, cols)
                         .is_some();
         }

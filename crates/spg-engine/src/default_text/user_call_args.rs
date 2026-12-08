@@ -298,7 +298,7 @@ pub(crate) fn convert_expr(e: &mut Expr, cols: &[ColumnSchema], cat: &Catalog) {
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |n| {
             if let Expr::FunctionCall { name, args, syntax } = n
-                && *syntax == CallSyntax::Written
+                && syntax.is_written()
             {
                 convert_args(name, args, cols, cat, false);
             }
@@ -383,7 +383,7 @@ fn each_call(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &Catalog, f: 
         let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
             &mut |n| {
                 if let Expr::FunctionCall { name, args, syntax } = n
-                    && *syntax == CallSyntax::Written
+                    && syntax.is_written()
                 {
                     (*f.borrow_mut())(name, args, &cols);
                 }

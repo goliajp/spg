@@ -486,30 +486,7 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
     parse_statement_noting(input, dialect).map(|(stmt, _)| stmt)
 }
 
-/// [`parse_statement_with`], with any diagnostics produced by parsing.
-pub fn parse_statement_noting(
-    input: &str,
-    dialect: lexer::Dialect,
-) -> Result<(Statement, Vec<String>), ParseError> {
-    let (mut tokens, offsets, merges) = lexer::tokenize_with_merges(input, dialect)
-        .map_err(|e| shape_lex_error(&e, input, false))?;
-    let notices = truncate::identifiers(&mut tokens, dialect.speaks_mysql);
-    let mut p = Parser::new_with_dialect(tokens, dialect.speaks_mysql)
-        .with_source(input, &offsets)
-        .with_merges(merges);
-    p.older_release = dialect.older_release;
-    p.notices = notices;
-    let stmt = (|| {
-        let stmt = p.parse_one_statement()?;
-        if matches!(p.peek(), Token::Semicolon) {
-            p.advance();
-        }
-        p.expect_eof()?;
-        Ok(stmt)
-    })()
-    .map_err(|e: ParseError| shape_syntax_error(e, input, &offsets))?;
-    Ok((stmt, p.notices))
-}
+pub use statement_text::{parse_readonly_noting, parse_statement_noting};
 
 /// PG has two syntax-error wordings, `syntax error at or near "<token>"` and `syntax error at end
 /// of input`; the parser's own `expected …` and `unexpected token …` messages become them here,
@@ -793,6 +770,7 @@ mod sequence_options;
 mod set_list;
 mod set_unknowns;
 mod sqljson_calls;
+mod statement_text;
 mod subquery_body;
 mod subscription;
 mod tablesample;
@@ -879,6 +857,7 @@ struct Parser {
     /// Reading back a stored expression's text, which writes MySQL's integer
     /// division and exclusive-or as `DIV` and `xor` whatever the dialect.
     stored_text: bool,
+    readonly_input: bool,
     /// v7.30.2 (mailrs round-25 ask 2) — live nesting depth of the mutually recursive expr/select
     /// parsers. Bounded so a deeply nested input returns a parse error instead of overflowing the
     /// stack (embed hosts die on overflow — it is an abort, not a catchable error).
@@ -1009,6 +988,7 @@ impl Parser {
             inline_pk_at: 0,
             older_release: false,
             stored_text: false,
+            readonly_input: false,
             in_order_by_key: false,
             order_key_collation: None,
             pos: 0,
@@ -18211,13 +18191,14 @@ impl Parser {
         };
         match self.advance() {
             Token::RParen => {
-                let Statement::Select(s) = inner else {
+                let Statement::Select(mut s) = inner else {
                     return Err(ParseError {
                         message: "scalar subquery body must be a SELECT".into(),
                         token_pos: self.consumed_pos(),
                         body_pos: None,
                     });
                 };
+                self.mark_readonly_array_aggregate(&mut s);
                 Ok(Expr::ScalarSubquery(Box::new(s)))
             }
             other => Err(ParseError {

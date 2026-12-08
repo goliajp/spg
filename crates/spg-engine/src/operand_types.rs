@@ -249,7 +249,7 @@ fn visit<'e>(
             args.iter().try_for_each(|a| visit(a, cols, pg, doubtful))?;
             // a user function's overloads, after the arguments' own calls;
             // `pg_catalog.f` is the built-in
-            let written = *syntax == spg_sql::ast::CallSyntax::Written;
+            let written = syntax.is_written();
             pg.filter(|_| written)
                 .map_or(Ok(()), |cat| user_calls::check(name, args, cols, cat))
         }

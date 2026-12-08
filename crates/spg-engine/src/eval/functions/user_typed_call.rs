@@ -150,7 +150,7 @@ pub(super) fn call(
 ) -> Result<Option<Value<'static>>, EvalError> {
     // a call in SQL's own syntax is the catalog's, whatever the path holds
     let resolved = match ctx.catalog {
-        Some(cat) if syntax == spg_sql::ast::CallSyntax::Written => {
+        Some(cat) if syntax.is_written() => {
             crate::default_text::user_call_args::picked(cat, name, args, ctx.columns)?
         }
         _ => None,

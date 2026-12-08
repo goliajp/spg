@@ -14,9 +14,19 @@ pub enum CallSyntax {
     Sql,
     /// The aggregate in the parser's lowered `ARRAY(SELECT …)` constructor.
     ArraySubquery,
+    /// A scalar array aggregate written in fresh read-only SQL.
+    WrittenArrayAggregate,
     /// MySQL compound interval operands whose syntax matters to diagnostics.
     MysqlCompoundInterval {
         base_cast: Option<crate::mysql_interval::ExplicitBaseCast>,
         quantity_parameter: bool,
     },
+}
+
+impl CallSyntax {
+    /// Whether the source names the function without a special SQL syntax.
+    #[must_use]
+    pub fn is_written(self) -> bool {
+        matches!(self, Self::Written | Self::WrittenArrayAggregate)
+    }
 }

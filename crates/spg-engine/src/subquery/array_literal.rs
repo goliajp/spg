@@ -1,6 +1,6 @@
 //! A scalar subquery's answer as the literal it is replaced with.
 
-use spg_sql::ast::{Expr, SelectItem, SelectStatement};
+use spg_sql::ast::{CallSyntax, Expr, SelectItem, SelectStatement};
 use spg_storage::Value;
 
 use crate::EngineError;
@@ -138,11 +138,13 @@ fn stacked_array_type(
 }
 
 /// Whether `s` is what the parser makes of `ARRAY(subquery)`: the
-/// `array_agg` of its one column.
+/// `array_agg` of its one column. Saved SQL still needs the original
+/// recognition rule because old catalogs stored the lowered aggregate.
 pub(crate) fn is_array_subquery(s: &SelectStatement) -> bool {
     matches!(s.items.as_slice(), [SelectItem::Expr {
-        expr: Expr::FunctionCall { name, args, .. },
+        expr: Expr::FunctionCall { name, args, syntax, .. },
         ..
-    }] if name.eq_ignore_ascii_case("array_agg")
+    }] if *syntax != CallSyntax::WrittenArrayAggregate
+        && name.eq_ignore_ascii_case("array_agg")
         && matches!(args.as_slice(), [Expr::Column(c)] if c.name == "__spg_arr_c"))
 }

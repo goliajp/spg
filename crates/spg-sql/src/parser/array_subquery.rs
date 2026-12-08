@@ -1,8 +1,37 @@
 use alloc::boxed::Box;
 
-use super::{CallSyntax, Expr, ParseError, Parser, SelectItem, Statement, Token, parse_statement};
+use super::{
+    CallSyntax, Expr, ParseError, Parser, SelectItem, SelectStatement, Statement, Token,
+    parse_statement,
+};
 
 impl Parser {
+    pub(super) fn mark_readonly_array_aggregate(&self, select: &mut SelectStatement) {
+        // older catalog bodies use the same aggregate spelling for array constructors
+        if !self.readonly_input
+            || !select.from.as_ref().is_some_and(|from| {
+                !from.primary.lateral && from.primary.lateral_subquery.is_some()
+            })
+        {
+            return;
+        }
+        if let [
+            SelectItem::Expr {
+                expr:
+                    Expr::FunctionCall {
+                        name, args, syntax, ..
+                    },
+                ..
+            },
+        ] = select.items.as_mut_slice()
+            && *syntax == CallSyntax::Written
+            && name.eq_ignore_ascii_case("array_agg")
+            && matches!(args.as_slice(), [Expr::Column(c)] if c.name == "__spg_arr_c")
+        {
+            *syntax = CallSyntax::WrittenArrayAggregate;
+        }
+    }
+
     /// `ARRAY(<subquery>)` after `array`, as the scalar subquery `SELECT
     /// array_agg(c) FROM (<subquery>) AS t(c)`; out of line to keep the large
     /// `Statement` off parse_atom's recursive frame.

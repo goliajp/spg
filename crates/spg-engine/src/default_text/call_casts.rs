@@ -24,8 +24,7 @@ pub(crate) fn widen_call(
 ) {
     // a user function of the name takes part in a resolution this does not make
     if args.is_empty()
-        || cat
-            .is_some_and(|c| syntax == CallSyntax::Written && !c.functions_on_path(name).is_empty())
+        || cat.is_some_and(|c| syntax.is_written() && !c.functions_on_path(name).is_empty())
     {
         return;
     }

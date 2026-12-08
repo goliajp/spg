@@ -87,7 +87,7 @@ pub(super) fn parameter_oid(
         return None;
     };
     let kind = top_level_srf_kind(call)?;
-    if *syntax == spg_sql::ast::CallSyntax::Written
+    if syntax.is_written()
         && crate::default_text::user_call_args::reached_over(cat, name, args, cols).is_some()
     {
         return None;
