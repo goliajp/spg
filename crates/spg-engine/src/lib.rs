@@ -378,6 +378,7 @@ mod trigger_reads;
 mod uncorrelated;
 mod unique_wait;
 pub(crate) use transaction::{TxStmtClass, classify_stmt_for_tx};
+mod sequence_type_names;
 pub mod triggers;
 pub mod type_names;
 pub mod users;

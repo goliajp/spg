@@ -109,7 +109,8 @@ impl Engine {
         sql: &str,
         readonly: bool,
     ) -> Result<(Statement, Vec<String>), ParseError> {
-        let parsed = self.parse_collations_left(sql, readonly)?;
+        let parsed = (self.parse_collations_left(sql, readonly))
+            .map_err(|e| self.sequence_type_named(sql, e))?;
         // a client's text only: a log or an older release may hold such a cast
         let client = !crate::replay_mode::active()
             && !crate::replay_mode::nested()

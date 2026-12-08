@@ -244,6 +244,7 @@ const NOT_INTEGERS: &[&str] = &[
     "float",
     "float4",
     "float8",
+    "double",
     "boolean",
     "bool",
     "date",
