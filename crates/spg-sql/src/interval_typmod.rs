@@ -69,6 +69,11 @@ const ALL: [IntervalFields; 13] = [
 ];
 
 impl IntervalFields {
+    /// The fields PostgreSQL's range `mask` names; `None` for a mask no field list makes.
+    pub(crate) fn from_mask(mask: u32) -> Option<Self> {
+        ALL.into_iter().find(|f| f.mask() == mask)
+    }
+
     /// `first [TO last]`, or `None` for a pair the standard does not allow
     /// (`HOUR TO DAY`, `YEAR TO DAY`).
     #[must_use]

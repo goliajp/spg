@@ -491,6 +491,7 @@ mod e2e_inheritance_scan_920;
 mod e2e_internal_array_names_920;
 mod e2e_interval_epoch_year_920;
 mod e2e_interval_fraction_round_920;
+mod e2e_interval_generic_typmod_920;
 mod e2e_interval_input_920;
 mod e2e_interval_typmod_920;
 mod e2e_inverse_trig_920;

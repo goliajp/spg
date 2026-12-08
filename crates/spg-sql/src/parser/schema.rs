@@ -110,6 +110,7 @@ impl Parser {
     /// Another schema is kept — `'a'::fs.e` names fs's type and no other;
     /// it was read as a field `e` of a cast to a type called `fs`.
     pub(super) fn parse_cast_target(&mut self) -> Result<CastTarget, ParseError> {
+        let at = self.pos;
         let qualified = !self.mysql_dialect
             && matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_))
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
@@ -130,6 +131,18 @@ impl Parser {
             Token::Interval => Some(String::from("interval")),
             _ => None,
         };
+        let not_keyword = match self.peek() {
+            Token::QuotedIdent(s) => s == "interval",
+            Token::Interval => schema.as_deref() == Some("pg_catalog"),
+            _ => false,
+        };
+        if not_keyword && !self.mysql_dialect && !self.older_release {
+            match self.generic_interval_typmod(at)? {
+                Some(t) if t.is_some() => return Ok(CastTarget::Named(t.type_name())),
+                Some(_) => return Ok(CastTarget::Interval),
+                None => {}
+            }
+        }
         self.timestamp_over = None;
         let target = self.parse_cast_target_bare()?;
         self.note_precision_over();
