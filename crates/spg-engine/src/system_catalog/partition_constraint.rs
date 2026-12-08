@@ -86,6 +86,7 @@ fn constant(b: &PartitionBound, key: &Key) -> String {
     if let PartitionBound::Value(v) = b {
         let shown = super::value_bound_sql(v);
         let name = match ty {
+            DataType::Char(0) => String::from("bpchar"),
             DataType::Char(n) => alloc::format!("character({n})"),
             ty => super::pg_data_type_text(ty),
         };
@@ -103,6 +104,7 @@ fn constant(b: &PartitionBound, key: &Key) -> String {
         (_, DataType::Date) => String::from("date"),
         (_, DataType::Timestamp) => String::from("timestamp without time zone"),
         (_, DataType::Timestamptz) => String::from("timestamp with time zone"),
+        (_, DataType::Varchar(0)) => String::from("character varying"),
         (_, DataType::Varchar(n)) => alloc::format!("character varying({n})"),
         _ => String::from("text"),
     };

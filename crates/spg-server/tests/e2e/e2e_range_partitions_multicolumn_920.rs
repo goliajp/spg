@@ -254,3 +254,34 @@ fn bounds_and_rows_survive_a_restart() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A bound on an unbounded `bpchar` or `varchar` key is labelled with the
+/// bare type, which reads back; a length of 0 does not.
+#[test]
+fn an_unbounded_string_key_labels_its_bounds_with_the_bare_type() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE pb (k bpchar) PARTITION BY LIST (k)",
+        "CREATE TABLE pb1 PARTITION OF pb FOR VALUES IN ('a')",
+        "CREATE TABLE pv (k varchar) PARTITION BY RANGE (k)",
+        "CREATE TABLE pv1 PARTITION OF pv FOR VALUES FROM ('a') TO ('m')",
+    ] {
+        ok(&mut s, sql);
+    }
+    let def = |s: &mut TcpStream, t: &str| {
+        let sql = format!("SELECT pg_get_partition_constraintdef('{t}'::regclass)");
+        ok(s, &sql).join(",")
+    };
+    assert_eq!(
+        def(&mut s, "pb1"),
+        "((k IS NOT NULL) AND (k = 'a'::bpchar))"
+    );
+    assert_eq!(
+        def(&mut s, "pv1"),
+        "((k IS NOT NULL) AND ((k)::text >= 'a'::character varying) AND \
+         ((k)::text < 'm'::character varying))"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
