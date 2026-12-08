@@ -10,7 +10,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CastTarget, Expr, SelectStatement, Statement, TableRef};
-use spg_sql::namespace::SEP;
+use spg_sql::namespace::{SEP, bare_of, is_qualified, schema_of};
 use spg_storage::ColumnSchema;
 
 use crate::Engine;
@@ -72,6 +72,17 @@ fn renamed(name: &str, old: &str, new: &str) -> Option<String> {
 
 fn rename_name(name: &mut String, old: &str, new: &str) -> bool {
     renamed(name, old, new).map(|r| *name = r).is_some()
+}
+
+/// A collation name in schema `old` named in `new`: only the key `old\0c`
+/// carries a schema, a `.` being part of a quoted name such as
+/// `"en_US.utf8"`.
+fn rename_collation(name: &mut String, old: &str, new: &str) -> bool {
+    let hit = is_qualified(name) && schema_of(name) == old;
+    if hit {
+        *name = format!("{new}{SEP}{}", bare_of(name));
+    }
+    hit
 }
 
 fn edit_expr(e: &mut Expr, ed: &Edit<'_>) {
@@ -189,7 +200,7 @@ impl Engine {
             _ => false,
         };
         let table = |t: &mut String| rename_name(t, old, new);
-        let coll = |c: &mut String| rename_name(c, old, new);
+        let coll = |c: &mut String| rename_collation(c, old, new);
         let ed = Edit::new(&node, &table).with_collation(&coll);
         let expr = |text: &str, _: &[ColumnSchema]| expr_edited(text, &ed);
         let stmt = |text: &str| statement_edited(text, &ed);
