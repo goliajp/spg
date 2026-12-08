@@ -293,3 +293,44 @@ fn a_collation_on_an_integer_is_a_type_error_first() {
         );
     }
 }
+
+/// A PL/pgSQL variable's collation is resolved when the function is made
+/// and before a DO block runs, MySQL's spellings refused as anywhere else.
+#[test]
+fn a_plpgsql_declaration_resolves_its_collation() {
+    let (_guard, mut s) = server();
+    for (sql, name) in [
+        (
+            "CREATE FUNCTION f1() RETURNS text LANGUAGE plpgsql AS $$ DECLARE x text COLLATE utf8mb4_bin; BEGIN RETURN 'a'; END $$",
+            "utf8mb4_bin",
+        ),
+        (
+            "CREATE FUNCTION f2() RETURNS text LANGUAGE plpgsql AS $$ DECLARE x text COLLATE nope; BEGIN RETURN 'a'; END $$",
+            "nope",
+        ),
+        (
+            "CREATE FUNCTION f4() RETURNS text LANGUAGE plpgsql AS $$ BEGIN DECLARE y text COLLATE nocase; BEGIN RETURN 'a'; END; END $$",
+            "nocase",
+        ),
+        (
+            "DO $$ DECLARE x text COLLATE utf8mb4_bin; BEGIN NULL; END $$",
+            "utf8mb4_bin",
+        ),
+        (
+            "DO $$ DECLARE x text COLLATE nocase := 'a'; BEGIN NULL; END $$",
+            "nocase",
+        ),
+    ] {
+        let [code, msg, _] = error_of(&query(&mut s, sql), sql);
+        assert_eq!([code, msg], ["42704".to_string(), missing(name)], "{sql}");
+    }
+    run(
+        &mut s,
+        "CREATE FUNCTION f3() RETURNS text LANGUAGE plpgsql AS $$ DECLARE x text COLLATE \"C\"; y text COLLATE mycoll; BEGIN x := 'a'; RETURN x; END $$",
+    );
+    assert_eq!(rows(&query(&mut s, "SELECT f3()")), ["a"]);
+    run(
+        &mut s,
+        "DO $$ DECLARE x text COLLATE mycoll := 'a'; BEGIN NULL; END $$",
+    );
+}
