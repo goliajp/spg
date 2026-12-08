@@ -159,6 +159,38 @@ fn refused_by_analysis() -> Vec<(&'static str, &'static str, String, usize)> {
             missing("nope"),
             20,
         ),
+        (
+            "MERGE INTO t USING e ON t.a = e.a WHEN MATCHED THEN UPDATE SET a = e.a COLLATE utf8mb4_bin",
+            "42704",
+            missing("utf8mb4_bin"),
+            72,
+        ),
+        // an aggregate's and a window's ORDER BY key
+        (
+            "SELECT string_agg(a, ',' ORDER BY a COLLATE nope) FROM e",
+            "42704",
+            missing("nope"),
+            37,
+        ),
+        (
+            "SELECT row_number() OVER (ORDER BY a COLLATE nope) FROM e",
+            "42704",
+            missing("nope"),
+            38,
+        ),
+        // at the COLLATE that names it, not at the first word spelled so
+        (
+            "SELECT a AS nope FROM t ORDER BY a COLLATE nope",
+            "42704",
+            missing("nope"),
+            36,
+        ),
+        (
+            "SELECT a FROM t ORDER BY a COLLATE \"C\", a COLLATE nope",
+            "42704",
+            missing("nope"),
+            43,
+        ),
         // the type is refused before the name is looked up
         (
             "SELECT n COLLATE nope FROM t",
@@ -231,5 +263,97 @@ fn collations_that_exist_still_answer() {
         run(&mut s, sql);
         let msgs = parse_only(&mut s, sql);
         assert!(msgs.iter().any(|m| m.ty == b'1'), "{sql}: Parse refused");
+    }
+}
+
+/// A MySQL or SPG spelling (`utf8mb4_bin`, `nocase`) names no collation on
+/// PostgreSQL's wire in any statement or expression position, not only in
+/// those the analysis walk visits: MERGE, COPY's query, a cursor, a
+/// materialized view, LIMIT and an array slice took `nocase` as a
+/// case-folding comparison once the parser stopped refusing it.
+#[test]
+fn a_mysql_collation_name_is_refused_in_every_statement() {
+    let (_guard, mut s) = server();
+    for (sql, name) in [
+        (
+            "MERGE INTO t USING e ON t.a = e.a WHEN MATCHED THEN UPDATE SET a = e.a COLLATE utf8mb4_bin",
+            "utf8mb4_bin",
+        ),
+        (
+            "MERGE INTO t USING e ON t.a = e.a COLLATE nocase WHEN MATCHED THEN DELETE",
+            "nocase",
+        ),
+        (
+            "COPY (SELECT a COLLATE utf8mb4_bin FROM t) TO STDOUT",
+            "utf8mb4_bin",
+        ),
+        (
+            "COPY (SELECT (ARRAY['a','b'])[1:length('x' COLLATE nocase)]) TO STDOUT",
+            "nocase",
+        ),
+        (
+            "SELECT * FROM generate_series(1, length('x' COLLATE utf8mb4_bin))",
+            "utf8mb4_bin",
+        ),
+        (
+            "DECLARE c1 CURSOR WITH HOLD FOR SELECT 'x' COLLATE nocase",
+            "nocase",
+        ),
+        (
+            "CREATE MATERIALIZED VIEW mv1 AS SELECT a COLLATE utf8mb4_bin AS a FROM t",
+            "utf8mb4_bin",
+        ),
+        (
+            "SELECT a FROM t LIMIT length('x' COLLATE utf8mb4_bin)",
+            "utf8mb4_bin",
+        ),
+        (
+            "SELECT (ARRAY['a','b'])[1:length('x' COLLATE nocase)]",
+            "nocase",
+        ),
+    ] {
+        let [_, msg, _] = error_of(&query(&mut s, sql), sql);
+        assert_eq!(msg, missing(name), "{sql}");
+    }
+}
+
+/// Two spellings of one collation are one explicit collation, as on
+/// PostgreSQL 18.6; two collations made apart still mismatch (42P21).
+#[test]
+fn one_collation_spelled_two_ways_does_not_mismatch() {
+    let (_guard, mut s) = server();
+    run(
+        &mut s,
+        "CREATE COLLATION my_ci (provider = icu, locale = 'und')",
+    );
+    run(
+        &mut s,
+        "CREATE COLLATION mycoll (provider = icu, locale = 'und')",
+    );
+    for (sql, want) in [
+        ("SELECT 'a' COLLATE my_ci = 'b' COLLATE public.my_ci", "f"),
+        ("SELECT 'a' COLLATE public.my_ci < 'b' COLLATE my_ci", "t"),
+    ] {
+        let msgs = query(&mut s, sql);
+        let row = msgs
+            .iter()
+            .find(|m| m.ty == b'D')
+            .unwrap_or_else(|| panic!("{sql}: no row"));
+        assert!(row.body.ends_with(want.as_bytes()), "{sql}: {:?}", row.body);
+    }
+    for (sql, msg, pos) in [
+        (
+            "SELECT 'a' COLLATE my_ci = 'b' COLLATE \"C\"",
+            "collation mismatch between explicit collations \"my_ci\" and \"C\"",
+            32,
+        ),
+        (
+            "SELECT 'a' COLLATE mycoll = 'b' COLLATE my_ci",
+            "collation mismatch between explicit collations \"mycoll\" and \"my_ci\"",
+            33,
+        ),
+    ] {
+        let want = ["42P21".to_string(), msg.to_string(), pos.to_string()];
+        assert_eq!(error_of(&query(&mut s, sql), sql), want, "{sql}");
     }
 }
