@@ -212,6 +212,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             } else if msg.contains("invalid byte sequence for encoding") {
                 "22021"
             } else if msg.ends_with("sequence type must be smallint, integer, or bigint")
+                || (msg.contains("length for type ") && msg.ends_with(" must be at least 1"))
             {
                 "22023"
             } else if msg.contains("\" is declared CONSTANT") {

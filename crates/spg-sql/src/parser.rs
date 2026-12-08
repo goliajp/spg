@@ -758,6 +758,7 @@ mod statement_text;
 mod subquery_body;
 mod subscription;
 mod tablesample;
+mod type_length;
 mod with_clause;
 mod written_function;
 pub use set_list::LISTS as LIST_PARAMETERS;
@@ -13922,6 +13923,7 @@ impl Parser {
             "character" => {
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("varying")) {
                     self.advance();
+                    self.zero_length_ahead(self.pos - 2, "varchar")?;
                     if matches!(self.peek(), Token::LParen) {
                         ColumnTypeName::Varchar(self.parse_paren_size("VARCHAR")?)
                     } else if self.mysql_dialect {
@@ -14549,6 +14551,7 @@ impl Parser {
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(format!("{label} type requires (N), got {:?}", self.peek())));
         }
+        self.zero_length_ahead(self.pos.saturating_sub(1), &label.to_ascii_lowercase())?;
         self.advance();
         let n = match self.advance() {
             Token::Integer(n) if n > 0 || (n == 0 && self.mysql_dialect && label != "BIT") => {
@@ -18670,6 +18673,7 @@ impl Parser {
                 "bytea" => CastTarget::Bytea,
                 // any other type goes by name; the engine resolves it
                 other => {
+                    let named = self.pos - 1;
                     // Optional `(N[, M])` precision args — `::numeric(10,2)`,
                     // `::varchar(255)`, etc. Capture into the canonical
                     // `name(p,s)` form so `type_name_to_data_type` can
@@ -18690,6 +18694,7 @@ impl Parser {
                         self.advance();
                         name = alloc::string::String::from("varchar");
                     }
+                    self.zero_length_ahead(named, &name)?;
                     if matches!(self.peek(), Token::LParen) {
                         let mut buf = alloc::string::String::from("(");
                         let mut depth = 0usize;

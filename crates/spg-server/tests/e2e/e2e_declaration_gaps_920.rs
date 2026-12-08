@@ -250,3 +250,50 @@ fn a_failing_operator_in_a_default_is_left_to_insert() {
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
 
+/// A string or bit type of length 0 is refused at its name.
+#[test]
+fn a_zero_length_string_or_bit_type_is_refused() {
+    let cases: [Case<'_>; 5] = [
+        (
+            "CREATE TABLE x1 (a varchar(0))",
+            &[],
+            &[],
+            "22023",
+            "length for type varchar must be at least 1",
+            Some(20),
+        ),
+        (
+            "CREATE TABLE x1 (a character varying(0))",
+            &[],
+            &[],
+            "22023",
+            "length for type varchar must be at least 1",
+            Some(20),
+        ),
+        (
+            "CREATE TABLE x1 (a bit(0))",
+            &[],
+            &[],
+            "22023",
+            "length for type bit must be at least 1",
+            Some(20),
+        ),
+        (
+            "SELECT 'a'::varchar(0)",
+            &[],
+            &[],
+            "22023",
+            "length for type varchar must be at least 1",
+            Some(13),
+        ),
+        (
+            "ALTER TABLE t ADD COLUMN z char(0)",
+            &[],
+            &[],
+            "22023",
+            "length for type char must be at least 1",
+            Some(28),
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
