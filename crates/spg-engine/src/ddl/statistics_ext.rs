@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{AlterObjectKind, Statement};
+use spg_sql::ast::{AlterObjectKind, Statement, StatisticsKey};
 use spg_sql::namespace::{SEP, bare_of, qualified_key, schema_of};
 
 use super::conversions::written;
@@ -45,7 +45,23 @@ impl Engine {
                 columns,
                 table,
             } => {
-                self.exec_create_statistics(name.as_deref(), *if_not_exists, kinds, columns, table)?
+                self.exec_create_statistics(
+                    name.as_deref(),
+                    *if_not_exists,
+                    kinds,
+                    columns,
+                    table,
+                )?;
+                for column in columns {
+                    if let StatisticsKey::Cast {
+                        precision_warnings, ..
+                    } = column
+                    {
+                        for warning in precision_warnings {
+                            self.warning(warning.clone());
+                        }
+                    }
+                }
             }
             Statement::DropObjects {
                 kind: AlterObjectKind::Statistics,

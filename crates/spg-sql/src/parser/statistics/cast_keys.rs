@@ -34,7 +34,12 @@ impl Parser {
     }
 }
 
-pub(super) fn cast_key(expr: Expr, written: &[Token], token: SrcToken) -> Option<StatisticsKey> {
+pub(super) fn cast_key(
+    expr: Expr,
+    written: &[Token],
+    token: SrcToken,
+    precision_warnings: Vec<String>,
+) -> Option<StatisticsKey> {
     let mut spellings = written
         .iter()
         .enumerate()
@@ -65,6 +70,7 @@ pub(super) fn cast_key(expr: Expr, written: &[Token], token: SrcToken) -> Option
         qualifier,
         name,
         targets,
+        precision_warnings,
         column_token: column.token,
         token,
     })

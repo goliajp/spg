@@ -4524,11 +4524,10 @@ fn handle_execute(
             }
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
-            // Synthesise a command tag from the statement kind so
-            // drivers see e.g. "INSERT 0 1" rather than the
-            // simple-query path's per-SQL synthesis. We re-derive
-            // the tag from the AST root, not the original SQL
-            // text — text is owned by Parse, not Execute.
+            // Statistics keys are bound on Execute and can raise precision warnings.
+            if matches!(stmt.ast, spg_sql::ast::Statement::CreateStatistics { .. }) {
+                drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
+            }
             let rolled_back = *tx_state == b'E' && crate::statement_commits(&stmt.sql);
             let tag = if rolled_back {
                 "ROLLBACK".to_string()

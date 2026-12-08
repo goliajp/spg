@@ -104,6 +104,7 @@ pub(super) fn bind_statistics_expression(
             targets,
             column_token,
             token,
+            ..
         } => {
             let column =
                 bind_parenthesized_column(schema, database, qualifier, name, *column_token)?;

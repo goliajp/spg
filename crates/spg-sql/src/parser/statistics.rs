@@ -77,6 +77,7 @@ impl Parser {
         let unsupported = self.err(String::from(
             "CREATE STATISTICS supports only plain column keys",
         ));
+        let notice_start = self.notices.len();
         let (expr, spelling, token) = self.parse_statistics_expression()?;
         match expr {
             Expr::Column(c) if c.qualifier.is_none() && !c.token.is_whole_row() => {
@@ -87,7 +88,8 @@ impl Parser {
                 })
             }
             expr @ Expr::Cast { .. } if !self.mysql_dialect => {
-                cast_keys::cast_key(expr, &spelling, token).ok_or(unsupported)
+                let warnings = self.notices.split_off(notice_start);
+                cast_keys::cast_key(expr, &spelling, token, warnings).ok_or(unsupported)
             }
             _ => Err(unsupported),
         }

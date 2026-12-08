@@ -17,6 +17,7 @@ pub enum StatisticsKey {
         qualifier: Vec<String>,
         name: String,
         targets: Vec<StatisticsCast>,
+        precision_warnings: Vec<String>,
         column_token: SrcToken,
         token: SrcToken,
     },

@@ -4,6 +4,7 @@ use alloc::format;
 use alloc::string::String;
 
 use crate::lexer::Token::{self, As, Comma, DoubleColon, Ident, Integer, LParen, Minus, RParen};
+use crate::parser::timestamp_precision::effective_timestamp_precision;
 
 pub(super) fn spelling(
     written: &[Token],
@@ -28,7 +29,7 @@ pub(super) fn spelling(
         ("timestamp", " with time zone") => "timestamptz",
         _ => display,
     };
-    if target != format!("{canonical}{args}") {
+    if target != format!("{canonical}{args}") && !is_limited_timestamp(canonical, tail, target) {
         return None;
     }
     let prefix = if qualified { "pg_catalog." } else { "" };
@@ -37,6 +38,20 @@ pub(super) fn spelling(
         format!("{prefix}{display}{args}{suffix}"),
         unqualified.then(|| name.clone()),
     ))
+}
+
+fn is_limited_timestamp(base: &str, tokens: &[Token], target: &str) -> bool {
+    let [LParen, Integer(written), RParen, ..] = tokens else {
+        return false;
+    };
+    if !matches!(base, "timestamp" | "timestamptz") {
+        return false;
+    }
+    let Ok(written) = i32::try_from(*written) else {
+        return false;
+    };
+    let effective = effective_timestamp_precision(written);
+    effective != written && target == format!("{base}({effective})")
 }
 
 fn arguments(name: &str, tail: &[Token], qualified: bool) -> Option<(String, &'static str)> {
