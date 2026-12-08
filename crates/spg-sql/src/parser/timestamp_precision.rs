@@ -1,4 +1,4 @@
-//! Effective PostgreSQL timestamp precision and its diagnostic.
+//! Effective PostgreSQL time, timestamp and interval precision and its diagnostic.
 
 use alloc::string::String;
 
@@ -11,14 +11,50 @@ use crate::lexer::Token;
 const MAX_PRECISION: i32 = 6;
 const WARNING_SUFFIX: &str = " precision reduced to maximum allowed, 6";
 
-/// Whether a parser diagnostic is a timestamp precision warning.
+/// Whether a parser diagnostic is a time, timestamp or interval precision warning.
 #[must_use]
 pub fn is_timestamp_precision_warning(message: &str) -> bool {
-    message.starts_with("TIMESTAMP(") && message.ends_with(WARNING_SUFFIX)
+    ["TIMESTAMP(", "TIME(", "INTERVAL("]
+        .iter()
+        .any(|kind| message.starts_with(kind))
+        && message.ends_with(WARNING_SUFFIX)
 }
 
 pub(super) fn effective_timestamp_precision(precision: i32) -> i32 {
     precision.min(MAX_PRECISION)
+}
+
+/// A precision above 6 written on a time, timestamp or interval type, which PostgreSQL 18.6
+/// reduces to 6 with a warning naming the type as `TIME(7) WITH TIME ZONE`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Over {
+    written: i64,
+    /// `TIME`, `TIMESTAMP` or `INTERVAL`
+    kind: &'static str,
+    zone: bool,
+}
+
+impl Over {
+    /// The same type, read WITH TIME ZONE.
+    pub(super) fn zoned(self) -> Self {
+        Self { zone: true, ..self }
+    }
+
+    fn message(self) -> String {
+        let zone = if self.zone { " WITH TIME ZONE" } else { "" };
+        alloc::format!("{}({}){zone}{WARNING_SUFFIX}", self.kind, self.written)
+    }
+}
+
+/// The warning kind and zone of a PG time or timestamp type name, as a cast spells it.
+fn temporal_kind(base: &str) -> Option<(&'static str, bool)> {
+    match base {
+        "timestamp" => Some(("TIMESTAMP", false)),
+        "timestamptz" => Some(("TIMESTAMP", true)),
+        "time" => Some(("TIME", false)),
+        "timetz" => Some(("TIME", true)),
+        _ => None,
+    }
 }
 
 impl Parser {
@@ -31,9 +67,7 @@ impl Parser {
         if self.mysql_dialect
             || self.older_release
             || !matches!(schema, None | Some("pg_catalog"))
-            || !spelling.is_some_and(|name| {
-                name.eq_ignore_ascii_case("timestamp") || name.eq_ignore_ascii_case("timestamptz")
-            })
+            || spelling.is_none_or(|name| temporal_kind(&name.to_ascii_lowercase()).is_none())
         {
             return target;
         }
@@ -49,25 +83,46 @@ impl Parser {
         else {
             return target;
         };
-        let effective = self.limit_timestamp_precision(precision, base == "timestamptz");
-        if effective == precision {
-            target
-        } else {
-            CastTarget::Named(alloc::format!("{base}({effective})"))
+        let Some((kind, zone)) = temporal_kind(base) else {
+            return target;
+        };
+        if precision <= MAX_PRECISION {
+            return target;
+        }
+        let over = Over {
+            written: i64::from(precision),
+            kind,
+            zone,
+        };
+        self.notices.push(over.message());
+        CastTarget::Named(alloc::format!("{base}({MAX_PRECISION})"))
+    }
+
+    /// A precision above 6 a cast or literal's type read, sent as the parser's warning.
+    pub(super) fn note_precision_over(&mut self) {
+        if let Some(message) = self.take_precision_message() {
+            self.notices.push(message);
         }
     }
 
-    fn limit_timestamp_precision(&mut self, precision: i32, with_time_zone: bool) -> i32 {
-        if precision > MAX_PRECISION {
-            self.notices
-                .push(warning_text(i64::from(precision), with_time_zone));
-        }
-        effective_timestamp_precision(precision)
+    /// The warning for a precision above 6 the type just read wrote, sent when it is bound.
+    pub(super) fn take_precision_message(&mut self) -> Option<String> {
+        self.timestamp_over.take().map(Over::message)
     }
 
     /// The `( n )` after a PG timestamp column type, consumed: the precision the column keeps.
-    /// A written precision above 6 is noted in `timestamp_over` for the column's warning.
     pub(super) fn take_timestamp_typmod(&mut self, schema: Option<&str>) -> Option<u8> {
+        self.take_precision_typmod(schema, "TIMESTAMP")
+    }
+
+    /// The `( n )` after a PG time, timestamp or interval type of `kind`, consumed: the
+    /// precision the type keeps. A written precision above 6 is noted in `timestamp_over` for
+    /// the column's warning, or the cast's.
+    pub(super) fn take_precision_typmod(
+        &mut self,
+        schema: Option<&str>,
+        kind: &'static str,
+    ) -> Option<u8> {
         let written = match self.tokens.get(self.pos..self.pos + 3) {
             Some([Token::LParen, Token::Integer(n), Token::RParen]) => Some(*n),
             _ => None,
@@ -75,23 +130,28 @@ impl Parser {
         let over = written.filter(|&n| {
             n > i64::from(MAX_PRECISION)
                 && !self.older_release
+                && !self.mysql_dialect
                 && matches!(schema, None | Some("pg_catalog"))
         });
         let Some(n) = over else {
             return self.take_optional_paren_size();
         };
         self.pos += 3;
-        self.timestamp_over = Some((n, false));
+        self.timestamp_over = Some(Over {
+            written: n,
+            kind,
+            zone: false,
+        });
         Some(6)
     }
 
     /// The warning for the column whose type was just read, if its precision was over 6;
     /// `type_at` is the token its type name starts at.
     pub(super) fn take_precision_warning(&mut self, type_at: usize) -> Option<PrecisionWarning> {
-        let (precision, zone) = self.timestamp_over.take()?;
+        let over = self.timestamp_over.take()?;
         self.precision_warned = true;
         Some(PrecisionWarning {
-            message: warning_text(precision, zone),
+            message: over.message(),
             token: type_at,
             position: None,
         })
@@ -111,31 +171,26 @@ impl Parser {
     }
 }
 
-fn warning_text(precision: i64, with_time_zone: bool) -> String {
-    let zone = if with_time_zone {
-        " WITH TIME ZONE"
-    } else {
-        ""
-    };
-    alloc::format!("TIMESTAMP({precision}){zone}{WARNING_SUFFIX}")
-}
-
-/// Gives each column warning in `stmt` the character position of its type name in `input`,
-/// whose tokens start at the byte `offsets`.
+/// Gives each column or domain warning in `stmt` the character position of its type name in
+/// `input`, whose tokens start at the byte `offsets`.
 pub(super) fn place_precision_warnings(stmt: &mut Statement, input: &str, offsets: &[usize]) {
+    let place_one = |w: &mut PrecisionWarning| {
+        w.position = offsets
+            .get(w.token)
+            .and_then(|&at| input.get(..at))
+            .map(|before| before.chars().count() + 1);
+    };
     let place = |columns: &mut [ColumnDef]| {
         for w in columns
             .iter_mut()
             .filter_map(|c| c.precision_warning.as_mut())
         {
-            w.position = offsets
-                .get(w.token)
-                .and_then(|&at| input.get(..at))
-                .map(|before| before.chars().count() + 1);
+            place_one(w);
         }
     };
     match stmt {
         Statement::CreateTable(t) => place(&mut t.columns),
+        Statement::CreateDomain(d) => d.precision_warning.iter_mut().for_each(&place_one),
         Statement::AlterTable(a) => {
             for target in &mut a.targets {
                 if let AlterTableTarget::AddColumn { column, .. } = target {

@@ -63,19 +63,20 @@ impl Engine {
                 field_user_types,
                 field_collations,
                 field_ndims,
+                field_precision_warnings,
             } => {
                 // an attribute-less composite is legal PG; duplicate field names are not
                 for i in 0..fields.len() {
                     for j in (i + 1)..fields.len() {
                         if fields[i].0.eq_ignore_ascii_case(&fields[j].0) {
                             return Err(EngineError::Unsupported(alloc::format!(
-                                "CREATE TYPE {:?}: duplicate composite field {:?}",
-                                s.name,
+                                "column \"{}\" specified more than once",
                                 fields[i].0
                             )));
                         }
                     }
                 }
+                let mut warnings = field_precision_warnings.into_iter();
                 let mut resolved_fields = alloc::vec::Vec::with_capacity(fields.len());
                 let mut user_keys = alloc::vec::Vec::with_capacity(fields.len());
                 let mut collations = alloc::vec::Vec::with_capacity(fields.len());
@@ -84,6 +85,10 @@ impl Engine {
                     fields.into_iter().zip(field_user_types).zip(written)
                 {
                     let (ty, key) = self.resolve_field_type(fty, user.as_deref())?;
+                    // each attribute warns as its type is bound, up to one that is not found
+                    if let Some(message) = warnings.next().flatten() {
+                        self.warning(message);
+                    }
                     collations.push(self.field_collation(coll, ty, key.as_deref())?);
                     resolved_fields.push((fname, ty));
                     user_keys.push(key);

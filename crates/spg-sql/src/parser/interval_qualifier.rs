@@ -8,6 +8,14 @@ use crate::interval_typmod::{Field, IntervalFields, IntervalTypmod};
 use crate::lexer::Token;
 
 impl Parser {
+    /// The qualifier of an interval literal, its precision above 6 warned of at once.
+    pub(super) fn parse_noted_interval_qualifier(&mut self) -> Result<IntervalTypmod, ParseError> {
+        self.timestamp_over = None;
+        let typmod = self.parse_interval_qualifier()?;
+        self.note_precision_over();
+        Ok(typmod)
+    }
+
     pub(super) fn parse_interval_qualifier(&mut self) -> Result<IntervalTypmod, ParseError> {
         let mut typmod = IntervalTypmod {
             fields: None,
@@ -46,12 +54,13 @@ impl Parser {
         }
     }
 
-    /// A `(p)` here, capped at 6 as PostgreSQL caps it.
+    /// A `(p)` here, capped at 6 as PostgreSQL caps it, with its warning noted.
     fn interval_precision(&mut self) -> Option<u8> {
         let is_size = matches!(self.peek(), Token::LParen)
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Integer(_)));
         if is_size {
-            self.take_optional_paren_size().map(|p| p.min(6))
+            self.take_precision_typmod(None, "INTERVAL")
+                .map(|p| p.min(6))
         } else {
             None
         }

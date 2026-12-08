@@ -5082,20 +5082,18 @@ impl Engine {
             return Err(EngineError::Located { at, inner });
         }
         s.name = self.object_create_key(&s.name)?;
-        {
-            let value = [ColumnSchema::new(
-                "value",
-                column_type_to_data_type(s.base_type),
-                true,
-            )];
-            for e in &s.checks {
-                self.check_expr_names(e, &value, crate::expr_names::Place::Row)?;
-            }
-        }
-        let cat = self.active_catalog();
-        if types::type_name_taken(cat, &s.name) {
+        if types::type_name_taken(self.active_catalog(), &s.name) {
             return Err(types::type_exists(&s.name));
         }
+        // the base type is bound, and warns, after the name is found free and before the checks
+        (s.precision_warning.take().into_iter())
+            .for_each(|w| self.warning_at(w.message, w.position));
+        let ty = column_type_to_data_type(s.base_type);
+        let value = [ColumnSchema::new("value", ty, true)];
+        for e in &s.checks {
+            self.check_expr_names(e, &value, crate::expr_names::Place::Row)?;
+        }
+        let cat = self.active_catalog();
         // `AS parent`: its scalar type, and its key, its checks walked at check time
         let mut base_domain: Option<alloc::string::String> = None;
         let mut base_type = column_type_to_data_type(s.base_type);

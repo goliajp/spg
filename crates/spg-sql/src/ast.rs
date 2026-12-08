@@ -1246,22 +1246,21 @@ pub struct CreateDomainStatement {
     pub name: String,
     /// Base type for the domain (one of the built-in `ColumnTypeName` variants).
     pub base_type: ColumnTypeName,
-    /// `CREATE DOMAIN child AS parent …` where `parent` is itself a DOMAIN. The parser already
-    /// captured the unknown type name; it just was not carried here, so the parent's CHECK
-    /// constraints were invisible and a value violating them was silently accepted. `base_type`
-    /// still holds the ultimate scalar type, which is what the storage tier stores.
+    /// `CREATE DOMAIN child AS parent …`, `parent` itself a DOMAIN whose CHECKs apply too;
+    /// `base_type` still holds the ultimate scalar type, which is what storage stores.
     pub base_domain: Option<String>,
     /// The first word the base type is written with, and how many times that
     /// word came earlier after DOMAIN: where an error about the type points.
     pub base_word: (String, usize),
+    /// The base type's precision above 6, warned of as the domain is created.
+    pub precision_warning: Option<PrecisionWarning>,
     /// A time type's precision, an interval's fields, a `char(n)[]`'s element length.
     pub time_precision: Option<u8>,
     pub interval_fields: Option<crate::interval_typmod::IntervalFields>,
     pub elem_len: Option<u32>,
     /// `COLLATE <name>`, `pg_catalog.` dropped.
     pub collation: Option<String>,
-    /// Optional `DEFAULT <expr>`. Resolved at engine-side
-    /// CREATE TABLE time when a column is bound to this domain.
+    /// Optional `DEFAULT <expr>`, resolved when a column is bound to this domain.
     pub default: Option<Expr>,
     /// `NOT NULL` from the domain definition. Engine ORs this with the column-level nullability so
     /// the strictest of the two wins (i.e. the column is non-nullable if either side says so).
@@ -1284,8 +1283,7 @@ pub struct CreateTypeStatement {
     pub kind: TypeKind,
 }
 
-/// v7.17.0 Phase 1.4 — flavour of the new type: an ENUM, or (v7.37.x)
-/// a composite, `CREATE TYPE name AS (field_name field_type, …)`.
+/// v7.17.0 Phase 1.4 — an ENUM, a composite `AS (field_name field_type, …)`, or a range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeKind {
     /// `AS ENUM ('a', 'b', …)`. Order is preserved (PG enum labels are ordered).
@@ -1296,9 +1294,11 @@ pub enum TypeKind {
         /// Parallel to `fields`: the raw type NAME when a field's type is not a builtin (another
         /// composite), which a nested composite field needs to become a record.
         field_user_types: Vec<Option<String>>,
-        /// Parallel to `fields`: the collation a field declares, as written, and its `[]`s.
+        /// Parallel to `fields`: the collation a field declares, as written, its `[]`s, and
+        /// the warning for its precision above 6, sent as the field's type is bound.
         field_collations: Vec<Option<String>>,
         field_ndims: Vec<u8>,
+        field_precision_warnings: Vec<Option<String>>,
     },
     /// `AS RANGE (subtype = …, …)`.
     Range(RangeTypeOptions),

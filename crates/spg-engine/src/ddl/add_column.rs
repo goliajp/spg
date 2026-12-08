@@ -57,8 +57,8 @@ impl Engine {
             .map(|_| column.identity_options.clone().unwrap_or_default());
         let mut cols = table.schema().columns.clone();
         cols.push(ColumnSchema::new(column.name.clone(), DataType::Text, true));
-        // PostgreSQL 18.6 reads an added column's type three times: bound with
-        // its position, then twice more around the default
+        // PostgreSQL 18.6 reads an added column's type twice before its default: bound with
+        // its position, then described; each child that takes the column reads it once more
         let declared = self.declared_precision(core::slice::from_ref(&column));
         self.warn_bound_precision(declared.as_ref());
         self.warn_described_precision(declared.as_ref());
@@ -84,7 +84,6 @@ impl Engine {
         } else {
             None
         };
-        self.warn_described_precision(declared.as_ref());
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;

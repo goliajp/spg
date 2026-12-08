@@ -130,7 +130,9 @@ impl Parser {
             Token::Interval => Some(String::from("interval")),
             _ => None,
         };
+        self.timestamp_over = None;
         let target = self.parse_cast_target_bare()?;
+        self.note_precision_over();
         let mut target = self.normalize_timestamp_cast(target, bare.as_deref(), schema.as_deref());
         while matches!(self.peek(), Token::LBracket) {
             let width = match (self.tokens.get(self.pos + 1), self.tokens.get(self.pos + 2)) {

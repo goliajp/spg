@@ -890,8 +890,8 @@ struct Parser {
     merges: Vec<(usize, usize)>,
     /// The `(n)` of the time type the last type parse read, for its column.
     time_precision: Option<u8>,
-    /// A PG timestamp's precision above 6 the last type parse read, and whether WITH TIME ZONE.
-    timestamp_over: Option<(i64, bool)>,
+    /// A PG time, timestamp or interval precision above 6 the last type parse read.
+    timestamp_over: Option<timestamp_precision::Over>,
     /// A column definition carries a [`crate::ast::PrecisionWarning`] to place.
     precision_warned: bool,
     /// The fields an `interval` column type keeps, beside `time_precision`.
@@ -4443,6 +4443,7 @@ impl Parser {
         let (time_precision, interval_fields) =
             (self.time_precision.take(), self.interval_fields.take());
         let elem_len = self.elem_len.take();
+        let precision_warning = self.take_precision_warning(start + type_at);
         let base_word = (base_word, earlier);
         // PG refuses a second COLLATE, which the type's reader took
         if let Some(second) = (type_at..self.pos - start).filter(|i| words[*i].1).nth(1) {
@@ -4531,6 +4532,7 @@ impl Parser {
             base_type,
             base_domain: base_user_ref,
             base_word,
+            precision_warning,
             time_precision,
             interval_fields,
             elem_len,
@@ -4563,6 +4565,7 @@ impl Parser {
             let mut fields: Vec<(String, ColumnTypeName)> = Vec::new();
             let mut field_user_types: Vec<Option<String>> = Vec::new();
             let (mut field_collations, mut field_ndims) = (Vec::new(), Vec::new());
+            let mut field_precision_warnings = Vec::new();
             // `CREATE TYPE x AS ()` is legal PG, an attribute-less composite
             if matches!(self.peek(), Token::RParen) {
                 self.advance();
@@ -4573,6 +4576,7 @@ impl Parser {
                         field_user_types,
                         field_collations,
                         field_ndims,
+                        field_precision_warnings,
                     },
                 }));
             }
@@ -4581,6 +4585,7 @@ impl Parser {
                 // a type name that is no builtin's is how a nested composite field names its type
                 let (field_type, _, _, field_user_ref, _, explicit, written, ..) =
                     self.parse_type_with_implied_flags()?;
+                field_precision_warnings.push(self.take_precision_message());
                 fields.push((field_name, field_type));
                 field_user_types.push(field_user_ref);
                 field_collations.push(written.filter(|_| explicit));
@@ -4608,6 +4613,7 @@ impl Parser {
                     field_user_types,
                     field_collations,
                     field_ndims,
+                    field_precision_warnings,
                 },
             }));
         }
@@ -14018,7 +14024,7 @@ impl Parser {
                     self.advance(); // WITH
                     self.advance(); // TIME
                     self.advance(); // ZONE
-                    self.timestamp_over = self.timestamp_over.map(|(n, _)| (n, true));
+                    self.timestamp_over = self.timestamp_over.map(timestamp_precision::Over::zoned);
                     ColumnTypeName::Timestamptz
                 } else if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("without"))
                     && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("time"))
@@ -14045,7 +14051,7 @@ impl Parser {
                     self.take_timestamp_typmod(type_schema.as_deref())
                 };
                 self.time_precision = n.map(|n| n.min(6));
-                self.timestamp_over = self.timestamp_over.map(|(n, _)| (n, true));
+                self.timestamp_over = self.timestamp_over.map(timestamp_precision::Over::zoned);
                 ColumnTypeName::Timestamptz
             }
             // v4.9: JSON / JSONB. Stored as raw text — no parse-time
@@ -14091,29 +14097,15 @@ impl Parser {
             "time" => {
                 // v7.39 (round 424) — MySQL TIME carries a semantic
                 // fractional-seconds precision, bare meaning 0.
-                let n = self.take_optional_paren_size();
-                if !self.mysql_dialect {
-                    self.time_precision = n.map(|n| n.min(6));
-                }
+                let n = self.take_precision_typmod(type_schema.as_deref(), "TIME");
                 if self.mysql_dialect {
                     mysql_fsp = Some(n.unwrap_or(0).min(6));
+                } else {
+                    self.time_precision = n.map(|n| n.min(6));
                 }
-                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("with"))
-                    && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("time"))
-                    && matches!(self.tokens.get(self.pos + 2), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("zone"))
-                {
-                    self.advance();
-                    self.advance();
-                    self.advance();
+                if self.take_zone_suffix() == Some(true) {
+                    self.timestamp_over = self.timestamp_over.map(timestamp_precision::Over::zoned);
                     ColumnTypeName::TimeTz
-                } else if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("without"))
-                    && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("time"))
-                    && matches!(self.tokens.get(self.pos + 2), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("zone"))
-                {
-                    self.advance();
-                    self.advance();
-                    self.advance();
-                    ColumnTypeName::Time
                 } else {
                     ColumnTypeName::Time
                 }
@@ -14124,7 +14116,9 @@ impl Parser {
             // v7.17.0 Phase 3.P0-34 — PG `TIMETZ` / `TIME WITH
             // TIME ZONE`. i64 us + i32 offset_secs. Wire OID 1266.
             "timetz" => {
-                self.time_precision = self.take_optional_paren_size().map(|n| n.min(6));
+                self.time_precision =
+                    (self.take_precision_typmod(type_schema.as_deref(), "TIME")).map(|n| n.min(6));
+                self.timestamp_over = self.timestamp_over.map(timestamp_precision::Over::zoned);
                 ColumnTypeName::TimeTz
             }
             // v7.17.0 Phase 3.P0-35 — PG `MONEY` — i64 cents.
@@ -20242,14 +20236,14 @@ impl Parser {
         }
         // a trailing field qualifier (`INTERVAL '1 2' DAY TO HOUR`, `'1.26' SECOND(1)`) sets
         // which field a bare number means and what the value keeps
-        let (months, days, micros) =
-            self.parse_interval_qualifier()?
-                .read(&text)
-                .ok_or_else(|| ParseError {
-                    message: crate::interval_typmod::input_error(&text),
-                    token_pos: literal_pos,
-                    body_pos: None,
-                })?;
+        let (months, days, micros) = self
+            .parse_noted_interval_qualifier()?
+            .read(&text)
+            .ok_or_else(|| ParseError {
+                message: crate::interval_typmod::input_error(&text),
+                token_pos: literal_pos,
+                body_pos: None,
+            })?;
         let text = match mysql_unit {
             Some(unit) => alloc::format!("{text} {unit}"),
             None => text,

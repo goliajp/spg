@@ -25,6 +25,8 @@ enum Step {
     Run(Box<T>),
     /// `ADD COLUMN` meets a column the child has: it keeps its own.
     MergeColumn(String),
+    /// `ADD COLUMN` meets a column of another type, refused once the child is reached.
+    Refuse(EngineError),
 }
 
 fn refuse(msg: String) -> Result<(), EngineError> {
@@ -130,18 +132,28 @@ impl Engine {
         }
         let check = inherited_check(&target).cloned();
         let checks_before = self.checks_of(&key);
-        self.apply_subaction(tbl, target.clone(), reach)?;
+        // each child reads an added column's type once, warning as it does, before the
+        // copy is added to it or merged with its own; the copy warns nothing more
+        let child_warning = match &target {
+            T::AddColumn { column, .. } => column.precision_warning.clone(),
+            _ => None,
+        };
+        let mut own = target.clone();
+        if let (Reach::FromParent, T::AddColumn { column, .. }) = (reach, &mut own) {
+            column.precision_warning = None;
+        }
+        self.apply_subaction(tbl, own, reach)?;
         if reach == Reach::Only {
             self.children_keep(&children, &target);
             return Ok(());
         }
         for (child, step) in steps {
+            if let Some(w) = &child_warning {
+                self.warning(w.message.clone());
+            }
             match step {
-                Step::Run(mut t) => {
-                    // the parent's declaration warned; a child's copy of it does not
-                    if let T::AddColumn { column, .. } = &mut *t {
-                        column.precision_warning = None;
-                    }
+                Step::Refuse(err) => return Err(err),
+                Step::Run(t) => {
                     let target_name = exact_name(self.active_catalog(), &child);
                     self.alter_in_hierarchy(&target_name, *t, Reach::FromParent)
                         .map_err(|err| err.on_table(&child))?;
@@ -267,13 +279,15 @@ impl Engine {
         Ok(match target {
             T::AddColumn { column: def, .. } => match column(t, &def.name) {
                 Some(own) => {
-                    let ty = super::column_def_to_schema(def.clone(), false)?.ty;
-                    if own.ty != ty {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "child table \"{}\" has different type for column \"{}\"",
-                            bare_of(child),
-                            def.name
-                        )));
+                    let added = super::column_def_to_schema(def.clone(), false)?;
+                    if own.ty != added.ty || own.time_precision != added.time_precision {
+                        return Ok(Some(Step::Refuse(EngineError::Unsupported(
+                            alloc::format!(
+                                "child table \"{}\" has different type for column \"{}\"",
+                                bare_of(child),
+                                def.name
+                            ),
+                        ))));
                     }
                     Some(Step::MergeColumn(own.name.clone()))
                 }
