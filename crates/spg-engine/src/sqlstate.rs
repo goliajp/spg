@@ -652,7 +652,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         e,
         EngineError::Eval(crate::eval::EvalError::TypeMismatch { .. })
     ) {
-        if msg.contains("cannot cast jsonb") || msg.ends_with("\" not recognized") {
+        let zone = msg.contains("time zone \"") && msg.ends_with("\" not recognized");
+        if msg.contains("cannot cast jsonb") || zone {
             "22023"
         } else if msg.contains("cannot cast") {
             "42846"
