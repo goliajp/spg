@@ -6,7 +6,7 @@
 
 use alloc::string::String;
 
-use super::{ParseError, Parser};
+use super::{IndexElem, ParseError, Parser};
 use crate::ast::{Expr, Literal};
 use crate::lexer::Token;
 
@@ -61,5 +61,41 @@ impl Parser {
             }
         };
         Err(self.err_at(at, String::from("unexpected token in an index key")))
+    }
+
+    /// An element of an ON CONFLICT target: PG's grammar reads a full index
+    /// element and then refuses the ordering clauses (measured on 18.6). A
+    /// qualified name is not an element; it starts a call, so the token
+    /// after it is the error.
+    pub(super) fn parse_conflict_target_elem(&mut self) -> Result<IndexElem, ParseError> {
+        if !self.mysql_dialect
+            && let Some(at) = self.after_qualified_name()
+        {
+            return Err(self.err_at(at, String::from("unexpected token in an index key")));
+        }
+        let elem = self.parse_index_elem()?;
+        if elem.order.descending || elem.order.nulls_first.is_some() {
+            return Err(self.err("ASC/DESC is not allowed in ON CONFLICT clause".into()));
+        }
+        Ok(elem)
+    }
+
+    /// The token after a dotted name starting here that no `(` follows.
+    fn after_qualified_name(&self) -> Option<usize> {
+        let name = |k: usize| {
+            matches!(
+                self.tokens.get(k),
+                Some(Token::Ident(_) | Token::QuotedIdent(_))
+            )
+        };
+        let mut k = self.pos;
+        if !name(k) {
+            return None;
+        }
+        while matches!(self.tokens.get(k + 1), Some(Token::Dot)) && name(k + 2) {
+            k += 2;
+        }
+        let call = matches!(self.tokens.get(k + 1), Some(Token::LParen));
+        (k > self.pos && !call).then_some(k + 1)
     }
 }

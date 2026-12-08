@@ -15093,12 +15093,7 @@ impl Parser {
         if matches!(self.peek(), Token::LParen) {
             self.advance();
             loop {
-                let elem = self.parse_index_elem()?;
-                // PG's grammar reads a full index element here and then
-                // refuses the ordering clauses; measured on 18.6.
-                if elem.order.descending || elem.order.nulls_first.is_some() {
-                    return Err(self.err("ASC/DESC is not allowed in ON CONFLICT clause".into()));
-                }
+                let elem = self.parse_conflict_target_elem()?;
                 target.push(crate::ast::ConflictTargetElem {
                     expr: match elem.expression {
                         Some(e) => e,

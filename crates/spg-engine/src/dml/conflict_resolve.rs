@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use spg_storage::{Row, Value};
 
-mod conflict_names;
+pub(crate) mod conflict_names;
 
 use super::{auto_renumber, conflict_update, returning};
 use crate::{Engine, EngineError, lookup_row_position_by_keys};
@@ -85,6 +85,8 @@ impl Engine {
         {
             conflict_names::refuse_missing_columns(t.schema(), target, clause)?;
         }
+        let unqualified = conflict_names::unqualified(clause, target, table_name);
+        let clause = unqualified.as_ref().unwrap_or(clause);
         // v7.39 (round 240) — DO UPDATE has one row to find, so PG requires
         // an explicit conflict target for it (42601).
         if clause.target.is_empty()
