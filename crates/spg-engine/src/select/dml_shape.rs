@@ -10,8 +10,9 @@ use super::from_columns;
 use crate::{Engine, EngineError};
 
 impl Engine {
-    /// `ON CONFLICT DO UPDATE`, checked whether or not a row conflicts: its
-    /// SET and WHERE read the target and, as `excluded`, the incoming row.
+    /// `ON CONFLICT`, checked whether or not a row conflicts: the names its
+    /// target and the WHERE after it write, then DO UPDATE's SET and WHERE,
+    /// which read the target and, as `excluded`, the incoming row.
     pub(super) fn validate_conflict_update(
         &self,
         ins: &spg_sql::ast::InsertStatement,
@@ -20,6 +21,17 @@ impl Engine {
         let Some(clause) = ins.on_conflict.as_ref().filter(|c| !c.mysql_lowered) else {
             return Ok(());
         };
+        // the names the clause writes are analysed with the statement
+        if !crate::replay_mode::active()
+            && let Some(t) = cat.get_written(&ins.table, ins.table_qualified)
+        {
+            let known_as = ins.alias.as_deref().unwrap_or(&ins.table);
+            crate::dml::conflict_resolve::conflict_names::refuse_missing_columns(
+                t.schema(),
+                known_as,
+                clause,
+            )?;
+        }
         let spg_sql::ast::OnConflictAction::Update {
             assignments,
             where_,

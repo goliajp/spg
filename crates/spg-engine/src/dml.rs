@@ -12,7 +12,7 @@ mod assigned_value;
 mod auto_renumber;
 mod by_row;
 pub(crate) mod child_rows;
-mod conflict_resolve;
+pub(crate) mod conflict_resolve;
 pub(crate) mod conflict_scope;
 mod conflict_update;
 mod cte_order;
