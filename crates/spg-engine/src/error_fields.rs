@@ -115,6 +115,14 @@ pub fn take_named(main: &str) -> (&str, ErrorFields) {
     (text, f)
 }
 
+/// The cursor position [`write_named`] put in a notice under `P`.
+#[must_use]
+pub fn named_position(main: &str) -> Option<&str> {
+    main.split(NAMED)
+        .skip(1)
+        .find_map(|part| part.strip_prefix('P'))
+}
+
 /// A type's name as a message writes it, `schema.name` or a bare name in
 /// `public`, each part maybe double-quoted: its schema and name.
 pub(crate) fn qualified_parts(written: &str) -> (String, String) {

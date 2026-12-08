@@ -889,6 +889,10 @@ struct Parser {
     merges: Vec<(usize, usize)>,
     /// The `(n)` of the time type the last type parse read, for its column.
     time_precision: Option<u8>,
+    /// A PG timestamp's precision above 6 the last type parse read, and whether WITH TIME ZONE.
+    timestamp_over: Option<(i64, bool)>,
+    /// A column definition carries a [`crate::ast::PrecisionWarning`] to place.
+    precision_warned: bool,
     /// The fields an `interval` column type keeps, beside `time_precision`.
     interval_fields: Option<crate::interval_typmod::IntervalFields>,
     /// The element length of the `char(n)[]` / `varchar(n)[]`, and the MySQL `BINARY(n)` /
@@ -1003,6 +1007,8 @@ impl Parser {
             merges: Vec::new(),
             notices: Vec::new(),
             time_precision: None,
+            timestamp_over: None,
+            precision_warned: false,
             interval_fields: None,
             elem_len: None,
             array_ndims: 0,
@@ -13735,6 +13741,7 @@ impl Parser {
         let mut mysql_int_width: Option<MysqlIntWidth> = None;
         let mut mysql_fsp: Option<u8> = None;
         self.time_precision = None;
+        self.timestamp_over = None;
         self.interval_fields = None;
         (self.elem_len, self.array_ndims) = (None, 0);
         self.mysql_binary = None;
@@ -13978,7 +13985,11 @@ impl Parser {
                 // (it truncates on write and pads on render), so capture it;
                 // a bare spelling means precision 0 there. PG stores µs always
                 // and keeps `None`.
-                let n = self.take_optional_paren_size();
+                let n = if self.mysql_dialect || ty_ident != "timestamp" {
+                    self.take_optional_paren_size()
+                } else {
+                    self.take_timestamp_typmod(type_schema.as_deref())
+                };
                 if !self.mysql_dialect {
                     self.time_precision = n.map(|n| n.min(6));
                 }
@@ -14006,6 +14017,7 @@ impl Parser {
                     self.advance(); // WITH
                     self.advance(); // TIME
                     self.advance(); // ZONE
+                    self.timestamp_over = self.timestamp_over.map(|(n, _)| (n, true));
                     ColumnTypeName::Timestamptz
                 } else if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("without"))
                     && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("time"))
@@ -14026,7 +14038,13 @@ impl Parser {
             // `TIMESTAMP WITH TIME ZONE`. Same storage as TIMESTAMP;
             // only PG-wire OID differs.
             "timestamptz" => {
-                self.time_precision = self.take_optional_paren_size().map(|n| n.min(6));
+                let n = if self.mysql_dialect {
+                    self.take_optional_paren_size()
+                } else {
+                    self.take_timestamp_typmod(type_schema.as_deref())
+                };
+                self.time_precision = n.map(|n| n.min(6));
+                self.timestamp_over = self.timestamp_over.map(|(n, _)| (n, true));
                 ColumnTypeName::Timestamptz
             }
             // v4.9: JSON / JSONB. Stored as raw text — no parse-time

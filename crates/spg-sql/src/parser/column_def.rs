@@ -85,6 +85,7 @@ impl Parser {
             .map(|raw| raw.trim().trim_matches('`').trim_matches('"'))
             .filter(|raw| raw.eq_ignore_ascii_case(&name))
             .map_or(name, alloc::string::String::from);
+        let type_at = self.pos;
         let type_end = self.pos + 4;
         let written_fsp = match self.tokens.get(self.pos..type_end) {
             Some([Ident(_), LParen, Integer(n), RParen]) => Some(*n),
@@ -108,6 +109,7 @@ impl Parser {
         ) = self.parse_type_with_implied_flags()?;
         let mysql_written_fsp = written_fsp.filter(|_| mysql_fsp.is_some() && self.pos == type_end);
         let time_precision = self.time_precision.take();
+        let precision_warning = self.take_precision_warning(type_at);
         let interval_fields = self.interval_fields.take();
         let (elem_len, array_ndims) = (self.elem_len.take(), self.array_ndims);
         let mysql_binary = self.mysql_binary.take();
@@ -141,6 +143,7 @@ impl Parser {
             mysql_fsp,
             mysql_written_fsp,
             time_precision,
+            precision_warning,
             interval_fields,
             elem_len,
             array_ndims,

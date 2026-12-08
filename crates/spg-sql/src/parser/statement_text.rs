@@ -47,5 +47,9 @@ fn parse_noting(
         Ok(stmt)
     })()
     .map_err(|e: ParseError| shape_syntax_error(e, input, &offsets))?;
+    let mut stmt = stmt;
+    if p.precision_warned {
+        super::timestamp_precision::place_precision_warnings(&mut stmt, input, &offsets);
+    }
     Ok((stmt, p.notices))
 }

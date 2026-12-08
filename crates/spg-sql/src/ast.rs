@@ -18,6 +18,8 @@ pub use call_names::canonical_function_name;
 pub use call_syntax::CallSyntax;
 mod cast;
 mod column_type_name;
+mod precision_warning;
+pub use precision_warning::PrecisionWarning;
 mod comment;
 mod default_privileges;
 mod event_trigger;
@@ -2947,6 +2949,8 @@ pub struct ColumnDef {
     pub mysql_written_fsp: Option<i64>,
     /// The `(n)` of a PG time, timestamp or interval column type; None for full microseconds.
     pub time_precision: Option<u8>,
+    /// A PG timestamp column's precision written above 6, which `time_precision` holds as 6.
+    pub precision_warning: Option<PrecisionWarning>,
     /// The fields an `interval` column keeps (`HOUR TO MINUTE`).
     pub interval_fields: Option<crate::interval_typmod::IntervalFields>,
     /// The element length of a `char(n)[]` / `varchar(n)[]` column, and the `[]`s its type wrote.

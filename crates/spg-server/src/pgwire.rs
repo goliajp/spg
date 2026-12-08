@@ -4524,10 +4524,8 @@ fn handle_execute(
             }
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
-            // Statistics keys are bound on Execute and can raise precision warnings.
-            if matches!(stmt.ast, spg_sql::ast::Statement::CreateStatistics { .. }) {
-                drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
-            }
+            // what the statement raised goes ahead of its CommandComplete
+            drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
             let rolled_back = *tx_state == b'E' && crate::statement_commits(&stmt.sql);
             let tag = if rolled_back {
                 "ROLLBACK".to_string()
@@ -4543,6 +4541,8 @@ fn handle_execute(
                 };
         }
         Err(e) => {
+            // and ahead of its error, as on the simple protocol
+            drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
             let (sqlstate, msg) = engine_error_to_wire_conn(&e, conn_state);
             return Err((sqlstate, msg));
         }
@@ -6985,13 +6985,22 @@ fn send_notice(
     body.push(b'V');
     body.extend_from_slice(severity.as_pg_str().as_bytes());
     body.push(0);
-    body.push(b'C');
-    body.extend_from_slice(spg_engine::sqlstate::notice_sqlstate(severity, msg).as_bytes());
-    body.push(0);
     // a DETAIL / HINT goes in its own field, as on an error
     let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
+    // a position counts from the start of the whole simple-query message
+    let position = spg_engine::error_fields::named_position(main)
+        .and_then(|p| p.parse::<usize>().ok())
+        .map(|p| script::in_message(p).to_string());
     let (main, named) = spg_engine::error_fields::take_named(main);
-    for (code, text) in [(b'M', Some(main)), (b'D', detail), (b'H', hint)] {
+    body.push(b'C');
+    body.extend_from_slice(spg_engine::sqlstate::notice_sqlstate(severity, main).as_bytes());
+    body.push(0);
+    for (code, text) in [
+        (b'M', Some(main)),
+        (b'D', detail),
+        (b'H', hint),
+        (b'P', position.as_deref()),
+    ] {
         if let Some(text) = text {
             body.push(code);
             body.extend_from_slice(text.as_bytes());

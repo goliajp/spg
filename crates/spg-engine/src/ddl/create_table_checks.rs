@@ -1,0 +1,70 @@
+//! What CREATE TABLE refuses or skips before it builds the table.
+
+use super::{CreateTableStatement, Engine, EngineError, duplicate_column_message, first_duplicate};
+use alloc::string::String;
+
+impl Engine {
+    /// A column named twice (case-insensitively, as in both engines), refused before anything
+    /// is created.
+    pub(super) fn refuse_repeated_column(
+        &self,
+        stmt: &CreateTableStatement,
+    ) -> Result<(), EngineError> {
+        let mysql = self.sess().speaks_mysql;
+        match first_duplicate(stmt.columns.iter().map(|c| c.name.as_str()), mysql) {
+            Some(dup) => Err(EngineError::Unsupported(duplicate_column_message(
+                &dup, mysql,
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The same name twice inside one PRIMARY KEY or UNIQUE list. PostgreSQL has its own
+    /// sentence for this one, measured: `column "a" appears twice in primary key constraint`;
+    /// MySQL reuses 1060.
+    pub(super) fn refuse_repeated_key_column(
+        &self,
+        stmt: &CreateTableStatement,
+    ) -> Result<(), EngineError> {
+        let mysql = self.sess().speaks_mysql;
+        for tc in &stmt.table_constraints {
+            let (cols, kind) = match tc {
+                spg_sql::ast::TableConstraint::PrimaryKey { columns, .. } => {
+                    (columns, "primary key")
+                }
+                spg_sql::ast::TableConstraint::Unique { columns, .. } => (columns, "unique"),
+                _ => continue,
+            };
+            if let Some(dup) = first_duplicate(cols.iter().map(String::as_str), mysql) {
+                return Err(EngineError::Unsupported(if mysql {
+                    alloc::format!("Duplicate column name '{dup}'")
+                } else {
+                    alloc::format!("column \"{dup}\" appears twice in {kind} constraint")
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// `IF NOT EXISTS` over a relation already there: PostgreSQL's skip NOTICE, raised before
+    /// the column list is read. A TEMPORARY table is looked for under its session name.
+    pub(super) fn skips_existing(
+        &mut self,
+        stmt: &CreateTableStatement,
+    ) -> Result<bool, EngineError> {
+        let key = if stmt.temporary {
+            let logical = self.temp_logical(&stmt.name, stmt.name_qualified)?;
+            self.session_temp_name(&logical)
+        } else {
+            stmt.name.clone()
+        };
+        if self.active_catalog().get(&key).is_none() {
+            return Ok(false);
+        }
+        self.notice(alloc::format!(
+            "relation \"{}\" already exists, skipping",
+            spg_storage::shown_relname(&key)
+        ));
+        Ok(true)
+    }
+}

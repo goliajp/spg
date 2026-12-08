@@ -21,6 +21,7 @@ mod constraint_indexes;
 mod constraint_names;
 pub(crate) mod conversions;
 mod create_keys;
+mod create_table_checks;
 mod creation_key;
 mod ctas_simplify;
 mod database_rename;
@@ -52,6 +53,7 @@ pub(crate) mod owner_checks;
 mod partition_key;
 mod persistence;
 pub(crate) mod policy_names;
+mod precision_warnings;
 mod prefixed_unique;
 mod published_columns;
 mod rename_on_table;
@@ -3209,6 +3211,22 @@ impl Engine {
             self.sess_mut().mysql_stmt_warnings.append(&mut warns);
         }
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
+        if !self.sess().speaks_mysql {
+            if stmt.if_not_exists && self.skips_existing(&stmt)? {
+                return Ok(QueryResult::CommandOk {
+                    affected: 0,
+                    modified_catalog: false,
+                });
+            }
+            let declared = self.declared_precision(&stmt.columns);
+            self.warn_bound_precision(declared.as_ref());
+            self.refuse_repeated_column(&stmt)?;
+            self.refuse_repeated_key_column(&stmt)?;
+            self.warn_described_precision(declared.as_ref());
+            for c in &mut stmt.columns {
+                c.precision_warning = None;
+            }
+        }
         not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;
         self.fold_zoned_create(&mut stmt)?;
         // an ENGINE MySQL does not know is refused with MySQL's message and errno 1286, before
@@ -3222,44 +3240,13 @@ impl Engine {
                 "Unknown storage engine '{engine}'"
             )));
         }
-        // a column named twice (case-insensitively, as in both engines) is
-        // refused before anything is created
-        if let Some(dup) = first_duplicate(
-            stmt.columns.iter().map(|c| c.name.as_str()),
-            self.sess().speaks_mysql,
-        ) {
-            return Err(EngineError::Unsupported(duplicate_column_message(
-                &dup,
-                self.sess().speaks_mysql,
-            )));
-        }
+        self.refuse_repeated_column(&stmt)?;
         if self.sess().speaks_mysql {
             key_columns::respell_create_table(&mut stmt);
             text_keys::check_create_table(&stmt)?;
             key_names::name_mysql_keys(&mut stmt.table_constraints);
         }
-        // The same name twice inside one PRIMARY KEY or UNIQUE list.
-        // PostgreSQL has its own sentence for this one — measured,
-        // `column "a" appears twice in primary key constraint` — and MySQL reuses 1060.
-        for tc in &stmt.table_constraints {
-            let (cols, kind) = match tc {
-                spg_sql::ast::TableConstraint::PrimaryKey { columns, .. } => {
-                    (columns, "primary key")
-                }
-                spg_sql::ast::TableConstraint::Unique { columns, .. } => (columns, "unique"),
-                _ => continue,
-            };
-            if let Some(dup) = first_duplicate(
-                cols.iter().map(alloc::string::String::as_str),
-                self.sess().speaks_mysql,
-            ) {
-                return Err(EngineError::Unsupported(if self.sess().speaks_mysql {
-                    alloc::format!("Duplicate column name '{dup}'")
-                } else {
-                    alloc::format!("column \"{dup}\" appears twice in {kind} constraint")
-                }));
-            }
-        }
+        self.refuse_repeated_key_column(&stmt)?;
         // a TEMPORARY table is created under the session's namespace prefix,
         // so it shadows a permanent namesake, stays invisible to other
         // sessions and goes with the session; downstream it is an ordinary
