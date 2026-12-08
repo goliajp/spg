@@ -28,6 +28,7 @@ mod creation_key;
 mod ctas_simplify;
 mod database_rename;
 mod declared_key;
+mod domain_default;
 pub(crate) mod domain_type;
 pub(crate) mod drop_column_deps;
 mod drop_schema;
@@ -5114,6 +5115,7 @@ impl Engine {
                 )));
             }
         }
+        self.read_domain_default(s.default.as_ref(), base_type, base_domain.as_deref())?;
         // kept as a column's default is, which is how PG shows it
         let default =
             (s.default.as_ref()).and_then(|e| crate::default_text::deparse_default(e, base_type));
