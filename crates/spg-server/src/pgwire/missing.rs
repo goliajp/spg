@@ -16,7 +16,7 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     }
     // the raw parser reads those clauses with the statement: a syntax error keeps its
     // position, while a name the parser looks up (a collation) is analysis's
-    let parsed = matches!(e, E::Parse(p) if !p.message.contains("does not exist"));
+    let parsed = matches!(e, E::Parse(p) if !p.message.starts_with("collation \""));
     statement_position(e, sql).filter(|&at| parsed || !super::position::unlocated(sql, at))
 }
 
