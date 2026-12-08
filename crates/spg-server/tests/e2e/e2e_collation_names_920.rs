@@ -137,3 +137,76 @@ fn a_pg_catalog_name_keeps_its_schema() {
     let sql = "SELECT a FROM t ORDER BY a COLLATE pg_catalog.\"C\"";
     assert_eq!(rows(&query(&mut s, sql)), ["A", "b"], "{sql}");
 }
+
+/// An unquoted name is folded to lower case, and `c` and `posix` name
+/// nothing; `"C"` and `"POSIX"` do.
+#[test]
+fn an_unquoted_c_is_folded_and_names_nothing() {
+    let (_guard, mut s) = server();
+    refuses_at_parse(
+        &mut s,
+        &[
+            ("SELECT 'x' COLLATE C", "c", 12),
+            ("SELECT 'x' COLLATE c", "c", 12),
+            ("SELECT 'x' COLLATE POSIX", "posix", 12),
+            ("SELECT a FROM t ORDER BY a COLLATE C", "c", 28),
+            ("SELECT a FROM t WHERE a COLLATE C < 'a'", "c", 25),
+        ],
+    );
+    for (sql, name) in [
+        ("CREATE TABLE c7(a text COLLATE C)", "c"),
+        ("CREATE TABLE c8(a text COLLATE POSIX)", "posix"),
+    ] {
+        let want = ["42704".to_string(), missing(name), "24".to_string()];
+        assert_eq!(error_of(&query(&mut s, sql), sql), want, "{sql}");
+    }
+    answers(
+        &mut s,
+        &[
+            "SELECT 'x' COLLATE \"C\"",
+            "SELECT 'x' COLLATE \"POSIX\"",
+            "SELECT 'x' COLLATE UCS_BASIC",
+            "SELECT 'x' COLLATE Unicode",
+            "SELECT 'x' COLLATE MyColl",
+            "SELECT a FROM t ORDER BY a COLLATE \"C\"",
+        ],
+    );
+    run(&mut s, "CREATE TABLE ok1(a text COLLATE \"C\")");
+    run(
+        &mut s,
+        "CREATE TABLE ok2(a text COLLATE pg_catalog.\"POSIX\")",
+    );
+}
+
+/// A COLLATE in an expression names a row of `pg_collation`: the locale
+/// spellings PostgreSQL 18.6's own catalogue lacks are refused, as there.
+#[test]
+fn an_expression_collation_is_one_pg_collation_lists() {
+    let (_guard, mut s) = server();
+    refuses_at_parse(
+        &mut s,
+        &[
+            ("SELECT 'x' COLLATE \"de_DE.utf8\"", "de_DE.utf8", 12),
+            ("SELECT 'x' COLLATE \"de_DE\"", "de_DE", 12),
+            ("SELECT 'x' COLLATE \"en_US.UTF-8\"", "en_US.UTF-8", 12),
+            ("SELECT 'x' COLLATE \"C.UTF-8\"", "C.UTF-8", 12),
+            ("SELECT 'x' COLLATE \"ja_JP.utf8\"", "ja_JP.utf8", 12),
+            (
+                "SELECT a FROM t ORDER BY a COLLATE \"de_DE.utf8\"",
+                "de_DE.utf8",
+                28,
+            ),
+        ],
+    );
+    answers(
+        &mut s,
+        &[
+            "SELECT 'x' COLLATE \"en_US.utf8\"",
+            "SELECT 'x' COLLATE \"en_US\"",
+            "SELECT 'x' COLLATE \"C.utf8\"",
+            "SELECT 'x' COLLATE \"de-DE-x-icu\"",
+            "SELECT 'x' COLLATE \"de-x-icu\"",
+            "SELECT 'x' COLLATE \"und-x-icu\"",
+        ],
+    );
+}
