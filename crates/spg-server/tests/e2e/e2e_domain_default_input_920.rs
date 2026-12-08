@@ -199,3 +199,57 @@ fn a_domain_default_is_read_in_the_session_date_order() {
     let sql = "CREATE DOMAIN d10 AS date DEFAULT '13/01/2024'";
     assert_eq!(refused(&mut s, sql), out_of_range(sql, "13/01/2024"));
 }
+
+#[test]
+fn a_domain_default_reads_the_same_after_recovery() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let mut other = crate::e2e_drop_column_920::reconnect(&dir);
+    ok(&mut s, "SET datestyle = 'ISO, DMY'");
+    ok(&mut s, "SET TIME ZONE 'UTC'");
+    ok(&mut s, "CREATE DOMAIN dd AS date DEFAULT '05/01/2024'");
+    ok(&mut other, "CREATE DOMAIN dm AS date DEFAULT '05/01/2024'");
+    ok(
+        &mut s,
+        "CREATE DOMAIN dt AS timestamp DEFAULT '05/01/2024 10:00'",
+    );
+    ok(
+        &mut s,
+        "CREATE DOMAIN dz AS timestamptz DEFAULT '05/01/2024 10:00'",
+    );
+    // a setting changed after the session's first logged statement
+    ok(&mut s, "SET datestyle = 'German'");
+    ok(&mut s, "CREATE DOMAIN dg AS date DEFAULT '13.01.2024'");
+    ok(&mut s, "BEGIN");
+    ok(&mut s, "SET LOCAL datestyle = 'ISO, DMY'");
+    ok(&mut s, "CREATE DOMAIN dl AS date DEFAULT '06/01/2024'");
+    ok(&mut s, "COMMIT");
+    ok(&mut s, "CREATE DOMAIN dh AS date DEFAULT '07.01.2024'");
+    drop((s, other));
+    let check = |s: &mut std::net::TcpStream| {
+        ok(s, "SET TIME ZONE 'UTC'");
+        assert_eq!(
+            one(
+                s,
+                "SELECT string_agg(typname || '=' || typdefault, ' ' ORDER BY typname) \
+                 FROM pg_type WHERE typname IN ('dd', 'dm', 'dt', 'dz', 'dl')"
+            ),
+            "dd='2024-01-05'::date dl='2024-01-06'::date dm='2024-05-01'::date \
+             dt='2024-01-05 10:00:00'::timestamp without time zone \
+             dz='2024-01-05 10:00:00+00'::timestamp with time zone"
+        );
+        ok(
+            s,
+            "CREATE TEMP TABLE tt (a dd, b dm, c dt, d dz, e dg, f dl, g dh)",
+        );
+        ok(s, "INSERT INTO tt DEFAULT VALUES");
+        assert_eq!(
+            one(s, "SELECT concat_ws('|', a, b, c, d, e, f, g) FROM tt"),
+            "2024-01-05|2024-05-01|2024-01-05 10:00:00|2024-01-05 10:00:00+00|\
+             2024-01-13|2024-01-06|2024-01-07"
+        );
+        ok(s, "DROP TABLE tt");
+    };
+    let child = crate::e2e_drop_column_920::across_restarts(&dir, child, check);
+    let _guard = crate::common::ChildGuard(child);
+}
