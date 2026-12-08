@@ -136,6 +136,7 @@ fn assign(
     // an integer or boolean column reads an untyped literal when the
     // statement is analysed, refusing it there (matches PG18 behavior)
     if let Expr::Literal(Literal::String(s)) = &*e
+        && !crate::replay_mode::active()
         && user.is_none()
         && col.user_composite_type.is_none()
         && matches!(

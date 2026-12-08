@@ -55,8 +55,10 @@ impl Engine {
             None => return Ok(()),
         };
         let into = targets(cols, ins.columns.as_deref());
-        // every value is analysed before any is fitted to its column
-        for cell in ins.rows.iter().flatten() {
+        // every value is analysed before any is fitted to its column; a
+        // logged one committed under the release that wrote it
+        let logged = crate::replay_mode::active();
+        for cell in ins.rows.iter().flatten().filter(|_| !logged) {
             crate::operand_types::check_stored(cell, &[], cat, false)?;
         }
         let none = Scope { tables: Vec::new() };
