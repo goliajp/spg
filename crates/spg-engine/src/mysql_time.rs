@@ -46,7 +46,10 @@ pub(crate) fn micros(frac: &str) -> i64 {
     while digits.len() < 7 {
         digits.push('0');
     }
-    (digits.parse::<i64>().unwrap_or(0) + 5) / 10
+    // a statement a release before 9.2.0 logged replays to the value it stored: the seventh
+    // digit dropped
+    let half = if crate::replay_mode::older_release() { 0 } else { 5 };
+    (digits.parse::<i64>().unwrap_or(0) + half) / 10
 }
 
 /// `hhmmss` right-aligned: `1020` is 00:10:20.

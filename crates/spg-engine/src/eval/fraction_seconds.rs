@@ -11,6 +11,12 @@ pub(crate) fn fraction_micros(digits: &str) -> Option<i64> {
     if digits.is_empty() {
         return Some(0);
     }
+    // a statement a release before 9.2.0 logged replays to the value it stored then, the
+    // digits past the sixth dropped
+    let digits = match digits.get(..6) {
+        Some(six) if crate::replay_mode::older_release() => six,
+        _ => digits,
+    };
     if digits.len() <= 6 {
         let n: i64 = digits.parse().ok()?;
         return Some(n * 10_i64.pow(6 - digits.len() as u32));
