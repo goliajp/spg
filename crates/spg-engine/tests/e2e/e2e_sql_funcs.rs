@@ -160,7 +160,7 @@ fn decode_escape_matches_pg() {
     // Round-trip through encode(...,'escape').
     let rt = one_value(
         &mut eng,
-        "SELECT decode(encode(E'\\x000141ff'::bytea,'escape'),'escape') = E'\\x000141ff'::bytea",
+        "SELECT decode(encode('\\x000141ff'::bytea,'escape'),'escape') = '\\x000141ff'::bytea",
     );
     assert_eq!(rt, spg_storage::Value::Bool(true));
     // Malformed lone backslash errors.

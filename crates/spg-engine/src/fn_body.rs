@@ -73,13 +73,17 @@ impl Engine {
         if let (false, FunctionBody::Raw(body)) = (off || crate::replay_mode::active(), &s.body)
             && (["sql", "plpgsql"].iter()).any(|l| s.language.eq_ignore_ascii_case(l))
         {
-            spg_sql::lexer::tokenize(body).map_err(|e| {
-                EngineError::Parse(spg_sql::parser::ParseError {
-                    message: alloc::format!("{e}"),
+            // only the NUL: other lexical errors are the body parser's to word
+            if let Err(e) = spg_sql::lexer::tokenize(body)
+                && let message = alloc::format!("{e}")
+                && message.starts_with("invalid byte sequence for encoding")
+            {
+                return Err(EngineError::Parse(spg_sql::parser::ParseError {
+                    message,
                     token_pos: 0,
                     body_pos: None,
-                })
-            })?;
+                }));
+            }
         }
         // a PL/pgSQL body that does not parse is refused here, as PG does
         if let (false, FunctionBody::Raw(body)) = (off, &s.body)

@@ -5112,7 +5112,7 @@ fn parse_copy_intent(sql: &str) -> Option<CopyIntent> {
     if !ci_starts_with(spg_sql::tx_control::statement_text(sql).as_bytes(), b"copy") {
         return None;
     }
-    match spg_sql::parser::parse_statement(sql).ok()? {
+    match spg_sql::parser::parse_statement_with(sql, spg_sql::lexer::Dialect::PG).ok()? {
         spg_sql::ast::Statement::CopyFromStdin {
             table,
             table_qualified,

@@ -222,7 +222,7 @@ fn length_matches_pg() {
         ("SELECT char_length('héllo')", "5"),
         ("SELECT octet_length('héllo')", "6"),
         ("SELECT bit_length('héllo')", "48"),
-        ("SELECT length(E'\\x00abc')", "4"),
+        ("SELECT length(E'\\x01abc')", "4"),
         ("SELECT length('')", "0"),
     ]);
 }
