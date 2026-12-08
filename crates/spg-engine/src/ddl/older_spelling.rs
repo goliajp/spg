@@ -42,9 +42,21 @@ pub(crate) fn collate_clause(cat: &Catalog, c: &str) -> String {
     alloc::format!(" COLLATE \"{}\"", row_for(cat, c, false).unwrap_or(c))
 }
 
+/// A text SPG keeps with no mark of the release that stored it (a
+/// materialized view's body, a stored expression), as pg_dump reads it:
+/// text this release stored passed exact resolution, which leaves every
+/// name in it as [`row_for`] finds it, so only an older release's changes.
+pub(crate) fn stored_text<'a>(cat: &Catalog, text: &'a str) -> Cow<'a, str> {
+    respelled(cat, text)
+}
+
 /// `text` with the name after each `COLLATE` written as [`row_for`] finds
 /// it; a text that does not lex is left as it is.
 fn respelled<'a>(cat: &Catalog, text: &'a str) -> Cow<'a, str> {
+    let collate = |w: &[u8]| w.eq_ignore_ascii_case(b"collate");
+    if !text.as_bytes().windows(7).any(collate) {
+        return Cow::Borrowed(text);
+    }
     let Ok((tokens, offsets)) = spg_sql::lexer::tokenize_stored_with_offsets(text) else {
         return Cow::Borrowed(text);
     };
@@ -71,6 +83,10 @@ fn respelled<'a>(cat: &Catalog, text: &'a str) -> Cow<'a, str> {
             continue;
         };
         let start = offsets[at];
+        // a `U&"…"` name decodes escapes, so its text is not the name's
+        if text[start..].starts_with(['U', 'u']) && text[start + 1..].starts_with('&') {
+            continue;
+        }
         out.push_str(&text[copied..start]);
         out.push_str(&spg_sql::keywords::quote(row));
         copied = start + name_len(&text[start..]);
@@ -131,4 +147,30 @@ fn row_for(cat: &Catalog, name: &str, in_catalog: bool) -> Option<&'static str> 
         .or_else(|| rows().find(|r| base(r).eq_ignore_ascii_case(&base(name))))
         .or_else(|| icu(&tag))
         .or_else(|| icu(lang))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_spelling_is_written_as_its_row_and_a_unicode_name_is_left() {
+        let cat = Catalog::new();
+        let older = "SELECT a COLLATE c, b COLLATE pg_catalog.\"de_DE.utf8\" FROM t";
+        assert_eq!(
+            stored_text(&cat, older),
+            "SELECT a COLLATE \"C\", b COLLATE pg_catalog.\"de-DE-x-icu\" FROM t"
+        );
+        // a `U&` name's text is not the name it decodes to
+        for text in [
+            "SELECT a COLLATE U&\"c\" FROM t",
+            "SELECT a COLLATE u&\"\\0063\" FROM t",
+            "SELECT a COLLATE \"C\" FROM t",
+        ] {
+            assert!(
+                matches!(stored_text(&cat, text), Cow::Borrowed(_)),
+                "{text}"
+            );
+        }
+    }
 }

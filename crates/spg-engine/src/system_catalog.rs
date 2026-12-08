@@ -8866,7 +8866,7 @@ pub(crate) fn synth_pg_matviews(
             Value::Bool(!t.indices().is_empty()),
             Value::Bool(true),
             Value::text(crate::eval::functions::pg_viewdef_render_in(
-                body,
+                &crate::ddl::older_spelling::stored_text(cat, body),
                 false,
                 None,
                 Some(cat),

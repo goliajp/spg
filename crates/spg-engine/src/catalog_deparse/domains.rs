@@ -21,6 +21,26 @@ fn base_of(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
     })
 }
 
+/// `e` in a domain's CHECK where `VALUE` is the keyword, not a column to
+/// quote: alone, or under COLLATE as the tree's `(operand COLLATE name)`.
+pub(super) fn value_keyword(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
+    match e {
+        _ if !cx.domain => None,
+        Expr::Column(c) if c.qualifier.is_none() && c.name == super::VALUE => {
+            Some(String::from(super::VALUE))
+        }
+        Expr::Collate { expr, .. } => {
+            let (whole, operand) = (format!("{e}"), format!("{expr}"));
+            Some(format!(
+                "({}{}",
+                super::render(expr, cx),
+                &whole[1 + operand.len()..]
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// `e` as an operand, when it is a domain column.
 pub(super) fn coerced(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
     let base = base_of(e, cx)?;

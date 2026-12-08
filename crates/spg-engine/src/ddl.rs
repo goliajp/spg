@@ -43,6 +43,7 @@ mod index_prefix;
 pub(crate) mod inherited_columns;
 mod key_columns;
 mod key_names;
+mod matview_source;
 mod modify_column;
 mod mysql_alter_view;
 mod mysql_check_names;
@@ -5015,17 +5016,15 @@ impl Engine {
             }
             K::MaterializedView => {
                 // pg_class.relowner and pg_matviews.matviewowner read the backing table's
+                let key = self.relation_key(name);
                 if !self
                     .active_catalog()
                     .materialized_views()
-                    .contains_key(name)
+                    .contains_key(&key)
                 {
                     return Err(missing_relation());
                 }
-                let t = self
-                    .active_catalog_mut()
-                    .get_mut(name)
-                    .ok_or_else(missing_relation)?;
+                let t = (self.active_catalog_mut().get_mut(&key)).ok_or_else(missing_relation)?;
                 t.schema_mut().owner = Some(alloc::string::String::from(role));
             }
             K::Type => {
@@ -5368,23 +5367,10 @@ impl Engine {
         let key = self.relation_key(name);
         let name = key.as_str();
         self.require_maintain(name, "materialized view")?;
-        // a missing name and one of another kind fail differently, as in PG
-        let source = match self
-            .active_catalog()
-            .materialized_views()
-            .get(name)
-            .cloned()
-        {
-            Some(s) => s,
-            None => {
-                let exists = self.active_catalog().get(name).is_some();
-                return Err(EngineError::Unsupported(if exists {
-                    alloc::format!("\"{name}\" is not a materialized view")
-                } else {
-                    alloc::format!("relation \"{name}\" does not exist")
-                }));
-            }
-        };
+        let source = self.matview_source(name)?;
+        // stored text: an older release's collation names resolve as it
+        // resolved them, and this release's passed exact resolution
+        let _stored = crate::replay_mode::running_stored(true);
         let parsed = spg_sql::parser::parse_stored_statement(&source).map_err(|e| {
             EngineError::Unsupported(alloc::format!(
                 "materialized view {name:?} body re-parse failed: {e}"

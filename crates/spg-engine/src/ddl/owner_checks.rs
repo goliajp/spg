@@ -63,7 +63,7 @@ impl Engine {
             K::MaterializedView => {
                 let Some(t) = cat
                     .get(name)
-                    .filter(|_| cat.materialized_views().contains_key(name))
+                    .filter(|t| cat.materialized_views().contains_key(&t.schema().name))
                 else {
                     return Ok(None);
                 };

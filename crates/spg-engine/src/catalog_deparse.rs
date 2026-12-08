@@ -287,9 +287,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             };
             format!("{spelled}({})", rendered.join(", "))
         }
-        Expr::Column(c) if cx.domain && c.qualifier.is_none() && c.name == VALUE => {
-            String::from(VALUE)
-        }
+        _ if let Some(s) = domains::value_keyword(e, cx) => s,
         Expr::Column(_) if let Some(s) = domains::coerced(e, cx) => s,
         Expr::FieldAccess { base, field } => {
             format!(
