@@ -129,5 +129,5 @@ pub(crate) fn zoned_text_instant(
         return Some(wall - secs * 1_000_000);
     }
     let (wall, zone) = crate::eval::split_trailing_zone_name(s, order)?;
-    crate::eval::zone_local_to_utc_with(zone, wall, crate::host::tz_localize(), session)
+    crate::eval::zone_local_to_utc_with(zone, wall, crate::host::tz_localize(), session).ok()
 }

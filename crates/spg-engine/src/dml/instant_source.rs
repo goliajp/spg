@@ -192,14 +192,37 @@ pub(super) fn naive_assignment_from_tstz(
     col: &ColumnSchema,
     src_names_an_instant: bool,
     zone: Option<&crate::eval::SessionCoercion>,
-) -> Value<'static> {
+) -> Result<Value<'static>, EngineError> {
     if !src_names_an_instant || col.ty != DataType::Timestamp {
-        return v;
+        return Ok(v);
     }
     let (Some(z), Value::Timestamp(utc)) = (zone, &v) else {
-        return v;
+        return Ok(v);
     };
-    z.utc_to_wall(*utc).map_or(v, Value::Timestamp)
+    Ok(session_wall(z, *utc)?.map_or(v, Value::Timestamp))
+}
+
+/// The wall clock a finite instant shows in the session zone, `None` on UTC; an error when that
+/// reading lies past the timestamp range.
+fn session_wall(z: &crate::eval::SessionCoercion, utc: i64) -> Result<Option<i64>, EngineError> {
+    let Some(zone) = z.zone.as_deref() else {
+        return Ok(None);
+    };
+    if utc == i64::MAX || utc == i64::MIN {
+        return Ok(None);
+    }
+    let Some(off) = z.offset.and_then(|f| f(zone, utc)) else {
+        return Ok(None);
+    };
+    crate::eval::zone_wall::finite_instant(i128::from(utc) + i128::from(off))
+        .map(Some)
+        .ok_or_else(out_of_range)
+}
+
+fn out_of_range() -> EngineError {
+    EngineError::Eval(crate::eval::EvalError::TypeMismatch {
+        detail: "timestamp out of range".into(),
+    })
 }
 
 /// Read an instant as a wall clock before a date assignment extracts its day.
@@ -208,18 +231,19 @@ pub(super) fn date_assignment_from_tstz(
     col: &ColumnSchema,
     src_names_an_instant: bool,
     zone: Option<&crate::eval::SessionCoercion>,
-) -> Value<'static> {
+) -> Result<Value<'static>, EngineError> {
     if !src_names_an_instant || col.ty != DataType::Date {
-        return v;
+        return Ok(v);
     }
-    match v {
+    Ok(match v {
         Value::Timestamp(i64::MAX) => Value::Date(i32::MAX),
         Value::Timestamp(i64::MIN) => Value::Date(i32::MIN),
-        Value::Timestamp(utc) => zone
-            .and_then(|z| z.utc_to_wall(utc))
-            .map_or(v, Value::Timestamp),
+        Value::Timestamp(utc) => match zone {
+            Some(z) => session_wall(z, utc)?.map_or(v, Value::Timestamp),
+            None => v,
+        },
         _ => v,
-    }
+    })
 }
 
 pub(super) fn localize_assignment_to_tstz(
@@ -227,14 +251,21 @@ pub(super) fn localize_assignment_to_tstz(
     col: &ColumnSchema,
     src_names_an_instant: bool,
     zone: Option<&crate::eval::SessionCoercion>,
-) -> Value<'static> {
+) -> Result<Value<'static>, EngineError> {
     if src_names_an_instant || col.ty != DataType::Timestamptz {
-        return v;
+        return Ok(v);
     }
     let (Some(z), Value::Timestamp(wall)) = (zone, &v) else {
-        return v;
+        return Ok(v);
     };
-    z.wall_to_utc(*wall).map_or(v, Value::Timestamp)
+    if *wall == i64::MAX || *wall == i64::MIN {
+        return Ok(v);
+    }
+    match z.wall_to_utc(*wall) {
+        Some(crate::eval::zone_wall::ZoneInstant::At(t)) => Ok(Value::Timestamp(t)),
+        Some(crate::eval::zone_wall::ZoneInstant::OutOfRange) => Err(out_of_range()),
+        _ => Ok(v),
+    }
 }
 
 /// A default frozen from a constant that carries its offset names its

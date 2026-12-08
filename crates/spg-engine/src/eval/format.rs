@@ -148,16 +148,22 @@ pub fn format_timestamp_styled(micros: i64, style: &RenderStyle) -> String {
     if micros == i64::MIN {
         return "-infinity".into();
     }
-    if style.date_style == DateStyleKind::Iso {
-        return format_timestamp(micros);
-    }
-    const MICROS_PER_DAY: i64 = 86_400_000_000;
-    let days = micros.div_euclid(MICROS_PER_DAY);
-    let day_micros = micros.rem_euclid(MICROS_PER_DAY);
+    format_wall_wide(i128::from(micros), Some(style))
+}
+
+/// A finite wall clock, which may lie past an i64 (an instant near the end of the range read
+/// east of UTC), in `style` or ISO.
+pub(crate) fn format_wall_wide(wall: i128, style: Option<&RenderStyle>) -> String {
+    const MICROS_PER_DAY: i128 = 86_400_000_000;
+    let days = wall.div_euclid(MICROS_PER_DAY);
+    let day_micros = wall.rem_euclid(MICROS_PER_DAY) as i64;
     let day_i32 = i32::try_from(days).unwrap_or(i32::MAX);
+    let Some(style) = style.filter(|s| s.date_style != DateStyleKind::Iso) else {
+        return iso_wall(day_i32, day_micros);
+    };
     let hms = hms_from_day_micros(day_micros);
     match style.date_style {
-        DateStyleKind::Iso => unreachable!("handled above"),
+        DateStyleKind::Iso => iso_wall(day_i32, day_micros),
         DateStyleKind::German | DateStyleKind::Sql => {
             // format_date_styled carries the BC suffix on the date part;
             // move it after the time to match PG.
@@ -205,7 +211,7 @@ pub fn format_timestamptz_tz(
     if micros == i64::MAX || micros == i64::MIN {
         return format_timestamp(micros);
     }
-    let body = format_timestamp_styled(micros + offset_micros, style);
+    let body = format_wall_wide(i128::from(micros) + i128::from(offset_micros), Some(style));
     match abbr {
         Some(a) => format!("{body} {a}"),
         None if offset_micros == 0 => format!("{body} UTC"),
@@ -704,7 +710,7 @@ pub fn format_timestamptz_at(micros: i64, offset_micros: i64) -> String {
     if micros == i64::MAX || micros == i64::MIN {
         return format_timestamp(micros);
     }
-    let base = format_timestamp(micros + offset_micros);
+    let base = format_wall_wide(i128::from(micros) + i128::from(offset_micros), None);
     // the offset goes before " BC" (`0044-03-15 10:20:30+00 BC`)
     let (base, bc) = match base.strip_suffix(" BC") {
         Some(b) => (String::from(b), " BC"),
@@ -937,12 +943,11 @@ pub fn format_timestamp(micros: i64) -> String {
     if micros == i64::MIN {
         return "-infinity".into();
     }
-    const MICROS_PER_DAY: i64 = 86_400_000_000;
-    // Split into day + intra-day part with proper floor division so
-    // negative timestamps render right too.
-    let days = micros.div_euclid(MICROS_PER_DAY);
-    let day_micros = micros.rem_euclid(MICROS_PER_DAY);
-    let day_i32 = i32::try_from(days).unwrap_or(i32::MAX);
+    format_wall_wide(i128::from(micros), None)
+}
+
+/// ISO's `YYYY-MM-DD HH:MM:SS[.ffffff][ BC]` for a day and the time into it.
+fn iso_wall(day_i32: i32, day_micros: i64) -> String {
     let (y, m, d) = civil_from_days(day_i32);
     // v7.39 (GUC knife 6, BC) — " BC" trails the TIME part in PG.
     let (y, bc) = if y <= 0 { (1 - y, " BC") } else { (y, "") };

@@ -78,15 +78,20 @@ pub(crate) fn shift(
         && super::datetime::resolve_zone_offset(z.trim()).is_none()
     {
         let z = z.trim();
-        return ctx
-            .zone_local_to_utc(z, t)
-            .map(Value::Timestamp)
-            .ok_or_else(|| unknown_zone(z));
+        let at = ctx.zone_wall_to_utc(z, i128::from(t));
+        return super::zone_wall::made_instant(
+            at,
+            alloc::format!("time zone \"{z}\" not recognized"),
+        );
     }
     let Some(east) = east_of(zone, t, ctx)? else {
         return Ok(Value::Null);
     };
-    Ok(Value::Timestamp(if instant { t + east } else { t - east }))
+    let east = if instant { east } else { -east };
+    super::zone_wall::made_instant(
+        super::zone_wall::instant(i128::from(t) + i128::from(east)),
+        alloc::string::String::new(),
+    )
 }
 
 /// How far east of Greenwich `zone` is at the instant `at`, or `None` for

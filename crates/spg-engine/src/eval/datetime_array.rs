@@ -71,7 +71,7 @@ impl Zone<'_> {
     fn utc(self, wall: i64) -> i64 {
         match self {
             Self::Eval(ctx) => ctx.session_localize(wall),
-            Self::Assign(c) => c.and_then(|c| c.wall_to_utc(wall)),
+            Self::Assign(c) => c.and_then(|c| c.wall_to_utc(wall)?.ok()),
         }
         .unwrap_or(wall)
     }

@@ -35,10 +35,10 @@ pub(super) fn fit(
     let order = session.map_or(DateOrder::Mdy, |c| c.order);
     let instant =
         uses_source_zone(col.ty) && source_names_an_instant(e, ctx.columns, ctx.catalog, order);
-    let v = date_assignment_from_tstz(v, col, instant, session);
+    let v = date_assignment_from_tstz(v, col, instant, session)?;
     let v = crate::eval::cast::interval::coerce_for_column(v, col, at)?;
-    let v = localize_assignment_to_tstz(v, col, instant, session);
-    let v = naive_assignment_from_tstz(v, col, instant, session);
+    let v = localize_assignment_to_tstz(v, col, instant, session)?;
+    let v = naive_assignment_from_tstz(v, col, instant, session)?;
     let v = crate::conversions::round_to_column_fsp(v, col);
     let v = crate::conversions::round_to_column_float_md(v, col)?;
     let v = crate::user_type_arrays::conform(ctx.catalog, col, v)?;

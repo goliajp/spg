@@ -7099,29 +7099,7 @@ fn apply_builtin_arms(
                     });
                 }
             };
-            // the day must exist in its month (`make_timestamp(2024,2,30,...)` fails)
-            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-            let max_day = match mo {
-                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-                4 | 6 | 9 | 11 => 30,
-                2 => 28 + i64::from(leap),
-                _ => 0,
-            };
-            if !(1..=12).contains(&mo) || d < 1 || d > max_day {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("date field value out of range: {y}-{mo:02}-{d:02}"),
-                });
-            }
-            if !(0..=23).contains(&h) || !(0..=59).contains(&mi) || !(0.0..60.0).contains(&s) {
-                return Err(EvalError::TypeMismatch {
-                    detail: "make_timestamp(): time field out of range".into(),
-                });
-            }
-            let days = super::days_from_civil(y as i32, mo as u32, d as u32);
-            let us = i64::from(days) * 86_400_000_000
-                + h * 3_600_000_000
-                + mi * 60_000_000
-                + (s * 1_000_000.0) as i64;
+            let us = super::zone_wall::make_wall((y, mo, d), (h, mi, s), name == "make_timestamp")?;
             // the 7-arg form: `us` is a wall clock in `tz`
             if let Some(tzv) = tz_arg {
                 let Value::Text(z) = &tzv else {
@@ -7130,21 +7108,16 @@ fn apply_builtin_arms(
                     });
                 };
                 let z = z.trim();
-                let utc = ctx.zone_local_to_utc(z, us).ok_or_else(|| {
-                    EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "make_timestamptz({z:?}): time zone not recognized"
-                        ),
-                    }
-                })?;
-                return Ok(Value::Timestamp(utc));
+                let unknown = alloc::format!("make_timestamptz({z:?}): time zone not recognized");
+                return super::zone_wall::made_instant(ctx.zone_wall_to_utc(z, us), unknown);
             }
             // the 6-arg timestamptz form's fields are a wall clock in the session's zone
             match ctx.session_zone().filter(|_| name == "make_timestamptz") {
-                Some(z) => ctx.zone_local_to_utc(z, us).map(Value::Timestamp).ok_or_else(|| {
-                    EvalError::TypeMismatch { detail: alloc::format!("time zone {z:?} not recognized") }
-                }),
-                None => Ok(Value::Timestamp(us)),
+                Some(z) => super::zone_wall::made_instant(
+                    ctx.zone_wall_to_utc(z, us),
+                    alloc::format!("time zone {z:?} not recognized"),
+                ),
+                None => super::zone_wall::made_instant(super::zone_wall::instant(us), String::new()),
             }
         }
         ids::__spg_mysql_compound_interval if ctx.mysql_dialect => {
@@ -8529,22 +8502,19 @@ fn apply_builtin_arms(
                 };
                 let (y, m, d, h, mi, s, us) = dt_template::parse_by_format(input, fmt)
                     .map_err(|e| EvalError::TypeMismatch { detail: alloc::format!("{e}") })?;
-                let days = i64::from(super::days_from_civil(y, m, d));
-                let micros = days * 86_400_000_000
-                    + i64::from(h) * 3_600_000_000
-                    + i64::from(mi) * 60_000_000
-                    + i64::from(s) * 1_000_000
-                    + i64::from(us);
+                let micros = super::zone_wall::day_wall(super::days_from_civil(y, m, d))
+                    + i128::from(
+                        i64::from(h) * 3_600_000_000
+                            + i64::from(mi) * 60_000_000
+                            + i64::from(s) * 1_000_000
+                            + i64::from(us),
+                    );
                 // v7.39 (read01 formatting.c) — to_timestamp returns
                 // timestamptz: the parsed wall time is a reading in the
                 // SESSION zone, converted to the UTC instant here (PG's
                 // DetermineTimeZoneOffset step).
-                let utc = ctx
-                    .session_gucs
-                    .and_then(|g| g.get("timezone"))
-                    .and_then(|z| ctx.zone_local_to_utc(z, micros))
-                    .unwrap_or(micros);
-                return Ok(Value::Timestamp(utc));
+                let zone = ctx.session_gucs.and_then(|g| g.get("timezone")).map(String::as_str);
+                return super::zone_wall::wall_in_zone(ctx, zone, micros, 0).map(Value::Timestamp);
             }
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_timestamp"), types: arg_type_list(args) });

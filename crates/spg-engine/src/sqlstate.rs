@@ -299,6 +299,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("timestamp out of range")
         || msg.contains("interval out of range")
         || msg.contains("date out of range: \"")
+        || msg.contains("date out of range for timestamp")
+        || msg.contains("date field value out of range: ")
     {
         "22008"
     } else if msg.contains("unsupported Unicode escape sequence") {

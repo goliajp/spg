@@ -109,6 +109,7 @@ mod unknown_operand;
 pub(crate) mod values;
 pub mod vector_text;
 mod wrong_arity;
+pub(crate) mod zone_wall;
 mod zoned_constants;
 
 pub use crate::conversions::format_money_array;
@@ -514,7 +515,13 @@ impl<'a> EvalContext<'a> {
     /// (PG's DST disambiguation for named zones).
     #[must_use]
     pub fn zone_local_to_utc(&self, zone: &str, local_micros: i64) -> Option<i64> {
-        zone_local_to_utc_with(zone, local_micros, self.tz_localize_fn, self.session_zone())
+        self.zone_wall_to_utc(zone, i128::from(local_micros)).ok()
+    }
+
+    /// A wall clock in `zone` as a UTC instant, telling an unknown zone from an instant
+    /// outside the timestamp range.
+    pub(crate) fn zone_wall_to_utc(&self, zone: &str, wall: i128) -> zone_wall::ZoneInstant {
+        zone_wall::wall_to_instant(zone, wall, self.tz_localize_fn, self.session_zone())
     }
 
     /// v7.38 (read01 P5.24) — attach the host CSPRNG so cryptographic
@@ -682,18 +689,8 @@ pub(crate) fn zone_local_to_utc_with(
     local_micros: i64,
     localize: Option<crate::TzLocalizeFn>,
     session_zone: Option<&str>,
-) -> Option<i64> {
-    if let Some((secs, _)) = crate::tz_abbrevs::session_meaning(zone, local_micros, session_zone) {
-        return Some(local_micros - secs * 1_000_000);
-    }
-    if let Some(off) = datetime::resolve_zone_offset(zone) {
-        return Some(local_micros - off);
-    }
-    // an abbreviation, the session zone's own first
-    if let Some((secs, _)) = crate::tz_abbrevs::resolve(zone, local_micros, session_zone) {
-        return Some(local_micros - secs * 1_000_000);
-    }
-    localize.and_then(|f| f(zone, local_micros))
+) -> zone_wall::ZoneInstant {
+    zone_wall::wall_to_instant(zone, i128::from(local_micros), localize, session_zone)
 }
 
 /// v7.39 (round 523) — the session zone an assignment to a timestamptz
@@ -712,9 +709,14 @@ pub(crate) struct SessionCoercion {
 impl SessionCoercion {
     /// The UTC instant a session-zone wall clock names; `None` on UTC.
     #[must_use]
-    pub(crate) fn wall_to_utc(&self, wall: i64) -> Option<i64> {
+    pub(crate) fn wall_to_utc(&self, wall: i64) -> Option<zone_wall::ZoneInstant> {
         let zone = self.zone.as_ref()?;
-        zone_local_to_utc_with(zone, wall, self.localize, self.zone.as_deref())
+        Some(zone_local_to_utc_with(
+            zone,
+            wall,
+            self.localize,
+            self.zone.as_deref(),
+        ))
     }
 
     /// The wall-clock reading an instant shows in the session zone, or
@@ -2532,7 +2534,7 @@ fn eval_cast_arm(
         && let Value::Text(txt) = &v
         && let Some((wall, zone)) = split_trailing_zone_name(txt, ctx.render_style.date_order)
     {
-        if ctx.zone_local_to_utc(zone, wall).is_none() {
+        if ctx.zone_wall_to_utc(zone, i128::from(wall)) == zone_wall::ZoneInstant::UnknownZone {
             // PG reports an unknown zone NAME only when it is path-shaped; a bare unknown word
             // (`ABCD`, `UTC_X`) makes the whole literal invalid syntax instead
             if zone.contains('/') {
@@ -2580,8 +2582,12 @@ fn eval_cast_arm(
                 && let Some((wall, false)) = format::parse_timestamp_literal_tz_ordered(head, order)
                 && (own(wall) || format::parse_timestamp_literal_tz_ordered(txt, order).is_none())
             {
-                if let Some(utc) = ctx.zone_local_to_utc(tail, wall) {
-                    return Ok(Value::Timestamp(utc));
+                match ctx.zone_wall_to_utc(tail, i128::from(wall)) {
+                    zone_wall::ZoneInstant::At(utc) => return Ok(Value::Timestamp(utc)),
+                    zone_wall::ZoneInstant::OutOfRange => {
+                        return Err(zone_wall::literal_out_of_range(txt));
+                    }
+                    zone_wall::ZoneInstant::UnknownZone => {}
                 }
                 // a path-shaped last word is a zone name PG reports by name
                 if tail.contains('/') {
@@ -2594,28 +2600,15 @@ fn eval_cast_arm(
                 }
             }
         }
-        if let Some((wall, had_tz)) = format::parse_timestamp_literal_tz_ordered(txt, order) {
-            if had_tz {
-                return Ok(Value::Timestamp(wall));
-            }
-            if let Some(zone) = sess_zone
-                && !zone.eq_ignore_ascii_case("utc")
-                && !zone.eq_ignore_ascii_case("gmt")
-                && let Some(utc) = ctx.zone_local_to_utc(zone, wall)
-            {
-                return Ok(Value::Timestamp(utc));
-            }
-            return Ok(Value::Timestamp(wall));
+        let zone =
+            sess_zone.filter(|z| !z.eq_ignore_ascii_case("utc") && !z.eq_ignore_ascii_case("gmt"));
+        if let Some(at) = zone_wall::literal_instant(txt, order, zone, ctx) {
+            return at.map(Value::Timestamp);
         }
     }
     // a timestamp or date cast to timestamptz is a wall clock in the session zone
-    let wall = match &v {
-        Value::Date(d) if *d != i32::MAX && *d != i32::MIN => Some(i64::from(*d) * 86_400_000_000),
-        Value::Timestamp(t) => Some(*t),
-        _ => None,
-    };
     if matches!(target, CastTarget::Timestamptz)
-        && let Some(wall) = &wall
+        && matches!(v, Value::Date(_) | Value::Timestamp(_))
         && !matches!(
             ctx.describe(expr).map(|s| s.ty),
             Some(spg_storage::DataType::Timestamptz)
@@ -2623,9 +2616,9 @@ fn eval_cast_arm(
         && let Some(zone) = ctx.session_gucs.and_then(|g| g.get("timezone"))
         && !zone.eq_ignore_ascii_case("utc")
         && !zone.eq_ignore_ascii_case("gmt")
-        && let Some(utc) = ctx.zone_local_to_utc(zone, *wall)
+        && let Some(at) = zone_wall::wall_value_to_instant(&v, zone, ctx)
     {
-        return Ok(Value::Timestamp(utc));
+        return at.map(Value::Timestamp);
     }
     // a timestamptz cast down to timestamp, date or time reads the session zone's clock, as PG does
     // (a precision, `::timestamp(0)`, then rounds it)
@@ -2639,12 +2632,17 @@ fn eval_cast_arm(
         && let Value::Timestamp(t) = &v
         && ctx.is_timestamptz(expr)
     {
-        let local = t.saturating_add(ctx.session_tz_offset_at(*t));
+        let local = match *t {
+            i64::MAX | i64::MIN => i128::from(*t),
+            t => i128::from(t) + i128::from(ctx.session_tz_offset_at(t)),
+        };
         let local = match target {
-            CastTarget::Date => i32::try_from(local.div_euclid(86_400_000_000))
-                .map_or(Value::Timestamp(local), Value::Date),
-            _ if to_time => Value::Time(local.rem_euclid(86_400_000_000)),
-            _ => Value::Timestamp(local),
+            CastTarget::Date if *t == i64::MAX => Value::Date(i32::MAX),
+            CastTarget::Date if *t == i64::MIN => Value::Date(i32::MIN),
+            CastTarget::Date => Value::Date(local.div_euclid(86_400_000_000) as i32),
+            _ if to_time => Value::Time(local.rem_euclid(86_400_000_000) as i64),
+            _ if *t == i64::MAX || *t == i64::MIN => Value::Timestamp(*t),
+            _ => Value::Timestamp(zone_wall::in_range(zone_wall::instant(local))?),
         };
         return if named.is_some() {
             cast::cast_value_ref_in(local, target, false)
@@ -6233,9 +6231,9 @@ pub(crate) fn split_trailing_zone_name(txt: &str, order: format::DateOrder) -> O
 /// is "2026-01-01T00:00:00+00:00" under `UTC` and "2026-01-01T09:00:00+09:00" under `Asia/Tokyo`.
 fn json_timestamptz_text(us: i64, ctx: &EvalContext<'_>) -> alloc::string::String {
     let off = ctx.session_tz_offset_at(us);
-    let local = us + off;
+    let local = i128::from(us) + i128::from(off);
     let days = local.div_euclid(86_400_000_000);
-    let day_us = local.rem_euclid(86_400_000_000);
+    let day_us = local.rem_euclid(86_400_000_000) as i64;
     let (y, mo, d) = civil_from_days(i32::try_from(days).unwrap_or(0));
     let secs = day_us / 1_000_000;
     let frac = day_us % 1_000_000;

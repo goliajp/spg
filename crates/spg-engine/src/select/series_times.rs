@@ -31,11 +31,9 @@ fn step_in_zone(
     zone: &str,
 ) -> Result<i64, EngineError> {
     let off = ctx.zone_offset_at(zone, ts).unwrap_or(0);
-    let stepped =
-        eval::add_interval_to_micros(ts + off, months, days, 0).map_err(EngineError::Eval)?;
-    let back = ctx
-        .zone_local_to_utc(zone, stepped)
-        .unwrap_or(stepped - off);
+    let local = eval::zone_wall::wall_in_zone(ctx, None, i128::from(ts) + i128::from(off), 0)?;
+    let stepped = eval::add_interval_to_micros(local, months, days, 0)?;
+    let back = eval::zone_wall::wall_in_zone(ctx, Some(zone), i128::from(stepped), off)?;
     eval::add_interval_to_micros(back, 0, 0, micros).map_err(EngineError::Eval)
 }
 
@@ -103,11 +101,13 @@ pub(super) fn timestamps(
                 micros,
                 kind: spg_storage::IntervalKind::Finite,
             },
-        )
-        .map_err(EngineError::Eval)?;
+        );
         cur = match next {
-            Some(v) => v,
-            None => break,
+            Ok(Some(v)) => v,
+            Ok(None) => break,
+            // a step past the end of the range has passed a finite stop as well
+            Err(_) if stop != i64::MAX && stop != i64::MIN => break,
+            Err(e) => return Err(EngineError::Eval(e)),
         };
     }
     Ok(out)

@@ -1179,14 +1179,14 @@ pub(super) fn date_trunc(
             .ok_or_else(|| EvalError::TypeMismatch {
                 detail: format!("date_trunc({z:?}): time zone not recognized"),
             })?;
-        let local = Value::Timestamp(ts + off);
-        let truncated = date_trunc(&[args[0].clone(), local], ctx)?;
+        let local = super::zone_wall::wall_in_zone(ctx, None, i128::from(ts) + i128::from(off), 0)?;
+        let truncated = date_trunc(&[args[0].clone(), Value::Timestamp(local)], ctx)?;
         let Value::Timestamp(tl) = truncated else {
             return Ok(truncated);
         };
         // Local boundary back to UTC (reverse lookup handles a boundary
         // that lands on the other side of a DST transition).
-        let utc = ctx.zone_local_to_utc(z, tl).unwrap_or(tl - off);
+        let utc = super::zone_wall::wall_in_zone(ctx, Some(z), i128::from(tl), off)?;
         return Ok(Value::Timestamp(utc));
     }
     if args.len() != 2 {
@@ -1927,15 +1927,23 @@ pub(super) fn timezone_pg(
     // only values reach here: a timestamp is a wall clock, a date or a
     // text an instant
     let src = match &args[1] {
-        Value::Date(d) => Value::Timestamp(session_instant(i64::from(*d) * 86_400_000_000, ctx)),
+        Value::Date(i32::MAX) => Value::Timestamp(i64::MAX),
+        Value::Date(i32::MIN) => Value::Timestamp(i64::MIN),
+        Value::Date(d) => Value::Timestamp(session_instant(super::zone_wall::day_wall(*d), ctx)?),
         Value::Text(s) => {
             let coercion = super::SessionCoercion::from_ctx(ctx);
             let order = ctx.render_style.date_order;
-            let utc = crate::tz_abbrevs::zoned_text_instant(s, coercion.as_ref()).or_else(|| {
-                let (m, had_tz) = super::parse_timestamp_literal_tz_ordered_pub(s, order)?;
-                Some(if had_tz { m } else { session_instant(m, ctx) })
-            });
-            utc.map_or(Value::Null, Value::Timestamp)
+            let utc = crate::tz_abbrevs::zoned_text_instant(s, coercion.as_ref())
+                .map(Ok)
+                .or_else(|| {
+                    let (m, had_tz) = super::parse_timestamp_literal_tz_ordered_pub(s, order)?;
+                    Some(if had_tz {
+                        Ok(m)
+                    } else {
+                        session_instant(i128::from(m), ctx)
+                    })
+                });
+            utc.transpose()?.map_or(Value::Null, Value::Timestamp)
         }
         other => other.clone().into_owned(),
     };
@@ -1949,10 +1957,8 @@ pub(super) fn timezone_pg(
 }
 
 /// The instant a wall clock names in the session zone.
-fn session_instant(wall: i64, ctx: &super::EvalContext<'_>) -> i64 {
-    ctx.session_zone()
-        .and_then(|z| ctx.zone_local_to_utc(z, wall))
-        .unwrap_or(wall)
+fn session_instant(wall: i128, ctx: &super::EvalContext<'_>) -> Result<i64, EvalError> {
+    super::zone_wall::wall_in_zone(ctx, ctx.session_zone(), wall, 0)
 }
 
 /// A timetz's instant at `zone`'s offset, the offset a named zone has now
