@@ -33,6 +33,7 @@ mod missing;
 mod notices;
 mod position;
 mod range_binary;
+mod resume;
 mod rule_rows;
 mod script;
 mod split;
@@ -4049,62 +4050,13 @@ fn handle_execute(
     let max_rows =
         u32::from_be_bytes([body[cur], body[cur + 1], body[cur + 2], body[cur + 3]]) as usize;
     let portal_key = portal_name.to_string();
-    // Resume a suspended portal: emit the next batch from the cached
-    // remainder — the statement does NOT re-run (PG cursor semantics).
     if let Some(p) = portals.get_mut(&portal_key)
         && let Some(susp) = p.suspended.as_mut()
     {
-        let stream: &mut Vec<u8> = out;
-        let end = if max_rows == 0 {
-            susp.rows.len()
-        } else {
-            (susp.cursor + max_rows).min(susp.rows.len())
-        };
-        let row_arena = bumpalo::Bump::new();
-        let any_binary = susp.formats.iter().any(|&f| f == 1);
-        let susp_wires = if any_binary {
-            wire_types(state, conn_state.tx_id, &susp.columns)
-        } else {
-            Vec::new()
-        };
-        let (wire_style, wire_tz) = crate::handles::local(state)
-            .map(|e| (e.render_style(), e.session_tz()))
-            .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
-        for row in &susp.rows[susp.cursor..end] {
-            if any_binary {
-                encode_data_row_formats(
-                    stream,
-                    &susp.columns,
-                    &susp_wires,
-                    row,
-                    &susp.formats,
-                    &row_arena,
-                    &wire_style,
-                    &wire_tz,
-                )
-                .map_err(|e| proto(e.to_string()))?;
-            } else {
-                encode_data_row(
-                    stream,
-                    &susp.columns,
-                    row,
-                    &row_arena,
-                    &wire_style,
-                    &wire_tz,
-                )
-                .map_err(|e| proto(e.to_string()))?;
-            }
-        }
-        susp.cursor = end;
-        if end < susp.rows.len() {
-            send_msg(stream, b's', &[]).map_err(|e| proto(e.to_string()))?;
-        } else {
-            // v7.39 (round 131) — reuse the verb-correct tag captured at suspend
-            // time (a RETURNING DML is tagged `INSERT 0 n` / `MERGE n`, not
-            // `SELECT n`).
-            let tag = susp.tag.clone();
+        let done = resume::next_batch(susp, max_rows, out, state, conn_state.tx_id)
+            .map_err(|e| proto(e.to_string()))?;
+        if done {
             p.suspended = None;
-            send_command_complete(stream, &tag).map_err(|e| proto(e.to_string()))?;
         }
         return Ok(());
     }
