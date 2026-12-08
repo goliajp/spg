@@ -53,8 +53,9 @@ impl Engine {
     /// `sql` parsed as the session speaks it, `readonly` as
     /// [`spg_sql::parser::parse_readonly_noting`] reads it. On PostgreSQL's
     /// wire the parser refuses MySQL's and SPG's collation spellings wherever
-    /// they stand; one over an operand whose type takes no collation is left
-    /// to the type check, as PostgreSQL 18.6 refuses the type first.
+    /// they stand; a name a user made a collation under is left to resolve to
+    /// it, and one over an operand whose type takes no collation to the type
+    /// check, as PostgreSQL 18.6 refuses the type first.
     pub(crate) fn parse_leaving_collations(
         &self,
         sql: &str,
@@ -64,17 +65,25 @@ impl Engine {
         let parse = |left: &[String]| {
             spg_sql::parser::parse_noting_leaving_collations(sql, dialect, readonly, left)
         };
-        let parsed = parse(&[]);
-        let name = match &parsed {
-            Err(e) if !dialect.speaks_mysql => refused_spelling(&e.message),
-            _ => None,
-        };
-        let Some(name) = name else {
-            return parsed;
-        };
-        match parse(&[name]) {
-            Ok((stmt, notices)) if self.type_refused_first(&stmt) => Ok((stmt, notices)),
-            _ => parsed,
+        let mut left = Vec::new();
+        loop {
+            let parsed = parse(&left);
+            let name = match &parsed {
+                Err(e) if !dialect.speaks_mysql => refused_spelling(&e.message),
+                _ => None,
+            };
+            let Some(name) = name.filter(|n| !left.contains(n)) else {
+                return parsed;
+            };
+            let made = matches!(self.find_collation(&name), Ok(Some(Found::User(_))));
+            left.push(name);
+            if made {
+                continue;
+            }
+            return match parse(&left) {
+                Ok((stmt, notices)) if self.type_refused_first(&stmt) => Ok((stmt, notices)),
+                _ => parsed,
+            };
         }
     }
 
