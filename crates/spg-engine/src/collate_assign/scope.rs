@@ -6,7 +6,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, FromClause, TableRef};
+use spg_sql::ast::{ColumnName, FromClause, MergeStatement, TableRef};
 use spg_storage::ColumnSchema;
 
 use super::expr::Derived;
@@ -95,6 +95,26 @@ impl<'a> Scope<'a> {
             ctes: Vec::new(),
             parent: None,
         }
+    }
+
+    /// A MERGE's target and its source: a CTE, a table, or the query that
+    /// answered `source`.
+    pub(super) fn merge(
+        engine: &'a Engine,
+        m: &MergeStatement,
+        ctes: Vec<(String, Output)>,
+        source: Option<Output>,
+    ) -> Self {
+        let mut s = Self::table(engine, &m.target, m.target_alias.as_deref());
+        let shown = String::from(m.source_name());
+        let cte = ctes.iter().find(|(n, _)| *n == m.source).map(|(_, o)| o);
+        if let Some(out) = source.or_else(|| cte.cloned()) {
+            s.rels.push((shown, Cols::Query(out)));
+        } else if let Some(t) = Self::table(engine, &m.source, None).rels.pop() {
+            s.rels.push((shown, t.1));
+        }
+        s.ctes = ctes;
+        s
     }
 
     /// What column `c` brings, if it names one of these relations' columns

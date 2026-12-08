@@ -75,13 +75,16 @@ impl Engine {
     fn analyse(&self, stmt: &Statement) -> Result<(), EngineError> {
         let Statement::Select(s) = stmt else {
             self.validate_dml(stmt, self.active_catalog())?;
-            // utility statements are analysed when they run, as on PostgreSQL
+            // utility statements are analysed when they run, as on PostgreSQL;
+            // CREATE TABLE AS and CREATE MATERIALIZED VIEW analyse their query
             if matches!(
                 stmt,
                 Statement::Insert(_)
                     | Statement::Update(_)
                     | Statement::Delete(_)
+                    | Statement::Merge(_)
                     | Statement::Explain(_)
+                    | Statement::CreateMaterializedView(_)
             ) {
                 crate::collate_assign::check_statement(self, stmt)?;
             }

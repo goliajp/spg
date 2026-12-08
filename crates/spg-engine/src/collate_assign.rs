@@ -15,7 +15,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    CteBody, Expr, Literal, SelectItem, SelectStatement, SrcToken, Statement, UnionKind,
+    CteBody, Expr, LimitExpr, Literal, MergeAction, SelectItem, SelectStatement, SrcToken,
+    Statement, UnionKind,
 };
 
 pub(crate) use self::expr::implicit_mismatch;
@@ -64,6 +65,26 @@ pub(crate) fn check_statement(engine: &Engine, stmt: &Statement) -> Result<(), E
             w.items(d.returning.as_deref().unwrap_or_default(), &sc)
                 .map(drop)
         }
+        Statement::Merge(m) => {
+            let ctes = w.ctes(&m.ctes, none)?;
+            let source = m.source_select.as_ref().map(|s| w.select(s, none));
+            let sc = Scope::merge(engine, m, ctes, source.transpose()?);
+            w.expr(&m.on, &sc)?;
+            for c in &m.clauses {
+                w.each(c.condition.iter(), &sc)?;
+                match &c.action {
+                    MergeAction::Insert { values, .. } => w.each(values.iter(), &sc)?,
+                    MergeAction::Update { assignments } => {
+                        w.each(assignments.iter().map(|(_, e)| e), &sc)?;
+                    }
+                    MergeAction::Delete | MergeAction::DoNothing => {}
+                }
+            }
+            w.items(m.returning.as_deref().unwrap_or_default(), &sc)
+                .map(drop)
+        }
+        // CREATE TABLE AS and CREATE MATERIALIZED VIEW
+        Statement::CreateMaterializedView(v) => w.select(&v.body, none).map(drop),
         Statement::Explain(x) => check_statement(engine, &x.inner),
         Statement::Prepare { body, .. } => check_statement(engine, body),
         Statement::CreateView(v) => {
@@ -240,6 +261,14 @@ impl Walk<'_> {
                 }
             }
         }
+        let limits = [&s.limit, &s.offset].into_iter().flatten();
+        self.each(
+            limits.filter_map(|l| match l {
+                LimitExpr::Expr(e) => Some(&**e),
+                _ => None,
+            }),
+            &sc,
+        )?;
         let names = s.items.iter().map(|i| match i {
             SelectItem::Expr { alias: Some(a), .. } => a.clone(),
             SelectItem::Expr {
