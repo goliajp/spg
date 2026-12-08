@@ -221,7 +221,7 @@ pub(super) fn vector_input_position(sql: &str, msg: &str) -> Option<usize> {
 
 /// The refusals of a literal's text that name it after one of these, the
 /// caret going under that literal.
-pub(super) const LITERAL_REFUSALS: [&str; 9] = [
+pub(super) const LITERAL_REFUSALS: [&str; 10] = [
     "interval field value out of range: ",
     "malformed array literal: ",
     "malformed range literal: ",
@@ -231,4 +231,5 @@ pub(super) const LITERAL_REFUSALS: [&str; 9] = [
     "there is no escaped character: ",
     "date/time field value out of range: ",
     "timestamp out of range: ",
+    "date out of range: ",
 ];

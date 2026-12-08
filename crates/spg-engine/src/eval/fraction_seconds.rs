@@ -27,28 +27,48 @@ pub(crate) fn fraction_micros(digits: &str) -> Option<i64> {
     Some((frac * 1_000_000.0).round_ties_even() as i64)
 }
 
-/// A well-formed timestamp whose instant, its fraction rounded, is past the last one a
-/// timestamp holds (`294276-12-31 23:59:59.9999995`).
+/// A well-formed timestamp whose wall clock or instant, its fraction rounded, is past the
+/// last microsecond SPG's timestamp holds, `294247-01-10 04:00:54.775806`:
+/// `294247-01-10 04:00:54.7758066` rounds onto the extreme. PostgreSQL's own range runs on to
+/// 294276-12-31.
 pub(super) fn timestamp_text_overflows(text: &str) -> bool {
-    super::format::parse_timestamp_parts(text, DateOrder::Mdy).is_some_and(|(days, micros, tz)| {
+    super::format::parse_timestamp_parts(text, DateOrder::Mdy)
+        .is_some_and(|(days, micros, tz)| instant_micros(days, micros, tz).is_none())
+}
+
+/// Microseconds from 1970 a finite input names: None past what an i64 holds, and on either
+/// extreme, which are the infinities.
+fn finite_micros(t: Option<i64>) -> Option<i64> {
+    t.filter(|&t| t != i64::MAX && t != i64::MIN)
+}
+
+/// The wall clock `day_micros` into day `days`.
+pub(super) fn wall_micros(days: i32, day_micros: i64) -> Option<i64> {
+    finite_micros(
         i64::from(days)
-            .checked_mul(86_400_000_000)
-            .and_then(|t| t.checked_add(micros))
-            .and_then(|t| t.checked_sub(tz.unwrap_or(0)))
-            .is_none()
-    })
+            .checked_mul(86_400_000_000)?
+            .checked_add(day_micros),
+    )
+}
+
+/// The instant of that wall clock in a zone `tz` east of UTC.
+pub(super) fn instant_micros(days: i32, day_micros: i64, tz: Option<i64>) -> Option<i64> {
+    finite_micros(wall_micros(days, day_micros)?.checked_sub(tz.unwrap_or(0)))
 }
 
 /// The day a timestamp's text names, as PostgreSQL's date input reads it: the time of day and
 /// zone after it are checked but change nothing, so `2020-12-31 23:59:59.9999995` and
-/// `2020-01-01 23:00-05` keep their day. A statement a release before 9.2.0 logged read the
-/// instant, in UTC, and took its day.
+/// `2020-01-01 23:00-05` keep their day. None for a day outside the date range
+/// (`4714-11-23 00:00 BC`). A statement a release before 9.2.0 logged read the instant, in
+/// UTC, and took its day.
 pub(crate) fn parse_date_of_timestamp_literal(s: &str) -> Option<i32> {
     if crate::replay_mode::older_release() {
         let t = super::parse_timestamp_literal(s)?;
         return i32::try_from(t.div_euclid(86_400_000_000)).ok();
     }
-    super::format::parse_timestamp_parts(s, DateOrder::Mdy).map(|(days, _, _)| days)
+    super::format::parse_timestamp_parts(s, DateOrder::Mdy)
+        .map(|(days, _, _)| days)
+        .filter(|&d| super::format::date_days_in_pg_range(d))
 }
 
 #[cfg(test)]

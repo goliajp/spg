@@ -91,9 +91,12 @@ fn extra_fractional_digits_round_to_the_microsecond() {
 }
 
 /// A point with no digits after it is a zero fraction; a fraction that
-/// rounds past the last microsecond a timestamp holds is `timestamp out
-/// of range`; a date read from a timestamp's text keeps its own day,
-/// whatever the time and zone after it say.
+/// rounds onto the i64 extreme SPG keeps for `infinity` (one microsecond
+/// past `294247-01-10 04:00:54.775806`, SPG's last timestamp) is
+/// `timestamp out of range`, where PostgreSQL, whose range runs on to
+/// 294276-12-31, answers; a tie below it rounds to even and stays. A
+/// date read from a timestamp's text keeps its own day, whatever the
+/// time and zone after it say.
 #[test]
 fn a_fraction_at_the_edges() {
     let dir = unique_dir();
@@ -105,27 +108,35 @@ fn a_fraction_at_the_edges() {
         ),
         "12:00:00|2020-01-01 12:00:00|12:00:00+01"
     );
-    let past = "22008 timestamp out of range: \"294276-12-31 23:59:59.9999995\"";
+    let past = "22008 timestamp out of range: \"294247-01-10 04:00:54.7758066\"";
     assert_eq!(
-        err(&mut s, "SELECT '294276-12-31 23:59:59.9999995'::timestamp"),
+        err(&mut s, "SELECT '294247-01-10 04:00:54.7758066'::timestamp"),
         past
     );
     assert_eq!(
-        err(&mut s, "SELECT timestamp '294276-12-31 23:59:59.9999995'"),
+        err(&mut s, "SELECT timestamp '294247-01-10 04:00:54.7758066'"),
         past
     );
     assert_eq!(
         err(
             &mut s,
-            "SELECT '294276-12-31 22:59:59.9999995-01'::timestamptz"
+            "SELECT '294247-01-10 03:00:54.7758066-01'::timestamptz"
         ),
-        "22008 timestamp out of range: \"294276-12-31 22:59:59.9999995-01\""
+        "22008 timestamp out of range: \"294247-01-10 03:00:54.7758066-01\""
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT '294247-01-10 04:00:54.7758065'::timestamp, \
+             '294247-01-10 03:00:54.7758065-01'::timestamptz AT TIME ZONE 'UTC'"
+        ),
+        "294247-01-10 04:00:54.775806|294247-01-10 04:00:54.775806"
     );
     ok(&mut s, "CREATE TABLE te (a timestamp, d date)");
     assert_eq!(
         err(
             &mut s,
-            "INSERT INTO te (a) VALUES ('294276-12-31 23:59:59.9999995')"
+            "INSERT INTO te (a) VALUES ('294247-01-10 04:00:54.7758066')"
         ),
         past
     );

@@ -71,6 +71,10 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("\" appears twice in ") && msg.ends_with(" constraint") {
         return Some("42701");
     }
+    // a well-formed date past the type's range: `date out of range: "5874898-01-01"`
+    if msg.contains("date out of range") {
+        return Some("22008");
+    }
     if msg.contains("role name \"") && msg.contains("\" is reserved") {
         return Some("42939");
     }

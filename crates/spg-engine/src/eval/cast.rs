@@ -1874,16 +1874,9 @@ fn cast_to_date(v: Value) -> Result<Value, EvalError> {
             // like `'... 25:00:00'` still raises). Reuse the timestamp
             // parser — it validates the time-of-day + optional TZ — then
             // floor to the date via the same path as the Timestamp arm.
+            // a day past the date range is None here and refused below
             if let Some(d) = super::fraction_seconds::parse_date_of_timestamp_literal(&s) {
-                // 9.0.0 — this fallback bypassed the date range: a BC
-                // date one day past PostgreSQL's limit failed the date
-                // parser and then came back through the timestamp one.
-                if crate::eval::format::date_days_in_pg_range(d) {
-                    return Ok(Value::Date(d));
-                }
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("date out of range: \"{}\"", s.trim()),
-                });
+                return Ok(Value::Date(d));
             }
             // PG error split: numeric-shaped input whose field values
             // fail the calendar checks is "out of range" (plus PG's

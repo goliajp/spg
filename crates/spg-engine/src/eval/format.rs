@@ -1291,10 +1291,7 @@ pub fn parse_timestamp_literal_tz_ordered(s: &str, order: DateOrder) -> Option<(
     if !date_days_in_pg_range(days) {
         return None;
     }
-    let t = i64::from(days)
-        .checked_mul(86_400_000_000)?
-        .checked_add(day_micros)?
-        .checked_sub(tz.unwrap_or(0))?;
+    let t = super::fraction_seconds::instant_micros(days, day_micros, tz)?;
     Some((t, tz.is_some()))
 }
 
@@ -1414,9 +1411,7 @@ pub fn parse_timestamp_literal_wall_ordered(s: &str, order: DateOrder) -> Option
     if !date_days_in_pg_range(days) {
         return None;
     }
-    i64::from(days)
-        .checked_mul(86_400_000_000)?
-        .checked_add(day_micros)
+    super::fraction_seconds::wall_micros(days, day_micros)
 }
 
 /// `epoch` / `±infinity`, which are whole instants rather than a
