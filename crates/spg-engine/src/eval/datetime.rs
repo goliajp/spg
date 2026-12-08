@@ -1157,37 +1157,8 @@ pub(super) fn date_trunc(
     args: &[Value<'_>],
     ctx: &super::EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 221) — PG 12+ `date_trunc(unit, tstz, zone)`: truncate in
-    // the ZONE's local calendar, return the UTC instant of that local
-    // boundary (DST-correct via the tzdb's reverse lookup).
     if args.len() == 3 {
-        if args.iter().any(|a| matches!(a, Value::Null)) {
-            return Ok(Value::Null);
-        }
-        let Value::Text(zone) = &args[2] else {
-            return Err(EvalError::TypeMismatch {
-                detail: format!(
-                    "date_trunc() zone must be text, got {}",
-                    crate::conversions::pg_type_name_for_error_opt(args[2].data_type())
-                ),
-            });
-        };
-        let z = zone.trim();
-        let ts = text_or_temporal_micros(&args[1], "date_trunc")?;
-        let off = ctx
-            .zone_offset_at(z, ts)
-            .ok_or_else(|| EvalError::TypeMismatch {
-                detail: format!("date_trunc({z:?}): time zone not recognized"),
-            })?;
-        let local = super::zone_wall::wall_in_zone(ctx, None, i128::from(ts) + i128::from(off), 0)?;
-        let truncated = date_trunc(&[args[0].clone(), Value::Timestamp(local)], ctx)?;
-        let Value::Timestamp(tl) = truncated else {
-            return Ok(truncated);
-        };
-        // Local boundary back to UTC (reverse lookup handles a boundary
-        // that lands on the other side of a DST transition).
-        let utc = super::zone_wall::wall_in_zone(ctx, Some(z), i128::from(tl), off)?;
-        return Ok(Value::Timestamp(utc));
+        return super::trunc_in_zone::date_trunc_in_zone(args, ctx);
     }
     if args.len() != 2 {
         return Err(EvalError::WrongArity {

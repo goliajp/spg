@@ -7108,7 +7108,7 @@ fn apply_builtin_arms(
                     });
                 };
                 let z = z.trim();
-                let unknown = alloc::format!("make_timestamptz({z:?}): time zone not recognized");
+                let unknown = alloc::format!("time zone \"{z}\" not recognized");
                 return super::zone_wall::made_instant(ctx.zone_wall_to_utc(z, us), unknown);
             }
             // the 6-arg timestamptz form's fields are a wall clock in the session's zone

@@ -105,6 +105,7 @@ mod session_calls;
 pub(crate) mod strings;
 pub(crate) mod textsearch;
 mod time_of_day;
+mod trunc_in_zone;
 mod unknown_operand;
 pub(crate) mod values;
 pub mod vector_text;
