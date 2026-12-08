@@ -22,21 +22,22 @@ pub(crate) struct DeclaredPrecision {
 }
 
 impl Engine {
-    /// The first reading of `columns`: the warnings of the columns before the first whose type
-    /// or collation is not found. None when no column warns.
+    /// The first reading of `columns`: the warnings of the columns up to the first whose type
+    /// or collation is not found, a type with a precision being found before its collation is
+    /// looked up. None when no column warns.
     pub(crate) fn declared_precision(&self, columns: &[ColumnDef]) -> Option<DeclaredPrecision> {
         if columns.iter().all(|c| c.precision_warning.is_none()) {
             return None;
         }
         let mut warnings = Vec::new();
-        for c in columns {
-            if !self.declared_type_found(c) {
+        for (c, nth) in columns.iter().zip(collate_counts(columns)) {
+            warnings.extend(c.precision_warning.clone());
+            if self.declared_type_error(c, nth).is_some() {
                 return Some(DeclaredPrecision {
                     warnings,
                     complete: false,
                 });
             }
-            warnings.extend(c.precision_warning.clone());
         }
         Some(DeclaredPrecision {
             warnings,
@@ -58,11 +59,23 @@ impl Engine {
         }
     }
 
-    /// Whether binding `c`'s type and collation finds them: a type that is no type
-    /// (a pseudo-type) or that the role may not use is refused later, as PostgreSQL does.
-    fn declared_type_found(&self, c: &ColumnDef) -> bool {
+    /// The error binding the first column whose type or collation is not found, which
+    /// PostgreSQL 18.6 raises before any column's default is read.
+    pub(crate) fn refuse_unbound_type(&self, columns: &[ColumnDef]) -> Result<(), EngineError> {
+        let mut errors = (columns.iter().zip(collate_counts(columns)))
+            .map(|(c, nth)| self.declared_type_error(c, nth));
+        match errors.find_map(core::convert::identity) {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// The error binding `c`'s type or collation raises when what it names is not found: a
+    /// type that is no type (a pseudo-type) or that the role may not use is refused later, as
+    /// PostgreSQL does. A collation error points at `c`'s COLLATE, the `nth` of the statement.
+    fn declared_type_error(&self, c: &ColumnDef, nth: usize) -> Option<EngineError> {
         if c.user_type_ref.is_none() && c.collation_name.is_none() {
-            return true;
+            return None;
         }
         let probe = ColumnDef {
             default: None,
@@ -73,19 +86,37 @@ impl Engine {
         let cat = self.active_catalog();
         let mut col = match crate::ddl::column_def_to_schema_in(probe, false, Some(cat)) {
             Ok(col) => col,
-            Err(e) => return !not_found(&e),
+            Err(e) => return not_found(&e).then_some(e),
         };
         if let Err(e) = self.resolve_declared_type(&mut col) {
-            return !not_found(&e);
+            return not_found(&e).then_some(e);
         }
-        let Some(written) = col.collation_name.clone() else {
-            return true;
-        };
+        let written = col.collation_name.clone()?;
         let name: String = self.bound_collation(&written).0;
-        col.collation_name = Some(name.clone());
-        crate::collate_column::refuse_on_column(&col, cat).is_ok()
-            && crate::collate::is_known(&name)
+        // the collation is looked up before whether the type takes one is asked
+        if !crate::collate::is_known(&name) {
+            return Some(self.undeclarable_collation(&written, &name, nth));
+        }
+        col.collation_name = Some(name);
+        let at = spg_sql::element_position::Element::Word {
+            from: 0,
+            word: "collate".into(),
+            nth,
+        };
+        (crate::collate_column::refuse_on_column(&col, cat).err()).map(|e| EngineError::Located {
+            at,
+            inner: alloc::boxed::Box::new(e),
+        })
     }
+}
+
+/// For each column, how many columns before it declare a COLLATE.
+fn collate_counts(columns: &[ColumnDef]) -> impl Iterator<Item = usize> + '_ {
+    columns.iter().scan(0, |seen, c| {
+        let nth = *seen;
+        *seen += usize::from(c.collation_name.is_some());
+        Some(nth)
+    })
 }
 
 /// An error binding a name raises when what it names is not there, or cannot take a collation.

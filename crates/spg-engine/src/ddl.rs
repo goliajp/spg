@@ -3219,12 +3219,11 @@ impl Engine {
             }
             let declared = self.declared_precision(&stmt.columns);
             self.warn_bound_precision(declared.as_ref());
+            self.refuse_unbound_type(&stmt.columns)?;
             self.refuse_repeated_column(&stmt)?;
             self.refuse_repeated_key_column(&stmt)?;
             self.warn_described_precision(declared.as_ref());
-            for c in &mut stmt.columns {
-                c.precision_warning = None;
-            }
+            (stmt.columns.iter_mut()).for_each(|c| c.precision_warning = None);
         }
         not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;
         self.fold_zoned_create(&mut stmt)?;
