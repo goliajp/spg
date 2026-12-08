@@ -67,3 +67,51 @@ fn seconds_past_six_digits_round_as_postgres_reads_them() {
         "00:00:01.123457|00:00:01.123,00:00:02|00:00:01.123"
     );
 }
+
+#[test]
+fn a_unit_fraction_rounds_its_microseconds_as_postgres_reads_them() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for (text, want) in [
+        // what a microsecond leaves over rounds an exact half toward zero
+        ("2.5 us", "00:00:00.000002"),
+        ("-2.5 us", "-00:00:00.000002"),
+        ("1.5 microseconds", "00:00:00.000001"),
+        ("0.5 microsecond", "00:00:00"),
+        ("3.5 usec", "00:00:00.000003"),
+        (".5 us", "00:00:00"),
+        ("0.0005 ms", "00:00:00"),
+        ("0.0015 ms", "00:00:00.000001"),
+        ("1.0000005 ms", "00:00:00.001"),
+        ("123456789.0000005 ms", "34:17:36.789"),
+        ("0.00000000833334 minute", "00:00:00.000001"),
+        ("0.0000000083333 minute", "00:00:00"),
+        ("2.000000000138889 hours", "02:00:00.000001"),
+        ("0.0000000000057871 day", "00:00:00.000001"),
+        ("1.5 weeks", "10 days 12:00:00"),
+        ("1.33333333 months", "1 mon 9 days 23:59:59.99136"),
+        // a fraction of a year is whole months, rounded half to even
+        ("1.51 years", "1 year 6 mons"),
+        ("1.04 year", "1 year"),
+        ("1.0416667 year", "1 year 1 mon"),
+        ("0.125 year", "2 mons"),
+        ("0.5 decade", "5 years"),
+        ("0.0001 century", "00:00:00"),
+        ("0.00001 millennium", "00:00:00"),
+        ("0.0025 ms", "00:00:00.000002"),
+        ("-1.51 years", "-1 years -6 mons"),
+        ("0.0416666667 year", "1 mon"),
+        ("-0.125 year", "-2 mons"),
+        ("2.5 decades", "25 years"),
+        ("1.05 century", "105 years"),
+        ("0.0005 millennium", "6 mons"),
+        ("0.00041666 millennium", "5 mons"),
+        ("-1.5 days", "-1 days -12:00:00"),
+        ("0.5 week", "3 days 12:00:00"),
+        ("-0.3333333 month", "-9 days -23:59:59.9136"),
+    ] {
+        let sql = format!("SELECT '{text}'::interval");
+        assert_eq!(one(&mut s, &sql), want, "{sql}");
+    }
+}
