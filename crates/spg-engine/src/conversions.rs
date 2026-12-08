@@ -2092,10 +2092,6 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         for (slot, s) in wide.iter_mut().zip(args.split(',')) {
             *slot = s.trim().parse::<i32>().ok();
         }
-        let nums: [u8; 2] = [
-            wide[0].and_then(|v| u8::try_from(v).ok()).unwrap_or(0),
-            wide[1].and_then(|v| u8::try_from(v).ok()).unwrap_or(0),
-        ];
         match head {
             // v7.39 (round 281) — `bit(3)` / `varbit(3)` as cast targets.
             "bit" => {
@@ -2117,12 +2113,14 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
                 }
                 return Some(DataType::Numeric { precision, scale });
             }
-            // the cast drops a length cap; coerce_value applies it per row
             "varchar" => {
-                return Some(DataType::Varchar(nums.first().copied().unwrap_or(0).into()));
+                const MAX_PG_VARCHAR_LENGTH: i32 = 10_485_760;
+                let length = wide[0].filter(|n| (0..=MAX_PG_VARCHAR_LENGTH).contains(n));
+                return Some(DataType::Varchar(length.unwrap_or(0) as u32));
             }
             "char" | "character" | "bpchar" => {
-                return Some(DataType::Char(nums.first().copied().unwrap_or(0).into()));
+                let length = wide[0].and_then(|n| u8::try_from(n).ok()).unwrap_or(0);
+                return Some(DataType::Char(length.into()));
             }
             // a fractional-seconds precision leaves the type as it is
             "time" | "timetz" | "timestamp" | "timestamptz" => {
