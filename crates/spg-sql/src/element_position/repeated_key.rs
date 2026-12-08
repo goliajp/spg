@@ -31,7 +31,8 @@ pub fn repeated_key_position(input: &str, dialect: lexer::Dialect) -> Option<usi
     text.position(if named { at - 2 } else { at })
 }
 
-/// Whether the parenthesised name list opening at `open` names a column twice.
+/// Whether the parenthesised name list opening at `open` names a column twice; an unquoted
+/// name folds its ASCII letters only, as PostgreSQL folds it.
 fn repeats(text: &Text<'_>, open: usize) -> bool {
     let inner = text.depth[open] + 1;
     let mut names: Vec<String> = Vec::new();
@@ -48,7 +49,7 @@ fn repeats(text: &Text<'_>, open: usize) -> bool {
             t if first => {
                 first = false;
                 let name = match t {
-                    Token::Ident(s) => s.to_lowercase(),
+                    Token::Ident(s) => s.to_ascii_lowercase(),
                     Token::QuotedIdent(s) => s.clone(),
                     _ => continue,
                 };
