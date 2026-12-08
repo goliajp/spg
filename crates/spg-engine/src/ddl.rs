@@ -4176,6 +4176,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         for e in s.using.iter().chain(s.with_check.iter()) {
             self.check_table_expr(&s.table, e, crate::expr_names::Place::Row)?;
+            self.check_policy_qual(&s.table, e)?;
         }
         let cmd = policy_cmd_to_storage(s.cmd);
         let using_expr = s.using.as_ref().map(stored_qual);

@@ -33,6 +33,18 @@ impl Engine {
         self.check_qual(pred, cols, "WHERE")
     }
 
+    /// A policy's USING or WITH CHECK over table `key`, its names already
+    /// checked.
+    pub(super) fn check_policy_qual(&self, key: &str, e: &Expr) -> Result<(), EngineError> {
+        if crate::replay_mode::active() {
+            return Ok(());
+        }
+        match self.active_catalog().get(key) {
+            Some(t) => self.check_qual(e, &t.schema().columns, "POLICY"),
+            None => Ok(()),
+        }
+    }
+
     fn check_qual(
         &self,
         e: &Expr,

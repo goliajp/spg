@@ -160,3 +160,43 @@ fn a_sequence_type_must_be_an_integer_type() {
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
 
+/// A policy's USING and WITH CHECK are analysed when the policy is made.
+#[test]
+fn a_policy_qualifier_is_analysed_at_create() {
+    let cases: [Case<'_>; 4] = [
+        (
+            "CREATE POLICY p ON t USING (n = 'abc')",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            None,
+        ),
+        (
+            "CREATE POLICY p ON t FOR INSERT WITH CHECK (a + 1 > 0)",
+            &[],
+            &[],
+            "42883",
+            "operator does not exist: text + integer",
+            None,
+        ),
+        (
+            "CREATE POLICY p ON t USING (n)",
+            &[],
+            &[],
+            "42804",
+            "argument of POLICY must be type boolean, not type integer",
+            None,
+        ),
+        (
+            "CREATE POLICY p ON t USING (a = current_user AND n > 0)",
+            &[],
+            &[],
+            "ok",
+            "",
+            None,
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
