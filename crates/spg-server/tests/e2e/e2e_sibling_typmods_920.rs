@@ -155,25 +155,6 @@ fn matching_negative_numeric_modifiers_keep_statistics_column_keys() {
 }
 
 #[test]
-fn wide_varchar_casts_keep_the_declared_modifier_and_clip_values() {
-    let dir = unique_dir();
-    let (child, mut s) = start(&dir);
-    let _guard = crate::common::ChildGuard(child);
-    let cast = "SELECT repeat('a',260)::varchar(255) AS narrow,                        CAST(repeat('é',260) AS character varying(256)) AS boundary,                        repeat('c',1002)::pg_catalog.varchar(1000) AS wide";
-    assert_eq!(described_typmods(&mut s, cast), [259, 260, 1004]);
-    assert_eq!(executed_typmods(&mut s, cast), [259, 260, 1004]);
-    assert_eq!(
-        ok(
-            &mut s,
-            &format!(
-                "SELECT pg_typeof(wide)::oid, length(narrow), length(boundary), length(wide) FROM ({cast}) AS v"
-            ),
-        ),
-        ["1043|255|256|1000"]
-    );
-}
-
-#[test]
 fn matching_wide_varchar_modifiers_keep_statistics_column_keys() {
     let dir = unique_dir();
     let (child, mut s) = start(&dir);

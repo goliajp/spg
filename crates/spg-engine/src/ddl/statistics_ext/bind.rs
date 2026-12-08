@@ -152,22 +152,30 @@ fn identity_target(cast: &CastTarget) -> Option<(DataType, i32)> {
     let target = match cast {
         CastTarget::Uuid => DataType::Uuid,
         CastTarget::Bytea => DataType::Bytes,
-        CastTarget::Named(name) => {
-            let target = crate::conversions::type_name_to_data_type(name)?;
-            match target {
-                // the cast resolver returns an unbounded type for lengths outside its range
-                DataType::Varchar(0) => return None,
-                DataType::Timestamp | DataType::Timestamptz => {
-                    temporal = Some(crate::eval::cast::temporal_typmod(name).filter(|n| *n <= 6)?);
-                }
-                _ => {}
+        CastTarget::Named(name) => match crate::conversions::type_name_to_data_type(name)? {
+            DataType::Varchar(_) => DataType::Varchar(declared_varchar_length(name)?),
+            target @ (DataType::Timestamp | DataType::Timestamptz) => {
+                temporal = Some(crate::eval::cast::temporal_typmod(name).filter(|n| *n <= 6)?);
+                target
             }
-            target
-        }
+            target => target,
+        },
         target => crate::orderby::cast_target_type(target)?,
     };
     Some((
         target,
         temporal.map_or_else(|| pg_atttypmod(target), i32::from),
     ))
+}
+
+fn declared_varchar_length(name: &str) -> Option<u32> {
+    const MAX_VARCHAR_LENGTH: u32 = 10_485_760;
+
+    // compare declared modifiers even when the runtime cast treats a wide target as unbounded
+    let length = name
+        .strip_prefix("varchar(")?
+        .strip_suffix(')')?
+        .parse()
+        .ok()?;
+    (1..=MAX_VARCHAR_LENGTH).contains(&length).then_some(length)
 }
