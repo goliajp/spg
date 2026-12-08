@@ -1761,23 +1761,17 @@ fn apply_binary_calendar(
         // date's midnight plus the time-of-day. PG: date '2024-06-15' + time
         // '10:30' → 2024-06-15 10:30:00.
         (Value::Date(d), Value::Time(t)) | (Value::Time(t), Value::Date(d)) if op == BinOp::Add => {
-            let micros = i64::from(*d)
-                .checked_mul(86_400_000_000)
-                .and_then(|day_us| day_us.checked_add(*t))
-                .ok_or_else(|| EvalError::TypeMismatch {
-                    detail: "DATE + TIME overflows TIMESTAMP range".into(),
-                })?;
-            return Ok(Some(Value::Timestamp(micros)));
+            let micros = super::fraction_seconds::wall_micros(*d, *t);
+            return Ok(Some(Value::Timestamp(micros.ok_or_else(ts_out_of_range)?)));
         }
         // a date at a time of day in a zone is the instant, a timestamptz
         (Value::Date(d), Value::TimeTz { us, offset_secs })
         | (Value::TimeTz { us, offset_secs }, Value::Date(d))
             if op == BinOp::Add =>
         {
-            let local = i64::from(*d).saturating_mul(86_400_000_000) + us;
-            return Ok(Some(Value::Timestamp(
-                local - i64::from(*offset_secs) * 1_000_000,
-            )));
+            let zone = Some(i64::from(*offset_secs) * 1_000_000);
+            let micros = super::fraction_seconds::instant_micros(*d, *us, zone);
+            return Ok(Some(Value::Timestamp(micros.ok_or_else(ts_out_of_range)?)));
         }
         (Value::Date(d), other) if op == BinOp::Add => {
             if let Some(n) = int_value(other) {
@@ -2156,22 +2150,23 @@ pub(crate) fn add_interval_to_micros(
                 detail: "TIMESTAMP ± INTERVAL days overflows i64".into(),
             })?;
     }
-    let out = out
-        .checked_add(micros)
-        .ok_or_else(|| EvalError::TypeMismatch {
-            detail: "timestamp out of range".into(),
-        })?;
+    let out = out.checked_add(micros).ok_or_else(ts_out_of_range)?;
     // v7.39 (read01 timestamp.c) — PG's lower bound (4714-11-24 BC, Unix-epoch
     // microseconds); arithmetic below it errors like PG. The upper bound
     // differs by the epochs (SPG counts from 1970, PG from 2000: year 294247
     // against 294276), recorded delta RD-3.
+    // and a finite result on i64::MAX would read as infinity
     const TS_MIN: i64 = -210_866_803_200_000_000;
-    if out < TS_MIN {
-        return Err(EvalError::TypeMismatch {
-            detail: "timestamp out of range".into(),
-        });
+    if out < TS_MIN || super::fraction_seconds::finite_micros(Some(out)).is_none() {
+        return Err(ts_out_of_range());
     }
     Ok(out)
+}
+
+fn ts_out_of_range() -> EvalError {
+    EvalError::TypeMismatch {
+        detail: "timestamp out of range".into(),
+    }
 }
 
 /// 9.0.0 — PostgreSQL's two infinite dates, which SPG carries as the extremes of the day count.

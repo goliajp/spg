@@ -291,10 +291,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // CHAR(n)/VARCHAR(n) overflow
     } else if msg.contains("value too long for type") {
         "22001"
-    // a datetime field the calendar cannot hold; malformed text is 22007
+    // a datetime field or a date the calendar cannot hold; malformed text is 22007
     } else if msg.contains("date/time field value out of range")
         || msg.contains("timestamp out of range")
         || msg.contains("interval out of range")
+        || msg.contains("date out of range: \"")
     {
         "22008"
     } else if msg.contains("unsupported Unicode escape sequence") {
@@ -635,10 +636,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if msg.contains("does not allow null values") {
         "23502"
     // `argument of WHERE must be type boolean`: 42804, not the blanket 42883 below
-    } else if matches!(
-        e,
-        EngineError::Eval(crate::eval::EvalError::NotBoolean { .. })
-    ) {
+    } else if let EngineError::Eval(crate::eval::EvalError::NotBoolean { .. }) = e {
         "42804"
     // a value of the wrong type reaching a call, operator or cast
     } else if matches!(

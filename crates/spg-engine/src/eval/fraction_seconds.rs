@@ -37,23 +37,31 @@ pub(super) fn timestamp_text_overflows(text: &str) -> bool {
 }
 
 /// Microseconds from 1970 a finite input names: None past what an i64 holds, and on either
-/// extreme, which are the infinities.
-fn finite_micros(t: Option<i64>) -> Option<i64> {
+/// extreme, which are the infinities. A statement a release before 9.2.0 logged replays to the
+/// infinity it stored then.
+pub(super) fn finite_micros(t: Option<i64>) -> Option<i64> {
+    if crate::replay_mode::older_release() {
+        return t;
+    }
     t.filter(|&t| t != i64::MAX && t != i64::MIN)
+}
+
+/// The wall clock `day_micros` into day `days`, unchecked against the infinities.
+fn local_micros(days: i32, day_micros: i64) -> Option<i64> {
+    i64::from(days)
+        .checked_mul(86_400_000_000)?
+        .checked_add(day_micros)
 }
 
 /// The wall clock `day_micros` into day `days`.
 pub(super) fn wall_micros(days: i32, day_micros: i64) -> Option<i64> {
-    finite_micros(
-        i64::from(days)
-            .checked_mul(86_400_000_000)?
-            .checked_add(day_micros),
-    )
+    finite_micros(local_micros(days, day_micros))
 }
 
-/// The instant of that wall clock in a zone `tz` east of UTC.
+/// The instant of that wall clock in a zone `tz` east of UTC; only the instant has to be
+/// finite, so `294247-01-10 04:00:54.775807+01` is one.
 pub(super) fn instant_micros(days: i32, day_micros: i64, tz: Option<i64>) -> Option<i64> {
-    finite_micros(wall_micros(days, day_micros)?.checked_sub(tz.unwrap_or(0)))
+    finite_micros(local_micros(days, day_micros)?.checked_sub(tz.unwrap_or(0)))
 }
 
 /// The day a timestamp's text names, as PostgreSQL's date input reads it: the time of day and
