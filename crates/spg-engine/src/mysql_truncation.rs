@@ -11,7 +11,6 @@
 extern crate std;
 
 use alloc::string::String;
-#[cfg(feature = "std")]
 use alloc::vec::Vec;
 
 use spg_sql::ast::Statement;
@@ -197,6 +196,16 @@ pub(crate) fn check() -> Result<(), EvalError> {
         });
     }
     Ok(())
+}
+
+/// Keep column conditions in the same stream as the value expressions.
+pub(crate) fn append_assignment_conditions(warnings: &mut Vec<crate::MysqlWarning>) {
+    #[cfg(feature = "std")]
+    if !warnings.is_empty() {
+        WARNED.with(|w| w.borrow_mut().append(warnings));
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = warnings;
 }
 
 /// The statement's truncation warnings, into its diagnostics.

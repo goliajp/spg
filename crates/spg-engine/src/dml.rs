@@ -2620,23 +2620,26 @@ impl Engine {
         let schema_cols_len = column_meta.len();
         let tuple_pos = build_tuple_pos(&stmt.columns, column_meta, &stmt.table)?;
         let expected_tuple_len = stmt.columns.as_ref().map_or(schema_cols_len, Vec::len);
-        // v7.6.2 — snapshot this table's FK list before the
-        // mutable-borrow window so we can run parent lookups
-        // against the immutable catalog after parsing. Empty vec is
-        // the no-FK fast path; clone cost is O(fks * arity) which is < 100 ns for typical schemas.
+        // snapshot the foreign keys for the parent lookups after parsing
         let fks = table.schema().foreign_keys.clone();
-        // Stage 1 — parse + AUTO_INC + coerce all rows under the (immutable) table borrow.
         let overriding = stmt.overriding;
-        let mut first_auto: Option<i64> = None;
-        // v7.40.11 — the OK packet's key, which includes an explicit one;
-        // see `Engine::statement_insert_id`.
-        let mut first_auto_key: Option<i64> = None;
-        let mut auto_cursors_out: alloc::collections::BTreeMap<usize, i64> =
-            alloc::collections::BTreeMap::new();
+        let mut first_auto = None;
+        let mut first_auto_key = None;
+        let mut auto_cursors_out = alloc::collections::BTreeMap::new();
         let mut minted = Vec::new();
-        // v7.38.18 (C12) — collected here, published to the session
-        // after the statement so `SHOW WARNINGS` can read it.
-        let mut stmt_warnings: Vec<crate::MysqlWarning> = Vec::new();
+        let fit = FitMode {
+            mysql: insert_mysql,
+            non_strict: insert_non_strict,
+            ignore: insert_mysql && stmt.mysql_ignore,
+        };
+        let mut stmt_warnings = Vec::new();
+        let diagnostics = mysql_assign::InsertDiagnostics::new(
+            &stmt,
+            schema_cols_len,
+            scope,
+            fit,
+            &mut stmt_warnings,
+        );
         let conflict_info = stmt
             .on_conflict
             .as_ref()
@@ -2660,15 +2663,11 @@ impl Engine {
             &mut first_auto_key,
             &mut minted,
             &mut auto_cursors_out,
-            insert_mysql,
+            fit,
             auto_zero_mode,
-            // v7.39 (round 470) — `INSERT IGNORE` bends values, and so does
-            // a non-strict `sql_mode`. Same conversion, different trigger.
-            insert_mysql && stmt.mysql_ignore,
-            insert_non_strict,
             session_zone.as_ref(),
             Some(&insert_sess_bag),
-            &mut stmt_warnings,
+            diagnostics,
             &mut rows_begun,
         );
         let mut all_values = match parsed {
@@ -4172,23 +4171,8 @@ fn parse_insert_rows(
     // released. The cursor itself is per-statement; the sequence is what
     // carries PostgreSQL's counter between statements.
     auto_cursors_out: &mut alloc::collections::BTreeMap<usize, i64>,
-    // v7.39 (round 367, M20) — the session dialect, so a `0x…` / `X'…'`
-    // binary-string literal coerces into its target column the MySQL way
-    // (big-endian number into a numeric column, bytes-as-string into a
-    // text column) instead of failing the byte→column type check.
-    mysql: bool,
+    fit: FitMode,
     auto_zero_mode: AutoZeroMode,
-    // v7.39 (round 434) — the statement was spelled `INSERT IGNORE`, so a
-    // value the ordinary path would reject is bent to fit instead (see
-    // `mysql_ignore_fit`). MySQL-only; a PG session never sets it.
-    ignore: bool,
-    // v7.39 (round 470) — the session's `sql_mode` has no STRICT_ flag, so
-    // a value that would raise is bent to fit. NOT the same trigger as
-    // `ignore`, and measured on MariaDB 11 to differ in one place: a
-    // non-strict session still raises 1048 on an EXPLICIT NULL into a NOT
-    // NULL column, while `INSERT IGNORE` stores 0 for it. Only an OMITTED
-    // column gets the implicit default.
-    non_strict: bool,
     // v7.39 (round 523) — the session zone, when it is not UTC. PG reads a
     // naive value assigned to a timestamptz column as a wall-clock reading
     // in the session zone; this path evaluates VALUES through a
@@ -4199,14 +4183,16 @@ fn parse_insert_rows(
     session_zone: Option<&crate::eval::SessionCoercion>,
     // v7.39 (round 525) — and the session itself, for a column DEFAULT that names one.
     insert_sess: Option<&crate::eval::DmlSession>,
-    // v7.38.18 (C12) — where the diagnostics go. MySQL bends a value
-    // in non-strict mode AND records what it bent; this function does
-    // the bending, so it is the one place that knows.
-    warnings_out: &mut Vec<crate::MysqlWarning>,
+    mut diagnostics: mysql_assign::InsertDiagnostics<'_>,
     // how many rows were begun, the one that failed included
     rows_begun: &mut usize,
 ) -> Result<Vec<Vec<Value<'static>>>, EngineError> {
     use spg_sql::ast::Overriding;
+    let FitMode {
+        mysql,
+        ignore,
+        non_strict,
+    } = fit;
     let preserve_auto_zero = auto_zero_mode == AutoZeroMode::Preserve;
     let generate_on_zero = mysql && !preserve_auto_zero;
     // v7.39 (round 523) — the session's date order, which the offset-detection above parses with.
@@ -4443,8 +4429,7 @@ fn parse_insert_rows(
                     col,
                     catalog,
                 )?;
-                let at = (row_no, non_strict || ignore);
-                let raw = mysql_assign::inserted(raw, col, mysql, at, session_zone, warnings_out)?;
+                let raw = diagnostics.assign(raw, col, (row_no, fit), session_zone)?;
                 // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
                 // that would raise. A strict session refuses an OMITTED NOT
                 // NULL column as `doesn't have a default value` (1364, not
@@ -4457,7 +4442,7 @@ fn parse_insert_rows(
                     && must
                     && (non_strict || ignore)
                 {
-                    warnings_out.push(no_default_warning(col));
+                    diagnostics.warnings.push(no_default_warning(col));
                 }
                 if mysql && !non_strict && !ignore && omitted && raw.is_null() && must {
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -4470,17 +4455,7 @@ fn parse_insert_rows(
                 // bend an explicit NULL, which MariaDB still rejects with 1048 whatever the mode.
                 // a strict MySQL session refuses in MySQL's words, classified
                 // once in `mysql_fit_error` (too long warns 1265, refuses 1406)
-                mysql_strict_refuse(
-                    FitMode {
-                        mysql,
-                        non_strict,
-                        ignore,
-                    },
-                    &raw,
-                    col,
-                    row_no,
-                    omitted,
-                )?;
+                mysql_strict_refuse(fit, &raw, col, row_no, omitted)?;
                 let raw = if ignore || (non_strict && (omitted || !raw.is_null())) {
                     // v7.38.18 (C12) — bend it, and say what was bent.
                     let before = raw.clone();
@@ -4488,7 +4463,7 @@ fn parse_insert_rows(
                     if let Some(w) =
                         crate::conversions::mysql_fit_warning(&before, &bent, col, row_no, omitted)
                     {
-                        warnings_out.push(w);
+                        diagnostics.warnings.push(w);
                     }
                     bent
                 } else {
@@ -4597,22 +4572,11 @@ fn parse_insert_rows(
                     }
                 }
                 let raw = crate::conversions::normalize_composite_for_column(raw, col, catalog)?;
-                let at = (row_no, non_strict || ignore);
-                let raw = mysql_assign::inserted(raw, col, mysql, at, session_zone, warnings_out)?;
+                let raw = diagnostics.assign(raw, col, (row_no, fit), session_zone)?;
                 // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
                 // that would raise, as the named path below does; a position
                 // names every column, so an explicit NULL stays one
-                mysql_strict_refuse(
-                    FitMode {
-                        mysql,
-                        non_strict,
-                        ignore,
-                    },
-                    &raw,
-                    col,
-                    row_no,
-                    false,
-                )?;
+                mysql_strict_refuse(fit, &raw, col, row_no, false)?;
                 let raw = if ignore || non_strict {
                     // v7.38.18 (C12) — bend it, and say what was bent.
                     let before = raw.clone();
@@ -4620,7 +4584,7 @@ fn parse_insert_rows(
                     if let Some(w) =
                         crate::conversions::mysql_fit_warning(&before, &bent, col, row_no, false)
                     {
-                        warnings_out.push(w);
+                        diagnostics.warnings.push(w);
                     }
                     bent
                 } else {

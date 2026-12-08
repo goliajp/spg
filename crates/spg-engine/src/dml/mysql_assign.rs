@@ -8,11 +8,14 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Literal, UpdateStatement};
+use spg_sql::ast::{CastTarget, Expr, InsertStatement, Literal, Overriding, UpdateStatement};
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::EngineError;
 use crate::eval::SessionCoercion;
+use crate::mysql_store::DateErrors;
+
+use super::{FitMode, InsertScope};
 
 /// `v` for column `col` of the `row`-th row the UPDATE changes; what a
 /// non-strict session bent goes to `warnings`.
@@ -29,6 +32,7 @@ pub(crate) fn assign(
         bend: non_strict,
         zone,
         warnings,
+        date_errors: DateErrors::Deferred,
     };
     let v = crate::mysql_store::for_column(v, col, true, &mut write)?;
     let mode = super::FitMode {
@@ -47,24 +51,79 @@ pub(crate) fn assign(
     Ok(bent)
 }
 
-/// `v` as an INSERT gives it to column `col`; `(row, bend)` as [`Write`]'s.
-///
-/// [`Write`]: crate::mysql_store::Write
-pub(super) fn inserted(
-    v: Value<'static>,
-    col: &ColumnSchema,
-    mysql: bool,
-    (row, bend): (usize, bool),
-    zone: Option<&SessionCoercion>,
-    warnings: &mut Vec<crate::MysqlWarning>,
-) -> Result<Value<'static>, EngineError> {
-    let mut write = crate::mysql_store::Write {
-        row,
-        bend,
-        zone,
-        warnings,
+pub(super) struct InsertDiagnostics<'a> {
+    pub(super) warnings: &'a mut Vec<crate::MysqlWarning>,
+    date_errors: DateErrors,
+}
+
+impl<'a> InsertDiagnostics<'a> {
+    pub(super) fn new(
+        stmt: &InsertStatement,
+        columns: usize,
+        scope: InsertScope,
+        fit: FitMode,
+        warnings: &'a mut Vec<crate::MysqlWarning>,
+    ) -> Self {
+        let date_errors = if cfg!(feature = "std")
+            && matches!(scope, InsertScope::Statement)
+            && fit.mysql
+            && !fit.ignore
+            && !fit.non_strict
+            && has_ordered_cast_values(stmt, columns)
+        {
+            DateErrors::Ordered
+        } else {
+            DateErrors::Deferred
+        };
+        Self {
+            warnings,
+            date_errors,
+        }
+    }
+
+    pub(super) fn assign(
+        &mut self,
+        v: Value<'static>,
+        col: &ColumnSchema,
+        (row, fit): (usize, FitMode),
+        zone: Option<&SessionCoercion>,
+    ) -> Result<Value<'static>, EngineError> {
+        let mut write = crate::mysql_store::Write {
+            row,
+            bend: fit.non_strict || fit.ignore,
+            zone,
+            warnings: self.warnings,
+            date_errors: self.date_errors,
+        };
+        let result = crate::mysql_store::for_column(v, col, fit.mysql, &mut write);
+        if matches!(self.date_errors, DateErrors::Ordered) {
+            crate::mysql_truncation::append_assignment_conditions(self.warnings);
+        }
+        result
+    }
+}
+
+fn has_ordered_cast_values(stmt: &InsertStatement, columns: usize) -> bool {
+    // only the positional path evaluates and assigns each value before reading the next
+    let [row] = stmt.rows.as_slice() else {
+        return false;
     };
-    crate::mysql_store::for_column(v, col, mysql, &mut write)
+    stmt.columns.is_none()
+        && stmt.ctes.is_empty()
+        && stmt.select_source.is_none()
+        && stmt.on_conflict.is_none()
+        && stmt.returning.is_none()
+        && stmt.overriding == Overriding::None
+        && row.len() == columns
+        && row.iter().any(is_unsigned_cast)
+        && row
+            .iter()
+            .all(|value| matches!(value, Expr::Literal(_)) || is_unsigned_cast(value))
+}
+
+fn is_unsigned_cast(value: &Expr) -> bool {
+    matches!(value, Expr::Cast { expr, target: CastTarget::Named(name) }
+        if name == "unsigned" && matches!(expr.as_ref(), Expr::Literal(_)))
 }
 
 /// How many rows `UPDATE … LIMIT n` reads, when no ORDER BY picks them.

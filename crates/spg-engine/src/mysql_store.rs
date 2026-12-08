@@ -23,6 +23,12 @@ mod temporal;
 
 pub(crate) use temporal::constant_year;
 
+#[derive(Clone, Copy)]
+pub(crate) enum DateErrors {
+    Deferred,
+    Ordered,
+}
+
 /// The row a value is for, and whether what does not fit is bent with a
 /// warning (a non-strict session, `IGNORE`) or refused.
 pub(crate) struct Write<'a> {
@@ -31,6 +37,7 @@ pub(crate) struct Write<'a> {
     /// The session's zone, whose date a time of day is on.
     pub(crate) zone: Option<&'a SessionCoercion>,
     pub(crate) warnings: &'a mut Vec<crate::MysqlWarning>,
+    pub(crate) date_errors: DateErrors,
 }
 
 impl Write<'_> {

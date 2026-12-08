@@ -214,14 +214,8 @@ pub(super) fn date(
         Some((d, cut)) => (Some(d), cut),
         None => (None, false),
     };
-    if read.is_none() || cut {
-        let kind = if only_date { "date" } else { "datetime" };
-        let (name, row) = (&col.name, w.row);
-        if !w.bend {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "Incorrect {kind} value: '{shown}' for column '{name}' at row {row}"
-            )));
-        }
+    if (read.is_none() || cut) && !w.bend {
+        return Err(rejected_date(col, w, &shown));
     }
     let Some(read) = read else {
         return Ok(v);
@@ -240,4 +234,20 @@ pub(super) fn date(
         return w.truncated(col, stored);
     }
     Ok(stored)
+}
+
+fn rejected_date(col: &ColumnSchema, w: &mut Write<'_>, shown: &str) -> EngineError {
+    let is_date = col.ty == DataType::Date;
+    let kind = if is_date { "date" } else { "datetime" };
+    let (name, row) = (&col.name, w.row);
+    let message =
+        alloc::format!("Incorrect {kind} value: '{shown}' for column '{name}' at row {row}");
+    if is_date && matches!(w.date_errors, super::DateErrors::Ordered) {
+        w.warnings.push(crate::MysqlWarning {
+            level: "Error",
+            code: 1292,
+            message: message.clone(),
+        });
+    }
+    EngineError::Unsupported(message)
 }
