@@ -1818,7 +1818,6 @@ fn handle_com_stmt_prepare(
     let sql_owned = rewrite_question_placeholders(sql);
     let sql = sql_owned.as_str();
     let (param_count, columns, warnings) = {
-        // 9.2.0 — a PREPARE reads the catalog and writes nothing of it.
         let Ok(mut engine) = crate::handles::read(state) else {
             return write_packet(
                 stream,
@@ -1826,12 +1825,14 @@ fn handle_com_stmt_prepare(
                 &encode_err_packet(1815, "HY000", "engine lock poisoned"),
             );
         };
-        // See handle_com_query — re-install this connection's session so
-        // the statement lexes under its own MySQL dialect (V15).
+        // use the preparing connection's dialect
         engine.set_current_session(session_id);
         match engine.prepare(sql) {
             Ok(stmt) => {
-                if let Err(error) = engine.check_mysql_prepared_distinct_order(&stmt) {
+                if let Err(error) = engine
+                    .check_mysql_temporal_declarations(&stmt)
+                    .and_then(|()| engine.check_mysql_prepared_distinct_order(&stmt))
+                {
                     return write_packet(stream, start_seqno, &errno::err_packet(&error, sql));
                 }
                 let (param_oids, mut cols) = engine.describe_prepared(&stmt);
@@ -1868,7 +1869,6 @@ fn handle_com_stmt_prepare(
     let mut seq = start_seqno;
     write_packet(stream, seq, &payload)?;
     seq = seq.wrapping_add(1);
-    // ---- parameter definitions ----
     if param_count > 0 {
         for _ in 0..param_count {
             // no per-parameter type is known: a generic VAR_STRING keeps the bind wire-correct, and

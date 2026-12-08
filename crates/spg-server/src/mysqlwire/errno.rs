@@ -17,6 +17,7 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Data truncated for column", 1265, "01000"),
     ("Incorrect time value:", 1292, "22007"),
     ("Invalid default value for", 1067, "42000"),
+    ("Too-big precision ", 1426, "42000"),
     ("Incorrect date value:", 1292, "22007"),
     ("Incorrect datetime value:", 1292, "22007"),
     ("Incorrect DATE value:", 1525, "HY000"),

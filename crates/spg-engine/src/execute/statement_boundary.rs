@@ -31,7 +31,9 @@ impl Engine {
         crate::stmt_sequences::clear();
         crate::stmt_large_objects::clear();
         crate::stmt_ranges::set_statement(self.active_catalog());
-        let result = self.execute_stmt_with_cancel(stmt, cancel);
+        let result = self
+            .check_mysql_temporal_declarations(&stmt)
+            .and_then(|()| self.execute_stmt_with_cancel(stmt, cancel));
         self.end_statement_locals();
         self.take_back_large_objects(result.is_err());
         self.stmt_table_wants.lock().clear();
