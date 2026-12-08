@@ -91,3 +91,48 @@ fn binary_prepare_rejects_excessive_temporal_precision_before_execute() {
     let (_, response) = read_packet(&mut stream);
     assert_eq!(response[0], 0, "{response:?}");
 }
+
+#[test]
+fn columns_catalog_reports_mysql_temporal_precision() {
+    let (_guard, addr) = spawn();
+    let mut stream = auth_open_mode(&addr);
+    exec_ok(
+        &mut stream,
+        "CREATE TABLE temporal_precision (         ts TIMESTAMP, ts0 TIMESTAMP(0), ts3 TIMESTAMP(3), ts6 TIMESTAMP(6),          dt DATETIME, dt0 DATETIME(0), dt3 DATETIME(3), dt6 DATETIME(6),          tm TIME, tm0 TIME(0), tm3 TIME(3), tm6 TIME(6),          d DATE, y YEAR, n INT, s VARCHAR(8))",
+    );
+    let expected = [
+        ("ts", "timestamp", Some("0")),
+        ("ts0", "timestamp", Some("0")),
+        ("ts3", "timestamp(3)", Some("3")),
+        ("ts6", "timestamp(6)", Some("6")),
+        ("dt", "datetime", Some("0")),
+        ("dt0", "datetime", Some("0")),
+        ("dt3", "datetime(3)", Some("3")),
+        ("dt6", "datetime(6)", Some("6")),
+        ("tm", "time", Some("0")),
+        ("tm0", "time", Some("0")),
+        ("tm3", "time(3)", Some("3")),
+        ("tm6", "time(6)", Some("6")),
+        ("d", "date", None),
+        ("y", "year", None),
+        ("n", "int", None),
+        ("s", "varchar(8)", None),
+    ];
+    let expected: Vec<_> = expected
+        .into_iter()
+        .map(|(name, ty, precision)| {
+            vec![
+                Some(name.into()),
+                Some(ty.into()),
+                precision.map(String::from),
+            ]
+        })
+        .collect();
+    assert_eq!(
+        query_rows(
+            &mut stream,
+            "SELECT column_name, column_type, datetime_precision FROM information_schema.columns              WHERE table_name = 'temporal_precision' ORDER BY ordinal_position"
+        ),
+        expected
+    );
+}
