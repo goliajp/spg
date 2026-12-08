@@ -10,9 +10,7 @@ use crate::ast::{ColumnConstraintNames, ColumnDef, ForeignKeyConstraint};
 use crate::lexer::Token;
 
 impl Parser {
-    /// A column definition and the foreign keys its REFERENCES clauses declare, each normalised
-    /// into table-level shape (its one column and the parent's) so the engine sees one constraint
-    /// list. Constraints may follow a REFERENCES as they may precede it.
+    /// A column definition with its REFERENCES clauses normalized to table-level foreign keys.
     pub(super) fn parse_column_def_with_fk(
         &mut self,
     ) -> Result<(ColumnDef, Vec<ForeignKeyConstraint>), ParseError> {
@@ -59,12 +57,9 @@ impl Parser {
         }
     }
 
-    /// The column's name and type, with no constraint yet; whether NULL or
-    /// NOT NULL has been said, which the type itself can (`serial`).
+    /// The column name and type, with whether the type implies NOT NULL.
     fn parse_column_head(&mut self) -> Result<(ColumnDef, bool), ParseError> {
-        // PG reserves the table-constraint keywords, so a bare `UNIQUE` / `PRIMARY` / … here is a
-        // malformed constraint clause (`UNIQUE a`), not a column of a user type named by the next
-        // word; quoted identifiers ("unique") remain valid names
+        use Token::{Ident, Integer, LParen, RParen};
         if let Token::Ident(s) = self.peek()
             && [
                 "unique",
@@ -85,14 +80,13 @@ impl Parser {
         }
         let name_tok = self.pos;
         let name = self.expect_ident_like()?;
-        // v7.39.3 — MySQL 9.7.2 reports a column by the spelling it was declared with, which the
-        // MySQL dialect's source span keeps; the span runs to the next token, so it must still be
-        // the identifier (`MyCol /* c */ INT` is the column `MyCol`)
+        // retain the declared spelling for MySQL diagnostics
         let name = self
             .source_span(name_tok, name_tok)
             .map(|raw| raw.trim().trim_matches('`').trim_matches('"'))
             .filter(|raw| raw.eq_ignore_ascii_case(&name))
             .map_or(name, alloc::string::String::from);
+        let type_start = self.pos;
         let (
             ty,
             implied_auto_increment,
@@ -109,6 +103,10 @@ impl Parser {
             mysql_declared_timestamp,
             mysql_float_md,
         ) = self.parse_type_with_implied_flags()?;
+        let mysql_written_fsp = mysql_fsp.and_then(|_| match &self.tokens[type_start..self.pos] {
+            [Ident(_), LParen, Integer(n), RParen] => Some(*n),
+            _ => None,
+        });
         let time_precision = self.time_precision.take();
         let interval_fields = self.interval_fields.take();
         let (elem_len, array_ndims) = (self.elem_len.take(), self.array_ndims);
@@ -141,6 +139,7 @@ impl Parser {
             identity_options: None,
             mysql_int_width,
             mysql_fsp,
+            mysql_written_fsp,
             time_precision,
             interval_fields,
             elem_len,

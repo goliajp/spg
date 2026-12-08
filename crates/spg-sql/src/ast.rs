@@ -2939,12 +2939,12 @@ pub struct ColumnDef {
     /// 9.2.0 — `GENERATED … AS IDENTITY (START WITH 10 INCREMENT BY 5 …)`:
     /// the options of the column's sequence.
     pub identity_options: Option<SequenceOptions>,
-    /// The declared MySQL narrow integer width (TINYINT / MEDIUMINT), kept before the type
-    /// collapses to SmallInt / Int so the write path can enforce the real range.
+    /// The MySQL narrow integer width used to enforce the declared range.
     pub mysql_int_width: Option<MysqlIntWidth>,
-    /// A MySQL temporal column's declared fractional-seconds precision
-    /// (`DATETIME(3)`: 3, a bare one 0); None under PG's full microseconds.
+    /// Effective MySQL precision, including zero for bare temporal types.
     pub mysql_fsp: Option<u8>,
+    /// Written MySQL precision before normalization, for declaration diagnostics.
+    pub mysql_written_fsp: Option<i64>,
     /// The `(n)` of a PG time, timestamp or interval column type; None for full microseconds.
     pub time_precision: Option<u8>,
     /// The fields an `interval` column keeps (`HOUR TO MINUTE`).
