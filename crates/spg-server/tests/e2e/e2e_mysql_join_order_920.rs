@@ -201,3 +201,62 @@ fn mysql_inner_join_concat_uses_binary_order_before_limit() {
         "SELECT l.id FROM t l JOIN u r ON l.id=r.id ORDER BY concat(l.s,'!'),l.id LIMIT 4 OFFSET 1";
     assert_eq!(sorted_ids(&mut conn, sql), [7, 3, 1, 2]);
 }
+
+#[test]
+fn mysql_left_join_concat_prepared_sort_pads_binary_collation() {
+    use crate::e2e_mysqlwire_query::{is_result_eof, read_columns_eof};
+    use crate::e2e_mysqlwire_stmt::{read_prepare_ok, send_prepare};
+
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    binary_concat_fixture(&mut conn);
+
+    let update = "UPDATE t SET s='A ' WHERE id=3";
+    send_query(&mut conn, update);
+    let (_, packet) = read_packet(&mut conn);
+    assert_eq!(packet[0], 0, "{update}: {packet:?}");
+
+    send_prepare(
+        &mut conn,
+        "SELECT l.s FROM t l LEFT JOIN u r ON l.id=r.id ORDER BY concat('!',l.s),l.id",
+    );
+    let (id, cols, params) = read_prepare_ok(&mut conn);
+    assert_eq!((cols, params), (1, 0));
+    let mut payload = vec![0x17];
+    payload.extend_from_slice(&id.to_le_bytes());
+    payload.push(0);
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    write_packet(&mut conn, 0, &payload);
+    assert_eq!(read_packet(&mut conn).1, [1]);
+    read_packet(&mut conn);
+    read_columns_eof(&mut conn);
+    for row in [
+        b"\0\x04".as_slice(),
+        b"\0\x04",
+        b"\0\0\x02A ",
+        b"\0\0\x01A",
+        b"\0\0\x01Z",
+        b"\0\0\x01a",
+        b"\0\0\x01a",
+        b"\0\0\x01b",
+    ] {
+        assert_eq!(read_packet(&mut conn).1, row);
+    }
+    assert!(is_result_eof(&read_packet(&mut conn).1));
+}
+
+#[test]
+fn mysql_join_concat_respects_explicit_collation() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    binary_concat_fixture(&mut conn);
+
+    let base = "SELECT l.id FROM t l JOIN u r ON l.id=r.id ORDER BY concat(l.s,'!')";
+    for (name, expected) in [
+        ("utf8mb4_bin", [5, 7, 3, 1, 2, 4, 6]),
+        ("utf8mb4_0900_ai_ci", [5, 2, 4, 7, 3, 6, 1]),
+    ] {
+        let sql = format!("{base} COLLATE {name},l.id");
+        assert_eq!(sorted_ids(&mut conn, &sql), expected, "{sql}");
+    }
+}
