@@ -1053,6 +1053,7 @@ mod e2e_renamed_relation_rows_920;
 mod e2e_renamed_view_dml_round133;
 mod e2e_renamed_view_returning_round134;
 mod e2e_replay_control_probes;
+mod e2e_replay_range_end_920;
 mod e2e_replica_identity_920;
 mod e2e_replication_slots_round550;
 mod e2e_return_next_round66;
