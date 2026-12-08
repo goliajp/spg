@@ -229,6 +229,7 @@ mod e2e_concat_types_920;
 mod e2e_concurrent_alter_920;
 mod e2e_concurrent_ddl_920;
 mod e2e_concurrent_recovery_920;
+mod e2e_conflict_names_920;
 mod e2e_conn_attrs_round319;
 mod e2e_conn_control_round318;
 mod e2e_conn_identity_round317;
