@@ -1817,11 +1817,9 @@ fn cast_to_interval(v: Value) -> Result<Value, EvalError> {
             kind,
         }),
         Value::Text(s) => {
-            let (months, days, micros) =
-                spg_sql::parser::parse_interval_text(&s).ok_or_else(|| {
-                    EvalError::TypeMismatch {
-                        detail: spg_sql::interval_typmod::input_error(&s),
-                    }
+            let (months, days, micros) = crate::eval::fraction_seconds::interval_text(&s)
+                .ok_or_else(|| EvalError::TypeMismatch {
+                    detail: spg_sql::interval_typmod::input_error(&s),
                 })?;
             Ok(Value::Interval {
                 months,

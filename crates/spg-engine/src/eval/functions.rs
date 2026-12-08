@@ -6182,7 +6182,7 @@ fn apply_builtin_arms(
             // Interval value and a Text literal.
             let (stride_months, stride_days, stride_micros) = match &args[0] {
                 Value::Interval { months, days, micros, kind } => (*months, *days, *micros),
-                Value::Text(s) => match spg_sql::parser::parse_interval_text(s) {
+                Value::Text(s) => match crate::eval::fraction_seconds::interval_text(s) {
                     Some(parts) => parts,
                     None => {
                         return Err(EvalError::TypeMismatch {

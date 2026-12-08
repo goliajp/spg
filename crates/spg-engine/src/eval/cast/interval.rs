@@ -16,7 +16,12 @@ pub(crate) fn typmod(name: &str) -> Option<IntervalTypmod> {
 pub(crate) fn cast(v: Value<'static>, t: IntervalTypmod) -> Result<Value<'static>, EvalError> {
     let v = match v {
         Value::Text(s) => {
-            let (months, days, micros) = t.read(&s).ok_or_else(|| EvalError::TypeMismatch {
+            let read = if crate::replay_mode::older_release() {
+                t.read_before_920(&s)
+            } else {
+                t.read(&s)
+            };
+            let (months, days, micros) = read.ok_or_else(|| EvalError::TypeMismatch {
                 detail: spg_sql::interval_typmod::input_error(&s),
             })?;
             return Ok(Value::Interval {

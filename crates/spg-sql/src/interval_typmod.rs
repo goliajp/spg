@@ -273,14 +273,27 @@ impl IntervalTypmod {
     /// [`Self::adjust`]ed. `(months, days, micros)`.
     #[must_use]
     pub fn read(self, text: &str) -> Option<(i32, i32, i64)> {
-        let t = text.trim();
+        self.read_with(text, crate::parser::parse_interval_text)
+    }
+
+    /// [`Self::read`] as a release before 9.2.0 read it, seconds' digits past the sixth cut.
+    #[must_use]
+    pub fn read_before_920(self, text: &str) -> Option<(i32, i32, i64)> {
+        self.read_with(text, crate::parser::parse_interval_text_before_920)
+    }
+
+    pub(crate) fn read_with(
+        self,
+        text: &str,
+        plain: fn(&str) -> Option<(i32, i32, i64)>,
+    ) -> Option<(i32, i32, i64)> {
         let read = match self.fields {
-            Some(f) => qualified(t, f),
+            Some(f) => qualified(text.trim(), f),
             None => None,
         };
         let v = match read {
             Some(v) => v,
-            None => crate::parser::parse_interval_text(text)?,
+            None => plain(text)?,
         };
         Some(self.adjust(v))
     }

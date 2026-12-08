@@ -1,5 +1,20 @@
 //! The text of an interval literal read as `(months, days, micros)`.
 
+impl super::Parser {
+    /// An interval's text as this statement's release reads it.
+    pub(super) fn interval_text(&self, s: &str) -> Option<(i32, i32, i64)> {
+        self.interval_reader()(s)
+    }
+
+    pub(super) fn interval_reader(&self) -> fn(&str) -> Option<(i32, i32, i64)> {
+        if self.older_release {
+            parse_interval_text_before_920
+        } else {
+            parse_interval_text
+        }
+    }
+}
+
 use alloc::vec::Vec;
 
 /// ISO 8601 duration input for INTERVAL: `P1Y2M3DT4H5M6S`. Before the `T`,
@@ -65,7 +80,7 @@ fn parse_year_month_interval(s: &str) -> Option<(i32, i32, i64)> {
 
 /// Parse a clock-time interval token `HH:MM[:SS[.ffffff]]` (optionally signed)
 /// into microseconds. Used for the `3 days 14:30:45` / bare `14:30:45` forms.
-fn parse_interval_clock(tok: &str) -> Option<i64> {
+fn parse_interval_clock(tok: &str, round: bool) -> Option<i64> {
     let (neg, body) = match tok.strip_prefix('-') {
         Some(r) => (true, r),
         None => (false, tok.strip_prefix('+').unwrap_or(tok)),
@@ -77,23 +92,38 @@ fn parse_interval_clock(tok: &str) -> Option<i64> {
     if it.next().is_some() {
         return None;
     }
-    let sec_us: i64 = if let Some((sec, frac)) = s_tok.split_once('.') {
-        let sec: i64 = sec.parse().ok()?;
-        let mut f = alloc::string::String::from(frac);
-        while f.len() < 6 {
-            f.push('0');
-        }
-        f.truncate(6);
-        let fus: i64 = f.parse().ok()?;
-        sec.checked_mul(1_000_000)?.checked_add(fus)?
-    } else {
-        s_tok.parse::<i64>().ok()?.checked_mul(1_000_000)?
-    };
+    let sec_us = decimal_seconds(s_tok, round)?;
     let total = h
         .checked_mul(3_600_000_000)?
         .checked_add(m.checked_mul(60_000_000)?)?
         .checked_add(sec_us)?;
     Some(if neg { -total } else { total })
+}
+
+/// Unsigned `S[.fff…]` seconds as microseconds. Digits past the sixth round as PostgreSQL 18.6
+/// rounds them, the fraction read as a double and its microseconds rounded half to even
+/// (`.1234567` is 123457, `.1234565` 123456, `.9999995` a whole second); `round` false cuts
+/// them, as a release before 9.2.0 did.
+fn decimal_seconds(text: &str, round: bool) -> Option<i64> {
+    let (sec, frac) = text.split_once('.').unwrap_or((text, ""));
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut us = sec.parse::<i64>().ok()?.checked_mul(1_000_000)?;
+    if frac.len() > 6 && round {
+        let x: f64 = alloc::format!("0.{frac}").parse::<f64>().ok()? * 1_000_000.0;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let (whole, rest) = (x as i64, x - (x as i64) as f64);
+        let up = rest > 0.5 || rest == 0.5 && whole % 2 == 1;
+        return us.checked_add(whole + i64::from(up));
+    }
+    let mut f = alloc::string::String::from(frac);
+    while f.len() < 6 {
+        f.push('0');
+    }
+    f.truncate(6);
+    us = us.checked_add(f.parse::<i64>().ok()?)?;
+    Some(us)
 }
 
 /// v7.39 (read01 round 77) — one canonical name per interval unit, covering
@@ -140,19 +170,18 @@ fn canonical_interval_unit(raw: &str) -> Option<&'static str> {
 /// (PG-canonical: DST and month-boundary semantics depend on this).
 /// `week` rolls into `days` (× 7). Sub-day units flow into `micros`.
 pub fn parse_interval_text(s: &str) -> Option<(i32, i32, i64)> {
-    // v7.38.19 — the two infinities, answered as the three extreme
-    // fields PostgreSQL itself puts on the wire for them:
-    //
-    //   COPY (SELECT 'infinity'::interval) TO STDOUT (FORMAT binary)
-    //     … 7fffffffffffffff 7fffffff 7fffffff
-    //
-    // So no caller has to know the spelling — every one of them already
-    // reads the three numbers, and `IntervalKind::from_fields` names
-    // what they mean.
-    //
-    // `inf` is NOT one of them, measured: `'inf'::interval` is *invalid
-    // input syntax* on PostgreSQL 18.4 while `'inf'::float8` is
-    // infinity. Interval takes the full word, in any case.
+    read(s, true)
+}
+
+/// As a release before 9.2.0 read an interval: seconds' digits past the sixth cut, not rounded.
+pub fn parse_interval_text_before_920(s: &str) -> Option<(i32, i32, i64)> {
+    read(s, false)
+}
+
+fn read(s: &str, round: bool) -> Option<(i32, i32, i64)> {
+    // v7.38.19 — the two infinities, as the three extreme fields PostgreSQL itself puts on the
+    // wire for them (`7fffffffffffffff 7fffffff 7fffffff` in binary COPY). `inf` is not one
+    // (invalid input syntax on 18.4, unlike `'inf'::float8`).
     {
         let word = s.trim();
         let word = word.strip_prefix('@').map_or(word, str::trim);
@@ -206,6 +235,9 @@ pub fn parse_interval_text(s: &str) -> Option<(i32, i32, i64)> {
         if let Ok(n) = trimmed.parse::<i64>() {
             return finish(Some((0, 0, n.checked_mul(1_000_000)?)));
         }
+        if let Some(us) = signed_seconds(trimmed, round) {
+            return finish(Some((0, 0, us)));
+        }
         if let Ok(f) = trimmed.parse::<f64>() {
             if f.is_finite() {
                 #[allow(clippy::cast_possible_truncation)]
@@ -244,7 +276,7 @@ pub fn parse_interval_text(s: &str) -> Option<(i32, i32, i64)> {
     let mut clock_us: i64 = 0;
     let mut had_clock = false;
     if let Some(pos) = parts.iter().position(|p| p.contains(':')) {
-        clock_us = parse_interval_clock(parts[pos])?;
+        clock_us = parse_interval_clock(parts[pos], round)?;
         parts.remove(pos);
         had_clock = true;
     }
@@ -331,7 +363,10 @@ pub fn parse_interval_text(s: &str) -> Option<(i32, i32, i64)> {
             match unit_stripped {
                 "microsecond" => micros = micros.checked_add(round_i64(f))?,
                 "millisecond" => micros = micros.checked_add(round_i64(f * 1_000.0))?,
-                "second" => micros = micros.checked_add(round_i64(f * 1_000_000.0))?,
+                "second" => {
+                    let us = signed_seconds(parts[i], round).unwrap_or(round_i64(f * 1e6));
+                    micros = micros.checked_add(us)?;
+                }
                 "minute" => micros = micros.checked_add(round_i64(f * 60_000_000.0))?,
                 "hour" => micros = micros.checked_add(round_i64(f * 3_600_000_000.0))?,
                 "day" => add_days_frac(&mut days, &mut micros, f)?,
@@ -355,4 +390,34 @@ pub fn parse_interval_text(s: &str) -> Option<(i32, i32, i64)> {
         i += 2;
     }
     finish(Some((months, days, micros)))
+}
+
+/// `[+-]S.fff…` seconds, written as a number of seconds rather than on a clock, as
+/// microseconds. With more than six fractional digits PostgreSQL 18.6 reads the fraction alone
+/// as a double and rounds only what its microseconds leave over, an exact half toward zero:
+/// `0.0000015` is 1 µs and `1.1234565` keeps `.123456`, where the clock rounds `.1234575` up to
+/// `.123458`. None leaves the number to the reader before 9.2.0.
+fn signed_seconds(text: &str, round: bool) -> Option<i64> {
+    let digits = text.trim_start_matches(['-', '+']);
+    let (whole, frac) = digits.split_once('.')?;
+    if !round
+        || frac.len() <= 6
+        || text.len() - digits.len() > 1
+        || !(whole.bytes().chain(frac.bytes())).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let secs: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    let below = alloc::format!("0.{frac}").parse::<f64>().ok()? * 1_000_000.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let us = {
+        let us = below as i64;
+        us + i64::from(below - us as f64 > 0.5)
+    };
+    let total = secs.checked_mul(1_000_000)?.checked_add(us)?;
+    Some(if text.starts_with('-') { -total } else { total })
 }

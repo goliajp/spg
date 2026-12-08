@@ -706,7 +706,7 @@ mod grouping_projection;
 mod index_keys;
 mod interval_qualifier;
 mod interval_text;
-pub use interval_text::parse_interval_text;
+pub use interval_text::{parse_interval_text, parse_interval_text_before_920};
 mod json_table;
 mod json_table_columns;
 mod language;
@@ -20215,7 +20215,7 @@ impl Parser {
         // which field a bare number means and what the value keeps
         let (months, days, micros) = self
             .parse_noted_interval_qualifier()?
-            .read(&text)
+            .read_with(&text, self.interval_reader())
             .ok_or_else(|| ParseError {
                 message: crate::interval_typmod::input_error(&text),
                 token_pos: literal_pos,
@@ -20771,7 +20771,7 @@ impl Parser {
                 self.advance(); // string
                 self.advance(); // ::
                 self.advance(); // interval
-                let parts = parse_interval_text(&text).ok_or_else(|| {
+                let parts = self.interval_text(&text).ok_or_else(|| {
                     self.err(format!("cannot parse INTERVAL {text:?} in frame offset"))
                 })?;
                 return Ok(Some(parts));
@@ -20786,7 +20786,7 @@ impl Parser {
                 Some(Token::Ident(s) | Token::QuotedIdent(s))
                     if s.eq_ignore_ascii_case("preceding") || s.eq_ignore_ascii_case("following")
             );
-            if next_is_direction && let Some(parts) = parse_interval_text(text) {
+            if next_is_direction && let Some(parts) = self.interval_text(text) {
                 self.advance(); // string
                 return Ok(Some(parts));
             }

@@ -27,6 +27,15 @@ pub(crate) fn fraction_micros(digits: &str) -> Option<i64> {
     Some((frac * 1_000_000.0).round_ties_even() as i64)
 }
 
+/// An interval's text as this statement reads it: a statement a release before 9.2.0 logged
+/// replays with the seconds' digits past the sixth cut, the value it stored then.
+pub(crate) fn interval_text(s: &str) -> Option<(i32, i32, i64)> {
+    if crate::replay_mode::older_release() {
+        return spg_sql::parser::parse_interval_text_before_920(s);
+    }
+    spg_sql::parser::parse_interval_text(s)
+}
+
 /// A well-formed timestamp whose wall clock or instant, its fraction rounded, is past the
 /// last microsecond SPG's timestamp holds, `294247-01-10 04:00:54.775806`:
 /// `294247-01-10 04:00:54.7758066` rounds onto the extreme. PostgreSQL's own range runs on to
