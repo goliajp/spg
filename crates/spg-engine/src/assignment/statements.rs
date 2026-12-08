@@ -182,12 +182,16 @@ impl Engine {
                 "cannot use subquery in DEFAULT expression",
             )));
         }
-        // an untyped constant is read as the column's type now
+        // an untyped constant is read as the column's type now; its length
+        // or precision is the INSERT's to apply
         if let Expr::Literal(spg_sql::ast::Literal::String(s)) = &*e
             && col.user_enum_type.is_none()
         {
             let text = spg_storage::Value::text(s.clone());
-            crate::coerce_value(text, col.ty, &col.name, 0)?;
+            match crate::coerce_value(text, col.ty, &col.name, 0) {
+                Err(e) if !crate::ddl::stored_quals::computed_later(&e) => return Err(e),
+                _ => {}
+            }
         }
         let none = Scope { tables: Vec::new() };
         assign(e, col, &none, self.active_catalog(), "default expression")

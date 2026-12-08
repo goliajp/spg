@@ -42,6 +42,8 @@ impl Engine {
             )?;
         }
         let col_name = column.name.clone();
+        let constant_default = (column.default.clone())
+            .filter(|d| !add_mysql && !is_nextval_call(d) && !is_runtime_default_expr(d));
         let nullable = column.nullable;
         let has_default = column.default.is_some() || column.auto_increment;
         let inline_check = column.check.clone().map(|e| e.to_string());
@@ -85,6 +87,16 @@ impl Engine {
             crate::operand_types::check_stored(e, &cols, self.active_catalog(), add_mysql)?;
         }
         self.refuse_mutable_column(&col_schema, &cols)?;
+        // CREATE TABLE left its failure to each INSERT; ADD COLUMN computes it now
+        if let Some(d) = &constant_default
+            && col_schema.runtime_default.is_some()
+            && col_schema.user_enum_type.is_none()
+            && !crate::replay_mode::active()
+            && let Some(e) =
+                super::stored_quals::failing_constant_default(d, &col_schema, self.active_catalog())
+        {
+            return Err(e);
+        }
         // a computed default or a counter is computed per row, as PG rewrites the table
         let per_row = identity_options.is_none()
             && (col_schema.runtime_default.is_some() || col_schema.auto_increment);

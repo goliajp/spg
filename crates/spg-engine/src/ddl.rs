@@ -72,7 +72,7 @@ mod sequence_drop;
 pub(crate) mod sequence_rename;
 mod stored_expr_rename;
 mod stored_name;
-mod stored_quals;
+pub(crate) mod stored_quals;
 mod text_keys;
 pub(crate) use sequence_drop::shown_relation;
 pub(crate) mod extension_names;

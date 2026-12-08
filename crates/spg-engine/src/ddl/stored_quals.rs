@@ -82,20 +82,37 @@ pub(super) fn constant_default(
     };
     match coerced {
         Ok(v) => Ok(schema.with_default(v)),
-        Err(e) if !mysql && computed_later(&default, &e) => {
+        Err(e) if !mysql && computed_later(&e) => {
             Ok(schema.with_runtime_default(alloc::format!("{default}")))
         }
         Err(e) => Err(e),
     }
 }
 
-/// Whether `e`, refused computing the default `default` once when its
-/// column was declared, is the error of an operator the default applies,
-/// which every INSERT computing the default raises instead, rather than a
-/// constant the declaration reads (`DEFAULT 1/0` is declared, `DEFAULT
-/// 'abc'` on an integer is not; matches PG18 behavior).
-fn computed_later(default: &Expr, e: &EngineError) -> bool {
-    let operator = matches!(default, Expr::Binary { .. } | Expr::Unary { .. });
-    let (code, _) = crate::sqlstate::error_to_wire(e);
-    operator && matches!(&*code, "22012" | "22003")
+/// The error the constant `default` of the column `schema` raises when it
+/// is computed, of the kind CREATE TABLE leaves to each INSERT; ADD COLUMN
+/// computes the default once, with or without rows (matches PG18 behavior).
+pub(super) fn failing_constant_default(
+    default: &Expr,
+    schema: &ColumnSchema,
+    catalog: &spg_storage::Catalog,
+) -> Option<EngineError> {
+    let folded = crate::dml::mysql_assign::constant(default.clone(), false, Some(catalog));
+    let coerced = folded.and_then(|raw| crate::coerce_value(raw, schema.ty, &schema.name, 0));
+    coerced.err().filter(computed_later)
+}
+
+/// Whether `e`, refused computing a default once when its column was
+/// declared, is raised by what the default applies (an operator, a cast
+/// between types, the column's length or precision), which every INSERT
+/// computing the default raises instead, rather than by a literal the
+/// declaration reads (`DEFAULT 1/0` and `smallint DEFAULT 100000` are
+/// declared, `int DEFAULT 'abc'` is not; matches PG18 behavior).
+pub(crate) fn computed_later(e: &EngineError) -> bool {
+    let (code, msg) = crate::sqlstate::error_to_wire(e);
+    match &*code {
+        "22012" | "22001" => true,
+        "22003" => !msg.contains("\" is out of range for type "),
+        _ => false,
+    }
 }
