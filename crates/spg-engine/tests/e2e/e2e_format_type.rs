@@ -224,3 +224,20 @@ fn array_oids_bit_family_and_typmod_given_specials() {
         "bit varying"
     );
 }
+
+#[test]
+fn numeric_typmod_renders_a_signed_scale() {
+    let mut e = Engine::new();
+    for (oid, typmod, expected) in [
+        (1700, 526338, "numeric(8,-2)"),
+        (1231, 526338, "numeric(8,-2)[]"),
+        (1700, 66588, "numeric(1,-1000)"),
+        (1700, 524294, "numeric(8,2)"),
+        (1700, 524292, "numeric(8,0)"),
+        (1700, 2, "numeric"),
+        (1700, -1, "numeric"),
+    ] {
+        let sql = format!("SELECT format_type({oid}, {typmod})");
+        assert_eq!(text(&first(&mut e, &sql)), expected, "{sql}");
+    }
+}

@@ -57,3 +57,66 @@ fn the_conditional_family_keeps_a_shared_precision() {
     assert_eq!(described_typmods(&mut s, sql), want);
     assert_eq!(executed_typmods(&mut s, sql), want);
 }
+
+#[test]
+fn numeric_typmods_keep_declared_negative_scales() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "CREATE TABLE measurements (id int, neg numeric(8,-2), pos numeric(8,2),          bare numeric, whole numeric(8), frac numeric(3,5), edge numeric(1,-1000))",
+    );
+    ok(
+        &mut s,
+        "INSERT INTO measurements VALUES          (1, 149.99, 1.235, 12.340, 12.5, .001234, NULL),          (2, -150, -1.235, NULL, NULL, NULL, NULL),          (3, NULL, NULL, 0, 0, 0, NULL)",
+    );
+    let sql = "SELECT neg, pos, bare, whole, frac, edge FROM measurements ORDER BY id";
+    let modifiers = [526338, 524294, -1, 524292, 196617, 66588];
+    assert_eq!(described_typmods(&mut s, sql), modifiers);
+    assert_eq!(executed_typmods(&mut s, sql), modifiers);
+    assert_eq!(
+        described_typmods(
+            &mut s,
+            "SELECT 150::numeric(8,-2), neg::numeric(8,-2), neg::numeric(8,-3) FROM measurements",
+        ),
+        [526338, 526338, 526337]
+    );
+    assert_eq!(
+        ok(&mut s, sql),
+        [
+            "100|1.24|12.340|13|0.00123|NULL",
+            "-200|-1.24|NULL|NULL|NULL|NULL",
+            "NULL|NULL|0|0|0.00000|NULL"
+        ]
+    );
+}
+
+#[test]
+fn numeric_typmods_are_consistent_in_the_catalog() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "CREATE TABLE measurements (neg numeric(8,-2), pos numeric(8,2), bare numeric)",
+    );
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT attname, atttypid, atttypmod, format_type(atttypid, atttypmod)              FROM pg_attribute WHERE attrelid='measurements'::regclass AND attnum>0 ORDER BY attnum",
+        ),
+        [
+            "neg|1700|526338|numeric(8,-2)",
+            "pos|1700|524294|numeric(8,2)",
+            "bare|1700|-1|numeric"
+        ]
+    );
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT column_name, numeric_precision, numeric_scale FROM information_schema.columns              WHERE table_name='measurements' ORDER BY ordinal_position",
+        ),
+        ["neg|8|2046", "pos|8|2", "bare|NULL|NULL"]
+    );
+}
