@@ -5116,10 +5116,7 @@ impl Engine {
                 )));
             }
         }
-        self.read_domain_default(s.default.as_ref(), base_type, base_domain.as_deref())?;
-        // kept as a column's default is, which is how PG shows it
-        let default =
-            (s.default.as_ref()).and_then(|e| crate::default_text::deparse_default(e, base_type));
+        let default = self.domain_default_text(s.default.as_ref(), base_type, &base_domain)?;
         // a CHECK keeps the name it was given; an unnamed one is
         // `<domain>_check`, then `_check1`, `_check2`, … among the unnamed
         let mut unnamed = 0;
