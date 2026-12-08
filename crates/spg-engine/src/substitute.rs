@@ -205,7 +205,7 @@ pub(crate) fn value_to_literal_expr_typed(
             let n = t.chars().count();
             return Ok(Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(Literal::String(t.into_owned()))),
-                target: spg_sql::ast::CastTarget::Named(alloc::format!("char({n})")),
+                target: crate::zero_length_casts::bpchar_of_width(n),
             });
         }
         Value::Bool(b) => Literal::Bool(b),
@@ -447,7 +447,7 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
             let n = t.chars().count();
             return Ok(Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(Literal::String(t.into_owned()))),
-                target: spg_sql::ast::CastTarget::Named(alloc::format!("char({n})")),
+                target: crate::zero_length_casts::bpchar_of_width(n),
             });
         }
         Value::Bool(b) => Literal::Bool(b),

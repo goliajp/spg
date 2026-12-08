@@ -382,6 +382,7 @@ pub mod triggers;
 pub mod type_names;
 pub mod users;
 mod window;
+mod zero_length_casts;
 mod zone_casts;
 mod zoned_literals;
 

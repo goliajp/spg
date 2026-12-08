@@ -1,5 +1,7 @@
 //! A string or bit type declared with length 0 is refused at the type's
-//! name with PostgreSQL's 22023 message, in a column and in a cast (18.6).
+//! name with PostgreSQL's 22023 message (18.6). A cast to one is judged by
+//! the engine, for a client's statement only: releases before 9.2.0 read
+//! it as the unbounded type and stored or logged text may hold it.
 
 use super::{ParseError, Parser};
 use crate::lexer::Token;

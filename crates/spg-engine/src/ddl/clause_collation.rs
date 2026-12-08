@@ -109,6 +109,23 @@ impl Engine {
         sql: &str,
         readonly: bool,
     ) -> Result<(Statement, Vec<String>), ParseError> {
+        let parsed = self.parse_collations_left(sql, readonly)?;
+        // a client's text only: a log or an older release may hold such a cast
+        let client = !crate::replay_mode::active()
+            && !crate::replay_mode::nested()
+            && !self.sess().older_release_statement;
+        let dialect = self.sql_dialect();
+        if client && !dialect.speaks_mysql {
+            crate::zero_length_casts::refuse(sql, dialect)?;
+        }
+        Ok(parsed)
+    }
+
+    fn parse_collations_left(
+        &self,
+        sql: &str,
+        readonly: bool,
+    ) -> Result<(Statement, Vec<String>), ParseError> {
         let dialect = self.sql_dialect();
         let logged = crate::replay_mode::active();
         let parse = |left: &[String]| {

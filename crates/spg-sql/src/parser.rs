@@ -14134,6 +14134,7 @@ impl Parser {
                 );
                 if varying {
                     self.advance();
+                    self.zero_length_ahead(self.pos - 2, "varbit")?;
                 }
                 // v7.39 (round 281) — the length used to be parsed and
                 // dropped, so `bit(3)` accepted a five-bit string.
@@ -18673,7 +18674,6 @@ impl Parser {
                 "bytea" => CastTarget::Bytea,
                 // any other type goes by name; the engine resolves it
                 other => {
-                    let named = self.pos - 1;
                     // Optional `(N[, M])` precision args — `::numeric(10,2)`,
                     // `::varchar(255)`, etc. Capture into the canonical
                     // `name(p,s)` form so `type_name_to_data_type` can
@@ -18694,7 +18694,6 @@ impl Parser {
                         self.advance();
                         name = alloc::string::String::from("varchar");
                     }
-                    self.zero_length_ahead(named, &name)?;
                     if matches!(self.peek(), Token::LParen) {
                         let mut buf = alloc::string::String::from("(");
                         let mut depth = 0usize;
