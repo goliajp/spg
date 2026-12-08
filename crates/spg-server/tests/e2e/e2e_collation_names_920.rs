@@ -334,3 +334,53 @@ fn a_plpgsql_declaration_resolves_its_collation() {
         "DO $$ DECLARE x text COLLATE mycoll := 'a'; BEGIN NULL; END $$",
     );
 }
+
+/// A collation a user made under a name MySQL also has is that user's
+/// collation on the PostgreSQL wire, as PostgreSQL 18.6 finds it.
+#[test]
+fn a_user_collation_with_a_mysql_name_resolves() {
+    let (_guard, mut s) = server();
+    run(
+        &mut s,
+        "CREATE COLLATION utf8mb4_bin (provider = icu, locale = 'und')",
+    );
+    run(
+        &mut s,
+        "CREATE COLLATION nocase (provider = icu, locale = 'und')",
+    );
+    answers(
+        &mut s,
+        &[
+            "SELECT 'x' COLLATE utf8mb4_bin",
+            "SELECT 'x' COLLATE public.utf8mb4_bin",
+            "SELECT 'x' COLLATE \"utf8mb4_bin\"",
+            "SELECT a FROM t ORDER BY a COLLATE utf8mb4_bin",
+            "MERGE INTO t USING e ON t.a = e.a COLLATE utf8mb4_bin WHEN MATCHED THEN DELETE",
+        ],
+    );
+    // the user's deterministic root collation, not SPG's case-insensitive one
+    assert_eq!(
+        rows(&query(&mut s, "SELECT 'a' COLLATE nocase = 'A'")),
+        ["f"]
+    );
+    assert_eq!(
+        rows(&query(
+            &mut s,
+            "SELECT a FROM t ORDER BY a COLLATE utf8mb4_bin"
+        )),
+        ["A", "b"]
+    );
+    run(
+        &mut s,
+        "DO $$ DECLARE x text COLLATE utf8mb4_bin := 'a'; BEGIN NULL; END $$",
+    );
+    // a MySQL name no user made is still refused
+    refuses_at_parse(
+        &mut s,
+        &[(
+            "SELECT 'x' COLLATE utf8mb4_general_ci",
+            "utf8mb4_general_ci",
+            12,
+        )],
+    );
+}
