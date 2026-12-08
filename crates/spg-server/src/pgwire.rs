@@ -4270,8 +4270,9 @@ fn handle_execute(
         let row_count = match stream_emit_result {
             Ok(n) => n,
             Err(e) => {
-                let (sqlstate, msg) = engine_error_to_wire_conn(&e, conn_state);
-                return Err((sqlstate, msg));
+                // what a row raised before the error goes ahead of it
+                drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
+                return Err(engine_error_to_wire_conn(&e, conn_state));
             }
         };
         send_command_complete(stream, &format!("SELECT {row_count}"))
@@ -5526,7 +5527,7 @@ fn handle_copy_from_file(
     }
     notices.extend(errors.closing_notice());
     for n in &notices {
-        send_notice(stream, spg_engine::NoticeSeverity::Notice, n)?;
+        send_notice(stream, spg_engine::NoticeSeverity::Notice, n, None)?;
     }
     send_command_complete(stream, &format!("COPY {inserted}"))?;
     *tx_state = if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id)) {
@@ -6003,7 +6004,7 @@ fn handle_copy_from_stdin(
     }
     notices.extend(errors.closing_notice());
     for n in &notices {
-        send_notice(stream, spg_engine::NoticeSeverity::Notice, n)?;
+        send_notice(stream, spg_engine::NoticeSeverity::Notice, n, None)?;
     }
     send_command_complete(stream, &format!("COPY {inserted}"))?;
     *tx_state = if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id)) {
@@ -6879,7 +6880,7 @@ fn drain_notices(state: &ServerState, wbuf: &mut Vec<u8>) -> std::io::Result<()>
         Err(_) => return Ok(()),
     };
     for n in &notices {
-        send_notice(wbuf, n.severity, &n.message)?;
+        send_notice(wbuf, n.severity, &n.message, n.position)?;
     }
     // v7.39 (round 318, V51) — diagnostics raised by the host side of a
     // builtin (pg_cancel_backend / pg_terminate_backend naming an id that
@@ -6887,7 +6888,7 @@ fn drain_notices(state: &ServerState, wbuf: &mut Vec<u8>) -> std::io::Result<()>
     // warning is produced where the fact is known and drained here.
     for w in crate::take_host_warnings() {
         if warning_reaches {
-            send_notice(wbuf, spg_engine::NoticeSeverity::Warning, &w)?;
+            send_notice(wbuf, spg_engine::NoticeSeverity::Warning, &w, None)?;
         }
     }
     Ok(())
@@ -6970,7 +6971,7 @@ fn send_row_notices(
     notices: &spg_engine::eval_notices::EvalNotices,
 ) -> Result<(), spg_engine::EngineError> {
     for n in notices.take() {
-        send_notice(stream, n.severity, &n.message)
+        send_notice(stream, n.severity, &n.message, n.position)
             .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
     }
     Ok(())
@@ -6980,6 +6981,7 @@ fn send_notice(
     stream: &mut dyn Write,
     severity: spg_engine::NoticeSeverity,
     msg: &str,
+    position: Option<usize>,
 ) -> std::io::Result<()> {
     let mut body = Vec::new();
     body.push(b'S');
@@ -6990,10 +6992,8 @@ fn send_notice(
     body.push(0);
     // a DETAIL / HINT goes in its own field, as on an error
     let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
-    // a position counts from the start of the whole simple-query message
-    let position = spg_engine::error_fields::named_position(main)
-        .and_then(|p| p.parse::<usize>().ok())
-        .map(|p| script::in_message(p).to_string());
+    // the engine's own position, counted from the start of the whole simple-query message
+    let position = position.and_then(script::in_message).map(|p| p.to_string());
     let (main, named) = spg_engine::error_fields::take_named(main);
     body.push(b'C');
     body.extend_from_slice(spg_engine::sqlstate::notice_sqlstate(severity, main).as_bytes());
@@ -7142,9 +7142,9 @@ fn send_error_full(
     // v7.39 (read01 round 95) — the P (position) field, when the error carries
     // one. PG numbers characters from 1; psql draws the `LINE n: … ^` caret at
     // this offset.
-    if let Some(p) = position {
+    if let Some(p) = position.and_then(script::in_message) {
         body.push(b'P');
-        body.extend_from_slice(script::in_message(p).to_string().as_bytes());
+        body.extend_from_slice(p.to_string().as_bytes());
         body.push(0);
     }
     for (code, value) in w.internal.iter().flat_map(|(p, q)| [(b'p', p), (b'q', q)]) {

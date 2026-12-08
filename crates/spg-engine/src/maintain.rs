@@ -174,6 +174,7 @@ impl Engine {
                 notices.push(crate::Notice {
                     severity: Info,
                     message: alloc::format!("index \"{name}\" was reindexed"),
+                    position: None,
                 });
             }
         }
@@ -182,12 +183,14 @@ impl Engine {
             notices.push(crate::Notice {
                 severity: Info,
                 message: alloc::format!("table \"{schema}.{table}\" was reindexed"),
+                position: None,
             });
         }
         if scope == ReindexTarget::Table && !indexes.iter().any(|ix| ix.table == key) {
             notices.push(crate::Notice {
                 severity: crate::NoticeSeverity::Notice,
                 message: alloc::format!("table \"{table}\" has no indexes to reindex"),
+                position: None,
             });
         }
         self.sess_mut().pending_notices.extend(notices);

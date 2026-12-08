@@ -47,11 +47,7 @@ impl Engine {
     /// Queue the first reading's warnings, each at its type name.
     pub(crate) fn warn_bound_precision(&mut self, d: Option<&DeclaredPrecision>) {
         for w in d.iter().flat_map(|d| &d.warnings) {
-            let mut message = w.message.clone();
-            if let Some(at) = w.position {
-                crate::error_fields::write_named(&mut message, b'P', &alloc::format!("{at}"));
-            }
-            self.warning(message);
+            self.warning_at(w.message.clone(), w.position);
         }
     }
 

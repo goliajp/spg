@@ -38,7 +38,11 @@ impl EvalNotices {
             NoticeSeverity::Info => true,
         };
         let raised = core::mem::take(&mut *self.raised.lock());
-        let notice = |(severity, message)| Notice { severity, message };
+        let notice = |(severity, message)| Notice {
+            severity,
+            message,
+            position: None,
+        };
         raised
             .into_iter()
             .filter(|(s, _)| reaches(s))

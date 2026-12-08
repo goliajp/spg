@@ -1797,6 +1797,8 @@ impl NoticeSeverity {
 pub struct Notice {
     pub severity: NoticeSeverity,
     pub message: String,
+    /// Where in the statement the engine placed it, counted in characters from 1.
+    pub position: Option<usize>,
 }
 
 /// v6.5.3 — one row of `spg_audit_chain`. Engine-public so

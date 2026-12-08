@@ -691,6 +691,7 @@ impl Engine {
         self.sess_mut().pending_notices.push(crate::Notice {
             severity: crate::NoticeSeverity::Notice,
             message: spg_sql::namespace::shown_keys(text),
+            position: None,
         });
     }
 
@@ -735,9 +736,15 @@ impl Engine {
     /// succeeded but did nothing useful" cases such as `SET CONSTRAINTS`
     /// outside a transaction block.
     pub(crate) fn warning(&mut self, text: alloc::string::String) {
+        self.warning_at(text, None);
+    }
+
+    /// A WARNING placed at `position` in the statement.
+    pub(crate) fn warning_at(&mut self, text: alloc::string::String, position: Option<usize>) {
         self.sess_mut().pending_notices.push(crate::Notice {
             severity: crate::NoticeSeverity::Warning,
             message: text,
+            position,
         });
     }
 
@@ -756,9 +763,11 @@ impl Engine {
     ) {
         for (severity, message) in raised {
             if self.notice_severity_reaches_client(severity) {
-                self.sess_mut()
-                    .pending_notices
-                    .push(crate::Notice { severity, message });
+                self.sess_mut().pending_notices.push(crate::Notice {
+                    severity,
+                    message,
+                    position: None,
+                });
             }
         }
     }

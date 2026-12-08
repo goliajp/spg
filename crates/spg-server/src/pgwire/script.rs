@@ -18,8 +18,8 @@ thread_local! {
 }
 
 /// Where in the message a place in the statement running is.
-pub(super) fn in_message(position: usize) -> usize {
-    position + BEFORE.with(Cell::get)
+pub(super) fn in_message(position: usize) -> Option<usize> {
+    position.checked_add(BEFORE.with(Cell::get))
 }
 
 /// `part` of `message` is what runs, less its leading white space.
