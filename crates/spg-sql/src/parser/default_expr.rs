@@ -13,7 +13,9 @@ impl Parser {
     /// The expression after DEFAULT, which the cursor is on.
     pub(super) fn parse_default_expr(&mut self) -> Result<Expr, ParseError> {
         self.advance();
-        if self.mysql_dialect {
+        // a release before 9.2.0 kept the COLLATE in the default, and the
+        // statements it logged replay as it ran them
+        if self.mysql_dialect || self.older_release {
             return self.parse_expr(0);
         }
         // a MySQL or SPG spelling stays with the expression, which refuses
