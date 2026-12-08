@@ -59,3 +59,67 @@ fn builtin_integer_inequality_operator_matches_direct_calls() {
         "CREATE OPERATOR <>% (FUNCTION = pg_catalog.int4ne, LEFTARG = int, RIGHTARG = bigint)";
     assert_eq!(refused(&mut stream, incompatible).0, "42883");
 }
+
+#[test]
+fn builtin_bigint_ordering_operators_keep_boolean_signatures_after_reopen() {
+    let dir = unique_dir();
+    let (child, mut stream) = start(&dir);
+    let functions = [
+        ("<#", "int8lt", 469),
+        (">#", "pg_catalog.int8gt", 470),
+        ("<=#", "int8le", 471),
+        (">=#", "pg_catalog.int8ge", 472),
+    ];
+    for (symbol, function, _) in functions {
+        ok(
+            &mut stream,
+            &format!(
+                "CREATE OPERATOR {symbol} (FUNCTION = {function}, LEFTARG = bigint, RIGHTARG = bigint)"
+            ),
+        );
+    }
+    let _child = crate::common::ChildGuard(across_restarts(&dir, child, |stream| {
+        for ((symbol, _, oid), expected) in functions
+            .into_iter()
+            .zip(["t|f|NULL", "f|f|NULL", "t|t|NULL", "f|t|NULL"])
+        {
+            let low = "'-9223372036854775808'::bigint";
+            let high = "'9223372036854775807'::bigint";
+            let op = format!("OPERATOR(public.{symbol})");
+            let sql =
+                format!("SELECT {low} {op} {high}, {high} {op} {high}, NULL::bigint {op} {high}");
+            assert_eq!(described_oids(stream, &sql), [16; 3]);
+            assert_eq!(one(stream, &sql), expected, "{sql}");
+            let sql = format!(
+                "SELECT oprleft, oprright, oprresult, oprcode::oid FROM pg_operator
+                 WHERE oprname = '{symbol}' AND oprleft = 20 AND oprright = 20"
+            );
+            assert_eq!(one(stream, &sql), format!("20|20|16|{oid}"));
+        }
+    }));
+}
+
+#[test]
+fn builtin_bigint_inequality_operator_matches_direct_calls() {
+    let dir = unique_dir();
+    let (child, mut stream) = start(&dir);
+    let _child = crate::common::ChildGuard(child);
+    let incompatible =
+        "CREATE OPERATOR <>% (FUNCTION = pg_catalog.int8ne, LEFTARG = bigint, RIGHTARG = int)";
+    assert_eq!(refused(&mut stream, incompatible).0, "42883");
+    ok(
+        &mut stream,
+        "CREATE OPERATOR <># (FUNCTION = pg_catalog.int8ne, LEFTARG = bigint, RIGHTARG = bigint)",
+    );
+    let sql = "SELECT 4294967297::bigint <># 1::bigint, 1::bigint <># 1::bigint,
+                      1::bigint <># NULL::bigint, pg_catalog.int8ne(4294967297::bigint, 1::bigint)";
+    assert_eq!(described_oids(&mut stream, sql), [16; 4]);
+    assert_eq!(one(&mut stream, sql), "t|f|NULL|t");
+    assert_eq!(
+        one(
+            &mut stream,
+            "SELECT oprleft, oprright, oprresult, oprcode::oid FROM pg_operator WHERE oprname = '<>#'",
+        ),
+        "20|20|16|468",
+    );
+}
