@@ -210,3 +210,61 @@ fn an_expression_collation_is_one_pg_collation_lists() {
         ],
     );
 }
+
+/// PostgreSQL resolves the names of MERGE, of LIMIT and OFFSET, and of a
+/// CREATE TABLE AS or CREATE MATERIALIZED VIEW query at Parse; SPG ran
+/// MERGE without looking, and the rest at Execute.
+#[test]
+fn every_position_is_resolved_at_parse() {
+    let (_guard, mut s) = server();
+    refuses_at_parse(
+        &mut s,
+        &[
+            (
+                "MERGE INTO t USING e ON t.a = e.a COLLATE nope WHEN MATCHED THEN DELETE",
+                "nope",
+                35,
+            ),
+            (
+                "MERGE INTO t USING e ON t.a = e.a WHEN MATCHED THEN UPDATE SET a = e.a COLLATE nope",
+                "nope",
+                72,
+            ),
+            (
+                "MERGE INTO t USING e ON t.a = e.a WHEN NOT MATCHED THEN INSERT (a) VALUES (e.a COLLATE nope)",
+                "nope",
+                80,
+            ),
+            (
+                "MERGE INTO t USING (SELECT a COLLATE nope AS a FROM e) s ON t.a = s.a WHEN MATCHED THEN DELETE",
+                "nope",
+                30,
+            ),
+            (
+                "MERGE INTO t USING e ON t.a = e.a WHEN MATCHED AND e.a COLLATE nope = 'x' THEN DELETE",
+                "nope",
+                56,
+            ),
+            ("SELECT a FROM t LIMIT length('x' COLLATE nope)", "nope", 34),
+            (
+                "SELECT a FROM t OFFSET length('x' COLLATE nope)",
+                "nope",
+                35,
+            ),
+            (
+                "CREATE MATERIALIZED VIEW mv2 AS SELECT a COLLATE nope AS a FROM t",
+                "nope",
+                42,
+            ),
+            (
+                "CREATE TABLE ctas AS SELECT a COLLATE nope AS a FROM t",
+                "nope",
+                31,
+            ),
+        ],
+    );
+    answers(
+        &mut s,
+        &["MERGE INTO t USING e ON t.a = e.a COLLATE \"C\" WHEN MATCHED THEN DELETE"],
+    );
+}
