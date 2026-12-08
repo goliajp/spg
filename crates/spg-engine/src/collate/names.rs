@@ -24,6 +24,10 @@ pub(crate) fn same_utf8_locale(a: &str, b: &str) -> bool {
     utf8_base(a).zip(utf8_base(b)).is_some_and(|(a, b)| a == b)
 }
 
+/// How an ORDER BY key's collation written `pg_catalog.name` starts; the
+/// name it performs is the one after it.
+pub(crate) const IN_CATALOG: &str = "pg_catalog\0";
+
 /// `(name as written, performed as)`.
 pub(crate) type Names = Vec<(String, String)>;
 
@@ -44,6 +48,7 @@ pub(crate) fn install(_names: Names) {}
 /// What `name` is performed as.
 #[cfg(feature = "std")]
 pub(crate) fn performed(name: &str) -> Cow<'_, str> {
+    let name = name.strip_prefix(IN_CATALOG).unwrap_or(name);
     NAMES.with(|n| {
         let n = n.borrow();
         let trimmed = name.trim().trim_matches('"');
@@ -56,5 +61,5 @@ pub(crate) fn performed(name: &str) -> Cow<'_, str> {
 
 #[cfg(not(feature = "std"))]
 pub(crate) fn performed(name: &str) -> Cow<'_, str> {
-    Cow::Borrowed(name)
+    Cow::Borrowed(name.strip_prefix(IN_CATALOG).unwrap_or(name))
 }

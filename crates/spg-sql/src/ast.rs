@@ -25,6 +25,7 @@ mod comment;
 mod default_privileges;
 mod event_trigger;
 mod exclude_display;
+mod src_token;
 mod trigger_transition;
 pub use trigger_transition::TriggerTransition;
 mod dml_display;
@@ -5213,60 +5214,6 @@ pub enum Literal {
 /// and a re-parsed statement must equal itself.
 #[derive(Debug, Clone, Copy, Eq)]
 pub struct SrcToken(u32);
-
-impl SrcToken {
-    /// A name with no place in any statement.
-    pub const NONE: Self = Self(u32::MAX);
-
-    /// The name that starts at token `index`.
-    #[must_use]
-    pub fn at(index: usize) -> Self {
-        Self(u32::try_from(index).unwrap_or(u32::MAX) & !Self::WHOLE_ROW)
-    }
-
-    /// A `name.*` in an expression at token `index`: the whole row of the
-    /// FROM item `name`, which no column answers to.
-    #[must_use]
-    pub fn whole_row_at(index: usize) -> Self {
-        Self(Self::at(index).0 | Self::WHOLE_ROW)
-    }
-
-    /// Written `name.*`, see [`Self::whole_row_at`].
-    #[must_use]
-    pub fn is_whole_row(self) -> bool {
-        self.0 != u32::MAX && self.0 & Self::WHOLE_ROW != 0
-    }
-
-    /// The same place, of a column: a `name.*` spread into its columns.
-    #[must_use]
-    pub fn of_a_column(self) -> Self {
-        self.index().map_or(Self::NONE, Self::at)
-    }
-
-    const WHOLE_ROW: u32 = 1 << 31;
-
-    /// The token index, or `None` when there is no place to point at.
-    #[must_use]
-    pub fn index(self) -> Option<usize> {
-        (self.0 != u32::MAX).then_some((self.0 & !Self::WHOLE_ROW) as usize)
-    }
-}
-
-impl PartialEq for SrcToken {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl core::hash::Hash for SrcToken {
-    fn hash<H: core::hash::Hasher>(&self, _: &mut H) {}
-}
-
-impl Default for SrcToken {
-    fn default() -> Self {
-        Self::NONE
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnName {

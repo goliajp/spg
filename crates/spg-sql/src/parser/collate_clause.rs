@@ -35,9 +35,11 @@ impl Parser {
         // `… COLLATE pg_catalog.default`. Reading a single token
         // left the SCHEMA as the name, so the clause was refused
         // as an unsupported locale collation and no dump ran.
+        let mut in_catalog = false;
         if matches!(self.peek(), Token::Dot) {
-            // `pg_catalog.` names a built-in and is dropped; any
-            // other schema stays, for the engine to resolve
+            // `pg_catalog.` names a built-in and is dropped from the name, the
+            // node's token remembering it; any other schema stays, for the
+            // engine to resolve
             let schema = cname.clone();
             self.advance();
             cname = match self.advance() {
@@ -52,7 +54,8 @@ impl Parser {
                     )));
                 }
             };
-            if !schema.eq_ignore_ascii_case("pg_catalog") {
+            in_catalog = schema.eq_ignore_ascii_case("pg_catalog");
+            if !in_catalog {
                 cname = alloc::format!("{schema}{}{cname}", crate::namespace::SEP);
             }
         }
@@ -85,9 +88,14 @@ impl Parser {
             && !self.stored_text
             && (real || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase"))
         {
+            let shown = if in_catalog {
+                alloc::format!("pg_catalog.{cname}")
+            } else {
+                cname
+            };
             return Err(self.err_at(
                 keyword,
-                alloc::format!("collation \"{cname}\" for encoding \"UTF8\" does not exist"),
+                alloc::format!("collation \"{shown}\" for encoding \"UTF8\" does not exist"),
             ));
         }
         let mysql_ci = self.mysql_dialect
@@ -100,6 +108,10 @@ impl Parser {
         // absorbed as a no-op — and once a column could declare a
         // collation, absorbing the clause meant the COLUMN's
         // collation won where the query had asked for bytes.
+        // a key keeps its `pg_catalog.`, which the engine strips once resolved
+        if in_catalog && self.in_order_by_key {
+            cname = alloc::format!("pg_catalog{}{cname}", crate::namespace::SEP);
+        }
         if self.in_order_by_key && !mysql_ci {
             if let Some(first) = self.order_key_collation.as_ref().filter(|f| **f != cname) {
                 let msg = alloc::format!(
@@ -119,7 +131,11 @@ impl Parser {
         Ok(Expr::Collate {
             expr: Box::new(expr),
             collation: cname,
-            token: SrcToken::at(keyword),
+            token: if in_catalog {
+                SrcToken::at(keyword).in_catalog()
+            } else {
+                SrcToken::at(keyword)
+            },
         })
     }
 }

@@ -27,6 +27,20 @@ impl Engine {
         name: &str,
         token: SrcToken,
     ) -> Result<String, EngineError> {
+        // `pg_catalog.name`, on the node's token or (an ORDER BY key's) in the
+        // name: a built-in, or nothing, whatever the search path finds
+        let bare = name.strip_prefix(crate::collate::names::IN_CATALOG);
+        if bare.is_some() || token.is_in_catalog() {
+            let bare = bare.unwrap_or(name);
+            if let Some(row) = super::collations::builtin(bare) {
+                return Ok(String::from(row.1));
+            }
+            let written = alloc::format!("pg_catalog.{bare}");
+            return Err(EngineError::At {
+                token,
+                inner: Box::new(crate::collate::unknown_collation_error(&written, false)),
+            });
+        }
         let refusal = match self.find_collation(name) {
             Ok(Some(Found::User(key))) => return Ok(self.made_identity(key)),
             Ok(Some(Found::Builtin(_, builtin))) => return Ok(String::from(builtin)),
