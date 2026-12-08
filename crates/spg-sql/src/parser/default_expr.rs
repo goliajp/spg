@@ -16,7 +16,17 @@ impl Parser {
         if self.mysql_dialect {
             return self.parse_expr(0);
         }
-        let stop = self.top_level_collate();
+        // a MySQL or SPG spelling stays with the expression, which refuses
+        // it as PostgreSQL does; as the column's own, SPG would accept it
+        let foreign = |i: usize| match self.tokens.get(i + 1) {
+            Some(Token::Ident(s) | Token::QuotedIdent(s)) => {
+                let lc = s.to_ascii_lowercase();
+                crate::charset::is_mysql_collation(&lc)
+                    || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase")
+            }
+            _ => false,
+        };
+        let stop = self.top_level_collate().filter(|&i| !foreign(i));
         let outer = core::mem::replace(&mut self.collate_stop, stop);
         let parsed = self.parse_expr(0);
         self.collate_stop = outer;
