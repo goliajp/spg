@@ -153,8 +153,12 @@ impl Parser {
         col_token: SrcToken,
     ) -> Result<Vec<AlterTableTarget>, ParseError> {
         // the type's trailing `COLLATE <name>` is kept: the engine re-collates
+        let type_at = self.pos;
         let (new_type, _, _, user_type, coll, coll_explicit, coll_name, _, _, _, _, _, _, _) =
             self.parse_type_with_implied_flags()?;
+        if let Some(w) = self.take_precision_warning(type_at) {
+            self.retype_warnings.push(w);
+        }
         let (time_precision, interval_fields) =
             (self.time_precision.take(), self.interval_fields.take());
         let (elem_len, array_ndims) = (self.elem_len.take(), self.array_ndims);

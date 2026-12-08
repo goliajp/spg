@@ -110,6 +110,34 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The warnings an `ALTER COLUMN … TYPE` with a precision above 6 queued as it was parsed,
+    /// withdrawn when the table or a retyped column is not there: PostgreSQL 18.6 binds the
+    /// type only after it finds both, so it refuses without warning.
+    pub(crate) fn unbind_retype_warnings(&mut self, s: &spg_sql::ast::AlterTableStatement) {
+        if s.targets.iter().all(|t| retyped(t).is_none()) {
+            return;
+        }
+        let found = self.active_catalog().get(&s.name).is_some_and(|t| {
+            let columns = &t.schema().columns;
+            (s.targets.iter().filter_map(retyped)).all(|n| columns.iter().any(|c| &c.name == n))
+        });
+        if !found {
+            let warned =
+                |n: &crate::Notice| spg_sql::parser::is_timestamp_precision_warning(&n.message);
+            self.sess_mut().pending_notices.retain(|n| !warned(n));
+        }
+    }
+}
+
+/// The column an `ALTER COLUMN … TYPE` retypes.
+fn retyped(t: &spg_sql::ast::AlterTableTarget) -> Option<&String> {
+    match t {
+        spg_sql::ast::AlterTableTarget::AlterColumnType { column, .. } => Some(column),
+        _ => None,
+    }
+}
+
 /// For each column, how many columns before it declare a COLLATE.
 fn collate_counts(columns: &[ColumnDef]) -> impl Iterator<Item = usize> + '_ {
     columns.iter().scan(0, |seen, c| {

@@ -171,6 +171,42 @@ impl Parser {
     }
 }
 
+/// The notices `ALTER COLUMN … TYPE`s with a precision above 6 send, as PostgreSQL 18.6 sends
+/// them: each type's warning placed at its type name as it is bound, then each again, unplaced,
+/// as the new row is described. A placed one carries its position as
+/// [`placed_notice`] writes it.
+pub(super) fn retype_notices(
+    warnings: &[PrecisionWarning],
+    input: &str,
+    offsets: &[usize],
+    notices: &mut alloc::vec::Vec<String>,
+) {
+    for w in warnings {
+        let at = offsets
+            .get(w.token)
+            .and_then(|&at| input.get(..at))
+            .map(|before| before.chars().count() + 1);
+        notices.push(match at {
+            Some(at) => alloc::format!("{PLACED}{at}{PLACED}{}", w.message),
+            None => w.message.clone(),
+        });
+    }
+    notices.extend(warnings.iter().map(|w| w.message.clone()));
+}
+
+/// Marks a parser notice's statement position, which no message text holds.
+const PLACED: char = '\u{1}';
+
+/// A parser notice's message, and the 1-based character position it was placed at.
+#[must_use]
+pub fn placed_notice(notice: &str) -> (&str, Option<usize>) {
+    let placed = notice
+        .strip_prefix(PLACED)
+        .and_then(|rest| rest.split_once(PLACED))
+        .and_then(|(at, message)| Some((message, Some(at.parse().ok()?))));
+    placed.unwrap_or((notice, None))
+}
+
 /// Gives each column or domain warning in `stmt` the character position of its type name in
 /// `input`, whose tokens start at the byte `offsets`.
 pub(super) fn place_precision_warnings(stmt: &mut Statement, input: &str, offsets: &[usize]) {

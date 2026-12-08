@@ -1038,6 +1038,7 @@ mod e2e_returning_old_new_920;
 mod e2e_returning_source_columns_920;
 mod e2e_returning_source_star_920;
 mod e2e_returning_system_columns_920;
+mod e2e_retype_precision_920;
 mod e2e_rls_authenticated_round830;
 mod e2e_role_admin_920;
 mod e2e_role_attributes_920;

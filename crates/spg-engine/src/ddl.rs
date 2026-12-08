@@ -327,6 +327,7 @@ impl Engine {
         mut s: spg_sql::ast::AlterTableStatement,
     ) -> Result<QueryResult, EngineError> {
         self.fold_zoned_alter(&mut s)?;
+        self.unbind_retype_warnings(&s);
         let table_name = s.name.clone();
         if let Some(done) = self.alter_view_columns(&s)? {
             return Ok(done);

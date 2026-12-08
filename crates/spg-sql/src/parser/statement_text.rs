@@ -124,7 +124,9 @@ fn parse_noting(
     if p.precision_warned {
         super::timestamp_precision::place_precision_warnings(&mut stmt, input, &offsets);
     }
-    Ok((stmt, p.notices))
+    let mut notices = p.notices;
+    super::timestamp_precision::retype_notices(&p.retype_warnings, input, &offsets, &mut notices);
+    Ok((stmt, notices))
 }
 
 /// v7.9.30 — parse a single expression (no trailing junk). Used by the engine to re-hydrate stored
@@ -141,4 +143,23 @@ pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
         .and_then(|e| p.expect_eof().map(|()| e))
         .map_err(|e| shape_syntax_error(e, input, &offsets))?;
     Ok(expr)
+}
+
+impl Parser {
+    /// Hand the parser the text it is parsing, for [`Parser::source_span`].
+    pub(super) fn with_source(mut self, input: &str, offsets: &[usize]) -> Self {
+        if self.mysql_dialect {
+            self.src = Some((String::from(input), offsets.to_vec()));
+        }
+        self
+    }
+
+    /// v7.39.3 — the implicit-concatenation log from the lexer, so a
+    /// merged literal can still be LABELLED by its first segment the way MySQL 9.7.2 labels it.
+    pub(super) fn with_merges(mut self, merges: Vec<(usize, usize)>) -> Self {
+        if self.mysql_dialect {
+            self.merges = merges;
+        }
+        self
+    }
 }

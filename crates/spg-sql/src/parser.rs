@@ -768,7 +768,7 @@ mod signature;
 mod sql_syntax_calls;
 mod statistics;
 mod timestamp_precision;
-pub use timestamp_precision::is_timestamp_precision_warning;
+pub use timestamp_precision::{is_timestamp_precision_warning, placed_notice};
 mod time_zone_value;
 mod transaction_end;
 mod typed_literal;
@@ -884,6 +884,8 @@ struct Parser {
     timestamp_over: Option<timestamp_precision::Over>,
     /// A column definition carries a [`crate::ast::PrecisionWarning`] to place.
     precision_warned: bool,
+    /// The precision warnings of `ALTER COLUMN … TYPE`s, sent as the statement's notices.
+    retype_warnings: Vec<crate::ast::PrecisionWarning>,
     /// The fields an `interval` column type keeps, beside `time_precision`.
     interval_fields: Option<crate::interval_typmod::IntervalFields>,
     /// The element length of the `char(n)[]` / `varchar(n)[]`, and the MySQL `BINARY(n)` /
@@ -1002,6 +1004,7 @@ impl Parser {
             time_precision: None,
             timestamp_over: None,
             precision_warned: false,
+            retype_warnings: Vec::new(),
             interval_fields: None,
             elem_len: None,
             array_ndims: 0,
@@ -1030,23 +1033,6 @@ impl Parser {
             lines.push(line);
         }
         self.body_lines = lines;
-        self
-    }
-
-    /// Hand the parser the text it is parsing, for [`Parser::source_span`].
-    fn with_source(mut self, input: &str, offsets: &[usize]) -> Self {
-        if self.mysql_dialect {
-            self.src = Some((input.to_string(), offsets.to_vec()));
-        }
-        self
-    }
-
-    /// v7.39.3 — the implicit-concatenation log from the lexer, so a
-    /// merged literal can still be LABELLED by its first segment the way MySQL 9.7.2 labels it.
-    fn with_merges(mut self, merges: Vec<(usize, usize)>) -> Self {
-        if self.mysql_dialect {
-            self.merges = merges;
-        }
         self
     }
 

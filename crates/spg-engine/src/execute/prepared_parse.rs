@@ -47,10 +47,20 @@ impl Engine {
             .map(|(stmt, _)| stmt)
     }
 
-    pub(super) fn queue_parse_notices(&mut self, notices: Vec<String>) {
+    pub(super) fn queue_parse_notices(&mut self, mut notices: Vec<String>) {
         if notices.is_empty() {
             return;
         }
+        // a notice the parser placed keeps its position
+        notices.retain(|n| match spg_sql::parser::placed_notice(n) {
+            (message, Some(at)) => {
+                if self.notice_severity_reaches_client(crate::NoticeSeverity::Warning) {
+                    self.warning_at(String::from(message), Some(at));
+                }
+                false
+            }
+            (_, None) => true,
+        });
         self.queue_raised(
             notices
                 .into_iter()
