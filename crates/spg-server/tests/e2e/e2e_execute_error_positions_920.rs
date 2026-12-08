@@ -27,7 +27,7 @@ fn server() -> (common::ChildGuard, TcpStream) {
     let mut s = open(addrs.pgwire.as_ref().unwrap());
     run(
         &mut s,
-        "CREATE TABLE t (id int PRIMARY KEY, n int, s varchar(3), a text)",
+        "CREATE TABLE t (id int PRIMARY KEY, n int, s varchar(3), a text, d date)",
     );
     run(&mut s, "INSERT INTO t VALUES (1, 1, 'x', 'a')");
     run(&mut s, "CREATE TABLE \"表\" (n int)");
@@ -43,13 +43,20 @@ fn extended(s: &mut TcpStream, sql: &str) -> Vec<crate::e2e_error_position_900::
     read_until_ready(s)
 }
 
-/// `sql` parsed, bound with `params` as text and executed under one Sync.
+/// `sql` parsed with the parameter types `oids`, bound with `params` as
+/// text and executed under one Sync.
 fn bound(
     s: &mut TcpStream,
     sql: &str,
     params: &[&str],
+    oids: &[u32],
 ) -> Vec<crate::e2e_error_position_900::PgMessage> {
-    send_msg(s, b'P', format!("\0{sql}\0\0\0").as_bytes());
+    let mut parse = format!("\0{sql}\0").into_bytes();
+    parse.extend_from_slice(&u16::try_from(oids.len()).unwrap().to_be_bytes());
+    for o in oids {
+        parse.extend_from_slice(&o.to_be_bytes());
+    }
+    send_msg(s, b'P', &parse);
     let mut bind = b"\0\0\0\0".to_vec();
     bind.extend_from_slice(&u16::try_from(params.len()).unwrap().to_be_bytes());
     for p in params {
@@ -348,20 +355,135 @@ fn a_bound_statement_keeps_the_position_of_its_text() {
             Some(25),
         ),
     ];
+    let cases = cases.map(|(sql, params, code, at)| (sql, params, &[][..], code, at));
+    assert_eq!(bound_differences(&cases), Vec::<String>::new());
+}
+
+type BoundCase<'a> = (&'a str, &'a [&'a str], &'a [u32], &'a str, Option<u32>);
+
+/// Each bound statement's `SQLSTATE @position`, in autocommit and inside a
+/// transaction block, that differs from what PostgreSQL 18.6 answers.
+fn bound_differences(cases: &[BoundCase<'_>]) -> Vec<String> {
     let (_guard, mut s) = server();
     let mut wrong = Vec::new();
-    for (sql, params, code, position) in cases {
+    for &(sql, params, oids, code, position) in cases {
         let want = format!("{code} @{position:?}");
-        // autocommit, then inside a transaction block
-        let alone = answer(&bound(&mut s, sql, params));
+        let alone = answer(&bound(&mut s, sql, params, oids));
         run(&mut s, "BEGIN");
-        let in_block = answer(&bound(&mut s, sql, params));
+        let in_block = answer(&bound(&mut s, sql, params, oids));
         run(&mut s, "ROLLBACK");
         for (how, got) in [("autocommit", alone), ("in a transaction", in_block)] {
             if got != want {
-                wrong.push(format!("{how} {sql:?}: {got}, PostgreSQL {want}"));
+                wrong.push(format!(
+                    "{how} {sql:?} {params:?}: {got}, PostgreSQL {want}"
+                ));
             }
         }
     }
-    assert_eq!(wrong, Vec::<String>::new());
+    wrong
+}
+
+/// A bound value PostgreSQL refuses has no position, even where a literal
+/// of the statement's text reads the same.
+#[test]
+fn a_refused_bound_value_has_no_position() {
+    let cases: [BoundCase<'_>; 6] = [
+        (
+            "INSERT INTO t (id, a, n) VALUES (11, 'abc', $1::text::int)",
+            &["abc"],
+            &[],
+            "22P02",
+            None,
+        ),
+        (
+            "INSERT INTO t (id, a, n) VALUES (11, 'abc', $1::text::int)",
+            &["abc"],
+            &[25],
+            "22P02",
+            None,
+        ),
+        (
+            "UPDATE t SET a = 'abc', n = $1::text::int",
+            &["abc"],
+            &[25],
+            "22P02",
+            None,
+        ),
+        (
+            "SELECT 'abc', $1::text::int",
+            &["abc"],
+            &[25],
+            "22P02",
+            None,
+        ),
+        (
+            "SELECT $1::text::int, 'abc'",
+            &["abc"],
+            &[25],
+            "22P02",
+            None,
+        ),
+        (
+            "DELETE FROM t WHERE a = 'abc' OR n = $1::text::int",
+            &["abc"],
+            &[25],
+            "22P02",
+            None,
+        ),
+    ];
+    assert_eq!(bound_differences(&cases), Vec::<String>::new());
+}
+
+/// A literal after a parameter whose value is written in as more than one
+/// token (`-5`, a date) keeps its position in the client's text.
+#[test]
+fn a_position_after_a_value_of_several_tokens() {
+    let cases: [BoundCase<'_>; 5] = [
+        (
+            "INSERT INTO t (id, n) VALUES ($1, 'abc')",
+            &["-5"],
+            &[23],
+            "22P02",
+            Some(35),
+        ),
+        (
+            "INSERT INTO t (id, n, a) VALUES ($1, 1, 'x'), (12, 'abc', 'y')",
+            &["-5"],
+            &[23],
+            "22P02",
+            Some(52),
+        ),
+        (
+            "UPDATE t SET d = $1, n = 'abc'",
+            &["2020-01-01"],
+            &[1082],
+            "22P02",
+            Some(26),
+        ),
+        (
+            "UPDATE t SET n = $1, d = 'not a date'",
+            &["-5"],
+            &[23],
+            "22007",
+            Some(26),
+        ),
+        (
+            "UPDATE t SET a = $1, d = 'not a date'",
+            &["x"],
+            &[25],
+            "22007",
+            Some(26),
+        ),
+    ];
+    assert_eq!(bound_differences(&cases), Vec::<String>::new());
+}
+
+#[test]
+fn a_query_after_multibyte_text_keeps_its_position() {
+    let cases = [(
+        "CREATE VIEW \"表表表表表表\" AS SELECT nosuchfn()",
+        "42883",
+        Some(32),
+    )];
+    assert_eq!(differences(&cases), Vec::<String>::new());
 }
