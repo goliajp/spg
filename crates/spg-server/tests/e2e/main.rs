@@ -281,6 +281,7 @@ mod e2e_declare_positions_920;
 mod e2e_declared_array_dims_920;
 mod e2e_declared_collation_names_920;
 mod e2e_declared_types_binary_900;
+mod e2e_default_collate_920;
 mod e2e_default_privileges_920;
 mod e2e_default_text_920;
 mod e2e_default_wal_920;
