@@ -71,7 +71,6 @@ fn differing_or_unverified_modifiers_do_not_become_column_keys() {
         "v::varchar(11)",
         "v::varchar(3)::varchar(10)",
         "v::varchar(10) COLLATE \"C\"",
-        "raw::varchar(0)",
         "raw::varchar(256)",
         "n::numeric",
         "n::numeric(9,2)",
@@ -91,6 +90,12 @@ fn differing_or_unverified_modifiers_do_not_become_column_keys() {
             "{sql}"
         );
     }
+    // a length of 0 is refused before the key is considered
+    let sql = "CREATE STATISTICS refused ON (raw::varchar(0)),id FROM measurements";
+    assert!(
+        err(&mut e, sql).contains("length for type varchar must be at least 1"),
+        "{sql}"
+    );
     assert_eq!(
         lines(&mut e, "SELECT count(*) FROM pg_statistic_ext"),
         ["0"]
