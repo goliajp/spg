@@ -55,8 +55,7 @@ fn error(text: &str) -> String {
     format!("ERROR {text}")
 }
 
-/// The statements, prefixed `p`, and PostgreSQL's answers. `ERROR *` matches
-/// any error: SPG's SQLSTATE for a column repeated in a key is not yet PG's.
+/// The statements, prefixed `p`, and PostgreSQL's answers.
 fn create_cases(p: &str) -> Vec<(String, Vec<String>)> {
     let c = CREATED.to_string();
     let exists = |name: &str| error(&format!("42P07 relation \"{name}\" already exists"));
@@ -141,7 +140,10 @@ fn create_cases(p: &str) -> Vec<(String, Vec<String>)> {
         ),
         (
             format!("CREATE TABLE {p}pkdup (t timestamp(7), PRIMARY KEY (t, t))"),
-            vec![bound(T7, 26), "ERROR *".into()],
+            vec![
+                bound(T7, 26),
+                error("42701 column \"t\" appears twice in primary key constraint"),
+            ],
         ),
         (
             format!("CREATE TABLE {p}fk (t timestamp(7) REFERENCES nonexistent_r113)"),
@@ -286,15 +288,7 @@ fn schema_cases(p: &str) -> Vec<(String, Vec<String>)> {
 }
 
 fn assert_answer(sql: &str, got: &[String], expected: &[String]) {
-    let wild = expected.last().is_some_and(|e| e == "ERROR *");
-    if wild {
-        let n = expected.len() - 1;
-        assert_eq!(&got[..got.len().min(n)], &expected[..n], "{sql}");
-        assert_eq!(got.len(), expected.len(), "{sql}: {got:?}");
-        assert!(got[n].starts_with("ERROR "), "{sql}: {got:?}");
-    } else {
-        assert_eq!(got, expected, "{sql}");
-    }
+    assert_eq!(got, expected, "{sql}");
 }
 
 /// `sql` parsed, then bound and executed, each followed by Sync.
