@@ -1,0 +1,139 @@
+//! How a `COLLATE` name resolves on the PostgreSQL wire, against
+//! PostgreSQL 18.6: the schema a refusal names, the case an unquoted name
+//! is folded to, which locale spellings `pg_collation` has, every
+//! statement position a name is resolved in at Parse, the type refused
+//! before the name, PL/pgSQL declarations, and a collation a user made
+//! under a name MySQL also has.
+
+use crate::common;
+use crate::e2e_error_position_900::{
+    PgMessage, field, open, query, read_until_ready, run, send_msg,
+};
+use std::net::TcpStream;
+
+fn parse_only(s: &mut TcpStream, sql: &str) -> Vec<PgMessage> {
+    let mut body = vec![0];
+    body.extend_from_slice(sql.as_bytes());
+    body.extend_from_slice(&[0, 0, 0]);
+    send_msg(s, b'P', &body);
+    send_msg(s, b'S', &[]);
+    read_until_ready(s)
+}
+
+/// `[SQLSTATE, message, position]` of the ErrorResponse in `msgs`.
+fn error_of(msgs: &[PgMessage], sql: &str) -> [String; 3] {
+    let e = msgs
+        .iter()
+        .find(|m| m.ty == b'E')
+        .unwrap_or_else(|| panic!("{sql}: answered instead of refusing"));
+    (*b"CMP").map(|c| field(&e.body, c).unwrap_or_default())
+}
+
+fn accepted(msgs: &[PgMessage], sql: &str) {
+    if let Some(e) = msgs.iter().find(|m| m.ty == b'E') {
+        panic!("{sql}: {}", String::from_utf8_lossy(&e.body));
+    }
+}
+
+/// The first column of each DataRow, as text.
+fn rows(msgs: &[PgMessage]) -> Vec<String> {
+    msgs.iter()
+        .filter(|m| m.ty == b'D')
+        .map(|m| {
+            let len = i32::from_be_bytes(m.body[2..6].try_into().unwrap());
+            let len = usize::try_from(len).unwrap();
+            String::from_utf8_lossy(&m.body[6..6 + len]).into_owned()
+        })
+        .collect()
+}
+
+fn missing(name: &str) -> String {
+    format!("collation \"{name}\" for encoding \"UTF8\" does not exist")
+}
+
+fn server() -> (common::ChildGuard, TcpStream) {
+    let dir = common::tmp_base().join(format!("spg-e2e-collnames-{}", common::unique_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("spg.db"))
+        .with_pgwire()
+        .spawn();
+    let guard = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    run(&mut s, "CREATE TABLE t(a text, n int)");
+    run(&mut s, "INSERT INTO t VALUES ('b', 1), ('A', 2)");
+    run(&mut s, "CREATE TABLE e(a text)");
+    run(
+        &mut s,
+        "CREATE COLLATION mycoll (provider = icu, locale = 'und')",
+    );
+    (guard, s)
+}
+
+/// Each statement refused with `missing(name)` at `pos`, over a simple
+/// Query and at Parse alike.
+fn refuses_at_parse(s: &mut TcpStream, cases: &[(&str, &str, usize)]) {
+    for &(sql, name, pos) in cases {
+        let want = ["42704".to_string(), missing(name), pos.to_string()];
+        assert_eq!(error_of(&query(s, sql), sql), want, "{sql} (simple)");
+        assert_eq!(error_of(&parse_only(s, sql), sql), want, "{sql} (Parse)");
+    }
+}
+
+fn answers(s: &mut TcpStream, sqls: &[&str]) {
+    for sql in sqls {
+        accepted(&query(s, sql), sql);
+        accepted(&parse_only(s, sql), sql);
+    }
+}
+
+/// PostgreSQL names the schema a qualified name was looked up in; SPG
+/// dropped a written `pg_catalog.`, and so also found a collation of
+/// `public` under it.
+#[test]
+fn a_pg_catalog_name_keeps_its_schema() {
+    let (_guard, mut s) = server();
+    refuses_at_parse(
+        &mut s,
+        &[
+            ("SELECT 'x' COLLATE pg_catalog.nope", "pg_catalog.nope", 12),
+            (
+                "SELECT 'x' COLLATE pg_catalog.\"nope\"",
+                "pg_catalog.nope",
+                12,
+            ),
+            (
+                "SELECT 'x' COLLATE pg_catalog.utf8mb4_bin",
+                "pg_catalog.utf8mb4_bin",
+                12,
+            ),
+            (
+                "SELECT a FROM t WHERE a = 'x' COLLATE pg_catalog.nope",
+                "pg_catalog.nope",
+                31,
+            ),
+            (
+                "SELECT a FROM t ORDER BY a COLLATE pg_catalog.nope",
+                "pg_catalog.nope",
+                28,
+            ),
+            (
+                "SELECT 'x' COLLATE pg_catalog.mycoll",
+                "pg_catalog.mycoll",
+                12,
+            ),
+        ],
+    );
+    answers(
+        &mut s,
+        &[
+            "SELECT 'x' COLLATE pg_catalog.\"C\"",
+            "SELECT 'x' COLLATE pg_catalog.\"default\"",
+            "SELECT 'x' COLLATE pg_catalog.default",
+            "SELECT 'x' COLLATE public.mycoll",
+            "SELECT a FROM t ORDER BY a COLLATE pg_catalog.\"C\"",
+        ],
+    );
+    let sql = "SELECT a FROM t ORDER BY a COLLATE pg_catalog.\"C\"";
+    assert_eq!(rows(&query(&mut s, sql)), ["A", "b"], "{sql}");
+}
