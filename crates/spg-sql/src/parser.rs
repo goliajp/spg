@@ -436,21 +436,6 @@ impl From<LexError> for ParseError {
     }
 }
 
-/// v7.9.30 — parse a single expression (no trailing junk). Used by the engine to re-hydrate stored
-/// partial-index / unique-index predicates from their canonical Display form. The same Pratt parser
-/// the statement path uses; this entry point just skips the statement dispatch.
-pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
-    let (tokens, offsets) = lexer::tokenize_with_offsets(input, lexer::Dialect::PG)
-        .map_err(|e| shape_lex_error(&e, input, false))?;
-    let mut p = Parser::new(tokens);
-    p.stored_text = true;
-    let expr = p
-        .parse_expr(0)
-        .and_then(|e| p.expect_eof().map(|()| e))
-        .map_err(|e| shape_syntax_error(e, input, &offsets))?;
-    Ok(expr)
-}
-
 /// Parse exactly one statement, swallow an optional trailing `;`, and require
 /// the token stream to end there. PG string semantics.
 pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
@@ -486,7 +471,10 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
     parse_statement_noting(input, dialect).map(|(stmt, _)| stmt)
 }
 
-pub use statement_text::{parse_readonly_noting, parse_statement_noting};
+pub use statement_text::{
+    parse_expression, parse_noting_leaving_collations, parse_readonly_noting,
+    parse_statement_noting,
+};
 
 /// PG has two syntax-error wordings, `syntax error at or near "<token>"` and `syntax error at end
 /// of input`; the parser's own `expected …` and `unexpected token …` messages become them here,
@@ -877,6 +865,8 @@ struct Parser {
     /// `eval_expr`); anywhere else an unperformable collation is still refused.
     in_order_by_key: bool,
     order_key_collation: Option<String>,
+    /// see [`parse_noting_leaving_collations`]
+    left_collations: Vec<String>,
     /// POSITION(sub IN str) — while parsing the needle, the IN keyword is the argument separator,
     /// not a membership test. The postfix loop leaves IN unconsumed when this is set.
     suppress_in_tail: bool,
@@ -996,6 +986,7 @@ impl Parser {
             readonly_input: false,
             in_order_by_key: false,
             order_key_collation: None,
+            left_collations: Vec::new(),
             pos: 0,
             written_aliases: false,
             ctes_in_scope: Vec::new(),

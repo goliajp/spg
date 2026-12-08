@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Statement;
-use spg_sql::parser::{self, ParseError};
+use spg_sql::parser::ParseError;
 
 use crate::{Engine, MysqlRowParam};
 
@@ -64,7 +64,7 @@ impl Engine {
         sql: &str,
         params: &[MysqlRowParam<'_>],
     ) -> Result<(Statement, Vec<String>), ParseError> {
-        let (mut stmt, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
+        let (mut stmt, notices) = self.parse_leaving_collations(sql, false)?;
         self.preprocess_rest_bound_rows(&mut stmt, params);
         Ok((stmt, notices))
     }

@@ -84,8 +84,10 @@ impl Parser {
         // A MySQL or SPG spelling names no collation on the PostgreSQL wire, in
         // any statement; refusing it here, ahead of the ORDER BY key channel,
         // covers every expression position. A stored expression keeps it.
+        let left = !in_catalog && self.left_collations.contains(&cname);
         if !self.mysql_dialect
             && !self.stored_text
+            && !left
             && (real || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase"))
         {
             let shown = if in_catalog {

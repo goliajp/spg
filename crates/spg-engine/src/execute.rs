@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Statement;
-use spg_sql::parser::{self, ParseError};
+use spg_sql::parser::ParseError;
 use spg_storage::{ColumnSchema, Value};
 
 use crate::ddl::mysql_drop::Dropped;
@@ -516,7 +516,7 @@ impl Engine {
             return Ok(stmt);
         }
         self.sess_mut().plan_cache.evict(sql);
-        let (parsed, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
+        let (parsed, notices) = self.parse_leaving_collations(sql, false)?;
         if !notices.is_empty() {
             self.sess_mut()
                 .plan_notices
