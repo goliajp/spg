@@ -15,7 +15,7 @@ pub(super) use conflict_target::widen;
 pub(super) use literals::raised_position;
 use literals::{
     array_literal_holding, cast_elsewhere, cast_spellings, reg_cast_literal_position,
-    reg_input_position,
+    reg_input_position, some_cast_elsewhere,
 };
 pub(super) use unlocated::unlocated;
 
@@ -124,7 +124,11 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     // a literal read as another type converted later, at run
                     // time, where PostgreSQL has no position
                     return match input_type {
-                        Some(t) if cast_elsewhere(sql, at, t) => None,
+                        Some(t)
+                            if cast_elsewhere(sql, at, t) || some_cast_elsewhere(sql, at, v, t) =>
+                        {
+                            None
+                        }
                         _ => Some(at),
                     };
                 }

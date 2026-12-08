@@ -76,7 +76,7 @@ impl Engine {
         if cols.is_empty() || self.sess().speaks_mysql {
             return Ok(());
         }
-        for (ty, lit) in pairs {
+        for (ty, lit, after) in pairs {
             // a relative word is read when the statement runs
             if crate::eval::relative_dates::relative_word_target(&lit, ty).is_some()
                 || crate::reg_columns::reg_cast_target(&ty).is_some()
@@ -84,9 +84,13 @@ impl Engine {
                 continue;
             }
             if let Err(EngineError::Eval(ev)) =
-                crate::conversions::coerce_value(spg_storage::Value::text(lit), ty, "", 0)
+                crate::conversions::coerce_value(spg_storage::Value::text(lit.clone()), ty, "", 0)
             {
-                return Err(EngineError::Eval(ev));
+                let e = EngineError::Eval(ev);
+                return Err(match after {
+                    Some(from) => crate::operand_types::literal_after(from, &lit, e),
+                    None => e,
+                });
             }
         }
         Ok(())
@@ -116,14 +120,14 @@ fn domain_input(cat: &Catalog, cast: &Expr) -> bool {
         .is_ok()
 }
 
-/// Every `(type, string literal)` pair a statement asks PostgreSQL to
+/// Every `(type, string literal, its column's token)` triple a statement asks PostgreSQL to
 /// coerce, an unknown literal meeting an operand whose type is known without
 /// a row, into `out`, and every string constant it casts into `casts`. See
 /// [`Engine::validate_literal_coercions`].
 fn collect_literal_coercions(
     e: &Expr,
     cols: &[ColumnSchema],
-    out: &mut Vec<(spg_storage::DataType, alloc::string::String)>,
+    out: &mut Vec<(spg_storage::DataType, alloc::string::String, Option<usize>)>,
     casts: &mut Vec<Expr>,
 ) {
     use spg_sql::ast::BinOp;
@@ -194,8 +198,13 @@ fn collect_literal_coercions(
                                 (crate::system_catalog::builtin_types::category(oid).is_none())
                                     .then(|| crate::eval::binop::vectors::any_dimension(ty))
                             });
+                    // a literal right after its column is found from that column's token
+                    let after = match a {
+                        Expr::Column(c) if !left => c.token.index(),
+                        _ => None,
+                    };
                     if let Some(ty) = read.filter(|_| !text_like(ty)) {
-                        out.push((ty, s.clone()));
+                        out.push((ty, s.clone(), after));
                     }
                 }
             }

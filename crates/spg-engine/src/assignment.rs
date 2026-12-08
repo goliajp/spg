@@ -133,6 +133,18 @@ fn assign(
     }
     let stringy = |o: i64| matches!(o, 19 | 25 | 1042 | 1043);
     let user = crate::user_type_arrays::column_user_type(cat, col);
+    // an integer or boolean column reads an untyped literal when the
+    // statement is analysed, refusing it there (matches PG18 behavior)
+    if let Expr::Literal(Literal::String(s)) = &*e
+        && user.is_none()
+        && col.user_composite_type.is_none()
+        && matches!(
+            col.ty,
+            DataType::SmallInt | DataType::Int | DataType::BigInt | DataType::Bool
+        )
+    {
+        crate::coerce_value(spg_storage::Value::text(s.clone()), col.ty, &col.name, 0)?;
+    }
     // a row is a composite's or its domain's to fit
     let rows = col.user_composite_type.is_some();
     let Some(from) = settled(e, scope, cat).filter(|f| !matches!(f, Src::Record) || !rows) else {

@@ -201,6 +201,29 @@ pub(super) fn cast_elsewhere(sql: &str, at: usize, to: &str) -> bool {
     }
 }
 
+/// Whether some literal of `sql` reading `v` is cast with `::` to a type
+/// other than `to` while the one found at `at` is not cast: then the refused
+/// one may be read when the statement runs, with no position, and the first
+/// literal reading `v` is not certainly it.
+pub(super) fn some_cast_elsewhere(sql: &str, at: usize, v: &str, to: &str) -> bool {
+    use spg_sql::lexer::Token;
+    let Ok((tokens, offsets)) =
+        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG)
+    else {
+        return false;
+    };
+    // one cast where it is written is the one refused (`'x'::int`)
+    let found = offsets
+        .iter()
+        .position(|&o| sql[..o].chars().count() + 1 == at);
+    if found.is_some_and(|i| matches!(tokens.get(i + 1), Some(Token::DoubleColon))) {
+        return false;
+    }
+    (tokens.iter().zip(&offsets))
+        .filter(|(t, _)| matches!(t, Token::String(s) if s == v))
+        .any(|(_, &o)| cast_elsewhere(sql, sql[..o].chars().count() + 1, to))
+}
+
 /// A vector's input refusal: under the first literal refused alike, unless
 /// that literal is cast to another type first.
 pub(super) fn vector_input_position(sql: &str, msg: &str) -> Option<usize> {

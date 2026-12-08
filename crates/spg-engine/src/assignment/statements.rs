@@ -55,6 +55,10 @@ impl Engine {
             None => return Ok(()),
         };
         let into = targets(cols, ins.columns.as_deref());
+        // every value is analysed before any is fitted to its column
+        for cell in ins.rows.iter().flatten() {
+            crate::operand_types::check_stored(cell, &[], cat, false)?;
+        }
         let none = Scope { tables: Vec::new() };
         for (row, cells) in ins.rows.iter_mut().enumerate() {
             for (c, (e, col)) in cells.iter_mut().zip(&into).enumerate() {

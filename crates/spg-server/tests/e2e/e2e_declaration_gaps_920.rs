@@ -1,0 +1,96 @@
+//! Statements PostgreSQL 18.6 analyses as they are written or declared,
+//! where the SQLSTATE, message or position differed: a literal a column
+//! cannot read, a sign on an untyped parameter, a sequence's type, a
+//! policy's qualifiers, a column default, a type's length.
+
+use crate::e2e_error_position_gaps_920::{Case, differences, server};
+
+/// A quoted literal a column cannot read is reported at that literal, not at
+/// an earlier one with the same text, and not at all where a cast reads it.
+#[test]
+fn a_literal_is_reported_where_its_column_reads_it() {
+    let cases: [Case<'_>; 10] = [
+        (
+            "UPDATE t SET a = 'abc', n = 'abc'",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(29),
+        ),
+        (
+            "UPDATE t SET a = 'abc', n = 'abc' WHERE id = $1",
+            &["1"],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(29),
+        ),
+        (
+            "UPDATE t SET n='abc' WHERE a = 'abc'",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(16),
+        ),
+        (
+            "INSERT INTO t (id, a, n) VALUES (12, 'abc', 'abc')",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(45),
+        ),
+        (
+            "INSERT INTO t (id, a, n) VALUES ($1, 'abc', 'abc')",
+            &["12"],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(45),
+        ),
+        (
+            "INSERT INTO t (id, a, n) VALUES (11, 'abc', 'abc'::text::int)",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            None,
+        ),
+        (
+            "VALUES (1, 'abc', 'abc'::text::int)",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            None,
+        ),
+        (
+            "SELECT 'abc'::int, 'abc'::text::int",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(8),
+        ),
+        (
+            "SELECT 'abc' FROM t WHERE n = 'abc'",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(31),
+        ),
+        (
+            "DELETE FROM t WHERE a = 'abc' AND n = 'abc'",
+            &[],
+            &[],
+            "22P02",
+            "invalid input syntax for type integer: \"abc\"",
+            Some(39),
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+

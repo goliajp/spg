@@ -20,8 +20,8 @@ mod regex_operands;
 mod subqueries;
 mod subquery_compare;
 mod user_calls;
-pub(crate) use operators::read_as;
 pub(crate) use constructs::{boolean, made_here};
+pub(crate) use operators::{literal_after, read_as};
 
 /// Check every expression of `stmt` at its own level against `cols`, then
 /// each subquery in its own scope (see [`subqueries`]).

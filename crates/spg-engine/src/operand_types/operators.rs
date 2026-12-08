@@ -72,7 +72,8 @@ pub(super) fn check(
             return untyped_type(params, t, true).map_or(Ok(()), |p| read_as(text, p));
         }
         (Ok(params), Arg::Known(t), Arg::Unknown, _, Expr::Literal(Literal::String(text))) => {
-            return untyped_type(params, t, false).map_or(Ok(()), |p| read_as(text, p));
+            let read = untyped_type(params, t, false).map_or(Ok(()), |p| read_as(text, p));
+            return after_column(read, lhs, text);
         }
         (Ok(_), ..) => return Ok(()),
         // two untyped strings are resolved by rules of their own
@@ -91,6 +92,35 @@ pub(super) fn check(
              type casts."
         ),
     }))
+}
+
+/// A string refused right after the column it is compared with is the
+/// first literal spelt so from that column on, not the first in the text.
+fn after_column(read: Result<(), EngineError>, with: &Expr, text: &str) -> Result<(), EngineError> {
+    let Expr::Column(c) = with else {
+        return read;
+    };
+    match c.token.index() {
+        Some(from) => read.map_err(|inner| literal_after(from, text, inner)),
+        None => read,
+    }
+}
+
+/// `inner`, about the string `text` written after token `from`, at the
+/// first literal spelt `'text'` from there on.
+pub(crate) fn literal_after(from: usize, text: &str, inner: EngineError) -> EngineError {
+    // a literal written with escapes or dollar quotes is not spelt `'text'`
+    if text.contains(['\'', '\\']) {
+        return inner;
+    }
+    EngineError::Located {
+        at: spg_sql::element_position::Element::Word {
+            from,
+            word: alloc::format!("'{text}'"),
+            nth: 0,
+        },
+        inner: alloc::boxed::Box::new(inner),
+    }
 }
 
 /// Whether `e` computes over a NULL no cast types.
