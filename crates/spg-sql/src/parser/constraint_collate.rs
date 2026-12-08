@@ -18,6 +18,10 @@ impl Parser {
         if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("collate")) {
             return Ok(false);
         }
+        if col.collation_explicit && !self.mysql_dialect {
+            let message = String::from("multiple COLLATE clauses not allowed");
+            return Err(self.err_at(self.pos, message));
+        }
         self.advance();
         let name = self.parse_collation_name()?;
         col.collation = crate::ast::Collation::from_collation_name(&name);

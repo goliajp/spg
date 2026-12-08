@@ -173,9 +173,12 @@ pub(crate) fn default_for_path<'t>(
         {
             return alloc::borrow::Cow::Owned(t);
         }
+        // an older release kept a collated default as written, `'d' COLLATE c`,
+        // which a restore would read as the column's own COLLATE
+        let collated = matches!(e, spg_sql::ast::Expr::Collate { .. });
         let bound = e.clone();
         write_expr_for_path(&mut e, cat, &[]);
-        if e != bound
+        if (collated || e != bound)
             && let Some(t) = crate::default_text::deparse_default(&e, col.ty)
         {
             return alloc::borrow::Cow::Owned(trailing_cast_for_path(cat, &t).into_owned());

@@ -686,6 +686,7 @@ mod conversion;
 mod copy_statement;
 mod create_database;
 mod current_of;
+mod default_expr;
 mod explain;
 mod key_parts;
 mod mysql_interval;
@@ -864,6 +865,8 @@ struct Parser {
     /// POSITION(sub IN str) — while parsing the needle, the IN keyword is the argument separator,
     /// not a membership test. The postfix loop leaves IN unconsumed when this is set.
     suppress_in_tail: bool,
+    /// The COLLATE a DEFAULT leaves to its column; the postfix loop stops there
+    collate_stop: Option<usize>,
     /// Index of the token the last `advance()` returned — see [`Parser::consumed_pos`].
     last_consumed: usize,
     /// The statement's text and each token's start, for a MySQL session,
@@ -988,6 +991,7 @@ impl Parser {
             pending_sample_preds: Vec::new(),
             pending_select_into: None,
             suppress_in_tail: false,
+            collate_stop: None,
             last_consumed: 0,
             src: None,
             merges: Vec::new(),
@@ -4445,13 +4449,7 @@ impl Parser {
         let mut checks: Vec<Expr> = Vec::new();
         loop {
             match self.peek() {
-                Token::Default => {
-                    if default.is_some() {
-                        return Err(self.err("DOMAIN DEFAULT specified twice".into()));
-                    }
-                    self.advance();
-                    default = Some(self.parse_expr(0)?);
-                }
+                Token::Default => default = Some(self.domain_default(default.is_some())?),
                 Token::Not => {
                     if not_null && redundant_not_null.is_none() {
                         let from = if pending_name.is_some() {
@@ -18902,7 +18900,7 @@ impl Parser {
                 };
                 continue;
             }
-            if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("collate")) {
+            if self.collate_postfix_here() {
                 expr = self.collate_postfix(expr)?;
                 continue;
             }

@@ -211,9 +211,9 @@ impl Parser {
                 if col.default.is_some() {
                     return Err(self.err("DEFAULT specified twice".into()));
                 }
-                self.advance();
-                col.mysql.expr_default = self.mysql_dialect && matches!(self.peek(), Token::LParen);
-                col.default = Some(self.parse_expr(0)?);
+                let paren = matches!(self.tokens.get(self.pos + 1), Some(Token::LParen));
+                col.mysql.expr_default = self.mysql_dialect && paren;
+                col.default = Some(self.parse_default_expr()?);
                 continue;
             }
             // `NOT DEFERRABLE` also opens with NOT, so it is looked ahead for

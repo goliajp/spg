@@ -277,6 +277,11 @@ pub(super) fn nested(e: &Expr) -> String {
             expr: inner,
         } => negation::negated(inner),
         Expr::FunctionCall { name, args, .. } => call(e, name, args),
+        // a string constant under COLLATE is a text one: `('f'::text COLLATE "C")`
+        Expr::Collate { expr, .. } if matches!(**expr, Expr::Literal(Literal::String(_))) => {
+            let (whole, operand) = (alloc::format!("{e}"), alloc::format!("{expr}"));
+            alloc::format!("({operand}::text{}", &whole[1 + operand.len()..])
+        }
         Expr::Binary { lhs, op, rhs } => {
             // an integer beside a numeric is converted to it
             let promote = is_numeric(lhs) || is_numeric(rhs);
