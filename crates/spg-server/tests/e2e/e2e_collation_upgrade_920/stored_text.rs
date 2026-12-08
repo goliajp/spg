@@ -130,13 +130,16 @@ fn an_older_release_matview_refreshes_and_its_stored_expressions_still_apply() {
             ["Ä", "D"],
             "{case}"
         );
-        // a declared collation keeps its schema: pg_catalog's and a user's
-        // resolve; public has no `c`, as PostgreSQL 18.6 answers. 9.1.0
-        // wrote no user collation into its image, so only `wal` has `mc`
+        // a declared collation keeps its schema: pg_catalog's resolves;
+        // public has no `c`, as PostgreSQL 18.6 answers. 9.1.0 answered
+        // CREATE COLLATION and made nothing, and its log replays to that, so
+        // neither case has `mc`
         assert_eq!(ok(&mut s, "SELECT f_pcat()"), ["q"], "{case}");
-        if case == "wal" {
-            assert_eq!(ok(&mut s, "SELECT f_pmc()"), ["q"], "{case}");
-        }
+        assert_eq!(
+            err(&mut s, "SELECT f_pmc()"),
+            "42704 collation \"public.mc\" for encoding \"UTF8\" does not exist",
+            "{case}"
+        );
         assert_eq!(
             err(&mut s, "SELECT f_pub()"),
             "42704 collation \"public.c\" for encoding \"UTF8\" does not exist",

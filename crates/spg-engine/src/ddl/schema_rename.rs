@@ -30,6 +30,11 @@ fn moved(key: &str, old: &str, new: &str) -> String {
 
 impl Engine {
     pub(crate) fn rename_schema(&mut self, schema: &str, to: &str) -> Result<(), EngineError> {
+        // a release before 9.2.0 answered the rename and kept the schema
+        // as it was; its log replays to what it kept
+        if self.sess().older_release_statement {
+            return Ok(());
+        }
         let cat = self.active_catalog();
         if !cat.schema_exists(schema) {
             return Err(schema_missing(schema));

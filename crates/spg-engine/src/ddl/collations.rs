@@ -201,6 +201,11 @@ impl Engine {
         options: &[(String, String)],
         from: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        // a release before 9.2.0 answered CREATE COLLATION and made
+        // nothing; its log replays to what it kept
+        if self.sess().older_release_statement {
+            return Ok(self.collation_done());
+        }
         let (described, notice) = match from {
             Some(from) => (self.copied_collation(from)?, None),
             None => describe(name, options)?,
