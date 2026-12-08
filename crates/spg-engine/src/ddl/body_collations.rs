@@ -68,8 +68,9 @@ impl Engine {
         printed(&stmts)
     }
 
-    /// Each SQL-standard body edited through `ed`, as PostgreSQL 18.6's
-    /// follow what they name by oid; a string body is left as written.
+    /// Each SQL-standard body edited through `ed`: PostgreSQL 18.6 keeps
+    /// such a body's names as oids, so they follow a rename. A string body
+    /// is left as written.
     pub(super) fn edit_standard_bodies(&mut self, ed: &Edit<'_>) {
         let cat = self.active_catalog();
         let edited: Vec<(String, String)> = (cat.functions().iter())
