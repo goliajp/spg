@@ -10,6 +10,7 @@ use spg_storage::{StorageError, Value};
 use crate::{Engine, EngineError, QueryResult, eval, triggers};
 
 pub(crate) mod conflicts;
+mod declared_collations;
 pub(crate) mod detached;
 pub(crate) mod errors;
 pub(crate) mod labels;
@@ -119,14 +120,14 @@ pub(crate) struct LiveHooks<'h> {
 }
 
 impl Engine {
-    /// A DO block, or a procedure's body, run as one statement: its SQL
-    /// goes through the regular execute path, and an error leaves nothing
-    /// behind. `routine` is the name an error's CONTEXT line gives it.
+    /// A DO block, or a procedure's body, run as one statement: its SQL goes through the
+    /// regular execute path, and an error leaves nothing behind. `routine` names it in CONTEXT.
     pub(crate) fn exec_do_block(
         &mut self,
         mut body: spg_sql::ast::PlPgSqlBlock,
         routine: &str,
     ) -> Result<QueryResult, EngineError> {
+        self.resolve_declared_collations(&body)?;
         self.hold_named_sequences(&body.to_string());
         self.with_session_facts(None, &mut body);
         self.run_plpgsql_live((routine, false), |h| {
@@ -256,8 +257,7 @@ impl Engine {
             }
             eng.sess_mut().routine_tx.protected_depth = outer + block_saved.borrow().len() as u32;
         };
-        // 8.0.3 — a DO is ONE statement, and a statement that fails leaves
-        // nothing behind
+        // 8.0.3 — a DO is ONE statement, and a statement that fails leaves nothing behind
         let before = engine_cell.borrow().active_catalog().clone();
         let hooks = LiveHooks {
             dts: dts.as_deref(),

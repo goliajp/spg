@@ -46,7 +46,8 @@ impl Engine {
             || s.args
                 .iter()
                 .any(|a| matches!(a.mode, FunctionArgMode::Out | FunctionArgMode::InOut));
-        if let (false, FunctionBody::PlPgSql { src, .. }) = (off, &s.body) {
+        if let (false, FunctionBody::PlPgSql { src, block }) = (off, &s.body) {
+            self.resolve_declared_collations(block)?;
             let to = match (set, outs) {
                 (true, _) => Some("returning set\nHINT:  Use RETURN NEXT or RETURN QUERY."),
                 (false, true) => Some("with OUT parameters"),
