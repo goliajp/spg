@@ -234,3 +234,58 @@ fn a_prepared_retype_warns_at_each_execution() {
     ];
     assert_eq!(executed_twice(&mut s, sql), [each.clone(), each], "{sql}");
 }
+
+#[test]
+fn a_long_prepared_retype_warns_at_its_execution() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "CREATE TABLE p7 (a time, b time)");
+    // past the length the plan cache keeps
+    let pad = "x".repeat(4200);
+    let sql = format!("ALTER TABLE p7 ALTER COLUMN a TYPE time(7) /* {pad} */");
+    assert_eq!(
+        extended(&mut s, &sql),
+        (vec![], warned_twice("TIME(7)", 36)),
+        "long retype"
+    );
+    let sql = format!(
+        "ALTER TABLE p7 ALTER COLUMN b TYPE time(8), ALTER COLUMN zz TYPE time(7) /* {pad} */"
+    );
+    assert_eq!(
+        extended(&mut s, &sql),
+        (
+            vec![],
+            vec![
+                bound(&format!("TIME(8) {SUFFIX}"), 36),
+                error("42703 column \"zz\" of relation \"p7\" does not exist"),
+            ]
+        ),
+        "long retype, then a missing column"
+    );
+}
+
+#[test]
+fn a_role_that_does_not_own_the_table_gets_only_the_refusal() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "CREATE TABLE p8 (a time, b time)",
+        "CREATE ROLE nobody LOGIN",
+        "GRANT ALL ON p8 TO nobody",
+        "SET ROLE nobody",
+    ] {
+        ok(&mut s, sql);
+    }
+    let refused = vec![error("42501 must be owner of table p8")];
+    for sql in [
+        "ALTER TABLE p8 ALTER COLUMN a TYPE time(7)",
+        "ALTER TABLE p8 ALTER COLUMN a TYPE time(7), ALTER COLUMN zz TYPE time(8)",
+        "ALTER TABLE IF EXISTS p8 ALTER COLUMN a TYPE time(7)",
+    ] {
+        assert_eq!(answered(&query(&mut s, sql)), refused, "{sql}");
+    }
+    let sql = "ALTER TABLE p8 ALTER COLUMN a TYPE time(7)";
+    assert_eq!(extended(&mut s, sql), (vec![], refused), "{sql}");
+}
