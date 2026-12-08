@@ -9564,7 +9564,6 @@ impl Engine {
         )?;
         // a position names the Nth column `*` expanded to
         let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
-        // expand SRFs over the joined survivors after applying WHERE
         if !self.srf_target_idxs(&projection).is_empty() {
             let refs = deferred.row_refs();
             let rows: Vec<Row<'static>> = refs.iter().map(|r| r.as_row().into_owned()).collect();
@@ -9634,7 +9633,8 @@ impl Engine {
         let alias_ctx = order_keys.alias_context(&ctx);
         let sort_ctx = alias_ctx.as_ref().unwrap_or(&ctx);
         let collated_keys = order_keys.key_collations(stmt.distinct, sort_ctx)?;
-        let key_collations = collated_keys.as_deref().unwrap_or_default();
+        let source_collations = order_keys.source_collations(stmt, &ctx);
+        let key_collations = collated_keys.as_deref().unwrap_or(&source_collations);
         let mut tagged: Vec<(Vec<OrderKey>, Row<'static>)> = Vec::new();
         let mut proj_memo = memoize::MemoizeCache::default();
         let sources_ref = &deferred.sources;
@@ -9778,7 +9778,7 @@ impl Engine {
             let descs: Vec<bool> = stmt.order_by.iter().map(|o| o.desc).collect();
             let colls = match collated_keys {
                 Some(colls) => colls,
-                None => crate::orderby::order_by_collations(order_keys.order(), sort_ctx)?,
+                None => order_keys.sort_collations(sort_ctx, source_collations)?,
             };
             crate::orderby::partial_sort_tagged_in(
                 &mut tagged,

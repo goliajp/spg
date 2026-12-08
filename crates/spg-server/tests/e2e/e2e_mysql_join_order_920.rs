@@ -158,3 +158,35 @@ fn mysql_join_sorts_nested_names_by_input_before_projection() {
         assert_eq!(err_of(&mut conn, &sql), expected, "{sql}");
     }
 }
+
+fn binary_concat_fixture(conn: &mut std::net::TcpStream) {
+    for sql in [
+        "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20) COLLATE utf8mb4_bin)",
+        "CREATE TABLE u (id INT PRIMARY KEY)",
+        "INSERT INTO t VALUES (1,'Z'),(2,'a'),(3,'B'),(4,'a'),(5,NULL),(6,'b'),(7,'A'),(8,NULL)",
+        "INSERT INTO u VALUES (1),(2),(3),(4),(5),(6),(7)",
+    ] {
+        send_query(conn, sql);
+        let (_, packet) = read_packet(conn);
+        assert_eq!(packet[0], 0, "{sql}: {packet:?}");
+    }
+}
+
+fn sorted_ids(conn: &mut std::net::TcpStream, sql: &str) -> Vec<u8> {
+    sorted_rows(conn, sql, 1)
+        .iter()
+        .map(|row| row[0].as_deref().unwrap().parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn mysql_join_concat_uses_binary_source_order() {
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    binary_concat_fixture(&mut conn);
+
+    for expression in ["concat(l.s,'!')", "concat(s,'!')", "concat('!',l.s)"] {
+        let sql = format!("SELECT l.id FROM t l JOIN u r ON l.id=r.id ORDER BY {expression},l.id");
+        assert_eq!(sorted_ids(&mut conn, &sql), [5, 7, 3, 1, 2, 4, 6], "{sql}");
+    }
+}

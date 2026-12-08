@@ -138,25 +138,9 @@ pub(crate) struct Collated {
     collator: Option<icu_collator::CollatorBorrowed<'static>>,
     /// v7.38.19 — this collation orders `[0-9a-z]` the way bytes do.
     ///
-    /// Not a property of collations in general, and not one that can be
-    /// asked of a collator: it depends on the locale's tailoring.
-    /// Measured against PostgreSQL 18's ICU collations over all 839,160
-    /// ordered pairs of two-character strings from that alphabet:
-    ///
-    /// ```text
-    ///   en  0     cs    198     (`ch` is a letter, after `h`)
-    ///   sv  0     et  7,992     (`z` sorts between `s` and `t`)
-    ///   de  0     lt 20,609     (`y` sorts after `i`)
-    ///   fr  0     da    925     (`aa` is `å`, after `z`)
-    ///   tr  0     hu     18     (`cs`, `gy`, `sz` … are letters)
-    /// ```
-    ///
-    /// So it is an allowlist, keyed on the language, and the test beside
-    /// it re-derives the whole thing in process: every allowed language
-    /// must agree over the subset at one, two and three characters, and
-    /// every language in the second column above must NOT — an allowlist
-    /// nothing falls outside is not a check.
+    /// only locales verified to order ASCII lowercase letters and digits by bytes
     ascii_byte_order: bool,
+    mysql_pad_space: bool,
     /// A libc collation: see [`libc_secondary`].
     libc: bool,
     /// An ICU collation: see [`rules`].
@@ -174,6 +158,7 @@ impl Collated {
             return Some(Self {
                 collator: None,
                 ascii_byte_order: true,
+                mysql_pad_space: false,
                 libc: false,
                 icu: false,
                 id: 0,
@@ -186,10 +171,17 @@ impl Collated {
         Some(Self {
             collator: Some(collator),
             ascii_byte_order: ascii_alnum_is_byte_order(&normalised),
+            mysql_pad_space: false,
             libc: libc_secondary::is_libc_name(name),
             icu: is_icu_name(name),
             id: order_key::next_id(),
         })
+    }
+
+    pub(crate) fn mysql_binary_sort(name: &str) -> Option<Self> {
+        let mut collation = Self::resolve(name)?;
+        collation.mysql_pad_space = pads_space(Some(name));
+        Some(collation)
     }
 
     /// [`Self::resolve`], built once per name for the whole process.
@@ -271,9 +263,19 @@ impl Collated {
                     .then_with(|| tiebreak(self.icu, a, b))
                     .then_with(|| a.as_bytes().cmp(b.as_bytes()))
             }
+            None if self.mysql_pad_space => mysql_padded_byte_order(a, b),
             None => a.as_bytes().cmp(b.as_bytes()),
         }
     }
+}
+
+fn mysql_padded_byte_order(a: &str, b: &str) -> Ordering {
+    let len = a.len().max(b.len());
+    let byte = |text: &str, i| text.as_bytes().get(i).copied().unwrap_or(b' ');
+    (0..len)
+        .map(|i| byte(a, i).cmp(&byte(b, i)))
+        .find(|&order| order != Ordering::Equal)
+        .unwrap_or(Ordering::Equal)
 }
 
 /// v7.38.14 — is this collation BYTE-WISE?

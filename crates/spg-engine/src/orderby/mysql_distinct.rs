@@ -29,7 +29,7 @@ impl crate::Engine {
     }
 }
 
-fn ordinary_mysql_order(stmt: &SelectStatement) -> bool {
+pub(super) fn ordinary_mysql_order(stmt: &SelectStatement) -> bool {
     !stmt.order_by.is_empty()
         && stmt.distinct_on.is_empty()
         && stmt.ctes.is_empty()

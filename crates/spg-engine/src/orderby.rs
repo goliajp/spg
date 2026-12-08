@@ -12,6 +12,7 @@
 mod compact_bytes;
 mod legality;
 pub(crate) mod mysql_distinct;
+pub(crate) mod mysql_join;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 pub(crate) use compact_bytes::CompactBytes;
@@ -1851,8 +1852,7 @@ pub(crate) fn order_by_collations(
 ) -> Result<alloc::vec::Vec<Option<crate::collate::Collated>>, crate::EngineError> {
     // v7.39 (round 691) — a name written in the query that this build cannot
     // perform is refused, not dropped. Silently ignoring it is exactly the
-    // defect F36 exists to close, and the parser refused it before the name
-    // had anywhere to go. A name a COLUMN declares is different: the table
+    // issue. A name a column declares is different: the table
     // already exists, the declaration was warned about at DDL time, and
     // failing every query against it would be worse than ordering by bytes.
     for o in order_by {

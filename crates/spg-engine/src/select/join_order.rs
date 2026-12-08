@@ -53,6 +53,31 @@ impl<'a> JoinOrderKeys<'a> {
             .transpose()
     }
 
+    pub(super) fn source_collations(
+        &self,
+        stmt: &SelectStatement,
+        ctx: &EvalContext<'_>,
+    ) -> Vec<Option<Collated>> {
+        if stmt.distinct || self.aliases.is_some() {
+            return Vec::new();
+        }
+        orderby::mysql_join::concat_collations(stmt, self.order, ctx)
+    }
+
+    pub(super) fn sort_collations(
+        &self,
+        ctx: &EvalContext<'_>,
+        source: Vec<Option<Collated>>,
+    ) -> Result<Vec<Option<Collated>>, EngineError> {
+        let mut collations = orderby::order_by_collations(self.order(), ctx)?;
+        for (base, inherited) in collations.iter_mut().zip(source) {
+            if inherited.is_some() {
+                *base = inherited;
+            }
+        }
+        Ok(collations)
+    }
+
     pub(super) fn alias_context<'ctx>(
         &'ctx self,
         base: &EvalContext<'ctx>,
