@@ -292,6 +292,7 @@ mod e2e_date_parse_relaxed;
 mod e2e_date_part_double;
 mod e2e_date_part_matrix_round276;
 mod e2e_date_trunc_date_tstz_round114;
+mod e2e_date_trunc_infinite_zone_920;
 mod e2e_datetime_input_forms;
 mod e2e_datetime_pg_differential;
 mod e2e_datetime_templates_round246;
