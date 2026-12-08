@@ -1,6 +1,8 @@
 //! 9.2.0 — a SQL-standard body (`BEGIN ATOMIC … END`) binds the user
 //! collations its INSERT, UPDATE and DELETE name in their WITH queries and
-//! in the subqueries of UPDATE … FROM and DELETE … USING, as PostgreSQL
+//! in the subqueries of UPDATE … FROM and DELETE … USING, and those a
+//! data-modifying WITH query names in its SET, WHERE, VALUES, RETURNING,
+//! source query and FROM list, as PostgreSQL
 //! 18.6 does: the call under a path that does not reach the collation, and
 //! after its schema is renamed, uses the same one. Expected values are
 //! PostgreSQL 18.6's.
@@ -11,9 +13,10 @@ use crate::e2e_table_locks_920::unique_dir;
 
 const FIRST: &str = "order by x collate c limit 1";
 const ABOVE: &str = "where x collate c > 'B'";
+const WHERE_K: &str = "where k collate c > 'B'";
 
 /// Each procedure's body and what `r` holds after it runs on `a,B,C`.
-fn procedures() -> [(&'static str, String, &'static str); 9] {
+fn procedures() -> [(&'static str, String, &'static str); 16] {
     [
         (
             "p1",
@@ -73,6 +76,60 @@ fn procedures() -> [(&'static str, String, &'static str); 9] {
                 "delete from public.r using (select x from public.t {FIRST}) d where r.k = d.x"
             ),
             "B,C",
+        ),
+        (
+            "p10",
+            format!(
+                "with u as (update public.r set k = 'z' {WHERE_K} returning k) insert into public.r select k || '1' from u"
+            ),
+            "B,a,z,z1",
+        ),
+        (
+            "p11",
+            String::from(
+                "with u as (update public.r set k = case when k collate c > 'B' then 'y' else k end returning k) \
+                 insert into public.r select k || '1' from u where k = 'y'",
+            ),
+            "B,a,y,y1",
+        ),
+        (
+            "p12",
+            String::from(
+                "with u as (delete from public.r where k = 'C' returning k collate c > 'B' as g) \
+                 insert into public.r select g::text from u",
+            ),
+            "B,a,true",
+        ),
+        (
+            "p13",
+            String::from(
+                "with u as (insert into public.r values (case when 'a' collate c > 'B' then 'v' else 'w' end) returning k) \
+                 insert into public.r select k || '1' from u",
+            ),
+            "B,C,a,w,w1",
+        ),
+        (
+            "p14",
+            format!(
+                "with w as (insert into public.r select x from public.t {FIRST} returning k) select count(*) from w"
+            ),
+            "B,C,a,a",
+        ),
+        (
+            "p15",
+            format!(
+                "with w as (update public.r set k = d.x from (select x from public.t {ABOVE}) d where r.k = 'a' returning r.k) \
+                 select count(*) from w"
+            ),
+            "B,C,C",
+        ),
+        (
+            "p16",
+            format!(
+                "with m as (merge into r using (select x from public.t {FIRST}) d on r.k = d.x \
+                 when matched then update set k = 'm' returning r.k) insert into public.r select k || '1' from m"
+            ),
+            "B,C,m,m1",
         ),
     ]
 }

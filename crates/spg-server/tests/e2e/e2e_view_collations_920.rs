@@ -73,3 +73,43 @@ fn a_view_column_compares_by_its_collation() {
         ],
     );
 }
+
+/// A user collation a view's WITH query names, in its ORDER BY, in a
+/// subquery of its FROM or in a WITH of its own, is the one the path found
+/// when the view was made, and follows its schema's rename.
+#[test]
+fn a_view_binds_the_collations_its_with_queries_name() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    let reads = [
+        ("select * from public.v1", "a"),
+        ("select * from public.v2", "C"),
+        ("select * from public.v3", "C"),
+    ];
+    check(
+        &mut s,
+        &[
+            ("create schema s", ""),
+            ("create collation s.c (provider = icu, locale = 'und')", ""),
+            ("create table public.t (x text)", ""),
+            ("insert into public.t values ('B'), ('a'), ('C'), ('b')", ""),
+            ("set search_path = s, public", ""),
+            (
+                "create view public.v1 as with w as (select x from public.t order by x collate c limit 1) select x from w",
+                "",
+            ),
+            (
+                "create view public.v2 as with w as (select y.x from (select x from public.t where x collate c > 'B') y) select x from w",
+                "",
+            ),
+            (
+                "create view public.v3 as with w as (with w2 as (select x from public.t order by x collate c desc limit 1) select x from w2) select x from w",
+                "",
+            ),
+            ("set search_path = public", ""),
+        ],
+    );
+    check(&mut s, &reads);
+    check(&mut s, &[("alter schema s rename to s2", "")]);
+    check(&mut s, &reads);
+}

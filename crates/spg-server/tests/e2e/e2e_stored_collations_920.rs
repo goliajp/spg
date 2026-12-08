@@ -6,7 +6,7 @@
 //! and `… SET SCHEMA`. Expected values are PostgreSQL 18.6's.
 
 use crate::e2e_domain_modifiers_920::check;
-use crate::e2e_drop_column_920::start;
+use crate::e2e_drop_column_920::{across_restarts, reconnect, start};
 use crate::e2e_table_locks_920::unique_dir;
 
 const CHECK_FAILS: &str =
@@ -189,4 +189,32 @@ fn a_schema_rename_leaves_a_dotted_collation_name_alone() {
             ),
         ],
     );
+}
+
+/// What the log replays after a kill, and what a checkpoint keeps, is the
+/// collation the path found when each expression was made: a session on
+/// the restarted server, under a path that does not reach it, reads and
+/// enforces the same one, and a schema renamed after a restart is followed
+/// across the next one.
+#[test]
+fn a_bare_collation_in_a_stored_expression_stays_bound_across_restarts() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    check(
+        &mut s,
+        &[
+            ("create schema s", ""),
+            ("create collation s.c (provider = icu, locale = 'und')", ""),
+            ("set search_path = s, public", ""),
+        ],
+    );
+    for q in objects("c") {
+        check(&mut s, &[(&q, "")]);
+    }
+    drop(s);
+    let child = across_restarts(&dir, child, |s| run(s, &reads("s.c")));
+    check(&mut reconnect(&dir), &[("alter schema s rename to s2", "")]);
+    let mut child = across_restarts(&dir, child, |s| run(s, &reads("s2.c")));
+    child.kill().unwrap();
+    child.wait().unwrap();
 }
