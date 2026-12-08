@@ -5,6 +5,7 @@ mod e2e_absent_collation_920;
 mod e2e_access_method_stubs_920;
 mod e2e_aclexplode_920;
 mod e2e_add_column_default_920;
+mod e2e_add_column_if_not_exists_920;
 mod e2e_advisory_locks_held_920;
 mod e2e_advisory_shared_920;
 mod e2e_aggregate_acl_920;
