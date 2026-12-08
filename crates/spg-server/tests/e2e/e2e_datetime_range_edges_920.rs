@@ -100,3 +100,50 @@ fn a_finite_timestamp_never_becomes_infinity() {
         "294247-01-10 04:00:54.775806|294247-01-10 04:00:54.775806+00|t|t"
     );
 }
+
+#[test]
+fn only_the_instant_of_a_zoned_timestamp_has_to_be_finite() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "SET TIME ZONE 'UTC'");
+    // a wall clock on the i64 extreme, an hour east of UTC, is an hour before it
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT '294247-01-10 04:00:54.775807+01'::timestamptz, \
+             date '294247-01-10' + timetz '04:00:54.775807+01'"
+        ),
+        "294247-01-10 03:00:54.775807+00|294247-01-10 03:00:54.775807+00"
+    );
+}
+
+#[test]
+fn arithmetic_landing_on_the_extreme_is_out_of_range() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "SET TIME ZONE 'UTC'");
+    for sql in [
+        "SELECT date '294247-01-10' + time '04:00:54.775807'",
+        "SELECT time '04:00:54.775807' + date '294247-01-10'",
+        "SELECT date '294247-01-10' + timetz '04:00:54.775807+00'",
+        "SELECT timestamp '294247-01-10 04:00:54.775806' + interval '1 microsecond'",
+        "SELECT timestamp '294247-01-10 00:00' + interval '4:00:54.775807'",
+    ] {
+        let (code, msg, _) = refused(&mut s, sql);
+        assert_eq!(
+            (code.as_str(), msg.as_str()),
+            ("22008", "timestamp out of range"),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT date '294247-01-10' + time '04:00:54.775806', \
+             timestamp '294247-01-10 04:00:54.775805' + interval '1 microsecond'"
+        ),
+        "294247-01-10 04:00:54.775806|294247-01-10 04:00:54.775806"
+    );
+}

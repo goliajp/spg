@@ -28,6 +28,11 @@
 //!   INSERT INTO ic VALUES (7, 8)
 //!   CREATE TABLE fd (k int, d date)
 //!   INSERT INTO fd VALUES (1, '2020-01-01 23:00-05'), (2, '2020-01-01 01:00+05')
+//!   CREATE TABLE xi (k int, ts timestamp, tz timestamptz, d date)
+//!   INSERT INTO xi VALUES (1, '294247-01-10 04:00:54.775807',
+//!       '294247-01-10 04:00:54.775807+00', '294247-01-10 04:00:54.775807')
+//!   INSERT INTO xi (k, ts, tz) VALUES (2, date '294247-01-10' + time '04:00:54.775807',
+//!       timestamp '294247-01-10 04:00:54.775806' + interval '1 microsecond')
 //! ```
 //!
 //! and, in a MySQL session:
@@ -41,7 +46,9 @@
 //! 9.1.0 kept the first six digits, built the key, merged the child's
 //! column, kept `ic.a` and stored the day of the zoned instant in UTC
 //! (2020-01-02, 2019-12-31); PostgreSQL 18.6, and this release, round to
-//! the microsecond, refuse the other two and keep the day as written.
+//! the microsecond, refuse the other two and keep the day as written. A
+//! finite timestamp landing on the i64 extreme was stored as infinity (and
+//! the date as 294247-01-10); this release refuses it.
 
 use std::path::Path;
 
@@ -85,6 +92,13 @@ fn an_older_release_log_replays_its_fractions_and_keys_as_committed() {
     );
     assert_eq!(one(&mut s, "SELECT a || ':' || b FROM ic"), "7:8");
     assert_eq!(one(&mut s, FD), "1|2020-01-02,2|2019-12-31");
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(concat_ws('|', k, ts, tz, d), ',' ORDER BY k) FROM xi"
+        ),
+        "1|infinity|infinity|294247-01-10,2|infinity|infinity"
+    );
     assert_eq!(
         one(
             &mut s,
