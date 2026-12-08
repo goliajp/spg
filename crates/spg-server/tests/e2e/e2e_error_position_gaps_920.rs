@@ -181,6 +181,41 @@ fn a_missing_conflict_target_column_is_at_the_target() {
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
 
+/// A column an expression element or the WHERE of an ON CONFLICT target
+/// names that does not exist is reported at the column, and a constraint
+/// ON CONSTRAINT names that does not exist with 42704 and no position.
+#[test]
+fn a_missing_name_inside_a_conflict_target_is_reported() {
+    let at = |sql, message, pos| -> Case<'_> { (sql, &[], &[], "42703", message, Some(pos)) };
+    let head = "INSERT INTO t (id, n) VALUES (5, 1) ON CONFLICT";
+    let sqls = [
+        format!("{head} ((nope + 1)) DO NOTHING"),
+        format!("{head} (lower(nope)) DO NOTHING"),
+        format!("{head} (id) WHERE nope > 0 DO NOTHING"),
+        format!("{head} (id) WHERE t.nope > 0 DO NOTHING"),
+        format!("{head} ((n + 1)) WHERE nope DO NOTHING"),
+        format!("{head} ON CONSTRAINT nope DO NOTHING"),
+    ];
+    let missing = "constraint \"nope\" for table \"t\" does not exist";
+    let cases: [Case<'_>; 7] = [
+        at(&sqls[0], NOPE, 51),
+        at(&sqls[1], NOPE, 56),
+        at(&sqls[2], NOPE, 60),
+        at(&sqls[3], "column t.nope does not exist", 60),
+        at(&sqls[4], NOPE, 65),
+        (&sqls[5], &[], &[], "42704", missing, None),
+        (
+            "INSERT INTO t AS x (id, n) VALUES (5, 1) ON CONFLICT ((x.nope + 1)) DO NOTHING",
+            &[],
+            &[],
+            "42703",
+            "column x.nope does not exist",
+            Some(56),
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
 const ABC: &str = "invalid input syntax for type integer: \"abc\"";
 
 /// A partial index's predicate is analysed when the index is made, rows
