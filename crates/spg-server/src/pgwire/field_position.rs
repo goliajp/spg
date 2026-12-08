@@ -118,6 +118,9 @@ pub(super) fn message_position(sql: &str, msg: &str) -> Option<usize> {
     {
         return field_target_position(sql, column, field);
     }
+    if msg.contains("\" appears twice in ") && msg.ends_with(" constraint") {
+        return spg_sql::element_position::repeated_key_position(sql, spg_sql::lexer::Dialect::PG);
+    }
     if msg.ends_with(" specified more than once") {
         return insert_column_position(sql, quoted.first()?, 2);
     }

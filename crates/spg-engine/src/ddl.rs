@@ -1497,9 +1497,7 @@ impl Engine {
         // Where the constraint element starts: PG's caret for a refused `USING INDEX`.
         at: spg_sql::ast::SrcToken,
     ) -> Result<(), EngineError> {
-        if let spg_sql::ast::TableConstraint::Check { expr, .. } = &tc {
-            self.check_table_expr(tbl, expr, crate::expr_names::Place::Row)?;
-        }
+        self.vet_added_constraint(tbl, &tc)?;
         if let spg_sql::ast::TableConstraint::Unique { name: Some(n), .. }
         | spg_sql::ast::TableConstraint::Index { name: Some(n), .. } = &tc
         {

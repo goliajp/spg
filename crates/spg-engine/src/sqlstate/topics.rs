@@ -68,6 +68,9 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("user cannot be renamed") || msg.contains("bootstrap superuser must have") {
         return Some("0A000");
     }
+    if msg.contains("\" appears twice in ") && msg.ends_with(" constraint") {
+        return Some("42701");
+    }
     if msg.contains("role name \"") && msg.contains("\" is reserved") {
         return Some("42939");
     }
