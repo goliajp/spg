@@ -167,3 +167,43 @@ fn a_standard_body_uses_the_collation_bound_at_create() {
     check(&mut s, &[("set search_path = ''", "")]);
     check(&mut s, &calls);
 }
+
+/// A bound collation is followed when its schema is renamed, or it is
+/// renamed or moved, as PostgreSQL 18.6 follows its oid.
+#[test]
+fn a_bound_collation_follows_a_rename() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(&mut s, SETUP);
+    check(
+        &mut s,
+        &[
+            ("create schema t2", ""),
+            (
+                "create function public.fr(text, text) returns boolean language sql return $1 < $2 collate c",
+                "",
+            ),
+            ("set search_path = public", ""),
+        ],
+    );
+    let reads = |at: &str| {
+        let def = format!(" SELECT x\n   FROM t\n  ORDER BY (x COLLATE {at});");
+        [
+            ("select string_agg(a, ',') from public.v", "a,b,B,C".into()),
+            ("refresh materialized view public.mv", String::new()),
+            ("select string_agg(x, ',') from public.mv", "a,b,B,C".into()),
+            ("select public.fr('a', 'B')", "t".into()),
+            ("select definition from pg_matviews where matviewname = 'mv'", def),
+        ]
+    };
+    for (alter, at) in [
+        ("alter schema s rename to s2", "s2.c"),
+        ("alter collation s2.c rename to d", "s2.d"),
+        ("alter collation s2.d set schema t2", "t2.d"),
+    ] {
+        check(&mut s, &[(alter, "")]);
+        let cases = reads(at);
+        let cases: Vec<(&str, &str)> = cases.iter().map(|(q, w)| (*q, w.as_str())).collect();
+        check(&mut s, &cases);
+    }
+}
