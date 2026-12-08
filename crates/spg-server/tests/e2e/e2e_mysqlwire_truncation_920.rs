@@ -190,4 +190,6 @@ fn a_string_past_doubles_range_is_its_largest() {
     );
 }
 
+#[path = "e2e_mysqlwire_truncation_920/expression_dml.rs"]
+mod expression_dml;
 mod strict_dml;
