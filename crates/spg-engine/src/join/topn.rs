@@ -20,7 +20,7 @@ impl<'a> TopNSort<'a> {
         Self {
             order: &stmt.order_by,
             descs: stmt.order_by.iter().map(|term| term.desc).collect(),
-            collations: orderby::mysql_join::concat_collations(stmt, &stmt.order_by, ctx),
+            collations: orderby::mysql_join::source_collations(stmt, &stmt.order_by, ctx, true),
         }
     }
 

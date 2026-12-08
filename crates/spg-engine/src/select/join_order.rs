@@ -47,9 +47,10 @@ impl<'a> JoinOrderKeys<'a> {
         &self,
         distinct: bool,
         context: &EvalContext<'_>,
+        source: &mut Vec<Option<Collated>>,
     ) -> Result<Option<Vec<Option<Collated>>>, EngineError> {
         (context.mysql_dialect && (distinct || self.aliases.is_some()))
-            .then(|| orderby::order_by_collations(self.order(), context))
+            .then(|| self.sort_collations(context, core::mem::take(source)))
             .transpose()
     }
 
@@ -58,10 +59,8 @@ impl<'a> JoinOrderKeys<'a> {
         stmt: &SelectStatement,
         ctx: &EvalContext<'_>,
     ) -> Vec<Option<Collated>> {
-        if stmt.distinct || self.aliases.is_some() {
-            return Vec::new();
-        }
-        orderby::mysql_join::concat_collations(stmt, self.order, ctx)
+        let include_concat = !stmt.distinct && self.aliases.is_none();
+        orderby::mysql_join::source_collations(stmt, self.order, ctx, include_concat)
     }
 
     pub(super) fn sort_collations(
