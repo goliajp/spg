@@ -91,6 +91,7 @@ pub(crate) mod ts_dicts;
 mod type_attributes;
 mod type_drop;
 mod types;
+pub(crate) mod view_collations;
 mod view_columns;
 mod view_dependents;
 pub(crate) mod view_operators;
@@ -4794,11 +4795,7 @@ impl Engine {
         // relation has now (unqualified for one relation, even aliased; by
         // alias in a join), and every relation and text search configuration it names is bound.
         let mut body = s.body;
-        self.expand_view_wildcards(&mut body)?;
-        crate::row_stars::expand_select(self.active_catalog(), &mut body);
-        crate::qualify::bind_relations(&mut body, self.active_catalog());
-        view_routines::bind_routines(&mut body, self.active_catalog());
-        self.bind_ts_configs(&mut body);
+        self.bind_view_body(&mut body)?;
         let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(body));
         let def = spg_storage::ViewDef {
             name,
@@ -5255,10 +5252,7 @@ impl Engine {
         }
         // stored as PostgreSQL analyses it: `*` expanded, names bound
         let mut mat_body = s.body.clone();
-        self.expand_view_wildcards(&mut mat_body)?;
-        crate::row_stars::expand_select(self.active_catalog(), &mut mat_body);
-        self.bind_ts_configs(&mut mat_body);
-        view_routines::bind_routines(&mut mat_body, self.active_catalog());
+        self.bind_matview_body(&mut mat_body)?;
         let body_repr = alloc::format!("{mat_body}");
         let mysql_ctas = s.as_plain_table && self.sess().speaks_mysql;
         // the body runs, simplified, to learn the columns (and, WITH DATA, the rows)
