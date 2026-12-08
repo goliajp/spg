@@ -90,3 +90,35 @@ fn handwritten_array_agg_in_a_scalar_subquery_keeps_its_definition() {
         vec![vec![Value::text("{10000000001,NULL,10000000002}")]]
     );
 }
+
+#[test]
+fn a_saved_array_wrapper_keeps_its_empty_result_after_reopening() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("array.db");
+    let mut db = Database::open_path(&path).unwrap();
+    create_source(&mut db);
+    db.execute(
+        "CREATE VIEW arr_legacy AS SELECT (         SELECT array_agg(__spg_arr_c) FROM LATERAL (         SELECT score FROM arr_src WHERE id < 0) AS __spg_arr_t(__spg_arr_c)) AS nums",
+    )
+    .unwrap();
+    let text = definition(&mut db, "arr_legacy");
+    assert!(text.contains("FROM LATERAL"), "{text}");
+    assert!(
+        text.contains("array_agg(__spg_arr_t.__spg_arr_c)"),
+        "{text}"
+    );
+    let read = "SELECT nums::text, nums IS NULL, pg_typeof(nums)::oid FROM arr_legacy";
+    let before = db.query(read).unwrap();
+    drop(db);
+    let mut reopened = Database::open_path(&path).unwrap();
+    assert_eq!(definition(&mut reopened, "arr_legacy"), text);
+    assert_eq!(reopened.query(read).unwrap(), before);
+    assert_eq!(
+        before,
+        vec![vec![
+            Value::text("{}"),
+            Value::Bool(false),
+            Value::BigInt(1016)
+        ]]
+    );
+}
