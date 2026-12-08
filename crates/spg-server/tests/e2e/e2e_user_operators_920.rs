@@ -16,6 +16,22 @@ mod declarations;
 mod int_declarations;
 
 #[test]
+fn builtin_bigint_inequality_operator_drop_rolls_back() {
+    let dir = unique_dir();
+    let (child, mut stream) = start(&dir);
+    let _child = crate::common::ChildGuard(child);
+    for sql in [
+        "CREATE OPERATOR <># (FUNCTION = int8ne, LEFTARG = bigint, RIGHTARG = bigint)",
+        "BEGIN",
+        "DROP OPERATOR <># (bigint, bigint)",
+        "ROLLBACK",
+    ] {
+        ok(&mut stream, sql);
+    }
+    assert_eq!(one(&mut stream, "SELECT 1::bigint <># 2::bigint"), "t");
+}
+
+#[test]
 fn an_operator_is_made_used_listed_and_dropped() {
     let dir = unique_dir();
     let (child, mut s) = start(&dir);

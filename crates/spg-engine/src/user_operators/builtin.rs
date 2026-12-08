@@ -90,6 +90,11 @@ const BUILTINS: &[Builtin] = &[
         result: DataType::Bool,
     },
     Builtin {
+        key: "pg_catalog\0int8ne",
+        oid: 468,
+        result: DataType::Bool,
+    },
+    Builtin {
         key: "pg_catalog\0int8lt",
         oid: 469,
         result: DataType::Bool,
