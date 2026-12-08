@@ -72,6 +72,7 @@ mod sequence_drop;
 pub(crate) mod sequence_rename;
 mod stored_expr_rename;
 mod stored_name;
+mod stored_quals;
 mod text_keys;
 pub(crate) use sequence_drop::shown_relation;
 pub(crate) mod extension_names;
@@ -2482,6 +2483,7 @@ impl Engine {
         for e in parts.chain(stmt.partial_predicate.iter_mut()) {
             self.bind_ts_configs_in_expr(e);
         }
+        self.check_index_predicate(&stmt)?;
         // an omitted name is chosen before the partition fan-out, which children inherit
         if stmt.name.is_empty() {
             stmt.name = self.choose_auto_index_name(&stmt);

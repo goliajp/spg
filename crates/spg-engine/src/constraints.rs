@@ -2106,12 +2106,7 @@ pub(crate) fn enforce_unique_index_inserts_of(
                 let tmp_row = spg_storage::Row {
                     values: row_values.clone(),
                 };
-                let v = eval::eval_expr(expr, &tmp_row, &ctx).map_err(|e| {
-                    EngineError::Unsupported(alloc::format!(
-                        "UNIQUE INDEX {:?} expression eval: {e:?}",
-                        idx.name
-                    ))
-                })?;
+                let v = eval::eval_expr(expr, &tmp_row, &ctx).map_err(EngineError::from)?;
                 // A NULL key exempts the row, exactly as a NULL column
                 // value does under NULLS DISTINCT.
                 if v.is_null() {
@@ -2456,12 +2451,7 @@ impl<'a> UniqueIndexKeyer<'a> {
                     let r = row.get_or_insert_with(|| spg_storage::Row {
                         values: values.to_vec(),
                     });
-                    eval::eval_expr(expr, r, &self.ctx).map_err(|e| {
-                        EngineError::Unsupported(alloc::format!(
-                            "UNIQUE INDEX {:?} expression eval: {e:?}",
-                            self.idx.name
-                        ))
-                    })?
+                    eval::eval_expr(expr, r, &self.ctx).map_err(EngineError::from)?
                 }
             });
         }
@@ -2478,12 +2468,7 @@ impl<'a> UniqueIndexKeyer<'a> {
         let tmp_row = spg_storage::Row {
             values: values.to_vec(),
         };
-        let v = eval::eval_expr(expr, &tmp_row, &self.ctx).map_err(|e| {
-            EngineError::Unsupported(alloc::format!(
-                "UNIQUE INDEX {:?} predicate eval: {e:?}",
-                self.idx.name
-            ))
-        })?;
+        let v = eval::eval_expr(expr, &tmp_row, &self.ctx).map_err(EngineError::from)?;
         Ok(predicate_truthy(&v))
     }
 

@@ -183,3 +183,68 @@ fn a_missing_conflict_target_column_is_at_the_target() {
 
 const ABC: &str = "invalid input syntax for type integer: \"abc\"";
 
+/// A partial index's predicate is analysed when the index is made, rows
+/// or none, and a row it cannot be computed for fails with the
+/// evaluator's own message.
+#[test]
+fn a_partial_index_predicate_is_analysed_at_create() {
+    let cases: [Case<'_>; 7] = [
+        (
+            "CREATE UNIQUE INDEX ui ON t (id) WHERE n > 'abc'",
+            &[],
+            &[],
+            "22P02",
+            ABC,
+            Some(44),
+        ),
+        (
+            "CREATE INDEX ix2 ON t (id) WHERE n > 'abc'",
+            &[],
+            &[],
+            "22P02",
+            ABC,
+            Some(38),
+        ),
+        (
+            "CREATE INDEX ix2 ON t (id) WHERE a > 1",
+            &[],
+            &[],
+            "42883",
+            "operator does not exist: text > integer",
+            Some(36),
+        ),
+        (
+            "CREATE INDEX ix2 ON t (id) WHERE d > 'not a date'",
+            &[],
+            &[],
+            "22007",
+            "invalid input syntax for type date: \"not a date\"",
+            Some(38),
+        ),
+        (
+            "CREATE INDEX ix2 ON t (id) WHERE n",
+            &[],
+            &[],
+            "42804",
+            "argument of WHERE must be type boolean, not type integer",
+            Some(34),
+        ),
+        (
+            "CREATE UNIQUE INDEX ui ON t (id) WHERE 1 / (n - 1) > 0",
+            &[],
+            &[],
+            "22012",
+            "division by zero",
+            None,
+        ),
+        (
+            "CREATE UNIQUE INDEX ui ON t (id) WHERE n > 0 AND a = 'x'",
+            &[],
+            &[],
+            "ok",
+            "",
+            None,
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}

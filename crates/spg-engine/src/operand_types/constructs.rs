@@ -79,7 +79,7 @@ fn node(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Result<(), EngineErro
 
 /// A condition of `clause`: an untyped string is read as a boolean, and
 /// anything else is one already.
-fn boolean(
+pub(crate) fn boolean(
     clause: &'static str,
     e: &Expr,
     cols: &[ColumnSchema],
