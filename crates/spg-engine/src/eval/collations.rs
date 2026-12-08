@@ -78,7 +78,10 @@ fn unlisted_in_new_body(collation: &str, ctx: &EvalContext<'_>) -> bool {
         bare_of(key) == bare
             && match schema {
                 Some(s) => schema_of(key) == s,
-                None => cat.effective_search_path().iter().any(|s| s == schema_of(key)),
+                None => cat
+                    .effective_search_path()
+                    .iter()
+                    .any(|s| s == schema_of(key)),
             }
     };
     !(crate::collate::names::made(collation)

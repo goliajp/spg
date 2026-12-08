@@ -36,7 +36,10 @@ fn a_declared_collation_is_named_as_pg_collation_lists_it() {
                 &de_utf8,
             ),
             ("create domain d1 as text collate \"de_DE.utf8\"", &de_utf8),
-            ("create type ct as (x text collate \"de_DE.utf8\")", &de_utf8),
+            (
+                "create type ct as (x text collate \"de_DE.utf8\")",
+                &de_utf8,
+            ),
             (
                 "create table t7 (f text collate \"en_US\", g text collate \"en_US.utf8\", h text collate \"C.utf8\", i text collate \"ucs_basic\", j text collate \"de-DE-x-icu\", k text collate \"default\", l text collate \"unicode\", m text collate \"pg_c_utf8\")",
                 "",
