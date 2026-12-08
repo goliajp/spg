@@ -311,3 +311,34 @@ fn mysql_inner_join_binary_column_sorts_before_limit() {
         assert_eq!(ids, [3, 4, 7, 1], "{sql}");
     }
 }
+
+#[test]
+fn mysql_left_join_binary_column_pads_prepared_distinct_order() {
+    use crate::e2e_mysqlwire_query::{is_result_eof, read_columns_eof};
+    use crate::e2e_mysqlwire_stmt::{read_prepare_ok, send_prepare};
+
+    let (_guard, addr) = spawn();
+    let mut conn = auth_open_mode(&addr);
+    binary_column_fixture(&mut conn);
+    send_prepare(
+        &mut conn,
+        "SELECT DISTINCT l.id,l.s AS k,r.extra FROM t l LEFT JOIN u r ON l.id=r.id ORDER BY k,l.id LIMIT 5 OFFSET 1",
+    );
+    let (id, cols, params) = read_prepare_ok(&mut conn);
+    assert_eq!((cols, params), (3, 0));
+    let mut payload = vec![0x17];
+    payload.extend_from_slice(&id.to_le_bytes());
+    payload.push(0);
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    write_packet(&mut conn, 0, &payload);
+    assert_eq!(read_packet(&mut conn).1, [3]);
+    for _ in 0..3 {
+        read_packet(&mut conn);
+    }
+    read_columns_eof(&mut conn);
+    for expected in [3, 4, 8, 7, 1] {
+        let (_, row) = read_packet(&mut conn);
+        assert_eq!(u32::from_le_bytes(row[2..6].try_into().unwrap()), expected);
+    }
+    assert!(is_result_eof(&read_packet(&mut conn).1));
+}
