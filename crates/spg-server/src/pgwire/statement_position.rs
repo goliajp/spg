@@ -6,8 +6,11 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use spg_engine::EngineError;
+use spg_engine::{EngineError, substitute_placeholders_typed};
+use spg_sql::ast::Statement;
 use spg_sql::lexer::{Dialect, Token, tokenize_with_offsets};
+use spg_sql::parser::parse_statement;
+use spg_storage::Value;
 
 use super::{Portal, PreparedStmt, engine_error_to_wire_conn, parse_error_position, read_cstring};
 
@@ -34,37 +37,125 @@ pub(super) fn in_parse_text(e: &EngineError, text: &str, sql: &str) -> Option<us
 /// An Execute's ErrorResponse: SQLSTATE, message and position.
 pub(super) type ExecuteError = (Cow<'static, str>, String, Option<usize>);
 
-/// What Execute answers for `e` raised running `stmt`, or running
-/// `rendered`, the text its AST gives once its parameters' values are
-/// written in. A position is located in the client's text, which only
-/// holds where the two read token for token alike, a parameter's value
-/// being one token, or where both texts place it after the same prefix.
+/// What Execute answers for `e` raised running `stmt` with `params`
+/// bound. A position is located in the client's text; with parameters it
+/// is sent only where the text the statement renders to once their values
+/// are written in places it on the same token, not a parameter, and, for a
+/// literal found by searching the text, where no parameter's value could be
+/// the one refused: a bound value has no position.
 pub(super) fn refusal(
     e: &EngineError,
     conn_state: &crate::ConnState,
     stmt: &PreparedStmt,
-    rendered: Option<&str>,
+    params: &[Value<'static>],
 ) -> ExecuteError {
     let (code, msg) = engine_error_to_wire_conn(e, conn_state);
-    let at = parse_error_position(e, &stmt.sql).filter(|&at| {
-        rendered.is_none_or(|r| {
-            let prefix = |s: &str| s.chars().take(at - 1).collect::<String>();
-            same_tokens(&stmt.sql, r)
-                || (parse_error_position(e, r) == Some(at) && prefix(&stmt.sql) == prefix(r))
-        })
-    });
+    let at = parse_error_position(e, &stmt.sql)
+        .filter(|&at| params.is_empty() || in_both(e, stmt, params, at).is_some());
     let lead = stmt.text.chars().take_while(|c| c.is_whitespace()).count();
     (code, msg, at.map(|at| at + lead))
 }
 
-fn same_tokens(sql: &str, rendered: &str) -> bool {
-    let tokenize = |s| tokenize_with_offsets(s, Dialect::PG).map(|(t, _)| t);
-    let (Ok(written), Ok(run)) = (tokenize(sql), tokenize(rendered)) else {
-        return false;
+fn in_both(
+    e: &EngineError,
+    stmt: &PreparedStmt,
+    params: &[Value<'static>],
+    at: usize,
+) -> Option<()> {
+    let render = |mut ast: Statement| {
+        substitute_placeholders_typed(&mut ast, params, &stmt.bind_oids).ok()?;
+        Some(ast.to_string())
     };
-    written.len() == run.len()
-        && written
-            .iter()
-            .zip(&run)
-            .all(|(w, r)| matches!(w, Token::Placeholder(_)) || w == r)
+    let rendered = render(stmt.ast.clone())?;
+    let there = parse_error_position(e, &rendered)?;
+    let tokenize = |s: &str| tokenize_with_offsets(s, Dialect::PG).ok();
+    let (written, written_at) = tokenize(&stmt.sql)?;
+    let (run, run_at) = tokenize(&rendered)?;
+    let here = token_at(&stmt.sql, &written_at, at)?;
+    let there = token_at(&rendered, &run_at, there)?;
+    // the rendering parenthesizes expressions: (- '10'), (t2.id + 0)
+    let bare = |t: &&Token| !matches!(t, Token::LParen | Token::RParen);
+    // each parameter's value as it renders alone: `-5`, `'…'::date`
+    let mut values: Vec<Option<Vec<Token>>> = vec![None; params.len()];
+    let mut value = |n: u16| -> Option<Vec<Token>> {
+        let slot = values.get_mut(usize::from(n).checked_sub(1)?)?;
+        if slot.is_none() {
+            let one = render(parse_statement(&format!("SELECT ${n}")).ok()?)?;
+            let tokens = tokenize(&one)?.0;
+            // less `SELECT` and the end of input
+            let alone = tokens.get(1..tokens.len().checked_sub(1)?)?;
+            *slot = Some(alone.iter().filter(bare).cloned().collect());
+        }
+        slot.clone()
+    };
+    // up to the token, or from it to the end, the two texts read alike but
+    // for each parameter's value (the rendering also adds what was left
+    // out before or after it: `MERGE INTO t t USING t2 t2`)
+    let run: Vec<(usize, &Token)> = run.iter().enumerate().filter(|(_, t)| bare(t)).collect();
+    let token = &written[here.0];
+    let mut lands = |written: &mut dyn Iterator<Item = &Token>,
+                     run: &mut dyn Iterator<Item = &(usize, &Token)>| {
+        for t in written.filter(bare) {
+            if let Token::Placeholder(n) = t {
+                for _ in 0..value(*n)?.len() {
+                    run.next()?;
+                }
+            } else if !run.next().is_some_and(|r| alike(r.1, t)) {
+                return None;
+            }
+        }
+        let &(i, r) = run.next()?;
+        (alike(r, token) && (i, here.1) == there).then_some(())
+    };
+    let found = lands(&mut written[..here.0].iter(), &mut run.iter()).is_some()
+        || lands(
+            &mut written[here.0 + 1..].iter().rev(),
+            &mut run.iter().rev(),
+        )
+        .is_some();
+    if !found || matches!(token, Token::Placeholder(_)) || !bare(&token) {
+        return None;
+    }
+    // a literal the error's text was searched for, which a value could also be
+    let carried = matches!(e, EngineError::Parse(_) | EngineError::Located { .. })
+        || e.error_token().is_some();
+    if carried || !matches!(written[here.0], Token::String(_)) {
+        return Some(());
+    }
+    let placeholders: Vec<u16> = written
+        .iter()
+        .filter_map(|t| match t {
+            Token::Placeholder(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    for n in placeholders {
+        for t in value(n)? {
+            let Token::String(s) = t else { continue };
+            let alone = format!("SELECT '{}'", s.replace('\'', "''"));
+            if parse_error_position(e, &alone).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+/// The token of `sql` the 1-based character position `at` falls in, and
+/// how many characters into it.
+fn token_at(sql: &str, offsets: &[usize], at: usize) -> Option<(usize, usize)> {
+    let byte = sql
+        .char_indices()
+        .nth(at.checked_sub(1)?)
+        .map_or(sql.len(), |(b, _)| b);
+    let i = offsets.partition_point(|&o| o <= byte).checked_sub(1)?;
+    Some((i, sql[offsets[i]..byte].chars().count()))
+}
+
+/// The same token, a word the rendering spells in lower case included.
+fn alike(run: &Token, written: &Token) -> bool {
+    match (run, written) {
+        (Token::Ident(r), Token::Ident(w)) => r.eq_ignore_ascii_case(w),
+        _ => run == written,
+    }
 }

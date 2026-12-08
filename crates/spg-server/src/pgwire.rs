@@ -4216,7 +4216,7 @@ fn handle_execute(
             Err(e) => {
                 // what a row raised before the error goes ahead of it
                 drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
-                return Err(refusal(&e, conn_state, stmt, None));
+                return Err(refusal(&e, conn_state, stmt, &portal.params));
             }
         };
         send_command_complete(stream, &format!("SELECT {row_count}"))
@@ -4243,8 +4243,6 @@ fn handle_execute(
         .and_then(parse_timeout_ms)
         .unwrap_or(0)
         > 0;
-    // a queued statement with parameters runs as the text its AST renders to
-    let mut rendered = None;
     let (result, logged) = if *tx_state == b'I' && state.wal.is_some() && plain_dml && !timeout_set
     {
         if matches!(role, Role::ReadOnly) {
@@ -4271,11 +4269,10 @@ fn handle_execute(
         let (result, wal_outcome, leader_audited) = crate::commit_queue_execute(
             state,
             Some(conn_state),
-            bind_sql.clone(),
+            bind_sql,
             &queue_flag,
             lock_wait_deadline(settings),
         );
-        rendered = (!portal.params.is_empty()).then_some(bind_sql);
         if let Err(e) = wal_outcome {
             return Err(proto(format!("Execute: durability append failed: {e}")));
         }
@@ -4494,7 +4491,7 @@ fn handle_execute(
         Err(e) => {
             // and ahead of its error, as on the simple protocol
             drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
-            return Err(refusal(&e, conn_state, stmt, rendered.as_deref()));
+            return Err(refusal(&e, conn_state, stmt, &portal.params));
         }
         // v7.5.0 — QueryResult is #[non_exhaustive].
         Ok(_) => return Err(proto("unexpected QueryResult variant".to_string())),
