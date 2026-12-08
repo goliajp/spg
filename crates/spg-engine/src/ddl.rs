@@ -3666,16 +3666,8 @@ impl Engine {
                     inner: alloc::boxed::Box::new(e),
                 }
             })?;
-            if crate::collate::is_supported(name)
-                && (name.eq_ignore_ascii_case("C")
-                    || name.eq_ignore_ascii_case("POSIX")
-                    || name.eq_ignore_ascii_case("default"))
-            {
-                continue;
-            }
-            if !crate::collate::is_known(name) {
-                // v7.38.18 (G2) — see the ALTER site: PG 18.4 refuses a
-                // name that is not in its catalogue, and so does this.
+            // PG 18.4 refuses a name not in its catalogue, an unquoted `C` folded to `c` too
+            if !crate::collate::is_known(name) || self.miscased_builtin(&written) {
                 return Err(self.undeclarable_collation(&written, name, nth));
             }
             if !crate::collate::is_supported(name) {

@@ -11,13 +11,6 @@ use spg_sql::ast::SrcToken;
 use super::collations::{Found, refused};
 use crate::{Engine, EngineError};
 
-/// SPG's and MySQL's spellings, which PostgreSQL has no collation for.
-fn foreign(name: &str) -> bool {
-    let lc = name.to_ascii_lowercase();
-    spg_sql::charset::is_mysql_collation(&lc)
-        || matches!(lc.as_str(), "binary" | "case_insensitive" | "nocase")
-}
-
 impl Engine {
     /// The identity of the collation `name`, written at `token`, names, so
     /// that two spellings of one collation compare equal; refused when it
@@ -45,16 +38,25 @@ impl Engine {
             Ok(Some(Found::User(key))) => return Ok(self.made_identity(key)),
             Ok(Some(Found::Builtin(_, builtin))) => return Ok(String::from(builtin)),
             Err(schema) => refused(schema),
-            // a locale this build performs, spelled the POSIX way
-            Ok(None) if crate::collate::is_known(name) && !foreign(name) => {
-                return Ok(String::from(name));
-            }
+            // only a row of pg_collation: not a locale this build would
+            // perform under another spelling (`de_DE.utf8`, `c`)
             Ok(None) => crate::collate::unknown_collation_error(name, false),
         };
         Err(EngineError::At {
             token,
             inner: Box::new(refusal),
         })
+    }
+
+    /// Whether `written` differs only in case from a row of pg_collation, as
+    /// an unquoted `C` or `POSIX` does once folded: on PostgreSQL's wire it
+    /// names nothing.
+    pub(super) fn miscased_builtin(&self, written: &str) -> bool {
+        !self.sess().speaks_mysql
+            && matches!(self.find_collation(written), Ok(None))
+            && crate::collation_catalog::PG_COLLATIONS
+                .iter()
+                .any(|r| r.1.eq_ignore_ascii_case(written))
     }
 
     /// The identity a column declaring the collation keyed `key` brings.
