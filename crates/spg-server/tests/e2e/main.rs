@@ -268,6 +268,7 @@ mod e2e_database_objects_920;
 mod e2e_database_size_920;
 mod e2e_date_minus_literal_920;
 mod e2e_datetime_arrays_920;
+mod e2e_datetime_range_edges_920;
 mod e2e_ddl_error_positions_920;
 mod e2e_deadlock_victim_920;
 mod e2e_declare_cursor_920;
