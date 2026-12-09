@@ -236,3 +236,112 @@ fn a_renamed_function_stays_in_its_schema() {
         "f2|fs,f|public"
     );
 }
+
+/// A schema written quoted keeps its case in a call: `"MySchema".f(1)`
+/// answered `schema "myschema" does not exist`, in a statement and in a
+/// body. Values measured against PostgreSQL 18.6.
+#[test]
+fn a_call_keeps_the_case_of_a_quoted_schema() {
+    crate::harness_920::check(&[
+        ("CREATE SCHEMA \"MySchema\"", "CREATE SCHEMA"),
+        (
+            "CREATE FUNCTION \"MySchema\".f(x int) RETURNS int LANGUAGE sql RETURN x + 1",
+            "CREATE FUNCTION",
+        ),
+        ("SELECT \"MySchema\".f(1), \"MySchema\".\"f\"(2)", "2|3"),
+        (
+            "SELECT \"MySchema\".f(x) FROM generate_series(1,2) x",
+            "2\n3",
+        ),
+        (
+            "SELECT myschema.f(1)",
+            "ERROR:  schema \"myschema\" does not exist",
+        ),
+        (
+            "CREATE FUNCTION h0() RETURNS int LANGUAGE sql AS 'SELECT \"MySchema\".f(1)'",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION h1() RETURNS int LANGUAGE sql RETURN \"MySchema\".f(1)",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION h2() RETURNS int LANGUAGE sql \
+             BEGIN ATOMIC SELECT \"MySchema\".f(2); END",
+            "CREATE FUNCTION",
+        ),
+        ("SELECT h0(), h1(), h2()", "2|2|3"),
+        ("SET search_path = ''", "SET"),
+        (
+            "SELECT \"MySchema\".f(5), public.h1(), public.h2()",
+            "6|2|3",
+        ),
+        (
+            "CREATE FUNCTION public.h3() RETURNS int LANGUAGE sql \
+             BEGIN ATOMIC SELECT \"MySchema\".f(3); END",
+            "CREATE FUNCTION",
+        ),
+        ("SELECT public.h3()", "4"),
+        ("RESET search_path", "RESET"),
+    ]);
+}
+
+/// A quoted schema keeps its case wherever a call is written: in FROM, in
+/// CALL, in a column default, a view and a WHERE clause; an unquoted one
+/// folds. Values measured
+/// against PostgreSQL 18.6.
+#[test]
+fn a_quoted_schema_keeps_its_case_in_every_call_position() {
+    let dropped = "ERROR:  function MySchema.f(integer) does not exist\nHINT:  No function \
+                   matches the given name and argument types. You might need to add explicit \
+                   type casts.";
+    crate::harness_920::check(&[
+        ("CREATE SCHEMA \"MySchema\"", "CREATE SCHEMA"),
+        ("CREATE SCHEMA s2", "CREATE SCHEMA"),
+        (
+            "CREATE FUNCTION \"MySchema\".f(x int) RETURNS int LANGUAGE sql RETURN x + 1",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION \"MySchema\".srf(n int) RETURNS SETOF int LANGUAGE sql \
+             BEGIN ATOMIC SELECT generate_series(1, srf.n); END",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION s2.g(x int) RETURNS int LANGUAGE sql RETURN x * 2",
+            "CREATE FUNCTION",
+        ),
+        ("CREATE TABLE log1(x int)", "CREATE TABLE"),
+        (
+            "CREATE PROCEDURE \"MySchema\".p(v int) LANGUAGE sql \
+             BEGIN ATOMIC INSERT INTO log1 VALUES (v); END",
+            "CREATE PROCEDURE",
+        ),
+        ("SELECT * FROM \"MySchema\".srf(3)", "1\n2\n3"),
+        ("CALL \"MySchema\".p(7)", "CALL"),
+        ("SELECT x FROM log1", "7"),
+        ("SELECT S2.g(4), \"s2\".g(5)", "8|10"),
+        (
+            "SELECT MySchema.f(1)",
+            "ERROR:  schema \"myschema\" does not exist",
+        ),
+        (
+            "CREATE TABLE d(x int DEFAULT \"MySchema\".f(10))",
+            "CREATE TABLE",
+        ),
+        ("INSERT INTO d DEFAULT VALUES", "INSERT 0 1"),
+        ("SELECT x FROM d", "11"),
+        (
+            "CREATE VIEW vq AS SELECT \"MySchema\".f(20) AS y",
+            "CREATE VIEW",
+        ),
+        ("SELECT y FROM vq", "21"),
+        ("SELECT x FROM d WHERE x = \"MySchema\".f(10)", "11"),
+        (
+            "SELECT count(*) FROM generate_series(1,3) g WHERE \"MySchema\".f(g) > 2",
+            "2",
+        ),
+        ("DROP FUNCTION \"MySchema\".f(int) CASCADE", "DROP FUNCTION"),
+        ("SELECT \"MySchema\".f(1)", dropped),
+    ]);
+}

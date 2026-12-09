@@ -13,9 +13,19 @@ use spg_storage::ColumnSchema;
 use crate::eval::{EvalContext, EvalError};
 use crate::{Engine, EngineError};
 
-/// A call's name, lower case, `pg_catalog`'s key when written so.
+/// A call's name, lower case, `pg_catalog`'s key when written so. A
+/// schema written quoted keeps its case: `"MySchema".f` is not `myschema.f`.
 pub(crate) fn called_name(name: &str, syntax: CallSyntax) -> String {
-    let lowered = name.to_ascii_lowercase();
+    let lowered = match name.rsplit_once(spg_sql::namespace::SEP) {
+        Some((schema, bare)) => {
+            alloc::format!(
+                "{schema}{}{}",
+                spg_sql::namespace::SEP,
+                bare.to_ascii_lowercase()
+            )
+        }
+        None => name.to_ascii_lowercase(),
+    };
     match syntax {
         CallSyntax::Catalog => spg_sql::namespace::written_relation_key("pg_catalog", &lowered),
         _ => lowered,
