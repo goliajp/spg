@@ -61,17 +61,22 @@ fn laid_out(cat: &Catalog, body: &str, form: BodyForm, hidden: bool) -> Option<S
         write_for_path(stmt, cat, hidden);
     }
     if form == BodyForm::Return {
-        let [Statement::Select(sel)] = stmts.as_slice() else {
+        let [Statement::Select(sel)] = stmts.as_mut_slice() else {
             return None;
         };
+        // a relation bound in `public` keeps its schema once the path hides
+        // `public`; under one that shows it, only a name written with its
+        // schema above keeps one
+        if !hidden {
+            crate::qualify::for_each_relation_ref(sel, &[], &mut |t, _| {
+                t.qualified = is_qualified(&t.name);
+            });
+        }
         let [SelectItem::Expr { expr, .. }] = sel.items.as_slice() else {
             return None;
         };
         let text = expr.to_string();
-        // a view's layout writes each relation for a path that has `public`
-        // on it; under one that hides it the names stay as just written
-        let view = (!hidden).then_some(cat);
-        let shown = crate::catalog_deparse::predicate_text_view(&text, &[], None, false, view);
+        let shown = crate::catalog_deparse::predicate_text_view(&text, &[], None, false, Some(cat));
         return Some(alloc::format!(
             "RETURN {}",
             one_line(&shown.unwrap_or(text))

@@ -218,6 +218,10 @@ fn viewdef_relation_text(r: &spg_sql::ast::TableRef) -> String {
     } else if let Some(b) = r.name.strip_prefix("__spg_pg_") {
         let bare = alloc::format!("pg_{b}");
         (spg_sql::keywords::quote(&bare), bare)
+    } else if r.qualified {
+        // written with its schema, `public` too: no path reaches it bare
+        let key = spg_sql::namespace::written_key(&r.name);
+        (spg_sql::keywords::quote_key(&key), r.name.clone())
     } else {
         (spg_sql::keywords::quote_key(&r.name), r.name.clone())
     };

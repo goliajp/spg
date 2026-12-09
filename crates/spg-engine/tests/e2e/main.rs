@@ -1075,6 +1075,7 @@ mod e2e_roles_without_tier_920;
 mod e2e_rollup;
 mod e2e_rollup_nested_group_col;
 mod e2e_round_negative_ndigits_round98;
+mod e2e_routine_body_cascade_920;
 mod e2e_routine_body_deps_920;
 mod e2e_routine_body_scope_920;
 mod e2e_routine_commit_920;
