@@ -78,7 +78,8 @@ impl Engine {
                 .find_collation(name)
                 .map_err(EngineError::Unsupported)?
             {
-                Some(Found::Builtin(..)) => {}
+                // `pg_catalog."C"` is the key `"C"` is
+                Some(Found::Builtin(_, bare)) => *name = alloc::string::String::from(bare),
                 Some(Found::User(key)) => *name = self.made_identity(key),
                 None => return Err(crate::collate::unknown_collation_error(name, false)),
             }

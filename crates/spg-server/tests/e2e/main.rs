@@ -489,6 +489,7 @@ mod e2e_index_key_collation_920;
 mod e2e_index_key_name_position_920;
 mod e2e_index_only_stream_round564;
 mod e2e_index_user_collation_920;
+mod e2e_index_user_collation_lookup_920;
 mod e2e_info_schema_domains_920;
 mod e2e_info_schema_user_collations_920;
 mod e2e_information_schema_helper_calls_920;
