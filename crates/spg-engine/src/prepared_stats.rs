@@ -193,7 +193,7 @@ impl Engine {
             let v = crate::eval::eval_expr(a, &blank, &ctx).map_err(EngineError::Eval)?;
             params.push(match declared.get(i) {
                 Some(ty) => self.as_declared(v, ty)?,
-                None => v,
+                None => self.as_inferred(v, &body, i)?,
             });
         }
         crate::describe_prepared::type_null_arguments(&mut body, &declared, &params);

@@ -1226,6 +1226,7 @@ mod e2e_timestamp_round32;
 mod e2e_timestamp_wall_cast_round289;
 mod e2e_timestampdiff;
 mod e2e_timestamptz_array_round310;
+mod e2e_timestamptz_text_param_920;
 mod e2e_timestamptz_typing;
 mod e2e_timezone_round221;
 mod e2e_to_bin_oct;
