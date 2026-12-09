@@ -89,9 +89,23 @@ impl Engine {
         )
     }
 
+    /// Record a checkpoint of this database written at `at_us`
+    /// (microseconds since the Unix epoch), with the counters as they
+    /// stand now. Every handle of the database reports it in
+    /// `pg_control_checkpoint()` and `pg_control_system()`, in place of
+    /// the host's.
+    pub fn note_checkpoint(&self, at_us: i64) {
+        *self.shared.last_checkpoint.lock() = Some((at_us, self.control_counters()));
+    }
+
     /// The one row of `pg_control_*` `name`.
     pub(crate) fn control_row(&self, name: &str) -> Row<'static> {
-        let facts = crate::host::control().unwrap_or_default();
+        let mut facts = crate::host::control().unwrap_or_default();
+        if let Some((at, (oid, xid))) = *self.shared.last_checkpoint.lock() {
+            facts.checkpoint_time_us = at;
+            facts.next_oid = oid;
+            facts.next_xid = xid;
+        }
         // a control file keeps whole seconds
         let checkpoint_time = match facts.checkpoint_time_us {
             0 => started_at(),

@@ -2738,7 +2738,7 @@ impl Database {
     /// Returns `None` if the database is in-memory.
     fn snapshot_checkpoint_job(&self) -> Option<CheckpointJob> {
         let p = self.persistence.as_ref()?;
-        control::note_checkpoint(self.engine.control_counters());
+        self.engine.note_checkpoint(control::now_us());
         Some(CheckpointJob {
             snapshot: self.engine.snapshot_data(),
             marker_lsn: self.commit_lsn.load(Ordering::SeqCst),

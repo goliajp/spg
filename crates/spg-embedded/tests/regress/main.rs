@@ -15,6 +15,7 @@ mod catalog_regclass_920;
 mod catalog_type_columns_920;
 mod constant_conjuncts_920;
 mod constraint_index_rename_920;
+mod control_functions_920;
 mod copy_from_file_round249;
 mod created_database_deps_920;
 mod created_database_index_functions_920;

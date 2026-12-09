@@ -2,12 +2,9 @@
 //! the time it opened, where it was a fixed 2020 instant, and
 //! `pg_control_checkpoint()` with its last checkpoint's counters, as
 //! PostgreSQL 18.6 keeps them in its control file.
-//!
-//! A standalone target: the last checkpoint is the process's, so a
-//! checkpoint any other test database takes in the same process would
-//! change what this one reads.
-
-mod common;
+//! Each database reports its own last checkpoint, as each PostgreSQL data
+//! directory has its own control file, also with another database of the
+//! same process checkpointing after it.
 
 use spg_embedded::Database;
 use spg_storage::Value;
@@ -47,5 +44,41 @@ fn the_start_time_and_the_last_checkpoint_are_this_process_s() {
             "SELECT next_oid > 'u'::regclass::oid FROM pg_control_checkpoint()"
         ),
         "f"
+    );
+}
+
+fn open_fresh(name: &str) -> Database {
+    let dir = std::env::temp_dir().join("spg-tests").join(format!(
+        "spg-control-{name}-{}",
+        crate::common::unique_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    Database::open_path(dir.join("d.spgdb")).unwrap()
+}
+
+#[test]
+fn each_database_reports_its_own_last_checkpoint() {
+    let row = "SELECT next_oid::text || ' ' || next_xid || ' ' || checkpoint_time::text \
+               FROM pg_control_checkpoint()";
+    let mut a = open_fresh("a");
+    a.execute("CREATE TABLE ta (i int)").unwrap();
+    a.checkpoint().unwrap();
+    let a_then = one(&mut a, row);
+    // a control file keeps whole seconds: B's checkpoint lands in a later one
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut b = open_fresh("b");
+    for t in ["tb1", "tb2", "tb3"] {
+        b.execute(&format!("CREATE TABLE {t} (i int)")).unwrap();
+    }
+    b.checkpoint().unwrap();
+    let b_then = one(&mut b, row);
+    assert_ne!(a_then, b_then);
+    assert_eq!(one(&mut a, row), a_then);
+    assert_eq!(
+        one(
+            &mut b,
+            "SELECT next_oid > 'tb3'::regclass::oid FROM pg_control_checkpoint()"
+        ),
+        "t"
     );
 }

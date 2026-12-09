@@ -149,6 +149,10 @@ pub(crate) struct Shared {
     /// What crash recovery quarantined in this process
     /// ([`wal_quarantine`]).
     pub(crate) wal_quarantine: Lock<Vec<wal_quarantine::Quarantined>>,
+    /// When the host last wrote a checkpoint of this database, in
+    /// microseconds since the Unix epoch, and `Engine::control_counters`
+    /// then: what PostgreSQL keeps in each data directory's control file.
+    pub(crate) last_checkpoint: Lock<Option<(i64, (u32, u64))>>,
 }
 
 /// v7.39 (round 552) — commit order, for SERIALIZABLE: a reader asks
