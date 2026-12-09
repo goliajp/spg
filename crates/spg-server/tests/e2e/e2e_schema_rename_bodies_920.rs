@@ -214,3 +214,99 @@ fn operators_move_with_their_schema() {
     });
     let _guard = crate::common::ChildGuard(child);
 }
+
+const DOTTED: [&str; 10] = [
+    "create schema s",
+    "create table public.t (v int)",
+    "insert into public.t values (4)",
+    "create table public.\"s.x\" (v int)",
+    "insert into public.\"s.x\" values (7)",
+    "create function public.\"s.f\"() returns int language sql return 9",
+    "create function public.d1() returns int language sql begin atomic select \"s.x\".v from public.t \"s.x\"; end",
+    "create function public.d2() returns int language sql begin atomic select v from public.\"s.x\"; end",
+    "create function public.d3() returns int language sql return public.\"s.f\"()",
+    "create function public.d4() returns int language sql begin atomic select \"s.x\".v from \"s.x\"; end",
+];
+
+#[test]
+fn a_quoted_name_with_a_dot_is_not_in_the_renamed_schema() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    run(&mut s, &DOTTED);
+    ok(&mut s, "alter schema s rename to s2");
+    let child = across_restarts(&dir, child, |s| {
+        let cases = [
+            ("select public.d1()", "4"),
+            ("select public.d2()", "7"),
+            ("select public.d3()", "9"),
+        ];
+        expect(s, &cases);
+        expect(s, &[("select public.d4()", "7")]);
+        ok(s, "set search_path = ''");
+        expect(s, &cases);
+        ok(s, "reset search_path");
+    });
+    let _guard = crate::common::ChildGuard(child);
+}
+
+const REG_ARGS: [&str; 9] = [
+    "create schema r",
+    "create sequence r.sq",
+    "select setval('r.sq', 41)",
+    "create type r.m as (a int)",
+    "create function r.f(int) returns int language sql return $1",
+    "create function r.g(r.m) returns int language sql return 1",
+    "create function public.q1() returns bigint language sql return pg_sequence_last_value('r.sq')",
+    "create function public.q2() returns text language sql return 'r.f(int)'::regprocedure::text",
+    "create function public.q3() returns text language sql return 'r.g(r.m)'::regprocedure::text",
+];
+
+#[test]
+fn a_constant_read_as_a_reg_type_argument_follows_a_renamed_schema() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    run(&mut s, &REG_ARGS);
+    ok(&mut s, "alter schema r rename to r2");
+    let child = across_restarts(&dir, child, |s| {
+        let cases = [
+            ("select public.q1()", "41"),
+            ("select public.q2()", "r2.f(integer)"),
+            ("select public.q3()", "r2.g(r2.m)"),
+        ];
+        expect(s, &cases);
+        ok(s, "set search_path = ''");
+        expect(s, &cases);
+        ok(s, "reset search_path");
+    });
+    let _guard = crate::common::ChildGuard(child);
+}
+
+const VIEWS: [&str; 7] = [
+    "create schema v",
+    "create table v.t (a int)",
+    "create function v.gen(n int) returns setof int language sql begin atomic select generate_series(1, n); end",
+    "create function v.one() returns int language sql return 1",
+    "create view public.w1 as select 'v.t'::regclass::text as r",
+    "create view public.w2 as select count(*) as c from v.gen(3) g",
+    "create view public.w3 as select 'v.one'::regproc::text as r",
+];
+
+#[test]
+fn a_view_follows_its_constants_and_from_functions_into_a_renamed_schema() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    run(&mut s, &VIEWS);
+    ok(&mut s, "alter schema v rename to v2");
+    let child = across_restarts(&dir, child, |s| {
+        let cases = [
+            ("select r from public.w1", "v2.t"),
+            ("select c from public.w2", "3"),
+            ("select r from public.w3", "v2.one"),
+        ];
+        expect(s, &cases);
+        ok(s, "set search_path = ''");
+        expect(s, &cases);
+        ok(s, "reset search_path");
+    });
+    let _guard = crate::common::ChildGuard(child);
+}

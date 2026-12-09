@@ -12,7 +12,7 @@ use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of, writte
 use spg_storage::Catalog;
 
 use super::collations::{Found, builtin};
-use super::schema_rename_exprs::each_dml_part;
+use super::dml_parts::each_dml_part;
 use crate::{Engine, EngineError};
 
 /// Each SELECT a WITH query holds, a data-modifying one's source query and

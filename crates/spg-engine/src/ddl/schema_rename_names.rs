@@ -7,11 +7,13 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use spg_sql::ast::{CastTarget, Expr, Literal};
 
 use super::schema_rename_exprs::rename_name;
 use super::ts_config_binding::takes_config;
+use crate::default_text::printed_argument_type;
 
 /// The `reg*` types a constant naming an object is read as, and whether
 /// the constant is a schema's name rather than a name in one.
@@ -27,9 +29,6 @@ const REG_TYPES: [(&str, bool); 10] = [
     ("regcollation", false),
     ("regnamespace", true),
 ];
-
-/// Functions whose first argument is read as a `regclass`.
-const READS_SEQUENCE: [&str; 3] = ["nextval", "currval", "setval"];
 
 /// The identifier `text` starts with, as SQL reads it, and what follows.
 fn leading_ident(text: &str) -> Option<(String, &str)> {
@@ -52,8 +51,50 @@ fn leading_ident(text: &str) -> Option<(String, &str)> {
 }
 
 /// A constant naming an object in schema `old`, or `old` itself when
-/// `whole`, written with `new`.
+/// `whole`, written with `new`; a routine's or an operator's argument
+/// types too, as `regprocedure` and `regoperator` read them.
 fn rename_constant(text: &mut String, old: &str, new: &str, whole: bool) -> bool {
+    let Some(open) = text.find('(').filter(|_| !whole && text.ends_with(')')) else {
+        return rename_leading(text, old, new, whole);
+    };
+    let mut head = String::from(&text[..open]);
+    let mut hit = rename_leading(&mut head, old, new, false);
+    let mut args: Vec<String> = split_args(&text[open + 1..text.len() - 1]);
+    for a in &mut args {
+        hit |= rename_leading(a, old, new, false);
+    }
+    if hit {
+        *text = format!("{head}({})", args.join(", "));
+    }
+    hit
+}
+
+/// The arguments of a `regprocedure` constant, split at the commas outside
+/// quotes and parentheses, each trimmed.
+fn split_args(list: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth, mut quoted) = (Vec::new(), String::new(), 0u32, false);
+    for c in list.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => {
+                out.push(String::from(cur.trim()));
+                cur.clear();
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    if !cur.trim().is_empty() || !out.is_empty() {
+        out.push(String::from(cur.trim()));
+    }
+    out
+}
+
+/// [`rename_constant`] of a single name.
+fn rename_leading(text: &mut String, old: &str, new: &str, whole: bool) -> bool {
     let Some((schema, rest)) = leading_ident(text) else {
         return false;
     };
@@ -80,11 +121,18 @@ fn reg_type(target: &str) -> Option<bool> {
 pub(super) fn rename_schema_in_node(n: &mut Expr, old: &str, new: &str) -> bool {
     match n {
         Expr::FunctionCall { name, args, .. } => {
-            let reads = READS_SEQUENCE.iter().any(|f| name.eq_ignore_ascii_case(f))
-                || takes_config(name, args.len());
+            let n = args.len();
             let mut hit = false;
-            if reads && let Some(Expr::Literal(Literal::String(s))) = args.first_mut() {
-                hit = rename_constant(s, old, new, false);
+            for (i, a) in args.iter_mut().enumerate() {
+                let Expr::Literal(Literal::String(s)) = a else {
+                    continue;
+                };
+                // a constant is read as the reg* type every overload takes there
+                let whole = (printed_argument_type(name, n, i).and_then(reg_type))
+                    .or((i == 0 && takes_config(name, n)).then_some(false));
+                if let Some(whole) = whole {
+                    hit |= rename_constant(s, old, new, whole);
+                }
             }
             rename_name(name, old, new) || hit
         }

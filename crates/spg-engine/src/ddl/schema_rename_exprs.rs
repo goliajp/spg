@@ -7,15 +7,12 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 
-use spg_sql::ast::{
-    CastTarget, Cte, CteBody, Expr, MergeStatement, SelectStatement, Statement, TableRef,
-    UpdateFromSources,
-};
+use spg_sql::ast::{Expr, SelectStatement, Statement, TableRef};
 use spg_sql::namespace::{SEP, bare_of, is_qualified, schema_of};
 use spg_storage::ColumnSchema;
 
+use super::dml_parts::{each_dml_part_named, merge_tables};
 use super::schema_rename_names::rename_schema_in_node;
 use crate::Engine;
 use crate::substitute::{
@@ -86,98 +83,15 @@ impl<'a> Edit<'a> {
     }
 }
 
-/// `name` in schema `old`, written `old.f` or as the key `old\0f`, named in
-/// `new` instead.
-fn renamed(name: &str, old: &str, new: &str) -> Option<String> {
-    let rest = name.strip_prefix(old)?;
-    let sep = rest.chars().next().filter(|c| *c == '.' || *c == SEP)?;
-    Some(format!("{new}{sep}{}", &rest[sep.len_utf8()..]))
-}
-
+/// `name`, the key `old\0f` of a name in schema `old`, named in `new`
+/// instead: the parser keys every name it reads with a schema, so a `.` is
+/// part of a quoted name such as `"s.x"`.
 pub(super) fn rename_name(name: &mut String, old: &str, new: &str) -> bool {
-    renamed(name, old, new).map(|r| *name = r).is_some()
-}
-
-/// A collation name in schema `old` named in `new`: only the key `old\0c`
-/// carries a schema, a `.` being part of a quoted name such as
-/// `"en_US.utf8"`.
-fn rename_collation(name: &mut String, old: &str, new: &str) -> bool {
     let hit = is_qualified(name) && schema_of(name) == old;
     if hit {
         *name = format!("{new}{SEP}{}", bare_of(name));
     }
     hit
-}
-
-/// What a statement holds beside the expressions its walker visits: each
-/// WITH query, the query an INSERT or a MERGE in a WITH reads, and the
-/// FROM of an UPDATE or the USING of a DELETE.
-pub(super) fn each_dml_part(
-    ctes: &mut [Cte],
-    from: Option<&mut UpdateFromSources>,
-    select: &mut dyn FnMut(&mut SelectStatement),
-    table: &mut dyn FnMut(&mut TableRef),
-    on: &mut dyn FnMut(&mut Expr),
-) {
-    each_dml_part_named(ctes, from, select, table, on, &mut |_| {});
-}
-
-/// [`each_dml_part`], each table a WITH query writes, and a MERGE's
-/// source table, handed to `target` by name.
-pub(super) fn each_dml_part_named(
-    ctes: &mut [Cte],
-    from: Option<&mut UpdateFromSources>,
-    select: &mut dyn FnMut(&mut SelectStatement),
-    table: &mut dyn FnMut(&mut TableRef),
-    on: &mut dyn FnMut(&mut Expr),
-    target: &mut dyn FnMut(&mut String),
-) {
-    for c in ctes {
-        match &mut c.body {
-            CteBody::Select(q) => select(q),
-            CteBody::Insert(i) => {
-                target(&mut i.table);
-                each_dml_part_named(&mut i.ctes, None, select, table, on, target);
-                if let Some(q) = &mut i.select_source {
-                    select(q);
-                }
-            }
-            CteBody::Update(u) => {
-                target(&mut u.table);
-                let from = u.from_sources.as_deref_mut();
-                each_dml_part_named(&mut u.ctes, from, select, table, on, target);
-            }
-            CteBody::Delete(d) => {
-                target(&mut d.table);
-                let from = d.using.as_deref_mut();
-                each_dml_part_named(&mut d.ctes, from, select, table, on, target);
-            }
-            CteBody::Merge(m) => {
-                merge_tables(m, target);
-                each_dml_part_named(&mut m.ctes, None, select, table, on, target);
-                if let Some(q) = &mut m.source_select {
-                    select(q);
-                }
-            }
-        }
-    }
-    if let Some(src) = from {
-        table(&mut src.from.primary);
-        for j in &mut src.from.joins {
-            table(&mut j.table);
-            if let Some(e) = &mut j.on {
-                on(e);
-            }
-        }
-    }
-}
-
-/// A MERGE's target, and its source when that is a table.
-fn merge_tables(m: &mut MergeStatement, target: &mut dyn FnMut(&mut String)) {
-    target(&mut m.target);
-    if m.source_select.is_none() {
-        target(&mut m.source);
-    }
 }
 
 fn edit_expr(e: &mut Expr, ed: &Edit<'_>) {
@@ -320,128 +234,18 @@ pub(super) fn edit_statement(stmt: &mut Statement, ed: &Edit<'_>) {
     };
 }
 
-/// Each stored expression, given the columns it reads, rewritten by an
-/// [`Edit`] made for them.
-pub(super) type ExprEdit<'a> = &'a dyn Fn(&str, &[ColumnSchema]) -> Option<String>;
-
-fn edit_slot(slot: &mut String, cols: &[ColumnSchema], f: ExprEdit<'_>) -> bool {
-    f(slot, cols).map(|r| *slot = r).is_some()
-}
-
-fn edit_opt(slot: &mut Option<String>, cols: &[ColumnSchema], f: ExprEdit<'_>) -> bool {
-    slot.as_mut().is_some_and(|s| edit_slot(s, cols, f))
-}
-
 impl Engine {
     /// Every expression the catalog keeps as text, its names in schema
     /// `old` named in `new`.
     pub(super) fn rename_schema_in_expressions(&mut self, old: &str, new: &str) {
-        let node = |n: &mut Expr| match n {
-            Expr::FunctionCall { name, .. } => rename_name(name, old, new),
-            Expr::Cast {
-                target: CastTarget::Named(t),
-                ..
-            } => rename_name(t, old, new),
-            Expr::UserOperator { name, .. } => rename_name(name, old, new),
-            _ => false,
-        };
-        let table = |t: &mut String| rename_name(t, old, new);
-        let coll = |c: &mut String| rename_collation(c, old, new);
+        let name = |t: &mut String| rename_name(t, old, new);
         let named = |n: &mut Expr| rename_schema_in_node(n, old, new);
-        let ed = (Edit::new(&named, &table).with_collation(&coll)).with_from_calls(&table);
+        let ed = (Edit::new(&named, &name).with_collation(&name)).with_from_calls(&name);
         let expr = |text: &str, _: &[ColumnSchema]| expr_edited(text, &ed);
         let stmt = |text: &str| statement_edited(text, &ed);
         self.edit_stored_texts(&expr, &stmt);
-        // the relation references have already followed the individual moves
-        let view = Edit::new(&node, &|_| false).with_collation(&coll);
-        self.rewrite_view_bodies(|body| statement_edited(body, &view));
+        // a view's relations have already followed, and are not renamed twice
+        self.rewrite_view_bodies(|body| statement_edited(body, &ed));
         self.edit_standard_bodies(&ed);
-    }
-
-    /// Every expression the catalog keeps as text through `expr`, and each
-    /// statement a rule runs through `stmt`, in the session's database; a
-    /// table is written only when one of its expressions changes.
-    pub(super) fn edit_stored_texts(
-        &mut self,
-        expr: ExprEdit<'_>,
-        stmt: &dyn Fn(&str) -> Option<String>,
-    ) {
-        let cat = self.active_catalog_mut();
-        for key in cat.table_names() {
-            let Some(t) = cat.get(&key).filter(|_| cat.in_current_database(&key)) else {
-                continue;
-            };
-            let mut schema = t.schema().clone();
-            let cols = schema.columns.clone();
-            let mut changed = false;
-            for c in &mut schema.checks {
-                changed |= edit_slot(&mut c.expr, &cols, expr);
-            }
-            for p in &mut schema.policies {
-                changed |= edit_opt(&mut p.using_expr, &cols, expr);
-                changed |= edit_opt(&mut p.with_check_expr, &cols, expr);
-            }
-            for c in &mut schema.columns {
-                changed |= edit_opt(&mut c.generated_stored_expr, &cols, expr);
-                changed |= edit_opt(&mut c.default_text, &cols, expr);
-                changed |= edit_opt(&mut c.runtime_default, &cols, expr);
-            }
-            let mut indices: Vec<_> = t
-                .indices()
-                .iter()
-                .map(|i| (i.expression.clone(), i.partial_predicate.clone()))
-                .collect();
-            let mut index_changed = false;
-            for (e, p) in &mut indices {
-                index_changed |= edit_opt(e, &cols, expr);
-                index_changed |= edit_opt(p, &cols, expr);
-            }
-            if !changed && !index_changed {
-                continue;
-            }
-            let Some(t) = cat.get_mut(&key) else {
-                continue;
-            };
-            if changed {
-                *t.schema_mut() = schema;
-            }
-            if index_changed {
-                for (i, (e, p)) in t.indices_mut().iter_mut().zip(indices) {
-                    i.expression = e;
-                    i.partial_predicate = p;
-                }
-            }
-        }
-        let here: Vec<bool> = (cat.triggers().iter())
-            .map(|t| cat.in_current_database(&t.table))
-            .collect();
-        for (t, _) in cat.triggers_mut().iter_mut().zip(here).filter(|(_, h)| *h) {
-            edit_slot(&mut t.when_condition, &[], expr);
-        }
-        let here: Vec<bool> = (cat.rules().iter())
-            .map(|r| cat.in_current_database(&r.table))
-            .collect();
-        for (r, _) in cat.rules_mut().iter_mut().zip(here).filter(|(_, h)| *h) {
-            edit_slot(&mut r.when_condition, &[], expr);
-            for c in &mut r.commands {
-                if let Some(s) = stmt(c) {
-                    *c = s;
-                }
-            }
-        }
-        let domains: Vec<_> = (cat.domain_types().values())
-            .filter(|d| cat.in_current_database(&d.name))
-            .filter_map(|d| {
-                let mut d = d.clone();
-                let mut changed = edit_opt(&mut d.default, &[], expr);
-                for c in &mut d.checks {
-                    changed |= edit_slot(&mut c.expr, &[], expr);
-                }
-                changed.then_some(d)
-            })
-            .collect();
-        for d in domains {
-            cat.replace_domain_type(d);
-        }
     }
 }
