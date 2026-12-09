@@ -14,6 +14,13 @@ use super::Images;
 /// command reaches is changed once, by the first row that reaches it, as
 /// PostgreSQL's rewrite of the rule changes it. `None` where the command
 /// has a RETURNING or a value has no literal.
+///
+/// `text` is the command as a rule keeps it, its statement's rendering:
+/// every binary operator in parentheses, so `IS DISTINCT FROM` puts no FROM
+/// at the top level; a join in one pair of parentheses only where it needs
+/// them, so none starts another; and a DELETE's USING list folded into an
+/// EXISTS, so a DELETE has no sources here and its images come in a USING
+/// list of their own.
 pub(super) fn joined(
     text: &str,
     update: bool,
@@ -86,7 +93,7 @@ pub(super) fn joined(
 
 /// Where a rule command's parts are, as token indices.
 struct Shape {
-    /// the first token of an UPDATE's FROM list or a DELETE's USING list
+    /// the first token of an UPDATE's FROM list
     sources: Option<usize>,
     /// the WHERE keyword
     cond: Option<usize>,
@@ -108,13 +115,9 @@ fn shape(tokens: &[spg_sql::lexer::Token], update: bool) -> Option<Shape> {
             _ if depth != 0 => {}
             Token::Ident(w) if w == "returning" => return None,
             Token::Where if cond.is_none() => cond = Some(i),
-            // only the first: a join's ON may hold another, a join its own USING
+            // only the first: `ROWS FROM (…)` in the list holds another
             _ if sources.is_some() || cond.is_some() => {}
-            // `IS [NOT] DISTINCT FROM` in the SET list starts no FROM list
-            Token::From if update && (i == 0 || tokens[i - 1] != Token::Distinct) => {
-                sources = Some(i + 1);
-            }
-            Token::Ident(w) if !update && w == "using" => sources = Some(i + 1),
+            Token::From if update => sources = Some(i + 1),
             _ => {}
         }
     }

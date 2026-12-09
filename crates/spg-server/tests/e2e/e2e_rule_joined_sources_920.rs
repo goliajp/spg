@@ -71,7 +71,7 @@ const SHAPES: [(&str, &str); 28] = [
     ),
     ("INSERT INTO d6 VALUES (90, 1), (100, 2)", "C INSERT 0 2"),
     (C, "T string_agg:25\nD 1:91,2:102,3:80\nC SELECT 1"),
-    // only the first top-level USING starts the sources
+    // a join with its own USING (id) beside a source reading NEW
     (
         "CREATE TABLE d7 (v int); CREATE RULE r7 AS ON INSERT TO d7 DO INSTEAD \
          DELETE FROM c USING a JOIN b USING (id), (SELECT new.v AS x) q \
@@ -80,7 +80,7 @@ const SHAPES: [(&str, &str); 28] = [
     ),
     ("INSERT INTO d7 VALUES (2), (1)", "C INSERT 0 0"),
     (C, "T string_agg:25\nD 1:91,3:80\nC SELECT 1"),
-    // DISTINCT FROM is no FROM list
+    // IS DISTINCT FROM in the SET list beside no FROM list
     (
         "CREATE TABLE d8 (id int, a int); CREATE RULE r8 AS ON INSERT TO d8 DO ALSO \
          UPDATE c SET f = new.a IS DISTINCT FROM c.a WHERE c.id = new.id",
@@ -119,7 +119,7 @@ fn a_rules_sources_read_new_in_every_shape() {
 /// operation, a parenthesized join in a USING list, and a subquery already
 /// written LATERAL. The set operation once failed with 42883: the column
 /// of a LATERAL set operation reading an item before it was typed text.
-const MORE: [(&str, &str); 14] = [
+const MORE: [(&str, &str); 17] = [
     (
         "CREATE TABLE c (id int, n int); INSERT INTO c VALUES (1, 0), (2, 0), (3, 0); \
          CREATE TABLE a (id int); INSERT INTO a VALUES (1), (2); \
@@ -165,6 +165,15 @@ const MORE: [(&str, &str); 14] = [
          LATERAL (SELECT v.w AS x UNION ALL SELECT 100) q LIMIT 1) AS s FROM c ORDER BY id",
         "T s:23\nD 1001\nD 2\nC SELECT 2",
     ),
+    // a join inside two pairs of parentheses beside a source reading NEW
+    (
+        "CREATE TABLE e5 (v int); CREATE RULE s5 AS ON INSERT TO e5 DO ALSO \
+         UPDATE c SET n = n + q.x FROM ((a JOIN b ON a.id = b.id)), (SELECT new.v AS x) q \
+         WHERE c.id = a.id",
+        "C CREATE TABLE\nC CREATE RULE",
+    ),
+    ("INSERT INTO e5 VALUES (7)", "C INSERT 0 1"),
+    (C, "T string_agg:25\nD 2:1007,3:1\nC SELECT 1"),
 ];
 
 #[test]
