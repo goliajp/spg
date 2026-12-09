@@ -123,6 +123,7 @@ mod e2e_case_null_branch_920;
 mod e2e_case_user_types_920;
 mod e2e_cast_constants_920;
 mod e2e_cast_exists_920;
+mod e2e_cast_literal_caret_920;
 mod e2e_catalog_acls_920;
 mod e2e_catalog_column_types_920;
 mod e2e_catalog_commit_witness_round795;

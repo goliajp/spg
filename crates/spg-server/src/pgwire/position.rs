@@ -115,7 +115,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .and_then(|rest| rest.get(rest.find('"')? + 1..rest.rfind('"')?))
                 {
                     // or an element of an array literal (`'{1,zzz}'`)
-                    let Some(at) = spg_sql::parser::string_literal_position(sql, PG, v)
+                    let Some(at) = (input_type.and_then(|t| literals::literal_cast_to(sql, v, t)))
+                        .or_else(|| spg_sql::parser::string_literal_position(sql, PG, v))
                         .or_else(|| array_literal_holding(sql, v))
                     else {
                         // a bound of a range literal, which its range type reads

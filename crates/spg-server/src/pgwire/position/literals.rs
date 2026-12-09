@@ -173,6 +173,44 @@ pub(super) fn cast_spellings(to: &str) -> Vec<&str> {
     core::iter::once(to).chain(more.iter().copied()).collect()
 }
 
+/// The 1-based position of a literal reading `v` that is cast straight to
+/// `to` (`'abc'::int`, `('abc')::pg_catalog.int4`, `CAST('abc' AS int)`):
+/// the one a refusal of `v` as `to` is about when another literal reads `v`
+/// too.
+pub(super) fn literal_cast_to(sql: &str, v: &str, to: &str) -> Option<usize> {
+    use spg_sql::lexer::Token;
+    let (tokens, offsets) =
+        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
+    let spellings = cast_spellings(to);
+    let named = |t: &Token| {
+        let name = match t {
+            Token::Ident(n) => Some(n.as_str()),
+            other => spg_sql::lexer::keyword_text(other),
+        };
+        name.is_some_and(|n| spellings.iter().any(|s| s.eq_ignore_ascii_case(n)))
+    };
+    let catalog = |t: &Token| matches!(t, Token::Ident(n) if n.eq_ignore_ascii_case("pg_catalog"));
+    let cast_to = |i: usize| {
+        let opened = i > 0 && matches!(tokens[i - 1], Token::LParen);
+        // `('abc')::int`, not a call's argument (`f('abc')::int`)
+        let call = i > 1 && matches!(tokens[i - 2], Token::Ident(_));
+        let wrapped = opened && !call && matches!(tokens.get(i + 1), Some(Token::RParen));
+        match tokens.get(i + 1 + usize::from(wrapped)..) {
+            Some([Token::DoubleColon, q, Token::Dot, t, ..]) => catalog(q) && named(t),
+            Some([Token::DoubleColon, t, rest @ ..]) => {
+                named(t) && !matches!(rest.first(), Some(Token::Dot))
+            }
+            Some([Token::As, t, ..]) => opened && named(t),
+            _ => false,
+        }
+    };
+    let i = (0..tokens.len())
+        .find(|&i| matches!(&tokens[i], Token::String(s) if s == v) && cast_to(i))?;
+    let off = *offsets.get(i)?;
+    sql.is_char_boundary(off)
+        .then(|| sql[..off].chars().count() + 1)
+}
+
 /// Whether the literal at the 1-based `at` is cast with `::` to a type
 /// other than `to`.
 pub(super) fn cast_elsewhere(sql: &str, at: usize, to: &str) -> bool {
