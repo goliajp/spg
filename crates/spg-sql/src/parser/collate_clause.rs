@@ -154,9 +154,10 @@ impl Parser {
     /// PostgreSQL's BETWEEN takes a restricted expression for its lower
     /// bound, without COLLATE, so one written there outside parentheses is
     /// a syntax error. Where such a COLLATE stands, looked for before the
-    /// bound is read (reading it spends the tokens).
+    /// bound is read (reading it spends the tokens). Releases before 9.2.0
+    /// accepted one there, so a statement they logged replays as written.
     pub(super) fn collate_in_bound(&self) -> Option<usize> {
-        if self.mysql_dialect {
+        if self.mysql_dialect || self.older_release {
             return None;
         }
         let word = |t: &Token, w: &str| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w));
@@ -191,7 +192,8 @@ impl Parser {
 
 #[cfg(test)]
 mod tests {
-    use crate::parser::parse_statement;
+    use crate::lexer::Dialect;
+    use crate::parser::{parse_statement, parse_statement_with};
 
     #[test]
     fn a_between_lower_bound_takes_no_collate() {
@@ -204,5 +206,18 @@ mod tests {
         ] {
             parse_statement(ok).unwrap();
         }
+    }
+
+    #[test]
+    fn an_older_release_between_bound_keeps_its_collate() {
+        let older = Dialect {
+            older_release: true,
+            ..Dialect::PG
+        };
+        parse_statement_with(
+            "UPDATE t SET a = 1 WHERE a BETWEEN b COLLATE \"C\" AND 'z'",
+            older,
+        )
+        .unwrap();
     }
 }
