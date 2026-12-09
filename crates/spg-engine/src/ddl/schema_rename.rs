@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::namespace::SEP;
+use spg_storage::{Catalog, OidClass, OperatorDef, OperatorKey};
 
 use super::drop_schema::{
     AGGREGATE_MARK, COLLATION_MARK, CONVERSION_MARK, TS_CONFIG_MARK, TYPE_MARK,
@@ -81,6 +82,7 @@ impl Engine {
             .map_err(EngineError::Storage)?;
         let moved_relations = self.move_schema_relations(&relations, schema, to)?;
         self.move_schema_objects(&objects, schema, to);
+        self.move_schema_operators(&before, schema, to);
         let cat = self.active_catalog_mut();
         for key in stats {
             cat.rekey_statistics_ext(&key, &moved(&key, schema, to));
@@ -163,6 +165,37 @@ impl Engine {
             } else {
                 cat.move_function(key, to);
             }
+        }
+    }
+
+    /// The operators in the schema move with it, and what an operator
+    /// names there follows: its function, operand types, commutator and
+    /// negator, as PostgreSQL 18.6 holds them by oid; `before` is the
+    /// catalog the function keys were written in.
+    fn move_schema_operators(&mut self, before: &Catalog, schema: &str, to: &str) {
+        let follow = |name: &String| moved(name, schema, to);
+        let cat = self.active_catalog();
+        let changes: Vec<(OperatorKey, OperatorKey, OperatorDef)> = (cat.user_operators())
+            .filter_map(|(key, def)| {
+                let now = (follow(&key.0), follow(&key.1), follow(&key.2));
+                let mut d = def.clone();
+                // a function keeps its number through the move, not its key
+                let function = (before.oid_of(OidClass::Function, &def.function))
+                    .and_then(|oid| cat.object_for_oid(OidClass::Function, oid));
+                if let Some(f) = function {
+                    d.function = String::from(f);
+                }
+                d.commutator = d.commutator.as_ref().map(follow);
+                d.negator = d.negator.as_ref().map(follow);
+                (now != *key || d != *def).then(|| (key.clone(), now, d))
+            })
+            .collect();
+        let cat = self.active_catalog_mut();
+        for (key, now, def) in changes {
+            if now != key {
+                cat.rekey_user_operator(&key, now.clone());
+            }
+            cat.set_user_operator(now, def);
         }
     }
 }
