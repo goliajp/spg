@@ -184,18 +184,7 @@ impl Engine {
         // the body was stored as parsed, before the pre-passes; the clock
         // fold among them reads the instant of each EXECUTE, as on PG 18.6
         self.preprocess(&mut body);
-        let empty: alloc::vec::Vec<spg_storage::ColumnSchema> = alloc::vec::Vec::new();
-        let ctx = self.ev_ctx(&empty, None);
-        let blank = spg_storage::Row::new(alloc::vec::Vec::new());
-        let mut params: alloc::vec::Vec<spg_storage::Value<'static>> =
-            alloc::vec::Vec::with_capacity(args.len());
-        for (i, a) in args.iter().enumerate() {
-            let v = crate::eval::eval_expr(a, &blank, &ctx).map_err(EngineError::Eval)?;
-            params.push(match declared.get(i) {
-                Some(ty) => self.as_declared(v, ty)?,
-                None => self.as_inferred(v, &body, i)?,
-            });
-        }
+        let params = self.execute_arguments(args, &declared, &body)?;
         crate::describe_prepared::type_null_arguments(&mut body, &declared, &params);
         crate::describe_prepared::type_string_parameters(&mut body, &declared, &params);
         // in the transaction the EXECUTE runs in

@@ -38,3 +38,35 @@ fn a_text_parameter_beside_a_timestamptz_keeps_its_offset() {
     let want: Vec<(&str, String)> = CASES.iter().map(|(q, v)| (*q, v.to_string())).collect();
     assert_eq!(got, want);
 }
+
+/// A statement a release before 9.2.0 logged read an undeclared argument as its text, beside a
+/// timestamptz too, so its replay selects the rows it selected then: 9.1.0 answered t and 0.
+#[test]
+fn an_older_release_log_reads_an_undeclared_argument_as_text() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE p (tz timestamptz, ts timestamp)",
+        "INSERT INTO p VALUES ('2024-01-01 05:00+00', '2024-01-01 10:00')",
+        "PREPARE a AS SELECT tz = $1 FROM p",
+        "PREPARE d AS SELECT count(*) FROM p WHERE tz = $1",
+        "SET TIME ZONE 'Asia/Tokyo'",
+    ] {
+        assert_eq!(run(&mut e, sql), "", "{sql}");
+    }
+    let cases = [
+        "EXECUTE a('2024-01-01 10:00+05')",
+        "EXECUTE d('2024-01-01 14:00')",
+    ];
+    let now: Vec<String> = cases.iter().map(|q| run(&mut e, q)).collect();
+    e.replay_as_older_release(true);
+    let older: Vec<String> =
+        spg_engine::replaying_committed(|| cases.iter().map(|q| run(&mut e, q)).collect());
+    e.replay_as_older_release(false);
+    assert_eq!(
+        (now, older),
+        (
+            vec!["t".to_string(), "1".to_string()],
+            vec!["t".to_string(), "0".to_string()]
+        )
+    );
+}
