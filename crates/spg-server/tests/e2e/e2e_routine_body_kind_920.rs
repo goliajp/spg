@@ -146,6 +146,14 @@ fn checks(s: &mut TcpStream) {
         one(s, "SELECT pg_get_function_sqlbody('x1'::regproc) IS NULL"),
         "t"
     );
+    // psql's \df lists a procedure with no result type
+    assert_eq!(
+        one(
+            s,
+            "SELECT pg_get_function_result('pr1'::regproc) IS NULL, pg_get_function_result('s1'::regproc)"
+        ),
+        "t|bigint"
+    );
 }
 
 #[test]

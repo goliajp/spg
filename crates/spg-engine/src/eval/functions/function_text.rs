@@ -27,6 +27,10 @@ pub(super) fn answer(name: &str, args: &[Value<'_>], ctx: &EvalContext<'_>) -> V
     let Some(f) = crate::system_catalog::user_function_for_oid(cat, oid) else {
         return builtin_signatures::value(oid, part);
     };
+    // a procedure returns nothing, and has no result to show
+    if part == Part::Result && crate::procedure::is_procedure(f) {
+        return Value::Null;
+    }
     if part == Part::Result {
         return Value::text(crate::system_catalog::function_result_type(cat, f));
     }
