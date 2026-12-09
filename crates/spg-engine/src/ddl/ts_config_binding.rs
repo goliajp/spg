@@ -30,6 +30,11 @@ const TAKES_CONFIG: [(&str, usize); 9] = [
     ("ts_debug", 2),
 ];
 
+/// Whether a call to `name` with `args` arguments takes a configuration first.
+pub(super) fn takes_config(name: &str, args: usize) -> bool {
+    (TAKES_CONFIG.iter()).any(|(n, k)| name.eq_ignore_ascii_case(n) && args == *k)
+}
+
 /// What a walk does to a text search function's leading constant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lead {

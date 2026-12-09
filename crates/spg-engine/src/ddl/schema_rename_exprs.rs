@@ -10,23 +10,28 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    CastTarget, Cte, CteBody, Expr, SelectStatement, Statement, TableRef, UpdateFromSources,
+    CastTarget, Cte, CteBody, Expr, MergeStatement, SelectStatement, Statement, TableRef,
+    UpdateFromSources,
 };
 use spg_sql::namespace::{SEP, bare_of, is_qualified, schema_of};
 use spg_storage::ColumnSchema;
 
+use super::schema_rename_names::rename_schema_in_node;
 use crate::Engine;
 use crate::substitute::{
-    walk_delete_exprs_mut, walk_insert_exprs_mut, walk_select_exprs_mut, walk_update_exprs_mut,
+    walk_delete_exprs_mut, walk_insert_exprs_mut, walk_merge_exprs_mut, walk_select_exprs_mut,
+    walk_update_exprs_mut,
 };
 
 /// How a stored text's names change: `node` edits a call, a cast or any
-/// other node, `table` a relation's name, `collation` a collation's; each
-/// says whether it changed it.
+/// other node, `table` a relation's name, `collation` a collation's,
+/// `from_call` the function a FROM item calls; each says whether it
+/// changed it.
 pub(super) struct Edit<'a> {
     pub(super) node: &'a dyn Fn(&mut Expr) -> bool,
     pub(super) table: &'a dyn Fn(&mut String) -> bool,
     collation: &'a dyn Fn(&mut String) -> bool,
+    from_call: &'a dyn Fn(&mut String) -> bool,
     changed: core::cell::Cell<bool>,
 }
 
@@ -43,12 +48,29 @@ impl<'a> Edit<'a> {
             node,
             table,
             collation: &untouched,
+            from_call: &untouched,
             changed: core::cell::Cell::new(false),
         }
     }
 
     pub(super) fn with_collation(self, collation: &'a dyn Fn(&mut String) -> bool) -> Self {
         Self { collation, ..self }
+    }
+
+    pub(super) fn with_from_calls(self, from_call: &'a dyn Fn(&mut String) -> bool) -> Self {
+        Self { from_call, ..self }
+    }
+
+    /// A FROM item's relation name and the functions it calls.
+    fn relation(&self, t: &mut TableRef) {
+        self.name(&mut t.name);
+        let calls = (t.table_fn_call.iter_mut().map(|c| &mut c.0))
+            .chain(t.rows_from.iter_mut().flatten().map(|(f, _)| f));
+        for f in calls {
+            if (self.from_call)(f) {
+                self.changed.set(true);
+            }
+        }
     }
 
     fn collation(&self, name: &mut String) {
@@ -72,7 +94,7 @@ fn renamed(name: &str, old: &str, new: &str) -> Option<String> {
     Some(format!("{new}{sep}{}", &rest[sep.len_utf8()..]))
 }
 
-fn rename_name(name: &mut String, old: &str, new: &str) -> bool {
+pub(super) fn rename_name(name: &mut String, old: &str, new: &str) -> bool {
     renamed(name, old, new).map(|r| *name = r).is_some()
 }
 
@@ -97,29 +119,42 @@ pub(super) fn each_dml_part(
     table: &mut dyn FnMut(&mut TableRef),
     on: &mut dyn FnMut(&mut Expr),
 ) {
+    each_dml_part_named(ctes, from, select, table, on, &mut |_| {});
+}
+
+/// [`each_dml_part`], each table a WITH query writes, and a MERGE's
+/// source table, handed to `target` by name.
+pub(super) fn each_dml_part_named(
+    ctes: &mut [Cte],
+    from: Option<&mut UpdateFromSources>,
+    select: &mut dyn FnMut(&mut SelectStatement),
+    table: &mut dyn FnMut(&mut TableRef),
+    on: &mut dyn FnMut(&mut Expr),
+    target: &mut dyn FnMut(&mut String),
+) {
     for c in ctes {
         match &mut c.body {
             CteBody::Select(q) => select(q),
             CteBody::Insert(i) => {
-                each_dml_part(&mut i.ctes, None, select, table, on);
+                target(&mut i.table);
+                each_dml_part_named(&mut i.ctes, None, select, table, on, target);
                 if let Some(q) = &mut i.select_source {
                     select(q);
                 }
             }
             CteBody::Update(u) => {
-                each_dml_part(
-                    &mut u.ctes,
-                    u.from_sources.as_deref_mut(),
-                    select,
-                    table,
-                    on,
-                );
+                target(&mut u.table);
+                let from = u.from_sources.as_deref_mut();
+                each_dml_part_named(&mut u.ctes, from, select, table, on, target);
             }
             CteBody::Delete(d) => {
-                each_dml_part(&mut d.ctes, d.using.as_deref_mut(), select, table, on)
+                target(&mut d.table);
+                let from = d.using.as_deref_mut();
+                each_dml_part_named(&mut d.ctes, from, select, table, on, target);
             }
             CteBody::Merge(m) => {
-                each_dml_part(&mut m.ctes, None, select, table, on);
+                merge_tables(m, target);
+                each_dml_part_named(&mut m.ctes, None, select, table, on, target);
                 if let Some(q) = &mut m.source_select {
                     select(q);
                 }
@@ -134,6 +169,14 @@ pub(super) fn each_dml_part(
                 on(e);
             }
         }
+    }
+}
+
+/// A MERGE's target, and its source when that is a table.
+fn merge_tables(m: &mut MergeStatement, target: &mut dyn FnMut(&mut String)) {
+    target(&mut m.target);
+    if m.source_select.is_none() {
+        target(&mut m.source);
     }
 }
 
@@ -156,7 +199,7 @@ fn edit_expr(e: &mut Expr, ed: &Edit<'_>) {
 }
 
 fn edit_table_ref(t: &mut TableRef, ed: &Edit<'_>) {
-    ed.name(&mut t.name);
+    ed.relation(t);
     let _ = t.try_for_each_slot_mut::<()>(&mut |slot| {
         match slot {
             spg_sql::ast::FromSlot::Expr(e) => edit_expr(e, ed),
@@ -178,18 +221,19 @@ fn edit_select(s: &mut SelectStatement, ed: &Edit<'_>) {
 /// reaches every WITH query, FROM subquery and UNION peer: an edit is not
 /// idempotent (`s` renamed to `"s.y"`), so each node is edited once.
 fn edit_select_rest(s: &mut SelectStatement, ed: &Edit<'_>) {
-    each_dml_part(
+    each_dml_part_named(
         &mut s.ctes,
         None,
         &mut |q| edit_select_rest(q, ed),
         &mut |t| edit_table_ref(t, ed),
         &mut |e| edit_expr(e, ed),
+        &mut |t| ed.name(t),
     );
     if let Some(from) = &mut s.from {
         let items =
             core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table));
         for t in items {
-            ed.name(&mut t.name);
+            ed.relation(t);
             let _ = t.try_for_each_slot_mut::<()>(&mut |slot| {
                 if let spg_sql::ast::FromSlot::Select(q) = slot {
                     edit_select_rest(q, ed);
@@ -219,6 +263,12 @@ pub(super) fn expr_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
 pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
     let mut stmt = spg_sql::parser::parse_stored_statement(text).ok()?;
     ed.changed.set(false);
+    edit_statement(&mut stmt, ed);
+    ed.changed.get().then(|| stmt.to_string())
+}
+
+/// Each name `stmt` keeps edited through `ed`, each node once.
+pub(super) fn edit_statement(stmt: &mut Statement, ed: &Edit<'_>) {
     let mut exprs = |e: &mut Expr| {
         edit_expr(e, ed);
         Ok(())
@@ -228,7 +278,8 @@ pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
     let mut select = |q: &mut SelectStatement| edit_select_rest(q, ed);
     let mut table = |t: &mut TableRef| edit_table_ref(t, ed);
     let mut on = |e: &mut Expr| edit_expr(e, ed);
-    let _ = match &mut stmt {
+    let mut target = |t: &mut String| ed.name(t);
+    let _ = match stmt {
         Statement::Select(s) => {
             edit_select(s, ed);
             Ok(())
@@ -238,24 +289,35 @@ pub(super) fn statement_edited(text: &str, ed: &Edit<'_>) -> Option<String> {
             if let Some(src) = &mut i.select_source {
                 edit_select_rest(src, ed);
             }
-            each_dml_part(&mut i.ctes, None, &mut select, &mut table, &mut on);
+            let (s, t, o, n) = (&mut select, &mut table, &mut on, &mut target);
+            each_dml_part_named(&mut i.ctes, None, s, t, o, n);
             walk_insert_exprs_mut(i, &mut exprs)
         }
         Statement::Update(u) => {
             ed.name(&mut u.table);
             let from = u.from_sources.as_deref_mut();
-            each_dml_part(&mut u.ctes, from, &mut select, &mut table, &mut on);
+            let (s, t, o, n) = (&mut select, &mut table, &mut on, &mut target);
+            each_dml_part_named(&mut u.ctes, from, s, t, o, n);
             walk_update_exprs_mut(u, &mut exprs)
         }
         Statement::Delete(d) => {
             ed.name(&mut d.table);
             let from = d.using.as_deref_mut();
-            each_dml_part(&mut d.ctes, from, &mut select, &mut table, &mut on);
+            let (s, t, o, n) = (&mut select, &mut table, &mut on, &mut target);
+            each_dml_part_named(&mut d.ctes, from, s, t, o, n);
             walk_delete_exprs_mut(d, &mut exprs)
+        }
+        Statement::Merge(m) => {
+            merge_tables(m, &mut target);
+            if let Some(src) = &mut m.source_select {
+                edit_select_rest(src, ed);
+            }
+            let (s, t, o, n) = (&mut select, &mut table, &mut on, &mut target);
+            each_dml_part_named(&mut m.ctes, None, s, t, o, n);
+            walk_merge_exprs_mut(m, &mut exprs)
         }
         _ => Ok(()),
     };
-    ed.changed.get().then(|| stmt.to_string())
 }
 
 /// Each stored expression, given the columns it reads, rewritten by an
@@ -280,18 +342,20 @@ impl Engine {
                 target: CastTarget::Named(t),
                 ..
             } => rename_name(t, old, new),
+            Expr::UserOperator { name, .. } => rename_name(name, old, new),
             _ => false,
         };
         let table = |t: &mut String| rename_name(t, old, new);
         let coll = |c: &mut String| rename_collation(c, old, new);
-        let ed = Edit::new(&node, &table).with_collation(&coll);
+        let named = |n: &mut Expr| rename_schema_in_node(n, old, new);
+        let ed = (Edit::new(&named, &table).with_collation(&coll)).with_from_calls(&table);
         let expr = |text: &str, _: &[ColumnSchema]| expr_edited(text, &ed);
         let stmt = |text: &str| statement_edited(text, &ed);
         self.edit_stored_texts(&expr, &stmt);
         // the relation references have already followed the individual moves
         let view = Edit::new(&node, &|_| false).with_collation(&coll);
         self.rewrite_view_bodies(|body| statement_edited(body, &view));
-        self.edit_standard_bodies(&Edit::new(&|_| false, &|_| false).with_collation(&coll));
+        self.edit_standard_bodies(&ed);
     }
 
     /// Every expression the catalog keeps as text through `expr`, and each

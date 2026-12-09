@@ -69,6 +69,7 @@ mod row_type_values;
 mod schema_dependents;
 mod schema_rename;
 mod schema_rename_exprs;
+mod schema_rename_names;
 pub(crate) mod sequence_checks;
 mod sequence_drop;
 pub(crate) mod sequence_rename;

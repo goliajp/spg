@@ -7,15 +7,12 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_sql::ast::{
-    CreateFunctionStatement, Expr, FromSlot, FunctionBody, SelectStatement, Statement, TableRef,
-};
+use spg_sql::ast::{CreateFunctionStatement, FunctionBody, Statement};
 
 use spg_sql::namespace::{bare_of, is_qualified, schema_of, written_key};
 
-use super::schema_rename_exprs::{Edit, each_dml_part, expr_edited, statement_edited};
-use crate::substitute::{walk_delete_exprs_mut, walk_insert_exprs_mut, walk_update_exprs_mut};
-use crate::{Engine, EngineError};
+use super::schema_rename_exprs::{Edit, edit_statement, expr_edited, statement_edited};
+use crate::Engine;
 
 /// The text the parser keeps for a SQL-standard body: its statements as
 /// they print, one per line.
@@ -103,60 +100,13 @@ impl Engine {
         self.edit_standard_bodies(&ed);
     }
 
-    /// Bind each user collation `e` and its subqueries name.
-    fn bind_expr_collations(&self, e: &mut Expr) -> Result<(), EngineError> {
-        e.for_each_node_mut::<EngineError>(
-            &mut |n| {
-                if let Expr::Collate { collation, .. } = n {
-                    self.bind_collation_name(collation);
-                }
-                Ok(())
-            },
-            &mut |q: &mut SelectStatement| {
-                self.bind_collations(q);
-                Ok(())
-            },
-        )
-    }
-
+    /// Bind each user collation `stmt` names, each name once.
     fn bind_statement_collations(&self, stmt: &mut Statement) {
-        let mut each = |e: &mut Expr| self.bind_expr_collations(e);
-        let mut select = |q: &mut SelectStatement| self.bind_collations(q);
-        let mut table = |t: &mut TableRef| {
-            let _ = t.try_for_each_slot_mut::<EngineError>(&mut |slot| match slot {
-                FromSlot::Select(q) => {
-                    self.bind_collations(q);
-                    Ok(())
-                }
-                FromSlot::Expr(e) => self.bind_expr_collations(e),
-            });
+        let bind = |c: &mut String| {
+            self.bind_collation_name(c);
+            false
         };
-        let mut on = |e: &mut Expr| {
-            let _ = self.bind_expr_collations(e);
-        };
-        let _ = match stmt {
-            Statement::Select(q) => {
-                self.bind_collations(q);
-                Ok(())
-            }
-            Statement::Insert(i) => {
-                if let Some(q) = &mut i.select_source {
-                    self.bind_collations(q);
-                }
-                each_dml_part(&mut i.ctes, None, &mut select, &mut table, &mut on);
-                walk_insert_exprs_mut(i, &mut each)
-            }
-            Statement::Update(u) => {
-                let from = u.from_sources.as_deref_mut();
-                each_dml_part(&mut u.ctes, from, &mut select, &mut table, &mut on);
-                walk_update_exprs_mut(u, &mut each)
-            }
-            Statement::Delete(d) => {
-                let from = d.using.as_deref_mut();
-                each_dml_part(&mut d.ctes, from, &mut select, &mut table, &mut on);
-                walk_delete_exprs_mut(d, &mut each)
-            }
-            _ => Ok(()),
-        };
+        let ed = Edit::new(&|_| false, &|_| false).with_collation(&bind);
+        edit_statement(stmt, &ed);
     }
 }
