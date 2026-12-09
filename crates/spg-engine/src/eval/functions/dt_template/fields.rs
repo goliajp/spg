@@ -35,6 +35,7 @@ pub(super) struct Raw {
     second: u32,
     micros: u32,
     pm: Option<bool>,
+    bc: bool,
     hh12: bool,
     doy: Option<u32>,
     iso_week: Option<u32>,
@@ -103,6 +104,10 @@ pub(super) fn read_field(
                 if n == 4 { "P.M." } else { "PM" },
             ));
             st.ii += n;
+        }
+        F::Era(n) => {
+            raw.bc = starts_with_ci(st.inp, st.ii, if n == 4 { "B.C." } else { "BC" });
+            st.ii += usize::from(n);
         }
         F::Tzh => {
             st.skip_blanks();
@@ -246,6 +251,10 @@ pub(super) fn resolve(raw: &Raw, input: &str, std: bool) -> Result<Parsed, Templ
             };
         }
         (None, None) => {}
+    }
+    // a BC year counts back from 1 BC, the astronomical year 0
+    if raw.bc && year > 0 {
+        year = 1 - year;
     }
     let mut month = raw.month.unwrap_or(1);
     let mut day = raw.day.unwrap_or(1);

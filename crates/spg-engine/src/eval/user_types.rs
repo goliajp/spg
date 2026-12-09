@@ -129,7 +129,7 @@ pub(super) fn cast_to_domain(
     } else {
         // then sized as the domain's type says: an explicit cast cuts each element
         let v = to_base_type(v, dom.base_type)?;
-        let v = crate::conversions::round_to_column_fsp(v, &as_column(dom));
+        let v = crate::conversions::round_to_column_fsp(v, &as_column(dom))?;
         let pad = dom.base_type == spg_storage::DataType::CharArray;
         match dom.elem_len {
             Some(n) => crate::char_arrays::cast(v, n, pad),

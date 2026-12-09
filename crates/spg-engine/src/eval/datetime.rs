@@ -334,22 +334,11 @@ pub(super) fn extract_field(
         F::Decade => i64::from(y).div_euclid(10),
         F::Century => era_bucket(y, 100),
         F::Millennium => era_bucket(y, 1000),
-        // JD of 1970-01-01 is 2440588. A DATE is the integer day; a
-        // TIMESTAMP carries the day fraction — PG renders it as the
-        // numeric division's scale-20 form (`2460385.50000000000000000000`).
-        F::Julian => {
-            if matches!(*v, Value::Timestamp(_)) {
-                let jd = i128::from(days) + 2_440_588;
-                let scaled = jd * 10_i128.pow(20)
-                    + i128::from(day_micros) * 10_i128.pow(20) / 86_400_000_000;
-                return Ok(Value::Numeric {
-                    scaled,
-                    scale: 20,
-                    kind: spg_storage::NumericKind::Finite,
-                });
-            }
-            i64::from(days) + 2_440_588
+        // JD of 1970-01-01 is 2440588; a timestamp adds the fraction of its day
+        F::Julian if matches!(*v, Value::Timestamp(_)) => {
+            return Ok(super::zone_wall::julian(days, day_micros));
         }
+        F::Julian => i64::from(days) + 2_440_588,
         F::Millisecond => ss * 1_000 + frac / 1_000,
         // SPG sessions run UTC — the offset is honestly zero. The
         // statically-typed `timestamp` rejection lives at the eval arm
@@ -485,7 +474,7 @@ pub(super) fn date_part(args: &[Value<'_>]) -> Result<Value<'static>, EvalError>
     let mut from_date = false;
     let (arg, src_name) = match &args[1] {
         Value::Date(d) => {
-            promoted = Value::Timestamp(i64::from(*d) * 86_400_000_000);
+            promoted = Value::Timestamp(super::zone_wall::date_midnight(*d)?);
             from_date = true;
             (&promoted, "timestamp without time zone")
         }
@@ -1241,7 +1230,7 @@ pub(super) fn date_trunc(
     // midnight first; the result is always TIMESTAMP.
     let micros = match &args[1] {
         Value::Timestamp(t) => *t,
-        Value::Date(d) => i64::from(*d) * 86_400_000_000,
+        Value::Date(d) => super::zone_wall::date_midnight(*d)?,
         other => {
             return Err(EvalError::TypeMismatch {
                 detail: format!(
@@ -1303,7 +1292,7 @@ pub(super) fn date_trunc(
             });
         }
     };
-    Ok(Value::Timestamp(truncated))
+    super::zone_wall::truncated(micros, truncated)
 }
 
 /// v7.37.17 (17.6 siblings) — MySQL STR_TO_DATE(str, format): the

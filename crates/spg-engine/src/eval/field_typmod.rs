@@ -54,7 +54,7 @@ pub(super) fn apply(
         | DataType::TimeArray
         | DataType::TimeTzArray => {
             let p = u8::try_from(typmod).unwrap_or(6);
-            Ok(super::cast::round_temporal_to_precision(v, p))
+            super::cast::round_temporal_to_precision(v, p)
         }
         DataType::Interval => {
             let t = IntervalTypmod::from_typmod(typmod).unwrap_or_default();

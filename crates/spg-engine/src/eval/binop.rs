@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 
 pub(super) mod array_concat;
 mod array_set;
+mod date_math;
 use array_set::{array_contains_all, array_scalar_elems};
 mod geo_compare;
 mod multirange_sets;
@@ -1761,55 +1762,29 @@ fn apply_binary_calendar(
         // date's midnight plus the time-of-day. PG: date '2024-06-15' + time
         // '10:30' → 2024-06-15 10:30:00.
         (Value::Date(d), Value::Time(t)) | (Value::Time(t), Value::Date(d)) if op == BinOp::Add => {
-            let micros = super::fraction_seconds::wall_micros(*d, *t);
-            return Ok(Some(Value::Timestamp(micros.ok_or_else(ts_out_of_range)?)));
+            return date_math::date_at_time(*d, *t).map(Some);
         }
         // a date at a time of day in a zone is the instant, a timestamptz
         (Value::Date(d), Value::TimeTz { us, offset_secs })
         | (Value::TimeTz { us, offset_secs }, Value::Date(d))
             if op == BinOp::Add =>
         {
-            let zone = Some(i64::from(*offset_secs) * 1_000_000);
-            let micros = super::fraction_seconds::instant_micros(*d, *us, zone);
-            return Ok(Some(Value::Timestamp(micros.ok_or_else(ts_out_of_range)?)));
+            return date_math::date_at_timetz(*d, *us, *offset_secs).map(Some);
         }
-        (Value::Date(d), other) if op == BinOp::Add => {
-            if let Some(n) = int_value(other) {
-                // 9.0.0 — infinity plus a number is infinity, measured on
-                // PG 18.6 (`'infinity'::date + 1` is `infinity`). SPG
-                // read the sentinel as a day count and overflowed.
-                if date_is_infinite(*d) {
-                    return Ok(Some(Value::Date(*d)));
-                }
-                let days = i64::from(*d).saturating_add(n);
-                let days32 = i32::try_from(days).map_err(|_| EvalError::TypeMismatch {
-                    detail: "DATE + integer overflows DATE range".into(),
-                })?;
-                return Ok(Some(Value::Date(days32)));
+        (Value::Date(d), n) | (n, Value::Date(d)) if op == BinOp::Add => {
+            if let Some(n) = int_value(n) {
+                let what = if matches!(l, Value::Date(_)) {
+                    "DATE + integer"
+                } else {
+                    "integer + DATE"
+                };
+                return date_math::date_plus_days(*d, n, what).map(Some);
             }
         }
-        (other, Value::Date(d)) if op == BinOp::Add => {
-            if let Some(n) = int_value(other) {
-                if date_is_infinite(*d) {
-                    return Ok(Some(Value::Date(*d)));
-                }
-                let days = i64::from(*d).saturating_add(n);
-                let days32 = i32::try_from(days).map_err(|_| EvalError::TypeMismatch {
-                    detail: "integer + DATE overflows DATE range".into(),
-                })?;
-                return Ok(Some(Value::Date(days32)));
-            }
-        }
-        (Value::Date(d), other) if op == BinOp::Sub => {
-            if let Some(n) = int_value(other) {
-                if date_is_infinite(*d) {
-                    return Ok(Some(Value::Date(*d)));
-                }
-                let days = i64::from(*d).saturating_sub(n);
-                let days32 = i32::try_from(days).map_err(|_| EvalError::TypeMismatch {
-                    detail: "DATE - integer overflows DATE range".into(),
-                })?;
-                return Ok(Some(Value::Date(days32)));
+        (Value::Date(d), n) if op == BinOp::Sub => {
+            if let Some(n) = int_value(n) {
+                return date_math::date_plus_days(*d, n.saturating_neg(), "DATE - integer")
+                    .map(Some);
             }
         }
         _ => {}
@@ -2123,6 +2098,9 @@ pub(crate) fn add_interval_to_micros(
     if t == i64::MAX || t == i64::MIN {
         return Ok(t);
     }
+    if !crate::replay_mode::older_release() {
+        return super::zone_wall::step_timestamp(t, months, days, micros);
+    }
     let mut out = t;
     if months != 0 {
         let day_count = out.div_euclid(MICROS_PER_DAY);
@@ -2163,7 +2141,7 @@ pub(crate) fn add_interval_to_micros(
     Ok(out)
 }
 
-fn ts_out_of_range() -> EvalError {
+pub(super) fn ts_out_of_range() -> EvalError {
     EvalError::TypeMismatch {
         detail: "timestamp out of range".into(),
     }
@@ -5721,8 +5699,12 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         // Cross-domain (Date vs Timestamp) lifts the Date to the matching midnight TIMESTAMP first.
         (Value::Date(a), Value::Date(b)) => a.cmp(b),
         (Value::Timestamp(a), Value::Timestamp(b)) => a.cmp(b),
-        (Value::Date(a), Value::Timestamp(b)) => (i64::from(*a) * 86_400_000_000).cmp(b),
-        (Value::Timestamp(a), Value::Date(b)) => a.cmp(&(i64::from(*b) * 86_400_000_000)),
+        (Value::Date(a), Value::Timestamp(b)) => {
+            date_math::date_on_timeline(*a).cmp(&date_math::ts_on_timeline(*b))
+        }
+        (Value::Timestamp(a), Value::Date(b)) => {
+            date_math::ts_on_timeline(*a).cmp(&date_math::date_on_timeline(*b))
+        }
         // INTERVAL compares by PG's canonical microsecond span:
         // months count as 30 days and days as 24 hours, so
         // `INTERVAL '1 month' = INTERVAL '30 days'` and

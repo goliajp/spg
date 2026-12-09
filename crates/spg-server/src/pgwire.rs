@@ -17,6 +17,7 @@
 //! startup and authentication against the engine's own roles, the simple
 //! and extended query protocols, COPY, and notifications.
 
+mod binary_datetime;
 mod binary_more;
 mod bind_error;
 pub(crate) mod chained;
@@ -3521,7 +3522,10 @@ fn handle_bind(
                 .flatten()
             {
                 Some(wire) => user_types::decode_binary_param(&wire, bytes)?,
-                None => decode_binary_param(oid, bytes)?,
+                None => match binary_datetime::decode(oid, bytes) {
+                    Some(v) => v?,
+                    None => decode_binary_param(oid, bytes)?,
+                },
             };
             params.push(v);
             cur += len;
@@ -3691,32 +3695,7 @@ fn decode_binary_param(oid: u32, bytes: &[u8]) -> Result<spg_storage::Value<'sta
             bytes, "REAL",
         )?)))),
         701 => Ok(Value::Float(f64::from_be_bytes(fixed(bytes, "DOUBLE")?))),
-        1082 => {
-            if bytes.len() != 4 {
-                return Err(format!(
-                    "Bind binary DATE must be 4 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            // Days since 2000-01-01. SPG's Date stores days since
-            // 1970-01-01 (Unix epoch), so add the 30-year offset.
-            const PG_EPOCH_DAYS_FROM_UNIX: i32 = 10957;
-            let pg_days = i32::from_be_bytes(bytes.try_into().unwrap());
-            Ok(Value::Date(pg_days + PG_EPOCH_DAYS_FROM_UNIX))
-        }
-        1114 | 1184 => {
-            if bytes.len() != 8 {
-                return Err(format!(
-                    "Bind binary TIMESTAMP must be 8 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            // Microseconds since 2000-01-01 UTC. SPG stores
-            // microseconds since Unix epoch — add the 30-year offset.
-            const PG_EPOCH_MICROS_FROM_UNIX: i64 = 946_684_800_000_000;
-            let pg_micros = i64::from_be_bytes(bytes.try_into().unwrap());
-            Ok(Value::Timestamp(pg_micros + PG_EPOCH_MICROS_FROM_UNIX))
-        }
+        1082 | 1114 | 1184 => binary_datetime::element(oid, bytes),
         1700 => decode_binary_numeric(bytes),
         1186 => {
             // v7.37.5 β-P3 — PG `interval` binary format is a fixed
@@ -7106,12 +7085,6 @@ fn encode_row_description_body(
     body
 }
 
-/// v7.39 (binary results) — PG binary-format epoch shift: dates and
-/// timestamps are relative to 2000-01-01 on the wire, SPG stores them
-/// Unix-relative.
-const PG_EPOCH_DAYS: i32 = 10_957;
-const PG_EPOCH_MICROS: i64 = 946_684_800_000_000;
-
 /// v7.39 (binary results) — encode one cell in PG's binary send
 /// format: `[i32 len][payload]`, NULL = len -1. Types without a
 /// binary encoder yet return an error (an honest protocol failure
@@ -7235,8 +7208,10 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
         Value::Xml(s) => put(s.as_bytes()),
         Value::Bytes(b) => put(b),
         Value::Uuid(u) => put(&u[..]),
-        Value::Date(days) => put(&(days - PG_EPOCH_DAYS).to_be_bytes()),
-        Value::Timestamp(us) | Value::Timestamptz(us) => put(&(us - PG_EPOCH_MICROS).to_be_bytes()),
+        Value::Date(days) => put(&binary_datetime::days_out(*days).to_be_bytes()),
+        Value::Timestamp(us) | Value::Timestamptz(us) => {
+            put(&binary_datetime::micros_out(*us).to_be_bytes())
+        }
         Value::Time(us) => put(&us.to_be_bytes()),
         Value::Interval {
             months,
@@ -7319,13 +7294,13 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
             )));
         })),
         Value::DateArray(items) => put(&binary_array(items, 1082, |v, b| {
-            b.extend_from_slice(&(v - PG_EPOCH_DAYS).to_be_bytes());
+            b.extend_from_slice(&binary_datetime::days_out(*v).to_be_bytes());
         })),
         Value::TimestampArray(items) => put(&binary_array(items, 1114, |v, b| {
-            b.extend_from_slice(&(v - PG_EPOCH_MICROS).to_be_bytes());
+            b.extend_from_slice(&binary_datetime::micros_out(*v).to_be_bytes());
         })),
         Value::TimestamptzArray(items) => put(&binary_array(items, 1184, |v, b| {
-            b.extend_from_slice(&(v - PG_EPOCH_MICROS).to_be_bytes());
+            b.extend_from_slice(&binary_datetime::micros_out(*v).to_be_bytes());
         })),
         Value::IntervalArray(items) => put(&binary_array(items, 1186, |v, b| {
             b.extend_from_slice(&v.micros.to_be_bytes());

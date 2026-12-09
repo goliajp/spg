@@ -6958,45 +6958,8 @@ fn apply_builtin_arms(
                     }),
                 }
             }
-            let y = int_of(&args[0])?;
-            let m = int_of(&args[1])?;
-            let d = int_of(&args[2])?;
-            // v7.39 (read01 utils/adt, date.c) — a NEGATIVE year is the
-            // BC year (make_date(-44,3,15) = 0044-03-15 BC, astronomical
-            // year 1-44 = -43); year zero does not exist.
-            if y == 0 {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "date field value out of range: {y}-{m:02}-{d:02}"
-                    ),
-                });
-            }
-            let y = if y < 0 { y + 1 } else { y };
-            // v7.38 (read01) — validate the day against the month's real length
-            // so PG's error (not SPG's silent roll-over: `make_date(2024,2,30)`
-            // must fail, not become 2024-03-01). Feb honours the leap year.
-            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-            let max_day = match m {
-                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-                4 | 6 | 9 | 11 => 30,
-                2 => {
-                    if leap {
-                        29
-                    } else {
-                        28
-                    }
-                }
-                _ => 0,
-            };
-            if !(1..=12).contains(&m) || d < 1 || d > max_day {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "date field value out of range: {y}-{m:02}-{d:02}"
-                    ),
-                });
-            }
-            let days = super::days_from_civil(y as i32, m as u32, d as u32);
-            Ok(Value::Date(days))
+            let fields = (int_of(&args[0])?, int_of(&args[1])?, int_of(&args[2])?);
+            super::zone_wall::make_date(fields).map(Value::Date)
         }
         ids::make_time => {
             if args.len() != 3 {
@@ -7108,6 +7071,10 @@ fn apply_builtin_arms(
                     });
                 };
                 let z = z.trim();
+                if let Some(east) = super::zone_wall::numeric_zone(z) {
+                    let at = super::zone_wall::instant(us - i128::from(east?));
+                    return super::zone_wall::made_instant(at, String::new());
+                }
                 let unknown = alloc::format!("time zone \"{z}\" not recognized");
                 return super::zone_wall::made_instant(ctx.zone_wall_to_utc(z, us), unknown);
             }
@@ -8478,9 +8445,7 @@ fn apply_builtin_arms(
                     });
                 }
             };
-            let (y, m, d, ..) = dt_template::parse_by_format(input, fmt)
-                .map_err(|e| EvalError::TypeMismatch { detail: alloc::format!("{e}") })?;
-            Ok(Value::Date(super::days_from_civil(y, m, d)))
+            dt_template::to_date(input, fmt).map(Value::Date)
         }
         ids::to_timestamp => {
             // 2-arg form: to_timestamp(text, fmt) — format parsing.
@@ -8519,35 +8484,7 @@ fn apply_builtin_arms(
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_timestamp"), types: arg_type_list(args) });
             }
-            match &args[0] {
-                Value::Null => Ok(Value::Null),
-                Value::Int(n) => Ok(Value::Timestamp(
-                    i64::from(*n).saturating_mul(1_000_000),
-                )),
-                Value::BigInt(n) => Ok(Value::Timestamp(
-                    n.saturating_mul(1_000_000),
-                )),
-                Value::SmallInt(n) => Ok(Value::Timestamp(
-                    i64::from(*n).saturating_mul(1_000_000),
-                )),
-                Value::Float(f) => {
-                    let us = (*f * 1_000_000.0).round() as i64;
-                    Ok(Value::Timestamp(us))
-                }
-                Value::Numeric { scaled, scale, .. } => {
-                    // scaled / 10^scale = seconds. Multiply by 1e6.
-                    let ten_pow = 10i128.pow(*scale as u32);
-                    let us_i128 = *scaled * 1_000_000 / ten_pow;
-                    let us = i64::try_from(us_i128).unwrap_or(i64::MAX);
-                    Ok(Value::Timestamp(us))
-                }
-                other => Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "to_timestamp(): needs numeric epoch, got {}",
-                        crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                    ),
-                }),
-            }
+            super::zone_wall::epoch_instant(&args[0])
         }
         // v7.17.0 Phase 3.P0-29 — MySQL time aliases. WordPress,
         // Laravel, mysql-connector-python emit these constantly.

@@ -45,6 +45,23 @@ pub(super) fn parse_by_format(
     Ok((p.year, p.month, p.day, p.hour, p.minute, p.second, p.micros))
 }
 
+/// `to_date`: the day the template reads, PG's `date out of range` naming the input when it lies
+/// outside 4714-11-24 BC .. 5874897-12-31 (matches PG18 behavior); a statement a release before
+/// 9.2.0 logged took any day.
+pub(super) fn to_date(input: &str, fmt: &str) -> Result<i32, crate::eval::EvalError> {
+    let (y, m, d, ..) =
+        parse_by_format(input, fmt).map_err(|e| crate::eval::EvalError::TypeMismatch {
+            detail: alloc::format!("{e}"),
+        })?;
+    let in_range = ((-4713, 11, 24)..=(5_874_897, 12, 31)).contains(&(y, m, d));
+    if !in_range && !crate::replay_mode::older_release() {
+        return Err(crate::eval::zone_wall::out_of_range(alloc::format!(
+            "date out of range: \"{input}\""
+        )));
+    }
+    Ok(crate::eval::days_from_civil(y, m, d))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum F {
     Iyyy,
@@ -74,6 +91,8 @@ pub(super) enum F {
     Ff(u8),
     AmDots,
     Am,
+    /// `BC` / `AD` and their dotted spellings, whose width is the text's
+    Era(u8),
     Tzh,
     Tzm,
     Tz,
@@ -112,6 +131,10 @@ const TOKENS: &[(&str, F, u8)] = &[
     ("FF4", F::Ff(4), 4),
     ("FF5", F::Ff(5), 5),
     ("FF6", F::Ff(6), 6),
+    ("B.C.", F::Era(4), 0),
+    ("A.D.", F::Era(4), 0),
+    ("BC", F::Era(2), 0),
+    ("AD", F::Era(2), 0),
     ("A.M.", F::AmDots, 0),
     ("P.M.", F::AmDots, 0),
     ("AM", F::Am, 0),
@@ -145,8 +168,11 @@ pub(super) fn starts_with_ci(hay: &[char], pos: usize, needle: &str) -> bool {
 }
 
 fn token_at(fmt: &[char], fi: usize) -> Option<(F, u8, usize)> {
+    // a statement a release before 9.2.0 logged read an era as plain text
+    let older = crate::replay_mode::older_release();
     TOKENS
         .iter()
+        .filter(|(_, f, _)| !(older && matches!(f, F::Era(_))))
         .find(|(name, ..)| starts_with_ci(fmt, fi, name))
         .map(|(name, f, w)| (*f, *w, name.len()))
 }
@@ -154,7 +180,7 @@ fn token_at(fmt: &[char], fi: usize) -> Option<(F, u8, usize)> {
 fn is_digit_field(f: F) -> bool {
     !matches!(
         f,
-        F::Rm | F::Month | F::Mon | F::AmDots | F::Am | F::Tz | F::Of
+        F::Rm | F::Month | F::Mon | F::AmDots | F::Am | F::Era(_) | F::Tz | F::Of
     )
 }
 
@@ -196,17 +222,24 @@ impl St<'_> {
         self.skip_blanks();
         let width = usize::from(width);
         if !self.std {
+            // a field before a separator reads every digit, as PG's does (`294247-01-10` with
+            // `YYYY-MM-DD`); a statement a release before 9.2.0 logged read the width
+            let greedy = self.slurp(after) && !crate::replay_mode::older_release();
+            let limit = if greedy { usize::MAX } else { width };
             let start = self.ii;
             let mut val: i64 = 0;
-            while self.ii < self.inp.len() && self.ii - start < width {
+            while self.ii < self.inp.len() && self.ii - start < limit {
                 let Some(d) = self.inp[self.ii].to_digit(10) else {
                     break;
                 };
-                val = val * 10 + i64::from(d);
+                val = val.saturating_mul(10).saturating_add(i64::from(d));
                 self.ii += 1;
             }
             if self.ii == start {
                 return Err(not_an_integer(&self.rest(width), key));
+            }
+            if greedy && val > i64::from(i32::MAX) {
+                return Err(int_out_of_range(key));
             }
             return Ok((val, self.ii - start));
         }
@@ -245,13 +278,17 @@ impl St<'_> {
             )));
         }
         if val > i64::from(i32::MAX) {
-            return Err(fmt_err(alloc::format!(
-                "value for \"{key}\" in source string is out of range DETAIL: Value must be in the range -2147483648 to 2147483647."
-            )));
+            return Err(int_out_of_range(key));
         }
         self.ii = j;
         Ok((if neg { -val } else { val }, used))
     }
+}
+
+fn int_out_of_range(key: &str) -> TemplateError {
+    fmt_err(alloc::format!(
+        "value for \"{key}\" in source string is out of range DETAIL: Value must be in the range -2147483648 to 2147483647."
+    ))
 }
 
 /// PG's words for a numeric field with no digits: the next input

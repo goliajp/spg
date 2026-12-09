@@ -9,6 +9,8 @@
 mod aclitem;
 pub(crate) mod catalog_columns;
 pub(crate) mod interval;
+mod round;
+pub(crate) use round::round_temporal_to_precision;
 pub(crate) mod vector;
 
 use alloc::format;
@@ -412,11 +414,11 @@ pub fn cast_value_ref_in(
                 return Ok(v);
             }
             let out = mysql_null_on_bad_temporal(cast_to_timestamp(v), mysql)?;
-            Ok(if mysql && !matches!(out, Value::Null) {
+            if mysql && !matches!(out, Value::Null) {
                 round_temporal_to_precision(out, 0)
             } else {
-                out
-            })
+                Ok(out)
+            }
         }
         CastTarget::Timestamptz => mysql_null_on_bad_temporal(cast_to_timestamptz(v), mysql),
         // v7.9.25 — `expr::INTERVAL`. Currently only TEXT → Interval is supported (the mailrs
@@ -731,10 +733,10 @@ pub fn cast_value_ref_in(
                             _ => arr,
                         })
                     }
-                    other => Ok(match temporal_typmod(base_paren) {
+                    other => match temporal_typmod(base_paren) {
                         Some(prec) => round_temporal_to_precision(other, prec),
-                        None => other,
-                    }),
+                        None => Ok(other),
+                    },
                 };
             }
             // v7.39 (round 613) — a plain scalar spelling goes straight to
@@ -1189,10 +1191,10 @@ fn finish_named_cast(
         let Ok(ok) = crate::conversions::coerce_value(v, dt, resolve_name, 0) else {
             return Ok(Value::Null);
         };
-        return Ok(match temporal_prec {
+        return match temporal_prec {
             Some(prec) => round_temporal_to_precision(ok, prec),
-            None => ok,
-        });
+            None => Ok(ok),
+        };
     }
     let coerced =
         crate::conversions::coerce_value(v, dt, resolve_name, 0).map_err(|e| match e {
@@ -1217,10 +1219,10 @@ fn finish_named_cast(
                 detail: alloc::format!("{other}"),
             },
         })?;
-    Ok(match temporal_prec {
+    match temporal_prec {
         Some(prec) => round_temporal_to_precision(coerced, prec),
-        None => coerced,
-    })
+        None => Ok(coerced),
+    }
 }
 
 /// The plain scalar spellings, with the type each one resolves to, which
@@ -1598,38 +1600,6 @@ pub(crate) fn temporal_typmod(name: &str) -> Option<u8> {
     })
 }
 
-/// Round a TIME / TIMESTAMP value's microsecond field to `prec` fractional-
-/// second digits (`prec` 0..=6), half away from zero, as PG's AdjustTimestamp
-/// and MySQL 9.7 both do (`CAST('10:00:00.5' AS TIME)` is 10:00:01).
-pub(crate) fn round_temporal_to_precision(v: Value<'static>, prec: u8) -> Value<'static> {
-    if prec >= 6 {
-        return v;
-    }
-    let scale = 10i64.pow(u32::from(6 - prec));
-    let reduce = |micros: i64| -> i64 {
-        let half = scale / 2;
-        if matches!(micros, i64::MIN | i64::MAX) {
-            micros
-        } else if micros >= 0 {
-            ((micros + half) / scale) * scale
-        } else {
-            -(((-micros + half) / scale) * scale)
-        }
-    };
-    match v {
-        Value::Timestamp(m) => Value::Timestamp(reduce(m)),
-        Value::Time(m) => Value::Time(reduce(m)),
-        Value::TimeTz { us, offset_secs } => Value::TimeTz {
-            us: reduce(us),
-            offset_secs,
-        },
-        other if !crate::replay_mode::older_release() => {
-            super::datetime_array::round_elements(other, reduce)
-        }
-        other => other,
-    }
-}
-
 /// v7.39 (round 423) — is `name` a bare temporal type (no `(N)` modifier)?
 /// MySQL gives those fractional precision ZERO — `CAST(x AS DATETIME)` drops
 /// the fraction entirely — where PG's `::timestamp` keeps full microseconds.
@@ -1918,7 +1888,7 @@ fn cast_to_timestamp(v: Value) -> Result<Value, EvalError> {
         // DATE → TIMESTAMP picks midnight on the date.
         // v7.39 (read01 timestamp.c) — sentinel-aware (the plain multiply
         // overflowed on ±infinity dates).
-        Value::Date(d) => Ok(Value::Timestamp(crate::conversions::date_days_to_micros(d))),
+        Value::Date(d) => Ok(Value::Timestamp(super::zone_wall::date_midnight(d)?)),
         Value::Text(s) => {
             // v7.39 (round 289) — the target has no zone, so PG ignores
             // any the literal carries: `'…+02'::timestamp` keeps the

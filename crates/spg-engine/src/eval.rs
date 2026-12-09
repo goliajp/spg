@@ -2481,14 +2481,14 @@ fn eval_cast_arm(
         CastTarget::Named(n) => crate::conversions::type_name_to_data_type(n),
         _ => None,
     };
-    let to_time = named == Some(spg_storage::DataType::Time);
+    let to_clock = zone_wall::clock_target(named);
     let to_ts = named == Some(spg_storage::DataType::Timestamp);
-    if (to_time || to_ts || matches!(target, CastTarget::Timestamp | CastTarget::Date))
+    if (to_clock.is_some() || to_ts || matches!(target, CastTarget::Timestamp | CastTarget::Date))
         && let Value::Timestamp(t) = &v
         && ctx.is_timestamptz(expr)
     {
         let off = ctx.session_tz_offset_at(*t);
-        let local = zone_wall::cast_wall(*t, off, target, to_time)?;
+        let local = zone_wall::cast_wall(*t, off, target, to_clock)?;
         return if named.is_some() {
             cast::cast_value_ref_in(local, target, false)
         } else {
@@ -3602,10 +3602,11 @@ fn eval_function_call_positional(
         let abbrev = ctx
             .session_tz_abbrev_at(t)
             .unwrap_or_else(|| zone.to_uppercase());
-        let vals = [
-            Value::Timestamp(t.saturating_add(off)),
-            eval_expr(&args[1], row, ctx)?,
-        ];
+        // a clock past an i64 has no reading here; refused rather than misread
+        let (local, 0) = zone_wall::local_wall(t, off) else {
+            return Err(binop::ts_out_of_range());
+        };
+        let vals = [Value::Timestamp(local), eval_expr(&args[1], row, ctx)?];
         return crate::eval::strings::to_char_in_zone(&vals, Some((&abbrev, off)));
     }
     // `date_trunc(unit, tstz)` truncates on the session zone's calendar,
@@ -4343,9 +4344,7 @@ pub(crate) fn extract_from_value(
     source: &Expr,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 382) — MySQL coerces a date/time STRING to its temporal
-    // value for EXTRACT (`EXTRACT(YEAR FROM '2020-05-15')` is 2020, and the
-    // time fields read a `'... HH:MM:SS'` string); PG needs a typed source.
+    // MySQL reads a date/time string as its value (`EXTRACT(YEAR FROM '2020-05-15')` is 2020)
     let v = match &v {
         Value::Text(s) if ctx.mysql_dialect => mysql_dates::extracted(s, field)?,
         _ => v,
@@ -4385,6 +4384,7 @@ pub(crate) fn extract_from_value(
     }
     // every other field of a timestamptz reads the local clock in the session zone
     // (`extract(hour …)` under Asia/Tokyo is 9, not the UTC 0); epoch and julian do not
+    let mut years = 0;
     let v = match &v {
         Value::Timestamp(t)
             if !matches!(
@@ -4396,7 +4396,9 @@ pub(crate) fn extract_from_value(
                     | spg_sql::ast::ExtractField::TimezoneMinute
             ) && ctx.is_timestamptz(source) =>
         {
-            Value::Timestamp(t.saturating_add(ctx.session_tz_offset_at(*t)))
+            let local;
+            (local, years) = zone_wall::local_wall(*t, ctx.session_tz_offset_at(*t));
+            Value::Timestamp(local)
         }
         _ => v,
     };
@@ -4411,8 +4413,7 @@ pub(crate) fn extract_from_value(
         Some(spg_storage::DataType::Timestamptz) => "timestamp with time zone",
         _ => datetime::value_src_type_name(&v),
     };
-    // PG rejects the timezone family on a plain timestamp (0A000); only reject when the declared
-    // type is STATICALLY timestamp — a dynamic value stays lenient (the pre-r253 zero answer).
+    // PG rejects the timezone family on a plain timestamp (0A000), refused when that is static
     if matches!(
         field,
         spg_sql::ast::ExtractField::Timezone
@@ -4427,20 +4428,18 @@ pub(crate) fn extract_from_value(
             ),
         });
     }
-    // v7.39 (round 418) — MySQL's compound units (`DAY_SECOND`, `YEAR_MONTH`,
-    // …) reach here as `ExtractField::Other`, which PG rejects. Under the
-    // MySQL dialect they pack several components into one integer instead.
+    // MySQL's compound units (`DAY_SECOND`, …), which PG rejects, pack several fields in one integer
     if ctx.mysql_dialect
         && let spg_sql::ast::ExtractField::Other(name) = field
         && let Some(packed) = crate::eval::datetime::mysql_compound_extract(name, &v)
     {
         return Ok(packed);
     }
-    extract_field(field, &v, src_name)
+    let out = extract_field(field, &v, src_name)?;
+    Ok(zone_wall::restore_field(field, out, years))
 }
 
-/// Out-of-lined `eval_expr` arm — keeps the recursive frame small
-/// (stack-depth guard budget); body unchanged.
+/// Out-of-lined `eval_expr` arm, keeping the recursive frame small (stack-depth guard budget).
 #[inline(never)]
 fn eval_array_subscript_arm(
     expr: &Expr,
@@ -6163,14 +6162,15 @@ fn tstz_interval_hook(
     )?)))
 }
 
-/// An instant stepped by an interval the way PostgreSQL steps a timestamptz: the calendar part on
-/// the session zone's wall clock, then the time part as an absolute duration (`+ '1 day 2 hours'`
-/// across the spring edge is 23 h then 2 h, not 25 h).
+/// An instant stepped by an interval in the session zone (`zone_wall::step_in_zone`).
 pub(crate) fn step_in_session_zone(
     ts: i64,
     (months, days, micros): (i64, i64, i64),
     ctx: &EvalContext<'_>,
 ) -> Result<i64, EvalError> {
+    if !crate::replay_mode::older_release() {
+        return zone_wall::step_in_zone(ts, (months, days, micros), ctx);
+    }
     let off = ctx.session_tz_offset_at(ts);
     let local = ts.checked_add(off).ok_or_else(|| EvalError::TypeMismatch {
         detail: "TIMESTAMPTZ ± INTERVAL overflows i64 microseconds".into(),

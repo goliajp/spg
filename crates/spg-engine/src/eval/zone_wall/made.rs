@@ -70,9 +70,50 @@ pub(crate) fn make_wall(
     )))
 }
 
-/// Seconds as C's `%02g` prints them: six significant digits, trailing zeros dropped, an
-/// exponent below 1e-4 or from 1e6, at least two characters (matches PG18 behavior).
+/// `make_date`'s fields as a day: a negative year counts back from 1 BC, and the day must lie
+/// between 4714-11-24 BC and 5874897-12-31, the messages naming the astronomical year (matches
+/// PG18 behavior: `make_date(-4714, 11, 23)` is `date out of range: -4713-11-23`).
+pub(crate) fn make_date((y, m, d): (i64, i64, i64)) -> Result<i32, EvalError> {
+    let field = |y: i64| EvalError::TypeMismatch {
+        detail: alloc::format!("date field value out of range: {y}-{m:02}-{d:02}"),
+    };
+    if y == 0 {
+        return Err(field(y));
+    }
+    let y = if y < 0 { y + 1 } else { y };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let max_day = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + i64::from(leap),
+        _ => 0,
+    };
+    if !(1..=12).contains(&m) || d < 1 || d > max_day {
+        return Err(field(y));
+    }
+    // a statement a release before 9.2.0 logged took any year
+    let in_range = ((-4713, 11, 24)..=(5_874_897, 12, 31)).contains(&(y, m, d));
+    if !in_range && !crate::replay_mode::older_release() {
+        return Err(super::out_of_range(alloc::format!(
+            "date out of range: {y}-{m:02}-{d:02}"
+        )));
+    }
+    Ok(crate::eval::days_from_civil(y as i32, m as u32, d as u32))
+}
+
+/// Seconds as C's `%02g` prints them, at least two characters (matches PG18 behavior).
 fn seconds_g(s: f64) -> alloc::string::String {
+    let out = float_g(s);
+    if out.len() < 2 {
+        alloc::format!("0{out}")
+    } else {
+        out
+    }
+}
+
+/// A double as C's `%g` prints it: six significant digits, trailing zeros dropped, an
+/// exponent below 1e-4 or from 1e6.
+pub(crate) fn float_g(s: f64) -> alloc::string::String {
     use alloc::string::String;
     if s.is_nan() {
         return "NaN".into();
@@ -81,7 +122,7 @@ fn seconds_g(s: f64) -> alloc::string::String {
         return (if s > 0.0 { "Infinity" } else { "-Infinity" }).into();
     }
     if s == 0.0 {
-        return "00".into();
+        return "0".into();
     }
     // the exponent of the value rounded to six significant digits
     let sci = alloc::format!("{s:.5e}");
@@ -94,17 +135,12 @@ fn seconds_g(s: f64) -> alloc::string::String {
             String::from(t)
         }
     };
-    let out = if (-4..6).contains(&exp) {
+    if (-4..6).contains(&exp) {
         let decimals = (5 - exp) as usize;
         trim(&alloc::format!("{s:.decimals$}"))
     } else {
         let sign = if exp < 0 { '-' } else { '+' };
         alloc::format!("{}e{sign}{:02}", trim(mantissa), exp.unsigned_abs())
-    };
-    if out.len() < 2 {
-        alloc::format!("0{out}")
-    } else {
-        out
     }
 }
 
@@ -119,4 +155,51 @@ pub(crate) fn made_instant(
         }),
         at => in_range(at).map(spg_storage::Value::Timestamp),
     }
+}
+
+/// `make_timestamptz`'s zone when it is a number: a sign then hours, `hhmm`, or `hh:mm[:ss]`,
+/// read east of UTC as ISO writes it (unlike a POSIX zone name), the hours at most 15; a leading
+/// digit is refused (matches PG18 behavior: `'+01'` is an hour east, `'01'` is no zone). `None`
+/// for a zone name, and for a statement a release before 9.2.0 logged, which read the number
+/// as a POSIX zone.
+pub(crate) fn numeric_zone(z: &str) -> Option<Result<i64, EvalError>> {
+    let first = z.chars().next()?;
+    if crate::replay_mode::older_release() || !(first.is_ascii_digit() || "+-".contains(first)) {
+        return None;
+    }
+    let raised = |message: alloc::string::String| EvalError::Raised {
+        sqlstate: "22023".into(),
+        message,
+    };
+    let syntax = || {
+        raised(alloc::format!(
+            "invalid input syntax for type numeric time zone: \"{z}\""
+        ))
+    };
+    if first.is_ascii_digit() {
+        return Some(Err(syntax()));
+    }
+    let parts: alloc::vec::Vec<Option<i64>> = z[1..]
+        .split(':')
+        .map(|p| {
+            p.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| p.parse().ok())
+                .flatten()
+        })
+        .collect();
+    let (h, m, s) = match parts[..] {
+        [Some(v)] if z.len() > 3 => (v / 100, v % 100, 0),
+        [Some(h)] => (h, 0, 0),
+        [Some(h), Some(m)] => (h, m, 0),
+        [Some(h), Some(m), Some(s)] => (h, m, s),
+        _ => return Some(Err(syntax())),
+    };
+    if h > 15 || m >= 60 || s >= 60 {
+        return Some(Err(raised(alloc::format!(
+            "numeric time zone \"{z}\" out of range"
+        ))));
+    }
+    let east = (h * 3600 + m * 60 + s) * 1_000_000;
+    Some(Ok(if first == '-' { -east } else { east }))
 }

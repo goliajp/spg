@@ -1800,7 +1800,7 @@ pub(super) fn to_char_in_zone(
         return Ok(Value::text(to_char_numeric(n, exact, fmt)?));
     }
     let (days, day_micros) = match &args[0] {
-        Value::Date(d) => (*d, 0_i64),
+        Value::Date(d) => (super::zone_wall::timestamp_day(*d)?, 0_i64),
         // v7.39 (round 246) — to_char(TIME, 'HH24:MI:SS'): the time tokens
         // render from the time-of-day; date tokens read the epoch date, as
         // PG's zeroed date fields do.

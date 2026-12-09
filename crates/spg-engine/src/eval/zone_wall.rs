@@ -4,8 +4,14 @@ use spg_storage::Value;
 
 use super::EvalError;
 
+mod epoch;
 mod made;
-pub(crate) use made::{made_instant, make_wall};
+mod step;
+mod wide;
+pub(crate) use epoch::{epoch_instant, julian};
+pub(crate) use made::{made_instant, make_date, make_wall, numeric_zone};
+pub(crate) use step::{step_in_zone, step_timestamp};
+pub(crate) use wide::{local_wall, restore_field, restore_wall};
 
 const DAY: i64 = 86_400_000_000;
 
@@ -63,9 +69,20 @@ pub(crate) fn cast_wall(
     t: i64,
     off: i64,
     target: &spg_sql::ast::CastTarget,
-    to_time: bool,
+    clock: Option<spg_storage::DataType>,
 ) -> Result<Value<'static>, EvalError> {
     use spg_sql::ast::CastTarget;
+    let to_time = clock == Some(spg_storage::DataType::Time);
+    if clock == Some(spg_storage::DataType::TimeTz) {
+        if t == i64::MAX || t == i64::MIN {
+            return Ok(Value::Null);
+        }
+        let local = i128::from(t) + i128::from(off);
+        return Ok(Value::TimeTz {
+            us: local.rem_euclid(i128::from(DAY)) as i64,
+            offset_secs: (off / 1_000_000) as i32,
+        });
+    }
     if crate::replay_mode::older_release() {
         let local = t.saturating_add(off);
         return Ok(match target {
@@ -91,6 +108,18 @@ pub(crate) fn cast_wall(
         _ if infinite => Value::Timestamp(t),
         _ => Value::Timestamp(in_range(instant(local))?),
     })
+}
+
+/// The clock type a cast reads a timestamptz's local time of day into: time, or a timetz at the
+/// session offset (matches PG18 behavior; a statement a release before 9.2.0 logged read a
+/// timetz at UTC).
+pub(crate) fn clock_target(named: Option<spg_storage::DataType>) -> Option<spg_storage::DataType> {
+    use spg_storage::DataType::{Time, TimeTz};
+    match named {
+        Some(Time) => named,
+        Some(TimeTz) if !crate::replay_mode::older_release() => named,
+        _ => None,
+    }
 }
 
 /// The UTC instant a wall clock in `zone` names, for a wall clock that fits an i64.
@@ -172,6 +201,60 @@ fn old_release_shift(
 /// A day count's midnight as a wall clock, exact for any day.
 pub(crate) fn day_wall(days: i32) -> i128 {
     i128::from(days) * i128::from(DAY)
+}
+
+/// A date's midnight as a timestamp, its infinities kept; a day past the last timestamp SPG
+/// holds is PG's `date out of range for timestamp`. A statement a release before 9.2.0 logged
+/// replays to the i64 its multiply wrapped to.
+pub(crate) fn date_midnight(days: i32) -> Result<i64, super::EvalError> {
+    match days {
+        i32::MAX => Ok(i64::MAX),
+        i32::MIN => Ok(i64::MIN),
+        _ if crate::replay_mode::older_release() => Ok(i64::from(days).wrapping_mul(DAY)),
+        _ => finite_instant(day_wall(days)).ok_or_else(|| super::EvalError::TypeMismatch {
+            detail: "date out of range for timestamp".into(),
+        }),
+    }
+}
+
+/// `date_trunc`'s answer for a finite `t`: a boundary before the first instant is out of range
+/// (matches PG18 behavior: `date_trunc('year', timestamp '4714-11-24 BC')`); a statement a
+/// release before 9.2.0 logged kept it.
+pub(crate) fn truncated(t: i64, out: i64) -> Result<Value<'static>, EvalError> {
+    let finite = t != i64::MAX && t != i64::MIN;
+    if finite && out < TS_MIN && !crate::replay_mode::older_release() {
+        return Err(EvalError::TypeMismatch {
+            detail: "timestamp out of range".into(),
+        });
+    }
+    Ok(Value::Timestamp(out))
+}
+
+/// Whether a timestamp read from `days` lies in range: the first instant bounds it, so a fraction
+/// may round onto it from the day before (matches PG18 behavior); a statement a release before
+/// 9.2.0 logged was bounded by the day.
+pub(crate) fn read_in_range(days: i32, t: i64) -> bool {
+    super::format::date_days_in_pg_range(days)
+        || (!crate::replay_mode::older_release() && t >= TS_MIN)
+}
+
+/// A date read as a timestamp at PG's end: a day from 294277 on is out of range (matches PG18
+/// behavior); a statement a release before 9.2.0 logged took it.
+pub(crate) fn timestamp_day(d: i32) -> Result<i32, EvalError> {
+    if (106_762_940..i32::MAX).contains(&d) && !crate::replay_mode::older_release() {
+        return Err(EvalError::TypeMismatch {
+            detail: "date out of range for timestamp".into(),
+        });
+    }
+    Ok(d)
+}
+
+/// A datetime value out of its range in PG's own words, SQLSTATE 22008.
+pub(crate) fn out_of_range(message: alloc::string::String) -> super::EvalError {
+    super::EvalError::Raised {
+        sqlstate: "22008".into(),
+        message,
+    }
 }
 
 /// The error a timestamp literal outside the range raises; the host puts the caret under it.

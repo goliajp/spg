@@ -266,24 +266,29 @@ pub(crate) fn assign(
 }
 
 /// Apply a temporal type modifier to an array's elements without moving its bounds.
-pub(super) fn round_elements(v: Value<'static>, round: impl Fn(i64) -> i64) -> Value<'static> {
-    match v {
+pub(super) fn round_elements(
+    v: Value<'static>,
+    instant: impl Fn(i64) -> Result<i64, EvalError> + Copy,
+    clock: impl Fn(i64) -> Result<i64, EvalError> + Copy,
+) -> Result<Value<'static>, EvalError> {
+    let each = |xs: Vec<Option<i64>>, f: &dyn Fn(i64) -> Result<i64, EvalError>| {
+        xs.into_iter()
+            .map(|x| x.map(f).transpose())
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(match v {
         Value::Shaped(mut a) => {
-            a.items = round_elements(a.items, round);
+            a.items = round_elements(a.items, instant, clock)?;
             Value::Shaped(a)
         }
-        Value::TimestampArray(xs) => {
-            Value::TimestampArray(xs.into_iter().map(|x| x.map(&round)).collect())
-        }
-        Value::TimestamptzArray(xs) => {
-            Value::TimestamptzArray(xs.into_iter().map(|x| x.map(&round)).collect())
-        }
-        Value::TimeArray(xs) => Value::TimeArray(xs.into_iter().map(|x| x.map(&round)).collect()),
+        Value::TimestampArray(xs) => Value::TimestampArray(each(xs, &instant)?),
+        Value::TimestamptzArray(xs) => Value::TimestamptzArray(each(xs, &instant)?),
+        Value::TimeArray(xs) => Value::TimeArray(each(xs, &clock)?),
         Value::TimeTzArray(xs) => Value::TimeTzArray(
             xs.into_iter()
-                .map(|x| x.map(|(us, offset)| (round(us), offset)))
-                .collect(),
+                .map(|x| x.map(|(us, offset)| Ok((clock(us)?, offset))).transpose())
+                .collect::<Result<Vec<_>, EvalError>>()?,
         ),
         other => other,
-    }
+    })
 }

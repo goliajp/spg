@@ -4482,7 +4482,7 @@ fn parse_insert_rows(
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
                 let coerced = crate::user_type_arrays::conform(catalog, col, coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
-                let coerced = crate::conversions::round_to_column_fsp(coerced, col);
+                let coerced = crate::conversions::round_to_column_fsp(coerced, col)?;
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
                 check_unsigned_range(&coerced, col, i)?;
                 out.push(coerced);
@@ -4598,7 +4598,7 @@ fn parse_insert_rows(
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
                 let coerced = crate::user_type_arrays::conform(catalog, col, coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
-                let coerced = crate::conversions::round_to_column_fsp(coerced, col);
+                let coerced = crate::conversions::round_to_column_fsp(coerced, col)?;
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
                 check_unsigned_range(&coerced, col, i)?;
                 out.push(coerced);

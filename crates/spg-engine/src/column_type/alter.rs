@@ -176,7 +176,7 @@ impl Engine {
                 _ if new_data_type == DataType::Interval => {
                     crate::eval::cast::interval::adjust_to(coerced, interval_fields, time_precision)
                 }
-                (Some(p), _) => crate::eval::cast::round_temporal_to_precision(coerced, p),
+                (Some(p), _) => crate::eval::cast::round_temporal_to_precision(coerced, p)?,
                 (_, Some(n)) => crate::char_arrays::assign(new_data_type, n, &column, coerced)?,
                 _ => coerced,
             };

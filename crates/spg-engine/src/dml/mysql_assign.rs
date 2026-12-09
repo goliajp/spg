@@ -156,7 +156,7 @@ pub(super) fn generated(
 
 pub(crate) fn stored(v: Value<'static>, col: &ColumnSchema) -> Result<Value<'static>, EngineError> {
     let v = crate::eval::cast::interval::coerce_for_column(v, col, 0)?;
-    let v = crate::conversions::round_to_column_fsp(v, col);
+    let v = crate::conversions::round_to_column_fsp(v, col)?;
     Ok(crate::conversions::round_to_column_float_md(v, col)?)
 }
 

@@ -2555,28 +2555,28 @@ pub(crate) fn int_value_for(n: i64) -> Value<'static> {
 /// A temporal column's declared precision (and an interval's fields) applied to a value on its way
 /// in, at each INSERT / UPDATE site. MySQL rounds half away from zero to the declared digits, a bare
 /// `DATETIME` to the second; PG rounds too.
-pub(crate) fn round_to_column_fsp(v: Value<'static>, schema: &ColumnSchema) -> Value<'static> {
+pub(crate) fn round_to_column_fsp(
+    v: Value<'static>,
+    schema: &ColumnSchema,
+) -> Result<Value<'static>, crate::eval::EvalError> {
     if let Some(t) = crate::eval::cast::interval::column_typmod(schema) {
-        return crate::eval::cast::interval::adjust(v, t);
+        return Ok(crate::eval::cast::interval::adjust(v, t));
     }
     // a PG column's declared precision rounds, as `::time(n)` does
     if let Some(p) = schema.time_precision {
         return crate::eval::cast::round_temporal_to_precision(v, p);
     }
-    let Some(fsp) = schema.mysql_fsp else {
-        return v;
+    let Some(fsp) = schema.mysql_fsp.filter(|f| *f < 6) else {
+        return Ok(v);
     };
-    if fsp >= 6 {
-        return v;
-    }
     let scale = 10i64.pow(u32::from(6 - fsp));
     // a time rounds away from zero, an instant to the later
     let round = |micros: i64| (micros + scale / 2).div_euclid(scale) * scale;
-    match v {
+    Ok(match v {
         Value::Timestamp(m) => Value::Timestamp(round(m)),
         Value::Time(m) => Value::Time(round(m.abs()) * m.signum()),
         other => other,
-    }
+    })
 }
 
 /// A MySQL `FLOAT(m,d)` / `DOUBLE(m,d)` pair applied on the way in: MySQL

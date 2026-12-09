@@ -36,11 +36,19 @@ pub(super) fn date_trunc_in_zone(
         super::datetime::date_trunc(&[args[0].clone(), Value::Timestamp(0)], ctx)?;
         return Ok(Value::Timestamp(ts));
     }
-    let local = super::zone_wall::wall_in_zone(ctx, None, i128::from(ts) + i128::from(off), 0)?;
+    // a clock past an i64 is truncated 2000 years earlier, then put back
+    let (local, years) = match super::zone_wall::local_wall(ts, off) {
+        (local, 0) => (
+            super::zone_wall::wall_in_zone(ctx, None, i128::from(ts) + i128::from(off), 0)?,
+            0,
+        ),
+        shifted => shifted,
+    };
     let truncated = super::datetime::date_trunc(&[args[0].clone(), Value::Timestamp(local)], ctx)?;
     let Value::Timestamp(tl) = truncated else {
         return Ok(truncated);
     };
-    let utc = super::zone_wall::wall_in_zone(ctx, Some(z), i128::from(tl), off)?;
+    let tl = super::zone_wall::restore_wall(tl, years);
+    let utc = super::zone_wall::wall_in_zone(ctx, Some(z), tl, off)?;
     Ok(Value::Timestamp(utc))
 }

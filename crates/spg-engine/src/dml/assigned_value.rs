@@ -39,7 +39,7 @@ pub(super) fn fit(
     let v = crate::eval::cast::interval::coerce_for_column(v, col, at)?;
     let v = localize_assignment_to_tstz(v, col, instant, session)?;
     let v = naive_assignment_from_tstz(v, col, instant, session)?;
-    let v = crate::conversions::round_to_column_fsp(v, col);
+    let v = crate::conversions::round_to_column_fsp(v, col)?;
     let v = crate::conversions::round_to_column_float_md(v, col)?;
     let v = crate::user_type_arrays::conform(ctx.catalog, col, v)?;
     crate::conversions::check_unsigned_range(&v, col, at)?;

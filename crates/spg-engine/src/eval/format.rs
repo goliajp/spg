@@ -1240,11 +1240,8 @@ pub fn parse_timestamp_literal_tz_ordered(s: &str, order: DateOrder) -> Option<(
     // `timestamp out of range` and `'4714-11-24 BC'` answers. SPG stored
     // anything the arithmetic below did not overflow. The two infinities
     // are handled by `timestamp_sentinel` above and never reach here.
-    if !date_days_in_pg_range(days) {
-        return None;
-    }
     let t = super::fraction_seconds::instant_micros(days, day_micros, tz)?;
-    Some((t, tz.is_some()))
+    super::zone_wall::read_in_range(days, t).then_some((t, tz.is_some()))
 }
 
 /// v7.39 (round 289) — the pieces every timestamp-literal reader needs:
@@ -1359,11 +1356,8 @@ pub fn parse_timestamp_literal_wall_ordered(s: &str, order: DateOrder) -> Option
     // Ignoring the offset is simply not applying it: the parts reader
     // already reports the LOCAL clock separately.
     let (days, day_micros, _tz) = parse_timestamp_parts(s, order)?;
-    // 9.0.0 — the same lower bound the tz variant applies.
-    if !date_days_in_pg_range(days) {
-        return None;
-    }
-    super::fraction_seconds::wall_micros(days, day_micros)
+    let t = super::fraction_seconds::wall_micros(days, day_micros)?;
+    super::zone_wall::read_in_range(days, t).then_some(t)
 }
 
 /// `epoch` / `±infinity`, which are whole instants rather than a
