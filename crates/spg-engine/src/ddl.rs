@@ -4768,9 +4768,7 @@ impl Engine {
         // refuses a relation or column that is not there, and its output names must be distinct
         // (`column "a" specified more than once`, also after a USING join's merge)
         let probed = self.while_defining_view(|e| e.view_output_columns(&s.body, &s.columns))?;
-        for (_, ty) in &probed {
-            self.require_data_type_usage(*ty)?;
-        }
+        self.require_view_type_usage(&s.body, &probed)?;
         let mysql = self.sess().speaks_mysql;
         if let Some(dup) = first_duplicate(probed.iter().map(|(n, _)| n.as_str()), mysql) {
             return Err(EngineError::Unsupported(duplicate_column_message(
