@@ -1634,18 +1634,8 @@ impl Engine {
                             "index \"{idx_name}\" does not exist"
                         ))),
                     })?;
-                if !idx.is_unique {
-                    return Err(cannot(&alloc::format!(
-                        "{idx_name:?} is not a unique index"
-                    )));
-                }
-                if idx.partial_predicate.is_some() {
-                    return Err(cannot(&alloc::format!("{idx_name:?} is a partial index")));
-                }
-                if idx.expression.is_some() || idx.extra_expressions.iter().any(Option::is_some) {
-                    return Err(cannot(&alloc::format!(
-                        "index {idx_name:?} contains expressions"
-                    )));
+                if let Some(why) = index_key_collations::refused(&cat, table, idx, &idx_name) {
+                    return Err(cannot(&why));
                 }
                 let schema_cols = &table.schema().columns;
                 let mut names = alloc::vec![schema_cols[idx.column_position].name.clone()];

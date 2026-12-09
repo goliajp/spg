@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::namespace::{display_key, qualified_key, schema_of};
+use spg_sql::namespace::display_key;
 use spg_storage::OidClass;
 
 use super::collations::refused;
@@ -27,12 +27,14 @@ impl Engine {
         let shown = self.collation_shown(key);
         let (mut detail, mut listed) =
             self.column_dependents(&columns, &format!("collation {shown}"));
+        let cat = self.active_catalog();
         for (table, index) in &indexes {
-            let index = if spg_sql::namespace::is_qualified(table) {
-                display_key(&qualified_key(schema_of(table), index))
-            } else {
-                display_key(index)
-            };
+            // qualified only where its bare name does not reach it
+            let oid = (cat.oid_of(OidClass::Table, table))
+                .and_then(|t| cat.oid_of(OidClass::Index, &format!("{t}/{index}")))
+                .expect("every index is given an OID by the statement that makes it");
+            let index = crate::system_catalog::relation_display_for_oid(cat, i64::from(oid))
+                .expect("an index OID names a relation");
             detail.push(format!("index {index} depends on collation {shown}"));
             listed.push(("index", index));
         }
@@ -48,6 +50,7 @@ impl Engine {
             self.active_catalog_mut()
                 .drop_named_index_on(&table, &index);
         }
+        self.sync_index_oids();
         self.drop_columns(columns)
     }
 

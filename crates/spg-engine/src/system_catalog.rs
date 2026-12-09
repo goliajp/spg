@@ -3756,7 +3756,7 @@ const PG_CLASS_RELISPARTITION: usize = 26;
 /// for it; a name with no row there falls back to the type's collation rather than an invented oid.
 /// A column's `attcollation`: the one it declares, else its TYPE's (an enum
 /// column is not collatable; text's 100 on it made pg_dump write a COLLATE PostgreSQL refuses).
-fn attr_collation(cat: &Catalog, col: &ColumnSchema) -> i64 {
+pub(crate) fn attr_collation(cat: &Catalog, col: &ColumnSchema) -> i64 {
     match (col.collation_oid, col.collation_name.as_deref()) {
         (Some(oid), _) => i64::from(oid),
         (None, Some(declared)) => pg_attr_collation_named(col.ty, Some(declared)),

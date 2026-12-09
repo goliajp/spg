@@ -86,3 +86,42 @@ impl Engine {
         Ok(())
     }
 }
+
+/// Why a constraint cannot adopt `idx`, written as `name`; a key ordered by
+/// a collation other than its column's is refused as PostgreSQL 18.6
+/// refuses it.
+pub(super) fn refused(
+    cat: &spg_storage::Catalog,
+    table: &spg_storage::Table,
+    idx: &spg_storage::Index,
+    name: &str,
+) -> Option<alloc::string::String> {
+    if !idx.is_unique {
+        return Some(alloc::format!("{name:?} is not a unique index"));
+    }
+    if idx.partial_predicate.is_some() {
+        return Some(alloc::format!("{name:?} is a partial index"));
+    }
+    if idx.expression.is_some() || idx.extra_expressions.iter().any(Option::is_some) {
+        return Some(alloc::format!("index {name:?} contains expressions"));
+    }
+    let columns = &table.schema().columns;
+    let keys = core::iter::once((idx.column_position, &idx.collation)).chain(
+        idx.extra_column_positions
+            .iter()
+            .copied()
+            .zip(&idx.extra_collations),
+    );
+    let at = keys.enumerate().find_map(|(at, (pos, named))| {
+        let col = columns.get(pos)?;
+        let named = named.as_deref()?;
+        let oid = match crate::collate_identity::made_oid(named) {
+            Some(oid) => i64::from(oid),
+            None => crate::system_catalog::pg_attr_collation_named(col.ty, Some(named)),
+        };
+        (oid != crate::system_catalog::attr_collation(cat, col)).then_some(at + 1)
+    })?;
+    Some(alloc::format!(
+        "index {name:?} column number {at} does not have default sorting behavior"
+    ))
+}
