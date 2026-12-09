@@ -35,7 +35,10 @@ pub(crate) fn image_columns(syn: &mut Vec<ColumnSchema>) {
             ));
         }
         let row = alloc::format!("__ret_{side}_row");
-        syn.push(crate::select::whole_row_projection_schema(&row));
+        syn.push(crate::select::whole_row_projection_schema(
+            &row,
+            String::new(),
+        ));
     }
 }
 
@@ -121,7 +124,7 @@ pub(crate) fn image_cells(
 pub(super) fn name_system_outputs(
     items: &[SelectItem],
     schema_cols: &[ColumnSchema],
-    qualifier: &str,
+    (qualifier, key): (&str, &str),
     system: &[bool; 6],
     columns: &mut [ColumnSchema],
 ) {
@@ -143,7 +146,7 @@ pub(super) fn name_system_outputs(
                     && let Some(col) = columns.get_mut(out_i)
                 {
                     let name = alias.clone().unwrap_or_else(|| c.name.to_ascii_lowercase());
-                    *col = crate::select::whole_row_projection_schema(&name);
+                    *col = crate::select::whole_row_projection_schema(&name, key.into());
                 } else if let Expr::Column(c) = expr
                     && c.qualifier
                         .as_deref()

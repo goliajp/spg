@@ -154,7 +154,8 @@ pub(crate) fn conform(
 ) -> Result<Value<'static>, EngineError> {
     let v = crate::char_arrays::conform(col, v)?;
     match cat.and_then(|c| Some((c, column_user_type(c, col)?))) {
-        Some((cat, (key, true))) => match conform_elements(cat, key, v) {
+        // its records were fitted as they were assigned (`normalize_composite_for_column`)
+        Some((cat, (key, true))) => match conform_elements(cat, key, v, true) {
             Ok(Value::RecordArray(r)) => Ok(Value::TextArray(crate::record_array::texts(&r))),
             other => other.map_err(EngineError::Eval),
         },
@@ -163,11 +164,13 @@ pub(crate) fn conform(
 }
 
 /// `v::mood[]`: the value as an array of the type stores it, each element
-/// a value of the type.
+/// a value of the type; records `as_stored` when the array already is one
+/// of the type.
 pub(crate) fn cast(
     cat: &Catalog,
     key: &str,
     v: Value<'static>,
+    as_stored: bool,
 ) -> Result<Value<'static>, EvalError> {
     let stored = match cat.domain_types().get(key) {
         Some(dom) => array_of(dom.base_type).ok_or_else(|| EvalError::TypeMismatch {
@@ -178,12 +181,17 @@ pub(crate) fn cast(
         })?,
         None => DataType::TextArray,
     };
+    if let Value::RecordArray(_) = v
+        && let Some(def) = crate::plpgsql::row_types::composite_def(cat, key)
+    {
+        return crate::record_array::assigned_of_type(v, &def, cat, as_stored);
+    }
     let v = crate::conversions::coerce_value(v, stored, "", 0).map_err(|e| {
         EvalError::TypeMismatch {
             detail: alloc::format!("{e}"),
         }
     })?;
-    conform_elements(cat, key, v)
+    conform_elements(cat, key, v, false)
 }
 
 /// The name `pg_typeof` gives a cast to a user type's array, a column of
@@ -266,6 +274,7 @@ fn conform_elements(
     cat: &Catalog,
     key: &str,
     v: Value<'static>,
+    stored: bool,
 ) -> Result<Value<'static>, EvalError> {
     let shown = spg_sql::namespace::display_key(key);
     if let Some(def) = cat.enum_types().get(key) {
@@ -290,5 +299,9 @@ fn conform_elements(
     let Value::TextArray(items) = v else {
         return Ok(v);
     };
-    crate::record_array::of_type(items, &def, cat)
+    if stored {
+        crate::record_array::stored_of_type(items, &def, cat)
+    } else {
+        crate::record_array::of_type(items, &def, cat)
+    }
 }

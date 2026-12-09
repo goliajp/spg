@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
+pub(crate) mod source;
+
 /// The array `ARRAY[…]` builds when it holds records: every element a
 /// record or NULL, one at least a record or cast to `record`.
 pub(crate) fn of(
@@ -41,6 +43,108 @@ pub(crate) fn of_type(
     };
     let records = items.into_iter().map(record).collect::<Result<_, _>>()?;
     Ok(Value::RecordArray(records))
+}
+
+/// An array given to a column of a composite type's array, or cast to the
+/// array type, its records of the type: as they are when `as_stored` says
+/// the array already is one of the type, else each record and each
+/// record's text fitted to the type's fields as an assignment.
+pub(crate) fn assigned_of_type(
+    v: Value<'static>,
+    def: &spg_storage::CompositeDef,
+    cat: &spg_storage::Catalog,
+    as_stored: bool,
+) -> Result<Value<'static>, crate::eval::EvalError> {
+    let items = match v {
+        Value::RecordArray(items) => items,
+        Value::Text(_) | Value::TextArray(_) => {
+            let texts =
+                crate::conversions::coerce_value(v, spg_storage::DataType::TextArray, "", 0)
+                    .map_err(|e| crate::eval::EvalError::TypeMismatch {
+                        detail: alloc::format!("{e}"),
+                    })?;
+            let Value::TextArray(items) = texts else {
+                return Ok(texts);
+            };
+            if as_stored {
+                return stored_of_type(items, def, cat);
+            }
+            return of_type(items, def, cat);
+        }
+        other => return Ok(other),
+    };
+    let record = |item: Value<'static>| match item {
+        Value::Null => Ok(Value::Null),
+        v if as_stored => crate::eval::read_stored_composite(v, def, Some(cat)),
+        v => crate::eval::apply_composite_cast_pub(v, def, Some(cat)),
+    };
+    let records = items.into_iter().map(record).collect::<Result<_, _>>()?;
+    Ok(Value::RecordArray(records))
+}
+
+/// A query's answer `v` from column `col`, an array of a row type as its
+/// records of the type, which its text alone does not say they are.
+pub(crate) fn answered(
+    v: Value<'static>,
+    col: Option<&spg_storage::ColumnSchema>,
+    cat: &spg_storage::Catalog,
+) -> Result<Value<'static>, crate::eval::EvalError> {
+    let key = col
+        .filter(|c| c.ty == spg_storage::DataType::TextArray && c.user_domain_type.is_none())
+        .and_then(|c| c.user_composite_type.as_deref());
+    let def = key.and_then(|k| crate::plpgsql::row_types::composite_def(cat, k));
+    match (v, def) {
+        (Value::TextArray(items), Some(def)) => stored_of_type(items, &def, cat),
+        (v, _) => Ok(v),
+    }
+}
+
+/// `v` from column `col` as the literal an `INSERT … SELECT` inserts: a
+/// record of a row type, or an array of them, read back as stored, so it
+/// stays the type's and is not fitted again. A column's type also keeps an
+/// instant its zone.
+pub(crate) fn answered_literal(
+    v: Value<'static>,
+    col: Option<&spg_storage::ColumnSchema>,
+    cat: &spg_storage::Catalog,
+) -> Result<spg_sql::ast::Expr, crate::EngineError> {
+    let v = answered(v, col, cat)?;
+    // the column's row type, an array of it for an array of records
+    let key = match (&v, col.and_then(|c| c.user_composite_type.as_deref())) {
+        _ if col.is_some_and(|c| c.user_domain_type.is_some()) => None,
+        (Value::Composite(_), Some(k)) => Some(String::from(k)),
+        (Value::RecordArray(_), Some(k)) => Some(alloc::format!("{k}[]")),
+        _ => None,
+    };
+    match key {
+        Some(k)
+            if crate::plpgsql::row_types::composite_def(cat, k.trim_end_matches("[]"))
+                .is_some() =>
+        {
+            Ok(source::stored(record_literal(v)?, &k))
+        }
+        // a derived table's or a VALUES list's row
+        Some(_) if matches!(v, Value::Composite(_)) => Ok(source::anonymous(record_literal(v)?)),
+        _ => crate::substitute::value_to_literal_expr_permissive_typed(v, col.map(|c| c.ty)),
+    }
+}
+
+/// A record, or an array of records, as the literal that rebuilds it; any
+/// other value as its own literal.
+pub(crate) fn record_literal(v: Value<'static>) -> Result<spg_sql::ast::Expr, crate::EngineError> {
+    use spg_sql::ast::{Expr, Literal};
+    let record = |v: Value<'static>| match v {
+        Value::Composite(fields) => crate::record_compare::rebuilt(fields),
+        Value::Null => Ok(Expr::Literal(Literal::Null)),
+        v => crate::substitute::value_to_literal_expr(v),
+    };
+    match v {
+        Value::RecordArray(items) => {
+            let items = items.into_iter().map(record).collect::<Result<_, _>>()?;
+            Ok(Expr::Array(items))
+        }
+        v => record(v),
+    }
 }
 
 /// A stored array of a composite type or a relation's rows, read back as

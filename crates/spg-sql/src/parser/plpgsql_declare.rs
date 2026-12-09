@@ -39,6 +39,10 @@ impl Parser {
                 // the runtime type of the default expression.
                 FunctionArgType::Raw("_infer_".into())
             } else {
+                let schema = match (self.peek(), self.tokens.get(self.pos + 1)) {
+                    (Token::Ident(s) | Token::QuotedIdent(s), Some(Token::Dot)) => Some(s.clone()),
+                    _ => None,
+                };
                 let ty_token = self.expect_ident_like()?;
                 let mut named = ty_token.clone();
                 if matches!(self.peek(), Token::Dot) {
@@ -67,6 +71,10 @@ impl Parser {
                         }
                         self.advance();
                         ty_token = longer;
+                    }
+                    // a type of another schema than pg_catalog keeps its schema
+                    if let Some(s) = schema.filter(|s| !s.eq_ignore_ascii_case("pg_catalog")) {
+                        ty_token = alloc::format!("{s}.{ty_token}");
                     }
                     // `numeric(10,2)`, `int[]`
                     let modifier = self.take_type_modifier();

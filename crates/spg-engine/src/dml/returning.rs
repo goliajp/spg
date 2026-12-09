@@ -166,7 +166,8 @@ impl Engine {
             _ => false,
         }) && system.contains(&true);
         if uses_system || uses_old_new {
-            name_system_outputs(items, &schema_cols, qualifier, &system, &mut columns);
+            let names = (qualifier, table.schema().name.as_str());
+            name_system_outputs(items, &schema_cols, names, &system, &mut columns);
         }
         // a partition listing its columns in its own order shows the parent's
         let cat = self.active_catalog();
@@ -225,7 +226,11 @@ impl Engine {
         }
         syn_schema.extend(sources.iter().flat_map(|s| s.columns.iter().cloned()));
         if whole {
-            syn_schema.push(crate::select::whole_row_projection_schema(cells::OWN_ROW));
+            let key = table.schema().name.clone();
+            syn_schema.push(crate::select::whole_row_projection_schema(
+                cells::OWN_ROW,
+                key,
+            ));
         }
         let n = default_rows.len();
         let null_block = || alloc::vec![alloc::vec![Value::Null; arity]; n];

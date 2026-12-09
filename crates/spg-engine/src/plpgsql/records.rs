@@ -29,6 +29,21 @@ pub(super) fn composite_key(ty: &str) -> String {
     alloc::format!("\0composite {}", bare.to_ascii_lowercase())
 }
 
+/// The local holding the key of the row type `ty`, as declared, names: two
+/// types of one name in two schemas are two types.
+pub(super) fn type_key(ty: &str) -> String {
+    let ty = crate::plpgsql::row_type_name(ty);
+    alloc::format!("\0rowkey {}", ty.to_ascii_lowercase())
+}
+
+/// The key of the row type `ty`, as declared, names.
+fn key_of(locals: &BTreeMap<String, Value<'_>>, ty: &str) -> Option<String> {
+    match locals.get(&type_key(ty)) {
+        Some(Value::Text(key)) => Some(String::from(&**key)),
+        _ => None,
+    }
+}
+
 /// Declare `name`: a `record` starts with no row, a variable of a composite
 /// type as NULL. A variable of another type leaves an outer record of the
 /// same name in place, since `r.f` still names that record's field.
@@ -72,30 +87,14 @@ pub(crate) fn assign_row(
 ) -> Result<Option<Value<'static>>, EvalError> {
     let name = name.to_ascii_lowercase();
     if let Some(fields) = row_fields(locals, &name) {
-        let cells = match v {
-            Value::Null => None,
-            Value::Composite(fs) => Some(fs.into_iter().map(|(_, v)| v).collect()),
-            other => Some(record_literal(&other, fields.len())?),
-        };
-        let whole = cells.is_some();
-        let mut cells = cells.unwrap_or_default().into_iter();
-        for (f, ty) in &fields {
-            let v = crate::plpgsql::types::coerce(ty, cells.next().unwrap_or(Value::Null))?;
-            locals.insert(alloc::format!("{name}.{f}"), v);
-        }
-        let row = if whole {
-            compose(locals, &name, &fields)
-        } else {
-            Value::Null
-        };
-        locals.insert(name, row);
+        whole_row(locals, name, &fields, v, true)?;
         return Ok(None);
     }
     if let Some((rec, field)) = name.split_once('.')
         && let Some(fields) = row_fields(locals, rec)
         && let Some((_, ty)) = fields.iter().find(|(f, _)| f == field)
     {
-        let v = crate::plpgsql::types::coerce(ty, v)?;
+        let v = crate::plpgsql::types::coerce_field(ty, field, v)?;
         locals.insert(name.clone(), v);
         let row = compose(locals, rec, &fields);
         locals.insert(String::from(rec), row);
@@ -127,6 +126,81 @@ pub(crate) fn assign_row(
         return Ok(None);
     }
     Ok(Some(v))
+}
+
+/// The fields of the row variable `name` given the row `v`, each fitted
+/// to its modifier when `fit` says so.
+fn whole_row(
+    locals: &mut BTreeMap<String, Value<'static>>,
+    name: String,
+    fields: &[(String, String)],
+    v: Value<'static>,
+    fit: bool,
+) -> Result<(), EvalError> {
+    let cells = match v {
+        Value::Null => None,
+        Value::Composite(fs) => Some(fs.into_iter().map(|(_, v)| v).collect()),
+        other => Some(record_literal(&other, fields.len())?),
+    };
+    let whole = cells.is_some();
+    let mut cells = cells.unwrap_or_default().into_iter();
+    for (f, ty) in fields {
+        let v = cells.next().unwrap_or(Value::Null);
+        let v = if fit {
+            crate::plpgsql::types::coerce_field(ty, f, v)?
+        } else {
+            crate::plpgsql::types::coerce(ty.split('\t').next().unwrap_or(ty), v)?
+        };
+        locals.insert(alloc::format!("{name}.{f}"), v);
+    }
+    let row = if whole {
+        compose(locals, &name, fields)
+    } else {
+        Value::Null
+    };
+    locals.insert(name, row);
+    Ok(())
+}
+
+/// Where a field's type is a row type: its declaration holds the type's
+/// key after this, which starts no type name.
+pub(crate) const ROW_OF: char = '\u{1}';
+
+/// The key of the row type `e` answers when it names a row variable, or a
+/// field of one of a row type.
+fn row_type_of(locals: &BTreeMap<String, Value<'_>>, e: &Expr) -> Option<String> {
+    let Expr::Column(c) = e else { return None };
+    let Some(rec) = &c.qualifier else {
+        let Some(Value::Text(ty)) = locals.get(&row_key(&c.name)) else {
+            return None;
+        };
+        return key_of(locals, ty);
+    };
+    let fields = row_fields(locals, &rec.to_ascii_lowercase())?;
+    let (_, ty) = fields
+        .iter()
+        .find(|(f, _)| c.name.eq_ignore_ascii_case(f))?;
+    ty.strip_prefix(ROW_OF).map(String::from)
+}
+
+/// Assign `v`, which `e` answered, to the local `name`: a row of a row
+/// variable's own type is copied as it is, as PostgreSQL 18.6 does, any
+/// other value as [`crate::plpgsql::set_local`] does.
+pub(crate) fn assign(
+    locals: &mut BTreeMap<String, Value<'static>>,
+    name: &str,
+    e: &Expr,
+    v: Value<'static>,
+) -> Result<(), EvalError> {
+    let target = name.to_ascii_lowercase();
+    if let Some(Value::Text(ty)) = locals.get(&row_key(&target))
+        && let Some(key) = key_of(locals, ty)
+        && row_type_of(locals, e) == Some(key)
+        && let Some(fields) = row_fields(locals, &target)
+    {
+        return whole_row(locals, target, &fields, v, false);
+    }
+    crate::plpgsql::set_local(locals, name, v)
 }
 
 /// A row variable's initial value, which unlike an assignment's must

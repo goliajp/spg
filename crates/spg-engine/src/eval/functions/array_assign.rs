@@ -37,6 +37,9 @@ pub(super) fn assign(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
             });
         }
     };
+    if let Some(records) = record_element(base, idx, value) {
+        return Ok(records);
+    }
     // an earlier assignment's array text (an array of a composite type)
     let pending = matches!(base, Value::Text(_));
     let parsed;
@@ -108,6 +111,26 @@ pub(super) fn assign(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
             detail: crate::sqlstate::error_to_wire(&e).1,
         }
     })
+}
+
+/// An array of records with a record put at `idx` from its lower bound of
+/// 1, the records kept as they are rather than as their text, which an
+/// array of a row type would read as records to fit again.
+fn record_element(base: &Value<'_>, idx: i64, value: &Value<'_>) -> Option<Value<'static>> {
+    let mut items = match base {
+        Value::RecordArray(items) => items.clone(),
+        Value::Null if matches!(value, Value::Composite(_)) => Vec::new(),
+        _ => return None,
+    };
+    let at = usize::try_from(idx.checked_sub(1)?).ok()?;
+    if !matches!(value, Value::Composite(_) | Value::Null) || (items.is_empty() && at > 0) {
+        return None;
+    }
+    if at >= items.len() {
+        items.resize(at + 1, Value::Null);
+    }
+    items[at] = value.clone().into_owned();
+    Some(Value::RecordArray(items))
 }
 
 /// The elements of a one-dimensional array as text, a NULL as none.

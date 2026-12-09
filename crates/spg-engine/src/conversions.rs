@@ -6,6 +6,8 @@
 
 mod array_literal_errors;
 mod array_text;
+mod composite_column;
+pub(crate) use composite_column::normalize_composite_for_column;
 mod nested_text;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -3853,34 +3855,6 @@ pub(crate) fn jsonb_scalar_for_cast(s: &str, target: &str) -> Result<JsonbScalar
         Err(_) => Err(jsonb_cast_type_error("value", target)),
     }
 }
-/// A value written into a composite column, relabelled by the declared
-/// type's field names (a `ROW(…)` carries `f1`, `f2`) and each field coerced
-/// to its type; a record text literal is parsed. Without it the stored JSON
-/// had the wrong keys and read back as all NULL. Other columns: untouched.
-pub(crate) fn normalize_composite_for_column(
-    v: Value<'static>,
-    col: &ColumnSchema,
-    catalog: Option<&spg_storage::Catalog>,
-) -> Result<Value<'static>, EngineError> {
-    let Some(tname) = col.user_composite_type.as_deref() else {
-        return Ok(v);
-    };
-    // an array of the type is conformed element by element once coerced
-    if matches!(v, Value::Null) || col.ty == DataType::TextArray {
-        return Ok(v);
-    }
-    // no catalog in scope keeps the value, as the read side does
-    let Some(def) = catalog.and_then(|c| crate::plpgsql::row_types::composite_def(c, tname)) else {
-        return Ok(v);
-    };
-    // An already-labelled Composite still goes through so its fields get
-    // coerced; a Json value is already in storage form.
-    if matches!(v, Value::Json(_)) {
-        return Ok(v);
-    }
-    crate::eval::apply_composite_cast_pub(v, &def, catalog).map_err(EngineError::Eval)
-}
-
 /// Coerce a `jsonb` value to a scalar numeric/bool `expected`. Returns `None`
 /// when `expected` is not one of those targets (so the caller falls through to
 /// the ordinary coercion table).

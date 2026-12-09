@@ -34,7 +34,8 @@ pub(super) fn element_record(
     let Some(def) = crate::plpgsql::row_types::composite_def(cat, key) else {
         return Ok(None);
     };
-    super::apply_composite_cast_pub(Value::text(String::from(text)), &def, Some(cat)).map(Some)
+    // an element of a stored array is read as stored
+    super::read_stored_composite(Value::text(String::from(text)), &def, Some(cat)).map(Some)
 }
 
 pub(super) fn eval(
@@ -104,7 +105,7 @@ pub(super) fn eval(
             .collect(),
     };
     fields[at].1 = eval_expr(value, row, ctx)?;
-    super::apply_composite_cast_pub(Value::Composite(fields), &def, Some(cat))
+    super::composite_cast::assign_fields(fields, &def, Some(cat), |i| i == at)
 }
 
 /// A value for a string field of a record: every type converts to a string by its text form, as

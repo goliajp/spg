@@ -11,15 +11,19 @@ use super::instant_source::{
 use crate::EngineError;
 use crate::eval::{DateOrder, EvalContext, SessionCoercion};
 
-/// `v` in the column's own words: a composite's fields by their names, a
-/// date or time read under the session's order and zone.
+/// `v`, which `e` answered, in the column's own words: a composite's fields
+/// by their names, a date or time read under the session's order and zone.
 pub(super) fn read(
     v: Value<'static>,
+    e: &Expr,
     col: &ColumnSchema,
     ctx: &EvalContext<'_>,
     session: Option<&SessionCoercion>,
 ) -> Result<Value<'static>, EngineError> {
-    let v = crate::conversions::normalize_composite_for_column(v, col, ctx.catalog)?;
+    let source = (ctx.catalog).map_or_else(Default::default, |c| {
+        crate::record_array::source::Source::of(e, ctx.columns, c)
+    });
+    let v = crate::conversions::normalize_composite_for_column(v, col, ctx.catalog, &source)?;
     Ok(crate::eval::session_read_temporal_text(v, col.ty, session))
 }
 
@@ -54,6 +58,6 @@ pub(super) fn of(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EngineError> {
     let session = SessionCoercion::from_ctx(ctx);
-    let v = read(v, target.1, ctx, session.as_ref())?;
+    let v = read(v, e, target.1, ctx, session.as_ref())?;
     fit(v, e, target, ctx, session.as_ref())
 }

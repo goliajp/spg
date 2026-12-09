@@ -80,6 +80,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "__spg_mysql_compound_interval",
     "__spg_session_var",
     "__spg_user_var",
+    "__stored_record",
     "__substring_similar",
     "__tsm_fract",
     "__xmlparse",

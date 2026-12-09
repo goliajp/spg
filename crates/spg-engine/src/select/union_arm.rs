@@ -13,6 +13,8 @@ impl Engine {
         arm: &SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        // its FROM items' names, which may name another item than the head's
+        crate::row_typeof::note_from(arm);
         if !arm.unions.is_empty() {
             return self.exec_select_cancel(arm, cancel);
         }

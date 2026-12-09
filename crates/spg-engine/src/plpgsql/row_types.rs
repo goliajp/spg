@@ -169,11 +169,26 @@ pub(crate) fn composite_types(
         false
     });
     let mut out: Vec<PlPgSqlDeclare> = Vec::new();
+    let text = |name: String, text: String| PlPgSqlDeclare {
+        name,
+        ty: FunctionArgType::Raw("text".into()),
+        default: Some(spg_sql::ast::Expr::Literal(Literal::String(text))),
+        constant: false,
+        not_null: false,
+        collation: None,
+        line: 0,
+        default_text: None,
+    };
     for ty in declared.into_inner() {
         let ty = match ty {
             FunctionArgType::Typed(t) => alloc::format!("{t}"),
             FunctionArgType::Raw(r) => r,
         };
+        let type_key = super::records::type_key(&ty);
+        let key = crate::record_array::source::named_row_type(cat, row_type_name(&ty));
+        if let Some(key) = key.filter(|_| out.iter().all(|d| d.name != type_key)) {
+            out.push(text(type_key, key));
+        }
         let name = super::records::composite_key(&ty);
         let Some(comp) =
             crate::plpgsql::row_type(cat, &ty).filter(|_| out.iter().all(|d| d.name != name))
@@ -185,26 +200,20 @@ pub(crate) fn composite_types(
             .iter()
             .enumerate()
             .map(|(i, (n, t))| match comp.field_user_types.get(i) {
-                Some(Some(_)) => n.to_ascii_lowercase(),
+                // a field of a row type names it after a marker no type name starts with
+                Some(Some(key)) => {
+                    alloc::format!("{} {}{key}", n.to_ascii_lowercase(), super::records::ROW_OF)
+                }
+                // the field's modifier after a tab, for an assignment to fit to
                 _ => alloc::format!(
-                    "{} {}",
+                    "{} {}\t{}",
                     n.to_ascii_lowercase(),
-                    crate::conversions::pg_type_name_for_error(*t)
+                    crate::conversions::pg_type_name_for_error(*t),
+                    crate::system_catalog::field_atttypmod(&comp, i)
                 ),
             })
             .collect();
-        out.push(PlPgSqlDeclare {
-            name,
-            ty: FunctionArgType::Raw("text".into()),
-            default: Some(spg_sql::ast::Expr::Literal(Literal::String(
-                fields.join("\n"),
-            ))),
-            constant: false,
-            not_null: false,
-            collation: None,
-            line: 0,
-            default_text: None,
-        });
+        out.push(text(name, fields.join("\n")));
     }
     out
 }

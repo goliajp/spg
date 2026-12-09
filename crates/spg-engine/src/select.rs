@@ -3002,6 +3002,7 @@ impl Engine {
             // real text column by schema alone — yet PG treats the two completely differently
             // (`SELECT 1 UNION SELECT 'a'` is an input-syntax error on the literal, `SELECT 1 UNION
             // SELECT 'a'::text` is a type mismatch).
+            crate::record_array::source::union_row_types(&mut columns, &peer_cols);
             let peer_unknown = branch_unknown_mask(peer);
             let peer_regcast = branch_regcast_mask(peer);
             let mysql = self.sess().speaks_mysql;
@@ -10849,16 +10850,12 @@ pub(crate) fn references_ctid(stmt: &SelectStatement) -> bool {
 /// The type is `Jsonb` + a composite marker, which is exactly how a
 /// column DECLARED as a composite type is described (`ddl.rs`, round 56):
 /// the value travels as a `Value::Composite` and renders in the canonical
-/// `(7,z)` form. SPG has no catalog entry for a table's implicit row type,
-/// so the marker names the alias and no rehydration keys off it — the
-/// value arrives already built.
-pub(crate) fn whole_row_projection_schema(alias: &str) -> ColumnSchema {
-    let mut s = ColumnSchema::new(
-        alloc::string::String::from(alias),
-        spg_storage::DataType::Jsonb,
-        true,
-    );
-    s.user_composite_type = Some(alloc::string::String::from(alias));
+/// `(7,z)` form. The marker is the row type key of the item the row comes
+/// from, a relation's, or empty for a row of no type; never the name the
+/// item goes by, which may name a type it is no row of.
+pub(crate) fn whole_row_projection_schema(name: &str, key: String) -> ColumnSchema {
+    let mut s = ColumnSchema::new(String::from(name), spg_storage::DataType::Jsonb, true);
+    s.user_composite_type = Some(key);
     s
 }
 
@@ -10874,7 +10871,7 @@ pub(crate) fn whole_row_projection_schema(alias: &str) -> ColumnSchema {
 pub(crate) fn resolve_projection_column<'a>(
     c: &ColumnName,
     schema_cols: &'a [ColumnSchema],
-    table_alias: &str,
+    (table_alias, cat): (&str, Option<&Catalog>),
     mysql: bool,
 ) -> Result<Cow<'a, ColumnSchema>, EngineError> {
     let same = |a: &str, b: &str| {
@@ -10935,7 +10932,8 @@ pub(crate) fn resolve_projection_column<'a>(
         )
         .is_some() =>
         {
-            Ok(Cow::Owned(whole_row_projection_schema(&c.name)))
+            let key = crate::row_typeof::whole_row_key(cat, &c.name);
+            Ok(Cow::Owned(whole_row_projection_schema(&c.name, key)))
         }
         _ => Err(EngineError::Eval(EvalError::ColumnNotFound {
             name: c.name.clone(),
@@ -11229,7 +11227,7 @@ pub(crate) fn build_projection_hiding_tail(
                 // concat(…)` → Text). Falls back to nullable Text
                 // for shapes the describe path can't resolve.
                 if let Expr::Column(c) = expr {
-                    let sch = resolve_projection_column(c, schema_cols, table_alias, mysql)?;
+                    let sch = resolve_projection_column(c, schema_cols, (table_alias, cat), mysql)?;
                     // MySQL: as its source spells it (a table's is then relabelled
                     // as the statement does, `mysql_labels::relabel`)
                     let spelled = (sch.name.rsplit('.').next())

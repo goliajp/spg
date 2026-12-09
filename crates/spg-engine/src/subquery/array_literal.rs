@@ -39,30 +39,38 @@ pub(super) fn scalar_literal(
         }
         _ => None,
     };
-    Ok(
-        match crate::substitute::value_to_literal_expr_typed(value, declared)? {
-            lit if row.is_some() => Expr::Cast {
-                // over no rows, an empty array of the type
-                expr: alloc::boxed::Box::new(if empty {
-                    Expr::Literal(spg_sql::ast::Literal::String(alloc::string::String::from(
-                        "{}",
-                    )))
-                } else {
-                    lit
-                }),
-                target: spg_sql::ast::CastTarget::Named(spg_sql::namespace::key_from_text(
-                    &row.unwrap_or_default(),
-                )),
-            },
-            Expr::Cast { target, .. } if empty => Expr::Cast {
-                expr: alloc::boxed::Box::new(Expr::Literal(spg_sql::ast::Literal::String(
-                    alloc::string::String::from("{}"),
-                ))),
-                target,
-            },
-            other => other,
+    // the subquery's record of its row type is read back as stored, not fitted again
+    if let (Some(r), Value::Composite(_) | Value::RecordArray(_)) = (&row, &value)
+        && let Some(key) = crate::record_array::source::named_row_type(catalog, r)
+    {
+        return Ok(crate::record_array::source::stored(
+            crate::record_array::record_literal(value)?,
+            &key,
+        ));
+    }
+    let lit = crate::substitute::value_to_literal_expr_typed(value, declared)?;
+    Ok(match lit {
+        lit if row.is_some() => Expr::Cast {
+            // over no rows, an empty array of the type
+            expr: alloc::boxed::Box::new(if empty {
+                Expr::Literal(spg_sql::ast::Literal::String(alloc::string::String::from(
+                    "{}",
+                )))
+            } else {
+                lit
+            }),
+            target: spg_sql::ast::CastTarget::Named(spg_sql::namespace::key_from_text(
+                &row.unwrap_or_default(),
+            )),
         },
-    )
+        Expr::Cast { target, .. } if empty => Expr::Cast {
+            expr: alloc::boxed::Box::new(Expr::Literal(spg_sql::ast::Literal::String(
+                alloc::string::String::from("{}"),
+            ))),
+            target,
+        },
+        other => other,
+    })
 }
 
 /// [`scalar_literal`] for an answer read before the statement runs, cast to
@@ -83,6 +91,7 @@ pub(super) fn uncorrelated_literal(
         }
         v => v,
     };
+    let value = crate::record_array::answered(value, column, catalog)?;
     let lit = scalar_literal(value, column.map(|c| c.ty), s, catalog)?;
     let Some(col) = column else { return Ok(lit) };
     let target = match (&col.user_enum_type, col.ty) {

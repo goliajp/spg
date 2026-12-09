@@ -31,6 +31,7 @@ pub(crate) use mysql_numbers::{mysql_cast_integer_text, value_is_zero};
 pub(crate) use mysql_numbers::{mysql_double_of, mysql_leading_number, mysql_number_of};
 mod named_row;
 mod no_such_function;
+mod populate_record;
 mod record_cast;
 use mysql_operands::mysql_operand_reading_pair;
 pub(crate) mod null_array_concat;
@@ -59,8 +60,10 @@ pub(crate) mod case_rules;
 pub(crate) mod collation_use;
 mod collations;
 mod composite_cast;
-use composite_cast::{Fit, apply_composite_cast_in, apply_composite_cast_typed};
-pub(crate) use composite_cast::{apply_composite_cast_pub, read_stored_composite};
+use composite_cast::apply_composite_cast_in;
+pub(crate) use composite_cast::{
+    apply_composite_cast_pub, assign_fields, fit_to_typmod, read_stored_composite,
+};
 mod concat_styled;
 mod datetime;
 mod datetime_array;
@@ -2154,7 +2157,7 @@ fn eval_cast_arm(
             eval_cast_arm(&Expr::Literal(l), to, row, ctx)
         })
     };
-    let v = match reg_arrays::cast_target(target) {
+    let mut v = match reg_arrays::cast_target(target) {
         Some(_) => match crate::array_shape::reshape(v, |items| {
             reg_cast(&items).expect("a reg array target")
         }) {
@@ -2241,7 +2244,9 @@ fn eval_cast_arm(
         && let Some(cat) = ctx.catalog
         && let Some((key, true)) = crate::user_type_arrays::resolve_type_name(cat, written)
     {
-        return crate::user_type_arrays::cast(cat, &key, v);
+        let as_stored = crate::record_array::source::row_type_of(expr, ctx.columns, cat)
+            .is_some_and(|k| k.strip_suffix("[]") == Some(key.as_str()));
+        return crate::user_type_arrays::cast(cat, &key, v, as_stored);
     }
     if let CastTarget::Named(written) = target
         && let Some(cat) = ctx.catalog
@@ -2268,44 +2273,10 @@ fn eval_cast_arm(
         if let Some(cast) = crate::range_user::cast(cat, name, v.clone()) {
             return cast;
         }
-        // `'(1,x)'::<composite>` parses the record text form against the
-        // type's fields and a ROW value is coerced field by field
-        if let Some(comp) = cat.composite_types().get(name.as_str()) {
-            let written: alloc::vec::Vec<_> = match expr {
-                Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("row") => args
-                    .iter()
-                    .map(|a| crate::describe::describe_expr_type(a, &[]))
-                    .collect(),
-                _ => alloc::vec::Vec::new(),
-            };
-            return apply_composite_cast_typed(v, comp, ctx.catalog, &written, Fit::Explicit);
-        }
-        // every table names a row type: a row or a record's text casts to it field by field, a
-        // scalar does not (`1::mytable` is PG's error) `public.t` is held under the bare key, and
-        // names public's table even where a temporary one of that name is on the path
-        let relation = if spg_sql::namespace::is_qualified(written) {
-            use spg_sql::namespace::{bare_of, qualified_key, schema_of};
-            let k = qualified_key(schema_of(written), bare_of(written));
-            cat.get_written(&k, true).is_some() || cat.view(&k).is_some()
-        } else {
-            cat.get(name.as_str()).is_some() || cat.view(name.as_str()).is_some()
+        v = match composite_cast::to_row_type(v, expr, (written, name), ctx, cat) {
+            Ok(cast) => return cast,
+            Err(v) => v,
         };
-        if relation {
-            return match v {
-                Value::Null => Ok(Value::Null),
-                Value::Composite(_) | Value::Text(_)
-                    if let Some(comp) = crate::plpgsql::row_types::row_type(cat, name) =>
-                {
-                    apply_composite_cast_typed(v, &comp, ctx.catalog, &[], Fit::Explicit)
-                }
-                other => Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "cannot cast type {} to {name}",
-                        crate::eval::strings::pg_typeof_name(&other),
-                    ),
-                }),
-            };
-        }
         let schema = spg_sql::namespace::schema_of(written);
         if spg_sql::namespace::is_qualified(written) && !cat.schema_exists(schema) {
             let detail = alloc::format!("schema \"{schema}\" does not exist");
@@ -3177,72 +3148,18 @@ pub(crate) fn trgm_operator_hook(
         .then_some(fname)
 }
 
-/// 9.0.0 — `json_populate_record(base, json)` as a SCALAR, returning the
-/// composite. `None` when the first argument does not name a row type,
-/// which leaves the ordinary dispatch to answer.
-fn populate_record_as_composite(
-    name: &str,
-    args: &[Expr],
-    row: &Row<'static>,
-    ctx: &EvalContext<'_>,
-) -> Result<Option<Value<'static>>, EvalError> {
-    // the type a cast names, or a FROM item's whole row's relation
-    let type_name = match args.first() {
-        Some(Expr::Cast {
-            target: spg_sql::ast::CastTarget::Named(n),
-            ..
-        }) => n.clone(),
-        Some(Expr::Column(c)) => match crate::row_typeof::whole_row(c, ctx) {
-            Some(written) => spg_sql::namespace::key_from_text(&written),
-            None => return Ok(None),
-        },
-        _ => return Ok(None),
-    };
-    let type_name = &type_name;
-    let Some(cat) = ctx.catalog else {
-        return Ok(None);
-    };
-    let fields: alloc::vec::Vec<(alloc::string::String, spg_storage::DataType)> =
-        if let Some(t) = cat.get(type_name) {
-            t.schema()
-                .columns
-                .iter()
-                .map(|c| (c.name.clone(), c.ty))
-                .collect()
-        } else if let Some(c) = cat.composite_types().get(type_name) {
-            c.fields.clone()
-        } else {
-            return Ok(None);
-        };
-    let base = eval_expr(&args[0], row, ctx)?;
-    let doc = eval_expr(&args[1], row, ctx)?;
-    if matches!(doc, Value::Null) {
-        return Ok(Some(base));
-    }
-    let base_fields = match &base {
-        Value::Composite(f) => f.clone(),
-        _ => alloc::vec::Vec::new(),
-    };
-    let mut out: alloc::vec::Vec<(alloc::string::String, Value<'static>)> =
-        alloc::vec::Vec::with_capacity(fields.len());
-    for (i, (fname, ty)) in fields.iter().enumerate() {
-        let v = match crate::json_populate::field(&doc, fname, *ty)? {
-            Some(v) => v,
-            None => base_fields.get(i).map_or(Value::Null, |(_, v)| v.clone()),
-        };
-        out.push((fname.clone(), record_tz::tag(v, *ty)));
-    }
-    Ok(Some(Value::Composite(out)))
-}
-
 fn eval_function_call_inner(
     name: &str,
     args: &[Expr],
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    if name == "__field_assign" {
-        return field_assign::eval(args, row, ctx);
+    match name {
+        "__field_assign" => return field_assign::eval(args, row, ctx),
+        "__stored_record" => {
+            return crate::record_array::source::eval_stored(args, row, ctx);
+        }
+        _ => {}
     }
     if let Some(answer) = xml_syntax::answer(name, args, row, ctx)
         .or_else(|| crate::sqljson::answer(name, args, row, ctx))
@@ -3255,7 +3172,7 @@ fn eval_function_call_inner(
         name.to_ascii_lowercase().as_str(),
         "json_populate_record" | "jsonb_populate_record"
     ) && args.len() == 2
-        && let Some(v) = populate_record_as_composite(name, args, row, ctx)?
+        && let Some(v) = populate_record::as_composite(args, row, ctx)?
     {
         return Ok(v);
     }

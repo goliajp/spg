@@ -235,7 +235,7 @@ pub(super) fn as_declared_one(
         && let Some((key, array)) = crate::user_type_arrays::resolve_stored_type(cat, declared)
     {
         if array {
-            return crate::user_type_arrays::cast(cat, &key, v);
+            return crate::user_type_arrays::cast(cat, &key, v, false);
         }
         if let Some(en) = cat.enum_types().get(&key) {
             return crate::eval::user_types::apply_enum_cast(v, en, &key);

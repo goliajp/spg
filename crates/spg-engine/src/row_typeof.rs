@@ -12,6 +12,9 @@ use spg_storage::Value;
 
 use crate::eval::{EvalContext, EvalError};
 
+mod item_row;
+pub(crate) use item_row::ItemRow;
+
 #[cfg(feature = "std")]
 extern crate std;
 
@@ -169,6 +172,20 @@ pub(crate) fn relation_of(name: &str) -> Option<String> {
     written(name)
 }
 
+/// The row type key of the whole row the FROM item named `name` gives,
+/// by the item rather than by the name: its relation's, or empty for a
+/// derived table's, a VALUES list's, a CTE's, a function's, or a name the
+/// statement gives two items.
+pub(crate) fn whole_row_key(cat: Option<&spg_storage::Catalog>, name: &str) -> String {
+    match (cat, written(name)) {
+        (Some(cat), Some(w)) => match item_row::relation(cat, &w) {
+            ItemRow::Typed(key) => key,
+            ItemRow::Anonymous => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
 /// `pg_typeof(<item>)` when the item is a table or view the statement
 /// reads and no column takes the name, or an `ARRAY[…]` of such items
 /// (its row type's array type); `None` otherwise. A string or NULL
@@ -270,11 +287,17 @@ pub(crate) fn subquery_row(sub: &SelectStatement, cat: &spg_storage::Catalog) ->
             target: spg_sql::ast::CastTarget::Named(n),
             ..
         } => spg_sql::namespace::display_key(n),
-        // a column of the subquery's own has its own type
+        // a CTE's or a derived table's row, here or in an enclosing statement, under any name
+        Expr::Column(c) if item_row::of_no_type(sub, c, cat) => return None,
+        // a column of the subquery's own has its own type, written with its item's name too
         Expr::Column(c)
-            if c.qualifier.is_none()
-                && crate::subquery::inner_scope_column_names(sub, cat)
-                    .is_none_or(|own| own.contains(&c.name)) =>
+            if c.qualifier.as_ref().map_or_else(
+                || {
+                    crate::subquery::inner_scope_column_names(sub, cat)
+                        .is_none_or(|own| own.contains(&c.name))
+                },
+                |q| from_items(sub).any(|(_, name, _)| name == q),
+            ) =>
         {
             let typing = crate::describe_sample::Typing::Static;
             let cols = crate::describe::describe_select_columns(sub, cat, typing, &[], 0);

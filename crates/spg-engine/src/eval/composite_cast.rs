@@ -20,6 +20,81 @@ pub(crate) enum Fit {
     Stored,
 }
 
+/// `v` cast to the row type `key`, which `written` names: a composite
+/// type, or a table's or view's rows. A record of the type, as `expr`
+/// answers it, is as it is; any other record or record's text is fitted
+/// field by field. `Err` hands `v` back when `key` is neither.
+pub(super) fn to_row_type(
+    v: Value<'static>,
+    expr: &spg_sql::ast::Expr,
+    (written, key): (&str, &str),
+    ctx: &super::EvalContext<'_>,
+    cat: &spg_storage::Catalog,
+) -> Result<Result<Value<'static>, EvalError>, Value<'static>> {
+    use spg_sql::ast::Expr;
+    let fit = || {
+        let source = crate::record_array::source::row_type_of(expr, ctx.columns, cat);
+        let of_type =
+            source.is_some() && source == crate::record_array::source::named_row_type(cat, written);
+        if of_type { Fit::Stored } else { Fit::Explicit }
+    };
+    // `'(1,x)'::<composite>` parses the record text form against the
+    // type's fields and a ROW value is coerced field by field
+    if let Some(comp) = cat.composite_types().get(key) {
+        let written: alloc::vec::Vec<_> = match expr {
+            Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("row") => args
+                .iter()
+                .map(|a| crate::describe::describe_expr_type(a, &[]))
+                .collect(),
+            _ => alloc::vec::Vec::new(),
+        };
+        return Ok(apply_composite_cast_typed(
+            v,
+            comp,
+            ctx.catalog,
+            &written,
+            fit(),
+        ));
+    }
+    // every table names a row type: a row or a record's text casts to it field by field, a
+    // scalar does not (`1::mytable` is PG's error) `public.t` is held under the bare key, and
+    // names public's table even where a temporary one of that name is on the path
+    let relation = if spg_sql::namespace::is_qualified(written) {
+        use spg_sql::namespace::{bare_of, qualified_key, schema_of};
+        let k = qualified_key(schema_of(written), bare_of(written));
+        cat.get_written(&k, true).is_some() || cat.view(&k).is_some()
+    } else {
+        cat.get(key).is_some() || cat.view(key).is_some()
+    };
+    if !relation {
+        return Err(v);
+    }
+    Ok(match v {
+        Value::Null => Ok(Value::Null),
+        Value::Composite(_) | Value::Text(_)
+            if let Some(comp) = crate::plpgsql::row_types::row_type(cat, key) =>
+        {
+            apply_composite_cast_typed(v, &comp, ctx.catalog, &[], fit())
+        }
+        other => Err(EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "cannot cast type {} to {key}",
+                crate::eval::strings::pg_typeof_name(&other),
+            ),
+        }),
+    })
+}
+
+/// `v` of type `ty` fitted to the modifier `typmod` as an assignment does.
+pub(crate) fn fit_to_typmod(
+    v: Value<'static>,
+    ty: spg_storage::DataType,
+    typmod: i32,
+    name: &str,
+) -> Result<Value<'static>, EvalError> {
+    super::field_typmod::apply(v, ty, typmod, name, false)
+}
+
 /// v7.39 (round 263) — crate-visible wrapper so the write path can
 /// relabel + coerce a value into a composite column's declared type.
 pub(crate) fn apply_composite_cast_pub(
@@ -37,6 +112,24 @@ pub(crate) fn read_stored_composite(
     cat: Option<&spg_storage::Catalog>,
 ) -> Result<Value<'static>, EvalError> {
     apply_composite_cast_typed(v, comp, cat, &[], Fit::Stored)
+}
+
+/// A record of the type with the fields `assigned` says assigned: those
+/// are fitted to their modifiers, the others kept as they are.
+pub(crate) fn assign_fields(
+    fields: alloc::vec::Vec<(alloc::string::String, Value<'static>)>,
+    comp: &spg_storage::CompositeDef,
+    cat: Option<&spg_storage::Catalog>,
+    assigned: impl Fn(usize) -> bool,
+) -> Result<Value<'static>, EvalError> {
+    let fit_of = |i| {
+        if assigned(i) {
+            Fit::Assigned
+        } else {
+            Fit::Stored
+        }
+    };
+    cast_fields(fields, comp, cat, &[], fit_of)
 }
 
 /// v7.39 (round 264) — resolve one field's value, recursing when the field is itself a COMPOSITE.
@@ -120,46 +213,7 @@ pub(super) fn apply_composite_cast_typed(
 ) -> Result<Value<'static>, EvalError> {
     match v {
         Value::Null => Ok(Value::Null),
-        Value::Composite(fields) => {
-            let refused = |detail: alloc::string::String| EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "cannot cast type record to {}\nDETAIL:  {detail}",
-                    comp.name
-                ),
-            };
-            // field by field, a count that does not match refused after the fields both have
-            let many = ["few", "many"][usize::from(fields.len() > comp.fields.len())];
-            let mismatch = (fields.len() != comp.fields.len()).then_some(many);
-            // each field is coerced, so a value its field cannot hold is refused
-            let mut out: alloc::vec::Vec<(alloc::string::String, Value<'static>)> =
-                alloc::vec::Vec::with_capacity(comp.fields.len());
-            for (i, ((name, fty), (_, val))) in comp.fields.iter().zip(fields).enumerate() {
-                let ut = comp.field_user_types.get(i).and_then(Option::as_deref);
-                let from = match written.get(i).copied().flatten() {
-                    Some(t) => crate::conversions::pg_type_name_for_error(t),
-                    None => alloc::string::String::from(crate::eval::strings::pg_typeof_name(&val)),
-                };
-                let field = (*fty, field_atttypmod(comp, i));
-                let coerced = match coerce_composite_field(val, name, field, ut, cat, fit) {
-                    Err(EvalError::TypeMismatch { detail })
-                        if detail.contains("type mismatch in column") =>
-                    {
-                        return Err(refused(alloc::format!(
-                            "Cannot cast type {} to {} in column {}.",
-                            from,
-                            crate::conversions::pg_type_name_for_error(*fty),
-                            i + 1
-                        )));
-                    }
-                    r => r?,
-                };
-                out.push((name.clone(), coerced));
-            }
-            if let Some(many) = mismatch {
-                return Err(refused(alloc::format!("Input has too {many} columns.")));
-            }
-            Ok(Value::Composite(out))
-        }
+        Value::Composite(fields) => cast_fields(fields, comp, cat, written, |_| fit),
         Value::Text(s) => {
             let raw = parse_record_text(s.as_ref()).ok_or_else(|| EvalError::TypeMismatch {
                 detail: alloc::format!("malformed record literal: \"{s}\""),
@@ -198,4 +252,52 @@ pub(super) fn apply_composite_cast_typed(
             ),
         }),
     }
+}
+
+/// `fields` coerced to `comp`'s, field `i` fitted as `fit_of(i)` says.
+fn cast_fields(
+    fields: alloc::vec::Vec<(alloc::string::String, Value<'static>)>,
+    comp: &spg_storage::CompositeDef,
+    cat: Option<&spg_storage::Catalog>,
+    written: &[Option<spg_storage::DataType>],
+    fit_of: impl Fn(usize) -> Fit,
+) -> Result<Value<'static>, EvalError> {
+    let refused = |detail: alloc::string::String| EvalError::TypeMismatch {
+        detail: alloc::format!(
+            "cannot cast type record to {}\nDETAIL:  {detail}",
+            comp.name
+        ),
+    };
+    // field by field, a count that does not match refused after the fields both have
+    let many = ["few", "many"][usize::from(fields.len() > comp.fields.len())];
+    let mismatch = (fields.len() != comp.fields.len()).then_some(many);
+    // each field is coerced, so a value its field cannot hold is refused
+    let mut out: alloc::vec::Vec<(alloc::string::String, Value<'static>)> =
+        alloc::vec::Vec::with_capacity(comp.fields.len());
+    for (i, ((name, fty), (_, val))) in comp.fields.iter().zip(fields).enumerate() {
+        let ut = comp.field_user_types.get(i).and_then(Option::as_deref);
+        let from = match written.get(i).copied().flatten() {
+            Some(t) => crate::conversions::pg_type_name_for_error(t),
+            None => alloc::string::String::from(crate::eval::strings::pg_typeof_name(&val)),
+        };
+        let field = (*fty, field_atttypmod(comp, i));
+        let coerced = match coerce_composite_field(val, name, field, ut, cat, fit_of(i)) {
+            Err(EvalError::TypeMismatch { detail })
+                if detail.contains("type mismatch in column") =>
+            {
+                return Err(refused(alloc::format!(
+                    "Cannot cast type {} to {} in column {}.",
+                    from,
+                    crate::conversions::pg_type_name_for_error(*fty),
+                    i + 1
+                )));
+            }
+            r => r?,
+        };
+        out.push((name.clone(), coerced));
+    }
+    if let Some(many) = mismatch {
+        return Err(refused(alloc::format!("Input has too {many} columns.")));
+    }
+    Ok(Value::Composite(out))
 }

@@ -579,7 +579,7 @@ fn run_stmts<'s>(
                             return Err(TriggerError::EvalFailed { function, cause });
                         }
                         let refused = |c| ctx.failed(types::refusal_context(ctx.trace, c));
-                        set_local(locals, name, evaluated).map_err(refused)?;
+                        records::assign(locals, name, value, evaluated).map_err(refused)?;
                     }
                 }
             }

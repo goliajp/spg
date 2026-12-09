@@ -122,6 +122,30 @@ pub(crate) fn coerce(declared: &str, v: Value<'static>) -> Result<Value<'static>
     crate::conversions::coerce_value(v, dt, "", 0).map_err(crate::plpgsql::errors::engine_to_eval)
 }
 
+/// `v` assigned to a row variable's field `name`, whose type is `declared`
+/// and, after a tab, its modifier, which the value is fitted to.
+pub(crate) fn coerce_field(
+    declared: &str,
+    name: &str,
+    v: Value<'static>,
+) -> Result<Value<'static>, EvalError> {
+    let (ty, typmod) = declared.split_once('\t').unwrap_or((declared, "-1"));
+    let v = coerce(ty, v)?;
+    let typmod: i32 = typmod.parse().unwrap_or(-1);
+    let length = u32::try_from(typmod - 4).ok();
+    match crate::conversions::type_name_to_data_type(ty) {
+        _ if matches!(v, Value::Null) => Ok(v),
+        // a length the field's type name does not carry
+        Some(spg_storage::DataType::Varchar(_)) if let Some(n) = length => {
+            let dt = spg_storage::DataType::Varchar(n);
+            crate::conversions::coerce_value(v, dt, name, 0)
+                .map_err(crate::plpgsql::errors::engine_to_eval)
+        }
+        Some(dt) => crate::eval::fit_to_typmod(v, dt, typmod, name),
+        None => Ok(v),
+    }
+}
+
 /// PG's refusal of NULL for a variable declared NOT NULL.
 pub(crate) fn null_refused(name: &str) -> EvalError {
     let message =

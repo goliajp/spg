@@ -996,7 +996,7 @@ impl Engine {
                 };
                 let sc = crate::eval::SessionCoercion::from_ctx(ctx);
                 let col = &schema_cols[*pos];
-                let v = assigned_value::read(v, col, ctx, sc.as_ref())?;
+                let v = assigned_value::read(v, expr, col, ctx, sc.as_ref())?;
                 let v = if mysql {
                     let v = crate::mysql_store::read(v, expr, ctx.columns, col);
                     mysql_assign::assign(v, col, matched, non_strict, sc.as_ref(), &mut bent)?
@@ -2533,14 +2533,9 @@ impl Engine {
                         tuple.push(crate::mysql_store::selected(v, members.as_ref(), col)?);
                         continue;
                     }
-                    // v7.39.13 — with the type the value came out of. See
-                    // `value_to_literal_expr_permissive_typed`: without it
-                    // an instant copied between two timestamptz columns
-                    // lost its zone on the way through the literal.
-                    tuple.push(crate::substitute::value_to_literal_expr_permissive_typed(
-                        v,
-                        src_cols.get(vi).map(|c| c.ty),
-                    )?);
+                    // with the type the value came out of, which its literal alone loses
+                    let (col, cat) = (src_cols.get(vi), self.active_catalog());
+                    tuple.push(crate::record_array::answered_literal(v, col, cat)?);
                 }
                 materialised.push(tuple);
             }
@@ -4337,6 +4332,9 @@ fn parse_insert_rows(
                         && values_source_names_an_instant(e, catalog, date_order)
                 })
                 .collect();
+            let slot_rows: Vec<_> = (tuple.iter())
+                .map(|e| crate::record_array::source::Source::of_values(e, catalog))
+                .collect();
             let raw_tuple: Vec<Option<Value<'static>>> = tuple
                 .into_iter()
                 .enumerate()
@@ -4424,10 +4422,12 @@ fn parse_insert_rows(
                 }
                 // a composite column relabels ROW()'s placeholder field names
                 // first; the read side looks fields up by name
+                let source = map[i].map_or(&crate::record_array::source::OTHER, |j| &slot_rows[j]);
                 let raw = crate::conversions::normalize_composite_for_column(
                     raw.into_owned(),
                     col,
                     catalog,
+                    source,
                 )?;
                 let raw = diagnostics.assign(raw, col, (row_no, fit), session_zone)?;
                 // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
@@ -4498,6 +4498,7 @@ fn parse_insert_rows(
             for (i, col) in column_meta.iter().enumerate() {
                 // whether the source names an instant, which only its expression says
                 let mut src_is_tstz = default_names_an_instant(col, date_order);
+                let mut source = Default::default();
                 let mut raw = if i < tuple_len {
                     let e = tuple_iter.next().expect("i < tuple_len has a value");
                     if is_column_default_marker(&e) {
@@ -4509,6 +4510,7 @@ fn parse_insert_rows(
                     } else {
                         src_is_tstz = uses_source_zone(col.ty)
                             && values_source_names_an_instant(&e, catalog, date_order);
+                        source = crate::record_array::source::Source::of_values(&e, catalog);
                         values_cell_to_value(
                             (e, Some(col.ty)),
                             catalog,
@@ -4543,35 +4545,19 @@ fn parse_insert_rows(
                     && col.auto_increment
                     && let Some(n) = explicit_auto_value(&raw)
                 {
-                    // v7.39 (round 433) — an explicit value inside a
-                    // multi-row INSERT raises the counter for the LATER rows
-                    // of the same statement, measured on MariaDB 11:
-                    // `(NULL,·),(7,·),(NULL,·)` yields 1, 7, 8. SPG derives
-                    // the next value from the table's current max, which has
-                    // not moved yet mid-statement, so the third row used to
-                    // land on 2 — a value the statement had already handed
-                    // out on a wider table, and a silent drift from MySQL's
-                    // ids either way. A LOWER explicit value never pulls the
-                    // counter back (`(50,·),(3,·),(NULL,·)` yields 51), so
-                    // the seed still comes from the table.
+                    // an explicit value raises the counter for later rows, as the permuted path does
                     let cursor = match auto_cursors.get(&i) {
                         Some(c) => *c,
                         None => auto_cursor_seed(table, i, col, seq_floors)?,
                     };
                     auto_cursors.insert(i, cursor.max(n.saturating_add(1)));
-                    // v7.40.11 — an explicit key does NOT move
-                    // `LAST_INSERT_ID()` (measured: it still reads the
-                    // earlier insert's value), but it IS what the OK
-                    // packet reports and what JDBC hands back from
-                    // `getGeneratedKeys()`. Measured on MySQL 9.7.2
-                    // through a driver reading the packet:
-                    // `INSERT INTO t (id, n) VALUES (100, 3)` reports
-                    // 100.
+                    // the key the OK packet reports, as the permuted path does
                     if first_auto_key.is_none() {
                         *first_auto_key = Some(n);
                     }
                 }
-                let raw = crate::conversions::normalize_composite_for_column(raw, col, catalog)?;
+                let raw =
+                    crate::conversions::normalize_composite_for_column(raw, col, catalog, &source)?;
                 let raw = diagnostics.assign(raw, col, (row_no, fit), session_zone)?;
                 // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
                 // that would raise, as the named path below does; a position

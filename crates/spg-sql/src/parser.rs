@@ -21012,16 +21012,18 @@ impl Parser {
             }
             if !matches!(self.peek(), Token::RParen) {
                 loop {
-                    // v7.38 (read01, T14) — `argname => value` names this arg.
-                    // v7.39 (read01 round 77) — `argname := value` is the same
-                    // thing, and it is the spelling PG's own docs lead with. It
-                    // was simply never lexed here, so every `f(x := 1)` died in
-                    // the parser regardless of what `f` was.
+                    // `argname => value` and `argname := value` name this arg; a ROW's
+                    // fields have no names to give
                     let this_name = match (&self.tokens[self.pos], self.tokens.get(self.pos + 1)) {
                         (
                             Token::Ident(n) | Token::QuotedIdent(n),
-                            Some(Token::FatArrow | Token::ColonEq),
+                            Some(arrow @ (Token::FatArrow | Token::ColonEq)),
                         ) => {
+                            if first.eq_ignore_ascii_case("row") {
+                                let shown = [":=", "=>"][usize::from(*arrow == Token::FatArrow)];
+                                let msg = format!("syntax error at or near \"{shown}\"");
+                                return Err(self.err_at(self.pos + 1, msg));
+                            }
                             let name = n.clone();
                             self.advance(); // name
                             self.advance(); // => / :=
@@ -21029,10 +21031,8 @@ impl Parser {
                         }
                         _ => None,
                     };
-                    // v7.39 (read01 round 100) — `VARIADIC <array>` spreads an
-                    // array's elements into a variadic call's trailing args
-                    // (`concat_ws(',', VARIADIC ARRAY[…])`). VARIADIC isn't
-                    // reserved, so it arrives as a bare ident before the arg.
+                    // `VARIADIC <array>` spreads an array into a variadic call's trailing
+                    // args; VARIADIC is not reserved, so it arrives as a bare ident
                     let is_variadic = this_name.is_none()
                         && matches!(&self.tokens[self.pos], Token::Ident(s) if s.eq_ignore_ascii_case("variadic"));
                     if is_variadic {
@@ -21051,9 +21051,7 @@ impl Parser {
                         None => arg,
                     });
                     arg_names.push(this_name);
-                    // v7.25 (round-17) — standard `CAST(expr AS type)`.
-                    // The `::` cast already worked; this lowers the
-                    // function form onto the same Expr::Cast node.
+                    // `CAST(expr AS type)` lowers onto the node `::` builds
                     if first.eq_ignore_ascii_case("cast")
                         && args.len() == 1
                         && matches!(self.peek(), Token::As)
