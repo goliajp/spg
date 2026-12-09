@@ -8,10 +8,29 @@ use spg_storage::{Catalog, ColumnSchema};
 use crate::describe_sample::Typing;
 
 /// `sub`'s columns with `outer`, the columns of the items before it, in
-/// scope after its own; `None` for a subquery with a `*`, which would
-/// take the outer columns too, or one whose FROM cannot be described.
-/// `aliases` rename the columns positionally.
+/// scope after its own, each arm of a set operation reading them; `None`
+/// for a subquery with a `*`, which would take the outer columns too, or
+/// one whose FROM cannot be described. `aliases` rename the columns
+/// positionally.
 pub(super) fn columns(
+    sub: &SelectStatement,
+    aliases: &[alloc::string::String],
+    outer: &[ColumnSchema],
+    catalog: &Catalog,
+    typing: Typing,
+    ctes: &[&Cte],
+    depth: usize,
+) -> Option<Vec<ColumnSchema>> {
+    let out = arm(sub, aliases, outer, catalog, typing, ctes, depth)?;
+    let mut rest = Vec::new();
+    for (_, s) in &sub.unions {
+        rest.push((arm(s, &[], outer, catalog, typing, ctes, depth)?, s));
+    }
+    super::set_types::unify(sub, out, rest.into_iter())
+}
+
+/// One arm of [`columns`].
+fn arm(
     sub: &SelectStatement,
     aliases: &[alloc::string::String],
     outer: &[ColumnSchema],
@@ -24,7 +43,6 @@ pub(super) fn columns(
         .items
         .iter()
         .any(|i| !matches!(i, SelectItem::Expr { .. }))
-        || !sub.unions.is_empty()
     {
         return None;
     }

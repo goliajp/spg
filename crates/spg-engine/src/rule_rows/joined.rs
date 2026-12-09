@@ -20,38 +20,17 @@ pub(super) fn joined(
     hits: &[&Images],
     columns: &[ColumnSchema],
 ) -> Option<String> {
-    use spg_sql::lexer::Token;
-    let lateral = image_in_sources(text, update)?;
     let text = &image_columns(text)?;
     let (tokens, offsets) =
         spg_sql::lexer::tokenize_with_offsets(text, spg_sql::lexer::Dialect::PG).ok()?;
-    let (mut depth, mut cond, mut sources) = (0i32, None, None);
-    // where a subquery among the sources starts: it reads the images laterally
-    let mut subqueries = Vec::new();
-    for (i, t) in tokens.iter().enumerate() {
-        match t {
-            Token::LParen
-                if depth == 0
-                    && sources.is_some()
-                    && cond.is_none()
-                    && matches!(tokens.get(i + 1), Some(Token::Select | Token::Values))
-                    && starts_item(&tokens[i - 1]) =>
-            {
-                subqueries.push(offsets[i]);
-                depth += 1;
-            }
-            Token::LParen => depth += 1,
-            Token::RParen => depth -= 1,
-            _ if depth != 0 => {}
-            Token::Ident(w) if w == "returning" => return None,
-            Token::Where if cond.is_none() => cond = Some(i),
-            Token::From if update && cond.is_none() => sources = Some(offsets[i + 1]),
-            Token::Ident(w) if !update && w == "using" && cond.is_none() => {
-                sources = Some(offsets[i + 1]);
-            }
-            _ => {}
-        }
-    }
+    let Shape {
+        sources,
+        cond,
+        lateral,
+        subqueries,
+    } = shape(&tokens, update)?;
+    let sources = sources.map(|i| offsets[i]);
+    let subqueries = subqueries.into_iter().map(|i| offsets[i]);
     let names: Vec<String> = (columns.iter()).map(|c| image_column(&c.name)).collect();
     let mut images = Vec::new();
     for (name, old) in [("new", false), ("old", true)] {
@@ -105,39 +84,116 @@ pub(super) fn joined(
     Some(sql)
 }
 
-/// Whether a FROM or USING item of `text` names NEW or OLD inside it: a
-/// subquery there reaches the images only as a LATERAL one after them.
-fn image_in_sources(text: &str, update: bool) -> Option<bool> {
+/// Where a rule command's parts are, as token indices.
+struct Shape {
+    /// the first token of an UPDATE's FROM list or a DELETE's USING list
+    sources: Option<usize>,
+    /// the WHERE keyword
+    cond: Option<usize>,
+    /// whether the sources name NEW or OLD: a subquery among them reaches
+    /// the images only as a LATERAL one after them
+    lateral: bool,
+    /// the `(` of each subquery that is a source item
+    subqueries: Vec<usize>,
+}
+
+/// The [`Shape`] of `tokens`; `None` where the command has a RETURNING.
+fn shape(tokens: &[spg_sql::lexer::Token], update: bool) -> Option<Shape> {
     use spg_sql::lexer::Token;
-    let (tokens, _) =
-        spg_sql::lexer::tokenize_with_offsets(text, spg_sql::lexer::Dialect::PG).ok()?;
-    let (mut depth, mut sources) = (0i32, false);
+    let (mut depth, mut sources, mut cond) = (0i32, None, None);
     for (i, t) in tokens.iter().enumerate() {
         match t {
-            Token::LParen => depth += 1,
-            Token::RParen => depth -= 1,
-            Token::From if depth == 0 && update => sources = true,
-            Token::Ident(w) if depth == 0 && !update && w == "using" => sources = true,
-            Token::Where if depth == 0 => sources = false,
-            Token::Ident(q) if sources && (q == "new" || q == "old") => {
-                if matches!(tokens.get(i + 1), Some(Token::Dot)) {
-                    return Some(true);
+            Token::LParen | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => depth -= 1,
+            _ if depth != 0 => {}
+            Token::Ident(w) if w == "returning" => return None,
+            Token::Where if cond.is_none() => cond = Some(i),
+            // only the first: a join's ON may hold another, a join its own USING
+            _ if sources.is_some() || cond.is_some() => {}
+            // `IS [NOT] DISTINCT FROM` in the SET list starts no FROM list
+            Token::From if update && (i == 0 || tokens[i - 1] != Token::Distinct) => {
+                sources = Some(i + 1);
+            }
+            Token::Ident(w) if !update && w == "using" => sources = Some(i + 1),
+            _ => {}
+        }
+    }
+    let mut subqueries = Vec::new();
+    let mut lateral = false;
+    if let Some(start) = sources {
+        let end = cond.unwrap_or(tokens.len() - 1);
+        source_items(tokens, start, end, &mut subqueries);
+        lateral = (start..end).any(|i| {
+            matches!(&tokens[i], Token::Ident(q) if q == "new" || q == "old")
+                && tokens.get(i + 1) == Some(&Token::Dot)
+        });
+    }
+    Some(Shape {
+        sources,
+        cond,
+        lateral,
+        subqueries,
+    })
+}
+
+/// Push the `(` of each subquery among the source items in
+/// `tokens[start..end]`: an item starts there, after a comma and after a
+/// JOIN, and a parenthesized join holds items of its own.
+fn source_items(tokens: &[spg_sql::lexer::Token], start: usize, end: usize, out: &mut Vec<usize>) {
+    use spg_sql::lexer::Token;
+    let (mut i, mut item) = (start, true);
+    while i < end {
+        match &tokens[i] {
+            Token::LParen | Token::LBracket => {
+                let close = closing(tokens, i);
+                if item && tokens[i] == Token::LParen {
+                    if joins_inside(tokens, i + 1, close) {
+                        source_items(tokens, i + 1, close, out);
+                    } else {
+                        out.push(i);
+                    }
+                }
+                (i, item) = (close + 1, false);
+            }
+            t => {
+                item = matches!(t, Token::Comma | Token::Join);
+                i += 1;
+            }
+        }
+    }
+}
+
+/// The index of the token closing the parenthesis or bracket at `open`.
+fn closing(tokens: &[spg_sql::lexer::Token], open: usize) -> usize {
+    use spg_sql::lexer::Token;
+    let mut depth = 0i32;
+    for (i, t) in tokens.iter().enumerate().skip(open) {
+        match t {
+            Token::LParen | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
                 }
             }
             _ => {}
         }
     }
-    Some(false)
+    tokens.len() - 1
 }
 
-/// Whether a source item starts after `t`.
-fn starts_item(t: &spg_sql::lexer::Token) -> bool {
+/// Whether `tokens[start..end]` is a join: a JOIN outside its parentheses.
+fn joins_inside(tokens: &[spg_sql::lexer::Token], start: usize, end: usize) -> bool {
     use spg_sql::lexer::Token;
-    match t {
-        Token::Comma | Token::From => true,
-        Token::Ident(w) => w == "join" || w == "using",
-        _ => false,
-    }
+    let mut depth = 0i32;
+    tokens[start..end].iter().any(|t| {
+        match t {
+            Token::LParen | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && *t == Token::Join
+    })
 }
 
 /// The name an image's column `name` has in its `(VALUES …)` list: one the
