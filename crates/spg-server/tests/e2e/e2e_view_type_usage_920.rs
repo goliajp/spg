@@ -77,3 +77,71 @@ fn a_view_casting_to_a_type_without_usage_is_refused() {
         "u1,v12\n"
     );
 }
+
+/// PostgreSQL 18.6 puts no position on the refusal, a cast in WHERE included.
+#[test]
+fn the_refusal_has_no_position() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "CREATE ROLE vu2",
+        "GRANT CREATE ON SCHEMA public TO vu2",
+        "CREATE TYPE ve3 AS ENUM ('a')",
+        "REVOKE USAGE ON TYPE ve3 FROM PUBLIC",
+        "SET ROLE vu2",
+    ] {
+        ok(&mut s, sql);
+    }
+    for sql in [
+        "CREATE VIEW w1 AS SELECT 1 AS a WHERE NULL::ve3 IS NULL",
+        "CREATE VIEW w2 AS SELECT NULL::ve3 AS a",
+    ] {
+        let (code, message, position) = crate::e2e_error_position_900::refused(&mut s, sql);
+        assert_eq!(
+            (code.as_str(), message.as_str(), position),
+            ("42501", "permission denied for type ve3", None),
+            "{sql}"
+        );
+    }
+}
+
+/// A view a 9.1.0 log holds, made under `SET ROLE` with a cast to a type whose USAGE was revoked,
+/// replays as the role that made it. 9.1.0 kept no type privileges (the REVOKE changed nothing);
+/// revoked now, the same view by the same role is refused, and the replayed ones stay across a
+/// restart. The fixture is the log 9.1.0 left when killed after:
+///
+/// ```text
+///   CREATE ROLE vr;  GRANT CREATE ON SCHEMA public TO vr
+///   CREATE TYPE ve AS ENUM ('a');  REVOKE USAGE ON TYPE ve FROM PUBLIC
+///   SET ROLE vr
+///   CREATE VIEW vw AS SELECT 1 AS a WHERE NULL::ve IS NULL
+///   CREATE VIEW vw2 AS SELECT count(*) AS n FROM (SELECT NULL::ve AS x) s
+///   RESET ROLE
+///   CREATE TABLE after_view (a int);  INSERT INTO after_view VALUES (1)
+/// ```
+#[test]
+fn an_older_release_view_casting_to_a_type_without_usage_replays() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/replay-resolution/910-wal-view-type-usage");
+    let dir = unique_dir();
+    crate::e2e_comments_920::copy_dir(&fixture, &dir);
+    let (child, mut s) = start(&dir);
+    let owners = "SELECT string_agg(relname || ':' || pg_get_userbyid(relowner), ',' \
+                  ORDER BY relname) FROM pg_class WHERE relname IN ('vw', 'vw2', 'after_view')";
+    assert_eq!(rows(&mut s, owners), "after_view:admin,vw:vr,vw2:vr\n");
+    assert_eq!(rows(&mut s, "SELECT a FROM vw"), "1\n");
+    assert_eq!(rows(&mut s, "SELECT a FROM after_view"), "1\n");
+    ok(&mut s, "REVOKE USAGE ON TYPE ve FROM PUBLIC");
+    ok(&mut s, "SET ROLE vr");
+    let e = err(
+        &mut s,
+        "CREATE VIEW vw3 AS SELECT 1 AS a WHERE NULL::ve IS NULL",
+    );
+    assert!(e.contains("permission denied for type ve"), "{e}");
+    let child = crate::e2e_drop_column_920::across_restarts(&dir, child, |s| {
+        assert_eq!(rows(s, owners), "after_view:admin,vw:vr,vw2:vr\n");
+        assert_eq!(rows(s, "SELECT n FROM vw2"), "1\n");
+    });
+    drop(crate::common::ChildGuard(child));
+}

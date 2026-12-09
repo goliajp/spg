@@ -1,8 +1,8 @@
 //! USAGE where a definition names a type, a built-in one too: PostgreSQL
 //! 18.6 refuses a column, a domain's base, a composite field, and a
 //! function's argument or result of a type the role may not use, an array
-//! being checked as its element type; a cast or a PL/pgSQL variable is not
-//! checked.
+//! being checked as its element type; a cast only in a view's query
+//! (`ddl::view_usage`), and a PL/pgSQL variable not at all.
 
 use alloc::string::String;
 use alloc::vec::Vec;

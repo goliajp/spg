@@ -103,6 +103,7 @@ mod view_columns;
 mod view_dependents;
 pub(crate) mod view_operators;
 pub(crate) mod view_routines;
+mod view_usage;
 mod view_wildcards;
 
 use alloc::string::{String, ToString};
