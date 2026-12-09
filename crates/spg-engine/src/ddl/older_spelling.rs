@@ -39,7 +39,36 @@ pub(crate) fn routine_body(cat: &Catalog, f: &FunctionDef) -> String {
 /// it: only a release before 9.2.0 keyed one under a name pg_collation
 /// does not list.
 pub(crate) fn collate_clause(cat: &Catalog, c: &str) -> String {
+    let made = crate::collate_identity::made_oid(c)
+        .and_then(|oid| cat.object_for_oid(spg_storage::OidClass::Collation, oid));
+    if let Some(key) = made {
+        return alloc::format!(" COLLATE {}", made_name(cat, key));
+    }
     alloc::format!(" COLLATE \"{}\"", row_for(cat, c, false).unwrap_or(c))
+}
+
+/// A collation `CREATE COLLATION` made, keyed `key`, as PostgreSQL 18.6
+/// names it: by its bare name where the search path reaches it first, else
+/// with its schema.
+fn made_name(cat: &Catalog, key: &str) -> String {
+    use spg_sql::namespace::{bare_of, schema_of};
+    let quote = crate::eval::strings::pg_quote_ident;
+    let bare = bare_of(key);
+    let named_in = |s: &String| {
+        cat.collations()
+            .any(|c| bare_of(&c.key) == bare && cat.in_schema_here(&c.key, s))
+    };
+    let path = cat.effective_search_path();
+    let reached = builtin(bare).is_none()
+        && path
+            .iter()
+            .find(|s| named_in(s))
+            .is_some_and(|s| cat.in_schema_here(key, s));
+    if reached {
+        quote(bare)
+    } else {
+        alloc::format!("{}.{}", quote(schema_of(key)), quote(bare))
+    }
 }
 
 /// A text SPG keeps with no mark of the release that stored it (a

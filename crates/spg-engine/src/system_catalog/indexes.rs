@@ -118,6 +118,7 @@ pub(super) fn part_collation_oid(
         (!expression).then(|| attr_collation(cat, col))
     };
     let oid = match named {
+        Some(n) if let Some(made) = crate::collate_identity::made_oid(n) => i64::from(made),
         Some(n) => pg_attr_collation_named(ty, Some(n)),
         None => column().unwrap_or(100),
     };

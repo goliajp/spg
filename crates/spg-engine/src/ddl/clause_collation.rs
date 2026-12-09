@@ -184,7 +184,7 @@ impl Engine {
     }
 
     /// The identity a column declaring the collation keyed `key` brings.
-    fn made_identity(&self, key: String) -> String {
+    pub(super) fn made_identity(&self, key: String) -> String {
         let cat = self.active_catalog();
         let performed = cat.collation(&key).map(|c| c.performed_as.as_str());
         match (self.collation_oid(&key), performed) {

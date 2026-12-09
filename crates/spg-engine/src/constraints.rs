@@ -287,7 +287,7 @@ fn infer_part_matches(
         idx.extra_collations.get(i - 1).and_then(Option::as_deref)
     };
     if let Some(c) = &elem.collation
-        && !part_collation.is_some_and(|p| p.eq_ignore_ascii_case(c))
+        && !part_collation.is_some_and(|p| crate::collate_identity::names_same(cat, p, c))
     {
         return false;
     }

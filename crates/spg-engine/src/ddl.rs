@@ -2479,7 +2479,7 @@ impl Engine {
         self.respell_index_columns(&mut stmt);
         self.apply_index_prefixes(&mut stmt)?;
         self.refuse_mutable_index(&stmt)?;
-        self.refuse_index_key_collations(&stmt)?;
+        self.refuse_index_key_collations(&mut stmt)?;
         self.anchor_constant_keys(&mut stmt);
         crate::default_text::user_call_args::convert_index(&mut stmt, self.active_catalog())?;
         let parts = stmt

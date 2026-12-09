@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::namespace::display_key;
+use spg_sql::namespace::{display_key, qualified_key, schema_of};
 use spg_storage::OidClass;
 
 use super::collations::refused;
@@ -20,11 +20,22 @@ impl Engine {
         cascade: bool,
     ) -> Result<(), EngineError> {
         let columns = self.collation_columns(key);
-        if columns.is_empty() {
+        let indexes = self.collation_indexes(key);
+        if columns.is_empty() && indexes.is_empty() {
             return Ok(());
         }
         let shown = self.collation_shown(key);
-        let (detail, listed) = self.column_dependents(&columns, &format!("collation {shown}"));
+        let (mut detail, mut listed) =
+            self.column_dependents(&columns, &format!("collation {shown}"));
+        for (table, index) in &indexes {
+            let index = if spg_sql::namespace::is_qualified(table) {
+                display_key(&qualified_key(schema_of(table), index))
+            } else {
+                display_key(index)
+            };
+            detail.push(format!("index {index} depends on collation {shown}"));
+            listed.push(("index", index));
+        }
         if !cascade {
             return Err(refused(format!(
                 "cannot drop collation {shown} because other objects depend on it\nDETAIL:  \
@@ -33,7 +44,31 @@ impl Engine {
             )));
         }
         self.notice_cascade(&listed);
+        for (table, index) in indexes {
+            self.active_catalog_mut()
+                .drop_named_index_on(&table, &index);
+        }
         self.drop_columns(columns)
+    }
+
+    /// The indexes a key of which names the collation `key` in its own
+    /// `COLLATE`, as `(table, index)`.
+    fn collation_indexes(&self, key: &str) -> Vec<(String, String)> {
+        let Some(oid) = self.collation_oid(key) else {
+            return Vec::new();
+        };
+        let names_it = |c: &Option<String>| {
+            c.as_deref().and_then(crate::collate_identity::made_oid) == Some(oid)
+        };
+        let mut found = Vec::new();
+        for t in self.active_catalog().iter_tables() {
+            for idx in t.indices() {
+                if names_it(&idx.collation) || idx.extra_collations.iter().any(names_it) {
+                    found.push((t.schema().name.clone(), idx.name.clone()));
+                }
+            }
+        }
+        found
     }
 
     /// For each `(table, column)` depending on `on`, and each view reading

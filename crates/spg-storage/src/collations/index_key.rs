@@ -58,10 +58,19 @@ fn text_key_column<'a>(schema: &'a TableSchema, idx: &Index) -> Option<&'a crate
     (text && !matches!(col.collation, crate::Collation::CaseInsensitive)).then_some(col)
 }
 
+/// The name a key's `COLLATE` is performed by. A collation `CREATE
+/// COLLATION` made is kept as `\u{1}oid\u{1}performed\u{1}shown`.
+fn performed(named: &str) -> &str {
+    match named.strip_prefix('\u{1}') {
+        Some(rest) => rest.split('\u{1}').nth(1).unwrap_or(named),
+        None => named,
+    }
+}
+
 /// The key's own `COLLATE` when it orders differently from `column`'s.
 /// MySQL's folding names stay what they were, a spelling for the definition.
 fn own_collation<'a>(idx: &'a Index, column: &str, db: &'a str) -> Option<&'a str> {
-    let named = idx.collation.as_deref()?;
+    let named = performed(idx.collation.as_deref()?);
     let lc = named.trim().to_ascii_lowercase();
     if lc.ends_with("_ci")
         || lc.ends_with("_cs")

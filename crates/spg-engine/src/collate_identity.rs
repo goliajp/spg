@@ -32,6 +32,40 @@ fn part(identity: &str, n: usize) -> &str {
         .unwrap_or(identity)
 }
 
+/// The OID of a collation `CREATE COLLATION` made, from its identity.
+pub(crate) fn made_oid(identity: &str) -> Option<u32> {
+    identity
+        .strip_prefix(MADE)?
+        .split(MADE)
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Whether `named`, a key's own collation, is the one `written` names: the
+/// same name, or the collation `CREATE COLLATION` made that `written`
+/// reaches by its schema or along the search path.
+pub(crate) fn names_same(cat: &Catalog, named: &str, written: &str) -> bool {
+    use spg_sql::namespace::{bare_of, schema_of};
+    let Some(key) = made_oid(named).and_then(|oid| cat.object_for_oid(OidClass::Collation, oid))
+    else {
+        return named.eq_ignore_ascii_case(written);
+    };
+    match written.rsplit_once(['.', spg_sql::namespace::SEP]) {
+        Some((schema, bare)) => schema_of(key) == schema && bare_of(key) == bare,
+        None => {
+            let named_in = |s: &alloc::string::String| {
+                cat.collations()
+                    .any(|c| bare_of(&c.key) == written && cat.in_schema_here(&c.key, s))
+            };
+            bare_of(key) == written
+                && (cat.effective_search_path().iter())
+                    .find(|s| named_in(s))
+                    .is_some_and(|s| cat.in_schema_here(key, s))
+        }
+    }
+}
+
 /// The name a collation is performed by.
 pub(crate) fn performed(identity: &str) -> &str {
     part(identity, 1)
