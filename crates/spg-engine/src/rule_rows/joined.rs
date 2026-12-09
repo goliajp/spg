@@ -77,6 +77,7 @@ pub(super) fn joined(
         }
     }
     let cut = cond.map_or(text.len(), |w| offsets[w]);
+    let link = (images.len() == 2).then_some("new.spg_rule_row = old.spg_rule_row");
     let images = images.join(", ");
     let mut sql = match (sources, update) {
         // the images first, for a source naming NEW or OLD to read them
@@ -95,7 +96,6 @@ pub(super) fn joined(
         (None, true) => alloc::format!("{} FROM {images}", text[..cut].trim_end()),
         (None, false) => alloc::format!("{} USING {images}", text[..cut].trim_end()),
     };
-    let link = (images.len() == 2).then_some("new.spg_rule_row = old.spg_rule_row");
     match (cond.map(|w| text[offsets[w + 1]..].trim()), link) {
         (Some(c), Some(l)) => sql.push_str(&alloc::format!(" WHERE {l} AND ({c})")),
         (Some(c), None) => sql.push_str(&alloc::format!(" WHERE {c}")),

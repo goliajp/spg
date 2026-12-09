@@ -176,6 +176,21 @@ fn a_source_naming_new_changes_each_target_row_once() {
     for (sql, want) in ONCE {
         assert_eq!(simple(&mut s, sql), want, "{sql}");
     }
+    // NEW and OLD read together in a source: each row's own pair only
+    assert_eq!(
+        simple(
+            &mut s,
+            "CREATE TABLE c9 (id int, n int); \
+             INSERT INTO c9 SELECT g, 0 FROM generate_series(4, 7) g; \
+             CREATE TABLE e9 (k int, v int); INSERT INTO e9 VALUES (1, 5), (2, 6); \
+             CREATE RULE r9 AS ON UPDATE TO e9 DO ALSO UPDATE c9 SET n = c9.n + 1 \
+             FROM (SELECT new.v - old.v AS d) q WHERE c9.id = q.d; \
+             UPDATE e9 SET v = v * 2; \
+             SELECT string_agg(id || ':' || n, ',' ORDER BY id) FROM c9"
+        ),
+        "C CREATE TABLE\nC INSERT 0 4\nC CREATE TABLE\nC INSERT 0 2\nC CREATE RULE\n\
+         C UPDATE 2\nT string_agg:25\nD 4:0,5:1,6:1,7:0\nC SELECT 1"
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }
