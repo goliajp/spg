@@ -88,8 +88,9 @@ impl St<'_> {
 
     /// PG reads a field greedily unless the next template item is digits
     fn slurp(&self, after: usize) -> bool {
-        // past a prefix to the token it modifies
-        let after = after + 2 * usize::from(prefix_at(self.fmt, after).is_some());
+        // past a prefix to the token it modifies; a release before 9.2.0 read a prefix as text
+        let prefix = prefix_at(self.fmt, after).is_some() && !crate::replay_mode::older_release();
+        let after = after + 2 * usize::from(prefix);
         match token_at(self.fmt, after) {
             _ if after >= self.fmt.len() => true,
             Some((f, ..)) => !is_digit_field(f),

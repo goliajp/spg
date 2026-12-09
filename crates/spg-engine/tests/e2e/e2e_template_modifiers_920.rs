@@ -68,6 +68,21 @@ fn template_modifiers_and_keyword_cases_read_as_postgresql_does() {
     assert_eq!(got, want);
 }
 
+/// A statement a release before 9.2.0 logged reads `FM` in a jsonpath `.datetime()` template as
+/// text, so `YYYY` before it reads every digit and `MM` then meets `M0`.
+#[test]
+fn an_older_release_log_reads_a_jsonpath_prefix_as_text() {
+    let mut e = Engine::new();
+    let sql = r#"SELECT jsonb_path_query('"202403FM03"', '$.datetime("YYYYFMMM")')"#;
+    e.replay_as_older_release(true);
+    let older = spg_engine::replaying_committed(|| run(&mut e, sql));
+    e.replay_as_older_release(false);
+    assert_eq!(
+        older,
+        "ERROR:  22007: invalid value \"M0\" for \"MM\"\nDETAIL:  Value must be an integer."
+    );
+}
+
 /// A template field's refusal is 22007; an integer's input error quoting the same words is
 /// still 22P02.
 #[test]
