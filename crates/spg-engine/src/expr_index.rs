@@ -1,18 +1,9 @@
 //! Keys for indexes that key on an expression.
 //!
-//! `CREATE INDEX ON t (lower(s))` names a key that is not in the row. The
-//! storage crate has no expression evaluator, so it cannot derive one;
-//! before v7.38.16 it filled the index with the leading column's values
-//! instead — keys nothing could match, which is why every lookup path
-//! guarded itself with `expression.is_none()`. Measured, that cost 1.93x a
-//! plain insert to maintain and returned nothing: on a 20,000-row table an
-//! insert ran 5.20 us against 2.70 us with no index at all, and the same
-//! SELECT ran within one percent of itself with the index and without it.
-//!
-//! This module is the missing half. It parses each index's stored
-//! expression once per statement, evaluates it per row, and hands the
-//! keys to storage, which owns the invariant that a map and its
-//! completeness flag move together.
+//! `CREATE INDEX ON t (lower(s))` names a key that is not in the row, and the storage crate has
+//! no expression evaluator. This module parses each index's stored expression once per
+//! statement, evaluates it per row, and hands the keys to storage, which owns the invariant that
+//! a map and its completeness flag move together.
 
 use crate::EngineError;
 use crate::eval;
@@ -346,18 +337,24 @@ pub(crate) fn index_for_expression(
     let fits = |k: &String| *k == wanted || *k == named || bound.as_ref() == Some(k);
     let mut found = table.indices().iter();
     found
-        .find(|i| i.expression.as_ref().is_some_and(fits) && table.expr_index_is_complete(&i.name))
+        .find(|i| i.expression.as_ref().is_some_and(fits) && readable(table, &i.name))
         .map(|i| i.name.clone())
+}
+
+/// May the statement running now compare values with this expression index's keys?
+///
+/// Keys are always computed as this release reads the expression, while a statement an older
+/// release logged evaluates its own values by that release's rules (a julian day cut at scale
+/// 20), so such a statement reads the rows instead and matches what it matched when logged.
+pub(crate) fn readable(table: &Table, name: &str) -> bool {
+    table.expr_index_is_complete(name) && !crate::replay_mode::older_release()
 }
 
 /// Bring back into service every expression index on `name`, if the relation exists and has one.
 ///
-/// Called at the end of a write statement that could not maintain them
-/// incrementally: UPDATE and DELETE rewrite `rows` wholesale, which moves
-/// the positions the index stores, so storage marks them unusable and the
-/// keys have to be evaluated again. Without this the first UPDATE on a
-/// table would retire its expression index permanently — a cliff no
-/// EXPLAIN would show, since the answers stay right either way.
+/// Called at the end of a write statement that could not maintain them incrementally: UPDATE
+/// and DELETE rewrite `rows` wholesale, which moves the positions the index stores, so storage
+/// marks them unusable. Without this the first UPDATE would retire the index permanently.
 pub(crate) fn refresh_named(
     engine_catalog: &mut spg_storage::Catalog,
     name: &str,

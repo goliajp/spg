@@ -566,7 +566,7 @@ pub(crate) fn index_arbiter_hit(
     };
     let probeable = matches!(idx.kind, spg_storage::IndexKind::BTree(_))
         && !mysql
-        && (idx.expression.is_none() || table.expr_index_is_complete(&idx.name))
+        && (idx.expression.is_none() || crate::expr_index::readable(table, &idx.name))
         && table.index_collation(idx).is_none()
         && table.cold_row_count() == 0;
     if probeable && let Some(lead) = spg_storage::IndexKey::from_value(&key[0]) {
@@ -2093,7 +2093,7 @@ pub(crate) fn enforce_unique_index_inserts_of(
             && !idx.nulls_not_distinct
             && !mysql
             && matches!(idx.kind, spg_storage::IndexKind::BTree(_))
-            && table.expr_index_is_complete(&idx.name)
+            && crate::expr_index::readable(table, &idx.name)
         {
             // Keyed by the encoded value, as the plain path is: `IndexKey` is ordered, not hashed.
             let mut batch_seen: hashbrown::HashSet<alloc::string::String> =
@@ -2223,7 +2223,7 @@ pub(crate) fn enforce_unique_index_inserts_of(
             && !idx.nulls_not_distinct
             && !mysql
             && matches!(idx.kind, spg_storage::IndexKind::BTree(_))
-            && (idx.expression.is_none() || table.expr_index_is_complete(&idx.name))
+            && (idx.expression.is_none() || crate::expr_index::readable(table, &idx.name))
             && table.index_collation(idx).is_none()
         {
             let mut batch_seen: hashbrown::HashSet<alloc::string::String> =

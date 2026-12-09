@@ -51,3 +51,50 @@ fn an_older_release_julian_index_finds_its_rows() {
     let _guard = crate::common::ChildGuard(child);
     assert_eq!(find(&mut s), "1,2,3");
 }
+
+/// A 9.1.0 log whose statements matched rows by the julian day an expression index keys on
+/// replays to what 9.1.0 answered: a probe value and the keys it is compared with are read
+/// under one release's rule. The fixture is the log 9.1.0 left when killed after:
+///
+/// ```text
+///   CREATE TABLE j (k int, ts timestamp)
+///   CREATE INDEX j_jd ON j ((extract(julian from ts)))
+///   INSERT INTO j VALUES (1, '2024-01-01 00:00:00.000001'), (2, '2024-01-01 08:00'),
+///       (3, '2024-01-01 12:00')
+///   DELETE FROM j WHERE extract(julian from ts) = (SELECT extract(julian from ts) FROM j WHERE k = 1)
+///   CREATE TABLE u (k int, ts timestamp)
+///   CREATE UNIQUE INDEX u_jd ON u ((extract(julian from ts)))
+///   INSERT INTO u VALUES (1, '2024-01-01 00:00:00.000001')
+///   INSERT INTO u VALUES (2, '2024-01-01 00:00:00.000001')
+///       ON CONFLICT ((extract(julian from ts))) DO UPDATE SET k = 20
+///   INSERT INTO u VALUES (3, '2024-01-01 00:00:00.000001') ON CONFLICT DO NOTHING
+/// ```
+///
+/// 9.1.0 answered `DELETE 1`, `INSERT 0 1` and `INSERT 0 0`, leaving j with 2 and 3 and u with 20.
+#[test]
+fn an_older_release_log_matches_rows_through_a_julian_index_as_it_did() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/replay-resolution/910-wal-julian-delete");
+    let dir = unique_dir();
+    crate::e2e_comments_920::copy_dir(&fixture, &dir);
+    let check = |s: &mut TcpStream| {
+        let keys = |s: &mut TcpStream, t: &str| {
+            one(
+                s,
+                &format!("SELECT string_agg(k::text, ',' ORDER BY k) FROM {t}"),
+            )
+        };
+        assert_eq!(keys(s, "j"), "2,3");
+        assert_eq!(keys(s, "u"), "20");
+        let jd = "SELECT k FROM j WHERE extract(julian from ts) = 2460311.5";
+        assert_eq!(one(s, jd), "3");
+    };
+    let (child, mut s) = start(&dir);
+    let mut child = crate::common::ChildGuard(child);
+    check(&mut s);
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    check(&mut s);
+}
