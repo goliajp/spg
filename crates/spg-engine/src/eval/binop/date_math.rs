@@ -10,8 +10,13 @@ use crate::eval::EvalError;
 const DATE_FIRST: i64 = -2_440_588;
 const DATE_LAST: i64 = 2_145_042_905;
 
+/// A date against a timestamp, both on one line.
+pub(super) fn date_vs_ts(d: i32, t: i64) -> core::cmp::Ordering {
+    date_on_timeline(d).cmp(&ts_on_timeline(t))
+}
+
 /// A timestamp on one line with dates: its infinities beyond every day.
-pub(super) fn ts_on_timeline(t: i64) -> i128 {
+fn ts_on_timeline(t: i64) -> i128 {
     match t {
         i64::MAX => i128::MAX,
         i64::MIN => i128::MIN,
@@ -22,7 +27,7 @@ pub(super) fn ts_on_timeline(t: i64) -> i128 {
 /// A date's midnight on that line: a day past the timestamp range still sorts after every
 /// finite timestamp and before infinity (matches PG18 behavior). A statement a release before
 /// 9.2.0 logged compares as its wrapped multiply did.
-pub(super) fn date_on_timeline(d: i32) -> i128 {
+fn date_on_timeline(d: i32) -> i128 {
     if crate::replay_mode::older_release() {
         return i128::from(i64::from(d).wrapping_mul(86_400_000_000));
     }

@@ -43,6 +43,7 @@ mod statement_position;
 mod tags;
 mod user_types;
 mod violation;
+use binary_datetime::{days_out, micros_out};
 use bind_error::BindError;
 use logging::log_statement;
 pub(crate) use logging::log_wire_statement;
@@ -7208,10 +7209,8 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
         Value::Xml(s) => put(s.as_bytes()),
         Value::Bytes(b) => put(b),
         Value::Uuid(u) => put(&u[..]),
-        Value::Date(days) => put(&binary_datetime::days_out(*days).to_be_bytes()),
-        Value::Timestamp(us) | Value::Timestamptz(us) => {
-            put(&binary_datetime::micros_out(*us).to_be_bytes())
-        }
+        Value::Date(days) => put(&days_out(*days).to_be_bytes()),
+        Value::Timestamp(us) | Value::Timestamptz(us) => put(&micros_out(*us).to_be_bytes()),
         Value::Time(us) => put(&us.to_be_bytes()),
         Value::Interval {
             months,
@@ -7294,13 +7293,13 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
             )));
         })),
         Value::DateArray(items) => put(&binary_array(items, 1082, |v, b| {
-            b.extend_from_slice(&binary_datetime::days_out(*v).to_be_bytes());
+            b.extend_from_slice(&days_out(*v).to_be_bytes());
         })),
         Value::TimestampArray(items) => put(&binary_array(items, 1114, |v, b| {
-            b.extend_from_slice(&binary_datetime::micros_out(*v).to_be_bytes());
+            b.extend_from_slice(&micros_out(*v).to_be_bytes());
         })),
         Value::TimestamptzArray(items) => put(&binary_array(items, 1184, |v, b| {
-            b.extend_from_slice(&binary_datetime::micros_out(*v).to_be_bytes());
+            b.extend_from_slice(&micros_out(*v).to_be_bytes());
         })),
         Value::IntervalArray(items) => put(&binary_array(items, 1186, |v, b| {
             b.extend_from_slice(&v.micros.to_be_bytes());

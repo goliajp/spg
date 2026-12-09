@@ -5699,12 +5699,8 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         // Cross-domain (Date vs Timestamp) lifts the Date to the matching midnight TIMESTAMP first.
         (Value::Date(a), Value::Date(b)) => a.cmp(b),
         (Value::Timestamp(a), Value::Timestamp(b)) => a.cmp(b),
-        (Value::Date(a), Value::Timestamp(b)) => {
-            date_math::date_on_timeline(*a).cmp(&date_math::ts_on_timeline(*b))
-        }
-        (Value::Timestamp(a), Value::Date(b)) => {
-            date_math::ts_on_timeline(*a).cmp(&date_math::date_on_timeline(*b))
-        }
+        (Value::Date(a), Value::Timestamp(b)) => date_math::date_vs_ts(*a, *b),
+        (Value::Timestamp(a), Value::Date(b)) => date_math::date_vs_ts(*b, *a).reverse(),
         // INTERVAL compares by PG's canonical microsecond span:
         // months count as 30 days and days as 24 hours, so
         // `INTERVAL '1 month' = INTERVAL '30 days'` and
