@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 
+use crate::ambiguity::labels;
 use crate::derived_qualifiers::Source;
 use crate::eval::EvalError;
 use crate::from_names::{Names, Place};
@@ -97,7 +98,7 @@ impl Engine {
             // table has one only when its select list does
             if crate::select::is_system_column(&c.name) {
                 return sources.iter().any(|(a, t)| {
-                    c.qualifier.as_ref().is_none_or(|q| q == a)
+                    c.qualifier.as_ref().is_none_or(|q| labels(a, q))
                         && (t.is_table() || self.source_has(t, &c.name))
                 });
             }
@@ -118,7 +119,7 @@ impl Engine {
                 // is an error on both.
                 return sources
                     .iter()
-                    .find(|(a, _)| a == q)
+                    .find(|(a, _)| labels(a, q))
                     .is_some_and(|(_, t)| self.source_has(t, &c.name));
             }
             sources
@@ -149,10 +150,10 @@ impl Engine {
                     || (crate::select::is_system_column(&c.name) && t.is_table())
             };
             match &c.qualifier {
-                Some(q) if sources.iter().any(|(a, _)| a == q) => false,
+                Some(q) if sources.iter().any(|(a, _)| labels(a, q)) => false,
                 Some(q) => outer
                     .iter()
-                    .find(|(a, _)| a == q)
+                    .find(|(a, _)| labels(a, q))
                     .is_some_and(|(_, t)| has(t)),
                 // an outer source's own name is its whole row
                 None => outer.iter().any(|(a, t)| has(t) || names_source(a, c)),
@@ -224,7 +225,7 @@ impl Engine {
                 }
                 // a qualifier naming nothing is the missing TABLE, as on PG
                 if let Some(q) = &c.qualifier
-                    && !sources.iter().chain(outer).any(|(a, _)| a == q)
+                    && !sources.iter().chain(outer).any(|(a, _)| labels(a, q))
                 {
                     return Err(EngineError::Eval(EvalError::UnknownQualifier {
                         token: c.token,

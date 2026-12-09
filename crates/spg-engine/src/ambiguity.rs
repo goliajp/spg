@@ -58,7 +58,7 @@ impl Engine {
         };
         if let Some(q) = &c.qualifier {
             // a system column a join's rewrite appends is that item's own again
-            let named = sources.iter().filter(|(a, _)| a == q);
+            let named = sources.iter().filter(|(a, _)| labels(a, q));
             return !crate::select::is_system_column(&c.name)
                 && !self.sess().speaks_mysql
                 && named.map(|(_, t)| count(t)).sum::<usize>() > 1;
@@ -81,4 +81,17 @@ impl Engine {
         });
         owners.map(|(_, (_, t))| count(t)).sum::<usize>() > 1
     }
+}
+
+/// Whether qualifier `q` names the source listed as `a`: a relation
+/// written with its schema is named by its bare name too, and a qualifier
+/// with `public` names a relation of `public`, as in PostgreSQL 18.6.
+pub(crate) fn labels(a: &str, q: &str) -> bool {
+    use spg_sql::namespace::{PUBLIC, bare_of, is_qualified, schema_of};
+    a == q
+        || match (is_qualified(a), is_qualified(q)) {
+            (true, false) => bare_of(a) == q,
+            (false, true) => schema_of(q) == PUBLIC && bare_of(q) == a,
+            _ => false,
+        }
 }

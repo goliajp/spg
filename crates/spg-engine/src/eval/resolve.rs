@@ -660,7 +660,7 @@ pub(crate) fn locate_column(
             column: c.name.clone(),
             token: c.token,
         })?;
-        if q != expected {
+        if !crate::ambiguity::labels(expected, q) {
             return Err(EvalError::UnknownQualifier {
                 qualifier: q.clone(),
                 column: c.name.clone(),

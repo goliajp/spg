@@ -10904,7 +10904,7 @@ pub(crate) fn resolve_projection_column<'a>(
         if mysql {
             a.eq_ignore_ascii_case(b)
         } else {
-            a == b
+            crate::ambiguity::labels(b, a)
         }
     };
     if let Some(q) = &c.qualifier {

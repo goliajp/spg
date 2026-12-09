@@ -91,7 +91,10 @@ fn hint(sources: &[(String, Source<'_>)], qualifier: Option<&str>, name: &str) -
 /// nearer item hides: PostgreSQL says so instead of guessing.
 fn shadowed(sources: &[(String, Source<'_>)], c: &spg_sql::ast::ColumnName) -> Option<String> {
     let q = c.qualifier.as_deref()?;
-    let mut named = sources.iter().filter(|(a, _)| a == q).skip(1);
+    let mut named = sources
+        .iter()
+        .filter(|(a, _)| crate::ambiguity::labels(a, q))
+        .skip(1);
     named
         .any(|(_, t)| columns(t).contains(&c.name.as_str()))
         .then(|| {
