@@ -12,6 +12,8 @@ use spg_sql::namespace::{bare_of, schema_of};
 
 use crate::{Engine, EngineError};
 
+mod take;
+
 enum Dependent {
     Relation(String),
     Default(String, String),
@@ -21,6 +23,25 @@ enum Dependent {
     Operator(spg_storage::OperatorKey),
     EventTrigger(String),
     Trigger(String, String),
+    /// a routine whose SQL-standard body calls the function, with what
+    /// depends on the routine
+    Routine(String, Vec<Dependent>),
+}
+
+/// What depends on a function, and how to take it.
+#[derive(Default)]
+pub(crate) struct FunctionDeps {
+    /// each dependent, and the object it depends on
+    pub(crate) told: Vec<(String, String)>,
+    deps: Vec<Dependent>,
+}
+
+impl FunctionDeps {
+    /// The DETAIL lines PostgreSQL 18.6 gives the dependents.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let line = |(d, on): &(String, String)| alloc::format!("{d} depends on {on}");
+        self.told.iter().map(line).collect()
+    }
 }
 
 impl Engine {
@@ -99,17 +120,9 @@ impl Engine {
         out
     }
 
-    /// Refuse to drop function `fkey` while anything depends on it, or
-    /// under CASCADE take what does.
-    pub(crate) fn drop_function_dependents(
-        &mut self,
-        fkey: &str,
-        cascade: bool,
-    ) -> Result<(), EngineError> {
-        let Some(f) = self.active_catalog().functions().get(fkey) else {
-            return Ok(());
-        };
-        // bare when the path reaches this very function by its name
+    /// `f(integer)` for function `fkey`, bare when the path reaches this
+    /// very function by its name.
+    fn function_shown(&self, f: &spg_storage::FunctionDef, fkey: &str) -> String {
         let cat = self.active_catalog();
         let bare = bare_of(&f.name);
         let key = |g: &spg_storage::FunctionDef| {
@@ -120,117 +133,132 @@ impl Engine {
         } else {
             alloc::format!("{}.{bare}", schema_of(&f.name))
         };
-        let shown = alloc::format!(
-            "{name}({})",
-            crate::system_catalog::canonical_arg_types(&f.args_repr)
-        );
+        let args = crate::system_catalog::canonical_arg_types(&f.args_repr);
+        alloc::format!("{name}({args})")
+    }
+
+    /// What depends on function `fkey`, each dependent as a dependency
+    /// line names it with the object it depends on. A routine whose body
+    /// calls it brings what depends on that routine; `seen` holds the
+    /// routines already walked.
+    pub(crate) fn function_dependents(&self, fkey: &str, seen: &mut Vec<String>) -> FunctionDeps {
+        let mut out = FunctionDeps::default();
+        let Some(f) = self.active_catalog().functions().get(fkey) else {
+            return out;
+        };
+        let on = alloc::format!("function {}", self.function_shown(f, fkey));
+        let cat = self.active_catalog();
         let display_key = |k: &str| super::shown_relation(cat, k);
-        let mut deps: Vec<Dependent> = Vec::new();
-        let (mut detail, mut listed) = (Vec::new(), Vec::new());
+        for (r, shown) in self.routines_calling(fkey) {
+            if seen.contains(&r) {
+                continue;
+            }
+            seen.push(r.clone());
+            out.told.push((shown, on.clone()));
+            let inner = self.function_dependents(&r, seen);
+            out.told.extend(inner.told);
+            out.deps.push(Dependent::Routine(r, inner.deps));
+        }
+        let mut relations = Vec::new();
         for view in self.views_calling_function(fkey) {
             let kind = self.relation_kind(&view);
-            detail.push(alloc::format!(
-                "{kind} {} depends on function {shown}",
-                display_key(&view)
-            ));
-            listed.push((kind, display_key(&view)));
-            for (dep, on) in self.dependent_views(&view) {
-                let (dk, ok) = (self.relation_kind(&dep), self.relation_kind(&on));
-                let (d, o) = (display_key(&dep), display_key(&on));
-                detail.push(alloc::format!("{dk} {d} depends on {ok} {o}"));
-                listed.push((dk, d));
-                deps.push(Dependent::Relation(dep));
+            out.told
+                .push((alloc::format!("{kind} {}", display_key(&view)), on.clone()));
+            for (dep, of) in self.dependent_views(&view) {
+                let (dk, ok) = (self.relation_kind(&dep), self.relation_kind(&of));
+                let (d, o) = (display_key(&dep), display_key(&of));
+                out.told
+                    .push((alloc::format!("{dk} {d}"), alloc::format!("{ok} {o}")));
+                relations.push(Dependent::Relation(dep));
             }
-            deps.insert(0, Dependent::Relation(view));
+            relations.insert(0, Dependent::Relation(view));
         }
+        out.deps.extend(relations);
+        let mut tell = |what: String, d: Dependent| {
+            out.told.push((what, on.clone()));
+            out.deps.push(d);
+        };
         for d in self.table_parts_calling(fkey) {
-            let (kind, name) = match &d {
-                Dependent::Default(t, c) => (
-                    "default value",
-                    alloc::format!("for column {c} of table {}", display_key(t)),
-                ),
-                Dependent::Check(t, n) => (
-                    "constraint",
-                    alloc::format!("{n} on table {}", display_key(t)),
-                ),
-                Dependent::Index(_, n) => ("index", n.clone()),
-                Dependent::Relation(_)
-                | Dependent::Cast(..)
-                | Dependent::Operator(_)
-                | Dependent::EventTrigger(_)
-                | Dependent::Trigger(..) => continue,
+            let what = match &d {
+                Dependent::Default(t, c) => {
+                    alloc::format!("default value for column {c} of table {}", display_key(t))
+                }
+                Dependent::Check(t, n) => {
+                    alloc::format!("constraint {n} on table {}", display_key(t))
+                }
+                Dependent::Index(_, n) => alloc::format!("index {n}"),
+                _ => continue,
             };
-            detail.push(alloc::format!("{kind} {name} depends on function {shown}"));
-            listed.push((kind, name));
-            deps.push(d);
+            tell(what, d);
         }
         for (s, t) in self.casts_calling(fkey) {
-            let name = crate::user_casts::cast_shown(self.active_catalog(), &s, &t);
-            detail.push(alloc::format!("cast {name} depends on function {shown}"));
-            listed.push(("cast", name));
-            deps.push(Dependent::Cast(s, t));
+            let name = crate::user_casts::cast_shown(cat, &s, &t);
+            tell(alloc::format!("cast {name}"), Dependent::Cast(s, t));
         }
         for k in self.operators_calling(fkey) {
-            let name = crate::user_operators::signature(self.active_catalog(), &k);
-            detail.push(alloc::format!(
-                "operator {name} depends on function {shown}"
-            ));
-            listed.push(("operator", name));
-            deps.push(Dependent::Operator(k));
+            let name = crate::user_operators::signature(cat, &k);
+            tell(alloc::format!("operator {name}"), Dependent::Operator(k));
         }
         for name in self.event_triggers_calling(fkey) {
-            detail.push(alloc::format!(
-                "event trigger {name} depends on function {shown}"
-            ));
-            listed.push(("event trigger", name.clone()));
-            deps.push(Dependent::EventTrigger(name));
+            tell(
+                alloc::format!("event trigger {name}"),
+                Dependent::EventTrigger(name),
+            );
         }
         for (name, table) in self.triggers_calling(fkey) {
-            let on = alloc::format!("{name} on table {}", display_key(&table));
-            detail.push(alloc::format!("trigger {on} depends on function {shown}"));
-            listed.push(("trigger", on));
-            deps.push(Dependent::Trigger(name, table));
+            let what = alloc::format!("trigger {name} on table {}", display_key(&table));
+            tell(what, Dependent::Trigger(name, table));
         }
-        if detail.is_empty() {
+        out
+    }
+
+    /// `told` with what depends on each of `routines` (its key, how a line
+    /// names it, and what is found) listed after the routine's own line;
+    /// the routines going together are not each other's dependents.
+    pub(crate) fn with_routine_dependents(
+        &self,
+        told: Vec<(String, String)>,
+        routines: &mut [(String, String, FunctionDeps)],
+    ) -> Vec<(String, String)> {
+        let mut seen: Vec<String> = routines.iter().map(|(f, ..)| f.clone()).collect();
+        let mut out = Vec::new();
+        for (d, on) in told {
+            let at = routines.iter().position(|(_, shown, _)| *shown == d);
+            out.push((d, on));
+            if let Some(at) = at {
+                let deps = self.function_dependents(&routines[at].0, &mut seen);
+                out.extend(deps.told.iter().cloned());
+                routines[at].2 = deps;
+            }
+        }
+        out
+    }
+
+    /// Refuse to drop function `fkey` while anything depends on it, or
+    /// under CASCADE take what does.
+    pub(crate) fn drop_function_dependents(
+        &mut self,
+        fkey: &str,
+        cascade: bool,
+    ) -> Result<(), EngineError> {
+        let Some(f) = self.active_catalog().functions().get(fkey) else {
+            return Ok(());
+        };
+        let shown = self.function_shown(f, fkey);
+        let found = self.function_dependents(fkey, &mut alloc::vec![String::from(fkey)]);
+        if found.told.is_empty() {
             return Ok(());
         }
         if !cascade {
             return Err(EngineError::Unsupported(alloc::format!(
                 "cannot drop function {shown} because other objects depend on it\nDETAIL:  {}\n\
                  HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
-                detail.join("\n")
+                found.lines().join("\n")
             )));
         }
-        self.notice_cascade(&listed);
-        // the views that read others go first
-        for d in deps.iter().rev() {
-            if let Dependent::Relation(key) = d {
-                self.drop_relation_key(key);
-            }
-        }
-        for d in deps {
-            match d {
-                Dependent::Default(t, c) => self.alter_column_drop_default(&t, c)?,
-                Dependent::Check(t, n) => self.alter_drop_foreign_key(&t, n, false)?,
-                Dependent::Index(t, n) => {
-                    self.exec_drop_index(n, false, Some(t))?;
-                }
-                Dependent::Cast(s, t) => {
-                    self.active_catalog_mut().drop_user_cast(&s, &t);
-                }
-                Dependent::Operator(k) => {
-                    self.active_catalog_mut().drop_user_operator(&k);
-                }
-                Dependent::EventTrigger(name) => {
-                    self.active_catalog_mut().drop_event_trigger(&name);
-                }
-                Dependent::Trigger(name, table) => {
-                    self.active_catalog_mut().drop_trigger(&name, &table);
-                }
-                Dependent::Relation(_) => {}
-            }
-        }
-        Ok(())
+        let told: Vec<String> = found.told.iter().map(|(d, _)| d.clone()).collect();
+        self.notice_dropped(&told);
+        self.take_function_dependents(found.deps)
     }
 }
 
