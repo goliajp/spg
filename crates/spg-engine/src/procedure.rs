@@ -305,7 +305,9 @@ impl Engine {
             .cloned()
             .zip(declared.iter().cloned())
             .collect();
+        let label = spg_sql::namespace::relname(&def.name);
         for (i, mut stmt) in body.into_iter().enumerate() {
+            crate::routine_qualified::for_call(self.active_catalog(), &mut stmt, label, names);
             let ran = crate::substitute::substitute_arguments(&mut stmt, values, &routine)
                 .and_then(|()| self.execute_stmt_with_cancel(stmt, CancelToken::none()));
             if let Ok(r) = &ran {

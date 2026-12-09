@@ -164,7 +164,12 @@ impl Engine {
         let answering = stmts.last().is_some_and(answers);
         let count = stmts.len();
         let mut last_cols = None;
-        let params: Vec<String> = s.args.iter().filter_map(|a| a.name.clone()).collect();
+        // by position, as `bind_args` reads a `$n`
+        let params: Vec<String> = s
+            .args
+            .iter()
+            .map(|a| a.name.clone().unwrap_or_default())
+            .collect();
         let routine = spg_sql::namespace::relname(&s.name);
         for (i, mut stmt) in stmts.into_iter().enumerate() {
             let fields =

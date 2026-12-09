@@ -290,3 +290,120 @@ fn the_sql_body_under_an_empty_path_names_the_schema() {
         ),
     ]);
 }
+
+/// `f.v` in `f`'s body is parameter `v` even where a column of the body's
+/// table is named `v` too; SPG read it as the column and counted every
+/// row. A relation the body names `f` still wins.
+#[test]
+fn a_parameter_qualified_by_the_routine_name_is_the_parameter() {
+    check(&[
+        ("CREATE TABLE t(v int, w text)", "CREATE TABLE"),
+        ("INSERT INTO t VALUES (1,'a'),(2,'b')", "INSERT 0 2"),
+        ("CREATE TABLE log1(x int)", "CREATE TABLE"),
+        (
+            "CREATE FUNCTION a9(v int) RETURNS bigint LANGUAGE sql \
+             BEGIN ATOMIC SELECT count(*) FROM t WHERE t.v = a9.v; END",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION a9s(v int) RETURNS bigint LANGUAGE sql \
+             AS 'SELECT count(*) FROM t WHERE t.v = a9s.v'",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION a9r(v int) RETURNS bigint LANGUAGE sql \
+             RETURN (SELECT count(*) FROM t WHERE t.v = a9r.v)",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION s9(v int) RETURNS SETOF int LANGUAGE sql \
+             BEGIN ATOMIC SELECT t.v FROM t WHERE t.v = s9.v ORDER BY 1; END",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION m9(v int) RETURNS bigint LANGUAGE sql BEGIN ATOMIC \
+             SELECT count(*) FROM t WHERE t.v = m9.v; SELECT count(*) FROM t WHERE t.v = m9.v; END",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION x9(int, v int) RETURNS bigint LANGUAGE sql \
+             BEGIN ATOMIC SELECT count(*) FROM t WHERE t.v = x9.v AND $1 = 0; END",
+            "CREATE FUNCTION",
+        ),
+        ("CREATE TYPE pr AS (v int, w text)", "CREATE TYPE"),
+        (
+            "CREATE FUNCTION r10(v pr) RETURNS bigint LANGUAGE sql \
+             BEGIN ATOMIC SELECT count(*) FROM t WHERE t.w = r10.v.w; END",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE PROCEDURE p9(v int) LANGUAGE sql BEGIN ATOMIC \
+             INSERT INTO log1 SELECT t.v FROM t WHERE t.v = p9.v; END",
+            "CREATE PROCEDURE",
+        ),
+        ("CREATE TABLE a9c(v int)", "CREATE TABLE"),
+        ("INSERT INTO a9c VALUES (1),(1),(2)", "INSERT 0 3"),
+        (
+            "CREATE FUNCTION a9c(v int) RETURNS bigint LANGUAGE sql \
+             BEGIN ATOMIC SELECT count(*) FROM a9c WHERE a9c.v = 1; END",
+            "CREATE FUNCTION",
+        ),
+        ("SELECT a9(1), a9(2), a9(3)", "1|1|0"),
+        ("SELECT a9s(1), a9s(3), a9r(1), a9r(3)", "1|0|1|0"),
+        ("SELECT * FROM s9(2)", "2"),
+        ("SELECT m9(1), m9(7), x9(0, 1), x9(1, 1)", "1|0|1|0"),
+        ("SELECT r10(ROW(1,'a')::pr), r10(ROW(5,'q')::pr)", "1|0"),
+        ("SELECT a9c(2)", "2"),
+        ("CALL p9(2)", "CALL"),
+        ("SELECT x FROM log1", "2"),
+        ("SET search_path = ''", "SET"),
+        ("SELECT public.a9(1), public.a9r(2)", "1|1"),
+        ("RESET search_path", "RESET"),
+    ]);
+}
+
+/// A body that lists `s2.u` beside another relation reads it as `u`, as a
+/// statement does; SPG's call of it said `missing FROM-clause entry for
+/// table "u"`.
+#[test]
+fn a_body_reads_a_schema_qualified_item_of_a_list_by_its_name() {
+    check(&[
+        ("CREATE SCHEMA s2", "CREATE SCHEMA"),
+        ("CREATE TABLE t(v int, w text)", "CREATE TABLE"),
+        ("CREATE TABLE s2.u(v int)", "CREATE TABLE"),
+        ("INSERT INTO t VALUES (1,'a'),(2,'b')", "INSERT 0 2"),
+        ("INSERT INTO s2.u VALUES (20),(2)", "INSERT 0 2"),
+        ("SET search_path = s2, public", "SET"),
+        (
+            "CREATE FUNCTION public.c3() RETURNS bigint LANGUAGE sql \
+             BEGIN ATOMIC SELECT count(*) FROM u, public.t WHERE u.v = t.v; END",
+            "CREATE FUNCTION",
+        ),
+        ("RESET search_path", "RESET"),
+        (
+            "CREATE FUNCTION c9() RETURNS SETOF int LANGUAGE sql \
+             BEGIN ATOMIC SELECT u.v FROM s2.u, t WHERE u.v = t.v; END",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION c11() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT count(*) \
+             FROM s2.u, public.t, s2.u AS z WHERE u.v = t.v AND z.v = t.v; END",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION c12() RETURNS bigint LANGUAGE sql \
+             AS 'SELECT count(*) FROM t, s2.u WHERE u.v = t.v'",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE FUNCTION d4() RETURNS bigint LANGUAGE sql \
+             AS 'SELECT count(*) FROM s2.u CROSS JOIN public.t WHERE u.v = t.v'",
+            "CREATE FUNCTION",
+        ),
+        ("SELECT c3(), c11(), c12(), d4()", "1|1|1|1"),
+        ("SELECT * FROM c9()", "2"),
+        ("SET search_path = ''", "SET"),
+        ("SELECT public.c3(), public.c11()", "1|1"),
+        ("RESET search_path", "RESET"),
+    ]);
+}

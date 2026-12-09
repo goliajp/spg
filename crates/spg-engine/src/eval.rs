@@ -5368,7 +5368,7 @@ pub(crate) fn bind_user_fn_args(
     // `r.x` and `f.r` are the parameter's, unless a relation has the name
     let mut whole = spg_sql::ast::Statement::Select(stmt.clone());
     let routine = spg_sql::namespace::relname(&def.name);
-    crate::routine_qualified::unqualify_parameters(&mut whole, routine, arg_names);
+    crate::routine_qualified::for_call(cat, &mut whole, routine, arg_names);
     let spg_sql::ast::Statement::Select(mut bound) = whole else {
         return Err(EvalError::TypeMismatch {
             detail: "not a SELECT".into(),
@@ -5433,7 +5433,7 @@ pub(crate) fn bind_user_fn_args_expr(
 ) -> Result<(), EvalError> {
     let declared = user_typed_args::binding(cat, def);
     let routine = spg_sql::namespace::relname(&def.name);
-    crate::routine_qualified::unqualify_in_expr(e, routine, arg_names);
+    crate::routine_qualified::for_call_expr(cat, e, routine, arg_names);
     substitute_arg_refs(cat, e, &arg_binds(arg_names, args, &declared)?);
     Ok(())
 }

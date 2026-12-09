@@ -1,13 +1,15 @@
 //! A SQL routine body's parameter written with a qualifier: `r.x` is field
 //! `x` of the composite parameter `r`, `f.r` is parameter `r` of routine
 //! `f`, and `f.r.x` both. A relation the statement lists under that name
-//! wins, as in PostgreSQL 18.6.
+//! wins, as in PostgreSQL 18.6. A reference so written is the parameter
+//! even where a column of the body's tables has its name, so it becomes
+//! the parameter's `$n`, which no column hides.
 
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, Expr, FromSlot, SelectStatement, Statement, TableRef};
+use spg_sql::ast::{Expr, FromSlot, SelectItem, SelectStatement, Statement, TableRef};
 
 use crate::EngineError;
 use crate::substitute::{
@@ -106,8 +108,9 @@ struct Scope<'a> {
 }
 
 /// `stmt` with each qualified reference to a parameter of routine
-/// `routine` written as the parameter, and a field of it as `(p).field`;
-/// the fields so written are handed back.
+/// `routine` written as its `$n`, and a field of it as `($n).field`;
+/// `params` are the parameters' names by position, an unnamed one empty.
+/// The fields so written are handed back.
 pub(crate) fn unqualify_parameters(
     stmt: &mut Statement,
     routine: &str,
@@ -124,6 +127,43 @@ pub(crate) fn unqualify_parameters(
         Ok(())
     });
     scope.fields.into_inner()
+}
+
+/// A body's statement made ready to run for a call: its parameters
+/// unqualified, and the bare name of each unaliased `schema.table` item it
+/// reads by written as that item's key, which the executor matches.
+pub(crate) fn for_call(
+    cat: &spg_storage::Catalog,
+    stmt: &mut Statement,
+    routine: &str,
+    params: &[String],
+) {
+    unqualify_parameters(stmt, routine, params);
+    crate::implicit_alias::bind_implicit_aliases(cat, false, stmt);
+}
+
+/// [`for_call`] for a body that is one expression, its subqueries'
+/// `schema.table` items among those it binds.
+pub(crate) fn for_call_expr(
+    cat: &spg_storage::Catalog,
+    e: &mut Expr,
+    routine: &str,
+    params: &[String],
+) {
+    unqualify_in_expr(e, routine, params);
+    let mut whole = Statement::Select(SelectStatement {
+        items: alloc::vec![SelectItem::Expr {
+            expr: e.clone(),
+            alias: None,
+        }],
+        ..Default::default()
+    });
+    crate::implicit_alias::bind_implicit_aliases(cat, false, &mut whole);
+    if let Statement::Select(s) = whole
+        && let Some(SelectItem::Expr { expr, .. }) = s.items.into_iter().next()
+    {
+        *e = expr;
+    }
 }
 
 /// [`unqualify_parameters`] for a body that is one expression.
@@ -157,7 +197,11 @@ fn rewrite_expr(e: &mut Expr, scope: &Scope<'_>) {
 fn rewrite_node(n: &mut Expr, scope: &Scope<'_>) {
     let (routine, params, taken) = (scope.routine, scope.params, &scope.taken);
     let free = |q: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(q));
-    let param = |n: &str| params.iter().find(|p| p.eq_ignore_ascii_case(n)).cloned();
+    let param = |n: &str| {
+        params
+            .iter()
+            .position(|p| !p.is_empty() && p.eq_ignore_ascii_case(n))
+    };
     let Expr::Column(c) = n else { return };
     let Some(q) = c.qualifier.as_deref() else {
         return;
@@ -179,9 +223,10 @@ fn rewrite_node(n: &mut Expr, scope: &Scope<'_>) {
         },
         Some(_) => return,
         // `f.r`
-        None if q.eq_ignore_ascii_case(routine) && free(q) && param(&c.name).is_some() => {
-            (c.name.clone(), None)
-        }
+        None if q.eq_ignore_ascii_case(routine) && free(q) => match param(&c.name) {
+            Some(p) => (p, None),
+            None => return,
+        },
         // `r.x`
         None if free(q) => match param(q) {
             Some(p) => (p, Some(c.name.clone())),
@@ -195,16 +240,15 @@ fn rewrite_node(n: &mut Expr, scope: &Scope<'_>) {
             None => alloc::vec![String::from(q)],
         };
         scope.fields.borrow_mut().push(FieldRef {
-            param: base.clone(),
+            param: params[base].clone(),
             field: field.clone(),
             written: written.into_iter().chain([field.clone()]).collect(),
         });
     }
-    let column = Expr::Column(ColumnName {
-        qualifier: None,
-        name: base,
-        token: c.token,
-    });
+    let Ok(at) = u16::try_from(base + 1) else {
+        return;
+    };
+    let column = Expr::Placeholder(at);
     *n = match field {
         Some(field) => Expr::FieldAccess {
             base: Box::new(column),

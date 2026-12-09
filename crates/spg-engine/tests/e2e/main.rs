@@ -1089,6 +1089,7 @@ mod e2e_routine_body_scope_920;
 mod e2e_routine_cascade_set_920;
 mod e2e_routine_commit_920;
 mod e2e_routine_def_restore_920;
+mod e2e_routine_param_position_920;
 mod e2e_routine_row_shapes_920;
 mod e2e_routine_sqlbody_columns_920;
 mod e2e_routine_unnamed_subqueries_920;
