@@ -91,6 +91,11 @@ mod imp {
     pub(crate) fn older_release() -> bool {
         OLDER.with(Cell::get)
     }
+
+    #[must_use]
+    pub(crate) fn this_release() -> impl Sized {
+        Restore(&OLDER, OLDER.with(|o| o.replace(false)))
+    }
 }
 
 #[cfg(not(feature = "std"))]
@@ -133,12 +138,17 @@ mod imp {
     pub(crate) const fn older_release() -> bool {
         false
     }
+
+    pub(crate) fn this_release() -> impl Sized {}
 }
 
 pub(crate) use imp::active;
 /// Run `run`, a statement the log replays, with the refusals a newer
 /// build added at analysis left out.
 pub use imp::replaying_committed;
+/// While the value `this_release` answers lives, what runs is read as this release reads it, in
+/// a statement an older one logged too: an index key, which every later lookup computes so.
+pub(crate) use imp::this_release;
 /// How the text running on this thread is read (`reading`), for a part of
 /// it deferred to run later, which runs read the same way while the value
 /// `running_as` answers lives: a writing statement a cursor was opened for

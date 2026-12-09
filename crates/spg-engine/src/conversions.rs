@@ -5550,7 +5550,14 @@ pub(crate) fn coerce_value(
             eval::decode_tsquery_external(&s).map_err(EngineError::Eval)?,
         )),
         (Value::Text(s), ty @ (DataType::Timestamp | DataType::Timestamptz)) => {
-            let t = eval::parse_timestamp_literal(&s).ok_or_else(|| {
+            // a timestamp keeps the wall clock and ignores an offset (a release before 9.2.0 took
+            // the instant)
+            let t = if ty == DataType::Timestamp && !crate::replay_mode::older_release() {
+                eval::wall_reading(&s, eval::DateOrder::Mdy)
+            } else {
+                eval::parse_timestamp_literal(&s)
+            }
+            .ok_or_else(|| {
                 // a path-shaped last word is a zone name PG reports by name
                 match eval::split_trailing_zone_name(&s, eval::DateOrder::Mdy) {
                     Some((_, zone)) if zone.contains('/') => {
@@ -5580,22 +5587,14 @@ pub(crate) fn coerce_value(
         (Value::Date(d), DataType::Timestamp | DataType::Timestamptz) => {
             Some(Value::Timestamp(i64::from(d) * 86_400_000_000))
         }
-        // v7.9.21 — Value::Timestamp lands in either Timestamp
-        // or Timestamptz columns; the on-disk layout is the
-        // same i64 microseconds UTC.
+        // Value::Timestamp is either column's layout, i64 microseconds
         (Value::Timestamp(t), DataType::Timestamptz) => Some(Value::Timestamp(t)),
         (Value::Timestamp(t), DataType::Date) => {
             let days = t.div_euclid(86_400_000_000);
             i32::try_from(days).ok().map(Value::Date)
         }
-        // v7.39 (round 633) — the time of day out of a timestamp.
-        //
-        // `TIMESTAMP '2020-01-02 03:04:05'::TIME` answered "cannot cast
-        // timestamp without time zone to time without time zone"; PG
-        // answers `03:04:05`, and has the cast registered as an assignment
-        // one. `rem_euclid` rather than `%` so a pre-epoch timestamp gives
-        // a time in [0, 24h) instead of a negative one. A timestamptz value
-        // is carried in the same variant, so it comes through here too.
+        // the time of day out of a timestamp, an assignment cast in PG; `rem_euclid` keeps a
+        // pre-epoch one in [0, 24h)
         (Value::Timestamp(t), DataType::Time) => Some(Value::Time(t.rem_euclid(86_400_000_000))),
         // v7.39 (read01 numeric.c) — a NumericBig is already an unconstrained
         // NUMERIC ('…0.5::numeric' where the mantissa exceeds i128); pass it

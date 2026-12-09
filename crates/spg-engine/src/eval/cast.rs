@@ -414,11 +414,11 @@ pub fn cast_value_ref_in(
                 return Ok(v);
             }
             let out = mysql_null_on_bad_temporal(cast_to_timestamp(v), mysql)?;
-            if mysql && !matches!(out, Value::Null) {
-                round_temporal_to_precision(out, 0)
+            Ok(if mysql && !matches!(out, Value::Null) {
+                round::mysql_rounded(out, 0)
             } else {
-                Ok(out)
-            }
+                out
+            })
         }
         CastTarget::Timestamptz => mysql_null_on_bad_temporal(cast_to_timestamptz(v), mysql),
         // v7.9.25 — `expr::INTERVAL`. Currently only TEXT → Interval is supported (the mailrs
@@ -1191,10 +1191,10 @@ fn finish_named_cast(
         let Ok(ok) = crate::conversions::coerce_value(v, dt, resolve_name, 0) else {
             return Ok(Value::Null);
         };
-        return match temporal_prec {
-            Some(prec) => round_temporal_to_precision(ok, prec),
-            None => Ok(ok),
-        };
+        return Ok(match temporal_prec {
+            Some(prec) => round::mysql_rounded(ok, prec),
+            None => ok,
+        });
     }
     let coerced =
         crate::conversions::coerce_value(v, dt, resolve_name, 0).map_err(|e| match e {

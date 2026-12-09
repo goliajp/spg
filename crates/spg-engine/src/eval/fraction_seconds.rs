@@ -53,11 +53,12 @@ pub(crate) fn interval(s: &str) -> Result<spg_storage::Value<'static>, super::Ev
 
 /// A well-formed timestamp whose wall clock or instant, its fraction rounded, is past the
 /// last microsecond SPG's timestamp holds, `294247-01-10 04:00:54.775806`:
-/// `294247-01-10 04:00:54.7758066` rounds onto the extreme. PostgreSQL's own range runs on to
-/// 294276-12-31.
+/// `294247-01-10 04:00:54.7758066` rounds onto the extreme, or whose instant is before the first
+/// (`4714-11-24 00:00+01 BC`). PostgreSQL's own range runs on to 294276-12-31.
 pub(super) fn timestamp_text_overflows(text: &str) -> bool {
-    super::format::parse_timestamp_parts(text, DateOrder::Mdy)
-        .is_some_and(|(days, micros, tz)| instant_micros(days, micros, tz).is_none())
+    super::format::parse_timestamp_parts(text, DateOrder::Mdy).is_some_and(|(days, micros, tz)| {
+        instant_micros(days, micros, tz).is_none_or(|t| t < super::zone_wall::TS_MIN)
+    })
 }
 
 /// Microseconds from 1970 a finite input names: None past what an i64 holds, and on either

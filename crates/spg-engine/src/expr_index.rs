@@ -129,6 +129,7 @@ impl ExprKeyPlan {
     ) -> Result<Vec<Option<Value<'static>>>, EngineError> {
         // Only an expression reads the row as a `Row`; copy it once, and only when a slot needs it.
         let mut row: Option<spg_storage::Row<'static>> = None;
+        let _keys = crate::replay_mode::this_release();
         let mut out = Vec::with_capacity(self.slots.len());
         for slot in &self.slots {
             out.push(match slot {
@@ -244,9 +245,7 @@ fn unwrap_bare_column_keys(cat: &mut spg_storage::Catalog) {
     }
 }
 
-/// 9.0.3 — whole-index rebuilds of an expression or locale-collated
-/// index. A write that carries its keys needs none; before 9.0.3 every
-/// UPDATE, ON CONFLICT DO UPDATE and MERGE on such a table ended in one.
+/// Whole-index rebuilds of an expression or locale-collated index; a write carrying its keys needs none.
 pub static INDEX_REBUILDS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Bring every unusable expression index on `table` back into service by
@@ -298,6 +297,7 @@ pub(crate) fn refresh_seen(
     let mut ctx = eval::EvalContext::new(&schema.columns, None);
     ctx.catalog = functions;
     ctx.db_collation = Some(&collation);
+    let _keys = crate::replay_mode::this_release();
     for (name, src) in stale {
         let expr = spg_sql::parser::parse_expression(&src).map_err(|e| {
             EngineError::Unsupported(alloc::format!(

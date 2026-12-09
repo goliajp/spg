@@ -1218,6 +1218,7 @@ mod e2e_temporal_array_cast_round326;
 mod e2e_temporal_precision_cast;
 mod e2e_temporary_tables_round436;
 mod e2e_time_keywords_round755;
+mod e2e_time_range_ends_older_920;
 mod e2e_time_range_wording_round764;
 mod e2e_timeofday_920;
 mod e2e_timestamp_round32;

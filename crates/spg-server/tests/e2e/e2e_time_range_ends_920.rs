@@ -12,9 +12,9 @@ use crate::e2e_error_position_900::{PgMessage, field, read_until_ready, refused,
 use crate::e2e_table_locks_920::{ok, unique_dir};
 use std::net::TcpStream;
 
-const LAST: &str = "'294247-01-10 04:00:54.775806+00'::timestamptz";
+pub(crate) const LAST: &str = "'294247-01-10 04:00:54.775806+00'::timestamptz";
 
-fn answers(s: &mut TcpStream, cases: &[(&str, &str)]) {
+pub(crate) fn answers(s: &mut TcpStream, cases: &[(&str, &str)]) {
     for (sql, want) in cases {
         assert_eq!(one(s, sql), *want, "{sql}");
     }

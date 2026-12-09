@@ -3602,12 +3602,8 @@ fn eval_function_call_positional(
         let abbrev = ctx
             .session_tz_abbrev_at(t)
             .unwrap_or_else(|| zone.to_uppercase());
-        // a clock past an i64 has no reading here; refused rather than misread
-        let (local, 0) = zone_wall::local_wall(t, off) else {
-            return Err(binop::ts_out_of_range());
-        };
-        let vals = [Value::Timestamp(local), eval_expr(&args[1], row, ctx)?];
-        return crate::eval::strings::to_char_in_zone(&vals, Some((&abbrev, off)));
+        let fmt = eval_expr(&args[1], row, ctx)?;
+        return zone_wall::to_char_local(t, off, &abbrev, fmt);
     }
     // `date_trunc(unit, tstz)` truncates on the session zone's calendar,
     // through the three-argument form; a naive timestamp has no zone
@@ -4383,18 +4379,20 @@ pub(crate) fn extract_from_value(
         });
     }
     // every other field of a timestamptz reads the local clock in the session zone
-    // (`extract(hour …)` under Asia/Tokyo is 9, not the UTC 0); epoch and julian do not
+    // (`extract(hour …)` under Asia/Tokyo is 9, not the UTC 0); epoch does not, nor julian
+    // in a statement a release before 9.2.0 logged
     let mut years = 0;
+    let utc_julian = crate::replay_mode::older_release();
     let v = match &v {
         Value::Timestamp(t)
-            if !matches!(
+            if !(matches!(
                 field,
                 spg_sql::ast::ExtractField::Epoch
-                    | spg_sql::ast::ExtractField::Julian
                     | spg_sql::ast::ExtractField::Timezone
                     | spg_sql::ast::ExtractField::TimezoneHour
                     | spg_sql::ast::ExtractField::TimezoneMinute
-            ) && ctx.is_timestamptz(source) =>
+            ) || utc_julian && *field == spg_sql::ast::ExtractField::Julian)
+                && ctx.is_timestamptz(source) =>
         {
             let local;
             (local, years) = zone_wall::local_wall(*t, ctx.session_tz_offset_at(*t));

@@ -1755,7 +1755,6 @@ pub(super) fn to_char_in_zone(
     args: &[Value<'_>],
     zone: Option<(&str, i64)>,
 ) -> Result<Value<'static>, EvalError> {
-    use core::fmt::Write as _;
     if args.len() != 2 {
         return Err(EvalError::WrongArity {
             name: alloc::string::String::from("to_char"),
@@ -1791,8 +1790,7 @@ pub(super) fn to_char_in_zone(
     // Numeric form: to_char(number, 'FM9999.00' / '999,990.9' / …).
     if let Some(n) = numeric_value_for_to_char(&args[0]) {
         check_eeee_format(fmt)?;
-        // v7.38 (read01 P6.01) — thread the exact (scaled, scale) for numeric
-        // inputs so to_char never rounds a high-precision value through f64.
+        // the exact (scaled, scale) of a numeric, never rounded through f64
         let exact = match &args[0] {
             Value::Numeric { scaled, scale, .. } => Some((*scaled, *scale)),
             _ => None,
@@ -1801,9 +1799,7 @@ pub(super) fn to_char_in_zone(
     }
     let (days, day_micros) = match &args[0] {
         Value::Date(d) => (super::zone_wall::timestamp_day(*d)?, 0_i64),
-        // v7.39 (round 246) — to_char(TIME, 'HH24:MI:SS'): the time tokens
-        // render from the time-of-day; date tokens read the epoch date, as
-        // PG's zeroed date fields do.
+        // a time's date tokens read the epoch date, as PG's zeroed date fields do
         Value::Time(us) => (0_i32, *us),
         Value::Timestamp(t) => {
             let days = t.div_euclid(86_400_000_000);
@@ -1821,12 +1817,21 @@ pub(super) fn to_char_in_zone(
             });
         }
     };
+    to_char_days(days, day_micros, fmt, zone)
+}
+
+/// `to_char` of the clock `day_micros` into the day `days`, with `zone` for the zone tokens.
+pub(super) fn to_char_days(
+    days: i32,
+    day_micros: i64,
+    fmt: &str,
+    zone: Option<(&str, i64)>,
+) -> Result<Value<'static>, EvalError> {
+    use core::fmt::Write as _;
     let (y, mo, d) = civil_from_days(days);
     let secs = day_micros / 1_000_000;
     let frac = day_micros % 1_000_000;
-    // div_euclid keeps every value non-negative — the casts below are
-    // sign-safe by construction. `secs ∈ [0, 86400)`, `frac ∈ [0,
-    // 1_000_000)`, so all three quantities fit in u32.
+    // `secs` in [0, 86400) and `frac` in [0, 1_000_000) fit in u32
     let hh24 = u32::try_from(secs / 3600).unwrap_or(0);
     let mi = u32::try_from((secs / 60) % 60).unwrap_or(0);
     let ss = u32::try_from(secs % 60).unwrap_or(0);
@@ -1838,8 +1843,7 @@ pub(super) fn to_char_in_zone(
     let ms = u32::try_from(frac / 1_000).unwrap_or(0); // millisecond
     let us = u32::try_from(frac).unwrap_or(0); // microsecond (0..1_000_000)
 
-    // Calendar-derived fields (PG doc semantics). 1970-01-01 was a
-    // Thursday (index 3 in a Monday=0 week).
+    // 1970-01-01 was a Thursday (index 3 in a Monday=0 week)
     let dow_mon0 = usize::try_from((i64::from(days) + 3).rem_euclid(7)).unwrap_or(0);
     let day_of_year = i64::from(days - days_from_civil(y, 1, 1)) + 1; // DDD
     let (iso_week, iso_year) = super::datetime::iso_week_and_year(days, y); // IW / IYYY
@@ -1854,10 +1858,7 @@ pub(super) fn to_char_in_zone(
     } else {
         i64::from(y / 100) - 1
     }; // CC
-    // v7.39 (read01 formatting.c) — year fields render the ERA year (PG's
-    // ADJUST_YEAR): there is no year 0, so astronomical year <= 0 displays
-    // as 1 - y (44 BC is stored as -43 and prints 0044; the era tokens
-    // still read the raw sign).
+    // year fields render the era year: astronomical -43 is 44 BC and prints 0044
     let disp_y: i64 = if y <= 0 {
         1 - i64::from(y)
     } else {
@@ -1870,12 +1871,8 @@ pub(super) fn to_char_in_zone(
     // `FM` prefix suppresses the leading zeros / blank padding of the
     // one field it precedes.
     let mut fm = false;
-    // v7.39 (read01 round 101) — `TM` prefix = translation mode: emit the
-    // localized day/month name at its natural width (no blank padding). SPG's
-    // locale is C, where the localized names ARE the English ones this
-    // formatter already uses, so TM's only observable effect here is the
-    // trim — the same trim FM applies to a name field. Affects the one field
-    // it precedes; numeric fields ignore it (PG does too).
+    // `TM` (translation mode) names the next field's day or month at its natural width; in the
+    // C locale the names are the English ones, so the trim is its only effect (FM's for a name)
     let mut tm = false;
     // v7.37 — the numeric value emitted by the immediately preceding field,
     // so a following `TH`/`th` renders its ordinal suffix (e.g. `DDth` → 21st).

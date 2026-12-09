@@ -60,3 +60,12 @@ pub(crate) fn round_temporal_to_precision(
         other => other,
     })
 }
+
+/// A MySQL DATETIME or TIME cast rounded to `prec` places: rounding past the last timestamp SPG
+/// holds is NULL with MySQL's warning 1441, as MySQL answers a DATETIME rounded past its range.
+pub(crate) fn mysql_rounded(v: Value<'static>, prec: u8) -> Value<'static> {
+    round_temporal_to_precision(v, prec).unwrap_or_else(|_| {
+        crate::mysql_truncation::note_warning(1441, "Datetime function: datetime field overflow");
+        Value::Null
+    })
+}

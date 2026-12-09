@@ -3,7 +3,8 @@
 
 use alloc::string::String;
 
-use super::{F, MONTHS, Parsed, St, TemplateError, fmt_err, starts_with_ci};
+use super::words::{era, month_name};
+use super::{F, Parsed, St, TemplateError, fmt_err, starts_with_ci};
 
 /// PG `adjust_partial_year_to_2020` (formatting.c): map a partial
 /// (< 4-digit) year field toward the 1970-2069 window. Two-digit years
@@ -105,10 +106,7 @@ pub(super) fn read_field(
             ));
             st.ii += n;
         }
-        F::Era(n) => {
-            raw.bc = starts_with_ci(st.inp, st.ii, if n == 4 { "B.C." } else { "BC" });
-            st.ii += usize::from(n);
-        }
+        F::Era(n) => raw.bc = era(st, n == 4, key)?,
         F::Tzh => {
             st.skip_blanks();
             raw.tz_sign = match st.inp.get(st.ii) {
@@ -164,41 +162,6 @@ pub(super) fn read_field(
             | F::Am
     );
     Ok(())
-}
-
-fn month_name(st: &mut St<'_>, f: F) -> Result<u32, TemplateError> {
-    let ii = st.ii;
-    if f == F::Rm {
-        const RM: [&str; 12] = [
-            "XII", "XI", "X", "IX", "VIII", "VII", "VI", "V", "IV", "III", "II", "I",
-        ];
-        let m = RM
-            .iter()
-            .position(|r| starts_with_ci(st.inp, ii, r))
-            .ok_or_else(|| fmt_err(alloc::format!("unrecognized roman month at position {ii}")))?;
-        st.ii += RM[m].len();
-        return Ok(12 - m as u32);
-    }
-    let full = f == F::Month;
-    let rest: String = st.inp[ii..].iter().collect::<String>().to_ascii_uppercase();
-    let m = MONTHS
-        .iter()
-        .position(|name| {
-            if full {
-                rest.starts_with(name)
-            } else {
-                rest.len() >= 3
-                    && name.starts_with(
-                        &rest[..rest.char_indices().nth(3).map_or(rest.len(), |(i, _)| i)],
-                    )
-            }
-        })
-        .ok_or_else(|| {
-            let what = if full { "month name" } else { "month abbrev" };
-            fmt_err(alloc::format!("unrecognized {what} at position {ii}"))
-        })?;
-    st.ii += if full { MONTHS[m].len() } else { 3 };
-    Ok(m as u32 + 1)
 }
 
 /// `TZ` (an abbreviation or an offset) and `OF` (an offset)
