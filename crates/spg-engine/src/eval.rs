@@ -59,8 +59,8 @@ pub(crate) mod case_rules;
 pub(crate) mod collation_use;
 mod collations;
 mod composite_cast;
-pub(crate) use composite_cast::apply_composite_cast_pub;
-use composite_cast::{apply_composite_cast_in, apply_composite_cast_typed};
+use composite_cast::{Fit, apply_composite_cast_in, apply_composite_cast_typed};
+pub(crate) use composite_cast::{apply_composite_cast_pub, read_stored_composite};
 mod concat_styled;
 mod datetime;
 mod datetime_array;
@@ -2278,7 +2278,7 @@ fn eval_cast_arm(
                     .collect(),
                 _ => alloc::vec::Vec::new(),
             };
-            return apply_composite_cast_typed(v, comp, ctx.catalog, &written, true);
+            return apply_composite_cast_typed(v, comp, ctx.catalog, &written, Fit::Explicit);
         }
         // every table names a row type: a row or a record's text casts to it field by field, a
         // scalar does not (`1::mytable` is PG's error) `public.t` is held under the bare key, and
@@ -2296,7 +2296,7 @@ fn eval_cast_arm(
                 Value::Composite(_) | Value::Text(_)
                     if let Some(comp) = crate::plpgsql::row_types::row_type(cat, name) =>
                 {
-                    apply_composite_cast_typed(v, &comp, ctx.catalog, &[], true)
+                    apply_composite_cast_typed(v, &comp, ctx.catalog, &[], Fit::Explicit)
                 }
                 other => Err(EvalError::TypeMismatch {
                     detail: alloc::format!(

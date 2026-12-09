@@ -12,11 +12,12 @@ use crate::{Catalog, StorageError};
 
 impl Catalog {
     pub(crate) fn write_field_typmods(&self, out: &mut Vec<u8>) {
-        let listed: Vec<(&str, usize, i32)> = (self.composite_types.values())
-            .flat_map(|d| {
+        // listed under the key the reader looks the type up by
+        let listed: Vec<(&str, usize, i32)> = (self.composite_types.iter())
+            .flat_map(|(key, d)| {
                 (d.field_typmods.iter().enumerate())
                     .filter(|(_, t)| **t != -1)
-                    .map(move |(i, t)| (d.name.as_str(), i, *t))
+                    .map(move |(i, t)| (key.as_str(), i, *t))
             })
             .collect();
         write_u32(out, u32::try_from(listed.len()).expect("< 4G fields"));
@@ -33,12 +34,15 @@ impl Catalog {
             let name = cur.read_str()?;
             let i = usize::from(cur.read_u16()?);
             let t = cur.read_i32()?;
-            if let Some(d) = types.get_mut(&name)
-                && i < d.fields.len()
-            {
-                d.field_typmods.resize(d.fields.len(), -1);
-                d.field_typmods[i] = t;
-            }
+            // every entry names a field the image holds: one that does not
+            // is a section read at the wrong place, not data to skip
+            let Some(d) = types.get_mut(&name).filter(|d| i < d.fields.len()) else {
+                return Err(StorageError::Corrupt(alloc::format!(
+                    "composite typmods: no field {i} of type {name:?}"
+                )));
+            };
+            d.field_typmods.resize(d.fields.len(), -1);
+            d.field_typmods[i] = t;
         }
         Ok(())
     }
@@ -85,5 +89,17 @@ mod tests {
         let mut none = Vec::new();
         catalog(vec![-1; 3]).write_field_typmods(&mut none);
         assert_eq!(none, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn an_entry_naming_no_field_is_refused() {
+        let mut out = Vec::new();
+        catalog(vec![2, -1, 262_149]).write_field_typmods(&mut out);
+        let mut other = Catalog::new();
+        let read = other.read_field_typmods(&mut crate::codec::Cursor::new(&out));
+        assert!(
+            matches!(read, Err(crate::StorageError::Corrupt(_))),
+            "{read:?}"
+        );
     }
 }

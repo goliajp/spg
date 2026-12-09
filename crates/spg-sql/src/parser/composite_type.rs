@@ -15,8 +15,8 @@ const NUMERIC_SCALE_MASK: i32 = 0x7ff;
 impl Parser {
     /// PostgreSQL's `atttypmod` for what the type just read declares that
     /// `ty` has no room for: a time type's precision, an interval's
-    /// precision and fields, an array element's length or numeric precision
-    /// and scale; -1 for none.
+    /// precision and fields, an array element's length, dimension or numeric
+    /// precision and scale; -1 for none.
     pub(super) fn declared_typmod(&self, ty: &ColumnTypeName) -> i32 {
         if matches!(ty, ColumnTypeName::Interval | ColumnTypeName::IntervalArray) {
             let t = IntervalTypmod {
@@ -29,7 +29,13 @@ impl Parser {
             return i32::from(p);
         }
         if let Some(n) = self.elem_len {
-            return i32::try_from(n).map_or(-1, |n| n.saturating_add(4));
+            // a character length is offset by 4, a bit length or a vector's
+            // dimension is the typmod itself
+            let offset = match ty {
+                ColumnTypeName::VarcharArray | ColumnTypeName::CharArray => 4,
+                _ => 0,
+            };
+            return i32::try_from(n).map_or(-1, |n| n.saturating_add(offset));
         }
         self.numeric_elem.map_or(-1, |(p, s)| {
             ((i32::from(p) << 16) | (i32::from(s) & NUMERIC_SCALE_MASK)) + 4

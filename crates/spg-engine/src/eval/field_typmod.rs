@@ -1,14 +1,14 @@
 //! The modifier a composite field declares (`atttypmod`), applied to a
 //! value already coerced to the field's type: a time is rounded to its
-//! precision, an interval to its fields, a `numeric(p, s)[]`'s elements to
-//! their scale; a `varchar(n)[]`'s elements are cut where the cast is
-//! explicit and refused when too long where it is not, as PostgreSQL 18.6
-//! does for each.
+//! precision, an interval or an `interval[]`'s elements to its fields and
+//! precision, a `numeric(p, s)[]`'s elements to their scale; a
+//! `varchar(n)[]`'s elements are cut where the cast is explicit and refused
+//! when too long where it is not, as PostgreSQL 18.6 does for each.
 
 use alloc::string::String;
 
 use spg_sql::interval_typmod::IntervalTypmod;
-use spg_storage::{DataType, NumericCell, Value};
+use spg_storage::{DataType, IntervalKind, IntervalSpan, NumericCell, Value};
 
 use super::EvalError;
 
@@ -60,6 +60,10 @@ pub(super) fn apply(
             let t = IntervalTypmod::from_typmod(typmod).unwrap_or_default();
             Ok(super::cast::interval::adjust(v, t))
         }
+        DataType::IntervalArray => {
+            let t = IntervalTypmod::from_typmod(typmod).unwrap_or_default();
+            Ok(interval_elements(v, t))
+        }
         DataType::VarcharArray | DataType::CharArray => {
             let n = u32::try_from(typmod - 4).unwrap_or(0);
             if explicit {
@@ -71,6 +75,28 @@ pub(super) fn apply(
         DataType::NumericArray => numeric_elements(v, typmod, name),
         _ => Ok(v),
     }
+}
+
+/// Each finite element of an `interval[]` with `t` applied.
+fn interval_elements(v: Value<'static>, t: IntervalTypmod) -> Value<'static> {
+    let Value::IntervalArray(spans) = v else {
+        return v;
+    };
+    let fitted = spans.into_iter().map(|span| {
+        span.map(|s| match s.kind {
+            IntervalKind::Finite => {
+                let (months, days, micros) = t.adjust((s.months, s.days, s.micros));
+                IntervalSpan {
+                    months,
+                    days,
+                    micros,
+                    kind: s.kind,
+                }
+            }
+            _ => s,
+        })
+    });
+    Value::IntervalArray(fitted.collect())
 }
 
 /// Each element of a `numeric[]` as a `numeric(p, s)` holds it.

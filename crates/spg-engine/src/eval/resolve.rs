@@ -761,7 +761,7 @@ fn rehydrate_cell(
         let items = items.clone();
         let def = (ctx.catalog).and_then(|c| crate::plpgsql::row_types::composite_def(c, cname));
         return match (def, ctx.catalog) {
-            (Some(def), Some(cat)) => crate::record_array::of_type(items, &def, cat),
+            (Some(def), Some(cat)) => crate::record_array::stored_of_type(items, &def, cat),
             _ => Ok(Value::TextArray(items)),
         };
     }

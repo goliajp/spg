@@ -105,7 +105,7 @@ fn records(
 ) -> Option<Value<'static>> {
     let cat = ctx.catalog?;
     let def = crate::plpgsql::row_types::composite_def(cat, type_name)?;
-    crate::record_array::of_type(items.to_vec(), &def, cat).ok()
+    crate::record_array::stored_of_type(items.to_vec(), &def, cat).ok()
 }
 
 fn push_record(out: &mut String, fields: &[(String, Value<'static>)], one: &mut String) {

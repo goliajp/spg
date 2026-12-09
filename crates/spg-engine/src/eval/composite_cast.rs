@@ -1,11 +1,24 @@
 //! A value cast or assigned to a composite type, field by field: each is
 //! coerced to its field's type and fitted to the modifier the field
-//! declares, rounded, or cut to length where the cast is explicit.
+//! declares, rounded, or cut to length where the cast is explicit. A
+//! stored value read back is coerced but not fitted: PostgreSQL never
+//! changes a stored value on read.
 
 use spg_storage::Value;
 
 use super::{EvalError, field_assign, field_typmod, parse_record_text, record_tz, user_types};
 use crate::system_catalog::field_atttypmod;
+
+/// How a value meets its fields' modifiers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// An assignment: rounded, refused when too long.
+    Assigned,
+    /// An explicit cast: rounded, cut to length.
+    Explicit,
+    /// A stored value read back: as it is.
+    Stored,
+}
 
 /// v7.39 (round 263) — crate-visible wrapper so the write path can
 /// relabel + coerce a value into a composite column's declared type.
@@ -17,6 +30,15 @@ pub(crate) fn apply_composite_cast_pub(
     apply_composite_cast_in(v, comp, cat)
 }
 
+/// A stored record's value as its type's fields hold it, not fitted again.
+pub(crate) fn read_stored_composite(
+    v: Value<'static>,
+    comp: &spg_storage::CompositeDef,
+    cat: Option<&spg_storage::Catalog>,
+) -> Result<Value<'static>, EvalError> {
+    apply_composite_cast_typed(v, comp, cat, &[], Fit::Stored)
+}
+
 /// v7.39 (round 264) — resolve one field's value, recursing when the field is itself a COMPOSITE.
 /// Without this a nested field kept the inner record's TEXT rendering, so `(x).inner.street`
 /// errored and `row_to_json` nested a string rather than an object.
@@ -26,7 +48,7 @@ fn coerce_composite_field(
     (fty, typmod): (spg_storage::DataType, i32),
     user_ty: Option<&str>,
     cat: Option<&spg_storage::Catalog>,
-    explicit: bool,
+    fit: Fit,
 ) -> Result<Value<'static>, EvalError> {
     if matches!(val, Value::Null) {
         return Ok(val);
@@ -34,10 +56,10 @@ fn coerce_composite_field(
     if let Some(tn) = user_ty
         && let Some(inner) = cat.and_then(|c| crate::plpgsql::row_types::composite_def(c, tn))
     {
-        return apply_composite_cast_typed(val, &inner, cat, &[], explicit);
+        return apply_composite_cast_typed(val, &inner, cat, &[], fit);
     }
     let val = field_assign::into_string_field(record_tz::untag(val), fty);
-    let val = if explicit {
+    let val = if fit == Fit::Explicit {
         field_typmod::cut(val, fty)
     } else {
         val
@@ -65,7 +87,10 @@ fn coerce_composite_field(
         }
         _ => Ok(v),
     };
-    let fitted = checked.and_then(|v| field_typmod::apply(v, fty, typmod, fname, explicit));
+    let fitted = match fit {
+        Fit::Stored => checked,
+        _ => checked.and_then(|v| field_typmod::apply(v, fty, typmod, fname, fit == Fit::Explicit)),
+    };
     fitted.map(|v| record_tz::tag(v, fty))
 }
 
@@ -81,7 +106,7 @@ pub(super) fn apply_composite_cast_in(
     comp: &spg_storage::CompositeDef,
     cat: Option<&spg_storage::Catalog>,
 ) -> Result<Value<'static>, EvalError> {
-    apply_composite_cast_typed(v, comp, cat, &[], false)
+    apply_composite_cast_typed(v, comp, cat, &[], Fit::Assigned)
 }
 
 /// `written` holds the type each field was written with, where it is
@@ -91,7 +116,7 @@ pub(super) fn apply_composite_cast_typed(
     comp: &spg_storage::CompositeDef,
     cat: Option<&spg_storage::Catalog>,
     written: &[Option<spg_storage::DataType>],
-    explicit: bool,
+    fit: Fit,
 ) -> Result<Value<'static>, EvalError> {
     match v {
         Value::Null => Ok(Value::Null),
@@ -115,7 +140,7 @@ pub(super) fn apply_composite_cast_typed(
                     None => alloc::string::String::from(crate::eval::strings::pg_typeof_name(&val)),
                 };
                 let field = (*fty, field_atttypmod(comp, i));
-                let coerced = match coerce_composite_field(val, name, field, ut, cat, explicit) {
+                let coerced = match coerce_composite_field(val, name, field, ut, cat, fit) {
                     Err(EvalError::TypeMismatch { detail })
                         if detail.contains("type mismatch in column") =>
                     {
@@ -152,7 +177,13 @@ pub(super) fn apply_composite_cast_typed(
                     None => Value::Null,
                     Some(t) => {
                         let field = (*fty, field_atttypmod(comp, i));
-                        coerce_composite_field(Value::text(t), fname, field, ut, cat, false)?
+                        // record text is read as an assignment, never cut
+                        let fit = if fit == Fit::Stored {
+                            fit
+                        } else {
+                            Fit::Assigned
+                        };
+                        coerce_composite_field(Value::text(t), fname, field, ut, cat, fit)?
                     }
                 };
                 out.push((fname.clone(), val));

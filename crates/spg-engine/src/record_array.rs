@@ -43,6 +43,21 @@ pub(crate) fn of_type(
     Ok(Value::RecordArray(records))
 }
 
+/// A stored array of a composite type or a relation's rows, read back as
+/// records of that type without fitting them to its fields' modifiers.
+pub(crate) fn stored_of_type(
+    items: Vec<Option<String>>,
+    def: &spg_storage::CompositeDef,
+    cat: &spg_storage::Catalog,
+) -> Result<Value<'static>, crate::eval::EvalError> {
+    let record = |item: Option<String>| match item {
+        None => Ok(Value::Null),
+        Some(t) => crate::eval::read_stored_composite(Value::text(t), def, Some(cat)),
+    };
+    let records = items.into_iter().map(record).collect::<Result<_, _>>()?;
+    Ok(Value::RecordArray(records))
+}
+
 /// Text beside the array `model`, read as an array of its records' type;
 /// anonymous records have no type to read text as.
 pub(crate) fn of_text(

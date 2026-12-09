@@ -214,6 +214,7 @@ mod e2e_composite_round263;
 mod e2e_composite_round56;
 mod e2e_composite_row_to_json;
 mod e2e_composite_type;
+mod e2e_composite_typmods_920;
 mod e2e_computed_col_view_dml_round154;
 mod e2e_computed_join_key_round590;
 mod e2e_computed_only_join_round606;

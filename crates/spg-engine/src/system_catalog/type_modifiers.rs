@@ -18,6 +18,14 @@ pub fn column_atttypmod(col: &ColumnSchema) -> i32 {
     if let Some(t) = crate::eval::cast::interval::column_typmod(col) {
         return t.typmod();
     }
+    // an interval array's elements carry the same packed fields and precision
+    if col.ty == DataType::IntervalArray {
+        let t = spg_sql::interval_typmod::IntervalTypmod {
+            fields: col.interval_fields,
+            precision: col.time_precision,
+        };
+        return if t.is_some() { t.typmod() } else { -1 };
+    }
     if let Some(n) = col.elem_len {
         // a bit length is the typmod itself, a character one is offset by 4
         let offset = if matches!(col.ty, spg_storage::DataType::ElemArray(_)) {

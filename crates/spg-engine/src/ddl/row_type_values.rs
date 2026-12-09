@@ -141,7 +141,7 @@ fn rekeyed(
                 .map(|item| {
                     let text = item.as_ref()?;
                     let record = Value::text(text.clone());
-                    match crate::eval::apply_composite_cast_pub(record, old, Some(cat)) {
+                    match crate::eval::read_stored_composite(record, old, Some(cat)) {
                         Ok(Value::Composite(mut fields)) if at <= fields.len() => {
                             if add {
                                 fields.insert(at, (String::new(), Value::Null));

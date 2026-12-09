@@ -82,10 +82,14 @@ fn of_columns(name: &str, cols: &[spg_storage::ColumnSchema]) -> spg_storage::Co
         field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
         field_collations: cols.iter().map(|c| c.collation_name.clone()).collect(),
         field_ndims: cols.iter().map(|c| c.array_ndims).collect(),
-        field_typmods: cols
-            .iter()
-            .map(crate::system_catalog::column_atttypmod)
-            .collect(),
+        // a release before 9.2.0 fitted a value of a row type to no modifier
+        field_typmods: if crate::replay_mode::older_release() {
+            alloc::vec![-1; cols.len()]
+        } else {
+            cols.iter()
+                .map(crate::system_catalog::column_atttypmod)
+                .collect()
+        },
     }
 }
 
