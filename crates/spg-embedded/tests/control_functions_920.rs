@@ -2,6 +2,12 @@
 //! the time it opened, where it was a fixed 2020 instant, and
 //! `pg_control_checkpoint()` with its last checkpoint's counters, as
 //! PostgreSQL 18.6 keeps them in its control file.
+//!
+//! A standalone target: the last checkpoint is the process's, so a
+//! checkpoint any other test database takes in the same process would
+//! change what this one reads.
+
+mod common;
 
 use spg_embedded::Database;
 use spg_storage::Value;
