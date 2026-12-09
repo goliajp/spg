@@ -520,6 +520,7 @@ mod e2e_key_include_920;
 mod e2e_key_name_case_restart_920;
 mod e2e_key_part_prefix_restart_920;
 mod e2e_key_wait_holds_table_920;
+mod e2e_keyword_attr_names_920;
 mod e2e_language_ddl_920;
 mod e2e_large_object_correlated_920;
 mod e2e_large_object_plpgsql_920;

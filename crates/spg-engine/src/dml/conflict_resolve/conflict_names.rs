@@ -13,6 +13,16 @@ use spg_storage::TableSchema;
 use crate::EngineError;
 use crate::eval::EvalError;
 
+/// No index or constraint answers the target (42P10, as PG18 words it).
+pub(crate) fn no_arbiter() -> EngineError {
+    EngineError::Raised {
+        sqlstate: "42P10".into(),
+        message: String::from(
+            "there is no unique or exclusion constraint matching the ON CONFLICT specification",
+        ),
+    }
+}
+
 /// What a qualifier in the clause names, when the statement calls the
 /// table `known_as`: the table, or the table's own name hidden by an
 /// alias, or nothing in scope.

@@ -500,10 +500,7 @@ pub(crate) fn on_conflict_arbiters(
         return Ok(out);
     }
     let Some(positions) = bare_columns else {
-        return Err(EngineError::Unsupported(
-            "there is no unique or exclusion constraint matching the ON CONFLICT specification"
-                .into(),
-        ));
+        return Err(crate::dml::conflict_resolve::conflict_names::no_arbiter());
     };
     // DELIBERATE divergence, awaiting the owner's decision: PG refuses a column target that nothing
     // it can infer enforces (42P10); SPG arbitrates on the columns, and on a partial unique index

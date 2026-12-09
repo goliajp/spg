@@ -82,19 +82,17 @@ impl Parser {
         Ok(elem)
     }
 
-    /// The token after a dotted name starting here that no `(` follows.
+    /// The token after a dotted name starting here that no `(` follows;
+    /// the parts after a dot may be any keyword (`t.order`).
     fn after_qualified_name(&self) -> Option<usize> {
-        let name = |k: usize| {
-            matches!(
-                self.tokens.get(k),
-                Some(Token::Ident(_) | Token::QuotedIdent(_))
-            )
-        };
         let mut k = self.pos;
-        if !name(k) {
+        let first = self.tokens.get(k)?;
+        if !matches!(first, Token::Ident(_) | Token::QuotedIdent(_))
+            && super::unreserved_keyword_text(first).is_none()
+        {
             return None;
         }
-        while matches!(self.tokens.get(k + 1), Some(Token::Dot)) && name(k + 2) {
+        while matches!(self.tokens.get(k + 1), Some(Token::Dot)) && self.is_attr_name(k + 2) {
             k += 2;
         }
         let call = matches!(self.tokens.get(k + 1), Some(Token::LParen));

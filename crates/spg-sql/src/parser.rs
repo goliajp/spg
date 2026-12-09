@@ -674,6 +674,7 @@ mod alter_storage;
 mod alter_table;
 mod array_names;
 mod assignments;
+mod attr_name;
 mod cast;
 mod charset_using;
 mod collate_clause;
@@ -20834,7 +20835,7 @@ impl Parser {
         if matches!(self.peek(), Token::Dot) {
             self.advance();
             // one identifier: `expect_ident_like` would strip a qualifier
-            let name = self.expect_one_ident()?;
+            let name = self.expect_attr_name()?;
             // `<schema>.<fn>(args)` keeps its schema; `pg_catalog.` marks a
             // built-in, and a MySQL qualifier names a database
             if matches!(self.peek(), Token::LParen) {
@@ -20851,14 +20852,9 @@ impl Parser {
                 return Ok(call);
             }
             // `schema.table.column`: the relation is the middle part.
-            if matches!(self.peek(), Token::Dot)
-                && matches!(
-                    self.tokens.get(self.pos + 1),
-                    Some(Token::Ident(_) | Token::QuotedIdent(_))
-                )
-            {
+            if matches!(self.peek(), Token::Dot) && self.is_attr_name(self.pos + 1) {
                 self.advance();
-                let column = self.expect_ident_like()?;
+                let column = self.expect_last_attr_name()?;
                 // the schema stays, `public` too: the engine binds or refuses it
                 let qualifier = if self.mysql_dialect {
                     name
