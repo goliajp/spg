@@ -78,11 +78,7 @@ pub fn is_scalarsq_streaming_shape(stmt: &SelectStatement) -> bool {
         return false;
     }
     let p = &from.primary;
-    if p.as_of_segment.is_some()
-        || p.unnest_expr.is_some()
-        || p.generate_series_args.is_some()
-        || p.lateral_subquery.is_some()
-    {
+    if p.as_of_segment.is_some() || !p.names_a_relation() {
         return false;
     }
     // Projection: no wildcard; at least one ScalarSubquery somewhere;

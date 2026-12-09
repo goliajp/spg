@@ -1521,11 +1521,7 @@ impl Engine {
         let Some(from) = &inner.from else {
             return Ok(None);
         };
-        if from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
-            || from.primary.as_of_segment.is_some()
-        {
+        if !from.primary.names_a_relation() || from.primary.as_of_segment.is_some() {
             return Ok(None);
         }
         let mut inner_aliases: Vec<String> = Vec::new();
@@ -2042,9 +2038,7 @@ impl Engine {
         // Phase 2: single plain-table inner. Phase 3 lifts this gate
         // to allow inner INNER JOINs whose ON clauses are all-inner.
         if !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
         {
             return None;
@@ -2381,9 +2375,7 @@ impl Engine {
         }
         let from = inner.from.as_ref()?;
         if !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
         {
             return None;
@@ -2768,9 +2760,7 @@ impl Engine {
         }
         let from = inner.from.as_ref()?;
         if !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
         {
             return None;
@@ -2878,9 +2868,7 @@ impl Engine {
         }
         let from = inner.from.as_ref()?;
         if !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
         {
             EXISTS_PULLUP_BAIL_INNER_FROM.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -3714,9 +3702,7 @@ impl Engine {
         }
         let from = inner.from.as_ref()?;
         if !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
         {
             return None;
@@ -3832,9 +3818,7 @@ impl Engine {
             return Ok(None);
         };
         if !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
         {
             return Ok(None);

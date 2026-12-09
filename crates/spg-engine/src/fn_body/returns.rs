@@ -157,13 +157,7 @@ impl Engine {
             && q.from.iter().all(|f| {
                 core::iter::once(&f.primary)
                     .chain(f.joins.iter().map(|j| &j.table))
-                    .all(|t| {
-                        t.unnest_expr.is_none()
-                            && t.generate_series_args.is_none()
-                            && t.lateral_subquery.is_none()
-                            && t.jsonb_each_text_arg.is_none()
-                            && cat.get(&t.name).is_some()
-                    })
+                    .all(|t| t.names_a_relation() && cat.get(&t.name).is_some())
             });
         match expr {
             Expr::Literal(_) => true,

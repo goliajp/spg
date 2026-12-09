@@ -1080,6 +1080,7 @@ mod e2e_row_star_in_array_subquery_920;
 mod e2e_row_type_array_null_concat_920;
 mod e2e_row_types_920;
 mod e2e_rows_from_beside_920;
+mod e2e_rows_from_named_like_a_table_920;
 mod e2e_rows_from_view_920;
 mod e2e_rule_command_once_920;
 mod e2e_rule_commands_on_the_wire_920;

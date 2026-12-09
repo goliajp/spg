@@ -269,11 +269,7 @@ impl Engine {
             // derived primary threw TableNotFound. Materialise the derived rows + schema through
             // the same helper the non-window FROM-primary path uses, then WHERE-filter and feed
             // the identical window pipeline.
-            let is_derived = primary.lateral_subquery.is_some()
-                || primary.unnest_expr.is_some()
-                || primary.generate_series_args.is_some()
-                || primary.jsonb_each_text_arg.is_some()
-                || primary.table_fn_call.is_some();
+            let is_derived = !primary.names_a_relation();
             if is_derived {
                 let (drows, dcols) = self.materialise_table_ref(primary)?;
                 schema_cols_owned = dcols;
@@ -2426,9 +2422,7 @@ impl Engine {
         };
         if !from.joins.is_empty()
             || stmt.locking.is_some()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.name.is_empty()
             || from.primary.name.starts_with("__spg_")
         {
@@ -2507,9 +2501,7 @@ impl Engine {
             return None;
         };
         if !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.name.is_empty()
             || from.primary.name.starts_with("__spg_")
         {
@@ -5522,9 +5514,7 @@ impl Engine {
             return Ok(None);
         };
         if !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.table_fn_call.is_some()
             || from.primary.as_of_segment.is_some()
         {
@@ -5632,12 +5622,7 @@ impl Engine {
             let Some(inner_from) = inner.from.as_ref() else {
                 return false;
             };
-            if !inner_from.joins.is_empty()
-                || inner_from.primary.lateral_subquery.is_some()
-                || inner_from.primary.unnest_expr.is_some()
-                || inner_from.primary.generate_series_args.is_some()
-                || inner_from.primary.table_fn_call.is_some()
-            {
+            if !inner_from.joins.is_empty() || !inner_from.primary.names_a_relation() {
                 return false;
             }
             let SelectItem::Expr { expr: proj, .. } = &inner.items[0] else {
@@ -7296,9 +7281,7 @@ impl Engine {
             || stmt.limit_with_ties
             || stmt.limit_literal().is_some()
             || !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
+            || !from.primary.names_a_relation()
             || select_has_window(stmt)
         {
             return Ok(None);
@@ -7729,10 +7712,8 @@ impl Engine {
             || stmt.group_by.is_some()
             || !stmt.unions.is_empty()
             || !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
-            || from.primary.generate_series_args.is_some()
             || select_has_window(stmt)
             || aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
         {
@@ -8282,10 +8263,8 @@ impl Engine {
             || stmt.group_by.is_some()
             || !stmt.unions.is_empty()
             || !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
-            || from.primary.generate_series_args.is_some()
             || select_has_window(stmt)
             || aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
         {
@@ -8583,10 +8562,8 @@ impl Engine {
             || stmt.group_by.is_some()
             || !stmt.unions.is_empty()
             || !from.joins.is_empty()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
+            || !from.primary.names_a_relation()
             || from.primary.as_of_segment.is_some()
-            || from.primary.generate_series_args.is_some()
             || select_has_window(stmt)
             || aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
         {
@@ -12329,7 +12306,7 @@ fn rewrite_partition_parent_table_ref(
     parents: &[alloc::string::String],
     synth_name: &impl Fn(&str) -> alloc::string::String,
 ) {
-    if t.lateral_subquery.is_some() || t.unnest_expr.is_some() || t.generate_series_args.is_some() {
+    if !t.names_a_relation() {
         return;
     }
     // an ONLY reference stays pointed at the parent itself
@@ -12353,7 +12330,7 @@ fn partition_parent_ref(
     t: &spg_sql::ast::TableRef,
     cat: &spg_storage::Catalog,
 ) -> Option<alloc::string::String> {
-    if t.lateral_subquery.is_some() || t.unnest_expr.is_some() || t.generate_series_args.is_some() {
+    if !t.names_a_relation() {
         return None;
     }
     // `FROM ONLY <parent>` scans the parent alone; the parent is found by
