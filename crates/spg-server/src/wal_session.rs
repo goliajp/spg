@@ -528,17 +528,15 @@ impl ReplayState {
         engine.set_current_session(0);
     }
 
-    /// Every session and transaction still open ends, as the crash ended them.
+    /// Every session and transaction still open ends, as the crash ended them; so do the routines
+    /// of a session open across a checkpoint and idle after it, which no record here names.
     pub(crate) fn finish(&mut self, engine: &mut Engine) {
-        let open: Vec<u32> = self
-            .sessions
-            .iter()
-            .copied()
-            .chain(self.txs.keys().copied())
-            .collect();
+        let keys = self.txs.keys();
+        let open: Vec<u32> = self.sessions.iter().chain(keys).copied().collect();
         for session in open {
             self.close(engine, session);
         }
+        engine.drop_routines_of_ended_sessions();
         self.mapped.clear();
         for mut sub in core::mem::take(&mut self.subscriptions).into_values() {
             sub.finish(engine);

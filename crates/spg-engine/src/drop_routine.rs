@@ -143,10 +143,7 @@ impl Engine {
                 "cannot drop function {sig} because it is required by the database system"
             )));
         }
-        for key in &doomed {
-            self.drop_function_dependents(key, cascade)?;
-            self.drop_aggregates_using(key, cascade)?;
-        }
+        self.drop_functions_dependents(&doomed, cascade)?;
         let n = doomed.len();
         for key in doomed {
             self.active_catalog_mut().drop_function_by_key(&key);

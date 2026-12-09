@@ -1066,6 +1066,7 @@ mod e2e_routine_commit_920;
 mod e2e_routine_defaults_920;
 mod e2e_routine_pseudo_types_920;
 mod e2e_routine_settings_920;
+mod e2e_routine_temp_checkpoint_920;
 mod e2e_row_any_all_920;
 mod e2e_row_comparison_node_920;
 mod e2e_row_expansion_920;

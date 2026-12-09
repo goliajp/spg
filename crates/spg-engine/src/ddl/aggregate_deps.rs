@@ -62,20 +62,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Drop the views calling aggregate `key`, then it, saying nothing:
-    /// the caller has listed them.
-    pub(crate) fn drop_aggregate_quietly(&mut self, key: &str) -> Result<(), EngineError> {
-        for (kind, view) in self.views_calling_aggregate(key) {
-            if kind == "materialized view" {
-                self.exec_drop_materialized_view(&[view], true)?;
-            } else {
-                self.exec_drop_view(&[view], true, true)?;
-            }
-        }
-        self.active_catalog_mut().drop_aggregate(key);
-        Ok(())
-    }
-
     pub(crate) fn views_calling_aggregate(&self, key: &str) -> Vec<(&'static str, String)> {
         let cat = self.active_catalog();
         let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, "view"));
@@ -159,54 +145,5 @@ impl Engine {
              functions.",
             spg_sql::namespace::bare_of(name)
         )))
-    }
-
-    /// Refuse to drop function `key` while an aggregate folds through it,
-    /// or with CASCADE drop those aggregates (and what reads them).
-    pub(crate) fn drop_aggregates_using(
-        &mut self,
-        key: &str,
-        cascade: bool,
-    ) -> Result<(), EngineError> {
-        let aggs = self.aggregates_using(key);
-        if aggs.is_empty() {
-            return Ok(());
-        }
-        let f = self
-            .active_catalog()
-            .functions()
-            .get(key)
-            .expect("a function key");
-        let fshown = alloc::format!(
-            "{}({})",
-            spg_sql::namespace::display_key(&f.name),
-            crate::system_catalog::canonical_arg_types(&f.args_repr)
-        );
-        // each aggregate, then what reads it
-        let (mut listed, mut detail) = (Vec::new(), Vec::new());
-        for a in &aggs {
-            let ashown = self.aggregate_shown(a);
-            detail.push(alloc::format!(
-                "function {ashown} depends on function {fshown}"
-            ));
-            listed.push(("function", ashown.clone()));
-            for (kind, v) in self.views_calling_aggregate(a) {
-                let v = spg_sql::namespace::display_key(&v);
-                detail.push(alloc::format!("{kind} {v} depends on function {ashown}"));
-                listed.push((kind, v));
-            }
-        }
-        if !cascade {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "cannot drop function {fshown} because other objects depend on it\nDETAIL:  {}\n\
-                 HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
-                detail.join("\n")
-            )));
-        }
-        self.notice_cascade(&listed);
-        for a in aggs {
-            self.drop_aggregate_quietly(&a)?;
-        }
-        Ok(())
     }
 }

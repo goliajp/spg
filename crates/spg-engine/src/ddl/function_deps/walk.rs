@@ -1,0 +1,207 @@
+//! The walk of what depends on the objects a DROP names, in PostgreSQL
+//! 18.6's order: each object's dependents the last made first, depth
+//! first, an object reached once and listed under the first object found
+//! holding it; read back reversed, the first made comes first, each with
+//! what depends on it after it.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::Dependent;
+use crate::Engine;
+
+/// What a DROP reaches beyond the objects it names.
+#[derive(Default)]
+pub(crate) struct Walk {
+    /// each object reached with the one it was found depending on, in the
+    /// order its own dependents were done
+    told: Vec<(String, String)>,
+    /// the objects to take, each after what depends on it
+    deps: Vec<Dependent>,
+    /// the objects reached, the named ones among them
+    present: Vec<Dependent>,
+}
+
+impl Walk {
+    /// A walk from the objects a statement names, which are none of each
+    /// other's dependents.
+    pub(crate) fn named(named: impl IntoIterator<Item = Dependent>) -> Self {
+        Self {
+            present: named.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `d` is already reached, and marks it reached.
+    pub(crate) fn reach(&mut self, d: &Dependent) -> bool {
+        if self.present.contains(d) {
+            return true;
+        }
+        self.present.push(d.clone());
+        false
+    }
+
+    /// A line for an object taken outside the walk's own list.
+    pub(crate) fn tell(&mut self, what: String, on: String) {
+        self.told.push((what, on));
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.told.is_empty()
+    }
+
+    /// The DETAIL lines, `view v depends on function k()`.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let line = |(d, on): &(String, String)| alloc::format!("{d} depends on {on}");
+        self.told.iter().rev().map(line).collect()
+    }
+
+    /// How the cascade notice names each object reached.
+    pub(crate) fn dropped(&self) -> Vec<String> {
+        self.told.iter().rev().map(|(d, _)| d.clone()).collect()
+    }
+
+    pub(crate) fn into_deps(self) -> Vec<Dependent> {
+        self.deps
+    }
+}
+
+impl Engine {
+    /// Reach `d`, found depending on `on`: what depends on it first, then it.
+    pub(crate) fn visit(&self, d: Dependent, on: &str, walk: &mut Walk) {
+        if walk.reach(&d) {
+            return;
+        }
+        let shown = self.dependent_shown(&d);
+        self.walk_from(&d, &shown, walk);
+        walk.told.push((shown, String::from(on)));
+        walk.deps.push(d);
+    }
+
+    /// Reach what depends on `d`, which a line names as `on`.
+    pub(crate) fn walk_from(&self, d: &Dependent, on: &str, walk: &mut Walk) {
+        let direct = match d {
+            Dependent::Routine(f) => self.function_direct(f),
+            Dependent::Aggregate(a) => {
+                let views = self.views_calling_aggregate(a).into_iter();
+                views.map(|(_, v)| self.relation_dependent(v)).collect()
+            }
+            Dependent::Relation(v) => self.relation_direct(v),
+            _ => return,
+        };
+        for (_, d) in sorted(direct) {
+            self.visit(d, on, walk);
+        }
+    }
+
+    fn relation_dependent(&self, key: String) -> (Option<i64>, Dependent) {
+        let at = crate::system_catalog::relation_oid(self.active_catalog(), &key);
+        (at, Dependent::Relation(key))
+    }
+
+    fn routine_dependent(&self, key: String) -> (Option<i64>, Dependent) {
+        let at = self.function_oid(&key);
+        (at, Dependent::Routine(key))
+    }
+
+    fn function_oid(&self, key: &str) -> Option<i64> {
+        let cat = self.active_catalog();
+        cat.oid_of(spg_storage::OidClass::Function, key)
+            .map(i64::from)
+    }
+
+    /// The views reading relation `key` and the routines whose body reads it.
+    pub(crate) fn relation_direct(&self, key: &str) -> Vec<(Option<i64>, Dependent)> {
+        let views = self.dependent_views(key).into_iter();
+        let views = views.filter(|(_, of)| of.eq_ignore_ascii_case(key));
+        let mut out: Vec<_> = views.map(|(v, _)| self.relation_dependent(v)).collect();
+        let routines = self.routines_reading(key).into_iter();
+        out.extend(routines.map(|(f, _)| self.routine_dependent(f)));
+        out
+    }
+
+    /// What depends on function `fkey` itself.
+    fn function_direct(&self, fkey: &str) -> Vec<(Option<i64>, Dependent)> {
+        use spg_storage::OidClass;
+        let cat = self.active_catalog();
+        let oid = |class, key: &str| cat.oid_of(class, key).map(i64::from);
+        let mut out: Vec<_> = (self.routines_calling(fkey).into_iter())
+            .map(|(f, _)| self.routine_dependent(f))
+            .collect();
+        for a in self.aggregates_using(fkey) {
+            out.push((self.function_oid(&a), Dependent::Aggregate(a)));
+        }
+        let views = self.views_calling_function(fkey).into_iter();
+        out.extend(views.map(|v| self.relation_dependent(v)));
+        let table_oid = |t: &str| crate::system_catalog::relation_oid(cat, t);
+        for d in self.table_parts_calling(fkey) {
+            let at = match &d {
+                Dependent::Default(t, _) => table_oid(t),
+                Dependent::Check(t, n) => {
+                    crate::system_catalog::constraint_oids::table_constraint_oid(cat, t, n)
+                }
+                Dependent::Index(t, n) => {
+                    table_oid(t).and_then(|o| oid(OidClass::Index, &alloc::format!("{o}/{n}")))
+                }
+                _ => None,
+            };
+            out.push((at, d));
+        }
+        for (s, t) in self.casts_calling(fkey) {
+            let at = oid(OidClass::Cast, &spg_storage::cast_key(&s, &t));
+            out.push((at, Dependent::Cast(s, t)));
+        }
+        for k in self.operators_calling(fkey) {
+            let at = oid(OidClass::Operator, &spg_storage::operator_oid_key(&k));
+            out.push((at, Dependent::Operator(k)));
+        }
+        for name in self.event_triggers_calling(fkey) {
+            let at = oid(OidClass::EventTrigger, &name);
+            out.push((at, Dependent::EventTrigger(name)));
+        }
+        for (name, table) in self.triggers_calling(fkey) {
+            let key = crate::system_catalog::ri_triggers::trigger_key(cat, &table, &name);
+            let at = key.and_then(|k| oid(OidClass::Trigger, &k));
+            out.push((at, Dependent::Trigger(name, table)));
+        }
+        out
+    }
+
+    /// How a dependency line names `d`.
+    pub(crate) fn dependent_shown(&self, d: &Dependent) -> String {
+        let cat = self.active_catalog();
+        let rel = |k: &str| super::super::shown_relation(cat, k);
+        match d {
+            Dependent::Relation(v) => alloc::format!("{} {}", self.relation_kind(v), rel(v)),
+            Dependent::Routine(f) => {
+                let def = cat
+                    .functions()
+                    .get(f)
+                    .expect("a routine reached is in the catalog");
+                crate::ddl::body_collations::routine_shown(cat, def)
+            }
+            Dependent::Aggregate(a) => alloc::format!("function {}", self.aggregate_shown(a)),
+            Dependent::Default(t, c) => {
+                alloc::format!("default value for column {c} of table {}", rel(t))
+            }
+            Dependent::Check(t, n) => alloc::format!("constraint {n} on table {}", rel(t)),
+            Dependent::Index(_, n) => alloc::format!("index {n}"),
+            Dependent::Cast(s, t) => {
+                alloc::format!("cast {}", crate::user_casts::cast_shown(cat, s, t))
+            }
+            Dependent::Operator(k) => {
+                alloc::format!("operator {}", crate::user_operators::signature(cat, k))
+            }
+            Dependent::EventTrigger(name) => alloc::format!("event trigger {name}"),
+            Dependent::Trigger(name, table) => {
+                alloc::format!("trigger {name} on table {}", rel(table))
+            }
+        }
+    }
+}
+
+/// `direct` the last made first, as PostgreSQL walks an object's dependents.
+pub(crate) fn sorted(mut direct: Vec<(Option<i64>, Dependent)>) -> Vec<(Option<i64>, Dependent)> {
+    direct.sort_by_key(|(at, _)| core::cmp::Reverse(*at));
+    direct
+}

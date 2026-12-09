@@ -16,6 +16,7 @@ use crate::Engine;
 use crate::qualify::stored_relation_key;
 
 mod readers;
+pub(crate) use readers::routine_shown;
 pub(super) mod scope;
 
 /// The text the parser keeps for a SQL-standard body: its statements as

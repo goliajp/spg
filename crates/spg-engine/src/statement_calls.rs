@@ -75,3 +75,29 @@ fn in_item(t: &TableRef, f: &mut Call<'_>) {
         Ok(())
     });
 }
+
+/// Every function call a statement of a routine body makes: a SELECT's, or
+/// those in the expressions and queries of an INSERT, UPDATE, DELETE or
+/// MERGE.
+pub(crate) fn each_in_statement(s: &mut spg_sql::ast::Statement, f: &mut Call<'_>) {
+    use crate::substitute::{
+        walk_delete_exprs_mut, walk_insert_exprs_mut, walk_merge_exprs_mut, walk_update_exprs_mut,
+    };
+    use spg_sql::ast::Statement;
+    let mut on = |e: &mut Expr| {
+        in_expr(e, f);
+        Ok(())
+    };
+    let walked = match s {
+        Statement::Select(sel) => {
+            each(sel, f);
+            Ok(())
+        }
+        Statement::Insert(i) => walk_insert_exprs_mut(i, &mut on),
+        Statement::Update(u) => walk_update_exprs_mut(u, &mut on),
+        Statement::Delete(d) => walk_delete_exprs_mut(d, &mut on),
+        Statement::Merge(m) => walk_merge_exprs_mut(m, &mut on),
+        _ => Ok(()),
+    };
+    walked.expect("a walk whose every step succeeds");
+}

@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::function_deps::FunctionDeps;
+use super::function_deps::{Dependent as Reached, Walk};
 use super::mysql_drop::Dropped;
 use super::shown_relation;
 use crate::{Engine, EngineError, QueryResult};
@@ -18,8 +18,8 @@ enum Dependent {
     View(String),
     /// the child table and the constraint
     Key(String, String),
-    /// a routine whose SQL-standard body reads it, and how it is named
-    Routine(String, String),
+    /// a routine whose SQL-standard body reads it
+    Routine(String),
 }
 
 /// What a DROP TABLE finds.
@@ -27,15 +27,11 @@ enum Dependent {
 struct Found {
     /// the tables that go
     tables: Vec<String>,
-    /// the views that go, one over a view before it
-    views: Vec<String>,
     walked: Vec<String>,
     /// the child tables and names of the keys that go
     keys: Vec<(String, String)>,
-    /// the routines that go, how a line names each, and what depends on it
-    routines: Vec<(String, String, FunctionDeps)>,
-    /// each dependent, and the object it depends on
-    told: Vec<(String, String)>,
+    /// the views, routines and what depends on those, and every line
+    walk: Walk,
 }
 
 impl Engine {
@@ -72,18 +68,14 @@ impl Engine {
         for key in &found.tables {
             type_uses.extend(self.type_use_lines(key, &found.tables));
         }
-        let held_back = !found.told.is_empty() || !type_uses.is_empty();
+        let held_back = !found.walk.is_empty() || !type_uses.is_empty();
         if held_back && !cascade {
             let what = match named.as_slice() {
                 [one] => format!("table {}", shown_relation(self.active_catalog(), one)),
                 _ => String::from("desired object(s)"),
             };
             let them = if named.len() == 1 { "it" } else { "them" };
-            let told = found
-                .told
-                .iter()
-                .map(|(d, on)| format!("{d} depends on {on}"));
-            let lines: Vec<String> = type_uses.into_iter().chain(told).collect();
+            let lines: Vec<String> = type_uses.into_iter().chain(found.walk.lines()).collect();
             return Err(EngineError::Unsupported(format!(
                 "cannot drop {what} because other objects depend on {them}\nDETAIL:  {}\n\
                  HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
@@ -94,20 +86,10 @@ impl Engine {
         for key in &found.tables {
             told.extend(self.settle_type_uses_told("table", key, &found.tables, true)?);
         }
-        told.extend(found.told.into_iter().map(|(d, _)| d));
+        told.extend(found.walk.dropped());
         self.notice_dropped(&told);
-        for v in &found.views {
-            if self.active_catalog().materialized_views().contains_key(v) {
-                self.active_catalog_mut().drop_materialized_view_source(v);
-                self.active_catalog_mut().drop_table(v);
-            } else {
-                self.active_catalog_mut().drop_view(v);
-            }
-        }
+        self.take_dependents(found.walk.into_deps())?;
         self.remove_foreign_keys(&found.keys);
-        for (f, _, deps) in found.routines {
-            self.take_routine(&f, deps)?;
-        }
         for key in found.tables.iter().rev() {
             self.drop_one_table(key);
         }
@@ -141,8 +123,6 @@ impl Engine {
         for key in named {
             self.walk_dependents(key, named, &mut found);
         }
-        found.told.reverse();
-        found.told = self.with_routine_dependents(found.told, &mut found.routines);
         found
     }
 
@@ -174,11 +154,11 @@ impl Engine {
                 direct.push((at, Dependent::Key(child, con)));
             }
         }
-        for (f, shown) in self.routines_reading(key) {
+        for (f, _) in self.routines_reading(key) {
             let at = cat
                 .oid_of(spg_storage::OidClass::Function, &f)
                 .map(i64::from);
-            direct.push((at, Dependent::Routine(f, shown)));
+            direct.push((at, Dependent::Routine(f)));
         }
         direct.sort_by_key(|(at, _)| core::cmp::Reverse(*at));
         let partitioned = crate::partition::is_partition_parent(cat, key);
@@ -192,24 +172,10 @@ impl Engine {
                     self.walk_dependents(&child, named, found);
                     if !partitioned {
                         let shown = format!("table {}", shown_relation(cat, &child));
-                        found.told.push((shown, on.clone()));
+                        found.walk.tell(shown, on.clone());
                     }
                 }
-                Dependent::View(view) => {
-                    if found.walked.contains(&view) {
-                        continue;
-                    }
-                    found.walked.push(view.clone());
-                    self.walk_dependents(&view, named, found);
-                    let kind = if cat.materialized_views().contains_key(&view) {
-                        "materialized view"
-                    } else {
-                        "view"
-                    };
-                    let shown = format!("{kind} {}", shown_relation(cat, &view));
-                    found.told.push((shown, on.clone()));
-                    found.views.push(view);
-                }
+                Dependent::View(view) => self.visit(Reached::Relation(view), &on, &mut found.walk),
                 Dependent::Key(child, con) => {
                     if found.tables.contains(&child)
                         || found
@@ -221,14 +187,10 @@ impl Engine {
                     }
                     let table = shown_relation(cat, &child);
                     let shown = format!("constraint {con} on table {table}");
-                    found.told.push((shown, on.clone()));
+                    found.walk.tell(shown, on.clone());
                     found.keys.push((child, con));
                 }
-                Dependent::Routine(f, shown) if !found.routines.iter().any(|(g, ..)| *g == f) => {
-                    found.told.push((shown.clone(), on.clone()));
-                    found.routines.push((f, shown, FunctionDeps::default()));
-                }
-                Dependent::Routine(..) => {}
+                Dependent::Routine(f) => self.visit(Reached::Routine(f), &on, &mut found.walk),
             }
         }
     }
