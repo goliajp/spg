@@ -184,6 +184,32 @@ and materialized views. The same CREATE with an explicit `pg_temp.`
 schema is refused the same way. Put `pg_temp` later on the path, or name
 a permanent schema, to create these objects.
 
+A record assigned to a column of a composite type is refused in fewer
+cases than PostgreSQL 18.6 refuses it. In the cases below SPG fits the
+record to the column's type field by field and stores it, or reports a
+value that does not fit (22001), where PostgreSQL refuses the statement
+whatever the values are:
+
+- a scalar subquery that answers a whole row of a derived table or a
+  CTE, `INSERT INTO t VALUES (1, (SELECT x FROM (SELECT …) x))`: 42846,
+  `cannot cast type record to …`;
+- a cast to the type of such a row passed on by a derived table,
+  `SELECT s.x::a FROM (SELECT x FROM (SELECT …) x) s`: 42846, the same
+  message (SPG fits it as an explicit cast, which cuts a long string);
+- `ARRAY[x]` over such rows, given to a column of an array of the type:
+  42804, `… is of type a[] but expression is of type record[]`;
+- a record of another row type: a column of another composite type, a
+  view's whole row, or a cast to another type (`ROW(…)::other`): 42804,
+  `column "r" is of type a but expression is of type other`. A view's
+  row under an alias that the view itself reads a relation by
+  (`FROM vw a` over `SELECT * FROM a`) is refused, with 42846.
+
+`INSERT … SELECT` of a derived table's, a VALUES list's or a CTE's whole
+row, or of a column that passes one on, is refused as PostgreSQL refuses
+it (42846). A UNION of a table's rows and such rows is refused too, with
+42846 where PostgreSQL reports 42804, `UNION types a and record cannot be
+matched`.
+
 For an extension name unavailable in the current build, SPG can accept
 `CREATE EXTENSION` and record the name in `pg_extension` so a dump can
 restore. It warns that the extension is "not provided by this build".
