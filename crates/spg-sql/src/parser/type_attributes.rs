@@ -66,6 +66,7 @@ impl Parser {
                 let name = self.expect_ident_like()?;
                 let (ty, user_type, collation) = self.parse_attribute_type()?;
                 AttributeAction::Add {
+                    typmod: self.declared_typmod(&ty),
                     name,
                     ty,
                     user_type,
@@ -87,6 +88,7 @@ impl Parser {
                 self.expect_keyword_ident("type")?;
                 let (ty, user_type, collation) = self.parse_attribute_type()?;
                 AttributeAction::SetType {
+                    typmod: self.declared_typmod(&ty),
                     name,
                     ty,
                     user_type,

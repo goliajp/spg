@@ -79,6 +79,7 @@ mod mysql_origin;
 pub use mysql_origin::{MysqlMembers, MysqlOrigin, MysqlZerofill};
 mod body_release;
 mod cluster_index;
+mod composite_typmods;
 mod replica_identity;
 mod role_names;
 mod role_revoke;
@@ -5813,15 +5814,14 @@ pub struct CompositeDef {
     pub name: String,
     /// Ordered `(field_name, field_type)` pairs: a composite literal is positional.
     pub fields: Vec<(String, DataType)>,
-    /// Parallel to `fields`: the USER type name of each field that is itself a composite (or
-    /// another named user type), which `DataType` has no room for. FILE_VERSION 76+.
+    /// Parallel to `fields`: the user type a field names, which `DataType` has no room for (v76+).
     pub field_user_types: Vec<Option<String>>,
-    /// Parallel to `fields`: the collation each field declares (FILE_VERSION
-    /// 149+; an older catalog declared none).
+    /// Parallel to `fields`: the collation each field declares (v149+; an older catalog none).
     pub field_collations: Vec<Option<String>>,
-    /// Parallel to `fields`: the `[]`s each field's type was declared with, as
-    /// `ColumnSchema.array_ndims` (FILE_VERSION 153+).
+    /// Parallel to `fields`: the `[]`s each field's type was declared with (v153+).
     pub field_ndims: Vec<Option<u8>>,
+    /// Parallel to `fields`: the `atttypmod` its `DataType` cannot hold, -1 for none (v156+).
+    pub field_typmods: Vec<i32>,
 }
 
 /// v7.17.0 Phase 1.2 — catalogued VIEW. The body is stored as the
@@ -9275,14 +9275,13 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation and type modifiers, and arrays of "char" (element tag 9).
 /// v145 a tsvector's weight per position (read from a marker, not the version).
 /// v146 arrays of the geometric types, pg_lsn, xid, cid, tid, tsvector and tsquery (element tags 32–44).
-/// v147 an exclusion constraint's DEFERRABLE and INITIALLY DEFERRED.
-/// v148 the user type (an enum) a range type's bounds are of.
+/// v147 an exclusion constraint's DEFERRABLE and INITIALLY DEFERRED; v148 a range's enum subtype.
 /// v149 the collation each composite field declares.
 /// v150 the prefix of each index key part after the first; v151 the order MySQL lists the keys in;
 /// v152 what MySQL declared of a column and a table beside their types; v153 the `[]`s of an
-/// array column's and a composite field's declared type; v154 the chosen clustering index;
-/// v155 which routines and views this release stored.
-const FILE_VERSION: u8 = 155;
+/// array column's and a composite field's declared type; v154 the chosen clustering index; v155
+/// which routines and views this release stored; v156 a composite field's type modifier.
+const FILE_VERSION: u8 = 156;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11310,6 +11309,7 @@ impl Catalog {
                         name,
                         field_collations: alloc::vec![None; fields.len()],
                         field_ndims: alloc::vec![None; fields.len()],
+                        field_typmods: alloc::vec![-1; fields.len()],
                         fields,
                         field_user_types,
                     },

@@ -223,6 +223,7 @@ mod e2e_composite_outer_in_subquery_920;
 mod e2e_composite_range_bounds_920;
 mod e2e_composite_returns_920;
 mod e2e_composite_targets_920;
+mod e2e_composite_typmods_920;
 mod e2e_composite_unique_keys_920;
 #[allow(unsafe_code)]
 mod e2e_compression_metrics;

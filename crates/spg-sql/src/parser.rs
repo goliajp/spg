@@ -682,6 +682,7 @@ mod collation;
 mod column_constraints;
 mod column_def;
 mod comment_on;
+mod composite_type;
 mod constraint_collate;
 mod conversion;
 mod copy_statement;
@@ -893,6 +894,8 @@ struct Parser {
     /// `VARBINARY(n)`, it read; the `[]`s it counted, which `pg_attribute.attndims` reports.
     elem_len: Option<u32>,
     array_ndims: u8,
+    /// The `(p, s)` of a `numeric(p, s)[]`, which its array type has no room for.
+    numeric_elem: Option<(u16, i16)>,
     mysql_binary: Option<(u32, bool)>,
     mysql_column: MysqlColumn,
     /// The number in the parentheses last skipped after a type.
@@ -1009,6 +1012,7 @@ impl Parser {
             interval_fields: None,
             elem_len: None,
             array_ndims: 0,
+            numeric_elem: None,
             mysql_binary: None,
             mysql_column: MysqlColumn::default(),
             skipped_size: None,
@@ -4535,60 +4539,7 @@ impl Parser {
         // AS (a INT, b TEXT)`. Branch on the next token: `(` = composite, ident `ENUM` = enum.
         if matches!(self.peek(), Token::LParen) {
             self.advance();
-            let mut fields: Vec<(String, ColumnTypeName)> = Vec::new();
-            let mut field_user_types: Vec<Option<String>> = Vec::new();
-            let (mut field_collations, mut field_ndims) = (Vec::new(), Vec::new());
-            let mut field_precision_warnings = Vec::new();
-            // `CREATE TYPE x AS ()` is legal PG, an attribute-less composite
-            if matches!(self.peek(), Token::RParen) {
-                self.advance();
-                return Ok(Statement::CreateType(crate::ast::CreateTypeStatement {
-                    name,
-                    kind: crate::ast::TypeKind::Composite {
-                        fields,
-                        field_user_types,
-                        field_collations,
-                        field_ndims,
-                        field_precision_warnings,
-                    },
-                }));
-            }
-            loop {
-                let field_name = self.expect_ident_like()?;
-                // a type name that is no builtin's is how a nested composite field names its type
-                let (field_type, _, _, field_user_ref, _, explicit, written, ..) =
-                    self.parse_type_with_implied_flags()?;
-                field_precision_warnings.push(self.take_precision_message());
-                fields.push((field_name, field_type));
-                field_user_types.push(field_user_ref);
-                field_collations.push(written.filter(|_| explicit));
-                field_ndims.push(self.array_ndims);
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    continue;
-                }
-                if matches!(self.peek(), Token::RParen) {
-                    self.advance();
-                    break;
-                }
-                return Err(self.err(alloc::format!(
-                    "expected , or ) in composite field list, got {:?}",
-                    self.peek()
-                )));
-            }
-            if fields.is_empty() {
-                return Err(self.err("CREATE TYPE … AS (…) must declare at least one field".into()));
-            }
-            return Ok(Statement::CreateType(crate::ast::CreateTypeStatement {
-                name,
-                kind: crate::ast::TypeKind::Composite {
-                    fields,
-                    field_user_types,
-                    field_collations,
-                    field_ndims,
-                    field_precision_warnings,
-                },
-            }));
+            return self.parse_composite_type_body(name);
         }
         // Required `ENUM` ident.
         let kind_ident = match self.peek().clone() {
@@ -13711,7 +13662,7 @@ impl Parser {
         self.time_precision = None;
         self.timestamp_over = None;
         self.interval_fields = None;
-        (self.elem_len, self.array_ndims) = (None, 0);
+        (self.elem_len, self.numeric_elem, self.array_ndims) = (None, None, 0);
         self.mysql_binary = None;
         self.mysql_column = MysqlColumn::default();
         self.skipped_size = None;
@@ -14285,8 +14236,10 @@ impl Parser {
                 ColumnTypeName::Bool => ColumnTypeName::BoolArray,
                 ColumnTypeName::SmallInt => ColumnTypeName::SmallIntArray,
                 ColumnTypeName::Float => ColumnTypeName::FloatArray,
-                // the precision goes, as in PG's untyped `numeric[]`
-                ColumnTypeName::Numeric(_, _) => ColumnTypeName::NumericArray,
+                ColumnTypeName::Numeric(p, s) => {
+                    self.numeric_elem = (p > 0).then_some((p, s));
+                    ColumnTypeName::NumericArray
+                }
                 ColumnTypeName::Date => ColumnTypeName::DateArray,
                 ColumnTypeName::Timestamp => ColumnTypeName::TimestampArray,
                 ColumnTypeName::Timestamptz => ColumnTypeName::TimestamptzArray,

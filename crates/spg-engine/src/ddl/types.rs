@@ -64,6 +64,7 @@ impl Engine {
                 field_collations,
                 field_ndims,
                 field_precision_warnings,
+                field_typmods,
             } => {
                 // an attribute-less composite is legal PG; duplicate field names are not
                 for i in 0..fields.len() {
@@ -100,6 +101,12 @@ impl Engine {
                     field_user_types,
                     field_collations: collations,
                     field_ndims: field_ndims.into_iter().map(Some).collect(),
+                    // a release before this one kept no modifier, and rounded nothing to one
+                    field_typmods: if crate::replay_mode::older_release() {
+                        alloc::vec![-1; field_typmods.len()]
+                    } else {
+                        field_typmods
+                    },
                 };
                 self.active_catalog_mut()
                     .create_composite_type(def)

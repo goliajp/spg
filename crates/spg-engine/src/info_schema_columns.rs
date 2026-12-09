@@ -15,6 +15,8 @@ use crate::system_catalog::{
 /// `information_schema` relation's columns.
 use crate::system_catalog::extension_types as ext;
 
+mod type_facts;
+
 pub(crate) fn synth_information_schema_columns(
     cat: &Catalog,
     mysql: bool,
@@ -173,27 +175,7 @@ pub(crate) fn info_column_row_in(
     } else {
         Value::Null
     };
-    let (num_prec, num_scale): (Value<'static>, Value<'static>) = match col.ty {
-        DataType::SmallInt => (Value::Int(16), Value::Int(0)),
-        DataType::Int => (Value::Int(32), Value::Int(0)),
-        DataType::BigInt => (Value::Int(64), Value::Int(0)),
-        DataType::Float => (Value::Int(53), Value::Null),
-        // v7.39 (round 269) — real carries 24 bits of mantissa.
-        DataType::Real => (Value::Int(24), Value::Null),
-        // an unconstrained numeric has no precision to report
-        DataType::Numeric { precision: 0, .. } => (Value::Null, Value::Null),
-        DataType::Numeric { precision, scale } => (
-            Value::Int(i32::from(precision)),
-            // a negative declared scale reads as 2048 + scale, the masked
-            // typmod field (PG: -2 → 2046)
-            Value::Int(if scale < 0 {
-                2048 + i32::from(scale)
-            } else {
-                i32::from(scale)
-            }),
-        ),
-        _ => (Value::Null, Value::Null),
-    };
+    let (num_prec, num_scale) = type_facts::numeric_precision(col.ty);
     let udt: &str = udt_name_for(col);
     // the declared precision, 6 when none was written, 0 for a date
     let dt_prec: Value<'static> = match col.ty {
@@ -270,10 +252,7 @@ pub(crate) fn info_column_row_in(
             (Value::text("spg"), schema, name)
         }
     };
-    let char_len: Option<u32> = match col.ty {
-        DataType::Varchar(n) | DataType::Char(n) if n > 0 && user_type.is_none() => Some(n),
-        _ => None,
-    };
+    let (char_len, bit_len) = type_facts::lengths(col.ty, user_type.is_some());
     // Four bytes a character in UTF8; an unbounded string, PG's 1 GB.
     let octet_len = match (col.ty, char_len) {
         (_, Some(n)) => i32::try_from(n.saturating_mul(4)).map_or(Value::Null, Value::Int),
@@ -298,8 +277,10 @@ pub(crate) fn info_column_row_in(
         default_text,
         Value::text::<&str>(if nullable { "YES" } else { "NO" }),
         data_type,
-        char_len.map_or(Value::Null, |n| i32::try_from(n)
-            .map_or(Value::Null, Value::Int)),
+        char_len
+            .and_then(|n| i32::try_from(n).ok())
+            .or(bit_len)
+            .map_or(Value::Null, Value::Int),
         octet_len,
         num_prec.clone(),
         // NUMERIC states its precision in decimal digits; every other numeric type in bits.

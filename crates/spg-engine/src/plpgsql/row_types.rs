@@ -82,6 +82,10 @@ fn of_columns(name: &str, cols: &[spg_storage::ColumnSchema]) -> spg_storage::Co
         field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
         field_collations: cols.iter().map(|c| c.collation_name.clone()).collect(),
         field_ndims: cols.iter().map(|c| c.array_ndims).collect(),
+        field_typmods: cols
+            .iter()
+            .map(crate::system_catalog::column_atttypmod)
+            .collect(),
     }
 }
 
@@ -133,14 +137,7 @@ fn relation_row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_storage
         }
         // a view's row type is its output columns
         let cols = crate::describe::describe_view_columns(cat, ty);
-        let def = spg_storage::CompositeDef {
-            name: String::from(ty),
-            fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),
-            field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
-            field_collations: cols.iter().map(|c| c.collation_name.clone()).collect(),
-            field_ndims: cols.iter().map(|c| c.array_ndims).collect(),
-        };
-        return Some(def);
+        return Some(of_columns(ty, &cols));
     };
     Some(of_columns(ty, &t.schema().columns))
 }

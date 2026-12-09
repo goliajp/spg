@@ -69,6 +69,16 @@ impl Engine {
         collations.resize(fields.len(), None);
         let mut ndims = old.field_ndims.clone();
         ndims.resize(fields.len(), None);
+        let mut typmods = old.field_typmods.clone();
+        typmods.resize(fields.len(), -1);
+        // a release before this one kept no modifier
+        let kept = |t: i32| {
+            if crate::replay_mode::older_release() {
+                -1
+            } else {
+                t
+            }
+        };
         let change = match action {
             AttributeAction::Add {
                 name,
@@ -76,6 +86,7 @@ impl Engine {
                 user_type,
                 collation,
                 ndims: n,
+                typmod,
             } => {
                 if at(&name).is_some() {
                     return Err(taken(&name));
@@ -85,6 +96,7 @@ impl Engine {
                 fields.push((name, ty));
                 users.push(user);
                 ndims.push(Some(n));
+                typmods.push(kept(typmod));
                 Some(Change::Add(fields.len() - 1))
             }
             AttributeAction::Drop { name, if_exists } => {
@@ -101,6 +113,7 @@ impl Engine {
                 users.remove(i);
                 collations.remove(i);
                 ndims.remove(i);
+                typmods.remove(i);
                 self.follow_row_type_change(key, &old, &Change::Drop(&name))?;
                 None
             }
@@ -110,6 +123,7 @@ impl Engine {
                 user_type,
                 collation,
                 ndims: n,
+                typmod,
             } => {
                 let i = at(&name).ok_or_else(|| missing(&name))?;
                 if let Some((table, column)) = self.first_column_using(key) {
@@ -125,6 +139,7 @@ impl Engine {
                 // a new type takes its own collation unless one is written
                 collations[i] = self.field_collation(collation, ty, user.as_deref())?;
                 (fields[i].1, users[i], ndims[i]) = (ty, user, Some(n));
+                typmods[i] = kept(typmod);
                 None
             }
             AttributeAction::Rename { from, to } => {
@@ -145,6 +160,7 @@ impl Engine {
             field_user_types: users,
             field_collations: collations,
             field_ndims: ndims,
+            field_typmods: typmods,
             ..old.clone()
         };
         self.active_catalog_mut().replace_composite_type(def);

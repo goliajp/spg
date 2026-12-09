@@ -15,9 +15,11 @@ pub enum AttributeAction {
         name: String,
         ty: ColumnTypeName,
         user_type: Option<String>,
-        /// the collation it declares, as written, and the `[]`s its type wrote
+        /// the collation it declares, as written, the `[]`s its type wrote, and the
+        /// `atttypmod` its type declares beyond `ty` (-1 for none)
         collation: Option<String>,
         ndims: u8,
+        typmod: i32,
     },
     /// `DROP ATTRIBUTE [IF EXISTS] name`.
     Drop { name: String, if_exists: bool },
@@ -28,6 +30,7 @@ pub enum AttributeAction {
         user_type: Option<String>,
         collation: Option<String>,
         ndims: u8,
+        typmod: i32,
     },
     /// `RENAME ATTRIBUTE from TO to`.
     Rename { from: String, to: String },

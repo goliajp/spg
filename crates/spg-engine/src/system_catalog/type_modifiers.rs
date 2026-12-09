@@ -31,6 +31,15 @@ pub fn column_atttypmod(col: &ColumnSchema) -> i32 {
         .map_or_else(|| pg_atttypmod(col.ty), i32::from)
 }
 
+/// A composite field's `atttypmod`: what it declares beyond its type, else what its type holds.
+#[must_use]
+pub fn field_atttypmod(def: &spg_storage::CompositeDef, i: usize) -> i32 {
+    match def.field_typmods.get(i) {
+        Some(&t) if t != -1 => t,
+        _ => def.fields.get(i).map_or(-1, |(_, ty)| pg_atttypmod(*ty)),
+    }
+}
+
 #[must_use]
 pub fn pg_atttypmod(ty: DataType) -> i32 {
     match ty {

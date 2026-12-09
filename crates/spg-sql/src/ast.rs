@@ -1292,14 +1292,14 @@ pub enum TypeKind {
     /// `AS (field_name field_type, …)`. Order matters; PG composite literals are positional.
     Composite {
         fields: Vec<(String, ColumnTypeName)>,
-        /// Parallel to `fields`: the raw type NAME when a field's type is not a builtin (another
-        /// composite), which a nested composite field needs to become a record.
+        /// Parallel to `fields`: the type name a field writes that is not a builtin's.
         field_user_types: Vec<Option<String>>,
-        /// Parallel to `fields`: the collation a field declares, as written, its `[]`s, and
-        /// the warning for its precision above 6, sent as the field's type is bound.
+        /// Parallel to `fields`: its written collation, its `[]`s, the warning for a precision
+        /// above 6, and the `atttypmod` its type declares beyond `ColumnTypeName` (-1 none).
         field_collations: Vec<Option<String>>,
         field_ndims: Vec<u8>,
         field_precision_warnings: Vec<Option<String>>,
+        field_typmods: Vec<i32>,
     },
     /// `AS RANGE (subtype = …, …)`.
     Range(RangeTypeOptions),

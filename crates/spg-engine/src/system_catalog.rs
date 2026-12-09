@@ -37,7 +37,7 @@ pub(crate) use partition_bounds::{
 };
 pub(crate) use partition_constraint::partition_constraint_def;
 pub(crate) use partitioned::{pg_partitioned_table_schema, synth_pg_partitioned_table};
-pub use type_modifiers::{column_atttypmod, pg_atttypmod};
+pub use type_modifiers::{column_atttypmod, field_atttypmod, pg_atttypmod};
 mod catalog_acls;
 pub(crate) use builtin_types::{
     name as builtin_type_name, oid_of as builtin_type_oid, typname as builtin_typname,
@@ -48,6 +48,8 @@ pub(crate) mod builtin_signatures;
 mod conversions;
 mod dropped_attributes;
 mod field_collation;
+mod info_attributes;
+pub(crate) use info_attributes::synth_information_schema_attributes;
 pub(crate) mod function_oids;
 pub(crate) mod indexes;
 pub(crate) mod lo_procs;
@@ -2925,53 +2927,6 @@ pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
     ]
 }
 
-/// v7.37.24 (24.3) — synthesise `information_schema.attributes`. PG-standard surface listing every
-/// field of every composite type. ORM enum/composite codecs and pg_dump use this to reconstruct
-/// composite-type declarations at dump-time.
-///
-/// PG-canonical columns (subset; full SQL-standard shape is ~28
-/// columns, we ship the ones tools actually read at startup):
-///   * udt_catalog / udt_schema / udt_name — the composite type
-///   * attribute_name — field name
-///   * ordinal_position — 1-based field position
-///   * data_type — PG-canonical type name of the field
-///   * is_nullable — always 'YES' (composite fields default to
-///     nullable per SQL-standard; field-level NOT NULL would need a richer CompositeDef)
-pub(crate) fn synth_information_schema_attributes(
-    cat: &Catalog,
-) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("udt_catalog", DataType::Text, false),
-        ColumnSchema::new("udt_schema", DataType::Text, false),
-        ColumnSchema::new("udt_name", DataType::Text, false),
-        ColumnSchema::new("attribute_name", DataType::Text, false),
-        ColumnSchema::new("ordinal_position", DataType::Int, false),
-        ColumnSchema::new("data_type", DataType::Text, false),
-        ColumnSchema::new("is_nullable", DataType::Text, false),
-        ColumnSchema::new("collation_name", DataType::Text, true),
-    ];
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    for (_name, def) in cat.composite_types_here() {
-        for (i, (field_name, field_type)) in def.fields.iter().enumerate() {
-            #[allow(clippy::cast_possible_wrap)]
-            let ordinal = (i + 1) as i32;
-            rows.push(Row::new(alloc::vec![
-                Value::text("spg"),
-                Value::text("public"),
-                Value::text(def.name.clone()),
-                Value::text(field_name.clone()),
-                Value::Int(ordinal),
-                Value::text(information_schema_data_type(*field_type)),
-                Value::text("YES"),
-                (def.field_collations.get(i).cloned().flatten()).map_or(Value::Null, |c| {
-                    Value::text(spg_sql::namespace::bare_of(&c).to_string())
-                }),
-            ]));
-        }
-    }
-    (schema, rows)
-}
-
 /// v7.37.24 (24.1) — synthesise `pg_catalog.pg_enum`. One row per (enum_type, label) pair. Tools
 /// targeting PG (sqlx ENUM codec, ORM enum mappers, pg_dump's `--enum-by-label` query) read this
 /// surface to reconstruct ENUM types at dump-time.
@@ -4182,6 +4137,16 @@ pub(crate) fn synth_pg_attribute(
                 .get(i)
                 .and_then(|u| u.as_ref())
                 .and_then(|uname| {
+                    // a field declared `c[]` is of the type's array
+                    if def
+                        .field_ndims
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|n| n > 0)
+                    {
+                        return cat.array_type_oid(uname).map(i64::from);
+                    }
                     let (enums, composites, domains) = user_type_oids(cat);
                     enums
                         .iter()
@@ -4205,7 +4170,7 @@ pub(crate) fn synth_pg_attribute(
                 Value::BigInt(type_oid),
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
-                Value::Int(pg_atttypmod(*fty)),
+                Value::Int(field_atttypmod(def, i)),
                 Value::SmallInt(attndims),
                 Value::Bool(byval),
                 char1(align),

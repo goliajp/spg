@@ -177,10 +177,12 @@ impl Catalog {
             let n = def.fields.len();
             def.field_collations.resize(n, None);
             def.field_ndims.resize(n, None);
+            def.field_typmods.resize(n, -1);
             def.fields.remove(at);
             def.field_user_types.remove(at);
             def.field_collations.remove(at);
             def.field_ndims.remove(at);
+            def.field_typmods.remove(at);
         }
     }
 }
