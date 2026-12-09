@@ -103,9 +103,7 @@ fn item_text(
     {
         return text;
     }
-    if from.joins.is_empty()
-        && let Some(text) = cat.and_then(|c| super::rows_from::text(r, c, qualify_in, pretty))
-    {
+    if let Some(text) = cat.and_then(|c| super::rows_from::text(r, c, qualify_in, pretty)) {
         return text;
     }
     if let Some(text) = cat.and_then(|c| super::fn_items::text(r, c, qualify_in, pretty)) {
@@ -163,8 +161,10 @@ pub(super) fn lays_out(
         let derived = t.lateral_subquery.as_deref().is_none_or(|q| {
             t.wrapped_xml_table().is_some() || (q.unions.is_empty() && lays_out(q, cat))
         });
+        let rows_from =
+            t.rows_from.is_none() || cat.is_some_and(|cat| super::rows_from::can_render(t, cat));
         derived
-            && t.rows_from.is_none()
+            && rows_from
             && t.unnest_expr.is_none()
             && t.generate_series_args.is_none()
             && t.jsonb_each_text_arg.is_none()

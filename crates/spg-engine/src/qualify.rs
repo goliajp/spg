@@ -108,7 +108,11 @@ fn qualify_table_ref(t: &mut TableRef, cat: &Catalog, ctes: &[String]) {
 pub(crate) fn is_plain_relation_ref(t: &TableRef) -> bool {
     use spg_sql::ast::FromItemKind as K;
     let call = matches!(t.kind(), K::Unnest | K::GenerateSeries | K::TableFn);
-    !call && !matches!(t.kind(), K::Subquery | K::JsonTable | K::XmlTable)
+    !call
+        && !matches!(
+            t.kind(),
+            K::Subquery | K::RowsFrom | K::JsonTable | K::XmlTable
+        )
 }
 
 /// The stored key a relation reference names: exactly the written one when a

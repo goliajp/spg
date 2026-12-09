@@ -195,6 +195,12 @@ impl Engine {
             }
             return Ok((rows, cols));
         }
+        // a ROWS FROM list next to other items, zipped as in the primary position
+        if tref.rows_from.is_some() {
+            let (rows, mut cols) = self.rows_from_rows(tref)?;
+            crate::derived_names::rename(&mut cols, tref);
+            return Ok((rows, cols));
+        }
         // generate_series next to other items, as the primary position builds it
         if let Some(args) = tref.generate_series_args.as_ref() {
             let (elem_dtype, rows) = crate::select::generate_series_rows(

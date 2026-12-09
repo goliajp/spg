@@ -18,11 +18,21 @@ struct EntryColumn<'a> {
 
 /// Describe the columns before any function emits a row.
 pub(crate) fn columns(item: &TableRef, catalog: &Catalog) -> Option<Vec<ColumnSchema>> {
+    columns_in(item, catalog, &[])
+}
+
+/// [`columns`], the arguments read against `outer`, the columns a LATERAL
+/// list reads from the items before it.
+pub(crate) fn columns_in(
+    item: &TableRef,
+    catalog: &Catalog,
+    outer: &[ColumnSchema],
+) -> Option<Vec<ColumnSchema>> {
     let entries = item.rows_from.as_ref()?;
     let mut cols: Vec<_> = entries
         .iter()
         .map(|(name, args)| {
-            let col = entry_column(name, args, catalog);
+            let col = entry_column(name, args, catalog, outer);
             ColumnSchema::new(col.name, col.ty.unwrap_or(DataType::Text), true)
         })
         .collect();
@@ -35,11 +45,18 @@ pub(crate) fn columns(item: &TableRef, catalog: &Catalog) -> Option<Vec<ColumnSc
     Some(cols)
 }
 
-fn entry_column<'a>(name: &'a str, args: &'a [Expr], catalog: &Catalog) -> EntryColumn<'a> {
+fn entry_column<'a>(
+    name: &'a str,
+    args: &'a [Expr],
+    catalog: &Catalog,
+    outer: &[ColumnSchema],
+) -> EntryColumn<'a> {
     let (name, args) = TableRef::rows_from_call(name, args);
     let ty = match (name, args) {
-        ("unnest", [array]) => array_element(array, catalog),
-        ("generate_series", args) => Some(describe::series::series_type(args, &[], Some(catalog))),
+        ("unnest", [array]) => array_element(array, catalog, outer),
+        ("generate_series", args) => {
+            Some(describe::series::series_type(args, outer, Some(catalog)))
+        }
         ("generate_subscripts", _) => Some(DataType::Int),
         ("jsonb_array_elements", _) => Some(DataType::Jsonb),
         ("json_array_elements", _) => Some(DataType::Json),
@@ -54,16 +71,16 @@ fn entry_column<'a>(name: &'a str, args: &'a [Expr], catalog: &Catalog) -> Entry
             | "svals",
             _,
         ) => Some(DataType::Text),
-        _ => describe::series::srf_call_type(&call(name, args), &[], Some(catalog)),
+        _ => describe::series::srf_call_type(&call(name, args), outer, Some(catalog)),
     };
     EntryColumn { name, ty }
 }
 
-fn array_element(array: &Expr, catalog: &Catalog) -> Option<DataType> {
+fn array_element(array: &Expr, catalog: &Catalog, outer: &[ColumnSchema]) -> Option<DataType> {
     if let Expr::Array(items) = array {
-        return crate::catalog_deparse::element_type(items, &[]);
+        return crate::catalog_deparse::element_type(items, outer);
     }
-    let array = describe::describe_expr_in(array, &[], Some(catalog))?.ty;
+    let array = describe::describe_expr_in(array, outer, Some(catalog))?.ty;
     describe::array_element_type(array)
 }
 
@@ -80,7 +97,7 @@ fn call(name: &str, args: &[Expr]) -> Expr {
 }
 
 impl Engine {
-    pub(super) fn rows_from_rows(
+    pub(crate) fn rows_from_rows(
         &self,
         item: &TableRef,
     ) -> Result<(Vec<Row<'static>>, Vec<ColumnSchema>), EngineError> {
@@ -99,7 +116,7 @@ impl Engine {
             } else {
                 self.srf_values(&call(name, args), &dummy, &ctx)?
             };
-            let col = entry_column(name, args, self.active_catalog());
+            let col = entry_column(name, args, self.active_catalog(), &[]);
             let ty = col.ty.or_else(|| values.iter().find_map(Value::data_type));
             cols.push(ColumnSchema::new(
                 col.name,

@@ -22,6 +22,18 @@ impl Engine {
             // an outer reference stopped the probe: the shape comes from
             // the FROM item or the items, the outer columns typing them
             _ => {
+                // a wrapped correlated ROWS FROM list, typed by the outer columns
+                if let [SelectItem::Wildcard] = inner.items.as_slice()
+                    && let Some(from) = &inner.from
+                    && from.joins.is_empty()
+                    && let Some(cols) = crate::select::rows_from::columns_in(
+                        &from.primary,
+                        self.active_catalog(),
+                        outer,
+                    )
+                {
+                    return Ok(cols);
+                }
                 // `SELECT * FROM <srf>(… outer.col …)`, the wrapped correlated
                 // SRF: its alias list names the columns, else the alias or
                 // the function, and WITH ORDINALITY adds the counter

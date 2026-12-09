@@ -1163,7 +1163,7 @@ impl Engine {
                 // loop looks up only matched peer rows; a pushed WHERE
                 // predicate rides along as `where_preds`, a residual on
                 // matched pairs (`filter_join_survivors` reapplies all of WHERE to the survivors)
-                let plain = j.table.unnest_expr.is_none() && j.table.as_of_segment.is_none();
+                let plain = j.table.names_a_relation() && j.table.as_of_segment.is_none();
                 // as written: `public.t` is not a temporary `t`
                 if plain
                     && let Some(t) = self
@@ -1269,11 +1269,7 @@ impl Engine {
         let bare_owner: Option<hashbrown::HashMap<String, Option<String>>> = (|| {
             let mut rels: alloc::vec::Vec<(&str, &str)> = alloc::vec::Vec::new();
             let p = &from.primary;
-            if p.lateral_subquery.is_some()
-                || p.unnest_expr.is_some()
-                || p.generate_series_args.is_some()
-                || p.table_fn_call.is_some()
-            {
+            if !p.names_a_relation() {
                 return None;
             }
             rels.push((
@@ -1282,11 +1278,7 @@ impl Engine {
             ));
             for j in &from.joins {
                 let t = &j.table;
-                if t.lateral_subquery.is_some()
-                    || t.unnest_expr.is_some()
-                    || t.generate_series_args.is_some()
-                    || t.table_fn_call.is_some()
-                {
+                if !t.names_a_relation() {
                     return None;
                 }
                 rels.push((
@@ -1343,8 +1335,7 @@ impl Engine {
         // makes the whole table resident (423 MB against 600 MB on a 300k-row
         // probe) and dropped the rows of an empty target list.
         let primary_table: Option<&Table> = if !from.joins.is_empty()
-            && from.primary.unnest_expr.is_none()
-            && from.primary.lateral_subquery.is_none()
+            && from.primary.names_a_relation()
             && from.primary.as_of_segment.is_none()
         {
             self.active_catalog()
@@ -3051,12 +3042,7 @@ impl Engine {
             return Ok(None);
         }
         // Gate: outer + inner must be plain catalog tables.
-        let plain = |t: &spg_sql::ast::TableRef| {
-            t.unnest_expr.is_none()
-                && t.lateral_subquery.is_none()
-                && t.as_of_segment.is_none()
-                && t.generate_series_args.is_none()
-        };
+        let plain = |t: &spg_sql::ast::TableRef| t.names_a_relation() && t.as_of_segment.is_none();
         if !plain(&from.primary) || !plain(&join.table) {
             return Ok(None);
         }
@@ -3276,9 +3262,7 @@ impl Engine {
         if !matches!(j.kind, JoinKind::Inner) {
             return Ok(None);
         }
-        let plain = |t: &TableRef| {
-            t.unnest_expr.is_none() && t.lateral_subquery.is_none() && t.as_of_segment.is_none()
-        };
+        let plain = |t: &TableRef| t.names_a_relation() && t.as_of_segment.is_none();
         if !plain(&from.primary) || !plain(&j.table) {
             return Ok(None);
         }
@@ -3672,9 +3656,7 @@ impl Engine {
         if !matches!(j.kind, JoinKind::Inner) {
             return Ok(None);
         }
-        let plain = |t: &TableRef| {
-            t.unnest_expr.is_none() && t.lateral_subquery.is_none() && t.as_of_segment.is_none()
-        };
+        let plain = |t: &TableRef| t.names_a_relation() && t.as_of_segment.is_none();
         if !plain(&from.primary) || !plain(&j.table) {
             return Ok(None);
         }
@@ -3984,12 +3966,7 @@ fn derived_is_plain_table_select(s: &SelectStatement, cat: &crate::Catalog) -> b
         return false;
     };
     let plain = |t: &spg_sql::ast::TableRef| {
-        t.unnest_expr.is_none()
-            && t.generate_series_args.is_none()
-            && t.lateral_subquery.is_none()
-            // a set-returning function stands here by its name too, and
-            // reads the outer row in its arguments: only the catalog tells
-            && cat.get_written(&t.name, t.qualified).is_some()
+        t.names_a_relation() && cat.get_written(&t.name, t.qualified).is_some()
     };
     plain(&from.primary)
         && from.joins.iter().all(|j| plain(&j.table))

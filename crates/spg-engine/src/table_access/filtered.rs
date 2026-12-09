@@ -20,16 +20,12 @@ impl Engine {
         preds: &[&Expr],
     ) -> Result<(Vec<Row<'static>>, Vec<ColumnSchema>), EngineError> {
         let alias = tref.alias.as_deref().unwrap_or(tref.name.as_str());
-        let stored = (tref.unnest_expr.is_none()
-            && tref.generate_series_args.is_none()
-            && tref.table_fn_call.is_none()
-            && tref.lateral_subquery.is_none()
-            && tref.as_of_segment.is_none())
-        .then(|| {
-            self.active_catalog()
-                .get_written(&tref.name, tref.qualified)
-        })
-        .flatten();
+        let stored = (tref.names_a_relation() && tref.as_of_segment.is_none())
+            .then(|| {
+                self.active_catalog()
+                    .get_written(&tref.name, tref.qualified)
+            })
+            .flatten();
         let Some(table) = stored.filter(|_| !preds.is_empty()) else {
             let (rows, cols) = self.materialise_table_ref(tref)?;
             let scan_sess = self.dml_session();
