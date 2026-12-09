@@ -1,0 +1,69 @@
+//! 9.2.0 — the `FM`, `TM` and `FX` template modifiers, and keywords spelled in the cases
+//! PostgreSQL knows, in `to_date`, `to_timestamp` and `to_char`. Expected values are what
+//! PostgreSQL 18.6 answered for the same statements.
+
+use crate::e2e_fk_internal_triggers_920::run;
+use spg_engine::Engine;
+
+const CASES: &[(&str, &str)] = &[
+    // a prefix reads no input and modifies the field after it
+    ("to_date('2024 BC', 'YYYY FMBC')", "2024-01-01 BC"),
+    ("to_date('2024 BC', 'YYYY fmBC')", "2024-01-01 BC"),
+    ("to_date('2024 BC', 'YYYY FXBC')", "2024-01-01 BC"),
+    ("to_date('2024-3-5', 'YYYY-FMMM-FMDD')", "2024-03-05"),
+    ("to_date('2024 060', 'YYYY FMDDD')", "2024-02-29"),
+    ("to_date('2024 5', 'YYYY tmDD')", "2024-01-05"),
+    ("to_date('2024 5', 'YYYY FXFMDD')", "2024-01-05"),
+    // one prefix only: the second `FM` is text, which takes an input character
+    ("to_date('2024 5', 'YYYY FMFMDD')", "2024-01-01"),
+    // the reading stops where the input does
+    ("to_date('2024-03', 'FXYYYY-MM-DD')", "2024-03-01"),
+    // an era or a meridiem spelled in mixed case is text
+    ("to_date('2024 BC', 'YYYY Bc')", "2024-01-01"),
+    ("to_date('2024 x BC', 'YYYY Bc BC')", "2024-01-01 BC"),
+    ("to_date('2024 BC', 'YYYY B.c.')", "2024-01-01"),
+    ("to_date('2024 b.c.', 'YYYY B.C.')", "2024-01-01 BC"),
+    (
+        "extract(hour from to_timestamp('2024 PM 3', 'YYYY Pm HH') at time zone 'UTC')",
+        "3",
+    ),
+    (
+        "extract(hour from to_timestamp('2024 3 p.m.', 'YYYY HH P.M.') at time zone 'UTC')",
+        "15",
+    ),
+    (
+        "to_char(date '2024-03-05', 'FMDD FMMM fmDD fmMM FXDD fxMM')",
+        "5 3 5 3 05 03",
+    ),
+    ("to_char(date '2024-03-05', 'FMFMDD')", "FM05"),
+    ("to_char(date '2024-03-05', 'FMxDD')", "x05"),
+    ("to_char(date '2024-03-05', 'FX')", ""),
+    (
+        "to_char(date '2024-03-05', 'FMTMMonth|TMFMMonth|FMFXDD|FXFMDD|TMDD|tmDD|FMTMDD')",
+        "T03onth|F03onth|05|5|05|05|TM05",
+    ),
+    (
+        "to_char(date '2024-03-05', 'FMMonth|Month|fmMonth|FMDay|fmday|')",
+        "March|March    |March|Tuesday|tuesday|",
+    ),
+    (
+        "to_char(date '2024-03-05', 'Yyyy yYYY yyyy YyYy Mm mM Dd dD Hh24 hh24')",
+        "4024 4024 2024 4444 Mm mM 33 33 Hh24 00",
+    ),
+    ("to_char(date '0044-03-15 BC', 'YYYY Bc')", "0044 Bc"),
+    (
+        "to_char(date '2024-03-15', 'YYYY bc BC b.c. B.C. ad AD a.d. A.D. Ad aD')",
+        "2024 ad AD a.d. A.D. ad AD a.d. A.D. A6 a6",
+    ),
+];
+
+#[test]
+fn template_modifiers_and_keyword_cases_read_as_postgresql_does() {
+    let mut e = Engine::new();
+    let got: Vec<(&str, String)> = CASES
+        .iter()
+        .map(|(expr, _)| (*expr, run(&mut e, &format!("SELECT {expr}"))))
+        .collect();
+    let want: Vec<(&str, String)> = CASES.iter().map(|(x, v)| (*x, v.to_string())).collect();
+    assert_eq!(got, want);
+}

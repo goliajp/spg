@@ -35,6 +35,8 @@ pub(crate) enum F {
     Tzm,
     Tz,
     Of,
+    /// `FX`, which reads nothing
+    Fx,
 }
 
 // longest first, so a shorter token never shadows a longer one
@@ -81,6 +83,7 @@ const TOKENS: &[(&str, F, u8)] = &[
     ("TZM", F::Tzm, 2),
     ("TZ", F::Tz, 0),
     ("OF", F::Of, 0),
+    ("FX", F::Fx, 0),
 ];
 
 pub(crate) const MONTHS: [&str; 12] = [
@@ -106,18 +109,54 @@ pub(crate) fn starts_with_ci(hay: &[char], pos: usize, needle: &str) -> bool {
 }
 
 pub(super) fn token_at(fmt: &[char], fi: usize) -> Option<(F, u8, usize)> {
-    // a statement a release before 9.2.0 logged read an era as plain text
+    // a statement a release before 9.2.0 logged read an era as plain text and a token in any case
     let older = crate::replay_mode::older_release();
     TOKENS
         .iter()
-        .filter(|(_, f, _)| !(older && matches!(f, F::Era(_))))
-        .find(|(name, ..)| starts_with_ci(fmt, fi, name))
+        .filter(|(_, f, _)| !(older && matches!(f, F::Era(_) | F::Fx)))
+        .find(|(name, f, _)| {
+            if older {
+                starts_with_ci(fmt, fi, name)
+            } else {
+                spelled(fmt, fi, name, matches!(f, F::Month | F::Mon))
+            }
+        })
         .map(|(name, f, w)| (*f, *w, name.len()))
+}
+
+/// Whether the template spells `name` at `fi` as PG knows it: all upper case, all lower case,
+/// or capitalized when `titled` (`Bc` and `Pm` are literal text, `Month` a token)
+fn spelled(fmt: &[char], fi: usize, name: &str, titled: bool) -> bool {
+    let Some(at) = fmt.get(fi..fi + name.len()) else {
+        return false;
+    };
+    let upper = at.iter().zip(name.chars()).all(|(c, n)| *c == n);
+    let lower = at
+        .iter()
+        .zip(name.chars())
+        .all(|(c, n)| *c == n.to_ascii_lowercase());
+    let title = titled
+        && at[0] == name.chars().next().unwrap_or(' ')
+        && at[1..]
+            .iter()
+            .zip(name.chars().skip(1))
+            .all(|(c, n)| *c == n.to_ascii_lowercase());
+    upper || lower || title
+}
+
+/// A `FM` or `TM` prefix at `fi` (`fm`, `tm` too): whether it is `FM`
+pub(super) fn prefix_at(fmt: &[char], fi: usize) -> Option<bool> {
+    let at = fmt.get(fi..fi + 2)?;
+    match at {
+        ['F', 'M'] | ['f', 'm'] => Some(true),
+        ['T', 'M'] | ['t', 'm'] => Some(false),
+        _ => None,
+    }
 }
 
 pub(super) fn is_digit_field(f: F) -> bool {
     !matches!(
         f,
-        F::Rm | F::Month | F::Mon | F::AmDots | F::Am | F::Era(_) | F::Tz | F::Of
+        F::Rm | F::Month | F::Mon | F::AmDots | F::Am | F::Era(_) | F::Tz | F::Of | F::Fx
     )
 }

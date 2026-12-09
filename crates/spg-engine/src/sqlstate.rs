@@ -12,7 +12,6 @@ fn strip_error_class(msg: &str) -> String {
         "eval: type mismatch: ",
         "eval: ",
         "unsupported: ",
-        // "parse: lex: …" strips in one pass, so the longest comes first
         "parse: lex: ",
         "lex: ",
         "parse: ",
@@ -28,7 +27,6 @@ fn strip_error_class(msg: &str) -> String {
 
 mod assigned;
 mod notices;
-
 mod topics;
 mod undefined_column;
 mod wire_text;
@@ -297,7 +295,6 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // CHAR(n)/VARCHAR(n) overflow
     } else if msg.contains("value too long for type") {
         "22001"
-    // a datetime field or a date the calendar cannot hold; malformed text is 22007
     } else if msg.contains("date/time field value out of range")
         || msg.contains("timestamp out of range")
         || msg.contains("interval out of range")
@@ -312,6 +309,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("invalid input syntax for type time")
         || msg.contains("invalid input syntax for type interval")
         || msg.contains("did not match any of the allowed values for this field")
+        || msg.contains("\" DETAIL: Value must be an integer.")
+        || msg.contains(" characters, but only ")
     {
         "22007"
     } else if msg.contains("invalid input syntax for type")

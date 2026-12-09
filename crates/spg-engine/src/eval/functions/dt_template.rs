@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use fields::{Raw, read_field, resolve};
 pub(super) use tokens::{F, MONTHS, starts_with_ci};
-use tokens::{is_digit_field, token_at};
+use tokens::{is_digit_field, prefix_at, token_at};
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Parsed {
@@ -71,6 +71,8 @@ pub(super) struct St<'a> {
     pub(super) fmt: &'a [char],
     pub(super) ii: usize,
     pub(super) std: bool,
+    /// the field being read has a `FM` prefix: it reads every digit there is
+    pub(super) fm: bool,
 }
 
 impl St<'_> {
@@ -86,6 +88,8 @@ impl St<'_> {
 
     /// PG reads a field greedily unless the next template item is digits
     fn slurp(&self, after: usize) -> bool {
+        // past a prefix to the token it modifies
+        let after = after + 2 * usize::from(prefix_at(self.fmt, after).is_some());
         match token_at(self.fmt, after) {
             _ if after >= self.fmt.len() => true,
             Some((f, ..)) => !is_digit_field(f),
@@ -106,7 +110,7 @@ impl St<'_> {
         if !self.std {
             // a field before a separator reads every digit, as PG's does (`294247-01-10` with
             // `YYYY-MM-DD`); a statement a release before 9.2.0 logged read the width
-            let greedy = self.slurp(after) && !crate::replay_mode::older_release();
+            let greedy = (self.slurp(after) || self.fm) && !crate::replay_mode::older_release();
             let limit = if greedy { usize::MAX } else { width };
             let start = self.ii;
             let mut val: i64 = 0;
@@ -126,7 +130,7 @@ impl St<'_> {
             return Ok((val, self.ii - start));
         }
         let start = self.ii;
-        let greedy = self.slurp(after);
+        let greedy = self.slurp(after) || self.fm;
         if !greedy && self.inp.len() - start < width {
             let remain = self.inp.len() - start;
             return Err(fmt_err(alloc::format!(
@@ -189,7 +193,9 @@ pub(crate) fn parse_template(input: &str, fmt: &str, std: bool) -> Result<Parsed
         fmt: &fmt_chars,
         ii: 0,
         std,
+        fm: false,
     };
+    let older = crate::replay_mode::older_release();
     let mut raw = Raw::default();
     let mut fi = 0usize;
     if std {
@@ -201,13 +207,25 @@ pub(crate) fn parse_template(input: &str, fmt: &str, std: bool) -> Result<Parsed
                 "input string is too short for datetime format".into(),
             ));
         }
+        // the lenient reading stops where the input does: the fields left keep their defaults
+        if st.ii >= in_chars.len() && !older {
+            break;
+        }
+        // a prefix modifies the token right after it and is dropped when none follows, the next
+        // text then read as text (`FMFMDD` is `F`, `M`, `DD`); a statement a release before
+        // 9.2.0 logged read it as text
+        let prefix = prefix_at(&fmt_chars, fi).filter(|_| !older);
+        fi += if prefix.is_some() { 2 } else { 0 };
         if let Some((f, width, len)) = token_at(&fmt_chars, fi) {
             let key: String = fmt_chars[fi..fi + len].iter().collect();
             fi += len;
+            st.fm = prefix == Some(true);
             read_field(&mut st, &mut raw, f, &key, width, fi)?;
             continue;
         }
-        let c = fmt_chars[fi];
+        let Some(&c) = fmt_chars.get(fi) else {
+            break;
+        };
         fi += 1;
         if c == '"' {
             while fi < fmt_chars.len() && fmt_chars[fi] != '"' {

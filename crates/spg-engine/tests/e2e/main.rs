@@ -1214,6 +1214,7 @@ mod e2e_temp_schema_number_920;
 mod e2e_temp_sequence_view_round469;
 mod e2e_temp_table_visibility_round437;
 mod e2e_temp_view_qualified_920;
+mod e2e_template_modifiers_920;
 mod e2e_temporal_array_cast_round326;
 mod e2e_temporal_precision_cast;
 mod e2e_temporary_tables_round436;

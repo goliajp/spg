@@ -127,6 +127,7 @@ pub(super) fn read_field(
             raw.zoned = true;
         }
         F::Tz | F::Of => zone_field(st, raw, f, key)?,
+        F::Fx => {}
     }
     raw.dated |= matches!(
         f,
