@@ -566,6 +566,7 @@ mod e2e_manifest;
 mod e2e_materialised_cancel_round824;
 mod e2e_merge_before_row_order_920;
 mod e2e_merge_foreign_keys;
+mod e2e_merge_in_with_920;
 mod e2e_merge_returning_describe_920;
 mod e2e_merge_returning_system_columns_920;
 mod e2e_merge_row_keys_920;

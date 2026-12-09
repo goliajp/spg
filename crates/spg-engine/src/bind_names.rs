@@ -367,12 +367,40 @@ fn written_names<'a>(
         },
         Statement::Merge(m) => {
             let ctes: Vec<String> = m.ctes.iter().map(|c| c.name.clone()).collect();
+            merges_in_ctes(&mut m.ctes, &ctes, rel);
             rel.push(&mut m.target);
             if m.source_select.is_none() && !ctes.contains(&m.source) {
                 rel.push(&mut m.source);
             }
         }
+        Statement::Select(s) => merges_in_ctes(&mut s.ctes, &[], rel),
+        Statement::Insert(i) => merges_in_ctes(&mut i.ctes, &[], rel),
+        Statement::Update(u) => merges_in_ctes(&mut u.ctes, &[], rel),
+        Statement::Delete(d) => merges_in_ctes(&mut d.ctes, &[], rel),
         _ => {}
+    }
+}
+
+/// The target and source a MERGE body in a WITH clause writes, bound like
+/// a top-level MERGE's; the other bodies bind their targets as they run.
+fn merges_in_ctes<'a>(
+    ctes: &'a mut [spg_sql::ast::Cte],
+    outer: &[String],
+    rel: &mut Vec<&'a mut String>,
+) {
+    let mut visible: Vec<String> = outer.to_vec();
+    visible.extend(ctes.iter().map(|c| c.name.clone()));
+    for cte in ctes {
+        let CteBody::Merge(m) = &mut cte.body else {
+            continue;
+        };
+        let mut seen = visible.clone();
+        seen.extend(m.ctes.iter().map(|c| c.name.clone()));
+        merges_in_ctes(&mut m.ctes, &visible, rel);
+        rel.push(&mut m.target);
+        if m.source_select.is_none() && !seen.contains(&m.source) {
+            rel.push(&mut m.source);
+        }
     }
 }
 
