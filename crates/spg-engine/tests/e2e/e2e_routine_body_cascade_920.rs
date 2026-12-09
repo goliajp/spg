@@ -36,6 +36,48 @@ fn run(e: &mut Engine, sqls: &[&str]) {
     }
 }
 
+const OTHERS: &str = "ERROR 0A000 cannot access temporary tables of other sessions";
+
+/// While the session that made a temporary table is still open, another
+/// session's call of a routine bound to it reads and writes nothing of it.
+#[test]
+fn another_session_cannot_reach_a_temporary_table_through_a_routine() {
+    let mut e = Engine::new();
+    e.set_current_session(916_101);
+    run(
+        &mut e,
+        &[
+            "CREATE TEMP TABLE tt (v int)",
+            "INSERT INTO tt VALUES (1), (2)",
+            "CREATE FUNCTION tf() RETURNS bigint LANGUAGE sql RETURN (SELECT count(*) FROM tt)",
+            "CREATE FUNCTION ti() RETURNS void LANGUAGE sql \
+             BEGIN ATOMIC INSERT INTO tt VALUES (9); END",
+            "CREATE FUNCTION ts() RETURNS SETOF int LANGUAGE sql \
+             BEGIN ATOMIC SELECT v FROM tt; END",
+            "CREATE PROCEDURE tp() LANGUAGE sql BEGIN ATOMIC INSERT INTO tt VALUES (8); END",
+        ],
+    );
+    assert_eq!(one(&mut e, "SELECT tf()"), "2");
+    e.set_current_session(916_102);
+    for sql in [
+        "SELECT tf()",
+        "SELECT ti()",
+        "SELECT * FROM ts()",
+        "CALL tp()",
+    ] {
+        let got = one(&mut e, sql);
+        assert!(got.starts_with(OTHERS), "{sql}: {got}");
+    }
+    // a temporary table of its own of that name is not the one bound
+    run(&mut e, &["CREATE TEMP TABLE tt (v int)"]);
+    let got = one(&mut e, "SELECT tf()");
+    assert!(got.starts_with(OTHERS), "{got}");
+    assert_eq!(one(&mut e, "SELECT count(*) FROM tt"), "0");
+    e.set_current_session(916_101);
+    assert_eq!(one(&mut e, "SELECT tf()"), "2");
+    assert_eq!(one(&mut e, "SELECT count(*) FROM tt"), "2");
+}
+
 const MADE: &[&str] = &[
     "CREATE TABLE t (v int)",
     "INSERT INTO t VALUES (1), (2)",
@@ -64,5 +106,29 @@ fn a_return_body_under_an_empty_path_keeps_its_output_name() {
     assert_eq!(
         one(&mut e, "SELECT pg_get_function_sqlbody('k'::regproc)"),
         "RETURN (SELECT count(*) AS count FROM t)"
+    );
+}
+
+/// An empty body of a function declared to return a value, let in with
+/// check_function_bodies off, is refused when called.
+#[test]
+fn an_empty_body_that_must_return_a_value_is_refused() {
+    let mut e = Engine::new();
+    run(
+        &mut e,
+        &[
+            "SET check_function_bodies = off",
+            "CREATE FUNCTION e6() RETURNS int LANGUAGE sql AS ''",
+            "RESET check_function_bodies",
+        ],
+    );
+    let got = one(&mut e, "SELECT e6()");
+    assert!(
+        got.starts_with(
+            "ERROR 42P13 return type mismatch in function declared to return integer\n\
+             DETAIL:  Function's final statement must be SELECT or INSERT/UPDATE/DELETE/MERGE \
+             RETURNING."
+        ),
+        "{got}"
     );
 }

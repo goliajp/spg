@@ -54,3 +54,39 @@ impl Engine {
         made.then(|| alloc::format!("pg_temp_{}", self.temp_number()))
     }
 }
+
+/// Refused, as `raised(sqlstate, message)` words it, when the body of
+/// `def` may not run for the calling session, whose own temporary prefix
+/// is `own`: one whose string escape decodes to NUL, and a SQL-standard
+/// one bound to another session's temporary table, which PostgreSQL 18.6
+/// lets no session read or write.
+pub(crate) fn body_refused<E>(
+    def: &spg_storage::FunctionDef,
+    own: Option<&str>,
+    raised: impl Fn(alloc::borrow::Cow<'static, str>, alloc::string::String) -> E,
+) -> Result<(), E> {
+    const MARKER: &str = "__spg_temp_";
+    crate::fn_body::nul_refused(def, &raised)?;
+    if !def
+        .body_form
+        .is_some_and(spg_sql::ast::BodyForm::is_standard)
+    {
+        return Ok(());
+    }
+    let mut rest = def.body.as_str();
+    while let Some(at) = rest.find(MARKER) {
+        let tail = &rest[at..];
+        let Some(end) = tail[MARKER.len()..].find("__") else {
+            break;
+        };
+        let prefix = &tail[..MARKER.len() + end + 2];
+        if own != Some(prefix) {
+            return Err(raised(
+                alloc::borrow::Cow::Borrowed("0A000"),
+                alloc::string::String::from("cannot access temporary tables of other sessions"),
+            ));
+        }
+        rest = &tail[prefix.len()..];
+    }
+    Ok(())
+}

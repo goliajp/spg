@@ -142,9 +142,9 @@ impl Engine {
         }
         let arg_names =
             spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
-        crate::fn_body::nul_refused(def, |sqlstate, message| EngineError::Raised {
-            sqlstate,
-            message,
+        let own = self.active_catalog().temp_name_for("");
+        crate::temp_numbers::body_refused(def, own.as_deref(), |sqlstate, message| {
+            EngineError::Raised { sqlstate, message }
         })?;
         // a body of several queries runs those before the last first
         let several = crate::fn_body::several::split(def);

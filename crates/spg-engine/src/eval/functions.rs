@@ -17000,10 +17000,7 @@ pub(crate) fn call_user_function_body<'v>(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     let _stored = crate::replay_mode::running_stored(def.older_release);
-    crate::fn_body::nul_refused(def, |sqlstate, message| EvalError::Raised {
-        sqlstate,
-        message,
-    })?;
+    user_fn_body::body_refused(def, ctx)?;
     // the stand-in for a built-in function (an aggregate's support function)
     if def.language == "internal" {
         let runs = if def.body.is_empty() {

@@ -293,9 +293,9 @@ impl Engine {
         values: &[Value<'static>],
     ) -> Result<QueryResult, EngineError> {
         let _stored = crate::replay_mode::running_stored(def.older_release);
-        crate::fn_body::nul_refused(def, |sqlstate, message| EngineError::Raised {
-            sqlstate,
-            message,
+        let own = self.active_catalog().temp_name_for("");
+        crate::temp_numbers::body_refused(def, own.as_deref(), |sqlstate, message| {
+            EngineError::Raised { sqlstate, message }
         })?;
         let body = spg_sql::parser::parse_stored_statements(&def.body)
             .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;

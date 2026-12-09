@@ -31,11 +31,19 @@ pub(super) fn user_fn_body_expr(def: &spg_storage::FunctionDef) -> Result<Expr, 
     // one declared to return a value is refused below, as PG refuses it
     let no_result =
         def.returns.trim().eq_ignore_ascii_case("void") || crate::procedure::is_procedure(def);
-    if def.language.eq_ignore_ascii_case("sql")
-        && no_result
-        && body.trim_end_matches(';').trim().is_empty()
-    {
-        return Ok(Expr::Literal(spg_sql::ast::Literal::Null));
+    if def.language.eq_ignore_ascii_case("sql") && body.trim_end_matches(';').trim().is_empty() {
+        if no_result {
+            return Ok(Expr::Literal(spg_sql::ast::Literal::Null));
+        }
+        return Err(EvalError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("42P13"),
+            message: format!(
+                "return type mismatch in function declared to return {}\nDETAIL:  \
+                 Function's final statement must be SELECT or INSERT/UPDATE/DELETE/MERGE \
+                 RETURNING.",
+                crate::system_catalog::canonical_arg_types(&def.returns)
+            ),
+        });
     }
     if def.language.eq_ignore_ascii_case("sql") {
         let stmt =
@@ -82,4 +90,16 @@ pub(super) fn user_fn_body_expr(def: &spg_storage::FunctionDef) -> Result<Expr, 
         "LANGUAGE {} is not invocable",
         def.language
     )))
+}
+
+/// Refused when `def`'s body may not run for the calling session.
+pub(super) fn body_refused(
+    def: &spg_storage::FunctionDef,
+    ctx: &EvalContext<'_>,
+) -> Result<(), EvalError> {
+    let own = ctx.catalog.and_then(|c| c.temp_name_for(""));
+    crate::temp_numbers::body_refused(def, own.as_deref(), |sqlstate, message| EvalError::Raised {
+        sqlstate,
+        message,
+    })
 }
