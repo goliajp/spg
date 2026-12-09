@@ -109,3 +109,73 @@ fn a_rule_reads_a_relation_written_with_its_schema_by_its_bare_name() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A source naming NEW or OLD changes each target row once, by the first
+/// rule row that reaches it, as PostgreSQL's single rewritten statement does.
+const ONCE: [(&str, &str); 15] = [
+    (
+        "CREATE TABLE d (v int); CREATE TABLE c (id int, n int); \
+         INSERT INTO c VALUES (1, 0), (2, 0), (3, 0)",
+        "C CREATE TABLE\nC CREATE TABLE\nC INSERT 0 3",
+    ),
+    (
+        "CREATE RULE r AS ON INSERT TO d DO ALSO \
+         UPDATE c SET n = c.n + q.x FROM (SELECT new.v AS x) q WHERE c.id = 1",
+        "C CREATE RULE",
+    ),
+    ("INSERT INTO d VALUES (1), (2)", "C INSERT 0 2"),
+    (
+        "CREATE TABLE d2 (v int); CREATE RULE r2 AS ON INSERT TO d2 DO INSTEAD \
+         UPDATE c SET n = c.n + q.x FROM (SELECT new.v AS x) q WHERE c.id = 1",
+        "C CREATE TABLE\nC CREATE RULE",
+    ),
+    ("INSERT INTO d2 VALUES (10), (20)", "C INSERT 0 0"),
+    (
+        "CREATE TABLE d3 (v int); CREATE RULE r3 AS ON INSERT TO d3 DO INSTEAD \
+         UPDATE c SET n = c.n + q.x FROM (SELECT new.v AS x) q WHERE c.id = q.x",
+        "C CREATE TABLE\nC CREATE RULE",
+    ),
+    ("INSERT INTO d3 VALUES (2), (3), (3)", "C INSERT 0 0"),
+    (
+        "SELECT string_agg(id || ':' || n, ',' ORDER BY id) FROM c",
+        "T string_agg:25\nD 1:11,2:2,3:3\nC SELECT 1",
+    ),
+    (
+        "CREATE TABLE d4 (v int); CREATE RULE r4 AS ON INSERT TO d4 DO INSTEAD \
+         DELETE FROM c USING (SELECT new.v AS x) q WHERE c.id = q.x",
+        "C CREATE TABLE\nC CREATE RULE",
+    ),
+    ("INSERT INTO d4 VALUES (3), (3), (9)", "C INSERT 0 0"),
+    (
+        "CREATE TABLE e (k int, v int); INSERT INTO e VALUES (1, 5), (2, 6); \
+         CREATE RULE r5 AS ON UPDATE TO e DO ALSO UPDATE c SET n = c.n + q.x - q.y \
+         FROM (SELECT new.v AS x, old.v AS y) q WHERE c.id = 1",
+        "C CREATE TABLE\nC INSERT 0 2\nC CREATE RULE",
+    ),
+    ("UPDATE e SET v = v + 100", "C UPDATE 2"),
+    (
+        "SELECT string_agg(id || ':' || n, ',' ORDER BY id) FROM c",
+        "T string_agg:25\nD 1:111,2:2\nC SELECT 1",
+    ),
+    (
+        "CREATE TABLE d6 (v int); CREATE RULE r6 AS ON INSERT TO d6 DO INSTEAD \
+         UPDATE c SET n = q.x FROM (SELECT new.v AS x) q, (SELECT 1 AS one) z \
+         WHERE c.id = z.one; INSERT INTO d6 VALUES (7), (8)",
+        "C CREATE TABLE\nC CREATE RULE\nC INSERT 0 0",
+    ),
+    (
+        "SELECT string_agg(id || ':' || n, ',' ORDER BY id) FROM c",
+        "T string_agg:25\nD 1:7,2:2\nC SELECT 1",
+    ),
+];
+
+#[test]
+fn a_source_naming_new_changes_each_target_row_once() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for (sql, want) in ONCE {
+        assert_eq!(simple(&mut s, sql), want, "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

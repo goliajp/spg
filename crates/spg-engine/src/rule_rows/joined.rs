@@ -21,22 +21,34 @@ pub(super) fn joined(
     columns: &[ColumnSchema],
 ) -> Option<String> {
     use spg_sql::lexer::Token;
-    if image_in_sources(text, update)? {
-        return None;
-    }
+    let lateral = image_in_sources(text, update)?;
     let text = &image_columns(text)?;
     let (tokens, offsets) =
         spg_sql::lexer::tokenize_with_offsets(text, spg_sql::lexer::Dialect::PG).ok()?;
-    let (mut depth, mut cond, mut sources_written) = (0i32, None, false);
+    let (mut depth, mut cond, mut sources) = (0i32, None, None);
+    // where a subquery among the sources starts: it reads the images laterally
+    let mut subqueries = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
         match t {
+            Token::LParen
+                if depth == 0
+                    && sources.is_some()
+                    && cond.is_none()
+                    && matches!(tokens.get(i + 1), Some(Token::Select | Token::Values))
+                    && starts_item(&tokens[i - 1]) =>
+            {
+                subqueries.push(offsets[i]);
+                depth += 1;
+            }
             Token::LParen => depth += 1,
             Token::RParen => depth -= 1,
             _ if depth != 0 => {}
             Token::Ident(w) if w == "returning" => return None,
             Token::Where if cond.is_none() => cond = Some(i),
-            Token::From if update && cond.is_none() => sources_written = true,
-            Token::Ident(w) if !update && w == "using" && cond.is_none() => sources_written = true,
+            Token::From if update && cond.is_none() => sources = Some(offsets[i + 1]),
+            Token::Ident(w) if !update && w == "using" && cond.is_none() => {
+                sources = Some(offsets[i + 1]);
+            }
             _ => {}
         }
     }
@@ -65,12 +77,24 @@ pub(super) fn joined(
         }
     }
     let cut = cond.map_or(text.len(), |w| offsets[w]);
-    let joiner = match (sources_written, update) {
-        (true, _) => ", ",
-        (false, true) => " FROM ",
-        (false, false) => " USING ",
+    let images = images.join(", ");
+    let mut sql = match (sources, update) {
+        // the images first, for a source naming NEW or OLD to read them
+        (Some(at), _) if lateral => {
+            let mut sql = alloc::format!("{} {images}, ", &text[..at]);
+            let mut from = at;
+            for sub in subqueries {
+                sql.push_str(&text[from..sub]);
+                sql.push_str("LATERAL ");
+                from = sub;
+            }
+            sql.push_str(text[from..cut].trim_end());
+            sql
+        }
+        (Some(_), _) => alloc::format!("{}, {images}", text[..cut].trim_end()),
+        (None, true) => alloc::format!("{} FROM {images}", text[..cut].trim_end()),
+        (None, false) => alloc::format!("{} USING {images}", text[..cut].trim_end()),
     };
-    let mut sql = alloc::format!("{}{joiner}{}", text[..cut].trim_end(), images.join(", "));
     let link = (images.len() == 2).then_some("new.spg_rule_row = old.spg_rule_row");
     match (cond.map(|w| text[offsets[w + 1]..].trim()), link) {
         (Some(c), Some(l)) => sql.push_str(&alloc::format!(" WHERE {l} AND ({c})")),
@@ -82,7 +106,7 @@ pub(super) fn joined(
 }
 
 /// Whether a FROM or USING item of `text` names NEW or OLD inside it: a
-/// subquery there cannot reach an image joined beside it.
+/// subquery there reaches the images only as a LATERAL one after them.
 fn image_in_sources(text: &str, update: bool) -> Option<bool> {
     use spg_sql::lexer::Token;
     let (tokens, _) =
@@ -104,6 +128,16 @@ fn image_in_sources(text: &str, update: bool) -> Option<bool> {
         }
     }
     Some(false)
+}
+
+/// Whether a source item starts after `t`.
+fn starts_item(t: &spg_sql::lexer::Token) -> bool {
+    use spg_sql::lexer::Token;
+    match t {
+        Token::Comma | Token::From => true,
+        Token::Ident(w) => w == "join" || w == "using",
+        _ => false,
+    }
 }
 
 /// The name an image's column `name` has in its `(VALUES …)` list: one the
