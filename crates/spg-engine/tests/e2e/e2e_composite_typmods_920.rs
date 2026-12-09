@@ -80,6 +80,36 @@ fn a_stored_array_of_records_reads_back_as_stored() {
     assert_eq!(one(&mut e, join), "1|1,1|2,2|1,2|2");
 }
 
+/// A derived table hands the join its records as read; the stored side's
+/// records have to be read the same way to meet them.
+#[test]
+fn a_stored_array_of_records_joins_a_derived_table_by_its_fields() {
+    let mut e = older();
+    let join = "SELECT x.k, y.k FROM ar x \
+                JOIN (SELECT k, xs FROM ar OFFSET 0) y ON x.xs = y.xs ORDER BY 1, 2";
+    assert_eq!(one(&mut e, join), "1|1,1|2,2|1,2|2");
+}
+
+/// A unique key compares a stored record as stored: one an older release
+/// kept at `.123456` is not the key a new `.12` record is, though fitting
+/// it to `timestamp(2)` would make it so.
+#[test]
+fn a_unique_key_reads_a_stored_record_as_stored() {
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE n (ts timestamp(2))").unwrap();
+    e.execute("CREATE TABLE u (k int, xs n[] UNIQUE)").unwrap();
+    e.replay_as_older_release(true);
+    e.execute("INSERT INTO u VALUES (1, '{\"(\\\"2020-01-01 00:00:00.123456\\\")\"}')")
+        .unwrap();
+    e.replay_as_older_release(false);
+    e.execute("INSERT INTO u VALUES (2, '{\"(\\\"2020-01-01 00:00:00.12\\\")\"}')")
+        .unwrap();
+    assert_eq!(
+        one(&mut e, "SELECT k, xs FROM u ORDER BY k"),
+        "1|{\"(\\\"2020-01-01 00:00:00.123456\\\")\"},2|{\"(\\\"2020-01-01 00:00:00.12\\\")\"}"
+    );
+}
+
 /// A column added to the table: each stored record gains it, its other
 /// fields as stored.
 #[test]
