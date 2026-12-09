@@ -44,15 +44,7 @@ impl Engine {
                 .then(|| alloc::format!("{}", Statement::Select(sel)))
         });
         // a SQL-standard routine body binds its relations as a view does
-        let (old, new) = (written_key(&old), written_key(&new));
-        let table = |t: &mut String| {
-            let hit = written_key(t) == old;
-            if hit {
-                t.clone_from(&new);
-            }
-            hit
-        };
-        self.edit_standard_bodies(&super::schema_rename_exprs::Edit::new(&|_| false, &table));
+        self.rename_relation_in_bodies(&written_key(&old), &written_key(&new));
     }
 
     pub(super) fn rewrite_view_bodies(&mut self, rewrite: impl Fn(&str) -> Option<String>) {

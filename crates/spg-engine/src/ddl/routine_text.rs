@@ -17,7 +17,7 @@ use spg_storage::Value;
 
 /// `AS $tag$…$tag$` for a string body, else the SQL-standard body.
 pub(crate) fn body_clause(cat: &Catalog, f: &FunctionDef, tag: &str) -> String {
-    sql_body(cat, f).unwrap_or_else(|| {
+    sql_body(cat, f, false).unwrap_or_else(|| {
         let text = super::older_spelling::routine_body(cat, f);
         alloc::format!("AS ${tag}${text}${tag}$")
     })
@@ -46,12 +46,19 @@ fn standard(f: &FunctionDef) -> bool {
 }
 
 /// `pg_get_function_sqlbody`: `RETURN …` or `BEGIN ATOMIC … END`; `None`
-/// for a string body.
-pub(crate) fn sql_body(cat: &Catalog, f: &FunctionDef) -> Option<String> {
+/// for a string body. A standard body always has one, so `prosqlbody` and
+/// an empty `prosrc` never leave a dump without the body. `public_hidden`
+/// when the path leaves `public` out, as pg_dump's empty one does.
+pub(crate) fn sql_body(cat: &Catalog, f: &FunctionDef, public_hidden: bool) -> Option<String> {
     let form = f.body_form.filter(|b| b.is_standard())?;
-    let mut stmts = spg_sql::parser::parse_stored_statements(&f.body).ok()?;
+    let laid = laid_out(cat, &f.body, form, public_hidden);
+    Some(laid.unwrap_or_else(|| as_stored(&f.body, form)))
+}
+
+fn laid_out(cat: &Catalog, body: &str, form: BodyForm, hidden: bool) -> Option<String> {
+    let mut stmts = spg_sql::parser::parse_stored_statements(body).ok()?;
     for stmt in &mut stmts {
-        write_for_path(stmt, cat);
+        write_for_path(stmt, cat, hidden);
     }
     if form == BodyForm::Return {
         let [Statement::Select(sel)] = stmts.as_slice() else {
@@ -61,14 +68,41 @@ pub(crate) fn sql_body(cat: &Catalog, f: &FunctionDef) -> Option<String> {
             return None;
         };
         let text = expr.to_string();
-        let shown = crate::catalog_deparse::predicate_text_view(&text, &[], None, false, Some(cat));
+        // a view's layout writes each relation for a path that has `public`
+        // on it; under one that hides it the names stay as just written
+        let view = (!hidden).then_some(cat);
+        let shown = crate::catalog_deparse::predicate_text_view(&text, &[], None, false, view);
         return Some(alloc::format!(
             "RETURN {}",
             one_line(&shown.unwrap_or(text))
         ));
     }
     let each: Vec<String> = stmts.iter().map(|s| statement_text(s, cat)).collect();
-    Some(alloc::format!("BEGIN ATOMIC\n{}\nEND", each.join("\n")))
+    Some(atomic(&each))
+}
+
+/// `BEGIN ATOMIC` around `each`, one per line; an empty body is the two
+/// words alone.
+fn atomic(each: &[String]) -> String {
+    let mut out = String::from("BEGIN ATOMIC\n");
+    for s in each {
+        out.push_str(s);
+        out.push('\n');
+    }
+    out.push_str("END");
+    out
+}
+
+/// The body as stored, for one that does not read back as written: a
+/// `RETURN` keeps its expression, each atomic statement its line.
+fn as_stored(body: &str, form: BodyForm) -> String {
+    if form == BodyForm::Return {
+        return alloc::format!("RETURN {}", body.strip_prefix("SELECT ").unwrap_or(body));
+    }
+    let each: Vec<String> = (body.split(";\n").filter(|s| !s.is_empty()))
+        .map(|s| alloc::format!(" {s};"))
+        .collect();
+    atomic(&each)
 }
 
 /// One statement of a `BEGIN ATOMIC` body on its own lines, as PostgreSQL
@@ -98,9 +132,9 @@ fn one_line(text: &str) -> String {
 
 /// Each bound name in `stmt` written bare where the search path finds the
 /// same object by it.
-fn write_for_path(stmt: &mut Statement, cat: &Catalog) {
+fn write_for_path(stmt: &mut Statement, cat: &Catalog, hidden: bool) {
     let table = |t: &mut String| {
-        let written = crate::qualify::written_relation_name(cat, t, is_qualified(t), false);
+        let written = crate::qualify::written_relation_name(cat, t, is_qualified(t), hidden);
         if let Some(w) = written.filter(|w| w != t) {
             *t = w;
         }
@@ -114,7 +148,10 @@ fn write_for_path(stmt: &mut Statement, cat: &Catalog) {
         super::view_collations::write_collation_for_path(c, cat);
         false
     };
+    // a WITH query keeps its own name
+    super::body_collations::scope::mask_ctes(stmt);
     edit_statement(stmt, &Edit::new(&node, &table).with_collation(&collation));
+    super::body_collations::scope::unmask_ctes(stmt);
     let (target, qualified) = match stmt {
         Statement::Insert(i) => (&mut i.table, &mut i.table_qualified),
         Statement::Update(u) => (&mut u.table, &mut u.table_qualified),
@@ -122,9 +159,8 @@ fn write_for_path(stmt: &mut Statement, cat: &Catalog) {
         _ => return,
     };
     // a target the path reaches by its bare name is written bare
-    let written = crate::qualify::written_relation_name(cat, target, *qualified, false);
-    if let Some(bare) = written.filter(|w| !is_qualified(w)) {
-        *target = bare;
-        *qualified = false;
+    if let Some(w) = crate::qualify::written_relation_name(cat, target, *qualified, hidden) {
+        *qualified = is_qualified(&w);
+        *target = w;
     }
 }

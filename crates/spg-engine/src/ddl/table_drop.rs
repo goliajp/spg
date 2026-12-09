@@ -17,6 +17,8 @@ enum Dependent {
     View(String),
     /// the child table and the constraint
     Key(String, String),
+    /// a routine whose SQL-standard body reads it, and how it is named
+    Routine(String, String),
 }
 
 /// What a DROP TABLE finds.
@@ -29,6 +31,7 @@ struct Found {
     walked: Vec<String>,
     /// the child tables and names of the keys that go
     keys: Vec<(String, String)>,
+    routines: Vec<String>,
     /// each dependent, and the object it depends on
     told: Vec<(String, String)>,
 }
@@ -100,6 +103,12 @@ impl Engine {
             }
         }
         self.remove_foreign_keys(&found.keys);
+        for f in &found.routines {
+            // what depends on the routine goes with it
+            self.drop_function_dependents(f, true)?;
+            self.drop_aggregates_using(f, true)?;
+            self.active_catalog_mut().drop_function_by_key(f);
+        }
         for key in found.tables.iter().rev() {
             self.drop_one_table(key);
         }
@@ -165,6 +174,9 @@ impl Engine {
                 direct.push((at, Dependent::Key(child, con)));
             }
         }
+        for (f, shown) in self.routines_reading(key) {
+            direct.push((None, Dependent::Routine(f, shown)));
+        }
         direct.sort_by_key(|(at, _)| core::cmp::Reverse(*at));
         let partitioned = crate::partition::is_partition_parent(cat, key);
         for (_, dependent) in direct {
@@ -209,6 +221,11 @@ impl Engine {
                     found.told.push((shown, on.clone()));
                     found.keys.push((child, con));
                 }
+                Dependent::Routine(f, shown) if !found.routines.contains(&f) => {
+                    found.told.push((shown, on.clone()));
+                    found.routines.push(f);
+                }
+                Dependent::Routine(..) => {}
             }
         }
     }

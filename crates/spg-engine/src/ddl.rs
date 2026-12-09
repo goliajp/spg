@@ -4401,7 +4401,7 @@ impl Engine {
             arg_defaults: crate::routine_defaults::declared(&s.args)?,
             config,
             older_release: crate::replay_mode::older_release(),
-            body_form: Some(s.body_form),
+            body_form: (!crate::replay_mode::older_release()).then_some(s.body_form),
         };
         crate::procedure::refuse_replacing(self.active_catalog(), &def, s.or_replace)?;
         self.store_function(def, s.or_replace)?;

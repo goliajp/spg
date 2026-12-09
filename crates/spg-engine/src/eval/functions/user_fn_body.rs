@@ -27,6 +27,16 @@ pub(super) fn user_fn_body_expr(def: &spg_storage::FunctionDef) -> Result<Expr, 
     let unsupported = |detail: &str| EvalError::TypeMismatch {
         detail: format!("function {:?}: {detail}", def.name),
     };
+    // a body of no statement answers nothing for a routine of no result;
+    // one declared to return a value is refused below, as PG refuses it
+    let no_result =
+        def.returns.trim().eq_ignore_ascii_case("void") || crate::procedure::is_procedure(def);
+    if def.language.eq_ignore_ascii_case("sql")
+        && no_result
+        && body.trim_end_matches(';').trim().is_empty()
+    {
+        return Ok(Expr::Literal(spg_sql::ast::Literal::Null));
+    }
     if def.language.eq_ignore_ascii_case("sql") {
         let stmt =
             spg_sql::parser::parse_stored_statement(body.trim_end_matches(';')).map_err(|e| {

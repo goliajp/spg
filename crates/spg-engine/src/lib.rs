@@ -2772,10 +2772,7 @@ impl Engine {
         let owned_views: Vec<String> = bag.temp_views.iter().cloned().collect();
         let prefix = Self::temp_prefix_for(self.temp_number_of(id));
         self.shared.temp_numbers.lock().remove(&id);
-        for logical in owned {
-            let mangled = alloc::format!("{prefix}{logical}");
-            self.world.catalog.drop_table(&mangled);
-        }
+        self.drop_session_tables(&prefix, owned);
         for logical in owned_seqs {
             let mangled = alloc::format!("{prefix}{logical}");
             self.world.catalog.drop_sequence(&mangled);

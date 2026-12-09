@@ -53,7 +53,7 @@ pub(super) fn sql_body(oid: Option<i64>, ctx: &EvalContext<'_>) -> Value<'static
     ctx.catalog
         .and_then(|cat| {
             let f = crate::system_catalog::user_function_for_oid(cat, oid)?;
-            crate::ddl::routine_text::sql_body(cat, f)
+            crate::ddl::routine_text::sql_body(cat, f, super::public_hidden_in(ctx))
         })
         .map_or(Value::Null, Value::text)
 }
