@@ -171,6 +171,19 @@ hstore's `hstore` are built in, and can be used without
 and adds the extension's rows to `pg_extension`, `pg_type` and
 `pg_proc`, which `pg_dump` reads.
 
+SPG keeps only tables, sequences and views in a session's temporary
+namespace. When `pg_temp` is the first schema of the search path
+(`SET search_path = pg_temp, public`), PostgreSQL creates every object a
+CREATE names without a schema there, as a temporary object. SPG does that
+for `CREATE TABLE`, `CREATE SEQUENCE`, `CREATE VIEW`, `CREATE TABLE AS`
+and `SELECT INTO`, and refuses the other kinds with SQLSTATE 0A000
+(`temporary functions are not supported`, and so on): collations,
+functions and procedures, domains, types, aggregates, operators, text
+search configurations and dictionaries, conversions, statistics objects
+and materialized views. The same CREATE with an explicit `pg_temp.`
+schema is refused the same way. Put `pg_temp` later on the path, or name
+a permanent schema, to create these objects.
+
 For an extension name unavailable in the current build, SPG can accept
 `CREATE EXTENSION` and record the name in `pg_extension` so a dump can
 restore. It warns that the extension is "not provided by this build".
