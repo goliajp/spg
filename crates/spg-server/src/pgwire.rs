@@ -23,6 +23,7 @@ pub(crate) mod chained;
 mod copy_context;
 mod copy_freeze;
 mod deadlock_wait;
+mod deferred_parse;
 pub(crate) mod failed_block;
 mod fastpath;
 mod field_position;
@@ -3212,6 +3213,8 @@ struct PreparedStmt {
     reads_clock: bool,
     /// The SQL as the client sent it, for `current_query()` and `pg_stat_activity.query`.
     text: String,
+    /// A refusal PostgreSQL gives this statement at Execute, not at Parse.
+    deferred: Option<ExecuteError>,
 }
 
 #[derive(Debug, Clone)]
@@ -3326,34 +3329,34 @@ fn handle_parse(
         cur += 4;
     }
     let _ = cur; // silence "unused" if we add fields later
-    // parsed once here, for Bind and Execute to reuse; a parse error
-    // fails Parse rather than the first Execute
-    //
-    // the plan cache spares a repeated Parse; its LRU needs `write()`
+    // parsed once here, for Bind and Execute to reuse; a parse error fails Parse unless
+    // PostgreSQL raises it at Execute. The plan cache's LRU needs `write()`
     let mut eng = crate::handles::write(state).map_err(|_| {
         (
             std::borrow::Cow::Borrowed("XX000"),
             "Parse: engine lock poisoned".to_string(),
         )
     })?;
-    let ast = eng
-        .prepare_cached(&sql)
-        // 8.0.2 — the parser's own sentence, as PostgreSQL answers it, with no stage label
-        .map_err(|e| {
+    // the parser's own sentence with no stage label, in the class a simple Query gives it
+    let (ast, deferred) = match eng.prepare_cached(&sql) {
+        Ok(ast) => (ast, None),
+        Err(e) => {
             let message = format!("{e}");
             let e = EngineError::Parse(e);
-            *error_position = in_parse_text(&e, &text, &sql);
-            // the class a simple Query gives the same refusal (42704 for an unknown collation)
-            (engine_error_to_wire(&e).0, message)
-        })?;
-    // v7.37 (SPGS small-query bar) — describe at Parse time and
-    // cache the wire-format RowDescription body. For repeated
-    // executions of the same prepared statement (the sqlx hot
-    // shape) every Execute now skips re-deriving the column shape
-    // and re-encoding the protocol body.
-    // v7.40.11 — and PG's parse analysis, which runs here: a statement
-    // naming a relation or a column that does not exist is refused at
-    // Parse there, not at Execute.
+            let at = in_parse_text(&e, &text, &sql);
+            let refusal = (engine_error_to_wire(&e).0, message);
+            if !deferred_parse::defers(&sql, &refusal.1) {
+                *error_position = at;
+                return Err(refusal);
+            }
+            (
+                spg_sql::ast::Statement::Empty,
+                Some((refusal.0, refusal.1, at)),
+            )
+        }
+    };
+    // described once, its RowDescription body cached for every Execute; and PG's parse
+    // analysis runs here: a relation or a column that does not exist is refused at Parse
     let (inferred_oids, columns) = eng
         .seeing_tx(tx_id, |e| {
             e.describe_prepared_declared(&ast, &param_type_oids)
@@ -3369,20 +3372,14 @@ fn handle_parse(
     } else {
         Some(encode_row_description_body(&columns, &[], &[]))
     };
-    // r1058 — a PREPARE statement's `$n` belong to the INNER
-    // statement, not to this Parse message: live PG18 accepts
-    // `Parse("PREPARE p(int) AS SELECT $1")` + a zero-parameter Bind
-    // and answers the PREPARE tag (verified over \bind). The textual
-    // count made the server demand Bind parameters the client
-    // rightly never sends — every corpus PREPARE broke over the
-    // extended protocol (perm-runner server_extended leg).
+    // a PREPARE statement's `$n` belong to its inner statement: PG18 binds
+    // `Parse("PREPARE p(int) AS SELECT $1")` with no parameters
     let placeholder_count = if matches!(ast, spg_sql::ast::Statement::Prepare { .. }) {
         0
     } else {
         count_placeholders(&sql)
     };
-    // v7.39 (binary results) — clients like tokio-postgres declare no param OIDs and rely on
-    // Describe's inference, which decodes their binary Bind values too
+    // clients that declare no parameter types decode their binary Bind values by inference
     let mut param_type_oids = param_type_oids;
     if param_type_oids.len() < inferred_oids.len() {
         param_type_oids.resize(inferred_oids.len(), 0);
@@ -3411,6 +3408,7 @@ fn handle_parse(
             reads_clock,
             sql,
             text,
+            deferred,
         },
     );
     Ok(())
@@ -4067,6 +4065,9 @@ fn handle_execute(
             portal.stmt_name
         ))
     })?;
+    if let Some(refusal) = &stmt.deferred {
+        return Err(refusal.clone());
+    }
     // v7.17.0 Phase 2.3 — resolve per-statement deadline before
     // taking the engine lock so the lock-hold window matches the
     // simple-query path; the cancel token rides into
@@ -4078,12 +4079,8 @@ fn handle_execute(
         .cancel_flag
         .store(false, std::sync::atomic::Ordering::Relaxed);
     let cancel = statement_cancel(settings, &conn_state.cancel_flag);
-    // v6.1.1: dispatch through `Engine::execute_prepared` — the
-    // AST is reused from Parse; only the substitute walk + dispatch
-    // happen here. No SQL re-parse, no canned-response check (the
-    // canned probes are simple-query shape only; an ORM that
-    // PREPAREs `SELECT version()` doesn't need the canned path
-    // because the engine itself will satisfy it).
+    // the AST is reused from Parse: no re-parse, and no canned-response check (the engine
+    // itself answers a prepared `SELECT version()`)
     let needs_write = !matches!(&stmt.ast, spg_sql::ast::Statement::Select(_));
     // streaming SELECT path for SELECT prepared statements with no bound parameters. Skips the
     // intermediate `Vec<Row>` and emits DataRow frames straight into `stream` as the engine
