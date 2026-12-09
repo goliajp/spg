@@ -309,7 +309,6 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if msg.contains("invalid input syntax for type date")
         || msg.contains("invalid input syntax for type time")
         || msg.contains("invalid input syntax for type interval")
-        || msg.contains("did not match any of the allowed values for this field")
         || template::field_error(&msg)
     {
         "22007"

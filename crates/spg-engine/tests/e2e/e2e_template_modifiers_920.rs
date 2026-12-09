@@ -102,3 +102,28 @@ fn template_field_refusals_keep_apart_from_input_syntax() {
     .collect();
     assert_eq!(got, ["22007", "22007", "22P02", "22P02"]);
 }
+
+/// Every template field refusal starts `invalid value "`, an era marker or zone abbreviation
+/// the field does not know included; an integer's input error quoting a refusal's words is
+/// 22P02. The codes are what PostgreSQL 18.6 answered.
+#[test]
+fn a_refusal_is_told_by_how_it_starts_not_by_its_words() {
+    let mut e = Engine::new();
+    let got: Vec<(&str, String)> = [
+        "SELECT to_date('2024 XX', 'YYYY BC')",
+        "SELECT to_timestamp('2024-01-01 XYZ', 'YYYY-MM-DD TZ')",
+        "SELECT 'did not match any of the allowed values for this field'::int",
+        "SELECT 'invalid value \"a\" for \"MM\"'::int",
+    ]
+    .iter()
+    .map(|sql| match e.execute(sql) {
+        Ok(_) => (*sql, String::from("ok")),
+        Err(err) => (
+            *sql,
+            spg_engine::sqlstate::error_to_wire(&err).0.to_string(),
+        ),
+    })
+    .collect();
+    let codes: Vec<&str> = got.iter().map(|(_, c)| c.as_str()).collect();
+    assert_eq!(codes, ["22007", "22007", "22P02", "22P02"], "{got:?}");
+}
