@@ -42,28 +42,37 @@ pub(crate) fn made_oid(identity: &str) -> Option<u32> {
         .ok()
 }
 
-/// Whether `named`, a key's own collation, is the one `written` names: the
-/// same name, or the collation `CREATE COLLATION` made that `written`
-/// reaches by its schema or along the search path.
+/// Whether `named`, a key's own collation, is the one `written` names: a
+/// built-in one by its name, or the collation `CREATE COLLATION` made
+/// that `written` reaches by its schema or along the search path, which
+/// looks in `pg_catalog` after the schemas it lists before it.
 pub(crate) fn names_same(cat: &Catalog, named: &str, written: &str) -> bool {
-    use spg_sql::namespace::{bare_of, schema_of};
-    let Some(key) = made_oid(named).and_then(|oid| cat.object_for_oid(OidClass::Collation, oid))
-    else {
-        return named.eq_ignore_ascii_case(written);
+    use spg_sql::namespace::bare_of;
+    let key = made_oid(named).and_then(|oid| cat.object_for_oid(OidClass::Collation, oid));
+    let (schema, bare) = match written.rsplit_once(['.', spg_sql::namespace::SEP]) {
+        Some((schema, bare)) => (Some(schema), bare),
+        None => (None, written),
     };
-    match written.rsplit_once(['.', spg_sql::namespace::SEP]) {
-        Some((schema, bare)) => schema_of(key) == schema && bare_of(key) == bare,
-        None => {
-            let named_in = |s: &alloc::string::String| {
-                cat.collations()
-                    .any(|c| bare_of(&c.key) == written && cat.in_schema_here(&c.key, s))
-            };
-            bare_of(key) == written
-                && (cat.effective_search_path().iter())
-                    .find(|s| named_in(s))
-                    .is_some_and(|s| cat.in_schema_here(key, s))
+    let (before, path) = (cat.schemas_before_catalog(), cat.effective_search_path());
+    let order = (before.iter().map(String::as_str)).chain(["pg_catalog"]);
+    let order = order.chain(path.iter().map(String::as_str));
+    let schemas: alloc::vec::Vec<&str> = match schema {
+        Some(schema) => alloc::vec![schema],
+        None => order.collect(),
+    };
+    let user_in = |s: &str| {
+        cat.collations()
+            .find(|c| bare_of(&c.key) == bare && cat.in_schema_here(&c.key, s))
+    };
+    for s in schemas {
+        if s == "pg_catalog" && crate::ddl::collations::builtin(bare).is_some() {
+            return key.is_none() && named.eq_ignore_ascii_case(bare);
+        }
+        if let Some(c) = user_in(s) {
+            return key == Some(c.key.as_str());
         }
     }
+    key.is_none() && named.eq_ignore_ascii_case(written)
 }
 
 /// The name a collation is performed by.

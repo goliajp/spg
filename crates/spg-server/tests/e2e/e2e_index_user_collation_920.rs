@@ -169,3 +169,201 @@ fn a_copied_index_keeps_the_collation_and_on_conflict_names_it() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// DROP COLLATION names an index by its bare name where the search path
+/// reaches it, and a constraint cannot adopt an index whose key orders by
+/// a collation other than its column's (42809), so CASCADE never leaves
+/// a constraint without its index.
+#[test]
+fn a_drop_names_a_visible_index_bare_and_no_constraint_adopts_a_collated_key() {
+    use crate::e2e_table_locks_920::err_detail;
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    assert_eq!(
+        simple(
+            &mut s,
+            "CREATE SCHEMA s; CREATE COLLATION s.c (locale = 'C'); CREATE SCHEMA o; \
+             CREATE TABLE o.t (a text); CREATE INDEX ti ON o.t (a COLLATE s.c); \
+             CREATE TABLE pt (a text); CREATE INDEX pti ON pt (a COLLATE s.c)"
+        ),
+        "C CREATE SCHEMA\nC CREATE COLLATION\nC CREATE SCHEMA\nC CREATE TABLE\n\
+         C CREATE INDEX\nC CREATE TABLE\nC CREATE INDEX"
+    );
+    let refused = "2BP01 cannot drop collation s.c because other objects depend on it";
+    let (e, d) = err_detail(&mut s, "DROP COLLATION s.c");
+    assert_eq!(e, refused);
+    assert_eq!(
+        d,
+        "index o.ti depends on collation s.c\nindex pti depends on collation s.c"
+    );
+    assert_eq!(simple(&mut s, "SET search_path = o, public"), "C SET");
+    let (e, d) = err_detail(&mut s, "DROP COLLATION s.c");
+    assert_eq!(e, refused);
+    assert_eq!(
+        d,
+        "index ti depends on collation s.c\nindex pti depends on collation s.c"
+    );
+    assert_eq!(simple(&mut s, "RESET search_path"), "C RESET");
+    assert_eq!(
+        simple(
+            &mut s,
+            "CREATE TABLE u (a text); CREATE UNIQUE INDEX ui ON u (a COLLATE s.c)"
+        ),
+        "C CREATE TABLE\nC CREATE INDEX"
+    );
+    let (e, d) = err_detail(
+        &mut s,
+        "ALTER TABLE u ADD CONSTRAINT uq UNIQUE USING INDEX ui",
+    );
+    assert_eq!(
+        e,
+        "42809 index \"ui\" column number 1 does not have default sorting behavior"
+    );
+    assert_eq!(
+        d,
+        "Cannot create a primary key or unique constraint using such an index."
+    );
+    assert_eq!(
+        simple(&mut s, "DROP COLLATION s.c CASCADE"),
+        "C DROP COLLATION"
+    );
+    assert_eq!(
+        simple(
+            &mut s,
+            "SELECT count(*) FROM pg_indexes WHERE indexname IN ('ti', 'pti', 'ui', 'uq')"
+        ),
+        "T count:20\nD 0\nC SELECT 1"
+    );
+    assert_eq!(
+        simple(
+            &mut s,
+            "SELECT count(*) FROM pg_constraint WHERE conrelid = 'u'::regclass"
+        ),
+        "T count:20\nD 0\nC SELECT 1"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// An unqualified `COLLATE "C"` in ON CONFLICT is `pg_catalog`'s unless
+/// the search path lists a schema before `pg_catalog` that has one.
+const BUILTIN_FIRST: [(&str, &str); 10] = [
+    (
+        "CREATE COLLATION public.\"C\" (locale = 'C'); CREATE TABLE q (a text); \
+         CREATE UNIQUE INDEX qu ON q (a COLLATE public.\"C\")",
+        "C CREATE COLLATION\nC CREATE TABLE\nC CREATE INDEX",
+    ),
+    (
+        "INSERT INTO q VALUES ('x') ON CONFLICT (a COLLATE \"C\") DO NOTHING",
+        "E 42P10",
+    ),
+    (
+        "INSERT INTO q VALUES ('x') ON CONFLICT (a COLLATE public.\"C\") DO NOTHING",
+        "C INSERT 0 1",
+    ),
+    ("SET search_path = public, pg_catalog", "C SET"),
+    (
+        "INSERT INTO q VALUES ('x') ON CONFLICT (a COLLATE \"C\") DO NOTHING",
+        "C INSERT 0 0",
+    ),
+    ("RESET search_path", "C RESET"),
+    (
+        "CREATE TABLE q2 (a text); CREATE UNIQUE INDEX q2u ON q2 (a COLLATE \"C\")",
+        "C CREATE TABLE\nC CREATE INDEX",
+    ),
+    (
+        "INSERT INTO q2 VALUES ('x') ON CONFLICT (a COLLATE \"C\") DO NOTHING",
+        "C INSERT 0 1",
+    ),
+    (
+        "INSERT INTO q2 VALUES ('x') ON CONFLICT (a COLLATE public.\"C\") DO NOTHING",
+        "E 42P10",
+    ),
+    (
+        "INSERT INTO q2 VALUES ('x') ON CONFLICT (a COLLATE pg_catalog.\"C\") DO NOTHING",
+        "C INSERT 0 0",
+    ),
+];
+
+#[test]
+fn on_conflict_reads_an_unqualified_collation_along_the_path() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for (sql, want) in BUILTIN_FIRST {
+        assert_eq!(simple(&mut s, sql), want, "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A range over a composite index whose key collation is not its column's
+/// answers by the collation the query compares with.
+const RANGES: [(&str, &str); 12] = [
+    (
+        "CREATE TABLE r (a text COLLATE \"en-x-icu\", b int); \
+         CREATE INDEX ri ON r (a COLLATE \"C\", b)",
+        "C CREATE TABLE\nC CREATE INDEX",
+    ),
+    (
+        "INSERT INTO r SELECT x, g FROM unnest(ARRAY['a', 'B', 'b', 'C', 'Z', 'z', 'e', 'E', \
+         'é', '_x', '1']) x, generate_series(1, 3) g; ANALYZE r",
+        "C INSERT 0 33\nC ANALYZE",
+    ),
+    (
+        "SELECT string_agg(a || b, ',' ORDER BY a, b) FROM r WHERE a > 'B' AND a < 'z'",
+        "T string_agg:25\nD C1,C2,C3,e1,e2,e3,E1,E2,E3,é1,é2,é3\nC SELECT 1",
+    ),
+    (
+        "SELECT string_agg(a || b, ',' ORDER BY a COLLATE \"C\", b) FROM r \
+         WHERE a COLLATE \"C\" > 'B' AND a COLLATE \"C\" < 'z'",
+        "T string_agg:25\nD C1,C2,C3,E1,E2,E3,Z1,Z2,Z3,_x1,_x2,_x3,a1,a2,a3,b1,b2,b3,e1,e2,e3\n\
+         C SELECT 1",
+    ),
+    (
+        "SELECT string_agg(a || b, ',' ORDER BY a, b) FROM r \
+         WHERE a >= 'b' AND a <= 'e' AND b = 2",
+        "T string_agg:25\nD b2,B2,C2,e2\nC SELECT 1",
+    ),
+    (
+        "CREATE SCHEMA s; CREATE COLLATION s.u (provider = icu, locale = 'und'); \
+         CREATE TABLE r2 (a text COLLATE \"C\", b int); CREATE INDEX r2i ON r2 (a COLLATE s.u, b); \
+         INSERT INTO r2 SELECT a, b FROM r; ANALYZE r2",
+        "C CREATE SCHEMA\nC CREATE COLLATION\nC CREATE TABLE\nC CREATE INDEX\nC INSERT 0 33\n\
+         C ANALYZE",
+    ),
+    ("SET enable_seqscan = off", "C SET"),
+    (
+        "SELECT string_agg(a || b, ',' ORDER BY a, b) FROM r WHERE a > 'B' AND a < 'z'",
+        "T string_agg:25\nD C1,C2,C3,e1,e2,e3,E1,E2,E3,é1,é2,é3\nC SELECT 1",
+    ),
+    (
+        "SELECT string_agg(a || b, ',' ORDER BY a COLLATE \"C\", b) FROM r \
+         WHERE a COLLATE \"C\" BETWEEN 'C' AND 'b' AND b > 1",
+        "T string_agg:25\nD C2,C3,E2,E3,Z2,Z3,_x2,_x3,a2,a3,b2,b3\nC SELECT 1",
+    ),
+    (
+        "SELECT string_agg(a || b, ',' ORDER BY a, b) FROM r2 WHERE a > 'B' AND a < 'z'",
+        "T string_agg:25\nD C1,C2,C3,E1,E2,E3,Z1,Z2,Z3,_x1,_x2,_x3,a1,a2,a3,b1,b2,b3,e1,e2,e3\n\
+         C SELECT 1",
+    ),
+    (
+        "SELECT string_agg(a || b, ',' ORDER BY a COLLATE s.u, b) FROM r2 \
+         WHERE a COLLATE s.u > 'B' AND a COLLATE s.u < 'z' AND b <> 2",
+        "T string_agg:25\nD C1,C3,e1,e3,E1,E3,é1,é3\nC SELECT 1",
+    ),
+    (
+        "SELECT a, b FROM r2 WHERE a COLLATE s.u >= 'Z' ORDER BY a COLLATE s.u, b LIMIT 4",
+        "T a:25 b:23\nD Z|1\nD Z|2\nD Z|3\nC SELECT 3",
+    ),
+];
+
+#[test]
+fn a_range_over_a_key_collated_otherwise_answers_by_the_query_collation() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for (sql, want) in RANGES {
+        assert_eq!(simple(&mut s, sql), want, "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
