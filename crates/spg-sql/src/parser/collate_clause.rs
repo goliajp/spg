@@ -150,4 +150,59 @@ impl Parser {
             },
         })
     }
+
+    /// PostgreSQL's BETWEEN takes a restricted expression for its lower
+    /// bound, without COLLATE, so one written there outside parentheses is
+    /// a syntax error. Where such a COLLATE stands, looked for before the
+    /// bound is read (reading it spends the tokens).
+    pub(super) fn collate_in_bound(&self) -> Option<usize> {
+        if self.mysql_dialect {
+            return None;
+        }
+        let word = |t: &Token, w: &str| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w));
+        let mut depth = 0usize;
+        for (i, t) in self.tokens.iter().enumerate().skip(self.pos) {
+            match t {
+                Token::LParen | Token::LBracket => depth += 1,
+                _ if word(t, "case") => depth += 1,
+                Token::RParen | Token::RBracket => depth = depth.checked_sub(1)?,
+                _ if word(t, "end") => depth = depth.checked_sub(1)?,
+                Token::And | Token::Comma | Token::Semicolon | Token::Eof if depth == 0 => {
+                    return None;
+                }
+                _ if depth == 0 && word(t, "collate") => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Refuses the COLLATE [`Parser::collate_in_bound`] found once the
+    /// bound that holds it has been read.
+    pub(super) fn refuse_collate_in_bound(&self, at: Option<usize>) -> Result<(), ParseError> {
+        match at {
+            Some(i) if i < self.pos => {
+                Err(self.err_at(i, String::from("unexpected token in a BETWEEN bound")))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parser::parse_statement;
+
+    #[test]
+    fn a_between_lower_bound_takes_no_collate() {
+        let e =
+            parse_statement("SELECT 1 WHERE 'a' BETWEEN 'b' COLLATE \"C\" AND 'c'").unwrap_err();
+        assert_eq!(e.token_pos, 6, "{e:?}");
+        for ok in [
+            "SELECT 1 WHERE 'a' BETWEEN ('b' COLLATE \"C\") AND 'c'",
+            "SELECT 1 WHERE 'a' COLLATE \"C\" BETWEEN 'b' AND 'c' COLLATE \"C\"",
+        ] {
+            parse_statement(ok).unwrap();
+        }
+    }
 }

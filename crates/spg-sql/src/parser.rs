@@ -19321,7 +19321,9 @@ impl Parser {
             }
             false
         };
+        let collate = self.collate_in_bound();
         let low = self.parse_expr(6)?;
+        self.refuse_collate_in_bound(collate)?;
         if !matches!(self.peek(), Token::And) {
             return Err(self.err(format!(
                 "expected AND after BETWEEN low bound, got {:?}",

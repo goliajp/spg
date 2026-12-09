@@ -98,11 +98,10 @@ impl Derived {
 
     fn combine(self, other: Self) -> Self {
         match (self, other) {
+            // an explicit one wins over a conflict too (PG18)
+            (Self::Explicit(a), _) | (_, Self::Explicit(a)) => Self::Explicit(a),
             (c @ Self::Conflict(..), _) | (_, c @ Self::Conflict(..)) => c,
             (Self::Absent, x) | (x, Self::Absent) => x,
-            (Self::Explicit(a), _) | (Self::None | Self::Implicit(_), Self::Explicit(a)) => {
-                Self::Explicit(a)
-            }
             (Self::Implicit(a), Self::Implicit(b)) => {
                 if a == b {
                     Self::Implicit(a)

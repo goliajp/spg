@@ -108,3 +108,44 @@ fn collation_conflicts_point_where_postgres_points() {
         Some("Use the COLLATE clause to set the collation explicitly.")
     );
 }
+
+/// An explicit collation settles a comparison two implicit ones conflict
+/// in, and BETWEEN's lower bound takes no COLLATE (a syntax error there).
+#[test]
+fn an_explicit_collation_settles_an_implicit_conflict() {
+    let dir = common::tmp_base().join(format!("spg-e2e-collsettle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("spg.db"))
+        .with_pgwire()
+        .spawn();
+    let _child = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    run(
+        &mut s,
+        "CREATE TABLE t (a text COLLATE \"C\", b text COLLATE \"POSIX\", c text)",
+    );
+    run(&mut s, "INSERT INTO t VALUES ('x', 'y', 'z')");
+    for sql in [
+        "SELECT (a || b) < (c COLLATE \"C\") FROM t",
+        "SELECT (c COLLATE \"POSIX\") > a || b FROM t",
+        "SELECT * FROM t WHERE a || b = c COLLATE \"C\"",
+    ] {
+        run(&mut s, sql);
+    }
+    let sql = "SELECT * FROM t WHERE c COLLATE \"C\" BETWEEN b COLLATE \"POSIX\" AND 'z'";
+    let e = query(&mut s, sql)
+        .into_iter()
+        .find(|m| m.ty == b'E')
+        .expect("refused");
+    assert_eq!(field(&e.body, b'C').as_deref(), Some("42601"));
+    assert_eq!(
+        field(&e.body, b'M').as_deref(),
+        Some("syntax error at or near \"COLLATE\"")
+    );
+    assert_eq!(field(&e.body, b'P'), Some(nth_at(sql, "COLLATE", 1)));
+    run(
+        &mut s,
+        "SELECT * FROM t WHERE c BETWEEN (b COLLATE \"POSIX\") AND 'z' COLLATE \"POSIX\"",
+    );
+}
