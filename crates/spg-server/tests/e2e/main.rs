@@ -1076,6 +1076,7 @@ mod e2e_rule_command_once_920;
 mod e2e_rule_commands_on_the_wire_920;
 mod e2e_rule_firing_920;
 mod e2e_rule_instead_nothing_also_920;
+mod e2e_rule_qualified_sources_920;
 mod e2e_rule_recursion_920;
 mod e2e_rule_select_rows_920;
 mod e2e_savepoint_merge_base_920;

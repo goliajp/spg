@@ -63,7 +63,9 @@ impl Engine {
                     }
                 }
                 let stmts = self.rule_statements(text, &parsed, &hits, columns)?;
-                for stmt in stmts {
+                for mut stmt in stmts {
+                    // the pre-passes a client's statement gets: `s.a` read as `a` among them
+                    self.preprocess_rest(&mut stmt);
                     self.sess_mut().rule_path.push((rule.name.clone(), at));
                     let res = self.execute_deferred_one(&rule.name, stmt, cancel);
                     self.sess_mut().rule_path.pop();
@@ -85,7 +87,8 @@ impl Engine {
                         None => {
                             let nulls = Row::new(alloc::vec![Value::Null; columns.len()]);
                             let image = Some(&nulls);
-                            let stmt = bound(&parsed, image, image, columns)?;
+                            let mut stmt = bound(&parsed, image, image, columns)?;
+                            self.preprocess_rest(&mut stmt);
                             (self.describe_columns(&stmt), Vec::new())
                         }
                     };

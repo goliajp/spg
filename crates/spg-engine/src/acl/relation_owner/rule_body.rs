@@ -41,8 +41,43 @@ impl Engine {
                 pseudo_columns(command.clone(), &pseudo)?;
             }
         }
+        if !crate::replay_mode::active() {
+            returning_lists(r)?;
+        }
         Ok(())
     }
+}
+
+/// A RETURNING list among the commands is the one of an unconditional
+/// INSTEAD rule, and there is at most one (matches PG18 behavior).
+fn returning_lists(r: &CreateRuleStatement) -> Result<(), EngineError> {
+    let mut seen = false;
+    for command in &r.commands {
+        let returns = match command {
+            Statement::Insert(i) => i.returning.is_some(),
+            Statement::Update(u) => u.returning.is_some(),
+            Statement::Delete(d) => d.returning.is_some(),
+            _ => false,
+        };
+        if !returns {
+            continue;
+        }
+        let refused = if seen {
+            "cannot have multiple RETURNING lists in a rule"
+        } else if r.when_condition.is_some() {
+            "RETURNING lists are not supported in conditional rules"
+        } else if !r.instead {
+            "RETURNING lists are not supported in non-INSTEAD rules"
+        } else {
+            seen = true;
+            continue;
+        };
+        return Err(EngineError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
+            message: String::from(refused),
+        });
+    }
+    Ok(())
 }
 
 /// Each `new.c` / `old.c` in `command` names a column of the rule's table.

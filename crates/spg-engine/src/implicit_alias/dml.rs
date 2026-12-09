@@ -78,7 +78,16 @@ pub(super) fn delete(d: &mut spg_sql::ast::DeleteStatement, scopes: &mut Scopes<
     ctes(&mut d.ctes, scopes);
     let mut level = Scope::new();
     add_target(&mut level, (&d.table, d.table_qualified), d.alias.as_ref());
+    if let Some(u) = &mut d.using {
+        add_from(&mut level, &mut u.from);
+    }
     scopes.levels.push(level);
+    if let Some(u) = &mut d.using {
+        from_slots(&mut u.from, scopes);
+        if let Some(w) = &mut u.sub_where {
+            expr(w, scopes);
+        }
+    }
     if let Some(w) = &mut d.where_ {
         expr(w, scopes);
     }

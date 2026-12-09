@@ -21,6 +21,9 @@ pub(super) fn joined(
     columns: &[ColumnSchema],
 ) -> Option<String> {
     use spg_sql::lexer::Token;
+    if image_in_sources(text, update)? {
+        return None;
+    }
     let text = &image_columns(text)?;
     let (tokens, offsets) =
         spg_sql::lexer::tokenize_with_offsets(text, spg_sql::lexer::Dialect::PG).ok()?;
@@ -76,6 +79,31 @@ pub(super) fn joined(
         (None, None) => {}
     }
     Some(sql)
+}
+
+/// Whether a FROM or USING item of `text` names NEW or OLD inside it: a
+/// subquery there cannot reach an image joined beside it.
+fn image_in_sources(text: &str, update: bool) -> Option<bool> {
+    use spg_sql::lexer::Token;
+    let (tokens, _) =
+        spg_sql::lexer::tokenize_with_offsets(text, spg_sql::lexer::Dialect::PG).ok()?;
+    let (mut depth, mut sources) = (0i32, false);
+    for (i, t) in tokens.iter().enumerate() {
+        match t {
+            Token::LParen => depth += 1,
+            Token::RParen => depth -= 1,
+            Token::From if depth == 0 && update => sources = true,
+            Token::Ident(w) if depth == 0 && !update && w == "using" => sources = true,
+            Token::Where if depth == 0 => sources = false,
+            Token::Ident(q) if sources && (q == "new" || q == "old") => {
+                if matches!(tokens.get(i + 1), Some(Token::Dot)) {
+                    return Some(true);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(false)
 }
 
 /// The name an image's column `name` has in its `(VALUES …)` list: one the
