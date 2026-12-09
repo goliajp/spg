@@ -67,3 +67,23 @@ fn template_modifiers_and_keyword_cases_read_as_postgresql_does() {
     let want: Vec<(&str, String)> = CASES.iter().map(|(x, v)| (*x, v.to_string())).collect();
     assert_eq!(got, want);
 }
+
+/// A template field's refusal is 22007; an integer's input error quoting the same words is
+/// still 22P02.
+#[test]
+fn template_field_refusals_keep_apart_from_input_syntax() {
+    let mut e = Engine::new();
+    let got: Vec<String> = [
+        "SELECT to_date('2024-ab', 'YYYY-MM')",
+        "SELECT to_date('20241x', 'YYYYMMDD')",
+        "SELECT 'x characters, but only y'::int",
+        "SELECT 'invalid value \"a\" DETAIL: Value must be an integer.'::int",
+    ]
+    .iter()
+    .map(|sql| match e.execute(sql) {
+        Ok(_) => String::from("ok"),
+        Err(err) => spg_engine::sqlstate::error_to_wire(&err).0.to_string(),
+    })
+    .collect();
+    assert_eq!(got, ["22007", "22007", "22P02", "22P02"]);
+}

@@ -27,6 +27,7 @@ fn strip_error_class(msg: &str) -> String {
 
 mod assigned;
 mod notices;
+mod template;
 mod topics;
 mod undefined_column;
 mod wire_text;
@@ -309,8 +310,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("invalid input syntax for type time")
         || msg.contains("invalid input syntax for type interval")
         || msg.contains("did not match any of the allowed values for this field")
-        || msg.contains("\" DETAIL: Value must be an integer.")
-        || msg.contains(" characters, but only ")
+        || template::field_error(&msg)
     {
         "22007"
     } else if msg.contains("invalid input syntax for type")
