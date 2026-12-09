@@ -29,6 +29,8 @@ pub(super) struct Edit<'a> {
     pub(super) table: &'a dyn Fn(&mut String) -> bool,
     collation: &'a dyn Fn(&mut String) -> bool,
     from_call: &'a dyn Fn(&mut String) -> bool,
+    /// a relation written `public.t` is handed over as public's key
+    written_public: bool,
     changed: core::cell::Cell<bool>,
 }
 
@@ -46,6 +48,7 @@ impl<'a> Edit<'a> {
             table,
             collation: &untouched,
             from_call: &untouched,
+            written_public: false,
             changed: core::cell::Cell::new(false),
         }
     }
@@ -58,9 +61,25 @@ impl<'a> Edit<'a> {
         Self { from_call, ..self }
     }
 
+    /// Hand a relation written with `public` over as public's key, so the
+    /// path does not pick another schema's of the name.
+    pub(super) fn with_written_public(self) -> Self {
+        Self {
+            written_public: true,
+            ..self
+        }
+    }
+
+    fn target(&self, name: &mut String, qualified: bool) {
+        if self.written_public && qualified && !is_qualified(name) {
+            *name = spg_sql::namespace::written_key(name);
+        }
+        self.name(name);
+    }
+
     /// A FROM item's relation name and the functions it calls.
     fn relation(&self, t: &mut TableRef) {
-        self.name(&mut t.name);
+        self.target(&mut t.name, t.qualified);
         let calls = (t.table_fn_call.iter_mut().map(|c| &mut c.0))
             .chain(t.rows_from.iter_mut().flatten().map(|(f, _)| f));
         for f in calls {
@@ -199,7 +218,7 @@ pub(super) fn edit_statement(stmt: &mut Statement, ed: &Edit<'_>) {
             Ok(())
         }
         Statement::Insert(i) => {
-            ed.name(&mut i.table);
+            ed.target(&mut i.table, i.table_qualified);
             if let Some(src) = &mut i.select_source {
                 edit_select_rest(src, ed);
             }
@@ -208,14 +227,14 @@ pub(super) fn edit_statement(stmt: &mut Statement, ed: &Edit<'_>) {
             walk_insert_exprs_mut(i, &mut exprs)
         }
         Statement::Update(u) => {
-            ed.name(&mut u.table);
+            ed.target(&mut u.table, u.table_qualified);
             let from = u.from_sources.as_deref_mut();
             let (s, t, o, n) = (&mut select, &mut table, &mut on, &mut target);
             each_dml_part_named(&mut u.ctes, from, s, t, o, n);
             walk_update_exprs_mut(u, &mut exprs)
         }
         Statement::Delete(d) => {
-            ed.name(&mut d.table);
+            ed.target(&mut d.table, d.table_qualified);
             let from = d.using.as_deref_mut();
             let (s, t, o, n) = (&mut select, &mut table, &mut on, &mut target);
             each_dml_part_named(&mut d.ctes, from, s, t, o, n);

@@ -15,6 +15,9 @@ use super::schema_rename_exprs::{Edit, edit_statement};
 use crate::eval::functions::viewdef::pg_body_query_render;
 use spg_storage::Value;
 
+mod unnamed;
+use unnamed::name_unnamed_subqueries;
+
 /// `AS $tag$…$tag$` for a string body, else the SQL-standard body.
 pub(crate) fn body_clause(cat: &Catalog, f: &FunctionDef, tag: &str) -> String {
     sql_body(cat, f, false).unwrap_or_else(|| {
@@ -51,14 +54,74 @@ fn standard(f: &FunctionDef) -> bool {
 /// when the path leaves `public` out, as pg_dump's empty one does.
 pub(crate) fn sql_body(cat: &Catalog, f: &FunctionDef, public_hidden: bool) -> Option<String> {
     let form = f.body_form.filter(|b| b.is_standard())?;
-    let laid = laid_out(cat, &f.body, form, public_hidden);
+    let laid = laid_out(cat, &f.body, form, public_hidden)
+        .filter(|text| reads_back(cat, &f.body, text, form));
     Some(laid.unwrap_or_else(|| as_stored(&f.body, form)))
+}
+
+/// Whether `text`, a body laid out for the path, reads the relations the
+/// stored body reads when run under it, as a restore runs it; a shape
+/// laid out wrong is printed as stored, every relation with its schema.
+fn reads_back(cat: &Catalog, body: &str, text: &str, form: BodyForm) -> bool {
+    let laid = match form {
+        BodyForm::Return => text
+            .strip_prefix("RETURN ")
+            .map(|e| alloc::format!("SELECT {e}")),
+        _ => (text.strip_prefix("BEGIN ATOMIC\n"))
+            .and_then(|t| t.strip_suffix("END"))
+            .map(String::from),
+    };
+    let laid = laid.and_then(|t| spg_sql::parser::parse_statements(&t).ok());
+    let stored = spg_sql::parser::parse_stored_statements(body).ok();
+    match (laid, stored) {
+        (Some(mut laid), Some(mut stored)) => {
+            relations_read(cat, &mut laid) == relations_read(cat, &mut stored)
+        }
+        _ => false,
+    }
+}
+
+/// The keys of the relations each statement of `stmts` reads or writes,
+/// in order: a write's target first, then what its query reads.
+fn relations_read(cat: &Catalog, stmts: &mut [Statement]) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    let key = |name: &str, qualified| crate::qualify::stored_relation_key(cat, name, qualified);
+    for stmt in stmts {
+        let query = match stmt {
+            Statement::Select(sel) => Some(sel),
+            Statement::Insert(i) => {
+                out.push(key(&i.table, i.table_qualified));
+                i.select_source.as_deref_mut()
+            }
+            Statement::Update(u) => {
+                out.push(key(&u.table, u.table_qualified));
+                None
+            }
+            Statement::Delete(d) => {
+                out.push(key(&d.table, d.table_qualified));
+                None
+            }
+            _ => None,
+        };
+        if let Some(sel) = query {
+            crate::qualify::for_each_relation_ref(sel, &[], &mut |t, _| {
+                out.push(key(&t.name, t.qualified));
+            });
+        }
+    }
+    out
 }
 
 fn laid_out(cat: &Catalog, body: &str, form: BodyForm, hidden: bool) -> Option<String> {
     let mut stmts = spg_sql::parser::parse_stored_statements(body).ok()?;
     for stmt in &mut stmts {
-        write_for_path(stmt, cat, hidden);
+        if let Statement::Select(sel) = stmt {
+            name_unnamed_subqueries(sel);
+        }
+        // a query is written for the path as it is laid out, from its keys
+        if form == BodyForm::Return || !matches!(stmt, Statement::Select(_)) {
+            write_for_path(stmt, cat, hidden);
+        }
     }
     if form == BodyForm::Return {
         let [Statement::Select(sel)] = stmts.as_mut_slice() else {
@@ -154,19 +217,29 @@ fn write_for_path(stmt: &mut Statement, cat: &Catalog, hidden: bool) {
         super::view_collations::write_collation_for_path(c, cat);
         false
     };
+    // the edit writes the target too, by its name alone; it is written
+    // once, below, from its stored name
+    let stored = dml_target(stmt).map(|(t, _)| t.clone());
     // a WITH query keeps its own name
     super::body_collations::scope::mask_ctes(stmt);
     edit_statement(stmt, &Edit::new(&node, &table).with_collation(&collation));
     super::body_collations::scope::unmask_ctes(stmt);
-    let (target, qualified) = match stmt {
-        Statement::Insert(i) => (&mut i.table, &mut i.table_qualified),
-        Statement::Update(u) => (&mut u.table, &mut u.table_qualified),
-        Statement::Delete(d) => (&mut d.table, &mut d.table_qualified),
-        _ => return,
+    let (Some((target, qualified)), Some(stored)) = (dml_target(stmt), stored) else {
+        return;
     };
+    *target = stored;
     // a target the path reaches by its bare name is written bare
     if let Some(w) = crate::qualify::written_relation_name(cat, target, *qualified, hidden) {
         *qualified = is_qualified(&w);
         *target = w;
+    }
+}
+
+fn dml_target(stmt: &mut Statement) -> Option<(&mut String, &mut bool)> {
+    match stmt {
+        Statement::Insert(i) => Some((&mut i.table, &mut i.table_qualified)),
+        Statement::Update(u) => Some((&mut u.table, &mut u.table_qualified)),
+        Statement::Delete(d) => Some((&mut d.table, &mut d.table_qualified)),
+        _ => None,
     }
 }

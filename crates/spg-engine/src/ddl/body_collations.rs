@@ -167,7 +167,7 @@ impl Engine {
             super::view_routines::bind_node(n, cat);
             false
         };
-        let ed = Edit::new(&node, &table).with_collation(&bind);
+        let ed = (Edit::new(&node, &table).with_collation(&bind)).with_written_public();
         // a WITH query of a relation's name is no relation
         scope::mask_ctes(stmt);
         edit_statement(stmt, &ed);
