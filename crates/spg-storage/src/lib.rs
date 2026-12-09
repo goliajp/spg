@@ -5820,7 +5820,7 @@ pub struct CompositeDef {
     pub field_collations: Vec<Option<String>>,
     /// Parallel to `fields`: the `[]`s each field's type was declared with (v153+).
     pub field_ndims: Vec<Option<u8>>,
-    /// Parallel to `fields`: the `atttypmod` its `DataType` cannot hold, -1 for none (v156+).
+    /// Parallel to `fields`: the `atttypmod` its `DataType` cannot hold, -1 for none (v157+).
     pub field_typmods: Vec<i32>,
 }
 
@@ -9280,8 +9280,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v150 the prefix of each index key part after the first; v151 the order MySQL lists the keys in;
 /// v152 what MySQL declared of a column and a table beside their types; v153 the `[]`s of an
 /// array column's and a composite field's declared type; v154 the chosen clustering index; v155
-/// which routines and views this release stored; v156 a composite field's type modifier.
-const FILE_VERSION: u8 = 156;
+/// which routines and views this release stored; v156 how each routine's body was written.
+/// v157 a composite field's type modifier.
+const FILE_VERSION: u8 = 157;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {

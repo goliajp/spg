@@ -1,7 +1,7 @@
 //! The type modifier each composite field declares beyond its `DataType`
 //! (`timestamp(2)`, `interval(2)`, `numeric(4,1)[]`), which
 //! `pg_attribute.atttypmod` reports and a value cast to the type is
-//! rounded or cut to (FILE_VERSION 156+). The catalog's section lists each
+//! rounded or cut to (FILE_VERSION 157+). The catalog's section lists each
 //! one that is not -1: `[u32 count]([str type][u16 field][i32 typmod]) ×
 //! count`. An older image records none, and its fields read -1.
 
@@ -89,6 +89,21 @@ mod tests {
         let mut none = Vec::new();
         catalog(vec![-1; 3]).write_field_typmods(&mut none);
         assert_eq!(none, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn an_image_of_version_156_carries_no_modifiers() {
+        let c = catalog(vec![2, -1, 262_149]);
+        let full = Catalog::deserialize(&c.serialize()).unwrap();
+        assert_eq!(
+            full.composite_types().get("c").unwrap().field_typmods,
+            [2, -1, 262_149]
+        );
+        let older = Catalog::deserialize(&c.serialize_at(156)).unwrap();
+        assert_eq!(
+            older.composite_types().get("c").unwrap().field_typmods,
+            [-1, -1, -1]
+        );
     }
 
     #[test]
