@@ -82,3 +82,49 @@ fn a_merge_in_with_reaches_a_target_written_with_its_schema() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A MERGE's source named like its own query or a later one of a WITH
+/// without RECURSIVE is a relation along the path: neither query is
+/// visible to it.
+const LATER: [(&str, &str); 6] = [
+    (
+        "CREATE TABLE t (id int PRIMARY KEY, v text); CREATE TABLE src (id int, v text); \
+         INSERT INTO t VALUES (1, 'a'); INSERT INTO src VALUES (1, 'tab'); \
+         CREATE SCHEMA sch; SET search_path = sch",
+        "C CREATE TABLE\nC CREATE TABLE\nC INSERT 0 1\nC INSERT 0 1\nC CREATE SCHEMA\nC SET",
+    ),
+    (
+        "WITH m AS (MERGE INTO public.t USING src ON t.id = src.id \
+         WHEN MATCHED THEN UPDATE SET v = src.v RETURNING t.*), \
+         src AS (SELECT 1 AS id, 'cte' AS v) SELECT * FROM m",
+        "E 42P01",
+    ),
+    (
+        "WITH src AS (MERGE INTO public.t USING src ON t.id = src.id \
+         WHEN MATCHED THEN UPDATE SET v = src.v RETURNING t.*) SELECT * FROM src",
+        "E 42P01",
+    ),
+    (
+        "WITH c0 AS (SELECT 1 AS id, 'early' AS v), m AS (MERGE INTO public.t USING c0 \
+         ON t.id = c0.id WHEN MATCHED THEN UPDATE SET v = c0.v RETURNING t.*) SELECT * FROM m",
+        "T id:23 v:25\nD 1|early\nC SELECT 1",
+    ),
+    ("RESET search_path", "C RESET"),
+    (
+        "WITH m AS (MERGE INTO t USING src ON t.id = src.id \
+         WHEN MATCHED THEN UPDATE SET v = src.v RETURNING t.*), \
+         src AS (SELECT 1 AS id, 'cte' AS v) SELECT * FROM m",
+        "T id:23 v:25\nD 1|tab\nC SELECT 1",
+    ),
+];
+
+#[test]
+fn a_merge_in_with_does_not_see_its_own_or_a_later_query() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for (sql, want) in LATER {
+        assert_eq!(simple(&mut s, sql), want, "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
