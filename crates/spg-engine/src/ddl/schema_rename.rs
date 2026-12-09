@@ -192,10 +192,45 @@ impl Engine {
             .collect();
         let cat = self.active_catalog_mut();
         for (key, now, def) in changes {
-            if now != key {
-                cat.rekey_user_operator(&key, now.clone());
-            }
-            cat.set_user_operator(now, def);
+            // a key already taken keeps its own operator, and this one stays
+            let at = if now == key || cat.rekey_user_operator(&key, now.clone()) {
+                now
+            } else {
+                key
+            };
+            cat.set_user_operator(at, def);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_operator_whose_new_key_is_taken_leaves_the_holder_alone() {
+        let mut e = Engine::new();
+        for sql in [
+            "create schema o",
+            "create function o.plus(int, int) returns int language sql immutable return $1 + $2",
+            "create operator o.### (leftarg = int, rightarg = int, function = o.plus)",
+        ] {
+            e.execute(sql).unwrap();
+        }
+        let (key, def) = (e.active_catalog().user_operators())
+            .map(|(k, d)| (k.clone(), d.clone()))
+            .next()
+            .unwrap();
+        let taken = (moved(&key.0, "o", "o2"), key.1.clone(), key.2.clone());
+        let holder = OperatorDef {
+            function: String::from("holder"),
+            ..def
+        };
+        (e.active_catalog_mut()).set_user_operator(taken.clone(), holder.clone());
+        e.execute("alter schema o rename to o2").unwrap();
+        let cat = e.active_catalog();
+        assert_eq!(cat.user_operator(&taken), Some(&holder));
+        let stayed = cat.user_operator(&key).map(|d| d.function.as_str());
+        assert!(stayed.is_some_and(|f| f.starts_with("o2")), "{stayed:?}");
     }
 }
