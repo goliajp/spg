@@ -314,13 +314,8 @@ pub(crate) fn collect_read_tables(
             collect_read_tables(sub, into);
             return;
         }
-        // The synthetic sources (unnest / generate_series / a table function)
-        // are not tables; their argument expressions still are walked.
-        if t.unnest_expr.is_some()
-            || t.generate_series_args.is_some()
-            || t.jsonb_each_text_arg.is_some()
-            || t.table_fn_call.is_some()
-        {
+        // a function, ROWS FROM or other synthetic source is no table
+        if !t.names_a_relation() {
             return;
         }
         into.insert(t.name.clone());
@@ -864,11 +859,7 @@ impl Engine {
                 this.collect_select_reads(sub, into);
                 return None;
             }
-            if t.unnest_expr.is_some()
-                || t.generate_series_args.is_some()
-                || t.jsonb_each_text_arg.is_some()
-                || t.table_fn_call.is_some()
-            {
+            if !t.names_a_relation() {
                 return None;
             }
             into.entry(t.name.clone()).or_default();

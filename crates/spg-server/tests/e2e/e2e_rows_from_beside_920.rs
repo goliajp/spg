@@ -204,6 +204,117 @@ fn rows_from_beside_another_from_item() {
     child.wait().unwrap();
 }
 
+/// Every row of `from`, its columns `cols`, a NULL shown as `-`.
+fn rows(s: &mut std::net::TcpStream, cols: &str, from: &str) -> String {
+    let sql = format!(
+        "SELECT string_agg(concat_ws(':', {}), ' ' ORDER BY {cols}) FROM {from}",
+        cols.split(", ")
+            .map(|c| format!("coalesce({c}::text, '-')"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    one(s, &sql)
+}
+
+/// The side an outer join null-extends holds NULLs, its WITH ORDINALITY
+/// counter and a stored NOT NULL column among them: a view or CTE over
+/// such a join was unreadable (23502 null value in column "o"), before and
+/// after a restart. Expected rows are PostgreSQL 18.6's.
+#[test]
+fn an_outer_join_null_extends_an_ordinality_column() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE c (id int, n int)",
+        "INSERT INTO c VALUES (2, 1007), (3, 1), (5, 50)",
+        "CREATE TABLE a (aid int NOT NULL)",
+        "INSERT INTO a VALUES (2)",
+        "CREATE VIEW v AS SELECT r.g, c.n FROM ROWS FROM (generate_series(2, 3)) AS r(g), c \
+         WHERE c.id = r.g",
+        "CREATE VIEW v2 AS SELECT * FROM c LEFT JOIN ROWS FROM (generate_series(2, 3), \
+         generate_series(5, 7)) WITH ORDINALITY AS r(g, h, o) ON c.id = r.g",
+        "CREATE VIEW v3 AS SELECT * FROM ROWS FROM (generate_series(1, 2), \
+         unnest(ARRAY['p','q'])) AS b(y, z) JOIN c ON c.id = b.y",
+        "CREATE VIEW vg AS SELECT * FROM c LEFT JOIN generate_series(2, 3) WITH ORDINALITY \
+         AS r(g, o) ON c.id = r.g",
+        "CREATE VIEW vr AS SELECT * FROM ROWS FROM (generate_series(1, 2)) WITH ORDINALITY \
+         AS r(g, o) RIGHT JOIN c ON c.id = r.o",
+        "CREATE VIEW vgr AS SELECT * FROM generate_series(1, 2) WITH ORDINALITY AS r(g, o) \
+         RIGHT JOIN c ON c.id = r.o",
+        "CREATE VIEW va AS SELECT * FROM c LEFT JOIN a ON c.id = a.aid",
+    ] {
+        crate::e2e_table_locks_920::ok(&mut s, sql);
+    }
+    let check = |s: &mut std::net::TcpStream| {
+        assert_eq!(rows(s, "g, n", "v"), "2:1007 3:1");
+        assert_eq!(
+            rows(s, "id, n, g, h, o", "v2"),
+            "2:1007:2:5:1 3:1:3:6:2 5:50:-:-:-"
+        );
+        assert_eq!(rows(s, "y, z, id, n", "v3"), "2:q:2:1007");
+        assert_eq!(rows(s, "id, n, g, o", "vg"), "2:1007:2:1 3:1:3:2 5:50:-:-");
+        for view in ["vr", "vgr"] {
+            assert_eq!(rows(s, "id, g, o", view), "2:2:2 3:-:- 5:-:-", "{view}");
+        }
+        assert_eq!(rows(s, "id, aid", "va"), "2:2 3:- 5:-");
+        let cte = "(WITH x AS MATERIALIZED (SELECT * FROM generate_series(2, 3) WITH ORDINALITY \
+                   AS r(g, o) RIGHT JOIN c ON c.id = r.g) SELECT * FROM x) x";
+        assert_eq!(rows(s, "id, o", cte), "2:1 3:2 5:-");
+    };
+    let mut child = crate::e2e_drop_column_920::across_restarts(&dir, child, check);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A stored table named like a ROWS FROM list's alias is not the list:
+/// JOIN USING and NATURAL JOIN take the list's columns, row security on
+/// the table does not filter the list, and a role without SELECT on the
+/// table reads the list (SPG answered 42501). Expected rows are
+/// PostgreSQL 18.6's.
+#[test]
+fn a_table_named_like_a_rows_from_alias_stays_out_of_it() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE c (id int, n int)",
+        "INSERT INTO c VALUES (2, 1007), (3, 1), (5, 50)",
+        "CREATE TABLE r (g int, zz int)",
+        "INSERT INTO r VALUES (2, 99), (3, 98)",
+        "CREATE ROLE ru LOGIN",
+        "GRANT SELECT ON c TO ru",
+        "ALTER TABLE r ENABLE ROW LEVEL SECURITY",
+        "CREATE POLICY p ON r USING (false)",
+        "GRANT SELECT ON r TO ru",
+    ] {
+        crate::e2e_table_locks_920::ok(&mut s, sql);
+    }
+    let joined = [
+        "c JOIN ROWS FROM (generate_series(2, 3)) AS r(id) USING (id)",
+        "ROWS FROM (generate_series(2, 3)) AS r(id) NATURAL JOIN c",
+        "c NATURAL JOIN ROWS FROM (generate_series(2, 3)) AS r(id)",
+    ];
+    for from in joined {
+        assert_eq!(rows(&mut s, "id, n", from), "2:1007 3:1", "{from}");
+        let star = format!("SELECT count(*) FROM (SELECT * FROM {from}) x(a, b)");
+        assert_eq!(one(&mut s, &star), "2", "{from}");
+    }
+    let beside = "ROWS FROM (generate_series(2, 3)) AS r(g) JOIN c ON c.id = r.g";
+    let outer = "c LEFT JOIN ROWS FROM (generate_series(2, 3)) AS r(g) ON c.id = r.g";
+    for revoked in [false, true] {
+        if revoked {
+            crate::e2e_table_locks_920::ok(&mut s, "REVOKE SELECT ON r FROM ru");
+        }
+        crate::e2e_table_locks_920::ok(&mut s, "SET ROLE ru");
+        assert_eq!(rows(&mut s, "g, n", beside), "2:1007 3:1");
+        assert_eq!(rows(&mut s, "id, g", outer), "2:2 3:3 5:-");
+        let alone = "ROWS FROM (generate_series(2, 3)) AS r(g)";
+        assert_eq!(rows(&mut s, "g", alone), "2 3");
+        crate::e2e_table_locks_920::ok(&mut s, "RESET ROLE");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 #[test]
 fn a_rule_lists_rows_from_beside_a_subquery() {
     let dir = unique_dir();

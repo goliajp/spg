@@ -45,7 +45,8 @@ impl Engine {
         if !from.joins.is_empty() {
             return Ok(None);
         }
-        if from.primary.lateral_subquery.is_some() {
+        // a function or ROWS FROM list named like a table is not that table
+        if !from.primary.names_a_relation() {
             return Ok(None);
         }
         let Some(table) = cat.get_written(&from.primary.name, from.primary.qualified) else {
@@ -310,9 +311,7 @@ impl Engine {
 }
 
 fn is_rls_base(tref: &TableRef, cat: &Catalog) -> bool {
-    tref.lateral_subquery.is_none()
-        && tref.unnest_expr.is_none()
-        && tref.generate_series_args.is_none()
+    tref.names_a_relation()
         && cat
             .get_written(&tref.name, tref.qualified)
             .is_some_and(|t| t.schema().row_security)

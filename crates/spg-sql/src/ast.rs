@@ -10,6 +10,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
+mod alter_domain;
+pub use alter_domain::AlterDomainAction;
 mod alter_object;
 mod array_subquery;
 mod call_names;
@@ -1218,31 +1220,6 @@ pub enum Statement {
         if_exists: bool,
         cascade: bool,
     },
-}
-
-/// v7.39 (round 260) — the `ALTER DOMAIN` actions SPG implements.
-#[derive(Debug, Clone, PartialEq)]
-pub enum AlterDomainAction {
-    AddConstraint {
-        name: Option<String>,
-        check: Expr,
-        not_valid: bool,
-    },
-    AddNotNull(Option<String>),
-    ValidateConstraint(String),
-    /// `RENAME CONSTRAINT <from> TO <to>`.
-    RenameConstraint(String, String),
-    DropConstraint {
-        name: String,
-        if_exists: bool,
-    },
-    SetDefault(Expr),
-    DropDefault,
-    SetNotNull,
-    DropNotNull,
-    RenameTo(String),
-    /// `SET SCHEMA <schema>`.
-    SetSchema(String),
 }
 
 /// v7.17.0 Phase 1.5 — `CREATE DOMAIN` AST.

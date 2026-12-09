@@ -5,17 +5,17 @@
 //! schema, apply pushed-down predicates via index seeks, and prune
 //! columns the query never references.
 
-use crate::eval::NO_FUNCTION_HINT;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, TableRef};
-use spg_storage::{ColumnSchema, DataType, Row, StorageError, Table, Value};
+use spg_storage::{ColumnSchema, Row, StorageError, Table, Value};
 
-use crate::eval::{self, EvalContext, EvalError};
+use crate::eval::{self, EvalContext};
 use crate::{Engine, EngineError};
 
 mod filtered;
+mod fn_items;
 
 impl Engine {
     /// v7.39 (round 295, E3 Phase 1b) — is this base row one the locking
@@ -32,13 +32,6 @@ impl Engine {
             .any(|(t, set)| t.eq_ignore_ascii_case(table_name) && set.contains(&idx))
     }
 
-    /// Multi-table SELECT executor (one or more JOIN peers).
-    ///
-    /// v1.10 builds the joined row set up-front via nested-loop joins,
-    /// then runs WHERE + projection + ORDER BY against the combined
-    /// rows. No index seek. Aggregates and DISTINCT still work because
-    /// the executor delegates projection through the same shared paths.
-    #[allow(clippy::too_many_lines)]
     /// v7.13.2 — mailrs round-6 S5. Resolve a TableRef into an
     /// owned (rows, schema) pair. Catalog tables clone their hot
     /// rows + schema; UNNEST table refs evaluate their array
@@ -50,141 +43,7 @@ impl Engine {
         tref: &TableRef,
     ) -> Result<(Vec<Row<'static>>, Vec<ColumnSchema>), EngineError> {
         if let Some(expr) = tref.unnest_expr.as_deref() {
-            // Multi-arg unnest(a, b, …) — parallel zip via the
-            // shared builder; columns alias positionally, default
-            // PG's `unnest`; ordinality rides after.
-            if let Some(args) = crate::select::unnest_zip_args(expr) {
-                let (names, dtypes, rows) =
-                    crate::select::unnest_zip::rows(args, self.active_catalog())?;
-                let n_vals = dtypes.len();
-                let mut cols: Vec<ColumnSchema> = dtypes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, dt)| {
-                        let name = tref
-                            .unnest_column_aliases
-                            .get(i)
-                            .cloned()
-                            .unwrap_or_else(|| names[i].clone());
-                        ColumnSchema::new(name, *dt, true)
-                    })
-                    .collect();
-                let rows = if tref.with_ordinality {
-                    let ord_name = tref
-                        .unnest_column_aliases
-                        .get(n_vals)
-                        .cloned()
-                        .unwrap_or_else(|| alloc::string::String::from("ordinality"));
-                    cols.push(ColumnSchema::new(ord_name, DataType::BigInt, false));
-                    rows.into_iter()
-                        .enumerate()
-                        .map(|(i, row)| {
-                            let mut vals = row.values.clone();
-                            vals.push(Value::BigInt(i as i64 + 1));
-                            Row::new(vals)
-                        })
-                        .collect()
-                } else {
-                    rows
-                };
-                crate::derived_names::make_unique(&mut cols);
-                return Ok((rows, cols));
-            }
-            let empty_schema: Vec<ColumnSchema> = Vec::new();
-            let ctx = EvalContext::new(&empty_schema, None);
-            let dummy_row = Row::new(Vec::new());
-            // v7.39 (round 236) — a multidimensional array unnests into its
-            // elements in row-major order (PG); flatten before the per-variant
-            // match, which only knows the 1-D forms.
-            let unnest_src = {
-                let v = eval::eval_expr(expr, &dummy_row, &ctx).map_err(EngineError::Eval)?;
-                crate::eval::values::flatten_2d(&v).unwrap_or(v)
-            };
-            if let Some(result) =
-                crate::select::tsvector_unnest::source(tref, &unnest_src, self.active_catalog())
-            {
-                return Ok(result);
-            }
-            let (elem_dtype, rows) = match unnest_src {
-                Value::Null => (DataType::Text, Vec::new()),
-                Value::TextArray(items) => (
-                    DataType::Text,
-                    items
-                        .into_iter()
-                        .map(|item| {
-                            Row::new(alloc::vec![match item {
-                                Some(s) => Value::text(s),
-                                None => Value::Null,
-                            }])
-                        })
-                        .collect(),
-                ),
-                Value::IntArray(items) => (
-                    DataType::Int,
-                    items
-                        .into_iter()
-                        .map(|item| {
-                            Row::new(alloc::vec![match item {
-                                Some(n) => Value::Int(n),
-                                None => Value::Null,
-                            }])
-                        })
-                        .collect(),
-                ),
-                Value::BigIntArray(items) => (
-                    DataType::BigInt,
-                    items
-                        .into_iter()
-                        .map(|item| {
-                            Row::new(alloc::vec![match item {
-                                Some(n) => Value::BigInt(n),
-                                None => Value::Null,
-                            }])
-                        })
-                        .collect(),
-                ),
-                // every other array value, as in the primary position
-                ref v if crate::eval::values::array_len(v).is_some() => {
-                    crate::select::unnest_zip::one(v)
-                }
-                other => {
-                    // the value's type is wrong, not unnest: 42883, as PostgreSQL answers
-                    return Err(EngineError::Eval(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "function unnest({}) does not exist{NO_FUNCTION_HINT}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    }));
-                }
-            };
-            let elem_dtype =
-                crate::describe::srf_types::unnested_srf_type(expr).unwrap_or(elem_dtype);
-            let alias = tref.alias.clone().unwrap_or_else(|| "unnest".to_string());
-            let col_name = tref.unnest_column_aliases.first().cloned().unwrap_or(alias);
-            let mut cols = alloc::vec![ColumnSchema::new(col_name, elem_dtype, true)];
-            // a function returning a base type: its alias is that value
-            cols[0].scalar_row_source = tref.scalar_fn_item;
-            // WITH ORDINALITY — trailing BIGINT counting rows from
-            // 1 in element order; second column-alias entry renames.
-            let rows = if tref.with_ordinality {
-                let ord_name = tref
-                    .unnest_column_aliases
-                    .get(1)
-                    .cloned()
-                    .unwrap_or_else(|| alloc::string::String::from("ordinality"));
-                cols.push(ColumnSchema::new(ord_name, DataType::BigInt, false));
-                rows.into_iter()
-                    .enumerate()
-                    .map(|(i, row)| {
-                        let mut vals = row.values.clone();
-                        vals.push(Value::BigInt(i as i64 + 1));
-                        Row::new(vals)
-                    })
-                    .collect()
-            } else {
-                rows
-            };
-            return Ok((rows, cols));
+            return self.unnest_item_rows(tref, expr);
         }
         // a table function next to other items, its one column its alias's value
         if tref.table_fn_call.is_some() {
@@ -203,36 +62,7 @@ impl Engine {
         }
         // generate_series next to other items, as the primary position builds it
         if let Some(args) = tref.generate_series_args.as_ref() {
-            let (elem_dtype, rows) = crate::select::generate_series_rows(
-                args,
-                &self.ev_ctx(&[], None),
-                &crate::CancelToken::none(),
-            )?;
-            let alias = tref
-                .alias
-                .clone()
-                .unwrap_or_else(|| alloc::string::String::from("generate_series"));
-            let col_name = tref.unnest_column_aliases.first().cloned().unwrap_or(alias);
-            let mut cols = alloc::vec![ColumnSchema::new(col_name, elem_dtype, true)];
-            let rows = if tref.with_ordinality {
-                let ord_name = tref
-                    .unnest_column_aliases
-                    .get(1)
-                    .cloned()
-                    .unwrap_or_else(|| alloc::string::String::from("ordinality"));
-                cols.push(ColumnSchema::new(ord_name, DataType::BigInt, false));
-                rows.into_iter()
-                    .enumerate()
-                    .map(|(i, row)| {
-                        let mut vals = row.values.clone();
-                        vals.push(Value::BigInt(i as i64 + 1));
-                        Row::new(vals)
-                    })
-                    .collect()
-            } else {
-                rows
-            };
-            return Ok((rows, cols));
+            return self.series_item_rows(tref, args);
         }
         // a derived table next to other items, run once (a LATERAL one that
         // reads them is run per row in join.rs and never reaches here)

@@ -5057,20 +5057,15 @@ fn rename_rel_in_table_ref(t: &mut spg_sql::ast::TableRef, old: &str, new: &str)
         rename_rel_in_select(sub, old, new);
         return;
     }
-    let synthetic = t.unnest_expr.is_some()
-        || t.generate_series_args.is_some()
-        || t.jsonb_each_text_arg.is_some()
-        || t.table_fn_call.is_some();
-    if synthetic {
+    if !t.names_a_relation() {
         // The synthetic sources aren't tables, but their argument
         // expressions may carry subqueries that read the name.
         if let Some(e) = &mut t.unnest_expr {
             rename_rel_in_expr(e, old, new);
         }
-        if let Some(args) = &mut t.generate_series_args {
-            for a in args {
-                rename_rel_in_expr(a, old, new);
-            }
+        let rows_from = t.rows_from.iter_mut().flatten().flat_map(|(_, a)| a);
+        for a in t.generate_series_args.iter_mut().flatten().chain(rows_from) {
+            rename_rel_in_expr(a, old, new);
         }
         if let Some((_, e)) = &mut t.jsonb_each_text_arg {
             rename_rel_in_expr(e, old, new);

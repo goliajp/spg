@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{
     BinOp, ColumnName, Expr, FromClause, FromJoin, JoinKind, Literal, SelectItem, SelectStatement,
+    TableRef,
 };
 use spg_storage::Value;
 
@@ -86,20 +87,8 @@ impl Engine {
         // AS-OF-SEGMENT scan. The fold path runs a `SELECT col FROM
         // <name>` against the live engine; the FROM primary already
         // dispatches the special forms separately.
-        for j in &from.joins {
-            if j.table.lateral_subquery.is_some()
-                || j.table.unnest_expr.is_some()
-                || j.table.generate_series_args.is_some()
-                || j.table.as_of_segment.is_some()
-            {
-                return Ok(None);
-            }
-        }
-        if from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
-            || from.primary.as_of_segment.is_some()
-        {
+        let plain = |t: &TableRef| t.names_a_relation() && t.as_of_segment.is_none();
+        if !plain(&from.primary) || !from.joins.iter().all(|j| plain(&j.table)) {
             return Ok(None);
         }
         // Build alias -> join-index map. 0 = primary, 1..n = joins[0..n-1].
@@ -261,21 +250,9 @@ impl Engine {
         }
         // Reject special-shape FROM primaries / joined tables — the
         // alias/column resolution below doesn't model these.
-        if from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
-            || from.primary.as_of_segment.is_some()
-        {
+        let plain = |t: &TableRef| t.names_a_relation() && t.as_of_segment.is_none();
+        if !plain(&from.primary) || !from.joins.iter().all(|j| plain(&j.table)) {
             return None;
-        }
-        for j in &from.joins {
-            if j.table.lateral_subquery.is_some()
-                || j.table.unnest_expr.is_some()
-                || j.table.generate_series_args.is_some()
-                || j.table.as_of_segment.is_some()
-            {
-                return None;
-            }
         }
         let primary_alias = table_alias(&from.primary).to_string();
         let mut alias_to_idx: BTreeMap<String, usize> = BTreeMap::new();

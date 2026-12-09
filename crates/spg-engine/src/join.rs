@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, FromClause, JoinKind, SelectItem, SelectStatement, TableRef};
 use spg_storage::{ColumnSchema, Row, Table, Value};
 
+mod combined_schema;
 mod lateral_probe;
 mod outer_reads;
 mod outer_stars;
@@ -1380,7 +1381,7 @@ impl Engine {
             }
         };
         let mut joined = self.build_join_peers(from, &peer_preds, needed, budget)?;
-        let combined_schema = build_combined_schema(&primary_alias, &primary_cols, &joined);
+        let combined_schema = combined_schema::build(&primary_alias, &primary_cols, &joined);
         // a joined WHERE / ON is the predicate a single-table SELECT carries:
         // it needs the catalog (a `::regclass` cast), the session
         // (`current_setting`) and the dialect (how text compares)
@@ -4440,31 +4441,6 @@ fn equi_pair_mode(
         fold,
         as_float: is_float(left) || is_float(right),
     }
-}
-
-fn build_combined_schema(
-    primary_alias: &str,
-    primary_cols: &[ColumnSchema],
-    joined: &[JoinedPeer<'_>],
-) -> Vec<ColumnSchema> {
-    // the qualified copy carries every field: a dropped collation sorted a
-    // join by bytes, a dropped enum switched the dialect fold off (an empty
-    // result), a dropped scalar-function marker made a whole row a record
-    let carry = |name: alloc::string::String, col: &ColumnSchema| {
-        let mut c = col.clone();
-        c.name = name;
-        c
-    };
-    let mut combined_schema: Vec<ColumnSchema> = Vec::new();
-    for col in primary_cols {
-        combined_schema.push(carry(alloc::format!("{primary_alias}.{}", col.name), col));
-    }
-    for peer in joined {
-        for col in &peer.cols {
-            combined_schema.push(carry(alloc::format!("{}.{}", peer.alias, col.name), col));
-        }
-    }
-    combined_schema
 }
 
 /// v7.37.x — helper for `try_count_star_left_anti_join_fast`. Recognises

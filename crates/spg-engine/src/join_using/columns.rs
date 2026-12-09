@@ -35,10 +35,16 @@ impl Engine {
             let cols = crate::select::json_table_schema_pub(&jt.columns);
             return (qual, Some(cols.into_iter().map(|c| c.name).collect()));
         }
-        let is_non_catalog = tref.unnest_expr.is_some()
-            || tref.generate_series_args.is_some()
-            || tref.jsonb_each_text_arg.is_some();
-        if is_non_catalog {
+        // a ROWS FROM list's columns, as its alias list renames them
+        if tref.rows_from.is_some() {
+            let cols = crate::select::rows_from::columns(tref, self.active_catalog());
+            let names = cols.map(|mut cols| {
+                crate::derived_names::rename(&mut cols, tref);
+                cols.into_iter().map(|c| c.name).collect()
+            });
+            return (qual, names);
+        }
+        if !tref.names_a_relation() {
             return (qual, None);
         }
         let cols = self

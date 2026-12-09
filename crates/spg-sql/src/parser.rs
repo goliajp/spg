@@ -16694,23 +16694,6 @@ impl Parser {
         }
     }
 
-    /// Whether `LATERAL <fn>(` or `LATERAL ROWS FROM (` is next. The
-    /// `json_each` family has an arm of its own that reads the word.
-    fn at_lateral_function(&self) -> bool {
-        let named = |i: usize| match self.tokens.get(self.pos + i) {
-            Some(Token::Ident(s) | Token::QuotedIdent(s)) => Some(s.as_str()),
-            _ => None,
-        };
-        let rows_from = named(1).is_some_and(|s| s.eq_ignore_ascii_case("rows"))
-            && matches!(self.tokens.get(self.pos + 2), Some(Token::From))
-            && matches!(self.tokens.get(self.pos + 3), Some(Token::LParen));
-        named(0).is_some_and(|s| s.eq_ignore_ascii_case("lateral"))
-            && named(1).is_some_and(|s| !is_json_each_name(s))
-            && (matches!(self.tokens.get(self.pos + 2), Some(Token::LParen))
-                || self.schema_function_at(1)
-                || rows_from)
-    }
-
     /// Whether a table function the executor resolves is next.
     fn at_table_function(&self) -> bool {
         self.schema_function_at(0)
