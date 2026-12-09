@@ -47,6 +47,7 @@ mod baregroup;
 mod before_row_triggers;
 mod bind_names;
 mod bind_params;
+mod bound_zones;
 pub mod brin;
 mod builtin_object_acls;
 mod bytebudget;
@@ -358,7 +359,7 @@ mod system_columns;
 mod ts_stat;
 mod tz_abbrev_default;
 mod tz_abbrevs;
-pub use bind_params::param_from_text;
+pub use bind_params::{param_from_text, param_reads_session};
 pub use ext_binary::{
     halfvec_recv, halfvec_send, hstore_recv, hstore_send, vector_recv, vector_send,
 };

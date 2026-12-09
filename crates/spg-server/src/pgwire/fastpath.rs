@@ -120,18 +120,14 @@ fn run(
     bind.extend_from_slice(&rest[..rest.len() - 2]);
     bind.extend_from_slice(&1i16.to_be_bytes());
     bind.extend_from_slice(result_format);
-    let user_type = |oid| {
-        crate::handles::read(state)
-            .ok()
-            .and_then(|mut e| e.seeing_tx(conn_state.tx_id, |e| e.wire_type_of_oid(oid)))
-    };
-    let (portal, bound) = handle_bind(&bind, prepared, &user_type).map_err(|e| match e {
-        BindError::Protocol(msg) => (std::borrow::Cow::Borrowed("08P01"), msg),
-        BindError::Value(e) => {
-            let (sqlstate, msg) = engine_error_to_wire(&e);
-            (std::borrow::Cow::Owned(sqlstate.into_owned()), msg)
-        }
-    })?;
+    let (portal, bound) =
+        handle_bind(&bind, prepared, state, conn_state.tx_id).map_err(|e| match e {
+            BindError::Protocol(msg) => (std::borrow::Cow::Borrowed("08P01"), msg),
+            BindError::Value(e) => {
+                let (sqlstate, msg) = engine_error_to_wire(&e);
+                (std::borrow::Cow::Owned(sqlstate.into_owned()), msg)
+            }
+        })?;
     portals.insert(portal, bound);
     let mut execute = Vec::new();
     push_cstring(&mut execute, NAME);

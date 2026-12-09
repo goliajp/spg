@@ -244,7 +244,8 @@ impl Engine {
     /// Cast the zone-free side of each place a timestamptz meets a
     /// timestamp or a date.
     pub(crate) fn cast_zone_free_operands(&self, stmt: &mut Statement) {
-        let cat = &self.world.catalog;
+        // the transaction's catalog: a table it created has its columns there
+        let cat = self.active_catalog();
         let (table, qualified, exprs): (_, _, Vec<&mut Expr>) = match stmt {
             Statement::Select(s) => return select(s, &[], cat, &[]),
             Statement::Explain(x) => return self.cast_zone_free_operands(&mut x.inner),

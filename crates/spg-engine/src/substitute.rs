@@ -1,12 +1,6 @@
-//! Statement AST rewriting split out of `lib.rs` (lib.rs split 3):
-//! `$N` placeholder substitution (substitute_placeholders /
-//! walk_select_exprs_mut / substitute_select / substitute_expr and the
-//! LIMIT/OFFSET placeholder resolvers), runtime-Value → AST-Literal
-//! conversion (value_to_literal_expr / value_to_literal_expr_permissive
-//! plus the timestamp / numeric rendering helpers used to make values
-//! round-trip through `Literal`), and column-reference rewriting
-//! (rewrite_column_in_source / rewrite_column_in_expr). Free functions;
-//! the prepare/bind and view-expansion paths in the crate root and `dml.rs` / `ddl.rs` drive them.
+//! Statement AST rewriting: `$N` placeholder substitution, runtime-Value to AST-Literal
+//! conversion (with the timestamp and numeric rendering that lets a value round-trip through a
+//! `Literal`), and column-reference rewriting. The prepare/bind and view-expansion paths drive them.
 
 mod relation_rename;
 
@@ -540,7 +534,7 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
 /// bound parameter too, since a prepared statement is executed through
 /// this. What goes into the write-ahead log is this text, and recovery
 /// parses it: `e2e_literal_round_trip_920` holds every type to it.
-fn canonical_cast(v: &Value) -> Result<Expr, EngineError> {
+pub(crate) fn canonical_cast(v: &Value) -> Result<Expr, EngineError> {
     let refused = || {
         let ty = crate::conversions::pg_type_name_for_error_opt(v.data_type());
         EngineError::Unsupported(alloc::format!(
@@ -1192,15 +1186,17 @@ fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> 
                 bound: u16::try_from(params.len()).unwrap_or(u16::MAX),
             })
         })?;
-        // through the expression funnel: an array is rebuilt as the
-        // `ARRAY[…]` it came from and a scalar through its text form cast
-        // back to its type; a value with no round trip raises here
+        // through the expression funnel: an array is rebuilt as the `ARRAY[…]` it came from and a
+        // scalar through its text form cast back to its type; a value with no round trip raises
         *e = match (params.oids.get(idx), v) {
             // a timestamptz is an instant, not a wall-clock reading
             (Some(1184), Value::Timestamp(t)) => Expr::Literal(Literal::TimestampTz {
                 micros: *t,
                 text: alloc::format!("{}+00", crate::eval::format_timestamp(*t)),
             }),
+            (Some(1114), Value::Timestamp(_)) | (Some(1082), Value::Date(_)) => {
+                crate::bound_zones::zone_free_literal(v)?
+            }
             (Some(&o @ (19 | 25 | 1042 | 1043)), Value::Text(t)) => typed_text(o, t),
             _ => value_to_literal_expr_permissive(v.clone())?,
         };

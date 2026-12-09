@@ -20,7 +20,6 @@ use crate::query_stats::QueryStats;
 use crate::{
     CancelToken, Engine, EngineError, IMPLICIT_TX, QueryResult, TxId, TxStmtClass,
     classify_stmt_for_tx, expand_group_by_all, plan_cache, reorder, resolve_order_by_position,
-    substitute_placeholders_typed,
 };
 
 mod maintenance_stats;
@@ -1229,7 +1228,7 @@ impl Engine {
         } else {
             &[]
         };
-        substitute_placeholders_typed(&mut stmt, params, oids)?;
+        self.bind_parameters(&mut stmt, params, oids)?;
         crate::cursor::declaration::note_source(&mut stmt, sql);
         // with the parameters in place their constant parts fold, so
         // `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`, which an index seeks

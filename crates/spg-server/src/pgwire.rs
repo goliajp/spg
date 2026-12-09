@@ -1818,12 +1818,7 @@ fn run_pg_session(
             // Bind (B): create a portal with parameter values
             // substituted into the prepared statement's SQL.
             b'B' => {
-                let user_type = |oid| {
-                    crate::handles::read(state).ok().and_then(|mut e| {
-                        e.seeing_tx(conn_state.tx_id, |e| e.wire_type_of_oid(oid))
-                    })
-                };
-                match handle_bind(body, &prepared, &user_type) {
+                match handle_bind(body, &prepared, state, conn_state.tx_id) {
                     Ok(portal) => {
                         portals.insert(portal.0.clone(), portal.1);
                         send_msg(&mut wbuf, b'2', &[])?; // BindComplete
@@ -3197,6 +3192,9 @@ struct PreparedStmt {
     param_type_oids: Vec<u32>,
     /// What a bound value is substituted as: a string type only when the client declared it.
     bind_oids: Vec<u32>,
+    /// Whether a parameter bound as a timestamp, date or timestamptz meets the other kind,
+    /// decided at Parse: Execute walks the bound statement for the casts only then.
+    zone_sites: bool,
     /// The wire-encoded `RowDescription` body (without type byte and length), computed at Parse
     /// and reused on every Execute; `None` when the statement is not a SELECT or has no columns.
     row_desc_body: Option<Vec<u8>>,
@@ -3368,7 +3366,6 @@ fn handle_parse(
             *error_position = in_parse_text(&e, &text, &sql);
             engine_error_to_wire(&e)
         })?;
-    drop(eng);
     let row_desc_body: Option<Vec<u8>> = if columns.is_empty() {
         None
     } else {
@@ -3397,6 +3394,8 @@ fn handle_parse(
             *bind = if string { 0 } else { inferred };
         }
     }
+    let zone_sites = eng.seeing_tx(tx_id, |e| e.binds_zone_sites(&ast, &bind_oids));
+    drop(eng);
     let reads_clock = spg_engine::statement_reads_the_clock(&ast, false);
     prepared.insert(
         name,
@@ -3405,6 +3404,7 @@ fn handle_parse(
             placeholder_count,
             param_type_oids,
             bind_oids,
+            zone_sites,
             row_desc_body,
             mutating_call: sql_has_sequence_mutator(sql.as_bytes()),
             reads_clock,
@@ -3445,8 +3445,12 @@ fn count_placeholders(sql: &str) -> u16 {
 fn handle_bind(
     body: &[u8],
     prepared: &std::collections::HashMap<String, PreparedStmt>,
-    user_type: &dyn Fn(u32) -> Option<spg_engine::WireType>,
+    state: &ServerState,
+    tx_id: spg_engine::TxId,
 ) -> Result<(String, Portal), BindError> {
+    // a user type's wire shape, and a parameter whose input reads the session's zone or
+    // DateStyle, are read in the session: entered once, by the first parameter that needs it
+    let mut session: Option<crate::handles::EngineUse> = None;
     let mut cur = 0;
     let portal_name = read_cstring(body, &mut cur)
         .ok_or("Bind: portal name not UTF-8")?
@@ -3457,8 +3461,7 @@ fn handle_bind(
     let stmt = prepared
         .get(&stmt_name)
         .ok_or_else(|| format!("Bind: prepared statement {stmt_name:?} not found"))?;
-    // Param-format-codes count (u16), then that many u16 codes:
-    // 0 = text, 1 = binary. We only support text for v6.1.1.
+    // param-format-codes count (u16), then that many u16 codes: 0 = text, 1 = binary
     if cur + 2 > body.len() {
         return Err("Bind: truncated format-code count".into());
     }
@@ -3487,13 +3490,7 @@ fn handle_bind(
         )
         .into());
     }
-    // v6.1.1: decode text params into typed `Value`s on the spot.
-    // SQL NULL → `Value::Null`. Anything numeric-looking → the
-    // narrowest fitting numeric variant (Int / BigInt / Float).
-    // Boolean tokens land as `Value::Bool`. Everything else stays
-    // `Value::Text`; the engine's `coerce_value` path turns Text
-    // into the column's declared type at row-insert time, same as
-    // simple-query INSERT VALUES would.
+    // each parameter decoded on the spot: SQL NULL, binary by its oid, text by its type
     let mut params: Vec<spg_storage::Value<'static>> = Vec::with_capacity(param_count);
     for i in 0..param_count {
         if cur + 4 > body.len() {
@@ -3518,10 +3515,13 @@ fn handle_bind(
             // v6.3.4 — binary format.
             let oid = stmt.param_type_oids.get(i).copied().unwrap_or(0);
             let bytes = &body[cur..cur + len];
-            let v = match (oid >= user_types::FIRST_USER_OID)
-                .then(|| user_type(oid))
-                .flatten()
-            {
+            let wire = if oid >= user_types::FIRST_USER_OID {
+                let e = in_session(&mut session, state)?;
+                e.seeing_tx(tx_id, |e| e.wire_type_of_oid(oid))
+            } else {
+                None
+            };
+            let v = match wire {
                 Some(wire) => user_types::decode_binary_param(&wire, bytes)?,
                 None => match binary_datetime::decode(oid, bytes) {
                     Some(v) => v?,
@@ -3541,7 +3541,13 @@ fn handle_bind(
         // looks: '1' bound into a text column is text (PG 18.6 stores '1'),
         // and text format is what drivers send for a string.
         let oid = stmt.param_type_oids.get(i).copied().unwrap_or(0);
-        let v = match spg_engine::param_from_text(s, oid, i + 1) {
+        let read = if spg_engine::param_reads_session(oid) {
+            let e = in_session(&mut session, state)?;
+            e.seeing_tx(tx_id, |e| e.param_from_text_here(s, oid, i + 1))
+        } else {
+            spg_engine::param_from_text(s, oid, i + 1)
+        };
+        let v = match read {
             Some(read) => read.map_err(BindError::Value)?,
             None => text_param_to_value_typed(s, oid),
         };
@@ -3572,30 +3578,22 @@ fn handle_bind(
     ))
 }
 
-/// v6.1.1 — convert a pgwire text-format bind parameter into a
-/// typed `Value`. Numeric / boolean tokens narrow to the matching
-/// scalar so the engine sees a `Literal::Integer(123)` rather
-/// than `Literal::String("123")` after the substitute walk (which
-/// would then fail to compare against an INT column without an
-/// explicit cast). The narrowing is conservative: only inputs
-/// that round-trip cleanly to text get the typed treatment.
-fn text_param_to_value(s: &str) -> spg_storage::Value<'static> {
-    text_param_to_value_typed(s, 0)
+/// The session's engine, entered on first use.
+fn in_session<'a>(
+    slot: &'a mut Option<crate::handles::EngineUse>,
+    state: &ServerState,
+) -> Result<&'a mut crate::handles::EngineUse, BindError> {
+    let e = match slot.take() {
+        Some(e) => e,
+        None => crate::handles::read(state).map_err(|_| "Bind: engine lock poisoned")?,
+    };
+    Ok(slot.insert(e))
 }
 
-/// 8.0.2 — the same, told what the parameter was DECLARED as.
-///
-/// The sniff below is right for an undeclared parameter and wrong for a
-/// declared one: a text column's `$1` carrying `'1'` is the string
-/// `'1'`, whatever it looks like. Only the TEXT FAMILY is decided here
-/// — for every other declared type the sniff already lands on something
-/// the engine coerces (a digit string into a numeric column reads as an
-/// integer and widens; a date string reads as text and parses), and a
-/// wider rewrite of this decoder is not what a patch release is for.
-///
-/// `oid == 0` is PostgreSQL's `unknown`, which is what a client that
-/// declares nothing sends: the sniff stays, because that is the only
-/// information there is.
+/// A text-format Bind parameter no type reads (`oid` 0 is PostgreSQL's `unknown`, or a
+/// type made here): numeric and boolean tokens narrow to the matching scalar, so the
+/// substituted statement compares an integer with an INT column. The string types keep
+/// their text: a text column's `$1` carrying `'1'` is the string `'1'`.
 fn text_param_to_value_typed(s: &str, oid: u32) -> spg_storage::Value<'static> {
     // text / varchar / bpchar / name — the types whose value IS its text —
     // and the types made here, which the engine reads from their text: an
@@ -4324,13 +4322,17 @@ fn handle_execute(
             let typed = stmt
                 .bind_oids
                 .iter()
-                .any(|o| matches!(o, 19 | 25 | 1042 | 1043 | 1114 | 1184))
-                && spg_engine::substitute_placeholders_typed(
-                    &mut ast,
-                    &portal.params,
-                    &stmt.bind_oids,
-                )
-                .is_ok();
+                .any(|o| matches!(o, 19 | 25 | 1042 | 1043 | 1082 | 1114 | 1184))
+                && eng
+                    .seeing_tx(conn_state.tx_id, |e| {
+                        e.bind_parameters_at(
+                            &mut ast,
+                            &portal.params,
+                            &stmt.bind_oids,
+                            stmt.zone_sites,
+                        )
+                    })
+                    .is_ok();
             let params: &[spg_storage::Value<'static>] = if typed { &[] } else { &portal.params };
             let r = eng.execute_prepared_in_as(
                 if typed { ast } else { stmt.ast.clone() },

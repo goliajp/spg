@@ -24,6 +24,9 @@ pub(crate) struct PreparedSqlStatement {
     pub(crate) prepared_at: Option<i64>,
     pub(crate) result_types: Option<alloc::vec::Vec<(i64, String)>>,
     pub(crate) plans: (i64, i64),
+    /// The types EXECUTE binds its arguments as when one is declared timestamp, date or
+    /// timestamptz (empty otherwise), and whether one then meets the other kind.
+    pub(crate) zone_bind: (Vec<u32>, bool),
 }
 
 /// The result columns' types as regtype names, a bare `$n` by the type it
@@ -126,7 +129,8 @@ impl Engine {
         // 18.6), and so is a statement naming a column no source has. SPG accepted both and failed
         // at EXECUTE instead. Same entry point the wire's Parse uses, so the two cannot disagree
         // about which statements are preparable.
-        let (_, result) = self.describe_prepared_typed(&body, &param_types)?;
+        let (inferred, result) = self.describe_prepared_typed(&body, &param_types)?;
+        let zone_bind = self.zone_bind(&body, &param_types, inferred);
         self.check_prepared(&body, &param_types)?;
         let result_types = crate::prepared_stats::result_types(&body, &result, &param_types);
         let prepared_at = self.clock.map(|f| f());
@@ -139,6 +143,7 @@ impl Engine {
                 prepared_at,
                 result_types,
                 plans: (0, 0),
+                zone_bind,
             },
         );
         Ok(QueryResult::CommandOk {
@@ -179,6 +184,7 @@ impl Engine {
         };
         let mut body = entry.body.clone();
         let declared = entry.param_types.clone();
+        let (mut oids, zone_sites) = entry.zone_bind.clone();
         let mode = self.session_param("plan_cache_mode").map(String::from);
         crate::prepared_stats::count_plan(self, name, mode.as_deref());
         // the body was stored as parsed, before the pre-passes; the clock
@@ -189,7 +195,13 @@ impl Engine {
         crate::describe_prepared::type_string_parameters(&mut body, &declared, &params);
         // in the transaction the EXECUTE runs in
         let tx = self.current_tx.unwrap_or(crate::IMPLICIT_TX);
-        self.execute_prepared_in_with_cancel(body, &params, tx, cancel)
+        // a timestamp, date or timestamptz declared is bound as one, whatever its place implies
+        if oids.is_empty() || crate::replay_mode::older_release() {
+            return self.execute_prepared_in_with_cancel(body, &params, tx, cancel);
+        }
+        oids.resize(params.len(), 0);
+        self.bind_parameters_at(&mut body, &params, &oids, zone_sites)?;
+        self.execute_prepared_in_with_cancel(body, &[], tx, cancel)
     }
 
     /// `DEALLOCATE <name>`, an error for a name not prepared, or `ALL`.
