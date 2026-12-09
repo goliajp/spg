@@ -331,3 +331,54 @@ fn an_older_log_with_zero_length_casts_replays_and_reloads() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// With `pg_temp` leading the search path, 9.1.0 made what a CREATE named
+/// bare in `public`, permanent; its log replays to those objects. This
+/// release, as PostgreSQL 18.6, makes a client's relation temporary there
+/// and refuses a function or domain. The fixture is the log 9.1.0 left
+/// when killed after:
+///
+/// ```text
+///   SET search_path = pg_temp, public
+///   CREATE TABLE pt (a int)
+///   INSERT INTO pt VALUES (1)
+///   CREATE SEQUENCE ps
+///   CREATE VIEW pv AS SELECT a + 10 AS b FROM pt
+///   CREATE TABLE pas AS SELECT 2 AS a
+///   CREATE FUNCTION pf() RETURNS int LANGUAGE sql AS 'SELECT 7'
+///   CREATE DOMAIN pd AS int CHECK (VALUE > 0)
+///   CREATE MATERIALIZED VIEW pm AS SELECT 3 AS a
+/// ```
+#[test]
+fn an_older_release_log_with_pg_temp_first_replays_its_objects_in_public() {
+    const PLACED: &str = "SELECT string_agg(relname || ':' || relpersistence::text || ':' || \
+                          left(nspname, 7), ' ' ORDER BY relname) FROM pg_class c JOIN pg_namespace n \
+                          ON n.oid = c.relnamespace WHERE relname IN ('pt', 'ps', 'pv', 'pas', \
+                          'pm', 'pn')";
+    const ALL: &str = "pas:p:public pm:p:public ps:p:public pt:p:public pv:p:public";
+    let dir = fixture("910-wal-pg-temp-path");
+    let (mut child, mut s) = start(&dir);
+    assert_eq!(one(&mut s, PLACED), ALL);
+    let read =
+        "SELECT (SELECT b FROM pv) + pf() + 5::pd + (SELECT a FROM pas) + (SELECT a FROM pm)";
+    assert_eq!(one(&mut s, read), "28");
+    ok(&mut s, "SET search_path = pg_temp, public");
+    ok(&mut s, "CREATE TABLE pn (a int)");
+    let error = err(
+        &mut s,
+        "CREATE FUNCTION pg() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    );
+    assert_eq!(error, "0A000 temporary functions are not supported");
+    assert_eq!(
+        one(&mut s, PLACED),
+        "pas:p:public pm:p:public pn:t:pg_temp ps:p:public pt:p:public pv:p:public"
+    );
+    // this release's own log replays the temporary table as temporary
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (mut child, mut s) = start(&dir);
+    assert_eq!(one(&mut s, PLACED), ALL);
+    assert_eq!(one(&mut s, read), "28");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

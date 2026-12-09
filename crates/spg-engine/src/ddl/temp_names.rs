@@ -59,12 +59,13 @@ impl Engine {
         }
     }
 
-    /// A name written in `pg_temp` (or the session's own `pg_temp_N`) is a
-    /// temporary relation's: the schema comes off, and the caller makes it
-    /// temporary, as `CREATE TABLE pg_temp.t` is `CREATE TEMP TABLE t` on PostgreSQL.
+    /// A name written in `pg_temp` (or the session's own `pg_temp_N`), or
+    /// written bare while `pg_temp` leads the search path, is a temporary
+    /// relation's: the schema comes off, and the caller makes it temporary,
+    /// as `CREATE TABLE pg_temp.t` is `CREATE TEMP TABLE t` on PostgreSQL.
     pub(crate) fn take_temp_schema(&self, name: &mut String, qualified: &mut bool) -> bool {
         if !spg_sql::namespace::is_qualified(name) {
-            return false;
+            return !*qualified && self.path_creates_in_temp();
         }
         let (schema, bare) = spg_sql::namespace::split_key(name);
         if schema != "pg_temp" && self.made_temp_namespace().as_deref() != Some(schema) {
@@ -113,16 +114,28 @@ impl Engine {
     }
 
     /// Only a relation goes in the temporary namespace here: a function,
-    /// type or other object written in `pg_temp` is refused, where it was
-    /// made permanent in a schema of that name, outliving the session.
-    pub(crate) fn refuse_pg_temp_object(stmt: &spg_sql::ast::Statement) -> Result<(), EngineError> {
+    /// type or other object written in `pg_temp`, or written bare while
+    /// `pg_temp` leads the search path, is refused, where it was made
+    /// permanent in a schema of that name or in the next schema on the path,
+    /// outliving the session. So is a materialized view. A statement a
+    /// release before this one logged replays as it ran there.
+    pub(crate) fn refuse_pg_temp_object(
+        &self,
+        stmt: &spg_sql::ast::Statement,
+    ) -> Result<(), EngineError> {
         use spg_sql::ast::Statement as S;
+        if crate::replay_mode::older_release() {
+            return Ok(());
+        }
         let (name, kind) = match stmt {
             S::CreateAggregate { name, .. } => (name.as_str(), "aggregates"),
             S::CreateCollation { name, .. } => (name.as_str(), "collations"),
             S::CreateConversion { name, .. } => (name.as_str(), "conversions"),
             S::CreateDomain(s) => (s.name.as_str(), "domains"),
             S::CreateFunction(s) => (s.name.as_str(), "functions"),
+            S::CreateMaterializedView(s) if !s.as_plain_table => {
+                (s.name.as_str(), "materialized views")
+            }
             S::CreateOperator(s) => (s.name.as_str(), "operators"),
             S::CreateStatistics {
                 name: Some(name), ..
@@ -136,12 +149,39 @@ impl Engine {
             Some((schema, _)) => schema,
             None => name.split_once('.').map_or("", |(schema, _)| schema),
         };
-        if schema == "pg_temp" || schema.starts_with("pg_temp_") {
+        let temp = match schema {
+            "" => self.path_creates_in_temp(),
+            s => s == "pg_temp" || s.starts_with("pg_temp_"),
+        };
+        if temp {
             return Err(EngineError::Raised {
                 sqlstate: "0A000".into(),
                 message: alloc::format!("temporary {kind} are not supported"),
             });
         }
         Ok(())
+    }
+
+    /// Whether a bare name a CREATE writes lands in the temporary
+    /// namespace: `pg_temp` is the first schema of the path names resolve
+    /// on that exists, as on PostgreSQL 18.6, which skips the missing ones
+    /// and those the role may not use. A statement a release before this
+    /// one logged made it in the next schema on the path, and replays so.
+    pub(crate) fn path_creates_in_temp(&self) -> bool {
+        if crate::replay_mode::older_release() {
+            return false;
+        }
+        let cat = self.active_catalog();
+        let (path, slot) = (cat.effective_search_path(), cat.effective_temp_slot());
+        let own = self.made_temp_namespace();
+        for (i, s) in path.iter().enumerate() {
+            if slot == Some(i) || own.as_deref() == Some(s.as_str()) {
+                return true;
+            }
+            if cat.schema_exists(s) {
+                return false;
+            }
+        }
+        slot.is_some()
     }
 }

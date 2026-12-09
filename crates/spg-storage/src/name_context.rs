@@ -31,6 +31,11 @@ pub struct NameContext {
     /// The schemas of that path written before a `pg_catalog` it lists:
     /// their functions come before the built-ins.
     pub before_catalog: Vec<String>,
+    /// Where `pg_temp` is written on that path: after this many of its
+    /// schemas. `None` when it is not written, or `pg_catalog` comes
+    /// before it: a CREATE then never lands in the temporary namespace by
+    /// the path.
+    pub temp_slot: Option<usize>,
     /// The mangled prefix of this session's temporary relations, or
     /// `None` when the session has none (one `Option` check per lookup).
     pub temp_prefix: Option<String>,
@@ -52,6 +57,7 @@ impl NameContext {
         Self {
             search_path: alloc::vec![String::from(spg_sql::namespace::PUBLIC)],
             before_catalog: Vec::new(),
+            temp_slot: None,
             temp_prefix: None,
             database: None,
             case_insensitive_names: false,
@@ -111,7 +117,7 @@ pub fn thread_context() -> Option<Arc<NameContext>> {
 #[cfg(feature = "std")]
 std::thread_local! {
     /// A search path that overrides every context's on this thread.
-    static PATH_OVERRIDE: core::cell::RefCell<Option<Vec<String>>> =
+    static PATH_OVERRIDE: core::cell::RefCell<Option<(Vec<String>, Option<usize>)>> =
         const { core::cell::RefCell::new(None) };
 }
 
@@ -119,13 +125,24 @@ std::thread_local! {
 /// the session's search path, the context's other answers kept.
 #[cfg(feature = "std")]
 pub fn with_search_path<R>(path: Vec<String>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Vec<String>>);
+    with_search_path_at(path, None, f)
+}
+
+/// [`with_search_path`], `pg_temp` written after `temp_slot` of its
+/// schemas (see [`NameContext::temp_slot`]).
+#[cfg(feature = "std")]
+pub fn with_search_path_at<R>(
+    path: Vec<String>,
+    temp_slot: Option<usize>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<(Vec<String>, Option<usize>)>);
     impl Drop for Restore {
         fn drop(&mut self) {
             PATH_OVERRIDE.with(|p| *p.borrow_mut() = self.0.take());
         }
     }
-    let _restore = Restore(PATH_OVERRIDE.with(|p| p.borrow_mut().replace(path)));
+    let _restore = Restore(PATH_OVERRIDE.with(|p| p.borrow_mut().replace((path, temp_slot))));
     f()
 }
 
@@ -190,6 +207,19 @@ impl crate::Catalog {
         self.names().search_path.clone()
     }
 
+    /// 9.2.0 — where `pg_temp` is written on the search path a lookup made
+    /// now would use; see [`NameContext::temp_slot`].
+    #[must_use]
+    pub fn effective_temp_slot(&self) -> Option<usize> {
+        self.names().temp_slot
+    }
+
+    /// 9.2.0 — install a single-session host's whole name context; see
+    /// [`Catalog::set_search_path`].
+    pub fn set_name_context(&mut self, names: NameContext) {
+        self.names = names;
+    }
+
     /// The name context lookups use right now; see this module.
     pub(crate) fn names(&self) -> Names<'_> {
         let names = if self.follows_thread_names {
@@ -198,9 +228,10 @@ impl crate::Catalog {
             Names::Own(&self.names)
         };
         #[cfg(feature = "std")]
-        if let Some(path) = PATH_OVERRIDE.with(|p| p.borrow().clone()) {
+        if let Some((path, temp_slot)) = PATH_OVERRIDE.with(|p| p.borrow().clone()) {
             let mut ctx = (*names).clone();
             ctx.search_path = path;
+            ctx.temp_slot = temp_slot;
             ctx.before_catalog.clear();
             return Names::Thread(Arc::new(ctx));
         }

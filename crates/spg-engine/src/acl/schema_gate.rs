@@ -107,8 +107,8 @@ impl Engine {
         let mut names = self.sess().names.clone();
         // `$user` is the current role, which a SET ROLE since changed
         if self.sess().path_role != self.current_role() {
-            let path = self.search_path_for(self.current_role());
-            alloc::sync::Arc::make_mut(&mut names).search_path = path;
+            let n = alloc::sync::Arc::make_mut(&mut names);
+            (n.search_path, n.temp_slot) = self.search_path_for(self.current_role());
         }
         if matches!(self.world, crate::world::WorldRef::Detached) || !self.acts_on_grants_alone() {
             return names;
@@ -117,20 +117,23 @@ impl Engine {
         if names.search_path.iter().all(usable) {
             return names;
         }
-        alloc::sync::Arc::make_mut(&mut names)
-            .search_path
-            .retain(usable);
+        let n = alloc::sync::Arc::make_mut(&mut names);
+        // `pg_temp` keeps its place among the schemas left
+        n.temp_slot =
+            (n.temp_slot).map(|k| n.search_path[..k].iter().filter(|s| usable(s)).count());
+        n.search_path.retain(usable);
         names
     }
 
     /// The `search_path` setting as the schemas an unqualified name is looked
     /// for in: PostgreSQL's spelling, entries maybe quoted, `$user` read as
-    /// `role`, `pg_temp` and `pg_catalog` left to their own rules.
-    pub(crate) fn search_path_for(&self, role: &str) -> alloc::vec::Vec<String> {
+    /// `role`, `pg_temp` and `pg_catalog` left to their own rules; and
+    /// where `pg_temp` is written on it.
+    pub(crate) fn search_path_for(&self, role: &str) -> (alloc::vec::Vec<String>, Option<usize>) {
         let raw = self
             .session_param("search_path")
             .unwrap_or("\"$user\", public");
-        path_of(raw, role)
+        path_at(raw, role)
     }
 
     /// USAGE on the schema a relation key is in; a bare name nothing
@@ -229,10 +232,24 @@ impl Engine {
 
 /// The schemas a `search_path` value `raw` searches, `$user` as `role`.
 pub(crate) fn path_of(raw: &str, role: &str) -> alloc::vec::Vec<String> {
+    path_at(raw, role).0
+}
+
+/// [`path_of`], and where `pg_temp` is written on it (see
+/// `NameContext::temp_slot`).
+pub(crate) fn path_at(raw: &str, role: &str) -> (alloc::vec::Vec<String>, Option<usize>) {
     let mut path: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+    let (mut slot, mut catalog_first) = (None, false);
     for e in path::entries(raw) {
-        if e.is_empty() || e.eq_ignore_ascii_case("pg_temp") || e.eq_ignore_ascii_case("pg_catalog")
-        {
+        let (temp, catalog) = (
+            e.eq_ignore_ascii_case("pg_temp"),
+            e.eq_ignore_ascii_case("pg_catalog"),
+        );
+        if slot.is_none() && !catalog_first {
+            slot = temp.then_some(path.len());
+            catalog_first = catalog;
+        }
+        if e.is_empty() || temp || catalog {
             continue;
         }
         let name = if e == "$user" { String::from(role) } else { e };
@@ -240,5 +257,5 @@ pub(crate) fn path_of(raw: &str, role: &str) -> alloc::vec::Vec<String> {
             path.push(name);
         }
     }
-    path
+    (path, slot)
 }

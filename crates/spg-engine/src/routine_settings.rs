@@ -191,9 +191,9 @@ pub(crate) fn on_path<R>(config: &[String], role: &str, f: impl FnOnce() -> R) -
         .find(|(n, _)| n == "search_path");
     #[cfg(feature = "std")]
     if let Some((_, raw)) = path {
-        let path = crate::acl::schema_gate::path_of(&raw, role);
+        let (path, slot) = crate::acl::schema_gate::path_at(&raw, role);
         return crate::maintenance_path::lifted(|| {
-            spg_storage::name_context::with_search_path(path, f)
+            spg_storage::name_context::with_search_path_at(path, slot, f)
         });
     }
     #[cfg(not(feature = "std"))]

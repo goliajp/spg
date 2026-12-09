@@ -415,7 +415,7 @@ pub(crate) fn collect_read_tables(
 impl Engine {
     /// The privilege gate every statement passes through, but a superuser's.
     pub(crate) fn acl_check_statement(&self, stmt: &Statement) -> Result<(), EngineError> {
-        Self::refuse_pg_temp_object(stmt)?;
+        self.refuse_pg_temp_object(stmt)?;
         if let Some((view, wanted)) = self.view_write_target(stmt) {
             self.require_view_write(view, wanted)?;
         }

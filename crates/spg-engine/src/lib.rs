@@ -2710,11 +2710,13 @@ impl Engine {
     /// This session's `search_path`, as the schemas a bare name is looked for in, in order.
     pub(crate) fn refresh_search_path(&mut self) {
         let role = String::from(self.current_role());
-        let path = self.search_path_for(&role);
+        let (path, slot) = self.search_path_for(&role);
         self.sess_mut().path_role = role;
         let ahead =
             eval::functions::user_first::ahead_of_catalog(self.session_param("search_path"));
-        self.update_session_names(|n| (n.search_path, n.before_catalog) = (path, ahead));
+        self.update_session_names(|n| {
+            (n.search_path, n.temp_slot, n.before_catalog) = (path, slot, ahead)
+        });
     }
 
     /// Change what this session's names resolve against, live on the calling thread; a
@@ -2729,12 +2731,7 @@ impl Engine {
             let n = (*self.sess().names).clone();
             let catalogs = core::iter::once(&mut self.world.catalog)
                 .chain(self.tx_catalogs.values_mut().map(|t| &mut t.catalog));
-            for c in catalogs {
-                c.set_search_path(n.search_path.clone());
-                c.set_temp_prefix(n.temp_prefix.clone());
-                c.set_database(n.database.clone());
-                c.set_case_insensitive_names(n.case_insensitive_names);
-            }
+            catalogs.for_each(|c| c.set_name_context(n.clone()));
         }
         self.install_thread_names();
     }
