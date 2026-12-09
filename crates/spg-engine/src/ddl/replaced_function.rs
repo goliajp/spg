@@ -9,12 +9,28 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use spg_sql::ast::FunctionReturn;
 use spg_sql::namespace::bare_of;
 use spg_storage::{FunctionDef, function_signature_key};
 
 use crate::{Engine, EngineError};
 
 impl Engine {
+    /// The return type a routine declares, as `FunctionDef::returns` keeps it.
+    pub(super) fn declared_returns(&self, r: &FunctionReturn) -> Result<String, EngineError> {
+        Ok(match r {
+            FunctionReturn::Trigger => String::from("TRIGGER"),
+            FunctionReturn::Void => String::from("VOID"),
+            FunctionReturn::Type(t) => alloc::format!("{t}"),
+            FunctionReturn::Other(s) => match s.strip_prefix("SETOF ") {
+                Some(t) => alloc::format!("SETOF {}", self.signature_type(t)?),
+                None if s.contains('(') => s.clone(),
+                None => self.signature_type(s)?,
+            },
+            FunctionReturn::Procedure => crate::procedure::PROCEDURE.into(),
+        })
+    }
+
     /// Store `def`, rebuilding the expression indexes whose keys a
     /// changed body or attribute may have moved.
     pub(crate) fn store_function(

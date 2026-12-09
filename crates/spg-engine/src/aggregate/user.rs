@@ -1,8 +1,7 @@
-//! Aggregates `CREATE AGGREGATE` made: which names are theirs, what a call
-//! resolves to, and a group's inputs (kept per row) folded through the
-//! transition and final functions when the group is finished, where the
-//! catalog and engine a user function needs are, and ORDER BY and
-//! DISTINCT inside the call are settled.
+//! Aggregates `CREATE AGGREGATE` made: which names are theirs, what a call resolves to, and a
+//! group's inputs (kept per row) folded through the transition and final functions when the group
+//! is finished, where the catalog and engine a user function needs are, and ORDER BY and DISTINCT
+//! inside the call are settled.
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -309,5 +308,6 @@ pub(crate) fn builtin_support(bare: &str, types: &[&str]) -> Option<FunctionDef>
         arg_defaults: alloc::vec::Vec::new(),
         config: alloc::vec::Vec::new(),
         older_release: false,
+        body_form: None,
     })
 }

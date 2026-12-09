@@ -85,12 +85,12 @@ pub(crate) fn render_procedure_def(
         })
         .collect();
     alloc::format!(
-        "CREATE OR REPLACE PROCEDURE {}.{}({})\n LANGUAGE {}\n{attr_line}AS $procedure${}$procedure$\n",
+        "CREATE OR REPLACE PROCEDURE {}.{}({})\n LANGUAGE {}\n{attr_line}{}\n",
         spg_sql::keywords::quote(f.schema()),
         spg_sql::keywords::quote(f.bare_name()),
         crate::routine_defaults::listed_with_defaults(f, &args.join(", ")),
         f.language,
-        crate::ddl::older_spelling::routine_body(cat, f),
+        crate::ddl::routine_text::body_clause(cat, f, "procedure"),
     )
 }
 

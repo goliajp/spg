@@ -1,11 +1,11 @@
 //! What follows a table into another schema (`ALTER TABLE … SET SCHEMA`),
 //! as on PostgreSQL: the sequences it owns and what names them, its write
-//! counters, and the views that name it.
+//! counters, and the views and SQL-standard routine bodies that name it.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::namespace::{bare_of, qualified_key, schema_of, sibling_key};
+use spg_sql::namespace::{bare_of, qualified_key, schema_of, sibling_key, written_key};
 
 use crate::{Engine, EngineError};
 
@@ -43,6 +43,16 @@ impl Engine {
             crate::substitute::rename_relation_in_select(&mut sel, &old, &new)
                 .then(|| alloc::format!("{}", Statement::Select(sel)))
         });
+        // a SQL-standard routine body binds its relations as a view does
+        let (old, new) = (written_key(&old), written_key(&new));
+        let table = |t: &mut String| {
+            let hit = written_key(t) == old;
+            if hit {
+                t.clone_from(&new);
+            }
+            hit
+        };
+        self.edit_standard_bodies(&super::schema_rename_exprs::Edit::new(&|_| false, &table));
     }
 
     pub(super) fn rewrite_view_bodies(&mut self, rewrite: impl Fn(&str) -> Option<String>) {

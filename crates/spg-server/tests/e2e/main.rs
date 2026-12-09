@@ -1061,6 +1061,7 @@ mod e2e_roles_without_tier_920;
 mod e2e_rollback_beside_reads_920;
 mod e2e_root_operators_920;
 mod e2e_routine_body_forms_920;
+mod e2e_routine_body_kind_920;
 mod e2e_routine_commit_920;
 mod e2e_routine_defaults_920;
 mod e2e_routine_pseudo_types_920;

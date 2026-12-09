@@ -22,6 +22,8 @@ mod merge_display;
 mod precision_warning;
 pub use precision_warning::PrecisionWarning;
 mod comment;
+mod create_function;
+pub use create_function::{BodyForm, CreateFunctionStatement};
 mod default_privileges;
 mod event_trigger;
 mod exclude_display;
@@ -2055,28 +2057,6 @@ pub struct FunctionAttrs {
     pub cost: Option<f64>,
     /// `ROWS n` — set-returning functions only; `None` = default.
     pub rows: Option<f64>,
-}
-
-/// v7.12.4 — `CREATE [OR REPLACE] FUNCTION`. v7.12.4 ships `RETURNS TRIGGER LANGUAGE plpgsql` as
-/// the primary use case (the row-level trigger body the CREATE TRIGGER below references).
-/// Non-trigger user-defined functions parse but error at execution time with a clear unsupported
-/// message; that surface lands in v7.12.5+.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CreateFunctionStatement {
-    pub name: String,
-    /// `OR REPLACE`: an existing routine of this signature is overwritten.
-    pub or_replace: bool,
-    pub args: Vec<FunctionArg>,
-    /// `RETURNS …`, or [`FunctionReturn::Procedure`] for a procedure.
-    pub returns: FunctionReturn,
-    /// `LANGUAGE`, written before or after the body.
-    pub language: String,
-    pub body: FunctionBody,
-    /// `IMMUTABLE` / `STRICT` / `PARALLEL SAFE` / `SECURITY DEFINER` /
-    /// `LEAKPROOF` / `COST` / `ROWS`, on either side of the body.
-    pub attrs: FunctionAttrs,
-    /// the `SET` / `RESET` clauses, in the order written
-    pub settings: Vec<RoutineAction>,
 }
 
 /// A PL/pgSQL block: `[<<label>>] [DECLARE …] BEGIN … [EXCEPTION …] END`.
@@ -7050,55 +7030,6 @@ fn write_sequence_options(f: &mut fmt::Formatter<'_>, o: &SequenceOptions) -> fm
         }
     }
     Ok(())
-}
-
-impl fmt::Display for CreateFunctionStatement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("CREATE ")?;
-        if self.or_replace {
-            f.write_str("OR REPLACE ")?;
-        }
-        let procedure = self.returns == FunctionReturn::Procedure;
-        let kind = if procedure { "PROCEDURE" } else { "FUNCTION" };
-        write!(f, "{kind} {}(", quote_ident(&self.name))?;
-        for (i, arg) in self.args.iter().enumerate() {
-            if i > 0 {
-                f.write_str(", ")?;
-            }
-            match arg.mode {
-                FunctionArgMode::In => {}
-                FunctionArgMode::Out => f.write_str("OUT ")?,
-                FunctionArgMode::InOut => f.write_str("INOUT ")?,
-                FunctionArgMode::Variadic => f.write_str("VARIADIC ")?,
-            }
-            if let Some(name) = &arg.name {
-                write!(f, "{} ", quote_ident(name))?;
-            }
-            match &arg.ty {
-                FunctionArgType::Typed(t) => write!(f, "{t}")?,
-                FunctionArgType::Raw(s) => f.write_str(s)?,
-            }
-            if let Some(d) = &arg.default {
-                write!(f, " DEFAULT {d}")?;
-            }
-        }
-        f.write_str(")")?;
-        match &self.returns {
-            FunctionReturn::Trigger => f.write_str(" RETURNS TRIGGER")?,
-            FunctionReturn::Void => f.write_str(" RETURNS VOID")?,
-            FunctionReturn::Type(t) => write!(f, " RETURNS {t}")?,
-            FunctionReturn::Other(s) => write!(f, " RETURNS {s}")?,
-            FunctionReturn::Procedure => {}
-        }
-        write!(f, " LANGUAGE {} AS $$", self.language)?;
-        match &self.body {
-            // 9.0.0 — the body deparses as the text it was written as, which is what `pg_dump` has
-            // to emit for the function to restore as itself.
-            FunctionBody::PlPgSql { src, .. } => f.write_str(src)?,
-            FunctionBody::Raw(s) => f.write_str(s)?,
-        }
-        f.write_str("$$")
-    }
 }
 
 impl fmt::Display for PlPgSqlBlock {

@@ -1,7 +1,7 @@
 use super::*;
-// NSW algorithms moved to `crate::nsw` (monster tier-3 cut 2); these
-// unit tests exercise its crate-internal distance kernels + search
-// directly. Glob keeps the aarch64 NEON variants cfg-correct.
+// NSW algorithms moved to `crate::nsw` (monster tier-3 cut 2); these unit tests exercise its
+// crate-internal distance kernels + search directly. Glob keeps the aarch64 NEON variants
+// cfg-correct.
 use crate::nsw::*;
 #[cfg(target_arch = "aarch64")]
 use crate::nsw_kernels::*;
@@ -203,14 +203,12 @@ fn catalog_drain_redo_replays_multi_table() {
     assert_eq!(c1.drain_redo().len(), 0);
 }
 
-/// A catalog clone shares its tables, and a write copies only the table
-/// it writes. A catalog is cloned on every write — the commit round's pre-image,
-/// a statement's own undo point — and each clone deep-copied every
-/// table's schema and index definitions. On sentori's 26 tables that
-/// was the largest thing a single-row UPDATE did: ~280 µs a statement,
-/// ~187 µs once tables were shared. Asserted on the SHARING, not on a
-/// timing: the pointers are the claim, and a timing bound loose enough
-/// for a shared machine could not see the difference reliably.
+/// A catalog clone shares its tables, and a write copies only the table it writes. A catalog is
+/// cloned on every write — the commit round's pre-image, a statement's own undo point — and each
+/// clone deep-copied every table's schema and index definitions. On sentori's 26 tables that was
+/// the largest thing a single-row UPDATE did: ~280 µs a statement, ~187 µs once tables were shared.
+/// Asserted on the SHARING, not on a timing: the pointers are the claim, and a timing bound loose
+/// enough for a shared machine could not see the difference reliably.
 #[test]
 fn a_catalog_clone_shares_its_tables_until_one_is_written() {
     let mut c1 = Catalog::new();
@@ -1213,6 +1211,7 @@ fn v68_overloads_are_separate_functions_with_separate_acls() {
         arg_defaults: Vec::new(),
         config: Vec::new(),
         older_release: false,
+        body_form: None,
         acl: Some(alloc::vec![AclItem {
             grantee: grantee.into(),
             privs: priv_bits::EXECUTE,
@@ -1270,6 +1269,7 @@ fn v67_roundtrip_preserves_function_owner_and_acl() {
             arg_defaults: Vec::new(),
             config: Vec::new(),
             older_release: false,
+            body_form: None,
             acl: Some(alloc::vec![AclItem {
                 grantee: "fred".into(),
                 privs: priv_bits::EXECUTE,

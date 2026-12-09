@@ -14147,11 +14147,8 @@ fn apply_builtin_arms(
         ids::pg_get_function_arguments
         | ids::pg_get_function_identity_arguments
         | ids::pg_get_function_result => Ok(function_text::answer(name, args, ctx)),
-        // a built-in's stored SQL body; SPG keeps no other parsed
-        ids::pg_get_function_sqlbody => Ok(oid_arg(args.first())
-            .and_then(crate::system_catalog::proc_extra::of)
-            .and_then(|e| e.7)
-            .map_or(Value::Null, |b| Value::text(String::from(b)))),
+        // a built-in's stored SQL body, or a user routine's SQL-standard one
+        ids::pg_get_function_sqlbody => Ok(function_text::sql_body(oid_arg(args.first()), ctx)),
         ids::pg_get_ruledef => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);

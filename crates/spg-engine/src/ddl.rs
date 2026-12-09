@@ -66,6 +66,7 @@ mod relation_keys;
 mod rename_on_table;
 mod replaced_function;
 mod replica_identity;
+pub(crate) mod routine_text;
 mod row_type_values;
 mod schema_dependents;
 mod schema_rename;
@@ -4379,17 +4380,7 @@ impl Engine {
             }
         }
         let args_repr = render_function_args(&s.args);
-        let returns = match &s.returns {
-            spg_sql::ast::FunctionReturn::Trigger => alloc::string::String::from("TRIGGER"),
-            spg_sql::ast::FunctionReturn::Void => alloc::string::String::from("VOID"),
-            spg_sql::ast::FunctionReturn::Type(t) => alloc::format!("{t}"),
-            spg_sql::ast::FunctionReturn::Other(s) => match s.strip_prefix("SETOF ") {
-                Some(t) => alloc::format!("SETOF {}", self.signature_type(t)?),
-                None if s.contains('(') => s.clone(),
-                None => self.signature_type(s)?,
-            },
-            spg_sql::ast::FunctionReturn::Procedure => crate::procedure::PROCEDURE.into(),
-        };
+        let returns = self.declared_returns(&s.returns)?;
         let body_text = self.stored_body_text(&s);
         self.check_internal_body(&s.language, &body_text)?;
         let def = spg_storage::FunctionDef {
@@ -4410,6 +4401,7 @@ impl Engine {
             arg_defaults: crate::routine_defaults::declared(&s.args)?,
             config,
             older_release: crate::replay_mode::older_release(),
+            body_form: Some(s.body_form),
         };
         crate::procedure::refuse_replacing(self.active_catalog(), &def, s.or_replace)?;
         self.store_function(def, s.or_replace)?;

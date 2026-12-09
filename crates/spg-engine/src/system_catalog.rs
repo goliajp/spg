@@ -5449,9 +5449,9 @@ pub(crate) fn synth_pg_proc(
                 d => Value::text(d.join(", ")),
             },
             Value::Null, // protrftypes
-            Value::text(crate::ddl::older_spelling::routine_body(cat, def)), // prosrc
+            crate::ddl::routine_text::prosrc(cat, def),
             Value::Null, // probin
-            Value::Null, // prosqlbody
+            crate::ddl::routine_text::prosqlbody(def),
             crate::routine_settings::proconfig(def),
             crate::acl::list::render(def.acl.as_deref())
                 .map_or(Value::Null, crate::acl::list::acl_value),
@@ -8513,11 +8513,11 @@ pub(crate) fn render_function_def(
         return crate::procedure::render_procedure_def(cat, f, &list, &attr_line);
     }
     alloc::format!(
-        "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {returns}\n LANGUAGE {}\n{attr_line}AS $function${}$function$\n",
+        "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {returns}\n LANGUAGE {}\n{attr_line}{}\n",
         spg_sql::keywords::quote(f.schema()),
         spg_sql::keywords::quote(f.bare_name()),
         f.language,
-        crate::ddl::older_spelling::routine_body(cat, f),
+        crate::ddl::routine_text::body_clause(cat, f, "function"),
     )
 }
 

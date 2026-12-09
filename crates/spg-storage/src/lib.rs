@@ -362,9 +362,8 @@ pub enum DataType {
     /// null + (if non-null) 16-byte interval body in LE PG-byte-equal field order]`. FILE_VERSION
     /// 48+.
     IntervalArray,
-    /// v7.37.5 γ — full PG array-of-scalar family. Catalog tags
-    /// 36..48; wire OIDs from PG `pg_type.dat`. Per-element body
-    /// uses the scalar's existing `write_value_body` shape.
+    /// v7.37.5 γ — full PG array-of-scalar family. Catalog tags 36..48; wire OIDs from PG
+    /// `pg_type.dat`. Per-element body uses the scalar's existing `write_value_body` shape.
     /// FILE_VERSION 48+ (same window as β; no separate bump).
     BoolArray, // PG `_bool`        OID 1000, tag 36
     SmallIntArray,    // PG `_int2`        OID 1005, tag 37
@@ -468,12 +467,11 @@ pub enum DataType {
     /// tag 21 on the schema- agnostic value side. The wall-clock-of-day half of PG's date/time
     /// triplet (date / time / timestamp).
     Time,
-    /// v7.17.0 Phase 3.P0-33: MySQL `YEAR` — u16 in range
-    /// 1901..=2155 plus the special zero-year sentinel 0. No
-    /// dedicated PG OID (advertised as INT4 / OID 23 on the wire — psql renders integers, MySQL CLI
-    /// renders 4-digit zero-padded text). Display always 4 digits: `0000` for the zero-year, `1985`
-    /// / `2007` / etc otherwise. Catalog FILE_VERSION 38+; tag 26 on the dense type-tag side, tag
-    /// 22 on the schema-agnostic value side.
+    /// v7.17.0 Phase 3.P0-33: MySQL `YEAR` — u16 in range 1901..=2155 plus the special zero-year
+    /// sentinel 0. No dedicated PG OID (advertised as INT4 / OID 23 on the wire — psql renders
+    /// integers, MySQL CLI renders 4-digit zero-padded text). Display always 4 digits: `0000` for
+    /// the zero-year, `1985` / `2007` / etc otherwise. Catalog FILE_VERSION 38+; tag 26 on the
+    /// dense type-tag side, tag 22 on the schema-agnostic value side.
     Year,
     /// v7.17.0 Phase 3.P0-34: PG `time with time zone` (TIMETZ) — i64 microseconds since 00:00:00
     /// in the local wall clock PLUS i32 offset-from-UTC in seconds. PG wire OID 1266. Display:
@@ -5430,11 +5428,12 @@ pub struct FunctionDef {
     pub arg_defaults: Vec<String>,
     /// The `SET` clauses as `pg_proc.proconfig` lists them (`name=value`).
     pub config: Vec<String>,
-    /// The body was stored by a release before 9.2.0 (an image from before
+    /// The body was stored by a release before 9.2.0 (an image before
     /// FILE_VERSION 155, or recovery replaying such a release's log): its
-    /// `COLLATE` names resolve as that release resolved them. A body this
-    /// release stores resolves them as PostgreSQL 18.6 does when it runs.
+    /// `COLLATE` names resolve as that release resolved them.
     pub older_release: bool,
+    /// how the body was written; `None` when an image before FILE_VERSION 156 holds it
+    pub body_form: Option<spg_sql::ast::BodyForm>,
 }
 
 /// v7.39 (round 322, V46) — `FunctionDef.volatility` codes: PG's
@@ -11022,6 +11021,7 @@ impl Catalog {
                         arg_defaults: alloc::vec::Vec::new(),
                         config: alloc::vec::Vec::new(),
                         older_release: true,
+                        body_form: None,
                     },
                 );
             }

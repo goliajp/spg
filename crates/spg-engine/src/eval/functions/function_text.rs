@@ -36,3 +36,20 @@ pub(super) fn answer(name: &str, args: &[Value<'_>], ctx: &EvalContext<'_>) -> V
         _ => list,
     })
 }
+
+/// `pg_get_function_sqlbody`: a built-in's stored SQL body, or a user
+/// routine's SQL-standard one; NULL for a body written as a string.
+pub(super) fn sql_body(oid: Option<i64>, ctx: &EvalContext<'_>) -> Value<'static> {
+    let Some(oid) = oid else {
+        return Value::Null;
+    };
+    if let Some(body) = crate::system_catalog::proc_extra::of(oid).and_then(|e| e.7) {
+        return Value::text(String::from(body));
+    }
+    ctx.catalog
+        .and_then(|cat| {
+            let f = crate::system_catalog::user_function_for_oid(cat, oid)?;
+            crate::ddl::routine_text::sql_body(cat, f)
+        })
+        .map_or(Value::Null, Value::text)
+}

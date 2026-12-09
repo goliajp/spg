@@ -1,11 +1,10 @@
 //! What makes two functions the same function.
 //!
-//! PostgreSQL identifies a function by its name and the types of its
-//! input arguments — IN, INOUT and VARIADIC; an OUT argument is part of
-//! the result, not the signature. Each type is the type itself: `int[]` is
-//! not `int`, `varchar` is not `text`, `s1.mood` is not `mood`. A call
-//! matches more loosely (a `varchar` argument takes a `text` value), which
-//! is [`crate::function_arg_types`]; this is identity.
+//! PostgreSQL identifies a function by its name and the types of its input arguments — IN, INOUT
+//! and VARIADIC; an OUT argument is part of the result, not the signature. Each type is the type
+//! itself: `int[]` is not `int`, `varchar` is not `text`, `s1.mood` is not `mood`. A call matches
+//! more loosely (a `varchar` argument takes a `text` value), which is
+//! [`crate::function_arg_types`]; this is identity.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -301,6 +300,7 @@ mod tests {
             arg_defaults: alloc::vec::Vec::new(),
             config: alloc::vec::Vec::new(),
             older_release: false,
+            body_form: None,
         };
         c.create_function(def, false).unwrap();
         let now = crate::function_signature_key("f", "(a varchar, OUT b int)");

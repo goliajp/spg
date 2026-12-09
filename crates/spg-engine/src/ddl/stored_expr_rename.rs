@@ -70,6 +70,7 @@ impl Engine {
         let node = |n: &mut Expr| call(n, &[]);
         let stmt = |text: &str| statement_edited(text, &Edit::new(&node, &table));
         self.edit_stored_texts(&expr, &stmt);
+        self.edit_standard_bodies(&Edit::new(&node, &table));
     }
 
     /// User type `key`, as `before` held it, now keyed `new_key`: every
@@ -105,6 +106,7 @@ impl Engine {
         let expr = |text: &str, _: &[ColumnSchema]| expr_edited(text, &ed);
         let stmt = |text: &str| statement_edited(text, &ed);
         self.edit_stored_texts(&expr, &stmt);
+        self.edit_standard_bodies(&ed);
     }
 }
 

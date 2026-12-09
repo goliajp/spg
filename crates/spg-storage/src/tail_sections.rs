@@ -59,6 +59,7 @@ const SECTIONS: &[(u8, Write, Read)] = &[
         Catalog::write_body_releases,
         Catalog::read_body_releases,
     ),
+    (156, Catalog::write_body_forms, Catalog::read_body_forms),
     (
         157,
         Catalog::write_field_typmods,

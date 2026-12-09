@@ -4164,7 +4164,7 @@ impl Parser {
                 break;
             }
         }
-        let body_text = self.parse_routine_body_text()?;
+        let (body_text, body_form) = self.parse_routine_body_text()?;
         // Trailing clauses — PG's other accepted position for both the LANGUAGE and the attributes.
         loop {
             let before = self.pos;
@@ -4179,9 +4179,8 @@ impl Parser {
             }
         }
         let language = language.unwrap_or_else(|| String::from("sql"));
-        // PL/pgSQL bodies get structure-parsed. Other languages (or PL/pgSQL bodies the v7.12.4
-        // parser doesn't yet recognise) round-trip as Raw text — the executor errors when invoked
-        // with a clear unsupported message.
+        // PL/pgSQL bodies get structure-parsed; other languages, or a body that parser does not
+        // take, are kept as Raw text.
         let body = if language.eq_ignore_ascii_case("plpgsql") {
             match parse_plpgsql_body(&body_text, self.left_collations.is_none()) {
                 Ok(block) => FunctionBody::PlPgSql {
@@ -4203,6 +4202,7 @@ impl Parser {
             returns,
             language,
             body,
+            body_form,
             attrs,
             settings,
         }))
