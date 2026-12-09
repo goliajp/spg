@@ -63,9 +63,7 @@ impl Engine {
                 self.active_catalog_mut().set_user_operator(key, def);
             }
             AlterOperatorAction::Schema(schema) => {
-                if !self.active_catalog().schema_exists(&schema) {
-                    return Err(crate::schema_acl::schema_missing(&schema));
-                }
+                self.set_schema_target(&schema)?;
                 let name = spg_sql::namespace::qualified_key(&schema, symbol(&key.0));
                 // in this database, as a created one's keys carry it
                 let name = self.active_catalog().in_this_database(&name).into_owned();

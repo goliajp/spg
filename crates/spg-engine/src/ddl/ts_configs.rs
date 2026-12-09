@@ -325,9 +325,7 @@ impl Engine {
 
     fn set_ts_config_schema(&mut self, name: &str, schema: &str) -> Result<(), EngineError> {
         let key = self.user_ts_config(name, false)?;
-        if !self.active_catalog().schema_exists(schema) {
-            return Err(crate::schema_acl::schema_missing(schema));
-        }
+        self.set_schema_target(schema)?;
         let bare = bare_of(&key);
         let new_key = self.ts_config_key_in(schema, bare);
         if new_key == key {

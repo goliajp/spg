@@ -174,9 +174,7 @@ impl Engine {
 
     fn set_statistics_schema(&mut self, name: &str, schema: &str) -> Result<(), EngineError> {
         let key = self.statistics_named(name)?;
-        if !self.active_catalog().schema_exists(schema) {
-            return Err(crate::schema_acl::schema_missing(schema));
-        }
+        self.set_schema_target(schema)?;
         let new_key = self.qualified_creation_key(&qualified_key(schema, bare_of(&key)));
         if new_key == key {
             return Ok(());

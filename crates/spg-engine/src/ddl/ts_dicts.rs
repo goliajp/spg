@@ -260,9 +260,7 @@ impl Engine {
     fn set_ts_dict_schema(&mut self, name: &str, schema: &str) -> Result<(), EngineError> {
         let key = self.ts_dict_named(name)?;
         self.require_ts_dict_key_owner(&key, name)?;
-        if !self.active_catalog().schema_exists(schema) {
-            return Err(crate::schema_acl::schema_missing(schema));
-        }
+        self.set_schema_target(schema)?;
         let bare = bare_of(&key);
         let new_key = self.qualified_creation_key(&qualified_key(schema, bare));
         if new_key == key {

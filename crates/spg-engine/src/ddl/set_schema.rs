@@ -95,6 +95,17 @@ impl Engine {
         Ok(())
     }
 
+    /// The schema `ALTER … SET SCHEMA` moves an object other than a relation
+    /// into: one that exists, and never the temporary namespace, which
+    /// PostgreSQL 18.6 refuses to move anything into.
+    pub(crate) fn set_schema_target(&self, schema: &str) -> Result<(), EngineError> {
+        self.refuse_temporary_move(None, schema)?;
+        if !self.active_catalog().schema_exists(schema) {
+            return Err(crate::schema_acl::schema_missing(schema));
+        }
+        Ok(())
+    }
+
     fn key_in(&self, schema: &str, bare: &str) -> String {
         self.qualified_creation_key(&qualified_key(schema, bare))
     }

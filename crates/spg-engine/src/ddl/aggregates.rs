@@ -307,9 +307,7 @@ impl Engine {
         schema: &str,
     ) -> Result<(), EngineError> {
         let key = self.aggregate_named(name, types)?;
-        if !self.active_catalog().schema_exists(schema) {
-            return Err(crate::schema_acl::schema_missing(schema));
-        }
+        self.set_schema_target(schema)?;
         let def = self.active_catalog().aggregate(&key).expect("found");
         let moved = qualified_key(schema, bare_of(&def.name));
         if moved == def.name {
