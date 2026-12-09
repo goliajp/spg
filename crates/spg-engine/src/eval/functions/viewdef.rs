@@ -39,6 +39,31 @@ pub(crate) fn pg_viewdef_render_in(
     qualify_in: Option<&spg_storage::Catalog>,
     cat: Option<&spg_storage::Catalog>,
 ) -> String {
+    render(body, pretty, qualify_in, cat, false)
+}
+
+/// A query of a SQL-standard routine body laid out as a view's, every
+/// column named with its relation, as PostgreSQL 18.6 writes a body even
+/// over one relation (`SELECT t.v FROM t`).
+pub(crate) fn pg_body_query_render(body: &str, cat: &spg_storage::Catalog) -> String {
+    render(body, false, None, Some(cat), true)
+}
+
+/// The columns of every subquery of `stmt` named with their relations.
+pub(crate) fn qualify_body_subqueries(
+    stmt: &mut spg_sql::ast::SelectStatement,
+    cat: &spg_storage::Catalog,
+) {
+    qualify_columns::qualify_subqueries(stmt, cat);
+}
+
+fn render(
+    body: &str,
+    pretty: bool,
+    qualify_in: Option<&spg_storage::Catalog>,
+    cat: Option<&spg_storage::Catalog>,
+    every_column: bool,
+) -> String {
     let Ok(spg_sql::ast::Statement::Select(mut stmt)) =
         spg_sql::parser::parse_stored_statement(body)
     else {
@@ -77,7 +102,7 @@ pub(crate) fn pg_viewdef_render_in(
         if let Some(cat) = cat {
             qualify_columns::resolve_output_names(&mut stmt, cat);
         }
-        if stmt.from.as_ref().is_some_and(|f| f.joins.is_empty()) {
+        if !every_column && stmt.from.as_ref().is_some_and(|f| f.joins.is_empty()) {
             qualify_columns::viewdef_unqualify(&mut stmt);
         } else if let Some(cat) = cat {
             qualify_columns::qualify_columns(&mut stmt, cat);

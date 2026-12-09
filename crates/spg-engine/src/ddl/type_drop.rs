@@ -4,6 +4,10 @@
 
 use spg_sql::namespace::display_key;
 
+use alloc::rc::Rc;
+
+use super::body_collations::BodyIndex;
+use super::function_deps::{Dependent as Reached, Walk};
 use super::sequence_drop::shown_relation;
 use crate::reg_names::visible_type;
 use spg_storage::{NonTableKind, TypeUse};
@@ -21,6 +25,30 @@ enum Dependent {
     View(String, bool),
 }
 
+/// The uses a type's drop takes, each with what depends on it through
+/// a function.
+pub(crate) struct TypeUses {
+    uses: Vec<(Dependent, String)>,
+    after: Vec<Vec<(String, String)>>,
+}
+
+impl TypeUses {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.uses.is_empty()
+    }
+}
+
+/// How the walk knows a use.
+fn reached(u: &Dependent) -> Option<Reached> {
+    match u {
+        Dependent::Function(k) => Some(Reached::Routine(k.clone())),
+        Dependent::View(k, _) => Some(Reached::Relation(k.clone())),
+        Dependent::Cast(s, t) => Some(Reached::Cast(s.clone(), t.clone())),
+        Dependent::Operator(k) => Some(Reached::Operator(k.clone())),
+        Dependent::Type(_) => None,
+    }
+}
+
 /// A column of a table that goes too.
 fn within(u: &Dependent, gone: &[String]) -> bool {
     matches!(u, Dependent::Type(TypeUse::Column { table, .. }) if gone.contains(table))
@@ -28,10 +56,19 @@ fn within(u: &Dependent, gone: &[String]) -> bool {
 
 /// `f(mood2[])`: a function by its name and its key's argument types.
 fn function_shown(cat: &spg_storage::Catalog, key: &str) -> String {
+    // bare where the path reaches it so
+    let shown = |f: &spg_storage::FunctionDef| {
+        let bare = spg_sql::namespace::bare_of(&f.name);
+        if cat.functions_on_path(bare).iter().any(|g| g.name == f.name) {
+            String::from(bare)
+        } else {
+            display_key(&f.name)
+        }
+    };
     let name = cat
         .functions()
         .get(key)
-        .map_or_else(|| String::from(key), |f| display_key(&f.name));
+        .map_or_else(|| String::from(key), shown);
     let args = key
         .split_once('(')
         .map_or("", |(_, a)| a)
@@ -57,6 +94,7 @@ impl Engine {
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
         let mut removed = 0usize;
+        let bodies = Rc::new(BodyIndex::of(self.active_catalog()));
         for name in names {
             let key = self
                 .active_catalog()
@@ -77,7 +115,7 @@ impl Engine {
                 continue;
             }
             self.require_type_owner(&key, name)?;
-            self.settle_type_uses("type", &key, cascade)?;
+            self.settle_type_uses("type", &key, cascade, &bodies)?;
             self.drop_user_type(&key);
             removed += 1;
         }
@@ -96,6 +134,7 @@ impl Engine {
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
         let mut removed = 0usize;
+        let bodies = Rc::new(BodyIndex::of(self.active_catalog()));
         for name in names {
             let key = self
                 .active_catalog()
@@ -114,7 +153,7 @@ impl Engine {
                 continue;
             }
             self.require_type_owner(&key, name)?;
-            self.settle_type_uses("type", &key, cascade)?;
+            self.settle_type_uses("type", &key, cascade, &bodies)?;
             self.drop_user_type(&key);
             removed += 1;
         }
@@ -124,28 +163,50 @@ impl Engine {
         })
     }
 
-    /// Refuse the drop while anything uses the type, or with CASCADE take every use along: through
-    /// domains built on it, whose own uses go too, and the functions taking or returning it. `kind`
-    /// is what owns the type, a table's or view's row type being dropped with it. The refusal's
-    /// line for each use of the type `key`, as
-    /// [`Self::settle_type_uses`] words them.
-    pub(crate) fn type_use_lines(&self, key: &str, gone: &[String]) -> Vec<String> {
-        let mut uses: Vec<(Dependent, String)> = Vec::new();
-        self.collect_type_uses(key, &mut uses);
-        uses.retain(|(u, _)| !within(u, gone));
+    /// Each use's refusal line, then those of what depends on it through
+    /// a function.
+    pub(crate) fn type_lines(&self, plan: &TypeUses) -> Vec<String> {
         let cat = self.active_catalog();
-        uses.iter()
-            .map(|(u, on)| use_line(describe_use(cat, u), on))
+        (plan.uses.iter().zip(&plan.after))
+            .flat_map(|((u, on), after)| {
+                let more = after
+                    .iter()
+                    .map(|(d, on)| alloc::format!("{d} depends on {on}"));
+                core::iter::once(use_line(describe_use(cat, u), on)).chain(more)
+            })
             .collect()
     }
 
+    /// Refuse the drop while anything uses the type, or with CASCADE take
+    /// every use along: through domains built on it, whose own uses go
+    /// too, and the functions taking or returning it.
     pub(crate) fn settle_type_uses(
         &mut self,
         kind: &str,
         key: &str,
         cascade: bool,
+        bodies: &Rc<BodyIndex>,
     ) -> Result<(), EngineError> {
-        let told = self.settle_type_uses_told(kind, key, &[], cascade)?;
+        let mut walk = Walk::named(Rc::clone(bodies), []);
+        let plan = self.plan_type_uses(key, &[], &mut walk);
+        if plan.is_empty() {
+            return Ok(());
+        }
+        if !cascade {
+            let mut detail = String::new();
+            for (i, line) in self.type_lines(&plan).into_iter().enumerate() {
+                let head = if i == 0 { "DETAIL:  " } else { "" };
+                detail.push_str(&alloc::format!("{head}{line}\n"));
+            }
+            return Err(EngineError::Unsupported(alloc::format!(
+                "cannot drop {kind} {} because other objects depend on it\n\
+                 {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+                visible_type(self.active_catalog(), key)
+            )));
+        }
+        let told = self.type_told(&plan);
+        self.take_dependents(walk.into_deps())?;
+        self.drop_type_uses(plan)?;
         self.notice_dropped(&told);
         Ok(())
     }
@@ -167,47 +228,25 @@ impl Engine {
         }
     }
 
-    /// [`Self::settle_type_uses`], the cascade's notice lines handed back
-    /// (`column r of table u`) for the caller to word with its own.
-    pub(crate) fn settle_type_uses_told(
-        &mut self,
-        kind: &str,
-        key: &str,
-        gone: &[String],
-        cascade: bool,
-    ) -> Result<Vec<String>, EngineError> {
-        let mut uses: Vec<(Dependent, String)> = Vec::new();
-        self.collect_type_uses(key, &mut uses);
-        uses.retain(|(u, _)| !within(u, gone));
-        if uses.is_empty() {
-            return Ok(Vec::new());
-        }
+    /// The cascade's notice lines for what `plan` takes (`column r of
+    /// table u`), for the caller to word with its own.
+    pub(crate) fn type_told(&self, plan: &TypeUses) -> Vec<String> {
         let cat = self.active_catalog();
-        let described = |u: &Dependent| describe_use(cat, u);
-        if !cascade {
-            let mut detail = String::new();
-            for (i, line) in uses
-                .iter()
-                .map(|(u, on)| use_line(described(u), on))
-                .enumerate()
-            {
-                let head = if i == 0 { "DETAIL:  " } else { "" };
-                detail.push_str(&alloc::format!("{head}{line}\n"));
-            }
-            return Err(EngineError::Unsupported(alloc::format!(
-                "cannot drop {kind} {} because other objects depend on it\n\
-                 {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
-                visible_type(cat, key)
-            )));
-        }
-        let told: Vec<String> = (uses.iter())
-            .map(|(u, _)| described(u))
-            .map(|(k, w)| alloc::format!("{k} {w}"))
-            .collect();
+        (plan.uses.iter().zip(&plan.after))
+            .flat_map(|((u, _), after)| {
+                let (k, w) = describe_use(cat, u);
+                let more = after.iter().map(|(d, _)| d.clone());
+                core::iter::once(alloc::format!("{k} {w}")).chain(more)
+            })
+            .collect()
+    }
+
+    /// Take the uses `plan` found; what depends on them through a function
+    /// is the walk's, taken before.
+    pub(crate) fn drop_type_uses(&mut self, plan: TypeUses) -> Result<(), EngineError> {
         // a view reading a column goes before the column, as part of this drop
-        let (views, rest): (Vec<_>, Vec<_>) = uses
-            .into_iter()
-            .partition(|(u, _)| matches!(u, Dependent::View(..)));
+        let (views, rest): (Vec<_>, Vec<_>) =
+            (plan.uses.into_iter()).partition(|(u, _)| matches!(u, Dependent::View(..)));
         for (u, _) in views.into_iter().chain(rest) {
             match u {
                 Dependent::Type(TypeUse::Column { table, column }) => {
@@ -235,7 +274,31 @@ impl Engine {
                 }
             }
         }
-        Ok(told)
+        Ok(())
+    }
+
+    /// What uses the type `key`, the columns of the relations `gone` aside,
+    /// and what depends on each function among them, walked on `walk` as
+    /// DROP FUNCTION walks it. A use the walk reached already is listed
+    /// where it was reached.
+    pub(crate) fn plan_type_uses(&self, key: &str, gone: &[String], walk: &mut Walk) -> TypeUses {
+        let mut uses: Vec<(Dependent, String)> = Vec::new();
+        self.collect_type_uses(key, &mut uses, walk.bodies());
+        uses.retain(|(u, _)| !within(u, gone) && !reached(u).is_some_and(|d| walk.has(&d)));
+        for d in uses.iter().filter_map(|(u, _)| reached(u)) {
+            walk.reach(&d);
+        }
+        let mut after = Vec::with_capacity(uses.len());
+        for (u, _) in &uses {
+            let mark = walk.mark();
+            if let Dependent::Function(k) = u {
+                let d = Reached::Routine(k.clone());
+                let on = self.dependent_shown(&d);
+                self.walk_from(&d, &on, walk);
+            }
+            after.push(walk.since(mark));
+        }
+        TypeUses { uses, after }
     }
 
     /// `ALTER COLUMN … TYPE` is refused while a column holds the table's rows.

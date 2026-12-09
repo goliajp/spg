@@ -6,6 +6,7 @@
 //! CASCADE.
 
 mod operators;
+mod routines;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -15,6 +16,7 @@ use spg_sql::ast::Statement;
 use spg_sql::namespace::{display_key, schema_of};
 use spg_storage::{OperatorKey, TypeUse};
 
+use super::body_collations::BodyIndex;
 use super::drop_schema::{AGGREGATE_MARK, TYPE_MARK};
 use crate::{Engine, EngineError};
 
@@ -44,6 +46,7 @@ impl Engine {
         schema: &str,
         listed: &[(String, &'static str, String)],
         operators: &BTreeMap<String, OperatorKey>,
+        bodies: &BodyIndex,
     ) -> Vec<(usize, Outside)> {
         let mut operator_views = self.schema_operator_views(listed, operators);
         let inside = |k: &str| schema_of(k) == schema;
@@ -86,40 +89,7 @@ impl Engine {
                     views(deps, root);
                 }
             } else if let Some(ty) = key.strip_prefix(TYPE_MARK) {
-                for u in self.active_catalog().type_uses(ty) {
-                    let (kind, shown, id, removal) = match u {
-                        TypeUse::Column { table, column } if !inside(&table) => {
-                            let col = alloc::format!("{column} of table {}", display_key(&table));
-                            for (vkind, view) in self.views_reading(&table, &column) {
-                                let o = Outside {
-                                    kind: vkind,
-                                    shown: display_key(&view),
-                                    on: ("column", col.clone()),
-                                    removal: Removal::Relation(view.clone()),
-                                };
-                                add(o, view);
-                            }
-                            let id = alloc::format!("{table}\0{column}");
-                            ("column", col, id, Removal::Column(table, column))
-                        }
-                        TypeUse::Field { composite, field } if !inside(&composite) => {
-                            let shown = alloc::format!(
-                                "{field} of composite type {}",
-                                display_key(&composite)
-                            );
-                            let id = alloc::format!("{composite}\0{field}");
-                            ("column", shown, id, Removal::Field(composite, field))
-                        }
-                        _ => continue,
-                    };
-                    let o = Outside {
-                        kind,
-                        shown,
-                        on: root.clone(),
-                        removal,
-                    };
-                    add(o, id);
-                }
+                self.type_outside(ty, &root, &inside, bodies, &mut add);
             } else if let Some(agg) = key.strip_prefix(AGGREGATE_MARK) {
                 let deps = self
                     .views_calling_aggregate(agg)
@@ -198,6 +168,83 @@ impl Engine {
         out
     }
 
+    /// What outside the schema uses its type `ty`, which a line names as
+    /// `root`: another relation's column, another composite's field, a
+    /// function whose signature or body names it.
+    fn type_outside(
+        &self,
+        ty: &str,
+        root: &(&'static str, String),
+        inside: &dyn Fn(&str) -> bool,
+        bodies: &BodyIndex,
+        add: &mut dyn FnMut(Outside, String),
+    ) {
+        for u in self.active_catalog().type_uses(ty) {
+            let (kind, shown, id, removal) = match u {
+                TypeUse::Column { table, column } if !inside(&table) => {
+                    let col = alloc::format!("{column} of table {}", display_key(&table));
+                    for (vkind, view) in self.views_reading(&table, &column) {
+                        let o = Outside {
+                            kind: vkind,
+                            shown: display_key(&view),
+                            on: ("column", col.clone()),
+                            removal: Removal::Relation(view.clone()),
+                        };
+                        add(o, view);
+                    }
+                    let id = alloc::format!("{table}\0{column}");
+                    ("column", col, id, Removal::Column(table, column))
+                }
+                TypeUse::Field { composite, field } if !inside(&composite) => {
+                    let shown =
+                        alloc::format!("{field} of composite type {}", display_key(&composite));
+                    let id = alloc::format!("{composite}\0{field}");
+                    ("column", shown, id, Removal::Field(composite, field))
+                }
+                _ => continue,
+            };
+            let on = root.clone();
+            add(
+                Outside {
+                    kind,
+                    shown,
+                    on,
+                    removal,
+                },
+                id,
+            );
+        }
+        for (f, array) in self.functions_of_type(ty, bodies) {
+            if inside(&f) {
+                continue;
+            }
+            let def = &self.active_catalog().functions()[&f];
+            let shown = super::body_collations::routine_shown(self.active_catalog(), def);
+            let (kind, shown) = shown.split_once(' ').expect("a kind, then the routine");
+            let kind = if kind == "procedure" {
+                "procedure"
+            } else {
+                "function"
+            };
+            let on = if array {
+                ("type", alloc::format!("{}[]", root.1))
+            } else {
+                root.clone()
+            };
+            let shown = String::from(shown);
+            let removal = Removal::Function(f.clone());
+            add(
+                Outside {
+                    kind,
+                    shown,
+                    on,
+                    removal,
+                },
+                f,
+            );
+        }
+    }
+
     /// Take what [`Self::outside_dependents`] found: views deepest first,
     /// then the constraints and columns, saying nothing (the caller has
     /// listed them).
@@ -259,6 +306,21 @@ impl Engine {
                 )
             })
             .collect()
+    }
+
+    /// The functions whose signature names user type `ty`, or whose body
+    /// holds a value of it, the first made first: each one's key, and
+    /// whether it is the type's array they use.
+    fn functions_of_type(&self, ty: &str, bodies: &BodyIndex) -> Vec<(String, bool)> {
+        let cat = self.active_catalog();
+        let mut out = cat.functions_using_type(ty);
+        for (f, array) in self.routines_using_type(ty, bodies) {
+            if !out.iter().any(|(g, _)| *g == f) {
+                out.push((f, array));
+            }
+        }
+        out.sort_by_key(|(k, _)| cat.oid_of(spg_storage::OidClass::Function, k));
+        out
     }
 
     /// The columns whose default draws from sequence `seq`.

@@ -4,15 +4,18 @@
 //! holding it; read back reversed, the first made comes first, each with
 //! what depends on it after it.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Dependent;
 use crate::Engine;
+use crate::ddl::body_collations::BodyIndex;
 
 /// What a DROP reaches beyond the objects it names.
-#[derive(Default)]
 pub(crate) struct Walk {
+    /// the routine bodies, read once for the whole DROP
+    bodies: Rc<BodyIndex>,
     /// each object reached with the one it was found depending on, in the
     /// order its own dependents were done
     told: Vec<(String, String)>,
@@ -20,21 +23,62 @@ pub(crate) struct Walk {
     deps: Vec<Dependent>,
     /// the objects reached, the named ones among them
     present: Vec<Dependent>,
+    /// a schema that goes: what it holds goes with it, unlisted
+    inside: Option<String>,
 }
 
 impl Walk {
     /// A walk from the objects a statement names, which are none of each
     /// other's dependents.
-    pub(crate) fn named(named: impl IntoIterator<Item = Dependent>) -> Self {
+    pub(crate) fn named(
+        bodies: impl Into<Rc<BodyIndex>>,
+        named: impl IntoIterator<Item = Dependent>,
+    ) -> Self {
         Self {
+            bodies: bodies.into(),
+            told: Vec::new(),
+            deps: Vec::new(),
             present: named.into_iter().collect(),
-            ..Self::default()
+            inside: None,
+        }
+    }
+
+    /// The routine bodies this walk reads.
+    pub(crate) fn bodies(&self) -> &Rc<BodyIndex> {
+        &self.bodies
+    }
+
+    /// Whether `d` is already reached, marking nothing.
+    pub(crate) fn has(&self, d: &Dependent) -> bool {
+        self.present.contains(d)
+    }
+
+    /// A walk from the objects schema `schema` holds, the schema's drop
+    /// taking whatever else it holds too.
+    pub(crate) fn within(
+        bodies: impl Into<Rc<BodyIndex>>,
+        schema: &str,
+        named: impl IntoIterator<Item = Dependent>,
+    ) -> Self {
+        Self {
+            inside: Some(String::from(schema)),
+            ..Self::named(bodies, named)
         }
     }
 
     /// Whether `d` is already reached, and marks it reached.
     pub(crate) fn reach(&mut self, d: &Dependent) -> bool {
         if self.present.contains(d) {
+            return true;
+        }
+        let owner = match d {
+            Dependent::Relation(k) | Dependent::Routine(k) | Dependent::Aggregate(k) => Some(k),
+            Dependent::Default(t, _) | Dependent::Check(t, _) | Dependent::Index(t, _) => Some(t),
+            Dependent::Trigger(_, t) => Some(t),
+            _ => None,
+        };
+        let held = |k: &&String| self.inside.as_deref() == Some(spg_sql::namespace::schema_of(k));
+        if owner.is_some_and(|k| held(&k)) {
             return true;
         }
         self.present.push(d.clone());
@@ -48,6 +92,22 @@ impl Walk {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.told.is_empty()
+    }
+
+    /// How many objects the walk has reached beyond the named ones.
+    pub(crate) fn mark(&self) -> usize {
+        self.told.len()
+    }
+
+    /// The objects reached since `mark`, each with the one it depends on,
+    /// the first made first, each with what depends on it after it.
+    pub(crate) fn since(&self, mark: usize) -> Vec<(String, String)> {
+        self.told[mark..].iter().rev().cloned().collect()
+    }
+
+    /// The objects reached before `mark`, as [`Self::since`] orders them.
+    pub(crate) fn until(&self, mark: usize) -> Vec<(String, String)> {
+        self.told[..mark].iter().rev().cloned().collect()
     }
 
     /// The DETAIL lines, `view v depends on function k()`.
@@ -81,12 +141,12 @@ impl Engine {
     /// Reach what depends on `d`, which a line names as `on`.
     pub(crate) fn walk_from(&self, d: &Dependent, on: &str, walk: &mut Walk) {
         let direct = match d {
-            Dependent::Routine(f) => self.function_direct(f),
+            Dependent::Routine(f) => self.function_direct(f, walk.bodies()),
             Dependent::Aggregate(a) => {
                 let views = self.views_calling_aggregate(a).into_iter();
                 views.map(|(_, v)| self.relation_dependent(v)).collect()
             }
-            Dependent::Relation(v) => self.relation_direct(v),
+            Dependent::Relation(v) => self.relation_direct(v, walk.bodies()),
             _ => return,
         };
         for (_, d) in sorted(direct) {
@@ -111,21 +171,25 @@ impl Engine {
     }
 
     /// The views reading relation `key` and the routines whose body reads it.
-    pub(crate) fn relation_direct(&self, key: &str) -> Vec<(Option<i64>, Dependent)> {
+    pub(crate) fn relation_direct(
+        &self,
+        key: &str,
+        bodies: &BodyIndex,
+    ) -> Vec<(Option<i64>, Dependent)> {
         let views = self.dependent_views(key).into_iter();
         let views = views.filter(|(_, of)| of.eq_ignore_ascii_case(key));
         let mut out: Vec<_> = views.map(|(v, _)| self.relation_dependent(v)).collect();
-        let routines = self.routines_reading(key).into_iter();
+        let routines = self.routines_reading(key, bodies).into_iter();
         out.extend(routines.map(|(f, _)| self.routine_dependent(f)));
         out
     }
 
     /// What depends on function `fkey` itself.
-    fn function_direct(&self, fkey: &str) -> Vec<(Option<i64>, Dependent)> {
+    fn function_direct(&self, fkey: &str, bodies: &BodyIndex) -> Vec<(Option<i64>, Dependent)> {
         use spg_storage::OidClass;
         let cat = self.active_catalog();
         let oid = |class, key: &str| cat.oid_of(class, key).map(i64::from);
-        let mut out: Vec<_> = (self.routines_calling(fkey).into_iter())
+        let mut out: Vec<_> = (self.routines_calling(fkey, bodies).into_iter())
             .map(|(f, _)| self.routine_dependent(f))
             .collect();
         for a in self.aggregates_using(fkey) {

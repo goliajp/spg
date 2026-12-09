@@ -23,15 +23,19 @@ enum Dependent {
 }
 
 /// What a DROP TABLE finds.
-#[derive(Default)]
 struct Found {
     /// the tables that go
     tables: Vec<String>,
     walked: Vec<String>,
     /// the child tables and names of the keys that go
     keys: Vec<(String, String)>,
-    /// the views, routines and what depends on those, and every line
+    /// the views, routines and what depends on those, and every line,
+    /// then what depends on the uses of the tables' row types
     walk: Walk,
+    /// how far the walk had gone before the uses were walked
+    closure_walked: usize,
+    /// the uses of each table's row type
+    type_uses: Vec<super::type_drop::TypeUses>,
 }
 
 impl Engine {
@@ -64,31 +68,35 @@ impl Engine {
             return Ok(self.dropped());
         }
         let found = self.drop_closure(&named);
-        let mut type_uses = Vec::new();
-        for key in &found.tables {
-            type_uses.extend(self.type_use_lines(key, &found.tables));
-        }
-        let held_back = !found.walk.is_empty() || !type_uses.is_empty();
+        let closure = found.walk.until(found.closure_walked);
+        let type_uses: Vec<String> = (found.type_uses.iter())
+            .flat_map(|p| self.type_lines(p))
+            .collect();
+        let held_back = !closure.is_empty() || !type_uses.is_empty();
         if held_back && !cascade {
             let what = match named.as_slice() {
                 [one] => format!("table {}", shown_relation(self.active_catalog(), one)),
                 _ => String::from("desired object(s)"),
             };
             let them = if named.len() == 1 { "it" } else { "them" };
-            let lines: Vec<String> = type_uses.into_iter().chain(found.walk.lines()).collect();
+            let lines = closure.iter().map(|(d, on)| format!("{d} depends on {on}"));
+            let lines: Vec<String> = type_uses.into_iter().chain(lines).collect();
             return Err(EngineError::Unsupported(format!(
                 "cannot drop {what} because other objects depend on {them}\nDETAIL:  {}\n\
                  HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
                 lines.join("\n")
             )));
         }
-        let mut told = Vec::new();
-        for key in &found.tables {
-            told.extend(self.settle_type_uses_told("table", key, &found.tables, true)?);
-        }
-        told.extend(found.walk.dropped());
+        let mut told: Vec<String> = (found.type_uses.iter())
+            .flat_map(|p| self.type_told(p))
+            .collect();
+        told.extend(closure.into_iter().map(|(d, _)| d));
         self.notice_dropped(&told);
+        // what depends through routines first, then the uses themselves
         self.take_dependents(found.walk.into_deps())?;
+        for plan in found.type_uses {
+            self.drop_type_uses(plan)?;
+        }
         self.remove_foreign_keys(&found.keys);
         for key in found.tables.iter().rev() {
             self.drop_one_table(key);
@@ -116,12 +124,25 @@ impl Engine {
             next.extend(children.into_iter().rev());
             tables.push(key);
         }
+        // one walk for the statement: an object reached through a table
+        // and through its row type, or through two tables, is reached once,
+        // listed under the table first
+        let bodies = super::body_collations::BodyIndex::of(self.active_catalog());
         let mut found = Found {
             tables,
-            ..Found::default()
+            walked: Vec::new(),
+            keys: Vec::new(),
+            walk: Walk::named(bodies, []),
+            closure_walked: 0,
+            type_uses: Vec::new(),
         };
         for key in named {
             self.walk_dependents(key, named, &mut found);
+        }
+        found.closure_walked = found.walk.mark();
+        for key in &found.tables {
+            let plan = self.plan_type_uses(key, &found.tables, &mut found.walk);
+            found.type_uses.push(plan);
         }
         found
     }
@@ -154,7 +175,7 @@ impl Engine {
                 direct.push((at, Dependent::Key(child, con)));
             }
         }
-        for (f, _) in self.routines_reading(key) {
+        for (f, _) in self.routines_reading(key, found.walk.bodies()) {
             let at = cat
                 .oid_of(spg_storage::OidClass::Function, &f)
                 .map(i64::from);

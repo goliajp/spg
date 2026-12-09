@@ -7,10 +7,26 @@ use spg_sql::ast::{CteBody, Expr, FromSlotRef, LimitExpr, SelectItem, SelectStat
 
 type Call<'f> = dyn FnMut(&str, &[Expr]) + 'f;
 
+/// What a walk of a statement meets: a call, or any expression node.
+pub(crate) enum Seen<'a> {
+    Call(&'a str, &'a [Expr]),
+    Node(&'a Expr),
+}
+
+type Visit<'f> = dyn for<'a> FnMut(Seen<'a>) + 'f;
+
 pub(crate) fn each(s: &SelectStatement, f: &mut Call<'_>) {
+    visit(s, &mut |x| {
+        if let Seen::Call(name, args) = x {
+            f(name, args);
+        }
+    });
+}
+
+fn visit(s: &SelectStatement, f: &mut Visit<'_>) {
     for cte in s.ctes.iter().filter(|c| c.view.is_none()) {
         if let CteBody::Select(b) = &cte.body {
-            each(b, f);
+            visit(b, f);
         }
     }
     for item in &s.items {
@@ -41,36 +57,37 @@ pub(crate) fn each(s: &SelectStatement, f: &mut Call<'_>) {
         .chain(limits)
         .for_each(|e| in_expr(e, f));
     for (_, peer) in &s.unions {
-        each(peer, f);
+        visit(peer, f);
     }
 }
 
-fn in_expr(e: &Expr, f: &mut Call<'_>) {
+fn in_expr(e: &Expr, f: &mut Visit<'_>) {
     let f = core::cell::RefCell::new(f);
     let Ok(()) = e.for_each_node::<core::convert::Infallible>(
         &mut |n| {
+            (*f.borrow_mut())(Seen::Node(n));
             if let Expr::FunctionCall { name, args, .. } = n {
-                (*f.borrow_mut())(name, args);
+                (*f.borrow_mut())(Seen::Call(name, args));
             }
             Ok(())
         },
         &mut |sub| {
-            each(sub, &mut **f.borrow_mut());
+            visit(sub, &mut **f.borrow_mut());
             Ok(())
         },
     );
 }
 
-fn in_item(t: &TableRef, f: &mut Call<'_>) {
+fn in_item(t: &TableRef, f: &mut Visit<'_>) {
     let named = t.table_fn_call.iter().map(|c| (&c.0, &c.1));
     let zipped = t.rows_from.iter().flatten().map(|(n, args)| (n, args));
     for (name, args) in named.chain(zipped) {
-        f(name, args);
+        f(Seen::Call(name, args));
     }
     let Ok(()) = t.try_for_each_slot::<core::convert::Infallible>(&mut |slot| {
         match slot {
             FromSlotRef::Expr(e) => in_expr(e, f),
-            FromSlotRef::Select(sub) => each(sub, f),
+            FromSlotRef::Select(sub) => visit(sub, f),
         }
         Ok(())
     });
@@ -80,6 +97,16 @@ fn in_item(t: &TableRef, f: &mut Call<'_>) {
 /// those in the expressions and queries of an INSERT, UPDATE, DELETE or
 /// MERGE.
 pub(crate) fn each_in_statement(s: &mut spg_sql::ast::Statement, f: &mut Call<'_>) {
+    each_seen_in_statement(s, &mut |x| {
+        if let Seen::Call(name, args) = x {
+            f(name, args);
+        }
+    });
+}
+
+/// Every call and expression node a statement of a routine body holds, as
+/// [`each_in_statement`] walks it.
+pub(crate) fn each_seen_in_statement(s: &mut spg_sql::ast::Statement, f: &mut Visit<'_>) {
     use crate::substitute::{
         walk_delete_exprs_mut, walk_insert_exprs_mut, walk_merge_exprs_mut, walk_update_exprs_mut,
     };
@@ -90,7 +117,7 @@ pub(crate) fn each_in_statement(s: &mut spg_sql::ast::Statement, f: &mut Call<'_
     };
     let walked = match s {
         Statement::Select(sel) => {
-            each(sel, f);
+            visit(sel, f);
             Ok(())
         }
         Statement::Insert(i) => walk_insert_exprs_mut(i, &mut on),

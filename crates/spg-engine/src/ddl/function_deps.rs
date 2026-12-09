@@ -118,7 +118,8 @@ impl Engine {
         cascade: bool,
     ) -> Result<(), EngineError> {
         let named: Vec<Dependent> = keys.iter().cloned().map(Dependent::Routine).collect();
-        let mut walk = Walk::named(named.iter().cloned());
+        let bodies = crate::ddl::body_collations::BodyIndex::of(self.active_catalog());
+        let mut walk = Walk::named(bodies, named.iter().cloned());
         for d in &named {
             let on = self.dependent_shown(d);
             self.walk_from(d, &on, &mut walk);
@@ -151,10 +152,22 @@ pub(crate) fn call_reaches(
     cols: &[spg_storage::ColumnSchema],
     fkey: &str,
 ) -> bool {
+    call_reaches_written(cat, &name.to_ascii_lowercase(), args, cols, fkey)
+}
+
+/// [`call_reaches`] for a name as a stored body binds it, its quoted case
+/// kept: `"MySchema".f`.
+pub(crate) fn call_reaches_written(
+    cat: &spg_storage::Catalog,
+    name: &str,
+    args: &[Expr],
+    cols: &[spg_storage::ColumnSchema],
+    fkey: &str,
+) -> bool {
     let arity = |f: &&spg_storage::FunctionDef| {
         spg_storage::signature::identity_types(&f.args_repr).len() == args.len()
     };
-    let all = cat.functions_on_path(&name.to_ascii_lowercase());
+    let all = cat.functions_on_path(name);
     let candidates: Vec<_> = all.iter().copied().filter(arity).collect();
     let key =
         |f: &spg_storage::FunctionDef| spg_storage::function_signature_key(&f.name, &f.args_repr);

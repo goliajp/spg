@@ -7,73 +7,64 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::BodyForm;
 use spg_sql::namespace::{bare_of, schema_of, written_key};
 use spg_storage::{Catalog, FunctionDef};
 
-use super::scope::reads_relation;
+use super::BodyIndex;
 use crate::Engine;
 use crate::ddl::function_deps::{Dependent, Walk};
 
-/// The routines in `cat` with a SQL-standard body of `LANGUAGE sql`.
-fn standard(cat: &Catalog) -> impl Iterator<Item = (&String, &FunctionDef)> {
-    (cat.functions().iter())
-        .filter(|(_, f)| f.language.eq_ignore_ascii_case("sql"))
-        .filter(|(_, f)| f.body_form.is_some_and(BodyForm::is_standard))
-}
-
-/// The keys of the routines in `cat` whose SQL-standard body reads relation
-/// `key`. A body holds each relation as bound when it was made, so a name
-/// in it is compared as written, never along the search path.
-fn reading<'c>(cat: &'c Catalog, key: &str) -> impl Iterator<Item = (&'c String, &'c FunctionDef)> {
-    let wanted = written_key(key);
-    reading_any(cat, move |name| written_key(name) == wanted)
-}
-
-/// The routines in `cat` whose SQL-standard body reads a relation `named`
-/// picks out.
-fn reading_any<'c>(
-    cat: &'c Catalog,
-    named: impl Fn(&str) -> bool + 'c,
-) -> impl Iterator<Item = (&'c String, &'c FunctionDef)> {
-    let reads = move |f: &FunctionDef| {
-        spg_sql::parser::parse_stored_statements(&f.body)
-            .is_ok_and(|mut stmts| stmts.iter_mut().any(|s| reads_relation(s, &named)))
-    };
-    standard(cat).filter(move |(_, f)| reads(f))
-}
-
 impl Engine {
     /// Each routine whose SQL-standard body reads relation `key`: its key,
-    /// and how a dependency line names it.
-    pub(in crate::ddl) fn routines_reading(&self, key: &str) -> Vec<(String, String)> {
+    /// and how a dependency line names it. A body holds each relation as
+    /// bound when it was made, so a name in it is compared as written,
+    /// never along the search path.
+    pub(in crate::ddl) fn routines_reading(
+        &self,
+        key: &str,
+        bodies: &BodyIndex,
+    ) -> Vec<(String, String)> {
         let cat = self.active_catalog();
-        reading(cat, key)
-            .filter(|(k, _)| cat.in_current_database(k))
-            .map(|(k, f)| (k.clone(), routine_shown(cat, f)))
-            .collect()
+        let wanted = written_key(key);
+        (bodies
+            .reading(cat, &|name| written_key(name) == wanted)
+            .into_iter())
+        .map(|k| {
+            let shown = routine_shown(cat, &cat.functions()[&k]);
+            (k, shown)
+        })
+        .collect()
     }
 
     /// Each other routine whose SQL-standard body calls function `fkey`,
     /// the first made first: its key, and how a dependency line names it.
-    pub(in crate::ddl) fn routines_calling(&self, fkey: &str) -> Vec<(String, String)> {
+    pub(in crate::ddl) fn routines_calling(
+        &self,
+        fkey: &str,
+        bodies: &BodyIndex,
+    ) -> Vec<(String, String)> {
         let cat = self.active_catalog();
-        let calls = |f: &FunctionDef| {
-            let Ok(mut stmts) = spg_sql::parser::parse_stored_statements(&f.body) else {
-                return false;
-            };
-            let mut hit = false;
-            for s in &mut stmts {
-                crate::statement_calls::each_in_statement(s, &mut |name, args| {
-                    hit |= self.call_resolves_to(name, args, fkey);
-                });
-            }
-            hit
+        let reaches = |name: &str, args: &[spg_sql::ast::Expr]| {
+            crate::ddl::function_deps::call_reaches_written(cat, name, args, &[], fkey)
         };
-        let mut out: Vec<(String, String)> = standard(cat)
-            .filter(|(k, f)| *k != fkey && cat.in_current_database(k) && calls(f))
-            .map(|(k, f)| (k.clone(), routine_shown(cat, f)))
+        let mut out: Vec<(String, String)> = (bodies.calling(cat, fkey, &reaches).into_iter())
+            .map(|k| {
+                let shown = routine_shown(cat, &cat.functions()[&k]);
+                (k, shown)
+            })
             .collect();
+        out.sort_by_key(|(k, _)| cat.oid_of(spg_storage::OidClass::Function, k));
+        out
+    }
+
+    /// Each routine whose SQL-standard body holds a value of user type
+    /// `key`: a cast to it, or a literal passed for a parameter of it, a
+    /// domain's holding its base types too. PostgreSQL 18.6 records the
+    /// body's dependency on those types. Its key, and whether the value is
+    /// an array of the type.
+    pub(crate) fn routines_using_type(&self, key: &str, bodies: &BodyIndex) -> Vec<(String, bool)> {
+        let cat = self.active_catalog();
+        let mut out = bodies.using_type(cat, key);
         out.sort_by_key(|(k, _)| cat.oid_of(spg_storage::OidClass::Function, k));
         out
     }
@@ -118,10 +109,9 @@ impl Engine {
     /// depends on them, from the committed catalog.
     fn drop_routines_reading(&mut self, named: impl Fn(&str) -> bool) {
         let cat = &self.world.catalog;
-        let routines: Vec<Dependent> = (reading_any(cat, named))
-            .map(|(k, _)| Dependent::Routine(k.clone()))
-            .collect();
-        let mut walk = Walk::named(routines.iter().cloned());
+        let reading = BodyIndex::everywhere(cat).reading(cat, &named);
+        let routines: Vec<Dependent> = reading.into_iter().map(Dependent::Routine).collect();
+        let mut walk = Walk::named(BodyIndex::of(cat), routines.iter().cloned());
         for d in &routines {
             let on = self.dependent_shown(d);
             self.walk_from(d, &on, &mut walk);

@@ -9,17 +9,39 @@ use spg_storage::TypeUse;
 
 use super::Dependent;
 use crate::Engine;
+use crate::ddl::body_collations::BodyIndex;
 use crate::ddl::sequence_drop::shown_relation;
 use crate::reg_names::visible_type;
 
 impl Engine {
     /// What uses the type `on`, depth first and each level in the order it
     /// was made, as PostgreSQL lists it: a domain's own uses follow it.
-    pub(super) fn collect_type_uses(&self, on: &str, uses: &mut Vec<(Dependent, String)>) {
+    ///
+    /// A function using both the type and a domain over it is listed once,
+    /// under the type: PostgreSQL walks the type's own dependents the last
+    /// made first, and the function, made after the domain, comes first.
+    pub(super) fn collect_type_uses(
+        &self,
+        on: &str,
+        uses: &mut Vec<(Dependent, String)>,
+        bodies: &BodyIndex,
+    ) {
+        self.collect_uses_of(on, uses, bodies);
+        let mut at = uses.len();
+        while at > 0 {
+            at -= 1;
+            let later = |(u, _): &(Dependent, String)| matches!((u, &uses[at].0), (Dependent::Function(a), Dependent::Function(b)) if a == b);
+            if uses[at + 1..].iter().any(later) {
+                uses.remove(at);
+            }
+        }
+    }
+
+    fn collect_uses_of(&self, on: &str, uses: &mut Vec<(Dependent, String)>, bodies: &BodyIndex) {
         let cat = self.active_catalog();
         // a range type's multirange goes with it, and the multirange's uses come first
         if let Some((def, false)) = cat.range_type_of(on) {
-            self.collect_type_uses(&def.multirange, uses);
+            self.collect_uses_of(&def.multirange, uses, bodies);
         }
         let made = |u: &TypeUse| match u {
             TypeUse::Column { table, .. } => {
@@ -87,7 +109,7 @@ impl Engine {
                 }
             }
             if let Some(d) = domain {
-                self.collect_type_uses(&d, uses);
+                self.collect_uses_of(&d, uses, bodies);
             }
         }
         // a signature names a temporary relation's row type by its bare name
@@ -120,6 +142,14 @@ impl Engine {
                 .collect();
             functions.extend(more);
         }
+        // a routine whose body holds a value of the type, among the rest in
+        // the order they were made
+        for (f, array) in self.routines_using_type(on, bodies) {
+            if !functions.iter().any(|(g, _)| *g == f) {
+                functions.push((f, array));
+            }
+        }
+        functions.sort_by_key(|(k, _)| cat.oid_of(spg_storage::OidClass::Function, k));
         // a temporary table's row type by the name that reaches it
         let named = if on.starts_with("__spg_temp_") {
             crate::user_type_arrays::typeof_shown(cat, on)

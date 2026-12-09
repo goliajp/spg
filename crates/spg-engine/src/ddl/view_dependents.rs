@@ -102,16 +102,21 @@ impl Engine {
         let key = cat
             .get(name)
             .map_or_else(|| cat.view_key(name), |t| t.schema().name.clone());
+        let bodies = super::body_collations::BodyIndex::of(cat);
+        let mut walk = super::function_deps::Walk::named(bodies, []);
+        let plan = self.plan_type_uses(&key, &[], &mut walk);
         // refused, every dependent is in the one refusal: the type's uses, then the rest
         let type_uses = if cascade {
             Vec::new()
         } else {
-            self.type_use_lines(&key, &[])
+            self.type_lines(&plan)
         };
         // taken with CASCADE, every dependent is in the one notice too
         let mut dropped = Vec::new();
-        if cascade || type_uses.is_empty() {
-            dropped = self.settle_type_uses_told(kind, &key, &[], cascade)?;
+        if cascade {
+            dropped = self.type_told(&plan);
+            self.take_dependents(walk.into_deps())?;
+            self.drop_type_uses(plan)?;
         }
         let deps = self.dependent_views(&key);
         if deps.is_empty() && fks.is_empty() && type_uses.is_empty() {

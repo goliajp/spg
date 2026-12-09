@@ -1,3 +1,4 @@
+// CARVE-OUT: one `mod` line per e2e test file of this single test target
 //! The spg-engine integration tests in one target: one link instead of one
 //! per file, and libtest runs the modules in parallel. They are in-memory
 //! engine tests (no servers, file locks or env changes), so that is safe;
@@ -112,6 +113,7 @@ mod e2e_bit_length;
 mod e2e_bit_length_round281;
 mod e2e_bit_literal_type_900;
 mod e2e_bit_string_literals;
+mod e2e_body_deps_bound_920;
 mod e2e_bool_2d_round75;
 mod e2e_bool_agg;
 mod e2e_bool_string_compare;
@@ -344,6 +346,7 @@ mod e2e_drop_column_dependency_900;
 mod e2e_drop_column_drops_checks_v7382;
 mod e2e_drop_expression_if_exists_round187;
 mod e2e_drop_index_on_v7397;
+mod e2e_drop_reaches_routines_920;
 mod e2e_drop_role_920;
 mod e2e_drop_view_dependents_900;
 mod e2e_drop_wider_pg_dump_compat;
@@ -1081,6 +1084,7 @@ mod e2e_routine_body_scope_920;
 mod e2e_routine_cascade_set_920;
 mod e2e_routine_commit_920;
 mod e2e_routine_row_shapes_920;
+mod e2e_routine_sqlbody_columns_920;
 mod e2e_row_argument_920;
 mod e2e_row_array_literals_920;
 mod e2e_row_builtin_args_920;

@@ -15,7 +15,9 @@ use super::schema_rename_exprs::{Edit, edit_statement, expr_edited, statement_ed
 use crate::Engine;
 use crate::qualify::stored_relation_key;
 
+mod index;
 mod readers;
+pub(crate) use index::BodyIndex;
 pub(crate) use readers::routine_shown;
 pub(super) mod scope;
 

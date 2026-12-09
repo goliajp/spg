@@ -12,7 +12,7 @@ use spg_sql::namespace::is_qualified;
 use spg_storage::{Catalog, FunctionDef};
 
 use super::schema_rename_exprs::{Edit, edit_statement};
-use crate::eval::functions::viewdef::pg_viewdef_render_in;
+use crate::eval::functions::viewdef::pg_body_query_render;
 use spg_storage::Value;
 
 /// `AS $tag$…$tag$` for a string body, else the SQL-standard body.
@@ -72,6 +72,7 @@ fn laid_out(cat: &Catalog, body: &str, form: BodyForm, hidden: bool) -> Option<S
                 t.qualified = is_qualified(&t.name);
             });
         }
+        crate::eval::functions::viewdef::qualify_body_subqueries(sel, cat);
         let [SelectItem::Expr { expr, .. }] = sel.items.as_slice() else {
             return None;
         };
@@ -118,7 +119,7 @@ fn statement_text(stmt: &Statement, cat: &Catalog) -> String {
         return alloc::format!(" {text};");
     }
     // an output column with no name of its own is not given `?column?`
-    let laid = pg_viewdef_render_in(&text, false, None, Some(cat)).replace(" AS \"?column?\"", "");
+    let laid = pg_body_query_render(&text, cat).replace(" AS \"?column?\"", "");
     laid.replace('\n', "\n ")
 }
 

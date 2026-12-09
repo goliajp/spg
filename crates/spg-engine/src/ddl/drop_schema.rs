@@ -59,23 +59,17 @@ impl Engine {
                 && operators.is_empty())
             {
                 let held = self.schema_listing(&functions, &owned, &stats, &operators);
-                let outside = self.outside_dependents(name, &held, &operators);
-                // each held object, then what outside depends on it
-                let mut listed: Vec<(&'static str, String, Option<(&'static str, String)>)> =
-                    Vec::new();
-                for (i, (_, kind, shown)) in held.iter().enumerate() {
-                    listed.push((kind, shown.clone(), None));
-                    for (_, o) in outside.iter().filter(|(at, _)| *at == i) {
-                        listed.push((o.kind, o.shown.clone(), Some(o.on.clone())));
-                    }
-                }
+                let bodies = super::body_collations::BodyIndex::of(self.active_catalog());
+                let outside = self.outside_dependents(name, &held, &operators, &bodies);
+                let reached = self.schema_walk(name, &held, &outside, &operators, bodies.into());
+                let listed = reached.listed(&held, &outside);
                 if !cascade {
                     // PostgreSQL's sentence, each dependent on its own line
                     let detail: Vec<String> = listed
                         .iter()
-                        .map(|(kind, obj, on)| match on {
-                            None => alloc::format!("{kind} {obj} depends on schema {name}"),
-                            Some((k, o)) => alloc::format!("{kind} {obj} depends on {k} {o}"),
+                        .map(|(obj, on)| match on {
+                            None => alloc::format!("{obj} depends on schema {name}"),
+                            Some(on) => alloc::format!("{obj} depends on {on}"),
                         })
                         .chain(
                             collated
@@ -92,16 +86,13 @@ impl Engine {
                 }
                 // what CASCADE took, as PostgreSQL lists it; a sequence a
                 // column owns goes with its table unlisted
-                let listed: Vec<(&'static str, String)> = listed
-                    .into_iter()
-                    .map(|(kind, shown, _)| (kind, shown))
-                    .chain(
-                        collated
-                            .iter()
-                            .flat_map(|(_, _, listed)| listed.iter().cloned()),
-                    )
+                let collated_listed = collated.iter().flat_map(|(_, _, listed)| listed);
+                let listed: Vec<String> = (listed.into_iter().map(|(obj, _)| obj))
+                    .chain(collated_listed.map(|(kind, obj)| alloc::format!("{kind} {obj}")))
                     .collect();
-                self.notice_cascade(&listed);
+                self.notice_dropped(&listed);
+                // what depends through routines goes first
+                self.take_dependents(reached.walk.into_deps())?;
                 self.drop_outside(&outside)?;
                 for (columns, _, _) in collated {
                     self.drop_columns(columns)?;

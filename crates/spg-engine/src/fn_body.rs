@@ -22,11 +22,35 @@ mod reg_literals;
 mod returns;
 pub(crate) mod several;
 
+/// PostgreSQL 18.6 refuses a CALL in a `BEGIN ATOMIC` body, whatever
+/// `check_function_bodies` says; a log replays what it once accepted.
+fn refuse_call_in_atomic(s: &CreateFunctionStatement) -> Result<(), EngineError> {
+    let (FunctionBody::Raw(body), true) = (&s.body, s.body_form.is_standard()) else {
+        return Ok(());
+    };
+    let calls = spg_sql::parser::parse_stored_statements(body)
+        .is_ok_and(|st| st.iter().any(|x| matches!(x, Statement::Call { .. })));
+    if !calls || !s.language.eq_ignore_ascii_case("sql") || crate::replay_mode::active() {
+        return Ok(());
+    }
+    Err(EngineError::Raised {
+        sqlstate: Cow::Borrowed("0A000"),
+        message: String::from("CALL is not yet supported in unquoted SQL function body"),
+    })
+}
+
 impl Engine {
+    /// The body analysed as PostgreSQL analyses it, then a CALL in a
+    /// `BEGIN ATOMIC` body refused.
     pub(crate) fn check_function_body(
         &self,
         s: &CreateFunctionStatement,
     ) -> Result<(), EngineError> {
+        self.analyse_function_body(s)?;
+        refuse_call_in_atomic(s)
+    }
+
+    fn analyse_function_body(&self, s: &CreateFunctionStatement) -> Result<(), EngineError> {
         let off = self
             .sess()
             .session_params
