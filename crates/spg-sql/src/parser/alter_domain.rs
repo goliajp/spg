@@ -1,6 +1,6 @@
 //! `ALTER DOMAIN name <action>`: its default, its NOT NULL and CHECK
 //! constraints (added NOT VALID, validated, renamed, dropped by name), its
-//! name and its owner.
+//! name, its schema and its owner.
 
 use alloc::string::String;
 
@@ -55,9 +55,13 @@ impl Parser {
                         self.not_null()?;
                         A::SetNotNull
                     }
+                    Token::Ident(w) if w.eq_ignore_ascii_case("schema") => {
+                        self.advance();
+                        A::SetSchema(self.expect_ident_like()?)
+                    }
                     other => {
                         return Err(self.err(alloc::format!(
-                            "ALTER DOMAIN SET expects DEFAULT / NOT NULL, got {other:?}"
+                            "ALTER DOMAIN SET expects DEFAULT / NOT NULL / SCHEMA, got {other:?}"
                         )));
                     }
                 }

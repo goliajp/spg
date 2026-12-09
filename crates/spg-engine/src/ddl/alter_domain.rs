@@ -22,11 +22,22 @@ impl Engine {
         let unreached = spg_sql::namespace::unreached_key(name);
         let (written, key) = (name, key.unwrap_or(unreached));
         let Some(def) = self.active_catalog().domain_types().get(&key).cloned() else {
+            if let Some(shown) = self.type_but_no_domain(written) {
+                return Err(EngineError::Raised {
+                    sqlstate: "42809".into(),
+                    message: alloc::format!("{shown} is not a domain"),
+                });
+            }
             self.check_type_exists(written, true)?;
             return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
                 alloc::format!("type \"{}\" does not exist", display_key(written)),
             )));
         };
+        // the target schema, then CREATE on it, before the owner
+        if let A::SetSchema(schema) = &action {
+            self.set_schema_target(schema)?;
+            self.require_create_on_target(schema)?;
+        }
         self.require_type_owner(&key, written)?;
         let changed = match action {
             A::AddConstraint {
@@ -75,6 +86,10 @@ impl Engine {
                 self.exec_alter_object_rename(kind, &key, None, &new_name)?;
                 return Ok(self.domain_done());
             }
+            A::SetSchema(schema) => {
+                let kind = spg_sql::ast::AlterObjectKind::Type;
+                return self.exec_move_object(kind, &key, None, &schema);
+            }
         };
         // a DROP CONSTRAINT IF EXISTS that finds none changes nothing
         let Some(def) = changed else {
@@ -85,6 +100,16 @@ impl Engine {
         };
         self.active_catalog_mut().replace_domain_type(def);
         Ok(self.domain_done())
+    }
+
+    /// The type `written` names when it is one but no domain, as an error
+    /// names it.
+    fn type_but_no_domain(&self, written: &str) -> Option<String> {
+        if self.active_catalog().user_type_key(written).is_some() {
+            return Some(display_key(written));
+        }
+        let oid = crate::conversions::regtype_name_to_oid(&written.to_ascii_lowercase())?;
+        crate::conversions::regtype_oid_to_name_owned(oid)
     }
 
     fn domain_done(&self) -> QueryResult {

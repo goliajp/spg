@@ -78,7 +78,7 @@ impl Engine {
 
     /// CREATE on the schema `SET SCHEMA` moves to, refused with no caret at
     /// its name, as on PostgreSQL.
-    fn require_create_on_target(&self, schema: &str) -> Result<(), EngineError> {
+    pub(crate) fn require_create_on_target(&self, schema: &str) -> Result<(), EngineError> {
         self.require_schema_create_for(schema, None)
             .map_err(|_| EngineError::Raised {
                 sqlstate: "42501".into(),

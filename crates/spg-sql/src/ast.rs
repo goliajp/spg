@@ -1241,6 +1241,8 @@ pub enum AlterDomainAction {
     SetNotNull,
     DropNotNull,
     RenameTo(String),
+    /// `SET SCHEMA <schema>`.
+    SetSchema(String),
 }
 
 /// v7.17.0 Phase 1.5 — `CREATE DOMAIN` AST.
@@ -6138,6 +6140,7 @@ impl fmt::Display for Statement {
                     D::SetNotNull => f.write_str("SET NOT NULL"),
                     D::DropNotNull => f.write_str("DROP NOT NULL"),
                     D::RenameTo(n) => write!(f, "RENAME TO {n}"),
+                    D::SetSchema(s) => write!(f, "SET SCHEMA {}", quote_ident(s)),
                 }
             }
             Self::Truncate {

@@ -16,6 +16,7 @@ mod e2e_aliased_table_reference_920;
 mod e2e_all_procedures_grant_920;
 mod e2e_alter_collation_rekey_920;
 mod e2e_alter_column_set_data_type_920;
+mod e2e_alter_domain_set_schema_920;
 mod e2e_alter_function_overloads_920;
 mod e2e_alter_hierarchy_920;
 mod e2e_alter_operator_920;
