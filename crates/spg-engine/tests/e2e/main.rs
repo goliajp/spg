@@ -1243,6 +1243,7 @@ mod e2e_to_char_signs_round631;
 mod e2e_to_char_templates_round628;
 mod e2e_to_char_tm_round101;
 mod e2e_to_date;
+mod e2e_to_date_field_refusals_920;
 mod e2e_to_hex;
 mod e2e_to_number;
 mod e2e_to_regclass;

@@ -18,19 +18,25 @@ pub(super) fn era(st: &mut St<'_>, dotted: bool, key: &str) -> Result<bool, Temp
     };
     let is_bc = starts_with_ci(st.inp, st.ii, bc);
     if !is_bc && !starts_with_ci(st.inp, st.ii, ad) {
-        let word: String = st.inp[st.ii..]
-            .iter()
-            .take_while(|c| !c.is_whitespace())
-            .collect();
-        return Err(fmt_err(alloc::format!(
-            "invalid value \"{word}\" for \"{key}\" DETAIL: The given value did not match any of the allowed values for this field."
-        )));
+        return Err(no_match(st, key));
     }
     st.ii += bc.len();
     Ok(is_bc)
 }
 
-pub(super) fn month_name(st: &mut St<'_>, f: F) -> Result<u32, TemplateError> {
+/// PG's refusal of a word field: the input up to the next blank, and the field as written.
+pub(super) fn no_match(st: &St<'_>, key: &str) -> TemplateError {
+    let word: String = st.inp[st.ii..]
+        .iter()
+        .take_while(|c| !c.is_whitespace())
+        .collect();
+    fmt_err(alloc::format!(
+        "invalid value \"{word}\" for \"{key}\" DETAIL: The given value did not match any of the allowed values for this field."
+    ))
+}
+
+/// A month by name, abbreviation or roman numeral.
+pub(super) fn month_name(st: &mut St<'_>, f: F, key: &str) -> Result<u32, TemplateError> {
     let ii = st.ii;
     if f == F::Rm {
         const RM: [&str; 12] = [
@@ -39,7 +45,7 @@ pub(super) fn month_name(st: &mut St<'_>, f: F) -> Result<u32, TemplateError> {
         let m = RM
             .iter()
             .position(|r| starts_with_ci(st.inp, ii, r))
-            .ok_or_else(|| fmt_err(alloc::format!("unrecognized roman month at position {ii}")))?;
+            .ok_or_else(|| no_match(st, key))?;
         st.ii += RM[m].len();
         return Ok(12 - m as u32);
     }
@@ -57,10 +63,7 @@ pub(super) fn month_name(st: &mut St<'_>, f: F) -> Result<u32, TemplateError> {
                     )
             }
         })
-        .ok_or_else(|| {
-            let what = if full { "month name" } else { "month abbrev" };
-            fmt_err(alloc::format!("unrecognized {what} at position {ii}"))
-        })?;
+        .ok_or_else(|| no_match(st, key))?;
     st.ii += if full { MONTHS[m].len() } else { 3 };
     Ok(m as u32 + 1)
 }

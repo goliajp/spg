@@ -3,7 +3,7 @@
 
 use alloc::string::String;
 
-use super::words::{era, month_name};
+use super::words::{era, month_name, no_match};
 use super::{F, Parsed, St, TemplateError, fmt_err, starts_with_ci};
 
 /// PG `adjust_partial_year_to_2020` (formatting.c): map a partial
@@ -96,15 +96,21 @@ pub(super) fn read_field(
                 (if f == F::Ms { scaled * 1000 } else { scaled }) as u32
             };
         }
-        F::Rm | F::Month | F::Mon => raw.month = Some(month_name(st, f)?),
+        F::Rm | F::Month | F::Mon => raw.month = Some(month_name(st, f, key)?),
         F::AmDots | F::Am => {
-            let n = if f == F::AmDots { 4 } else { 2 };
-            raw.pm = Some(starts_with_ci(
-                st.inp,
-                st.ii,
-                if n == 4 { "P.M." } else { "PM" },
-            ));
-            st.ii += n;
+            let [am, pm] = if f == F::AmDots {
+                ["A.M.", "P.M."]
+            } else {
+                ["AM", "PM"]
+            };
+            let is_pm = starts_with_ci(st.inp, st.ii, pm);
+            // a release before 9.2.0 read any text there as the morning
+            if !is_pm && !starts_with_ci(st.inp, st.ii, am) && !crate::replay_mode::older_release()
+            {
+                return Err(no_match(st, key));
+            }
+            raw.pm = Some(is_pm);
+            st.ii += am.len();
         }
         F::Era(n) => raw.bc = era(st, n == 4, key)?,
         F::Tzh => {

@@ -110,8 +110,13 @@ impl St<'_> {
         let width = usize::from(width);
         if !self.std {
             // a field before a separator reads every digit, as PG's does (`294247-01-10` with
-            // `YYYY-MM-DD`); a statement a release before 9.2.0 logged read the width
-            let greedy = (self.slurp(after) || self.fm) && !crate::replay_mode::older_release();
+            // `YYYY-MM-DD`), and one before digits exactly its width; a statement a release
+            // before 9.2.0 logged read up to the width
+            let older = crate::replay_mode::older_release();
+            let greedy = (self.slurp(after) || self.fm) && !older;
+            if !greedy && !older {
+                return self.fixed_width(key, width);
+            }
             let limit = if greedy { usize::MAX } else { width };
             let start = self.ii;
             let mut val: i64 = 0;
@@ -130,27 +135,19 @@ impl St<'_> {
             }
             return Ok((val, self.ii - start));
         }
-        let start = self.ii;
-        let greedy = self.slurp(after) || self.fm;
-        if !greedy && self.inp.len() - start < width {
-            let remain = self.inp.len() - start;
-            return Err(fmt_err(alloc::format!(
-                "source string too short for \"{key}\" formatting field DETAIL: Field requires {width} characters, but only {remain} remain.\nHINT:  If your source string is not fixed-width, try using the \"FM\" modifier."
-            )));
+        if !(self.slurp(after) || self.fm) {
+            return self.fixed_width(key, width);
         }
+        let start = self.ii;
         let mut j = start;
         let mut neg = false;
-        if greedy && matches!(self.inp.get(j), Some('+' | '-')) {
+        if matches!(self.inp.get(j), Some('+' | '-')) {
             neg = self.inp[j] == '-';
             j += 1;
         }
         let digits_start = j;
-        let limit = if greedy { usize::MAX } else { start + width };
         let mut val: i64 = 0;
-        while j < self.inp.len() && j < limit {
-            let Some(d) = self.inp[j].to_digit(10) else {
-                break;
-            };
+        while let Some(d) = self.inp.get(j).and_then(|c| c.to_digit(10)) {
             val = val.saturating_mul(10).saturating_add(i64::from(d));
             j += 1;
         }
@@ -158,17 +155,47 @@ impl St<'_> {
         if used == 0 {
             return Err(not_an_integer(&self.rest(width), key));
         }
-        if !greedy && used < width {
-            return Err(fmt_err(alloc::format!(
-                "invalid value \"{}\" for \"{key}\" DETAIL: Field requires {width} characters, but only {used} could be parsed.\nHINT:  If your source string is not fixed-width, try using the \"FM\" modifier.",
-                self.rest(width)
-            )));
-        }
         if val > i64::from(i32::MAX) {
             return Err(int_out_of_range(key));
         }
         self.ii = j;
         Ok((if neg { -val } else { val }, used))
+    }
+
+    /// a field read at exactly its width, the next template item being digits: fewer characters
+    /// left, or fewer of them read, is PG's refusal
+    fn fixed_width(&mut self, key: &str, width: usize) -> Result<(i64, usize), TemplateError> {
+        let start = self.ii;
+        let remain = self.inp.len() - start;
+        if remain < width {
+            return Err(fmt_err(alloc::format!(
+                "source string too short for \"{key}\" formatting field DETAIL: Field requires {width} characters, but only {remain} remain.\nHINT:  If your source string is not fixed-width, try using the \"FM\" modifier."
+            )));
+        }
+        // read as C's strtol reads the field's characters: blanks and a sign may lead the digits
+        let field = &self.inp[start..start + width];
+        let blanks = (field.iter())
+            .take_while(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'))
+            .count();
+        let neg = field.get(blanks) == Some(&'-');
+        let signed = blanks + usize::from(matches!(field.get(blanks), Some('+' | '-')));
+        let digits = (field[signed..].iter())
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        if digits == 0 {
+            return Err(not_an_integer(&self.rest(width), key));
+        }
+        let used = signed + digits;
+        if used < width {
+            return Err(fmt_err(alloc::format!(
+                "invalid value \"{}\" for \"{key}\" DETAIL: Field requires {width} characters, but only {used} could be parsed.\nHINT:  If your source string is not fixed-width, try using the \"FM\" modifier.",
+                self.rest(width)
+            )));
+        }
+        let val = (field[signed..].iter())
+            .fold(0i64, |v, c| v * 10 + i64::from(c.to_digit(10).unwrap_or(0)));
+        self.ii = start + width;
+        Ok((if neg { -val } else { val }, width))
     }
 }
 
