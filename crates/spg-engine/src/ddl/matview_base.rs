@@ -96,6 +96,17 @@ impl Engine {
         }
     }
 
+    /// Whether COMMIT hands `tx`'s changes to a view kept up to date from a table it wrote,
+    /// which writes the database: a split COMMIT ends next to readers, where it cannot.
+    pub(crate) fn commit_reaches_a_matview(&self, tx: crate::TxId) -> bool {
+        let Some(st) = self.tx_catalogs.get(&tx) else {
+            return false;
+        };
+        (self.world.matview_maintainable.values()).any(|base| {
+            st.matview_changes.tables.contains(base) || st.touched_tables.contains(base)
+        })
+    }
+
     /// COMMIT hands a block's held changes to the views. Every table it wrote counts one more
     /// change, so a REFRESH run while the block was open, which read none of its rows, does not
     /// skip them next time.

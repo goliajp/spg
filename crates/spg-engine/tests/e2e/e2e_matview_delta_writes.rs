@@ -175,6 +175,53 @@ fn another_connection_refreshes_only_committed_rows() {
     assert_eq!(refreshed(&mut b), "5");
 }
 
+/// A transaction writing in place, whose COMMIT the host splits to run next to
+/// readers, commits when a view over its table was registered while it ran:
+/// handing its changes to the view writes the database, which the read
+/// section the split COMMIT ends in cannot.
+#[test]
+fn a_split_commit_over_a_view_registered_meanwhile_commits() {
+    let mut root = Engine::new();
+    root.detach_world();
+    let (mut a, mut b) = (root.connect(), root.connect());
+    for sql in ["CREATE TABLE r (a int)", "INSERT INTO r VALUES (1)"] {
+        a.enter_write().execute(sql).expect(sql);
+    }
+    let tx = a.alloc_tx_id();
+    a.enter_read().execute_in("BEGIN", tx).unwrap();
+    a.begin_row_redo(tx);
+    for sql in [
+        "SAVEPOINT s",
+        "INSERT INTO r VALUES (2)",
+        "ROLLBACK TO SAVEPOINT s",
+        "INSERT INTO r VALUES (3)",
+    ] {
+        a.enter_write().execute_in(sql, tx).expect(sql);
+    }
+    b.enter_write()
+        .execute("CREATE MATERIALIZED VIEW mr AS SELECT a FROM r")
+        .unwrap();
+    // as the host does: a split COMMIT is finished in its read section, one
+    // that must run alone is run again alone
+    let split = {
+        let mut s = a.enter_read();
+        s.request_split_commit();
+        let got = s.execute_in("COMMIT", tx);
+        if got.is_ok() && s.commit_prepared() {
+            s.finish_prepared_commit().unwrap();
+        }
+        got
+    };
+    match split {
+        Ok(_) => {}
+        Err(spg_engine::EngineError::NeedsWriteSection) => {
+            a.enter_write().execute_in("COMMIT", tx).unwrap();
+        }
+        Err(e) => panic!("{e:?}"),
+    }
+    assert_eq!(refreshed(&mut b), "1,3");
+}
+
 /// The view's rows once this connection refreshes it.
 fn refreshed(e: &mut Engine) -> String {
     let mut w = e.enter_write();

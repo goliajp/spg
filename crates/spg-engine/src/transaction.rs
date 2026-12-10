@@ -946,6 +946,10 @@ impl Engine {
                 return Err(EngineError::SerializationFailure(detail));
             }
         }
+        // handing its changes to a materialized view writes the database
+        if self.world.is_shared() && self.commit_reaches_a_matview(tx_id) {
+            return Err(EngineError::NeedsWriteSection);
+        }
         // 9.2.0 (S1) — a row-redo transaction's rows, read before anything
         // is installed; one its rows cannot describe fails here, rolled
         // back, rather than committing what its log would not hold.
