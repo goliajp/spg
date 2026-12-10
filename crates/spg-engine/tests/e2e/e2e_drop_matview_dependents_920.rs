@@ -111,3 +111,53 @@ fn a_materialized_view_drop_cascades_to_what_depends_on_it() {
     );
     assert_eq!(run(&mut e, "SELECT g()"), "2");
 }
+
+fn rows_after(steps: &[&str], read: &str) -> String {
+    let mut e = Engine::new();
+    for sql in steps {
+        run(&mut e, sql);
+    }
+    run(&mut e, read)
+}
+
+/// A materialized view a CASCADE takes leaves no change tracking behind:
+/// one created later under its name is refreshed from its own query
+/// alone, not also from rows written to what the dropped one read.
+#[test]
+fn a_cascaded_materialized_view_leaves_no_maintenance_behind() {
+    // through DROP MATERIALIZED VIEW … CASCADE
+    let by_matview = rows_after(
+        &[
+            "CREATE TABLE t (a int)",
+            "INSERT INTO t VALUES (1), (2)",
+            "CREATE MATERIALIZED VIEW m AS SELECT a FROM t",
+            "CREATE MATERIALIZED VIEW m2 AS SELECT a FROM m",
+            "REFRESH MATERIALIZED VIEW m2",
+            "DROP MATERIALIZED VIEW m CASCADE",
+            "CREATE TABLE m (a int)",
+            "INSERT INTO m VALUES (99)",
+            "CREATE MATERIALIZED VIEW m2 AS SELECT a FROM t",
+            "INSERT INTO t VALUES (3)",
+            "REFRESH MATERIALIZED VIEW m2",
+        ],
+        "SELECT string_agg(a::text, ',' ORDER BY a) FROM m2",
+    );
+    // through DROP TABLE … CASCADE
+    let by_table = rows_after(
+        &[
+            "CREATE TABLE b (a int)",
+            "INSERT INTO b VALUES (1), (2)",
+            "CREATE MATERIALIZED VIEW mb AS SELECT a FROM b",
+            "REFRESH MATERIALIZED VIEW mb",
+            "DROP TABLE b CASCADE",
+            "CREATE TABLE b (a int)",
+            "INSERT INTO b VALUES (99)",
+            "CREATE TABLE c (a int)",
+            "CREATE MATERIALIZED VIEW mb AS SELECT a FROM c",
+            "INSERT INTO c VALUES (3)",
+            "REFRESH MATERIALIZED VIEW mb",
+        ],
+        "SELECT string_agg(a::text, ',' ORDER BY a) FROM mb",
+    );
+    assert_eq!([by_matview.as_str(), by_table.as_str()], ["1,2,3", "3"]);
+}

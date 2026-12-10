@@ -18,6 +18,7 @@ impl Engine {
                     {
                         self.active_catalog_mut()
                             .drop_materialized_view_source(&key);
+                        self.retire_matview_maintenance(&key);
                     }
                     self.drop_relation_key(&key);
                 }

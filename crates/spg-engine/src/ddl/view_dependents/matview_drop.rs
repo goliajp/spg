@@ -43,6 +43,16 @@ impl Engine {
         self.exec_drop_materialized_view(&keys, true)
     }
 
+    /// Forget the delta-maintenance state kept for the materialized view
+    /// `key`, so a relation later created under the name starts with none.
+    pub(crate) fn retire_matview_maintenance(&mut self, key: &str) {
+        self.world.matview_maintainable.remove(key);
+        self.world.matview_delta_buf.remove(key);
+        self.world.matview_delta_overflow.remove(key);
+        self.world.matview_refresh_watermark.remove(key);
+        self.world.matview_row_map.remove(key);
+    }
+
     /// Refuse the drop of `keys` while `found` holds anything, unless
     /// CASCADE; else tell what goes and take it.
     pub(super) fn settle_view_drop(

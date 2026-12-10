@@ -5609,12 +5609,7 @@ impl Engine {
             if was_present {
                 // Drop the backing table too.
                 self.active_catalog_mut().drop_table(name);
-                // v7.39 (round 737, S14/B3) — retire every maintenance structure with the view.
-                self.world.matview_maintainable.remove(name);
-                self.world.matview_delta_buf.remove(name);
-                self.world.matview_delta_overflow.remove(name);
-                self.world.matview_refresh_watermark.remove(name);
-                self.world.matview_row_map.remove(name);
+                self.retire_matview_maintenance(name);
                 removed += 1;
             } else {
                 self.drop_target_missing("materialized view", written, if_exists)?;
