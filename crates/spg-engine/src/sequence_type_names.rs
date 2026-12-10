@@ -30,7 +30,7 @@ impl Engine {
             .iter()
             .any(|t| matches!(t, Token::Ident(w) if w.eq_ignore_ascii_case("sequence")));
         let builtin = crate::conversions::regtype_name_to_oid(&name.to_ascii_lowercase()).is_some();
-        let exists = builtin || self.active_catalog().user_type_key(name).is_some();
+        let exists = builtin || self.active_catalog().typename_key(name).is_some();
         if !(after_as && sequence && exists) {
             return e;
         }

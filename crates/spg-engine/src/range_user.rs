@@ -161,7 +161,7 @@ pub(crate) fn type_of(
 ) -> Option<String> {
     use spg_sql::ast::{BinOp, CastTarget, Expr};
     let named = |n: &str| {
-        cat.user_type_key(n)
+        cat.typename_key(n)
             .filter(|k| cat.range_type_of(k).is_some())
     };
     // the range type, and its multirange
@@ -269,7 +269,7 @@ pub(crate) fn shown(e: &spg_sql::ast::Expr, ctx: &crate::eval::EvalContext<'_>) 
 
 /// Whether `name` calls the constructor of a user range or multirange type.
 pub(crate) fn constructs(cat: &spg_storage::Catalog, name: &str) -> bool {
-    cat.user_type_key(name)
+    cat.typename_key(name)
         .is_some_and(|k| cat.range_type_of(&k).is_some())
 }
 

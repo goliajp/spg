@@ -81,11 +81,11 @@ pub(crate) fn user_lookup(written: &str, engine: Option<&crate::Engine>) -> Opti
         return (!schema.trim_matches('"').eq_ignore_ascii_case("pg_catalog"))
             .then(|| String::from(name));
     }
-    let bare = name.trim_matches('"');
     // `numeric` unquoted is the built-in whatever the path holds; quoted it
     // is the type the path shadows the built-in with, if any
-    let stem = bare.strip_suffix("[]").map_or(bare, str::trim_end);
-    let quoted = name.starts_with('"');
+    let (head, brackets) = (name.strip_suffix("[]")).map_or((name, ""), |h| (h.trim_end(), "[]"));
+    let quoted = head.starts_with('"');
+    let stem = head.trim_matches('"');
     let folded = if quoted {
         String::from(stem)
     } else {
@@ -96,8 +96,9 @@ pub(crate) fn user_lookup(written: &str, engine: Option<&crate::Engine>) -> Opti
             return None;
         }
         let schema = shadowing_schema(engine?, stem)?;
-        return Some(alloc::format!("{schema}.{bare}"));
+        return Some(alloc::format!("{schema}.{stem}{brackets}"));
     }
+    let bare = name.trim_matches('"');
     // `_text` is the built-in array by its own name
     let built_in = crate::conversions::regtype_name_to_oid(bare)
         .or_else(|| crate::system_catalog::builtin_type_oid(bare));

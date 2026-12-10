@@ -95,7 +95,7 @@ pub(crate) fn array_of(elem: DataType) -> Option<DataType> {
 /// exact name wins.
 pub(crate) fn resolve_type_name(cat: &Catalog, written: &str) -> Option<(String, bool)> {
     // a written `public.` names public's type, not the search path's
-    let key = |name: &str| cat.user_type_key(&spg_sql::namespace::written_key_from_text(name));
+    let key = |name: &str| cat.typename_key(&spg_sql::namespace::written_key_from_text(name));
     if let Some(k) = key(written) {
         return Some((k, false));
     }
@@ -253,7 +253,7 @@ pub(crate) fn typeof_shown(cat: &Catalog, key: &str) -> String {
     let q = crate::eval::strings::pg_quote_ident;
     let bare = spg_sql::namespace::bare_of(key);
     let held = cat
-        .user_type_key(&spg_sql::namespace::written_key(key))
+        .typename_key(&spg_sql::namespace::written_key(key))
         .is_some();
     // a built-in of the bare name is found first, unless the path lists this schema before it
     let reached = (crate::reg_names::shadows_built_in(cat, key))

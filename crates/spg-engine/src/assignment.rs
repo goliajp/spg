@@ -164,7 +164,7 @@ fn assign(
         None => col.ty,
         Some((k, false))
             if matches!(&from, Src::Made { key, .. }
-                if *key == cat.user_type_key(k).unwrap_or_else(|| String::from(k))) =>
+                if *key == cat.typename_key(k).unwrap_or_else(|| String::from(k))) =>
         {
             return Ok(());
         }

@@ -222,7 +222,7 @@ impl Engine {
     pub(crate) fn check_type_exists(&self, name: &str, domain: bool) -> Result<(), EngineError> {
         let builtin = !domain
             && crate::conversions::regtype_name_to_oid(&name.to_ascii_lowercase()).is_some();
-        if builtin || self.active_catalog().user_type_key(name).is_some() {
+        if builtin || self.active_catalog().typename_key(name).is_some() {
             return Ok(());
         }
         Err(EngineError::Unsupported(

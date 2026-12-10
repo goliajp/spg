@@ -165,7 +165,7 @@ impl Engine {
         let known = builtin
             || spg_sql::namespace::is_extension_type(bare)
             || cat
-                .user_type_key(&spg_sql::namespace::written_key_from_text(t))
+                .typename_key(&spg_sql::namespace::written_key_from_text(t))
                 .is_some()
             || crate::system_catalog::row_types::row_type_key(cat, t).is_some();
         (!known).then(|| String::from(written))

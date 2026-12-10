@@ -103,7 +103,7 @@ impl Engine {
             Expr::Cast {
                 target: CastTarget::Named(t),
                 ..
-            } => cat.user_type_key(t).map(|k| {
+            } => cat.typename_key(t).map(|k| {
                 cat.domain_composite_base(&k)
                     .map_or(k.clone(), alloc::string::String::from)
             }),

@@ -83,7 +83,7 @@ fn user_type(cat: &Catalog, ty: &str) -> Option<String> {
     if crate::conversions::regtype_name_to_oid(ty).is_some() {
         return None;
     }
-    cat.user_type_key(ty)
+    cat.typename_key(ty)
 }
 
 /// A cast target as the type it names and its array suffix: the parser
@@ -257,7 +257,7 @@ impl Engine {
                     let array = if array.is_empty() { "" } else { "_array" };
                     let written = spg_sql::namespace::qualified_key(schema_of(base), bare_of(base));
                     // a type named in this database's body, its key carrying the database
-                    let names = written == key || cat.user_type_key(base).as_deref() == Some(key);
+                    let names = written == key || cat.typename_key(base).as_deref() == Some(key);
                     if is_qualified(base) && names {
                         hit = true;
                         if let Some(to) = &to {

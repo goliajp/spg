@@ -251,7 +251,7 @@ pub(crate) fn user(
     ctx: &crate::eval::EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
     let cat = ctx.catalog?;
-    let key = cat.user_type_key(name)?;
+    let key = cat.typename_key(name)?;
     let (def, multi) = cat.range_type_of(&key)?;
     let kind = crate::ddl::range_type::range_kind(def)?;
     let ty = if multi {

@@ -78,7 +78,7 @@ impl Engine {
                     let lower = s.trim().to_ascii_lowercase();
                     let known = crate::conversions::regtype_name_to_oid(&lower).is_some()
                         || crate::system_catalog::builtin_type_oid(&lower).is_some()
-                        || cat.user_type_key(s.trim()).is_some();
+                        || cat.typename_key(s.trim()).is_some();
                     (!known).then(|| (s.clone(), alloc::format!("type \"{s}\" does not exist")))
                 }
                 _ => None,

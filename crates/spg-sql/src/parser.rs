@@ -1384,10 +1384,20 @@ impl Parser {
         }
         let name = self.expect_ident_like()?;
         let mut param_types = Vec::new();
+        // the types as written, for the statement text
+        let mut shown_types: Vec<String> = Vec::new();
         if matches!(self.peek(), Token::LParen) {
             self.advance();
             loop {
+                // `"int"` quoted is the user type the path reaches, kept with its schema
+                let quoted_keyword = match self.peek() {
+                    Token::QuotedIdent(w) if crate::keywords::is_keyword_type(w) => {
+                        self.shadowing_schema()
+                    }
+                    _ => None,
+                };
                 let mut ty = self.expect_ident_like()?;
+                let word_len = ty.len();
                 if ty.eq_ignore_ascii_case("double")
                     && matches!(self.peek(), Token::Ident(p) if p.eq_ignore_ascii_case("precision"))
                 {
@@ -1426,7 +1436,17 @@ impl Parser {
                 // position, same family as the parameter list above.
                 let array_suffix = self.consume_array_suffix();
                 ty.push_str(&array_suffix);
-                param_types.push(ty);
+                match quoted_keyword {
+                    Some(schema) => {
+                        let (word, rest) = ty.split_at(word_len);
+                        shown_types.push(alloc::format!("\"{word}\"{rest}"));
+                        param_types.push(alloc::format!("{schema}{}{ty}", crate::namespace::SEP));
+                    }
+                    None => {
+                        shown_types.push(ty.clone());
+                        param_types.push(ty);
+                    }
+                }
                 match self.peek() {
                     Token::Comma => {
                         self.advance();
@@ -1458,7 +1478,7 @@ impl Parser {
         let mut source = alloc::format!("PREPARE {}", crate::ast::quote_ident(&name));
         if !param_types.is_empty() {
             source.push_str(" (");
-            source.push_str(&param_types.join(", "));
+            source.push_str(&shown_types.join(", "));
             source.push(')');
         }
         source.push_str(" AS ");

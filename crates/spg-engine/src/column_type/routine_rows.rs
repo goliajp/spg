@@ -43,7 +43,7 @@ pub(super) fn row_of(cat: &Catalog, expr: &Expr) -> Option<RowOf> {
         Expr::Cast {
             target: CastTarget::Named(n),
             ..
-        } if cat.user_type_key(n).is_none() => {
+        } if cat.typename_key(n).is_none() => {
             crate::system_catalog::row_types::row_type_key(cat, n).map(RowOf::Typed)
         }
         _ => None,

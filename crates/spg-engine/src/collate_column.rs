@@ -47,7 +47,7 @@ pub(crate) fn refuse_on_enum(
             },
             Some(cat),
         ) => cat
-            .user_type_key(n)
+            .typename_key(n)
             .filter(|k| cat.enum_types().contains_key(k)),
         (Expr::Column(c), _) => (cols.iter())
             .find(|s| s.name.eq_ignore_ascii_case(&c.name))

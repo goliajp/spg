@@ -97,7 +97,7 @@ impl Engine {
             _ => raw,
         };
         let cat = self.active_catalog();
-        if let Some(key) = cat.user_type_key(raw) {
+        if let Some(key) = cat.typename_key(raw) {
             let scalar =
                 cat.enum_types().contains_key(&key) || cat.domain_types().contains_key(&key);
             return scalar.then_some(Ty::User(key));

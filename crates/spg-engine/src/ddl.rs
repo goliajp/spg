@@ -5086,9 +5086,7 @@ impl Engine {
         if let Some(written) = &s.base_domain {
             self.require_written_type_usage(written)?;
             // kept as the parent's key, which is how every use is matched
-            let parent = &cat
-                .user_type_key(written)
-                .unwrap_or_else(|| written.clone());
+            let parent = &cat.typename_key(written).unwrap_or_else(|| written.clone());
             if let Some(pd) = cat.domain_types().get(parent) {
                 base_type = pd.base_type;
                 base_domain = Some(parent.clone());

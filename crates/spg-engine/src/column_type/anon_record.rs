@@ -52,7 +52,7 @@ pub(crate) fn of(cat: Option<&Catalog>, expr: &Expr, cols: &[ColumnSchema]) -> O
             target: CastTarget::Named(n),
             ..
         } => {
-            let key = cat?.user_type_key(n)?;
+            let key = cat?.typename_key(n)?;
             cat?.composite_types()
                 .contains_key(&key)
                 .then_some((Of::Type(key), false))

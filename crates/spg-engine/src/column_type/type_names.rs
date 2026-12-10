@@ -122,12 +122,12 @@ fn bind_casts(e: &mut Expr, cat: &spg_storage::Catalog) -> Result<(), EngineErro
                 target: CastTarget::Named(name),
                 ..
             } = n
-                && let Some(key) = cat.user_type_key(name)
+                && let Some(key) = cat.typename_key(name)
             {
                 // a key the path reaches some other type by keeps its schema,
                 // so reading it again reaches the same type
                 let bare = spg_sql::namespace::bare_of(&key);
-                *name = if cat.user_type_key(bare).as_deref() == Some(key.as_str()) {
+                *name = if cat.typename_key(bare).as_deref() == Some(key.as_str()) {
                     key
                 } else {
                     spg_sql::namespace::written_key(&key)

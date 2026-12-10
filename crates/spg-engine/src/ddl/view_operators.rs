@@ -27,7 +27,7 @@ fn operand(e: &Expr, ctx: &EvalContext<'_>) -> Operand {
         return Operand::Unknown;
     };
     if let Some(key) =
-        crate::user_operators::declared_user_type(e, ctx).and_then(|n| cat.user_type_key(n))
+        crate::user_operators::declared_user_type(e, ctx).and_then(|n| cat.typename_key(n))
     {
         return Operand::Typed(key);
     }

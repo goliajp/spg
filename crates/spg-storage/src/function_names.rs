@@ -278,20 +278,35 @@ impl Catalog {
     /// qualified name only its own schema's; a bare one the first on the
     /// search path that holds it (`public` alone for a session that never
     /// set a path). A stored reference is looked up by its key directly,
-    /// never through here. A bare name the grammar reads as a built-in
-    /// type (`numeric`, `interval`) reaches none: the parser qualifies the
-    /// quoted spelling that a schema before `pg_catalog` shadows, and
-    /// every other bare spelling of it is the built-in.
+    /// never through here. DDL naming a type by name (`DROP TYPE "int"`)
+    /// looks it up here, its quotes gone.
     #[must_use]
     pub fn user_type_key(&self, written: &str) -> Option<String> {
         if is_qualified(written) {
             let key = self.here(schema_of(written), bare_of(written));
             return self.holds_user_type(&key).then_some(key);
         }
-        if self.keyword_type_is_built_in(written) {
+        self.user_type_on_path(written)
+    }
+
+    /// [`Self::user_type_key`] for a type name the parser read as a cast
+    /// or column type target. A bare name the grammar reads as a built-in
+    /// type (`numeric`, `interval`) reaches none there: the parser
+    /// qualifies the quoted spelling (`"numeric"`) wherever it reaches a
+    /// user type, so a bare one was written without quotes and is the
+    /// built-in.
+    #[must_use]
+    pub fn typename_key(&self, written: &str) -> Option<String> {
+        if !is_qualified(written) && self.keyword_type_is_built_in(written) {
             return None;
         }
-        self.user_type_on_path(written)
+        self.user_type_key(written)
+    }
+
+    /// The stored key `key` itself when a user type has it.
+    #[must_use]
+    pub fn stored_type_key(&self, key: &str) -> Option<String> {
+        self.holds_user_type(key).then(|| String::from(key))
     }
 
     /// The stored key of the first user type called `bare` on the search

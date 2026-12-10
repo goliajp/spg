@@ -137,7 +137,7 @@ impl Engine {
             };
             let known = user_type
                 .as_ref()
-                .is_none_or(|u| cat.user_type_key(u).is_some());
+                .is_none_or(|u| cat.typename_key(u).is_some());
             if !known || !columns.iter().any(|c| &c.name == column) {
                 all_found = false;
                 break;

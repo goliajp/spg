@@ -169,7 +169,7 @@ impl Engine {
         } else {
             ""
         };
-        let key = cat.user_type_key(n).ok_or_else(|| {
+        let key = cat.typename_key(n).ok_or_else(|| {
             EngineError::Unsupported(alloc::format!("type \"{n}{brackets}\" does not exist"))
         })?;
         self.require_type_usage(&key)?;

@@ -179,13 +179,13 @@ pub(crate) fn visible_type(cat: &Catalog, key: &str) -> String {
 /// For a user type or row type keyed `key` whose bare name is a built-in
 /// type's, whether the name reaches it: only through a schema the search
 /// path lists before `pg_catalog`, the first of them that holds a type of
-/// that name. `None` for a name no built-in type has.
+/// that name. `None` for a name no built-in type has in the catalog (`int`).
 pub(crate) fn shadows_built_in(cat: &Catalog, key: &str) -> Option<bool> {
     let bare = spg_sql::namespace::bare_of(key);
-    crate::conversions::regtype_name_to_oid(bare)?;
+    crate::system_catalog::builtin_type_oid(bare)?;
     let first = (cat.schemas_before_catalog().iter())
         .map(|s| spg_sql::namespace::qualified_key(s, bare))
-        .find(|k| cat.user_type_key(k).is_some() || cat.row_type_oid(k).is_some());
+        .find(|k| cat.typename_key(k).is_some() || cat.row_type_oid(k).is_some());
     Some(first.as_deref() == Some(key))
 }
 

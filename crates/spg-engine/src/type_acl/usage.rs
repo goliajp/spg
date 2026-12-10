@@ -93,7 +93,7 @@ impl Engine {
             None => String::from(t),
         };
         let t = t.trim();
-        if let Some(key) = self.active_catalog().user_type_key(t) {
+        if let Some(key) = self.active_catalog().typename_key(t) {
             return self.require_type_usage(&key);
         }
         let lower = t.to_ascii_lowercase();

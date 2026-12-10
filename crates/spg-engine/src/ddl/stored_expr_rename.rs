@@ -89,7 +89,7 @@ impl Engine {
             let written = as_key(base);
             // a type named in this database's text, its key carrying the database
             let names = qualified_key(schema_of(&written), bare_of(&written)) == key
-                || before.user_type_key(&written).as_deref() == Some(key);
+                || before.typename_key(&written).as_deref() == Some(key);
             if !names {
                 return false;
             }

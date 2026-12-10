@@ -16,7 +16,7 @@ use crate::user_casts::shown;
 fn operand_type(e: &Expr, v: &Value<'_>, ctx: &EvalContext<'_>) -> Option<String> {
     let cat = ctx.catalog?;
     // a user type's key; an extension's type is named by its value below
-    if let Some(key) = super::declared_user_type(e, ctx).and_then(|n| cat.user_type_key(n)) {
+    if let Some(key) = super::declared_user_type(e, ctx).and_then(|n| cat.typename_key(n)) {
         return Some(key);
     }
     if matches!(

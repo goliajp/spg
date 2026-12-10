@@ -148,7 +148,7 @@ pub(crate) fn of_cast(
     let cat = cat?;
     let kept = cat
         .domain_types()
-        .get(&cat.user_type_key(written)?)?
+        .get(&cat.typename_key(written)?)?
         .collation
         .clone()?;
     Some(shown(cat, &kept))

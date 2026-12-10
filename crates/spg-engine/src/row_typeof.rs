@@ -332,7 +332,7 @@ pub(crate) fn subquery_row(sub: &SelectStatement, cat: &spg_storage::Catalog) ->
 /// Whether `n`, a cast's target, names a composite type, resolved as the
 /// cast resolves it.
 fn composite(cat: &spg_storage::Catalog, n: &str) -> bool {
-    let key = (cat.user_type_key(n))
+    let key = (cat.typename_key(n))
         .or_else(|| spg_sql::namespace::is_qualified(n).then(|| String::from(n)))
         .or_else(|| cat.path_key(n));
     key.is_some_and(|k| cat.composite_types().contains_key(&k))

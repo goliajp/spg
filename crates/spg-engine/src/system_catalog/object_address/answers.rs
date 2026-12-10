@@ -203,7 +203,7 @@ impl Engine {
             "type" | "domain" => {
                 let lower = joined.to_ascii_lowercase();
                 let user = || {
-                    let key = cat.user_type_key(&joined)?;
+                    let key = cat.typename_key(&joined)?;
                     cat.oid_of(spg_storage::OidClass::Type, &key).map(i64::from)
                 };
                 let oid = crate::conversions::regtype_name_to_oid(&lower)

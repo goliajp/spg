@@ -20,7 +20,7 @@ enum Operand {
 fn operand(e: &Expr, ctx: &EvalContext<'_>) -> Option<Operand> {
     let cat = ctx.catalog?;
     if let Some(n) = super::declared_user_type(e, ctx) {
-        return cat.user_type_key(n).map(Operand::Known);
+        return cat.typename_key(n).map(Operand::Known);
     }
     if matches!(
         e,

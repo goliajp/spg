@@ -255,7 +255,7 @@ fn oid_of(e: &Expr, ns: &[ColumnSchema], cat: &Catalog) -> Option<u32> {
             let (stem, array) = name
                 .strip_suffix("_array")
                 .map_or((name.as_str(), false), |s| (s, true));
-            let key = cat.user_type_key(stem);
+            let key = cat.typename_key(stem);
             match key {
                 Some(k) if array => cat.array_type_oid(&k),
                 Some(k) => cat.oid_of(OidClass::Type, &k),

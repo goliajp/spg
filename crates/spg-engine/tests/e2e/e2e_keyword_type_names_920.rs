@@ -158,3 +158,72 @@ fn an_older_release_log_reads_a_keyword_type_name_as_it_ran() {
         ],
     );
 }
+
+/// A public user type named with a keyword (`"int"`) is reached by its
+/// quoted name: in a cast, a column type, a regtype input and in DDL that
+/// names it.
+#[test]
+fn a_quoted_keyword_named_public_type_is_the_user_type() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE TYPE \"int\" AS ENUM ('a')", ""),
+            ("ALTER TYPE \"int\" RENAME VALUE 'a' TO 'b'", ""),
+            ("COMMENT ON TYPE \"int\" IS 'c'", ""),
+            ("SELECT obj_description('\"int\"'::regtype, 'pg_type')", "c"),
+            ("SELECT pg_type_is_visible('\"int\"'::regtype)", "t"),
+            ("CREATE TABLE t (c \"int\")", ""),
+            ("INSERT INTO t VALUES ('b')", ""),
+            (
+                "SELECT pg_typeof(NULL::\"int\"), pg_typeof(NULL::int), 'b'::\"int\"",
+                "\"int\"|integer|b",
+            ),
+            (
+                "SELECT * FROM t WHERE c = 'zz'",
+                "ERROR:  22P02: invalid input value for enum \"int\": \"zz\"",
+            ),
+            (
+                "SELECT '\"int\"[]'::regtype, '\"numeric\"[]'::regtype, '\"int\"'::regtype",
+                "\"int\"[]|numeric[]|\"int\"",
+            ),
+            ("DROP TABLE t", ""),
+            ("DROP TYPE \"int\"", ""),
+        ],
+    );
+}
+
+/// DDL names a keyword-named type the path shadows the built-in with by
+/// its quoted name.
+#[test]
+fn ddl_reaches_a_shadowing_keyword_named_type_by_its_quoted_name() {
+    let mut e = Engine::new();
+    shadowing_schema(&mut e);
+    all(
+        &mut e,
+        &[
+            ("SELECT '\"numeric\"[]'::regtype", "\"numeric\"[]"),
+            ("ALTER TYPE \"interval\" RENAME VALUE 'a' TO 'b'", ""),
+            ("SELECT 'b'::\"interval\"", "b"),
+            ("DROP TYPE \"numeric\"", ""),
+            (
+                "SELECT count(*) FROM pg_type WHERE typname = 'numeric'",
+                "1",
+            ),
+        ],
+    );
+}
+
+/// A parameter PREPARE declared with a quoted keyword name is the user type.
+#[test]
+fn a_parameter_declared_with_a_quoted_keyword_name_is_the_user_type() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE TYPE \"int\" AS ENUM ('a')", ""),
+            ("PREPARE q(\"int\") AS SELECT $1", ""),
+            ("EXECUTE q('a')", "a"),
+        ],
+    );
+}

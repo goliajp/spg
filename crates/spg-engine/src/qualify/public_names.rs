@@ -40,7 +40,7 @@ fn function(cat: &Catalog, name: &str) -> Option<String> {
 }
 
 pub(super) fn user_type(cat: &Catalog, name: &str) -> Option<String> {
-    let key = cat.user_type_key(name).or_else(|| {
+    let key = cat.typename_key(name).or_else(|| {
         let key = cat.in_this_database(name).into_owned();
         let held = cat.enum_types().contains_key(&key)
             || cat.composite_types().contains_key(&key)

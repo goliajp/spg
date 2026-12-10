@@ -1802,7 +1802,7 @@ pub(crate) fn user_type_key_of(
 ) -> Option<String> {
     let name = expr_enum_type_name(e, columns)?;
     match e {
-        Expr::Cast { .. } => cat.user_type_key(name),
+        Expr::Cast { .. } => cat.typename_key(name),
         _ => Some(enum_calls::arms_type(e, String::from(name), columns, cat)),
     }
 }
@@ -2259,7 +2259,7 @@ fn eval_cast_arm(
     {
         // the type (a table's row type too) the written name reaches along
         // the path; a bare name it misses must not fall back to public's
-        let key = (cat.user_type_key(written))
+        let key = (cat.typename_key(written))
             .or_else(|| {
                 if spg_sql::namespace::is_qualified(written) {
                     Some(written.clone())

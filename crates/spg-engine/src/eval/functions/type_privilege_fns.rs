@@ -63,7 +63,7 @@ pub(super) fn type_privilege(
             }
             let key = spg_sql::namespace::key_from_text(name);
             match cat
-                .user_type_key(&key)
+                .typename_key(&key)
                 .and_then(|k| cat.oid_of(spg_storage::OidClass::Type, &k))
             {
                 Some(o) => i64::from(o),
@@ -72,7 +72,7 @@ pub(super) fn type_privilege(
                         let elem = name.strip_prefix('_')?;
                         let builtin = alloc::format!("{}[]", elem.to_ascii_lowercase());
                         crate::conversions::regtype_name_to_oid(&builtin).or_else(|| {
-                            let k = cat.user_type_key(elem)?;
+                            let k = cat.typename_key(elem)?;
                             cat.oid_of(spg_storage::OidClass::Type, &k).map(i64::from)
                         })
                     })

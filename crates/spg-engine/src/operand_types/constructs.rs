@@ -165,7 +165,7 @@ fn enum_literals<'e>(
             let ty = crate::eval::expr_enum_type_name_pub(arm, cols)?;
             let scalar = crate::describe::describe_expr_in(arm, cols, Some(cat))
                 .is_none_or(|shape| crate::describe::array_element_type(shape.ty).is_none());
-            scalar.then(|| cat.user_type_key(ty)).flatten()
+            scalar.then(|| cat.typename_key(ty)).flatten()
         })
         .find_map(|key| cat.enum_types().get(&key).map(|def| (key, def)))
     else {

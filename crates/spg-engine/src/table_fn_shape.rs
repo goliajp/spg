@@ -248,7 +248,7 @@ pub(crate) fn called<'c>(
 
 /// The fields of the composite type or table `ty` names.
 fn composite_columns(ty: &str, cat: &spg_storage::Catalog) -> Option<Vec<ColumnSchema>> {
-    let key = cat.user_type_key(ty).unwrap_or_else(|| ty.into());
+    let key = cat.typename_key(ty).unwrap_or_else(|| ty.into());
     let def = crate::plpgsql::row_types::composite_def(cat, &key)?;
     Some(def.fields.iter().map(|(f, t)| col(f, *t, true)).collect())
 }

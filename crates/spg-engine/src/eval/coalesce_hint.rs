@@ -37,7 +37,7 @@ pub(super) fn cast_to_hint(
     };
     if let (CastTarget::Named(n), Some(cat)) = (target, ctx.catalog)
         && cat
-            .user_type_key(n)
+            .typename_key(n)
             .is_some_and(|k| cat.domain_types().contains_key(&k))
     {
         return Ok(Value::Text(t));

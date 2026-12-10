@@ -244,7 +244,7 @@ fn trailing_cast_for_path<'t>(
     let bare = bare_of(&key);
     let reached = crate::conversions::regtype_name_to_oid(bare).is_none()
         // the stored key is the type, in this database's own key form
-        && cat.user_type_key(bare).as_deref() == Some(cat.in_this_database(&key).as_ref());
+        && cat.typename_key(bare).as_deref() == Some(cat.in_this_database(&key).as_ref());
     alloc::borrow::Cow::Owned(if reached {
         alloc::format!("{literal}::{}{array}", q(bare))
     } else {

@@ -28,7 +28,7 @@ fn domain_base(target: &CastTarget, cat: &Catalog) -> Option<DataType> {
     let CastTarget::Named(n) = target else {
         return None;
     };
-    let key = cat.user_type_key(n)?;
+    let key = cat.typename_key(n)?;
     cat.domain_types().get(&key).map(|d| d.base_type)
 }
 

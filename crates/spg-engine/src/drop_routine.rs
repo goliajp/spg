@@ -175,11 +175,11 @@ impl Engine {
                 if !spg_storage::is_builtin_schema(schema) && !cat.schema_exists(schema) {
                     return Err(crate::schema_acl::schema_missing(schema));
                 }
-                cat.user_type_key(&spg_sql::namespace::written_key(
+                cat.typename_key(&spg_sql::namespace::written_key(
                     &spg_sql::namespace::qualified_key(schema, name),
                 ))
             }
-            None => cat.user_type_key(base),
+            None => cat.typename_key(base),
         };
         // a schema-qualified table or view stands for its row type, held by its key
         let key = key.or_else(|| crate::plpgsql::row_types::qualified_relation_key(cat, base));
@@ -199,9 +199,9 @@ impl Engine {
             .iter()
             .find(|t| {
                 let base = t.trim().trim_end_matches("[]").trim_end();
-                let made = cat.user_type_key(base).is_some()
+                let made = cat.typename_key(base).is_some()
                     || base.split_once('.').is_some_and(|(s, n)| {
-                        cat.user_type_key(&spg_sql::namespace::written_key(
+                        cat.typename_key(&spg_sql::namespace::written_key(
                             &spg_sql::namespace::qualified_key(s, n),
                         ))
                         .is_some()

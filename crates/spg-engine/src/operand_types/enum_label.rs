@@ -54,7 +54,7 @@ pub(super) fn label(
         Some(bad) => Err(EngineError::Eval(EvalError::TypeMismatch {
             detail: alloc::format!(
                 "invalid input value for enum {}: \"{bad}\"",
-                crate::user_casts::shown(cat, &key)
+                crate::user_type_arrays::typeof_shown(cat, &key)
             ),
         })),
         None => Ok(()),
@@ -68,7 +68,7 @@ fn enum_key(with: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String>
             let k = crate::describe::columns::column(cols, c)?;
             match k.user_domain_type.as_deref() {
                 Some(d) => Some(String::from(d)).filter(|d| over_array(cat, d)),
-                None => cat.user_type_key(k.user_enum_type.as_deref()?),
+                None => cat.stored_type_key(k.user_enum_type.as_deref()?),
             }
         }
         Expr::ScalarSubquery(s) if s.from.is_some() => {
@@ -76,7 +76,7 @@ fn enum_key(with: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String>
             match crate::describe::describe_select_columns(s, cat, typing, &[], 0).as_slice() {
                 [k] => (k.user_enum_type.as_deref())
                     .or(k.user_range_type.as_deref())
-                    .and_then(|t| cat.user_type_key(t)),
+                    .and_then(|t| cat.stored_type_key(t)),
                 _ => None,
             }
         }

@@ -43,7 +43,7 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
             builtin(crate::user_type_arrays::array_of(resolved(&types)?))
         }
         Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("row") => Some(Src::Record),
-        Expr::FunctionCall { name, .. } => match cat.user_type_key(name) {
+        Expr::FunctionCall { name, .. } => match cat.typename_key(name) {
             Some(k) if crate::range_user::constructs(cat, name) => Some(Src::made(cat, &k)),
             _ => builtin(described(e, scope, cat)),
         },

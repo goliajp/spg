@@ -143,7 +143,7 @@ fn is_identity_cast(cat: &Catalog, column: &ColumnSchema, oid: i64, cast: &Stati
         && cast
             .unqualified_name
             .as_deref()
-            .is_none_or(|name| cat.user_type_key(name).is_none())
+            .is_none_or(|name| cat.typename_key(name).is_none())
 }
 
 fn identity_target(cast: &CastTarget) -> Option<(DataType, i32)> {

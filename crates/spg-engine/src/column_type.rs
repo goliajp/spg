@@ -26,7 +26,7 @@ impl Engine {
             return self.require_columns_type_usage(core::slice::from_ref(col));
         };
         let cat = self.active_catalog();
-        let Some(name) = cat.user_type_key(&written) else {
+        let Some(name) = cat.typename_key(&written) else {
             // a table's or view's row type, held as a composite type's rows
             let Some(key) = crate::system_catalog::row_types::row_type_key(cat, &written) else {
                 // an extension's type written with the schema it was installed in
@@ -243,7 +243,7 @@ pub(crate) fn projected_user_type(
         if holds(n) {
             Some(String::from(spg_storage::stored_type_key(n)))
         } else {
-            cat.user_type_key(n)
+            cat.typename_key(n)
         }
     };
     // a cast to an array of a user type: stored as its columns are

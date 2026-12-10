@@ -229,7 +229,7 @@ impl Engine {
     fn added_values_vary(&self, def: &ColumnDef) -> bool {
         let domain = def.user_type_ref.as_deref().and_then(|w| {
             let cat = self.active_catalog();
-            cat.user_type_key(w)
+            cat.typename_key(w)
         });
         def.auto_increment
             || def.identity.is_some()

@@ -154,7 +154,7 @@ fn literal_types(cat: &Catalog, name: &str, args: &[Expr], types: &mut Vec<(Stri
 /// User type `written`, qualified, and under a domain the types it is
 /// over: each value held, an array only of the first.
 fn held(cat: &Catalog, written: &str, mut array: bool, out: &mut Vec<(String, bool)>) {
-    let mut at = cat.user_type_key(written);
+    let mut at = cat.typename_key(written);
     while let Some(k) = at {
         at = (cat.domain_types().get(&k)).and_then(|d| d.base_domain.clone());
         out.push((k, array));

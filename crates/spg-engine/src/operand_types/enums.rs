@@ -22,7 +22,7 @@ fn enum_of(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String> {
             .find_map(|i| enum_of(i, cols, cat))
             .map(|t| alloc::format!("{t}[]"));
     }
-    let key = cat.user_type_key(crate::eval::expr_enum_type_name_pub(e, cols)?)?;
+    let key = cat.typename_key(crate::eval::expr_enum_type_name_pub(e, cols)?)?;
     cat.enum_types().contains_key(&key).then(|| {
         let name = crate::user_casts::shown(cat, &key);
         if crate::describe::describe_expr_type(e, cols)
@@ -196,7 +196,7 @@ fn domain_enum(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String>
         Expr::Cast {
             target: spg_sql::ast::CastTarget::Named(n),
             ..
-        } => cat.user_type_key(n)?,
+        } => cat.typename_key(n)?,
         Expr::ScalarSubquery(s) if s.from.is_some() => {
             let typing = crate::describe_sample::Typing::Static;
             let answered = crate::describe::describe_select_columns(s, cat, typing, &[], 0);

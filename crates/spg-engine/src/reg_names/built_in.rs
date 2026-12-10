@@ -25,7 +25,7 @@ fn built_in_shown(cat: &Catalog, shown: &str) -> String {
     let shadowed = own
         && (cat.schemas_before_catalog().iter()).any(|s| {
             let k = spg_sql::namespace::qualified_key(s, name);
-            cat.user_type_key(&k).is_some() || cat.row_type_oid(&k).is_some()
+            cat.typename_key(&k).is_some() || cat.row_type_oid(&k).is_some()
         });
     if shadowed {
         alloc::format!("pg_catalog.{shown}")
