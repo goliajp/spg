@@ -335,3 +335,17 @@ fn a_bare_enum_cast_inside_coalesce_is_the_enum() {
         ],
     );
 }
+
+/// `pg_catalog."int"` names a type pg_catalog does not have.
+#[test]
+fn a_quoted_keyword_name_in_pg_catalog_does_not_exist() {
+    let mut e = Engine::new();
+    all(&mut e, &[("CREATE TYPE \"int\" AS ENUM ('a')", "")]);
+    // the engine's error class prefix stays on this one; the server drops it
+    let got = run(&mut e, "SELECT 'a'::pg_catalog.\"int\"");
+    assert!(
+        got.starts_with("ERROR:  42704: ")
+            && got.ends_with(": type \"pg_catalog.int\" does not exist"),
+        "{got}"
+    );
+}

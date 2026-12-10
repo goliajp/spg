@@ -165,6 +165,14 @@ impl Parser {
             }
         }
         Ok(match (schema, target) {
+            // `pg_catalog."int"` names a type pg_catalog does not have
+            (Some(s), CastTarget::Named(n))
+                if s.eq_ignore_ascii_case("pg_catalog")
+                    && crate::keywords::is_quoted_only_cast_name(&n)
+                    && !crate::keywords::is_catalog_cast_name(&n) =>
+            {
+                CastTarget::Named(alloc::format!("{s}{}{n}", crate::namespace::SEP))
+            }
             (Some(s), target) if s.eq_ignore_ascii_case("pg_catalog") => target,
             // an extension's type is the built-in (`halfvec`, `vector(3)`)
             (Some(_), CastTarget::Named(n))

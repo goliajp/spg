@@ -283,6 +283,10 @@ impl Catalog {
     #[must_use]
     pub fn user_type_key(&self, written: &str) -> Option<String> {
         if is_qualified(written) {
+            // pg_catalog holds no user type; its key would be public's
+            if schema_of(written).eq_ignore_ascii_case("pg_catalog") {
+                return None;
+            }
             let key = self.here(schema_of(written), bare_of(written));
             return self.holds_user_type(&key).then_some(key);
         }
