@@ -1322,6 +1322,7 @@ mod e2e_tx_control_920;
 mod e2e_tx_settings_920;
 mod e2e_tx_statistics_920;
 mod e2e_txid;
+mod e2e_type_path_display_920;
 mod e2e_type_path_older_920;
 mod e2e_type_path_params_920;
 mod e2e_type_path_row_types_920;

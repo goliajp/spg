@@ -92,7 +92,10 @@ impl Engine {
         let (path, slot) = self.search_path_for(&role);
         let raw = self.session_param("search_path");
         let ahead = crate::eval::functions::user_first::ahead_of_catalog(raw);
-        self.sess_mut().type_path = TypePath::new(ahead.clone(), &role);
+        let type_path = TypePath::new(ahead, &role);
+        // `$user` read as the role here too, as the type path reads it
+        let ahead = type_path.ahead.clone();
+        self.sess_mut().type_path = type_path;
         self.sess_mut().path_role = role;
         self.update_session_names(|n| {
             (n.search_path, n.temp_slot, n.before_catalog) = (path, slot, ahead)
