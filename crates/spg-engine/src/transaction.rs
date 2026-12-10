@@ -550,6 +550,7 @@ impl Engine {
                 deferrable: self.sess().current_tx_deferrable,
                 cached_snapshot,
                 touched_tables: alloc::collections::BTreeSet::new(),
+                matview_changes: Default::default(),
                 unchecked_fk_tables: alloc::collections::BTreeSet::new(),
                 unfired_fks: Vec::new(),
                 read_tables: alloc::collections::BTreeSet::new(),
@@ -980,6 +981,7 @@ impl Engine {
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
         // 9.2.0 (N4) — savepoints still open commit with the transaction.
         let commit_subs: Vec<u64> = state.place_savepoints.iter().map(|(_, v)| *v).collect();
+        let held = core::mem::take(&mut state.matview_changes).and(&state.touched_tables);
         // v7.38 P0 元机制 A — TX state has been moved off the
         // `tx_catalogs` map; from the WAL group commit point of
         // view, this thread is now the leader.
@@ -1129,6 +1131,7 @@ impl Engine {
         self.cursors_on_commit();
         // v7.39 (round 222) — release the tx's pending NOTIFYs to delivery.
         self.notifies_on_commit();
+        self.release_matview_changes(held);
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: true,
@@ -1260,6 +1263,7 @@ impl Engine {
                 modified_catalog: false,
             });
         };
+        self.matview_changes_unsure();
         self.with_tx_marks(|f, s| {
             f.rollback_to(name);
             s.rollback_to(name);

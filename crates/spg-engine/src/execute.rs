@@ -221,7 +221,7 @@ impl Engine {
             let mut drained = self.active_catalog_mut().drain_redo();
             if result.is_ok() {
                 if matview_capture {
-                    self.fan_out_matview_deltas(&drained);
+                    self.route_matview_changes(tx_id, &drained);
                 }
                 // stamp the real committing writer version onto every change this statement
                 // produced. All changes from one statement share the one version (the statement's

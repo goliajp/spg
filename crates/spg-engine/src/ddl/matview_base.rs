@@ -3,7 +3,43 @@
 
 use alloc::string::String;
 
-use crate::Engine;
+use crate::{Engine, RowChange};
+
+/// The row changes a transaction block made, held from the materialized views kept up to date
+/// from them until it commits: a rolled-back write must never reach a view, and another
+/// connection's REFRESH must not see one before it commits.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TxMatviewChanges {
+    changes: alloc::vec::Vec<RowChange>,
+    /// every table written, also past the ceiling, by key
+    tables: alloc::collections::BTreeSet<String>,
+    /// the held changes are no longer the ones that commit (a ROLLBACK TO SAVEPOINT took some
+    /// back, a REFRESH in the block already read some, or there were too many to hold): COMMIT
+    /// sends the views over the written tables to a full refresh instead
+    unsure: bool,
+}
+
+impl TxMatviewChanges {
+    fn hold(&mut self, drained: &[RowChange]) {
+        self.tables
+            .extend(drained.iter().map(|ch| String::from(ch.table_name())));
+        if self.unsure {
+            return;
+        }
+        if self.changes.len() + drained.len() > Engine::MATVIEW_DELTA_CEILING {
+            self.unsure = true;
+            self.changes = alloc::vec::Vec::new();
+        } else {
+            self.changes.extend_from_slice(drained);
+        }
+    }
+
+    /// these changes, counting the tables the block ran DML on as written too
+    pub(crate) fn and(mut self, dml_tables: &alloc::collections::BTreeSet<String>) -> Self {
+        self.tables.extend(dml_tables.iter().cloned());
+        self
+    }
+}
 
 impl Engine {
     /// v7.39 (round 736) — per-view buffered-delta ceiling. Past this, the view's next REFRESH
@@ -42,6 +78,48 @@ impl Engine {
         }
     }
 
+    /// A statement's row changes: to the views at once outside a transaction block, held by the
+    /// block until COMMIT inside one.
+    pub(crate) fn route_matview_changes(&mut self, tx_id: crate::TxId, drained: &[RowChange]) {
+        match self.tx_catalogs.get_mut(&tx_id) {
+            Some(st) => st.matview_changes.hold(drained),
+            None => self.fan_out_matview_deltas(drained),
+        }
+    }
+
+    /// The open block's held changes stop being the ones it will commit.
+    pub(crate) fn matview_changes_unsure(&mut self) {
+        if let Some(tx) = self.current_tx
+            && let Some(st) = self.tx_catalogs.get_mut(&tx)
+        {
+            st.matview_changes.unsure = true;
+        }
+    }
+
+    /// COMMIT hands a block's held changes to the views. Every table it wrote counts one more
+    /// change, so a REFRESH run while the block was open, which read none of its rows, does not
+    /// skip them next time.
+    pub(crate) fn release_matview_changes(&mut self, held: TxMatviewChanges) {
+        {
+            let mut seqs = self.shared.table_change_seq.lock();
+            for t in &held.tables {
+                *seqs.entry(t.clone()).or_insert(0) += 1;
+            }
+        }
+        if !held.unsure {
+            self.fan_out_matview_deltas(&held.changes);
+            return;
+        }
+        let views: alloc::vec::Vec<String> = (self.world.matview_maintainable.iter())
+            .filter(|(_, base)| held.tables.contains(base.as_str()))
+            .map(|(mv, _)| mv.clone())
+            .collect();
+        for mv in views {
+            self.world.matview_delta_buf.remove(&mv);
+            self.world.matview_delta_overflow.insert(mv);
+        }
+    }
+
     /// v7.39 (round 735, S14/B3) — record that `table`'s rows (or shape) changed. Cheap (one
     /// BTreeMap bump), called from every write entry; the materialized-view refresh watermark reads
     /// it.
@@ -56,6 +134,8 @@ impl Engine {
     /// delta of it.
     pub(crate) fn table_emptied(&mut self, table: &str) {
         self.bump_table_change(table);
+        // inside a block, the changes held for COMMIT carry no removal either
+        self.matview_changes_unsure();
         let key = self.relation_key(table);
         let over: alloc::vec::Vec<String> = (self.world.matview_maintainable.iter())
             .filter(|(_, base)| **base == key)

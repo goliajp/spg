@@ -48,6 +48,7 @@ mod key_columns;
 mod key_names;
 mod matview_base;
 mod matview_source;
+pub(crate) use matview_base::TxMatviewChanges;
 use matview_base::{matview_dep_tables, matview_maintainable_base};
 mod modify_column;
 mod mysql_alter_view;
@@ -5322,6 +5323,7 @@ impl Engine {
         let key = self.relation_key(name);
         let name = key.as_str();
         self.require_maintain(name, "materialized view")?;
+        self.matview_changes_unsure();
         let source = self.matview_source(name)?;
         // stored text: an older release's collation names resolve as it
         // resolved them, and this release's passed exact resolution

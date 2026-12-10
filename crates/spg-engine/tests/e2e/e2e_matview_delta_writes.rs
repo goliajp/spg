@@ -2,6 +2,8 @@
 //! view's next REFRESH, and only writes that commit do. Answers are
 //! PostgreSQL 18.6's.
 
+use spg_engine::{Engine, QueryResult};
+
 use crate::harness_920::check;
 
 #[test]
@@ -131,6 +133,93 @@ const TRUNCATE: &[(&str, &str)] = &[
     ("insert into w values (4)", "INSERT 0 1"),
     ("refresh materialized view mw", "REFRESH MATERIALIZED VIEW"),
     ("select string_agg(a::text, ',' order by a) from mw", "4"),
+];
+
+#[test]
+fn a_rolled_back_write_never_reaches_the_view() {
+    check(ROLLBACK);
+}
+
+#[test]
+fn another_connection_refreshes_only_committed_rows() {
+    let mut root = Engine::new();
+    root.detach_world();
+    let (mut a, mut b) = (root.connect(), root.connect());
+    for sql in [
+        "CREATE TABLE r (a int)",
+        "INSERT INTO r VALUES (1)",
+        "CREATE MATERIALIZED VIEW mr AS SELECT a FROM r",
+        "REFRESH MATERIALIZED VIEW mr",
+    ] {
+        a.enter_write().execute(sql).expect(sql);
+    }
+    for (end, v, after) in [("COMMIT", 99, "1,99"), ("ROLLBACK", 98, "1,99")] {
+        let tx = a.alloc_tx_id();
+        a.enter_write().execute_in("BEGIN", tx).unwrap();
+        let insert = format!("INSERT INTO r VALUES ({v})");
+        a.enter_write().execute_in(&insert, tx).unwrap();
+        assert_eq!(
+            refreshed(&mut b),
+            if end == "COMMIT" { "1" } else { "1,99" }
+        );
+        a.enter_write().execute_in(end, tx).unwrap();
+        assert_eq!(refreshed(&mut b), after, "after {end}");
+    }
+    // the truncate's held changes cannot replay over what B refreshed meanwhile
+    let tx = a.alloc_tx_id();
+    for sql in ["BEGIN", "TRUNCATE r", "INSERT INTO r VALUES (5)"] {
+        a.enter_write().execute_in(sql, tx).expect(sql);
+    }
+    assert_eq!(refreshed(&mut b), "1,99");
+    a.enter_write().execute_in("COMMIT", tx).unwrap();
+    assert_eq!(refreshed(&mut b), "5");
+}
+
+/// The view's rows once this connection refreshes it.
+fn refreshed(e: &mut Engine) -> String {
+    let mut w = e.enter_write();
+    w.execute("REFRESH MATERIALIZED VIEW mr").unwrap();
+    match w.execute("SELECT string_agg(a::text, ',' ORDER BY a) FROM mr") {
+        Ok(QueryResult::Rows { rows, .. }) => spg_engine::eval::value_to_text(&rows[0].values[0]),
+        other => panic!("{other:?}"),
+    }
+}
+
+const ROLLBACK: &[(&str, &str)] = &[
+    ("create table r (a int)", "CREATE TABLE"),
+    ("insert into r values (1)", "INSERT 0 1"),
+    ("create materialized view mr as select a from r", "SELECT 1"),
+    ("refresh materialized view mr", "REFRESH MATERIALIZED VIEW"),
+    ("begin", "BEGIN"),
+    ("insert into r values (99)", "INSERT 0 1"),
+    ("rollback", "ROLLBACK"),
+    ("refresh materialized view mr", "REFRESH MATERIALIZED VIEW"),
+    ("select string_agg(a::text, ',' order by a) from mr", "1"),
+    ("begin", "BEGIN"),
+    ("insert into r values (2)", "INSERT 0 1"),
+    ("savepoint s", "SAVEPOINT"),
+    ("insert into r values (98)", "INSERT 0 1"),
+    ("rollback to savepoint s", "ROLLBACK"),
+    ("commit", "COMMIT"),
+    ("refresh materialized view mr", "REFRESH MATERIALIZED VIEW"),
+    ("select string_agg(a::text, ',' order by a) from mr", "1,2"),
+    ("begin", "BEGIN"),
+    ("insert into r values (3)", "INSERT 0 1"),
+    ("refresh materialized view mr", "REFRESH MATERIALIZED VIEW"),
+    ("commit", "COMMIT"),
+    ("refresh materialized view mr", "REFRESH MATERIALIZED VIEW"),
+    (
+        "select string_agg(a::text, ',' order by a) from mr",
+        "1,2,3",
+    ),
+    ("begin", "BEGIN"),
+    ("delete from r where a = 1", "DELETE 1"),
+    ("rollback", "ROLLBACK"),
+    ("refresh materialized view mr", "REFRESH MATERIALIZED VIEW"),
+    (
+        "select string_agg(a::text, ',' order by a) from mr",
+        "1,2,3",
+    ),
 ];
 
 const SELF_JOIN: &[(&str, &str)] = &[

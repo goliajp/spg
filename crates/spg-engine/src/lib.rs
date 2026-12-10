@@ -853,6 +853,8 @@ struct TxState {
     /// tables this tx has run DML against, whose write-sets the
     /// per-statement rebase (`maybe_rc_rebase`) replays
     touched_tables: alloc::collections::BTreeSet<String>,
+    /// row changes held back from the materialized views until COMMIT
+    matview_changes: crate::ddl::TxMatviewChanges,
     /// tables it wrote in a replica session, whose keys COMMIT does not recheck
     unchecked_fk_tables: alloc::collections::BTreeSet<String>,
     /// The keys, each with the table it is on, whose action did not fire for
