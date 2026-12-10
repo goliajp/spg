@@ -75,32 +75,59 @@ pub(super) fn fixed_types(
 }
 
 impl Engine {
+    /// The `search_path` setting and the role that reads its `$user`.
+    pub(super) fn read_path(&self) -> (Option<String>, String) {
+        let path = self.session_param("search_path").map(String::from);
+        (path, String::from(self.current_role()))
+    }
+
+    /// `body` with its names bound as a statement sent alone binds them,
+    /// as PREPARE analyses it.
+    pub(super) fn bound(&self, body: &Statement) -> Statement {
+        let mut bound = body.clone();
+        let mysql = self.sess().speaks_mysql;
+        crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), mysql, &mut bound);
+        crate::nested_joins::rewrite(self.active_catalog(), &mut bound);
+        bound
+    }
+
     /// Read the text of the statement prepared as `name` again when the
-    /// type names the path shadows changed since it was read; the
-    /// arguments `args`, taken as the parameter types PREPARE fixed, when
-    /// it was.
+    /// search path changed since it was read and now shadows other type
+    /// names; the arguments `args`, taken as the parameter types PREPARE
+    /// fixed, when it was. A changed path that shadows the same names only
+    /// moves the statement to that path: PostgreSQL 18.6 analyses a
+    /// statement again when the path changes, not when a type created
+    /// later comes to shadow a name under the same path.
     pub(super) fn reread_prepared(
         &mut self,
         name: &str,
         args: &[Expr],
     ) -> Result<Option<Vec<Value<'static>>>, EngineError> {
-        let types = self.parse_types();
+        let path = self.read_path();
         let Some(entry) = self.sess().prepared_statements.get(name) else {
             return Ok(None);
         };
-        if entry.types == types {
+        if entry.path == path {
             return Ok(None);
         }
-        let (source, declared) = (entry.source.clone(), entry.param_types.clone());
+        let types = self.parse_types();
+        if entry.types == types {
+            let prepared = alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements);
+            if let Some(entry) = prepared.get_mut(name) {
+                entry.path = path;
+            }
+            return Ok(None);
+        }
+        let (text, declared) = (entry.text.clone(), entry.param_types.clone());
         let (old, fixed) = (entry.body.clone(), entry.fixed.clone());
         let params = self.execute_arguments(args, &fixed, &old)?;
-        let Statement::Prepare { mut body, .. } = self.parse_leaving_collations(&source, false)?.0
+        let Statement::Prepare { mut body, .. } = self.parse_leaving_collations(&text, false)?.0
         else {
             return Ok(Some(params));
         };
         crate::nested_joins::rewrite(self.active_catalog(), &mut body);
-        let (inferred, result) = self.describe_prepared_typed(&body, &fixed)?;
-        let (_, before) = self.describe_prepared_typed(&old, &fixed)?;
+        let (inferred, result) = self.describe_prepared_typed(&self.bound(&body), &fixed)?;
+        let (_, before) = self.describe_prepared_typed(&self.bound(&old), &fixed)?;
         if shape(&before) != shape(&result) {
             return Err(EngineError::Raised {
                 sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
@@ -112,7 +139,7 @@ impl Engine {
         let prepared = alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements);
         if let Some(entry) = prepared.get_mut(name) {
             (entry.body, entry.zone_bind, entry.result_types) = (*body, zone_bind, result_types);
-            entry.types = types;
+            (entry.types, entry.path) = (types, path);
         }
         Ok(Some(params))
     }

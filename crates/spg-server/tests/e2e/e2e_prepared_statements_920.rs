@@ -71,3 +71,25 @@ fn prepared_statements_tell_their_text_types_and_plans() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A PREPARE sent among other statements of one message is read again,
+/// once the search path changed its type names, from its own text, not
+/// from the whole message it reports; PostgreSQL 18.6 answers 1.
+#[test]
+fn a_prepare_in_a_message_is_read_again_from_its_own_text() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(
+        &mut s,
+        "CREATE SCHEMA s3; CREATE TYPE s3.text AS ENUM ('a')",
+    );
+    let message = "SET search_path = s3, pg_catalog, public; PREPARE p AS SELECT 1 AS v;";
+    ok(&mut s, message);
+    assert_eq!(one(&mut s, "SET search_path = public; EXECUTE p;"), "1");
+    assert_eq!(
+        one(&mut s, "SELECT statement FROM pg_prepared_statements"),
+        message
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

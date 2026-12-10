@@ -1329,15 +1329,15 @@ impl Engine {
                 }
             },
         };
-        // what PREPARE and DECLARE report is the text the client sent, all of it
-        if let Statement::Prepare { source, .. } | Statement::DeclareCursor { source, .. } =
-            &mut stmt
-        {
-            *source = self
-                .sess()
-                .script_text
-                .clone()
-                .unwrap_or_else(|| String::from(sql));
+        // what DECLARE reports is the text the client sent, all of it; PREPARE
+        // keeps its own statement's text, to read again, and takes the rest itself
+        match &mut stmt {
+            Statement::Prepare { source, .. } => *source = String::from(sql),
+            Statement::DeclareCursor { source, .. } => {
+                let script = self.sess().script_text.clone();
+                *source = script.unwrap_or_else(|| sql.into());
+            }
+            _ => {}
         }
         self.queue_parse_notices(notices);
         // v6.5.1 — wrap the executor with a wall-clock window so we can record into spg_stat_query.

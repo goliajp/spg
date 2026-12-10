@@ -1325,6 +1325,7 @@ mod e2e_txid;
 mod e2e_type_path_display_920;
 mod e2e_type_path_older_920;
 mod e2e_type_path_params_920;
+mod e2e_type_path_reread_920;
 mod e2e_type_path_row_types_920;
 mod e2e_type_phrase_owner_round344;
 mod e2e_type_schema_920;

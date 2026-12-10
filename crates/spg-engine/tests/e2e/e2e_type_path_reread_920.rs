@@ -1,0 +1,84 @@
+//! 9.2.0 — a prepared statement is read again only when the search path
+//! changed, and that reading binds its names as PREPARE bound them.
+//! PostgreSQL 18.6 analyses a prepared statement again after a change of
+//! `search_path`; a type created later that comes to shadow a built-in
+//! under the same path leaves the statement as it was read. SPG read it
+//! again whenever the shadowed type names changed and refused `EXECUTE p`
+//! with 0A000. The new reading also resolved `FROM rvt, public.rvt` without
+//! the qualified names PREPARE binds and refused it. Expected values are
+//! PostgreSQL 18.6's.
+
+use crate::e2e_fk_internal_triggers_920::run;
+use spg_engine::Engine;
+
+fn all(e: &mut Engine, cases: &[(&str, &str)]) {
+    for (sql, want) in cases {
+        assert_eq!(run(e, sql), *want, "{sql}");
+    }
+}
+
+#[test]
+fn a_type_created_under_the_same_path_leaves_the_statement_as_read() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA rc", ""),
+            ("SET search_path = rc, pg_catalog, public", ""),
+            ("PREPARE p AS SELECT '1'::text AS v", ""),
+            ("PREPARE p2 AS SELECT $1::text AS v", ""),
+            ("CREATE TYPE rc.text AS ENUM ('a')", ""),
+            ("EXECUTE p", "1"),
+            ("EXECUTE p2('zz')", "zz"),
+            ("DROP TYPE rc.text", ""),
+            ("CREATE TABLE rc.text(x int)", ""),
+            ("EXECUTE p", "1"),
+            ("EXECUTE p2('zz')", "zz"),
+        ],
+    );
+}
+
+#[test]
+fn a_path_change_that_shadows_nothing_new_moves_the_statement_to_it() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA re1", ""),
+            ("CREATE SCHEMA re2", ""),
+            ("SET search_path = re1, pg_catalog, public", ""),
+            ("PREPARE q AS SELECT '1'::text AS v", ""),
+            ("SET search_path = re2, pg_catalog, public", ""),
+            ("EXECUTE q", "1"),
+            ("CREATE TYPE re2.text AS ENUM ('a')", ""),
+            ("EXECUTE q", "1"),
+            ("SET search_path = re1, pg_catalog, public", ""),
+            ("EXECUTE q", "1"),
+        ],
+    );
+}
+
+#[test]
+fn a_reading_binds_qualified_names_as_prepare_binds_them() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA rv7", ""),
+            ("CREATE TYPE rv7.text AS ENUM ('a')", ""),
+            ("CREATE SCHEMA rv2", ""),
+            ("CREATE TABLE public.rvt(v int)", ""),
+            ("CREATE TABLE rv2.rvt(v int)", ""),
+            ("INSERT INTO public.rvt VALUES (1)", ""),
+            ("INSERT INTO rv2.rvt VALUES (2)", ""),
+            ("SET search_path = rv7, rv2, pg_catalog, public", ""),
+            (
+                "PREPARE p2 AS SELECT * FROM rvt, public.rvt WHERE public.rvt.v = 1",
+                "",
+            ),
+            ("EXECUTE p2", "2|1"),
+            ("SET search_path = rv2, public", ""),
+            ("EXECUTE p2", "2|1"),
+        ],
+    );
+}

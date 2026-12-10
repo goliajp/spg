@@ -38,6 +38,11 @@ pub(crate) struct PreparedSqlStatement {
     pub(crate) types: Vec<(String, String)>,
     /// The parameter types PREPARE fixed, which a later reading keeps.
     pub(crate) fixed: Vec<String>,
+    /// The `PREPARE …` statement's own text, which a later reading parses.
+    pub(crate) text: String,
+    /// The `search_path` setting and the role it was read under, which
+    /// a later reading is made for only once they changed.
+    pub(crate) path: (Option<String>, String),
 }
 
 /// Count one execution of `name`'s plan: a statement with no parameter is
@@ -74,10 +79,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let names_by_path = self.refuse_duplicate_names(&body)?;
         // analysed with its names bound as a statement sent alone is; kept as parsed for EXECUTE
-        let mut bound = body.clone();
-        let mysql = self.sess().speaks_mysql;
-        crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), mysql, &mut bound);
-        crate::nested_joins::rewrite(self.active_catalog(), &mut bound);
+        let bound = self.bound(&body);
         crate::nested_joins::rewrite(self.active_catalog(), &mut body);
         if self.sess().prepared_statements.contains_key(&name) {
             return Err(EngineError::Unsupported(alloc::format!(
@@ -105,6 +107,10 @@ impl Engine {
         let fixed = reread::fixed_types(self.active_catalog(), &param_types, &inferred, &types);
         let zone_bind = self.zone_bind(&body, &param_types, inferred);
         self.check_prepared(&bound, &param_types)?;
+        // a PREPARE among the statements of one message reports the whole message
+        let (text, path) = (source, self.read_path());
+        let script = self.sess().script_text.clone();
+        let source = script.unwrap_or_else(|| text.clone());
         let result_types = crate::prepared_stats::result_types(&body, &result, &param_types);
         let prepared_at = self.clock.map(|f| f());
         alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements).insert(
@@ -120,6 +126,8 @@ impl Engine {
                 names_by_path,
                 types,
                 fixed,
+                text,
+                path,
             },
         );
         Ok(QueryResult::CommandOk {
