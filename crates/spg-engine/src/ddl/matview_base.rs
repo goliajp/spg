@@ -11,7 +11,7 @@ use crate::{Engine, RowChange};
 #[derive(Debug, Default, Clone)]
 pub(crate) struct TxMatviewChanges {
     changes: alloc::vec::Vec<RowChange>,
-    /// every table written, also past the ceiling, by key
+    /// every base table of a view kept up to date that it wrote, also past the ceiling, by key
     tables: alloc::collections::BTreeSet<String>,
     /// the held changes are no longer the ones that commit (a ROLLBACK TO SAVEPOINT took some
     /// back, a REFRESH in the block already read some, or there were too many to hold): COMMIT
@@ -20,24 +20,37 @@ pub(crate) struct TxMatviewChanges {
 }
 
 impl TxMatviewChanges {
-    fn hold(&mut self, drained: &[RowChange]) {
-        self.tables
-            .extend(drained.iter().map(|ch| String::from(ch.table_name())));
-        if self.unsure {
-            return;
+    /// Hold the changes of the tables some view in `maintainable` is kept up to date from.
+    fn hold(
+        &mut self,
+        drained: &[RowChange],
+        maintainable: &alloc::collections::BTreeMap<String, String>,
+    ) {
+        // a statement's changes come table by table: each table is looked up once a run
+        let mut run: Option<(&str, bool)> = None;
+        for ch in drained {
+            let t = ch.table_name();
+            let is_base = match run {
+                Some((name, is_base)) if name == t => is_base,
+                _ => {
+                    let is_base = maintainable.values().any(|base| base == t);
+                    if is_base && !self.tables.contains(t) {
+                        self.tables.insert(String::from(t));
+                    }
+                    run = Some((t, is_base));
+                    is_base
+                }
+            };
+            if !is_base || self.unsure {
+                continue;
+            }
+            if self.changes.len() >= Engine::MATVIEW_DELTA_CEILING {
+                self.unsure = true;
+                self.changes = alloc::vec::Vec::new();
+            } else {
+                self.changes.push(ch.clone());
+            }
         }
-        if self.changes.len() + drained.len() > Engine::MATVIEW_DELTA_CEILING {
-            self.unsure = true;
-            self.changes = alloc::vec::Vec::new();
-        } else {
-            self.changes.extend_from_slice(drained);
-        }
-    }
-
-    /// these changes, counting the tables the block ran DML on as written too
-    pub(crate) fn and(mut self, dml_tables: &alloc::collections::BTreeSet<String>) -> Self {
-        self.tables.extend(dml_tables.iter().cloned());
-        self
     }
 }
 
@@ -82,7 +95,9 @@ impl Engine {
     /// block until COMMIT inside one.
     pub(crate) fn route_matview_changes(&mut self, tx_id: crate::TxId, drained: &[RowChange]) {
         match self.tx_catalogs.get_mut(&tx_id) {
-            Some(st) => st.matview_changes.hold(drained),
+            Some(st) => st
+                .matview_changes
+                .hold(drained, &self.world.matview_maintainable),
             None => self.fan_out_matview_deltas(drained),
         }
     }
@@ -107,13 +122,20 @@ impl Engine {
         })
     }
 
-    /// COMMIT hands a block's held changes to the views. Every table it wrote counts one more
-    /// change, so a REFRESH run while the block was open, which read none of its rows, does not
-    /// skip them next time.
-    pub(crate) fn release_matview_changes(&mut self, held: TxMatviewChanges) {
+    /// COMMIT hands a block's held changes to the views. Every table it wrote (those it ran DML
+    /// on, `dml_tables`, and the bases its changes reached) counts one more change, so a REFRESH
+    /// run while the block was open, which read none of its rows, does not skip them next time.
+    pub(crate) fn release_matview_changes(
+        &mut self,
+        held: TxMatviewChanges,
+        dml_tables: &alloc::collections::BTreeSet<String>,
+    ) {
+        if self.world.catalog.materialized_views().is_empty() {
+            return;
+        }
         {
             let mut seqs = self.shared.table_change_seq.lock();
-            for t in &held.tables {
+            for t in held.tables.union(dml_tables) {
                 *seqs.entry(t.clone()).or_insert(0) += 1;
             }
         }
@@ -122,7 +144,9 @@ impl Engine {
             return;
         }
         let views: alloc::vec::Vec<String> = (self.world.matview_maintainable.iter())
-            .filter(|(_, base)| held.tables.contains(base.as_str()))
+            .filter(|(_, base)| {
+                held.tables.contains(base.as_str()) || dml_tables.contains(base.as_str())
+            })
             .map(|(mv, _)| mv.clone())
             .collect();
         for mv in views {
@@ -295,4 +319,39 @@ pub(super) fn matview_dep_tables(
         return None;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use super::TxMatviewChanges;
+    use crate::{Engine, RowChange};
+
+    fn delete_in(table: &str) -> RowChange {
+        RowChange::Delete {
+            table: String::from(table),
+            positions: alloc::vec![0],
+            rowids: Vec::new(),
+            writer_version: 0,
+        }
+    }
+
+    #[test]
+    fn a_block_holds_only_the_changes_of_a_views_base() {
+        let maintainable = [(String::from("mv"), String::from("r"))].into();
+        let mut held = TxMatviewChanges::default();
+        let drained = ["x", "x", "r", "x"].map(delete_in);
+        held.hold(&drained, &maintainable);
+        assert_eq!(held.changes, alloc::vec![delete_in("r")]);
+        assert_eq!(held.tables, [String::from("r")].into());
+        // the writes of other tables count nothing towards the ceiling
+        let many: Vec<RowChange> = (0..=Engine::MATVIEW_DELTA_CEILING)
+            .map(|_| delete_in("x"))
+            .collect();
+        held.hold(&many, &maintainable);
+        assert!(!held.unsure);
+        assert_eq!(held.changes.len(), 1);
+    }
 }
