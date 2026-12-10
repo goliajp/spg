@@ -14,6 +14,15 @@ use crate::{Engine, EngineError, QueryResult};
 /// statement takes.
 pub(crate) type Bodies = Option<Rc<BodyIndex>>;
 
+/// What a DROP VIEW reaches beyond the views it names.
+struct ViewDrop {
+    walk: super::function_deps::Walk,
+    type_uses: Vec<super::type_drop::TypeUses>,
+    /// the refusal's lines, and how the cascade notice names each object
+    lines: Vec<String>,
+    told: Vec<String>,
+}
+
 impl Engine {
     /// The bodies `slot` holds, read now if it holds none.
     pub(crate) fn read_bodies(&self, slot: &mut Bodies) -> Rc<BodyIndex> {
@@ -32,6 +41,8 @@ impl Engine {
     }
 
     /// `DROP VIEW`, the routine bodies read at most once into `bodies`.
+    /// Every name is looked up before anything is refused or dropped, and
+    /// every dependent of every view is in the one refusal or notice.
     pub(crate) fn drop_views(
         &mut self,
         names: &[String],
@@ -39,35 +50,109 @@ impl Engine {
         cascade: bool,
         bodies: &mut Bodies,
     ) -> Result<QueryResult, EngineError> {
-        let mut removed = 0usize;
+        let mut named: Vec<(&String, String)> = Vec::new();
         for name in names {
-            // 9.0.0 — as for a table: a view another view reads cannot go without taking it.
-            if self.active_catalog().view(name).is_some() {
-                self.settle_view_dependents("view", name, &[], cascade, bodies)?;
+            if self.active_catalog().view(name).is_none() {
+                self.drop_target_missing("view", name, if_exists)?;
+                continue;
             }
             // v7.39 (round 469) — a bare DROP names the session's
             // temporary view first, the way `Catalog::drop_table` resolves a temporary table.
             let key = self.active_catalog().view_key(name);
-            let was_present = self.active_catalog_mut().drop_view(&key);
-            if was_present {
-                self.active_catalog_mut()
-                    .clear_object_owner(spg_storage::NonTableKind::View, &key);
+            if named.iter().all(|(_, k)| *k != key) {
+                named.push((name, key));
             }
-            if was_present && key != *name {
+        }
+        if named.is_empty() {
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        }
+        let keys: Vec<String> = named.iter().map(|(_, k)| k.clone()).collect();
+        let found = self.view_drop_walk(&keys, bodies);
+        if !found.lines.is_empty() && !cascade {
+            let what = match keys.as_slice() {
+                [one] => alloc::format!(
+                    "view {}",
+                    super::sequence_drop::shown_relation(self.active_catalog(), one)
+                ),
+                _ => String::from("desired object(s)"),
+            };
+            let them = if keys.len() == 1 { "it" } else { "them" };
+            return Err(EngineError::Unsupported(alloc::format!(
+                "cannot drop {what} because other objects depend on {them}\nDETAIL:  {}\n\
+                 HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+                found.lines.join("\n")
+            )));
+        }
+        self.notice_dropped(&found.told);
+        // what depends through routines first, then the uses themselves
+        let index = Rc::clone(found.walk.bodies());
+        self.take_dependents(found.walk.into_deps())?;
+        for plan in found.type_uses {
+            self.drop_type_uses(plan, &index)?;
+        }
+        let mut removed = 0usize;
+        for (name, key) in named {
+            if !self.active_catalog_mut().drop_view(&key) {
+                continue;
+            }
+            removed += 1;
+            self.active_catalog_mut()
+                .clear_object_owner(spg_storage::NonTableKind::View, &key);
+            if key != *name {
                 self.sess_mut().temp_views.remove(name);
                 self.refresh_temp_prefix();
-            }
-            if !was_present {
-                self.drop_target_missing("view", name, if_exists)?;
-            }
-            if was_present {
-                removed += 1;
             }
         }
         Ok(QueryResult::CommandOk {
             affected: removed,
             modified_catalog: removed > 0 && self.catalog_change_is_committed(),
         })
+    }
+
+    /// What dropping the views `keys` reaches: for each, the uses of its
+    /// row type, then the views and routines reading it, each with what
+    /// depends on it after it; the last view named first, as PostgreSQL
+    /// 18.6 lists them.
+    fn view_drop_walk(&self, keys: &[String], bodies: &mut Bodies) -> ViewDrop {
+        use super::function_deps::{Dependent as Reached, Walk};
+        let index = self.read_bodies(bodies);
+        let named = keys.iter().map(|k| Reached::Relation(k.clone()));
+        let mut walk = Walk::named(Rc::clone(&index), named);
+        let mut parts = Vec::new();
+        for key in keys {
+            let start = walk.mark();
+            let on = alloc::format!(
+                "view {}",
+                super::sequence_drop::shown_relation(self.active_catalog(), key)
+            );
+            let mut direct = self.relation_direct(key, &index);
+            direct.sort_by_key(|(at, _)| core::cmp::Reverse(*at));
+            for (_, d) in direct {
+                self.visit(d, &on, &mut walk);
+            }
+            let end = walk.mark();
+            let plan = self.plan_type_uses(key, &[], &mut walk);
+            parts.push((start, end, plan));
+        }
+        let (mut lines, mut told) = (Vec::new(), Vec::new());
+        for (start, end, plan) in parts.iter().rev() {
+            lines.extend(self.type_lines(plan));
+            told.extend(self.type_told(plan));
+            for (d, on) in walk.between(*start, *end) {
+                lines.push(alloc::format!("{d} depends on {on}"));
+                told.push(d);
+            }
+        }
+        let type_uses = parts.into_iter().map(|(.., plan)| plan).collect();
+        ViewDrop {
+            walk,
+            type_uses,
+            lines,
+            told,
+        }
     }
 
     /// Take the views `views` (key, whether materialized) with CASCADE,
@@ -165,151 +250,6 @@ impl Engine {
                 }
             }
         }
-        out
-    }
-
-    /// 9.0.0 — refuse the drop, or take the dependents with it: the views
-    /// over the relation, and the foreign keys `fks` (`(child, constraint)`)
-    /// that point at it, which go with CASCADE while their tables stay.
-    pub(super) fn settle_view_dependents(
-        &mut self,
-        kind: &str,
-        name: &str,
-        fks: &[(String, String)],
-        cascade: bool,
-        bodies: &mut Bodies,
-    ) -> Result<(), EngineError> {
-        // the relation's row type goes with it, and the columns of that type
-        let bodies = self.read_bodies(bodies);
-        let cat = self.active_catalog();
-        let key = cat
-            .get(name)
-            .map_or_else(|| cat.view_key(name), |t| t.schema().name.clone());
-        let mut walk = super::function_deps::Walk::named(Rc::clone(&bodies), []);
-        let plan = self.plan_type_uses(&key, &[], &mut walk);
-        // refused, every dependent is in the one refusal: the type's uses, then the rest
-        let type_uses = if cascade {
-            Vec::new()
-        } else {
-            self.type_lines(&plan)
-        };
-        // taken with CASCADE, every dependent is in the one notice too
-        let mut dropped = Vec::new();
-        if cascade {
-            dropped = self.type_told(&plan);
-            self.take_dependents(walk.into_deps())?;
-            self.drop_type_uses(plan, &bodies)?;
-        }
-        let deps = self.dependent_views(&key);
-        if deps.is_empty() && fks.is_empty() && type_uses.is_empty() {
-            self.notice_dropped(&dropped);
-            return Ok(());
-        }
-        let lines = self.dependent_lines(kind, &key, &deps, fks);
-        if !cascade {
-            let mut detail = String::new();
-            let all = type_uses.iter().chain(lines.iter().map(|(line, _)| line));
-            for (i, line) in all.enumerate() {
-                let head = if i == 0 { "DETAIL:  " } else { "" };
-                detail.push_str(&alloc::format!("{head}{line}\n"));
-            }
-            let shown = super::sequence_drop::shown_relation(self.active_catalog(), &key);
-            return Err(EngineError::Unsupported(alloc::format!(
-                "cannot drop {kind} {shown} because other objects depend on it\n\
-                 {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too."
-            )));
-        }
-        dropped.extend(
-            lines.iter().map(|(_, line)| {
-                String::from(line.strip_prefix("drop cascades to ").unwrap_or(line))
-            }),
-        );
-        self.notice_dropped(&dropped);
-        // deepest first: a view over a view goes before the view it reads
-        for (v, _) in deps.into_iter().rev() {
-            if self.active_catalog().materialized_views().contains_key(&v) {
-                self.active_catalog_mut().drop_materialized_view_source(&v);
-                self.active_catalog_mut().drop_table(&v);
-            } else {
-                self.active_catalog_mut().drop_view(&v);
-            }
-        }
-        Ok(())
-    }
-
-    /// Each dependent as the refusal and the cascade notice word it, in
-    /// PostgreSQL's order: a constraint among the views over the relation
-    /// by when it was made, a view over a view after the one it reads.
-    fn dependent_lines(
-        &self,
-        kind: &str,
-        key: &str,
-        deps: &[(String, String)],
-        fks: &[(String, String)],
-    ) -> Vec<(String, String)> {
-        let cat = self.active_catalog();
-        let shown = |k: &str| super::sequence_drop::shown_relation(cat, k);
-        let name = shown(key);
-        let constraint = |(child, con): &(String, String)| {
-            let child = shown(child);
-            (
-                alloc::format!("constraint {con} on table {child} depends on table {name}"),
-                alloc::format!("drop cascades to constraint {con} on table {child}"),
-            )
-        };
-        let oid_of = |f: &(String, String)| {
-            crate::system_catalog::constraint_oids::table_constraint_oid(cat, &f.0, &f.1)
-        };
-        let mut fks: Vec<_> = fks.iter().map(|f| (oid_of(f), f)).collect();
-        fks.sort_by_key(|(oid, _)| *oid);
-        let mut fks = fks.into_iter().peekable();
-        let mut out = Vec::new();
-        // depth first, each level by when it was made: a view, then the views over it
-        let oid = |k: &str| crate::system_catalog::relation_oid(cat, k);
-        let mut ordered: Vec<&(String, String)> = Vec::new();
-        let mut stack: Vec<&str> = alloc::vec![key];
-        while let Some(at) = stack.pop() {
-            let mut level: Vec<&(String, String)> = deps
-                .iter()
-                .filter(|(_, on)| on.eq_ignore_ascii_case(at))
-                .collect();
-            level.sort_by_key(|(d, _)| oid(d));
-            let pos = ordered
-                .iter()
-                .position(|(d, _)| d == at)
-                .map_or(0, |p| p + 1);
-            for (i, d) in level.iter().enumerate() {
-                ordered.insert(pos + i, d);
-            }
-            stack.extend(level.iter().rev().map(|(d, _)| d.as_str()));
-        }
-        let kind_of = |k: &str| {
-            if cat.materialized_views().contains_key(k) {
-                "materialized view"
-            } else {
-                "view"
-            }
-        };
-        for (dep, on) in ordered {
-            let direct = on.eq_ignore_ascii_case(key);
-            if direct {
-                let oid = crate::system_catalog::relation_oid(cat, dep);
-                while let Some((_, f)) = fks.next_if(|(o, _)| *o < oid) {
-                    out.push(constraint(f));
-                }
-            }
-            let on_kind = if direct { kind } else { kind_of(on) };
-            let dep_kind = kind_of(dep);
-            out.push((
-                alloc::format!(
-                    "{dep_kind} {} depends on {on_kind} {}",
-                    shown(dep),
-                    shown(on)
-                ),
-                alloc::format!("drop cascades to {dep_kind} {}", shown(dep)),
-            ));
-        }
-        out.extend(fks.map(|(_, f)| constraint(f)));
         out
     }
 

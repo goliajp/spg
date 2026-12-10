@@ -8,7 +8,7 @@ pub(crate) mod aggregates;
 mod alter_domain;
 mod alter_hierarchy;
 pub(crate) mod alter_privileges;
-mod body_collations;
+pub(crate) mod body_collations;
 mod builtin_functions;
 mod builtin_objects;
 mod clause_collation;
