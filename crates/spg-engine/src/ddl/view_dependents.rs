@@ -102,11 +102,11 @@ impl Engine {
             removed += 1;
             self.active_catalog_mut()
                 .clear_object_owner(spg_storage::NonTableKind::View, &key);
-            // the session's list holds the name it was made under, whether
-            // the DROP named it so or by its key
-            let logical = spg_storage::shown_relname(&key);
-            if logical != spg_sql::namespace::relname(&key) {
-                let logical = String::from(logical);
+            // the session's list holds the name its own view was made under,
+            // whether the DROP named it so or by its key
+            let own = self.sess().names.temp_prefix.as_deref();
+            if own.is_some_and(|p| spg_sql::namespace::relname(&key).starts_with(p)) {
+                let logical = String::from(spg_storage::shown_relname(&key));
                 self.sess_mut().temp_views.remove(&logical);
                 self.refresh_temp_prefix();
             }
