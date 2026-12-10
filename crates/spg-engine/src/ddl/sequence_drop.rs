@@ -132,8 +132,7 @@ impl Engine {
                     self.active_catalog_mut().set_view_default(oid, at, None);
                 }
                 Then::View(v) if self.active_catalog().materialized_views().contains_key(&v) => {
-                    self.active_catalog_mut().drop_materialized_view_source(&v);
-                    self.active_catalog_mut().drop_table(&v);
+                    self.drop_relation_key(&v);
                 }
                 Then::View(v) => {
                     self.active_catalog_mut().drop_view(&v);

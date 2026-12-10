@@ -26,7 +26,13 @@ impl Engine {
     }
 
     /// 9.0.0 (C9) — drop one relation by its key, whichever kind it is.
+    /// A materialized view goes with its registration and the change
+    /// tracking kept for it, as a named `DROP MATERIALIZED VIEW` takes it.
     pub(crate) fn drop_relation_key(&mut self, key: &str) {
+        if self.active_catalog().materialized_views().contains_key(key) {
+            self.active_catalog_mut().drop_materialized_view_source(key);
+            self.retire_matview_maintenance(key);
+        }
         let cat = self.active_catalog_mut();
         cat.drop_table(key);
         cat.drop_sequence(key);

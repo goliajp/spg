@@ -108,6 +108,12 @@ fn sql_record(sql: &str) -> Vec<u8> {
 /// the drop without CASCADE. A release before 9.2.0 dropped the view
 /// alone and logged the statement as written: replayed, it takes the
 /// view alone again, and the view reading it stays.
+///
+/// The statements go in as v3 records, which carry no LSN, after the v6
+/// records 9.1.0 wrote. That is not a log 9.1.0 itself would write, but
+/// it decides the same: a record replays as an older release's when no
+/// VERSION record came before it in its chunk, whatever its frame, and
+/// 9.1.0 wrote none.
 #[test]
 fn a_910_matview_drop_replays_taking_the_view_alone() {
     let (path, wal) = log_910_left("matview-drop");

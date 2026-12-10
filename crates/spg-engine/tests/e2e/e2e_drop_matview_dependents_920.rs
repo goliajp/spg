@@ -161,3 +161,86 @@ fn a_cascaded_materialized_view_leaves_no_maintenance_behind() {
     );
     assert_eq!([by_matview.as_str(), by_table.as_str()], ["1,2,3", "3"]);
 }
+
+/// What a run of `steps` printed that was not plain success, then what
+/// `read` gives: a refused step, such as a 42P07 for a name a dropped
+/// view still holds, shows up ahead of the rows.
+fn printed_after(steps: &[&str], read: &str) -> Vec<String> {
+    let mut e = Engine::new();
+    let mut out: Vec<String> = steps
+        .iter()
+        .map(|sql| run(&mut e, sql))
+        .filter(|o| !o.is_empty())
+        .collect();
+    out.push(run(&mut e, read));
+    out
+}
+
+/// A materialized view taken by DROP SEQUENCE … CASCADE, DROP SCHEMA …
+/// CASCADE or DROP DATABASE leaves no change tracking and no
+/// registration behind: the name can be used again, and a view made
+/// under it is refreshed from its own query alone.
+#[test]
+fn a_matview_taken_with_its_sequence_schema_or_database_leaves_nothing_behind() {
+    // mm2 reads mm, which reads s: the cascade takes both, and mm2 is
+    // the one with a refresh behind it
+    let by_sequence = printed_after(
+        &[
+            "CREATE SEQUENCE s",
+            "CREATE MATERIALIZED VIEW mm AS SELECT last_value FROM s",
+            "CREATE MATERIALIZED VIEW mm2 AS SELECT last_value FROM mm",
+            "REFRESH MATERIALIZED VIEW mm2",
+            "DROP SEQUENCE s CASCADE",
+            "CREATE TABLE mm (last_value bigint)",
+            "INSERT INTO mm VALUES (99)",
+            "CREATE TABLE c (last_value bigint)",
+            "CREATE MATERIALIZED VIEW mm2 AS SELECT last_value FROM c",
+            "INSERT INTO c VALUES (3)",
+            "REFRESH MATERIALIZED VIEW mm2",
+        ],
+        "SELECT string_agg(last_value::text, ',' ORDER BY last_value) FROM mm2",
+    );
+    let by_schema = printed_after(
+        &[
+            "CREATE SCHEMA sc",
+            "CREATE TABLE sc.t (a int)",
+            "INSERT INTO sc.t VALUES (1)",
+            "CREATE MATERIALIZED VIEW sc.m AS SELECT a FROM sc.t",
+            "REFRESH MATERIALIZED VIEW sc.m",
+            "INSERT INTO sc.t VALUES (2)",
+            "DROP SCHEMA sc CASCADE",
+            "CREATE SCHEMA sc",
+            "CREATE TABLE sc.t (a int)",
+            "INSERT INTO sc.t VALUES (99)",
+            "CREATE MATERIALIZED VIEW sc.m AS SELECT a FROM sc.t",
+            "INSERT INTO sc.t VALUES (98)",
+            "REFRESH MATERIALIZED VIEW sc.m",
+        ],
+        "SELECT string_agg(a::text, ',' ORDER BY a) FROM sc.m",
+    );
+    let by_database = printed_after(
+        &[
+            "CREATE DATABASE r",
+            "SET spg.database = 'r'",
+            "CREATE TABLE t (a int)",
+            "INSERT INTO t VALUES (1)",
+            "CREATE MATERIALIZED VIEW m AS SELECT a FROM t",
+            "REFRESH MATERIALIZED VIEW m",
+            "INSERT INTO t VALUES (2)",
+            "SET spg.database = 'postgres'",
+            "DROP DATABASE r",
+            "CREATE DATABASE r",
+            "SET spg.database = 'r'",
+            "CREATE TABLE t (a int)",
+            "INSERT INTO t VALUES (99)",
+            "CREATE MATERIALIZED VIEW m AS SELECT a FROM t",
+            "INSERT INTO t VALUES (98)",
+            "REFRESH MATERIALIZED VIEW m",
+        ],
+        "SELECT string_agg(a::text, ',' ORDER BY a) FROM m",
+    );
+    assert_eq!(
+        [by_sequence, by_schema, by_database],
+        [vec!["3"], vec!["98,99"], vec!["98,99"]]
+    );
+}

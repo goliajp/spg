@@ -10,18 +10,7 @@ impl Engine {
     pub(crate) fn take_dependents(&mut self, deps: Vec<Dependent>) -> Result<(), EngineError> {
         for d in deps {
             match d {
-                Dependent::Relation(key) => {
-                    if self
-                        .active_catalog()
-                        .materialized_views()
-                        .contains_key(&key)
-                    {
-                        self.active_catalog_mut()
-                            .drop_materialized_view_source(&key);
-                        self.retire_matview_maintenance(&key);
-                    }
-                    self.drop_relation_key(&key);
-                }
+                Dependent::Relation(key) => self.drop_relation_key(&key),
                 Dependent::Routine(key) => {
                     self.active_catalog_mut().drop_function_by_key(&key);
                 }
