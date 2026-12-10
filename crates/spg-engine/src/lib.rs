@@ -3429,12 +3429,12 @@ impl Engine {
             return;
         }
         for ch in drained {
-            let t = ch.table_name().to_ascii_lowercase();
+            let t = ch.table_name();
             let hit: Vec<String> = self
                 .world
                 .matview_maintainable
                 .iter()
-                .filter(|(_, base)| **base == t)
+                .filter(|(_, base)| base.eq_ignore_ascii_case(t))
                 .map(|(mv, _)| mv.clone())
                 .collect();
             for mv in hit {

@@ -46,7 +46,9 @@ mod index_prefix;
 pub(crate) mod inherited_columns;
 mod key_columns;
 mod key_names;
+mod matview_base;
 mod matview_source;
+use matview_base::matview_maintainable_base;
 mod modify_column;
 mod mysql_alter_view;
 mod mysql_check_names;
@@ -5299,7 +5301,7 @@ impl Engine {
             cat.register_materialized_view(s.name.clone(), body_repr);
             // v7.39 (round 737, S14/B3) — register for delta maintenance
             // when the body qualifies; the fan-out starts buffering from the next statement on.
-            if let Some(base) = matview_maintainable_base(&s.body) {
+            if let Some(base) = self.matview_base_key(&s.body) {
                 self.world.matview_maintainable.insert(s.name.clone(), base);
             }
         }
@@ -5526,7 +5528,7 @@ impl Engine {
             }
             self.world.matview_delta_buf.remove(name);
             self.world.matview_delta_overflow.remove(name);
-            if let Some(base) = matview_maintainable_base(&body) {
+            if let Some(base) = self.matview_base_key(&body) {
                 self.world
                     .matview_maintainable
                     .insert(String::from(name), base);
@@ -5579,7 +5581,7 @@ impl Engine {
         // (re)registration keeps a view maintainable across restarts, where CREATE never re-runs.
         self.world.matview_delta_buf.remove(name);
         self.world.matview_delta_overflow.remove(name);
-        if let Some(base) = matview_maintainable_base(&body) {
+        if let Some(base) = self.matview_base_key(&body) {
             self.world
                 .matview_maintainable
                 .insert(String::from(name), base);
@@ -6153,7 +6155,12 @@ impl Engine {
         let alias = body
             .from
             .as_ref()
-            .and_then(|f| f.primary.alias.clone())
+            .map(|f| {
+                f.primary
+                    .alias
+                    .clone()
+                    .unwrap_or_else(|| f.primary.name.to_ascii_lowercase())
+            })
             .unwrap_or_else(|| base.clone());
         let mut applied = 0usize;
         for ch in buf {
@@ -6326,47 +6333,6 @@ impl Engine {
         }
         Ok(Some(applied))
     }
-}
-
-/// v7.39 (round 737, S14/B3 knife 2) — the base table of a DELTA-MAINTAINABLE view body, or None.
-/// Strictly narrower than `matview_dep_tables`: ONE stored table, pure projection items, a pure
-/// WHERE, and none of the shapes whose delta is not row-local (aggregates / GROUP BY / DISTINCT
-/// [ON] / ORDER / LIMIT / OFFSET / windows / SRFs — plus everything the dep collector already bails
-/// on). Anything outside refreshes fully, as today.
-fn matview_maintainable_base(stmt: &spg_sql::ast::SelectStatement) -> Option<String> {
-    use spg_sql::ast::SelectItem;
-    let deps = matview_dep_tables(stmt)?;
-    if deps.len() != 1 {
-        return None;
-    }
-    if stmt.distinct
-        || !stmt.distinct_on.is_empty()
-        || stmt.group_by.is_some()
-        || stmt.group_by_all
-        || stmt.having.is_some()
-        || !stmt.order_by.is_empty()
-        || stmt.limit.is_some()
-        || stmt.offset.is_some()
-        || !stmt.window_check_exprs.is_empty()
-        || crate::aggregate::uses_aggregate(stmt)
-        || crate::window::select_has_window(stmt)
-    {
-        return None;
-    }
-    for item in &stmt.items {
-        let SelectItem::Expr { expr, .. } = item else {
-            return None;
-        };
-        if !crate::eval::fully_compilable(expr) || crate::select::expr_contains_builtin_srf(expr) {
-            return None;
-        }
-    }
-    if let Some(w) = &stmt.where_
-        && !crate::eval::fully_compilable(w)
-    {
-        return None;
-    }
-    deps.into_iter().next()
 }
 
 fn matview_dep_tables(

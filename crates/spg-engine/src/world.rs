@@ -74,7 +74,7 @@ pub(crate) struct World {
     /// have (its REFRESH always recomputes).
     pub(crate) matview_refresh_watermark: alloc::collections::BTreeMap<String, Vec<(String, u64)>>,
     /// v7.39 (round 736, S14/B3 knife 2) — delta-maintainable
-    /// materialized views: mv name -> its single base table. Registered
+    /// materialized views: mv name -> its single base table's key. Registered
     /// at CREATE MATERIALIZED VIEW / full REFRESH when the body is a
     /// single-stored-table pure projection (no aggregates / joins /
     /// CTEs / subqueries / DISTINCT / ORDER / LIMIT / windows / SRFs).
