@@ -7,9 +7,12 @@
 //!
 //! Each shape is timed without a limit, then interrupted at two fractions
 //! of that time. If it legitimately finishes before its statement timeout,
-//! its shorter runtime calibrates the next attempt. A fast runner finishes
-//! 300k rows too soon to cut, so the tables double until each shape takes
-//! long enough. Every read has a timeout.
+//! or has already answered when a `pg_cancel_backend` is answered, it is
+//! timed again and the new time calibrates the next attempt: a loaded
+//! runner can stretch the calibrating run several times over the runs
+//! after it, and a cancel that reaches an idle backend is a no-op. A fast
+//! runner finishes 300k rows too soon to cut, so the tables double until
+//! each shape takes long enough. Every read has a timeout.
 //!
 //! The server runs without autovacuum, the freezer and auto-analyze:
 //! each takes the engine's write lock, which waits for the long read, and
@@ -172,6 +175,64 @@ fn statement_timeout_stops_the_in_memory_loops() {
     ok(&mut s, "SELECT count(*) FROM t");
 }
 
+/// Whether the reply to the statement in flight has started to arrive.
+fn answered(s: &TcpStream) -> bool {
+    s.set_nonblocking(true).unwrap();
+    let peeked = s.peek(&mut [0u8; 1]);
+    s.set_nonblocking(false).unwrap();
+    match peeked {
+        Ok(n) => n > 0,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(e) => panic!("peek: {e}"),
+    }
+}
+
+fn assert_cancel_cut(
+    s: &mut TcpStream,
+    other: &mut TcpStream,
+    pid: &str,
+    sql: &str,
+    mut full: Duration,
+    tenths: u32,
+) -> Duration {
+    for _ in 0..3 {
+        let began = Instant::now();
+        send_query(s, sql);
+        std::thread::sleep(full * tenths / 10);
+        assert_eq!(
+            scalar(other, &format!("SELECT pg_cancel_backend({pid})")),
+            "t"
+        );
+        // from when the cancel was answered, not when it was meant to be
+        let sent = began.elapsed();
+        let finished_first = answered(s);
+        let msgs = read_until_ready(s);
+        let took = began.elapsed();
+        assert!(
+            msgs.last().is_some_and(|m| m.ty == b'Z'),
+            "`{sql}` did not answer within the read timeout"
+        );
+        // a success already waiting when the cancel was answered ran
+        // faster than its calibration; one that arrives later ignored it
+        if error(&msgs).is_none() && finished_first {
+            let (msgs, again) = run(s, sql);
+            assert_eq!(error(&msgs), None, "`{sql}`");
+            full = again;
+            continue;
+        }
+        assert_cut(
+            sql,
+            &msgs,
+            took,
+            sent,
+            full,
+            "canceling statement due to user request",
+        );
+        return full;
+    }
+    panic!("`{sql}` kept finishing before the cancel; the last run took {full:?}");
+}
+
 #[test]
 fn pg_cancel_backend_stops_the_in_memory_loops() {
     let (_g, addr, mut s) = seeded();
@@ -182,32 +243,9 @@ fn pg_cancel_backend_stops_the_in_memory_loops() {
         .unwrap();
     let mut rows = ROWS;
     for template in SHAPES {
-        let (sql, full) = full_run(&mut s, template, &mut rows);
-        let sql = sql.as_str();
+        let (sql, mut full) = full_run(&mut s, template, &mut rows);
         for tenths in CUTS {
-            let began = Instant::now();
-            send_query(&mut s, sql);
-            std::thread::sleep(full * tenths / 10);
-            assert_eq!(
-                scalar(&mut other, &format!("SELECT pg_cancel_backend({pid})")),
-                "t"
-            );
-            // from when the cancel was answered, not when it was meant to be
-            let sent = began.elapsed();
-            let msgs = read_until_ready(&mut s);
-            let took = began.elapsed();
-            assert!(
-                msgs.last().is_some_and(|m| m.ty == b'Z'),
-                "`{sql}` did not answer within the read timeout"
-            );
-            assert_cut(
-                sql,
-                &msgs,
-                took,
-                sent,
-                full,
-                "canceling statement due to user request",
-            );
+            full = assert_cancel_cut(&mut s, &mut other, &pid, &sql, full, tenths);
         }
     }
     ok(&mut s, "SELECT count(*) FROM t");
