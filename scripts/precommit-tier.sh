@@ -40,23 +40,23 @@
 # the one used last time while it has room (scripts/lib/testbed.sh); a
 # Linux runner when no macOS one can take it. The copy is ~/work/spg-ci.
 #
+# The tier never runs on the machine that commits: tests do not run on
+# the development box. When no runner can take the commit, the hook asks
+# again until SPG_PRECOMMIT_MAX_WAIT runs out and then refuses the commit.
+#
 # Env:
-#   SPG_TESTBED=<device>  use this runner, no pick
-#   SPG_TESTBED_MAX_WAIT  seconds to wait for a macOS runner (default 300)
-#   SPG_NO_OFFLOAD=1      run locally, no questions
+#   SPG_TESTBED=<device>    try this runner first; a pick follows when it is busy
+#   SPG_TESTBED_MAX_WAIT    seconds each pick waits for a runner (default 300)
+#   SPG_PRECOMMIT_MAX_WAIT  seconds before the commit is refused (default 3600)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=lib/testbed.sh
 . scripts/lib/testbed.sh
 
-run_local() { exec scripts/suite.sh precommit; }
-
 # `ssh -n` everywhere. A hook must not consume the caller's stdin, and
 # ssh reads it by default: `git commit -F -` takes its message from
 # stdin, so the first version of this file ate the message and the
 # commit vanished with no output at all. Nothing here needs stdin.
-
-[[ -z "${SPG_NO_OFFLOAD:-}" ]] || run_local
 
 local_tree=$(git write-tree)
 changed=$(git diff --cached --name-only HEAD)
@@ -118,18 +118,32 @@ try_testbed() {
         return 1
     fi
     echo "precommit: on ${host}, tree ${local_tree} — the same bytes this commit carries"
-    # under the machine's bench lock: a benchmark measuring there is not disturbed
+    # under the machine's bench lock: a benchmark measuring there is not
+    # disturbed. The release server is rebuilt first: ironrule-smoke runs
+    # it, and a binary left by an earlier copy would grade other code.
     ssh -n "$host" "cd ${path} && export PATH=\$HOME/.orbstack/bin:\$PATH \
         && { [ ! -f \$HOME/.cargo/env ] || . \$HOME/.cargo/env; } \
         && export SPG_CHANGED_FILES=$(printf '%q' "$changed") \
-        && /usr/local/bin/bench-lock heavy --key spg:suite:precommit bash scripts/suite.sh precommit"
+        && /usr/local/bin/bench-lock heavy --key spg:suite:precommit bash -c \
+            'cargo build -q --release -p spg-server && bash scripts/suite.sh precommit'"
     exit $?
 }
 
-# a commit waits at most five minutes for a macOS runner, then takes Linux
+# Each pass: the named runner, then a pick that waits at most
+# SPG_TESTBED_MAX_WAIT for macOS, then one for Linux. try_testbed exits
+# with the tier's status once a runner grades the commit.
 export SPG_TESTBED_MAX_WAIT=${SPG_TESTBED_MAX_WAIT:-300}
-try_testbed macos-arm64 ||
-    { [ -z "${SPG_TESTBED:-}" ] && try_testbed linux-x86_64; } || {
-    echo "precommit: no testbed could grade this commit — running here"
-    run_local
-}
+pinned=${SPG_TESTBED:-}
+deadline=$((SECONDS + ${SPG_PRECOMMIT_MAX_WAIT:-3600}))
+while :; do
+    if [ -n "$pinned" ]; then
+        SPG_TESTBED=$pinned try_testbed "$pinned" || true
+    fi
+    SPG_TESTBED='' try_testbed macos-arm64 || SPG_TESTBED='' try_testbed linux-x86_64 || true
+    ((SECONDS < deadline)) || break
+    echo "precommit: no runner could grade this commit, asking again in 60 s"
+    sleep 60
+done
+echo "precommit: no runner graded this commit within ${SPG_PRECOMMIT_MAX_WAIT:-3600} s;" \
+    "the commit is refused (the tier does not run on this machine)" >&2
+exit 1

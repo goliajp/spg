@@ -158,8 +158,8 @@ if [[ "$FAST" == 1 ]]; then
     # then met load 27 four steps later. A ruler read at t=0 does not
     # describe a machine whose load doubled during the run.
     #
-    # `precommit-tier.sh` falls back to running here when there is no
-    # testbed or the trees differ, so this is the same gate either way.
+    # `precommit-tier.sh` refuses when no runner grades this tree, so a
+    # PASS here always comes from a runner holding these exact bytes.
     banner "preflight gate: precommit tier (--fast)"
     if ! scripts/precommit-tier.sh; then
         echo "preflight: precommit tier FAILED — release blocked. This is \
