@@ -9,7 +9,7 @@
 //! ones. Expected values are PostgreSQL 18.6's for the same statements.
 
 use crate::e2e_drop_column_920::{across_restarts, err, one, start};
-use crate::e2e_table_locks_920::{ok, unique_dir};
+use crate::e2e_table_locks_920::{ok, q_full, unique_dir};
 
 fn setup(s: &mut std::net::TcpStream) {
     for sql in [
@@ -162,6 +162,99 @@ fn an_unaliased_schema_table_is_named_by_its_table_everywhere() {
         ok(&mut s, "SELECT pid, n FROM s.c ORDER BY 1"),
         ["1|10", "2|20"]
     );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// `FROM t, public.t` with `t` reached through the search path reads the
+/// `t` the current path reaches each time the same text is sent, as on
+/// PostgreSQL 18.6 (2 under `s2, public`, 1 under `s3, public`). A
+/// connection's parse cache kept the reading of the first path, and a
+/// schema-written qualifier checked under one path order was kept for the
+/// other.
+#[test]
+fn a_repeated_text_reads_the_table_the_current_path_reaches() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE SCHEMA s2",
+        "CREATE SCHEMA s3",
+        "CREATE TABLE t (v int, w text)",
+        "CREATE TABLE s2.t (v int)",
+        "CREATE TABLE s3.t (v int)",
+        "INSERT INTO t VALUES (1, 'a'), (2, 'b')",
+        "INSERT INTO s2.t VALUES (2), (10)",
+        "INSERT INTO s3.t VALUES (30)",
+    ] {
+        ok(&mut s, sql);
+    }
+    let sql = "SELECT count(*) FROM t, public.t WHERE public.t.v = 1";
+    for (path, want) in [
+        ("s2, public", "2"),
+        ("s3, public", "1"),
+        ("s2, public", "2"),
+    ] {
+        ok(&mut s, &format!("SET search_path = {path}"));
+        assert_eq!(one(&mut s, sql), want, "{path}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// One text under `public, s2`, then `s2, public`, twice over, each answer
+/// PostgreSQL 18.6's for the path it runs under: under `s2, public` SPG
+/// answered `sum(public.t.v)` from `s2.t` (23) where PostgreSQL refuses it.
+#[test]
+fn one_text_under_either_path_order() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE SCHEMA s2",
+        "CREATE SCHEMA s3",
+        "CREATE TABLE t (v int, w text)",
+        "CREATE TABLE s2.t (v int)",
+        "CREATE TABLE s3.t (v int)",
+        "INSERT INTO t VALUES (1, 'a'), (2, 'b')",
+        "INSERT INTO s2.t VALUES (2), (10), (11)",
+        "INSERT INTO s3.t VALUES (30), (2), (2)",
+    ] {
+        ok(&mut s, sql);
+    }
+    let invalid = "42P01 invalid reference to FROM-clause entry for table \"t\"";
+    // each statement, its answer under `public, s2` and under `s2, public`
+    let cases = [
+        ("SELECT sum(public.t.v) FROM t", "3", invalid),
+        ("SELECT sum(s2.t.v) FROM t", invalid, "23"),
+        (
+            "SELECT * FROM t, s3.t WHERE s3.t.v = 30 ORDER BY 1",
+            "1|a|30,2|b|30",
+            "2|30,10|30,11|30",
+        ),
+        (
+            "SELECT count(*), sum(s2.t.v) FROM t, s3.t WHERE s3.t.v = 30",
+            invalid,
+            "3|23",
+        ),
+        (
+            "SELECT count(*), sum(public.t.v) FROM t, s3.t WHERE s3.t.v = 30",
+            "2|3",
+            invalid,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for _ in 0..2 {
+        for (path, second) in [("public, s2", false), ("s2, public", true)] {
+            ok(&mut s, &format!("SET search_path = {path}"));
+            for (sql, first_want, second_want) in cases {
+                let want = if second { second_want } else { first_want };
+                let got = q_full(&mut s, sql).map_or_else(|(e, _)| e, |rows| rows.join(","));
+                if got != want {
+                    wrong.push(format!("{path}: {sql}\n  want {want}\n  got  {got}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     child.kill().unwrap();
     child.wait().unwrap();
 }

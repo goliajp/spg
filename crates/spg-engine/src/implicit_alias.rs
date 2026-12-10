@@ -14,13 +14,15 @@ use spg_storage::Catalog;
 mod column_first;
 mod dml;
 mod refused;
+mod same_name;
 mod scalar_item;
 mod scopes;
 mod whole_row;
 use dml::{delete, insert, merge, update};
 pub(crate) use refused::ALIASED_REFERENCE;
-use refused::{AMBIGUOUS_REFERENCE, INVALID_REFERENCE};
+use refused::INVALID_REFERENCE;
 pub(crate) use refused::{first_refused, first_refused_in, refusal, refused_reference};
+use same_name::add_target;
 use scopes::Scopes;
 pub(crate) use whole_row::whole_row_item;
 
@@ -37,6 +39,8 @@ struct Entry {
     /// The one column of a function item, which its name alone also reads.
     scalar_column: Option<String>,
     ambiguous: bool,
+    /// Each unaliased relation named so, as written and as the executor lists it.
+    members: Vec<(String, String)>,
 }
 
 type Scope = Vec<Entry>;
@@ -55,6 +59,7 @@ fn add(scope: &mut Scope, name: String, key: Option<String>, relation: Option<St
             aliased: None,
             scalar_column: None,
             ambiguous: false,
+            members: Vec::new(),
         }),
     }
 }
@@ -91,26 +96,6 @@ fn written(name: &str, qualified: bool) -> String {
         return alloc::format!("public{}{name}", spg_sql::namespace::SEP);
     }
     String::from(name)
-}
-
-fn add_target(scope: &mut Scope, (table, qualified): (&str, bool), alias: Option<&String>) {
-    let relation = Some(written(table, qualified));
-    match alias {
-        Some(a) => add_alias(scope, a, &written(table, qualified)),
-        None if is_qualified(table) => {
-            add(
-                scope,
-                String::from(bare_of(table)),
-                relation.clone(),
-                relation,
-            );
-        }
-        // a temporary relation a view body stores by its session name is read by its own
-        None => match spg_storage::shown_relname(table) {
-            shown if shown != table => add(scope, String::from(shown), relation.clone(), relation),
-            _ => add(scope, String::from(table), None, relation),
-        },
-    }
 }
 
 fn add_from(scope: &mut Scope, from: &mut FromClause) {
@@ -153,7 +138,7 @@ fn rewrite(q: &mut String, scopes: &Scopes<'_>) {
         return;
     };
     if e.ambiguous {
-        *q = alloc::format!("{AMBIGUOUS_REFERENCE}{name}");
+        *q = same_name::pick(e, q, scopes);
         return;
     }
     // `s.lj` cannot name an implicit schema's key; a catalog relation's is its alias
@@ -243,8 +228,15 @@ fn from_slots(from: &mut FromClause, scopes: &mut Scopes<'_>) {
     }
 }
 
+/// Binds each WITH query, then leaves their names in scope for the rest of
+/// the statement; the caller truncates `scopes.ctes` when it is done.
 fn ctes(list: &mut [spg_sql::ast::Cte], scopes: &mut Scopes<'_>) {
+    // under RECURSIVE every query of the clause sees every name
+    if list.iter().any(|c| c.recursive) {
+        scopes.ctes.extend(list.iter().map(|c| c.name.clone()));
+    }
     for cte in list {
+        let name = cte.name.clone();
         match &mut cte.body {
             CteBody::Select(s) => select(s, scopes),
             CteBody::Insert(i) => insert(i, scopes),
@@ -252,13 +244,18 @@ fn ctes(list: &mut [spg_sql::ast::Cte], scopes: &mut Scopes<'_>) {
             CteBody::Delete(d) => delete(d, scopes),
             CteBody::Merge(m) => merge(m, scopes),
         }
+        if !cte.recursive {
+            scopes.ctes.push(name);
+        }
     }
 }
 
 fn select(s: &mut SelectStatement, scopes: &mut Scopes<'_>) {
+    let with = scopes.ctes.len();
     ctes(&mut s.ctes, scopes);
     let mut level = Scope::new();
     if let Some(from) = &mut s.from {
+        same_name::qualify_shared(scopes, same_name::relation_names(from));
         add_from(&mut level, from);
     }
     scopes.levels.push(level);
@@ -287,6 +284,7 @@ fn select(s: &mut SelectStatement, scopes: &mut Scopes<'_>) {
     for (_, peer) in &mut s.unions {
         select(peer, scopes);
     }
+    scopes.ctes.truncate(with);
 }
 
 /// [`bind_implicit_aliases`] for a MERGE, which a routine's body runs without it.
@@ -299,17 +297,25 @@ pub(crate) fn bind_merge(cat: &Catalog, m: &mut spg_sql::ast::MergeStatement) {
             levels,
             cat,
             item_named,
+            ctes: Vec::new(),
+            path_bound: &core::cell::Cell::new(false),
         },
     );
 }
 
 /// Write each bare-name qualifier of an unaliased `schema.table` item as its key.
-pub(crate) fn bind_implicit_aliases(cat: &Catalog, mysql: bool, stmt: &mut Statement) {
+///
+/// Returns whether the binding read the search path (see `Scopes::path_bound`):
+/// the statement then holds this path and may not be cached.
+pub(crate) fn bind_implicit_aliases(cat: &Catalog, mysql: bool, stmt: &mut Statement) -> bool {
     let item_named = core::cell::Cell::new(false);
+    let path_bound = core::cell::Cell::new(false);
     let scopes = &mut Scopes {
         levels: Vec::new(),
         cat,
         item_named: &item_named,
+        ctes: Vec::new(),
+        path_bound: &path_bound,
     };
     match stmt {
         Statement::Select(s) => select(s, scopes),
@@ -318,11 +324,14 @@ pub(crate) fn bind_implicit_aliases(cat: &Catalog, mysql: bool, stmt: &mut State
         Statement::Delete(d) => delete(d, scopes),
         Statement::Merge(m) => merge(m, scopes),
         Statement::CreateMaterializedView(v) => select(&mut v.body, scopes),
-        Statement::Explain(e) => bind_implicit_aliases(cat, mysql, &mut e.inner),
-        Statement::DeclareCursor { query, .. } => bind_implicit_aliases(cat, mysql, query),
+        Statement::Explain(e) => path_bound.set(bind_implicit_aliases(cat, mysql, &mut e.inner)),
+        Statement::DeclareCursor { query, .. } => {
+            path_bound.set(bind_implicit_aliases(cat, mysql, query));
+        }
         _ => {}
     }
     if item_named.get() {
         column_first::bind(cat, mysql, stmt);
     }
+    path_bound.get()
 }

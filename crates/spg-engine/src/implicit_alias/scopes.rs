@@ -18,6 +18,12 @@ pub(super) struct Scopes<'a> {
     /// Whether a bare name is also that of an item around it, or may be
     /// read of an item it does not see.
     pub(super) item_named: &'a core::cell::Cell<bool>,
+    /// The WITH queries in scope, which a bare FROM name reads before a table.
+    pub(super) ctes: Vec<String>,
+    /// Whether the binding read the search path: an item written with the
+    /// schema the path reached it in, or a schema-written name matched
+    /// against one written without.
+    pub(super) path_bound: &'a core::cell::Cell<bool>,
 }
 
 impl Scopes<'_> {
@@ -55,7 +61,13 @@ impl Scopes<'_> {
                 .or_else(|| view().map(|v| core::ptr::from_ref(v).cast()))
         };
         match (found(a)?, found(b)) {
-            (a, Some(b)) => Some(a == b),
+            (found_a, Some(found_b)) => {
+                // one written with a schema and one without: the answer is the path's
+                if is_qualified(a) != is_qualified(b) {
+                    self.path_bound.set(true);
+                }
+                Some(found_a == found_b)
+            }
             // one reached through the path is not in a `public` without it
             (_, None) => (spg_sql::namespace::schema_of(b) == "public").then_some(false),
         }

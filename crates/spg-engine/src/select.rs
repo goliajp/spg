@@ -10883,7 +10883,7 @@ pub(crate) fn resolve_projection_column<'a>(
     };
     if let Some(q) = &c.qualifier {
         let composite = alloc::format!("{q}.{name}", name = c.name);
-        if let Some(s) = schema_cols.iter().find(|s| same(&s.name, &composite)) {
+        if let Some(s) = crate::ambiguity::listed_column(schema_cols, &composite, &same) {
             return Ok(Cow::Borrowed(s));
         }
         // Single-table case: the qualifier may equal the active alias —

@@ -58,7 +58,7 @@ impl Engine {
         };
         if let Some(q) = &c.qualifier {
             // a system column a join's rewrite appends is that item's own again
-            let named = sources.iter().filter(|(a, _)| labels(a, q));
+            let named = named_by(sources, q);
             return !crate::select::is_system_column(&c.name)
                 && !self.sess().speaks_mysql
                 && named.map(|(_, t)| count(t)).sum::<usize>() > 1;
@@ -81,6 +81,28 @@ impl Engine {
         });
         owners.map(|(_, (_, t))| count(t)).sum::<usize>() > 1
     }
+}
+
+/// The sources qualifier `q` names: only the one listed as `q` itself when
+/// there is one, as two relations sharing a bare name are told apart by
+/// the schema one of them is listed with (`s2\0t` beside `t`).
+pub(crate) fn named_by<'a, T>(
+    sources: &'a [(String, T)],
+    q: &'a str,
+) -> impl Iterator<Item = &'a (String, T)> {
+    let exact = sources.iter().any(|(a, _)| a == q);
+    (sources.iter()).filter(move |(a, _)| if exact { a == q } else { labels(a, q) })
+}
+
+/// The column listed as `composite` (`q.name`): the one listed under the
+/// qualifier itself before one that `same` reaches by a bare name.
+pub(crate) fn listed_column<'a>(
+    cols: &'a [spg_storage::ColumnSchema],
+    composite: &str,
+    same: &impl Fn(&str, &str) -> bool,
+) -> Option<&'a spg_storage::ColumnSchema> {
+    let exact = cols.iter().find(|s| s.name == composite);
+    exact.or_else(|| cols.iter().find(|s| same(&s.name, composite)))
 }
 
 /// Whether qualifier `q` names the source listed as `a`: a relation

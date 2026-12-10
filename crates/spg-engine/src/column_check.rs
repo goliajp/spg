@@ -117,9 +117,8 @@ impl Engine {
                 // REPLACES the written name, which is PostgreSQL's rule
                 // and MySQL's: `FROM pg_cast c WHERE pg_cast.oid <> 0`
                 // is an error on both.
-                return sources
-                    .iter()
-                    .find(|(a, _)| labels(a, q))
+                return crate::ambiguity::named_by(&sources, q)
+                    .next()
                     .is_some_and(|(_, t)| self.source_has(t, &c.name));
             }
             sources
@@ -151,9 +150,8 @@ impl Engine {
             };
             match &c.qualifier {
                 Some(q) if sources.iter().any(|(a, _)| labels(a, q)) => false,
-                Some(q) => outer
-                    .iter()
-                    .find(|(a, _)| labels(a, q))
+                Some(q) => crate::ambiguity::named_by(outer, q)
+                    .next()
                     .is_some_and(|(_, t)| has(t)),
                 // an outer source's own name is its whole row
                 None => outer.iter().any(|(a, t)| has(t) || names_source(a, c)),

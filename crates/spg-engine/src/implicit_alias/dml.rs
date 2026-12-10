@@ -22,6 +22,7 @@ pub(super) fn values(rows: &mut [Vec<Expr>]) -> impl Iterator<Item = &mut Expr> 
 }
 
 pub(super) fn insert(i: &mut spg_sql::ast::InsertStatement, scopes: &mut Scopes<'_>) {
+    let with = scopes.ctes.len();
     ctes(&mut i.ctes, scopes);
     if let Some(src) = &mut i.select_source {
         select(src, scopes);
@@ -46,9 +47,11 @@ pub(super) fn insert(i: &mut spg_sql::ast::InsertStatement, scopes: &mut Scopes<
         }
     }
     scopes.levels.pop();
+    scopes.ctes.truncate(with);
 }
 
 pub(super) fn update(u: &mut spg_sql::ast::UpdateStatement, scopes: &mut Scopes<'_>) {
+    let with = scopes.ctes.len();
     ctes(&mut u.ctes, scopes);
     let mut level = Scope::new();
     add_target(&mut level, (&u.table, u.table_qualified), u.alias.as_ref());
@@ -72,9 +75,11 @@ pub(super) fn update(u: &mut spg_sql::ast::UpdateStatement, scopes: &mut Scopes<
         items(r, scopes);
     }
     scopes.levels.pop();
+    scopes.ctes.truncate(with);
 }
 
 pub(super) fn delete(d: &mut spg_sql::ast::DeleteStatement, scopes: &mut Scopes<'_>) {
+    let with = scopes.ctes.len();
     ctes(&mut d.ctes, scopes);
     let mut level = Scope::new();
     add_target(&mut level, (&d.table, d.table_qualified), d.alias.as_ref());
@@ -95,6 +100,7 @@ pub(super) fn delete(d: &mut spg_sql::ast::DeleteStatement, scopes: &mut Scopes<
         items(r, scopes);
     }
     scopes.levels.pop();
+    scopes.ctes.truncate(with);
 }
 
 /// `SELECT * FROM name`, how a MERGE reads the view it names as its source.
@@ -117,6 +123,7 @@ fn read_whole(name: String) -> SelectStatement {
 /// A MERGE names its two relations by their own names, which become their
 /// aliases, not by their keys.
 pub(super) fn merge(m: &mut MergeStatement, scopes: &mut Scopes<'_>) {
+    let with = scopes.ctes.len();
     ctes(&mut m.ctes, scopes);
     let mut level = Scope::new();
     for (alias, relation) in [
@@ -173,4 +180,5 @@ pub(super) fn merge(m: &mut MergeStatement, scopes: &mut Scopes<'_>) {
         items(r, scopes);
     }
     scopes.levels.pop();
+    scopes.ctes.truncate(with);
 }

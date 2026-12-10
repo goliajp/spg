@@ -434,7 +434,7 @@ impl Engine {
         stmt: &mut Statement,
         params: &[crate::MysqlRowParam<'_>],
     ) -> bool {
-        let by_functions = self.resolve_attribute_calls(stmt)
+        let mut again = self.resolve_attribute_calls(stmt)
             | crate::info_schema_calls::bind_statement(self.active_catalog(), stmt);
         crate::row_stars::expand(self.active_catalog(), stmt);
         let mysql = self.sess().speaks_mysql;
@@ -451,7 +451,7 @@ impl Engine {
         self.drop_unread(stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt, mysql);
-        crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), mysql, stmt);
+        again |= crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), mysql, stmt);
         crate::nested_joins::rewrite(self.active_catalog(), stmt);
         crate::select::flatten_derived::pull_up(self.active_catalog(), stmt);
         if let Statement::Select(s) = stmt {
@@ -473,7 +473,7 @@ impl Engine {
                 self.env_cfg.plan_deterministic,
             );
         }
-        by_functions
+        again
     }
 
     /// `prepare` through the plan cache: a hit skips the parse and join reordering, and is cloned.
@@ -525,7 +525,7 @@ impl Engine {
         let mut stmt = parsed.clone();
         // unfolded (see `prepare`); reading the clock decides what is kept
         let clock_folded = crate::clock::statement_reads_the_clock(&stmt, self.sess().speaks_mysql);
-        // a choice between a column and a function is made again each time
+        // a choice between a column and a function, or of a path-reached item, is made each time
         let again = self.preprocess_rest(&mut stmt) || clock_folded;
         let source_tables = plan_cache::collect_source_tables(&stmt);
         let plan = plan_cache::PreparedPlan {

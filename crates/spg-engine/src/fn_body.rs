@@ -175,6 +175,8 @@ impl Engine {
             let fields =
                 crate::routine_qualified::unqualify_parameters(&mut stmt, routine, &params);
             self.refuse_missing_fields(s, body, &fields)?;
+            // a schema-written qualifier reads the item it names, as when the body runs
+            crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), false, &mut stmt);
             let scope = self.statement_columns(&stmt);
             let mut bind = |e: &mut Expr| bind_args(e, &args, &scope);
             let walked = match &mut stmt {
