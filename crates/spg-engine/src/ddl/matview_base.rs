@@ -64,7 +64,9 @@ impl Engine {
 pub(super) fn matview_maintainable_base(stmt: &spg_sql::ast::SelectStatement) -> Option<String> {
     use spg_sql::ast::SelectItem;
     let deps = super::matview_dep_tables(stmt)?;
-    if deps.len() != 1 {
+    // a self-join names its one table twice; a base row then yields many view rows, which a
+    // row-by-row delta cannot follow
+    if deps.len() != 1 || stmt.from.as_ref().is_some_and(|f| !f.joins.is_empty()) {
         return None;
     }
     if stmt.distinct
