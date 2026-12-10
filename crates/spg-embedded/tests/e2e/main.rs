@@ -31,6 +31,7 @@ mod e2e_pitr_retention;
 mod e2e_prepare_bind;
 mod e2e_replay_perf_probe;
 mod e2e_revert;
+mod e2e_shadowed_type_reopen_920;
 mod e2e_single_file_wal_upgrade_crash_920;
 mod e2e_single_file_wal_upgrade_kill9_920;
 mod e2e_typed_query;
