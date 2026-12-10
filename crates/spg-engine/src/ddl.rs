@@ -5344,20 +5344,7 @@ impl Engine {
             None
         };
         if let Some(dep_tables) = &deps {
-            let current: alloc::vec::Vec<(String, u64)> = dep_tables
-                .iter()
-                .map(|t| {
-                    (
-                        t.clone(),
-                        self.shared
-                            .table_change_seq
-                            .lock()
-                            .get(t.as_str())
-                            .copied()
-                            .unwrap_or(0),
-                    )
-                })
-                .collect();
+            let current = self.matview_watermark(name, dep_tables);
             if self
                 .world
                 .matview_refresh_watermark
@@ -5401,20 +5388,7 @@ impl Engine {
                     crate::MATVIEW_DELTA_BAILED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 }
                 if let Some(applied) = outcome {
-                    let current: alloc::vec::Vec<(String, u64)> = dep_tables
-                        .iter()
-                        .map(|t| {
-                            (
-                                t.clone(),
-                                self.shared
-                                    .table_change_seq
-                                    .lock()
-                                    .get(t.as_str())
-                                    .copied()
-                                    .unwrap_or(0),
-                            )
-                        })
-                        .collect();
+                    let current = self.matview_watermark(name, dep_tables);
                     self.world
                         .matview_refresh_watermark
                         .insert(String::from(name), current);
@@ -5507,31 +5481,18 @@ impl Engine {
             self.world
                 .matview_row_map
                 .insert(String::from(name), (expected, map));
-            if let Some(dep_tables) = deps {
-                let current: alloc::vec::Vec<(String, u64)> = dep_tables
-                    .iter()
-                    .map(|t| {
-                        (
-                            t.clone(),
-                            self.shared
-                                .table_change_seq
-                                .lock()
-                                .get(t.as_str())
-                                .copied()
-                                .unwrap_or(0),
-                        )
-                    })
-                    .collect();
-                self.world
-                    .matview_refresh_watermark
-                    .insert(String::from(name), current);
-            }
             self.world.matview_delta_buf.remove(name);
             self.world.matview_delta_overflow.remove(name);
             if let Some(base) = self.matview_base_key(&body) {
                 self.world
                     .matview_maintainable
                     .insert(String::from(name), base);
+            }
+            if let Some(dep_tables) = deps {
+                let current = self.matview_watermark(name, &dep_tables);
+                self.world
+                    .matview_refresh_watermark
+                    .insert(String::from(name), current);
             }
             return Ok(QueryResult::CommandOk {
                 affected,
@@ -5553,29 +5514,6 @@ impl Engine {
         for row in rows {
             table.insert(row).map_err(EngineError::Storage)?;
         }
-        // v7.39 (round 735, S14/B3) — record what this full refresh saw. Re-read the sequences
-        // AFTER the recompute: a write that landed mid-refresh moves a seq past what we record only
-        // if it came first (single-writer engine), so recording the pre-read values could mask it;
-        // the post-read cannot.
-        if let Some(dep_tables) = deps {
-            let current: alloc::vec::Vec<(String, u64)> = dep_tables
-                .iter()
-                .map(|t| {
-                    (
-                        t.clone(),
-                        self.shared
-                            .table_change_seq
-                            .lock()
-                            .get(t.as_str())
-                            .copied()
-                            .unwrap_or(0),
-                    )
-                })
-                .collect();
-            self.world
-                .matview_refresh_watermark
-                .insert(String::from(name), current);
-        }
         // v7.39 (round 737) — a full refresh resets the delta machinery:
         // stale buffered changes are superseded, overflow clears, and
         // (re)registration keeps a view maintainable across restarts, where CREATE never re-runs.
@@ -5587,6 +5525,17 @@ impl Engine {
                 .insert(String::from(name), base);
         } else {
             self.world.matview_maintainable.remove(name);
+        }
+        // v7.39 (round 735, S14/B3) — record what this full refresh saw. Re-read the sequences
+        // AFTER the recompute: a write that landed mid-refresh moves a seq past what we record only
+        // if it came first (single-writer engine), so recording the pre-read values could mask it;
+        // the post-read cannot.
+        // It reads the registration just made, the table the next refresh compares against.
+        if let Some(dep_tables) = deps {
+            let current = self.matview_watermark(name, &dep_tables);
+            self.world
+                .matview_refresh_watermark
+                .insert(String::from(name), current);
         }
         Ok(QueryResult::CommandOk {
             affected,
@@ -6143,7 +6092,7 @@ impl Engine {
             .expect("caller checked registration");
         let base_cols = self
             .active_catalog()
-            .get(&base)
+            .get_by_key(&base)
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
                     "materialized view {name:?} base table {base:?} missing"
@@ -6159,7 +6108,7 @@ impl Engine {
                 f.primary
                     .alias
                     .clone()
-                    .unwrap_or_else(|| f.primary.name.to_ascii_lowercase())
+                    .unwrap_or_else(|| f.primary.name.clone())
             })
             .unwrap_or_else(|| base.clone());
         let mut applied = 0usize;
@@ -6348,7 +6297,7 @@ fn matview_dep_tables(
         if t.name.is_empty() || t.as_of_segment.is_some() || !t.names_a_relation() {
             return false;
         }
-        out.insert(t.name.to_ascii_lowercase());
+        out.insert(t.name.clone());
         true
     };
     if !take(&from.primary) {

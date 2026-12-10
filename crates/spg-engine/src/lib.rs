@@ -3435,7 +3435,7 @@ impl Engine {
                 .world
                 .matview_maintainable
                 .iter()
-                .filter(|(_, base)| base.eq_ignore_ascii_case(t))
+                .filter(|(_, base)| *base == t)
                 .map(|(mv, _)| mv.clone())
                 .collect();
             for mv in hit {
@@ -3455,7 +3455,7 @@ impl Engine {
     }
 
     pub(crate) fn bump_table_change(&mut self, table: &str) {
-        let k = table.to_ascii_lowercase();
+        let k = self.relation_key(table);
         *self.shared.table_change_seq.lock().entry(k).or_insert(0) += 1;
     }
 

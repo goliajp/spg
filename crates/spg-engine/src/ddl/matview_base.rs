@@ -12,6 +12,48 @@ impl Engine {
     pub(super) fn matview_base_key(&self, stmt: &spg_sql::ast::SelectStatement) -> Option<String> {
         matview_maintainable_base(stmt).map(|base| self.relation_key(&base))
     }
+
+    /// The change count of each table a view body reads, by the key of the
+    /// table the name reaches: writes are counted by that key, whatever
+    /// search path or spelling named the table.
+    pub(super) fn matview_dep_seqs(
+        &self,
+        deps: &alloc::collections::BTreeSet<String>,
+    ) -> alloc::vec::Vec<(String, u64)> {
+        let seqs = self.shared.table_change_seq.lock();
+        deps.iter()
+            .map(|t| {
+                let key = self.relation_key(t);
+                let n = seqs.get(key.as_str()).copied().unwrap_or(0);
+                (key, n)
+            })
+            .collect()
+    }
+
+    /// The change counts a refresh of `name` compares with its last one. A
+    /// view kept up to date between refreshes counts the base it is
+    /// registered on, the key its buffered changes carry, so a REFRESH under
+    /// another search path neither skips those changes nor counts another
+    /// table.
+    pub(super) fn matview_watermark(
+        &self,
+        name: &str,
+        deps: &alloc::collections::BTreeSet<String>,
+    ) -> alloc::vec::Vec<(String, u64)> {
+        match self.world.matview_maintainable.get(name) {
+            Some(base) => {
+                let n = self
+                    .shared
+                    .table_change_seq
+                    .lock()
+                    .get(base.as_str())
+                    .copied()
+                    .unwrap_or(0);
+                alloc::vec![(base.clone(), n)]
+            }
+            None => self.matview_dep_seqs(deps),
+        }
+    }
 }
 
 /// v7.39 (round 737, S14/B3 knife 2) — the base table of a DELTA-MAINTAINABLE view body, or None.
