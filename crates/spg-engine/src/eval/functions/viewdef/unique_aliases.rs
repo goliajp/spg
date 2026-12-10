@@ -44,6 +44,7 @@ fn level(
                     .find(|n| !used.contains(n))
                     .unwrap_or_default();
                 t.alias = Some(fresh.clone());
+                t.alias_is_written_name = false;
                 renames.push((name.clone(), fresh.clone()));
                 own.push(fresh.clone());
                 used.push(fresh);

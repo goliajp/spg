@@ -176,7 +176,8 @@ impl fmt::Display for TableRef {
         if let Some(seg) = self.as_of_segment {
             write!(f, " AS OF SEGMENT {seg}")?;
         }
-        let printed = written.is_some() && self.alias_is_written_name;
+        let printed = self.alias_is_written_name
+            && written.as_ref().map(|(_, w)| w.as_str()) == self.alias.as_deref();
         if let Some(a) = self.alias.as_ref().filter(|_| !printed) {
             write!(f, " AS {}", quote_ident(a))?;
         }

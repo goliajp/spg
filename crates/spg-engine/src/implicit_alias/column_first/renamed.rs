@@ -32,6 +32,7 @@ pub(super) fn rename(s: &mut SelectStatement, n: usize, to: &str) {
     let key = t.alias.clone().unwrap_or_else(|| t.name.clone());
     let old = &[String::from(bare_of(&key)), key];
     t.alias = Some(String::from(to));
+    t.alias_is_written_name = false;
     own(s, old, to, Some(n));
     slots(s, old, to, Some(n));
 }

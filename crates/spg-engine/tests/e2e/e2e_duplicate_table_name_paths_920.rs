@@ -173,3 +173,46 @@ fn a_renamed_catalog_relation_reads_back_as_written() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A catalog relation of a subquery that shares its written name with one
+/// of the enclosing query is written under a name of its own, as
+/// PostgreSQL 18.6 writes it (`FROM pg_class pg_class_1`), in a view, a
+/// routine body and a rule action.
+const SHADOWED: &str = r#"
+create view v as select relname, (select count(*) from pg_class where pg_class.relnatts > 100) as n from pg_class
+select pg_get_viewdef('v')	 SELECT relname,\n    ( SELECT count(*) AS count\n           FROM pg_class pg_class_1\n          WHERE (pg_class_1.relnatts > 100)) AS n\n   FROM pg_class;
+create view v2 as select table_name, (select count(*) from information_schema.columns where columns.ordinal_position > 100) as n from information_schema.columns
+select pg_get_viewdef('v2')	 SELECT table_name,\n    ( SELECT count(*) AS count\n           FROM information_schema.columns columns_1\n          WHERE ((columns_1.ordinal_position)::integer > 100)) AS n\n   FROM information_schema.columns;
+create function fb() returns bigint language sql begin atomic select (select count(*) from pg_class where pg_class.relnatts > 100) from pg_class limit 1; end
+select pg_get_functiondef('fb'::regproc)	CREATE OR REPLACE FUNCTION public.fb()\n RETURNS bigint\n LANGUAGE sql\nBEGIN ATOMIC\n SELECT ( SELECT count(*) AS count\n            FROM pg_class pg_class_1\n           WHERE (pg_class_1.relnatts > 100)) AS count\n    FROM pg_class\n  LIMIT 1;\nEND\n
+create table rt (a int)
+create table rlog (n bigint)
+create rule r1 as on insert to rt do also insert into rlog select (select count(*) from pg_class where pg_class.relnatts > 100) from pg_class limit 1
+select pg_get_ruledef(oid) from pg_rewrite where rulename = 'r1'	CREATE RULE r1 AS\n    ON INSERT TO public.rt DO  INSERT INTO rlog (n)  SELECT ( SELECT count(*) AS count\n                   FROM pg_class pg_class_1\n                  WHERE (pg_class_1.relnatts > 100)) AS count\n           FROM pg_class\n         LIMIT 1;
+"#;
+
+#[test]
+fn a_shadowed_catalog_relation_is_renamed_in_stored_text() {
+    run_cases(SHADOWED, one_line);
+}
+
+/// The definition of such a view reads back.
+#[test]
+fn a_shadowed_catalog_relation_reads_back() {
+    let mut e = Engine::new();
+    let views = [
+        "create view v as select relname, (select count(*) from pg_class where pg_class.relnatts > 100) as n from pg_class",
+        "create view v2 as select table_name, (select count(*) from information_schema.columns where columns.ordinal_position > 100) as n from information_schema.columns",
+    ];
+    for (make, name) in views.iter().zip(["v", "v2"]) {
+        assert_eq!(answer(&mut e, make), "");
+        let def = answer(&mut e, &format!("select pg_get_viewdef('{name}')"));
+        let def = def.replace("\\n", "\n");
+        let back = format!(
+            "select count(*) from ({}) q",
+            def.trim().trim_end_matches(';')
+        );
+        let got = answer(&mut e, &back);
+        assert!(!got.starts_with("ERROR"), "{back}\n  {got}");
+    }
+}
