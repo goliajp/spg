@@ -130,21 +130,12 @@ impl Engine {
             let Ok(tokens) = spg_sql::lexer::tokenize_stored(&def.body) else {
                 return true;
             };
-            // a write it puts off is checked through the reader as it is
-            // reached: one that may give a FROM name twice (UPDATE … FROM,
-            // DELETE … USING, MERGE … USING) or dynamic SQL
-            let written = |t: &Token| match t {
-                Token::Select => true,
-                Token::Ident(w) => w == "using" || w == "execute",
-                _ => false,
-            };
-            tokens.iter().any(written)
+            tokens.iter().any(|t| matches!(t, Token::Select))
                 || tokens.windows(2).any(|w| match w {
                     [Token::Ident(f), Token::LParen] => !cat.functions_on_path(f).is_empty(),
-                    [Token::Ident(d), Token::From] => d != "delete",
-                    [_, Token::From] => true,
                     _ => false,
                 })
+                || spg_sql::parse_function_body(&def.body).map_or(true, |b| may_repeat_a_name(&b))
         };
         let target = cat
             .get_written(table, false)
@@ -199,6 +190,26 @@ impl Engine {
         theirs.temp_sequences = mine.temp_sequences.clone();
         engine
     }
+}
+
+/// Whether a write `block` puts off may give a FROM name twice with no
+/// SELECT written in the body: UPDATE … FROM, DELETE … USING, MERGE, a
+/// WITH, or dynamic SQL. Such a write is checked through the reader as
+/// the body reaches it.
+fn may_repeat_a_name(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
+    use spg_sql::ast::PlPgSqlStmtKind as K;
+    let joins = |s: &Statement| match s {
+        Statement::Update(u) => u.from_sources.is_some() || !u.ctes.is_empty(),
+        Statement::Delete(d) => d.using.is_some() || !d.ctes.is_empty(),
+        Statement::Insert(i) => !i.ctes.is_empty(),
+        Statement::Merge(_) => true,
+        _ => false,
+    };
+    crate::writing_calls::block_any(block, &|k| match k {
+        K::EmbeddedSql(s) | K::DmlInto { stmt: s, .. } => joins(s),
+        K::ExecuteDynamic { .. } | K::ForExecute { .. } | K::ReturnQueryExecute { .. } => true,
+        _ => false,
+    })
 }
 
 impl TriggerReader {
@@ -320,5 +331,52 @@ impl TriggerReader {
             ),
             QueryResult::CommandOk { .. } => (Vec::new(), Vec::new()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Whether a trigger on `t` whose function has `body` gets a reader.
+    fn gets_a_reader(body: &str) -> bool {
+        let mut e = crate::Engine::new();
+        e.execute("CREATE TABLE t (a int, ts timestamptz)").unwrap();
+        e.execute("CREATE TABLE log (x int)").unwrap();
+        let def =
+            alloc::format!("CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ {body} $$");
+        e.execute(&def).unwrap();
+        let defs = e.active_catalog().functions_on_path("f");
+        e.reader_for("t", defs).is_some()
+    }
+
+    /// A FROM inside an expression is no FROM list, so a body that only
+    /// sets NEW costs no reader.
+    #[test]
+    fn a_from_inside_an_expression_gets_no_reader() {
+        for body in [
+            "begin if new.a is distinct from old.a then new.ts := now(); end if; return new; end",
+            "begin new.a := extract(epoch from now())::int; return new; end",
+            "begin new.a := length(substring('xyz' from 2)); return new; end",
+            "begin new.a := length(trim(both from ' x ')); return new; end",
+            "begin delete from log where x = 1; return new; end",
+            "begin update log set x = 0 where x = 1; return new; end",
+            "begin raise exception using message = 'm'; end",
+        ] {
+            assert!(!gets_a_reader(body), "{body}");
+        }
+    }
+
+    /// A write that may give a FROM name twice gets one, to be checked as
+    /// the body reaches it.
+    #[test]
+    fn a_write_that_may_repeat_a_name_gets_a_reader() {
+        for body in [
+            "begin update log set x = 0 from t, t; return new; end",
+            "begin delete from log using t, t; return new; end",
+            "begin merge into log using t on true when matched then delete; return new; end",
+            "begin execute 'insert into log values (1)'; return new; end",
+            "begin insert into log select 1 from t; return new; end",
+        ] {
+            assert!(gets_a_reader(body), "{body}");
+        }
     }
 }

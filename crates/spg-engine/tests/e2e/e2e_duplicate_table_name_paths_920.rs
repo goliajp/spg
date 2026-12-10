@@ -86,6 +86,30 @@ fn a_put_off_trigger_write_is_refused_inside_the_body() {
     run_cases(CAUGHT, primary);
 }
 
+/// A FROM inside an expression (IS DISTINCT FROM, extract, substring,
+/// trim) leaves the body's writes as they were, and a write that gives a
+/// name twice with no SELECT written (UPDATE … FROM, DELETE …
+/// USING under a WITH, EXECUTE) is caught by the body, as in PostgreSQL
+/// 18.6.
+const NO_SELECT: &str = r#"
+create table t (v int)
+insert into t values (1), (2)
+create table log (x int)
+create table parent (id int primary key)
+create table c (id int, pid int references parent on delete cascade)
+create function trg() returns trigger language plpgsql as $$ begin if old.id is distinct from 0 then insert into log values (extract(year from date '2026-01-01')::int / 1000); end if; insert into log values (length(substring('xyz' from 2)) * 10 + length(trim(both from ' x '))); begin update log set x = 0 from t, t; exception when duplicate_alias then insert into log values (-1); end; begin with w as (values (1)) delete from log using t, t; exception when duplicate_alias then insert into log values (-3); end; begin execute 'update log set x = 0 from t, t'; exception when duplicate_alias then insert into log values (-4); end; return old; end $$
+create trigger tg before delete on c for each row execute function trg()
+insert into parent values (1)
+insert into c values (10, 1)
+delete from parent where id = 1
+select (select count(*) from parent), (select count(*) from c), (select string_agg(x::text, ',' order by x) from log)	0|0|-4,-3,-1,2,21
+"#;
+
+#[test]
+fn a_put_off_write_with_no_select_is_caught_by_the_body() {
+    run_cases(NO_SELECT, primary);
+}
+
 /// A transition table a put-off write names twice is refused as 42712
 /// where the body reaches it, with the transition tables in scope, as in
 /// PostgreSQL 18.6.
