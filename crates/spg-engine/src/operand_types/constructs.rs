@@ -111,21 +111,35 @@ pub(crate) fn boolean(
 fn comparison(op: BinOp) -> bool {
     matches!(
         op,
-        BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
+        BinOp::Eq
+            | BinOp::NotEq
+            | BinOp::Lt
+            | BinOp::LtEq
+            | BinOp::Gt
+            | BinOp::GtEq
+            | BinOp::IsDistinctFrom
+            | BinOp::IsNotDistinctFrom
     )
 }
 
-/// An untyped string compared with an enum's column is one of its labels.
+/// An untyped string compared with an enum value is one of its labels,
+/// whether the enum comes from a column, a cast, a call or a subquery.
 fn label(with: &Expr, e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Result<(), EngineError> {
-    let (Expr::Column(c), Expr::Literal(Literal::String(text))) = (with, e) else {
+    let Expr::Literal(Literal::String(text)) = e else {
         return Ok(());
     };
-    let Some(key) = crate::describe::columns::column(cols, c)
-        .filter(|k| {
-            k.user_domain_type.is_none() && crate::describe::array_element_type(k.ty).is_none()
-        })
-        .and_then(|k| cat.user_type_key(k.user_enum_type.as_deref()?))
-    else {
+    let key = match with {
+        Expr::Column(c) => crate::describe::columns::column(cols, c)
+            .filter(|k| {
+                k.user_domain_type.is_none() && crate::describe::array_element_type(k.ty).is_none()
+            })
+            .and_then(|k| cat.user_type_key(k.user_enum_type.as_deref()?)),
+        _ => crate::eval::user_type_key_of(with, cols, cat).filter(|_| {
+            crate::describe::describe_expr_in(with, cols, Some(cat))
+                .is_none_or(|s| crate::describe::array_element_type(s.ty).is_none())
+        }),
+    };
+    let Some(key) = key else {
         return Ok(());
     };
     match cat.enum_types().get(&key) {

@@ -370,6 +370,7 @@ mod e2e_enum_and_reg_to_text;
 mod e2e_enum_cast;
 mod e2e_enum_identity_round258;
 mod e2e_enum_introspection;
+mod e2e_enum_literal_label;
 mod e2e_enum_order;
 mod e2e_enum_order_limit_920;
 mod e2e_enum_range_subtype_920;
