@@ -303,6 +303,19 @@ impl Catalog {
         self.user_type_key(written)
     }
 
+    /// [`Self::typename_key`] for the name of a parsed cast target. A
+    /// keyword name the cast reads unquoted into a target of its own
+    /// (`int`) was written in quotes when it is a name here, so it is
+    /// looked up on the path even where the parser had no path to read
+    /// it by (a stored function or view body).
+    #[must_use]
+    pub fn cast_target_key(&self, written: &str) -> Option<String> {
+        if spg_sql::keywords::is_quoted_only_cast_name(written) {
+            return self.user_type_key(written);
+        }
+        self.typename_key(written)
+    }
+
     /// The stored key `key` itself when a user type has it.
     #[must_use]
     pub fn stored_type_key(&self, key: &str) -> Option<String> {

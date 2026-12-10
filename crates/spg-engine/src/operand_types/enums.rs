@@ -196,7 +196,7 @@ fn domain_enum(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String>
         Expr::Cast {
             target: spg_sql::ast::CastTarget::Named(n),
             ..
-        } => cat.typename_key(n)?,
+        } => cat.cast_target_key(n)?,
         Expr::ScalarSubquery(s) if s.from.is_some() => {
             let typing = crate::describe_sample::Typing::Static;
             let answered = crate::describe::describe_select_columns(s, cat, typing, &[], 0);

@@ -249,3 +249,33 @@ fn a_column_of_a_keyword_named_type_is_the_user_type() {
         ],
     );
 }
+
+/// A function or view body reads a quoted keyword type name on the path,
+/// as a statement does.
+#[test]
+fn a_body_reaches_the_user_type_of_a_quoted_keyword_name() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE TYPE \"int\" AS ENUM ('a')", ""),
+            (
+                "CREATE FUNCTION f() RETURNS text LANGUAGE sql \
+                 AS $$ SELECT 'a'::\"int\"::text $$",
+                "",
+            ),
+            ("SELECT f()", "a"),
+            (
+                "CREATE FUNCTION g() RETURNS text LANGUAGE plpgsql \
+                 AS $$ BEGIN RETURN 'a'::\"int\"::text; END $$",
+                "",
+            ),
+            ("SELECT g()", "a"),
+            (
+                "CREATE VIEW v AS SELECT 'a'::\"int\"::text AS x, 1::int AS y",
+                "",
+            ),
+            ("SELECT * FROM v", "a|1"),
+        ],
+    );
+}

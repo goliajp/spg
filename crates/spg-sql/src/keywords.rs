@@ -277,6 +277,28 @@ const KEYWORD_TYPES: &[&str] = &[
     "varchar",
 ];
 
+/// The keyword type names a cast reads without quotes into a target of
+/// its own (`::int` is no named target), sorted: a cast target named
+/// with one of them was written in quotes.
+const OWN_CAST_TARGETS: &[&str] = &[
+    "bigint",
+    "boolean",
+    "float",
+    "int",
+    "integer",
+    "interval",
+    "json",
+    "timestamp",
+];
+
+/// Whether a cast target named `s` (no schema, no typmod) can only have
+/// been written in quotes: unquoted, the cast reads that name into a
+/// target of its own.
+#[must_use]
+pub fn is_quoted_only_cast_name(s: &str) -> bool {
+    OWN_CAST_TARGETS.binary_search(&s).is_ok()
+}
+
 /// The one-word type names the grammar reads as built-in types.
 #[must_use]
 pub fn keyword_types() -> &'static [&'static str] {
