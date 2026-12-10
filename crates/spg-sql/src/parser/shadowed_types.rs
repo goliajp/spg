@@ -9,32 +9,6 @@ use alloc::string::String;
 
 use super::{Parser, Token};
 
-/// The type names PostgreSQL's grammar turns into a `pg_catalog` name
-/// itself when written without quotes.
-const KEYWORD_TYPES: &[&str] = &[
-    "int",
-    "integer",
-    "smallint",
-    "bigint",
-    "real",
-    "float",
-    "double",
-    "decimal",
-    "dec",
-    "numeric",
-    "boolean",
-    "bit",
-    "character",
-    "char",
-    "varchar",
-    "nchar",
-    "national",
-    "timestamp",
-    "time",
-    "interval",
-    "json",
-];
-
 impl Parser {
     /// The schema the bare type name at the cursor is read in, when the
     /// session's search path finds a user type of that built-in's name
@@ -56,7 +30,11 @@ impl Parser {
         if self.shadowed_types.is_empty() || self.mysql_dialect {
             return None;
         }
-        if !quoted && KEYWORD_TYPES.contains(&word) {
+        // `double precision` and `national character` begin with a word
+        // no single-word type name is
+        if !quoted
+            && (crate::keywords::is_keyword_type(word) || matches!(word, "double" | "national"))
+        {
             return None;
         }
         (self.shadowed_types.iter())

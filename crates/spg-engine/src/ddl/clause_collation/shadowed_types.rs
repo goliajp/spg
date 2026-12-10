@@ -54,7 +54,8 @@ impl TypePath {
 }
 
 /// Each built-in type name a user type of `cat` in one of the schemas
-/// `ahead` shadows, with the schema the path finds it in first.
+/// `ahead` shadows, with the schema the path finds it in first, and the
+/// keyword type names of [`keyword_named_types`].
 fn shadowed_types(cat: &Catalog, ahead: &[String]) -> Vec<(String, String)> {
     let mut keys: Vec<String> = Vec::new();
     keys.extend(cat.enum_types().keys().cloned());
@@ -70,7 +71,7 @@ fn shadowed_types(cat: &Catalog, ahead: &[String]) -> Vec<(String, String)> {
             .into_iter()
             .map(|(k, ..)| k),
     );
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out = keyword_named_types(cat);
     for schema in ahead {
         for key in &keys {
             let bare = bare_of(key);
@@ -83,6 +84,18 @@ fn shadowed_types(cat: &Catalog, ahead: &[String]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The keyword type names no built-in type is called (`float`, `dec`)
+/// that a user type on `cat`'s search path is, each with the first schema
+/// holding one wherever the path lists it: written in quotes such a name
+/// reaches only the user type, which the parser then writes with its
+/// schema, as `float` without quotes names only the built-in.
+fn keyword_named_types(cat: &Catalog) -> Vec<(String, String)> {
+    cat.user_types_named(
+        (spg_sql::keywords::keyword_types().iter().copied())
+            .filter(|n| crate::system_catalog::builtin_type_oid(n).is_none()),
+    )
 }
 
 impl Engine {
@@ -107,10 +120,11 @@ impl Engine {
     /// the catalog again only after its type tables changed.
     pub(crate) fn with_shadowed_types<R>(&self, f: impl FnOnce(&[(String, String)]) -> R) -> R {
         let path = &self.sess().type_path;
-        if path.ahead.is_empty() {
-            return f(&[]);
-        }
         let cat = self.active_catalog();
+        // not marked: a mark held makes each later DDL copy the oid map
+        if path.ahead.is_empty() {
+            return f(&keyword_named_types(cat));
+        }
         let mut known = path.known.lock();
         match &*known {
             Some((mark, names)) if cat.type_tables_unchanged(mark) => f(names),

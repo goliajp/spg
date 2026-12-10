@@ -177,6 +177,11 @@ impl Parser {
             // a written `public` is kept too: it names public's type even
             // where the search path reaches another of the same name
             (Some(s), CastTarget::Named(n)) => {
+                // `"char"` is a user type's name here, not the 1-byte built-in's
+                let n = match n.strip_prefix("char1") {
+                    Some(rest) if bare.as_deref() == Some("char") => alloc::format!("char{rest}"),
+                    _ => n,
+                };
                 CastTarget::Named(alloc::format!("{s}{}{n}", crate::namespace::SEP))
             }
             // a built-in's name in another schema names that schema's type

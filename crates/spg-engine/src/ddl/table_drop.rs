@@ -239,6 +239,7 @@ impl Engine {
     /// logged them, or stops doing so.
     pub fn replay_as_older_release(&mut self, on: bool) {
         self.sess_mut().older_release_statement = on;
+        self.update_session_names(|n| n.older_type_names = on);
         crate::replay_mode::set_older_release(on);
     }
 

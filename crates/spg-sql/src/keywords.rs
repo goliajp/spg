@@ -249,3 +249,43 @@ pub fn is_type_func_name(s: &str) -> bool {
         .binary_search(&s.to_ascii_lowercase().as_str())
         .is_ok()
 }
+
+/// The one-word type names PostgreSQL's grammar reads as a built-in type
+/// itself when written without quotes, sorted: `numeric` is
+/// `pg_catalog.numeric` whatever the search path holds, where `"numeric"`
+/// is looked up on the path like any name. `double` and `national` only
+/// begin such a name (`double precision`, `national character`).
+const KEYWORD_TYPES: &[&str] = &[
+    "bigint",
+    "bit",
+    "boolean",
+    "char",
+    "character",
+    "dec",
+    "decimal",
+    "float",
+    "int",
+    "integer",
+    "interval",
+    "json",
+    "nchar",
+    "numeric",
+    "real",
+    "smallint",
+    "time",
+    "timestamp",
+    "varchar",
+];
+
+/// The one-word type names the grammar reads as built-in types.
+#[must_use]
+pub fn keyword_types() -> &'static [&'static str] {
+    KEYWORD_TYPES
+}
+
+/// Whether the unquoted type name `s` is one the grammar reads as a
+/// built-in type without looking it up on the search path.
+#[must_use]
+pub fn is_keyword_type(s: &str) -> bool {
+    KEYWORD_TYPES.binary_search(&s).is_ok()
+}

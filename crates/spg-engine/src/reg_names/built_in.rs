@@ -11,17 +11,20 @@ use super::FIRST_USER_OID;
 /// path shows it: with `pg_catalog` where a user type or row type of the
 /// same name comes first on the path, as PostgreSQL 18.6 writes
 /// `pg_catalog.text` under `search_path = s, pg_catalog` with a type
-/// `s.text`. A type with an SQL name of its own (`integer`, `numeric`,
-/// `interval`, `bit`) is never qualified.
+/// `s.text`, and `pg_catalog."char"` with a type `s."char"`. A type with
+/// an SQL name of its own (`integer`, `numeric`, `interval`, `bit`,
+/// `json`) is never qualified.
 fn built_in_shown(cat: &Catalog, shown: &str) -> String {
     let shown = shown.strip_prefix("pg_catalog.").unwrap_or(shown);
     let stem = shown.strip_suffix("[]").unwrap_or(shown);
-    let own = crate::system_catalog::builtin_type_oid(stem)
-        .filter(|oid| !matches!(oid, 1186 | 1560 | 1700))
-        .is_some_and(|oid| crate::system_catalog::builtin_typname(oid) == Some(stem));
+    let quoted = stem.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+    let name = quoted.unwrap_or(stem);
+    let own = (quoted.is_some() || !spg_sql::keywords::is_keyword_type(name))
+        && crate::system_catalog::builtin_type_oid(name)
+            .is_some_and(|oid| crate::system_catalog::builtin_typname(oid) == Some(name));
     let shadowed = own
         && (cat.schemas_before_catalog().iter()).any(|s| {
-            let k = spg_sql::namespace::qualified_key(s, stem);
+            let k = spg_sql::namespace::qualified_key(s, name);
             cat.user_type_key(&k).is_some() || cat.row_type_oid(&k).is_some()
         });
     if shadowed {

@@ -158,7 +158,7 @@ pub(crate) fn visible_type(cat: &Catalog, key: &str) -> String {
     let bare = spg_sql::namespace::bare_of(key);
     let ext = crate::system_catalog::extension_types::oid_of_name(cat, bare);
     // a relation's row type is reached as the relation is
-    let reached = cat.user_type_key(bare).or_else(|| cat.path_key(bare));
+    let reached = cat.user_type_on_path(bare).or_else(|| cat.path_key(bare));
     let visible = match shadows_built_in(cat, key) {
         Some(first) => first,
         None => {

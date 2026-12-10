@@ -13611,7 +13611,8 @@ impl Parser {
             // a quoted type name keeps its case (`"Pt"` is no `pt`); `"char"`
             // is PostgreSQL's single-byte type (SPG `Char1`)
             Token::QuotedIdent(q) => {
-                if q == "char" {
+                // a user type of that name the path shadows it with keeps it
+                if q == "char" && shadowed_in.is_none() {
                     "char1".to_string()
                 } else {
                     q

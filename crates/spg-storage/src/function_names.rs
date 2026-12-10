@@ -249,20 +249,59 @@ impl Catalog {
             || self.range_type_of(key).is_some()
     }
 
+    /// Each of the bare type names `names` that a user type on the search
+    /// path is called, with the first schema there holding one.
+    #[must_use]
+    pub fn user_types_named<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<(String, String)> {
+        if self.enum_types.is_empty()
+            && self.domain_types.is_empty()
+            && self.composite_types.is_empty()
+            && self.range_types.is_empty()
+        {
+            return Vec::new();
+        }
+        let path = self.object_path();
+        (names.into_iter())
+            .filter_map(|name| {
+                let schema = path
+                    .iter()
+                    .find(|s| self.holds_user_type(&self.here(s, name)))?;
+                Some((String::from(name), schema.clone()))
+            })
+            .collect()
+    }
+
     /// The stored key of the user type a written name reaches: a
     /// qualified name only its own schema's; a bare one the first on the
     /// search path that holds it (`public` alone for a session that never
     /// set a path). A stored reference is looked up by its key directly,
-    /// never through here.
+    /// never through here. A bare name the grammar reads as a built-in
+    /// type (`numeric`, `interval`) reaches none: the parser qualifies the
+    /// quoted spelling that a schema before `pg_catalog` shadows, and
+    /// every other bare spelling of it is the built-in.
     #[must_use]
     pub fn user_type_key(&self, written: &str) -> Option<String> {
         if is_qualified(written) {
             let key = self.here(schema_of(written), bare_of(written));
             return self.holds_user_type(&key).then_some(key);
         }
+        if self.keyword_type_is_built_in(written) {
+            return None;
+        }
+        self.user_type_on_path(written)
+    }
+
+    /// The stored key of the first user type called `bare` on the search
+    /// path, as a namespace lookup finds it whatever the grammar reads the
+    /// name as: `numeric` included.
+    #[must_use]
+    pub fn user_type_on_path(&self, bare: &str) -> Option<String> {
         self.object_path()
             .iter()
-            .map(|s| self.here(s, written))
+            .map(|s| self.here(s, bare))
             .find(|key| self.holds_user_type(key))
     }
 

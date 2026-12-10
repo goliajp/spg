@@ -72,7 +72,8 @@ pub(super) fn cast(
 /// The name a `regtype` input looks a user type up by, as PostgreSQL 18.6
 /// searches the path: a bare built-in name the session's path shadows names
 /// the shadowing type, written with its schema; any other bare built-in
-/// name, or one written with `pg_catalog`, names the built-in and no user
+/// name, a keyword type name written without quotes (`numeric`), or one
+/// written with `pg_catalog`, names the built-in and no user
 /// type.
 pub(crate) fn user_lookup(written: &str, engine: Option<&crate::Engine>) -> Option<String> {
     let name = written.trim();
@@ -81,6 +82,22 @@ pub(crate) fn user_lookup(written: &str, engine: Option<&crate::Engine>) -> Opti
             .then(|| String::from(name));
     }
     let bare = name.trim_matches('"');
+    // `numeric` unquoted is the built-in whatever the path holds; quoted it
+    // is the type the path shadows the built-in with, if any
+    let stem = bare.strip_suffix("[]").map_or(bare, str::trim_end);
+    let quoted = name.starts_with('"');
+    let folded = if quoted {
+        String::from(stem)
+    } else {
+        stem.to_ascii_lowercase()
+    };
+    if engine.is_some_and(|e| e.active_catalog().keyword_type_is_built_in(&folded)) {
+        if !quoted {
+            return None;
+        }
+        let schema = shadowing_schema(engine?, stem)?;
+        return Some(alloc::format!("{schema}.{bare}"));
+    }
     // `_text` is the built-in array by its own name
     let built_in = crate::conversions::regtype_name_to_oid(bare)
         .or_else(|| crate::system_catalog::builtin_type_oid(bare));
@@ -95,9 +112,15 @@ pub(crate) fn user_lookup(written: &str, engine: Option<&crate::Engine>) -> Opti
             _ => (bare, ""),
         },
     };
-    let schema = engine?.with_shadowed_types(|types| {
-        let found = types.iter().find(|(b, _)| b == elem);
-        found.map(|(_, schema)| schema.clone())
-    })?;
+    let schema = shadowing_schema(engine?, elem)?;
     Some(alloc::format!("{schema}.{elem}{array}"))
+}
+
+/// The schema of the user type that the session's path reaches for the bare
+/// built-in type name `bare` ahead of the built-in.
+fn shadowing_schema(engine: &crate::Engine, bare: &str) -> Option<String> {
+    engine.with_shadowed_types(|types| {
+        let found = types.iter().find(|(b, _)| b == bare);
+        found.map(|(_, schema)| schema.clone())
+    })
 }

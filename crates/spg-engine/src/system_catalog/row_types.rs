@@ -51,6 +51,9 @@ pub(crate) fn row_type_key(cat: &Catalog, written: &str) -> Option<String> {
     // a cast target arrives as a key that keeps its written schema (`public\0t`)
     let (key, qualified) = if is_qualified(written) {
         (qualified_key(schema_of(written), bare_of(written)), true)
+    } else if cat.keyword_type_is_built_in(&written.to_ascii_lowercase()) {
+        // `numeric` unquoted is the built-in, whatever relation the path holds
+        return None;
     } else {
         (key_from_text(written), written.contains('.'))
     };

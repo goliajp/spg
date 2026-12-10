@@ -132,16 +132,24 @@ pub(super) fn pg_typeof_as_regtype(
         let shown = crate::reg_names::user_type(cat, oid).unwrap_or_else(|| name.to_string());
         return Ok(Value::RegType(oid, shown.into()));
     }
-    let oid = crate::conversions::regtype_name_to_oid(name).or_else(|| {
-        let cat = ctx.catalog?;
-        let (e, c, d) = crate::system_catalog::user_type_oids(cat);
-        let bare = name.rsplit('.').next().unwrap_or(name);
-        e.into_iter()
-            .chain(c)
-            .chain(d)
-            .find(|(n, _)| n.eq_ignore_ascii_case(bare))
-            .map(|(_, o)| o)
-    });
+    let oid = crate::conversions::regtype_name_to_oid(name)
+        // `"char"` is the one-byte type by its catalog name
+        .or_else(|| {
+            let quoted = name.strip_prefix('"')?.strip_suffix('"')?;
+            // `"Text"` is no built-in, whatever case the lookup folds
+            (quoted == quoted.to_ascii_lowercase())
+                .then(|| crate::system_catalog::builtin_type_oid(quoted))?
+        })
+        .or_else(|| {
+            let cat = ctx.catalog?;
+            let (e, c, d) = crate::system_catalog::user_type_oids(cat);
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            e.into_iter()
+                .chain(c)
+                .chain(d)
+                .find(|(n, _)| n.eq_ignore_ascii_case(bare))
+                .map(|(_, o)| o)
+        });
     Ok(match oid {
         Some(oid) => crate::reg_names::built_in_regtype(
             Value::RegType(oid, name.to_string().into_boxed_str()),

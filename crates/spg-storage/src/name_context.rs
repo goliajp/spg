@@ -47,6 +47,10 @@ pub struct NameContext {
     /// A MySQL session, whose `db.t` names database `db`: a key that
     /// carries a database keeps it rather than taking the session's.
     pub keys_name_their_database: bool,
+    /// Statements a release before 9.2.0 logged are being replayed: a bare
+    /// keyword type name (`numeric`) reaches a user type of that name on
+    /// the path, as it did when they ran.
+    pub older_type_names: bool,
 }
 
 impl NameContext {
@@ -62,6 +66,7 @@ impl NameContext {
             database: None,
             case_insensitive_names: false,
             keys_name_their_database: false,
+            older_type_names: false,
         }
     }
 }
@@ -236,6 +241,14 @@ impl crate::Catalog {
             return Names::Thread(Arc::new(ctx));
         }
         names
+    }
+
+    /// Whether the bare type name `written` is one the grammar reads as
+    /// the built-in (`numeric`, `interval`), so no user type of its name
+    /// is looked up; never while replaying a release before 9.2.0.
+    #[must_use]
+    pub fn keyword_type_is_built_in(&self, written: &str) -> bool {
+        spg_sql::keywords::is_keyword_type(written) && !self.names().older_type_names
     }
 
     /// The schemas whose functions come before the built-ins.

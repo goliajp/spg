@@ -2263,6 +2263,9 @@ fn eval_cast_arm(
             .or_else(|| {
                 if spg_sql::namespace::is_qualified(written) {
                     Some(written.clone())
+                } else if cat.keyword_type_is_built_in(written) {
+                    // `numeric` unquoted is the built-in, whatever relation the path holds
+                    None
                 } else {
                     cat.path_key(written)
                 }
