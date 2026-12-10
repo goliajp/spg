@@ -107,10 +107,7 @@ impl Engine {
         let fixed = reread::fixed_types(self.active_catalog(), &param_types, &inferred, &types);
         let zone_bind = self.zone_bind(&body, &param_types, inferred);
         self.check_prepared(&bound, &param_types)?;
-        // a PREPARE among the statements of one message reports the whole message
-        let (text, path) = (source, self.read_path());
-        let script = self.sess().script_text.clone();
-        let source = script.unwrap_or_else(|| text.clone());
+        let (text, path) = (source.clone(), self.read_path());
         let result_types = crate::prepared_stats::result_types(&body, &result, &param_types);
         let prepared_at = self.clock.map(|f| f());
         alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements).insert(
@@ -222,6 +219,19 @@ impl Engine {
                     modified_catalog: false,
                 })
             }
+        }
+    }
+
+    /// Report the prepared statement `name` as the whole multi-statement
+    /// message the client sent it in, as PostgreSQL 18.6 reports a PREPARE
+    /// sent at top level; one a DO block or a function runs reports its own.
+    pub(crate) fn report_message_text(&mut self, name: &str) {
+        let Some(script) = self.sess().script_text.clone() else {
+            return;
+        };
+        let prepared = alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements);
+        if let Some(entry) = prepared.get_mut(name) {
+            entry.source = script;
         }
     }
 

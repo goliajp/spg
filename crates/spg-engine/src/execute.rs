@@ -1329,10 +1329,13 @@ impl Engine {
                 }
             },
         };
-        // what DECLARE reports is the text the client sent, all of it; PREPARE
-        // keeps its own statement's text, to read again, and takes the rest itself
+        // what PREPARE and DECLARE report is the text the client sent, all of it;
+        // PREPARE keeps its own statement's text to read again and is told the rest after
+        let mut prepared = None;
         match &mut stmt {
-            Statement::Prepare { source, .. } => *source = String::from(sql),
+            Statement::Prepare { name, source, .. } => {
+                (*source, prepared) = (sql.into(), Some(name.clone()))
+            }
             Statement::DeclareCursor { source, .. } => {
                 let script = self.sess().script_text.clone();
                 *source = script.unwrap_or_else(|| sql.into());
@@ -1344,6 +1347,9 @@ impl Engine {
         // Skip when the engine has no clock attached (no_std embedded callers).
         let start_us = self.clock.map(|f| f());
         let result = self.execute_top_level(stmt, cancel);
+        if let (Some(name), Ok(_)) = (prepared, &result) {
+            self.report_message_text(&name);
+        }
         if let (Some(t0), Ok(ok)) = (start_us, &result) {
             let now = self.clock.map_or(t0, |f| f());
             let elapsed = now.saturating_sub(t0).max(0) as u64;

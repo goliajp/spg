@@ -5,8 +5,9 @@
 //! under the same path leaves the statement as it was read. SPG read it
 //! again whenever the shadowed type names changed and refused `EXECUTE p`
 //! with 0A000. The new reading also resolved `FROM rvt, public.rvt` without
-//! the qualified names PREPARE binds and refused it. Expected values are
-//! PostgreSQL 18.6's.
+//! the qualified names PREPARE binds and refused it. A PREPARE a DO block
+//! runs reports its own text, not the message the DO came in. Expected
+//! values are PostgreSQL 18.6's.
 
 use crate::e2e_fk_internal_triggers_920::run;
 use spg_engine::Engine;
@@ -80,5 +81,37 @@ fn a_reading_binds_qualified_names_as_prepare_binds_them() {
             ("SET search_path = rv2, public", ""),
             ("EXECUTE p2", "2|1"),
         ],
+    );
+}
+
+/// The host runs a multi-statement message one statement at a time and
+/// names the message first, as the wire server does.
+fn message(e: &mut Engine, text: &str, statements: &[&str]) {
+    e.set_script_text(Some(text.into()));
+    for sql in statements {
+        assert!(!run(e, sql).starts_with("ERROR"), "{sql}");
+    }
+    e.set_script_text(None);
+}
+
+#[test]
+fn a_prepare_a_do_block_runs_reports_its_own_text() {
+    let mut e = Engine::new();
+    let top = "SET search_path = public; PREPARE tp AS SELECT 2 AS v;";
+    message(
+        &mut e,
+        top,
+        &["SET search_path = public", "PREPARE tp AS SELECT 2 AS v"],
+    );
+    let do_block = "DO $$ BEGIN EXECUTE 'PREPARE dq AS SELECT 1'; END $$";
+    message(
+        &mut e,
+        &format!("{do_block}; SELECT 1 AS x;"),
+        &[do_block, "SELECT 1 AS x"],
+    );
+    let sql = "SELECT name, statement FROM pg_prepared_statements ORDER BY name";
+    assert_eq!(
+        run(&mut e, sql),
+        format!("dq|PREPARE dq AS SELECT 1\ntp|{top}")
     );
 }
