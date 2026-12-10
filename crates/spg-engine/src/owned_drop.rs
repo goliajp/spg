@@ -19,10 +19,8 @@ enum Owned {
     MatView(String),
     Table(String),
     Sequence(String),
-    /// name, argument types as its `DROP` takes them, and as a dependency
-    /// line spells it
-    Aggregate(String, Vec<String>, String),
-    Function(String, Vec<String>, String),
+    Aggregate(String, Vec<String>),
+    Function(String, Vec<String>),
     Type(String),
     Domain(String),
     Schema(String),
@@ -38,7 +36,9 @@ impl Owned {
             Self::MatView(k) => alloc::format!("materialized view {k}"),
             Self::Table(k) => alloc::format!("table {k}"),
             Self::Sequence(k) => alloc::format!("sequence {k}"),
-            Self::Aggregate(.., shown) | Self::Function(.., shown) => shown.clone(),
+            Self::Aggregate(n, a) | Self::Function(n, a) => {
+                alloc::format!("function {n}({})", a.join(", "))
+            }
             Self::Type(k) | Self::Domain(k) => alloc::format!("type {k}"),
             Self::Schema(k) => alloc::format!("schema {k}"),
             Self::LargeObject(oid) => alloc::format!("large object {oid}"),
@@ -162,16 +162,14 @@ impl Engine {
             |repr: &str| spg_storage::function_arg_types(&spg_storage::signature::input_args(repr));
         for a in cat.aggregates().filter(|a| owns(a.owner.as_deref())) {
             let args = types(&a.args_repr);
-            let shown = alloc::format!("function {}", self.aggregate_shown(&a.key()));
-            out.push((u32::MAX, Owned::Aggregate(a.name.clone(), args, shown)));
+            out.push((u32::MAX, Owned::Aggregate(a.name.clone(), args)));
         }
         for (k, f) in cat.functions_here() {
             if owns(f.owner.as_deref()) {
                 let args = types(&f.args_repr);
-                let shown = crate::ddl::body_collations::routine_shown(cat, f);
                 out.push((
                     oid(OidClass::Function, k),
-                    Owned::Function(f.name.clone(), args, shown),
+                    Owned::Function(f.name.clone(), args),
                 ));
             }
         }
@@ -231,10 +229,10 @@ impl Engine {
             Owned::MatView(k) => self.exec_drop_materialized_view(&one(k), true),
             Owned::Table(k) => self.exec_drop_table(one(k), false, true, true),
             Owned::Sequence(k) => self.exec_drop_sequence(&one(k), true, true),
-            Owned::Aggregate(n, a, _) => {
+            Owned::Aggregate(n, a) => {
                 self.exec_drop_aggregates(&[(n.clone(), a.clone())], true, true)
             }
-            Owned::Function(n, a, _) => self.exec_drop_function(
+            Owned::Function(n, a) => self.exec_drop_function(
                 RoutineKind::Function,
                 &[(written_key(n), Some(a.clone()))],
                 true,

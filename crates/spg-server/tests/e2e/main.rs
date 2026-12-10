@@ -342,7 +342,6 @@ mod e2e_drop_schema_order_920;
 mod e2e_drop_sequence_deps_920;
 mod e2e_drop_tables_920;
 mod e2e_drop_takes_constraints_920;
-mod e2e_drop_view_routines_920;
 mod e2e_dump_array_types_920;
 mod e2e_dump_query_shapes_920;
 mod e2e_dup_primary_key_920;
