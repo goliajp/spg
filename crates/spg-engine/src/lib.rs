@@ -3417,48 +3417,6 @@ impl Engine {
         self.redo_capture = on;
     }
 
-    /// v7.39 (round 735, S14/B3) — record that `table`'s rows (or shape) changed. Cheap (one
-    /// BTreeMap bump), called from every write entry; the materialized-view refresh watermark reads
-    /// it. v7.39 (round 736) — per-view buffered-delta ceiling. Past this, the view's next REFRESH
-    /// is a full one (the buffer is the optimisation, not the truth).
-    pub(crate) const MATVIEW_DELTA_CEILING: usize = 65_536;
-
-    /// v7.39 (round 736) — fan the drained redo out to every
-    /// maintainable view whose base table it touches.
-    pub(crate) fn fan_out_matview_deltas(&mut self, drained: &[RowChange]) {
-        if self.world.matview_maintainable.is_empty() {
-            return;
-        }
-        for ch in drained {
-            let t = ch.table_name();
-            let hit: Vec<String> = self
-                .world
-                .matview_maintainable
-                .iter()
-                .filter(|(_, base)| *base == t)
-                .map(|(mv, _)| mv.clone())
-                .collect();
-            for mv in hit {
-                if self.world.matview_delta_overflow.contains(&mv) {
-                    continue;
-                }
-                let buf = self.world.matview_delta_buf.entry(mv.clone()).or_default();
-                if buf.len() >= Self::MATVIEW_DELTA_CEILING {
-                    self.world.matview_delta_overflow.insert(mv.clone());
-                    self.world.matview_delta_buf.remove(&mv);
-                } else {
-                    buf.push(ch.clone());
-                    MATVIEW_FANOUT_BUFFERED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn bump_table_change(&mut self, table: &str) {
-        let k = self.relation_key(table);
-        *self.shared.table_change_seq.lock().entry(k).or_insert(0) += 1;
-    }
-
     /// Read accessor for tests / observability. The embedding layer flips this on once per
     /// `open_path` (after replay completes) when `SPG_WAL_ROW_REDO` is enabled (now default in
     /// v7.37.8). A consumer that wants to verify the post-upgrade contract ("writes go to V5

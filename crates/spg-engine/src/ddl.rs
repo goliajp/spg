@@ -48,7 +48,7 @@ mod key_columns;
 mod key_names;
 mod matview_base;
 mod matview_source;
-use matview_base::matview_maintainable_base;
+use matview_base::{matview_dep_tables, matview_maintainable_base};
 mod modify_column;
 mod mysql_alter_view;
 mod mysql_check_names;
@@ -5356,6 +5356,7 @@ impl Engine {
                     modified_catalog: false,
                 });
             }
+            self.matview_rewritten(name);
             // INSERT-ONLY delta application. The base changed; if this view is registered
             // maintainable, has a watermark (i.e. its buffer covers everything since the last full
             // refresh), did not overflow, and every buffered change is an Insert, the new rows run
@@ -5398,6 +5399,9 @@ impl Engine {
                     });
                 }
             }
+        }
+        if deps.is_none() {
+            self.matview_rewritten(name);
         }
         // Wipe the existing rows first (PG truncates the matview
         // and rebuilds; we approximate with an empty INSERT loop).
@@ -6282,50 +6286,4 @@ impl Engine {
         }
         Ok(Some(applied))
     }
-}
-
-fn matview_dep_tables(
-    stmt: &spg_sql::ast::SelectStatement,
-) -> Option<alloc::collections::BTreeSet<String>> {
-    use spg_sql::ast::SelectItem;
-    if !stmt.ctes.is_empty() || !stmt.unions.is_empty() {
-        return None;
-    }
-    let from = stmt.from.as_ref()?;
-    let mut out = alloc::collections::BTreeSet::new();
-    let mut take = |t: &spg_sql::ast::TableRef| -> bool {
-        if t.name.is_empty() || t.as_of_segment.is_some() || !t.names_a_relation() {
-            return false;
-        }
-        out.insert(t.name.clone());
-        true
-    };
-    if !take(&from.primary) {
-        return None;
-    }
-    for j in &from.joins {
-        if !take(&j.table) {
-            return None;
-        }
-        if j.on.as_ref().is_some_and(crate::expr_has_subquery) {
-            return None;
-        }
-    }
-    let any_sub = stmt.items.iter().any(|i| match i {
-        SelectItem::Expr { expr, .. } => crate::expr_has_subquery(expr),
-        _ => false,
-    }) || stmt.where_.as_ref().is_some_and(crate::expr_has_subquery)
-        || stmt
-            .group_by
-            .as_ref()
-            .is_some_and(|gs| gs.iter().any(crate::expr_has_subquery))
-        || stmt.having.as_ref().is_some_and(crate::expr_has_subquery)
-        || stmt
-            .order_by
-            .iter()
-            .any(|o| crate::expr_has_subquery(&o.expr));
-    if any_sub {
-        return None;
-    }
-    Some(out)
 }

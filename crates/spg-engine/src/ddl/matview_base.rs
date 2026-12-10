@@ -6,6 +6,65 @@ use alloc::string::String;
 use crate::Engine;
 
 impl Engine {
+    /// v7.39 (round 736) — per-view buffered-delta ceiling. Past this, the view's next REFRESH
+    /// is a full one (the buffer is the optimisation, not the truth).
+    pub(crate) const MATVIEW_DELTA_CEILING: usize = 65_536;
+
+    /// v7.39 (round 736) — fan the drained redo out to every
+    /// maintainable view whose base table it touches.
+    pub(crate) fn fan_out_matview_deltas(&mut self, drained: &[crate::RowChange]) {
+        if self.world.matview_maintainable.is_empty() {
+            return;
+        }
+        for ch in drained {
+            let t = ch.table_name();
+            let hit: alloc::vec::Vec<String> = self
+                .world
+                .matview_maintainable
+                .iter()
+                .filter(|(_, base)| *base == t)
+                .map(|(mv, _)| mv.clone())
+                .collect();
+            for mv in hit {
+                if self.world.matview_delta_overflow.contains(&mv) {
+                    continue;
+                }
+                let buf = self.world.matview_delta_buf.entry(mv.clone()).or_default();
+                if buf.len() >= Self::MATVIEW_DELTA_CEILING {
+                    self.world.matview_delta_overflow.insert(mv.clone());
+                    self.world.matview_delta_buf.remove(&mv);
+                } else {
+                    buf.push(ch.clone());
+                    crate::MATVIEW_FANOUT_BUFFERED
+                        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// v7.39 (round 735, S14/B3) — record that `table`'s rows (or shape) changed. Cheap (one
+    /// BTreeMap bump), called from every write entry; the materialized-view refresh watermark reads
+    /// it.
+    pub(crate) fn bump_table_change(&mut self, table: &str) {
+        let k = self.relation_key(table);
+        *self.shared.table_change_seq.lock().entry(k).or_insert(0) += 1;
+    }
+
+    /// A REFRESH is about to rewrite `name`'s backing table. A view over this one sees the write
+    /// at its next REFRESH, and refreshes through its body then: the rewrite's row changes carry
+    /// no removal of the rows it replaced, so they are not a delta of it.
+    pub(super) fn matview_rewritten(&mut self, name: &str) {
+        self.bump_table_change(name);
+        let over: alloc::vec::Vec<String> = (self.world.matview_maintainable.iter())
+            .filter(|(_, base)| *base == name)
+            .map(|(mv, _)| mv.clone())
+            .collect();
+        for mv in over {
+            self.world.matview_delta_buf.remove(&mv);
+            self.world.matview_delta_overflow.insert(mv);
+        }
+    }
+
     /// The key of a delta-maintainable view body's base table, the name
     /// its row changes carry: the written name reaches another database's
     /// or another schema's table of that name.
@@ -63,7 +122,7 @@ impl Engine {
 /// on). Anything outside refreshes fully, as today.
 pub(super) fn matview_maintainable_base(stmt: &spg_sql::ast::SelectStatement) -> Option<String> {
     use spg_sql::ast::SelectItem;
-    let deps = super::matview_dep_tables(stmt)?;
+    let deps = matview_dep_tables(stmt)?;
     // a self-join names its one table twice; a base row then yields many view rows, which a
     // row-by-row delta cannot follow
     if deps.len() != 1 || stmt.from.as_ref().is_some_and(|f| !f.joins.is_empty()) {
@@ -97,4 +156,50 @@ pub(super) fn matview_maintainable_base(stmt: &spg_sql::ast::SelectStatement) ->
         return None;
     }
     deps.into_iter().next()
+}
+
+pub(super) fn matview_dep_tables(
+    stmt: &spg_sql::ast::SelectStatement,
+) -> Option<alloc::collections::BTreeSet<String>> {
+    use spg_sql::ast::SelectItem;
+    if !stmt.ctes.is_empty() || !stmt.unions.is_empty() {
+        return None;
+    }
+    let from = stmt.from.as_ref()?;
+    let mut out = alloc::collections::BTreeSet::new();
+    let mut take = |t: &spg_sql::ast::TableRef| -> bool {
+        if t.name.is_empty() || t.as_of_segment.is_some() || !t.names_a_relation() {
+            return false;
+        }
+        out.insert(t.name.clone());
+        true
+    };
+    if !take(&from.primary) {
+        return None;
+    }
+    for j in &from.joins {
+        if !take(&j.table) {
+            return None;
+        }
+        if j.on.as_ref().is_some_and(crate::expr_has_subquery) {
+            return None;
+        }
+    }
+    let any_sub = stmt.items.iter().any(|i| match i {
+        SelectItem::Expr { expr, .. } => crate::expr_has_subquery(expr),
+        _ => false,
+    }) || stmt.where_.as_ref().is_some_and(crate::expr_has_subquery)
+        || stmt
+            .group_by
+            .as_ref()
+            .is_some_and(|gs| gs.iter().any(crate::expr_has_subquery))
+        || stmt.having.as_ref().is_some_and(crate::expr_has_subquery)
+        || stmt
+            .order_by
+            .iter()
+            .any(|o| crate::expr_has_subquery(&o.expr));
+    if any_sub {
+        return None;
+    }
+    Some(out)
 }
