@@ -199,6 +199,8 @@ impl Engine {
             affected = affected.saturating_add(t.row_count());
             t.truncate();
             let key = t.schema().name.clone();
+            // every table emptied, also one CASCADE or a partitioned parent took with it
+            self.table_emptied(&key);
             self.forget_measurements(&key);
             self.note_fresh_table(&key, false);
             emptied.push(key);

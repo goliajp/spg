@@ -133,6 +133,39 @@ const TRUNCATE: &[(&str, &str)] = &[
     ("insert into w values (4)", "INSERT 0 1"),
     ("refresh materialized view mw", "REFRESH MATERIALIZED VIEW"),
     ("select string_agg(a::text, ',' order by a) from mw", "4"),
+    // a table emptied because CASCADE or its partitioned parent took it along
+    ("create table tp (a int primary key)", "CREATE TABLE"),
+    ("create table tc (a int references tp)", "CREATE TABLE"),
+    ("insert into tp values (1), (2)", "INSERT 0 2"),
+    ("insert into tc values (1)", "INSERT 0 1"),
+    (
+        "create materialized view mtc as select a from tc",
+        "SELECT 1",
+    ),
+    ("refresh materialized view mtc", "REFRESH MATERIALIZED VIEW"),
+    ("truncate tp cascade", "TRUNCATE TABLE"),
+    ("insert into tp values (2)", "INSERT 0 1"),
+    ("insert into tc values (2)", "INSERT 0 1"),
+    ("refresh materialized view mtc", "REFRESH MATERIALIZED VIEW"),
+    ("select string_agg(a::text, ',' order by a) from mtc", "2"),
+    (
+        "create table pp (a int) partition by range (a)",
+        "CREATE TABLE",
+    ),
+    (
+        "create table pp1 partition of pp for values from (0) to (10)",
+        "CREATE TABLE",
+    ),
+    ("insert into pp values (1)", "INSERT 0 1"),
+    (
+        "create materialized view mpp as select a from pp1",
+        "SELECT 1",
+    ),
+    ("refresh materialized view mpp", "REFRESH MATERIALIZED VIEW"),
+    ("truncate pp", "TRUNCATE TABLE"),
+    ("insert into pp values (2)", "INSERT 0 1"),
+    ("refresh materialized view mpp", "REFRESH MATERIALIZED VIEW"),
+    ("select string_agg(a::text, ',' order by a) from mpp", "2"),
 ];
 
 #[test]

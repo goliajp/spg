@@ -2556,9 +2556,6 @@ impl Engine {
                 cascade,
                 only,
             } => {
-                for t in &tables {
-                    self.table_emptied(t);
-                }
                 // 9.0.4 — `cascade` used to be recorded and dropped here.
                 // It decides whether emptying a table that another one references is refused or
                 // takes that one with it, so the flag has to reach the truncate.
