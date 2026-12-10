@@ -42,6 +42,14 @@ fn setup() -> Engine {
     e
 }
 
+/// A domain, an array and a range over the enum, one row each.
+fn wrapped(e: &mut Engine) {
+    ok(e, "CREATE DOMAIN dm AS mood");
+    ok(e, "CREATE TYPE mr AS RANGE (subtype = mood)");
+    ok(e, "CREATE TABLE td (d dm, a mood[], r mr)");
+    ok(e, "INSERT INTO td VALUES ('ok', '{sad}', '[sad,ok]')");
+}
+
 fn mismatches(e: &mut Engine, cases: &[(&str, &str)]) -> Vec<String> {
     (cases.iter())
         .filter_map(|(sql, want)| {
@@ -102,11 +110,19 @@ fn a_string_that_is_no_label_is_refused() {
             nope,
         ),
         ("SELECT max(m) = 'nope' FROM t", nope),
+        ("SELECT a[1] = 'nope' FROM td", nope),
+        ("SELECT a = '{nope}' FROM td", nope),
+        ("SELECT '{sad}'::mood[] = '{nope}'", nope),
+        ("SELECT r = '[sad,nope]' FROM td", nope),
     ];
     let mut e = setup();
+    wrapped(&mut e);
     let wrong = mismatches(&mut e, &cases);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+const DM_EQ_UNKNOWN: &str = "42883 operator does not exist: dm = unknown\nHINT:  No operator \
+    matches the given name and argument types. You might need to add explicit type casts.";
 
 #[test]
 fn a_label_still_compares_in_enum_order() {
@@ -131,8 +147,27 @@ fn a_label_still_compares_in_enum_order() {
             "0,1,0",
         ),
         ("SELECT max(m) = 'happy' FROM t", "true"),
+        // an array or range of the enum reads the string as its own literal
+        ("SELECT '{sad}'::mood[] = '{sad}'", "true"),
+        ("SELECT coalesce(a, NULL) = '{sad}' FROM td", "true"),
+        ("SELECT (SELECT a) = '{sad}' FROM td", "true"),
+        ("SELECT (SELECT a) = '{ok}' FROM td", "false"),
+        ("SELECT greatest(a, a) = '{sad}' FROM td", "true"),
+        ("SELECT max(a) = '{sad}' FROM td", "true"),
+        ("SELECT a[1] = 'sad' FROM td", "true"),
+        ("SELECT '[sad,ok]'::mr = '[sad,ok]'", "true"),
+        ("SELECT r = '[sad,ok]' FROM td", "true"),
+        ("SELECT coalesce(r, NULL) = '[sad,ok]' FROM td", "true"),
+        ("SELECT coalesce(r, NULL) = '[sad,happy]' FROM td", "false"),
+        ("SELECT greatest(r, r) = '[sad,ok]' FROM td", "true"),
+        ("SELECT coalesce(d, NULL) = 'ok' FROM td", "true"),
+        // no operator takes a domain over an enum and an untyped string
+        ("SELECT 'sad'::dm = 'ok'", DM_EQ_UNKNOWN),
+        ("SELECT d = 'ok' FROM td", DM_EQ_UNKNOWN),
+        ("SELECT d = 'nope' FROM td", DM_EQ_UNKNOWN),
     ];
     let mut e = setup();
+    wrapped(&mut e);
     let mut wrong = mismatches(&mut e, &cases);
     // the built-in text comes before a user type of the same name on the path
     ok(&mut e, "SET search_path = s3, public");
