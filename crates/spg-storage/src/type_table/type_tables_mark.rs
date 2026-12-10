@@ -1,11 +1,13 @@
-//! A mark of the user-type tables, to tell later whether any changed.
+//! A mark of the user-type tables and of the oid map, which numbers
+//! every relation's row type, to tell later whether any changed.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 
-use crate::{Catalog, CompositeDef, CowMeta, DomainDef, EnumDef, RangeTypeDef};
+use crate::{Catalog, CompositeDef, CowMeta, DomainDef, EnumDef, RangeTypeDef, oid_map::OidMap};
 
-/// The enum, domain, composite and range tables as one catalog held them.
+/// The enum, domain, composite and range tables, and the oid map that
+/// numbers each relation's row type, as one catalog held them.
 /// Holding the tables makes the next write to any of them copy it rather
 /// than change it in place, so a table still shared with the mark is the
 /// same table.
@@ -15,6 +17,7 @@ pub struct TypeTablesMark {
     domains: CowMeta<BTreeMap<String, DomainDef>>,
     composites: CowMeta<BTreeMap<String, CompositeDef>>,
     ranges: CowMeta<BTreeMap<String, RangeTypeDef>>,
+    oids: CowMeta<OidMap>,
 }
 
 impl core::fmt::Debug for TypeTablesMark {
@@ -41,6 +44,7 @@ impl Catalog {
             domains: self.domain_types.clone(),
             composites: self.composite_types.clone(),
             ranges: self.range_types.clone(),
+            oids: self.oids.clone(),
         }
     }
 
@@ -51,5 +55,9 @@ impl Catalog {
             && same(&self.domain_types, &mark.domains)
             && same(&self.composite_types, &mark.composites)
             && same(&self.range_types, &mark.ranges)
+            && match (&self.oids, &mark.oids) {
+                (CowMeta::Inline(a), CowMeta::Inline(b)) => a == b,
+                (now, then) => now.same_arc(then),
+            }
     }
 }

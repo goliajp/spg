@@ -64,6 +64,12 @@ fn shadowed_types(cat: &Catalog, ahead: &[String]) -> Vec<(String, String)> {
         keys.push(def.name.clone());
         keys.push(def.multirange.clone());
     }
+    // a table's or view's row type is a type of the relation's name
+    keys.extend(
+        crate::system_catalog::row_types::row_types(cat)
+            .into_iter()
+            .map(|(k, ..)| k),
+    );
     let mut out: Vec<(String, String)> = Vec::new();
     for schema in ahead {
         for key in &keys {
