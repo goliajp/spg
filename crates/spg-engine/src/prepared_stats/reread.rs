@@ -75,10 +75,40 @@ pub(super) fn fixed_types(
 }
 
 impl Engine {
-    /// The `search_path` setting and the role that reads its `$user`.
-    pub(super) fn read_path(&self) -> (Option<String>, String) {
-        let path = self.session_param("search_path").map(String::from);
-        (path, String::from(self.current_role()))
+    /// The schemas a bare name is looked for in, in order, as PostgreSQL
+    /// 18.6 compares a path: only those that exist and the role may use,
+    /// `$user` read as the role, `pg_catalog` and the session's temporary
+    /// schema first unless the path places them. Two spellings of one
+    /// list are one path; a schema created later changes it.
+    pub(super) fn read_path(&self) -> Vec<String> {
+        let raw = self
+            .session_param("search_path")
+            .unwrap_or("\"$user\", public");
+        let entries = crate::acl::schema_gate::path::entries(raw);
+        let written = |n: &str| entries.iter().any(|e| e.eq_ignore_ascii_case(n));
+        let temp = self.made_temp_namespace();
+        let mut out: Vec<String> = Vec::new();
+        out.extend(temp.clone().filter(|_| !written("pg_temp")));
+        if !written("pg_catalog") {
+            out.push(String::from("pg_catalog"));
+        }
+        let cat = self.active_catalog();
+        for e in &entries {
+            let schema = match e.as_str() {
+                "$user" => Some(String::from(self.current_role())),
+                s if s.eq_ignore_ascii_case("pg_temp") => temp.clone(),
+                s if s.eq_ignore_ascii_case("pg_catalog") => Some(String::from("pg_catalog")),
+                s => Some(String::from(s)),
+            };
+            let Some(schema) = schema else { continue };
+            let usable = schema == "pg_catalog"
+                || Some(&schema) == temp.as_ref()
+                || (cat.schema_exists(&schema) && self.schema_usable(&schema));
+            if usable && !out.contains(&schema) {
+                out.push(schema);
+            }
+        }
+        out
     }
 
     /// `body` with its names bound as a statement sent alone binds them,

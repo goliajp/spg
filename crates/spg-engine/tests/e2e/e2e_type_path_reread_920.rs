@@ -5,16 +5,23 @@
 //! under the same path leaves the statement as it was read. SPG read it
 //! again whenever the shadowed type names changed and refused `EXECUTE p`
 //! with 0A000. The new reading also resolved `FROM rvt, public.rvt` without
-//! the qualified names PREPARE binds and refused it. A PREPARE a DO block
-//! runs reports its own text, not the message the DO came in. Expected
-//! values are PostgreSQL 18.6's.
+//! the qualified names PREPARE binds and refused it. The path compared is
+//! the list of schemas in use, so a schema created after PREPARE changes
+//! it and another spelling of the same list, or a role `$user` does not
+//! name, does not. A PREPARE a DO block runs reports its own text, not
+//! the message the DO came in. Expected values are PostgreSQL 18.6's.
 
 use crate::e2e_fk_internal_triggers_920::run;
 use spg_engine::Engine;
 
+/// Each statement's answer; a `want` ending in `*` is the start of it.
 fn all(e: &mut Engine, cases: &[(&str, &str)]) {
     for (sql, want) in cases {
-        assert_eq!(run(e, sql), *want, "{sql}");
+        let got = run(e, sql);
+        match want.strip_suffix('*') {
+            Some(start) => assert!(got.starts_with(start), "{sql}: {got}"),
+            None => assert_eq!(got, *want, "{sql}"),
+        }
     }
 }
 
@@ -80,6 +87,109 @@ fn a_reading_binds_qualified_names_as_prepare_binds_them() {
             ("EXECUTE p2", "2|1"),
             ("SET search_path = rv2, public", ""),
             ("EXECUTE p2", "2|1"),
+        ],
+    );
+}
+
+#[test]
+fn a_schema_created_after_prepare_changes_the_path() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("SET search_path = later, pg_catalog, public", ""),
+            ("PREPARE p AS SELECT '1'::text AS v", ""),
+            ("PREPARE p2 AS SELECT $1::text AS v", ""),
+            ("CREATE SCHEMA later", ""),
+            ("CREATE TYPE later.text AS ENUM ('a')", ""),
+            ("EXECUTE p", "ERROR:  22P02: invalid input value for enum *"),
+            (
+                "EXECUTE p2('zz')",
+                "ERROR:  0A000: cached plan must not change result type",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn another_spelling_of_the_same_schemas_is_the_same_path() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA rc", ""),
+            ("SET search_path = rc, pg_catalog, public", ""),
+            ("PREPARE p AS SELECT '1'::text AS v", ""),
+            ("CREATE TYPE rc.text AS ENUM ('a')", ""),
+            ("SET search_path = \"rc\",pg_catalog,  public", ""),
+            ("EXECUTE p", "1"),
+            ("SET search_path = nosuch, rc, pg_catalog, public", ""),
+            ("EXECUTE p", "1"),
+            ("SET search_path = rc, rc, pg_catalog, public", ""),
+            ("EXECUTE p", "1"),
+            ("SET search_path = public", ""),
+            ("EXECUTE p", "1"),
+        ],
+    );
+}
+
+#[test]
+fn a_role_counts_only_where_user_names_a_schema() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA rc", ""),
+            ("CREATE ROLE rr1", ""),
+            ("GRANT USAGE ON SCHEMA rc TO rr1", ""),
+            ("SET search_path = rc, pg_catalog, public", ""),
+            ("PREPARE p AS SELECT '1'::text AS v", ""),
+            ("CREATE TYPE rc.text AS ENUM ('a')", ""),
+            ("SET ROLE rr1", ""),
+            ("EXECUTE p", "1"),
+            ("RESET ROLE", ""),
+            ("DEALLOCATE p", ""),
+            ("CREATE ROLE rr2", ""),
+            ("CREATE SCHEMA rr2 AUTHORIZATION rr2", ""),
+            ("CREATE TYPE rr2.text AS ENUM ('a')", ""),
+            ("SET search_path = \"$user\", pg_catalog, public", ""),
+            ("PREPARE p AS SELECT $1::text AS v", ""),
+            ("PREPARE q AS SELECT '1'::text AS v", ""),
+            ("EXECUTE p('zz')", "zz"),
+            ("SET ROLE rr2", ""),
+            (
+                "EXECUTE p('a')",
+                "ERROR:  0A000: cached plan must not change result type",
+            ),
+            ("EXECUTE q", "ERROR:  22P02: invalid input value for enum *"),
+            ("RESET ROLE", ""),
+            ("EXECUTE p('zz')", "zz"),
+        ],
+    );
+}
+
+#[test]
+fn user_and_the_role_spelled_out_are_the_same_path() {
+    let mut e = Engine::new();
+    let me = run(&mut e, "SELECT current_user");
+    let (schema, ty) = (
+        format!("CREATE SCHEMA \"{me}\""),
+        format!("CREATE TYPE \"{me}\".text AS ENUM ('a')"),
+    );
+    let spelled = format!("SET search_path = \"{me}\",pg_catalog,  public");
+    all(
+        &mut e,
+        &[
+            (&schema, ""),
+            ("SET search_path = \"$user\", pg_catalog, public", ""),
+            ("PREPARE p AS SELECT '1'::text AS v", ""),
+            (&ty, ""),
+            (&spelled, ""),
+            ("EXECUTE p", "1"),
+            ("RESET search_path", ""),
+            ("EXECUTE p", "1"),
+            ("SET search_path = \"$user\", pg_catalog, public", ""),
+            ("EXECUTE p", "ERROR:  22P02: invalid input value for enum *"),
         ],
     );
 }

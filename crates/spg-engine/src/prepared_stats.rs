@@ -40,9 +40,9 @@ pub(crate) struct PreparedSqlStatement {
     pub(crate) fixed: Vec<String>,
     /// The `PREPARE …` statement's own text, which a later reading parses.
     pub(crate) text: String,
-    /// The `search_path` setting and the role it was read under, which
-    /// a later reading is made for only once they changed.
-    pub(crate) path: (Option<String>, String),
+    /// The schemas its bare names were looked for in, which a later
+    /// reading is made for only once they changed.
+    pub(crate) path: Vec<String>,
 }
 
 /// Count one execution of `name`'s plan: a statement with no parameter is
