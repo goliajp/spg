@@ -2557,7 +2557,7 @@ impl Engine {
                 only,
             } => {
                 for t in &tables {
-                    self.bump_table_change(t);
+                    self.table_emptied(t);
                 }
                 // 9.0.4 — `cascade` used to be recorded and dropped here.
                 // It decides whether emptying a table that another one references is refused or

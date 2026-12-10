@@ -50,13 +50,15 @@ impl Engine {
         *self.shared.table_change_seq.lock().entry(k).or_insert(0) += 1;
     }
 
-    /// A REFRESH is about to rewrite `name`'s backing table. A view over this one sees the write
-    /// at its next REFRESH, and refreshes through its body then: the rewrite's row changes carry
-    /// no removal of the rows it replaced, so they are not a delta of it.
-    pub(super) fn matview_rewritten(&mut self, name: &str) {
-        self.bump_table_change(name);
+    /// `table` is about to be emptied wholesale (a TRUNCATE, or a REFRESH rewriting a view's
+    /// backing table). A view over it sees the write at its next REFRESH, and refreshes through
+    /// its body then: the row changes carry no removal of the rows emptied, so they are not a
+    /// delta of it.
+    pub(crate) fn table_emptied(&mut self, table: &str) {
+        self.bump_table_change(table);
+        let key = self.relation_key(table);
         let over: alloc::vec::Vec<String> = (self.world.matview_maintainable.iter())
-            .filter(|(_, base)| *base == name)
+            .filter(|(_, base)| **base == key)
             .map(|(mv, _)| mv.clone())
             .collect();
         for mv in over {

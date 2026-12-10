@@ -51,6 +51,7 @@ impl Engine {
         moved: &mut Moved,
     ) -> Result<(Vec<Vec<Value<'static>>>, RowImages), EngineError> {
         let (table, event) = (step.child_table(), event_of(step));
+        self.bump_table_change(table);
         let keeps = (self.active_catalog().triggers().iter())
             .any(|t| t.table == table && has_transitions(t));
         let before = self.fk_row_triggers(step, "BEFORE");

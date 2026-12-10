@@ -5356,7 +5356,7 @@ impl Engine {
                     modified_catalog: false,
                 });
             }
-            self.matview_rewritten(name);
+            self.table_emptied(name);
             // INSERT-ONLY delta application. The base changed; if this view is registered
             // maintainable, has a watermark (i.e. its buffer covers everything since the last full
             // refresh), did not overflow, and every buffered change is an Insert, the new rows run
@@ -5401,7 +5401,7 @@ impl Engine {
             }
         }
         if deps.is_none() {
-            self.matview_rewritten(name);
+            self.table_emptied(name);
         }
         // Wipe the existing rows first (PG truncates the matview
         // and rebuilds; we approximate with an empty INSERT loop).

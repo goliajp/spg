@@ -70,6 +70,7 @@ impl Engine {
         }
         let resolved = self.merge_subqueries(stmt, cancel)?;
         let stmt = &resolved;
+        self.bump_table_change(&stmt.target);
         self.check_published_merge(stmt)?;
         // v7.39 (round 148, PG17) — MERGE INTO an auto-updatable view rewrites to the base table:
         // column names map view → base (qualified by the view's alias), the view's WHERE narrows
@@ -93,6 +94,7 @@ impl Engine {
         }
         if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.target) {
             let mut s = self.merge_over_base(stmt, &vr)?;
+            self.bump_table_change(&s.target);
             self.check_merge_targets(&mut s)?;
             let alias = s.target_alias.clone().unwrap_or_default();
             // v7.39 (round 152) — WITH CHECK OPTION rides the merge: the
