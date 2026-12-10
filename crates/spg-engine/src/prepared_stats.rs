@@ -10,6 +10,10 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
+mod reread;
+mod result_types;
+pub(crate) use result_types::result_types;
+
 /// One SQL-level prepared statement.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedSqlStatement {
@@ -30,52 +34,8 @@ pub(crate) struct PreparedSqlStatement {
     /// The search path read two of its FROM names apart: EXECUTE checks
     /// them again under the path it runs under.
     pub(crate) names_by_path: bool,
-}
-
-/// The result columns' types as regtype names, a bare `$n` by the type it
-/// was declared with; none for a statement that returns no rows (an INSERT
-/// without RETURNING).
-pub(crate) fn result_types(
-    body: &Statement,
-    result: &[ColumnSchema],
-    declared: &[String],
-) -> Option<Vec<(i64, String)>> {
-    let returns = match body {
-        Statement::Select(_) => true,
-        Statement::Insert(i) => i.returning.is_some(),
-        Statement::Update(u) => u.returning.is_some(),
-        Statement::Delete(d) => d.returning.is_some(),
-        _ => !result.is_empty(),
-    };
-    // the declared type of an output that is a parameter itself
-    let parameter = |i: usize| {
-        use spg_sql::ast::{Expr, SelectItem};
-        let Statement::Select(s) = body else {
-            return None;
-        };
-        let Some(SelectItem::Expr {
-            expr: Expr::Placeholder(n),
-            ..
-        }) = s.items.get(i)
-        else {
-            return None;
-        };
-        let name = declared.get(usize::from(*n).checked_sub(1)?)?;
-        crate::conversions::type_name_to_data_type(name)
-    };
-    returns.then(|| {
-        (result.iter().enumerate())
-            .map(|(i, c)| {
-                let ty = parameter(i).unwrap_or(c.ty);
-                let oid = crate::system_catalog::pg_type_oid(ty);
-                let name = crate::conversions::regtype_oid_to_name(oid).map_or_else(
-                    || crate::conversions::pg_type_name_for_error(ty),
-                    String::from,
-                );
-                (oid, name)
-            })
-            .collect()
-    })
+    /// The built-in type names the search path shadowed when the body was read.
+    pub(crate) types: Vec<(String, String)>,
 }
 
 /// Count one execution of `name`'s plan: a statement with no parameter is
@@ -143,6 +103,7 @@ impl Engine {
         self.check_prepared(&bound, &param_types)?;
         let result_types = crate::prepared_stats::result_types(&body, &result, &param_types);
         let prepared_at = self.clock.map(|f| f());
+        let types = self.parse_types();
         alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements).insert(
             name,
             crate::PreparedSqlStatement {
@@ -154,6 +115,7 @@ impl Engine {
                 plans: (0, 0),
                 zone_bind,
                 names_by_path,
+                types,
             },
         );
         Ok(QueryResult::CommandOk {
@@ -187,6 +149,7 @@ impl Engine {
         args: &[spg_sql::ast::Expr],
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.reread_prepared(name)?;
         let Some(entry) = self.sess().prepared_statements.get(name) else {
             return Err(EngineError::Unsupported(alloc::format!(
                 "prepared statement \"{name}\" does not exist"

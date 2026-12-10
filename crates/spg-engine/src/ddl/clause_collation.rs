@@ -134,12 +134,7 @@ impl Engine {
     ) -> Result<(Statement, Vec<String>), ParseError> {
         let dialect = self.sql_dialect();
         let logged = crate::replay_mode::active();
-        // a release before 9.2.0 read every bare built-in name as the built-in
-        let types = if self.sess().older_release_statement {
-            Vec::new()
-        } else {
-            self.with_shadowed_types(<[_]>::to_vec)
-        };
+        let types = self.parse_types();
         let parse = |left: &[String]| {
             spg_sql::parser::parse_noting_placed(sql, dialect, (readonly, logged), (left, &types))
         };

@@ -92,3 +92,49 @@ fn creating_dropping_and_renaming_a_table_is_seen_by_the_next_statement() {
         ],
     );
 }
+
+const CHANGED: &str = "ERROR:  0A000: cached plan must not change result type";
+
+/// A prepared statement is read again once the path binds a bare type
+/// name otherwise; SPG kept the types it read at PREPARE.
+#[test]
+fn a_prepared_statement_is_read_again_after_the_path_changes() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA s6", ""),
+            ("CREATE TABLE s6.text (x int)", ""),
+            ("CREATE SCHEMA s7", ""),
+            ("CREATE TYPE s7.text AS ENUM ('a')", ""),
+            ("SET search_path = s6, pg_catalog, public", ""),
+            ("PREPARE r1 AS SELECT '( 7 )'::text AS v", ""),
+            ("EXECUTE r1", "(7)"),
+            ("SET search_path = public", ""),
+            ("EXECUTE r1", CHANGED),
+            ("PREPARE r2 AS SELECT '( 8 )'::text AS v", ""),
+            ("EXECUTE r2", "( 8 )"),
+            ("SET search_path = s6, pg_catalog, public", ""),
+            ("EXECUTE r2", CHANGED),
+            ("SET search_path = s7, pg_catalog, public", ""),
+            ("PREPARE r5 AS SELECT 'a'::text AS v", ""),
+            ("EXECUTE r5", "a"),
+            ("SET search_path = public", ""),
+            ("EXECUTE r5", CHANGED),
+            // the result keeps its type: the body read under the new path runs
+            ("PREPARE r8 AS SELECT ('a'::text)::pg_catalog.text AS v", ""),
+            ("EXECUTE r8", "a"),
+            ("SET search_path = s6, pg_catalog, public", ""),
+            (
+                "EXECUTE r8",
+                "ERROR:  22P02: malformed record literal: \"a\"",
+            ),
+            ("SET search_path = s7, pg_catalog, public", ""),
+            ("EXECUTE r8", "a"),
+            ("PREPARE r7 AS SELECT 'a'::text = 'a'::text AS v", ""),
+            ("EXECUTE r7", "t"),
+            ("SET search_path = public", ""),
+            ("EXECUTE r7", "t"),
+        ],
+    );
+}

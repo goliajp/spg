@@ -120,6 +120,16 @@ impl Engine {
         }
     }
 
+    /// The shadowed type names a statement parsed now reads its bare type
+    /// names by; none for one a release before 9.2.0 logged, which read
+    /// every bare built-in name as the built-in.
+    pub(crate) fn parse_types(&self) -> Vec<(String, String)> {
+        if self.sess().older_release_statement {
+            return Vec::new();
+        }
+        self.with_shadowed_types(<[_]>::to_vec)
+    }
+
     /// Whether the session's search path puts a user type ahead of the
     /// built-in of its name, so a bare type name reads otherwise than the
     /// default path reads it; a parse made under one path is then no
