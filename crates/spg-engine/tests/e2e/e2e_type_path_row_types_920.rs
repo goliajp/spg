@@ -138,3 +138,66 @@ fn a_prepared_statement_is_read_again_after_the_path_changes() {
         ],
     );
 }
+
+/// `::regtype` and `pg_typeof` name the type the path reaches. SPG read
+/// `'pg_catalog.text'::regtype` as the user type `t4.text`, a bare
+/// `'text'::regtype` as the built-in under a path that shadows it, and
+/// `pg_typeof` of a value of a shadowing row type, or of a user type
+/// outside public, as no type at all.
+#[test]
+fn regtype_and_pg_typeof_name_the_type_the_path_reaches() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA t4", ""),
+            ("CREATE TYPE t4.text AS ENUM ('a')", ""),
+            ("CREATE SCHEMA t2", ""),
+            ("CREATE TABLE t2.int8 (x int)", ""),
+            ("CREATE SCHEMA t5", ""),
+            ("CREATE TABLE t5.int2 (x int)", ""),
+            ("CREATE TABLE public.tq (a t5.int2)", ""),
+            ("INSERT INTO public.tq VALUES (ROW(3))", ""),
+            ("SET search_path = t4, public", ""),
+            (
+                "SELECT 'text'::regtype::oid, 'pg_catalog.text'::regtype::oid, \
+                 't4.text'::regtype::oid = 'pg_catalog.text'::regtype::oid",
+                "25|25|f",
+            ),
+            ("SET search_path = t4, pg_catalog, public", ""),
+            (
+                "SELECT 'text'::regtype::oid = 't4.text'::regtype::oid, \
+                 'pg_catalog.text'::regtype::oid, \
+                 '\"text\"'::regtype::oid = 't4.text'::regtype::oid",
+                "t|25|t",
+            ),
+            (
+                "SELECT pg_typeof('a'::text)::oid = 't4.text'::regtype::oid, \
+                 pg_typeof('a'::pg_catalog.text)::oid",
+                "t|25",
+            ),
+            ("SET search_path = t2, pg_catalog, public", ""),
+            (
+                "SELECT 'int8'::regtype::oid = 't2.int8'::regtype::oid, \
+                 'bigint'::regtype::oid, 'pg_catalog.int8'::regtype::oid",
+                "t|20|20",
+            ),
+            (
+                "SELECT pg_typeof(NULL::int8)::oid = 't2.int8'::regtype::oid, \
+                 pg_typeof(ROW(1)::int8)::oid = 't2.int8'::regtype::oid, \
+                 pg_typeof(1::bigint)::oid",
+                "t|t|20",
+            ),
+            ("SET search_path = public", ""),
+            (
+                "SELECT pg_typeof(a), pg_typeof(a)::oid = 't5.int2'::regtype::oid FROM public.tq",
+                "t5.int2|t",
+            ),
+            (
+                "SELECT pg_typeof(ROW(1)::t2.int8), \
+                 pg_typeof(NULL::t2.int8)::oid = 't2.int8'::regtype::oid",
+                "t2.int8|t",
+            ),
+        ],
+    );
+}

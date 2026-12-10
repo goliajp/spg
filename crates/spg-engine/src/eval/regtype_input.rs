@@ -55,3 +55,25 @@ pub(crate) fn information_schema_domain(s: &str) -> Result<Value<'static>, EvalE
         }),
     }
 }
+
+/// The name a `regtype` input looks a user type up by, as PostgreSQL 18.6
+/// searches the path: a bare built-in name the session's path shadows names
+/// the shadowing type, written with its schema; any other bare built-in
+/// name, or one written with `pg_catalog`, names the built-in and no user
+/// type.
+pub(crate) fn user_lookup(written: &str, engine: Option<&crate::Engine>) -> Option<String> {
+    let name = written.trim();
+    if let Some((schema, _)) = name.rsplit_once('.') {
+        return (!schema.trim_matches('"').eq_ignore_ascii_case("pg_catalog"))
+            .then(|| String::from(name));
+    }
+    let bare = name.trim_matches('"');
+    if crate::conversions::regtype_name_to_oid(bare).is_none() {
+        return Some(String::from(name));
+    }
+    let schema = engine?.with_shadowed_types(|types| {
+        let found = types.iter().find(|(b, _)| b == bare);
+        found.map(|(_, schema)| schema.clone())
+    })?;
+    Some(alloc::format!("{schema}.{bare}"))
+}

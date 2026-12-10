@@ -1,4 +1,10 @@
-//! The name `pg_typeof` gives each declared type.
+//! The name `pg_typeof` gives each declared type, and the `regtype` it answers.
+
+use alloc::string::{String, ToString};
+
+use spg_storage::Value;
+
+use super::{EvalContext, EvalError};
 
 /// v7.37.16 — pg_typeof spelling for a STATIC column type (the
 /// NULL-cell fallback; the value-level table is `pg_typeof_name`).
@@ -107,4 +113,79 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
         D::Year => "year",
         _ => return None,
     })
+}
+
+/// `pg_typeof`'s type name as the `regtype` it answers, attached here where every arm that names
+/// the type leaves; a name no catalog knows keeps its text form rather than inventing an oid.
+pub(super) fn pg_typeof_as_regtype(
+    v: Value<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let Value::Text(name) = &v else {
+        return Ok(v);
+    };
+    // a user type or a relation's row type of another schema than public, by its key or its
+    // qualified name, shown as regtype shows it
+    if let Some(cat) = ctx.catalog
+        && let Some(oid) = schema_type_oid(cat, name)
+    {
+        let shown = crate::reg_names::user_type(cat, oid).unwrap_or_else(|| name.to_string());
+        return Ok(Value::RegType(oid, shown.into()));
+    }
+    let oid = crate::conversions::regtype_name_to_oid(name).or_else(|| {
+        let cat = ctx.catalog?;
+        let (e, c, d) = crate::system_catalog::user_type_oids(cat);
+        let bare = name.rsplit('.').next().unwrap_or(name);
+        e.into_iter()
+            .chain(c)
+            .chain(d)
+            .find(|(n, _)| n.eq_ignore_ascii_case(bare))
+            .map(|(_, o)| o)
+    });
+    Ok(match oid {
+        Some(oid) => Value::RegType(oid, name.to_string().into_boxed_str()),
+        None => v,
+    })
+}
+
+/// The oid of the type `name` names when it is a schema's type: a key
+/// carrying a schema, or `schema.name` for a schema other than `pg_catalog`.
+fn schema_type_oid(cat: &spg_storage::Catalog, name: &str) -> Option<i64> {
+    use spg_sql::namespace::{is_qualified, qualified_key};
+    let key = if is_qualified(name) {
+        String::from(name)
+    } else {
+        let (schema, bare) = name.split_once('.')?;
+        if schema.eq_ignore_ascii_case("pg_catalog") || bare.contains('.') {
+            return None;
+        }
+        qualified_key(schema, bare)
+    };
+    let oid = cat.oid_of(spg_storage::OidClass::Type, &key);
+    oid.or_else(|| cat.row_type_oid(&key)).map(i64::from)
+}
+
+/// `pg_typeof` of a cast to a relation's row type written with its schema, as the parser writes
+/// a bare built-in name the path shadows: that row type, which the name it shows does not tell
+/// apart from the built-in.
+pub(super) fn cast_row_type(
+    args: &[spg_sql::ast::Expr],
+    ctx: &EvalContext<'_>,
+) -> Option<Value<'static>> {
+    use crate::system_catalog::row_types::{row_type_name, row_type_oid};
+    let [
+        spg_sql::ast::Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(n),
+            ..
+        },
+    ] = args
+    else {
+        return None;
+    };
+    if !spg_sql::namespace::is_qualified(n) {
+        return None;
+    }
+    let cat = ctx.catalog?;
+    let oid = row_type_oid(cat, n)?;
+    Some(Value::RegType(oid, row_type_name(cat, oid)?.into()))
 }

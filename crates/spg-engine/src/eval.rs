@@ -48,6 +48,7 @@ pub(crate) use dml_session::DmlSession;
 mod array_declared;
 mod rebuilt_arrays;
 mod typeof_names;
+use typeof_names::pg_typeof_as_regtype;
 pub(crate) use typeof_names::pg_typeof_name_for_datatype;
 pub(crate) mod binop;
 pub(crate) mod cast;
@@ -2207,17 +2208,20 @@ fn eval_cast_arm(
             return Ok(Value::RegType(oid, name.into()));
         }
     }
-    // a bare built-in name is the built-in type: `pg_catalog` comes first
+    // a user type the name reaches before the built-in of its name
     if matches!(target, CastTarget::RegType)
-        && let (Some(cat), Value::Text(name)) = (ctx.catalog, &v)
-        && (name.contains('.')
-            || crate::conversions::regtype_name_to_oid(name.trim().trim_matches('"')).is_none())
+        && let (Some(cat), Value::Text(written)) = (ctx.catalog, &v)
+        && let Some(name) = regtype_input::user_lookup(written, ctx.engine)
     {
+        let name = name.as_str();
         if let Some((oid, shown)) = crate::user_type_arrays::resolve_type_name(cat, name)
             .and_then(|(key, array)| crate::user_type_arrays::type_identity(cat, &key, array))
         {
             let shown = crate::reg_names::user_type(cat, oid).unwrap_or(shown);
             return Ok(Value::RegType(oid, shown.into()));
+        }
+        if let Some(found) = crate::system_catalog::row_types::as_regtype(cat, &Value::text(name)) {
+            return Ok(found);
         }
         let ext = crate::system_catalog::extension_types::oid_of_name;
         if let Some(oid) = ext(cat, &regtype_input::without_typmods(name)) {
@@ -2824,31 +2828,6 @@ fn mysql_coercibility(e: &Expr) -> i32 {
     }
 }
 
-/// `pg_typeof`'s type name as the `regtype` it answers, attached here where every arm that names
-/// the type leaves; a name no catalog knows keeps its text form rather than inventing an oid.
-fn pg_typeof_as_regtype(
-    v: Value<'static>,
-    ctx: &EvalContext<'_>,
-) -> Result<Value<'static>, EvalError> {
-    let Value::Text(name) = &v else {
-        return Ok(v);
-    };
-    let oid = crate::conversions::regtype_name_to_oid(name).or_else(|| {
-        let cat = ctx.catalog?;
-        let (e, c, d) = crate::system_catalog::user_type_oids(cat);
-        let bare = name.rsplit('.').next().unwrap_or(name);
-        e.into_iter()
-            .chain(c)
-            .chain(d)
-            .find(|(n, _)| n.eq_ignore_ascii_case(bare))
-            .map(|(_, o)| o)
-    });
-    Ok(match oid {
-        Some(oid) => Value::RegType(oid, name.to_string().into_boxed_str()),
-        None => v,
-    })
-}
-
 /// The arguments of `concat`, `concat_ws` and `format` with each
 /// timestamptz one cast to text, which carries its offset; none when no
 /// argument is a timestamptz. Out of line: the evaluator's frame is what bounds expression depth.
@@ -2963,7 +2942,8 @@ fn eval_function_call_arm(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     if name.eq_ignore_ascii_case("pg_typeof")
-        && let Some(row_type) = crate::row_typeof::answer(args, ctx)
+        && let Some(row_type) = (crate::row_typeof::answer(args, ctx))
+            .or_else(|| typeof_names::cast_row_type(args, ctx))
     {
         return Ok(row_type);
     }
