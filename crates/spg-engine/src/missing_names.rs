@@ -43,6 +43,7 @@ pub(crate) fn utility_targets(stmt: &Statement) -> Vec<&str> {
         | Statement::DropMaterializedView {
             names,
             if_exists: false,
+            ..
         }
         | Statement::DropIndexes {
             names,

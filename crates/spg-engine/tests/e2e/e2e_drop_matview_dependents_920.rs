@@ -1,0 +1,113 @@
+//! 9.2.0 — DROP MATERIALIZED VIEW reaches what depends on the view, as
+//! DROP VIEW does: the views and materialized views over it, the
+//! SQL-standard routines whose bodies read it with the routines calling
+//! those, and the uses of its row type. It dropped the view alone and
+//! left them reading a dropped relation, and CASCADE was read and
+//! ignored. Expected lines are PostgreSQL 18.6's, in its order.
+
+use crate::e2e_fk_internal_triggers_920::run;
+use spg_engine::Engine;
+
+const HINT: &str = "HINT:  Use DROP ... CASCADE to drop the dependent objects too.";
+const RELS: &str = "SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_class \
+                    WHERE relname IN ('t','m','mm','v1','v2','m2','vmm','rt')";
+
+fn seeded() -> Engine {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE t (a int)",
+        "INSERT INTO t VALUES (1), (2)",
+        "CREATE MATERIALIZED VIEW m AS SELECT a FROM t",
+        "CREATE MATERIALIZED VIEW mm AS SELECT a FROM t",
+        "CREATE VIEW v1 AS SELECT a FROM m",
+        "CREATE VIEW v2 AS SELECT a FROM v1",
+        "CREATE MATERIALIZED VIEW m2 AS SELECT a FROM m",
+        "CREATE VIEW vmm AS SELECT a FROM mm",
+        "CREATE TABLE rt (k int, r m)",
+        "CREATE FUNCTION f0(x m) RETURNS int LANGUAGE sql RETURN 1",
+        "CREATE FUNCTION f1() RETURNS bigint LANGUAGE sql \
+         BEGIN ATOMIC SELECT count(*) FROM public.m; END",
+        "CREATE FUNCTION f2() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT f1(); END",
+        "CREATE FUNCTION g() RETURNS bigint LANGUAGE sql \
+         BEGIN ATOMIC SELECT count(*) FROM public.t; END",
+    ] {
+        assert_eq!(run(&mut e, sql), "", "{sql}");
+    }
+    e
+}
+
+const ON_M: &str = "column r of table rt depends on type m\n\
+                    function f0(m) depends on type m\n\
+                    view v1 depends on materialized view m\n\
+                    view v2 depends on view v1\n\
+                    materialized view m2 depends on materialized view m\n\
+                    function f1() depends on materialized view m\n\
+                    function f2() depends on function f1()";
+
+#[test]
+fn a_materialized_view_drop_is_held_back_by_what_depends_on_it() {
+    let mut e = seeded();
+    let refused = format!(
+        "ERROR:  2BP01: cannot drop materialized view m because other objects depend on it\n\
+         DETAIL:  {ON_M}\n{HINT}"
+    );
+    assert_eq!(run(&mut e, "DROP MATERIALIZED VIEW m"), refused);
+    assert_eq!(run(&mut e, "DROP MATERIALIZED VIEW m RESTRICT"), refused);
+    assert_eq!(
+        run(&mut e, "DROP MATERIALIZED VIEW m, mm"),
+        format!(
+            "ERROR:  2BP01: cannot drop desired object(s) because other objects depend on them\n\
+             DETAIL:  view vmm depends on materialized view mm\n{ON_M}\n{HINT}"
+        )
+    );
+    assert_eq!(
+        run(&mut e, "DROP MATERIALIZED VIEW IF EXISTS nosuch, mm"),
+        format!(
+            "ERROR:  2BP01: cannot drop materialized view mm because other objects depend on it\n\
+             DETAIL:  view vmm depends on materialized view mm\n{HINT}"
+        )
+    );
+    let notices: Vec<String> = e.take_notices().into_iter().map(|n| n.message).collect();
+    assert_eq!(
+        notices,
+        ["materialized view \"nosuch\" does not exist, skipping"]
+    );
+    // nothing depends on m2
+    assert_eq!(run(&mut e, "DROP MATERIALIZED VIEW m2"), "");
+    assert_eq!(run(&mut e, RELS), "m,mm,rt,t,v1,v2,vmm");
+}
+
+#[test]
+fn a_materialized_view_drop_cascades_to_what_depends_on_it() {
+    let mut e = seeded();
+    assert_eq!(run(&mut e, "DROP MATERIALIZED VIEW m, mm CASCADE"), "");
+    let notices: Vec<String> = e.take_notices().into_iter().map(|n| n.message).collect();
+    assert_eq!(
+        notices,
+        [
+            "drop cascades to 8 other objects\nDETAIL:  drop cascades to view vmm\n\
+             drop cascades to column r of table rt\ndrop cascades to function f0(m)\n\
+             drop cascades to view v1\ndrop cascades to view v2\n\
+             drop cascades to materialized view m2\n\
+             drop cascades to function f1()\ndrop cascades to function f2()"
+        ]
+    );
+    assert_eq!(run(&mut e, RELS), "rt,t");
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT string_agg(proname, ',' ORDER BY proname) FROM pg_proc \
+             WHERE proname IN ('f0','f1','f2','g')"
+        ),
+        "g"
+    );
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT string_agg(attname, ',' ORDER BY attnum) FROM pg_attribute \
+             WHERE attrelid = 'rt'::regclass AND attnum > 0 AND NOT attisdropped"
+        ),
+        "k"
+    );
+    assert_eq!(run(&mut e, "SELECT g()"), "2");
+}

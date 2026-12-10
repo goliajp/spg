@@ -2631,14 +2631,12 @@ impl Parser {
                             self.advance();
                             names.push(self.expect_relation_name()?);
                         }
-                        if matches!(
-                            self.peek(),
-                            Token::Ident(s) if s.eq_ignore_ascii_case("cascade")
-                                || s.eq_ignore_ascii_case("restrict")
-                        ) {
-                            self.advance();
-                        }
-                        Ok(Statement::DropMaterializedView { names, if_exists })
+                        let cascade = self.consume_cascade_or_restrict();
+                        Ok(Statement::DropMaterializedView {
+                            names,
+                            if_exists,
+                            cascade,
+                        })
                     }
                     // v7.17.0 Phase 1.2 — DROP VIEW [IF EXISTS] name [, name…] [CASCADE|RESTRICT].
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("view") => {

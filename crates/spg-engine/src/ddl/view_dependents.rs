@@ -8,13 +8,15 @@ use alloc::vec::Vec;
 use super::body_collations::BodyIndex;
 use crate::{Engine, EngineError, QueryResult};
 
+mod matview_drop;
+
 /// The routine bodies a statement reads, once: none until a view's drop
 /// first asks. A body's reads stay as bound when it was made, and a
 /// routine dropped since is skipped, so one reading serves every view the
 /// statement takes.
 pub(crate) type Bodies = Option<Rc<BodyIndex>>;
 
-/// What a DROP VIEW reaches beyond the views it names.
+/// What a DROP VIEW or DROP MATERIALIZED VIEW reaches beyond the views it names.
 struct ViewDrop {
     walk: super::function_deps::Walk,
     type_uses: Vec<super::type_drop::TypeUses>,
@@ -72,28 +74,7 @@ impl Engine {
             });
         }
         let found = self.view_drop_walk(&keys, bodies);
-        if !found.lines.is_empty() && !cascade {
-            let what = match keys.as_slice() {
-                [one] => alloc::format!(
-                    "view {}",
-                    super::sequence_drop::shown_relation(self.active_catalog(), one)
-                ),
-                _ => String::from("desired object(s)"),
-            };
-            let them = if keys.len() == 1 { "it" } else { "them" };
-            return Err(EngineError::Unsupported(alloc::format!(
-                "cannot drop {what} because other objects depend on {them}\nDETAIL:  {}\n\
-                 HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
-                found.lines.join("\n")
-            )));
-        }
-        self.notice_dropped(&found.told);
-        // what depends through routines first, then the uses themselves
-        let index = Rc::clone(found.walk.bodies());
-        self.take_dependents(found.walk.into_deps())?;
-        for plan in found.type_uses {
-            self.drop_type_uses(plan, &index)?;
-        }
+        self.settle_view_drop(&keys, found, cascade)?;
         let mut removed = 0usize;
         for key in keys {
             if !self.active_catalog_mut().drop_view(&key) {
@@ -130,7 +111,8 @@ impl Engine {
         for key in keys {
             let start = walk.mark();
             let on = alloc::format!(
-                "view {}",
+                "{} {}",
+                self.relation_kind(key),
                 super::sequence_drop::shown_relation(self.active_catalog(), key)
             );
             let mut direct = self.relation_direct(key, &index);

@@ -104,6 +104,40 @@ fn sql_record(sql: &str) -> Vec<u8> {
     rec
 }
 
+/// 9.2.0 takes what depends on a materialized view with it, and refuses
+/// the drop without CASCADE. A release before 9.2.0 dropped the view
+/// alone and logged the statement as written: replayed, it takes the
+/// view alone again, and the view reading it stays.
+#[test]
+fn a_910_matview_drop_replays_taking_the_view_alone() {
+    let (path, wal) = log_910_left("matview-drop");
+    let chunk = std::fs::read_dir(&wal)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "wal"))
+        .unwrap();
+    let mut bytes = std::fs::read(&chunk).unwrap();
+    for sql in [
+        "CREATE MATERIALIZED VIEW mv AS SELECT id FROM t",
+        "CREATE VIEW dv AS SELECT id FROM mv",
+        "DROP MATERIALIZED VIEW mv",
+    ] {
+        bytes.extend_from_slice(&sql_record(sql));
+    }
+    std::fs::write(&chunk, &bytes).unwrap();
+    let mut db = Database::open_path(&path).unwrap();
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_class \
+             WHERE relname IN ('t', 'mv', 'dv')"
+        ),
+        "dv,t"
+    );
+    assert_eq!(text(&mut db, T), "1:0,2:0,3:10");
+    assert_eq!(quarantine_files(&wal), 0);
+}
+
 /// A statement in an older release's log that fails here even as that
 /// release ran it (made up: no release logs a statement that failed)
 /// stops the open, names itself, and leaves the files as they were, for

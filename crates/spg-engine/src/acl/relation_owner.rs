@@ -39,9 +39,9 @@ impl Engine {
             Statement::DropView {
                 names, if_exists, ..
             } => each(names, *if_exists, &|n| self.view_found(n)),
-            Statement::DropMaterializedView { names, if_exists } => {
-                each(names, *if_exists, &|n| self.matview_found(n))
-            }
+            Statement::DropMaterializedView {
+                names, if_exists, ..
+            } => each(names, *if_exists, &|n| self.matview_found(n)),
             Statement::DropSequence {
                 names, if_exists, ..
             } => each(names, *if_exists, &|n| self.sequence_found(n)),

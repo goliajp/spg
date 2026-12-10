@@ -354,6 +354,7 @@ mod e2e_drop_column_dependency_900;
 mod e2e_drop_column_drops_checks_v7382;
 mod e2e_drop_expression_if_exists_round187;
 mod e2e_drop_index_on_v7397;
+mod e2e_drop_matview_dependents_920;
 mod e2e_drop_owned_view_aggregate_920;
 mod e2e_drop_reaches_routines_920;
 mod e2e_drop_role_920;

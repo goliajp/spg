@@ -2844,9 +2844,11 @@ impl Engine {
                 }
                 Ok(done)
             }
-            Statement::DropMaterializedView { names, if_exists } => {
-                self.exec_drop_materialized_view(&names, if_exists)
-            }
+            Statement::DropMaterializedView {
+                names,
+                if_exists,
+                cascade,
+            } => self.drop_materialized_views(&names, if_exists, cascade),
             Statement::CreateType(s) => self.exec_create_type(s),
             Statement::CommentOn {
                 kind,

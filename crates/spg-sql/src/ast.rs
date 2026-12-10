@@ -1158,6 +1158,8 @@ pub enum Statement {
     DropMaterializedView {
         names: Vec<String>,
         if_exists: bool,
+        /// see [`Statement::DropTable`]'s `cascade`
+        cascade: bool,
     },
     /// `CREATE TYPE name AS ENUM (…)` or `AS (field type, …)`.
     CreateType(CreateTypeStatement),
@@ -6576,22 +6578,7 @@ impl fmt::Display for Statement {
                 names,
                 if_exists,
                 cascade,
-            } => {
-                f.write_str("DROP VIEW ")?;
-                if *if_exists {
-                    f.write_str("IF EXISTS ")?;
-                }
-                for (i, n) in names.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{}", quote_ident(n))?;
-                }
-                if *cascade {
-                    f.write_str(" CASCADE")?;
-                }
-                Ok(())
-            }
+            } => write_drop(f, "VIEW", names, *if_exists, *cascade),
             Self::CreateMaterializedView(v) => v.fmt(f),
             Self::RefreshMaterializedView { name, with_data } => {
                 write!(f, "REFRESH MATERIALIZED VIEW {}", quote_ident(name))?;
@@ -6600,19 +6587,11 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::DropMaterializedView { names, if_exists } => {
-                f.write_str("DROP MATERIALIZED VIEW ")?;
-                if *if_exists {
-                    f.write_str("IF EXISTS ")?;
-                }
-                for (i, n) in names.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{}", quote_ident(n))?;
-                }
-                Ok(())
-            }
+            Self::DropMaterializedView {
+                names,
+                if_exists,
+                cascade,
+            } => write_drop(f, "MATERIALIZED VIEW", names, *if_exists, *cascade),
             Self::CreateType(t) => t.fmt(f),
             Self::CommentOn {
                 kind,
@@ -9124,6 +9103,20 @@ fn write_quoted(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
         }
     }
     f.write_str("'")
+}
+
+/// `DROP <kind> [IF EXISTS] name, … [CASCADE]`.
+fn write_drop(
+    f: &mut fmt::Formatter<'_>,
+    kind: &str,
+    names: &[String],
+    if_exists: bool,
+    cascade: bool,
+) -> fmt::Result {
+    let flag = if if_exists { "IF EXISTS " } else { "" };
+    let names: Vec<String> = names.iter().map(|n| quote_ident(n)).collect();
+    let tail = if cascade { " CASCADE" } else { "" };
+    write!(f, "DROP {kind} {flag}{}{tail}", names.join(", "))
 }
 
 /// The operator a lowered call was written as: `^` for `power`, `~` / `~*`
