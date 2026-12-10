@@ -65,3 +65,25 @@ testbed_last() {
 testbed_sync() {
     "$TESTBED_SYNC" "$TESTBED_DEVICE" --name "$TESTBED_COPY" "$@" </dev/null
 }
+
+# testbed_lock: hold the copy on TESTBED_DEVICE for this process, or say
+# who holds it and return 1. Every worktree of this clone shares one copy
+# per runner, and a second hook's sync once replaced the tree under a
+# first hook's build, which then compiled older files. The lock is a
+# flock on fd 9, so it goes away with its holder and is never stale; a
+# child of the holder (the ssh running the tier) keeps it until it ends.
+testbed_lock() {
+    local file
+    file="$(git rev-parse --git-common-dir)/spg-ci-${TESTBED_DEVICE}.lock"
+    exec 9>>"$file"
+    if ! perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1'; then
+        exec 9>&-
+        echo "precommit: ${TESTBED_DEVICE}:~/${TESTBED_DIR} is in use from this clone ($(cat "$file"))"
+        return 1
+    fi
+    printf 'pid %s, %s, since %s\n' "$$" "$PWD" "$(date '+%H:%M:%S')" >"$file"
+}
+
+testbed_unlock() {
+    exec 9>&-
+}

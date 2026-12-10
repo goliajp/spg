@@ -75,6 +75,17 @@ try_testbed() {
         echo "precommit: no $1 runner was named"
         return 1
     }
+    # held from before the sync until the tier's status is back: the
+    # `.running` check below starts only after the build, so it cannot
+    # keep another worktree's hook from syncing over this one's build
+    testbed_lock || return 1
+    local rc=0
+    grade_on_testbed || rc=$?
+    testbed_unlock
+    return $rc
+}
+
+grade_on_testbed() {
     local host=$TESTBED_HOST path=$TESTBED_DIR
     ssh -n -o BatchMode=yes -o ConnectTimeout=4 "$host" true 2>/dev/null || {
         echo "precommit: ${host} not reachable"
@@ -130,8 +141,9 @@ try_testbed() {
 }
 
 # Each pass: the named runner, then a pick that waits at most
-# SPG_TESTBED_MAX_WAIT for macOS, then one for Linux. try_testbed exits
-# with the tier's status once a runner grades the commit.
+# SPG_TESTBED_MAX_WAIT for macOS, then one for Linux; a runner whose copy
+# another worktree's hook holds is passed over. try_testbed exits with
+# the tier's status once a runner grades the commit.
 export SPG_TESTBED_MAX_WAIT=${SPG_TESTBED_MAX_WAIT:-300}
 pinned=${SPG_TESTBED:-}
 deadline=$((SECONDS + ${SPG_PRECOMMIT_MAX_WAIT:-3600}))
