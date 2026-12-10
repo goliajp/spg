@@ -3,12 +3,16 @@
 //! prepared statement again after `search_path` changes, so `NULL::text`
 //! prepared under `search_path = s, pg_catalog` names `s.text` there and
 //! the built-in once the path no longer lists `s`; a statement whose
-//! result would change type is refused as PostgreSQL refuses it.
+//! result would change type is refused as PostgreSQL refuses it. The
+//! parameter types stay as PREPARE fixed them, and the arguments are taken
+//! as those types before the statement is read again.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::Statement;
-use spg_storage::{ColumnSchema, DataType};
+use spg_sql::ast::{Expr, Statement};
+use spg_sql::namespace::{SEP, bare_of, schema_of};
+use spg_storage::{Catalog, ColumnSchema, DataType, OidClass, Value};
 
 use crate::{Engine, EngineError};
 
@@ -24,30 +28,83 @@ fn shape(cols: &[ColumnSchema]) -> Vec<(DataType, [Option<&str>; 3])> {
     cols.iter().map(|c| (c.ty, named(c))).collect()
 }
 
+/// The key a cast target written `schema.bare` keeps, its schema spelled out
+/// even for `public`, which a bare name may not reach.
+fn key_in(schema: &str, bare: &str) -> String {
+    alloc::format!("{schema}{SEP}{bare}")
+}
+
+/// The parameter types PREPARE fixed, written so that no search path reads
+/// them otherwise: a user type, its array or a relation's row type by its
+/// catalog key with the schema, a built-in by its own name; empty where no
+/// type was declared or inferred. A declared name is kept as written unless
+/// `shadowed` names the schema whose type it reaches.
+pub(super) fn fixed_types(
+    cat: &Catalog,
+    declared: &[String],
+    inferred: &[u32],
+    shadowed: &[(String, String)],
+) -> Vec<String> {
+    let named = |oid: u32| {
+        let key = |class| {
+            let k = cat.object_for_oid(class, oid)?;
+            Some(key_in(schema_of(k), bare_of(k)))
+        };
+        key(OidClass::Type)
+            .or_else(|| key(OidClass::ArrayType).map(|k| alloc::format!("{k}_array")))
+            .or_else(|| key(OidClass::RowType))
+            .or_else(|| crate::system_catalog::builtin_type_name(i64::from(oid)))
+            .unwrap_or_default()
+    };
+    let as_declared = |d: &str| {
+        let lower = d.trim().to_ascii_lowercase();
+        let (stem, array) = lower
+            .strip_suffix("[]")
+            .map_or((lower.as_str(), ""), |s| (s.trim_end(), "_array"));
+        match shadowed.iter().find(|(bare, _)| bare == stem) {
+            Some((bare, schema)) => alloc::format!("{}{array}", key_in(schema, bare)),
+            None => String::from(d),
+        }
+    };
+    (0..declared.len().max(inferred.len()))
+        .map(|i| match declared.get(i) {
+            Some(d) if !d.is_empty() => as_declared(d),
+            _ => inferred.get(i).map_or_else(String::new, |&oid| named(oid)),
+        })
+        .collect()
+}
+
 impl Engine {
     /// Read the text of the statement prepared as `name` again when the
-    /// type names the path shadows changed since it was read.
-    pub(super) fn reread_prepared(&mut self, name: &str) -> Result<(), EngineError> {
+    /// type names the path shadows changed since it was read; the
+    /// arguments `args`, taken as the parameter types PREPARE fixed, when
+    /// it was.
+    pub(super) fn reread_prepared(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Option<Vec<Value<'static>>>, EngineError> {
         let types = self.parse_types();
         let Some(entry) = self.sess().prepared_statements.get(name) else {
-            return Ok(());
+            return Ok(None);
         };
         if entry.types == types {
-            return Ok(());
+            return Ok(None);
         }
         let (source, declared) = (entry.source.clone(), entry.param_types.clone());
-        let old = entry.body.clone();
+        let (old, fixed) = (entry.body.clone(), entry.fixed.clone());
+        let params = self.execute_arguments(args, &fixed, &old)?;
         let Statement::Prepare { mut body, .. } = self.parse_leaving_collations(&source, false)?.0
         else {
-            return Ok(());
+            return Ok(Some(params));
         };
         crate::nested_joins::rewrite(self.active_catalog(), &mut body);
-        let (inferred, result) = self.describe_prepared_typed(&body, &declared)?;
-        let (_, before) = self.describe_prepared_typed(&old, &declared)?;
+        let (inferred, result) = self.describe_prepared_typed(&body, &fixed)?;
+        let (_, before) = self.describe_prepared_typed(&old, &fixed)?;
         if shape(&before) != shape(&result) {
             return Err(EngineError::Raised {
                 sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
-                message: alloc::string::String::from("cached plan must not change result type"),
+                message: String::from("cached plan must not change result type"),
             });
         }
         let zone_bind = self.zone_bind(&body, &declared, inferred);
@@ -57,6 +114,6 @@ impl Engine {
             (entry.body, entry.zone_bind, entry.result_types) = (*body, zone_bind, result_types);
             entry.types = types;
         }
-        Ok(())
+        Ok(Some(params))
     }
 }

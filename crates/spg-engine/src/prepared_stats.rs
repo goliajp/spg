@@ -36,6 +36,8 @@ pub(crate) struct PreparedSqlStatement {
     pub(crate) names_by_path: bool,
     /// The built-in type names the search path shadowed when the body was read.
     pub(crate) types: Vec<(String, String)>,
+    /// The parameter types PREPARE fixed, which a later reading keeps.
+    pub(crate) fixed: Vec<String>,
 }
 
 /// Count one execution of `name`'s plan: a statement with no parameter is
@@ -99,11 +101,12 @@ impl Engine {
         // at EXECUTE instead. Same entry point the wire's Parse uses, so the two cannot disagree
         // about which statements are preparable.
         let (inferred, result) = self.describe_prepared_typed(&bound, &param_types)?;
+        let types = self.parse_types();
+        let fixed = reread::fixed_types(self.active_catalog(), &param_types, &inferred, &types);
         let zone_bind = self.zone_bind(&body, &param_types, inferred);
         self.check_prepared(&bound, &param_types)?;
         let result_types = crate::prepared_stats::result_types(&body, &result, &param_types);
         let prepared_at = self.clock.map(|f| f());
-        let types = self.parse_types();
         alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements).insert(
             name,
             crate::PreparedSqlStatement {
@@ -116,6 +119,7 @@ impl Engine {
                 zone_bind,
                 names_by_path,
                 types,
+                fixed,
             },
         );
         Ok(QueryResult::CommandOk {
@@ -149,7 +153,7 @@ impl Engine {
         args: &[spg_sql::ast::Expr],
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        self.reread_prepared(name)?;
+        let early = self.reread_prepared(name, args)?;
         let Some(entry) = self.sess().prepared_statements.get(name) else {
             return Err(EngineError::Unsupported(alloc::format!(
                 "prepared statement \"{name}\" does not exist"
@@ -166,7 +170,10 @@ impl Engine {
         // the body was stored as parsed, before the pre-passes; the clock
         // fold among them reads the instant of each EXECUTE, as on PG 18.6
         self.preprocess(&mut body);
-        let params = self.execute_arguments(args, &declared, &body)?;
+        let params = match early {
+            Some(params) => params,
+            None => self.execute_arguments(args, &declared, &body)?,
+        };
         crate::describe_prepared::type_null_arguments(&mut body, &declared, &params);
         crate::describe_prepared::type_string_parameters(&mut body, &declared, &params);
         // in the transaction the EXECUTE runs in

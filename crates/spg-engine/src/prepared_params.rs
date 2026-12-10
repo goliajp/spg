@@ -19,7 +19,15 @@ impl Engine {
         ty: &str,
     ) -> Result<Value<'static>, EngineError> {
         let bare = without_modifier(ty);
-        let cast = spg_sql::parser::parse_expression(&alloc::format!("$1::{bare}"));
+        // a catalog key, which no text spells: a parameter type fixed with its schema
+        let cast = if ty.contains(spg_sql::namespace::SEP) {
+            Ok(Expr::Cast {
+                expr: alloc::boxed::Box::new(Expr::Placeholder(1)),
+                target: spg_sql::ast::CastTarget::Named(String::from(ty)),
+            })
+        } else {
+            spg_sql::parser::parse_expression(&alloc::format!("$1::{bare}"))
+        };
         let Ok(cast @ Expr::Cast { .. }) = cast else {
             return Ok(v);
         };
