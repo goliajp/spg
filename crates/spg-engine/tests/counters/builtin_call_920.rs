@@ -56,10 +56,12 @@ fn typed_arguments_choose_no_pgvector_overload() {
     let mut e = Engine::new();
     let c = &PGVECTOR_NAME_LOOKUPS;
 
+    // the literal sits beside a row value, so the call is neither folded
+    // to a constant nor one of the case functions the collation answers
     let untyped = moved(
         c,
         &mut e,
-        "SELECT lower('Y') FROM generate_series(1, 200) g",
+        "SELECT left('Yy', g) FROM generate_series(1, 200) g",
     );
     let typed = moved(c, &mut e, "SELECT abs(g) FROM generate_series(1, 200) g");
     if !crate::counting("pgvector lookups", typed > 0) {
