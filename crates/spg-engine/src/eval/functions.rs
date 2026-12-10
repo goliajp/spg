@@ -17130,7 +17130,7 @@ pub(crate) fn call_user_function_body<'v>(
     let out = crate::maintenance_path::body(|| -> Result<Value<'static>, EvalError> {
         Ok(if crate::subquery::expr_has_subquery(&body_expr) {
             let engine = engines.get(def)?;
-            let mut body_expr = body_expr;
+            let mut body_expr = engine.refuse_duplicate_names_in_expr(body_expr)?;
             if let Some(cat) = ctx.catalog {
                 crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, def, &names, &row.values)?;
             }

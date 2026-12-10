@@ -369,6 +369,7 @@ mod e2e_duplicate_column_names_920;
 mod e2e_duplicate_column_v7392;
 mod e2e_duplicate_table_name_920;
 mod e2e_duplicate_table_name_order_920;
+mod e2e_duplicate_table_name_routines_920;
 mod e2e_embedded_zones_920;
 mod e2e_empty_acl_920;
 mod e2e_empty_target_list_round341;

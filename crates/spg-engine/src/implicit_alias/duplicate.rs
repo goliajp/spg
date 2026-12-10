@@ -24,6 +24,7 @@ use spg_storage::Catalog;
 use super::Scopes;
 
 mod items;
+mod routines;
 mod writes;
 
 use items::made_up;
@@ -65,6 +66,14 @@ impl crate::Engine {
     /// A statement a log replays committed when it first ran, and a MySQL
     /// session has its own rule.
     pub(crate) fn refuse_duplicate_names(&self, stmt: &Statement) -> Result<bool, ParseError> {
+        self.walk_for_duplicate_names(|w| w.statement(stmt))
+    }
+
+    /// The walk `run` does, with what it found.
+    fn walk_for_duplicate_names(
+        &self,
+        run: impl FnOnce(&mut Walk<'_>) -> Found,
+    ) -> Result<bool, ParseError> {
         if self.sess().speaks_mysql || crate::replay_mode::active() {
             return Ok(false);
         }
@@ -72,7 +81,7 @@ impl crate::Engine {
         let resolves = |name: &str| self.relation_resolves(cat, name);
         let cells = (core::cell::Cell::new(false), core::cell::Cell::new(false));
         let mut walk = Walk::new(cat, &cells, &resolves);
-        match walk.statement(stmt) {
+        match run(&mut walk) {
             Ok(()) => Ok(walk.read_apart || cells.1.get()),
             Err(name) => Err(walk.missing.take().unwrap_or_else(|| refusal(&name))),
         }

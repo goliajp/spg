@@ -17,6 +17,8 @@ pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
 mod json_oid;
+mod plpgsql_bound;
+use plpgsql_bound::with_positional;
 mod mysql_collated;
 pub(crate) mod mysql_compound_interval;
 pub(crate) mod mysql_dates;
@@ -5339,6 +5341,8 @@ impl crate::Engine {
         // own FROM shadows a same-named argument, as in PG
         let owned: alloc::vec::Vec<Value<'static>> =
             args.values.iter().map(|v| v.clone().into_owned()).collect();
+        self.refuse_duplicate_names_in_query(stmt)
+            .map_err(crate::plpgsql::errors::engine_to_eval)?;
         let bound = bind_user_fn_args(self.active_catalog(), stmt, def, arg_names, &owned)
             .map_err(|e| EvalError::TypeMismatch {
                 detail: alloc::format!("function {:?}: {e}", def.name),
@@ -5573,7 +5577,7 @@ impl crate::Engine {
             Value<'static>,
             crate::triggers::TriggerError,
         > {
-            let stmt = &with_positional(def, stmt, &args.values)?;
+            let stmt = &with_positional(self, def, stmt, &args.values)?;
             let spg_sql::ast::Statement::Select(s) = stmt else {
                 return Err(crate::triggers::TriggerError::EvalFailed {
                     function: def.name.clone(),
@@ -5601,7 +5605,7 @@ impl crate::Engine {
             ),
             crate::triggers::TriggerError,
         > {
-            let stmt = &with_positional(def, stmt, &args.values)?;
+            let stmt = &with_positional(self, def, stmt, &args.values)?;
             let spg_sql::ast::Statement::Select(s) = stmt else {
                 return Err(crate::triggers::TriggerError::EvalFailed {
                     function: def.name.clone(),
@@ -5661,7 +5665,7 @@ impl crate::Engine {
         let run_select = |stmt: &spg_sql::ast::Statement,
                           what: &str|
          -> Result<crate::QueryResult, crate::triggers::TriggerError> {
-            let stmt = &with_positional(def, stmt, args)?;
+            let stmt = &with_positional(self, def, stmt, args)?;
             let spg_sql::ast::Statement::Select(s) = stmt else {
                 return Err(crate::triggers::TriggerError::EvalFailed {
                     function: def.name.clone(),
@@ -5738,24 +5742,6 @@ fn plpgsql_block(
     })?;
     engine.with_session_facts(Some(def), &mut block);
     Ok(block)
-}
-
-/// `stmt` from a plpgsql body with `$n` read as the function's n-th argument.
-fn with_positional(
-    def: &spg_storage::FunctionDef,
-    stmt: &spg_sql::ast::Statement,
-    args: &[Value<'static>],
-) -> Result<spg_sql::ast::Statement, crate::triggers::TriggerError> {
-    let mut bound = stmt.clone();
-    crate::substitute::substitute_placeholders(&mut bound, args).map_err(|e| {
-        crate::triggers::TriggerError::EvalFailed {
-            function: def.name.clone(),
-            cause: EvalError::TypeMismatch {
-                detail: alloc::format!("{e}"),
-            },
-        }
-    })?;
-    Ok(bound)
 }
 
 /// v7.39 (round 236) — resolve an ARRAY constructor's element types the way

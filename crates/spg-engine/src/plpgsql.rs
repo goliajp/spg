@@ -183,6 +183,7 @@ impl Engine {
         let resolver_fn =
             |stmt: &spg_sql::ast::Statement| -> Result<Value<'static>, triggers::TriggerError> {
                 let mut eng = engine();
+                eng.refuse_duplicate_names_in_body(stmt).map_err(failed)?;
                 let r = eng
                     .execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token())
                     .map_err(failed)?;
@@ -208,6 +209,7 @@ impl Engine {
             triggers::TriggerError,
         > {
             let mut eng = engine();
+            eng.refuse_duplicate_names_in_body(stmt).map_err(failed)?;
             let r = eng
                 .execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token())
                 .map_err(failed)?;
@@ -227,6 +229,7 @@ impl Engine {
         // writes run in place, so an `EXCEPTION` clause can catch what they raise
         let write_fn = |stmt: &spg_sql::ast::Statement| -> Result<(), triggers::TriggerError> {
             let mut eng = engine();
+            eng.refuse_duplicate_names_in_body(stmt).map_err(failed)?;
             let r = eng.execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token());
             let rows = match r.map_err(failed)? {
                 QueryResult::CommandOk { affected, .. } => affected,

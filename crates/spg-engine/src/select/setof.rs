@@ -175,6 +175,7 @@ impl Engine {
                 "function {name}(): a set-returning body must be a SELECT"
             )));
         };
+        self.refuse_duplicate_names_in_query(&body_select)?;
         let bound = crate::eval::bind_user_fn_args(
             self.active_catalog(),
             &body_select,

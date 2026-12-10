@@ -123,6 +123,9 @@ impl Engine {
             return Ok(());
         };
         let stmts = spg_sql::parser::parse_stored_statements(body).map_err(EngineError::Parse)?;
+        for st in &stmts {
+            self.refuse_duplicate_names_in_body(st)?;
+        }
         self.refuse_missing_reg_literals(&stmts, body)?;
         // OUT parameters are the row its last statement answers
         let answers = |st: &Statement| match st {
