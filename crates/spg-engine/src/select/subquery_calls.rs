@@ -184,7 +184,15 @@ impl Engine {
             }
         }
         let order_by = stmt.order_by.iter().map(|o| &o.expr);
-        for e in stmt.where_.iter().chain(&stmt.having).chain(order_by) {
+        // a JOIN's ON is analysed whether or not a pair of rows reaches it
+        let on = (stmt.from.iter()).flat_map(|f| f.joins.iter().filter_map(|j| j.on.as_ref()));
+        for e in stmt
+            .where_
+            .iter()
+            .chain(&stmt.having)
+            .chain(order_by)
+            .chain(on)
+        {
             collect_function_calls(e, &mut calls);
         }
         let (cat, mysql) = (self.active_catalog(), self.sess().speaks_mysql);
@@ -207,6 +215,10 @@ impl Engine {
                         detail: alloc::format!("type {ty} is not composite"),
                     }));
                 }
+                continue;
+            }
+            // `WHERE CURRENT OF c` names a cursor, not a function
+            if name == spg_sql::parser::CURRENT_OF {
                 continue;
             }
             let refused = crate::json_args::refuse(&name, &args, &cols, mysql)

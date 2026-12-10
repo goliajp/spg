@@ -72,6 +72,9 @@ impl Engine {
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
         let mysql = self.sess().speaks_mysql;
+        // the WHERE's calls; a SET value may hold the marker `DEFAULT` is read as
+        let calls = dml_shaped_select(table, alias, where_, None, &[], from);
+        self.validate_function_names(&calls)?;
         let shaped = dml_shaped_select(table, alias, where_, None, set, from);
         let returned = returning.map(|r| dml_shaped_select(table, alias, None, Some(r), &[], from));
         for shaped in core::iter::once(shaped).chain(returned) {

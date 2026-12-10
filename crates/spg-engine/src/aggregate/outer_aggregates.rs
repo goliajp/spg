@@ -84,6 +84,13 @@ pub(crate) fn refuse_misplaced(
             return Err(at(t, "WHERE"));
         }
     }
+    let mut ons = s
+        .from
+        .iter()
+        .flat_map(|f| f.joins.iter().filter_map(|j| j.on.as_ref()));
+    if let Some(t) = ons.find_map(|on| own_aggregate(on, s, names)) {
+        return Err(at(t, "JOIN conditions"));
+    }
     let from = s
         .from
         .iter()
