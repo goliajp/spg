@@ -1,12 +1,93 @@
 //! What a DROP of a relation finds depending on it: the views reading
 //! it, and the foreign keys pointing at it.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Engine, EngineError};
+use super::body_collations::BodyIndex;
+use crate::{Engine, EngineError, QueryResult};
+
+/// The routine bodies a statement reads, once: none until a view's drop
+/// first asks. A body's reads stay as bound when it was made, and a
+/// routine dropped since is skipped, so one reading serves every view the
+/// statement takes.
+pub(crate) type Bodies = Option<Rc<BodyIndex>>;
 
 impl Engine {
+    /// The bodies `slot` holds, read now if it holds none.
+    pub(crate) fn read_bodies(&self, slot: &mut Bodies) -> Rc<BodyIndex> {
+        let read = slot.get_or_insert_with(|| Rc::new(BodyIndex::of(self.active_catalog())));
+        Rc::clone(read)
+    }
+
+    /// v7.17.0 Phase 1.2 — `DROP VIEW [IF EXISTS] name [, name…]`.
+    pub(crate) fn exec_drop_view(
+        &mut self,
+        names: &[String],
+        if_exists: bool,
+        cascade: bool,
+    ) -> Result<QueryResult, EngineError> {
+        self.drop_views(names, if_exists, cascade, &mut None)
+    }
+
+    /// `DROP VIEW`, the routine bodies read at most once into `bodies`.
+    pub(crate) fn drop_views(
+        &mut self,
+        names: &[String],
+        if_exists: bool,
+        cascade: bool,
+        bodies: &mut Bodies,
+    ) -> Result<QueryResult, EngineError> {
+        let mut removed = 0usize;
+        for name in names {
+            // 9.0.0 — as for a table: a view another view reads cannot go without taking it.
+            if self.active_catalog().view(name).is_some() {
+                self.settle_view_dependents("view", name, &[], cascade, bodies)?;
+            }
+            // v7.39 (round 469) — a bare DROP names the session's
+            // temporary view first, the way `Catalog::drop_table` resolves a temporary table.
+            let key = self.active_catalog().view_key(name);
+            let was_present = self.active_catalog_mut().drop_view(&key);
+            if was_present {
+                self.active_catalog_mut()
+                    .clear_object_owner(spg_storage::NonTableKind::View, &key);
+            }
+            if was_present && key != *name {
+                self.sess_mut().temp_views.remove(name);
+                self.refresh_temp_prefix();
+            }
+            if !was_present {
+                self.drop_target_missing("view", name, if_exists)?;
+            }
+            if was_present {
+                removed += 1;
+            }
+        }
+        Ok(QueryResult::CommandOk {
+            affected: removed,
+            modified_catalog: removed > 0 && self.catalog_change_is_committed(),
+        })
+    }
+
+    /// Take the views `views` (key, whether materialized) with CASCADE,
+    /// as dependents of something a DROP takes, the routine bodies read
+    /// at most once into `bodies`.
+    pub(crate) fn drop_dependent_views(
+        &mut self,
+        views: impl IntoIterator<Item = (String, bool)>,
+        bodies: &mut Bodies,
+    ) -> Result<(), EngineError> {
+        for (view, materialized) in views {
+            if materialized {
+                self.exec_drop_materialized_view(&[view], true)?;
+            } else {
+                self.drop_views(&[view], true, true, bodies)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The views and materialized views that read `name`, transitively:
     /// a view over a view is as broken by the drop as the first one.
     pub(crate) fn dependent_views(
@@ -96,14 +177,15 @@ impl Engine {
         name: &str,
         fks: &[(String, String)],
         cascade: bool,
+        bodies: &mut Bodies,
     ) -> Result<(), EngineError> {
         // the relation's row type goes with it, and the columns of that type
+        let bodies = self.read_bodies(bodies);
         let cat = self.active_catalog();
         let key = cat
             .get(name)
             .map_or_else(|| cat.view_key(name), |t| t.schema().name.clone());
-        let bodies = super::body_collations::BodyIndex::of(cat);
-        let mut walk = super::function_deps::Walk::named(bodies, []);
+        let mut walk = super::function_deps::Walk::named(Rc::clone(&bodies), []);
         let plan = self.plan_type_uses(&key, &[], &mut walk);
         // refused, every dependent is in the one refusal: the type's uses, then the rest
         let type_uses = if cascade {
@@ -116,7 +198,7 @@ impl Engine {
         if cascade {
             dropped = self.type_told(&plan);
             self.take_dependents(walk.into_deps())?;
-            self.drop_type_uses(plan)?;
+            self.drop_type_uses(plan, &bodies)?;
         }
         let deps = self.dependent_views(&key);
         if deps.is_empty() && fks.is_empty() && type_uses.is_empty() {

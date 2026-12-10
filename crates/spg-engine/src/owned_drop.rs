@@ -54,9 +54,10 @@ impl Engine {
         // each dropped on its own and with CASCADE, so what depends on it is
         // known, dependents first by kind (a view before its table)
         let mut found: Vec<(u32, String, Vec<String>)> = Vec::new();
+        let mut bodies = None;
         for (oid, item) in owned {
             let before = self.sess().pending_notices.len();
-            let _: crate::QueryResult = self.drop_one_owned(&item)?;
+            let _: crate::QueryResult = self.drop_one_owned(&item, &mut bodies)?;
             let raised = self.sess_mut().pending_notices.split_off(before);
             let mut dependents = Vec::new();
             for n in raised {
@@ -217,10 +218,14 @@ impl Engine {
         out
     }
 
-    fn drop_one_owned(&mut self, item: &Owned) -> Result<crate::QueryResult, EngineError> {
+    fn drop_one_owned(
+        &mut self,
+        item: &Owned,
+        bodies: &mut crate::ddl::view_dependents::Bodies,
+    ) -> Result<crate::QueryResult, EngineError> {
         let one = |k: &String| alloc::vec![k.clone()];
         match item {
-            Owned::View(k) => self.exec_drop_view(&one(k), true, true),
+            Owned::View(k) => self.drop_views(&one(k), true, true, bodies),
             Owned::MatView(k) => self.exec_drop_materialized_view(&one(k), true),
             Owned::Table(k) => self.exec_drop_table(one(k), false, true, true),
             Owned::Sequence(k) => self.exec_drop_sequence(&one(k), true, true),

@@ -52,14 +52,8 @@ impl Engine {
             )));
         }
         self.notice_cascade(&listed);
-        for (kind, view) in views {
-            if kind == "materialized view" {
-                self.exec_drop_materialized_view(&[view], true)?;
-            } else {
-                self.exec_drop_view(&[view], true, true)?;
-            }
-        }
-        Ok(())
+        let views = (views.into_iter()).map(|(kind, v)| (v, kind == "materialized view"));
+        self.drop_dependent_views(views, &mut None)
     }
 
     pub(crate) fn views_calling_aggregate(&self, key: &str) -> Vec<(&'static str, String)> {

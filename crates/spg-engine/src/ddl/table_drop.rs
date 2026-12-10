@@ -93,9 +93,10 @@ impl Engine {
         told.extend(closure.into_iter().map(|(d, _)| d));
         self.notice_dropped(&told);
         // what depends through routines first, then the uses themselves
+        let bodies = alloc::rc::Rc::clone(found.walk.bodies());
         self.take_dependents(found.walk.into_deps())?;
         for plan in found.type_uses {
-            self.drop_type_uses(plan)?;
+            self.drop_type_uses(plan, &bodies)?;
         }
         self.remove_foreign_keys(&found.keys);
         for key in found.tables.iter().rev() {

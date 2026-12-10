@@ -93,6 +93,7 @@ impl BodyIndex {
 }
 
 fn read(cat: &Catalog, key: &str, f: &FunctionDef) -> Option<Body> {
+    crate::bump_counter!(crate::cost_counters::ROUTINE_BODY_PARSES);
     let mut stmts = spg_sql::parser::parse_stored_statements(&f.body).ok()?;
     let reads = core::cell::RefCell::new(Vec::new());
     let mut calls: Vec<(String, Vec<Expr>)> = Vec::new();

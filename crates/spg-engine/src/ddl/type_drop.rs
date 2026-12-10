@@ -206,7 +206,7 @@ impl Engine {
         }
         let told = self.type_told(&plan);
         self.take_dependents(walk.into_deps())?;
-        self.drop_type_uses(plan)?;
+        self.drop_type_uses(plan, bodies)?;
         self.notice_dropped(&told);
         Ok(())
     }
@@ -243,7 +243,12 @@ impl Engine {
 
     /// Take the uses `plan` found; what depends on them through a function
     /// is the walk's, taken before.
-    pub(crate) fn drop_type_uses(&mut self, plan: TypeUses) -> Result<(), EngineError> {
+    pub(crate) fn drop_type_uses(
+        &mut self,
+        plan: TypeUses,
+        bodies: &Rc<BodyIndex>,
+    ) -> Result<(), EngineError> {
+        let mut bodies = Some(Rc::clone(bodies));
         // a view reading a column goes before the column, as part of this drop
         let (views, rest): (Vec<_>, Vec<_>) =
             (plan.uses.into_iter()).partition(|(u, _)| matches!(u, Dependent::View(..)));
@@ -270,7 +275,7 @@ impl Engine {
                     self.exec_drop_materialized_view(&[k], true)?;
                 }
                 Dependent::View(k, false) => {
-                    self.exec_drop_view(&[k], true, true)?;
+                    self.drop_views(&[k], true, true, &mut bodies)?;
                 }
             }
         }

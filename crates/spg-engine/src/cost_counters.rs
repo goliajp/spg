@@ -37,3 +37,6 @@ pub static BUILTIN_NAME_LOOKUPS: AtomicU64 = AtomicU64::new(0);
 pub static MYSQL_REGEX_COMPILES: AtomicU64 = AtomicU64::new(0);
 /// Texts read as a vector or a halfvec.
 pub static VECTOR_TEXT_PARSES: AtomicU64 = AtomicU64::new(0);
+/// SQL-standard routine bodies parsed to see what they read, call or
+/// hold for a DROP's dependents.
+pub static ROUTINE_BODY_PARSES: AtomicU64 = AtomicU64::new(0);

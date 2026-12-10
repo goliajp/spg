@@ -101,7 +101,7 @@ mod type_drop;
 mod types;
 pub(crate) mod view_collations;
 mod view_columns;
-mod view_dependents;
+pub(crate) mod view_dependents;
 pub(crate) mod view_operators;
 pub(crate) mod view_routines;
 mod view_usage;
@@ -5632,44 +5632,6 @@ impl Engine {
         self.active_catalog()
             .get(name)
             .map_or_else(|| String::from(name), |t| t.schema().name.clone())
-    }
-
-    /// v7.17.0 Phase 1.2 — `DROP VIEW [IF EXISTS] name [, name…]`.
-    pub(crate) fn exec_drop_view(
-        &mut self,
-        names: &[String],
-        if_exists: bool,
-        cascade: bool,
-    ) -> Result<QueryResult, EngineError> {
-        let mut removed = 0usize;
-        for name in names {
-            // 9.0.0 — as for a table: a view another view reads cannot go without taking it.
-            if self.active_catalog().view(name).is_some() {
-                self.settle_view_dependents("view", name, &[], cascade)?;
-            }
-            // v7.39 (round 469) — a bare DROP names the session's
-            // temporary view first, the way `Catalog::drop_table` resolves a temporary table.
-            let key = self.active_catalog().view_key(name);
-            let was_present = self.active_catalog_mut().drop_view(&key);
-            if was_present {
-                self.active_catalog_mut()
-                    .clear_object_owner(spg_storage::NonTableKind::View, &key);
-            }
-            if was_present && key != *name {
-                self.sess_mut().temp_views.remove(name);
-                self.refresh_temp_prefix();
-            }
-            if !was_present {
-                self.drop_target_missing("view", name, if_exists)?;
-            }
-            if was_present {
-                removed += 1;
-            }
-        }
-        Ok(QueryResult::CommandOk {
-            affected: removed,
-            modified_catalog: removed > 0 && self.catalog_change_is_committed(),
-        })
     }
 }
 

@@ -201,15 +201,8 @@ impl Engine {
                 .collect();
             self.notice_cascade(&listed);
         }
-        for (kind, view) in readers {
-            let names = [view];
-            if kind == "materialized view" {
-                self.exec_drop_materialized_view(&names, true)?;
-            } else {
-                self.exec_drop_view(&names, true, true)?;
-            }
-        }
-        Ok(())
+        let views = (readers.into_iter()).map(|(kind, v)| (v, kind == "materialized view"));
+        self.drop_dependent_views(views, &mut None)
     }
 
     /// The views and materialized views that read `column` of `tbl`, as

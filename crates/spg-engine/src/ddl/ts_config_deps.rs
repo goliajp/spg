@@ -67,6 +67,7 @@ impl Engine {
             )));
         }
         self.notice_cascade(&listed);
+        let mut bodies = None;
         for reader in readers {
             match reader {
                 Reader::Index { table, name } => {
@@ -80,7 +81,7 @@ impl Engine {
                     self.exec_drop_materialized_view(&[key], true)?;
                 }
                 Reader::View { key, .. } => {
-                    self.exec_drop_view(&[key], true, true)?;
+                    self.drop_views(&[key], true, true, &mut bodies)?;
                 }
             }
         }
