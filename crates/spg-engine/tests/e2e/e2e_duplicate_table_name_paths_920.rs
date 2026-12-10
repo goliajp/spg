@@ -86,6 +86,43 @@ fn a_put_off_trigger_write_is_refused_inside_the_body() {
     run_cases(CAUGHT, primary);
 }
 
+/// A transition table a put-off write names twice is refused as 42712
+/// where the body reaches it, with the transition tables in scope, as in
+/// PostgreSQL 18.6.
+const TRANSITION: &str = r#"
+create table log (x int)
+create table e (v int)
+create function st() returns trigger language plpgsql as $$ begin begin insert into log select count(*) from nt, nt; exception when duplicate_alias then insert into log values (-1); end; return null; end $$
+create trigger tg after insert on e referencing new table as nt for each statement execute function st()
+insert into e values (1), (2)
+select (select count(*) from e), (select string_agg(x::text, ',' order by x) from log)	2|-1
+create table e2 (v int)
+create function st2() returns trigger language plpgsql as $$ begin insert into log select count(*) from nt, nt; return null; end $$
+create trigger tg2 after insert on e2 referencing new table as nt for each statement execute function st2()
+insert into e2 values (1)	ERROR: 42712: table name "nt" specified more than once
+select (select count(*) from e2), (select string_agg(x::text, ',' order by x) from log)	0|-1
+create table e3 (v int)
+insert into e3 values (1), (2)
+create function st3() returns trigger language plpgsql as $$ begin begin insert into log select count(*) from ot, ot; exception when duplicate_alias then insert into log values (-3); end; return null; end $$
+create trigger tg3 after delete on e3 referencing old table as ot for each statement execute function st3()
+delete from e3 where v = 1
+select (select count(*) from e3), (select string_agg(x::text, ',' order by x) from log)	1|-3,-1
+create function st4() returns trigger language plpgsql as $$ begin insert into log select count(*) from ot, ot; return null; end $$
+create trigger tg4 after delete on e3 referencing old table as ot for each statement execute function st4()
+delete from e3 where v = 2	ERROR: 42712: table name "ot" specified more than once
+select (select count(*) from e3), (select string_agg(x::text, ',' order by x) from log)	1|-3,-1
+create table e5 (v int)
+create function rt() returns trigger language plpgsql as $$ begin begin insert into log select count(*) from nt, nt; exception when duplicate_alias then insert into log values (-5); end; return null; end $$
+create trigger tg5 after insert on e5 referencing new table as nt for each row execute function rt()
+insert into e5 values (1)
+select (select count(*) from e5), (select string_agg(x::text, ',' order by x) from log)	1|-5,-3,-1
+"#;
+
+#[test]
+fn a_put_off_write_naming_a_transition_table_twice_is_caught() {
+    run_cases(TRANSITION, primary);
+}
+
 /// A catalog relation the parser renames is stored in a body's text as it
 /// was written, so it is still the unaliased relation read back.
 const STORED: &str = r#"

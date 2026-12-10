@@ -274,7 +274,10 @@ impl TriggerReader {
         function: &str,
         stmt: &Statement,
     ) -> Result<(), TriggerError> {
-        (self.engine.refuse_duplicate_names_in_body(stmt))
+        // with the transition tables in scope, as the write runs with them
+        let mut own = stmt.clone();
+        crate::transition_tables::with_ctes(&mut own, &self.ctes);
+        (self.engine.refuse_duplicate_names_in_body(&own))
             .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))
     }
 
