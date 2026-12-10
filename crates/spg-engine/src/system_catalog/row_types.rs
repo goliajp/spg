@@ -22,10 +22,20 @@ fn relation_oid(cat: &Catalog, key: &str) -> Option<i64> {
 }
 
 /// The name `regtype` shows for the row type with this oid: the
-/// relation's, qualified when the search path would not reach it.
+/// relation's, qualified when the search path would not reach it or a
+/// built-in type of its name comes first.
 pub(crate) fn row_type_name(cat: &Catalog, oid: i64) -> Option<String> {
-    let rel = relation_oid(cat, relation_of_row_type(cat, oid)?)?;
-    super::relation_display_for_oid(cat, rel)
+    let key = relation_of_row_type(cat, oid)?;
+    // a built-in type of the relation's name comes first, as for any type
+    if crate::reg_names::shadows_built_in(cat, key) == Some(false) {
+        let q = crate::eval::strings::pg_quote_ident;
+        let (schema, bare) = (
+            spg_sql::namespace::schema_of(key),
+            spg_sql::namespace::bare_of(key),
+        );
+        return Some(alloc::format!("{}.{}", q(schema), q(bare)));
+    }
+    super::relation_display_for_oid(cat, relation_oid(cat, key)?)
 }
 
 /// The row type a written type name names: a table or view the name

@@ -3238,10 +3238,6 @@ fn eval_function_call_inner(
         // bare when the name finds this type, as `format_type` shows it
         let is_enum = |e: &Expr| {
             let key = is_user_type(e)?;
-            let shown = match ctx.catalog {
-                Some(cat) => crate::user_type_arrays::typeof_shown(cat, &key),
-                None => spg_sql::namespace::display_key(&key),
-            };
             // `coalesce(<enum array>, NULL)` is an array of it; a domain over
             // an array is its own type
             let array = ctx
@@ -3251,6 +3247,18 @@ fn eval_function_call_inner(
                     ctx.catalog
                         .is_none_or(|c| !c.domain_types().contains_key(&key))
                 });
+            let shown = match ctx.catalog {
+                // one shadowing a built-in goes by its schema, or its regtype would be the built-in
+                Some(cat)
+                    if array.is_none()
+                        && crate::reg_names::shadows_built_in(cat, &key) == Some(true) =>
+                {
+                    let (schema, bare) = spg_sql::namespace::split_key(&key);
+                    return Some(alloc::format!("{schema}.{bare}"));
+                }
+                Some(cat) => crate::user_type_arrays::typeof_shown(cat, &key),
+                None => spg_sql::namespace::display_key(&key),
+            };
             Some(if array.is_some() {
                 alloc::format!("{shown}[]")
             } else {

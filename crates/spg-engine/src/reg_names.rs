@@ -149,15 +149,21 @@ pub(crate) fn user_type(cat: &Catalog, oid: i64) -> Option<String> {
 }
 
 /// A user type's name, bare when the search path finds this type under it
-/// (a built-in type of that name comes first, as `pg_catalog` does).
+/// (a built-in type of that name comes first, as `pg_catalog` does, unless
+/// the path lists this type's schema before `pg_catalog`).
 pub(crate) fn visible_type(cat: &Catalog, key: &str) -> String {
     let bare = spg_sql::namespace::bare_of(key);
     let ext = crate::system_catalog::extension_types::oid_of_name(cat, bare);
     // a relation's row type is reached as the relation is
     let reached = cat.user_type_key(bare).or_else(|| cat.path_key(bare));
-    let visible = crate::conversions::regtype_name_to_oid(bare).is_none()
-        && (reached.as_deref() == Some(key)
-            || ext.is_some() && ext == cat.oid_of(spg_storage::OidClass::Type, key).map(i64::from));
+    let visible = match shadows_built_in(cat, key) {
+        Some(first) => first,
+        None => {
+            reached.as_deref() == Some(key)
+                || ext.is_some()
+                    && ext == cat.oid_of(spg_storage::OidClass::Type, key).map(i64::from)
+        }
+    };
     let q = crate::eval::strings::pg_quote_ident;
     if visible {
         q(bare)
@@ -165,6 +171,19 @@ pub(crate) fn visible_type(cat: &Catalog, key: &str) -> String {
         // `public`'s key is the bare name
         alloc::format!("{}.{}", q(spg_sql::namespace::schema_of(key)), q(bare))
     }
+}
+
+/// For a user type or row type keyed `key` whose bare name is a built-in
+/// type's, whether the name reaches it: only through a schema the search
+/// path lists before `pg_catalog`, the first of them that holds a type of
+/// that name. `None` for a name no built-in type has.
+pub(crate) fn shadows_built_in(cat: &Catalog, key: &str) -> Option<bool> {
+    let bare = spg_sql::namespace::bare_of(key);
+    crate::conversions::regtype_name_to_oid(bare)?;
+    let first = (cat.schemas_before_catalog().iter())
+        .map(|s| spg_sql::namespace::qualified_key(s, bare))
+        .find(|k| cat.user_type_key(k).is_some() || cat.row_type_oid(k).is_some());
+    Some(first.as_deref() == Some(key))
 }
 
 /// A value domain `key`'s CHECK `constraint` refuses, in PostgreSQL's

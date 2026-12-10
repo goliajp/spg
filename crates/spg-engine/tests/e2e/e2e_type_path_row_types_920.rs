@@ -201,3 +201,56 @@ fn regtype_and_pg_typeof_name_the_type_the_path_reaches() {
         ],
     );
 }
+
+/// A user type or row type of a built-in's name shows bare only where the
+/// path lists its schema before `pg_catalog`, and with its schema wherever
+/// `pg_catalog` comes first. SPG showed a row type bare whenever its
+/// relation was reachable, and an enum with its schema even where it
+/// shadowed the built-in.
+#[test]
+fn a_type_of_a_built_in_name_shows_bare_only_where_it_shadows_it() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA s", ""),
+            ("CREATE TABLE s.text (x int)", ""),
+            ("CREATE SCHEMA t4", ""),
+            ("CREATE TYPE t4.text AS ENUM ('a')", ""),
+            ("CREATE SCHEMA t5", ""),
+            ("CREATE TABLE t5.int2 (x int)", ""),
+            ("SET search_path = s, public", ""),
+            (
+                "SELECT format_type('s.text'::regtype, NULL), 's.text'::regtype",
+                "s.text|s.text",
+            ),
+            ("SET search_path = s, pg_catalog, public", ""),
+            (
+                "SELECT format_type('s.text'::regtype, NULL), 's.text'::regtype",
+                "text|text",
+            ),
+            ("SET search_path = t5, public", ""),
+            (
+                "SELECT 't5.int2'::regtype, format_type('t5.int2'::regtype, NULL)",
+                "t5.int2|t5.int2",
+            ),
+            ("SET search_path = t4, public", ""),
+            (
+                "SELECT format_type('t4.text'::regtype, NULL), 't4.text'::regtype",
+                "t4.text|t4.text",
+            ),
+            ("SET search_path = t4, pg_catalog, public", ""),
+            ("SELECT format_type('t4.text'::regtype, NULL)", "text"),
+            (
+                "SELECT pg_typeof('a'::text), \
+                 pg_typeof('a'::text)::oid = 't4.text'::regtype::oid",
+                "text|t",
+            ),
+            (
+                "SELECT 'a'::text + 1",
+                "ERROR:  42883: operator does not exist: text + integer\nHINT:  No operator matches the \
+                 given name and argument types. You might need to add explicit type casts.",
+            ),
+        ],
+    );
+}
