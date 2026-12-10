@@ -50,6 +50,42 @@ fn a_trigger_body_off_the_live_path_is_refused() {
     run_cases(TRIGGERS, primary);
 }
 
+/// A write a trigger's body puts off is refused where the body reaches
+/// it, so the body's EXCEPTION clause catches it, as in PostgreSQL 18.6;
+/// a body with no SELECT is checked too.
+const CAUGHT: &str = r#"
+create table t (v int)
+insert into t values (1), (2)
+create table log (x int)
+create table parent (id int primary key)
+create table c (id int, pid int references parent on delete cascade)
+create function trg() returns trigger language plpgsql as $$ begin begin insert into log select 1 from t, t; exception when duplicate_alias then insert into log values (-1); end; return old; end $$
+create trigger tg before delete on c for each row execute function trg()
+insert into parent values (1)
+insert into c values (10, 1)
+delete from parent where id = 1
+select (select count(*) from parent), (select count(*) from c), (select string_agg(x::text, ',') from log)	0|0|-1
+create table c2 (id int, pid int references parent on delete cascade)
+create function trg2() returns trigger language plpgsql as $$ begin begin delete from log using t, t; exception when duplicate_alias then insert into log values (-2); end; begin execute 'insert into log select 1 from t, t'; exception when duplicate_alias then insert into log values (-3); end; return old; end $$
+create trigger tg2 before delete on c2 for each row execute function trg2()
+insert into parent values (2)
+insert into c2 values (20, 2)
+delete from parent where id = 2
+select (select count(*) from parent), (select count(*) from c2), (select string_agg(x::text, ',' order by x) from log)	0|0|-3,-2,-1
+create table c3 (id int, pid int references parent on delete cascade)
+create function trg3() returns trigger language plpgsql as $$ begin update log set x = 0 from t, t; return old; end $$
+create trigger tg3 before delete on c3 for each row execute function trg3()
+insert into parent values (3)
+insert into c3 values (30, 3)
+delete from parent where id = 3	DUP_T
+select (select count(*) from parent), (select count(*) from c3), (select string_agg(x::text, ',' order by x) from log)	1|1|-3,-2,-1
+"#;
+
+#[test]
+fn a_put_off_trigger_write_is_refused_inside_the_body() {
+    run_cases(CAUGHT, primary);
+}
+
 /// A catalog relation the parser renames is stored in a body's text as it
 /// was written, so it is still the unaliased relation read back.
 const STORED: &str = r#"

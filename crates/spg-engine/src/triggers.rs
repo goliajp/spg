@@ -175,12 +175,10 @@ enum BodyOutcome {
     Continue(Option<String>),
 }
 
-/// Where RAISE NOTICE / WARNING / INFO messages go, for the caller to send;
-/// a call from a SELECT has none and drops them.
+/// Where RAISE NOTICE / WARNING / INFO messages go, for the caller to send; a SELECT drops them.
 pub type NoticeSink = core::cell::RefCell<Vec<(crate::NoticeSeverity, String)>>;
 
-/// Shared parameters every body-stmt evaluation needs. Bundled so the recursive `execute_stmts`
-/// doesn't have to thread eight individual `&str` / `&[…]` args around.
+/// What every statement of a body is run with, bundled for the recursive `execute_stmts`.
 struct BodyCtx<'a> {
     function: &'a str,
     table_name: &'a str,
@@ -194,14 +192,14 @@ struct BodyCtx<'a> {
     notice_sink: Option<&'a NoticeSink>,
     /// runs a query once for its columns and every row: FOR … IN, the INTOs
     for_query_resolver: Option<&'a ForQueryResolver<'a>>,
+    /// refuses a write a trigger's body puts off, as PostgreSQL analyses it there
+    put_off_check: Option<&'a WriteResolver<'a>>,
     /// where `RETURN NEXT` / `RETURN QUERY` append their rows; `None` outside a SETOF function
     set_sink: Option<&'a core::cell::RefCell<Vec<Vec<Value<'static>>>>>,
-    /// 8.0.3 — runs an embedded write against the engine as the walker
-    /// reaches it. Present only for a DO block; a trigger fires inside a
-    /// row-write borrow of the catalog and still defers.
+    /// 8.0.3 — runs an embedded write against the engine as the walker reaches it: a DO
+    /// block's; a trigger fires inside a row-write borrow of the catalog and still defers.
     write_resolver: Option<&'a WriteResolver<'a>>,
-    /// The savepoint hook a nested block with an EXCEPTION clause rolls its
-    /// writes back by; `None` where there is no savepoint (triggers, scalars).
+    /// how a nested block with an EXCEPTION clause rolls its writes back; `None` in triggers, scalars
     savepoint: Option<&'a dyn Fn(BlockSavepoint)>,
     /// where a live body is, for CONTEXT lines and GET DIAGNOSTICS
     trace: Option<&'a Trace<'a>>,
@@ -1600,6 +1598,7 @@ fn do_block<'a>(
         select_into_resolver,
         notice_sink,
         for_query_resolver,
+        put_off_check: None,
         set_sink,
         write_resolver,
         savepoint,

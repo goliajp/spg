@@ -14,6 +14,9 @@ pub(super) fn put_off(
     ctx: &BodyCtx<'_>,
     mut stmt: Statement,
 ) -> Result<DeferredEmbeddedStmt, TriggerError> {
+    if let Some(check) = ctx.put_off_check {
+        check(&stmt)?;
+    }
     if let Some(run) = ctx.for_query_resolver {
         answer_reads_of(ctx.table_name, run, &mut stmt)?;
     }

@@ -104,6 +104,9 @@ fn fire_with(
     let name = function.name.as_str();
     let into = reader.map(|r| move |s: &spg_sql::ast::Statement| r.select_into(name, s));
     let query = reader.map(|r| move |s: &spg_sql::ast::Statement| r.for_query(name, s));
+    let check =
+        reader.map(|r| move |s: &spg_sql::ast::Statement| r.refuse_duplicate_names(name, s));
+    let check: Option<&WriteResolver<'_>> = check.as_ref().map(|f| f as _);
     let into: Option<&SelectIntoResolver<'_>> = match live {
         Some(h) => Some(h.select_into),
         None => into.as_ref().map(|f| f as _),
@@ -235,6 +238,7 @@ fn fire_with(
         select_into_resolver: into,
         notice_sink,
         for_query_resolver: query,
+        put_off_check: check,
         // A trigger function is not set-returning.
         set_sink: None,
         write_resolver: live.map(|h| h.write),
@@ -336,8 +340,6 @@ impl crate::Engine {
     ) -> Result<(), EngineError> {
         self.trigger_deeper(|e| {
             (deferred.into_iter()).try_for_each(|d| {
-                // a write put off by a trigger's body is analysed only now
-                e.refuse_duplicate_names_in_body(&d.stmt)?;
                 e.execute_deferred_one(&d.function, d.stmt, cancel)
                     .map(drop)
             })

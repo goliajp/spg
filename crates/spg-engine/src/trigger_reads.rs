@@ -130,9 +130,19 @@ impl Engine {
             let Ok(tokens) = spg_sql::lexer::tokenize_stored(&def.body) else {
                 return true;
             };
-            tokens.iter().any(|t| matches!(t, Token::Select))
+            // a write it puts off is checked through the reader as it is
+            // reached: one that may give a FROM name twice (UPDATE … FROM,
+            // DELETE … USING, MERGE … USING) or dynamic SQL
+            let written = |t: &Token| match t {
+                Token::Select => true,
+                Token::Ident(w) => w == "using" || w == "execute",
+                _ => false,
+            };
+            tokens.iter().any(written)
                 || tokens.windows(2).any(|w| match w {
                     [Token::Ident(f), Token::LParen] => !cat.functions_on_path(f).is_empty(),
+                    [Token::Ident(d), Token::From] => d != "delete",
+                    [_, Token::From] => true,
                     _ => false,
                 })
         };
@@ -254,6 +264,17 @@ impl TriggerReader {
         }
         self.engine
             .exec_select_cancel(s, CancelToken::none())
+            .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))
+    }
+
+    /// `stmt`, a write the body puts off, refused as it is reached when it
+    /// gives a FROM name twice, so the body's EXCEPTION clause can catch it.
+    pub(crate) fn refuse_duplicate_names(
+        &self,
+        function: &str,
+        stmt: &Statement,
+    ) -> Result<(), TriggerError> {
+        (self.engine.refuse_duplicate_names_in_body(stmt))
             .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))
     }
 

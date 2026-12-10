@@ -100,6 +100,7 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
         select_into_resolver,
         notice_sink,
         for_query_resolver,
+        put_off_check: None,
         set_sink,
         write_resolver: live.map(|l| l.0),
         savepoint: live.map(|l| l.1),
