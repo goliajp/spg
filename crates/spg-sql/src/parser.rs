@@ -16112,7 +16112,7 @@ impl Parser {
         // entry" — which is the wall pg_dump hit on its first
         // pg_proc/pg_cast query.
         let alias_is_written_name =
-            alias.is_none() && meta_original.as_ref().is_some_and(|orig| *orig != name);
+            TableRef::alias_is_written_name(&name, alias.as_deref(), meta_original.as_deref());
         let alias = match (&alias, &meta_original) {
             (None, Some(orig)) if *orig != name => Some(orig.clone()),
             _ => alias,

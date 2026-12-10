@@ -1,4 +1,4 @@
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 
 use core::fmt;
 
@@ -92,6 +92,21 @@ pub struct TableRef {
 }
 
 impl TableRef {
+    /// Whether a relation the parser named `name` keeps the name it was
+    /// written by as its alias: a catalog name written with no alias and
+    /// renamed (`written`), or the internal name written with the catalog
+    /// name as its alias (`__spg_info_columns AS columns`, `__spg_pg_class AS
+    /// pg_class`), which is how earlier builds printed a renamed catalog
+    /// relation into stored text.
+    #[must_use]
+    pub fn alias_is_written_name(name: &str, alias: Option<&str>, written: Option<&str>) -> bool {
+        match (alias, written) {
+            (None, Some(w)) => w != name,
+            (Some(a), None) => catalog_written(name).is_some_and(|(_, w)| w == a),
+            _ => false,
+        }
+    }
+
     /// The written call behind one entry of the ROWS FROM execution list.
     #[must_use]
     pub fn rows_from_call<'a>(name: &'a str, args: &'a [Expr]) -> (&'a str, &'a [Expr]) {
@@ -174,4 +189,19 @@ pub(super) fn write_values<'a>(
         f.write_str(")")?;
     }
     Ok(())
+}
+
+/// The schema and name a catalog relation the parser renamed was written
+/// by: `__spg_info_columns` is `information_schema.columns`,
+/// `__spg_pg_class` is `pg_catalog.pg_class`.
+pub(super) fn catalog_written(name: &str) -> Option<(&'static str, String)> {
+    if let Some(rest) = name.strip_prefix("__spg_pg_") {
+        return Some(("pg_catalog", format!("pg_{rest}")));
+    }
+    [
+        ("__spg_info_", "information_schema"),
+        ("__spg_mysql_", "mysql"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, schema)| Some((schema, String::from(name.strip_prefix(prefix)?))))
 }

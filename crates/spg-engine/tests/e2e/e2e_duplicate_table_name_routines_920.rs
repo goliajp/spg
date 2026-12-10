@@ -54,3 +54,27 @@ select public.h1()	DUP_T
 fn a_routine_body_naming_one_item_twice_is_refused() {
     run_cases(ROUTINES, primary);
 }
+
+/// Earlier builds stored a body naming a catalog relation as
+/// `__spg_info_columns AS columns`; read back, that alias is the name the
+/// relation was written by, not one the body wrote, so the body still
+/// answers with a user table of that name beside it.
+const STORED_CATALOG_NAMES: &str = r#"
+create table columns (a int)
+create table pg_class (a int)
+create function k1() returns bigint language sql begin atomic select count(*) from __spg_info_columns as columns, columns; end
+select k1()	0
+create function k2() returns bigint language sql begin atomic select count(*) from __spg_pg_class as pg_class, public.pg_class; end
+select k2()	0
+set check_function_bodies = off
+create function k3() returns bigint language sql as 'select count(*) from __spg_info_columns as columns, columns'
+reset check_function_bodies
+select k3()	0
+select count(*) from information_schema.columns columns, columns	DUP_COLUMNS
+"#;
+
+#[test]
+fn a_catalog_name_stored_in_its_old_printed_form_is_not_an_alias() {
+    let dup = "ERROR: 42712: table name \"columns\" specified more than once";
+    run_cases(&STORED_CATALOG_NAMES.replace("DUP_COLUMNS", dup), primary);
+}
