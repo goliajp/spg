@@ -21012,18 +21012,12 @@ impl Parser {
             }
             if !matches!(self.peek(), Token::RParen) {
                 loop {
-                    // `argname => value` and `argname := value` name this arg; a ROW's
-                    // fields have no names to give
+                    // `argname => value` and `argname := value` name this arg
                     let this_name = match (&self.tokens[self.pos], self.tokens.get(self.pos + 1)) {
                         (
                             Token::Ident(n) | Token::QuotedIdent(n),
-                            Some(arrow @ (Token::FatArrow | Token::ColonEq)),
+                            Some(Token::FatArrow | Token::ColonEq),
                         ) => {
-                            if first.eq_ignore_ascii_case("row") {
-                                let shown = [":=", "=>"][usize::from(*arrow == Token::FatArrow)];
-                                let msg = format!("syntax error at or near \"{shown}\"");
-                                return Err(self.err_at(self.pos + 1, msg));
-                            }
                             let name = n.clone();
                             self.advance(); // name
                             self.advance(); // => / :=
