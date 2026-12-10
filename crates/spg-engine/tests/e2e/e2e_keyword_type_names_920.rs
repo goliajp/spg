@@ -349,3 +349,47 @@ fn a_quoted_keyword_name_in_pg_catalog_does_not_exist() {
         "{got}"
     );
 }
+
+/// `pg_catalog."timestamp"` names pg_catalog's type even where the path
+/// reaches a user type of that name before pg_catalog.
+#[test]
+fn a_pg_catalog_quoted_catalog_type_name_is_the_built_in() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA s", ""),
+            ("SET search_path = s, pg_catalog", ""),
+            ("CREATE TYPE s.\"timestamp\" AS ENUM ('a')", ""),
+            ("CREATE TYPE s.\"interval\" AS ENUM ('a')", ""),
+            ("CREATE TYPE s.\"json\" AS ENUM ('a')", ""),
+            (
+                "SELECT '2020-01-02'::pg_catalog.\"timestamp\"",
+                "2020-01-02 00:00:00",
+            ),
+            ("SELECT '1 day'::pg_catalog.\"interval\"", "1 day"),
+            ("SELECT '{}'::pg_catalog.\"json\"", "{}"),
+        ],
+    );
+}
+
+/// A body's quoted `"interval"` reaches the user type of a schema the
+/// path lists before pg_catalog.
+#[test]
+fn a_body_reaches_a_catalog_type_name_listed_before_pg_catalog() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA s", ""),
+            ("CREATE TYPE s.\"interval\" AS ENUM ('a')", ""),
+            ("SET search_path = s, pg_catalog", ""),
+            (
+                "CREATE FUNCTION f() RETURNS text LANGUAGE sql \
+                 AS $$ SELECT 'a'::\"interval\"::text $$",
+                "",
+            ),
+            ("SELECT f()", "a"),
+        ],
+    );
+}

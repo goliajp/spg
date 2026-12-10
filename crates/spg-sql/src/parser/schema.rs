@@ -173,6 +173,17 @@ impl Parser {
             {
                 CastTarget::Named(alloc::format!("{s}{}{n}", crate::namespace::SEP))
             }
+            // `pg_catalog."timestamp"` is the built-in, whatever the path holds
+            (Some(s), CastTarget::Named(n))
+                if s.eq_ignore_ascii_case("pg_catalog")
+                    && crate::keywords::is_catalog_cast_name(&n) =>
+            {
+                match n.as_str() {
+                    "timestamp" => CastTarget::Timestamp,
+                    "interval" => CastTarget::Interval,
+                    _ => CastTarget::Json,
+                }
+            }
             (Some(s), target) if s.eq_ignore_ascii_case("pg_catalog") => target,
             // an extension's type is the built-in (`halfvec`, `vector(3)`)
             (Some(_), CastTarget::Named(n))
