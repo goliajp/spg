@@ -299,6 +299,15 @@ pub fn is_quoted_only_cast_name(s: &str) -> bool {
     OWN_CAST_TARGETS.binary_search(&s).is_ok()
 }
 
+/// Whether the quoted cast target name `s` of [`is_quoted_only_cast_name`]
+/// is also a type pg_catalog has (`"interval"`), so the search path
+/// reaches it there unless the path lists a schema holding one before
+/// pg_catalog; `"int"` and the others are no pg_catalog type's name.
+#[must_use]
+pub fn is_catalog_cast_name(s: &str) -> bool {
+    matches!(s, "interval" | "json" | "timestamp")
+}
+
 /// The one-word type names the grammar reads as built-in types.
 #[must_use]
 pub fn keyword_types() -> &'static [&'static str] {

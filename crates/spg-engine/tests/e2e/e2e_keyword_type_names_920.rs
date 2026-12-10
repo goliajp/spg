@@ -279,3 +279,32 @@ fn a_body_reaches_the_user_type_of_a_quoted_keyword_name() {
         ],
     );
 }
+
+/// A quoted name of a pg_catalog type (`"interval"`) is the built-in under
+/// the default path, which searches pg_catalog first; a user type of that
+/// name in public does not take it over, in a statement or a body.
+#[test]
+fn a_quoted_catalog_type_name_is_the_built_in_on_the_default_path() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE TYPE \"interval\" AS ENUM ('a')", ""),
+            ("CREATE TYPE \"timestamp\" AS ENUM ('a')", ""),
+            ("CREATE TYPE \"json\" AS ENUM ('a')", ""),
+            (
+                "SELECT '1 day'::\"interval\", '2020-01-02'::\"timestamp\", \
+                 '{\"a\":1}'::\"json\"",
+                "1 day|2020-01-02 00:00:00|{\"a\":1}",
+            ),
+            (
+                "CREATE FUNCTION f() RETURNS text LANGUAGE sql AS $$ \
+                 SELECT '1 day'::\"interval\"::text || ' ' || \
+                 '2020-01-02'::\"timestamp\"::text || ' ' || '{\"a\":1}'::\"json\"::text $$",
+                "",
+            ),
+            ("SELECT f()", "1 day 2020-01-02 00:00:00 {\"a\":1}"),
+            ("SELECT 'a'::public.\"interval\"::text", "a"),
+        ],
+    );
+}

@@ -307,9 +307,16 @@ impl Catalog {
     /// keyword name the cast reads unquoted into a target of its own
     /// (`int`) was written in quotes when it is a name here, so it is
     /// looked up on the path even where the parser had no path to read
-    /// it by (a stored function or view body).
+    /// it by (a stored function or view body). One pg_catalog also has
+    /// (`"interval"`) is the built-in unless a schema the path lists
+    /// before pg_catalog holds a user type of that name.
     #[must_use]
     pub fn cast_target_key(&self, written: &str) -> Option<String> {
+        if spg_sql::keywords::is_catalog_cast_name(written) {
+            return (self.schemas_before_catalog().iter())
+                .map(|s| self.here(s, written))
+                .find(|key| self.holds_user_type(key));
+        }
         if spg_sql::keywords::is_quoted_only_cast_name(written) {
             return self.user_type_key(written);
         }
