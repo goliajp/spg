@@ -1266,6 +1266,7 @@ mod e2e_type_bound_before_default_920;
 mod e2e_type_casts_on_read_920;
 mod e2e_type_drop_readers_920;
 mod e2e_type_layout_920;
+mod e2e_type_path_order_920;
 mod e2e_type_precision_920;
 mod e2e_type_rows_920;
 mod e2e_tz_abbrevs_zone_920;

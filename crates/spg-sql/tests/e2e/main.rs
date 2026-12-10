@@ -18,3 +18,4 @@ mod e2e_table_constraints;
 mod fuzz;
 mod parse_notices_public;
 mod readonly_classifier;
+mod shadowed_types;

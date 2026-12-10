@@ -40,7 +40,14 @@ impl Parser {
             FunctionArgMode::In
         };
         let mut words: Vec<String> = Vec::new();
-        while let Some(mut w) = self.signature_word() {
+        // whether the last word was quoted, so a keyword type's name names a type of that name
+        let mut quoted = false;
+        loop {
+            let this_quoted = matches!(self.peek(), Token::QuotedIdent(_));
+            let Some(mut w) = self.signature_word() else {
+                break;
+            };
+            quoted = this_quoted;
             if matches!(self.peek(), Token::Dot) {
                 self.advance();
                 let rest = self
@@ -64,6 +71,10 @@ impl Parser {
         };
         if let Some(e) = super::array_names::internal_array_element(&ty) {
             ty = alloc::format!("{e}[]");
+        } else if !ty.contains(['.', ' '])
+            && let Some(schema) = self.shadowing_schema_of(&ty, quoted)
+        {
+            ty = alloc::format!("{schema}.{ty}");
         }
         for _ in 0..dims {
             ty.push_str("[]");

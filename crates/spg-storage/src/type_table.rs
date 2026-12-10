@@ -7,6 +7,9 @@ use alloc::vec::Vec;
 
 use crate::{Catalog, CompositeDef, DomainDef, EnumDef};
 
+mod type_tables_mark;
+pub use type_tables_mark::TypeTablesMark;
+
 /// A user-type table, as the session's database sees it. A key written
 /// with `public` (`public\0t`, as a deparse or a bound cast spells a
 /// `public` type the search path would read as another) finds the type

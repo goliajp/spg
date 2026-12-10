@@ -108,7 +108,8 @@ impl Parser {
     /// built-in X (pg_dump qualifies every cast: `::pg_catalog.regproc`);
     /// a built-in otherwise matches on its bare name, as does `public.X`.
     /// Another schema is kept — `'a'::fs.e` names fs's type and no other;
-    /// it was read as a field `e` of a cast to a type called `fs`.
+    /// it was read as a field `e` of a cast to a type called `fs`. A bare
+    /// name a user type shadows on the search path is read in its schema.
     pub(super) fn parse_cast_target(&mut self) -> Result<CastTarget, ParseError> {
         let at = self.pos;
         let qualified = !self.mysql_dialect
@@ -123,7 +124,7 @@ impl Parser {
             self.advance();
             Some(schema)
         } else {
-            None
+            self.shadowing_schema()
         };
         let bare = match self.peek() {
             Token::Ident(s) | Token::QuotedIdent(s) => Some(s.clone()),

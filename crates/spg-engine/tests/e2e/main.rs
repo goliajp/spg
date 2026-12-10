@@ -1310,6 +1310,7 @@ mod e2e_tx_control_920;
 mod e2e_tx_settings_920;
 mod e2e_tx_statistics_920;
 mod e2e_txid;
+mod e2e_type_path_older_920;
 mod e2e_type_phrase_owner_round344;
 mod e2e_type_schema_920;
 mod e2e_type_uses_920;

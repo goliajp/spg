@@ -63,12 +63,10 @@ impl Engine {
             return Ok(());
         };
         // a built-in's name written with a schema, bound to that schema's type
-        if !matches!(col.ty, DataType::Text | DataType::TextArray) {
-            col.ty = DataType::Text;
-        }
+        let array = crate::conversions::array_element_type(col.ty).is_some();
+        col.ty = [DataType::Text, DataType::TextArray][usize::from(array)];
         self.acl_require_usage(&name)?;
         self.require_type_usage(&name)?;
-        let array = col.ty == DataType::TextArray;
         if cat.enum_types().contains_key(&name) {
             // a string default on an enum column is the enum's (PG 18.6: `'ok'::mood`),
             // not the text placeholder's it was deparsed as

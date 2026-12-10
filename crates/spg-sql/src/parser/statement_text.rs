@@ -75,6 +75,7 @@ pub fn parse_noting_leaving_collations(
     let read = Reading {
         readonly: readonly && !dialect.speaks_mysql,
         collations: (!logged).then_some(collations),
+        ..Reading::FRESH
     };
     parse_noting(input, dialect, read, false)
 }
@@ -86,12 +87,16 @@ pub(super) struct Reading<'a> {
     /// The collation spellings left to the engine; `None` for every one, in
     /// text SPG stored or logged, which also keeps a NUL a string escape makes.
     pub(super) collations: Option<&'a [String]>,
+    /// Each built-in type name a user type shadows on the session's search
+    /// path, with that type's schema: a bare one is read as that type.
+    pub(super) types: &'a [(String, String)],
 }
 
 impl Reading<'_> {
     pub(super) const FRESH: Self = Self {
         readonly: false,
         collations: Some(&[]),
+        types: &[],
     };
 }
 
@@ -114,6 +119,7 @@ pub(super) fn parse_noting(
     p.notices = notices;
     p.readonly_input = read.readonly;
     p.left_collations = read.collations.map(<[String]>::to_vec);
+    p.shadowed_types = read.types.to_vec();
     let stmt = (|| {
         let stmt = p.parse_one_statement()?;
         if matches!(p.peek(), Token::Semicolon) {

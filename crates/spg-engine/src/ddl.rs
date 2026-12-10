@@ -11,7 +11,7 @@ pub(crate) mod alter_privileges;
 pub(crate) mod body_collations;
 mod builtin_functions;
 mod builtin_objects;
-mod clause_collation;
+pub(crate) mod clause_collation;
 mod cluster_index;
 mod collation_deps;
 mod collation_options;

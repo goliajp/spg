@@ -27,12 +27,18 @@ impl Parser {
     }
 
     /// A routine's return type as written, `schema.name` kept (a written
-    /// `public` included) and `pg_catalog.` dropped.
+    /// `public` included) and `pg_catalog.` dropped; a bare name a user
+    /// type shadows takes that type's schema.
     pub(super) fn expect_type_name_keeping_schema(&mut self) -> Result<String, ParseError> {
         let qualified = matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_))
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot));
         if !qualified {
-            return self.expect_ident_like();
+            let shadowed_in = self.shadowing_schema();
+            let name = self.expect_ident_like()?;
+            return Ok(match shadowed_in {
+                Some(schema) => alloc::format!("{schema}.{name}"),
+                None => name,
+            });
         }
         let schema = self.expect_one_ident()?;
         self.advance(); // .

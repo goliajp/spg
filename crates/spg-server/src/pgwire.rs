@@ -451,21 +451,16 @@ fn handle_pg_simple_query(
         let mut first_row_size: Option<usize> = None;
         // one arena per SELECT holds the cells' text payloads, freed at once
         let wire_arena = bumpalo::Bump::new();
-        // v7.37.x (docker-fair SCALARSQ wire-overhead attack) — try the per-connection parse cache.
-        // On hit we skip the SQL- string entry point's parse / clock / reorder work and call the
-        // prepared variant via an Arc-shared AST (no clone). For SQLs containing
-        // clock-rewrite-eligible nodes (`current_timestamp` / `now` / `clock_timestamp`) we bypass
-        // the cache so the clock value can't go stale — wire-probe SCALARSQ SQLs don't hit this
-        // gate.
-        // 9.0.0 — the folder says whether this statement named the
-        // clock. This scan used to guess it from six names of the sixteen the folder knows, so
-        // `SELECT localtimestamp`, `SELECT localtime` and `SELECT statement_timestamp()` were
-        // cached with an instant in them and answered that instant for the life of the connection.
-        let prepared_stmt = if let Some(s) = pgwire_parse_cache_get(sql) {
+        // the per-connection parse cache: a hit skips the parse, clock fold and reordering and
+        // shares the AST. A statement that names the clock is not cached (the folder says so), or
+        // `SELECT localtimestamp` answered one instant for the life of the connection; nor one
+        // read where the search path puts a user type ahead of the built-in of its name.
+        let fresh = engine_lock.path_shadows_a_type();
+        let prepared_stmt = if let Some(s) = pgwire_parse_cache_get(sql).filter(|_| !fresh) {
             Some(s)
         } else if let Ok(p) = engine_lock.prepare_select_streaming(sql) {
             let arc = Arc::new(p.stmt);
-            if !p.clock_folded && !p.depends_on_functions {
+            if !p.clock_folded && !p.depends_on_functions && !fresh {
                 pgwire_parse_cache_put(sql, Arc::clone(&arc));
             }
             Some(arc)

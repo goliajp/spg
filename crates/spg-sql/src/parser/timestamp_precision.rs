@@ -174,7 +174,9 @@ impl Parser {
 /// [`super::parse_noting_leaving_collations`], its notices also carrying each `ALTER COLUMN …
 /// TYPE` precision warning, which [`retype_notice`] reads: PostgreSQL 18.6 sends that warning
 /// as it binds the type, after it finds the table and the column, so the engine places and
-/// sends it as it runs the statement.
+/// sends it as it runs the statement. Each bare type name `types` lists is read as the user
+/// type of that name in the schema paired with it, which the session's search path finds
+/// ahead of `pg_catalog`.
 ///
 /// # Errors
 /// Returns the same lexical and syntax errors as [`super::parse_statement_noting`].
@@ -182,11 +184,12 @@ pub fn parse_noting_placed(
     input: &str,
     dialect: crate::lexer::Dialect,
     (readonly, logged): (bool, bool),
-    collations: &[String],
+    (collations, types): (&[String], &[(String, String)]),
 ) -> Result<(Statement, alloc::vec::Vec<String>), super::ParseError> {
     let read = super::statement_text::Reading {
         readonly: readonly && !dialect.speaks_mysql,
         collations: (!logged).then_some(collations),
+        types,
     };
     super::statement_text::parse_noting(input, dialect, read, true)
 }

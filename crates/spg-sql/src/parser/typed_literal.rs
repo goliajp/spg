@@ -25,7 +25,11 @@ impl Parser {
                 .split_once([' ', 'T'])
                 .and_then(|(_, time)| written_fsp(time))
                 .map_or(target, |f| named(format!("timestamp({f})"))),
-            _ => target,
+            // a user type of the built-in's name the search path finds first
+            _ => match self.shadowing_schema_of(&lower, false) {
+                Some(schema) => named(format!("{schema}{}{lower}", crate::namespace::SEP)),
+                None => target,
+            },
         };
         Expr::Cast {
             expr: alloc::boxed::Box::new(Expr::Literal(Literal::String(lit))),

@@ -39,6 +39,7 @@ impl Engine {
         }
         let (from, to) = (self.sess(), e.sess_mut());
         (to.names, to.path_role) = (from.names.clone(), from.path_role.clone());
+        to.type_path = from.type_path.copy();
         to.session_params.clone_from(&from.session_params);
         to.backslash_escapes = from.backslash_escapes;
         to.speaks_mysql = from.speaks_mysql;

@@ -757,6 +757,7 @@ mod script;
 mod sequence_options;
 mod set_list;
 mod set_unknowns;
+mod shadowed_types;
 mod sqljson_calls;
 mod statement_text;
 mod subquery_body;
@@ -867,6 +868,8 @@ struct Parser {
     order_key_collation: Option<String>,
     /// see [`parse_noting_leaving_collations`]; `None` leaves every name, in stored text
     left_collations: Option<Vec<String>>,
+    /// each built-in type name a user type shadows on the session's path, and its schema
+    shadowed_types: Vec<(String, String)>,
     /// POSITION(sub IN str) — while parsing the needle, the IN keyword is the argument separator,
     /// not a membership test. The postfix loop leaves IN unconsumed when this is set.
     suppress_in_tail: bool,
@@ -993,6 +996,7 @@ impl Parser {
             in_order_by_key: false,
             order_key_collation: None,
             left_collations: Some(Vec::new()),
+            shadowed_types: Vec::new(),
             pos: 0,
             written_aliases: false,
             ctes_in_scope: Vec::new(),
@@ -13603,6 +13607,7 @@ impl Parser {
         ParseError,
     > {
         let type_pos = self.pos;
+        let shadowed_in = self.shadowing_schema();
         let mut ty_ident = match self.advance() {
             Token::Ident(s) => s,
             // a quoted type name keeps its case (`"Pt"` is no `pt`); `"char"`
@@ -13614,11 +13619,7 @@ impl Parser {
                     q
                 }
             }
-            // v7.37.5 β-P2 — `INTERVAL` lexes as a reserved keyword
-            // (Token::Interval) since v7.9.25 to drive the `INTERVAL
-            // '<span>'` literal grammar. As a column type it lands
-            // here directly; downstream resolution still uses the
-            // canonical lowercase string.
+            // `INTERVAL` lexes as a keyword, for the `INTERVAL '<span>'` literal
             Token::Interval => "interval".to_string(),
             other => {
                 return Err(ParseError {
@@ -13628,11 +13629,9 @@ impl Parser {
                 });
             }
         };
-        // v7.22 (mailrs round-13 gap 4) — schema-qualified type names.
-        // A built-in matches on its bare name (pg_dump writes an
-        // extension's `public.vector(1024)`); a user type keeps the schema
-        // written, so `fs.e` names fs's type and no other.
-        let mut type_schema: Option<String> = None;
+        // a user type keeps its written schema (`fs.e` is fs's type alone), or the one a
+        // shadowed built-in's name takes; a built-in matches on its bare name (`public.vector`)
+        let mut type_schema: Option<String> = shadowed_in;
         while matches!(self.peek(), Token::Dot) {
             self.advance();
             type_schema = Some(core::mem::replace(&mut ty_ident, self.expect_ident_like()?));
@@ -14199,11 +14198,8 @@ impl Parser {
                 return Err(self.err_at(type_pos, alloc::format!("unknown column type {ty_ident}")));
             }
             _ => {
-                // v7.17.0 Phase 1.4 — unknown ident → defer
-                // resolution to the engine. Stored as Text in
-                // ColumnTypeName + the original name carried as
-                // `user_type_ref` so CREATE TABLE can look up
-                // user-defined enum / domain types.
+                // any other name is left to the engine as `user_type_ref`, the column Text
+                // meanwhile, so CREATE TABLE can look up a user enum or domain
                 user_type_ref = Some(match &type_schema {
                     Some(s) if !s.eq_ignore_ascii_case("pg_catalog") => {
                         alloc::format!("{s}{}{ty_ident}", crate::namespace::SEP)

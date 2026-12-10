@@ -13,6 +13,9 @@ use spg_sql::parser::ParseError;
 use super::collations::{Found, refused};
 use crate::{Engine, EngineError};
 
+mod shadowed_types;
+pub(crate) use shadowed_types::TypePath;
+
 impl Engine {
     /// The identity of the collation `name`, written at `token`, names, so
     /// that two spellings of one collation compare equal; refused when it
@@ -103,7 +106,9 @@ impl Engine {
     /// they stand; a name a user made a collation under is left to resolve to
     /// it, and one over an operand whose type takes no collation to the type
     /// check, as PostgreSQL 18.6 refuses the type first. A statement a log
-    /// replays is read as the release that logged it read it.
+    /// replays is read as the release that logged it read it. A bare type
+    /// name the search path finds as a user type before `pg_catalog` names
+    /// that type.
     pub(crate) fn parse_leaving_collations(
         &self,
         sql: &str,
@@ -129,8 +134,14 @@ impl Engine {
     ) -> Result<(Statement, Vec<String>), ParseError> {
         let dialect = self.sql_dialect();
         let logged = crate::replay_mode::active();
+        // a release before 9.2.0 read every bare built-in name as the built-in
+        let types = if self.sess().older_release_statement {
+            Vec::new()
+        } else {
+            self.with_shadowed_types(<[_]>::to_vec)
+        };
         let parse = |left: &[String]| {
-            spg_sql::parser::parse_noting_placed(sql, dialect, (readonly, logged), left)
+            spg_sql::parser::parse_noting_placed(sql, dialect, (readonly, logged), (left, &types))
         };
         let mut left = Vec::new();
         loop {

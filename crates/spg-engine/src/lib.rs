@@ -1127,6 +1127,8 @@ pub(crate) struct SessionBag {
     pub(crate) names: alloc::sync::Arc<spg_storage::name_context::NameContext>,
     /// The role `$user` in `names`' search path was read as.
     pub(crate) path_role: String,
+    /// Which built-in type names the search path shadows with a user type.
+    pub(crate) type_path: ddl::clause_collation::TypePath,
     /// The channels this session LISTENs on, never serialized.
     pub(crate) listen_channels: BTreeSet<String>,
     /// The table a COPY is filling: its INSERTs wait on statement triggers.
@@ -1249,6 +1251,7 @@ impl Default for SessionBag {
             tx_pending_notifies: Vec::new(),
             names: alloc::sync::Arc::new(spg_storage::name_context::NameContext::new()),
             path_role: String::new(),
+            type_path: ddl::clause_collation::TypePath::default(),
         }
     }
 }
@@ -2705,18 +2708,8 @@ impl Engine {
         let named = self.session_param("spg.database").map(String::from);
         let db = named.filter(|n| self.world.catalog.created_databases().contains(n));
         self.update_session_names(|n| n.database = db);
-    }
-
-    /// This session's `search_path`, as the schemas a bare name is looked for in, in order.
-    pub(crate) fn refresh_search_path(&mut self) {
-        let role = String::from(self.current_role());
-        let (path, slot) = self.search_path_for(&role);
-        self.sess_mut().path_role = role;
-        let ahead =
-            eval::functions::user_first::ahead_of_catalog(self.session_param("search_path"));
-        self.update_session_names(|n| {
-            (n.search_path, n.temp_slot, n.before_catalog) = (path, slot, ahead)
-        });
+        // the type tables read by database: the names they shadow are read again
+        self.sess_mut().type_path.forget();
     }
 
     /// Change what this session's names resolve against, live on the calling thread; a
