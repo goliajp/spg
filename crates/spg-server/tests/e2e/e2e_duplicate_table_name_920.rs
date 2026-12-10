@@ -1,0 +1,149 @@
+//! Two FROM items of one level reached by one name are refused at Parse,
+//! over the simple and the extended protocol, with no position, as
+//! PostgreSQL 18.6 refuses them (42712); a relation that does not exist,
+//! met before the second name, is refused first with its own position.
+//! An autocommit SELECT over the simple protocol takes the read-only
+//! entry and its parse cache, and a named statement is bound again under
+//! the search path of its Bind.
+
+use std::net::TcpStream;
+
+use crate::e2e_error_position_900::{PgMessage, field, query, read_until_ready, run, send_msg};
+use crate::e2e_error_position_gaps_920::{Case, differences, server};
+
+#[test]
+fn a_from_name_given_twice_has_no_position() {
+    let t = "table name \"t\" specified more than once";
+    let x = "table name \"x\" specified more than once";
+    let cases: [Case<'_>; 4] = [
+        ("SELECT * FROM t, t", &[], &[], "42712", t, None),
+        ("SELECT * FROM t2 x, t x", &[], &[], "42712", x, None),
+        ("DELETE FROM t USING t", &[], &[], "42712", t, None),
+        (
+            "SELECT count(*) FROM t, t2 x WHERE x.id = $1",
+            &["1"],
+            &[23],
+            "ok",
+            "",
+            None,
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
+/// PostgreSQL 18.6 refuses the relation it meets first, at its name.
+#[test]
+fn a_missing_relation_before_the_second_name_is_refused_first() {
+    let nosuch = "relation \"nosuch\" does not exist";
+    let cases: [Case<'_>; 4] = [
+        (
+            "SELECT * FROM nosuch, t, t",
+            &[],
+            &[],
+            "42P01",
+            nosuch,
+            Some(15),
+        ),
+        (
+            "SELECT * FROM t, nosuch, t",
+            &[],
+            &[],
+            "42P01",
+            nosuch,
+            Some(18),
+        ),
+        (
+            "UPDATE nosuch SET n = 1 FROM t2, t2",
+            &[],
+            &[],
+            "42P01",
+            nosuch,
+            Some(8),
+        ),
+        (
+            "DELETE FROM nosuch USING t2, t2",
+            &[],
+            &[],
+            "42P01",
+            nosuch,
+            Some(13),
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
+/// The first error's SQLSTATE and message, or `ok`.
+fn answer(msgs: &[PgMessage]) -> String {
+    msgs.iter().find(|m| m.ty == b'E').map_or_else(
+        || "ok".to_string(),
+        |e| {
+            let code = field(&e.body, b'C').unwrap_or_default();
+            format!("{code}: {}", field(&e.body, b'M').unwrap_or_default())
+        },
+    )
+}
+
+const DUP_T: &str = "42712: table name \"t\" specified more than once";
+
+/// Outside a transaction block a SELECT over the simple protocol takes the
+/// read-only entry; sent again it is a hit of the connection's parse cache.
+#[test]
+fn an_autocommit_simple_select_is_refused() {
+    let (_guard, mut s) = server();
+    for _ in 0..2 {
+        assert_eq!(answer(&query(&mut s, "SELECT * FROM t, t")), DUP_T);
+    }
+    run(&mut s, "CREATE SCHEMA s2");
+    run(&mut s, "CREATE TABLE s2.t (id int)");
+    let sql = "SELECT count(*) FROM t, s2.t";
+    for (path, want) in [
+        ("public, s2", "ok"),
+        ("public, s2", "ok"),
+        ("s2, public", DUP_T),
+        ("public, s2", "ok"),
+    ] {
+        run(&mut s, &format!("SET search_path = {path}"));
+        assert_eq!(answer(&query(&mut s, sql)), want, "{path}");
+    }
+}
+
+/// Parse of the named statement `name`, then Sync.
+fn parse_named(s: &mut TcpStream, name: &str, sql: &str) -> Vec<PgMessage> {
+    let mut body = format!("{name}\0{sql}\0").into_bytes();
+    body.extend_from_slice(&0u16.to_be_bytes());
+    send_msg(s, b'P', &body);
+    send_msg(s, b'S', &[]);
+    read_until_ready(s)
+}
+
+/// Bind and Execute of the named statement `name`, then Sync.
+fn bind_named(s: &mut TcpStream, name: &str) -> Vec<PgMessage> {
+    let mut bind = format!("\0{name}\0").into_bytes();
+    bind.extend_from_slice(b"\0\0\0\0\0\0");
+    send_msg(s, b'B', &bind);
+    send_msg(s, b'E', b"\0\0\0\0\0");
+    send_msg(s, b'S', &[]);
+    read_until_ready(s)
+}
+
+/// A statement parsed where `t` and `s2.t` are two relations is refused
+/// at Bind once the path makes them one.
+#[test]
+fn a_named_statement_is_bound_under_the_path_of_its_bind() {
+    let (_guard, mut s) = server();
+    run(&mut s, "CREATE SCHEMA s2");
+    run(&mut s, "CREATE TABLE s2.t (id int)");
+    run(&mut s, "SET search_path = public, s2");
+    let named = [
+        ("q", "SELECT count(*) FROM t, s2.t"),
+        ("d", "DELETE FROM t USING s2.t WHERE false"),
+    ];
+    for (name, sql) in named {
+        assert_eq!(answer(&parse_named(&mut s, name, sql)), "ok", "{sql}");
+        assert_eq!(answer(&bind_named(&mut s, name)), "ok", "{sql}");
+    }
+    run(&mut s, "SET search_path = s2, public");
+    for (name, sql) in named {
+        assert_eq!(answer(&bind_named(&mut s, name)), DUP_T, "{sql}");
+    }
+}

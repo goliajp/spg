@@ -23,7 +23,9 @@ pub(crate) fn located_position(e: &EngineError, sql: &str) -> Option<usize> {
     // the raw parser reads those clauses with the statement: a syntax error keeps its
     // position, while a name the parser looks up (a collation) is analysis's
     // a sequence's type is checked as the statement runs, not where it is written
-    if matches!(e, E::Parse(p) if p.message == "sequence type must be smallint, integer, or bigint")
+    // and a FROM name given twice at one level is refused with no position
+    if matches!(e, E::Parse(p) if p.message == "sequence type must be smallint, integer, or bigint"
+        || spg_engine::is_duplicate_name_refusal(&p.message))
     {
         return None;
     }

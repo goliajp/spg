@@ -35,6 +35,7 @@ impl Engine {
     /// [`Self::prepare`], with the diagnostics its parse raised.
     pub(crate) fn prepare_noting(&self, sql: &str) -> Result<(Statement, Vec<String>), ParseError> {
         self.prepare_noting_bound_rows(sql, &[])
+            .map(|(stmt, notices, _)| (stmt, notices))
     }
 
     /// Prepare a binary MySQL execution with the types of its directly bound row operands.
@@ -44,7 +45,7 @@ impl Engine {
         params: &[MysqlRowParam<'_>],
     ) -> Result<Statement, ParseError> {
         self.prepare_noting_bound_rows(sql, params)
-            .map(|(stmt, _)| stmt)
+            .map(|(stmt, _, _)| stmt)
     }
 
     /// The retyped columns' warnings of the statement `sql` Parse prepared, for it to send as it
@@ -83,14 +84,17 @@ impl Engine {
         );
     }
 
-    fn prepare_noting_bound_rows(
+    /// The statement, its parse's diagnostics, and whether the search path
+    /// read two of its FROM names apart (`Engine::refuse_duplicate_names`).
+    pub(super) fn prepare_noting_bound_rows(
         &self,
         sql: &str,
         params: &[MysqlRowParam<'_>],
-    ) -> Result<(Statement, Vec<String>), ParseError> {
+    ) -> Result<(Statement, Vec<String>, bool), ParseError> {
         let (mut stmt, notices) = self.parse_leaving_collations(sql, false)?;
+        let by_path = self.refuse_duplicate_names(&stmt)?;
         self.preprocess_rest_bound_rows(&mut stmt, params);
-        Ok((stmt, notices))
+        Ok((stmt, notices, by_path))
     }
 }
 

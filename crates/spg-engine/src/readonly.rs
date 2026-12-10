@@ -23,7 +23,8 @@ pub struct PreparedSelect {
     pub stmt: spg_sql::ast::SelectStatement,
     pub clock_folded: bool,
     /// Whether a name was read as a column or as a function by the
-    /// functions there are now (`f(t)`, `t.f`): a host's cache may not keep it.
+    /// functions there are now (`f(t)`, `t.f`), or two FROM names apart by
+    /// the search path: a host's cache may not keep it.
     pub depends_on_functions: bool,
 }
 
@@ -167,13 +168,16 @@ impl Engine {
         self.execute_readonly_with_cancel(sql, CancelToken::none())
     }
 
-    fn parse_for_streaming(&self, sql: &str) -> Result<Statement, EngineError> {
+    /// The statement, and whether the search path read two of its FROM
+    /// names apart (`Engine::refuse_duplicate_names`).
+    fn parse_for_streaming(&self, sql: &str) -> Result<(Statement, bool), EngineError> {
         let (stmt, notices) = self.parse_leaving_collations(sql, true)?;
         if !notices.is_empty() {
             // The canonical path delivers diagnostics from parsing before executing rows.
             return Err(EngineError::NeedsWriteSection);
         }
-        Ok(stmt)
+        let by_path = self.refuse_duplicate_names(&stmt)?;
+        Ok((stmt, by_path))
     }
 
     /// A SELECT parsed and pre-passed for a caller's statement cache;
@@ -181,11 +185,11 @@ impl Engine {
     /// cached. Constant casts to timestamptz stay unfolded here: each run
     /// folds them in its session zone (`Engine::zone_folded`).
     pub fn prepare_select_streaming(&self, sql: &str) -> Result<PreparedSelect, EngineError> {
-        let mut stmt = self.parse_for_streaming(sql)?;
+        let (mut stmt, by_path) = self.parse_for_streaming(sql)?;
         // r1043 — the shared pre-pass. This was the third copy of the
         // list; see `Engine::preprocess`.
         let clock_folded = self.fold_clock_calls(&mut stmt);
-        let depends_on_functions = self.preprocess_rest(&mut stmt);
+        let depends_on_functions = self.preprocess_rest(&mut stmt) || by_path;
         let Statement::Select(s) = stmt else {
             return Err(EngineError::Unsupported(
                 "prepare_select_streaming: not a SELECT".into(),
@@ -367,7 +371,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
-        let mut stmt = self.parse_for_streaming(sql)?;
+        let (mut stmt, _) = self.parse_for_streaming(sql)?;
         // r1043 — the shared pre-pass. THIS is the route every autocommit SELECT takes over the
         // wire, and it was the copy that mattered: `WHERE b = decode(lpad(to_hex(7),16,'0'),'hex')`
         // came through here unfolded and cost 198 ms against 0.013 ms for the same statement's
@@ -416,6 +420,7 @@ impl Engine {
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         let (mut stmt, notices) = self.parse_leaving_collations(sql, true)?;
+        self.refuse_duplicate_names(&stmt)?;
         // the same pre-pass `prepare` runs: every autocommit SELECT over
         // the wire comes through here
         self.preprocess(&mut stmt);

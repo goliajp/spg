@@ -206,6 +206,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // a parse failure is 42601; its position rides the separate `P` field
     if let EngineError::Parse(_) = e {
         let msg = e.to_string();
+        if crate::implicit_alias::is_duplicate_name_refusal(&msg) {
+            return (alloc::borrow::Cow::Borrowed("42712"), msg);
+        }
         // a role name the grammar reserves is refused while parsing
         let code =
             if msg.contains("\" is reserved") || msg.contains("cannot be used as a role name") {

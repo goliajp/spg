@@ -27,6 +27,9 @@ pub(crate) struct PreparedSqlStatement {
     /// The types EXECUTE binds its arguments as when one is declared timestamp, date or
     /// timestamptz (empty otherwise), and whether one then meets the other kind.
     pub(crate) zone_bind: (Vec<u32>, bool),
+    /// The search path read two of its FROM names apart: EXECUTE checks
+    /// them again under the path it runs under.
+    pub(crate) names_by_path: bool,
 }
 
 /// The result columns' types as regtype names, a bare `$n` by the type it
@@ -107,6 +110,12 @@ impl Engine {
         mut body: Statement,
         source: String,
     ) -> Result<QueryResult, EngineError> {
+        let names_by_path = self.refuse_duplicate_names(&body)?;
+        // analysed with its names bound as a statement sent alone is; kept as parsed for EXECUTE
+        let mut bound = body.clone();
+        let mysql = self.sess().speaks_mysql;
+        crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), mysql, &mut bound);
+        crate::nested_joins::rewrite(self.active_catalog(), &mut bound);
         crate::nested_joins::rewrite(self.active_catalog(), &mut body);
         if self.sess().prepared_statements.contains_key(&name) {
             return Err(EngineError::Unsupported(alloc::format!(
@@ -129,9 +138,9 @@ impl Engine {
         // 18.6), and so is a statement naming a column no source has. SPG accepted both and failed
         // at EXECUTE instead. Same entry point the wire's Parse uses, so the two cannot disagree
         // about which statements are preparable.
-        let (inferred, result) = self.describe_prepared_typed(&body, &param_types)?;
+        let (inferred, result) = self.describe_prepared_typed(&bound, &param_types)?;
         let zone_bind = self.zone_bind(&body, &param_types, inferred);
-        self.check_prepared(&body, &param_types)?;
+        self.check_prepared(&bound, &param_types)?;
         let result_types = crate::prepared_stats::result_types(&body, &result, &param_types);
         let prepared_at = self.clock.map(|f| f());
         alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements).insert(
@@ -144,6 +153,7 @@ impl Engine {
                 result_types,
                 plans: (0, 0),
                 zone_bind,
+                names_by_path,
             },
         );
         Ok(QueryResult::CommandOk {
@@ -182,6 +192,9 @@ impl Engine {
                 "prepared statement \"{name}\" does not exist"
             )));
         };
+        if entry.names_by_path {
+            self.refuse_duplicate_names(&entry.body)?;
+        }
         let mut body = entry.body.clone();
         let declared = entry.param_types.clone();
         let (mut oids, zone_sites) = entry.zone_bind.clone();

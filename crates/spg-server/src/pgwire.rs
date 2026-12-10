@@ -3210,6 +3210,9 @@ struct PreparedStmt {
     text: String,
     /// A refusal PostgreSQL gives this statement at Execute, not at Parse.
     deferred: Option<ExecuteError>,
+    /// The search path read two of its FROM names apart at Parse: Bind
+    /// checks them again under the path then.
+    names_by_path: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -3333,8 +3336,8 @@ fn handle_parse(
         )
     })?;
     // the parser's own sentence with no stage label, in the class a simple Query gives it
-    let (ast, deferred) = match eng.prepare_cached(&sql) {
-        Ok(ast) => (ast, None),
+    let (ast, deferred, names_by_path) = match eng.prepare_cached_by_path(&sql) {
+        Ok((ast, by_path)) => (ast, None, by_path),
         Err(e) => {
             let message = format!("{e}");
             let e = EngineError::Parse(e);
@@ -3347,6 +3350,7 @@ fn handle_parse(
             (
                 spg_sql::ast::Statement::Empty,
                 Some((refusal.0, refusal.1, at)),
+                false,
             )
         }
     };
@@ -3406,6 +3410,7 @@ fn handle_parse(
             sql,
             text,
             deferred,
+            names_by_path,
         },
     );
     Ok(())
@@ -3456,6 +3461,11 @@ fn handle_bind(
     let stmt = prepared
         .get(&stmt_name)
         .ok_or_else(|| format!("Bind: prepared statement {stmt_name:?} not found"))?;
+    if stmt.names_by_path {
+        let e = in_session(&mut session, state)?;
+        e.seeing_tx(tx_id, |e| e.refuse_duplicate_names_in(&stmt.sql))
+            .map_err(|p| BindError::Value(EngineError::Parse(p)))?;
+    }
     // param-format-codes count (u16), then that many u16 codes: 0 = text, 1 = binary
     if cur + 2 > body.len() {
         return Err("Bind: truncated format-code count".into());

@@ -13097,7 +13097,7 @@ impl crate::Engine {
     /// executor can take, asked in turn. See
     /// [`Self::validate_from_relations`] for why the list has to be
     /// complete rather than merely long.
-    fn relation_resolves(&self, cat: &spg_storage::Catalog, name: &str) -> bool {
+    pub(crate) fn relation_resolves(&self, cat: &spg_storage::Catalog, name: &str) -> bool {
         cat.get(name).is_some()
             || cat.has_view(name)
             || cat.sequence(name).is_some()

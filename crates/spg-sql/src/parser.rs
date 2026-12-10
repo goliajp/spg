@@ -16111,6 +16111,8 @@ impl Parser {
         // on a synthesised catalog answered "missing FROM-clause
         // entry" — which is the wall pg_dump hit on its first
         // pg_proc/pg_cast query.
+        let alias_is_written_name =
+            alias.is_none() && meta_original.as_ref().is_some_and(|orig| *orig != name);
         let alias = match (&alias, &meta_original) {
             (None, Some(orig)) if *orig != name => Some(orig.clone()),
             _ => alias,
@@ -16121,6 +16123,7 @@ impl Parser {
             token: name_token,
             name,
             alias,
+            alias_is_written_name,
             only,
             as_of_segment,
             ..Default::default()

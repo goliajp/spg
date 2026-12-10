@@ -16,6 +16,10 @@ pub struct TableRef {
     /// apart once another schema on the `search_path` has a `t`.
     pub qualified: bool,
     pub alias: Option<String>,
+    /// `alias` is the name a catalog relation was written by, which the
+    /// parser keeps there after giving the relation its internal name; the
+    /// statement wrote no alias.
+    pub alias_is_written_name: bool,
     /// The sample syntax behind this relation's execution predicate.
     pub sample_method: Option<SampleMethod>,
     /// `FROM ONLY t`: do not descend into `t`'s children

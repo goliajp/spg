@@ -1,0 +1,265 @@
+//! Two FROM items of one level reached by one name, which PostgreSQL 18.6
+//! refuses as `table name "t" specified more than once` (42712) before it
+//! resolves any column: the name is the alias, a function's name, a WITH
+//! query's, or the bare name of an unaliased relation. Two unaliased
+//! relations of one bare name that are different relations (`FROM t, s2.t`
+//! with `t` reaching `public.t`) are read apart instead. An UPDATE's or a
+//! DELETE's target is an item of its FROM or USING level.
+//!
+//! PostgreSQL analyses a statement's parts in order and stops at the first
+//! error, so a relation that does not exist, met before the second name,
+//! is refused as missing (42P01) instead.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{
+    CteBody, Expr, FromClause, FromSlotRef, LimitExpr, SelectItem, SelectStatement, SrcToken,
+    Statement, TableRef,
+};
+use spg_sql::namespace::is_qualified;
+use spg_sql::parser::ParseError;
+use spg_storage::Catalog;
+
+use super::Scopes;
+
+mod items;
+mod writes;
+
+use items::made_up;
+
+/// PostgreSQL's refusal of `name` given twice; it has no position.
+fn refusal(name: &str) -> ParseError {
+    ParseError {
+        message: alloc::format!("table name \"{name}\" specified more than once"),
+        token_pos: 0,
+        body_pos: None,
+    }
+}
+
+/// `relation "x" does not exist` at `token`; one the statement holds no
+/// token for (a DML target) has none, and the wire finds it by its name.
+fn missing(name: &str, token: SrcToken) -> ParseError {
+    let shown = match name.strip_prefix("__spg_pg_") {
+        Some(bare) => alloc::format!("pg_catalog.{bare}"),
+        None => spg_sql::namespace::display_key(name),
+    };
+    ParseError {
+        message: alloc::format!("relation \"{shown}\" does not exist"),
+        token_pos: token.index().unwrap_or(usize::MAX),
+        body_pos: None,
+    }
+}
+
+/// Whether `message`, with its class prefix or without, is [`refusal`]'s.
+pub fn is_refusal(message: &str) -> bool {
+    let message = message.trim_start_matches("parse: ");
+    message.starts_with("table name \"") && message.ends_with("\" specified more than once")
+}
+
+impl crate::Engine {
+    /// [`refusal`] of the first name `stmt` gives two items of one level,
+    /// or the relation met before it that does not exist. `Ok(true)` when
+    /// two items of one bare name were read apart by what the search path
+    /// reaches: the statement may then not be kept past a change of path.
+    /// A statement a log replays committed when it first ran, and a MySQL
+    /// session has its own rule.
+    pub(crate) fn refuse_duplicate_names(&self, stmt: &Statement) -> Result<bool, ParseError> {
+        if self.sess().speaks_mysql || crate::replay_mode::active() {
+            return Ok(false);
+        }
+        let cat = self.active_catalog();
+        let resolves = |name: &str| self.relation_resolves(cat, name);
+        let cells = (core::cell::Cell::new(false), core::cell::Cell::new(false));
+        let mut walk = Walk::new(cat, &cells, &resolves);
+        match walk.statement(stmt) {
+            Ok(()) => Ok(walk.read_apart || cells.1.get()),
+            Err(name) => Err(walk.missing.take().unwrap_or_else(|| refusal(&name))),
+        }
+    }
+
+    /// [`Self::refuse_duplicate_names`] for `sql` parsed again, for a host
+    /// running a statement it parsed under another search path.
+    ///
+    /// # Errors
+    /// What parsing `sql` raises, or the refusal.
+    pub fn refuse_duplicate_names_in(&self, sql: &str) -> Result<(), ParseError> {
+        let (stmt, _) = self.parse_leaving_collations(sql, false)?;
+        self.refuse_duplicate_names(&stmt).map(drop)
+    }
+}
+
+/// The name an item is reached by, and the relation it is when it is an
+/// unaliased relation and not a WITH query.
+struct Item {
+    name: String,
+    relation: Option<String>,
+}
+
+/// `Err` holds the name given twice.
+type Found = Result<(), String>;
+
+struct Walk<'a> {
+    scopes: Scopes<'a>,
+    resolves: &'a dyn Fn(&str) -> bool,
+    /// The first relation met that does not exist.
+    missing: Option<ParseError>,
+    /// Two unaliased relations of one bare name were read as different ones.
+    read_apart: bool,
+}
+
+impl<'a> Walk<'a> {
+    fn new(
+        cat: &'a Catalog,
+        cells: &'a (core::cell::Cell<bool>, core::cell::Cell<bool>),
+        resolves: &'a dyn Fn(&str) -> bool,
+    ) -> Self {
+        Walk {
+            scopes: Scopes {
+                levels: Vec::new(),
+                cat,
+                item_named: &cells.0,
+                ctes: Vec::new(),
+                path_bound: &cells.1,
+            },
+            resolves,
+            missing: None,
+            read_apart: false,
+        }
+    }
+}
+
+impl Walk<'_> {
+    fn statement(&mut self, stmt: &Statement) -> Found {
+        match stmt {
+            Statement::Select(s) => self.select(s),
+            Statement::Insert(i) => self.insert(i),
+            Statement::Update(u) => self.update(u),
+            Statement::Delete(d) => self.delete(d),
+            Statement::Merge(m) => self.merge(m),
+            Statement::CreateMaterializedView(v) => self.select(&v.body),
+            Statement::CreateView(v) => self.select(&v.body),
+            Statement::Explain(e) => self.statement(&e.inner),
+            Statement::DeclareCursor { query, .. } => self.statement(query),
+            Statement::Prepare { body, .. } => self.statement(body),
+            Statement::CopyTo { query, .. } | Statement::CopyToFile { query, .. } => {
+                query.as_deref().map_or(Ok(()), |q| self.statement(q))
+            }
+            Statement::CreateRule(r) => {
+                self.exprs(&r.when_condition)?;
+                r.commands.iter().try_for_each(|c| self.statement(c))
+            }
+            Statement::CreatePolicy(p) => self.exprs(p.using.iter().chain(&p.with_check)),
+            Statement::AlterPolicy(p) => self.exprs(p.using.iter().chain(&p.with_check)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs `f` with `ctes` in scope, as the binding sees them.
+    fn with_ctes(
+        &mut self,
+        ctes: &[spg_sql::ast::Cte],
+        f: impl FnOnce(&mut Self) -> Found,
+    ) -> Found {
+        let with = self.scopes.ctes.len();
+        if ctes.iter().any(|c| c.recursive) {
+            self.scopes.ctes.extend(ctes.iter().map(|c| c.name.clone()));
+        }
+        let mut found = Ok(());
+        for cte in ctes {
+            found = match &cte.body {
+                CteBody::Select(s) => self.select(s),
+                CteBody::Insert(i) => self.insert(i),
+                CteBody::Update(u) => self.update(u),
+                CteBody::Delete(d) => self.delete(d),
+                CteBody::Merge(m) => self.merge(m),
+            };
+            if found.is_err() {
+                break;
+            }
+            if !cte.recursive {
+                self.scopes.ctes.push(cte.name.clone());
+            }
+        }
+        let found = found.and_then(|()| f(self));
+        self.scopes.ctes.truncate(with);
+        found
+    }
+
+    /// FROM, then the clauses in the order PostgreSQL analyses them.
+    fn select(&mut self, s: &SelectStatement) -> Found {
+        self.with_ctes(&s.ctes, |w| {
+            let mut level = Vec::new();
+            if let Some(from) = &s.from {
+                w.from(from, &mut level)?;
+            }
+            let items = s.items.iter().filter_map(|i| match i {
+                SelectItem::Expr { expr, .. } => Some(expr),
+                _ => None,
+            });
+            let limits = s.offset.iter().chain(&s.limit).filter_map(|l| match l {
+                LimitExpr::Expr(e) => Some(&**e),
+                _ => None,
+            });
+            let exprs = items
+                .chain(&s.where_)
+                .chain(&s.having)
+                .chain(s.order_by.iter().map(|o| &o.expr))
+                .chain(s.group_by.iter().flatten())
+                .chain(&s.distinct_on)
+                .chain(limits)
+                .chain(&s.window_check_exprs);
+            w.exprs(exprs)?;
+            s.unions.iter().try_for_each(|(_, peer)| w.select(peer))
+        })
+    }
+
+    /// Adds `from`'s items to `level` left to right, each read whole (its
+    /// subqueries, its arguments, a join's ON) before the next item.
+    fn from(&mut self, from: &FromClause, level: &mut Vec<Item>) -> Found {
+        self.level_item(&from.primary, level)?;
+        for j in &from.joins {
+            self.level_item(&j.table, level)?;
+            self.exprs(&j.on)?;
+        }
+        Ok(())
+    }
+
+    fn level_item(&mut self, t: &TableRef, level: &mut Vec<Item>) -> Found {
+        // an unaliased parenthesised join names its relations at this level
+        if let Some(inner) =
+            (t.lateral_subquery.as_deref().filter(|_| t.nested_join)).and_then(|s| s.from.as_ref())
+        {
+            return self.from(inner, level);
+        }
+        t.try_for_each_slot(&mut |slot| match slot {
+            FromSlotRef::Expr(e) => self.exprs([e]),
+            FromSlotRef::Select(sub) => self.select(sub),
+        })?;
+        if t.names_a_relation() && !self.is_cte(t) && !made_up(t) {
+            self.note_missing(&t.name, t.token);
+        }
+        match self.item(t) {
+            Some(item) => self.add(level, item),
+            None => Ok(()),
+        }
+    }
+
+    fn is_cte(&self, t: &TableRef) -> bool {
+        !t.qualified && !is_qualified(&t.name) && self.scopes.ctes.contains(&t.name)
+    }
+
+    /// Remembers `name` when it is the first relation met that does not exist.
+    fn note_missing(&mut self, name: &str, token: SrcToken) {
+        if self.missing.is_none() && !(self.resolves)(name) {
+            self.missing = Some(missing(name, token));
+        }
+    }
+
+    fn exprs<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Found {
+        for e in exprs {
+            e.for_each_subquery(&mut |sub| self.select(sub))?;
+        }
+        Ok(())
+    }
+}

@@ -41,6 +41,13 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     // 9.0.0 — a name the engine could not resolve carries the token of the
     // reference that named it, so it gets a `Position`, as on PostgreSQL.
     let token = match e {
+        // a relation found missing where the statement holds no token for it (a DML target)
+        EngineError::Parse(pe) if pe.token_pos == usize::MAX => {
+            let name = (pe.message.strip_prefix("relation \""))
+                .and_then(|m| m.strip_suffix("\" does not exist"))?;
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            return spg_sql::parser::relation_name_position(sql, PG, bare);
+        }
         EngineError::Parse(pe) => pe.token_pos,
         other => match other.error_token() {
             Some(t) => t,

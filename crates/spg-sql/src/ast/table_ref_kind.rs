@@ -23,6 +23,7 @@ impl TableRef {
             name: _,
             qualified: _,
             alias: _,
+            alias_is_written_name: _,
             sample_method: _,
             only: _,
             as_of_segment: _,

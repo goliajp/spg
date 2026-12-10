@@ -446,6 +446,7 @@ pub use cancel::{CancelToken, MonotonicNowFn};
 pub use clock::wall_readings::{replay_wall_readings, statement_wall_readings};
 pub use clock::{StatementClock, StatementInputs, statement_reads_the_clock, statement_volatiles};
 pub use execute::{RowCells, StreamItem};
+pub use implicit_alias::is_duplicate_name_refusal;
 /// 9.0.0 — see [`Engine::prepare_select_streaming`].
 pub use readonly::PreparedSelect;
 pub use reg_names::reg_text;
