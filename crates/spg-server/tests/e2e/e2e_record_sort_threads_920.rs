@@ -25,6 +25,12 @@ fn records_sort_in_collated_order_across_threads() {
         .spawn();
     let _guard = common::ChildGuard(child);
     let mut s = connect(&addrs.pgwire.expect("pgwire"));
+    // a debug server spends about 7 s of CPU on the load and up to 3 s on
+    // each sort; a suite at nice 10 beside busier work gets a few percent
+    // of a core, which stretches the load past a minute while it keeps
+    // making progress, so the read timeout only guards against a hang
+    s.set_read_timeout(Some(std::time::Duration::from_secs(600)))
+        .unwrap();
     ok(&mut s, "create type cp as (x int, y text)");
     ok(&mut s, "create table b(id int, g int, h text, r cp)");
     ok(&mut s, LOAD);
