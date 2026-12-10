@@ -12,6 +12,7 @@ use crate::{EngineError, eval::EvalError};
 mod arithmetic;
 mod at_time_zone;
 mod constructs;
+mod enum_label;
 mod enums;
 mod explicit_operators;
 mod no_operators;

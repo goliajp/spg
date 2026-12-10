@@ -298,6 +298,17 @@ pub(crate) fn value_to_literal_expr_typed(
                 target,
             });
         }
+        // a range of a type the user declared, as its text cast to that type
+        v @ (Value::Range { .. } | Value::Multirange { .. })
+            if let Some(key) = crate::stmt_ranges::value_type_key(&v) =>
+        {
+            let text = Expr::Literal(Literal::String(crate::eval::value_to_text(&v)));
+            return Ok(Expr::Cast {
+                expr: alloc::boxed::Box::new(text),
+                // with its schema, so the search path cannot reach another
+                target: spg_sql::ast::CastTarget::Named(spg_sql::namespace::written_key(&key)),
+            });
+        }
         other if array_elements(&other).is_some() => {
             return Ok(Expr::Array(
                 array_elements(&other).expect("checked by the guard"),

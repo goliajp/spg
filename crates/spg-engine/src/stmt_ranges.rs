@@ -21,7 +21,9 @@ mod labels;
 mod names;
 mod records;
 pub(crate) use labels::{is_label, subtype_name};
-pub(crate) use names::{constructor_subtype, type_name, type_oid, user_oid, value_type_name};
+pub(crate) use names::{
+    constructor_subtype, type_name, type_oid, user_oid, value_type_key, value_type_name,
+};
 
 /// A range type of the database, as a statement sees it.
 struct Declared {

@@ -135,6 +135,14 @@ pub(crate) fn check(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Result<()
         Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => check(expr, cols, cat),
         Expr::FunctionCall { name, args, syntax } => {
             args.iter().try_for_each(|arg| check(arg, cols, cat))?;
+            // `nullif(a, b)` compares its arguments with `=`
+            if let [a, b] = args.as_slice()
+                && name.eq_ignore_ascii_case("nullif")
+                && (domain_enum(a, cols, cat).is_some() || domain_enum(b, cols, cat).is_some())
+            {
+                let name = |e| domain_enum(e, cols, cat).unwrap_or_else(|| named(e, cols, cat));
+                return Err(missing(alloc::format!("{} = {}", name(a), name(b)), true));
+            }
             if !crate::replay_mode::older_release()
                 && [
                     "lower",
@@ -176,8 +184,9 @@ fn comparison(op: BinOp) -> Option<&'static str> {
     })
 }
 
-/// The domain over an enum `e` is of, a column of it or a cast to it, as
-/// messages name it.
+/// The domain over an enum `e` is of, as messages name it: a column of it,
+/// a cast to it, a scalar subquery answering it, or a `coalesce`,
+/// `greatest`, `least` or CASE whose arms all are of it.
 fn domain_enum(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String> {
     let key = match e {
         Expr::Column(c) => {
@@ -188,8 +197,28 @@ fn domain_enum(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String>
             target: spg_sql::ast::CastTarget::Named(n),
             ..
         } => cat.user_type_key(n)?,
+        Expr::ScalarSubquery(s) if s.from.is_some() => {
+            let typing = crate::describe_sample::Typing::Static;
+            let answered = crate::describe::describe_select_columns(s, cat, typing, &[], 0);
+            match answered.as_slice() {
+                [col] => String::from(col.user_domain_type.as_deref()?),
+                _ => return None,
+            }
+        }
+        Expr::ScalarSubquery(_) | Expr::Case { .. } => crate::eval::user_type_key_of(e, cols, cat)?,
+        Expr::FunctionCall { name, .. }
+            if ["coalesce", "greatest", "least"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n)) =>
+        {
+            crate::eval::user_type_key_of(e, cols, cat)?
+        }
         _ => return None,
     };
+    // a domain over an array of the enum compares as that array does
+    if super::enum_label::over_array(cat, &key) {
+        return None;
+    }
     cat.domain_enum_base(&key)?;
     Some(crate::user_casts::shown(cat, &key))
 }

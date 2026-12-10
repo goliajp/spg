@@ -26,6 +26,52 @@ pub(super) fn of<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e str
     })?
 }
 
+/// The user type `e` is of when its arms decide it, from `key`, the type
+/// the first arm with one gave: `coalesce`, `greatest`, `least` and a CASE
+/// keep a domain over an enum only when every arm is of that domain, and
+/// otherwise yield the enum, as PostgreSQL 18.6 resolves arms of different
+/// types (a NULL or an untyped string among them, a CASE with no ELSE); a
+/// bare `(select x)` is of what `x` is.
+pub(crate) fn arms_type(
+    e: &Expr,
+    key: String,
+    columns: &[ColumnSchema],
+    cat: &spg_storage::Catalog,
+) -> String {
+    let arms: alloc::vec::Vec<&Expr> = match e {
+        Expr::ScalarSubquery(s) => {
+            return match (s.from.is_none(), s.items.as_slice()) {
+                (true, [SelectItem::Expr { expr, .. }]) => {
+                    super::user_type_key_of(expr, columns, cat).unwrap_or(key)
+                }
+                _ => key,
+            };
+        }
+        Expr::FunctionCall { name, args, .. }
+            if ["coalesce", "greatest", "least"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n)) =>
+        {
+            args.iter().collect()
+        }
+        Expr::Case {
+            branches,
+            else_branch: Some(other),
+            ..
+        } => (branches.iter().map(|(_, t)| t))
+            .chain([&**other])
+            .collect(),
+        Expr::Case { .. } => alloc::vec::Vec::new(),
+        _ => return key,
+    };
+    let Some(base) = cat.domain_enum_base(&key) else {
+        return key;
+    };
+    let kept = !arms.is_empty()
+        && (arms.iter()).all(|a| super::user_type_key_of(a, columns, cat).as_ref() == Some(&key));
+    if kept { key } else { String::from(base) }
+}
+
 /// The rank of `label` in the declaration order of the enum `expr` is of,
 /// as an ORDER BY key; `None` when `expr` is of no enum or `label` is not
 /// one of its labels.

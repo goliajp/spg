@@ -30,6 +30,16 @@ pub(crate) fn value_type_name(v: &spg_storage::Value<'_>) -> Option<&'static str
     }
 }
 
+/// The key of the type of a user range or multirange value.
+pub(crate) fn value_type_key(v: &spg_storage::Value<'_>) -> Option<alloc::string::String> {
+    let (kind, multi) = match v {
+        spg_storage::Value::Range { kind, .. } => (kind, false),
+        spg_storage::Value::Multirange { kind, .. } => (kind, true),
+        _ => return None,
+    };
+    with_declared(kind.number()?, |d| d.keys[usize::from(multi)].clone())
+}
+
 /// The oid of a user range or multirange type.
 pub(crate) fn type_oid(t: DataType) -> Option<i64> {
     let (kind, multi) = match t {

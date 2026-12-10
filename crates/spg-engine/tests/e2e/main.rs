@@ -378,6 +378,7 @@ mod e2e_enum_order;
 mod e2e_enum_order_limit_920;
 mod e2e_enum_range_subtype_920;
 mod e2e_enum_type;
+mod e2e_enum_wrapped_literal;
 mod e2e_error_surface_round622;
 mod e2e_estring_bytes_round773;
 mod e2e_exclude_batch_fastpath_round214;

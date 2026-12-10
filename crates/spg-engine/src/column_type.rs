@@ -255,6 +255,8 @@ pub(crate) fn projected_user_type(
         },
         (None, None) => return out,
     };
+    // `coalesce(d, NULL)` of a domain over an enum is of the enum
+    let key = crate::eval::enum_calls::arms_type(expr, key, columns, cat);
     let text_array = array.then_some(spg_storage::DataType::TextArray);
     if cat.enum_types().contains_key(&key) {
         out.stored_as = text_array;

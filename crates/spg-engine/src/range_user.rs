@@ -1,7 +1,8 @@
 //! The text form of a range type a user declares, as PostgreSQL 18.6 reads
 //! it: a bound may be double-quoted, a backslash takes the next character
-//! as it is, and whatever else is written, whitespace included, is the
-//! bound's text; a comma inside quotes or after a backslash is no separator.
+//! as it is and so does a doubled quote inside quotes, and whatever else is
+//! written, whitespace included, is the bound's text; a comma inside quotes
+//! or after a backslash is no separator.
 
 use alloc::string::String;
 
@@ -12,8 +13,13 @@ use spg_storage::{RangeSub, Value};
 /// is the DETAIL PostgreSQL gives for text that is no range.
 pub(crate) fn scan(s: &str) -> Result<Option<((bool, &str), (&str, bool))>, &'static str> {
     let t = s.trim_start();
-    if t.len() >= 5 && t[..5].eq_ignore_ascii_case("empty") {
-        return if t[5..].trim().is_empty() {
+    // `get` and not `[..5]`: byte 5 may fall inside a multibyte character
+    if let Some(after) = t
+        .get(..5)
+        .filter(|w| w.eq_ignore_ascii_case("empty"))
+        .map(|_| &t[5..])
+    {
+        return if after.trim().is_empty() {
             Ok(None)
         } else {
             Err("Junk after \"empty\" key word.")
@@ -55,17 +61,20 @@ fn bound(s: &str) -> Option<(&str, char, &str)> {
     None
 }
 
-/// A bound's text without its quotes and escapes.
+/// A bound's text without its quotes and escapes; inside quotes a doubled
+/// quote is one quote, as the text form writes it.
 pub(crate) fn unquote(raw: &str) -> String {
-    let (mut out, mut escaped) = (String::with_capacity(raw.len()), false);
-    for c in raw.chars() {
+    let (mut out, mut escaped, mut quoted) = (String::with_capacity(raw.len()), false, false);
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             _ if escaped => {
                 out.push(c);
                 escaped = false;
             }
             '\\' => escaped = true,
-            '"' => {}
+            '"' if quoted && chars.next_if_eq(&'"').is_some() => out.push('"'),
+            '"' => quoted = !quoted,
             _ => out.push(c),
         }
     }

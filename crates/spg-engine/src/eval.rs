@@ -1800,7 +1800,7 @@ pub(crate) fn user_type_key_of(
     let name = expr_enum_type_name(e, columns)?;
     match e {
         Expr::Cast { .. } => cat.user_type_key(name),
-        _ => Some(String::from(name)),
+        _ => Some(enum_calls::arms_type(e, String::from(name), columns, cat)),
     }
 }
 
@@ -3256,9 +3256,23 @@ fn eval_function_call_inner(
         // bare when the name finds this type, as `format_type` shows it
         let is_enum = |e: &Expr| {
             let key = is_user_type(e)?;
-            Some(match ctx.catalog {
+            let shown = match ctx.catalog {
                 Some(cat) => crate::user_type_arrays::typeof_shown(cat, &key),
                 None => spg_sql::namespace::display_key(&key),
+            };
+            // `coalesce(<enum array>, NULL)` is an array of it; a domain over
+            // an array is its own type
+            let array = ctx
+                .describe(e)
+                .and_then(|s| crate::describe::array_element_type(s.ty))
+                .filter(|_| {
+                    ctx.catalog
+                        .is_none_or(|c| !c.domain_types().contains_key(&key))
+                });
+            Some(if array.is_some() {
+                alloc::format!("{shown}[]")
+            } else {
+                shown
             })
         };
         if let Some(cat) = ctx.catalog
@@ -3282,7 +3296,13 @@ fn eval_function_call_inner(
             && let Some(first) = items.first()
             && let Some(en) = is_enum(first).or_else(|| row_cast(first))
         {
-            return Ok(Value::text(alloc::format!("{en}[]")));
+            // an array of arrays is of the same array type
+            let shown = if en.ends_with("[]") {
+                en
+            } else {
+                alloc::format!("{en}[]")
+            };
+            return Ok(Value::text(shown));
         }
     }
     if name == "row"
