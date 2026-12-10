@@ -222,16 +222,6 @@ impl TriggerReader {
     }
 
     fn rows(&self, function: &str, stmt: &Statement) -> Result<QueryResult, TriggerError> {
-        if self.behind && self.reads_target(stmt) {
-            return Err(TriggerError::Sql {
-                function: function.into(),
-                sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
-                message: alloc::format!(
-                    "a trigger's query of \"{}\", which its statement writes, is not supported",
-                    spg_sql::namespace::display_key(&self.target)
-                ),
-            });
-        }
         let Statement::Select(s) = stmt else {
             return Err(TriggerError::EvalFailed {
                 function: function.into(),
@@ -249,6 +239,19 @@ impl TriggerReader {
             with_ctes = own;
             &with_ctes
         };
+        // with the transition tables in scope, as the body names them
+        (self.engine.refuse_duplicate_names_in_query(s))
+            .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))?;
+        if self.behind && self.reads_target(stmt) {
+            return Err(TriggerError::Sql {
+                function: function.into(),
+                sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
+                message: alloc::format!(
+                    "a trigger's query of \"{}\", which its statement writes, is not supported",
+                    spg_sql::namespace::display_key(&self.target)
+                ),
+            });
+        }
         self.engine
             .exec_select_cancel(s, CancelToken::none())
             .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))

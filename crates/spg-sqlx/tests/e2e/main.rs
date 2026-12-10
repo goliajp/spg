@@ -2,6 +2,7 @@
 //! merged into one target: one link instead of one per file,
 //! libtest parallelises modules in-process.
 
+mod duplicate_name_920;
 mod e2e_decimal;
 mod e2e_describe_real;
 mod e2e_uuid_sqlx;

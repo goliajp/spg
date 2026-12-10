@@ -1,0 +1,175 @@
+//! 9.2.0 — a FROM name given twice at one level, on the paths a statement
+//! reaches the engine by besides the client's own: a row trigger fired
+//! off the live path (a cascade's, a BEFORE trigger's), whose reads and
+//! put-off writes PostgreSQL 18.6 analyses as the body runs; a catalog
+//! relation's written name kept through a body stored as text; and the
+//! order PostgreSQL analyses an UPDATE's RETURNING and a set operation's
+//! LIMIT in.
+
+use spg_engine::Engine;
+
+use crate::e2e_duplicate_table_name_920::{answer, run_cases};
+
+/// The answer without the CONTEXT line a trigger's error carries.
+fn primary(e: &mut Engine, sql: &str) -> String {
+    let got = answer(e, sql);
+    String::from(got.split("\nCONTEXT:").next().unwrap_or_default())
+}
+
+const TRIGGERS: &str = r#"
+create table t (v int)
+insert into t values (1), (2)
+create table log (x int)
+create table parent (id int primary key)
+create table c (id int, pid int references parent on delete cascade)
+create function trg() returns trigger language plpgsql as $$ begin insert into log select 1 from t, t; return old; end $$
+create trigger tg before delete on c for each row execute function trg()
+insert into parent values (1)
+insert into c values (10, 1)
+delete from parent where id = 1	DUP_T
+select (select count(*) from parent), (select count(*) from c), (select count(*) from log)	1|1|0
+create function trg2() returns trigger language plpgsql as $$ declare n int; begin select count(*) into n from t, t; return new; end $$
+create table d (id int)
+create trigger tg2 before insert on d for each row execute function trg2()
+insert into d values (1)	DUP_T
+select count(*) from d	0
+create table e (v int)
+create function trs() returns trigger language plpgsql as $$ begin insert into log select count(*) from nt; return null; end $$
+create trigger tgs after insert on e referencing new table as nt for each statement execute function trs()
+insert into e values (1), (2)
+select * from log	2
+create table e2 (v int)
+create function trs2() returns trigger language plpgsql as $$ declare n int; begin select count(*) into n from nt, nt; return null; end $$
+create trigger tgs2 after insert on e2 referencing new table as nt for each statement execute function trs2()
+insert into e2 values (1)	ERROR: 42712: table name "nt" specified more than once
+select count(*) from e2	0
+"#;
+
+#[test]
+fn a_trigger_body_off_the_live_path_is_refused() {
+    run_cases(TRIGGERS, primary);
+}
+
+/// A catalog relation the parser renames is stored in a body's text as it
+/// was written, so it is still the unaliased relation read back.
+const STORED: &str = r#"
+create table columns (a int)
+create table public.pg_class (a int)
+create function fc() returns bigint language sql begin atomic select count(*) from information_schema.columns, columns where false; end
+select fc()	0
+create function fp() returns bigint language sql begin atomic select count(*) from pg_class, public.pg_class where false; end
+select fp()	0
+create function fq() returns bigint language sql begin atomic select count(*) from information_schema.columns columns, columns where false; end	ERROR: 42712: table name "columns" specified more than once
+create view vc as select count(*) as n from information_schema.columns, columns where false
+select n from vc	0
+select pg_get_viewdef('vc')	 SELECT count(*) AS n\n   FROM information_schema.columns,\n    columns\n  WHERE false;
+create view vp as select c.relname from pg_catalog.pg_class c, pg_class where false
+select pg_get_viewdef('vp')	 SELECT c.relname\n   FROM pg_class c,\n    pg_class\n  WHERE false;
+select count(*) from vp	0
+"#;
+
+/// The answer on one line, a view's definition with its line breaks as `\n`.
+fn one_line(e: &mut Engine, sql: &str) -> String {
+    answer(e, sql).replace('\n', "\\n")
+}
+
+#[test]
+fn a_catalog_relation_keeps_its_written_name_in_a_stored_body() {
+    run_cases(STORED, one_line);
+}
+
+const ORDER: &str = r#"
+create table t (v int)
+create table u (v int)
+insert into t values (1)
+update t set v = (select 1 from nosuch) returning (select 1 from u, u)	DUP_U
+update t set v = (select 1 from u, u) where (select 1 from nosuch1) = 1 returning (select 1 from nosuch2)	ERROR: 42P01: relation "nosuch1" does not exist
+select 1 from t union select 1 from nosuch limit (select 1 from u, u)	ERROR: 42P01: relation "nosuch" does not exist
+select 1 from t union select 1 from nosuch order by (select 1 from u, u)	ERROR: 42P01: relation "nosuch" does not exist
+select 1 from t union select 1 from u, u offset (select 1 from nosuch)	DUP_U
+"#;
+
+/// PostgreSQL analyses an UPDATE's RETURNING before its SET, and a set
+/// operation's branches before its ORDER BY, OFFSET and LIMIT.
+#[test]
+fn returning_and_a_set_operations_limit_are_analysed_in_pg_order() {
+    run_cases(ORDER, answer);
+}
+
+/// The check walks a statement's subqueries; at the deepest nesting the
+/// parser accepts, an innermost name given twice is refused on a quarter
+/// of a connection's stack. (A debug build's parser alone needs more than
+/// 2 MiB at that depth, so the depth tests' 512 KiB cannot hold it.)
+#[test]
+fn the_deepest_nested_subquery_is_checked() {
+    std::thread::Builder::new()
+        .stack_size(4 * 1024 * 1024)
+        .spawn(|| {
+            let mut e = Engine::new();
+            assert_eq!(answer(&mut e, "create table t (v int)"), "");
+            let nested = |n: usize| {
+                let open = "(select ".repeat(n);
+                format!("select {open}1 from t, t{}", ")".repeat(n))
+            };
+            let deepest = (1..=64)
+                .rev()
+                .find(|n| !answer(&mut e, &nested(*n)).contains("nests deeper"))
+                .expect("a depth the parser accepts");
+            assert!(deepest >= 20, "{deepest}");
+            let got = answer(&mut e, &nested(deepest));
+            assert_eq!(got, crate::e2e_duplicate_table_name_920::DUP_T);
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+}
+
+/// Every catalog relation the parser renames, printed and read back, is
+/// the same relation and still written without an alias.
+#[test]
+fn a_renamed_catalog_relation_reads_back_as_written() {
+    use spg_sql::ast::Statement;
+    let info = [
+        "attributes",
+        "check_constraints",
+        "column_privileges",
+        "columns",
+        "constraint_column_usage",
+        "key_column_usage",
+        "referential_constraints",
+        "role_column_grants",
+        "role_table_grants",
+        "routines",
+        "schemata",
+        "sequences",
+        "statistics",
+        "table_constraints",
+        "table_privileges",
+        "tables",
+        "triggers",
+        "views",
+    ];
+    let pg = (spg_sql::catalog_registry::CATALOG_RELATIONS.iter())
+        .filter(|(_, _, _, rewrite)| *rewrite)
+        .map(|(name, ..)| format!("pg_catalog.{name}"));
+    let written = (info.iter().map(|n| format!("information_schema.{n}")))
+        .chain(pg)
+        .chain(["mysql.user", "mysql.db"].map(String::from));
+    let first = |sql: &str| match spg_sql::parser::parse_statement(sql) {
+        Ok(Statement::Select(s)) => s.from.expect("a FROM").primary,
+        other => panic!("{sql}: {other:?}"),
+    };
+    let mut wrong = Vec::new();
+    for name in written {
+        let t = first(&format!("SELECT 1 FROM {name}"));
+        let printed = format!("{t}");
+        let back = first(&format!("SELECT 1 FROM {printed}"));
+        let kept = (back.name == t.name && back.alias == t.alias)
+            && back.alias_is_written_name
+            && t.alias_is_written_name;
+        if !kept {
+            wrong.push(format!("{name} printed as {printed}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -210,16 +210,23 @@ impl Walk<'_> {
                 LimitExpr::Expr(e) => Some(&**e),
                 _ => None,
             });
+            let order = s.order_by.iter().map(|o| &o.expr);
+            // a set operation's ORDER BY, OFFSET and LIMIT come after its branches
+            let (order, after) = if s.unions.is_empty() {
+                (Some(order.chain(limits)), None)
+            } else {
+                (None, Some(order.chain(limits)))
+            };
             let exprs = items
                 .chain(&s.where_)
                 .chain(&s.having)
-                .chain(s.order_by.iter().map(|o| &o.expr))
+                .chain(order.into_iter().flatten())
                 .chain(s.group_by.iter().flatten())
                 .chain(&s.distinct_on)
-                .chain(limits)
                 .chain(&s.window_check_exprs);
             w.exprs(exprs)?;
-            s.unions.iter().try_for_each(|(_, peer)| w.select(peer))
+            s.unions.iter().try_for_each(|(_, peer)| w.select(peer))?;
+            w.exprs(after.into_iter().flatten())
         })
     }
 

@@ -164,15 +164,33 @@ impl fmt::Display for TableRef {
         if self.only {
             f.write_str("ONLY ")?;
         }
-        write_relation(f, &self.name, self.qualified)?;
+        // a renamed catalog relation is printed as it was written, so the
+        // text read back names it the same way and still writes no alias
+        let written = (self.alias.as_deref().filter(|_| self.alias_is_written_name))
+            .and_then(|a| Some((catalog_schema(&self.name)?, a)));
+        match written {
+            Some((schema, a)) => write!(f, "{schema}.{}", quote_ident(a))?,
+            None => write_relation(f, &self.name, self.qualified)?,
+        }
         if let Some(seg) = self.as_of_segment {
             write!(f, " AS OF SEGMENT {seg}")?;
         }
-        if let Some(a) = &self.alias {
+        if let Some(a) = self.alias.as_ref().filter(|_| written.is_none()) {
             write!(f, " AS {}", quote_ident(a))?;
         }
         Ok(())
     }
+}
+
+/// The schema a catalog relation the parser renamed was written in.
+fn catalog_schema(name: &str) -> Option<&'static str> {
+    [
+        ("__spg_info_", "information_schema"),
+        ("__spg_pg_", "pg_catalog"),
+        ("__spg_mysql_", "mysql"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, schema)| name.starts_with(prefix).then_some(schema))
 }
 
 fn write_unnest(f: &mut fmt::Formatter<'_>, item: &TableRef, expr: &Expr) -> fmt::Result {

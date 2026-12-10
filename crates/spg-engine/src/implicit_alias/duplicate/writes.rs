@@ -64,14 +64,15 @@ impl Walk<'_> {
         })
     }
 
-    /// FROM, WHERE, then SET, as PostgreSQL analyses them.
+    /// FROM, WHERE, RETURNING, then SET, as PostgreSQL analyses them.
     pub(super) fn update(&mut self, u: &UpdateStatement) -> Found {
         self.with_ctes(&u.ctes, |w| {
             w.target_named(&u.table);
             let target = Self::target(&u.table, u.table_qualified, u.alias.as_ref());
             w.sources(target, u.from_sources.as_deref())?;
-            w.exprs(u.where_.iter().chain(u.assignments.iter().map(|(_, e)| e)))?;
-            w.returning(u.returning.as_ref())
+            w.exprs(&u.where_)?;
+            w.returning(u.returning.as_ref())?;
+            w.exprs(u.assignments.iter().map(|(_, e)| e))
         })
     }
 

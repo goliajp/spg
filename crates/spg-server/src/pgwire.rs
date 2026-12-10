@@ -33,6 +33,7 @@ mod logging;
 mod maintained;
 mod missing;
 mod notices;
+mod parse_cached;
 mod position;
 mod range_binary;
 mod resume;
@@ -49,6 +50,7 @@ use logging::log_statement;
 pub(crate) use logging::log_wire_statement;
 use missing::parse_error_position;
 use notices::{drain_notices, send_notice, send_row_notices};
+use parse_cached::{parse_cached, recheck_names};
 pub(crate) use split::split_top_level_statements;
 use statement_position::{ExecuteError, executed_text, in_parse_text, refusal};
 use user_types::{encode_binary_node, enum_oids, wire_types};
@@ -3335,25 +3337,7 @@ fn handle_parse(
             "Parse: engine lock poisoned".to_string(),
         )
     })?;
-    // the parser's own sentence with no stage label, in the class a simple Query gives it
-    let (ast, deferred, names_by_path) = match eng.prepare_cached_by_path(&sql) {
-        Ok((ast, by_path)) => (ast, None, by_path),
-        Err(e) => {
-            let message = format!("{e}");
-            let e = EngineError::Parse(e);
-            let at = in_parse_text(&e, &text, &sql);
-            let refusal = (engine_error_to_wire(&e).0, message);
-            if !deferred_parse::defers(&sql, &refusal.1) {
-                *error_position = at;
-                return Err(refusal);
-            }
-            (
-                spg_sql::ast::Statement::Empty,
-                Some((refusal.0, refusal.1, at)),
-                false,
-            )
-        }
-    };
+    let (ast, deferred, names_by_path) = parse_cached(&mut eng, (&sql, &text), error_position)?;
     // described once, its RowDescription body cached for every Execute; and PG's parse
     // analysis runs here: a relation or a column that does not exist is refused at Parse
     let (inferred_oids, columns) = eng
@@ -3461,11 +3445,7 @@ fn handle_bind(
     let stmt = prepared
         .get(&stmt_name)
         .ok_or_else(|| format!("Bind: prepared statement {stmt_name:?} not found"))?;
-    if stmt.names_by_path {
-        let e = in_session(&mut session, state)?;
-        e.seeing_tx(tx_id, |e| e.refuse_duplicate_names_in(&stmt.sql))
-            .map_err(|p| BindError::Value(EngineError::Parse(p)))?;
-    }
+    recheck_names(stmt, &mut session, state, tx_id)?;
     // param-format-codes count (u16), then that many u16 codes: 0 = text, 1 = binary
     if cur + 2 > body.len() {
         return Err("Bind: truncated format-code count".into());
