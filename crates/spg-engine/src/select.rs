@@ -13241,7 +13241,7 @@ pub(crate) fn collect_plain_column_refs(e: &Expr, out: &mut Vec<spg_sql::ast::Co
     }
 }
 
-fn validate_aggregate_placement(
+pub(crate) fn validate_aggregate_placement(
     stmt: &SelectStatement,
     cat: &spg_storage::Catalog,
     mysql: bool,

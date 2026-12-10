@@ -450,8 +450,10 @@ impl Engine {
         // constants are folded once, here: a cast on one hides an index (`id = 7::int`)
         self.drop_unread(stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
-        crate::constfold::fold_statement(stmt, mysql);
+        crate::constfold::fold_statement(stmt, mysql, crate::constfold::Decided::Keep);
         again |= crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), mysql, stmt);
+        // with its names bound, before joins are rewritten and reordered
+        self.drop_decided_sides(stmt);
         crate::nested_joins::rewrite(self.active_catalog(), stmt);
         crate::select::flatten_derived::pull_up(self.active_catalog(), stmt);
         if let Statement::Select(s) = stmt {
@@ -1232,7 +1234,7 @@ impl Engine {
         crate::cursor::declaration::note_source(&mut stmt, sql);
         // with the parameters in place their constant parts fold, so
         // `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`, which an index seeks
-        crate::constfold::fold_statement(&mut stmt, self.sess().speaks_mysql);
+        self.fold_constants(&mut stmt);
         // the dispatch runs in this transaction's slot, as the simple path's does
         let saved = self.current_tx.replace(tx_id);
         // behind the simple path's `catch_unwind` (a panic rolls the transaction back as an
@@ -1563,7 +1565,7 @@ impl Engine {
         // 9.2.0 — the clock, read now, in the transaction this statement
         // runs in (a prepared statement keeps its clock calls; see `prepare`).
         if self.fold_clock_calls(&mut stmt) {
-            crate::constfold::fold_statement(&mut stmt, self.sess().speaks_mysql);
+            self.fold_constants(&mut stmt);
         }
         self.rewrite_for_run(&mut stmt);
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));

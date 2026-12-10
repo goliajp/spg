@@ -100,9 +100,6 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
         substitute_placeholders(&mut stmt, params)?;
-        // 9.2.0 — fold what the parameters made constant; see
-        // `Engine::execute_prepared_in_as`.
-        crate::constfold::fold_statement(&mut stmt, false);
         let transient = Engine {
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: snapshot.catalog.clone(),
@@ -113,6 +110,9 @@ impl Engine {
             max_query_rows: snapshot.max_query_rows,
             ..Engine::default()
         };
+        // 9.2.0 — fold what the parameters made constant; see
+        // `Engine::execute_prepared_in_as`.
+        transient.fold_constants(&mut stmt);
         transient.execute_readonly_stmt_with_cancel(stmt, cancel)
     }
 

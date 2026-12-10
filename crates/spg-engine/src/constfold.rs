@@ -23,13 +23,23 @@
 //! `WHERE x = 1/0` raises from where it always did. AND and OR then
 //! absorb a constant false or true beside a predicate, as PostgreSQL's
 //! planner does, so the other side is never evaluated.
+//!
+//! PostgreSQL plans after it has analysed the whole statement, so what the
+//! planner drops has already been checked: `WHERE m = 'nope' AND false`
+//! refuses the enum label. The checks here run when the statement runs, on
+//! what this pass left, so a side is dropped only once the statement as
+//! written has passed them (`analysed`).
 
 use spg_sql::ast::{BinOp, CastTarget, Expr, Literal, SelectStatement, Statement, UnOp};
 use spg_storage::Row;
 
 use crate::eval::{self, EvalContext};
 
+mod analysed;
 mod connective;
+
+pub(crate) use analysed::Decided;
+use analysed::{conjuncts, is_false_or_null};
 
 /// Fold the constant parts of every predicate in `stmt`.
 ///
@@ -37,31 +47,31 @@ mod connective;
 /// the executor DOES (an index seek instead of a scan) rather than only
 /// what it costs, and a narrow pass is one whose effects can be stated.
 /// A `mysql` session's constants are MySQL's: `3 / 2` is 1.5000.
-pub(crate) fn fold_statement(stmt: &mut Statement, mysql: bool) {
+pub(crate) fn fold_statement(stmt: &mut Statement, mysql: bool, drop: Decided) {
     match stmt {
-        Statement::Select(s) => fold_select(s, mysql),
+        Statement::Select(s) => fold_select(s, mysql, drop),
         Statement::Update(u) => {
             if let Some(w) = u.where_.as_mut() {
-                fold_where(w, mysql);
+                fold_where(w, mysql, drop);
             }
         }
         Statement::Delete(d) => {
             if let Some(w) = d.where_.as_mut() {
-                fold_where(w, mysql);
+                fold_where(w, mysql, drop);
             }
         }
         // EXPLAIN wraps the statement it explains. Folding through it
         // is not cosmetic: the plan a reader is shown has to be the plan
         // that runs, and without this arm `EXPLAIN` printed `Seq Scan`
         // for a query that seeks.
-        Statement::Explain(x) => fold_statement(&mut x.inner, mysql),
+        Statement::Explain(x) => fold_statement(&mut x.inner, mysql, drop),
         _ => {}
     }
 }
 
-fn fold_select(s: &mut SelectStatement, mysql: bool) {
+fn fold_select(s: &mut SelectStatement, mysql: bool, drop: Decided) {
     if let Some(w) = s.where_.as_mut() {
-        fold_where(w, mysql);
+        fold_where(w, mysql, drop);
     }
     // a select item a constant decides, under the name it had (an unnamed
     // AND or OR is `?column?`)
@@ -76,7 +86,7 @@ fn fold_select(s: &mut SelectStatement, mysql: bool) {
             )
         {
             let mut folded = expr.clone();
-            fold_expr(&mut folded, mysql);
+            fold_expr(&mut folded, mysql, drop);
             if let Expr::Literal(Literal::Bool(_)) = folded {
                 *expr = folded;
                 alias.get_or_insert_with(|| alloc::string::String::from("?column?"));
@@ -86,7 +96,7 @@ fn fold_select(s: &mut SelectStatement, mysql: bool) {
     if let Some(from) = s.from.as_mut() {
         for j in &mut from.joins {
             if let Some(on) = j.on.as_mut() {
-                fold_expr(on, mysql);
+                fold_expr(on, mysql, drop);
             }
         }
     }
@@ -95,22 +105,17 @@ fn fold_select(s: &mut SelectStatement, mysql: bool) {
 /// A WHERE clause folded, and false whole when a conjunct is a constant
 /// false or NULL: PostgreSQL then reads no row and evaluates nothing else,
 /// so `WHERE a / b > 0 AND false` does not divide by zero.
-fn fold_where(w: &mut Expr, mysql: bool) {
-    fold_expr(w, mysql);
-    let mut conjuncts = alloc::vec![&*w];
-    let (mut never, mut others_absorbable) = (false, true);
-    while let Some(c) = conjuncts.pop() {
-        match c {
-            Expr::Binary {
-                lhs,
-                op: BinOp::And,
-                rhs,
-            } => conjuncts.extend([&**lhs, &**rhs]),
-            Expr::Literal(Literal::Bool(false) | Literal::Null) => never = true,
-            other => others_absorbable &= connective::absorbable(other),
+fn fold_where(w: &mut Expr, mysql: bool, drop: Decided) {
+    fold_expr(w, mysql, drop);
+    let (mut never, mut others_droppable) = (false, true);
+    for c in conjuncts(w) {
+        if is_false_or_null(c) {
+            never = true;
+        } else {
+            others_droppable &= connective::droppable(c, drop);
         }
     }
-    if never && others_absorbable {
+    if never && others_droppable {
         *w = Expr::Literal(Literal::Bool(false));
     }
 }
@@ -119,7 +124,7 @@ fn fold_where(w: &mut Expr, mysql: bool) {
 ///
 /// Top-down: a node that folds whole is replaced and not descended into,
 /// so `(1 + 2)::text` becomes one literal rather than a cast over one.
-fn fold_expr(e: &mut Expr, mysql: bool) {
+fn fold_expr(e: &mut Expr, mysql: bool, drop: Decided) {
     if is_foldable(e) && !matches!(e, Expr::Literal(_)) {
         if let Some(folded) = evaluate(e, mysql) {
             *e = folded;
@@ -127,9 +132,9 @@ fn fold_expr(e: &mut Expr, mysql: bool) {
         return;
     }
     for child in children_mut(e) {
-        fold_expr(child, mysql);
+        fold_expr(child, mysql, drop);
     }
-    if let Some(simpler) = connective::simplify(e, mysql) {
+    if let Some(simpler) = connective::simplify(e, mysql, drop) {
         *e = simpler;
     }
 }

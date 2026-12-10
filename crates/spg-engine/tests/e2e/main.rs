@@ -312,6 +312,7 @@ mod e2e_ddl_errors_round47;
 mod e2e_ddl_errors_round89;
 mod e2e_ddl_names_920;
 mod e2e_ddl_object_errors_round700;
+mod e2e_decided_side_analysed_r120;
 mod e2e_decimal_spelling_round345;
 mod e2e_declared_types_920;
 mod e2e_default_in_values;
