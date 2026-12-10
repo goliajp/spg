@@ -144,6 +144,13 @@ if [[ "${1:-}" == "--on-mini" ]]; then
         echo "suite: no macOS runner was named" >&2
         exit 3
     }
+    # the copy is shared with every worktree's pre-commit hook, and the
+    # pkills below would end a hook's tier: wait for it rather than move,
+    # since --result reads the runner picked here. The lock covers the
+    # sync and the start only; target/suite/.running, which the hook
+    # checks, exists once suite-run is built, so a hook arriving while
+    # the detached tier still compiles can sync over it
+    testbed_lock --wait
     HOST=$TESTBED_HOST
     also=()
     [ ! -d tmp/docs ] || also=(--also tmp/docs)

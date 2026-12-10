@@ -81,6 +81,12 @@ if [[ "$1" == "--detach" ]]; then
 fi
 
 testbed_pick macos-arm64 || { echo "no macOS runner was named" >&2; exit 3; }
+# the copy is shared with every worktree's pre-commit hook: wait for one
+# that holds it rather than move, since --result and --prev read the
+# runner picked here. ssh closes every inherited fd above 2, so this shell
+# stays alive (no exec) and holds the lock until gate.sh ends; a --detach
+# run lets it go once the gate has started
+testbed_lock --wait
 HOST=$TESTBED_HOST
 testbed_sync
 # remote-sync never sends .git. The biz / sqllogictest harnesses call
@@ -125,4 +131,5 @@ fi
 # docker. Without `export`, the prefix-set PATH was visible to bash
 # but not to its children, making biz dump_compat / data_compat fail
 # silently while sqllogictest (which doesn't shell out to docker) passed.
-exec ssh "$HOST" "export PATH=/Applications/OrbStack.app/Contents/MacOS/xbin:\$PATH && cd '$RDIR' && exec scripts/gate.sh $*"
+ssh "$HOST" "export PATH=/Applications/OrbStack.app/Contents/MacOS/xbin:\$PATH && cd '$RDIR' && exec scripts/gate.sh $*"
+exit $?

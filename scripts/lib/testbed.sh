@@ -66,22 +66,28 @@ testbed_sync() {
     "$TESTBED_SYNC" "$TESTBED_DEVICE" --name "$TESTBED_COPY" "$@" </dev/null
 }
 
-# testbed_lock: hold the copy on TESTBED_DEVICE for this process, or say
-# who holds it and return 1. Every worktree of this clone shares one copy
-# per runner, and a second hook's sync once replaced the tree under a
-# first hook's build, which then compiled older files. The lock is a
-# flock on fd 9, so it goes away with its holder and is never stale; a
-# child of the holder (the ssh running the tier) keeps it until it ends.
+# testbed_lock [--wait]: hold the copy on TESTBED_DEVICE for this
+# process. Without --wait, say who holds it and return 1 when another
+# process does; with --wait, say so and block until it is free. Every
+# script and worktree of this clone that syncs into the copy takes it: a
+# second hook's sync once replaced the tree under a first hook's build,
+# which then compiled older files. The lock is a flock on fd 9, so it goes
+# away with its holder and is never stale. ssh closes inherited fds, so the
+# holder itself must stay alive (not exec into ssh) while the remote runs.
 testbed_lock() {
-    local file
+    local file me=${0##*/}
     file="$(git rev-parse --git-common-dir)/spg-ci-${TESTBED_DEVICE}.lock"
     exec 9>>"$file"
     if ! perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1'; then
-        exec 9>&-
-        echo "precommit: ${TESTBED_DEVICE}:~/${TESTBED_DIR} is in use from this clone ($(cat "$file"))"
-        return 1
+        if [ "${1:-}" != --wait ]; then
+            exec 9>&-
+            echo "${me}: ${TESTBED_DEVICE}:~/${TESTBED_DIR} is in use from this clone ($(cat "$file"))"
+            return 1
+        fi
+        echo "${me}: ${TESTBED_DEVICE}:~/${TESTBED_DIR} is in use from this clone ($(cat "$file")); waiting" >&2
+        perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX) or exit 1'
     fi
-    printf 'pid %s, %s, since %s\n' "$$" "$PWD" "$(date '+%H:%M:%S')" >"$file"
+    printf '%s, pid %s, %s, since %s\n' "$me" "$$" "$PWD" "$(date '+%H:%M:%S')" >"$file"
 }
 
 testbed_unlock() {
