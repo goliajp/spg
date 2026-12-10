@@ -105,6 +105,11 @@ impl Walk {
         self.told[mark..].iter().rev().cloned().collect()
     }
 
+    /// The objects reached from `from` up to `to`, as [`Self::since`] orders them.
+    pub(crate) fn between(&self, from: usize, to: usize) -> Vec<(String, String)> {
+        self.told[from..to].iter().rev().cloned().collect()
+    }
+
     /// The objects reached before `mark`, as [`Self::since`] orders them.
     pub(crate) fn until(&self, mark: usize) -> Vec<(String, String)> {
         self.told[..mark].iter().rev().cloned().collect()
