@@ -175,10 +175,12 @@ enum BodyOutcome {
     Continue(Option<String>),
 }
 
-/// Where RAISE NOTICE / WARNING / INFO messages go, for the caller to send; a SELECT drops them.
+/// Where RAISE NOTICE / WARNING / INFO messages go, for the caller to send;
+/// a call from a SELECT has none and drops them.
 pub type NoticeSink = core::cell::RefCell<Vec<(crate::NoticeSeverity, String)>>;
 
-/// What every statement of a body is run with, bundled for the recursive `execute_stmts`.
+/// Shared parameters every body-stmt evaluation needs. Bundled so the recursive `execute_stmts`
+/// doesn't have to thread eight individual `&str` / `&[…]` args around.
 struct BodyCtx<'a> {
     function: &'a str,
     table_name: &'a str,
@@ -196,10 +198,12 @@ struct BodyCtx<'a> {
     put_off_check: Option<&'a WriteResolver<'a>>,
     /// where `RETURN NEXT` / `RETURN QUERY` append their rows; `None` outside a SETOF function
     set_sink: Option<&'a core::cell::RefCell<Vec<Vec<Value<'static>>>>>,
-    /// 8.0.3 — runs an embedded write against the engine as the walker reaches it: a DO
-    /// block's; a trigger fires inside a row-write borrow of the catalog and still defers.
+    /// 8.0.3 — runs an embedded write against the engine as the walker
+    /// reaches it. Present only for a DO block; a trigger fires inside a
+    /// row-write borrow of the catalog and still defers.
     write_resolver: Option<&'a WriteResolver<'a>>,
-    /// how a nested block with an EXCEPTION clause rolls its writes back; `None` in triggers, scalars
+    /// The savepoint hook a nested block with an EXCEPTION clause rolls its
+    /// writes back by; `None` where there is no savepoint (triggers, scalars).
     savepoint: Option<&'a dyn Fn(BlockSavepoint)>,
     /// where a live body is, for CONTEXT lines and GET DIAGNOSTICS
     trace: Option<&'a Trace<'a>>,
