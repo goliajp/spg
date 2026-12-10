@@ -1748,7 +1748,7 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
             .chain(else_branch.as_deref())
             .find_map(|b| expr_enum_type_name(b, columns)),
         e @ (Expr::FunctionCall { .. } | Expr::WindowFunction { .. } | Expr::ScalarSubquery(_)) => {
-            enum_calls::of(e, columns)
+            enum_calls::arm(e, columns).and_then(|a| expr_enum_type_name(a, columns))
         }
         Expr::Cast {
             target: CastTarget::Named(n),
@@ -1800,10 +1800,39 @@ pub(crate) fn user_type_key_of(
     columns: &[ColumnSchema],
     cat: &spg_storage::Catalog,
 ) -> Option<String> {
-    let name = expr_enum_type_name(e, columns)?;
+    let key = deciding_type_key(e, columns, cat)?;
+    Some(match e {
+        Expr::Cast { .. } => key,
+        _ => enum_calls::arms_type(e, key, columns, cat),
+    })
+}
+
+/// The stored key of the user type named by what decides `e`'s type, the
+/// one [`expr_enum_type_name`] reads: a cast's written name as the search
+/// path reaches it, inside a call's argument or a CASE arm too.
+fn deciding_type_key(
+    e: &Expr,
+    columns: &[ColumnSchema],
+    cat: &spg_storage::Catalog,
+) -> Option<String> {
     match e {
-        Expr::Cast { .. } => cat.cast_target_key(name),
-        _ => Some(enum_calls::arms_type(e, String::from(name), columns, cat)),
+        Expr::ArraySubscript { target, .. } => deciding_type_key(target, columns, cat),
+        Expr::Case {
+            branches,
+            else_branch,
+            ..
+        } => (branches.iter().map(|(_, t)| t))
+            .chain(else_branch.as_deref())
+            .find(|b| expr_enum_type_name(b, columns).is_some())
+            .and_then(|b| deciding_type_key(b, columns, cat)),
+        e @ (Expr::FunctionCall { .. } | Expr::WindowFunction { .. } | Expr::ScalarSubquery(_)) => {
+            deciding_type_key(enum_calls::arm(e, columns)?, columns, cat)
+        }
+        Expr::Cast {
+            target: CastTarget::Named(n),
+            ..
+        } => cat.cast_target_key(n),
+        _ => expr_enum_type_name(e, columns).map(String::from),
     }
 }
 

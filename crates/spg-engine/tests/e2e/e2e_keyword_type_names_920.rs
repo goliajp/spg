@@ -308,3 +308,30 @@ fn a_quoted_catalog_type_name_is_the_built_in_on_the_default_path() {
         ],
     );
 }
+
+/// The type of a `coalesce` over an enum cast by its bare name is that
+/// enum wherever on the path it lives.
+#[test]
+fn a_bare_enum_cast_inside_coalesce_is_the_enum() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA s", ""),
+            ("SET search_path = s, public", ""),
+            ("CREATE TYPE s.mood AS ENUM ('a')", ""),
+            (
+                "SELECT upper(coalesce('a'::mood, NULL))",
+                "ERROR:  42883: function upper(mood) does not exist\n\
+                 HINT:  No function matches the given name and argument types. \
+                 You might need to add explicit type casts.",
+            ),
+            (
+                "SELECT coalesce('a'::mood, NULL) + 1",
+                "ERROR:  42883: operator does not exist: mood + integer\n\
+                 HINT:  No operator matches the given name and argument types. \
+                 You might need to add explicit type casts.",
+            ),
+        ],
+    );
+}

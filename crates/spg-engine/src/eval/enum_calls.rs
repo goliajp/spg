@@ -6,10 +6,13 @@ use alloc::string::String;
 use spg_sql::ast::{Expr, SelectItem};
 use spg_storage::ColumnSchema;
 
-pub(super) fn of<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e str> {
+/// The argument or item whose user type the call `e` is of.
+pub(super) fn arm<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e Expr> {
     if let Expr::ScalarSubquery(s) = e {
         return match (s.from.is_none(), s.items.as_slice()) {
-            (true, [SelectItem::Expr { expr, .. }]) => super::expr_enum_type_name(expr, columns),
+            (true, [SelectItem::Expr { expr, .. }]) => {
+                super::expr_enum_type_name(expr, columns).map(|_| expr)
+            }
             _ => None,
         };
     }
@@ -22,7 +25,7 @@ pub(super) fn of<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e str
         .any(|n| name.eq_ignore_ascii_case(n));
     keeps.then(|| {
         args.iter()
-            .find_map(|a| super::expr_enum_type_name(a, columns))
+            .find(|a| super::expr_enum_type_name(a, columns).is_some())
     })?
 }
 
