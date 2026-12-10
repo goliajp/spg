@@ -30,7 +30,7 @@ pub(crate) fn type_key(cat: &spg_storage::Catalog, written: &str) -> Option<Stri
 
 /// A kept type name as PostgreSQL writes it in a message.
 pub(crate) fn shown(cat: &spg_storage::Catalog, key: &str) -> String {
-    match cat.typename_key(key) {
+    match cat.stored_type_key(key) {
         Some(_) => crate::user_type_arrays::typeof_shown(cat, key),
         None => String::from(key),
     }
@@ -205,8 +205,8 @@ pub(crate) fn apply(
     if cat.user_casts().next().is_none() && cat.enum_types().is_empty() {
         return None;
     }
-    let source = crate::eval::expr_enum_type_name_pub(expr, ctx.columns)?;
-    let s = cat.typename_key(source)?;
+    let s = crate::eval::user_type_key_of(expr, ctx.columns, cat)
+        .and_then(|k| cat.stored_type_key(&k))?;
     let written = match target {
         CastTarget::Named(n) => n.clone(),
         other => alloc::format!("{other}"),

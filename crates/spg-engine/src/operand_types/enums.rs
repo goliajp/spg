@@ -22,7 +22,7 @@ fn enum_of(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String> {
             .find_map(|i| enum_of(i, cols, cat))
             .map(|t| alloc::format!("{t}[]"));
     }
-    let key = cat.typename_key(crate::eval::expr_enum_type_name_pub(e, cols)?)?;
+    let key = crate::eval::user_type_key_of(e, cols, cat)?;
     cat.enum_types().contains_key(&key).then(|| {
         let name = crate::user_casts::shown(cat, &key);
         if crate::describe::describe_expr_type(e, cols)

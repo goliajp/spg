@@ -162,10 +162,11 @@ fn enum_literals<'e>(
     let Some((key, def)) = arms
         .clone()
         .filter_map(|arm| {
-            let ty = crate::eval::expr_enum_type_name_pub(arm, cols)?;
             let scalar = crate::describe::describe_expr_in(arm, cols, Some(cat))
                 .is_none_or(|shape| crate::describe::array_element_type(shape.ty).is_none());
-            scalar.then(|| cat.typename_key(ty)).flatten()
+            scalar
+                .then(|| crate::eval::user_type_key_of(arm, cols, cat))
+                .flatten()
         })
         .find_map(|key| cat.enum_types().get(&key).map(|def| (key, def)))
     else {

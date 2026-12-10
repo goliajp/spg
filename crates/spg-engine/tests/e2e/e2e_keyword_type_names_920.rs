@@ -227,3 +227,25 @@ fn a_parameter_declared_with_a_quoted_keyword_name_is_the_user_type() {
         ],
     );
 }
+
+/// A column of a user type named with a keyword (`"int"`) is of that type,
+/// not the built-in its name spells.
+#[test]
+fn a_column_of_a_keyword_named_type_is_the_user_type() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE TYPE \"int\" AS ENUM ('a')", ""),
+            ("CREATE TABLE t (c \"int\")", ""),
+            ("INSERT INTO t VALUES ('a')", ""),
+            (
+                "SELECT c + 1 FROM t",
+                "ERROR:  42883: operator does not exist: \"int\" + integer\n\
+                 HINT:  No operator matches the given name and argument types. \
+                 You might need to add explicit type casts.",
+            ),
+            ("SELECT c::text, pg_typeof(c) FROM t", "a|\"int\""),
+        ],
+    );
+}
