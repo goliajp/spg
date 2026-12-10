@@ -47,6 +47,8 @@
 # Env:
 #   SPG_TESTBED=<device>    try this runner first; a pick follows when it is busy
 #   SPG_TESTBED_MAX_WAIT    seconds each pick waits for a runner (default 300)
+#   SPG_PRECOMMIT_RUNNER_WAIT  seconds a runner's bench lock may hold the
+#                           tier back before the next runner is tried (default 300)
 #   SPG_PRECOMMIT_MAX_WAIT  seconds before the commit is refused (default 3600)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -75,6 +77,12 @@ try_testbed() {
         echo "precommit: no $1 runner was named"
         return 1
     }
+    case " $gave_up " in
+        *" $TESTBED_DEVICE "*)
+            echo "precommit: ${TESTBED_DEVICE} already kept the tier waiting in this pass"
+            return 1
+            ;;
+    esac
     # held from before the sync until the tier's status is back: the
     # `.running` check below starts only after the build, so it cannot
     # keep another worktree's hook from syncing over this one's build
@@ -132,22 +140,37 @@ grade_on_testbed() {
     # under the machine's bench lock: a benchmark measuring there is not
     # disturbed. The release server is rebuilt first: ironrule-smoke runs
     # it, and a binary left by an earlier copy would grade other code.
+    # The wait for that lock is bounded: on a loaded runner it held a new
+    # heavy job back until the load dropped, once for over 80 minutes.
+    # bench-lock exits 75 when it gives up; the tier's own 75 is folded
+    # into 1 so that status means only "never started".
+    local rc=0
     ssh -n "$host" "cd ${path} && export PATH=\$HOME/.orbstack/bin:\$PATH \
         && { [ ! -f \$HOME/.cargo/env ] || . \$HOME/.cargo/env; } \
         && export SPG_CHANGED_FILES=$(printf '%q' "$changed") \
-        && /usr/local/bin/bench-lock heavy --key spg:suite:precommit bash -c \
-            'cargo build -q --release -p spg-server && bash scripts/suite.sh precommit'"
-    exit $?
+        && /usr/local/bin/bench-lock heavy --max-wait ${runner_wait} --key spg:suite:precommit bash -c \
+            'cargo build -q --release -p spg-server && bash scripts/suite.sh precommit; rc=\$?; [ \$rc -ne 75 ] || rc=1; exit \$rc'" ||
+        rc=$?
+    if [ "$rc" -eq 75 ]; then
+        echo "precommit: ${TESTBED_DEVICE} did not let the tier start within ${runner_wait} s; trying another runner"
+        gave_up="$gave_up $TESTBED_DEVICE"
+        return 1
+    fi
+    exit $rc
 }
 
 # Each pass: the named runner, then a pick that waits at most
 # SPG_TESTBED_MAX_WAIT for macOS, then one for Linux; a runner whose copy
-# another worktree's hook holds is passed over. try_testbed exits with
-# the tier's status once a runner grades the commit.
+# another worktree's hook holds is passed over, and so is one whose
+# bench lock kept the tier waiting SPG_PRECOMMIT_RUNNER_WAIT earlier in
+# the same pass. try_testbed exits with the tier's status once a runner
+# grades the commit.
 export SPG_TESTBED_MAX_WAIT=${SPG_TESTBED_MAX_WAIT:-300}
+runner_wait=${SPG_PRECOMMIT_RUNNER_WAIT:-300}
 pinned=${SPG_TESTBED:-}
 deadline=$((SECONDS + ${SPG_PRECOMMIT_MAX_WAIT:-3600}))
 while :; do
+    gave_up=""
     if [ -n "$pinned" ]; then
         SPG_TESTBED=$pinned try_testbed "$pinned" || true
     fi
