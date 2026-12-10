@@ -15071,7 +15071,7 @@ fn apply_builtin_arms(
             }
             // PG's deparse names (`integer`, not `int4`) and arrays of them,
             // then a type made here, a row type, any other built-in type
-            let Some(base) = crate::conversions::regtype_oid_to_name_owned(oid)
+            let Some(base) = crate::reg_names::built_in_name(ctx.catalog, oid)
                 .or_else(|| {
                     ctx.catalog.and_then(|cat| {
                         let (e, c, d) = crate::system_catalog::user_type_oids(cat);

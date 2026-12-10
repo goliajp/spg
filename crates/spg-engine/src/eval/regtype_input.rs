@@ -56,6 +56,19 @@ pub(crate) fn information_schema_domain(s: &str) -> Result<Value<'static>, EvalE
     }
 }
 
+/// [`super::eval_cast_arm`], a built-in `regtype` it gives named as the
+/// search path shows it.
+#[inline(never)]
+pub(super) fn cast(
+    expr: &spg_sql::ast::Expr,
+    target: &spg_sql::ast::CastTarget,
+    row: &spg_storage::Row<'static>,
+    ctx: &super::EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let v = super::eval_cast_arm(expr, target, row, ctx)?;
+    Ok(crate::reg_names::built_in_regtype(v, ctx.catalog))
+}
+
 /// The name a `regtype` input looks a user type up by, as PostgreSQL 18.6
 /// searches the path: a bare built-in name the session's path shadows names
 /// the shadowing type, written with its schema; any other bare built-in
@@ -68,12 +81,23 @@ pub(crate) fn user_lookup(written: &str, engine: Option<&crate::Engine>) -> Opti
             .then(|| String::from(name));
     }
     let bare = name.trim_matches('"');
-    if crate::conversions::regtype_name_to_oid(bare).is_none() {
+    // `_text` is the built-in array by its own name
+    let built_in = crate::conversions::regtype_name_to_oid(bare)
+        .or_else(|| crate::system_catalog::builtin_type_oid(bare));
+    if built_in.is_none() {
         return Some(String::from(name));
     }
+    // an array, `x[]` or `_x`, is looked up by its element
+    let (elem, array) = match bare.strip_suffix("[]") {
+        Some(elem) => (elem.trim_end(), "[]"),
+        None => match bare.strip_prefix('_') {
+            Some(elem) if crate::conversions::regtype_name_to_oid(elem).is_some() => (elem, "[]"),
+            _ => (bare, ""),
+        },
+    };
     let schema = engine?.with_shadowed_types(|types| {
-        let found = types.iter().find(|(b, _)| b == bare);
+        let found = types.iter().find(|(b, _)| b == elem);
         found.map(|(_, schema)| schema.clone())
     })?;
-    Some(alloc::format!("{schema}.{bare}"))
+    Some(alloc::format!("{schema}.{elem}{array}"))
 }

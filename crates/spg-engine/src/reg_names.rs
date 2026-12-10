@@ -16,8 +16,11 @@ use alloc::string::{String, ToString};
 use spg_storage::{Catalog, Value};
 
 use crate::eval::reg_types::RegScope;
+
+mod built_in;
 #[cfg(feature = "std")]
 use crate::role_directory::RoleDirectory;
+pub(crate) use built_in::{built_in_name, built_in_regtype};
 
 #[cfg(feature = "std")]
 extern crate std;

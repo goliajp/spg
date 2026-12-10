@@ -4832,7 +4832,7 @@ pub fn eval_expr(
                 binop::apply_binary(*op, l, r)
             }
         }
-        Expr::Cast { expr, target } => eval_cast_arm(expr, target, row, ctx),
+        Expr::Cast { expr, target } => regtype_input::cast(expr, target, row, ctx),
         Expr::FieldAccess { base, field } => eval_field_access_arm(base, field, row, ctx),
         Expr::IsNull { expr, negated } => eval_is_null_arm(expr, *negated, row, ctx),
         // out of line, as every arm here: an inline body widens each frame

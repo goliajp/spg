@@ -143,7 +143,10 @@ pub(super) fn pg_typeof_as_regtype(
             .map(|(_, o)| o)
     });
     Ok(match oid {
-        Some(oid) => Value::RegType(oid, name.to_string().into_boxed_str()),
+        Some(oid) => crate::reg_names::built_in_regtype(
+            Value::RegType(oid, name.to_string().into_boxed_str()),
+            ctx.catalog,
+        ),
         None => v,
     })
 }
