@@ -38,7 +38,8 @@ fn key_in(schema: &str, bare: &str) -> String {
 /// them otherwise: a user type, its array or a relation's row type by its
 /// catalog key with the schema, a built-in by its own name; empty where no
 /// type was declared or inferred. A declared name is kept as written unless
-/// `shadowed` names the schema whose type it reaches.
+/// `shadowed` names the schema whose type it reaches; a keyword type name
+/// (`int`) is the built-in and kept as written.
 pub(super) fn fixed_types(
     cat: &Catalog,
     declared: &[String],
@@ -61,6 +62,10 @@ pub(super) fn fixed_types(
         let (stem, array) = lower
             .strip_suffix("[]")
             .map_or((lower.as_str(), ""), |s| (s.trim_end(), "_array"));
+        // `int` unquoted is the built-in whatever the path holds
+        if cat.keyword_type_is_built_in(stem) {
+            return String::from(d);
+        }
         match shadowed.iter().find(|(bare, _)| bare == stem) {
             Some((bare, schema)) => alloc::format!("{}{array}", key_in(schema, bare)),
             None => String::from(d),

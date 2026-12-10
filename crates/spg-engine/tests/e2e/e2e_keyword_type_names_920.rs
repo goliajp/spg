@@ -112,6 +112,27 @@ fn a_regtype_input_reads_a_keyword_type_name_as_the_built_in() {
     );
 }
 
+/// A parameter type PREPARE declared with a keyword stays the built-in
+/// when the statement is read again under another path.
+#[test]
+fn a_declared_keyword_parameter_type_stays_the_built_in() {
+    let mut e = Engine::new();
+    shadowing_schema(&mut e);
+    all(
+        &mut e,
+        &[
+            ("PREPARE q(int) AS SELECT $1 + 1", ""),
+            ("PREPARE qi(interval) AS SELECT $1", ""),
+            ("PREPARE qn(numeric) AS SELECT $1", ""),
+            ("EXECUTE q(3)", "4"),
+            ("SET search_path = public", ""),
+            ("EXECUTE q(3)", "4"),
+            ("EXECUTE qi('1 day')", "1 day"),
+            ("EXECUTE qn(1.5)", "1.5"),
+        ],
+    );
+}
+
 /// A statement a release before 9.2.0 logged cast to a bare keyword type
 /// name as to the user type of that name, and replays as it ran.
 #[test]
