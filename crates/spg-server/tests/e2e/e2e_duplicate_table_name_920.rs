@@ -4,7 +4,8 @@
 //! met before the second name, is refused first with its own position.
 //! An autocommit SELECT over the simple protocol takes the read-only
 //! entry and its parse cache, and a named statement is bound again under
-//! the search path of its Bind.
+//! the search path of its Bind. A MERGE whose target and source share a
+//! name is refused at Parse with its DETAIL.
 
 use std::net::TcpStream;
 
@@ -179,5 +180,68 @@ fn a_named_statement_is_bound_under_the_path_of_its_bind() {
     run(&mut s, "SET search_path = s2, public");
     for (name, sql) in named {
         assert_eq!(answer(&bind_named(&mut s, name)), DUP_T, "{sql}");
+    }
+}
+
+/// The error's `SQLSTATE @position: message | DETAIL`, or `ok`.
+fn detailed(msgs: &[PgMessage]) -> String {
+    msgs.iter().find(|m| m.ty == b'E').map_or_else(
+        || "ok".to_string(),
+        |e| {
+            let f = |c| field(&e.body, c);
+            let (code, msg) = (f(b'C').unwrap_or_default(), f(b'M').unwrap_or_default());
+            format!("{code} @{:?}: {msg} | {:?}", f(b'P'), f(b'D'))
+        },
+    )
+}
+
+/// A MERGE whose target and source are reached by one name is refused at
+/// Parse with PostgreSQL 18.6's DETAIL and no position, over either
+/// protocol and through PREPARE.
+#[test]
+fn a_merge_target_and_source_of_one_name_is_refused_with_its_detail() {
+    let (_guard, mut s) = server();
+    let clash = |name: &str| {
+        format!(
+            "42712 @None: name \"{name}\" specified more than once | \
+             Some(\"The name is used both as MERGE target table and data source.\")"
+        )
+    };
+    let cases = [
+        (
+            "MERGE INTO t USING t ON true WHEN MATCHED THEN DO NOTHING",
+            clash("t"),
+        ),
+        (
+            "MERGE INTO t USING public.t ON true WHEN MATCHED THEN DO NOTHING",
+            clash("t"),
+        ),
+        (
+            "MERGE INTO t x USING t2 x ON true WHEN MATCHED THEN DO NOTHING",
+            clash("x"),
+        ),
+        (
+            "MERGE INTO t x USING t ON true WHEN MATCHED THEN DO NOTHING",
+            "ok".to_string(),
+        ),
+    ];
+    for (i, (sql, want)) in cases.iter().enumerate() {
+        assert_eq!(&detailed(&query(&mut s, sql)), want, "simple {sql}");
+        let name = format!("m{i}");
+        let parsed = detailed(&parse_named(&mut s, &name, sql));
+        assert_eq!(&parsed, want, "Parse {sql}");
+        if want == "ok" {
+            assert_eq!(detailed(&bind_named(&mut s, &name)), "ok", "Bind {sql}");
+        }
+        let prepare = format!("PREPARE pm AS {sql}");
+        assert_eq!(&detailed(&query(&mut s, &prepare)), want, "{prepare}");
+        if want == "ok" {
+            assert_eq!(
+                detailed(&query(&mut s, "EXECUTE pm")),
+                "ok",
+                "EXECUTE {sql}"
+            );
+            run(&mut s, "DEALLOCATE pm");
+        }
     }
 }

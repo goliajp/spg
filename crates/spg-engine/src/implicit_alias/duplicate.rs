@@ -38,6 +38,19 @@ fn refusal(name: &str) -> ParseError {
     }
 }
 
+/// PostgreSQL's refusal of a MERGE whose target and source are reached by
+/// `name`; it has no position.
+fn merge_refusal(name: &str) -> ParseError {
+    ParseError {
+        message: alloc::format!(
+            "name \"{name}\" specified more than once\nDETAIL:  The name is used both as MERGE \
+             target table and data source."
+        ),
+        token_pos: 0,
+        body_pos: None,
+    }
+}
+
 /// `relation "x" does not exist` at `token`; one the statement holds no
 /// token for (a DML target) has none, and the wire finds it by its name.
 fn missing(name: &str, token: SrcToken) -> ParseError {
@@ -52,10 +65,16 @@ fn missing(name: &str, token: SrcToken) -> ParseError {
     }
 }
 
-/// Whether `message`, with its class prefix or without, is [`refusal`]'s.
+/// Whether `message`, with its class prefix or without, is [`refusal`]'s
+/// or [`merge_refusal`]'s.
 pub fn is_refusal(message: &str) -> bool {
     let message = message.trim_start_matches("parse: ");
-    message.starts_with("table name \"") && message.ends_with("\" specified more than once")
+    let merge = message.starts_with("name \"")
+        && message
+            .ends_with("\nDETAIL:  The name is used both as MERGE target table and data source.");
+    merge
+        || (message.starts_with("table name \"")
+            && message.ends_with("\" specified more than once"))
 }
 
 impl crate::Engine {
@@ -83,7 +102,13 @@ impl crate::Engine {
         let mut walk = Walk::new(cat, &cells, &resolves);
         match run(&mut walk) {
             Ok(()) => Ok(walk.read_apart || cells.1.get()),
-            Err(name) => Err(walk.missing.take().unwrap_or_else(|| refusal(&name))),
+            Err(name) => Err((walk.missing.take()).unwrap_or_else(|| {
+                if walk.merge_clash {
+                    merge_refusal(&name)
+                } else {
+                    refusal(&name)
+                }
+            })),
         }
     }
 
@@ -115,6 +140,8 @@ struct Walk<'a> {
     missing: Option<ParseError>,
     /// Two unaliased relations of one bare name were read as different ones.
     read_apart: bool,
+    /// The name given twice is a MERGE's target and source.
+    merge_clash: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -134,6 +161,7 @@ impl<'a> Walk<'a> {
             resolves,
             missing: None,
             read_apart: false,
+            merge_clash: false,
         }
     }
 }

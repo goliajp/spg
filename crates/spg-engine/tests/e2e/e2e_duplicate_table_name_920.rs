@@ -115,7 +115,7 @@ pub(crate) fn answer_prepared(e: &mut Engine, sql: &str) -> String {
     }
 }
 
-fn shown(result: Result<QueryResult, spg_engine::EngineError>) -> String {
+pub(crate) fn shown(result: Result<QueryResult, spg_engine::EngineError>) -> String {
     match result {
         Ok(QueryResult::Rows { rows, .. }) => (rows.iter())
             .map(|r| {

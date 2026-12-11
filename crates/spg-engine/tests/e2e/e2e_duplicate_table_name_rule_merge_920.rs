@@ -1,13 +1,15 @@
-//! 9.2.0 — a rule action's top-level FROM shares one level with the
-//! rule's `new` and `old`, whatever the event, and PostgreSQL 18.6
-//! refuses a name given twice there (42712): a SELECT's FROM, an
+//! 9.2.0 — two more places PostgreSQL 18.6 refuses a name given twice
+//! (42712). A rule action's top-level FROM shares one level with the
+//! rule's `new` and `old`, whatever the event: a SELECT's FROM, an
 //! INSERT … SELECT's, an UPDATE's FROM and a DELETE's USING, while a
 //! subquery, a set operation's branch, a WITH query and the WHERE are
-//! levels of their own.
+//! levels of their own. A MERGE whose target and source are reached by
+//! one name is refused as the statement is analysed, so a trigger body's
+//! EXCEPTION clause catches it where the body's write is put off.
 
 use spg_engine::Engine;
 
-use crate::e2e_duplicate_table_name_920::{answer, run_cases};
+use crate::e2e_duplicate_table_name_920::{answer, run_cases, shown};
 
 const DUP_NEW: &str = "ERROR: 42712: table name \"new\" specified more than once";
 const DUP_OLD: &str = "ERROR: 42712: table name \"old\" specified more than once";
@@ -59,4 +61,95 @@ fn rule_answer(e: &mut Engine, sql: &str) -> String {
 #[test]
 fn a_rule_action_binding_new_or_old_again_is_refused() {
     run_cases(RULES, rule_answer);
+}
+
+/// The answer with its DETAIL, which PostgreSQL gives the MERGE refusal.
+fn detailed(e: &mut Engine, sql: &str) -> String {
+    match e.execute(sql) {
+        Ok(r) => shown(Ok(r)),
+        Err(err) => {
+            let (code, msg) = spg_engine::sqlstate::error_to_wire(&err);
+            // without the CONTEXT line a trigger's error carries
+            let msg = msg.split("\nCONTEXT:").next().unwrap_or_default();
+            let (primary, detail, _) = spg_engine::sqlstate::split_detail_and_hint(msg);
+            let primary = primary.trim_start_matches("parse: ");
+            match detail {
+                Some(d) => format!("ERROR: {code}: {primary} DETAIL: {d}"),
+                None => format!("ERROR: {code}: {primary}"),
+            }
+        }
+    }
+}
+
+const CLASH: &str = "ERROR: 42712: name \"log\" specified more than once DETAIL: The name is used both as MERGE target table and data source.";
+
+/// Each MERGE and PostgreSQL 18.6's answer, except a join as the source:
+/// SPG does not parse one yet, where PostgreSQL runs `t join u` and
+/// refuses `t join t` with 42712.
+const MERGES: &str = r#"
+create table t (v int)
+create table u (v int)
+create table log (x int)
+create schema s2
+create table s2.log (x int)
+merge into log using log on true when matched then do nothing	CLASH
+merge into log using public.log on true when matched then do nothing	CLASH
+merge into log using s2.log on true when matched then do nothing	CLASH
+merge into log l using t l on true when matched then do nothing	ERROR: 42712: name "l" specified more than once DETAIL: The name is used both as MERGE target table and data source.
+merge into log using (select 1) log on true when matched then do nothing	CLASH
+merge into log using (select 1 from t, t) log on true when matched then do nothing	DUP_T
+merge into log using log on exists (select 1 from u, u) when matched then do nothing	CLASH
+merge into log l using log on true when matched then do nothing
+merge into log using log l on true when matched then do nothing
+with log as (select 1 x) merge into log using log on true when matched then do nothing	CLASH
+merge into log using generate_series(1,2) log on true when matched then do nothing	CLASH
+merge into log using nosuch log on true when matched then do nothing	ERROR: 42P01: relation "nosuch" does not exist
+merge into nosuch using log nosuch on true when matched then do nothing	ERROR: 42P01: relation "nosuch" does not exist
+explain merge into log using log on true when matched then do nothing	CLASH
+prepare pm as merge into log using log on true when matched then do nothing	CLASH
+prepare pm as merge into log l using log on true when matched then do nothing
+execute pm
+merge into log using t join u on true on true when matched then do nothing	ERROR: 42601: syntax error at or near "join"
+merge into log using t join t on true on true when matched then do nothing	ERROR: 42601: syntax error at or near "join"
+delete from public.u using t, t	DUP_T
+update public.u set v = 1 from t, t	DUP_T
+"#;
+
+fn merge_answer(e: &mut Engine, sql: &str) -> String {
+    detailed(e, sql).replace(CLASH, "CLASH")
+}
+
+#[test]
+fn a_merge_naming_its_target_again_is_refused_as_analysed() {
+    run_cases(MERGES, merge_answer);
+}
+
+/// A trigger body's MERGE, put off under a cascade, is refused where the
+/// body reaches it: its EXCEPTION clause catches the refusal.
+const CAUGHT: &str = r#"
+create table t (v int)
+insert into t values (1), (2)
+create table log (x int)
+create table parent (id int primary key)
+create table c (id int, pid int references parent on delete cascade)
+create function trg() returns trigger language plpgsql as $$ begin begin merge into log using log on true when matched then do nothing; exception when duplicate_alias then insert into log values (-1); end; return old; end $$
+create trigger tg before delete on c for each row execute function trg()
+insert into parent values (1)
+insert into c values (10, 1)
+delete from parent where id = 1
+select (select count(*) from parent), (select count(*) from c), (select string_agg(x::text, ',' order by x) from log)	0|0|-1
+create table c2 (id int, pid int references parent on delete cascade)
+create function trg2() returns trigger language plpgsql as $$ begin merge into log using log on true when matched then do nothing; return old; end $$
+create trigger tg2 before delete on c2 for each row execute function trg2()
+insert into parent values (2)
+insert into c2 values (20, 2)
+delete from parent where id = 2	CLASH
+select (select count(*) from parent), (select count(*) from c2)	1|1
+do $$ begin merge into log using log on true when matched then do nothing; exception when duplicate_alias then insert into log values (-3); end $$
+select string_agg(x::text, ',' order by x) from log	-3,-1
+"#;
+
+#[test]
+fn a_put_off_merge_naming_its_target_again_is_caught_by_the_body() {
+    run_cases(CAUGHT, merge_answer);
 }

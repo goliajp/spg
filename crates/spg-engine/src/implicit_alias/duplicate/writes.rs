@@ -16,10 +16,12 @@ use super::super::written;
 use super::{Found, Item, Walk};
 
 impl Walk<'_> {
-    /// A target written `name`, noted when it does not exist.
+    /// A target written `name`, noted when it does not exist; a name
+    /// written in `public` is the catalog's bare one.
     fn target_named(&mut self, name: &str) {
         let cte = !is_qualified(name) && self.scopes.ctes.iter().any(|c| c == name);
         if !cte {
+            let name = name.strip_prefix("public\0").unwrap_or(name);
             self.note_missing(name, SrcToken::NONE);
         }
     }
@@ -138,13 +140,17 @@ impl Walk<'_> {
     }
 
     /// The target, the source and its query, then a target and a source
-    /// of one name; a join as the source has no name of its own.
+    /// of one name.
     pub(super) fn merge(&mut self, m: &MergeStatement) -> Found {
         self.with_ctes(&m.ctes, |w| {
             w.target_named(&m.target);
             match &m.source_select {
                 Some(src) => w.select(src)?,
                 None => w.target_named(&m.source),
+            }
+            if m.target_name() == m.source_name() {
+                w.merge_clash = true;
+                return Err(String::from(m.target_name()));
             }
             let mut exprs: Vec<&Expr> = alloc::vec![&m.on];
             for clause in &m.clauses {
