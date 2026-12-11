@@ -8,7 +8,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{BodyForm, CastTarget, Expr, Literal};
+use spg_sql::ast::{BodyForm, CastTarget, ColumnName, Expr, Literal};
 use spg_sql::namespace::{is_qualified, key_from_text, written_key};
 use spg_storage::{Catalog, FunctionDef};
 
@@ -24,6 +24,8 @@ struct Body {
     calls: Vec<(String, Vec<Expr>)>,
     /// each user type a value is of, and whether the value is its array
     types: Vec<(String, bool)>,
+    /// each name a column is read through, `x` of `x.a` or `(x).a`
+    fields: Vec<String>,
 }
 
 /// The SQL-standard bodies, each read once.
@@ -80,6 +82,21 @@ impl BodyIndex {
             .collect()
     }
 
+    /// The routines whose body reads a column of a parameter of row type
+    /// `shown`, as a signature names the type.
+    pub(crate) fn reading_fields(&self, cat: &Catalog, shown: &str) -> Vec<String> {
+        (self.live(cat))
+            .filter(|b| {
+                let params = parameters(&cat.functions()[&b.key].args_repr);
+                params.iter().any(|(name, ty)| {
+                    ty.eq_ignore_ascii_case(shown)
+                        && b.fields.iter().any(|f| f.eq_ignore_ascii_case(name))
+                })
+            })
+            .map(|b| b.key.clone())
+            .collect()
+    }
+
     /// The routines whose body holds a value of user type `key`, each
     /// with whether every such value is its array.
     pub(crate) fn using_type(&self, cat: &Catalog, key: &str) -> Vec<(String, bool)> {
@@ -98,6 +115,7 @@ fn read(cat: &Catalog, key: &str, f: &FunctionDef) -> Option<Body> {
     let reads = core::cell::RefCell::new(Vec::new());
     let mut calls: Vec<(String, Vec<Expr>)> = Vec::new();
     let mut types: Vec<(String, bool)> = Vec::new();
+    let mut fields: Vec<String> = Vec::new();
     for s in &mut stmts {
         reads_relation(s, &|name| {
             reads.borrow_mut().push(written_key(name));
@@ -117,6 +135,19 @@ fn read(cat: &Catalog, key: &str, f: &FunctionDef) -> Option<Body> {
                 literal_types(cat, name, args, &mut types);
                 calls.push((String::from(name), args.to_vec()));
             }
+            Seen::Node(Expr::Column(ColumnName {
+                qualifier: Some(q), ..
+            })) => fields.push(q.clone()),
+            Seen::Node(Expr::FieldAccess { base, .. }) => {
+                if let Expr::Column(ColumnName {
+                    qualifier: None,
+                    name,
+                    ..
+                }) = &**base
+                {
+                    fields.push(name.clone());
+                }
+            }
             Seen::Node(_) | Seen::Call(..) => {}
         });
     }
@@ -125,7 +156,25 @@ fn read(cat: &Catalog, key: &str, f: &FunctionDef) -> Option<Body> {
         reads: reads.into_inner(),
         calls,
         types,
+        fields,
     })
+}
+
+/// Each named parameter of `args_repr` with its type as written.
+fn parameters(args_repr: &str) -> Vec<(&str, &str)> {
+    let inner = args_repr.trim();
+    let inner = inner.strip_prefix('(').unwrap_or(inner);
+    let inner = inner.strip_suffix(')').unwrap_or(inner);
+    let mode = |w: &&str| ["in", "out", "inout", "variadic"].contains(&&*w.to_ascii_lowercase());
+    (inner.split(','))
+        .filter_map(|p| {
+            let words: Vec<&str> = p.split_whitespace().skip_while(mode).collect();
+            match words[..] {
+                [name, ty] => Some((name, ty)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// The types of the parameters a call `name(args)` passes a string

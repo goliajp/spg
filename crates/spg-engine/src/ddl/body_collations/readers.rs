@@ -36,6 +36,19 @@ impl Engine {
         .collect()
     }
 
+    /// Each routine whose SQL-standard body reads a column of a parameter
+    /// of relation `key`'s row type: PostgreSQL 18.6 records that it
+    /// depends on the relation's column, so it is listed with what reads
+    /// the relation, not with the uses of its type.
+    pub(in crate::ddl) fn routines_reading_fields(
+        &self,
+        key: &str,
+        bodies: &BodyIndex,
+    ) -> Vec<String> {
+        let cat = self.active_catalog();
+        bodies.reading_fields(cat, &spg_sql::namespace::display_key(key))
+    }
+
     /// Each other routine whose SQL-standard body calls function `fkey`,
     /// the first made first: its key, and how a dependency line names it.
     pub(in crate::ddl) fn routines_calling(

@@ -184,8 +184,15 @@ impl Engine {
         let views = self.dependent_views(key).into_iter();
         let views = views.filter(|(_, of)| of.eq_ignore_ascii_case(key));
         let mut out: Vec<_> = views.map(|(v, _)| self.relation_dependent(v)).collect();
-        let routines = self.routines_reading(key, bodies).into_iter();
-        out.extend(routines.map(|(f, _)| self.routine_dependent(f)));
+        let mut routines: Vec<String> = (self.routines_reading(key, bodies).into_iter())
+            .map(|(f, _)| f)
+            .collect();
+        for f in self.routines_reading_fields(key, bodies) {
+            if !routines.contains(&f) {
+                routines.push(f);
+            }
+        }
+        out.extend(routines.into_iter().map(|f| self.routine_dependent(f)));
         out
     }
 

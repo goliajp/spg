@@ -360,6 +360,7 @@ mod e2e_drop_reaches_routines_920;
 mod e2e_drop_role_920;
 mod e2e_drop_view_dependents_900;
 mod e2e_drop_view_routines_920;
+mod e2e_drop_view_row_field_readers_920;
 mod e2e_drop_wider_pg_dump_compat;
 mod e2e_drop_wrong_kind_920;
 mod e2e_dump_restores_into_postgres;

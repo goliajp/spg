@@ -73,45 +73,6 @@ impl Engine {
             let oid = crate::system_catalog::relation_oid(cat, &view).unwrap_or(i64::MAX);
             level.push((true, oid, Dependent::View(view, materialized)));
         }
-        level.sort_by_key(|(plain, made, _)| (*plain, *made));
-        let direct: Vec<String> = level
-            .iter()
-            .filter_map(|(.., d)| match d {
-                Dependent::View(v, _) => Some(v.clone()),
-                _ => None,
-            })
-            .collect();
-        for (_, _, d) in level {
-            let shown = match &d {
-                Dependent::Type(u) => self.used_as(u, on),
-                _ => visible_type(cat, on),
-            };
-            let domain = match &d {
-                Dependent::Type(TypeUse::Domain { domain }) => Some(domain.clone()),
-                _ => None,
-            };
-            let readers = match &d {
-                Dependent::Type(TypeUse::Column { table, column }) => {
-                    let on =
-                        alloc::format!("column {column} of table {}", shown_relation(cat, table));
-                    let views = self.views_reading(table, column);
-                    views.into_iter().map(|(k, v)| (v, k, on.clone())).collect()
-                }
-                _ => Vec::new(),
-            };
-            uses.push((d, alloc::format!("type {shown}")));
-            for (view, kind, on) in readers {
-                let listed =
-                    |(u, _): &(Dependent, String)| matches!(u, Dependent::View(v, _) if *v == view);
-                // a view this level lists for itself is listed there
-                if !uses.iter().any(listed) && !direct.contains(&view) {
-                    uses.push((Dependent::View(view, kind == "materialized view"), on));
-                }
-            }
-            if let Some(d) = domain {
-                self.collect_uses_of(&d, uses, bodies);
-            }
-        }
         // a signature names a temporary relation's row type by its bare name
         let mut functions = cat.functions_using_type(on);
         if let Some((_, bare)) = on
@@ -149,19 +110,59 @@ impl Engine {
                 functions.push((f, array));
             }
         }
-        functions.sort_by_key(|(k, _)| cat.oid_of(spg_storage::OidClass::Function, k));
         // a temporary table's row type by the name that reaches it
         let named = if on.starts_with("__spg_temp_") {
             crate::user_type_arrays::typeof_shown(cat, on)
         } else {
             visible_type(cat, on)
         };
+        // a function, in the order it was made among the rest
         for (function, array) in functions {
-            let shown = alloc::format!("{named}{}", if array { "[]" } else { "" });
-            uses.push((
-                Dependent::Function(function),
-                alloc::format!("type {shown}"),
-            ));
+            let oid = cat.oid_of(spg_storage::OidClass::Function, &function);
+            let oid = oid.map_or(i64::MAX, i64::from);
+            level.push((!array, oid, Dependent::Function(function)));
+        }
+        level.sort_by_key(|(plain, made, _)| (*plain, *made));
+        let direct: Vec<String> = level
+            .iter()
+            .filter_map(|(.., d)| match d {
+                Dependent::View(v, _) => Some(v.clone()),
+                _ => None,
+            })
+            .collect();
+        for (plain, _, d) in level {
+            let shown = match &d {
+                Dependent::Type(u) => self.used_as(u, on),
+                Dependent::Function(_) => {
+                    alloc::format!("{named}{}", if plain { "" } else { "[]" })
+                }
+                _ => visible_type(cat, on),
+            };
+            let domain = match &d {
+                Dependent::Type(TypeUse::Domain { domain }) => Some(domain.clone()),
+                _ => None,
+            };
+            let readers = match &d {
+                Dependent::Type(TypeUse::Column { table, column }) => {
+                    let on =
+                        alloc::format!("column {column} of table {}", shown_relation(cat, table));
+                    let views = self.views_reading(table, column);
+                    views.into_iter().map(|(k, v)| (v, k, on.clone())).collect()
+                }
+                _ => Vec::new(),
+            };
+            uses.push((d, alloc::format!("type {shown}")));
+            for (view, kind, on) in readers {
+                let listed =
+                    |(u, _): &(Dependent, String)| matches!(u, Dependent::View(v, _) if *v == view);
+                // a view this level lists for itself is listed there
+                if !uses.iter().any(listed) && !direct.contains(&view) {
+                    uses.push((Dependent::View(view, kind == "materialized view"), on));
+                }
+            }
+            if let Some(d) = domain {
+                self.collect_uses_of(&d, uses, bodies);
+            }
         }
         for (s, t) in self.casts_on_type(on) {
             uses.push((
