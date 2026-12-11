@@ -1024,6 +1024,7 @@ mod e2e_raise_notice_round757;
 mod e2e_random_int;
 mod e2e_random_normal;
 mod e2e_range_agg;
+mod e2e_range_bound_type_r124;
 mod e2e_range_constructors;
 mod e2e_range_intersect_agg;
 mod e2e_range_predicates;

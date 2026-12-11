@@ -989,6 +989,7 @@ mod e2e_quoted_type_names_920;
 mod e2e_raise_object_fields_920;
 mod e2e_raise_unit_separator_920;
 mod e2e_range_arrays_920;
+mod e2e_range_bound_type_r124;
 mod e2e_range_input_920;
 mod e2e_range_partitions_multicolumn_920;
 mod e2e_range_pruning_key_types_920;

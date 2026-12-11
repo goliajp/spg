@@ -1,12 +1,15 @@
 //! The built-in range and multirange constructors' types, and `lower` and
-//! `upper` of a range: a bound of a range of instants with a zone is one
-//! too, and is shown with its zone.
+//! `upper` of a range or multirange: a bound is of the range's element type.
 
 use spg_storage::{DataType, RangeKind};
 
 pub(super) fn function(name: &str, arg: DataType) -> Option<DataType> {
-    (matches!(name, "lower" | "upper") && arg == DataType::Range(RangeKind::TsTz))
-        .then_some(DataType::Timestamptz)
+    match arg {
+        DataType::Range(k) | DataType::Multirange(k) if matches!(name, "lower" | "upper") => {
+            Some(k.element())
+        }
+        _ => None,
+    }
 }
 
 /// The type a built-in range or multirange constructor named `name` makes.

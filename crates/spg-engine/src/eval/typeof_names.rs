@@ -50,6 +50,15 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
         // the rest of what a NULL cast can name, as PG18's `pg_typeof`
         // spells it (`bit varying`, `character varying`, `"char"`)
         D::Text => "text",
+        D::Range(k) => match k {
+            spg_storage::RangeKind::Int4 => "int4range",
+            spg_storage::RangeKind::Int8 => "int8range",
+            spg_storage::RangeKind::Num => "numrange",
+            spg_storage::RangeKind::Ts => "tsrange",
+            spg_storage::RangeKind::TsTz => "tstzrange",
+            spg_storage::RangeKind::Date => "daterange",
+            spg_storage::RangeKind::Sub(..) => "anyrange",
+        },
         D::Multirange(k) => match k {
             spg_storage::RangeKind::Int4 => "int4multirange",
             spg_storage::RangeKind::Int8 => "int8multirange",
