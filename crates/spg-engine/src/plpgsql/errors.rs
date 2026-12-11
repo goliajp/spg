@@ -87,6 +87,7 @@ pub(crate) fn engine_to_eval(e: EngineError) -> EvalError {
         EngineError::LockWouldBlock => EvalError::LockWouldBlock,
         other => {
             let (sqlstate, message) = crate::sqlstate::error_to_wire(&other);
+            let message = without_parse_prefix(&other, message);
             EvalError::Raised { sqlstate, message }
         }
     }

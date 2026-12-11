@@ -67,6 +67,40 @@ fn message_text_of_an_executed_syntax_error_is_pg_text() {
     );
 }
 
+fn caught_from_a_function(handler: &str) -> String {
+    let mut e = engine();
+    for sql in [
+        "set check_function_bodies = off",
+        "create function f() returns int language sql as 'select 1 from t, t'",
+    ] {
+        assert_eq!(run(&mut e, sql), "", "{sql}");
+    }
+    let sql = format!(
+        "do $$ declare m text; begin begin perform f(); \
+         exception when duplicate_alias then {handler}; end; end $$"
+    );
+    assert_eq!(run(&mut e, &sql), "", "{sql}");
+    run(&mut e, "select m from msg")
+}
+
+#[test]
+fn sqlerrm_of_a_duplicate_alias_in_a_called_function_is_pg_text() {
+    assert_eq!(
+        caught_from_a_function("insert into msg values (sqlerrm)"),
+        "table name \"t\" specified more than once"
+    );
+}
+
+#[test]
+fn message_text_of_a_duplicate_alias_in_a_called_function_is_pg_text() {
+    assert_eq!(
+        caught_from_a_function(
+            "get stacked diagnostics m = message_text; insert into msg values (m)"
+        ),
+        "table name \"t\" specified more than once"
+    );
+}
+
 #[test]
 fn sqlerrm_of_a_missing_relation_is_unchanged() {
     assert_eq!(
