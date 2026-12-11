@@ -203,7 +203,10 @@ impl Engine {
         let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, false));
         let matviews = cat.materialized_views().iter().map(|(k, b)| (k, b, true));
         let mut out = Vec::new();
-        for (view, body, materialized) in views.chain(matviews) {
+        let here = views
+            .chain(matviews)
+            .filter(|(k, ..)| cat.in_current_database(k));
+        for (view, body, materialized) in here {
             let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(body)
             else {
                 continue;
@@ -241,7 +244,10 @@ impl Engine {
         let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, false));
         let matviews = cat.materialized_views().iter().map(|(k, b)| (k, b, true));
         let mut out = Vec::new();
-        for (view, body, materialized) in views.chain(matviews) {
+        let here = views
+            .chain(matviews)
+            .filter(|(k, ..)| cat.in_current_database(k));
+        for (view, body, materialized) in here {
             let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(body)
             else {
                 continue;

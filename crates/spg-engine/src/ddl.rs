@@ -1930,17 +1930,11 @@ impl Engine {
             .get(tbl)
             .map_or_else(|| tbl.into(), |t| t.schema().name.clone());
         let mut out: Vec<alloc::string::String> = Vec::new();
-        let bodies = cat
-            .views_all()
-            .iter()
-            .map(|(n, d)| (n.clone(), d.body.clone()))
-            .chain(
-                cat.materialized_views()
-                    .iter()
-                    .map(|(n, b)| (n.clone(), b.clone())),
-            );
-        for (vname, body) in bodies {
-            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(&body)
+        let views = cat.views_all().iter().map(|(n, d)| (n, &d.body));
+        let bodies = views.chain(cat.materialized_views().iter());
+        // another database's views read its own relations, whatever their names
+        for (vname, body) in bodies.filter(|(n, _)| cat.in_current_database(n)) {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(body)
             else {
                 continue;
             };
@@ -1949,7 +1943,7 @@ impl Engine {
                 continue;
             }
             if select_reads_column(&sel, column) {
-                out.push(vname);
+                out.push(vname.clone());
             }
         }
         out.sort();

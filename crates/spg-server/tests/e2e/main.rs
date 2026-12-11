@@ -261,6 +261,7 @@ mod e2e_copy_row_context_920;
 mod e2e_correlated;
 mod e2e_correlated_key_types_920;
 mod e2e_correlated_system_columns_920;
+mod e2e_cross_database_drops_920;
 mod e2e_cte;
 mod e2e_cte_qualified_namesakes_920;
 mod e2e_cte_session_920;

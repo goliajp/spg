@@ -184,7 +184,9 @@ impl Engine {
             let seen = |f: &[(alloc::string::String, alloc::string::String)], n: &str| {
                 f.iter().any(|(d, _)| d.eq_ignore_ascii_case(n))
             };
-            for (vname, def) in cat.views_all() {
+            // another database's views read its own relations, whatever their names
+            let here = |k: &&alloc::string::String| cat.in_current_database(k);
+            for (vname, def) in cat.views_all().iter().filter(|(k, _)| here(k)) {
                 if vname.eq_ignore_ascii_case(&target) || seen(&found, vname) {
                     continue;
                 }
@@ -192,7 +194,7 @@ impl Engine {
                     hits.push(vname.clone());
                 }
             }
-            for (mname, body) in cat.materialized_views() {
+            for (mname, body) in cat.materialized_views().iter().filter(|(k, _)| here(k)) {
                 if mname.eq_ignore_ascii_case(&target) || seen(&found, mname) {
                     continue;
                 }

@@ -91,7 +91,7 @@ impl Engine {
     fn ts_config_readers(&self, key: &str) -> Vec<Reader> {
         let cat = self.active_catalog();
         let mut out = Vec::new();
-        for t in cat.iter_tables() {
+        for t in (cat.iter_tables()).filter(|t| cat.in_current_database(&t.schema().name)) {
             for idx in t.indices() {
                 let reads = idx
                     .expression
@@ -114,7 +114,10 @@ impl Engine {
         }
         let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, false));
         let matviews = cat.materialized_views().iter().map(|(k, b)| (k, b, true));
-        for (view, body, materialized) in views.chain(matviews) {
+        let here = views
+            .chain(matviews)
+            .filter(|(k, ..)| cat.in_current_database(k));
+        for (view, body, materialized) in here {
             let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_stored_statement(body)
             else {
                 continue;
