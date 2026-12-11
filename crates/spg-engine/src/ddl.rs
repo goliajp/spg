@@ -54,6 +54,7 @@ mod mysql_alter_view;
 mod mysql_check_names;
 mod mysql_ctas;
 pub(crate) mod mysql_drop;
+mod mysql_view_breaks;
 mod mysql_widths;
 mod not_null_inherit;
 pub(crate) mod older_spelling;
@@ -1958,12 +1959,11 @@ impl Engine {
         if_exists: bool,
         cascade: bool,
     ) -> Result<(), EngineError> {
-        // RESTRICT (the default) refuses what depends on the column; CASCADE removes it first. a
-        // view that reads this column is refused as PostgreSQL refuses it; before the borrow below,
-        // because the check reads the catalog
+        // RESTRICT refuses what depends on the column, CASCADE removes it first; before the borrow
+        // below, because the check reads the catalog
         self.refuse_read_column(tbl, &column, false)?;
         if !cascade {
-            let readers = self.views_reading(tbl, &column);
+            let readers = self.column_readers_holding(tbl, &column);
             if !readers.is_empty() {
                 return Err(self.column_readers_refusal(tbl, &column, &readers));
             }
@@ -4769,7 +4769,6 @@ impl Engine {
         let name = s.name.clone();
         let or_replace = s.or_replace;
         let if_not_exists = s.if_not_exists;
-        // v7.39 (round 132) — persist WITH CHECK OPTION as a u8 (0/1/2).
         let check_option = match s.check_option {
             None => 0,
             Some(spg_sql::ast::ViewCheckOption::Local) => 1,
@@ -4787,6 +4786,7 @@ impl Engine {
             body: body_repr,
             check_option,
             older_release: crate::replay_mode::older_release(),
+            mysql_made: mysql && !crate::replay_mode::older_release(),
         };
         let stored = def.name.clone();
         self.active_catalog_mut()

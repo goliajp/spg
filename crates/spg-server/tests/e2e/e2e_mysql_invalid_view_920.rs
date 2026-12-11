@@ -253,25 +253,3 @@ fn run(s: &mut std::net::TcpStream, sql: &str) -> (u16, String, String) {
         }
     }
 }
-
-/// SPG keeps PostgreSQL's dependency rule for a DROP of a table or column a
-/// view of the same database reads, whichever client made the view: the
-/// catalog does not record which one did, and a PostgreSQL client's view
-/// must not be broken by a MySQL client's DROP.
-#[test]
-fn a_same_database_drop_under_a_view_is_still_refused() {
-    let (_guard, addr) = spawn();
-    let mut s = auth_open_mode(&addr);
-    exec_ok(&mut s, "create database sva");
-    exec_ok(&mut s, "use sva");
-    exec_ok(&mut s, "create table t (a int, b int)");
-    exec_ok(&mut s, "create view v as select a, b from t");
-    let (errno, _, _) = err_of(&mut s, "drop table t");
-    assert_ne!(errno, 0);
-    let (errno, _, _) = err_of(&mut s, "alter table t drop column b");
-    assert_ne!(errno, 0);
-    assert_eq!(
-        query_rows(&mut s, "select count(*) from v"),
-        [[Some("0".into())]]
-    );
-}

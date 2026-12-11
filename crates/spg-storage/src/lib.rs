@@ -80,6 +80,7 @@ pub use mysql_origin::{MysqlMembers, MysqlOrigin, MysqlZerofill};
 mod body_release;
 mod cluster_index;
 mod composite_typmods;
+mod mysql_views;
 mod replica_identity;
 mod role_names;
 mod role_revoke;
@@ -5825,11 +5826,9 @@ pub struct CompositeDef {
     pub field_typmods: Vec<i32>,
 }
 
-/// v7.17.0 Phase 1.2 — catalogued VIEW. The body is stored as the
-/// raw source text the parser saw between `AS` and the statement
-/// terminator; the engine re-parses on each invocation. Same
-/// pattern as `FunctionDef` — keeps `spg-storage` free of
-/// `spg-sql` dependency.
+/// v7.17.0 Phase 1.2 — catalogued VIEW. The body is stored as the raw source text the parser saw
+/// between `AS` and the statement terminator; the engine re-parses on each invocation. Same
+/// pattern as `FunctionDef` — keeps `spg-storage` free of `spg-sql` dependency.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewDef {
     pub name: String,
@@ -5847,6 +5846,8 @@ pub struct ViewDef {
     pub check_option: u8,
     /// As [`FunctionDef::older_release`], for the view's body.
     pub older_release: bool,
+    /// Made by a MySQL client (v158+; an older image none): a MySQL session's DDL may break it.
+    pub mysql_made: bool,
 }
 
 impl Catalog {
@@ -9276,8 +9277,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v152 what MySQL declared of a column and a table beside their types; v153 the `[]`s of an
 /// array column's and a composite field's declared type; v154 the chosen clustering index; v155
 /// which routines and views this release stored; v156 how each routine's body was written.
-/// v157 a composite field's type modifier.
-const FILE_VERSION: u8 = 157;
+/// v157 a composite field's type modifier; v158 which views a MySQL client made.
+const FILE_VERSION: u8 = 158;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10553,9 +10554,8 @@ impl Catalog {
             // v7.39 (round 132, FILE_VERSION 69+) — WITH CHECK OPTION marker.
             out.push(view.check_option);
         }
-        // v7.17.0 Phase 1.3 — MATERIALIZED VIEW source registry
-        // (FILE_VERSION 28+). The backing rows live as a regular
-        // table of the same name already in the tables block.
+        // v7.17.0 Phase 1.3 — MATERIALIZED VIEW source registry (FILE_VERSION 28+). The backing
+        // rows live as a regular table of the same name already in the tables block.
         write_u32(
             &mut out,
             u32::try_from(self.materialized_views.len()).expect("≤ 4G materialized views"),
@@ -11148,8 +11148,7 @@ impl Catalog {
                     columns.push(cur.read_str()?);
                 }
                 let body = cur.read_str_long()?;
-                // v7.39 (round 132) — check-option marker added at FILE_VERSION
-                // 69; older catalogs default to 0 (no check option).
+                // v7.39 (round 132) — check-option marker from FILE_VERSION 69; older ones read 0.
                 let check_option = if version >= 69 { cur.read_u8()? } else { 0 };
                 cat.views.make_mut().insert(
                     name.clone(),
@@ -11159,6 +11158,7 @@ impl Catalog {
                         body,
                         check_option,
                         older_release: true,
+                        mysql_made: false,
                     },
                 );
             }

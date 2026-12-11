@@ -163,7 +163,7 @@ impl Engine {
         let mut direct: Vec<(Option<i64>, Dependent)> = Vec::new();
         let oid = |k: &str| crate::system_catalog::relation_oid(cat, k);
         for (view, of) in self.dependent_views(key) {
-            if of.eq_ignore_ascii_case(key) {
+            if of.eq_ignore_ascii_case(key) && !self.mysql_may_break(&view, found.walk.bodies()) {
                 direct.push((oid(&view), Dependent::View(view)));
             }
         }

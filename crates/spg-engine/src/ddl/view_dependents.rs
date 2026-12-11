@@ -115,7 +115,7 @@ impl Engine {
                 self.relation_kind(key),
                 super::sequence_drop::shown_relation(self.active_catalog(), key)
             );
-            let mut direct = self.relation_direct(key, &index);
+            let mut direct = self.relation_holding(key, &index);
             direct.sort_by_key(|(at, _)| core::cmp::Reverse(*at));
             for (_, d) in direct {
                 self.visit(d, &on, &mut walk);

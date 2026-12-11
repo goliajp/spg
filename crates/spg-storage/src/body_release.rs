@@ -129,6 +129,7 @@ mod tests {
             body: String::from("SELECT 1 AS a"),
             check_option: 0,
             older_release,
+            mysql_made: false,
         }
     }
 
