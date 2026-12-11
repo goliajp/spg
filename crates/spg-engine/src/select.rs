@@ -1677,7 +1677,8 @@ impl Engine {
                 let mut body_engine = self.cte_engine(catalog.clone(), as_role);
                 self.read_as_view_owner(&mut body_engine, cte.view.as_deref());
                 let _stored = session_engine::running_view(&catalog, cte.view.as_deref());
-                let body_result = body_engine.exec_select_cancel(body_select, cancel)?;
+                let body_result = (body_engine.exec_select_cancel(body_select, cancel))
+                    .map_err(|e| self.invalid_view_body(e, cte.view.as_deref()))?;
                 let QueryResult::Rows { columns, rows } = body_result else {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "CTE {:?} body did not return rows",

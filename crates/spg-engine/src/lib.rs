@@ -255,6 +255,7 @@ mod mysql_ignore;
 mod mysql_info_collations;
 mod mysql_info_databases;
 mod mysql_int_type;
+mod mysql_invalid_view;
 mod mysql_invisible;
 mod mysql_labels;
 mod mysql_names;

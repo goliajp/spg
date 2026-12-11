@@ -614,6 +614,7 @@ mod e2e_mysql_having_filter_920;
 mod e2e_mysql_identity_920;
 mod e2e_mysql_index_key_shape_920;
 mod e2e_mysql_index_prefix_920;
+mod e2e_mysql_invalid_view_920;
 mod e2e_mysql_join_order_920;
 mod e2e_mysql_join_temporal_with_string_920;
 mod e2e_mysql_key_names_920;
