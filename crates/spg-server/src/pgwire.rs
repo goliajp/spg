@@ -40,6 +40,7 @@ mod resume;
 mod rule_rows;
 mod script;
 mod split;
+mod statement_names;
 mod statement_position;
 mod tags;
 mod user_types;
@@ -1958,7 +1959,7 @@ fn run_pg_session(
                     let kind = body[0];
                     let name = cstring_at(body, 1).unwrap_or_default();
                     if kind == b'S' {
-                        prepared.remove(&name);
+                        statement_names::close(state, &mut prepared, &name);
                     } else if kind == b'P' {
                         portals.remove(&name);
                     }
@@ -2024,6 +2025,7 @@ fn run_pg_session(
                 wbuf.clear();
             }
         }
+        statement_names::forget_dropped(msg_type, state, &mut prepared);
         timing_record(timing_start);
         // Defensive backstop: if a client piles up many P/B/E without
         // ever sending Sync, drain the buffer once it crosses the
@@ -2869,6 +2871,20 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
                 format!("DISCARD {target}")
             }
         }
+        // PG tags the drop of every prepared statement `DEALLOCATE ALL`;
+        // drivers key their statement cache on that tag
+        "DEALLOCATE" => {
+            let last = sql
+                .trim_end()
+                .trim_end_matches(';')
+                .split_ascii_whitespace()
+                .last();
+            if last.is_some_and(|w| w.eq_ignore_ascii_case("all")) {
+                "DEALLOCATE ALL".to_string()
+            } else {
+                "DEALLOCATE".to_string()
+            }
+        }
         "COMMIT" | "END" => "COMMIT".to_string(),
         "ROLLBACK" | "ABORT" => "ROLLBACK".to_string(),
         // v7.39 (round 219) — cursor command tags. MOVE reports the moved
@@ -3378,6 +3394,8 @@ fn handle_parse(
         }
     }
     let zone_sites = eng.seeing_tx(tx_id, |e| e.binds_zone_sites(&ast, &bind_oids));
+    eng.name_wire_statement(&name, &text, &ast, &param_type_oids, &columns)
+        .map_err(|e| engine_error_to_wire(&e))?;
     drop(eng);
     let reads_clock = spg_engine::statement_reads_the_clock(&ast, false);
     prepared.insert(
@@ -3444,7 +3462,7 @@ fn handle_bind(
         .to_string();
     let stmt = prepared
         .get(&stmt_name)
-        .ok_or_else(|| format!("Bind: prepared statement {stmt_name:?} not found"))?;
+        .ok_or_else(|| BindError::no_statement(&stmt_name))?;
     recheck_names(stmt, &mut session, state, tx_id)?;
     // param-format-codes count (u16), then that many u16 codes: 0 = text, 1 = binary
     if cur + 2 > body.len() {
@@ -4585,7 +4603,8 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         }
         Statement::Revoke(_) => "REVOKE".to_string(),
         Statement::Prepare { .. } => "PREPARE".to_string(),
-        Statement::Deallocate(_) => "DEALLOCATE".to_string(),
+        Statement::Deallocate(None) => "DEALLOCATE ALL".to_string(),
+        Statement::Deallocate(Some(_)) => "DEALLOCATE".to_string(),
         Statement::LockTable { .. } => "LOCK TABLE".to_string(),
         // Select / Show / Explain go through the Rows path above; any other
         // statement that writes is tagged as a read-only refusal names it

@@ -74,6 +74,12 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("role name \"") && msg.contains("\" is reserved") {
         return Some("42939");
     }
+    if msg.contains("prepared statement \"") && msg.ends_with("\" already exists") {
+        return Some("42P05");
+    }
+    if msg.contains("prepared statement \"") && msg.ends_with("\" does not exist") {
+        return Some("26000");
+    }
     // CREATE ROLE, and a rename onto a role that is there
     if msg.contains("role \"") && msg.contains("\" already exists") {
         return Some("42710");

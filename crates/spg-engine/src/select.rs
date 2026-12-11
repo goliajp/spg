@@ -957,9 +957,8 @@ impl Engine {
                 }
                 // session-scoped prepared statements
                 "__spg_pg_prepared_statements" => {
-                    let (schema, rows) = crate::system_catalog::synth_pg_prepared_statements(
-                        &self.sess().prepared_statements,
-                    );
+                    let (schema, rows) =
+                        crate::system_catalog::synth_pg_prepared_statements(self.sess());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_replication_slots" => {

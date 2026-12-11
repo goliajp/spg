@@ -1020,6 +1020,7 @@ pub(crate) struct SessionBag {
     pub(crate) mysql_command_info: Option<mysql_command_info::CommandInfo>,
     pub(crate) mysql_dml_info: Option<mysql_command_info::CommandInfo>,
     pub(crate) prepared_statements: alloc::sync::Arc<BTreeMap<String, PreparedSqlStatement>>,
+    pub(crate) wire: prepared_stats::WireNames,
     /// The whole message a statement of a multi-statement script came in.
     pub(crate) script_text: Option<String>,
     /// The value `nextval` last returned in this session, per sequence (its OID), and which
@@ -1206,6 +1207,7 @@ impl Default for SessionBag {
             mysql_command_info: None,
             mysql_dml_info: None,
             prepared_statements: alloc::sync::Arc::default(),
+            wire: prepared_stats::WireNames::default(),
             script_text: None,
             seq_currvals: BTreeMap::new(),
             last_sequence_used: None,

@@ -12,7 +12,9 @@ use crate::{CancelToken, Engine, EngineError, QueryResult};
 
 mod reread;
 mod result_types;
+mod wire;
 pub(crate) use result_types::result_types;
+pub(crate) use wire::WireNames;
 
 /// One SQL-level prepared statement.
 #[derive(Debug, Clone)]
@@ -81,10 +83,10 @@ impl Engine {
         // analysed with its names bound as a statement sent alone is; kept as parsed for EXECUTE
         let bound = self.bound(&body);
         crate::nested_joins::rewrite(self.active_catalog(), &mut body);
-        if self.sess().prepared_statements.contains_key(&name) {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "prepared statement \"{name}\" already exists"
-            )));
+        let sess = self.sess();
+        if sess.prepared_statements.contains_key(&name) || sess.wire.statements.contains_key(&name)
+        {
+            return Err(wire::already_exists(&name));
         }
         // PG refuses a PREPARE whose parameter is deduced as two types (`$4` in a bigint column and
         // in `CASE WHEN $4 > 0`), but only when the type was not declared: sqlx always declares,
@@ -192,7 +194,8 @@ impl Engine {
         self.execute_prepared_in_with_cancel(body, &[], tx, cancel)
     }
 
-    /// `DEALLOCATE <name>`, an error for a name not prepared, or `ALL`.
+    /// `DEALLOCATE <name>`, an error for a name not prepared, or `ALL`;
+    /// either drops Parse-named statements too.
     pub(crate) fn exec_deallocate(
         &mut self,
         name: Option<&str>,
@@ -200,6 +203,7 @@ impl Engine {
         match name {
             None => {
                 self.sess_mut().prepared_statements = alloc::sync::Arc::default();
+                self.sess_mut().wire.drop_all();
                 Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: false,
@@ -209,6 +213,7 @@ impl Engine {
                 if alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements)
                     .remove(n)
                     .is_none()
+                    && !self.sess_mut().wire.drop_one(n)
                 {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "prepared statement \"{n}\" does not exist"
@@ -266,11 +271,10 @@ pub(crate) fn pg_prepared_statements_schema() -> Vec<ColumnSchema> {
 }
 
 pub(crate) fn synth_pg_prepared_statements(
-    prepared: &alloc::collections::BTreeMap<String, crate::PreparedSqlStatement>,
+    sess: &crate::SessionBag,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_prepared_statements_schema();
-    let rows: Vec<Row<'static>> = prepared
-        .iter()
+    let mut rows: Vec<Row<'static>> = (sess.prepared_statements.iter())
         .map(|(name, p)| {
             Row::new(alloc::vec![
                 Value::text(name.clone()),
@@ -304,5 +308,6 @@ pub(crate) fn synth_pg_prepared_statements(
             ])
         })
         .collect();
+    rows.extend(sess.wire.statements.iter().map(wire::row));
     (schema, rows)
 }

@@ -155,10 +155,7 @@ impl Engine {
                 rows
             }
             "pg_prepared_statement" => {
-                crate::system_catalog::synth_pg_prepared_statements(
-                    &self.sess().prepared_statements,
-                )
-                .1
+                crate::system_catalog::synth_pg_prepared_statements(self.sess()).1
             }
             "pg_get_wait_events" => crate::catalog_views::wait_events::events()
                 .map(|(t, n, d)| {

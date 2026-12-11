@@ -38,7 +38,9 @@ impl Engine {
     /// `ERROR: DISCARD ALL cannot run inside a transaction block`.
     ///
     /// Cursors are closed too, as PG's DISCARD ALL does: they live in the
-    /// session bag, so "all" is this connection's.
+    /// session bag, so "all" is this connection's. Statements named with
+    /// the protocol's Parse are dropped too; DISCARD PLANS, TEMP and
+    /// SEQUENCES keep both kinds (PG 18.6).
     pub(crate) fn exec_discard(
         &mut self,
         target: spg_sql::ast::DiscardTarget,
@@ -57,6 +59,7 @@ impl Engine {
                 self.reset_session_authorization();
                 self.reset_all_gucs();
                 self.sess_mut().prepared_statements = alloc::sync::Arc::default();
+                self.sess_mut().wire.drop_all();
                 self.sess_mut().lo_descriptors.clear();
                 self.sess_mut().lo_next_fd = 0;
                 self.sess_mut().cursors.clear();

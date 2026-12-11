@@ -965,6 +965,7 @@ mod e2e_posix_time_zones_920;
 mod e2e_predefined_data_roles_920;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_prefetch;
+mod e2e_prepared_namespace_920;
 mod e2e_prepared_statements_920;
 mod e2e_prepared_wal_durability;
 mod e2e_prevent_in_transaction_round794;

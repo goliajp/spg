@@ -20,3 +20,12 @@ impl From<&str> for BindError {
         Self::Protocol(String::from(msg))
     }
 }
+
+impl BindError {
+    /// Bind of a statement name nothing holds: 26000, as PG 18.6 answers.
+    pub(super) fn no_statement(name: &str) -> Self {
+        Self::Value(EngineError::Unsupported(format!(
+            "prepared statement \"{name}\" does not exist"
+        )))
+    }
+}

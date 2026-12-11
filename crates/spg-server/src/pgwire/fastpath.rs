@@ -31,7 +31,7 @@ pub(super) fn call(
     let answered = run(
         body, prepared, portals, settings, state, role, tx_state, conn_state,
     );
-    prepared.remove(NAME);
+    super::statement_names::close(state, prepared, NAME);
     portals.remove(NAME);
     drain_notices(state, wbuf)?;
     match answered {
