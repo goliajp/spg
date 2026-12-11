@@ -358,6 +358,7 @@ impl Engine {
         stmt: &spg_sql::ast::UpdateStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.refuse_write_through_invalid_view(&stmt.table)?;
         let rewritten = self.assign_update(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
         let exact = self.exact_update(stmt);
@@ -1265,6 +1266,7 @@ impl Engine {
         stmt: &spg_sql::ast::DeleteStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.refuse_write_through_invalid_view(&stmt.table)?;
         let exact = self.exact_delete(stmt);
         let stmt = exact.as_ref().unwrap_or(stmt);
         let r = self.exec_delete_cancel_inner(stmt, cancel);
@@ -2392,6 +2394,7 @@ impl Engine {
         &mut self,
         mut stmt: InsertStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.refuse_write_through_invalid_view(&stmt.table)?;
         crate::insert_fields::fold(&mut stmt, self.active_catalog())?;
         self.assign_insert(&mut stmt)?;
         self.spell_exactly(&mut stmt.table, stmt.table_qualified);
@@ -2466,10 +2469,7 @@ impl Engine {
         // the view's WHERE. Captured here (view name = the pre-redirect table),
         // enforced below once the full base rows are assembled.
         let mut view_check: Option<ViewCheck> = None;
-        // v7.39 (round 267) — the view exists but is not auto-updatable.
-        // Without this the write fell through to the base-table lookup and
-        // reported `relation "<view>" does not exist`, which is not merely
-        // the wrong wording — it denies the existence of an object the catalog plainly has.
+        // a view that is not auto-updatable is refused as such, not as a missing relation
         if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
             if self.active_catalog().has_view(&stmt.table) {
                 return Err(view_not_updatable_error(

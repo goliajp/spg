@@ -23,13 +23,15 @@ impl Engine {
             Some(i) => alloc::vec![i.len()],
             None => s.rows.iter().map(alloc::vec::Vec::len).collect(),
         };
-        match counts.iter().position(|n| *n != want) {
-            Some(row) => Err(EngineError::Unsupported(alloc::format!(
-                "Column count doesn't match value count at row {}",
-                row + 1
-            ))),
-            None => Ok(()),
-        }
+        let Some(row) = counts.iter().position(|n| *n != want) else {
+            return Ok(());
+        };
+        // an invalid view has no columns to count, and MySQL refuses it first
+        self.refuse_write_through_invalid_view(&s.table)?;
+        Err(EngineError::Unsupported(alloc::format!(
+            "Column count doesn't match value count at row {}",
+            row + 1
+        )))
     }
 
     /// How many values a row of `s` gives; `None` when its table is not
