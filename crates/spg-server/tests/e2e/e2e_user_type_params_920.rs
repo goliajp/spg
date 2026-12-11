@@ -40,6 +40,8 @@ pub(crate) fn param_oids(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
 
 /// The parameter and column type oids a Describe of `sql` names.
 fn described(s: &mut std::net::TcpStream, sql: &str) -> (Vec<u32>, Vec<u32>) {
+    // a held name refuses a new parse, as on postgres; the bind after this reads "p"
+    send_msg(s, b'C', b"Sp\0");
     send_parse(s, "p", sql);
     send_msg(s, b'D', b"Sp\0");
     send_sync(s);

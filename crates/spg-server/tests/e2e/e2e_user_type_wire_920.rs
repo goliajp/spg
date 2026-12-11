@@ -52,6 +52,8 @@ pub(crate) fn simple(
 
 /// The type oids a Describe of the statement names.
 pub(crate) fn described(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
+    // a held name refuses a new parse, as on postgres
+    send_msg(s, b'C', b"Sd\0");
     send_parse(s, "d", sql);
     send_msg(s, b'D', b"Sd\0");
     send_sync(s);
@@ -71,6 +73,8 @@ pub(crate) fn text(cell: &Option<Vec<u8>>) -> String {
 }
 
 pub(crate) fn binary(s: &mut std::net::TcpStream, sql: &str) -> Vec<Vec<Option<Vec<u8>>>> {
+    // a held name refuses a new parse, as on postgres
+    send_msg(s, b'C', b"Sw\0");
     send_parse(s, "w", sql);
     send_bind_binary_results(s, "wp", "w");
     send_execute(s, "wp");
