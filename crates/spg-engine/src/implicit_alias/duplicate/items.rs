@@ -57,6 +57,9 @@ impl Walk<'_> {
             return false;
         }
         match (&a.relation, &b.relation) {
+            // two relations of one name are compared only once each was
+            // found: a name the search path does not reach is refused first
+            (Some(_), Some(_)) if self.missing.is_some() => true,
             (Some(x), Some(y)) if x != y => {
                 let same = self.scopes.same_relation(x, y) == Some(true);
                 self.read_apart |= !same;

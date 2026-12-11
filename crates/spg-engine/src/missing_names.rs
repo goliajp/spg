@@ -298,6 +298,19 @@ fn as_written(e: EngineError, sql: &str) -> EngineError {
         return e;
     };
     let names = |t: &Token| matches!(t, Token::Ident(s) | Token::QuotedIdent(s) if s == bare);
+    // an error that points at the name reads its qualifier there: the
+    // same name may be written bare elsewhere in the statement
+    if let EngineError::Parse(p) = &e
+        && tokens.get(p.token_pos).is_some_and(names)
+    {
+        let before = (p.token_pos.checked_sub(2)).map(|i| (&tokens[i], &tokens[i + 1]));
+        return match before {
+            Some((Token::Ident(q) | Token::QuotedIdent(q), Token::Dot)) => {
+                EngineError::Unsupported(format!("relation \"{q}.{bare}\" does not exist"))
+            }
+            _ => e,
+        };
+    }
     let qualifier = tokens.windows(3).find_map(|w| match (&w[0], &w[1]) {
         (Token::Ident(q) | Token::QuotedIdent(q), Token::Dot) if names(&w[2]) => Some(q.clone()),
         _ => None,

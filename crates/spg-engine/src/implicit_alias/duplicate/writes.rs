@@ -28,7 +28,7 @@ impl Walk<'_> {
         let bare = match name.strip_prefix("public\0") {
             Some(bare) => bare,
             None if qualified && !is_qualified(name) => name,
-            None => return self.note_missing(name, SrcToken::NONE),
+            None => return self.note_missing(name, qualified, SrcToken::NONE),
         };
         if self.missing.is_none() && !self.in_public(bare) {
             let written = alloc::format!("public\0{bare}");

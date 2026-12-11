@@ -97,7 +97,17 @@ impl crate::Engine {
             return Ok(false);
         }
         let cat = self.active_catalog();
-        let resolves = |name: &str| self.relation_resolves(cat, name);
+        // a table is read by its name as written, a bare one only along
+        // the search path, as the executor reads it; what the path reaches
+        // first may be a sequence or a view in front of that table
+        let resolves = |name: &str, qualified: bool| match cat.get(name) {
+            Some(_) => {
+                cat.get_written(name, qualified).is_some()
+                    || cat.view_written(name, qualified).is_some()
+                    || (!qualified && cat.path_key(name).is_some())
+            }
+            None => self.require_relation(cat, name, qualified).is_ok(),
+        };
         let cells = (core::cell::Cell::new(false), core::cell::Cell::new(false));
         let mut walk = Walk::new(cat, &cells, &resolves);
         match run(&mut walk) {
@@ -135,7 +145,7 @@ type Found = Result<(), String>;
 
 struct Walk<'a> {
     scopes: Scopes<'a>,
-    resolves: &'a dyn Fn(&str) -> bool,
+    resolves: &'a dyn Fn(&str, bool) -> bool,
     /// The first relation met that does not exist.
     missing: Option<ParseError>,
     /// Two unaliased relations of one bare name were read as different ones.
@@ -148,7 +158,7 @@ impl<'a> Walk<'a> {
     fn new(
         cat: &'a Catalog,
         cells: &'a (core::cell::Cell<bool>, core::cell::Cell<bool>),
-        resolves: &'a dyn Fn(&str) -> bool,
+        resolves: &'a dyn Fn(&str, bool) -> bool,
     ) -> Self {
         Walk {
             scopes: Scopes {
@@ -292,7 +302,7 @@ impl Walk<'_> {
             FromSlotRef::Select(sub) => self.select(sub),
         })?;
         if t.names_a_relation() && !self.is_cte(t) && !made_up(t) {
-            self.note_missing(&t.name, t.token);
+            self.note_missing(&t.name, t.qualified, t.token);
         }
         match self.item(t) {
             Some(item) => self.add(level, item),
@@ -305,8 +315,8 @@ impl Walk<'_> {
     }
 
     /// Remembers `name` when it is the first relation met that does not exist.
-    fn note_missing(&mut self, name: &str, token: SrcToken) {
-        if self.missing.is_none() && !(self.resolves)(name) {
+    fn note_missing(&mut self, name: &str, qualified: bool, token: SrcToken) {
+        if self.missing.is_none() && !(self.resolves)(name, qualified) {
             self.missing = Some(missing(name, token));
         }
     }
