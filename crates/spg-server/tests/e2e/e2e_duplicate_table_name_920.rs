@@ -31,6 +31,40 @@ fn a_from_name_given_twice_has_no_position() {
     assert_eq!(differences(&cases), Vec::<String>::new());
 }
 
+/// A rule action's top-level FROM shares one name space with new and old.
+#[test]
+fn a_rule_action_from_item_named_new_or_old_has_no_position() {
+    let new = "table name \"new\" specified more than once";
+    let old = "table name \"old\" specified more than once";
+    let cases: [Case<'_>; 3] = [
+        (
+            "CREATE RULE r0 AS ON INSERT TO t DO ALSO SELECT 1 FROM t2 new",
+            &[],
+            &[],
+            "42712",
+            new,
+            None,
+        ),
+        (
+            "CREATE RULE r1 AS ON UPDATE TO t DO ALSO SELECT 1 FROM t2 old",
+            &[],
+            &[],
+            "42712",
+            old,
+            None,
+        ),
+        (
+            "CREATE RULE r2 AS ON INSERT TO t DO ALSO SELECT 1 FROM t2 n",
+            &[],
+            &[],
+            "ok",
+            "",
+            None,
+        ),
+    ];
+    assert_eq!(differences(&cases), Vec::<String>::new());
+}
+
 /// PostgreSQL 18.6 refuses the relation it meets first, at its name.
 #[test]
 fn a_missing_relation_before_the_second_name_is_refused_first() {
