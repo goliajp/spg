@@ -19,11 +19,30 @@ impl Catalog {
         &self.temp_slots
     }
 
-    /// Slot `n`'s namespace is in use; the role that made it first stays its owner.
-    pub fn note_temp_slot(&mut self, n: u32, owner: &str) {
+    /// Slot `n`'s namespace is in use; the role that made it first stays its owner. The calling
+    /// session is in the slot, on its database, which a later session in the slot may not be.
+    pub fn note_temp_slot(&mut self, n: usize, owner: &str) {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
         if !self.temp_slots.contains_key(&n) {
             self.temp_slots.make_mut().insert(n, String::from(owner));
         }
+        let database = self.names().database.clone();
+        if self.temp_slot_databases.get(&n) != Some(&database) {
+            self.temp_slot_databases.make_mut().insert(n, database);
+        }
+    }
+
+    /// 9.0.0 (C8) — does this key belong to the session's database? A
+    /// temporary relation's key names no database: it belongs to the one
+    /// its slot's session is on.
+    #[must_use]
+    pub fn in_current_database(&self, key: &str) -> bool {
+        let names = self.names();
+        let here = names.database.as_deref();
+        if let Some(n) = temp_slot_of(key) {
+            return self.temp_slot_databases.get(&n).map(Option::as_deref) == Some(here);
+        }
+        key.starts_with(Self::INTERNAL_NAME_MARKER) || spg_sql::namespace::database_of(key) == here
     }
 
     /// The key `pg_temp.x` (or the session's own `pg_temp_N.x`) stands for:
@@ -75,4 +94,10 @@ pub fn shown_relname(key: &str) -> &str {
     bare.strip_prefix(Catalog::TEMP_NAME_MARKER)
         .and_then(|rest| rest.split_once("__"))
         .map_or(bare, |(_, logical)| logical)
+}
+
+/// The slot `n` of a temporary relation's key `__spg_temp_{n}__x`.
+fn temp_slot_of(key: &str) -> Option<u32> {
+    let rest = key.strip_prefix(Catalog::TEMP_NAME_MARKER)?;
+    rest.split_once("__")?.0.parse().ok()
 }

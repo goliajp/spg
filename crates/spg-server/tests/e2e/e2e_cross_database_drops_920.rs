@@ -12,10 +12,11 @@
 
 use crate::e2e_database_listing_900::open;
 use crate::e2e_drop_column_920::{across_restarts, start};
+use crate::e2e_mysqlwire_query::{auth_open_mode, exec_ok, query_rows, spawn};
 use crate::e2e_table_locks_920::{connect, ok, q, unique_dir};
 use std::net::TcpStream;
 
-const VIEWS: [&str; 20] = [
+const VIEWS: [&str; 21] = [
     "CREATE TABLE public.t (a int, b int)",
     "INSERT INTO public.t VALUES (1, 2)",
     "CREATE VIEW v AS SELECT a FROM public.t",
@@ -34,14 +35,16 @@ const VIEWS: [&str; 20] = [
     "CREATE VIEW va AS SELECT agg(a) FROM public.t",
     "CREATE TEXT SEARCH CONFIGURATION cfg (copy = simple)",
     "CREATE VIEW vc AS SELECT to_tsvector('cfg'::regconfig, 'hello') AS c",
+    "CREATE MATERIALIZED VIEW mc AS SELECT to_tsvector('cfg'::regconfig, 'hello') AS c",
     "CREATE TABLE ti (x text)",
     "CREATE INDEX ti_c ON ti (to_tsvector('cfg'::regconfig, x))",
 ];
 
-const DROPS: [&str; 27] = [
+const DROPS: [&str; 33] = [
     "CREATE TABLE public.t (a int, b int)",
     "DROP TABLE public.t",
     "CREATE TABLE public.t (a int, b int)",
+    "CREATE VIEW vown AS SELECT a FROM public.t",
     "DROP TABLE public.t CASCADE",
     "CREATE TABLE public.t (a int, b int)",
     "ALTER TABLE public.t DROP COLUMN a",
@@ -64,13 +67,18 @@ const DROPS: [&str; 27] = [
     "CREATE AGGREGATE agg(int) (sfunc = int4pl, stype = int, initcond = '0')",
     "DROP AGGREGATE agg(int) CASCADE",
     "CREATE TEXT SEARCH CONFIGURATION cfg (copy = simple)",
+    "ALTER TEXT SEARCH CONFIGURATION cfg RENAME TO cfg2",
+    "CREATE SCHEMA sb",
+    "ALTER TEXT SEARCH CONFIGURATION cfg2 SET SCHEMA sb",
+    "DROP SCHEMA sb CASCADE",
+    "CREATE TEXT SEARCH CONFIGURATION cfg (copy = simple)",
     "DROP TEXT SEARCH CONFIGURATION cfg CASCADE",
     "CREATE TABLE public.t (a int, b int)",
 ];
 
 /// What the views answer, as PostgreSQL 18.6 does once the other database
 /// has run [`DROPS`].
-const READS: [(&str, &str); 12] = [
+const READS: [(&str, &str); 13] = [
     ("SELECT * FROM v", "1"),
     ("SELECT * FROM m", "1"),
     ("SELECT * FROM vs", "1"),
@@ -84,8 +92,12 @@ const READS: [(&str, &str); 12] = [
     ("SELECT * FROM va", "1"),
     ("SELECT * FROM vc", "'hello':1"),
     (
-        "SELECT indexname FROM pg_indexes WHERE tablename = 'ti'",
-        "ti_c",
+        "SELECT definition FROM pg_matviews WHERE matviewname = 'mc'",
+        " SELECT to_tsvector('cfg'::regconfig, 'hello'::text) AS c;",
+    ),
+    (
+        "SELECT indexdef FROM pg_indexes WHERE tablename = 'ti'",
+        "CREATE INDEX ti_c ON public.ti USING btree (to_tsvector('cfg'::regconfig, x))",
     ),
     (
         "SELECT replace(pg_get_viewdef('vf'::regclass), chr(10), ' ')",
@@ -138,9 +150,18 @@ fn drops_leave_the_other_database_alone(views_in: &str, drops_in: &str) {
     for sql in VIEWS {
         ok(&mut session(views_in), sql);
     }
-    let refused = failures(&mut session(drops_in), &DROPS);
+    let mut dropper = session(drops_in);
+    let refused = failures(&mut dropper, &DROPS);
+    // the dropping database's own view went with its table
+    let own = ok(
+        &mut dropper,
+        "SELECT count(*) FROM pg_views WHERE viewname = 'vown'",
+    );
     let wrong = wrong_reads(&mut session(views_in));
-    assert_eq!((refused, wrong), (Vec::new(), Vec::new()));
+    assert_eq!(
+        (refused, own, wrong),
+        (Vec::new(), vec!["0".to_string()], Vec::new())
+    );
     let check = |_: &mut TcpStream| {
         assert_eq!(wrong_reads(&mut session(views_in)), Vec::<String>::new());
     };
@@ -157,4 +178,87 @@ fn drops_in_a_created_database_leave_the_datadirs_views() {
 #[test]
 fn drops_in_the_datadirs_database_leave_a_created_ones_views() {
     drops_leave_the_other_database_alone("r", "");
+}
+
+/// Session one, on `views_in`, keeps a temporary view over its `public.t`
+/// while a session on `drops_in` drops its own `public.t`, plainly and with
+/// CASCADE. PostgreSQL 18.6 lets both drops through and the temporary view
+/// still reads; a third session on `views_in` is refused the drop of the
+/// table the view reads.
+fn temp_view_stays_in_its_database(views_in: &str, drops_in: &str) {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(&mut s, "CREATE DATABASE r");
+    let addr = std::fs::read_to_string(dir.join("addr")).unwrap();
+    let session = |db: &str| {
+        if db.is_empty() {
+            connect(&addr)
+        } else {
+            open(&addr, db)
+        }
+    };
+    let mut owner = session(views_in);
+    ok(&mut owner, "CREATE TABLE public.t (a int)");
+    ok(&mut owner, "CREATE TEMP VIEW tv AS SELECT a FROM public.t");
+    let mut dropper = session(drops_in);
+    let refused = failures(
+        &mut dropper,
+        &[
+            "CREATE TABLE public.t (a int)",
+            "DROP TABLE public.t",
+            "CREATE TABLE public.t (a int)",
+            "DROP TABLE public.t CASCADE",
+        ],
+    );
+    let read = q(&mut owner, "SELECT count(*) FROM tv");
+    let same = q(&mut session(views_in), "DROP TABLE public.t").map_err(|e| e[..5].to_string());
+    let want = (
+        Vec::new(),
+        Ok(vec!["0".to_string()]),
+        Err("2BP01".to_string()),
+    );
+    assert_eq!((refused, read, same), want);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_drop_in_a_created_database_leaves_a_temp_view() {
+    temp_view_stays_in_its_database("", "r");
+}
+
+#[test]
+fn a_drop_in_the_datadirs_database_leaves_a_temp_view() {
+    temp_view_stays_in_its_database("r", "");
+}
+
+/// Under MySQL a view in `xa` over `xb.t`, and one over `xa`'s own `u`,
+/// leave `xb`'s tables droppable from `xb`, as a drop from `xa` already
+/// was: MySQL drops a table whatever views read it. Before, the drop from
+/// `xb` was refused for both, though the second view never read `xb.u`.
+#[test]
+fn a_mysql_drop_ignores_another_databases_views() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for sql in [
+        "create database xa",
+        "create database xb",
+        "use xb",
+        "create table t (a int)",
+        "create table u (a int)",
+        "use xa",
+        "create table u (a int)",
+        "create view v1 as select a from xb.t",
+        "create view v2 as select a from u",
+        "use xb",
+        "drop table t",
+        "drop table u",
+        "use xa",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    assert_eq!(
+        query_rows(&mut s, "select * from v2"),
+        Vec::<Vec<Option<String>>>::new()
+    );
 }

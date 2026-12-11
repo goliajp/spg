@@ -178,15 +178,17 @@ impl Engine {
         let views: Vec<(String, String)> = cat
             .views_all()
             .iter()
+            .filter(|(k, _)| cat.in_current_database(k))
             .filter_map(|(k, d)| Some((k.clone(), body(&d.body)?)))
             .collect();
         let matviews: Vec<(String, String)> = cat
             .materialized_views()
             .iter()
+            .filter(|(k, _)| cat.in_current_database(k))
             .filter_map(|(k, b)| Some((k.clone(), body(b)?)))
             .collect();
         let mut indexes: Vec<(String, usize, Option<String>, Vec<Option<String>>)> = Vec::new();
-        for t in cat.iter_tables() {
+        for t in (cat.iter_tables()).filter(|t| cat.in_current_database(&t.schema().name)) {
             for (i, idx) in t.indices().iter().enumerate() {
                 let lead = idx.expression.as_deref().and_then(expr);
                 let extra: Vec<Option<String>> = idx

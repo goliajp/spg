@@ -5345,6 +5345,8 @@ pub struct Catalog {
     home_database: Option<String>,
     /// The temporary namespaces sessions have used; see `temp_slots`.
     temp_slots: CowMeta<BTreeMap<u32, String>>,
+    /// The database each slot's session is on; not in the image, as no temporary object outlives it.
+    temp_slot_databases: CowMeta<BTreeMap<u32, Option<String>>>,
     /// Composite types (`CREATE TYPE name AS (…)`), which columns name
     /// through `ColumnSchema.user_composite_type`.
     composite_types: CowMeta<BTreeMap<String, CompositeDef>>,
@@ -5888,6 +5890,7 @@ impl Catalog {
             mysql_collations: CowMeta::inline(BTreeMap::new()),
             home_database: None,
             temp_slots: CowMeta::inline(BTreeMap::new()),
+            temp_slot_databases: CowMeta::inline(BTreeMap::new()),
             composite_types: CowMeta::inline(BTreeMap::new()),
             schemas: CowMeta::inline(alloc::collections::BTreeSet::new()),
             schema_acls: CowMeta::inline(BTreeMap::new()),
@@ -7765,13 +7768,6 @@ impl Catalog {
     /// 9.0.0 (C8) — the prefix every internally synthesised relation
     /// name carries. Same convention as [`Catalog::TEMP_NAME_MARKER`].
     pub const INTERNAL_NAME_MARKER: &'static str = "__spg_";
-
-    /// 9.0.0 (C8) — does this key belong to the session's database?
-    #[must_use]
-    pub fn in_current_database(&self, key: &str) -> bool {
-        key.starts_with(Self::INTERNAL_NAME_MARKER)
-            || spg_sql::namespace::database_of(key) == self.names().database.as_deref()
-    }
 
     /// The stored KEY of every relation this session may see, in catalog
     /// order.

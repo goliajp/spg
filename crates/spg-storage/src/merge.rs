@@ -190,6 +190,11 @@ impl Catalog {
         );
         self.merge_home_database(base, start);
         merge_map(&mut self.temp_slots, &base.temp_slots, &start.temp_slots);
+        merge_map(
+            &mut self.temp_slot_databases,
+            &base.temp_slot_databases,
+            &start.temp_slot_databases,
+        );
         merge_set(
             &mut self.created_databases,
             &base.created_databases,

@@ -2698,7 +2698,7 @@ impl Engine {
             // the namespace stays once used, as PG's does
             let n = self.temp_number();
             let role = String::from(self.current_role());
-            (self.active_catalog_mut()).note_temp_slot(u32::try_from(n).unwrap_or(u32::MAX), &role);
+            (self.active_catalog_mut()).note_temp_slot(n, &role);
             self.sess_mut().temp_namespace_made = true;
             Some(Self::temp_prefix_for(n))
         };
