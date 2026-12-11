@@ -1017,6 +1017,7 @@ mod e2e_pseudo_types;
 mod e2e_psql_describe_920;
 mod e2e_publication_ddl_round754;
 mod e2e_publications_920;
+mod e2e_qualified_regtype_shadow_920;
 mod e2e_qualified_row_types_920;
 mod e2e_qualified_wildcard_round128;
 mod e2e_querytree;

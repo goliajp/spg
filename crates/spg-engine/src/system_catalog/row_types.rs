@@ -52,6 +52,15 @@ pub(crate) fn row_type_oid(cat: &Catalog, written: &str) -> Option<i64> {
 /// The catalog key of the relation whose row type `written` names.
 pub(crate) fn row_type_key(cat: &Catalog, written: &str) -> Option<String> {
     use spg_sql::namespace::{bare_of, is_qualified, key_from_text, qualified_key, schema_of};
+    // `pg_catalog.t` names a built-in only; keying drops the schema, which
+    // would reach a public relation of that name
+    let schema = match written.rsplit_once('.') {
+        Some((s, _)) => Some(s.trim().trim_matches('"')),
+        None => is_qualified(written).then(|| schema_of(written)),
+    };
+    if schema.is_some_and(|s| s.eq_ignore_ascii_case("pg_catalog")) {
+        return None;
+    }
     // a cast target arrives as a key that keeps its written schema (`public\0t`)
     let (key, qualified) = if is_qualified(written) {
         (qualified_key(schema_of(written), bare_of(written)), true)
