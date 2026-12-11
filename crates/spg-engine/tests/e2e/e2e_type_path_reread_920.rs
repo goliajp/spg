@@ -225,3 +225,34 @@ fn a_prepare_a_do_block_runs_reports_its_own_text() {
         format!("dq|PREPARE dq AS SELECT 1\ntp|{top}")
     );
 }
+
+// PostgreSQL 18.6 keeps the plan of a statement whose shadowing type was
+// dropped and answers `cache lookup failed for type` (XX000) or reads the
+// dropped type; SPG reads the statement again on the catalog it now has,
+// an intentional difference, rather than fail on every EXECUTE after
+#[test]
+fn a_statement_whose_shadowing_type_was_dropped_is_read_again() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE SCHEMA s2", ""),
+            ("SET search_path = s2, pg_catalog", ""),
+            ("CREATE TABLE s2.int4range (a int)", ""),
+            (
+                "PREPARE p AS SELECT pg_typeof(NULL::int4range)::oid = 3904",
+                "",
+            ),
+            ("EXECUTE p", "f"),
+            ("DROP TABLE s2.int4range", ""),
+            ("EXECUTE p", "t"),
+            ("EXECUTE p", "t"),
+            ("RESET search_path", ""),
+            ("PREPARE t1 AS SELECT pg_typeof(NULL::text)::oid = 25", ""),
+            ("CREATE TEMP TABLE text (a int)", ""),
+            ("EXECUTE t1", "f"),
+            ("DROP TABLE pg_temp.text", ""),
+            ("EXECUTE t1", "t"),
+        ],
+    );
+}

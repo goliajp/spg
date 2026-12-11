@@ -6,6 +6,16 @@
 
 use spg_storage::{ArrayElem, DataType, Point2D, TsQueryAst, Value};
 
+/// v7.39 (binary results) — is result column `i` binary under the
+/// Bind's format-code list?
+pub(super) fn col_is_binary(formats: &[i16], i: usize) -> bool {
+    match formats.len() {
+        0 => false,
+        1 => formats[0] == 1,
+        _ => formats.get(i).copied().unwrap_or(0) == 1,
+    }
+}
+
 /// Writes `v`'s cell (its length, then its binary value); `None` when `v`
 /// is of none of these types.
 pub(super) fn send(out: &mut Vec<u8>, v: &Value<'_>) -> Option<Result<(), String>> {

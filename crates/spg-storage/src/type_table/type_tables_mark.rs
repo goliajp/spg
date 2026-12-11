@@ -1,10 +1,14 @@
 //! A mark of the user-type tables and of the oid map, which numbers
-//! every relation's row type, to tell later whether any changed.
+//! every relation's row type, to tell later whether any changed; and one
+//! of the schemas and their ACLs, which decide what a search path reaches.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use crate::{Catalog, CompositeDef, CowMeta, DomainDef, EnumDef, RangeTypeDef, oid_map::OidMap};
+use crate::{
+    AclItem, Catalog, CompositeDef, CowMeta, DomainDef, EnumDef, RangeTypeDef, oid_map::OidMap,
+};
 
 /// The enum, domain, composite and range tables, and the oid map that
 /// numbers each relation's row type, as one catalog held them.
@@ -59,5 +63,43 @@ impl Catalog {
                 (CowMeta::Inline(a), CowMeta::Inline(b)) => a == b,
                 (now, then) => now.same_arc(then),
             }
+    }
+}
+
+/// The schemas and their ACLs as one catalog held them: a schema dropped
+/// and made again under its name, renamed, or granted on, is no longer
+/// the one the mark holds. Holding them makes the next write copy them,
+/// which costs little: there are few schemas.
+#[derive(Clone)]
+pub struct SchemaMark {
+    schemas: CowMeta<BTreeSet<String>>,
+    acls: CowMeta<BTreeMap<String, Vec<AclItem>>>,
+}
+
+impl core::fmt::Debug for SchemaMark {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SchemaMark")
+    }
+}
+
+impl Catalog {
+    /// A mark of this catalog's schemas and their ACLs as they stand.
+    #[must_use]
+    pub fn schema_mark(&self) -> SchemaMark {
+        SchemaMark {
+            schemas: self.schemas.clone(),
+            acls: self.schema_acls.clone(),
+        }
+    }
+
+    /// Whether this catalog's schemas and their ACLs are the ones `mark`
+    /// holds. A table never written is still the one a catalog starts with.
+    #[must_use]
+    pub fn schemas_unchanged(&self, mark: &SchemaMark) -> bool {
+        let set = match (&self.schemas, &mark.schemas) {
+            (CowMeta::Inline(a), CowMeta::Inline(b)) => a.is_empty() && b.is_empty(),
+            (now, then) => now.same_arc(then),
+        };
+        set && same(&self.schema_acls, &mark.acls)
     }
 }

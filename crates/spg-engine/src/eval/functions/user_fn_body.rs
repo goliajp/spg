@@ -3,15 +3,42 @@
 
 use super::*;
 
+/// A call of `def` with `given` arguments where its signature takes
+/// another number: PostgreSQL names the types it was called with, as no
+/// function of this signature exists.
+pub(super) fn arity_refused(
+    def: &spg_storage::FunctionDef,
+    args: &[Value<'_>],
+    given: usize,
+) -> Result<(), EvalError> {
+    if given == args.len() {
+        return Ok(());
+    }
+    let shown = |v: &Value<'_>| {
+        v.data_type()
+            .and_then(super::super::pg_typeof_name_for_datatype)
+    };
+    let sig: Vec<&str> = args.iter().map(|v| shown(v).unwrap_or("unknown")).collect();
+    Err(EvalError::TypeMismatch {
+        detail: format!(
+            "function {}({}) does not exist{NO_FUNCTION_HINT}",
+            def.name,
+            sig.join(", ")
+        ),
+    })
+}
+
 /// The body as a query: one with its own FROM, or selecting several values.
 pub(super) fn user_fn_body_query(
     def: &spg_storage::FunctionDef,
+    path: crate::fn_body::reading::Path<'_>,
 ) -> Result<Option<spg_sql::ast::SelectStatement>, EvalError> {
     if !def.language.eq_ignore_ascii_case("sql") {
         return Ok(None);
     }
     let body = def.body.trim().trim_end_matches(';');
-    let Ok(spg_sql::ast::Statement::Select(s)) = spg_sql::parser::parse_stored_statement(body)
+    let Ok(spg_sql::ast::Statement::Select(s)) =
+        crate::fn_body::reading::parse_body(body, def, path)
     else {
         return Ok(None);
     };
@@ -22,7 +49,10 @@ pub(super) fn user_fn_body_query(
 }
 
 /// The single expression a user function's body evaluates to.
-pub(super) fn user_fn_body_expr(def: &spg_storage::FunctionDef) -> Result<Expr, EvalError> {
+pub(super) fn user_fn_body_expr(
+    def: &spg_storage::FunctionDef,
+    path: crate::fn_body::reading::Path<'_>,
+) -> Result<Expr, EvalError> {
     let body = def.body.trim();
     let unsupported = |detail: &str| EvalError::TypeMismatch {
         detail: format!("function {:?}: {detail}", def.name),
@@ -46,11 +76,9 @@ pub(super) fn user_fn_body_expr(def: &spg_storage::FunctionDef) -> Result<Expr, 
         });
     }
     if def.language.eq_ignore_ascii_case("sql") {
-        let stmt =
-            spg_sql::parser::parse_stored_statement(body.trim_end_matches(';')).map_err(|e| {
-                EvalError::TypeMismatch {
-                    detail: format!("function {:?} body does not parse: {e}", def.name),
-                }
+        let stmt = crate::fn_body::reading::parse_body(body.trim_end_matches(';'), def, path)
+            .map_err(|e| EvalError::TypeMismatch {
+                detail: format!("function {:?} body does not parse: {e}", def.name),
             })?;
         let spg_sql::ast::Statement::Select(s) = stmt else {
             return Err(unsupported("a LANGUAGE sql body must be a SELECT"));
@@ -68,8 +96,10 @@ pub(super) fn user_fn_body_expr(def: &spg_storage::FunctionDef) -> Result<Expr, 
         return Ok(expr.clone());
     }
     if def.language.eq_ignore_ascii_case("plpgsql") {
-        let block = spg_sql::parse_function_body(body).map_err(|e| EvalError::TypeMismatch {
-            detail: format!("function {:?} body does not parse: {e}", def.name),
+        let block = crate::fn_body::reading::parse_plpgsql(body, def, path).map_err(|e| {
+            EvalError::TypeMismatch {
+                detail: format!("function {:?} body does not parse: {e}", def.name),
+            }
         })?;
         if !block.declarations.is_empty() {
             return Err(unsupported(

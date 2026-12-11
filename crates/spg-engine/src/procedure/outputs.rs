@@ -201,6 +201,9 @@ impl Engine {
         self.with_session_facts(Some(def), &mut body);
         let _stored = crate::replay_mode::running_stored(def.older_release);
         let out = self.run_plpgsql_live((label, false), |h| {
+            h.trace.body_of(def);
+            let source = crate::triggers::moved_path::Source::Wrapped(def.body.trim_end());
+            h.trace.reads(source, &body);
             crate::triggers::call_plpgsql_scalar_live(
                 &def.name,
                 &body,

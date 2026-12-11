@@ -1864,6 +1864,7 @@ impl Engine {
         let fired = before_delete_triggers.iter().chain(&after_delete_triggers);
         let reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
         let mut trigger_reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
+        let types = self.parse_types();
         if !before_delete_triggers.is_empty() && !by_row {
             let mut filtered_positions: Vec<usize> = Vec::with_capacity(positions.len());
             let mut filtered_old_rows: Vec<Vec<Value<'static>>> =
@@ -1884,14 +1885,9 @@ impl Engine {
                         &[],
                         trigger_session_cfg.as_deref(),
                         false,
-                        &triggers::TgMeta {
-                            op: "DELETE",
-                            name: tgname,
-                            level: "ROW",
-                            depth: self.firing_depth(),
-                        },
+                        &triggers::TgMeta::row("DELETE", tgname, self.firing_depth()),
                         Some(&raise_sink),
-                        trigger_reader.as_ref(),
+                        (trigger_reader.as_ref(), &types),
                     );
                     raised_notices.extend(raise_sink.into_inner());
                     let (outcome, deferred) =
@@ -2246,6 +2242,7 @@ impl Engine {
             .cloned();
         let mut deferred_all: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let trigger_reader = self.reader_for(&stmt.table, triggers_list.iter().map(|(fd, ..)| fd));
+        let types = self.parse_types();
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let mut returned: Vec<Row<'static>> = Vec::new();
         let mut affected = 0usize;
@@ -2277,14 +2274,9 @@ impl Engine {
                         &[],
                         trigger_cfg.as_deref(),
                         false,
-                        &triggers::TgMeta {
-                            op: "UPDATE",
-                            name: tgname,
-                            level: "ROW",
-                            depth: self.firing_depth(),
-                        },
+                        &triggers::TgMeta::row("UPDATE", tgname, self.firing_depth()),
                         Some(&raise_sink),
-                        trigger_reader.as_ref(),
+                        (trigger_reader.as_ref(), &types),
                     );
                     raised_notices.extend(raise_sink.into_inner());
                     let (outcome, deferred) =
@@ -2336,6 +2328,7 @@ impl Engine {
             .cloned();
         let mut deferred_all: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let trigger_reader = self.reader_for(&stmt.table, triggers_list.iter().map(|(fd, ..)| fd));
+        let types = self.parse_types();
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let mut returned: Vec<Row<'static>> = Vec::new();
         let mut affected = 0usize;
@@ -2353,14 +2346,9 @@ impl Engine {
                     &[],
                     trigger_cfg.as_deref(),
                     false,
-                    &triggers::TgMeta {
-                        op: "DELETE",
-                        name: tgname,
-                        level: "ROW",
-                        depth: self.firing_depth(),
-                    },
+                    &triggers::TgMeta::row("DELETE", tgname, self.firing_depth()),
                     Some(&raise_sink),
-                    trigger_reader.as_ref(),
+                    (trigger_reader.as_ref(), &types),
                 );
                 raised_notices.extend(raise_sink.into_inner());
                 let (outcome, deferred) =

@@ -789,6 +789,7 @@ mod e2e_parallel_freezer;
 mod e2e_parameter_privileges_920;
 mod e2e_parse_analysis_wire_v7411;
 mod e2e_parse_in_open_tx_920;
+mod e2e_parse_type_path_920;
 mod e2e_partition_write_nonpublic_schema_920;
 mod e2e_persistence;
 mod e2e_pg_abort_firewall_round86;

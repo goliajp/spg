@@ -79,7 +79,132 @@ pub(super) fn fixed_types(
         .collect()
 }
 
+/// How a session reads bare type names: its search path as
+/// [`Engine::read_path`] compares one, and the built-in type names a user
+/// type shadows on it. A statement a client prepared with Parse keeps the
+/// reading it was parsed under.
+#[derive(Debug, Clone)]
+pub struct TypeReading {
+    stamp: Stamp,
+    path: Vec<String>,
+    types: Vec<(String, String)>,
+    marker: Marker,
+}
+
+/// How often any session read its search path anew, and how often any
+/// left a section it could write in: while neither moved, no session's
+/// path reaches anything else, and a Bind need not ask an engine.
+type Marker = (u64, u64);
+
+static WRITE_SECTIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// A section that could publish a schema, a grant or a type has ended.
+pub(crate) fn write_section_ended() {
+    WRITE_SECTIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn marker() -> Marker {
+    let writes = WRITE_SECTIONS.load(core::sync::atomic::Ordering::Relaxed);
+    (crate::ddl::clause_collation::path_generation(), writes)
+}
+
+/// What a path was read from: which reading of the session's
+/// `search_path` (a new one for each SET, RESET or role change), whether
+/// the temporary schema was made, the schemas and their ACLs, and the
+/// types and relations, which any session may change.
+#[derive(Debug, Clone)]
+struct Stamp {
+    generation: u64,
+    temp_made: bool,
+    schemas: spg_storage::SchemaMark,
+    types: spg_storage::TypeTablesMark,
+}
+
+/// Whether a type a name read as when `then` was taken is gone from `now`.
+fn a_type_is_gone(then: &[(String, String)], now: &[(String, String)]) -> bool {
+    then.iter().any(|t| !now.contains(t))
+}
+
+impl TypeReading {
+    /// Whether a statement parsed under `self` reads its type names
+    /// otherwise under `now`: the path changed, and with it what the names
+    /// reach. A path that changed and shadows the same names leaves the
+    /// statement as it was read, as [`Engine::reread_prepared`] does; one
+    /// whose name reached a type since dropped is read again all the same.
+    #[must_use]
+    pub fn reads_otherwise(&self, now: &Self) -> bool {
+        (self.path != now.path && self.types != now.types)
+            || a_type_is_gone(&self.types, &now.types)
+    }
+
+    /// `self` kept for a statement not read again under `now`: a path that
+    /// changed but shadows the same names moves the statement to it, as
+    /// PostgreSQL 18.6 analyzes it again there; it is compared with the
+    /// session's path once that is read from something else.
+    pub fn keep_under(&mut self, now: &Self) {
+        if self.path == now.path {
+            (self.stamp, self.marker) = (now.stamp.clone(), now.marker);
+        } else {
+            *self = now.clone();
+        }
+    }
+}
+
+impl TypeReading {
+    /// `None` while no session read its path anew or left a section it
+    /// could write in since this reading was taken or last found
+    /// unmoved: the session's path then reads what it read. Otherwise
+    /// what to pass [`Self::unmoved_since`] once
+    /// [`Engine::type_reading_moved`], asked after, finds nothing moved.
+    #[must_use]
+    pub fn touched(&self) -> Option<(u64, u64)> {
+        let now = marker();
+        (now != self.marker).then_some(now)
+    }
+
+    /// The session's path was found unmoved after `touched` was read.
+    pub fn unmoved_since(&mut self, touched: (u64, u64)) {
+        self.marker = touched;
+    }
+}
+
 impl Engine {
+    /// This session's [`TypeReading`] now.
+    #[must_use]
+    pub fn type_reading(&self) -> TypeReading {
+        // read first: what moves while the rest is read is seen at the next Bind
+        let marker = marker();
+        TypeReading {
+            marker,
+            stamp: self.type_reading_stamp(),
+            path: self.read_path(),
+            types: self.parse_types(),
+        }
+    }
+
+    /// This session's [`TypeReading`] now, unless its path was read from
+    /// what `then` was: a Bind of a statement prepared under an unchanged
+    /// path then reads nothing more.
+    #[must_use]
+    pub fn type_reading_moved(&self, then: &TypeReading) -> Option<TypeReading> {
+        let s = self.sess();
+        let same = s.type_path.generation == then.stamp.generation
+            && s.temp_namespace_made == then.stamp.temp_made
+            && (self.active_catalog()).schemas_unchanged(&then.stamp.schemas)
+            && (self.active_catalog()).type_tables_unchanged(&then.stamp.types);
+        (!same).then(|| self.type_reading())
+    }
+
+    fn type_reading_stamp(&self) -> Stamp {
+        let s = self.sess();
+        Stamp {
+            generation: s.type_path.generation,
+            temp_made: s.temp_namespace_made,
+            schemas: self.active_catalog().schema_mark(),
+            types: self.active_catalog().type_tables_mark(),
+        }
+    }
+
     /// The schemas a bare name is looked for in, in order, as PostgreSQL
     /// 18.6 compares a path: only those that exist and the role may use,
     /// `$user` read as the role, `pg_catalog` and the session's temporary
@@ -109,6 +234,11 @@ impl Engine {
             let usable = schema == "pg_catalog"
                 || Some(&schema) == temp.as_ref()
                 || (cat.schema_exists(&schema) && self.schema_usable(&schema));
+            // a schema dropped and made again under its name is another schema
+            let schema = match cat.schema_oid(&schema) {
+                Some(oid) if usable => alloc::format!("{schema}#{oid}"),
+                _ => schema,
+            };
             if usable && !out.contains(&schema) {
                 out.push(schema);
             }
@@ -142,10 +272,15 @@ impl Engine {
         let Some(entry) = self.sess().prepared_statements.get(name) else {
             return Ok(None);
         };
-        if entry.path == path {
+        // a statement that read no name as a user type has none to lose
+        if entry.path == path && entry.types.is_empty() {
             return Ok(None);
         }
         let types = self.parse_types();
+        let gone = a_type_is_gone(&entry.types, &types);
+        if entry.path == path && !gone {
+            return Ok(None);
+        }
         if entry.types == types {
             let prepared = alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements);
             if let Some(entry) = prepared.get_mut(name) {
@@ -162,8 +297,12 @@ impl Engine {
         };
         crate::nested_joins::rewrite(self.active_catalog(), &mut body);
         let (inferred, result) = self.describe_prepared_typed(&self.bound(&body), &fixed)?;
-        let (_, before) = self.describe_prepared_typed(&self.bound(&old), &fixed)?;
-        if shape(&before) != shape(&result) {
+        // the reading before names a type since dropped: no result to keep
+        let before = match self.describe_prepared_typed(&self.bound(&old), &fixed) {
+            Err(_) if gone => None,
+            before => Some(before?.1),
+        };
+        if before.is_some_and(|before| shape(&before) != shape(&result)) {
             return Err(EngineError::Raised {
                 sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
                 message: String::from("cached plan must not change result type"),

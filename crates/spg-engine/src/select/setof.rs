@@ -147,7 +147,8 @@ impl Engine {
             EngineError::Raised { sqlstate, message }
         })?;
         // a body of several queries runs those before the last first
-        let several = crate::fn_body::several::split(def);
+        let several =
+            crate::fn_body::several::split(def, crate::fn_body::reading::Path::Session(self));
         if let Some((earlier, _)) = &several {
             self.run_earlier_queries(def, earlier, &arg_names, arg_values)
                 .map_err(EngineError::Eval)?;
@@ -167,7 +168,8 @@ impl Engine {
         };
         let def: &spg_storage::FunctionDef = several.as_ref().map_or(def, |(_, last)| last);
         let body = def.body.trim().trim_end_matches(';');
-        let stmt = spg_sql::parser::parse_stored_statement(body).map_err(|e| {
+        let path = crate::fn_body::reading::Path::Session(self);
+        let stmt = crate::fn_body::reading::parse_body(body, def, path).map_err(|e| {
             EngineError::Unsupported(alloc::format!("function {name} body does not parse: {e}"))
         })?;
         let spg_sql::ast::Statement::Select(body_select) = stmt else {

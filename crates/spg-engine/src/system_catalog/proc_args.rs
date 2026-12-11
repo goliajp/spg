@@ -208,9 +208,9 @@ pub(super) fn builtin_meta(meta: Option<&super::proc_argmeta::ArgMeta>) -> [Valu
 /// The relation whose row type a signature keeps as `word`: by its key, a
 /// bare name being public's.
 pub(crate) fn stored_relation(cat: &Catalog, word: &str) -> Option<alloc::string::String> {
-    use super::row_types::row_type_key;
+    use super::row_types::{row_type_key, type_row_key};
     let public = (!word.contains('.'))
         .then(|| row_type_key(cat, &alloc::format!("public.{word}")))
         .flatten();
-    public.or_else(|| row_type_key(cat, word))
+    public.or_else(|| type_row_key(cat, word))
 }

@@ -33,11 +33,12 @@ pub fn fire_row_trigger(
         is_after,
         tg,
         notice_sink,
-        None,
+        (None, &[]),
     )
 }
 
-/// [`fire_row_trigger`], with the body's queries run by `reader`.
+/// [`fire_row_trigger`], with the body's queries run by `reader` and its
+/// bare type names read as `types`, the shadowed names of the session's path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fire_row_trigger_reading(
     function: &FunctionDef,
@@ -49,7 +50,10 @@ pub(crate) fn fire_row_trigger_reading(
     is_after: bool,
     tg: &TgMeta<'_>,
     notice_sink: Option<&NoticeSink>,
-    reader: Option<&crate::trigger_reads::TriggerReader>,
+    (reader, types): (
+        Option<&crate::trigger_reads::TriggerReader>,
+        &[(String, String)],
+    ),
 ) -> Result<(TriggerOutcome, Vec<DeferredEmbeddedStmt>), TriggerError> {
     let rows = (new_row, old_row);
     let at = (table_name, columns, params, default_text_search_config);
@@ -59,7 +63,7 @@ pub(crate) fn fire_row_trigger_reading(
         at,
         (is_after, tg),
         notice_sink,
-        (reader, None),
+        (reader, None, types),
     )
 }
 
@@ -79,7 +83,7 @@ pub(crate) fn fire_row_trigger_live(
         at,
         (is_after, tg),
         Some(live.notices),
-        (None, Some(live)),
+        (None, Some(live), live.types),
     )
     .map(|(outcome, _)| outcome)
 }
@@ -96,9 +100,10 @@ fn fire_with(
     ),
     (is_after, tg): (bool, &TgMeta<'_>),
     notice_sink: Option<&NoticeSink>,
-    (reader, live): (
+    (reader, live, types): (
         Option<&crate::trigger_reads::TriggerReader>,
         Option<&crate::plpgsql::LiveHooks<'_>>,
+        &[(String, String)],
     ),
 ) -> Result<(TriggerOutcome, Vec<DeferredEmbeddedStmt>), TriggerError> {
     let name = function.name.as_str();
@@ -131,12 +136,12 @@ fn fire_with(
         sqlstate,
         message,
     })?;
-    let mut block = spg_sql::parse_function_body(&function.body).map_err(|e| {
-        TriggerError::UnparseableBody {
+    let path = crate::fn_body::reading::Path::Types(types);
+    let mut block = crate::fn_body::reading::parse_plpgsql(&function.body, function, path)
+        .map_err(|e| TriggerError::UnparseableBody {
             function: function.name.clone(),
             detail: format!("{e}"),
-        }
-    })?;
+        })?;
     let user_calls = match (live, reader) {
         (Some(h), _) => (h.user_calls)(&block),
         (None, Some(r)) => {
@@ -147,8 +152,7 @@ fn fire_with(
     block.declarations.splice(0..0, user_calls);
     // v7.12.6 — initialise local variable scope from the DECLARE
     // block. Each init expr (if any) evaluates against the
-    // so-far-bound scope + the NEW/OLD context, so later DECLAREs
-    // can reference earlier ones.
+    // so-far-bound scope + the NEW/OLD context, so later DECLAREs can reference earlier ones.
     let mut locals: BTreeMap<String, Value<'static>> = BTreeMap::new();
     diagnostics::set_found(&mut locals, false);
     // v7.39 (read01 round 82) — the TG_* magic variables, bound before the
@@ -197,6 +201,7 @@ fn fire_with(
     let find: Option<&Conflicts<'_>> = find.as_ref().map(|f| f as _);
     let own = Trace {
         conflicts: find,
+        names: Some(types),
         ..Trace::new(&label)
     };
     let trace = live.map_or(&own, |h| h.trace);
@@ -228,6 +233,7 @@ fn fire_with(
     )
     .map_err(framed)?;
     let mut current_new = new_row;
+    trace.reads(super::moved_path::Source::Whole(&function.body), &block);
     let ctx = BodyCtx {
         function: &function.name,
         table_name,
@@ -244,6 +250,7 @@ fn fire_with(
         write_resolver: live.map(|h| h.write),
         savepoint: live.map(|h| h.savepoint),
         trace: Some(trace),
+        root: &block,
         rows: core::cell::Cell::new(0),
     };
     let mut deferred: Vec<DeferredEmbeddedStmt> = Vec::new();
@@ -268,8 +275,7 @@ fn fire_with(
         }
         BodyOutcome::Return(target) => resolve_return(target, current_new, old_row),
         // Body fell off without an explicit RETURN. PL/pgSQL
-        // default is `RETURN NULL`; we mirror — the BEFORE
-        // trigger then skips the row.
+        // default is `RETURN NULL`; we mirror — the BEFORE trigger then skips the row.
         BodyOutcome::FellThrough | BodyOutcome::Break(_) | BodyOutcome::Continue(_) => {
             TriggerOutcome::Skip
         }
@@ -375,4 +381,16 @@ pub(super) fn depth_call(expr: &Expr, locals: &BTreeMap<String, Value>) -> Optio
     }
     let v = locals.get(crate::plpgsql::TRIGGER_DEPTH)?;
     Some(value_to_literal_expr(&[], 0, v.clone()))
+}
+
+impl<'a> TgMeta<'a> {
+    /// A row-level trigger `name` fired for `op`, `depth` triggers deep.
+    pub(crate) const fn row(op: &'a str, name: &'a str, depth: u32) -> Self {
+        Self {
+            op,
+            name,
+            level: "ROW",
+            depth,
+        }
+    }
 }

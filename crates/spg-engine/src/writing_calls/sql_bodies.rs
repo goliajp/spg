@@ -17,6 +17,14 @@ pub(crate) const RESULT: &str = "spg_sql_function_result";
 /// `def` as a PL/pgSQL function, when it is a scalar SQL function whose
 /// body writes a table or a large object.
 pub(crate) fn as_plpgsql(def: &FunctionDef) -> Option<FunctionDef> {
+    as_plpgsql_reading(def, crate::fn_body::reading::Path::NONE)
+}
+
+/// [`as_plpgsql`], the body's type names read on `path`, so the PL/pgSQL text keeps a shadowed name qualified.
+pub(crate) fn as_plpgsql_reading(
+    def: &FunctionDef,
+    path: crate::fn_body::reading::Path<'_>,
+) -> Option<FunctionDef> {
     if !def.language.eq_ignore_ascii_case("sql") {
         return None;
     }
@@ -25,7 +33,8 @@ pub(crate) fn as_plpgsql(def: &FunctionDef) -> Option<FunctionDef> {
     if lower.starts_with("setof") || lower.starts_with("table") || lower == "record" {
         return None;
     }
-    let stmts = spg_sql::parser::parse_stored_statements(&def.body).ok()?;
+    let types = crate::fn_body::reading::body_types(def, path);
+    let stmts = spg_sql::parser::parse_stored_statements_reading(&def.body, &types).ok()?;
     let dml = |s: &Statement| {
         matches!(
             s,
@@ -70,13 +79,22 @@ pub(crate) fn as_plpgsql(def: &FunctionDef) -> Option<FunctionDef> {
 /// `def` as a PL/pgSQL function, when it is a set-returning SQL function
 /// whose body writes: each statement in turn, the last one's rows its set.
 pub(crate) fn as_plpgsql_setof(def: &FunctionDef) -> Option<FunctionDef> {
+    as_plpgsql_setof_reading(def, crate::fn_body::reading::Path::NONE)
+}
+
+/// [`as_plpgsql_setof`], read as [`as_plpgsql_reading`] reads.
+pub(crate) fn as_plpgsql_setof_reading(
+    def: &FunctionDef,
+    path: crate::fn_body::reading::Path<'_>,
+) -> Option<FunctionDef> {
     let lower = def.returns.trim().to_ascii_lowercase();
     if !def.language.eq_ignore_ascii_case("sql")
         || !(lower.starts_with("setof") || lower.starts_with("table"))
     {
         return None;
     }
-    let stmts = spg_sql::parser::parse_stored_statements(&def.body).ok()?;
+    let types = crate::fn_body::reading::body_types(def, path);
+    let stmts = spg_sql::parser::parse_stored_statements_reading(&def.body, &types).ok()?;
     let dml = |s: &Statement| {
         matches!(
             s,

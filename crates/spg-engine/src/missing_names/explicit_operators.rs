@@ -40,3 +40,35 @@ pub(super) fn qualify_error(error: &mut EngineError, sql: &str, position: Option
         detail.insert_str(offset, "pg_catalog.");
     }
 }
+
+/// The operand types of an operator that does not exist, named as
+/// `format_type` names them: a built-in type a relation's row type of its
+/// name shadows on the search path shows with `pg_catalog`
+/// (`operator does not exist: pg_catalog.text - integer`).
+pub(super) fn qualify_operand_types(error: &mut EngineError, cat: &spg_storage::Catalog) {
+    let detail = match error {
+        EngineError::Located { inner, .. } | EngineError::At { inner, .. } => {
+            qualify_operand_types(inner, cat);
+            return;
+        }
+        EngineError::Eval(EvalError::TypeMismatch { detail }) => detail,
+        EngineError::Unsupported(detail) => detail,
+        _ => return,
+    };
+    let Some(head) = ["operator does not exist: ", "operator is not unique: "]
+        .into_iter()
+        .find(|h| detail.starts_with(h))
+    else {
+        return;
+    };
+    let end = detail.find('\n').unwrap_or(detail.len());
+    let signature = &detail[head.len()..end];
+    let named: alloc::vec::Vec<alloc::string::String> = signature
+        .split(' ')
+        .map(|word| crate::reg_names::built_in_shown_by_relation(cat, word))
+        .collect();
+    let named = named.join(" ");
+    if named != signature {
+        detail.replace_range(head.len()..end, &named);
+    }
+}

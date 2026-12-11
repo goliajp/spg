@@ -7,7 +7,10 @@ use spg_engine::{EngineError, TxId};
 
 use super::bind_error::BindError;
 use super::statement_position::{ExecuteError, in_parse_text};
-use super::{PreparedStmt, deferred_parse, engine_error_to_wire, in_session};
+use super::{
+    Portal, PreparedStmt, deferred_parse, encode_row_description_body, engine_error_to_wire,
+    in_session,
+};
 use crate::ServerState;
 
 /// `sql` parsed once for Bind and Execute to reuse, a refusal PostgreSQL
@@ -50,4 +53,58 @@ pub(super) fn recheck_names(
     let e = in_session(session, state)?;
     e.seeing_tx(tx_id, |e| e.refuse_duplicate_names_in(&stmt.sql))
         .map_err(|p| BindError::Value(EngineError::Parse(p)))
+}
+
+/// `portal`, its statement read again when the search path reads its type
+/// names otherwise than at Parse, as PostgreSQL 18.6 analyzes a cached
+/// statement again after `search_path` changes. The parameter types stay
+/// as Parse fixed them; a statement whose result would change is refused
+/// as PostgreSQL refuses it.
+pub(super) fn reread_by_path(
+    portal: (String, Portal),
+    prepared: &mut std::collections::HashMap<String, PreparedStmt>,
+    state: &std::sync::Arc<ServerState>,
+    tx_id: TxId,
+) -> Result<(String, Portal), BindError> {
+    let Some(stmt) = prepared.get_mut(&portal.1.stmt_name) else {
+        return Ok(portal);
+    };
+    let raised = |(sqlstate, message): (Cow<'static, str>, String)| {
+        BindError::Value(EngineError::Raised { sqlstate, message })
+    };
+    let poisoned = || raised((Cow::Borrowed("XX000"), "Bind: engine lock poisoned".into()));
+    // nothing any session did since can have moved the path: no engine is asked
+    let Some(touched) = stmt.reading.touched() else {
+        return Ok(portal);
+    };
+    // read in a read section: a write one would hold every other session up at each Bind
+    let now = crate::handles::read(state)
+        .map_err(|_| poisoned())?
+        .seeing_tx(tx_id, |e| e.type_reading_moved(&stmt.reading));
+    let Some(now) = now else {
+        stmt.reading.unmoved_since(touched);
+        return Ok(portal);
+    };
+    if !stmt.reading.reads_otherwise(&now) {
+        stmt.reading.keep_under(&now);
+        return Ok(portal);
+    }
+    let mut eng = crate::handles::write(state).map_err(|_| poisoned())?;
+    let (ast, deferred, names_by_path) =
+        parse_cached(&mut eng, (&stmt.sql, &stmt.text), &mut None).map_err(raised)?;
+    let (_, columns) = eng
+        .seeing_tx(tx_id, |e| {
+            e.describe_prepared_declared(&ast, &stmt.param_type_oids)
+        })
+        .map_err(BindError::Value)?;
+    let body = (!columns.is_empty()).then(|| encode_row_description_body(&columns, &[], &[]));
+    if body != stmt.row_desc_body {
+        let message = String::from("cached plan must not change result type");
+        return Err(raised((Cow::Borrowed("0A000"), message)));
+    }
+    stmt.zone_sites = eng.seeing_tx(tx_id, |e| e.binds_zone_sites(&ast, &stmt.bind_oids));
+    stmt.reads_clock = spg_engine::statement_reads_the_clock(&ast, false);
+    (stmt.ast, stmt.deferred, stmt.names_by_path) = (ast, deferred, names_by_path);
+    stmt.reading = now;
+    Ok(portal)
 }

@@ -80,6 +80,8 @@ impl Engine {
         if !sql || !s.body_form.is_standard() || self.sess().speaks_mysql {
             return body.clone();
         }
+        // the parse of CREATE wrote it: a type name the path shadows is
+        // already qualified, and a bare one is the built-in
         let Ok(mut stmts) = spg_sql::parser::parse_stored_statements(body) else {
             return body.clone();
         };

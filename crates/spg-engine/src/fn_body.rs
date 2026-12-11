@@ -18,6 +18,7 @@ use spg_storage::FunctionDef;
 use crate::{Engine, EngineError};
 
 mod nul_verdict;
+pub(crate) mod reading;
 mod reg_literals;
 mod returns;
 pub(crate) mod several;
@@ -122,7 +123,14 @@ impl Engine {
         let FunctionBody::Raw(body) = &s.body else {
             return Ok(());
         };
-        let stmts = spg_sql::parser::parse_stored_statements(body).map_err(EngineError::Parse)?;
+        // as a call reads it: a SQL-standard body CREATE bound reads by no shadowed names
+        let types = if s.body_form.is_standard() {
+            Vec::new()
+        } else {
+            self.parse_types()
+        };
+        let stmts = spg_sql::parser::parse_stored_statements_reading(body, &types)
+            .map_err(EngineError::Parse)?;
         for st in &stmts {
             self.refuse_duplicate_names_in_body(st)?;
         }

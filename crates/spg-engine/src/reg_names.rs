@@ -20,7 +20,9 @@ use crate::eval::reg_types::RegScope;
 mod built_in;
 #[cfg(feature = "std")]
 use crate::role_directory::RoleDirectory;
-pub(crate) use built_in::{built_in_name, built_in_regtype};
+pub(crate) use built_in::{
+    bare_built_in_name, built_in_name, built_in_regtype, built_in_shown_by_relation,
+};
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -179,14 +181,42 @@ pub(crate) fn visible_type(cat: &Catalog, key: &str) -> String {
 /// For a user type or row type keyed `key` whose bare name is a built-in
 /// type's, whether the name reaches it: only through a schema the search
 /// path lists before `pg_catalog`, the first of them that holds a type of
-/// that name. `None` for a name no built-in type has in the catalog (`int`).
+/// that name, or the session's temporary schema where the path searches it
+/// ahead of `pg_catalog`. `None` for a name no built-in type has in the
+/// catalog (`int`).
 pub(crate) fn shadows_built_in(cat: &Catalog, key: &str) -> Option<bool> {
-    let bare = spg_sql::namespace::bare_of(key);
+    let bare = crate::sequence::names::logical_name(key);
     crate::system_catalog::builtin_type_oid(bare)?;
-    let first = (cat.schemas_before_catalog().iter())
-        .map(|s| spg_sql::namespace::qualified_key(s, bare))
-        .find(|k| cat.typename_key(k).is_some() || cat.row_type_oid(k).is_some());
-    Some(first.as_deref() == Some(key))
+    Some(first_ahead_of_catalog(cat, bare).as_deref() == Some(key))
+}
+
+/// The key of the type or relation the bare type name `bare` reaches
+/// before `pg_catalog`, if any.
+fn first_ahead_of_catalog(cat: &Catalog, bare: &str) -> Option<String> {
+    let temp = (!cat.temp_types_after_catalog())
+        .then(|| cat.temp_name_for(bare))
+        .flatten()
+        .map(|m| cat.in_this_database(&m).into_owned())
+        .filter(|k| cat.row_type_oid(k).is_some());
+    let before = cat.schemas_before_catalog();
+    let is_temp = |s: &String| s.eq_ignore_ascii_case("pg_temp");
+    // not listed ahead of pg_catalog, pg_temp is searched first
+    if temp.is_some() && !before.iter().any(is_temp) {
+        return temp;
+    }
+    for s in &before {
+        if is_temp(s) {
+            if temp.is_some() {
+                return temp;
+            }
+            continue;
+        }
+        let k = spg_sql::namespace::qualified_key(s, bare);
+        if cat.typename_key(&k).is_some() || cat.row_type_oid(&k).is_some() {
+            return Some(k);
+        }
+    }
+    None
 }
 
 /// A value domain `key`'s CHECK `constraint` refuses, in PostgreSQL's

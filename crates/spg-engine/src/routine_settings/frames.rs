@@ -113,18 +113,23 @@ impl Engine {
             frame
         };
         before.extend(frame.locals);
-        let params = &mut self.sess_settings_mut().session_params;
         for (name, old) in before.into_iter().rev() {
-            if frame.plain.contains(&name) {
-                continue;
+            if !frame.plain.contains(&name) {
+                self.put_back(name, old);
             }
-            match old {
-                Some(v) => params.insert(name, v),
-                None => params.remove(&name),
-            };
         }
         self.refresh_render_style();
         out
+    }
+
+    /// Set `name` back to `old`, or to no value of the session's own, as a
+    /// SET does: what the session reads by the setting follows it (the
+    /// search path's names, a string's escapes).
+    fn put_back(&mut self, name: String, old: Option<String>) {
+        match old {
+            Some(v) => self.set_session_param(name, spg_sql::ast::SetValue::String(v)),
+            None => self.clear_session_param(&name),
+        }
     }
 }
 
@@ -138,12 +143,8 @@ impl Engine {
             if locals.is_empty() {
                 return;
             }
-            let params = &mut self.sess_settings_mut().session_params;
             for (name, old) in locals.into_iter().rev() {
-                match old {
-                    Some(v) => params.insert(name, v),
-                    None => params.remove(&name),
-                };
+                self.put_back(name, old);
             }
             self.refresh_render_style();
         }

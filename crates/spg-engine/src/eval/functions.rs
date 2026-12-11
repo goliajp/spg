@@ -17020,18 +17020,7 @@ pub(crate) fn call_user_function_body<'v>(
     }
     let names =
         spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
-    if names.len() != args.len() {
-        // PG names the types it was called with: no function of this signature
-        let shown = |v: &Value<'v>| v.data_type().and_then(super::pg_typeof_name_for_datatype);
-        let sig: Vec<&str> = args.iter().map(|v| shown(v).unwrap_or("unknown")).collect();
-        return Err(EvalError::TypeMismatch {
-            detail: format!(
-                "function {}({}) does not exist{NO_FUNCTION_HINT}",
-                def.name,
-                sig.join(", ")
-            ),
-        });
-    }
+    user_fn_body::arity_refused(def, args, names.len())?;
     // `STRICT`: a call with any NULL argument is NULL, the body never run
     if def.strict && args.iter().any(|v| matches!(v, Value::Null)) {
         return Ok(Value::Null);
@@ -17058,7 +17047,10 @@ pub(crate) fn call_user_function_body<'v>(
     if moves && let Some(engine) = ctx.engine {
         engine.hold_named_sequences(&def.body);
     }
-    let as_plpgsql = crate::writing_calls::sql_bodies::as_plpgsql(def);
+    // the names the path shadows, read once for the parses of the body below
+    let types = crate::fn_body::reading::body_types(def, crate::fn_body::reading::Path::of(ctx));
+    let path = crate::fn_body::reading::Path::Types(&types);
+    let as_plpgsql = crate::writing_calls::sql_bodies::as_plpgsql_reading(def, path);
     let def = as_plpgsql.as_ref().unwrap_or(def);
     if def.language.eq_ignore_ascii_case("plpgsql") && !plpgsql_is_single_return(def) {
         return crate::maintenance_path::body(|| match ctx.engine {
@@ -17071,21 +17063,21 @@ pub(crate) fn call_user_function_body<'v>(
     let engines = body_engine::BodyEngine::new(ctx);
     // a body of several queries runs those before the last first, then
     // the last as the whole body
-    if let Some((earlier, last)) = crate::fn_body::several::split(def) {
+    if let Some((earlier, last)) = crate::fn_body::several::split(def, path) {
         engines
             .get(def)?
             .run_earlier_queries(def, &earlier, &names, &positional)?;
         return call_user_function_body(&last, &positional, ctx)
             .map_err(|e| crate::fn_body::several::in_statement(e, def, earlier.len() + 1));
     }
-    if let Some(stmt) = user_fn_body_query(def)? {
+    if let Some(stmt) = user_fn_body_query(def, path)? {
         let engine = engines.get(def)?;
         return crate::maintenance_path::body(|| {
             engine.run_user_fn_query(def, &stmt, &names, &row, ctx.fn_depth + 1)
         });
     }
 
-    let mut body_expr = user_fn_body_expr(def)?;
+    let mut body_expr = user_fn_body_expr(def, path)?;
     if let Some(cat) = ctx.catalog {
         super::user_typed_args::cast_in(
             &mut body_expr,

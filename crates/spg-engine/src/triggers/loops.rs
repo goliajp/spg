@@ -185,3 +185,64 @@ fn each_row(
     diagnostics::set_found(locals, any);
     Ok(BodyOutcome::FellThrough)
 }
+
+/// `WHILE cond LOOP`, until a timeout or a cancel. The condition is read
+/// again by the names in force each time round once the path moved, as
+/// PostgreSQL 18.6 plans it again then.
+pub(super) fn while_loop(
+    stmt: &PlPgSqlStmt,
+    (current_new, old_row, locals, ctx): At<'_, '_>,
+    deferred: &mut Vec<DeferredEmbeddedStmt>,
+) -> Result<BodyOutcome, TriggerError> {
+    let PlPgSqlStmtKind::While {
+        condition,
+        body,
+        label,
+    } = &stmt.kind
+    else {
+        return Ok(BodyOutcome::FellThrough);
+    };
+    let mut first = true;
+    loop {
+        crate::stmt_deadline::check(ctx.function)?;
+        let again = if core::mem::take(&mut first) {
+            None
+        } else {
+            super::moved_path::again(ctx.trace, ctx.root, stmt, ctx.function)?
+        };
+        let condition = match again.as_ref().and_then(|(a, b, _)| a.stmt(b)) {
+            Some(PlPgSqlStmt {
+                kind: PlPgSqlStmtKind::While { condition, .. },
+                ..
+            }) => condition,
+            _ => condition,
+        };
+        let (cols, table, params) = (ctx.columns, ctx.table_name, ctx.params);
+        let (dts, into) = (ctx.default_text_search_config, ctx.select_into_resolver);
+        let v = eval_with_new_old_and_locals(
+            condition,
+            current_new.as_ref(),
+            old_row,
+            locals,
+            cols,
+            table,
+            params,
+            dts,
+            into,
+        )
+        .map_err(|c| ctx.failed(c))?;
+        drop(again);
+        if !matches!(v, Value::Bool(true)) {
+            return Ok(BodyOutcome::FellThrough);
+        }
+        // the body shares the walk's state, as an IF branch does
+        match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
+            BodyOutcome::FellThrough => {}
+            BodyOutcome::Continue(t) if jump_is_mine(label.as_deref(), t.as_deref()) => {}
+            BodyOutcome::Break(t) if jump_is_mine(label.as_deref(), t.as_deref()) => {
+                return Ok(BodyOutcome::FellThrough);
+            }
+            early => return Ok(early),
+        }
+    }
+}

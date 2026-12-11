@@ -28,7 +28,9 @@ pub(super) fn statement(
         Value::Text(t) => t.into_owned(),
         other => crate::eval::value_to_text(&other),
     };
-    let mut query = spg_sql::parser::parse_statement(&text).map_err(|e| {
+    let types = super::moved_path::dynamic_types(ctx.trace);
+    let query = spg_sql::parser::parse_statement_reading(&text, &types);
+    let mut query = query.map_err(|e| {
         crate::plpgsql::errors::sql_error(ctx.function, &crate::EngineError::Parse(e))
     })?;
     let values = into::using_values(ctx, (new, old, locals), using)?;

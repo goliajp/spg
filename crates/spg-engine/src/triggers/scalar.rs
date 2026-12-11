@@ -105,6 +105,7 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
         write_resolver: live.map(|l| l.0),
         savepoint: live.map(|l| l.1),
         trace,
+        root: block,
         rows: core::cell::Cell::new(0),
     };
     let mut current_new: Option<Row> = None;

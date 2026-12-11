@@ -29,6 +29,10 @@ pub(crate) fn row_type_name(cat: &Catalog, oid: i64) -> Option<String> {
     // a built-in type of the relation's name comes first, as for any type
     if crate::reg_names::shadows_built_in(cat, key) == Some(false) {
         let q = crate::eval::strings::pg_quote_ident;
+        if crate::sequence::names::temp_prefix(key).is_some() {
+            let bare = crate::sequence::names::logical_name(key);
+            return Some(alloc::format!("pg_temp.{}", q(bare)));
+        }
         let (schema, bare) = (
             spg_sql::namespace::schema_of(key),
             spg_sql::namespace::bare_of(key),
@@ -59,11 +63,30 @@ pub(crate) fn row_type_key(cat: &Catalog, written: &str) -> Option<String> {
     };
     let oid = crate::eval::regclass_oid_for(cat, &key, qualified)?;
     let oid = u32::try_from(oid).ok()?;
+    // a schema written other than pg_temp names none of the session's temporary relations;
+    // a temporary relation's own key, which SPG writes for its row type, names it
+    let written_schema = written
+        .rsplit_once('.')
+        .map(|(s, _)| s.trim_matches('"'))
+        .or_else(|| is_qualified(written).then(|| schema_of(written)));
+    let temp_ok = written_schema.is_none_or(|s| s.starts_with("pg_temp"))
+        || crate::sequence::names::temp_prefix(&key).is_some();
     [OidClass::Table, OidClass::View]
         .into_iter()
         .find_map(|class| cat.object_for_oid(class, oid))
         .filter(|key| cat.row_type_oid(key).is_some())
+        .filter(|key| temp_ok || crate::sequence::names::temp_prefix(key).is_none())
         .map(String::from)
+}
+
+/// [`row_type_key`] for a type name as a cast or a declaration writes it:
+/// a built-in's name written bare is the built-in, which the parser
+/// qualified where the search path reaches a relation of that name first.
+pub(crate) fn type_row_key(cat: &Catalog, written: &str) -> Option<String> {
+    if crate::reg_names::bare_built_in_name(written, false) {
+        return None;
+    }
+    row_type_key(cat, written)
 }
 
 /// Every row type this database lists: the relation's key and oid, and
@@ -134,5 +157,6 @@ pub(crate) fn cast_type_name(cat: &Catalog, e: &spg_sql::ast::Expr) -> Option<St
     else {
         return None;
     };
-    row_type_name(cat, row_type_oid(cat, n)?)
+    let oid = cat.row_type_oid(&type_row_key(cat, n)?)?;
+    row_type_name(cat, i64::from(oid))
 }

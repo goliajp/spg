@@ -207,22 +207,10 @@ struct BodyCtx<'a> {
     savepoint: Option<&'a dyn Fn(BlockSavepoint)>,
     /// where a live body is, for CONTEXT lines and GET DIAGNOSTICS
     trace: Option<&'a Trace<'a>>,
+    /// the block run, whose statements a moved path reads again by position
+    root: &'a spg_sql::ast::PlPgSqlBlock,
     /// the rows the last SQL statement processed: GET DIAGNOSTICS ROW_COUNT
     rows: core::cell::Cell<u64>,
-}
-
-/// Where a live body is: the statement it is on (the innermost wins, so an
-/// error's CONTEXT names it), the rows its last write processed, and its name in a CONTEXT line.
-pub(crate) struct Trace<'a> {
-    pub(crate) at: core::cell::Cell<(u32, &'static str)>,
-    /// what the statement there ran, for the CONTEXT line it starts with
-    pub(crate) text: core::cell::RefCell<Option<String>>,
-    pub(crate) rows: core::cell::Cell<u64>,
-    pub(crate) routine: &'a str,
-    /// whether the error now leaving a statement has been given its QUERY
-    pub(crate) settled: core::cell::Cell<bool>,
-    /// what finds a variable a query names where a column has its name
-    pub(crate) conflicts: Option<&'a crate::plpgsql::conflicts::Conflicts<'a>>,
 }
 
 impl BodyCtx<'_> {
@@ -284,12 +272,14 @@ pub(crate) mod context_text;
 mod cursor_stmt;
 mod declare_init;
 mod diagnostics;
+pub(crate) use diagnostics::Trace;
 mod dynamic;
 mod fire;
 mod foreach_stmt;
 mod frozen_reads;
 mod into;
 mod loops;
+pub(crate) mod moved_path;
 mod raise_options;
 mod scalar;
 mod subquery_nodes;
@@ -509,6 +499,21 @@ fn run_stmts<'s>(
         // statements overwrite it on their way in, so the innermost wins
         ctx.note_statement(stmt);
         failing.set(Some(stmt));
+        if let Some((again, body, _running)) =
+            moved_path::again(ctx.trace, ctx.root, stmt, ctx.function)?
+        {
+            let Some(again) = again.stmt(body) else {
+                return Err(TriggerError::UnparseableBody {
+                    function: ctx.function.into(),
+                    detail: String::from("a statement read again is not where it was"),
+                });
+            };
+            let one = (core::slice::from_ref(again), core::cell::Cell::new(None));
+            match run_stmts(one.0, &one.1, current_new, old_row, locals, ctx, deferred)? {
+                BodyOutcome::FellThrough => continue,
+                outcome => return Ok(outcome),
+            }
+        }
         ambiguity::refuse_conflicts(ctx, stmt, locals)?;
         match &stmt.kind {
             // 9.0.0 — a nested `[<<label>>] [DECLARE …] BEGIN … END`.
@@ -972,7 +977,9 @@ fn run_stmts<'s>(
                 };
                 // the text is a client's statement, whatever body runs it
                 let _client = crate::replay_mode::running_client();
-                let stmt = spg_sql::parser::parse_statement(text.as_ref()).map_err(|e| {
+                let types = moved_path::dynamic_types(ctx.trace);
+                let stmt = spg_sql::parser::parse_statement_reading(text.as_ref(), &types);
+                let stmt = stmt.map_err(|e| {
                     crate::plpgsql::errors::sql_error(ctx.function, &EngineError::Parse(e))
                 })?;
                 let (_cols, rows) = resolver(&stmt)?;
@@ -1017,7 +1024,9 @@ fn run_stmts<'s>(
                     *t.text.borrow_mut() = Some(alloc::format!("SQL statement \"{sql_text}\""));
                 }
                 let _client = crate::replay_mode::running_client();
-                let mut parsed = spg_sql::parser::parse_statement(&sql_text).map_err(|e| {
+                let types = moved_path::dynamic_types(ctx.trace);
+                let parsed = spg_sql::parser::parse_statement_reading(&sql_text, &types);
+                let mut parsed = parsed.map_err(|e| {
                     crate::plpgsql::errors::sql_error(ctx.function, &EngineError::Parse(e))
                 })?;
                 let params =
@@ -1040,42 +1049,11 @@ fn run_stmts<'s>(
                     return Ok(BodyOutcome::Continue(label.clone()));
                 }
             }
-            PlPgSqlStmtKind::While {
-                condition,
-                body,
-                label,
-            } => {
-                // WHILE <cond> LOOP, until a timeout or a cancel
-                loop {
-                    crate::stmt_deadline::check(ctx.function)?;
-                    let v = eval_with_new_old_and_locals(
-                        condition,
-                        current_new.as_ref(),
-                        old_row,
-                        locals,
-                        ctx.columns,
-                        ctx.table_name,
-                        ctx.params,
-                        ctx.default_text_search_config,
-                        ctx.select_into_resolver,
-                    )
-                    .map_err(|cause| TriggerError::EvalFailed {
-                        function: ctx.function.into(),
-                        cause,
-                    })?;
-                    if !matches!(v, spg_storage::Value::Bool(true)) {
-                        break;
-                    }
-                    // the body shares the walk's state, as an IF branch does
-                    match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
-                        BodyOutcome::FellThrough => {}
-                        BodyOutcome::Continue(t)
-                            if jump_is_mine(label.as_deref(), t.as_deref()) => {}
-                        BodyOutcome::Break(t) if jump_is_mine(label.as_deref(), t.as_deref()) => {
-                            break;
-                        }
-                        early => return Ok(early),
-                    }
+            PlPgSqlStmtKind::While { .. } => {
+                let at = (&mut *current_new, old_row, &mut *locals, ctx);
+                match loops::while_loop(stmt, at, deferred)? {
+                    BodyOutcome::FellThrough => {}
+                    early => return Ok(early),
                 }
             }
             PlPgSqlStmtKind::Assert { condition, message } => {
@@ -1607,6 +1585,7 @@ fn do_block<'a>(
         write_resolver,
         savepoint,
         trace: at,
+        root: block,
         rows: core::cell::Cell::new(0),
     };
     let mut current_new: Option<Row> = None;

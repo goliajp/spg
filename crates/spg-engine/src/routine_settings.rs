@@ -192,8 +192,16 @@ pub(crate) fn on_path<R>(config: &[String], role: &str, f: impl FnOnce() -> R) -
     #[cfg(feature = "std")]
     if let Some((_, raw)) = path {
         let (path, slot) = crate::acl::schema_gate::path_at(&raw, role);
+        let after = crate::ddl::clause_collation::temp_types_after_catalog(Some(&raw));
+        // the schemas ahead of pg_catalog shadow built-in type names in the body
+        let mut before = crate::eval::functions::user_first::ahead_of_catalog(Some(&raw));
+        for s in &mut before {
+            if s == "$user" {
+                *s = String::from(role);
+            }
+        }
         return crate::maintenance_path::lifted(|| {
-            spg_storage::name_context::with_search_path_at(path, slot, f)
+            spg_storage::name_context::with_search_path_at(path, (slot, Some(after), before), f)
         });
     }
     #[cfg(not(feature = "std"))]

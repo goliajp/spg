@@ -254,9 +254,14 @@ impl Engine {
     /// Leave the section `token` proves.
     pub fn end_section(&mut self, token: SectionToken) {
         if token.held != Held::Nothing {
+            // a role changed in the section is the path's `$user` from here on
+            self.path_follows_role();
             // Before the world is given back: whoever takes it next (a
             // backup, a follower's bootstrap) reads these images.
             self.publish_session_images();
+        }
+        if !matches!(token.held, Held::Nothing | Held::Read) {
+            crate::prepared_stats::write_section_ended();
         }
         match token.held {
             Held::Nothing => {}

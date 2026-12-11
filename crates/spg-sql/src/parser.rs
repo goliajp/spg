@@ -465,9 +465,11 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
     parse_statement_noting(input, dialect).map(|(stmt, _)| stmt)
 }
 
+pub use plpgsql_body::{parse_function_body, parse_function_body_reading};
 pub use statement_text::{
     parse_expression, parse_noting_leaving_collations, parse_readonly_noting, parse_statement,
-    parse_statement_noting, parse_stored_statement,
+    parse_statement_noting, parse_statement_reading, parse_stored_statement,
+    parse_stored_statement_reading,
 };
 
 /// PG has two syntax-error wordings, `syntax error at or near "<token>"` and `syntax error at end
@@ -726,6 +728,7 @@ mod nested_joins;
 mod not_null;
 mod object_grants;
 mod partition_bounds;
+mod plpgsql_body;
 mod plpgsql_case;
 mod plpgsql_cursor;
 mod plpgsql_declare;
@@ -790,7 +793,7 @@ mod views;
 mod written_names;
 mod xml_calls;
 mod xml_table;
-pub use script::{parse_statements, parse_stored_statements};
+pub use script::{parse_statements, parse_stored_statements, parse_stored_statements_reading};
 
 /// The array type a postfix `[]` makes of the cast target `target`, when
 /// the target's own arm has not already made it (`::bool[]`, `::numeric[]`).
@@ -2031,9 +2034,12 @@ impl Parser {
                     }
                     e
                 };
-                let block = parse_plpgsql_body(&body_text, self.left_collations.is_none()).map_err(at_body)?;
+                let block = self.plpgsql_body(&body_text).map_err(at_body)?;
                 crate::plpgsql_scope::check_body(&block, &body_text, &[]).map_err(at_body)?;
-                Ok(Statement::DoBlock(block))
+                Ok(Statement::DoBlock {
+                    block,
+                    src: body_text,
+                })
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("explain") => {
                 self.parse_explain()
@@ -4204,7 +4210,7 @@ impl Parser {
         // PL/pgSQL bodies get structure-parsed; other languages, or a body that parser does not
         // take, are kept as Raw text.
         let body = if language.eq_ignore_ascii_case("plpgsql") {
-            match parse_plpgsql_body(&body_text, self.left_collations.is_none()) {
+            match self.plpgsql_body(&body_text) {
                 Ok(block) => FunctionBody::PlPgSql {
                     block,
                     src: body_text.clone(),
@@ -5861,7 +5867,7 @@ impl Parser {
             // Splice a synthetic Token::Select into the stream at the current position so
             // parse_select_stmt parses the remainder as a normal SELECT body. Token-stream surgery
             // mirrors the try_parse_plpgsql_select_into pattern used for SELECT … INTO desugaring.
-            self.tokens.insert(self.pos, Token::Select);
+            self.splice_select();
             let select = self.parse_select_stmt()?;
             let Statement::Select(s) = select else {
                 return Err(self.err(alloc::format!(
@@ -6230,7 +6236,7 @@ impl Parser {
             }
             // a bare projection gets its SELECT spliced in, as PERFORM's does
             if !matches!(self.peek(), Token::Select) {
-                self.tokens.insert(self.pos, Token::Select);
+                self.splice_select();
             }
             let select = self.parse_select_stmt()?;
             let Statement::Select(s) = select else {
@@ -21796,45 +21802,6 @@ fn map_type_ident_to_column_type_name(ident: &str) -> Option<ColumnTypeName> {
         "timetz" => ColumnTypeName::TimeTz,
         "money" => ColumnTypeName::Money,
         _ => return None,
-    })
-}
-
-/// A stored PL/pgSQL body (the text between the dollar quotes) as its
-/// `BEGIN … END` block. A body that does not parse is kept as raw text by
-/// the caller, and refused when the routine runs.
-pub fn parse_function_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
-    parse_plpgsql_body(body, true)
-}
-
-fn parse_plpgsql_body(body: &str, stored: bool) -> Result<PlPgSqlBlock, ParseError> {
-    // Use the regular lexer on the body text. The trailing
-    // `END;` may or may not have a semicolon; the lexer treats
-    // both forms identically.
-    //
-    // 9.0.0 (N17) — with offsets, so an error inside the body can say
-    // WHERE inside the body. The body's token indices mean nothing to
-    // the outer statement; its byte offsets, added to where the body
-    // starts, are what PostgreSQL's caret points at.
-    let (tokens, offsets, _) =
-        lexer::tokenize_reading(body, lexer::Dialect::PG, stored).map_err(|e| ParseError {
-            body_pos: u32::try_from(e.pos).ok(),
-            ..shape_lex_error(&e, body, true)
-        })?;
-    let mut parser = Parser::new(tokens).with_body_lines(body, &offsets);
-    parser.body_src = Some((body.to_string(), offsets.clone()));
-    parser.parse_plpgsql_block().map_err(|e| {
-        // Shaped against the BODY's own text, so `syntax error at or
-        // near "<token>"` names a token of the body and not the
-        // dollar-quoted string that carries it.
-        let mut e = shape_syntax_error(e, body, &offsets);
-        // An index past the last token is "end of input", which is where
-        // PostgreSQL points for that message too.
-        let byte = offsets
-            .get(e.token_pos)
-            .copied()
-            .unwrap_or_else(|| body.len());
-        e.body_pos = Some(u32::try_from(byte).unwrap_or(u32::MAX));
-        e
     })
 }
 

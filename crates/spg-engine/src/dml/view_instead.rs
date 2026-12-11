@@ -136,6 +136,7 @@ impl Engine {
             .cloned();
         let mut deferred_all: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let trigger_reader = self.reader_for(&stmt.table, triggers_list.iter().map(|(fd, ..)| fd));
+        let types = self.parse_types();
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let mut returned: Vec<Row<'static>> = Vec::new();
         let mut affected = 0usize;
@@ -154,14 +155,9 @@ impl Engine {
                     &[],
                     trigger_cfg.as_deref(),
                     false,
-                    &triggers::TgMeta {
-                        op: "INSERT",
-                        name: tgname,
-                        level: "ROW",
-                        depth: self.firing_depth(),
-                    },
+                    &triggers::TgMeta::row("INSERT", tgname, self.firing_depth()),
                     Some(&raise_sink),
-                    trigger_reader.as_ref(),
+                    (trigger_reader.as_ref(), &types),
                 );
                 raised_notices.extend(raise_sink.into_inner());
                 let (outcome, deferred) =

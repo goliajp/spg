@@ -16,6 +16,23 @@ pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
     parse_noting(input, lexer::Dialect::PG, Reading::FRESH, false).map(|(stmt, _)| stmt)
 }
 
+/// [`parse_statement`] with each bare type name `types` lists read as the
+/// type of that name in the schema paired with it: a client's text a
+/// routine runs (EXECUTE), on the path of the moment it runs it.
+///
+/// # Errors
+/// PostgreSQL's lexical or syntax error.
+pub fn parse_statement_reading(
+    input: &str,
+    types: &[(String, String)],
+) -> Result<Statement, ParseError> {
+    let read = Reading {
+        types,
+        ..Reading::FRESH
+    };
+    parse_noting(input, lexer::Dialect::PG, read, false).map(|(stmt, _)| stmt)
+}
+
 /// [`parse_statement`] for text SPG stored (a view's, a rule's or a
 /// routine's body), which was checked when it was stored: a MySQL or SPG
 /// collation spelling in it names the collation a user made under that
@@ -25,8 +42,23 @@ pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
 /// # Errors
 /// PostgreSQL's lexical or syntax error.
 pub fn parse_stored_statement(input: &str) -> Result<Statement, ParseError> {
+    parse_stored_statement_reading(input, &[])
+}
+
+/// [`parse_stored_statement`] for a routine body read as it runs: each
+/// bare type name `types` lists is read as the type of that name in the
+/// schema paired with it, which the caller's search path finds ahead of
+/// `pg_catalog`.
+///
+/// # Errors
+/// PostgreSQL's lexical or syntax error.
+pub fn parse_stored_statement_reading(
+    input: &str,
+    types: &[(String, String)],
+) -> Result<Statement, ParseError> {
     let read = Reading {
         collations: None,
+        types,
         ..Reading::FRESH
     };
     parse_noting(input, lexer::Dialect::PG, read, false).map(|(stmt, _)| stmt)

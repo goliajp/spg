@@ -13,11 +13,16 @@ use crate::eval::EvalError;
 
 /// The queries of `def`'s body before its last, and `def` with the last as
 /// its whole body; `None` for a body of one statement or one that writes.
-pub(crate) fn split(def: &FunctionDef) -> Option<(Vec<SelectStatement>, FunctionDef)> {
+/// Its type names are read on `path`.
+pub(crate) fn split(
+    def: &FunctionDef,
+    path: super::reading::Path<'_>,
+) -> Option<(Vec<SelectStatement>, FunctionDef)> {
     if !def.language.eq_ignore_ascii_case("sql") {
         return None;
     }
-    let mut stmts = spg_sql::parser::parse_stored_statements(&def.body).ok()?;
+    let types = super::reading::body_types(def, path);
+    let mut stmts = spg_sql::parser::parse_stored_statements_reading(&def.body, &types).ok()?;
     if stmts.len() < 2 || !stmts.iter().all(|s| matches!(s, Statement::Select(_))) {
         return None;
     }

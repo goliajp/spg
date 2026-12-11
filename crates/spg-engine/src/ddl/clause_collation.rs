@@ -14,7 +14,7 @@ use super::collations::{Found, refused};
 use crate::{Engine, EngineError};
 
 mod shadowed_types;
-pub(crate) use shadowed_types::TypePath;
+pub(crate) use shadowed_types::{TypePath, body_types, path_generation, temp_types_after_catalog};
 
 impl Engine {
     /// The identity of the collation `name`, written at `token`, names, so

@@ -117,7 +117,8 @@ impl Engine {
 }
 
 impl Engine {
-    /// A reader for triggers whose bodies query or call a user function;
+    /// A reader for triggers whose bodies query, call a user function or
+    /// name a type the search path shadows, which only the catalog knows;
     /// `None` when none does, so a trigger that only sets NEW costs nothing.
     pub(crate) fn reader_for<'f>(
         &self,
@@ -126,11 +127,16 @@ impl Engine {
     ) -> Option<TriggerReader> {
         use spg_sql::lexer::Token;
         let cat = self.active_catalog();
+        let types = self.parse_types();
+        let shadowed =
+            |t: &Token| matches!(t, Token::Ident(n) if types.iter().any(|(b, _)| b == n));
         let reads = |def: &spg_storage::FunctionDef| {
             let Ok(tokens) = spg_sql::lexer::tokenize_stored(&def.body) else {
                 return true;
             };
-            tokens.iter().any(|t| matches!(t, Token::Select))
+            tokens
+                .iter()
+                .any(|t| matches!(t, Token::Select) || shadowed(t))
                 || tokens.windows(2).any(|w| match w {
                     [Token::Ident(f), Token::LParen] => !cat.functions_on_path(f).is_empty(),
                     _ => false,

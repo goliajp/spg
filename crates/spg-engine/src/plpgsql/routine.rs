@@ -12,13 +12,14 @@ use crate::EngineError;
 pub(crate) fn with_arguments(
     def: &FunctionDef,
     values: Vec<Value<'static>>,
+    path: crate::fn_body::reading::Path<'_>,
 ) -> Result<spg_sql::ast::PlPgSqlBlock, EngineError> {
     use spg_sql::ast::{FunctionArgType, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt};
     crate::fn_body::nul_refused(def, |sqlstate, message| EngineError::Raised {
         sqlstate,
         message,
     })?;
-    let body = spg_sql::parse_function_body(def.body.trim_end())
+    let body = crate::fn_body::reading::parse_plpgsql(def.body.trim_end(), def, path)
         .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
     let names =
         spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
@@ -107,13 +108,14 @@ pub(crate) fn with_arguments(
 pub(crate) fn with_variables(
     def: &FunctionDef,
     vars: &[(&str, &str)],
+    path: crate::fn_body::reading::Path<'_>,
 ) -> Result<spg_sql::ast::PlPgSqlBlock, EngineError> {
     use spg_sql::ast::{Expr, FunctionArgType, Literal, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt};
     crate::fn_body::nul_refused(def, |sqlstate, message| EngineError::Raised {
         sqlstate,
         message,
     })?;
-    let body = spg_sql::parse_function_body(def.body.trim_end())
+    let body = crate::fn_body::reading::parse_plpgsql(def.body.trim_end(), def, path)
         .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
     let declarations = vars
         .iter()
@@ -297,4 +299,20 @@ pub(crate) fn row_value(
         .collect();
     let row = Value::Composite(fields);
     super::as_composite(cat, &def.returns, row.clone()).unwrap_or(Ok(row))
+}
+
+/// A plpgsql function's body, inside a block declaring its arguments with
+/// their types, read in `engine`'s session.
+pub(crate) fn call_block(
+    engine: &crate::Engine,
+    def: &FunctionDef,
+    args: &[Value<'static>],
+) -> Result<spg_sql::ast::PlPgSqlBlock, crate::eval::EvalError> {
+    let path = crate::fn_body::reading::Path::Session(engine);
+    let mut block = with_arguments(def, args.to_vec(), path).map_err(|e| {
+        let detail = alloc::format!("function {:?} body does not parse: {e}", def.name);
+        crate::eval::EvalError::TypeMismatch { detail }
+    })?;
+    engine.with_session_facts(Some(def), &mut block);
+    Ok(block)
 }

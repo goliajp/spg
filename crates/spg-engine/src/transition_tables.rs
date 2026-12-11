@@ -373,6 +373,7 @@ impl Engine {
                 }
                 let ctes = self.transition_ctes(table, &def.name, event)?;
                 let reader = self.reader_with(table, ctes.clone()).caught_up();
+                let types = self.parse_types();
                 let sink = triggers::NoticeSink::default();
                 let meta = triggers::TgMeta {
                     op: event,
@@ -390,7 +391,7 @@ impl Engine {
                     true,
                     &meta,
                     Some(&sink),
-                    Some(&reader),
+                    (Some(&reader), &types),
                 );
                 self.queue_raised(sink.into_inner());
                 let (_, mut deferred) = fired.map_err(triggers::trigger_error_to_engine)?;

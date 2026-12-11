@@ -44,7 +44,7 @@ pub(super) fn row_of(cat: &Catalog, expr: &Expr) -> Option<RowOf> {
             target: CastTarget::Named(n),
             ..
         } if cat.typename_key(n).is_none() => {
-            crate::system_catalog::row_types::row_type_key(cat, n).map(RowOf::Typed)
+            crate::system_catalog::row_types::type_row_key(cat, n).map(RowOf::Typed)
         }
         _ => None,
     }

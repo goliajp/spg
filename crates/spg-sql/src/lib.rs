@@ -36,7 +36,7 @@ const MAX_NAME_BYTES: usize = 63;
 /// v7.12.4 — convenience re-export of the PL/pgSQL body parser.
 /// Used by the engine-side trigger executor to lazy-re-parse the
 /// function body that the catalog stores as raw source text.
-pub use parser::parse_function_body;
+pub use parser::{parse_function_body, parse_function_body_reading};
 
 /// v7.37.14 (A2.5-stub) — process-wide counter of silent
 /// FOR UPDATE / FOR SHARE / FOR KEY SHARE / FOR NO KEY UPDATE

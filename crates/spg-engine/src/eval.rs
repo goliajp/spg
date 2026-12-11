@@ -2292,8 +2292,11 @@ fn eval_cast_arm(
             .or_else(|| {
                 if spg_sql::namespace::is_qualified(written) {
                     Some(written.clone())
-                } else if cat.keyword_type_is_built_in(written) {
-                    // `numeric` unquoted is the built-in, whatever relation the path holds
+                } else if cat.keyword_type_is_built_in(written)
+                    || crate::reg_names::bare_built_in_name(written, ctx.mysql_dialect)
+                {
+                    // `numeric` unquoted is the built-in, whatever relation the path holds;
+                    // so is `int4range`, which the parser qualified where a relation shadows it
                     None
                 } else {
                     cat.path_key(written)
@@ -5580,7 +5583,7 @@ impl crate::Engine {
         def: &spg_storage::FunctionDef,
         args: &spg_storage::Row<'static>,
     ) -> Result<Value<'static>, EvalError> {
-        let block = plpgsql_block(self, def, &args.values)?;
+        let block = crate::plpgsql::call_block(self, def, &args.values)?;
         // a body that writes is left to a caller that can let it, before it runs
         if crate::writing_calls::block_writes(def, &block) {
             let def = alloc::boxed::Box::new(def.clone());
@@ -5647,7 +5650,8 @@ impl crate::Engine {
         };
 
         let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
-        let trace = crate::triggers::Trace::checked(&label, &find);
+        let names = self.parse_types();
+        let trace = crate::triggers::Trace::checked(&label, &find).reading(&names);
         // what the body raises joins the statement's notices, those before an error included
         let raised = crate::triggers::NoticeSink::default();
         let _stored = crate::replay_mode::running_stored(def.older_release);
@@ -5678,7 +5682,7 @@ impl crate::Engine {
         def: &spg_storage::FunctionDef,
         args: &[Value<'static>],
     ) -> Result<alloc::vec::Vec<alloc::vec::Vec<Value<'static>>>, EvalError> {
-        let block = plpgsql_block(self, def, args)?;
+        let block = crate::plpgsql::call_block(self, def, args)?;
         let dts = self
             .session_param("default_text_search_config")
             .map(alloc::string::String::from);
@@ -5728,7 +5732,8 @@ impl crate::Engine {
         let sink: core::cell::RefCell<alloc::vec::Vec<alloc::vec::Vec<Value<'static>>>> =
             core::cell::RefCell::new(alloc::vec::Vec::new());
         let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
-        let trace = crate::triggers::Trace::checked(&label, &find);
+        let names = self.parse_types();
+        let trace = crate::triggers::Trace::checked(&label, &find).reading(&names);
         let raised = crate::triggers::NoticeSink::default();
         let _stored = crate::replay_mode::running_stored(def.older_release);
         let out = crate::triggers::call_plpgsql_scalar_live(
@@ -5748,20 +5753,6 @@ impl crate::Engine {
         })?;
         Ok(sink.into_inner())
     }
-}
-
-/// A plpgsql function's body, inside a block declaring its arguments with their types.
-fn plpgsql_block(
-    engine: &crate::Engine,
-    def: &spg_storage::FunctionDef,
-    args: &[Value<'static>],
-) -> Result<spg_sql::ast::PlPgSqlBlock, EvalError> {
-    let mut block = crate::plpgsql::with_arguments(def, args.to_vec()).map_err(|e| {
-        let detail = alloc::format!("function {:?} body does not parse: {e}", def.name);
-        EvalError::TypeMismatch { detail }
-    })?;
-    engine.with_session_facts(Some(def), &mut block);
-    Ok(block)
 }
 
 /// v7.39 (round 236) — resolve an ARRAY constructor's element types the way

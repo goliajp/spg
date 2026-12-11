@@ -31,6 +31,14 @@ pub(crate) fn during<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Whether a maintenance operation is running on this thread.
+pub(crate) fn maintaining() -> bool {
+    #[cfg(feature = "std")]
+    return MAINTAINING.with(core::cell::Cell::get);
+    #[cfg(not(feature = "std"))]
+    false
+}
+
 /// Run a function body `f`, on the maintenance path when an operation is
 /// running.
 pub(crate) fn body<R>(f: impl FnOnce() -> R) -> R {
@@ -38,9 +46,15 @@ pub(crate) fn body<R>(f: impl FnOnce() -> R) -> R {
     let f = || crate::unread::outer_checked::own(f);
     #[cfg(feature = "std")]
     // no schema at all: a user object in `public` shares its key with a
-    // built-in's in `pg_catalog`, and the built-ins resolve off the path
+    // built-in's in `pg_catalog`, and the built-ins resolve off the path;
+    // `pg_temp` comes after `pg_catalog`, so a temporary table shadows no built-in type
     if MAINTAINING.with(core::cell::Cell::get) {
-        return spg_storage::name_context::with_search_path(alloc::vec::Vec::new(), f);
+        let path = alloc::vec::Vec::new();
+        return spg_storage::name_context::with_search_path_at(
+            path,
+            (None, Some(true), alloc::vec::Vec::new()),
+            f,
+        );
     }
     f()
 }

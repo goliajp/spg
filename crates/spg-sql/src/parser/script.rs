@@ -1,6 +1,6 @@
 //! Statements separated by `;` — a `LANGUAGE sql` function's body.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 use super::{ParseError, Parser, shape_lex_error, shape_syntax_error};
 use crate::ast::Statement;
@@ -13,7 +13,7 @@ use crate::lexer::{self, Token};
 /// PostgreSQL's lexical error, or its syntax-error sentence for the first
 /// statement that does not parse.
 pub fn parse_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
-    parse_all(input, false)
+    parse_all(input, false, &[])
 }
 
 /// [`parse_statements`] for a body SPG stored (see
@@ -23,10 +23,27 @@ pub fn parse_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
 /// # Errors
 /// As [`parse_statements`].
 pub fn parse_stored_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
-    parse_all(input, true)
+    parse_all(input, true, &[])
 }
 
-fn parse_all(input: &str, stored: bool) -> Result<Vec<Statement>, ParseError> {
+/// [`parse_stored_statements`] for a body read as it runs, each bare type
+/// name `types` lists read as the type of that name in the schema paired
+/// with it (see [`super::parse_stored_statement_reading`]).
+///
+/// # Errors
+/// As [`parse_statements`].
+pub fn parse_stored_statements_reading(
+    input: &str,
+    types: &[(String, String)],
+) -> Result<Vec<Statement>, ParseError> {
+    parse_all(input, true, types)
+}
+
+fn parse_all(
+    input: &str,
+    stored: bool,
+    types: &[(String, String)],
+) -> Result<Vec<Statement>, ParseError> {
     let (tokens, offsets, merges) = lexer::tokenize_reading(input, lexer::Dialect::PG, stored)
         .map_err(|e| shape_lex_error(&e, input, false))?;
     let mut p = Parser::new_with_dialect(tokens, false)
@@ -35,6 +52,7 @@ fn parse_all(input: &str, stored: bool) -> Result<Vec<Statement>, ParseError> {
     if stored {
         p.left_collations = None;
     }
+    p.shadowed_types = types.to_vec();
     (|| {
         let mut out = Vec::new();
         loop {

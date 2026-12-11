@@ -237,12 +237,19 @@ impl Engine {
         def: &FunctionDef,
         values: Vec<Value<'static>>,
     ) -> Result<Value<'static>, EngineError> {
-        let mut block = crate::plpgsql::with_arguments(def, values.clone())?;
+        let mut block = crate::plpgsql::with_arguments(
+            def,
+            values.clone(),
+            crate::fn_body::reading::Path::Session(self),
+        )?;
         self.with_session_facts(Some(def), &mut block);
         self.ran_writing_call = true;
         let routine = crate::plpgsql::routine_label(def);
         let _stored = crate::replay_mode::running_stored(def.older_release);
         let out = self.run_plpgsql_live((&routine, true), |h| {
+            h.trace.body_of(def);
+            let source = triggers::moved_path::Source::Wrapped(def.body.trim_end());
+            h.trace.reads(source, &block);
             triggers::call_plpgsql_scalar_live(
                 &def.name,
                 &block,

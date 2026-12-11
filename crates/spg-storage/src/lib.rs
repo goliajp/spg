@@ -106,7 +106,7 @@ mod ts_dicts;
 mod type_defs;
 mod type_names;
 mod type_table;
-pub use type_table::{LocalTable, TypeTable, TypeTablesMark, stored_type_key};
+pub use type_table::{LocalTable, SchemaMark, TypeTable, TypeTablesMark, stored_type_key};
 mod builtin_acls;
 mod large_objects;
 mod legacy_triggers;

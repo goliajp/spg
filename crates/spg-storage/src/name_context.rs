@@ -36,6 +36,10 @@ pub struct NameContext {
     /// before it: a CREATE then never lands in the temporary namespace by
     /// the path.
     pub temp_slot: Option<usize>,
+    /// The path lists `pg_temp` after `pg_catalog`, explicit or implicit:
+    /// a temporary relation's row type then comes after the built-in type
+    /// of its name, which it otherwise shadows.
+    pub temp_types_after_catalog: bool,
     /// The mangled prefix of this session's temporary relations, or
     /// `None` when the session has none (one `Option` check per lookup).
     pub temp_prefix: Option<String>,
@@ -62,6 +66,7 @@ impl NameContext {
             search_path: alloc::vec![String::from(spg_sql::namespace::PUBLIC)],
             before_catalog: Vec::new(),
             temp_slot: None,
+            temp_types_after_catalog: false,
             temp_prefix: None,
             database: None,
             case_insensitive_names: false,
@@ -121,8 +126,9 @@ pub fn thread_context() -> Option<Arc<NameContext>> {
 
 #[cfg(feature = "std")]
 std::thread_local! {
-    /// A search path that overrides every context's on this thread.
-    static PATH_OVERRIDE: core::cell::RefCell<Option<(Vec<String>, Option<usize>)>> =
+    /// A search path that overrides every context's on this thread, and
+    /// [`NameContext::temp_types_after_catalog`] when it sets that too.
+    static PATH_OVERRIDE: core::cell::RefCell<Option<PathOverride>> =
         const { core::cell::RefCell::new(None) };
 }
 
@@ -130,24 +136,40 @@ std::thread_local! {
 /// the session's search path, the context's other answers kept.
 #[cfg(feature = "std")]
 pub fn with_search_path<R>(path: Vec<String>, f: impl FnOnce() -> R) -> R {
-    with_search_path_at(path, None, f)
+    with_search_path_at(path, (None, None, Vec::new()), f)
 }
 
+/// Whether a routine's or a maintenance operation's search path overrides
+/// the session's on this thread.
+#[must_use]
+pub fn path_overridden() -> bool {
+    #[cfg(feature = "std")]
+    return PATH_OVERRIDE.with(|p| p.borrow().is_some());
+    #[cfg(not(feature = "std"))]
+    false
+}
+
+#[cfg(feature = "std")]
+type PathOverride = (Vec<String>, Option<usize>, Option<bool>, Vec<String>);
+
 /// [`with_search_path`], `pg_temp` written after `temp_slot` of its
-/// schemas (see [`NameContext::temp_slot`]).
+/// schemas (see [`NameContext::temp_slot`]), with `temp_after` the
+/// answer of [`NameContext::temp_types_after_catalog`] for that path, and
+/// `before` its [`NameContext::before_catalog`].
 #[cfg(feature = "std")]
 pub fn with_search_path_at<R>(
     path: Vec<String>,
-    temp_slot: Option<usize>,
+    (temp_slot, temp_after, before): (Option<usize>, Option<bool>, Vec<String>),
     f: impl FnOnce() -> R,
 ) -> R {
-    struct Restore(Option<(Vec<String>, Option<usize>)>);
+    struct Restore(Option<PathOverride>);
     impl Drop for Restore {
         fn drop(&mut self) {
             PATH_OVERRIDE.with(|p| *p.borrow_mut() = self.0.take());
         }
     }
-    let _restore = Restore(PATH_OVERRIDE.with(|p| p.borrow_mut().replace((path, temp_slot))));
+    let over = (path, temp_slot, temp_after, before);
+    let _restore = Restore(PATH_OVERRIDE.with(|p| p.borrow_mut().replace(over)));
     f()
 }
 
@@ -219,6 +241,12 @@ impl crate::Catalog {
         self.names().temp_slot
     }
 
+    /// 9.2.0 — see [`NameContext::temp_types_after_catalog`].
+    #[must_use]
+    pub fn temp_types_after_catalog(&self) -> bool {
+        self.names().temp_types_after_catalog
+    }
+
     /// 9.2.0 — install a single-session host's whole name context; see
     /// [`Catalog::set_search_path`].
     pub fn set_name_context(&mut self, names: NameContext) {
@@ -233,11 +261,16 @@ impl crate::Catalog {
             Names::Own(&self.names)
         };
         #[cfg(feature = "std")]
-        if let Some((path, temp_slot)) = PATH_OVERRIDE.with(|p| p.borrow().clone()) {
+        if let Some((path, temp_slot, temp_after, before)) =
+            PATH_OVERRIDE.with(|p| p.borrow().clone())
+        {
             let mut ctx = (*names).clone();
             ctx.search_path = path;
             ctx.temp_slot = temp_slot;
-            ctx.before_catalog.clear();
+            if let Some(after) = temp_after {
+                ctx.temp_types_after_catalog = after;
+            }
+            ctx.before_catalog = before;
             return Names::Thread(Arc::new(ctx));
         }
         names

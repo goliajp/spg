@@ -1917,7 +1917,10 @@ impl Engine {
             // END block never ran). v7.16.2 dispatches to exec_do_block which runs the PlPgSqlBlock
             // at top level via the same execute_stmts machinery the trigger executor uses
             // (NEW=None, OLD=None — DO blocks have no row context).
-            Statement::DoBlock(body) => self.exec_do_block(body, "inline_code_block"),
+            Statement::DoBlock { block, src } => {
+                let source = crate::triggers::moved_path::Source::Whole(&src);
+                self.exec_do_block(block, source, "inline_code_block")
+            }
             // v7.14.0 — empty-statement no-op for pg_dump /
             // mysqldump preamble lines that collapse to nothing after comment-stripping.
             Statement::Empty => Ok(QueryResult::CommandOk {

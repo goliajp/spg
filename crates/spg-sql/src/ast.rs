@@ -859,7 +859,12 @@ pub enum Statement {
     /// SPG without splitting init scripts. mailrs migration follow-up F3.
     CreateExtension(String),
     /// PG `DO $$ … $$ [LANGUAGE plpgsql];`, run at top level.
-    DoBlock(PlPgSqlBlock),
+    DoBlock {
+        block: PlPgSqlBlock,
+        /// the body as written, which a run reads again once the search
+        /// path reads its type names otherwise
+        src: String,
+    },
     CreateIndex(CreateIndexStatement),
     Insert(InsertStatement),
     /// v4.4 — `UPDATE <table> SET col=expr [, ...] [WHERE cond]`.
@@ -5548,7 +5553,7 @@ impl Statement {
             | Statement::DropIndexes { .. }
             | Statement::CreateTable(_)
             | Statement::CreateExtension(_)
-            | Statement::DoBlock(_)
+            | Statement::DoBlock { .. }
             | Statement::CreateIndex(_)
             | Statement::Insert(_)
             | Statement::Update(_)
@@ -6454,7 +6459,7 @@ impl fmt::Display for Statement {
             Self::CreateExtension(name) => {
                 write!(f, "CREATE EXTENSION IF NOT EXISTS {}", quote_ident(name))
             }
-            Self::DoBlock(body) => write!(f, "DO $$ {body} $$"),
+            Self::DoBlock { block, .. } => write!(f, "DO $$ {block} $$"),
             Self::DropPublication { name, if_exists } => {
                 let opt = if *if_exists { "IF EXISTS " } else { "" };
                 write!(f, "DROP PUBLICATION {opt}{}", quote_ident(name))

@@ -447,13 +447,13 @@ pub use cancel::{CancelToken, MonotonicNowFn};
 pub use clock::wall_readings::{replay_wall_readings, statement_wall_readings};
 pub use clock::{StatementClock, StatementInputs, statement_reads_the_clock, statement_volatiles};
 pub use execute::{RowCells, StreamItem};
-pub use implicit_alias::is_duplicate_name_refusal;
 /// 9.0.0 — see [`Engine::prepare_select_streaming`].
 pub use readonly::PreparedSelect;
 pub use reg_names::reg_text;
 pub use replay::SessionImage;
 pub use replay_mode::replaying_committed;
 pub use row_redo::StatementUndo;
+pub use {implicit_alias::is_duplicate_name_refusal, prepared_stats::TypeReading};
 
 use bytebudget::*;
 pub(crate) use clock::{rewrite_clock_calls, value_to_literal};
@@ -2639,9 +2639,7 @@ impl Engine {
     /// Put this session's name context on the calling thread: names resolve as it reads them.
     fn install_thread_names(&mut self) {
         // `$user` is the current role: read the path again once it changed, not on every lookup
-        if self.sess().path_role != self.current_role() {
-            self.refresh_search_path();
-        }
+        self.path_follows_role();
         #[cfg(feature = "std")]
         spg_storage::name_context::install_for_thread(Some(self.usable_names()));
     }

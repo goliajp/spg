@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
-use super::{BodyCtx, Trace, TriggerError};
+use super::{BodyCtx, TriggerError};
 
 /// Where a CONTEXT line puts an error raised by a DECLARE's initial value.
 const INITIALIZING: &str = "during statement block local variable initialization";
@@ -27,6 +27,24 @@ const CAUGHT: [&str; 10] = [
     "PG_DATATYPE_NAME",
 ];
 
+/// Where a live body is: the statement it is on (the innermost wins, so an
+/// error's CONTEXT names it), the rows its last write processed, and its name in a CONTEXT line.
+pub(crate) struct Trace<'a> {
+    pub(crate) at: core::cell::Cell<(u32, &'static str)>,
+    /// what the statement there ran, for the CONTEXT line it starts with
+    pub(crate) text: core::cell::RefCell<Option<String>>,
+    pub(crate) rows: core::cell::Cell<u64>,
+    pub(crate) routine: &'a str,
+    /// whether the error now leaving a statement has been given its QUERY
+    pub(crate) settled: core::cell::Cell<bool>,
+    /// what finds a variable a query names where a column has its name
+    pub(crate) conflicts: Option<&'a crate::plpgsql::conflicts::Conflicts<'a>>,
+    /// what reads a statement again once the search path moved
+    pub(crate) follow: Option<&'a super::moved_path::Follow<'a>>,
+    /// the shadowed names a body not run live was read by: see [`Self::reading`]
+    pub(crate) names: Option<&'a [(String, String)]>,
+}
+
 impl<'a> Trace<'a> {
     /// A body named `routine` in CONTEXT lines, before its first statement.
     pub(crate) fn new(routine: &'a str) -> Self {
@@ -39,6 +57,8 @@ impl<'a> Trace<'a> {
             routine,
             settled: core::cell::Cell::new(false),
             conflicts: None,
+            follow: None,
+            names: None,
         }
     }
 }

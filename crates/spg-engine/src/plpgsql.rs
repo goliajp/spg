@@ -21,8 +21,8 @@ pub(crate) mod types;
 pub(crate) mod user_calls;
 
 pub(crate) use routine::{
-    alias_key, alias_pairs, out_params, out_row, out_value, routine_label, row_value, set_local,
-    with_arguments, with_variables,
+    alias_key, alias_pairs, call_block, out_params, out_row, out_value, routine_label, row_value,
+    set_local, with_arguments, with_variables,
 };
 pub(crate) use row_types::{as_composite, row_type, row_type_name};
 
@@ -117,6 +117,8 @@ pub(crate) struct LiveHooks<'h> {
     pub(crate) trace: &'h triggers::Trace<'h>,
     /// [`user_calls::declared`] over the engine's catalog
     pub(crate) user_calls: &'h dyn Fn(&spg_sql::ast::PlPgSqlBlock) -> Option<PlPgSqlDeclare>,
+    /// the built-in type names the session's path shadows, for a trigger body
+    pub(crate) types: &'h [(alloc::string::String, alloc::string::String)],
 }
 
 impl Engine {
@@ -125,12 +127,14 @@ impl Engine {
     pub(crate) fn exec_do_block(
         &mut self,
         mut body: spg_sql::ast::PlPgSqlBlock,
+        source: triggers::moved_path::Source<'_>,
         routine: &str,
     ) -> Result<QueryResult, EngineError> {
         self.resolve_declared_collations(&body)?;
         self.hold_named_sequences(&body.to_string());
         self.with_session_facts(None, &mut body);
         self.run_plpgsql_live((routine, false), |h| {
+            h.trace.reads(source, &body);
             triggers::execute_do_block_live(
                 &body,
                 h.dts,
@@ -163,7 +167,14 @@ impl Engine {
         let engine_cell = core::cell::RefCell::new(&mut *self);
         let find =
             |s: &_, v: &conflicts::IsVariable<'_>| engine_cell.borrow().variable_conflict(s, v);
-        let trace = triggers::Trace::checked(routine, &find);
+        let types_now = || engine_cell.borrow().body_types_now();
+        let generation = || engine_cell.borrow().sess().type_path.generation;
+        let types = types_now();
+        let follow = triggers::moved_path::Follow::new(types.clone(), &types_now, &generation);
+        let trace = triggers::Trace {
+            follow: Some(&follow),
+            ..triggers::Trace::checked(routine, &find)
+        };
         // the engine error a statement failed with: an error no handler
         // caught leaves the DO with the SQLSTATE and message the statement
         // itself would have had, and a wait (`LockWouldBlock`) reaches the host as a wait
@@ -271,6 +282,7 @@ impl Engine {
             savepoint: &savepoint_fn,
             trace: &trace,
             user_calls: &|b| user_calls::declared(engine_cell.borrow().active_catalog(), b),
+            types: &types,
         };
         engine_cell.borrow_mut().routine_entered(atomic, 1);
         let outcome = crate::unread::outer_checked::own(|| run(&hooks));

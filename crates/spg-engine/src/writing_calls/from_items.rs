@@ -189,19 +189,29 @@ impl Engine {
             values.push(self.value_of(a.clone(), &[])?);
         }
         let def = self.called_function(name, (args, &[]), &values)?;
-        let def = match as_plpgsql_setof(def) {
+        let def = match super::sql_bodies::as_plpgsql_setof_reading(
+            def,
+            crate::fn_body::reading::Path::Session(self),
+        ) {
             Some(d) => d,
             None if super::writes_in(self.active_catalog(), def) => def.clone(),
             // another of the name writes, not this one
             None => return Ok(None),
         };
-        let mut block = crate::plpgsql::with_arguments(&def, values.clone())?;
+        let mut block = crate::plpgsql::with_arguments(
+            &def,
+            values.clone(),
+            crate::fn_body::reading::Path::Session(self),
+        )?;
         self.with_session_facts(Some(&def), &mut block);
         let sink = core::cell::RefCell::new(Vec::new());
         self.ran_writing_call = true;
         let routine = crate::plpgsql::routine_label(&def);
         let _stored = crate::replay_mode::running_stored(def.older_release);
         self.run_plpgsql_live((&routine, true), |h| {
+            h.trace.body_of(&def);
+            let source = triggers::moved_path::Source::Wrapped(def.body.trim_end());
+            h.trace.reads(source, &block);
             triggers::call_plpgsql_scalar_live(
                 &def.name,
                 &block,

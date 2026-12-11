@@ -297,7 +297,9 @@ impl Engine {
         crate::temp_numbers::body_refused(def, own.as_deref(), |sqlstate, message| {
             EngineError::Raised { sqlstate, message }
         })?;
-        let body = spg_sql::parser::parse_stored_statements(&def.body)
+        let types =
+            crate::fn_body::reading::body_types(def, crate::fn_body::reading::Path::Session(self));
+        let body = spg_sql::parser::parse_stored_statements_reading(&def.body, &types)
             .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
         let mut last = None;
         let routine: Vec<(String, String)> = names
@@ -345,10 +347,15 @@ impl Engine {
         values: Vec<Value<'static>>,
     ) -> Result<QueryResult, EngineError> {
         let _stored = crate::replay_mode::running_stored(def.older_release);
-        let outer = crate::plpgsql::with_arguments(def, values.clone())?;
+        let outer = crate::plpgsql::with_arguments(
+            def,
+            values.clone(),
+            crate::fn_body::reading::Path::Session(self),
+        )?;
         let label = crate::plpgsql::routine_label(def);
         if out_slots(def).is_empty() {
-            return self.exec_do_block(outer, &label);
+            let source = crate::triggers::moved_path::Source::Wrapped(def.body.trim_end());
+            return self.exec_do_block(outer, source, &label);
         }
         self.call_plpgsql_with_outputs(def, &values, outer, &label)
     }

@@ -113,6 +113,7 @@ impl Engine {
             // before the statement's first write or after its last: what PG shows
             let reader = self.reader_for(table, list.iter().map(|(f, ..)| f));
             let reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
+            let types = self.parse_types();
             for (function, when, name) in &list {
                 if !self.when_holds(when, None, None, &columns)? {
                     continue;
@@ -142,7 +143,7 @@ impl Engine {
                     after,
                     &meta,
                     Some(&sink),
-                    own.as_ref().or(reader.as_ref()),
+                    (own.as_ref().or(reader.as_ref()), &types),
                 );
                 self.queue_raised(sink.into_inner());
                 let (_, mut deferred) = fired.map_err(triggers::trigger_error_to_engine)?;

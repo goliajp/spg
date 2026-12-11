@@ -103,6 +103,7 @@ pub(crate) fn guc_name_known(key: &str) -> bool {
     guc_name_accepted_beyond_pg(key) || crate::guc_catalog::guc_context(key).is_some()
 }
 
+mod clear;
 impl Engine {
     /// v7.39 (read01 round 51) — the login identity: the startup packet's
     /// `user`, else the Admin default. Drives `session_user`.
@@ -235,32 +236,6 @@ impl Engine {
             )),
             Some("sighup") => Some(alloc::format!("parameter \"{key}\" cannot be changed now")),
             Some(_) => None,
-        }
-    }
-
-    /// Clear a session parameter, PG's way.
-    ///
-    /// v7.39 — a CUSTOM (dotted) parameter that this session has set
-    /// once stays defined for the rest of the session and reads back an
-    /// EMPTY STRING, not nothing: measured on PG 18.6, `SET app.z='1';
-    /// RESET app.z; current_setting('app.z', true)` answers `''`, and so
-    /// does the same read after a `SET LOCAL app.y` transaction commits.
-    /// A name this session never set still answers NULL, as on PG. A
-    /// reset `timezone` goes back to the server's zone.
-    pub(crate) fn clear_session_param(&mut self, name: &str) {
-        let key = name.to_ascii_lowercase();
-        let is_search_path = key == "search_path";
-        if key.contains('.') {
-            self.sess_settings_mut()
-                .session_params
-                .insert(key, alloc::string::String::new());
-        } else {
-            self.sess_settings_mut().session_params.remove(&key);
-            crate::host::seed_server_zone(self.sess_settings_mut());
-        }
-        self.refresh_render_style();
-        if is_search_path {
-            self.refresh_search_path();
         }
     }
 

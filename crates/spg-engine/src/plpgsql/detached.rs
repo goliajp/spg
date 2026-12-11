@@ -22,10 +22,14 @@ pub(crate) fn call(
             ),
         });
     };
-    let mut block =
-        super::with_arguments(def, args.to_vec()).map_err(|e| EvalError::TypeMismatch {
-            detail: format!("function {:?} body does not parse: {e}", def.name),
-        })?;
+    let mut block = super::with_arguments(
+        def,
+        args.to_vec(),
+        crate::fn_body::reading::Path::Catalog(Some(cat)),
+    )
+    .map_err(|e| EvalError::TypeMismatch {
+        detail: format!("function {:?} body does not parse: {e}", def.name),
+    })?;
     super::with_catalog_facts(cat, Some(def), None, &mut block);
     let reader = crate::trigger_reads::TriggerReader::over(cat);
     let one = |s: &spg_sql::ast::Statement| reader.select_into(&def.name, s);

@@ -92,7 +92,8 @@ pub(crate) fn frame(def: &FunctionDef, constant: bool, e: EvalError) -> EvalErro
     let context = said.or_else(|| {
         let returns = def.returns.trim().to_ascii_uppercase();
         let set = returns.starts_with("SETOF") || returns.starts_with("TABLE");
-        let inlined = crate::fn_body::several::split(def).is_none()
+        let inlined = crate::fn_body::several::split(def, crate::fn_body::reading::Path::NONE)
+            .is_none()
             && !set
             && def.config.is_empty()
             && !def.security_definer;

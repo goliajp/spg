@@ -38,6 +38,7 @@ impl Engine {
     ) -> Result<Option<Row<'static>>, EngineError> {
         let mut row = new_row;
         let is_after = matches!(timing, Timing::After | Timing::AfterLive);
+        let types = self.parse_types();
         // an `UPDATE OF` list was answered when `list` was taken
         for (fd, _, when, tgname) in list {
             if !self.when_holds(when, row.as_ref(), old_row, schema_cols)? {
@@ -60,6 +61,7 @@ impl Engine {
                 let outcome = self.trigger_deeper(|e| {
                     e.reading_latest(|e| {
                         e.run_plpgsql_live((&label, true), |h| {
+                            h.trace.body_of(fd);
                             triggers::fire_row_trigger_live(fd, rows, at, (is_after, &meta), h)
                         })
                     })
@@ -80,7 +82,7 @@ impl Engine {
                     is_after,
                     &meta,
                     Some(&raise_sink),
-                    trigger_reader,
+                    (trigger_reader, &types),
                 );
                 notices.extend(raise_sink.into_inner());
                 let (outcome, embedded) =

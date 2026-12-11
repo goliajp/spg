@@ -19,6 +19,7 @@
 
 mod binary_datetime;
 mod binary_more;
+use binary_more::col_is_binary;
 mod bind_error;
 pub(crate) mod chained;
 mod copy_context;
@@ -51,7 +52,7 @@ use logging::log_statement;
 pub(crate) use logging::log_wire_statement;
 use missing::parse_error_position;
 use notices::{drain_notices, send_notice, send_row_notices};
-use parse_cached::{parse_cached, recheck_names};
+use parse_cached::{parse_cached, recheck_names, reread_by_path};
 pub(crate) use split::split_top_level_statements;
 use statement_position::{ExecuteError, executed_text, in_parse_text, refusal};
 use user_types::{encode_binary_node, enum_oids, wire_types};
@@ -1816,7 +1817,9 @@ fn run_pg_session(
             // Bind (B): create a portal with parameter values
             // substituted into the prepared statement's SQL.
             b'B' => {
-                match handle_bind(body, &prepared, state, conn_state.tx_id) {
+                let bound = handle_bind(body, &prepared, state, conn_state.tx_id)
+                    .and_then(|p| reread_by_path(p, &mut prepared, state, conn_state.tx_id));
+                match bound {
                     Ok(portal) => {
                         portals.insert(portal.0.clone(), portal.1);
                         send_msg(&mut wbuf, b'2', &[])?; // BindComplete
@@ -3242,6 +3245,8 @@ struct PreparedStmt {
     /// The search path read two of its FROM names apart at Parse: Bind
     /// checks them again under the path then.
     names_by_path: bool,
+    /// How Parse read its type names; Bind reads it again once the path reads them otherwise.
+    reading: spg_engine::TypeReading,
 }
 
 #[derive(Debug, Clone)]
@@ -3264,16 +3269,6 @@ struct Portal {
     /// codes: empty = all text, one entry = applies to every column,
     /// N entries = per column (0 text / 1 binary).
     result_formats: Vec<i16>,
-}
-
-/// v7.39 (binary results) — is result column `i` binary under the
-/// Bind's format-code list?
-fn col_is_binary(formats: &[i16], i: usize) -> bool {
-    match formats.len() {
-        0 => false,
-        1 => formats[0] == 1,
-        _ => formats.get(i).copied().unwrap_or(0) == 1,
-    }
 }
 
 /// v7.39 (cursors) — the materialised remainder of a suspended
@@ -3404,7 +3399,9 @@ fn handle_parse(
             *bind = if string { 0 } else { inferred };
         }
     }
-    let zone_sites = eng.seeing_tx(tx_id, |e| e.binds_zone_sites(&ast, &bind_oids));
+    let (zone_sites, reading) = eng.seeing_tx(tx_id, |e| {
+        (e.binds_zone_sites(&ast, &bind_oids), e.type_reading())
+    });
     eng.name_wire_statement(&name, &text, &ast, &param_type_oids, &columns)
         .map_err(|e| engine_error_to_wire(&e))?;
     drop(eng);
@@ -3424,6 +3421,7 @@ fn handle_parse(
             text,
             deferred,
             names_by_path,
+            reading,
         },
     );
     Ok(())

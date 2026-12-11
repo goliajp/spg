@@ -152,9 +152,14 @@ impl Engine {
                 .cloned()
                 .expect("held");
             let vars = [("tg_event", event), ("tg_tag", tag)];
-            let block = crate::plpgsql::with_variables(&f, &vars)?;
+            let block = crate::plpgsql::with_variables(
+                &f,
+                &vars,
+                crate::fn_body::reading::Path::Session(self),
+            )?;
             let label = crate::plpgsql::routine_label(&f);
-            self.exec_do_block(block, &label)?;
+            let source = crate::triggers::moved_path::Source::Wrapped(f.body.trim_end());
+            self.exec_do_block(block, source, &label)?;
         }
         Ok(())
     }

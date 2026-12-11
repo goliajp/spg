@@ -213,6 +213,7 @@ impl Engine {
         if self.sess().speaks_mysql {
             return e;
         }
+        explicit_operators::qualify_operand_types(&mut e, self.active_catalog());
         explicit_operators::qualify_error(&mut e, sql, None);
         as_written(e, sql)
     }

@@ -11,6 +11,8 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
 mod reread;
+pub use reread::TypeReading;
+pub(crate) use reread::write_section_ended;
 mod result_types;
 mod wire;
 pub(crate) use result_types::result_types;
