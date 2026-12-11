@@ -12,7 +12,7 @@ use spg_storage::{Catalog, Row, Value};
 
 use super::{dep_row, relation_oid};
 
-mod reads;
+pub(super) mod reads;
 
 /// A view's rule is numbered by its view, in a band no relation reaches.
 pub(crate) const VIEW_RULE_OID_BASE: i64 = 1_000_000_000;

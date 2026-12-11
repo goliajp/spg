@@ -105,3 +105,11 @@ pub(super) fn taking(
 pub(crate) fn takes(name: &str, given: usize, reachable: impl Fn(i64) -> bool) -> bool {
     taking(name, given, false).any(|t| reachable(t.oid))
 }
+
+/// Whether every built-in named `name` (lower case) that takes a call of
+/// `given` arguments takes its argument `at` as a `regclass`.
+pub(crate) fn takes_regclass(name: &str, given: usize, at: usize) -> bool {
+    const REGCLASS: u32 = 2205;
+    let mut all = taking(name, given, false).peekable();
+    all.peek().is_some() && all.all(|t| t.params.get(at) == Some(&REGCLASS))
+}

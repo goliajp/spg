@@ -166,23 +166,53 @@ pub(crate) fn call_reaches_written(
     cols: &[spg_storage::ColumnSchema],
     fkey: &str,
 ) -> bool {
-    let arity = |f: &&spg_storage::FunctionDef| {
+    call_target(cat, name, args, cols)
+        .is_some_and(|f| spg_storage::function_signature_key(&f.name, &f.args_repr) == fkey)
+}
+
+/// The user function the call `name(args)` reaches on the path, its
+/// columns typed by `cols`: the one declared with that many parameters, or
+/// when none is, the one that takes that many (its defaults and a VARIADIC
+/// parameter counted); among several, the one declared with the arguments'
+/// own types, else the one PostgreSQL 18.6 ranks first for them, and none
+/// when an argument has no type of its own.
+pub(crate) fn call_target<'c>(
+    cat: &'c spg_storage::Catalog,
+    name: &str,
+    args: &[Expr],
+    cols: &[spg_storage::ColumnSchema],
+) -> Option<&'c spg_storage::FunctionDef> {
+    crate::bump_counter!(crate::cost_counters::BODY_CALL_RESOLUTIONS);
+    let all = cat.functions_on_path(name);
+    let declared = |f: &spg_storage::FunctionDef| {
         spg_storage::signature::identity_types(&f.args_repr).len() == args.len()
     };
-    let all = cat.functions_on_path(name);
-    let candidates: Vec<_> = all.iter().copied().filter(arity).collect();
-    let key =
-        |f: &spg_storage::FunctionDef| spg_storage::function_signature_key(&f.name, &f.args_repr);
+    // f(int) answers f(a) before f(text, int DEFAULT 0) is counted
+    let exact: Vec<_> = all.iter().copied().filter(|f| declared(f)).collect();
+    let candidates: Vec<_> = if exact.is_empty() {
+        let takes = |f: &&spg_storage::FunctionDef| crate::routine_defaults::takes(f, args.len());
+        all.into_iter().filter(takes).collect()
+    } else {
+        exact
+    };
     match candidates.as_slice() {
-        [] => false,
-        [one] => key(one) == fkey,
-        many => many.iter().any(|f| {
-            let declared = spg_storage::signature::identity_types(&f.args_repr);
-            key(f) == fkey
-                && declared.iter().zip(args).all(|(d, a)| {
+        [] => None,
+        [one] => Some(one),
+        // an untyped `$1` describes as text: among several it binds nothing
+        many if !args.iter().all(|a| typed(a, cols)) => None,
+        many => (many.iter().copied())
+            .find(|f| {
+                let declared = spg_storage::signature::identity_types(&f.args_repr);
+                declared.iter().zip(args).all(|(d, a)| {
                     let dt = crate::conversions::type_name_to_data_type(d);
                     dt.is_some() && crate::describe::describe_expr_type(a, cols) == dt
                 })
-        }),
+            })
+            .or_else(|| crate::default_text::user_call_args::reached_over(cat, name, args, cols)),
     }
+}
+
+/// Whether `a` has a type of its own to rank overloads by.
+fn typed(a: &Expr, cols: &[spg_storage::ColumnSchema]) -> bool {
+    !matches!(a, Expr::Placeholder(_)) && crate::describe::describe_expr_type(a, cols).is_some()
 }

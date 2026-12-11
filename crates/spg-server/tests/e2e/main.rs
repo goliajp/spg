@@ -298,6 +298,7 @@ mod e2e_deferred_parse_refusals_920;
 mod e2e_delete_using_columns_920;
 mod e2e_deparse_off_path_920;
 mod e2e_depend_on_functions_920;
+mod e2e_depend_on_routine_bodies_920;
 mod e2e_dependency_notices_920;
 mod e2e_dependent_renames_920;
 mod e2e_derived_column_check_920;

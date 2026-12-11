@@ -50,31 +50,15 @@ fn each_call(s: &mut SelectStatement, f: &mut dyn FnMut(&mut Expr)) {
     });
 }
 
-fn arity(f: &FunctionDef) -> usize {
-    spg_storage::signature::identity_types(&f.args_repr).len()
-}
-
-/// The user function a bare call reaches: the one of its arity on the path,
-/// or among several the one declared with the arguments' own types. A name
-/// a built-in function also has is settled by the arguments' types alone,
-/// in `convert_select`.
+/// The user function a bare call reaches, as
+/// [`super::function_deps::call_target`] finds it. A name a built-in
+/// function also has is settled by the arguments' types alone, in
+/// `convert_select`.
 fn user_call<'c>(cat: &'c Catalog, name: &str, args: &[Expr]) -> Option<&'c FunctionDef> {
     if crate::default_text::builtin_procs::is_name(name) {
         return None;
     }
-    let all = cat.functions_on_path(name);
-    let candidates: Vec<&FunctionDef> =
-        all.into_iter().filter(|f| arity(f) == args.len()).collect();
-    match candidates.as_slice() {
-        [one] => Some(one),
-        many => many.iter().copied().find(|f| {
-            let declared = spg_storage::signature::identity_types(&f.args_repr);
-            declared.iter().zip(args).all(|(d, a)| {
-                let dt = crate::conversions::type_name_to_data_type(d);
-                dt.is_some() && crate::describe::describe_expr_type(a, &[]) == dt
-            })
-        }),
-    }
+    super::function_deps::call_target(cat, name, args, &[])
 }
 
 /// The user type a bare cast target names, by key; a built-in type's name
@@ -164,7 +148,8 @@ pub(super) fn write_node(n: &mut Expr, cat: &Catalog) {
             let (schema, bare) = (schema_of(name), bare_of(name));
             let reached = crate::default_text::user_call_args::reached_def(cat, bare, args)
                 .or_else(|| {
-                    (cat.functions_on_path(bare).into_iter()).find(|f| arity(f) == args.len())
+                    (cat.functions_on_path(bare).into_iter())
+                        .find(|f| crate::routine_defaults::takes(f, args.len()))
                 });
             if !crate::default_text::builtin_procs::is_name(bare)
                 && reached.is_some_and(|f| f.schema() == schema)

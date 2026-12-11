@@ -26,6 +26,26 @@ struct Body {
     types: Vec<(String, bool)>,
     /// each name a column is read through, `x` of `x.a` or `(x).a`
     fields: Vec<String>,
+    /// the statements, as parsed
+    stmts: Vec<spg_sql::ast::Statement>,
+}
+
+/// What one body names, as [`BodyIndex::each`] lends it.
+pub(crate) struct BodyNames<'s> {
+    pub(crate) key: &'s str,
+    pub(crate) reads: &'s [String],
+    pub(crate) calls: &'s [(String, Vec<Expr>)],
+    pub(crate) types: &'s [(String, bool)],
+    pub(crate) stmts: &'s [spg_sql::ast::Statement],
+}
+
+impl BodyNames<'_> {
+    /// The functions the body's calls reach, each call resolved once.
+    pub(crate) fn called<'c>(&self, cat: &'c Catalog) -> Vec<&'c FunctionDef> {
+        (self.calls.iter())
+            .filter_map(|(n, a)| crate::ddl::function_deps::call_target(cat, n, a, &[]))
+            .collect()
+    }
 }
 
 /// The SQL-standard bodies, each read once.
@@ -59,6 +79,18 @@ impl BodyIndex {
         self.bodies
             .iter()
             .filter(|b| cat.functions().contains_key(&b.key))
+    }
+
+    /// Each live body: its routine's key, the relations it reads, its bound
+    /// calls and the user types it holds a value of.
+    pub(crate) fn each<'s>(&'s self, cat: &'s Catalog) -> impl Iterator<Item = BodyNames<'s>> {
+        (self.live(cat)).map(|b| BodyNames {
+            key: &b.key,
+            reads: &b.reads,
+            calls: &b.calls,
+            types: &b.types,
+            stmts: &b.stmts,
+        })
     }
 
     /// The routines whose body reads a relation `named` picks out.
@@ -145,6 +177,7 @@ fn read(cat: &Catalog, key: &str, f: &FunctionDef) -> Option<Body> {
         calls,
         types,
         fields,
+        stmts,
     })
 }
 

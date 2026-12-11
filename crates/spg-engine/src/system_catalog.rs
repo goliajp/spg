@@ -1699,15 +1699,7 @@ fn pg_default_opclass_oid(am: &str, type_oid: i64) -> Option<i64> {
 }
 
 pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("classid", DataType::Oid, false),
-        ColumnSchema::new("objid", DataType::Oid, false),
-        ColumnSchema::new("objsubid", DataType::Int, false),
-        ColumnSchema::new("refclassid", DataType::Oid, false),
-        ColumnSchema::new("refobjid", DataType::Oid, false),
-        ColumnSchema::new("refobjsubid", DataType::Int, false),
-        ColumnSchema::new("deptype", DataType::Char1, false),
-    ];
+    let schema = call_dependencies::pg_depend_schema();
     // a view's dependencies are its _RETURN rule's, which pg_dump orders by
     let mut rows: Vec<Row<'static>> = view_rules::view_rule_depend_rows(cat);
     rows.extend(builtin_rules::depend_rows());
@@ -10516,7 +10508,7 @@ fn catalog_relation_columns_built(name: &str, cat: &Catalog) -> Option<Vec<Colum
         "pg_collation" => synth_pg_collation(cat, &RoleDirectory::for_shape_only()).0,
         "pg_conversion" => synth_pg_conversion(cat, &RoleDirectory::for_shape_only()).0,
         "pg_constraint" => synth_pg_constraint(cat).0,
-        "pg_depend" => synth_pg_depend(cat).0,
+        "pg_depend" => call_dependencies::pg_depend_schema(),
         "pg_enum" => synth_pg_enum(cat).0,
         "pg_extension" => synth_pg_extension(cat, None).0,
         "pg_index" => synth_pg_index_raw(cat).0,

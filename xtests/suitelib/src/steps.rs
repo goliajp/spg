@@ -2072,7 +2072,9 @@ pub fn pgdump_roundtrip(root: &Path, runid: &str) -> Result<String, String> {
          CREATE INDEX dev_traits ON dev USING gin (traits jsonb_path_ops); \
          COMMENT ON INDEX dev_pending IS 'queue scan'; \
          INSERT INTO dev VALUES ('00000000-0000-0000-0000-00000000000a', \
-         '00000000-0000-0000-0000-00000000000b', 'apns', 't1', '{\"a\":1}', 'queued', true);";
+         '00000000-0000-0000-0000-00000000000b', 'apns', 't1', '{\"a\":1}', 'queued', true); \
+         CREATE FUNCTION rich2_count() RETURNS bigint LANGUAGE sql \
+         BEGIN ATOMIC SELECT count(*) FROM public.rich2; END;";
     const CANARY: &str = "SELECT (SELECT count(*) FROM rich1) || '|' || \
          (SELECT count(*) FROM rich2) || '|' || (SELECT count(*) FROM rich3) || '|' || \
          (SELECT count(*) FROM part_parent) || '|' || (SELECT (home).zip FROM rich3)";
@@ -2091,12 +2093,10 @@ pub fn pgdump_roundtrip(root: &Path, runid: &str) -> Result<String, String> {
         &format!("{pg_dump} '{src_uri}' > {}", dump_file.display()),
     )
     .map_err(|e| format!("pg_dump must exit 0 against SPG: {e}"))?;
-    // 8.0.3 — the second half of the fixture is the shapes sentori's own
-    // schema carries that did not survive a dump (their §4.4, run against
-    // their seventeen migrations): a SQL function and its comment, a CHECK
-    // over an IN list, a composite UNIQUE on a table that later dropped a
-    // column, partial-index predicates, a non-default operator class, an
-    // index comment. Each of them failed this leg or the PG leg before.
+    // 8.0.3 — shapes from sentori's schema that once failed a leg (their §4.4): a
+    // SQL function and its comment, an IN-list CHECK, a composite UNIQUE on a table
+    // that dropped a column, partial indexes, an opclass, an index comment; and a
+    // BEGIN ATOMIC body, dumped after the table it reads only by its pg_depend rows.
     // Leg 1 — fresh SPG. Any ERROR line is a red.
     let restore = sh(
         root,

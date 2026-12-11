@@ -40,3 +40,5 @@ pub static VECTOR_TEXT_PARSES: AtomicU64 = AtomicU64::new(0);
 /// SQL-standard routine bodies parsed to see what they read, call or
 /// hold for a DROP's dependents.
 pub static ROUTINE_BODY_PARSES: AtomicU64 = AtomicU64::new(0);
+/// Calls of a stored body resolved to the user function they reach.
+pub static BODY_CALL_RESOLUTIONS: AtomicU64 = AtomicU64::new(0);

@@ -3,9 +3,12 @@
 //! and a table's or a domain's CHECK (`pg_constraint`) on each function it
 //! calls (`n`); a trigger on its function (`n`) and its table (`a`), or an
 //! internal one on its constraint (`i`). A dump orders its objects by these
-//! rows, so a domain whose CHECK calls a function comes after it.
+//! rows, so a domain whose CHECK calls a function comes after it. A
+//! SQL-standard routine body on what it reads, calls and holds.
 
 use super::*;
+
+mod routine_bodies;
 
 type Dependency = ((i64, i64, i32), (i64, i64, i32), &'static str);
 
@@ -92,5 +95,20 @@ pub(super) fn call_dependencies(cat: &Catalog) -> Vec<Dependency> {
             out.push((me, (PG_CLASS, oid(&r.values[rel]), 0), "a"));
         }
     }
+    out.extend(routine_bodies::body_dependencies(cat));
     out
+}
+
+/// pg_depend's columns, without building a row: a column list for
+/// `information_schema.columns` must not parse every routine body.
+pub(super) fn pg_depend_schema() -> Vec<ColumnSchema> {
+    alloc::vec![
+        ColumnSchema::new("classid", DataType::Oid, false),
+        ColumnSchema::new("objid", DataType::Oid, false),
+        ColumnSchema::new("objsubid", DataType::Int, false),
+        ColumnSchema::new("refclassid", DataType::Oid, false),
+        ColumnSchema::new("refobjid", DataType::Oid, false),
+        ColumnSchema::new("refobjsubid", DataType::Int, false),
+        ColumnSchema::new("deptype", DataType::Char1, false),
+    ]
 }
