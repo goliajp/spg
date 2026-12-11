@@ -251,6 +251,7 @@ mod e2e_copy_to_stdout;
 mod e2e_corr_limit1_pullup;
 mod e2e_corr_youngs_cramer_round115;
 mod e2e_correlated_bare_name_round545;
+mod e2e_correlated_catalog_pairs_r127;
 mod e2e_correlated_derived_round530;
 mod e2e_correlated_exists_round596;
 mod e2e_correlated_subquery_batch;

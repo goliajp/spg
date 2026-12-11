@@ -397,47 +397,44 @@ impl Engine {
             }
             Expr::ScalarSubquery(inner) => {
                 // batch path first: an `inner_col = outer_col [ORDER BY …
-                // LIMIT 1]` scalar runs once as a grouped scan, then each row is a map lookup
-                // Cached by the inner statement's address, stable for the
-                // query and free to compute, unlike its rendered text.
+                // LIMIT 1]` scalar runs once as a grouped scan, then each row is a map lookup.
+                // The map is found by the inner statement's address in this row's clone of the
+                // host expression, which spares formatting its text; another subquery's clone
+                // can land on that address in a later row, so the statement picks the entry.
                 if memo.is_some() {
                     let ptr_key = core::ptr::from_ref::<SelectStatement>(&**inner) as usize;
-                    let entry_known = memo
-                        .as_ref()
-                        .is_some_and(|m| m.group_maps_by_ptr.contains_key(&ptr_key));
-                    if !entry_known {
+                    let seen = memo
+                        .as_deref()
+                        .and_then(|m| m.group_maps_by_ptr.get(&ptr_key));
+                    let mut entry = seen.and_then(|v| {
+                        v.iter()
+                            .find(|(s, _)| s == &**inner)
+                            .map(|(_, g)| g.clone())
+                    });
+                    if entry.is_none() {
                         let built = self
                             .try_batch_correlated_scalar(inner, None, cancel)?
                             .map(alloc::rc::Rc::new);
                         if let Some(m) = memo.as_deref_mut() {
-                            m.group_maps_by_ptr.insert(ptr_key, built);
+                            let at = m.group_maps_by_ptr.entry(ptr_key).or_default();
+                            at.push(((**inner).clone(), built.clone()));
                         }
+                        entry = Some(built);
                     }
-                    if let Some(m) = memo.as_deref_mut()
-                        && let Some(Some(gm)) = m.group_maps_by_ptr.get(&ptr_key)
+                    if let Some(Some(gm)) = entry
                         && let (outer_col, map, empty_default, out_ty, floats) = gm.as_ref()
                         && let key_v = eval::eval_expr(&Expr::Column(outer_col.clone()), row, ctx)
                             .map_err(EngineError::Eval)?
                         && let Some(key) =
                             correlation_key::probe(&[*floats], core::slice::from_ref(&key_v))
                     {
-                        // the batched map has no key for an empty inner
-                        // partition: count answers 0 there, the rest NULL
-                        //
-                        // v7.39 (round 620) — and a NULL correlation key is
-                        // one of those misses, not a NULL answer. `b.g =
-                        // NULL` matches nothing, so the subquery runs over an
-                        // EMPTY set and the aggregate's own empty-set value
-                        // decides it: `count` answers 0. A NULL key cannot
-                        // collide with a real group either, because the map
-                        // builder skips NULL keys when it groups the inner rows.
+                        // a key the map lacks, a NULL one included (the builder skips NULL
+                        // keys), is an empty inner set: count answers 0 there, the rest NULL
                         let v = map
                             .get(&key)
                             .cloned()
                             .unwrap_or_else(|| empty_default.clone());
-                        // 8.0.2 — typed, for the reason `GroupMap`
-                        // carries the type at all: this is the
-                        // correlated twin of the path v7.39.12 fixed.
+                        // typed: a value cannot carry timestamptz vs timestamp
                         *e = scalar_literal(
                             v,
                             crate::substitute::correlated_declared_type(*out_ty),

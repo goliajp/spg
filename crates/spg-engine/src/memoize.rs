@@ -22,16 +22,13 @@
 //!     [`Self::with_max_bytes`])
 //!
 //! When either cap is hit, the least-recently-used entry is evicted before insertion.
-//!
-//! v6.2.6 ships the simple linear-vec LRU. v6.2.x can swap to a
-//! BTreeMap + LinkedList for sub-`O(n)` lookup if it ever
-//! matters; the gate is "≥ 5× speedup on the repeated-key
-//! workload" which the linear scan clears at scale-1k.
 
 use alloc::collections::VecDeque;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use spg_sql::ast::SelectStatement;
 use spg_storage::Value;
 
 /// v6.2.6 — default cache size cap. Matches the design's "1024
@@ -206,9 +203,9 @@ pub struct MemoizeCache {
     /// (so we don't re-analyse it per row). Turns 23.5k per-group
     /// executions into one grouped scan + 23.5k lookups.
     pub group_maps: alloc::collections::BTreeMap<String, Option<alloc::rc::Rc<GroupMap>>>,
-    /// `group_maps` keyed by the inner statement's address, which is
-    /// stable for the SELECT and spares formatting its text per row.
-    pub group_maps_by_ptr: hashbrown::HashMap<usize, Option<alloc::rc::Rc<GroupMap>>>,
+    /// `group_maps` keyed by the inner statement's address and then the statement
+    /// itself, since per-row clones of different subqueries reuse addresses
+    pub group_maps_by_ptr: hashbrown::HashMap<usize, Vec<(SelectStatement, Option<Rc<GroupMap>>)>>,
     /// v7.34 (mailrs conn-pool P0) - decorrelated `[NOT] EXISTS`: subquery
     /// repr -> Some(semi/anti-join key-set) or None when the shape can't
     /// decorrelate (don't re-analyse per row). Parallel to `group_maps`.
