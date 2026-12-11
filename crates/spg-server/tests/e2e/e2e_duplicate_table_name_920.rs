@@ -245,3 +245,44 @@ fn a_merge_target_and_source_of_one_name_is_refused_with_its_detail() {
         }
     }
 }
+
+/// A target written in `public` is only `public`'s relation: a temp table
+/// of its name does not answer it, and the refusal names it as written.
+/// An unaliased subquery source is named `unnamed_subquery`.
+#[test]
+fn a_public_target_is_public_s_and_a_subquery_source_is_unnamed_subquery() {
+    let (_guard, mut s) = server();
+    run(&mut s, "CREATE TEMP TABLE tmpo (x int)");
+    run(&mut s, "CREATE TABLE unnamed_subquery (x int)");
+    let missing = |name: &str, at: u32| {
+        format!("42P01 @Some(\"{at}\"): relation \"{name}\" does not exist | None")
+    };
+    let dup_t = "42712 @None: table name \"t\" specified more than once | None".to_string();
+    let cases = [
+        (
+            "DELETE FROM public.tmpo USING t, t",
+            missing("public.tmpo", 13),
+        ),
+        (
+            "DELETE FROM public.nosuch USING t, t",
+            missing("public.nosuch", 13),
+        ),
+        (
+            "MERGE INTO public.nosuch USING t nosuch ON true WHEN MATCHED THEN DO NOTHING",
+            missing("public.nosuch", 12),
+        ),
+        ("DELETE FROM public.t2 USING t, t", dup_t.clone()),
+        ("DELETE FROM tmpo USING t, t", dup_t),
+        (
+            "MERGE INTO unnamed_subquery USING (SELECT 1) ON true WHEN MATCHED THEN DO NOTHING",
+            "42712 @None: name \"unnamed_subquery\" specified more than once | \
+             Some(\"The name is used both as MERGE target table and data source.\")"
+                .to_string(),
+        ),
+    ];
+    for (i, (sql, want)) in cases.iter().enumerate() {
+        assert_eq!(&detailed(&query(&mut s, sql)), want, "simple {sql}");
+        let parsed = detailed(&parse_named(&mut s, &format!("p{i}"), sql));
+        assert_eq!(&parsed, want, "Parse {sql}");
+    }
+}

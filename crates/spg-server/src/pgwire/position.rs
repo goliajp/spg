@@ -45,8 +45,11 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
         EngineError::Parse(pe) if pe.token_pos == usize::MAX => {
             let name = (pe.message.strip_prefix("relation \""))
                 .and_then(|m| m.strip_suffix("\" does not exist"))?;
-            let bare = name.rsplit('.').next().unwrap_or(name);
-            return spg_sql::parser::relation_name_position(sql, PG, bare);
+            // a name written with its schema is pointed at by the schema
+            if name.contains('.') {
+                return spg_sql::parser::identifier_position(sql, PG, name);
+            }
+            return spg_sql::parser::relation_name_position(sql, PG, name);
         }
         EngineError::Parse(pe) => pe.token_pos,
         other => match other.error_token() {

@@ -113,6 +113,29 @@ merge into log using t join u on true on true when matched then do nothing	ERROR
 merge into log using t join t on true on true when matched then do nothing	ERROR: 42601: syntax error at or near "join"
 delete from public.u using t, t	DUP_T
 update public.u set v = 1 from t, t	DUP_T
+merge into public.u using t u on true when matched then do nothing	ERROR: 42712: name "u" specified more than once DETAIL: The name is used both as MERGE target table and data source.
+delete from public.nosuch using t, t	ERROR: 42P01: relation "public.nosuch" does not exist
+merge into public.nosuch using t nosuch on true when matched then do nothing	ERROR: 42P01: relation "public.nosuch" does not exist
+create temp table tmpo (x int)
+delete from public.tmpo using t, t	ERROR: 42P01: relation "public.tmpo" does not exist
+delete from tmpo using t, t	DUP_T
+insert into public.tmpo select 1 from t, t	ERROR: 42P01: relation "public.tmpo" does not exist
+update public.tmpo set x = 1 from t, t	ERROR: 42P01: relation "public.tmpo" does not exist
+insert into public.u select 1 from t, t	DUP_T
+create sequence sq
+delete from public.sq using t, t	DUP_T
+create materialized view mv as select 1 a
+delete from public.mv using t, t	DUP_T
+create view vv as select 1 a
+delete from public.vv using t, t	DUP_T
+create table unnamed_subquery (x int)
+merge into unnamed_subquery using (select 1) on true when matched then do nothing	ERROR: 42712: name "unnamed_subquery" specified more than once DETAIL: The name is used both as MERGE target table and data source.
+merge into unnamed_subquery using (select 1) x on true when matched then do nothing
+merge into t using (select 1) on true when matched then do nothing
+create table public.pg_class (x int)
+merge into pg_class using pg_class on true when matched then do nothing	ERROR: 42712: name "pg_class" specified more than once DETAIL: The name is used both as MERGE target table and data source.
+merge into public.pg_class using pg_class on true when matched then do nothing	ERROR: 42712: name "pg_class" specified more than once DETAIL: The name is used both as MERGE target table and data source.
+merge into pg_class using public.pg_class on true when matched then do nothing	ERROR: 42712: name "pg_class" specified more than once DETAIL: The name is used both as MERGE target table and data source.
 "#;
 
 fn merge_answer(e: &mut Engine, sql: &str) -> String {

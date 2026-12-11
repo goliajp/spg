@@ -13,17 +13,36 @@ use spg_sql::namespace::is_qualified;
 use spg_storage::shown_relname;
 
 use super::super::written;
-use super::{Found, Item, Walk};
+use super::{Found, Item, Walk, missing};
 
 impl Walk<'_> {
-    /// A target written `name`, noted when it does not exist; a name
-    /// written in `public` is the catalog's bare one.
-    fn target_named(&mut self, name: &str) {
-        let cte = !is_qualified(name) && self.scopes.ctes.iter().any(|c| c == name);
-        if !cte {
-            let name = name.strip_prefix("public\0").unwrap_or(name);
-            self.note_missing(name, SrcToken::NONE);
+    /// A target written `name`, noted when it does not exist. A name
+    /// written in `public` (`public\0t`, or `t` written `qualified`) is
+    /// keyed bare there, and only `public`'s relation of that name answers
+    /// it, never a temp one or the path's.
+    fn target_named(&mut self, name: &str, qualified: bool) {
+        let cte = !qualified && !is_qualified(name) && self.scopes.ctes.iter().any(|c| c == name);
+        if cte {
+            return;
         }
+        let bare = match name.strip_prefix("public\0") {
+            Some(bare) => bare,
+            None if qualified && !is_qualified(name) => name,
+            None => return self.note_missing(name, SrcToken::NONE),
+        };
+        if self.missing.is_none() && !self.in_public(bare) {
+            let written = alloc::format!("public\0{bare}");
+            self.missing = Some(missing(&written, SrcToken::NONE));
+        }
+    }
+
+    /// Whether `public` holds a relation of the bare name `bare`; a
+    /// materialized view is found as the table that holds its rows.
+    fn in_public(&self, bare: &str) -> bool {
+        let cat = self.scopes.cat;
+        cat.get_written(bare, true).is_some()
+            || cat.view_written(bare, true).is_some()
+            || (cat.sequences_all()).contains_key(&*cat.in_this_database(bare))
     }
 
     /// The target of an UPDATE or a DELETE, an item of its level.
@@ -73,7 +92,7 @@ impl Walk<'_> {
     /// An INSERT whose query's FROM shares a level with `seed`.
     fn insert_beside(&mut self, i: &InsertStatement, seed: Vec<Item>) -> Found {
         self.with_ctes(&i.ctes, |w| {
-            w.target_named(&i.table);
+            w.target_named(&i.table, i.table_qualified);
             if let Some(src) = &i.select_source {
                 w.select_beside(src, seed)?;
             }
@@ -98,7 +117,7 @@ impl Walk<'_> {
     /// FROM shares a level with `seed` and the target.
     fn update_beside(&mut self, u: &UpdateStatement, seed: Vec<Item>) -> Found {
         self.with_ctes(&u.ctes, |w| {
-            w.target_named(&u.table);
+            w.target_named(&u.table, u.table_qualified);
             let target = Self::target(&u.table, u.table_qualified, u.alias.as_ref());
             w.sources(seed, target, u.from_sources.as_deref())?;
             w.exprs(&u.where_)?;
@@ -114,7 +133,7 @@ impl Walk<'_> {
     /// A DELETE whose USING shares a level with `seed` and the target.
     fn delete_beside(&mut self, d: &DeleteStatement, seed: Vec<Item>) -> Found {
         self.with_ctes(&d.ctes, |w| {
-            w.target_named(&d.table);
+            w.target_named(&d.table, d.table_qualified);
             let target = Self::target(&d.table, d.table_qualified, d.alias.as_ref());
             w.sources(seed, target, d.using.as_deref())?;
             w.exprs(&d.where_)?;
@@ -143,12 +162,17 @@ impl Walk<'_> {
     /// of one name.
     pub(super) fn merge(&mut self, m: &MergeStatement) -> Found {
         self.with_ctes(&m.ctes, |w| {
-            w.target_named(&m.target);
+            w.target_named(&m.target, false);
             match &m.source_select {
                 Some(src) => w.select(src)?,
-                None => w.target_named(&m.source),
+                None => w.target_named(&m.source, false),
             }
-            if m.target_name() == m.source_name() {
+            // PostgreSQL names an unaliased subquery `unnamed_subquery`
+            let source = match m.source_name() {
+                "" if m.source_select.is_some() => "unnamed_subquery",
+                name => name,
+            };
+            if m.target_name() == source {
                 w.merge_clash = true;
                 return Err(String::from(m.target_name()));
             }
