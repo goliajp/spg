@@ -97,11 +97,13 @@ impl Engine {
         Ok(())
     }
 
-    /// A materialized view's body as it is stored, as [`Self::bind_view_body`]
-    /// but with its relations as written.
+    /// A materialized view's body as it is stored, as [`Self::bind_view_body`]:
+    /// a REFRESH under another search path reads the relations the body
+    /// named when it was made.
     pub(super) fn bind_matview_body(&self, body: &mut SelectStatement) -> Result<(), EngineError> {
         self.expand_view_wildcards(body)?;
         crate::row_stars::expand_select(self.active_catalog(), body);
+        crate::qualify::bind_relations(body, self.active_catalog());
         self.bind_ts_configs(body);
         super::view_routines::bind_routines(body, self.active_catalog());
         self.bind_collations(body);

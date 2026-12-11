@@ -669,6 +669,7 @@ mod e2e_make_time_type;
 mod e2e_math_and_placement_round79;
 mod e2e_math_fn_string_coerce;
 mod e2e_math_funcs;
+mod e2e_matview_base_binding_920;
 mod e2e_matview_delta_base_identity;
 mod e2e_matview_delta_writes;
 mod e2e_matview_watermark_round735;

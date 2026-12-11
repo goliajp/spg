@@ -49,7 +49,6 @@ mod key_names;
 mod matview_base;
 mod matview_source;
 pub(crate) use matview_base::TxMatviewChanges;
-use matview_base::{matview_dep_tables, matview_maintainable_base};
 mod modify_column;
 mod mysql_alter_view;
 mod mysql_check_names;
@@ -5339,7 +5338,7 @@ impl Engine {
         // a refresh whose dependencies are all plain tables that have not changed since the last
         // one leaves the same rows and does nothing; WITH NO DATA always empties the view
         let deps = if with_data {
-            matview_dep_tables(&body)
+            self.matview_counted_deps(&body)
         } else {
             None
         };
@@ -5426,23 +5425,18 @@ impl Engine {
         // projection, pure WHERE — that is what registration means), but each output row's base
         // RowId is in hand, which is the only place the delete/tombstone row map can be built.
         // Non-maintainable views keep the SQL path and carry no map.
-        let internal = if let Some(base) = matview_maintainable_base(&body) {
+        let internal = if let Some(base_key) = self.matview_base_key(&body) {
             let snap = self.current_snapshot();
-            let t = self.active_catalog().get(&base).ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "materialized view {name:?} base table {base:?} missing"
-                ))
-            })?;
+            let t = (self.active_catalog().get_by_key(&base_key)).expect("a base is a table");
             let base_cols = t.schema().columns.clone();
             let alias = body
                 .from
                 .as_ref()
-                .and_then(|f| f.primary.alias.clone())
-                .unwrap_or_else(|| base.clone());
+                .map(|f| (f.primary.alias.clone()).unwrap_or_else(|| f.primary.name.clone()))
+                .expect("a base is read FROM");
             let ctx = self.ev_ctx(&base_cols, Some(alias.as_str()));
             let mut pairs: alloc::vec::Vec<(u64, spg_storage::Row<'static>)> =
                 alloc::vec::Vec::new();
-            let t = self.active_catalog().get(&base).expect("checked above");
             for (i, row) in t.rows().iter().enumerate() {
                 if !t.is_row_visible(i, &snap) {
                     continue;

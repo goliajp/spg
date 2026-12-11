@@ -32,6 +32,7 @@ impl Engine {
     /// re-rendered as `CREATE VIEW` renders it.
     pub(super) fn rewrite_view_bodies_for_rename(&mut self, old: &str, new: &str) {
         use spg_sql::ast::Statement;
+        self.retire_matviews_over(old);
         // a body names its relations without the database
         let written = |key: &str| qualified_key(schema_of(key), bare_of(key));
         let (old, new) = (written(old), written(new));

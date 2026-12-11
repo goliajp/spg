@@ -182,11 +182,63 @@ impl Engine {
         }
     }
 
+    /// After the relation keyed `old` was renamed or moved: a view of that
+    /// name, or one counting or following writes to it, refreshes in full
+    /// next time, which registers it again under the keys it reads now.
+    /// Writes to the relation now carry its new key, and a relation made
+    /// under the old name is another one.
+    pub(super) fn retire_matviews_over(&mut self, old: &str) {
+        let w = &self.world;
+        let counted = |k: &String| {
+            w.matview_refresh_watermark
+                .get(k)
+                .is_some_and(|marks| marks.iter().any(|(t, _)| t == old))
+        };
+        let views: alloc::vec::Vec<String> = (w.matview_refresh_watermark.keys())
+            .chain(w.matview_maintainable.keys())
+            .filter(|k| {
+                k.as_str() == old
+                    || w.matview_maintainable.get(*k).is_some_and(|b| b == old)
+                    || counted(k)
+            })
+            .cloned()
+            .collect();
+        for v in views {
+            self.retire_matview_maintenance(&v);
+        }
+    }
+
     /// The key of a delta-maintainable view body's base table, the name
     /// its row changes carry: the written name reaches another database's
     /// or another schema's table of that name.
+    /// A view, a sequence or a catalog view is no base: its rows change
+    /// without row changes of its own.
     pub(super) fn matview_base_key(&self, stmt: &spg_sql::ast::SelectStatement) -> Option<String> {
-        matview_maintainable_base(stmt).map(|base| self.relation_key(&base))
+        let (base, qualified) = matview_maintainable_base(stmt)?;
+        let key = self.matview_relation_key(&base, qualified);
+        self.active_catalog().get_by_key(&key).map(|_| key)
+    }
+
+    /// The relations a view body reads, when each is a table whose writes
+    /// are counted, so an unchanged count means unchanged rows: a view's,
+    /// a sequence's or a catalog's rows change with no count of their own.
+    pub(super) fn matview_counted_deps(
+        &self,
+        stmt: &spg_sql::ast::SelectStatement,
+    ) -> Option<alloc::collections::BTreeSet<(String, bool)>> {
+        let deps = matview_dep_tables(stmt)?;
+        let cat = self.active_catalog();
+        deps.iter()
+            .all(|(t, q)| cat.get_by_key(&self.matview_relation_key(t, *q)).is_some())
+            .then_some(deps)
+    }
+
+    /// The key of the relation a view body names: a body stored bound names
+    /// its relations exactly, whatever the search path is now; text stored
+    /// before bodies were bound walks the path.
+    pub(super) fn matview_relation_key(&self, name: &str, qualified: bool) -> String {
+        crate::qualify::stored_relation_key(self.active_catalog(), name, qualified)
+            .unwrap_or_else(|| self.relation_key(name))
     }
 
     /// The change count of each table a view body reads, by the key of the
@@ -194,12 +246,12 @@ impl Engine {
     /// search path or spelling named the table.
     pub(super) fn matview_dep_seqs(
         &self,
-        deps: &alloc::collections::BTreeSet<String>,
+        deps: &alloc::collections::BTreeSet<(String, bool)>,
     ) -> alloc::vec::Vec<(String, u64)> {
         let seqs = self.shared.table_change_seq.lock();
         deps.iter()
-            .map(|t| {
-                let key = self.relation_key(t);
+            .map(|(t, qualified)| {
+                let key = self.matview_relation_key(t, *qualified);
                 let n = seqs.get(key.as_str()).copied().unwrap_or(0);
                 (key, n)
             })
@@ -214,7 +266,7 @@ impl Engine {
     pub(super) fn matview_watermark(
         &self,
         name: &str,
-        deps: &alloc::collections::BTreeSet<String>,
+        deps: &alloc::collections::BTreeSet<(String, bool)>,
     ) -> alloc::vec::Vec<(String, u64)> {
         match self.world.matview_maintainable.get(name) {
             Some(base) => {
@@ -237,7 +289,9 @@ impl Engine {
 /// WHERE, and none of the shapes whose delta is not row-local (aggregates / GROUP BY / DISTINCT
 /// [ON] / ORDER / LIMIT / OFFSET / windows / SRFs — plus everything the dep collector already bails
 /// on). Anything outside refreshes fully, as today.
-pub(super) fn matview_maintainable_base(stmt: &spg_sql::ast::SelectStatement) -> Option<String> {
+pub(super) fn matview_maintainable_base(
+    stmt: &spg_sql::ast::SelectStatement,
+) -> Option<(String, bool)> {
     use spg_sql::ast::SelectItem;
     let deps = matview_dep_tables(stmt)?;
     // a self-join names its one table twice; a base row then yields many view rows, which a
@@ -275,9 +329,11 @@ pub(super) fn matview_maintainable_base(stmt: &spg_sql::ast::SelectStatement) ->
     deps.into_iter().next()
 }
 
+/// The relations a view body reads, each as written with whether a schema
+/// was written (or bound) with it.
 pub(super) fn matview_dep_tables(
     stmt: &spg_sql::ast::SelectStatement,
-) -> Option<alloc::collections::BTreeSet<String>> {
+) -> Option<alloc::collections::BTreeSet<(String, bool)>> {
     use spg_sql::ast::SelectItem;
     if !stmt.ctes.is_empty() || !stmt.unions.is_empty() {
         return None;
@@ -288,7 +344,7 @@ pub(super) fn matview_dep_tables(
         if t.name.is_empty() || t.as_of_segment.is_some() || !t.names_a_relation() {
             return false;
         }
-        out.insert(t.name.clone());
+        out.insert((t.name.clone(), t.qualified));
         true
     };
     if !take(&from.primary) {
