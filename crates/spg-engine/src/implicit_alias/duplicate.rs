@@ -156,7 +156,7 @@ impl Walk<'_> {
             }
             Statement::CreateRule(r) => {
                 self.exprs(&r.when_condition)?;
-                r.commands.iter().try_for_each(|c| self.statement(c))
+                r.commands.iter().try_for_each(|c| self.rule_action(c))
             }
             Statement::CreatePolicy(p) => self.exprs(p.using.iter().chain(&p.with_check)),
             Statement::AlterPolicy(p) => self.exprs(p.using.iter().chain(&p.with_check)),
@@ -195,10 +195,21 @@ impl Walk<'_> {
         found
     }
 
-    /// FROM, then the clauses in the order PostgreSQL analyses them.
     fn select(&mut self, s: &SelectStatement) -> Found {
+        self.select_beside(s, Vec::new())
+    }
+
+    /// FROM, then the clauses in the order PostgreSQL analyses them; `seed`
+    /// holds the items the FROM shares a level with, which a set
+    /// operation's branches, levels of their own, do not see.
+    fn select_beside(&mut self, s: &SelectStatement, seed: Vec<Item>) -> Found {
+        let seed = if s.unions.is_empty() {
+            seed
+        } else {
+            Vec::new()
+        };
         self.with_ctes(&s.ctes, |w| {
-            let mut level = Vec::new();
+            let mut level = seed;
             if let Some(from) = &s.from {
                 w.from(from, &mut level)?;
             }

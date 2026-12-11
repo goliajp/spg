@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{
     DeleteStatement, Expr, InsertStatement, MergeAction, MergeStatement, OnConflictAction,
-    SelectItem, SrcToken, UpdateFromSources, UpdateStatement,
+    SelectItem, SrcToken, Statement, UpdateFromSources, UpdateStatement,
 };
 use spg_sql::namespace::is_qualified;
 use spg_storage::shown_relname;
@@ -45,11 +45,35 @@ impl Walk<'_> {
         }))
     }
 
+    /// A rule action: its top-level FROM, an INSERT's query's, an UPDATE's
+    /// FROM and a DELETE's USING, is one level with the rule's `new` and
+    /// `old`, whatever the rule's event.
+    pub(super) fn rule_action(&mut self, stmt: &Statement) -> Found {
+        let seed = || {
+            ["new", "old"].map(|name| Item {
+                name: String::from(name),
+                relation: None,
+            })
+        };
+        match stmt {
+            Statement::Select(s) => self.select_beside(s, seed().into()),
+            Statement::Insert(i) => self.insert_beside(i, seed().into()),
+            Statement::Update(u) => self.update_beside(u, seed().into()),
+            Statement::Delete(d) => self.delete_beside(d, seed().into()),
+            _ => self.statement(stmt),
+        }
+    }
+
     pub(super) fn insert(&mut self, i: &InsertStatement) -> Found {
+        self.insert_beside(i, Vec::new())
+    }
+
+    /// An INSERT whose query's FROM shares a level with `seed`.
+    fn insert_beside(&mut self, i: &InsertStatement, seed: Vec<Item>) -> Found {
         self.with_ctes(&i.ctes, |w| {
             w.target_named(&i.table);
             if let Some(src) = &i.select_source {
-                w.select(src)?;
+                w.select_beside(src, seed)?;
             }
             w.exprs(i.rows.iter().flatten())?;
             if let Some(oc) = &i.on_conflict
@@ -64,12 +88,17 @@ impl Walk<'_> {
         })
     }
 
-    /// FROM, WHERE, RETURNING, then SET, as PostgreSQL analyses them.
     pub(super) fn update(&mut self, u: &UpdateStatement) -> Found {
+        self.update_beside(u, Vec::new())
+    }
+
+    /// FROM, WHERE, RETURNING, then SET, as PostgreSQL analyses them; the
+    /// FROM shares a level with `seed` and the target.
+    fn update_beside(&mut self, u: &UpdateStatement, seed: Vec<Item>) -> Found {
         self.with_ctes(&u.ctes, |w| {
             w.target_named(&u.table);
             let target = Self::target(&u.table, u.table_qualified, u.alias.as_ref());
-            w.sources(target, u.from_sources.as_deref())?;
+            w.sources(seed, target, u.from_sources.as_deref())?;
             w.exprs(&u.where_)?;
             w.returning(u.returning.as_ref())?;
             w.exprs(u.assignments.iter().map(|(_, e)| e))
@@ -77,27 +106,39 @@ impl Walk<'_> {
     }
 
     pub(super) fn delete(&mut self, d: &DeleteStatement) -> Found {
+        self.delete_beside(d, Vec::new())
+    }
+
+    /// A DELETE whose USING shares a level with `seed` and the target.
+    fn delete_beside(&mut self, d: &DeleteStatement, seed: Vec<Item>) -> Found {
         self.with_ctes(&d.ctes, |w| {
             w.target_named(&d.table);
             let target = Self::target(&d.table, d.table_qualified, d.alias.as_ref());
-            w.sources(target, d.using.as_deref())?;
+            w.sources(seed, target, d.using.as_deref())?;
             w.exprs(&d.where_)?;
             w.returning(d.returning.as_ref())
         })
     }
 
-    /// The level of a DML target and its FROM or USING items.
-    fn sources(&mut self, target: Item, from: Option<&UpdateFromSources>) -> Found {
+    /// The level of a DML target and its FROM or USING items, after
+    /// `seed`; the target is not checked against `seed`.
+    fn sources(
+        &mut self,
+        seed: Vec<Item>,
+        target: Item,
+        from: Option<&UpdateFromSources>,
+    ) -> Found {
         let Some(from) = from else {
             return Ok(());
         };
-        let mut level = alloc::vec![target];
+        let mut level = seed;
+        level.push(target);
         self.from(&from.from, &mut level)?;
         self.exprs(&from.sub_where)
     }
 
-    /// A MERGE's own two names are refused where it runs; its target, its
-    /// source and their queries are read here.
+    /// The target, the source and its query, then a target and a source
+    /// of one name; a join as the source has no name of its own.
     pub(super) fn merge(&mut self, m: &MergeStatement) -> Found {
         self.with_ctes(&m.ctes, |w| {
             w.target_named(&m.target);
