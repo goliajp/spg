@@ -92,3 +92,53 @@ fn a_record_casts_to_no_range() {
         ],
     );
 }
+
+#[test]
+fn a_row_type_is_named_as_the_path_reaches_it() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE TEMP TABLE text(a int)", ""),
+            (
+                "SELECT CAST(1 AS text)",
+                "ERROR:  42846: cannot cast type integer to text",
+            ),
+            (
+                "SELECT 1::pg_temp.text",
+                "ERROR:  42846: cannot cast type integer to text",
+            ),
+            ("CREATE TEMP TABLE foo(a int)", ""),
+            (
+                "SELECT 1::foo",
+                "ERROR:  42846: cannot cast type integer to foo",
+            ),
+            ("CREATE TABLE public.bar(a int)", ""),
+            (
+                "SELECT 1::public.bar",
+                "ERROR:  42846: cannot cast type integer to bar",
+            ),
+            ("CREATE SCHEMA s", ""),
+            ("CREATE TABLE s.baz(a int)", ""),
+            (
+                "SELECT 1::s.baz",
+                "ERROR:  42846: cannot cast type integer to s.baz",
+            ),
+            ("CREATE TABLE public.int4(a int)", ""),
+            (
+                "SELECT 1::public.int4",
+                "ERROR:  42846: cannot cast type integer to public.int4",
+            ),
+            ("CREATE TEMP TABLE t1(c text)", ""),
+            ("CREATE TABLE public.p1(c text)", ""),
+            (
+                "DROP TABLE text",
+                "ERROR:  2BP01: cannot drop table text because other objects depend on it\n\
+                 DETAIL:  column c of table t1 depends on type text\n\
+                 column c of table p1 depends on type text\n\
+                 HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+            ),
+            ("SELECT count(*) FROM pg_class WHERE relname = 'text'", "1"),
+        ],
+    );
+}

@@ -169,3 +169,13 @@ pub(crate) fn cast_type_name(cat: &Catalog, e: &spg_sql::ast::Expr) -> Option<St
     let oid = cat.row_type_oid(&type_row_key(cat, n)?)?;
     row_type_name(cat, i64::from(oid))
 }
+
+/// PostgreSQL's refusal of a cast of `v` to the row type of the relation
+/// `key`, the type named as `regtype` shows it.
+pub(crate) fn cast_refused(cat: &Catalog, v: &spg_storage::Value<'_>, key: &str) -> String {
+    let shown = row_type_oid(cat, key)
+        .and_then(|oid| row_type_name(cat, oid))
+        .unwrap_or_else(|| spg_sql::namespace::display_key(key));
+    let from = crate::eval::strings::pg_typeof_name(v);
+    alloc::format!("cannot cast type {from} to {shown}")
+}

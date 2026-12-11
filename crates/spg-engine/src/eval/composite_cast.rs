@@ -77,10 +77,7 @@ pub(super) fn to_row_type(
             apply_composite_cast_typed(v, &comp, ctx.catalog, &[], fit())
         }
         other => Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "cannot cast type {} to {key}",
-                crate::eval::strings::pg_typeof_name(&other),
-            ),
+            detail: crate::system_catalog::row_types::cast_refused(cat, &other, key),
         }),
     })
 }

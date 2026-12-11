@@ -113,12 +113,7 @@ impl Engine {
                 functions.push((f, array));
             }
         }
-        // a temporary table's row type by the name that reaches it
-        let named = if on.starts_with("__spg_temp_") {
-            crate::user_type_arrays::typeof_shown(cat, on)
-        } else {
-            visible_type(cat, on)
-        };
+        let named = type_shown(cat, on);
         // a function, in the order it was made among the rest
         for (function, array) in functions {
             let oid = cat.oid_of(spg_storage::OidClass::Function, &function);
@@ -139,7 +134,7 @@ impl Engine {
                 Dependent::Function(_) => {
                     alloc::format!("{named}{}", if plain { "" } else { "[]" })
                 }
-                _ => visible_type(cat, on),
+                _ => type_shown(cat, on),
             };
             let domain = match &d {
                 Dependent::Type(TypeUse::Domain { domain }) => Some(domain.clone()),
@@ -170,13 +165,13 @@ impl Engine {
         for (s, t) in self.casts_on_type(on) {
             uses.push((
                 Dependent::Cast(s, t),
-                alloc::format!("type {}", visible_type(cat, on)),
+                alloc::format!("type {}", type_shown(cat, on)),
             ));
         }
         for k in self.operators_on_type(on) {
             uses.push((
                 Dependent::Operator(k),
-                alloc::format!("type {}", visible_type(cat, on)),
+                alloc::format!("type {}", type_shown(cat, on)),
             ));
         }
     }
@@ -199,6 +194,16 @@ impl Engine {
                 .unwrap_or(false),
             _ => false,
         };
-        alloc::format!("{}{}", visible_type(cat, on), if array { "[]" } else { "" })
+        alloc::format!("{}{}", type_shown(cat, on), if array { "[]" } else { "" })
+    }
+}
+
+/// The type `on` as a refusal names it: a temporary table's row type by
+/// the name that reaches it, never by the key it is stored under.
+fn type_shown(cat: &spg_storage::Catalog, on: &str) -> String {
+    if on.starts_with("__spg_temp_") {
+        crate::user_type_arrays::typeof_shown(cat, on)
+    } else {
+        visible_type(cat, on)
     }
 }
