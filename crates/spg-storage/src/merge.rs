@@ -78,6 +78,10 @@ fn merge_oids(
         match theirs.get(&k) {
             Some(v) => {
                 m.insert(k, *v);
+                // a temporary number taken from theirs keeps its place
+                if let Some(at) = theirs.made_at(*v) {
+                    m.note_made_at(*v, at);
+                }
             }
             None => {
                 m.remove(&k);
@@ -262,6 +266,14 @@ impl Catalog {
                 oids.remove(key);
             }
         }
+        // this side's places move with its numbers; theirs, merged in
+        // below, are already in the committed numbering
+        if let Some(last) = renumbered.values().max() {
+            let next = last + 1;
+            self.oids
+                .make_mut()
+                .replace_made_at(&renumbered, mine_to, next);
+        }
         merge_oids(&mut self.oids, &base.oids, &start.oids);
         if mine_to == mine_from {
             self.next_oid = base.next_oid;
@@ -274,12 +286,6 @@ impl Catalog {
         }
         if let Some(last) = renumbered.values().max() {
             self.next_oid = last + 1;
-        }
-        if !renumbered.is_empty() {
-            let next = self.next_oid;
-            self.oids
-                .make_mut()
-                .replace_made_at(&renumbered, mine_to, next);
         }
     }
 }

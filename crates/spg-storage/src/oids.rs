@@ -397,6 +397,7 @@ mod tests {
         let start = Catalog::new();
         let mut first = start.clone();
         first.create_enum_type(enum_def("t2")).unwrap();
+        let theirs = first.assign_transient_oid(OidClass::Table, "tmp0");
         let mut second = start.clone();
         second.create_enum_type(enum_def("t1")).unwrap();
         let mid = second.assign_transient_oid(OidClass::Table, "tmp1");
@@ -412,6 +413,10 @@ mod tests {
         second.merge_registries_from(&first, &start);
         assert_eq!(second.oid_of(OidClass::Type, "t3"), Some(NEW_OID_FLOOR + 5));
         placed(&second);
+        // the committed side's temporary number stays after its own and
+        // before this side's, renumbered after them
+        assert!(order(&second, "t2") < second.made_order(theirs));
+        assert!(second.made_order(theirs) < order(&second, "t1"));
         second.create_enum_type(enum_def("t4")).unwrap();
         assert!(second.made_order(last) < order(&second, "t4"));
     }
