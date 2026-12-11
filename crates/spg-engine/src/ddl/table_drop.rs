@@ -137,6 +137,7 @@ impl Engine {
             closure_walked: 0,
             type_uses: Vec::new(),
         };
+        found.walk.tables.clone_from(&found.tables);
         for key in named {
             self.walk_dependents(key, named, &mut found);
         }

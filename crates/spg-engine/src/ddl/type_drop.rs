@@ -290,14 +290,14 @@ impl Engine {
         Ok(())
     }
 
-    /// What uses the row type of relation `key`, which a walk reached
-    /// without the DROP naming it, taken on `walk` each after what depends
-    /// on it; read back, they come after the relation and before what
-    /// reads it, as PostgreSQL 18.6 lists them. A use the walk reached
-    /// already is listed where it was reached.
+    /// What uses the row type of relation `key`, reached by a walk without the DROP naming
+    /// it, taken on `walk` each after what depends on it; read back, after the relation and
+    /// before what reads it, as PG 18.6 lists them. A use already reached is listed there.
     pub(crate) fn walk_row_type_uses(&self, key: &str, walk: &mut Walk) {
         let mut uses: Vec<(Dependent, String)> = Vec::new();
         self.collect_type_uses(key, &mut uses, walk.bodies());
+        // a column of a table the statement drops goes with the table
+        uses.retain(|(u, _)| !within(u, &walk.tables));
         let mut found = Vec::new();
         for (u, on) in uses {
             let d = reached(&u).expect("every use of a type is reached as one");

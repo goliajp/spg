@@ -25,6 +25,8 @@ pub(crate) struct Walk {
     present: Vec<Dependent>,
     /// a schema that goes: what it holds goes with it, unlisted
     inside: Option<String>,
+    /// the tables the statement drops, whose columns go with them
+    pub(crate) tables: Vec<String>,
 }
 
 impl Walk {
@@ -40,6 +42,7 @@ impl Walk {
             deps: Vec::new(),
             present: named.into_iter().collect(),
             inside: None,
+            tables: Vec::new(),
         }
     }
 
