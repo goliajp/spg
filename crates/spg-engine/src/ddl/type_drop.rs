@@ -45,7 +45,7 @@ fn reached(u: &Dependent) -> Option<Reached> {
         Dependent::View(k, _) => Some(Reached::Relation(k.clone())),
         Dependent::Cast(s, t) => Some(Reached::Cast(s.clone(), t.clone())),
         Dependent::Operator(k) => Some(Reached::Operator(k.clone())),
-        Dependent::Type(_) => None,
+        Dependent::Type(u) => Some(Reached::TypeUse(u.clone())),
     }
 }
 
@@ -254,14 +254,7 @@ impl Engine {
             (plan.uses.into_iter()).partition(|(u, _)| matches!(u, Dependent::View(..)));
         for (u, _) in views.into_iter().chain(rest) {
             match u {
-                Dependent::Type(TypeUse::Column { table, column }) => {
-                    self.drop_column_from(&table, column, true, true, super::Reach::FromParent)?;
-                }
-                Dependent::Type(TypeUse::Field { composite, field }) => {
-                    self.active_catalog_mut()
-                        .drop_composite_field(&composite, &field);
-                }
-                Dependent::Type(TypeUse::Domain { domain }) => self.drop_user_type(&domain),
+                Dependent::Type(u) => self.take_type_use(u)?,
                 Dependent::Function(k) => {
                     self.active_catalog_mut().drop_function_by_key(&k);
                 }
@@ -280,6 +273,43 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Take a column, composite field or domain using a type.
+    pub(crate) fn take_type_use(&mut self, u: TypeUse) -> Result<(), EngineError> {
+        match u {
+            TypeUse::Column { table, column } => {
+                self.drop_column_from(&table, column, true, true, super::Reach::FromParent)?;
+            }
+            TypeUse::Field { composite, field } => {
+                self.active_catalog_mut()
+                    .drop_composite_field(&composite, &field);
+            }
+            TypeUse::Domain { domain } => self.drop_user_type(&domain),
+        }
+        Ok(())
+    }
+
+    /// What uses the row type of relation `key`, which a walk reached
+    /// without the DROP naming it, taken on `walk` each after what depends
+    /// on it; read back, they come after the relation and before what
+    /// reads it, as PostgreSQL 18.6 lists them. A use the walk reached
+    /// already is listed where it was reached.
+    pub(crate) fn walk_row_type_uses(&self, key: &str, walk: &mut Walk) {
+        let mut uses: Vec<(Dependent, String)> = Vec::new();
+        self.collect_type_uses(key, &mut uses, walk.bodies());
+        let mut found = Vec::new();
+        for (u, on) in uses {
+            let d = reached(&u).expect("every use of a type is reached as one");
+            if !walk.reach(&d) {
+                found.push((d, on));
+            }
+        }
+        for (d, on) in found.into_iter().rev() {
+            let shown = self.dependent_shown(&d);
+            self.walk_from(&d, &shown, walk);
+            walk.take(d, shown, on);
+        }
     }
 
     /// What uses the type `key`, the columns of the relations `gone` aside,
@@ -343,6 +373,12 @@ impl Engine {
 /// A use of a type as the refusal words it: `column r of table u depends on type t`.
 fn use_line((kind, what): (&str, String), on: &str) -> String {
     alloc::format!("{kind} {what} depends on {on}")
+}
+
+/// How a line names a column, composite field or domain using a type.
+pub(crate) fn type_use_shown(cat: &spg_storage::Catalog, u: &TypeUse) -> String {
+    let (kind, what) = describe_use(cat, &Dependent::Type(u.clone()));
+    alloc::format!("{kind} {what}")
 }
 
 /// What a use of a type is, and its name, as a refusal or a cascade notice words it.

@@ -176,7 +176,7 @@ impl Engine {
                 direct.push((at, Dependent::Key(child, con)));
             }
         }
-        for (f, _) in self.routines_reading(key, found.walk.bodies()) {
+        for f in self.routines_on_relation(key, found.walk.bodies()) {
             let at = cat
                 .oid_of(spg_storage::OidClass::Function, &f)
                 .map(i64::from);

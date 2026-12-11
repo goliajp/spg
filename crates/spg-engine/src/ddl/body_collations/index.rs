@@ -8,11 +8,11 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{BodyForm, CastTarget, ColumnName, Expr, Literal};
+use spg_sql::ast::{BodyForm, CastTarget, Expr, Literal};
 use spg_sql::namespace::{is_qualified, key_from_text, written_key};
 use spg_storage::{Catalog, FunctionDef};
 
-use super::scope::reads_relation;
+use super::scope::{reads_relation, unbound_qualifiers};
 use crate::statement_calls::Seen;
 
 /// One routine's body, by what it names.
@@ -135,21 +135,9 @@ fn read(cat: &Catalog, key: &str, f: &FunctionDef) -> Option<Body> {
                 literal_types(cat, name, args, &mut types);
                 calls.push((String::from(name), args.to_vec()));
             }
-            Seen::Node(Expr::Column(ColumnName {
-                qualifier: Some(q), ..
-            })) => fields.push(q.clone()),
-            Seen::Node(Expr::FieldAccess { base, .. }) => {
-                if let Expr::Column(ColumnName {
-                    qualifier: None,
-                    name,
-                    ..
-                }) = &**base
-                {
-                    fields.push(name.clone());
-                }
-            }
             Seen::Node(_) | Seen::Call(..) => {}
         });
+        unbound_qualifiers(s, &mut |q| fields.push(String::from(q)));
     }
     Some(Body {
         key: String::from(key),

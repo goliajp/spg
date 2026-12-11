@@ -13,6 +13,9 @@ type Key = (OidClass, String);
 pub(crate) struct OidMap {
     by_key: BTreeMap<Key, u32>,
     by_oid: BTreeMap<(OidClass, u32), String>,
+    /// each temporary number with the catalog's next number when it was
+    /// given, which places it among the catalog's; not in the image
+    made_at: BTreeMap<u32, u32>,
 }
 
 impl OidMap {
@@ -64,6 +67,30 @@ impl OidMap {
         Some(old)
     }
 
+    pub(crate) fn note_made_at(&mut self, oid: u32, at: u32) {
+        self.made_at.insert(oid, at);
+    }
+
+    pub(crate) fn made_at(&self, oid: u32) -> Option<u32> {
+        self.made_at.get(&oid).copied()
+    }
+
+    /// Each temporary number's place moved as `renumbered` moved the
+    /// catalog's numbers; one placed at `end`, after them all, to `new_end`.
+    pub(crate) fn replace_made_at(
+        &mut self,
+        renumbered: &BTreeMap<u32, u32>,
+        end: u32,
+        new_end: u32,
+    ) {
+        for at in self.made_at.values_mut() {
+            *at = renumbered
+                .get(at)
+                .copied()
+                .unwrap_or(if *at == end { new_end } else { *at });
+        }
+    }
+
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&Key, &mut u32) -> bool) {
         self.by_key.retain(|k, o| keep(k, o));
         self.reindex();
@@ -103,6 +130,11 @@ impl OidMap {
         for ((c, k), o) in &self.by_key {
             self.by_oid.entry((*c, *o)).or_insert_with(|| k.clone());
         }
+        // a number no longer given is never given again
+        if !self.made_at.is_empty() {
+            let live: alloc::collections::BTreeSet<u32> = self.by_key.values().copied().collect();
+            self.made_at.retain(|o, _| live.contains(o));
+        }
     }
 }
 
@@ -111,6 +143,7 @@ impl From<BTreeMap<Key, u32>> for OidMap {
         let mut m = Self {
             by_key,
             by_oid: BTreeMap::new(),
+            made_at: BTreeMap::new(),
         };
         m.reindex();
         m

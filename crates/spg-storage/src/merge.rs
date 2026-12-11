@@ -275,5 +275,11 @@ impl Catalog {
         if let Some(last) = renumbered.values().max() {
             self.next_oid = last + 1;
         }
+        if !renumbered.is_empty() {
+            let next = self.next_oid;
+            self.oids
+                .make_mut()
+                .replace_made_at(&renumbered, mine_to, next);
+        }
     }
 }

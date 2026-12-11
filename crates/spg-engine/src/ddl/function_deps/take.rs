@@ -34,6 +34,7 @@ impl Engine {
                 Dependent::Trigger(name, table) => {
                     self.active_catalog_mut().drop_trigger(&name, &table);
                 }
+                Dependent::TypeUse(u) => self.take_type_use(u)?,
             }
         }
         Ok(())

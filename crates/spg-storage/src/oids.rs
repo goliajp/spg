@@ -177,8 +177,22 @@ impl Catalog {
 
     pub(crate) fn assign_transient_oid(&mut self, class: OidClass, key: &str) -> u32 {
         let oid = NEXT_TRANSIENT.fetch_add(1, Ordering::Relaxed);
-        self.oids.make_mut().insert((class, String::from(key)), oid);
+        let at = self.next_oid();
+        let oids = self.oids.make_mut();
+        oids.insert((class, String::from(key)), oid);
+        oids.note_made_at(oid, at);
         oid
+    }
+
+    /// Where the object numbered `oid` was made among the rest, for an
+    /// order by creation: a temporary one's number is the process's, so it
+    /// is placed before the catalog's number given next after it.
+    #[must_use]
+    pub fn made_order(&self, oid: u32) -> (u32, u32) {
+        match self.oids.made_at(oid) {
+            Some(at) => (at, oid),
+            None => (oid, u32::MAX),
+        }
     }
 
     /// Make the `classes` entries exactly `wanted`, numbering the missing (temporary: per process).
@@ -374,5 +388,31 @@ mod tests {
         assert_eq!(second.oid_of(OidClass::Type, "t1"), Some(NEW_OID_FLOOR + 3));
         second.create_enum_type(enum_def("t3")).unwrap();
         assert_eq!(second.oid_of(OidClass::Type, "t3"), Some(NEW_OID_FLOOR + 5));
+    }
+
+    /// A temporary number keeps its place among the catalog's, a commit's
+    /// renumbering of them too.
+    #[test]
+    fn a_temporary_number_is_ordered_where_it_was_given() {
+        let start = Catalog::new();
+        let mut first = start.clone();
+        first.create_enum_type(enum_def("t2")).unwrap();
+        let mut second = start.clone();
+        second.create_enum_type(enum_def("t1")).unwrap();
+        let mid = second.assign_transient_oid(OidClass::Table, "tmp1");
+        second.create_enum_type(enum_def("t3")).unwrap();
+        let last = second.assign_transient_oid(OidClass::Table, "tmp2");
+        let order = |c: &Catalog, key: &str| c.made_order(c.oid_of(OidClass::Type, key).unwrap());
+        let placed = |c: &Catalog| {
+            assert!(order(c, "t1") < c.made_order(mid));
+            assert!(c.made_order(mid) < c.made_order(c.array_type_oid("t3").unwrap()));
+            assert!(order(c, "t3") < c.made_order(last));
+        };
+        placed(&second);
+        second.merge_registries_from(&first, &start);
+        assert_eq!(second.oid_of(OidClass::Type, "t3"), Some(NEW_OID_FLOOR + 5));
+        placed(&second);
+        second.create_enum_type(enum_def("t4")).unwrap();
+        assert!(second.made_order(last) < order(&second, "t4"));
     }
 }

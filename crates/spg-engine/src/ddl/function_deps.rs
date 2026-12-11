@@ -31,6 +31,8 @@ pub(crate) enum Dependent {
     Routine(String),
     /// an aggregate, by its key
     Aggregate(String),
+    /// a column, composite field or domain using a relation's row type
+    TypeUse(spg_storage::TypeUse),
 }
 
 impl Engine {

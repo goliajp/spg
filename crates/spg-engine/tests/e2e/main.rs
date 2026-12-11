@@ -350,6 +350,7 @@ mod e2e_domain_round259;
 mod e2e_domain_type;
 mod e2e_domain_type_defaults_920;
 mod e2e_double_quote_dialect_v739;
+mod e2e_drop_cascade_row_type_uses_920;
 mod e2e_drop_column_dependency_900;
 mod e2e_drop_column_drops_checks_v7382;
 mod e2e_drop_expression_if_exists_round187;

@@ -43,16 +43,19 @@ impl Engine {
         if let Some((def, false)) = cat.range_type_of(on) {
             self.collect_uses_of(&def.multirange, uses, bodies);
         }
+        // a temporary relation's number is placed among the catalog's
+        let order = |oid: Option<i64>| {
+            let oid = oid.and_then(|o| u32::try_from(o).ok());
+            oid.map_or((u32::MAX, u32::MAX), |o| cat.made_order(o))
+        };
         let made = |u: &TypeUse| match u {
-            TypeUse::Column { table, .. } => {
-                crate::system_catalog::relation_oid(cat, table).unwrap_or(i64::MAX)
+            TypeUse::Column { table, .. } => order(crate::system_catalog::relation_oid(cat, table)),
+            TypeUse::Field { composite: k, .. } | TypeUse::Domain { domain: k } => {
+                order(cat.oid_of(spg_storage::OidClass::Type, k).map(i64::from))
             }
-            TypeUse::Field { composite: k, .. } | TypeUse::Domain { domain: k } => cat
-                .oid_of(spg_storage::OidClass::Type, k)
-                .map_or(i64::MAX, i64::from),
         };
         // the type's array's uses come first, as PostgreSQL lists them
-        let mut level: Vec<(bool, i64, Dependent)> = cat
+        let mut level: Vec<(bool, (u32, u32), Dependent)> = cat
             .type_uses(on)
             .into_iter()
             // a materialized view's stored column is the view's, listed below
@@ -70,7 +73,7 @@ impl Engine {
             .collect();
         // a view casting to the type, in the order it was made among the rest
         for (view, _, materialized) in self.views_casting_to(on, None) {
-            let oid = crate::system_catalog::relation_oid(cat, &view).unwrap_or(i64::MAX);
+            let oid = order(crate::system_catalog::relation_oid(cat, &view));
             level.push((true, oid, Dependent::View(view, materialized)));
         }
         // a signature names a temporary relation's row type by its bare name
@@ -119,7 +122,7 @@ impl Engine {
         // a function, in the order it was made among the rest
         for (function, array) in functions {
             let oid = cat.oid_of(spg_storage::OidClass::Function, &function);
-            let oid = oid.map_or(i64::MAX, i64::from);
+            let oid = order(oid.map(i64::from));
             level.push((!array, oid, Dependent::Function(function)));
         }
         level.sort_by_key(|(plain, made, _)| (*plain, *made));

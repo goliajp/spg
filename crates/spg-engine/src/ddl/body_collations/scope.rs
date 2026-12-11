@@ -30,6 +30,8 @@ struct Walk<'a> {
     relation: OnRelation<'a>,
     /// a qualifier naming the renamed relation, written with its new name
     qualifier: Option<(&'a str, &'a str)>,
+    /// told each name a column is read through that names no FROM item in scope
+    unbound: Option<&'a mut dyn FnMut(&str)>,
     hit: bool,
 }
 
@@ -71,6 +73,16 @@ pub(in crate::ddl) fn rename_relation(stmt: &mut Statement, old: &str, new: &str
     walk.hit
 }
 
+/// Each name `stmt` reads a column through (`x` of `x.a` or `(x).a`) that
+/// names no FROM item in scope there, so a routine's parameter: a FROM
+/// item's label hides a parameter of the same name.
+pub(in crate::ddl) fn unbound_qualifiers(stmt: &mut Statement, unbound: &mut dyn FnMut(&str)) {
+    let mut none = |_: &mut String, _: bool| false;
+    let mut walk = Walk::new(&mut none, None);
+    walk.unbound = Some(unbound);
+    walk.statement(stmt);
+}
+
 /// Whether `stmt` reads a relation `reads` says yes to: a FROM item, a
 /// MERGE source or a DML target, other than a WITH query.
 pub(in crate::ddl) fn reads_relation(stmt: &mut Statement, reads: &dyn Fn(&str) -> bool) -> bool {
@@ -87,6 +99,7 @@ impl<'a> Walk<'a> {
             levels: Vec::new(),
             relation,
             qualifier,
+            unbound: None,
             hit: false,
         }
     }
@@ -203,6 +216,29 @@ impl<'a> Walk<'a> {
     /// An expression of the current level: its column qualifiers, then its
     /// subqueries, each a level of its own.
     fn expr(&mut self, e: &mut Expr) {
+        if let Some(unbound) = self.unbound.as_mut() {
+            let levels = &self.levels;
+            let labelled = |q: &str| {
+                (levels.iter().flatten()).any(|(n, _)| n.eq_ignore_ascii_case(bare_of(q)))
+            };
+            let _ = e.for_each_node_mut::<()>(
+                &mut |n| {
+                    let name = match n {
+                        Expr::Column(c) => c.qualifier.as_deref(),
+                        Expr::FieldAccess { base, .. } => match &**base {
+                            Expr::Column(c) if c.qualifier.is_none() => Some(c.name.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(q) = name.filter(|q| !is_qualified(q) && !labelled(q)) {
+                        unbound(q);
+                    }
+                    Ok(())
+                },
+                &mut |_| Ok(()),
+            );
+        }
         if let Some((old, new)) = self.qualifier {
             let levels = &self.levels;
             let hit = core::cell::Cell::new(false);

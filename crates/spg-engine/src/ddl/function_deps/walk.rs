@@ -75,6 +75,11 @@ impl Walk {
             Dependent::Relation(k) | Dependent::Routine(k) | Dependent::Aggregate(k) => Some(k),
             Dependent::Default(t, _) | Dependent::Check(t, _) | Dependent::Index(t, _) => Some(t),
             Dependent::Trigger(_, t) => Some(t),
+            Dependent::TypeUse(u) => Some(match u {
+                spg_storage::TypeUse::Column { table, .. } => table,
+                spg_storage::TypeUse::Field { composite, .. } => composite,
+                spg_storage::TypeUse::Domain { domain } => domain,
+            }),
             _ => None,
         };
         let held = |k: &&String| self.inside.as_deref() == Some(spg_sql::namespace::schema_of(k));
@@ -83,6 +88,13 @@ impl Walk {
         }
         self.present.push(d.clone());
         false
+    }
+
+    /// Take `d`, which a line names as `shown`, found depending on `on`,
+    /// after what depends on it.
+    pub(crate) fn take(&mut self, d: Dependent, shown: String, on: String) {
+        self.told.push((shown, on));
+        self.deps.push(d);
     }
 
     /// A line for an object taken outside the walk's own list.
@@ -157,6 +169,10 @@ impl Engine {
         for (_, d) in sorted(direct) {
             self.visit(d, on, walk);
         }
+        // a view's row type goes with it, and what uses the type with it
+        if let Dependent::Relation(v) = d {
+            self.walk_row_type_uses(v, walk);
+        }
     }
 
     fn relation_dependent(&self, key: String) -> (Option<i64>, Dependent) {
@@ -184,15 +200,8 @@ impl Engine {
         let views = self.dependent_views(key).into_iter();
         let views = views.filter(|(_, of)| of.eq_ignore_ascii_case(key));
         let mut out: Vec<_> = views.map(|(v, _)| self.relation_dependent(v)).collect();
-        let mut routines: Vec<String> = (self.routines_reading(key, bodies).into_iter())
-            .map(|(f, _)| f)
-            .collect();
-        for f in self.routines_reading_fields(key, bodies) {
-            if !routines.contains(&f) {
-                routines.push(f);
-            }
-        }
-        out.extend(routines.into_iter().map(|f| self.routine_dependent(f)));
+        let routines = self.routines_on_relation(key, bodies).into_iter();
+        out.extend(routines.map(|f| self.routine_dependent(f)));
         out
     }
 
@@ -272,6 +281,7 @@ impl Engine {
             Dependent::Trigger(name, table) => {
                 alloc::format!("trigger {name} on table {}", rel(table))
             }
+            Dependent::TypeUse(u) => crate::ddl::type_drop::type_use_shown(cat, u),
         }
     }
 }
