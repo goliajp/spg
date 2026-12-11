@@ -28,13 +28,33 @@ pub(crate) fn sql_error(function: &str, e: &EngineError) -> TriggerError {
             Cow::Borrowed(crate::triggers::INTERNAL_WAIT_SQLSTATE),
             alloc::format!("{e}"),
         ),
-        other => crate::sqlstate::error_to_wire(other),
+        other => {
+            let (sqlstate, message) = crate::sqlstate::error_to_wire(other);
+            (sqlstate, without_parse_prefix(other, message))
+        }
     };
     TriggerError::Sql {
         function: function.into(),
         sqlstate,
         message,
     }
+}
+
+/// `message` of `e` without the `parse: ` its Display adds, which SQLERRM
+/// and MESSAGE_TEXT do not show; a raised message keeps whatever it says.
+fn without_parse_prefix(e: &EngineError, message: alloc::string::String) -> alloc::string::String {
+    fn parsed(e: &EngineError) -> bool {
+        match e.innermost() {
+            EngineError::Parse(_) => true,
+            EngineError::Hinted { inner, .. } => parsed(inner),
+            _ => false,
+        }
+    }
+    if !parsed(e) {
+        return message;
+    }
+    let m = message.strip_prefix("parse: ").unwrap_or(&message);
+    alloc::string::String::from(m.strip_prefix("lex: ").unwrap_or(m))
 }
 
 /// The error a function call answers when its body failed with `e`.

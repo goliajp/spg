@@ -1204,6 +1204,7 @@ mod e2e_soundex;
 mod e2e_spg_catalog_round661;
 mod e2e_spg_version;
 mod e2e_sql_function_context_920;
+mod e2e_sqlerrm_parse_error_920;
 mod e2e_sqljson_query_functions_920;
 mod e2e_srf_metadata_probes;
 mod e2e_srf_nesting_round78;
