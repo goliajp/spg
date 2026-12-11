@@ -2876,7 +2876,18 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
         "DEALLOCATE" => {
             let mut words = spg_sql::tx_control::words(sql).skip(1);
             let second = words.next().unwrap_or("");
-            let all = |w: &str| w.eq_ignore_ascii_case("all");
+            // a word ends where the lexer's identifier may go on (`allé`,
+            // `all$1`), so `all` counts only when nothing of a name follows
+            let all = |w: &str| {
+                if !w.eq_ignore_ascii_case("all") {
+                    return false;
+                }
+                let end = w.as_ptr() as usize - sql.as_ptr() as usize + w.len();
+                sql[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, ';' | '-' | '/'))
+            };
             if all(second)
                 || (second.eq_ignore_ascii_case("prepare") && words.next().is_some_and(all))
             {

@@ -265,6 +265,12 @@ fn deallocate_all_is_tagged_with_both_words() {
     assert_eq!(tag_of(&mut s), "PREPARE");
     send_query(&mut s, "DEALLOCATE \"all\"");
     assert_eq!(tag_of(&mut s), "DEALLOCATE");
+    for name in ["allé", "all$1"] {
+        send_query(&mut s, &format!("PREPARE {name} AS SELECT 1"));
+        assert_eq!(tag_of(&mut s), "PREPARE");
+        send_query(&mut s, &format!("DEALLOCATE {name}"));
+        assert_eq!(tag_of(&mut s), "DEALLOCATE", "{name}");
+    }
     send_parse(&mut s, "", "DEALLOCATE ALL");
     send_bind_text(&mut s, "", "", &[]);
     send_execute(&mut s, "");
