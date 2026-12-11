@@ -60,3 +60,35 @@ fn a_regtype_written_in_pg_catalog_is_the_built_in() {
         ],
     );
 }
+
+#[test]
+fn a_record_casts_to_no_range() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            (
+                "SELECT ROW(4)::int4range",
+                "ERROR:  42846: cannot cast type record to int4range",
+            ),
+            (
+                "SELECT ROW(1, 2)::daterange",
+                "ERROR:  42846: cannot cast type record to daterange",
+            ),
+            (
+                "SELECT ROW(4)::int4multirange",
+                "ERROR:  42846: cannot cast type record to int4multirange",
+            ),
+            ("CREATE TABLE public.int4range(a int)", ""),
+            (
+                "SELECT ROW(4)::int4range",
+                "ERROR:  42846: cannot cast type record to int4range",
+            ),
+            (
+                "SELECT ROW(4)::pg_catalog.numrange",
+                "ERROR:  42846: cannot cast type record to numrange",
+            ),
+            ("SELECT (ROW(4)::public.int4range).a", "4"),
+        ],
+    );
+}

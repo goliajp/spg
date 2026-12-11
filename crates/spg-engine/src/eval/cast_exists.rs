@@ -73,6 +73,11 @@ pub(super) fn refuse_missing(
     v: &Value<'_>,
     columns: &[ColumnSchema],
 ) -> Result<(), EvalError> {
+    if let (Value::Composite(_), Some(to)) = (v, built_in_range(target)) {
+        return Err(EvalError::TypeMismatch {
+            detail: alloc::format!("cannot cast type record to {}", pg_type_name_for_error(to)),
+        });
+    }
     let Some(from) = v.data_type() else {
         return Ok(());
     };
@@ -99,6 +104,26 @@ pub(super) fn refuse_missing(
             pg_type_name_for_error(to)
         ),
     })
+}
+
+/// A built-in range or multirange type `target` names, bare or written in
+/// `pg_catalog`.
+fn built_in_range(target: &CastTarget) -> Option<DataType> {
+    let CastTarget::Named(n) = target else {
+        return None;
+    };
+    let bare = match n.rsplit_once('.') {
+        Some((s, b)) if s.trim_matches('"').eq_ignore_ascii_case("pg_catalog") => b,
+        Some(_) => return None,
+        None if spg_sql::namespace::is_qualified(n) => {
+            let s = spg_sql::namespace::schema_of(n);
+            (s.is_empty() || s.eq_ignore_ascii_case("pg_catalog"))
+                .then(|| spg_sql::namespace::bare_of(n))?
+        }
+        None => n,
+    };
+    crate::conversions::type_name_to_data_type(bare.trim_matches('"'))
+        .filter(|t| matches!(t, DataType::Range(_) | DataType::Multirange(_)))
 }
 
 /// Whether `expr` is an oid, which a value holds as a bigint: a cast to
