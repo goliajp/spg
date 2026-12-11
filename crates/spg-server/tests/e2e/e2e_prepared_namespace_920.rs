@@ -249,6 +249,22 @@ fn deallocate_all_is_tagged_with_both_words() {
     assert_eq!(tag_of(&mut s), "DEALLOCATE ALL");
     send_query(&mut s, "deallocate prepare all;");
     assert_eq!(tag_of(&mut s), "DEALLOCATE ALL");
+    send_query(&mut s, "DEALLOCATE ALL -- reset");
+    assert_eq!(tag_of(&mut s), "DEALLOCATE ALL");
+    send_query(&mut s, "DEALLOCATE PREPARE ALL; -- reset");
+    assert_eq!(tag_of(&mut s), "DEALLOCATE ALL");
+    for sql in [
+        "DEALLOCATE /* c */ ALL",
+        "DEALLOCATE all/* c */",
+        "DEALLOCATE ALL;-- reset",
+    ] {
+        send_query(&mut s, sql);
+        assert_eq!(tag_of(&mut s), "DEALLOCATE ALL", "{sql}");
+    }
+    send_query(&mut s, "PREPARE \"all\" AS SELECT 1");
+    assert_eq!(tag_of(&mut s), "PREPARE");
+    send_query(&mut s, "DEALLOCATE \"all\"");
+    assert_eq!(tag_of(&mut s), "DEALLOCATE");
     send_parse(&mut s, "", "DEALLOCATE ALL");
     send_bind_text(&mut s, "", "", &[]);
     send_execute(&mut s, "");

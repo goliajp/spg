@@ -78,6 +78,12 @@ pub fn head_word(sql: &str) -> &str {
     Words(sql).next().unwrap_or("")
 }
 
+/// The words of `sql` in order, skipping comments; a word ends at the first
+/// character that is not alphanumeric or `_`, and a quoted name ends them.
+pub fn words(sql: &str) -> impl Iterator<Item = &str> {
+    Words(sql)
+}
+
 /// Whether a row-valued result from this SQL may carry a write that needs logging.
 #[must_use]
 pub fn sql_is_dmlish(sql: &str) -> bool {

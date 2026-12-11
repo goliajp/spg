@@ -2874,12 +2874,12 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
         // PG tags the drop of every prepared statement `DEALLOCATE ALL`;
         // drivers key their statement cache on that tag
         "DEALLOCATE" => {
-            let last = sql
-                .trim_end()
-                .trim_end_matches(';')
-                .split_ascii_whitespace()
-                .last();
-            if last.is_some_and(|w| w.eq_ignore_ascii_case("all")) {
+            let mut words = spg_sql::tx_control::words(sql).skip(1);
+            let second = words.next().unwrap_or("");
+            let all = |w: &str| w.eq_ignore_ascii_case("all");
+            if all(second)
+                || (second.eq_ignore_ascii_case("prepare") && words.next().is_some_and(all))
+            {
                 "DEALLOCATE ALL".to_string()
             } else {
                 "DEALLOCATE".to_string()
