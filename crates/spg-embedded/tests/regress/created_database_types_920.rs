@@ -159,3 +159,50 @@ fn an_array_of_an_enum_from_a_subquery_keeps_its_type() {
         assert_eq!(one(&mut db, sql), want, "{sql}");
     }
 }
+
+/// A column of a user type is that type in a created database too: a
+/// column added with a default cast to its type takes it, an operator, a
+/// CASE arm's literal and a cast name the type bare, and a user cast from
+/// it is found. In a database made by CREATE DATABASE the added column's
+/// default was refused as "of type en" against a column "of type en".
+#[test]
+fn a_column_of_a_user_type_is_that_type_in_both_databases() {
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE DATABASE x1").unwrap();
+    for database in ["postgres", "x1"] {
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        db.execute("RESET search_path").unwrap();
+        for sql in [
+            "CREATE TYPE en AS ENUM ('x')",
+            "CREATE TABLE ot (c en)",
+            "INSERT INTO ot VALUES ('x')",
+            "ALTER TABLE ot ADD COLUMN d en DEFAULT 'x'::en",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        for (sql, want) in [
+            (
+                "SELECT c + 1 FROM ot",
+                "operator does not exist: en + integer",
+            ),
+            (
+                "SELECT CASE WHEN true THEN c ELSE 'zz' END FROM ot",
+                "invalid input value for enum en: \"zz\"",
+            ),
+            ("SELECT c::int FROM ot", "cannot cast type en to integer"),
+        ] {
+            let err = db.query(sql).unwrap_err().to_string();
+            assert!(err.contains(want), "{database}: {sql}: {err}");
+        }
+        for sql in [
+            "CREATE FUNCTION en_int(en) RETURNS int LANGUAGE sql AS 'SELECT 7'",
+            "CREATE CAST (en AS int) WITH FUNCTION en_int(en)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        assert_eq!(one(&mut db, "SELECT c::int FROM ot"), "7", "{database}");
+    }
+}

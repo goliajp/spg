@@ -327,10 +327,16 @@ impl Catalog {
         self.typename_key(written)
     }
 
-    /// The stored key `key` itself when a user type has it.
+    /// The key a user type stored under `key` has in the session's
+    /// database, as an expression of that type carries it. A column being
+    /// defined keeps the bare key (`en`) where a created database keys the
+    /// type with its database.
     #[must_use]
     pub fn stored_type_key(&self, key: &str) -> Option<String> {
-        self.holds_user_type(key).then(|| String::from(key))
+        self.holds_user_type(key).then(|| {
+            let database = self.names().database.clone();
+            Self::in_database(database.as_deref(), crate::stored_type_key(key)).into_owned()
+        })
     }
 
     /// The stored key of the first user type called `bare` on the search
