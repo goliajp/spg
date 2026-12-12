@@ -27,8 +27,25 @@ impl Engine {
         .collect()
     }
 
+    /// What runs once every action is written: the keys' actions (`keys`),
+    /// then the AFTER row triggers. Where the statement reads on after them
+    /// (`reads_on`, a RETURNING) the SET LOCALs they made end here.
+    pub(crate) fn merge_after_part(
+        &mut self,
+        table: (&str, &[ColumnSchema]),
+        keys: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+        (cfg, fired, set): (Option<&str>, &[MergeFired], &[String]),
+        (cancel, reads_on): (CancelToken<'_>, bool),
+    ) -> Result<(), EngineError> {
+        let mark = crate::routine_settings::locals_mark();
+        keys(self)?;
+        self.merge_after_rows(table, cfg, fired, set, cancel)?;
+        self.end_after_part(mark, reads_on);
+        Ok(())
+    }
+
     /// `set`: the columns the UPDATE actions set.
-    pub(crate) fn merge_after_rows(
+    fn merge_after_rows(
         &mut self,
         (table, columns): (&str, &[ColumnSchema]),
         session_cfg: Option<&str>,

@@ -233,19 +233,15 @@ fn a_trigger_that_takes_a_shadowing_path_in_a_transaction_reads_its_later_assign
 
 #[test]
 fn a_trigger_that_takes_a_shadowing_path_outside_a_transaction_block() {
-    // PostgreSQL 18.6 stores `int4range` here too; outside a transaction
-    // block SPG puts the body's local set_config back before the assignment
-    // reads its names, so the cast still reads the built-in (a known gap)
+    // the body's local set_config lasts until the INSERT ends, as its
+    // implicit transaction does
     let mut e = shadowing_trigger();
     all(
         &mut e,
         &[
-            (
-                "INSERT INTO public.t VALUES (1)",
-                "ERROR:  22P02: malformed range literal: \"(1)\"\n\
-                 DETAIL:  Missing comma after lower bound.",
-            ),
-            ("SELECT count(*) FROM public.t", "0"),
+            ("INSERT INTO public.t VALUES (1)", ""),
+            ("SELECT a, b FROM public.t", "1|int4range"),
+            ("SHOW search_path", "\"$user\", public"),
         ],
     );
 }

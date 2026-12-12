@@ -13,9 +13,13 @@ use spg_storage::{Row, Value};
 use super::OpenCursor;
 use crate::{Engine, EngineError};
 
-/// What a PL/pgSQL block's savepoint keeps: the catalog, and the names of
-/// the cursors open.
-pub(crate) type BlockSaved = (spg_storage::Catalog, alloc::collections::BTreeSet<String>);
+/// What a PL/pgSQL block's savepoint keeps: the catalog, the names of the
+/// cursors open, and where the settings changed outside a transaction stood.
+pub(crate) type BlockSaved = (
+    spg_storage::Catalog,
+    alloc::collections::BTreeSet<String>,
+    crate::routine_settings::LocalsMark,
+);
 
 pub(super) fn refused(sqlstate: &'static str, message: String) -> EngineError {
     EngineError::Raised {
@@ -121,11 +125,13 @@ fn writes_in_with(s: &SelectStatement) -> bool {
 impl Engine {
     pub(crate) fn block_savepoint(&self) -> BlockSaved {
         let open = self.sess().cursors.keys().cloned().collect();
-        (self.active_catalog().clone(), open)
+        let locals = crate::routine_settings::locals_mark();
+        (self.active_catalog().clone(), open, locals)
     }
 
-    pub(crate) fn roll_block_back(&mut self, (catalog, open): BlockSaved) {
+    pub(crate) fn roll_block_back(&mut self, (catalog, open, locals): BlockSaved) {
         self.put_catalog_back(catalog);
+        self.roll_locals_back(locals);
         self.sess_mut().cursors.retain(|n, _| open.contains(n));
     }
 

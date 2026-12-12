@@ -8,8 +8,10 @@ use spg_sql::ast::{FunctionParallel, FunctionVolatility, RoutineAction};
 use spg_storage::{FunctionDef, Value};
 
 mod frames;
+mod locals;
 
 pub(crate) use frames::{in_frame, note_plain, scoped_local};
+pub(crate) use locals::{LocalsMark, locals_mark};
 
 use crate::eval::{EvalContext, EvalError};
 use crate::{Engine, EngineError, QueryResult};

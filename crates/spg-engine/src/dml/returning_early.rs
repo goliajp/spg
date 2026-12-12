@@ -11,14 +11,22 @@ use spg_storage::Value;
 use super::source_rows::SourceRows;
 use super::update_rows::Written;
 use super::{InsertApplied, InsertTarget, returning};
+use crate::routine_settings::LocalsMark;
 use crate::{Engine, EngineError, QueryResult};
 
-/// A statement's RETURNING rows, held until the rest of it has run.
-pub(crate) struct Early(pub(super) Option<QueryResult>);
+/// A statement's RETURNING rows, held until the rest of it has run, and
+/// where the settings changed outside a transaction block stood then.
+pub(crate) struct Early(Option<QueryResult>, LocalsMark);
 
 impl Early {
-    /// The statement's answer, when it has a RETURNING.
-    pub(crate) fn done(self, _e: &mut Engine) -> Option<QueryResult> {
+    fn new(r: Option<QueryResult>) -> Self {
+        Early(r, crate::routine_settings::locals_mark())
+    }
+
+    /// The statement's answer, when it has a RETURNING, once what ran
+    /// after the rows were written is over.
+    pub(crate) fn done(self, e: &mut Engine) -> Option<QueryResult> {
+        e.end_after_part(self.1, false);
         self.0
     }
 }
@@ -32,7 +40,7 @@ impl Engine {
         applied: &InsertApplied,
     ) -> Result<Early, EngineError> {
         let Some(items) = stmt.returning else {
-            return Ok(Early(None));
+            return Ok(Early::new(None));
         };
         let (versions, old_versions) = applied.6.iter().copied().unzip();
         let images = returning::Images {
@@ -45,7 +53,7 @@ impl Engine {
         };
         let rows = applied.0.clone();
         self.build_returning(stmt.table, stmt.alias, items, rows, images)
-            .map(|r| Early(Some(r)))
+            .map(|r| Early::new(Some(r)))
     }
 
     /// The NEW row is the default; its xmax is 0. Takes the images out of
@@ -57,7 +65,7 @@ impl Engine {
         sources: Option<SourceRows>,
     ) -> Result<Early, EngineError> {
         let Some(items) = &stmt.returning else {
-            return Ok(Early(None));
+            return Ok(Early::new(None));
         };
         let news = core::mem::take(&mut w.news);
         let images = returning::Images {
@@ -69,7 +77,7 @@ impl Engine {
             sources,
         };
         self.build_returning(&stmt.table, stmt.alias.as_deref(), items, news, images)
-            .map(|r| Early(Some(r)))
+            .map(|r| Early::new(Some(r)))
     }
 
     /// The OLD row, as it was before removal, is the default; NEW is NULL,
@@ -82,7 +90,7 @@ impl Engine {
         sources: Option<SourceRows>,
     ) -> Result<Early, EngineError> {
         let Some(items) = &stmt.returning else {
-            return Ok(Early(None));
+            return Ok(Early::new(None));
         };
         let del_xmax = self.writer_version_for_current_stmt() as i64;
         let images = returning::Images {
@@ -102,6 +110,6 @@ impl Engine {
             rows.to_vec(),
             images,
         )
-        .map(|r| Early(Some(r)))
+        .map(|r| Early::new(Some(r)))
     }
 }

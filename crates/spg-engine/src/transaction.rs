@@ -224,8 +224,7 @@ impl Engine {
         }))
     }
 
-    /// Apply a `SET LOCAL`: it lasts until the transaction ends. Outside a transaction block it
-    /// lasts no longer than the routine making it, and is nothing at the top of a statement.
+    /// Apply a `SET LOCAL`: it lasts until the transaction ends, outside a block the statement's.
     pub(crate) fn set_local_param(&mut self, name: String, value: spg_sql::ast::SetValue) {
         if self.own_open_tx().is_none() {
             let before = self
@@ -243,7 +242,7 @@ impl Engine {
     /// Apply a plain `SET` (or `set_config(…, false)`): in a transaction
     /// block it is kept at COMMIT and undone at ROLLBACK.
     pub(crate) fn set_param_in_session(&mut self, name: String, value: spg_sql::ast::SetValue) {
-        crate::routine_settings::note_plain(&name);
+        self.note_plain_change(&name);
         let _ = self.tx_gucs();
         self.set_session_param(name.clone(), value);
         self.keep_setting(&name);
@@ -251,7 +250,7 @@ impl Engine {
 
     /// `RESET name` — a plain `SET` to the default.
     pub(crate) fn clear_param_in_session(&mut self, name: &str) {
-        crate::routine_settings::note_plain(name);
+        self.note_plain_change(name);
         let _ = self.tx_gucs();
         self.clear_session_param(name);
         self.keep_setting(name);

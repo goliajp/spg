@@ -1221,31 +1221,26 @@ impl Engine {
         }
     }
 
-    /// The `catch_unwind` firewall (hosted `std` builds) every statement entry path runs under: a
-    /// panic out of statement execution becomes [`EngineError::Internal`] after the in-flight
-    /// transaction's shadow is discarded, so the caller sees an SQL error and the engine stays up.
-    ///
-    /// Sound because every uncommitted write lives in the transaction's shadow catalog, merged into
-    /// `self.world.catalog` only at COMMIT: dropping the shadow discards all half-applied work,
-    /// redo buffers included, which is why `AssertUnwindSafe` over `&mut self` is safe. Generic
-    /// over `T` so the read-only prepared-SELECT paths, which open no shadow, share the same
-    /// firewall.
+    /// The `catch_unwind` firewall every statement entry runs under (`std` builds): a panic
+    /// becomes [`EngineError::Internal`]. Every uncommitted write is in the transaction's shadow
+    /// catalog, so dropping the shadow is the whole rollback, for the read-only prepared paths too.
     #[cfg(feature = "std")]
     fn catch_stmt_panic<T>(
         &mut self,
         run: impl FnOnce(&mut Self) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
         extern crate std;
+        let (depths, entry) = (self.body_depths(), self.locals_entry());
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
         match caught {
             Ok(result) => result,
             Err(payload) => {
-                // The panic unwound past every `?`-return in the executor. `current_tx` is Some
-                // here (set by the caller); roll that tx back by discarding its shadow. A statement
-                // that panicked in autocommit before any shadow was opened simply has nothing to
-                // drop (`discard_tx_on_panic` is infallible).
+                // the panic unwound past every `?`: drop the tx's shadow (an autocommit statement
+                // may have none yet), end what the bodies it left were in the middle of
                 let tx_id = self.current_tx.unwrap_or(IMPLICIT_TX);
                 self.discard_tx_on_panic(tx_id);
+                self.end_transaction_locals(Some(entry));
+                self.set_body_depths(depths);
                 Err(panic_payload_to_engine_error(payload.as_ref()))
             }
         }

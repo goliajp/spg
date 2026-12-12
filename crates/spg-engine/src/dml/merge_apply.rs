@@ -179,7 +179,8 @@ impl Engine {
             }
             rest = later;
         }
-        self.finish_merge_actions(t, st, xmin, cancel)
+        let reads_on = stmt.returning.is_some();
+        self.finish_merge_actions(t, st, xmin, (cancel, reads_on))
     }
 
     fn finish_merge_actions(
@@ -187,7 +188,7 @@ impl Engine {
         t: &MergeTarget<'_>,
         mut st: Applied,
         xmin: u64,
-        cancel: CancelToken<'_>,
+        (cancel, reads_on): (CancelToken<'_>, bool),
     ) -> Result<MergeStats, EngineError> {
         if let Some(plan) = st
             .at_end
@@ -217,22 +218,19 @@ impl Engine {
         // written, as PostgreSQL's run at the end of the statement: a row a
         // later source row unlinks from a deleted parent stays
         let gone = core::mem::take(&mut st.gone);
-        self.cascade_fk_deletes(
-            t.name,
-            &gone,
-            ParentKeyView::Written,
-            &mut Default::default(),
-        )?;
-        self.merge_inserted_keys(t.name, &st.inserted)?;
-        let deleted: &[&str] = if gone.is_empty() { &[] } else { &["DELETE"] };
-        self.fire_fk_before(t.name, deleted, cancel)?;
-        self.merge_after_rows(
-            (t.name, t.cols),
-            st.cfg.as_deref(),
-            &st.fired,
-            &st.set,
-            cancel,
-        )?;
+        let keys = |e: &mut Self| {
+            e.cascade_fk_deletes(
+                t.name,
+                &gone,
+                ParentKeyView::Written,
+                &mut Default::default(),
+            )?;
+            e.merge_inserted_keys(t.name, &st.inserted)?;
+            let deleted: &[&str] = if gone.is_empty() { &[] } else { &["DELETE"] };
+            e.fire_fk_before(t.name, deleted, cancel)
+        };
+        let after = (st.cfg.as_deref(), st.fired.as_slice(), st.set.as_slice());
+        self.merge_after_part((t.name, t.cols), keys, after, (cancel, reads_on))?;
         Ok(st.stats)
     }
 

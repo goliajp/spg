@@ -28,11 +28,13 @@ impl Engine {
         )
     }
 
-    /// A `SET LOCAL` statement outside a transaction block sets nothing,
-    /// and says so.
+    /// A `SET LOCAL` statement a client sends outside a transaction block
+    /// lasts only as long as itself, and says so. One a body runs is in the
+    /// statement's implicit transaction and lasts until that ends.
     pub(crate) fn warn_local_outside_block(&mut self, local: bool) {
-        // a routine's runs in the statement's implicit transaction
-        if local && self.own_open_tx().is_none() && !crate::routine_settings::in_frame() {
+        let shallow = self.sess().routine_depth == 0 && self.trigger_depth() == 0;
+        let top = (cfg!(not(feature = "std")) || shallow) && !crate::routine_settings::in_frame();
+        if local && top && self.own_open_tx().is_none() {
             self.warning(String::from(
                 "SET LOCAL can only be used in transaction blocks",
             ));

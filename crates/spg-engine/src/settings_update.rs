@@ -48,10 +48,8 @@ impl Engine {
         } else {
             pval
         };
-        // outside a transaction a local change lasts no longer than the
-        // routine making it, and the call when none is
-        let passing =
-            is_local && self.own_open_tx().is_none() && !crate::routine_settings::in_frame();
+        // where nothing can take a local change back it lasts only the call
+        let passing = cfg!(not(feature = "std")) && is_local && self.own_open_tx().is_none();
         let before = self.session_param(&pname).map(String::from);
         if is_local && !passing {
             self.set_local_param(pname.clone(), spg_sql::ast::SetValue::String(pval));

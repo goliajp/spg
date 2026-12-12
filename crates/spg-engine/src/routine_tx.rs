@@ -130,6 +130,22 @@ impl Engine {
         (result, None)
     }
 
+    /// How deep in bodies and triggers the session is, for
+    /// [`Self::set_body_depths`] to put back after a panic unwound out of them.
+    pub(crate) fn body_depths(&self) -> (u32, u32, u32) {
+        let s = self.sess();
+        let triggers = s.trigger_depth.load(core::sync::atomic::Ordering::Relaxed);
+        (s.routine_depth, s.routine_tx.atomic_depth, triggers)
+    }
+
+    pub(crate) fn set_body_depths(&mut self, (routines, atomic, triggers): (u32, u32, u32)) {
+        let s = self.sess_mut();
+        s.routine_depth = routines;
+        s.routine_tx.atomic_depth = atomic;
+        s.trigger_depth
+            .store(triggers, core::sync::atomic::Ordering::Relaxed);
+    }
+
     /// A body begins (`by` 1) or ends (`by` -1); `atomic` for a function's or a trigger's.
     pub(crate) fn routine_entered(&mut self, atomic: bool, by: i32) {
         let s = self.sess_mut();
@@ -185,6 +201,8 @@ impl Engine {
                 .expect("an active statement keeps its point");
             self.put_catalog_back(point);
         }
+        // the transaction the SET LOCALs so far were made in is over
+        self.end_transaction_locals(None);
         self.sess_mut().routine_tx.fresh = true;
         Ok(QueryResult::CommandOk {
             affected: 0,

@@ -3749,31 +3749,25 @@ impl Engine {
                 // round 151 — a WITH-headed body keeps its own ctes; the
                 // body statement routes through its writable-CTE entry.
                 let body = (**body).clone();
-                let result = self.exec_insert(body)?;
+                let result = self.as_with_body(|e| e.exec_insert(body))?;
                 self.cte_returning_or_empty(&cte.name, result)
             }
             CteBody::Update(body) => {
-                // round 151 — a WITH-headed body keeps its own ctes; the
-                // body statement routes through its writable-CTE entry.
                 let body = (**body).clone();
-                let result = self.exec_update_cancel(&body, cancel)?;
+                let result = self.as_with_body(|e| e.exec_update_cancel(&body, cancel))?;
                 self.cte_returning_or_empty(&cte.name, result)
             }
             CteBody::Delete(body) => {
-                // round 151 — a WITH-headed body keeps its own ctes; the
-                // body statement routes through its writable-CTE entry.
                 let body = (**body).clone();
-                let result = self.exec_delete_cancel(&body, cancel)?;
+                let result = self.as_with_body(|e| e.exec_delete_cancel(&body, cancel))?;
                 self.cte_returning_or_empty(&cte.name, result)
             }
             // v7.39 (round 149) — PG 17 allows MERGE as a CTE body;
             // without RETURNING the alias materialises empty, as with
             // the other data-modifying bodies.
             CteBody::Merge(body) => {
-                // round 151 — a WITH-headed body keeps its own ctes; the
-                // body statement routes through its writable-CTE entry.
                 let body = (**body).clone();
-                let result = self.exec_merge_cancel(&body, cancel)?;
+                let result = self.as_with_body(|e| e.exec_merge_cancel(&body, cancel))?;
                 self.cte_returning_or_empty(&cte.name, result)
             }
         }

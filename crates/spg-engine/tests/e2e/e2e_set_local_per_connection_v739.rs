@@ -105,7 +105,8 @@ fn an_unrelated_open_transaction_does_not_change_what_set_local_does() {
         answer(true),
         "a second connection's transaction changed this connection's answer"
     );
-    assert_eq!(answer(false), "<unset>", "and the answer is PG's");
+    // the SET LOCAL made the placeholder, which outlives its value
+    assert_eq!(answer(false), "", "and the answer is PG's");
 }
 
 #[test]
