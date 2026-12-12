@@ -185,6 +185,19 @@ pub(super) fn constraint_name_taken(table: &spg_storage::Table, name: &str) -> b
 }
 
 impl Engine {
+    /// `DROP CONSTRAINT IF EXISTS` of a name the table does not have.
+    pub(super) fn skip_missing_constraint(
+        &mut self,
+        tbl: &str,
+        name: &str,
+    ) -> Result<(), crate::EngineError> {
+        self.notice(alloc::format!(
+            "constraint \"{name}\" of relation \"{}\" does not exist, skipping",
+            spg_sql::namespace::relname(tbl)
+        ));
+        Ok(())
+    }
+
     /// The table in this database whose primary key or unique constraint is
     /// backed by the index named `index`.
     pub(super) fn table_keyed_by(&self, index: &str) -> Option<String> {
