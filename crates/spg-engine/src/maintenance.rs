@@ -111,7 +111,8 @@ impl Engine {
     }
 
     /// `TRUNCATE [TABLE] <t>[, ...] [RESTART IDENTITY]`: every row of each
-    /// named table goes, and RESTART IDENTITY resets its sequences.
+    /// named table goes, and RESTART IDENTITY resets its sequences. A table
+    /// comes as its key; a name that reached no table comes as written.
     pub(crate) fn exec_truncate(
         &mut self,
         tables: &[String],
@@ -122,7 +123,7 @@ impl Engine {
         // a view or a sequence is a relation TRUNCATE cannot empty
         for n in tables {
             let cat = self.active_catalog();
-            if cat.get(n).is_none() && (cat.view(n).is_some() || cat.has_sequence(n)) {
+            if cat.get_by_key(n).is_none() && (cat.view(n).is_some() || cat.has_sequence(n)) {
                 return Err(EngineError::Raised {
                     sqlstate: alloc::borrow::Cow::Borrowed("42809"),
                     message: alloc::format!(
@@ -132,17 +133,6 @@ impl Engine {
                 });
             }
         }
-        // By key from here on: a written `public.t` is not the path's `t`.
-        let keyed: Vec<String> = tables
-            .iter()
-            .map(|n| {
-                self.active_catalog()
-                    .get(n)
-                    .map_or(n, |t| &t.schema().name)
-                    .clone()
-            })
-            .collect();
-        let tables = &keyed[..];
         let mut targets: Vec<String> = tables.to_vec();
         if !tables.is_empty() {
             for name in tables {

@@ -2562,8 +2562,8 @@ impl Engine {
                 // 9.0.4 — `cascade` used to be recorded and dropped here.
                 // It decides whether emptying a table that another one references is refused or
                 // takes that one with it, so the flag has to reach the truncate.
-                self.with_truncate_triggers(&tables, cancel, |e| {
-                    e.exec_truncate(tables.as_slice(), restart_identity, only, cascade)
+                self.with_truncate_triggers(&tables, cancel, |e, keys| {
+                    e.exec_truncate(keys, restart_identity, only, cascade)
                 })
             }
             // v6.7.3 — COMPACT COLD SEGMENTS.

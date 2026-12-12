@@ -1315,6 +1315,7 @@ mod e2e_trigger_when_round138;
 mod e2e_trunc_negative_ndigits_round99;
 mod e2e_trunc_numeric;
 mod e2e_truncate;
+mod e2e_truncate_moved_path_920;
 mod e2e_trust_login_bootstrap_920;
 mod e2e_truth_value_round346;
 mod e2e_ts_delete_filter;

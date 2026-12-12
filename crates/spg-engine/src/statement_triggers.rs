@@ -244,18 +244,20 @@ impl Engine {
         found.map_or_else(|| String::from(table), |t| t.schema().name.clone())
     }
 
-    /// TRUNCATE between each listed table's TRUNCATE statement triggers.
+    /// TRUNCATE between each listed table's TRUNCATE statement triggers;
+    /// `run` empties the tables the names reached as the statement started,
+    /// whatever path a BEFORE trigger set.
     pub(crate) fn with_truncate_triggers(
         &mut self,
         tables: &[String],
         cancel: CancelToken<'_>,
-        run: impl FnOnce(&mut Self) -> Result<crate::QueryResult, EngineError>,
+        run: impl FnOnce(&mut Self, &[String]) -> Result<crate::QueryResult, EngineError>,
     ) -> Result<crate::QueryResult, EngineError> {
         let keys: Vec<String> = tables.iter().map(|t| self.start_key(t, false)).collect();
         for t in &keys {
             self.fire_statement_triggers(t, &["TRUNCATE"], "BEFORE", cancel)?;
         }
-        let r = run(self)?;
+        let r = run(self, &keys)?;
         for t in &keys {
             self.fire_statement_triggers(t, &["TRUNCATE"], "AFTER", cancel)?;
         }
