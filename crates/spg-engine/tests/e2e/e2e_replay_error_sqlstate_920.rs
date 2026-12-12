@@ -175,3 +175,29 @@ fn an_old_jsonb_insert_handler_catches_the_error_from_dynamic_sql() {
         r#"jsonb_insert(): cannot replace existing key "a""#
     );
 }
+
+#[test]
+fn old_dynamic_sql_keeps_its_array_and_json_shape_errors() {
+    let expressions = [
+        "'{{pg_class,pg_type}}'::regclass[]",
+        r#"json_array_elements('{"a":1}')"#,
+    ];
+    let actual = expressions.map(|expression| {
+        let mut engine = Engine::new();
+        let definition = format!(
+            "CREATE FUNCTION shape_error() RETURNS text LANGUAGE plpgsql AS $$
+                BEGIN
+                    EXECUTE $query$SELECT {expression}$query$;
+                    RETURN 'ok';
+                EXCEPTION WHEN OTHERS THEN
+                    RETURN SQLSTATE;
+                END $$"
+        );
+        engine.replay_as_older_release(true);
+        let created = spg_engine::replaying_committed(|| run(&mut engine, &definition));
+        engine.replay_as_older_release(false);
+        assert_eq!(created, "", "{expression}");
+        run(&mut engine, "SELECT shape_error()")
+    });
+    assert_eq!(actual, ["22P02", "42883"]);
+}
