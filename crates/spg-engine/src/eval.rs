@@ -2184,23 +2184,12 @@ fn eval_cast_arm(
     if !ctx.mysql_dialect && !matches!(v, Value::Null) {
         cast_exists::refuse_missing(expr, target, &v, ctx.columns)?;
     }
-    let reg_cast = |v: &Value<'static>| {
-        reg_arrays::cast_arm(v, target, |l, to| {
-            eval_cast_arm(&Expr::Literal(l), to, row, ctx)
-        })
+    let mut v = match reg_arrays::cast_arm(v, target, ctx, |l, to| {
+        eval_cast_arm(&Expr::Literal(l), to, row, ctx)
+    }) {
+        Ok(result) => return result,
+        Err(v) => v,
     };
-    let mut v = match reg_arrays::cast_target(target) {
-        Some(_) => match crate::array_shape::reshape(v, |items| {
-            reg_cast(&items).expect("a reg array target")
-        }) {
-            Ok(shaped) => return shaped,
-            Err(v) => v,
-        },
-        None => v,
-    };
-    if let Some(r) = reg_cast(&v) {
-        return r;
-    }
     // a name written with its schema is looked up through it
     let reg = match target {
         CastTarget::RegClass | CastTarget::RegType => true,

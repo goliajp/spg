@@ -65,3 +65,39 @@ fn old_stored_handlers_keep_their_error_codes_in_index_keys() {
         "2"
     );
 }
+
+#[test]
+fn an_old_nested_regclass_handler_keeps_its_index_keys() {
+    let mut engine = Engine::new();
+    assert_eq!(run(&mut engine, "CREATE TABLE indexed (v int)"), "");
+    assert_eq!(run(&mut engine, "INSERT INTO indexed VALUES (1)"), "");
+    let definition =
+        "CREATE FUNCTION nested_array_key(int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM '{{pg_class,pg_type}}'::regclass[];
+            RETURN 0;
+        EXCEPTION WHEN OTHERS THEN
+            RETURN $1;
+        END $$";
+    engine.replay_as_older_release(true);
+    let outcomes = spg_engine::replaying_committed(|| {
+        [
+            run(&mut engine, definition),
+            run(
+                &mut engine,
+                "CREATE UNIQUE INDEX nested_array_idx ON indexed (nested_array_key(v))",
+            ),
+        ]
+    });
+    engine.replay_as_older_release(false);
+    assert_eq!(outcomes, ["", ""]);
+    assert_eq!(run(&mut engine, "SELECT nested_array_key(2)"), "2");
+    assert_eq!(run(&mut engine, "INSERT INTO indexed VALUES (2)"), "");
+    assert_eq!(
+        run(
+            &mut engine,
+            "SELECT v FROM indexed WHERE nested_array_key(v) = 2"
+        ),
+        "2"
+    );
+}

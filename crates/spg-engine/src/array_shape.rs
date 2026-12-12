@@ -16,15 +16,8 @@ pub(crate) mod assignment;
 pub(crate) mod dims;
 pub(crate) use dims::{element, subscript};
 mod nested;
-pub(crate) use nested::{MAX_DIMS, TOO_DEEP};
-
-/// The array input error which has no literal in its primary message.
-pub fn dimension_input_error(text: &str) -> Option<&'static str> {
-    match nested::parse(text, true)? {
-        Err(detail) if detail == TOO_DEEP => Some(TOO_DEEP),
-        _ => None,
-    }
-}
+pub use nested::dimension_input_error;
+pub(crate) use nested::{LiteralShape, MAX_DIMS, TOO_DEEP};
 
 fn malformed(text: &str, detail: &str) -> String {
     format!("malformed array literal: \"{text}\" DETAIL: {detail}")
@@ -42,7 +35,7 @@ pub(crate) fn coerce_text(
     col_name: &str,
     position: usize,
 ) -> Option<Result<Value<'static>, EngineError>> {
-    let parsed = nested::parse(text, true)?;
+    let parsed = nested::parse(text, LiteralShape::NestedBraces)?;
     Some(parsed.map_err(err).and_then(|(dims, body)| {
         let items = crate::conversions::coerce_value(
             Value::text(body.clone()),
@@ -125,7 +118,7 @@ pub(crate) fn cast(
     if shapeable_target(target).is_none() {
         return Err(v);
     }
-    reshape(v, |items| {
+    reshape(v, LiteralShape::ExplicitBounds, |items| {
         crate::eval::cast::cast_value_ref_in(items, target, mysql)
     })
 }
@@ -133,7 +126,8 @@ pub(crate) fn cast(
 /// [`cast`] with the plain array cast given as `elements`.
 pub(crate) fn reshape(
     v: Value<'static>,
-    elements: impl Fn(Value<'static>) -> Result<Value<'static>, EvalError>,
+    literal_shape: LiteralShape,
+    mut elements: impl FnMut(Value<'static>) -> Result<Value<'static>, EvalError>,
 ) -> Result<Result<Value<'static>, EvalError>, Value<'static>> {
     let mismatch = |detail| EvalError::TypeMismatch { detail };
     match v {
@@ -141,7 +135,7 @@ pub(crate) fn reshape(
             let ShapedArray { dims, items } = *a;
             Ok(elements(items).map(|items| Value::shaped(dims, items)))
         }
-        Value::Text(s) => match nested::parse(&s, false) {
+        Value::Text(s) => match nested::parse(&s, literal_shape) {
             None => Err(Value::Text(s)),
             Some(Err(detail)) => Ok(Err(mismatch(detail))),
             Some(Ok((dims, body))) => Ok((|| {

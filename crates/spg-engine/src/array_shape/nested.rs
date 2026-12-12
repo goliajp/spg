@@ -10,17 +10,29 @@ use alloc::vec::Vec;
 
 use spg_storage::ArrayDim;
 
+pub(crate) enum LiteralShape {
+    ExplicitBounds,
+    NestedBraces,
+}
+
+/// The array input error which has no literal in its primary message.
+pub fn dimension_input_error(text: &str) -> Option<&'static str> {
+    matches!(parse(text, LiteralShape::NestedBraces), Some(Err(detail)) if detail == TOO_DEEP)
+        .then_some(TOO_DEEP)
+}
+
 /// `text`'s shape and the one-dimensional text of its elements, or `None`
-/// for a plain array of one dimension from 1. Nested braces are read only
-/// where `nesting` is allowed or bounds are written: a cast reads them as
-/// the column it would be written to does.
-pub(super) fn parse(text: &str, nesting: bool) -> Option<Result<(Vec<ArrayDim>, String), String>> {
+/// for a plain array of one dimension from 1.
+pub(super) fn parse(
+    text: &str,
+    literal_shape: LiteralShape,
+) -> Option<Result<(Vec<ArrayDim>, String), String>> {
     let (bounds, body) = match split_dims(text) {
         Some(Ok((dims, body))) => (Some(dims), body),
         Some(Err(e)) => return Some(Err(e)),
         None => (None, text.trim_start()),
     };
-    if bounds.is_none() && !nesting {
+    if bounds.is_none() && matches!(literal_shape, LiteralShape::ExplicitBounds) {
         return None;
     }
     let read = match nested(body) {
