@@ -163,12 +163,53 @@ fn a_before_row_trigger_still_runs_before_returning() {
                 "insert into tb values (7) returning 'X8', a, current_setting('my.x')",
                 "X8|7|before7",
             ),
-            ("set my.x = '0'", ""),
-            ("create table ta(a int primary key, b int)", ""),
+        ],
+    );
+}
+
+#[test]
+fn an_insert_through_a_view_reads_returning_before_the_after_trigger() {
+    let mut e = logged_table();
+    steps(
+        &mut e,
+        &[
             ("create view va as select a, b from ta", ""),
             (
-                "insert into va values (9, 9) returning 'X9', a, current_setting('my.x')",
-                "X9|9|0",
+                "insert into va values (9, 9), (10, 10) \
+                 returning 'X9', a, current_setting('my.x'), (select count(*) from lg)",
+                "X9|9|0|0\nX9|10|0|0",
+            ),
+            (
+                "select current_setting('my.x'), (select count(*) from lg)",
+                "insert10|2",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_row_by_row_insert_reads_returning_between_its_before_and_after_triggers() {
+    let mut e = logged_table();
+    steps(
+        &mut e,
+        &[
+            (
+                "create function trg_b() returns trigger language plpgsql as $$begin \
+                 perform set_config('my.x', 'before' || new.a, false); return new; end$$",
+                "",
+            ),
+            (
+                "create trigger b before insert on ta for each row execute function trg_b()",
+                "",
+            ),
+            (
+                "insert into ta values (1, 1) \
+                 returning 'R1', a, current_setting('my.x'), (select count(*) from lg)",
+                "R1|1|before1|0",
+            ),
+            (
+                "select current_setting('my.x'), (select count(*) from lg)",
+                "insert1|1",
             ),
         ],
     );
