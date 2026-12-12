@@ -342,6 +342,7 @@ mod e2e_distinct_from_date_diff;
 mod e2e_distinct_index_walk_r1047;
 mod e2e_distinct_on;
 mod e2e_div_erf;
+mod e2e_dml_alias_seek_920;
 mod e2e_dml_object_errors_round701;
 mod e2e_dml_seq_scan_stats_round455;
 mod e2e_dml_target_not_cte_round149;

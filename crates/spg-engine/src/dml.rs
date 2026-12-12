@@ -703,7 +703,7 @@ impl Engine {
             if let Some((col_pos, key)) = try_pk_predicate(
                 w,
                 &schema_cols,
-                stmt.table.as_str(),
+                stmt.alias.as_deref().unwrap_or(stmt.table.as_str()),
                 self.sess().speaks_mysql,
                 // v7.38.18 (S2) — this table's database collation.
                 self.active_catalog()
@@ -907,7 +907,7 @@ impl Engine {
                 schema_cols,
                 self.active_catalog(),
                 table,
-                stmt.table.as_str(),
+                stmt.alias.as_deref().unwrap_or(stmt.table.as_str()),
                 &scan_snapshot,
                 self.sess().speaks_mysql,
             )
@@ -1477,7 +1477,7 @@ impl Engine {
             if let Some((col_pos, key)) = try_pk_predicate(
                 w,
                 &schema_cols,
-                stmt.table.as_str(),
+                stmt.alias.as_deref().unwrap_or(stmt.table.as_str()),
                 self.sess().speaks_mysql,
                 // v7.38.18 (S2) — this table's database collation.
                 self.active_catalog()
@@ -1711,7 +1711,7 @@ impl Engine {
                 &schema_cols,
                 self.active_catalog(),
                 table,
-                stmt.table.as_str(),
+                stmt.alias.as_deref().unwrap_or(stmt.table.as_str()),
                 &scan_snapshot,
                 mysql_dialect,
             )
