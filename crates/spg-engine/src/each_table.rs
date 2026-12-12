@@ -53,9 +53,10 @@ pub(crate) fn rows(
     arg: &Value,
     name: &str,
     value: DataType,
+    mysql: bool,
 ) -> Result<Vec<Row<'static>>, EvalError> {
     let as_text = value == DataType::Text;
-    let pairs = crate::json::each_rows(arg, as_text, name)?;
+    let pairs = crate::json::each_rows_in(arg, as_text, name, mysql)?;
     Ok(pairs
         .into_iter()
         .map(|(k, v)| {

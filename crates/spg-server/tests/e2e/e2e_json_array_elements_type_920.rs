@@ -110,3 +110,30 @@ fn json_array_elements_are_json_values() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn json_set_returning_functions_report_the_rejected_shape() {
+    let (child, mut session) = start(&unique_dir());
+    let _child = crate::common::ChildGuard(child);
+    for (sql, message) in [
+        (
+            r#"SELECT json_array_elements('{"a":1}')"#,
+            "cannot call json_array_elements on a non-array",
+        ),
+        (
+            "SELECT json_array_elements_text('1')",
+            "cannot call json_array_elements_text on a scalar",
+        ),
+        (
+            "SELECT * FROM json_each('[1]')",
+            "cannot deconstruct an array as an object",
+        ),
+        (
+            "SELECT * FROM json_each_text('1')",
+            "cannot deconstruct a scalar",
+        ),
+    ] {
+        let (code, main, _) = crate::e2e_error_position_900::refused(&mut session, sql);
+        assert_eq!((code.as_str(), main.as_str()), ("22023", message), "{sql}");
+    }
+}
