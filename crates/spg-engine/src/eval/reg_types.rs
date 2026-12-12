@@ -278,6 +278,28 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
     }
 }
 
+/// The refusal of a cast of `v` to regclass or regtype.
+pub(super) fn not_castable(v: &Value<'_>, target: &spg_sql::ast::CastTarget) -> EvalError {
+    let from = crate::conversions::pg_type_name_for_error_opt(v.data_type());
+    // A logged PL/pgSQL handler can match the original 42883.
+    if crate::replay_mode::older_release()
+        || crate::replay_mode::stored()
+        || !matches!(v, Value::RegClass(..) | Value::RegType(..))
+    {
+        return EvalError::TypeMismatch {
+            detail: format!(
+                "::regtype / ::regclass accepts TEXT (name) or integer (oid), got {from}"
+            ),
+        };
+    }
+    let to = if matches!(target, spg_sql::ast::CastTarget::RegType) {
+        "regtype"
+    } else {
+        "regclass"
+    };
+    fail(format!("cannot cast type {from} to {to}"))
+}
+
 /// A cast to `kind` of any value: text resolves by name, a number is an
 /// oid, a reg value keeps its oid; `None` for a value that does not cast.
 pub(crate) fn cast(
