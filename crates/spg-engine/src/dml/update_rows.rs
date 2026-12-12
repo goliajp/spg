@@ -1,6 +1,6 @@
 //! An UPDATE's writes, the row locks taken before them, and what follows
-//! once every row is written: the keys' actions, AFTER row triggers, the
-//! counters and RETURNING. The batch path writes all its rows in one call;
+//! once every row is written: RETURNING, then the keys' actions, AFTER row
+//! triggers and the counters. The batch path writes all its rows in one call;
 //! the row-by-row path (`by_row`) one row per call.
 
 use alloc::vec::Vec;
@@ -16,15 +16,15 @@ use crate::{CancelToken, Engine, EngineError, QueryResult};
 #[derive(Default)]
 pub(super) struct Written {
     /// the rows as written, for RETURNING
-    news: Vec<Vec<Value<'static>>>,
+    pub(super) news: Vec<Vec<Value<'static>>>,
     /// the rows as they were, for RETURNING OLD
-    olds: Vec<Vec<Value<'static>>>,
+    pub(super) olds: Vec<Vec<Value<'static>>>,
     written: usize,
     /// the rows whose values changed: MySQL counts those
     changed: usize,
     rid_pairs: Vec<(RowId, RowId)>,
-    versions: Vec<returning::Version>,
-    old_versions: Vec<Option<(returning::Version, u64)>>,
+    pub(super) versions: Vec<returning::Version>,
+    pub(super) old_versions: Vec<Option<(returning::Version, u64)>>,
     transition: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
     after_rows: Vec<(Row<'static>, Row<'static>)>,
 }
@@ -176,12 +176,13 @@ impl Engine {
             &super::fk_row_triggers::TriggerList,
             Option<&str>,
         ),
-        w: Written,
+        mut w: Written,
         sources: Option<source_rows::SourceRows>,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        self.record_update_pairs(&stmt.table, w.rid_pairs);
-        self.note_updated(&stmt.table, w.transition);
+        self.record_update_pairs(&stmt.table, core::mem::take(&mut w.rid_pairs));
+        self.note_updated(&stmt.table, core::mem::take(&mut w.transition));
+        let early = self.update_early(stmt, &mut w, sources)?;
         self.fire_fk_before(&stmt.table, &[], cancel)?;
         // AFTER row triggers run once the statement and the keys' actions are done, live
         let (mut deferred, mut notices) = (Vec::new(), Vec::new());
@@ -214,17 +215,8 @@ impl Engine {
         if affected > 0 {
             self.maybe_autovacuum(&stmt.table);
         }
-        // the NEW row is the default; its xmax is 0
-        if let Some(items) = &stmt.returning {
-            let images = returning::Images {
-                old: Some(w.olds),
-                new: Some(w.news.clone()),
-                xmax: alloc::vec![0i64; w.news.len()],
-                versions: w.versions,
-                old_versions: w.old_versions,
-                sources,
-            };
-            return self.build_returning(&stmt.table, stmt.alias.as_deref(), items, w.news, images);
+        if let Some(r) = early.done(self) {
+            return Ok(r);
         }
         Ok(QueryResult::CommandOk {
             affected,

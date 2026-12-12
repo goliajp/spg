@@ -36,6 +36,8 @@ pub(crate) mod mysql_auto;
 mod not_null_name;
 mod partition_move;
 pub(crate) mod returning;
+mod returning_early;
+use returning_early::Early;
 mod rule_actions;
 mod set_targets;
 mod source_leaves;
@@ -1979,6 +1981,7 @@ impl Engine {
             table.delete_rows(&positions) + cold_shadow_count
         };
         let _ = table;
+        let early = self.delete_early(stmt, &to_delete_rows, versions, sources)?;
         // the referencing keys act once the rows are gone, as PostgreSQL's do
         self.cascade_fk_deletes(
             &stmt.table,
@@ -2020,28 +2023,8 @@ impl Engine {
         if affected > 0 {
             self.maybe_autovacuum(&stmt.table);
         }
-        // the OLD row, as it was before removal, is the default; NEW is
-        // NULL, and the removed version's xmax is this writer, nonzero
-        if let Some(items) = &stmt.returning {
-            let del_xmax = self.writer_version_for_current_stmt() as i64;
-            let images = returning::Images {
-                old: Some(to_delete_rows.clone()),
-                new: None,
-                xmax: alloc::vec![del_xmax; to_delete_rows.len()],
-                old_versions: versions
-                    .iter()
-                    .map(|w| Some((*w, del_xmax as u64)))
-                    .collect(),
-                versions,
-                sources,
-            };
-            return self.build_returning(
-                &stmt.table,
-                stmt.alias.as_deref(),
-                items,
-                to_delete_rows,
-                images,
-            );
+        if let Some(r) = early.done(self) {
+            return Ok(r);
         }
         Ok(QueryResult::CommandOk {
             affected,
@@ -2991,6 +2974,11 @@ impl Engine {
                 xmin_for_stmt,
             )?;
         }
+        let target = InsertTarget {
+            table: &stmt.table,
+            alias: stmt.alias.as_deref(),
+            returning: stmt.returning.as_ref(),
+        };
         #[cfg(feature = "std")]
         if self.world.is_shared() && self.own_tx_in_place() {
             let fits = before_insert_triggers.is_empty()
@@ -3018,17 +3006,9 @@ impl Engine {
             )?;
             self.mysql_note_insert_conflicts(conflict_info, applied.7, skipped_count);
             // a table with triggers never takes this path (`section_safety`)
-            return self.finish_insert(
-                InsertTarget {
-                    table: &stmt.table,
-                    alias: stmt.alias.as_deref(),
-                    returning: stmt.returning.as_ref(),
-                },
-                &also_ins,
-                column_meta,
-                raised_notices,
-                applied,
-            );
+            let early = self.insert_early(target, &applied)?;
+            let notices = raised_notices;
+            return self.finish_insert(target, &also_ins, column_meta, notices, applied, early);
         }
         let fired = before_insert_triggers.iter().chain(&after_insert_triggers);
         // a WHEN calls functions through the reader too
@@ -3074,6 +3054,7 @@ impl Engine {
                 || !after_update.is_empty(),
         )?;
         let _ = table;
+        let early = self.insert_early(target, &applied)?;
         self.fire_fk_before(&stmt.table, &[], CancelToken::none())?;
         let mut applied = applied;
         self.after_insert_rows(
@@ -3084,22 +3065,13 @@ impl Engine {
             &mut raised_notices,
         )?;
         self.mysql_note_insert_conflicts(conflict_info, applied.7, skipped_count);
-        self.finish_insert(
-            InsertTarget {
-                table: &stmt.table,
-                alias: stmt.alias.as_deref(),
-                returning: stmt.returning.as_ref(),
-            },
-            &also_ins,
-            column_meta,
-            raised_notices,
-            applied,
-        )
+        let notices = raised_notices;
+        self.finish_insert(target, &also_ins, column_meta, notices, applied, early)
     }
 
     /// What an INSERT does once its rows are in the table: the ON
     /// CONFLICT update pairs recorded, trigger SQL and DO ALSO rules run,
-    /// RETURNING projected, the modified-row count kept.
+    /// the modified-row count kept; the RETURNING read before them answers.
     fn finish_insert(
         &mut self,
         stmt: InsertTarget<'_>,
@@ -3107,6 +3079,7 @@ impl Engine {
         column_meta: &[ColumnSchema],
         raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)>,
         applied: InsertApplied,
+        early: Early,
     ) -> Result<QueryResult, EngineError> {
         let (
             returning_rows,
@@ -3115,11 +3088,10 @@ impl Engine {
             oc_pairs,
             oc_old_images,
             oc_xmax,
-            written,
+            _,
             (ins, upd, _),
         ) = applied;
         self.count_writes(stmt.table, ins, upd, 0);
-        let (versions, old_versions) = written.into_iter().unzip();
         self.note_written(stmt.table, &returning_rows, &oc_xmax, &oc_old_images);
         // ON CONFLICT's update pairs go on the transaction once the table is free
         self.record_update_pairs(stmt.table, oc_pairs);
@@ -3144,18 +3116,8 @@ impl Engine {
         if self.catalog_change_is_committed() && affected > 0 {
             self.count_modified_rows(stmt.table, affected as u64);
         }
-        // the row written (inserted, or updated on conflict) is the
-        // default; OLD is the conflicting row, or NULL for a plain insert
-        if let Some(items) = stmt.returning {
-            let images = returning::Images {
-                old: Some(oc_old_images),
-                new: Some(returning_rows.clone()),
-                xmax: oc_xmax,
-                versions,
-                old_versions,
-                sources: None,
-            };
-            return self.build_returning(stmt.table, stmt.alias, items, returning_rows, images);
+        if let Some(r) = early.done(self) {
+            return Ok(r);
         }
         Ok(QueryResult::CommandOk {
             affected,

@@ -1095,6 +1095,7 @@ mod e2e_replay_range_end_920;
 mod e2e_replica_identity_920;
 mod e2e_replication_slots_round550;
 mod e2e_return_next_round66;
+mod e2e_returning_before_after_triggers_920;
 mod e2e_returning_functions_920;
 mod e2e_returning_old_new_round126;
 mod e2e_returning_snapshot_920;

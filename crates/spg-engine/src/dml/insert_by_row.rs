@@ -220,6 +220,7 @@ impl Engine {
             };
             self.update_ends(&t, &plan, own)?;
         }
+        let early = self.insert_early(u.target, &applied)?;
         self.fire_fk_before(table, &[], CancelToken::none())?;
         let mut notices = Vec::new();
         self.after_insert_rows(
@@ -229,6 +230,6 @@ impl Engine {
             &mut applied,
             &mut notices,
         )?;
-        self.finish_insert(u.target, &also_ins, u.cols, notices, applied)
+        self.finish_insert(u.target, &also_ins, u.cols, notices, applied, early)
     }
 }
