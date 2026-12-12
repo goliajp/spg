@@ -53,7 +53,7 @@ impl Walk {
 
     /// Whether `d` is already reached, marking nothing.
     pub(crate) fn has(&self, d: &Dependent) -> bool {
-        self.present.contains(d)
+        self.present.iter().any(|p| p.is(d))
     }
 
     /// A walk from the objects schema `schema` holds, the schema's drop
@@ -71,7 +71,7 @@ impl Walk {
 
     /// Whether `d` is already reached, and marks it reached.
     pub(crate) fn reach(&mut self, d: &Dependent) -> bool {
-        if self.present.contains(d) {
+        if self.has(d) {
             return true;
         }
         let owner = match d {

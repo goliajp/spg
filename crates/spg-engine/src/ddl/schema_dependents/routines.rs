@@ -76,6 +76,10 @@ impl Engine {
             Removal::Function(k) => Some(Dependent::Routine(k.clone())),
             Removal::Trigger(n, t) => Some(Dependent::Trigger(n.clone(), t.clone())),
             Removal::Default(t, c) => Some(Dependent::Default(t.clone(), c.clone())),
+            Removal::Column(t, c) => Some(Dependent::TypeUse(spg_storage::TypeUse::Column {
+                table: t.clone(),
+                column: c.clone(),
+            })),
             _ => None,
         };
         let named = (held.iter().filter_map(|(k, kind, _)| held_dep(k, kind)))

@@ -40,6 +40,23 @@ pub(crate) enum Dependent {
     TypeUse(spg_storage::TypeUse),
 }
 
+impl Dependent {
+    /// Whether both are one object: a generated column is also a use of its type.
+    fn is(&self, other: &Self) -> bool {
+        fn column(d: &Dependent) -> Option<(&String, &String)> {
+            match d {
+                Dependent::Generated(t, c)
+                | Dependent::TypeUse(spg_storage::TypeUse::Column {
+                    table: t,
+                    column: c,
+                }) => Some((t, c)),
+                _ => None,
+            }
+        }
+        self == other || column(self).is_some_and(|k| column(other) == Some(k))
+    }
+}
+
 impl Engine {
     /// Whether the call `name(args)` resolves to the function keyed
     /// `fkey`: the one overload of that arity, or among several the one
