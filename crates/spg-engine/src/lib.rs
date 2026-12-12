@@ -337,6 +337,7 @@ mod select;
 pub mod selectivity;
 mod sequence;
 mod sequence_def;
+mod sequence_join;
 mod session;
 mod session_auth;
 mod settings_update;

@@ -4014,12 +4014,12 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<Option<QueryResult>, EngineError> {
         if !from.joins.is_empty() {
-            // v7.37.x (docker-fair LEFTJOIN 71 % attack) — LEFT JOIN elimination: when a LEFT
-            // JOIN's right side is referenced ONLY in the ON equality and the right-side join key
-            // is UNIQUE/PK, the join preserves outer cardinality exactly and contributes no values
-            // used downstream. Drop the entire join. PG does this on the `SELECT COUNT(*) FROM A
-            // LEFT JOIN B ON B.pk = A.fk` shape — A's row count is what survives, B never has to be
-            // touched.
+            if let Some(derived) = self.sequences_as_derived(stmt) {
+                return self.exec_bare_select_cancel(&derived, cancel).map(Some);
+            }
+            // LEFT JOIN elimination: a right side referenced only in the ON equality on its
+            // UNIQUE/PK key keeps the outer row count and adds no values, so the join is dropped
+            // (`SELECT COUNT(*) FROM A LEFT JOIN B ON B.pk = A.fk` never touches B)
             if let Some(eliminated) = self.try_eliminate_redundant_left_joins(stmt) {
                 return self.exec_bare_select_cancel(&eliminated, cancel).map(Some);
             }
