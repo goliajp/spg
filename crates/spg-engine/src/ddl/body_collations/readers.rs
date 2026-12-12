@@ -147,9 +147,10 @@ impl Engine {
 }
 
 /// `function f(integer)`, or `procedure p()`, with its schema unless the
-/// path reaches it by its bare name: a built-in of the same signature
-/// comes first unless the path lists the schema ahead of `pg_catalog`, so
-/// a `public.lower(text)` is shown with its schema.
+/// path reaches it by its bare name: a built-in of the same signature, an
+/// aggregate too, comes first unless the path lists the schema ahead of
+/// `pg_catalog`, so a `public.lower(text)` or `public.max(integer)` is
+/// shown with its schema.
 pub(crate) fn routine_shown(cat: &Catalog, f: &FunctionDef) -> String {
     let kind = if crate::procedure::is_procedure(f) {
         "procedure"
@@ -166,7 +167,7 @@ pub(crate) fn routine_shown(cat: &Catalog, f: &FunctionDef) -> String {
             u32::try_from(oid).expect("a built-in oid fits in u32"),
         )
     };
-    let builtin = crate::system_catalog::builtin_function(bare, Some(&types));
+    let builtin = crate::system_catalog::builtin_routine(bare, Some(&types));
     let builtin_first = !ahead && matches!(builtin, Ok(Some((oid, _))) if !hidden(oid));
     let name = if !builtin_first && cat.functions_on_path(bare).iter().any(|g| g.name == f.name) {
         String::from(bare)

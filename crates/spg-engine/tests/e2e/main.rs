@@ -363,6 +363,7 @@ mod e2e_drop_matview_dependents_920;
 mod e2e_drop_owned_view_aggregate_920;
 mod e2e_drop_reaches_routines_920;
 mod e2e_drop_role_920;
+mod e2e_drop_routine_shadows_aggregate_920;
 mod e2e_drop_row_type_reach_920;
 mod e2e_drop_view_dependents_900;
 mod e2e_drop_view_routines_920;
