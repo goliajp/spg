@@ -332,6 +332,9 @@ pub(crate) fn index_for_expression(
     let wanted = alloc::format!("{expr}");
     let bound = crate::ddl::ts_config_binding::bound_on_path(expr).map(|e| alloc::format!("{e}"));
     let mut named = expr.clone();
+    // a call by a built-in's name the path answers with a user function
+    // was stored bound to it
+    crate::ddl::stored_names::bind_shadowing_expr(&mut named, &table.schema().columns, cat);
     crate::ddl::stored_names::bind_expr(&mut named, cat);
     let named = alloc::format!("{named}");
     let fits = |k: &String| *k == wanted || *k == named || bound.as_ref() == Some(k);

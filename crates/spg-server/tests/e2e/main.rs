@@ -1192,6 +1192,7 @@ mod e2e_statement_clock_900;
 mod e2e_statement_timeout;
 mod e2e_statement_timeout_body_920;
 mod e2e_statistics_920;
+mod e2e_stored_call_binds_shadowing_920;
 mod e2e_stored_collations_920;
 mod e2e_stored_expr_rename_920;
 mod e2e_streamed_error_runs_once_920;

@@ -38,6 +38,9 @@ fn bind_collation(n: &mut Expr, cat: &Catalog) {
 pub(crate) fn write_expr_for_path(e: &mut Expr, cat: &Catalog, cols: &[ColumnSchema]) {
     walk(e, &mut |n| {
         view_routines::write_node(n, cat);
+        if let Expr::FunctionCall { name, args, .. } = n {
+            crate::default_text::user_call_args::write_call(name, args, cols, cat);
+        }
         view_operators::write_node(n, cat, cols);
         super::extension_names::write_node(n, cat, cols);
         if let Expr::Collate { collation, .. } = n {
@@ -89,15 +92,25 @@ pub(crate) fn bind_ddl(stmt: &mut Statement, cat: &Catalog) {
             }
         }
         Statement::CreateDomain(d) => {
+            let value = domain_value(crate::conversions::column_type_to_data_type(d.base_type));
             for e in d.default.iter_mut().chain(d.checks.iter_mut()) {
+                bind_shadowing_expr(e, &value, cat);
                 bind(e);
             }
         }
         Statement::AlterDomain {
+            name,
             action:
                 AlterDomainAction::AddConstraint { check: e, .. } | AlterDomainAction::SetDefault(e),
-            ..
-        } => bind(e),
+        } => {
+            let base = cat
+                .typename_key(name)
+                .and_then(|k| cat.domain_types().get(&k));
+            if let Some(d) = base {
+                bind_shadowing_expr(e, &domain_value(d.base_type), cat);
+            }
+            bind(e);
+        }
         Statement::CreatePolicy(p) => {
             for e in p.using.iter_mut().chain(p.with_check.as_mut()) {
                 bind(e);
@@ -124,6 +137,23 @@ pub(crate) fn bind_ddl(stmt: &mut Statement, cat: &Catalog) {
         }
         _ => {}
     }
+}
+
+/// A domain's `VALUE`, of its base type `ty`.
+fn domain_value(ty: spg_storage::DataType) -> [ColumnSchema; 1] {
+    [ColumnSchema::new("value", ty, true)]
+}
+
+/// Each call in `e` that reaches a user function by a name a built-in has
+/// too, bound to it, its arguments typed by `cols`.
+pub(crate) fn bind_shadowing_expr(e: &mut Expr, cols: &[ColumnSchema], cat: &Catalog) {
+    walk(e, &mut |n| {
+        if let Expr::FunctionCall { name, args, syntax } = n
+            && syntax.is_written()
+        {
+            crate::default_text::user_call_args::bind_shadowing_call(name, args, cols, cat);
+        }
+    });
 }
 
 fn column(c: &mut ColumnDef, bind: &mut dyn FnMut(&mut Expr)) {

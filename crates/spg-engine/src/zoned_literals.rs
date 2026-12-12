@@ -142,10 +142,12 @@ impl Engine {
                 convert_user_calls(expr, &cols, self.active_catalog());
             }
         }
-        // each column's CHECKs and default call user functions as resolved now
+        // each column's CHECKs, generation and default call user functions
+        // as resolved now
         for c in &mut s.columns {
             let named = c.constraint_names.checks.iter_mut().map(|(_, e)| e);
-            for e in c.check.iter_mut().chain(named) {
+            let generated = c.generated_stored_expr.as_deref_mut();
+            for e in c.check.iter_mut().chain(named).chain(generated) {
                 convert_user_calls(e, &cols, self.active_catalog());
             }
             if let Some(d) = &mut c.default {
@@ -171,6 +173,13 @@ impl Engine {
             {
                 self.fold_zoned(expr, &cols)?;
                 convert_user_calls(expr, &cols, self.active_catalog());
+            }
+            // a column added with a CHECK or a generation, as CREATE TABLE's
+            if let AlterTableTarget::AddColumn { column, .. } = target {
+                let generated = column.generated_stored_expr.as_deref_mut();
+                for e in column.check.iter_mut().chain(generated) {
+                    convert_user_calls(e, &cols, self.active_catalog());
+                }
             }
             // a default a column is added with or given, as CREATE TABLE's
             let default = match target {

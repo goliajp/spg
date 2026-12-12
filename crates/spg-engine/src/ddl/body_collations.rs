@@ -67,6 +67,20 @@ fn edited_through(stmt: &mut Statement, ed: &Edit<'_>) -> bool {
     }
 }
 
+/// The named parameters of `s` a body reads as columns, by the types
+/// they were declared with.
+fn param_columns(s: &CreateFunctionStatement) -> Vec<spg_storage::ColumnSchema> {
+    (s.args.iter())
+        .filter_map(|a| match (&a.name, &a.ty) {
+            (Some(n), spg_sql::ast::FunctionArgType::Typed(t)) => {
+                let ty = crate::conversions::column_type_to_data_type(*t);
+                Some(spg_storage::ColumnSchema::new(n.clone(), ty, true))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 impl Engine {
     /// The body `s` stores: a SQL-standard one with the relations and user
     /// collations it names bound, as PostgreSQL 18.6 binds them by oid.
@@ -85,7 +99,12 @@ impl Engine {
         let Ok(mut stmts) = spg_sql::parser::parse_stored_statements(body) else {
             return body.clone();
         };
+        let params = param_columns(s);
         for stmt in &mut stmts {
+            if let Statement::Select(sel) = stmt {
+                let cat = self.active_catalog();
+                crate::default_text::user_call_args::bind_shadowing(sel, &params, cat);
+            }
             self.bind_statement_names(stmt);
         }
         printed(&stmts)

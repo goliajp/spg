@@ -9981,14 +9981,14 @@ pub(crate) fn render_indexdef_in(
     );
     match &idx.partial_predicate {
         Some(pred) => {
-            // 8.0.3 — PG's catalog form (see `catalog_deparse`): a bare
-            // boolean column is not parenthesised, a literal is typed.
+            // PG's catalog form: a bare boolean column unparenthesised, a literal typed
             let names = crate::ddl::stored_names::shown_for_path(pred, cat, &t.schema().columns);
-            let wrapped = crate::catalog_deparse::predicate_text_in(
+            let wrapped = crate::catalog_deparse::predicate_text_view(
                 names.as_deref().unwrap_or(pred),
                 &t.schema().columns,
                 qualify_in,
                 pretty,
+                Some(cat),
             )
             .unwrap_or_else(|| {
                 let p = pred.trim();

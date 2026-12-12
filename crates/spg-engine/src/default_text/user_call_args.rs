@@ -15,6 +15,9 @@ use spg_storage::{Catalog, ColumnSchema, OidClass};
 use crate::default_text::user_resolve::{Reached, reach_call, refusal};
 use crate::default_text::{Arg, Unresolved};
 
+mod shadowed;
+pub(crate) use shadowed::{bind_shadowing, bind_shadowing_call, write_call, write_calls};
+
 /// The declared type of a call's argument: an untyped string or NULL has
 /// none yet, a column or a cast of a user type has that type's. `None`
 /// where it cannot be told without a value, or is a placeholder's.
@@ -293,14 +296,17 @@ fn convert_args(
 }
 
 /// Each call of a user function in an expression a table stores (a CHECK,
-/// a default, an index key) converted the same way, over `cols`.
+/// a default, an index key) converted the same way, over `cols`; one by a
+/// name a built-in has too is bound to the user function, which a later
+/// search path would otherwise pass over for the built-in.
 pub(crate) fn convert_expr(e: &mut Expr, cols: &[ColumnSchema], cat: &Catalog) {
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |n| {
             if let Expr::FunctionCall { name, args, syntax } = n
                 && syntax.is_written()
             {
-                convert_args(name, args, cols, cat, false);
+                let shadows = super::builtin_procs::is_name(name);
+                convert_args(name, args, cols, cat, shadows);
             }
             Ok(())
         },
@@ -346,22 +352,6 @@ pub(crate) fn convert_index(
 pub(crate) fn convert_select(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &Catalog) {
     each_call(s, outer, cat, &mut |name, args, cols| {
         convert_args(name, args, cols, cat, true);
-    });
-}
-
-/// Each call bound to a user function by a name a built-in has too, written
-/// bare where the path's own choice for its arguments is that function.
-pub(crate) fn write_calls(s: &mut SelectStatement, cat: &Catalog) {
-    use spg_sql::namespace::{bare_of, is_qualified};
-    each_call(s, &[], cat, &mut |name, args, cols| {
-        if is_qualified(name)
-            && super::builtin_procs::is_name(bare_of(name))
-            && let Some(bound) = reached_over(cat, name, args, cols)
-            && let Some(found) = reached_over(cat, bare_of(name), args, cols)
-            && core::ptr::eq(bound, found)
-        {
-            *name = String::from(bare_of(name));
-        }
     });
 }
 
