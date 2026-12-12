@@ -431,6 +431,7 @@ mod e2e_fk_child_row_triggers_920;
 )]
 mod e2e_fk_internal_triggers_920;
 mod e2e_fk_parent_actions_920;
+mod e2e_float_to_wide_numeric_920;
 mod e2e_flusher;
 mod e2e_flusher_idle_gate_round176;
 mod e2e_folded_constant_types_920;
