@@ -541,6 +541,7 @@ mod e2e_json_key_position_920;
 mod e2e_json_path;
 mod e2e_json_timestamptz_wire_v7409;
 mod e2e_json_verbatim_920;
+mod e2e_jsonb_insert_error_920;
 mod e2e_jsonb_numeric_equality_920;
 mod e2e_jsonpath_position_920;
 mod e2e_key_determined_subquery_920;

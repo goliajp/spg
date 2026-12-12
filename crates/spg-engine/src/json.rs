@@ -37,6 +37,7 @@ use spg_storage::Value;
 use crate::eval::EvalError;
 
 mod encode;
+mod insert;
 #[path = "jsonpath/mod.rs"]
 pub(crate) mod jsonpath;
 mod row_errors;
@@ -45,6 +46,8 @@ pub use srf::{array_element_rows, each_rows};
 pub(crate) use srf::{array_element_rows_in, each_rows_in};
 mod verbatim;
 use encode::encode_value_into;
+pub use insert::insert;
+pub(crate) use insert::insert_jsonb;
 
 /// The message `text` is refused with as jsonpath input, if it is refused.
 pub fn jsonpath_input_error(text: &str) -> Option<String> {
@@ -2216,133 +2219,6 @@ fn resolve_array_index(step: &str, len: usize) -> Option<usize> {
             Some(from_end as usize)
         } else {
             None
-        }
-    }
-}
-
-/// `jsonb_insert(target, path, new_value [, insert_after])` —
-/// insert at path. `insert_after` defaults to false.
-///
-///   * Array parent: insert before (or after) the index. Out-of-range
-///     positive index → append; out-of-range negative → prepend.
-///   * Object parent: key must NOT exist (PG raises). insert_after
-///     has no effect for objects.
-pub fn insert(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    if !(3..=4).contains(&args.len()) {
-        return Err(EvalError::WrongArity {
-            name: alloc::string::String::from("jsonb_insert"),
-            types: crate::eval::functions::arg_type_list(args),
-        });
-    }
-    if args.iter().take(3).any(|v| matches!(v, Value::Null)) {
-        return Ok(Value::Null);
-    }
-    let insert_after = match args.get(3) {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(other) => {
-            return Err(EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "jsonb_insert() insert_after must be BOOL, got {}",
-                    crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                ),
-            });
-        }
-    };
-    let doc_text = json_text_arg(&args[0], "jsonb_insert", "target")?;
-    let path = path_text_arg(&args[1], "jsonb_insert")?;
-    let new_text = json_text_arg(&args[2], "jsonb_insert", "new_value")?;
-    let mut root = parse(doc_text).map_err(|e| EvalError::TypeMismatch {
-        detail: alloc::format!("jsonb_insert(): invalid JSON target — {e}"),
-    })?;
-    // v7.39 (round 234) — PG returns the document untouched for an empty
-    // path (SPG raised its own error) and refuses a scalar target with the
-    // same wording jsonb_set uses.
-    if path.is_empty() {
-        return Ok(Value::json(root.to_json_text()));
-    }
-    if is_json_scalar(&root) {
-        return Err(EvalError::TypeMismatch {
-            detail: "cannot set path in scalar".into(),
-        });
-    }
-    let new_val = parse(new_text).map_err(|e| EvalError::TypeMismatch {
-        detail: alloc::format!("jsonb_insert(): invalid JSON new_value — {e}"),
-    })?;
-    insert_at_path(&mut root, &path, new_val, insert_after)?;
-    Ok(Value::json(root.to_json_text()))
-}
-
-fn insert_at_path(
-    node: &mut JsonValue,
-    path: &[String],
-    new_val: JsonValue,
-    insert_after: bool,
-) -> Result<(), EvalError> {
-    debug_assert_ne!(path.len(), 0);
-    if path.len() == 1 {
-        let step = &path[0];
-        match node {
-            JsonValue::Object(entries) => {
-                if entries.iter().any(|(k, _)| k == step) {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "jsonb_insert(): cannot replace existing key {step:?}"
-                        ),
-                    });
-                }
-                entries.push((step.clone(), new_val));
-                Ok(())
-            }
-            JsonValue::Array(items) => {
-                let Ok(n) = step.parse::<i64>() else {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "jsonb_insert(): array step must be integer, got {step:?}"
-                        ),
-                    });
-                };
-                let mut idx = if n >= 0 {
-                    let i = n as usize;
-                    if i > items.len() { items.len() } else { i }
-                } else {
-                    let from_end = items.len() as i64 + n;
-                    if from_end < 0 { 0 } else { from_end as usize }
-                };
-                if insert_after && idx < items.len() {
-                    idx += 1;
-                }
-                items.insert(idx, new_val);
-                Ok(())
-            }
-            _ => Err(EvalError::TypeMismatch {
-                detail: "jsonb_insert(): parent at path is a scalar".into(),
-            }),
-        }
-    } else {
-        let step = &path[0];
-        let rest = &path[1..];
-        match node {
-            JsonValue::Object(entries) => {
-                if let Some(pos) = entries.iter().position(|(k, _)| k == step) {
-                    insert_at_path(&mut entries[pos].1, rest, new_val, insert_after)
-                } else {
-                    Err(EvalError::TypeMismatch {
-                        detail: alloc::format!("jsonb_insert(): path {step:?} does not exist"),
-                    })
-                }
-            }
-            JsonValue::Array(items) => {
-                let Some(idx) = resolve_array_index(step, items.len()) else {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!("jsonb_insert(): array index {step:?} out of range"),
-                    });
-                };
-                insert_at_path(&mut items[idx], rest, new_val, insert_after)
-            }
-            _ => Err(EvalError::TypeMismatch {
-                detail: "jsonb_insert(): parent at path is a scalar".into(),
-            }),
         }
     }
 }

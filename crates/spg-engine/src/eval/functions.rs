@@ -12561,6 +12561,9 @@ fn apply_builtin_arms(
         {
             crate::json::mysql_json_insert(args)
         }
+        ids::jsonb_insert if !ctx.mysql_dialect => {
+            crate::json::insert_jsonb(args).map(crate::json::canonicalize_value)
+        }
         ids::jsonb_insert => crate::json::insert(args).map(crate::json::canonicalize_value),
         ids::json_insert => crate::json::insert(args),
         // v7.37.17 (17.6 siblings) — jsonb_concat / jsonb_delete —
