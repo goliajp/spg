@@ -226,6 +226,12 @@ prepared again. Likewise a PL/pgSQL statement already run reads a type
 created later under an unchanged search path on its next run, where
 PostgreSQL 18.6 keeps its plan for the rest of the session.
 
+With `check_function_bodies = off`, PostgreSQL still parses and binds a
+`BEGIN ATOMIC` / `RETURN` body and refuses a name that does not exist;
+SPG makes the function and reports the name at the first call. With the
+setting on (the default) both refuse a `BEGIN ATOMIC` body that calls a
+function that does not exist at CREATE.
+
 SPG does not use PostgreSQL's `postgresql.conf` or `pg_ident.conf`.
 `SHOW config_file` and `SHOW ident_file` return empty strings.
 `SHOW hba_file` returns the configured authentication file path when
