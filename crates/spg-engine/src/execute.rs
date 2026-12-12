@@ -2884,10 +2884,10 @@ impl Engine {
             })
     }
 
-    /// 9.0.3 — the relation a COPY FROM fills and the columns each row
-    /// carries, checked in PostgreSQL's order before a data row is looked
-    /// at: the relation exists, every written column exists on it, and no
-    /// column is written twice. A written schema is final ([`spg_storage::Catalog::get_written`]).
+    /// 9.0.3 — the relation a COPY FROM fills and the columns each row carries, checked in PostgreSQL's
+    /// order before a data row is looked at: the relation exists, every written column exists on it,
+    /// and no column is written twice. A written schema is final ([`spg_storage::Catalog::get_written`]);
+    /// a bare name is bound to its key here, once, so a trigger that moves the search path moves no record.
     ///
     /// # Errors
     /// `relation "t" does not exist`, `column "x" of relation "t" does
@@ -2901,14 +2901,12 @@ impl Engine {
     ) -> Result<crate::copy_from::CopyTarget, EngineError> {
         self.refuse_copy_from_in_recovery()?;
         let shown = spg_sql::namespace::display_key(table);
-        let table_ref = self
-            .catalog_of_tx(tx_id)
-            .get_written(table, qualified)
-            .ok_or_else(|| {
-                EngineError::Storage(spg_storage::StorageError::TableNotFound {
-                    name: shown.clone(),
-                })
-            })?;
+        let cat = self.catalog_of_tx(tx_id);
+        let table_ref = cat.get_written(table, qualified).ok_or_else(|| {
+            EngineError::Storage(spg_storage::StorageError::TableNotFound {
+                name: shown.clone(),
+            })
+        })?;
         let schema_cols = &table_ref.schema().columns;
         let names = match columns {
             None => schema_cols.iter().map(|c| c.name.clone()).collect(),
@@ -2932,8 +2930,9 @@ impl Engine {
                 cols.to_vec()
             }
         };
+        let (table, qualified) = self.bound_copy_target(cat, table, qualified);
         Ok(crate::copy_from::CopyTarget {
-            table: alloc::string::String::from(table),
+            table,
             qualified,
             columns: columns.map(<[alloc::string::String]>::to_vec),
             names,
@@ -3039,7 +3038,7 @@ impl Engine {
         }
         let mut affected: usize = 0;
         let outcome = (|| {
-            self.copy_trigger_statement(&key, qualified, true)?;
+            self.copy_trigger_statement(&target.table, target.qualified, true)?;
             for (line, values) in &rows {
                 let insert =
                     match self.copy_row(crate::IMPLICIT_TX, &target, &mut errors, *line, values)? {
@@ -3056,7 +3055,7 @@ impl Engine {
                     Err(e) => return Err(e),
                 }
             }
-            self.copy_trigger_statement(&key, qualified, false)
+            self.copy_trigger_statement(&target.table, target.qualified, false)
         })();
         if let Err(e) = outcome {
             if wrap {

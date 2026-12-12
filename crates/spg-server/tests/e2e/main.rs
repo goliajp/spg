@@ -258,6 +258,7 @@ mod e2e_copy_from_wire_round250;
 mod e2e_copy_options;
 mod e2e_copy_query_to_stdout_round94;
 mod e2e_copy_row_context_920;
+mod e2e_copy_target_bound_920;
 mod e2e_correlated;
 mod e2e_correlated_key_types_920;
 mod e2e_correlated_system_columns_920;

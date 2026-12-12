@@ -5428,7 +5428,7 @@ fn handle_copy_from_file(
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         return send_copy_in_failure(stream, &f);
     }
-    let target_name = (spec.table.as_str(), spec.table_qualified);
+    let target_name = (target.table.as_str(), target.qualified);
     if let Err(f) = copy_in_triggers(state, conn_state, target_name, wrap, true) {
         return send_copy_in_failure(stream, &f);
     }
@@ -5785,7 +5785,7 @@ fn handle_copy_from_stdin(
         send_copy_in_failure(stream, &f)?;
         return drain_copy_in_frames(stream);
     }
-    let target_name = (spec.table.as_str(), spec.table_qualified);
+    let target_name = (target.table.as_str(), target.qualified);
     if let Err(f) = copy_in_triggers(state, conn_state, target_name, wrap, true) {
         send_copy_in_failure(stream, &f)?;
         return drain_copy_in_frames(stream);

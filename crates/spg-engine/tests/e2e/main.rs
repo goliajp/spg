@@ -246,6 +246,7 @@ mod e2e_copy_from_file_round249;
 mod e2e_copy_options_round247;
 mod e2e_copy_options_round265;
 mod e2e_copy_query_embedded_round94;
+mod e2e_copy_target_bound_920;
 mod e2e_copy_to_file_round252;
 mod e2e_copy_to_stdout;
 mod e2e_corr_limit1_pullup;

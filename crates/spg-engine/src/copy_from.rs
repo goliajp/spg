@@ -37,9 +37,9 @@ pub enum CopyRecord {
 /// The relation a COPY FROM fills, and the columns each row carries.
 #[derive(Debug, Clone)]
 pub struct CopyTarget {
-    /// The relation's key, as the statement named it.
+    /// The relation's key; a bare name is bound along the search path once.
     pub table: String,
-    /// Whether the statement wrote a schema in front of it.
+    /// Whether the key is read exactly rather than along the search path.
     pub qualified: bool,
     /// The column list the statement wrote, if any.
     pub columns: Option<Vec<String>>,
