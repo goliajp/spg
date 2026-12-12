@@ -672,10 +672,7 @@ fn scan_node(
 ) -> PlanNode {
     // a node names its relation without its schema, as PostgreSQL's does
     let shown = spg_sql::namespace::bare_of(name);
-    let alias_sfx = match alias {
-        Some(a) if a != name => alloc::format!(" {a}"),
-        _ => String::new(),
-    };
+    let alias_sfx = named::alias_suffix(shown, name, alias);
     // A FROM item naming a CTE renders as PG's materialized-CTE scan.
     if cte_names.iter().any(|c| c == name) {
         let mut n = PlanNode::new(alloc::format!("CTE Scan on {name}{alias_sfx}"));
@@ -1651,12 +1648,7 @@ fn build_plan_tree_with_join(
             base = base.children.remove(0);
         }
         let name = spg_sql::namespace::bare_of(&from.primary.name);
-        let alias_sfx = from
-            .primary
-            .alias
-            .as_deref()
-            .map(|a| alloc::format!(" {a}"))
-            .unwrap_or_default();
+        let alias_sfx = named::alias_suffix(name, name, from.primary.alias.as_deref());
         let mut n = PlanNode::new(alloc::format!(
             "Index Scan using {} on {name}{alias_sfx}",
             spg_sql::namespace::bare_of(idx_name)
@@ -1865,24 +1857,22 @@ impl Engine {
                 root.children.push(child);
                 Some(root)
             }
-            spg_sql::ast::Statement::Update(u) => {
-                let mut root = PlanNode::new(named::on_relation("Update", &u.table));
-                let mut child =
-                    named::write_scan(self, &u.table, u.table_qualified, u.where_.as_ref());
-                current_of_scan(&mut child, u.where_.as_ref());
-                root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
-                root.children.push(child);
-                Some(root)
-            }
-            spg_sql::ast::Statement::Delete(d) => {
-                let mut root = PlanNode::new(named::on_relation("Delete", &d.table));
-                let mut child =
-                    named::write_scan(self, &d.table, d.table_qualified, d.where_.as_ref());
-                current_of_scan(&mut child, d.where_.as_ref());
-                root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
-                root.children.push(child);
-                Some(root)
-            }
+            spg_sql::ast::Statement::Update(u) => Some(named::write_plan(
+                self,
+                "Update",
+                &u.table,
+                u.table_qualified,
+                u.alias.as_deref(),
+                u.where_.as_ref(),
+            )),
+            spg_sql::ast::Statement::Delete(d) => Some(named::write_plan(
+                self,
+                "Delete",
+                &d.table,
+                d.table_qualified,
+                d.alias.as_deref(),
+                d.where_.as_ref(),
+            )),
             _ => None,
         }
     }

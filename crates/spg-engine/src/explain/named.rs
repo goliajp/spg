@@ -5,7 +5,7 @@ use alloc::string::String;
 
 use spg_sql::ast::Expr;
 
-use super::{PlanNode, scan_node};
+use super::{PlanNode, current_of_scan, scan_node};
 use crate::Engine;
 
 /// The head of a write's node.
@@ -19,13 +19,32 @@ pub(super) fn reached(engine: &Engine, name: &str, qualified: bool) -> String {
         .unwrap_or_else(|| String::from(name))
 }
 
-/// The scan under an UPDATE or a DELETE.
-pub(super) fn write_scan(
+/// ` <alias>` after a relation's name; an alias that only repeats the
+/// name, bare or with its schema, is left out, as PG18 leaves it out.
+pub(super) fn alias_suffix(shown: &str, name: &str, alias: Option<&str>) -> String {
+    match alias {
+        Some(a) if a != name && a != shown => alloc::format!(" {a}"),
+        _ => String::new(),
+    }
+}
+
+/// An UPDATE's or a DELETE's plan: the write over the scan of its relation,
+/// both under the statement's alias.
+pub(super) fn write_plan(
     engine: &Engine,
+    verb: &str,
     table: &str,
     qualified: bool,
+    alias: Option<&str>,
     where_: Option<&Expr>,
 ) -> PlanNode {
+    let shown = spg_sql::namespace::bare_of(table);
+    let head = alloc::format!("{verb} on {shown}{}", alias_suffix(shown, table, alias));
     let name = reached(engine, table, qualified);
-    scan_node(engine, &name, None, where_, &[], false, true)
+    let mut scan = scan_node(engine, &name, alias, where_, &[], false, true);
+    current_of_scan(&mut scan, where_);
+    let mut root = PlanNode::new(head);
+    root.cost = scan.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
+    root.children.push(scan);
+    root
 }
