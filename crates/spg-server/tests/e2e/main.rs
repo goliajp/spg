@@ -199,6 +199,7 @@ mod e2e_collate_operand_types_920;
 mod e2e_collated_literal_type_920;
 mod e2e_collated_text_no_pad_920;
 mod e2e_collation_identity_920;
+mod e2e_collation_missing_sqlstate_920;
 mod e2e_collation_names_920;
 mod e2e_collation_positions_920;
 mod e2e_collation_review_920;
