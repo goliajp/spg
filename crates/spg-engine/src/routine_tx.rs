@@ -202,7 +202,7 @@ impl Engine {
             self.put_catalog_back(point);
         }
         // the transaction the SET LOCALs so far were made in is over
-        self.end_transaction_locals(None);
+        self.end_transaction_locals(None, !commit);
         self.sess_mut().routine_tx.fresh = true;
         Ok(QueryResult::CommandOk {
             affected: 0,

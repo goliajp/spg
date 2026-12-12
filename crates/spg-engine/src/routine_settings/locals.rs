@@ -26,7 +26,8 @@ pub(super) enum Kind {
     /// a SET LOCAL outside a transaction block: put back at the end
     Local,
     /// a plain SET: kept, and over every earlier SET LOCAL of the name;
-    /// `undo` when an EXCEPTION block that rolls back takes it back too
+    /// `undo` when it is taken back too by an EXCEPTION block that rolls
+    /// back, a failed or panicking statement, or a procedure's ROLLBACK
     /// (outside a transaction block; inside one the transaction's record
     /// of its settings owns it)
     Plain { undo: bool },
@@ -112,7 +113,8 @@ impl Engine {
         }
     }
 
-    /// Put back every change in `cs` an EXCEPTION block undoes, newest first.
+    /// Put back every change in `cs` that an EXCEPTION block, a failed or
+    /// panicking statement or a procedure's ROLLBACK undoes, newest first.
     fn put_locals_back(&mut self, cs: Vec<Change>) {
         if cs.is_empty() {
             return;
@@ -135,28 +137,40 @@ impl Engine {
     }
 
     /// Put back the settings the statement changed with SET LOCAL outside a
-    /// transaction block, now that the statement is over. A statement a
-    /// body runs through an entry of its own is not over here.
-    pub(crate) fn end_statement_locals(&mut self) {
+    /// transaction block, now that the statement is over; one that `failed`
+    /// takes back its plain SETs too, as its implicit transaction aborts. A
+    /// statement a body runs through an entry of its own is not over here.
+    pub(crate) fn end_statement_locals(&mut self, failed: bool) {
         #[cfg(feature = "std")]
         {
             if self.in_body() {
                 return;
             }
             let cs = STATEMENT_LOCALS.with(|s| core::mem::take(&mut *s.borrow_mut()));
-            if !cs.is_empty() {
-                self.settle(cs);
-                self.refresh_render_style();
-            }
+            self.end_locals(cs, failed);
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = failed;
+    }
+
+    /// `cs` are over: all put back when their transaction did not commit
+    /// (`undo`), or else settled.
+    fn end_locals(&mut self, cs: Vec<Change>, undo: bool) {
+        if undo {
+            self.put_locals_back(cs);
+        } else if !cs.is_empty() {
+            self.settle(cs);
+            self.refresh_render_style();
         }
     }
 
     /// A COMMIT or ROLLBACK in a procedure ends the transaction its SET
-    /// LOCALs were made in: every one so far is put back now. `unwind` is
-    /// the entry a statement panicked out of: one at the top forgets the
-    /// frames too; a nested one only gives the frames entered past it to
-    /// the level it was entered at, for the statement running it to end.
-    pub(crate) fn end_transaction_locals(&mut self, unwind: Option<LocalsEntry>) {
+    /// LOCALs were made in: every one so far is put back now, and with
+    /// `undo` (a ROLLBACK, a panic) every plain SET too. `unwind` is the
+    /// entry a statement panicked out of: one at the top forgets the frames
+    /// too; a nested one only gives the frames entered past it to the level
+    /// it was entered at, for the statement running it to end.
+    pub(crate) fn end_transaction_locals(&mut self, unwind: Option<LocalsEntry>, undo: bool) {
         #[cfg(feature = "std")]
         {
             if let Some(at) = unwind.filter(|at| at.nested) {
@@ -186,13 +200,10 @@ impl Engine {
             if unwind.is_some() {
                 WITH_BODY.with(|w| w.set(None));
             }
-            if !cs.is_empty() {
-                self.settle(cs);
-                self.refresh_render_style();
-            }
+            self.end_locals(cs, undo);
         }
         #[cfg(not(feature = "std"))]
-        let _ = unwind;
+        let _ = (unwind, undo);
     }
 
     /// A block with an EXCEPTION clause caught an error: the changes made

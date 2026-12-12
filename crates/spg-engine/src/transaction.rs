@@ -211,7 +211,7 @@ impl Engine {
 
     /// This session's transaction's record of its settings, made now if
     /// it has none; `None` outside a transaction block and on the MySQL dialect.
-    fn tx_gucs(&mut self) -> Option<&mut TxGucs> {
+    pub(crate) fn tx_gucs(&mut self) -> Option<&mut TxGucs> {
         let tx = self.own_open_tx()?;
         if self.in_mysql_dialect() {
             return None;
@@ -269,7 +269,7 @@ impl Engine {
     }
 
     /// A plain change to `name` is what COMMIT keeps of it.
-    fn keep_setting(&mut self, name: &str) {
+    pub(crate) fn keep_setting(&mut self, name: &str) {
         let Some(tx) = self.own_open_tx() else {
             return;
         };

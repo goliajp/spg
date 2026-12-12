@@ -178,7 +178,7 @@ impl Engine {
             if let Err(e) = self.execute(&sql) {
                 for ((name, _), old) in values.iter().zip(&before).take(at) {
                     let old = old.clone().map_or(SetValue::Default, SetValue::String);
-                    self.set_param_in_session(name.clone(), old);
+                    self.restore_param_in_session(name.clone(), old);
                 }
                 return Err(e);
             }
@@ -263,5 +263,13 @@ impl Engine {
             }
             v => SetValue::Number(crate::eval::value_to_text(&v)),
         })
+    }
+
+    /// Undo a SET this statement already settled without recording it as a
+    /// change of its own, so the failing statement does not take it back.
+    fn restore_param_in_session(&mut self, name: String, value: SetValue) {
+        let _ = self.tx_gucs();
+        self.set_session_param(name.clone(), value);
+        self.keep_setting(&name);
     }
 }

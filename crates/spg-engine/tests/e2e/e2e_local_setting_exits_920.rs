@@ -33,11 +33,12 @@ fn a_panic_in_a_body_and_the_warning_after_it() {
     e.execute(BOOM).unwrap();
     let r = e.execute(
         "DO $$BEGIN PERFORM set_config('my.x', 'p', true); SET LOCAL work_mem = '1MB'; \
-         PERFORM a FROM src; END$$",
+         SET work_mem = '2MB'; PERFORM a FROM src; END$$",
     );
     assert!(matches!(r, Err(EngineError::Internal(_))), "{r:?}");
     e.injection_store().detach("planner_first_row_fetch");
-    // put back when the panic ended the statement, not by the next one
+    // put back when the panic ended the statement, not by the next one,
+    // the plain SET too
     assert_eq!(
         run(
             &mut e,
@@ -138,7 +139,14 @@ fn a_lock_wait_puts_local_settings_back_before_the_rerun() {
                UPDATE ub SET v = 30 WHERE id = 1; END$$";
     let r = e.execute(sql);
     assert!(matches!(r, Err(EngineError::LockWouldBlock)), "{r:?}");
-    assert_eq!(run(&mut e, "SELECT current_setting('my.x')"), "0");
+    // the statement runs again from the start: its plain SET is taken back
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT current_setting('my.x'), current_setting('work_mem')"
+        ),
+        "0|4MB"
+    );
     e.execute_in("COMMIT", t1).unwrap();
     e.execute(sql).unwrap();
     assert_eq!(
@@ -262,4 +270,49 @@ fn a_panic_caught_inside_a_body_does_not_end_its_statement() {
         ),
         "0|4MB"
     );
+}
+
+// a statement that fails outside a transaction block, and a ROLLBACK in a
+// procedure, take back the plain SETs made since, as an aborted
+// transaction does in PostgreSQL 18.6
+#[test]
+fn a_failed_statement_takes_back_its_plain_settings() {
+    let mut e = engine();
+    for sql in [
+        "CREATE TABLE lgf (n serial, t text)",
+        "CREATE TABLE tf (a int)",
+        "CREATE FUNCTION trg_f() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
+         PERFORM set_config('my.x', 'failing', true); SET work_mem = '2MB'; \
+         PERFORM 1/0; RETURN new; END$$",
+        "CREATE TRIGGER f BEFORE INSERT ON tf FOR EACH ROW EXECUTE FUNCTION trg_f()",
+        "CREATE PROCEDURE p_r() LANGUAGE plpgsql AS $$BEGIN \
+         PERFORM set_config('my.x', 'r1', true); SET work_mem = '2MB'; ROLLBACK; \
+         INSERT INTO lgf (t) VALUES ('rb ' || current_setting('my.x') || ' ' || \
+         current_setting('work_mem')); SET work_mem = '3MB'; SET LOCAL my.x = 'r2'; COMMIT; \
+         INSERT INTO lgf (t) VALUES ('cm ' || current_setting('my.x') || ' ' || \
+         current_setting('work_mem')); END$$",
+        "CREATE PROCEDURE p_fail() LANGUAGE plpgsql AS $$BEGIN SET LOCAL my.x = 'f1'; \
+         COMMIT; SET LOCAL my.x = 'f2'; SET work_mem = '5MB'; PERFORM 1/0; END$$",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    let read = "SELECT current_setting('my.x'), current_setting('work_mem')";
+    let zero = "ERROR:  22012: division by zero";
+    let r = run(&mut e, "DO $$BEGIN SET my.x = 'kept?'; PERFORM 1/0; END$$");
+    assert!(r.starts_with(zero), "{r}");
+    assert_eq!(run(&mut e, read), "0|4MB", "R7");
+    let r = run(&mut e, "INSERT INTO tf VALUES (1)");
+    assert!(r.starts_with(zero), "{r}");
+    assert_eq!(run(&mut e, read), "0|4MB", "T4");
+    assert_eq!(run(&mut e, "CALL p_r()"), "");
+    assert_eq!(run(&mut e, read), "0|3MB", "P1");
+    assert_eq!(
+        run(&mut e, "SELECT t FROM lgf ORDER BY n"),
+        "rb 0 4MB\ncm 0 3MB",
+        "P1"
+    );
+    e.execute("RESET work_mem").unwrap();
+    let r = run(&mut e, "CALL p_fail()");
+    assert!(r.starts_with(zero), "{r}");
+    assert_eq!(run(&mut e, read), "0|4MB", "P4");
 }

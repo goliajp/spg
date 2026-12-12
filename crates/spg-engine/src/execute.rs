@@ -1239,7 +1239,7 @@ impl Engine {
                 // may have none yet), end what the bodies it left were in the middle of
                 let tx_id = self.current_tx.unwrap_or(IMPLICIT_TX);
                 self.discard_tx_on_panic(tx_id);
-                self.end_transaction_locals(Some(entry));
+                self.end_transaction_locals(Some(entry), true);
                 self.set_body_depths(depths);
                 Err(panic_payload_to_engine_error(payload.as_ref()))
             }
