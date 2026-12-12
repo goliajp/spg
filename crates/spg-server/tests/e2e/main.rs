@@ -1036,6 +1036,7 @@ mod e2e_reg_columns_920;
 mod e2e_reg_input_caret_920;
 mod e2e_reg_names_920;
 mod e2e_reg_types_920;
+mod e2e_regclass_2d_literal_920;
 mod e2e_regclass_quoting_920;
 mod e2e_regclass_regtype_cast_error_920;
 mod e2e_regex_operands_920;

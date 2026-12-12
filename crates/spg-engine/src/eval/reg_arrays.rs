@@ -218,23 +218,37 @@ pub(crate) fn group_key(v: &Value<'_>, out: &mut String) -> bool {
     true
 }
 
-/// A cast out of or into a reg* array; `None` when neither side is one.
+/// A cast out of or into a reg* array; `Err` hands any other value back.
 pub(crate) fn cast_arm(
-    v: &Value<'static>,
+    v: Value<'static>,
     target: &spg_sql::ast::CastTarget,
+    ctx: &super::EvalContext<'_>,
     mut scalar: impl FnMut(
         spg_sql::ast::Literal,
         &spg_sql::ast::CastTarget,
     ) -> Result<Value<'static>, super::EvalError>,
-) -> Option<Result<Value<'static>, super::EvalError>> {
-    if let Value::RegArray(e, items) = v
+) -> Result<Result<Value<'static>, super::EvalError>, Value<'static>> {
+    use crate::array_shape::LiteralShape::{ExplicitBounds, NestedBraces};
+    if let Value::RegArray(e, items) = &v
         && let Some(out) = cast_from(*e, items, target)
     {
-        return Some(Ok(out));
+        return Ok(Ok(out));
     }
-    let elem = cast_target(target)?;
+    let Some(elem) = cast_target(target) else {
+        return Err(v);
+    };
     let to = element_target(elem);
-    Some(cast(elem, v.clone(), |l| scalar(l, &to)))
+    let mut elements = |v| cast(elem, v, |l| scalar(l, &to));
+    let shape = if elem == RegElem::Class
+        && !ctx.mysql_dialect
+        && !crate::replay_mode::older_release()
+        && !crate::replay_mode::stored()
+    {
+        NestedBraces
+    } else {
+        ExplicitBounds
+    };
+    Ok(crate::array_shape::reshape(v, shape, &mut elements).unwrap_or_else(elements))
 }
 
 /// `ARRAY[r, 5]` beside a reg* value reads an integer element as that
