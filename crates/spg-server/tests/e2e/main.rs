@@ -792,6 +792,7 @@ mod e2e_order_by_subquery_item_920;
 mod e2e_outer_aggregate_920;
 mod e2e_outer_aggregate_from_920;
 mod e2e_outer_whole_row_920;
+mod e2e_overlaps_mixed_ends_920;
 mod e2e_owner_checks_920;
 mod e2e_panel_collation_v7395;
 mod e2e_parallel_freezer;
