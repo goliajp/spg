@@ -125,3 +125,34 @@ fn a_function_that_moves_the_path_reads_the_table_it_names() {
         }
     }
 }
+
+/// A column grant after a path move, as `GRANT SELECT (id) ON public.d`:
+/// a read of the ungranted `secret` is refused however the column is named.
+const COLUMN_CASES: [(&str, &str); 6] = [
+    ("SELECT d.secret FROM public.d", DENIED),
+    ("SELECT d.id FROM public.d ORDER BY 1", "1\n2"),
+    ("SELECT x.id FROM public.d x ORDER BY 1", "1\n2"),
+    ("SELECT x.secret FROM public.d x", DENIED),
+    ("SELECT secret FROM public.d", DENIED),
+    ("SELECT id FROM public.d ORDER BY 1", "1\n2"),
+];
+
+#[test]
+fn a_column_grant_holds_for_a_bound_relation_after_a_path_move() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE SCHEMA s3",
+        "CREATE TABLE public.d (id int, secret text)",
+        "INSERT INTO public.d VALUES (1, 'abc'), (2, 'xyz')",
+        "CREATE TABLE s3.d (id int, secret text)",
+        "INSERT INTO s3.d VALUES (10, 's3')",
+        "CREATE ROLE rg LOGIN",
+        "GRANT USAGE ON SCHEMA s3 TO rg",
+        "GRANT SELECT (id) ON public.d TO rg",
+    ] {
+        assert_eq!(run(&mut e, sql), "", "{sql}");
+    }
+    for (sql, want) in COLUMN_CASES {
+        assert_eq!(after_move(&mut e, "rg", MOVERS[0], sql), want, "{sql}");
+    }
+}
