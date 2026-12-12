@@ -174,6 +174,9 @@ impl Engine {
             Dependent::Generated(t, c) => (self.views_reading(t, c).into_iter())
                 .map(|(_, v)| self.relation_dependent(v))
                 .collect(),
+            Dependent::TypeUse(spg_storage::TypeUse::Domain { domain }) => {
+                return self.walk_row_type_uses(domain, walk);
+            }
             _ => return,
         };
         for (_, d) in sorted(direct) {
@@ -242,11 +245,7 @@ impl Engine {
             };
             out.push((at, d));
         }
-        for (domain, n) in self.domain_checks_calling(fkey) {
-            let typ = oid(OidClass::Type, &domain);
-            let at = typ.and_then(|t| oid(OidClass::Constraint, &alloc::format!("d{t}/{n}")));
-            out.push((at, Dependent::DomainCheck(domain, n)));
-        }
+        out.extend(self.domain_parts_calling(fkey));
         for (s, t) in self.casts_calling(fkey) {
             let at = oid(OidClass::Cast, &spg_storage::cast_key(&s, &t));
             out.push((at, Dependent::Cast(s, t)));

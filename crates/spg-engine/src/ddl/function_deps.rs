@@ -1,9 +1,10 @@
 //! What depends on a function, for `DROP FUNCTION`: the routines and
 //! aggregates that call it, the views and materialized views that call it,
 //! and the column defaults, stored generated columns, CHECK constraints,
-//! domain CHECKs and indexes (by a key expression or the predicate) that
-//! call it, with what depends on each in turn. PostgreSQL 18.6 refuses the
-//! drop under RESTRICT, naming each, and takes them under CASCADE.
+//! domain CHECKs, domain DEFAULTs and indexes (by a key expression or the
+//! predicate) that call it, with what depends on each in turn. PostgreSQL
+//! 18.6 refuses the drop under RESTRICT, naming each, and takes them under
+//! CASCADE.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,6 +13,7 @@ use spg_sql::ast::Expr;
 
 use crate::{Engine, EngineError};
 
+mod domains;
 mod take;
 mod walk;
 
@@ -146,22 +148,6 @@ impl Engine {
                     .any(|x| self.table_text_calls(x, cols, fkey))
                 {
                     out.push(Dependent::Index(key.clone(), i.name.clone()));
-                }
-            }
-        }
-        out
-    }
-
-    /// The domain CHECKs calling `fkey`, each by its domain and name.
-    fn domain_checks_calling(&self, fkey: &str) -> Vec<(String, String)> {
-        let cat = self.active_catalog();
-        let mut out = Vec::new();
-        // the listing holds this database's domains alone
-        for (key, d) in cat.domain_types().iter() {
-            let value = [spg_storage::ColumnSchema::new("value", d.base_type, true)];
-            for c in &d.checks {
-                if self.table_text_calls(&c.expr, &value, fkey) {
-                    out.push((key.clone(), c.name.clone()));
                 }
             }
         }

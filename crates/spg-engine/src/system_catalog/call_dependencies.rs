@@ -1,11 +1,11 @@
 //! What depends on a user function or on the table a trigger fires for, as
 //! `pg_depend` has it on PostgreSQL 18.6: a column default (`pg_attrdef`),
-//! a table's or a domain's CHECK (`pg_constraint`) and an expression index
-//! (`pg_class`) on each function it calls (`n`); a trigger on its function
-//! (`n`) and its table (`a`), or an internal one on its constraint (`i`). A
-//! dump orders its objects by these rows, so a domain whose CHECK calls a
-//! function comes after it. A SQL-standard routine body on what it reads,
-//! calls and holds.
+//! a domain's DEFAULT (`pg_type`), a table's or a domain's CHECK
+//! (`pg_constraint`) and an expression index (`pg_class`) on each function
+//! it calls (`n`); a trigger on its function (`n`) and its table (`a`), or
+//! an internal one on its constraint (`i`). A dump orders its objects by
+//! these rows, so a domain whose CHECK calls a function comes after it. A
+//! SQL-standard routine body on what it reads, calls and holds.
 
 use super::*;
 
@@ -18,6 +18,7 @@ const PG_PROC: i64 = 1255;
 const PG_ATTRDEF: i64 = 2604;
 const PG_CONSTRAINT: i64 = 2606;
 const PG_TRIGGER: i64 = 2620;
+const PG_TYPE: i64 = 1247;
 
 fn column(schema: &[ColumnSchema], name: &str) -> usize {
     (schema.iter().position(|c| c.name == name)).expect("a column the catalog defines")
@@ -95,6 +96,16 @@ pub(super) fn call_dependencies(cat: &Catalog) -> Vec<Dependency> {
         let text = stored_default(cat, relid, adnum).unwrap_or(shown);
         for f in calls(cat, &text, &columns_of(cat, relid, 0)) {
             out.push(((PG_ATTRDEF, row_oid, 0), (PG_PROC, f, 0), "n"));
+        }
+    }
+    for (key, d) in cat.domain_types().iter() {
+        let (Some(text), Some(typ)) = (&d.default, cat.oid_of(spg_storage::OidClass::Type, key))
+        else {
+            continue;
+        };
+        let value = [ColumnSchema::new("value", d.base_type, true)];
+        for f in calls(cat, text, &value) {
+            out.push(((PG_TYPE, i64::from(typ), 0), (PG_PROC, f, 0), "n"));
         }
     }
     let (schema, rows) = synth_pg_constraint(cat);
