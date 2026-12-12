@@ -8,6 +8,7 @@
 //! schema becomes `s2\0u` under the alias `u`, so qualifiers, messages and
 //! join keys still read the name the user wrote.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -41,7 +42,12 @@ impl Bind<'_> {
         {
             return None;
         } else {
-            crate::qualify::stored_relation_key(cat, name, false)?
+            // a name the path does not reach now stays missing, even if a call
+            // later moves the path to where it lives
+            let Some(key) = crate::qualify::stored_relation_key(cat, name, false) else {
+                return Some(format!("{SEP}{name}"));
+            };
+            key
         };
         // a session's temporary relation: its namespace does not move with the path
         if !is_qualified(&key) && key != name {

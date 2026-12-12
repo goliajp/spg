@@ -1800,6 +1800,7 @@ mod e2e_srf_unnest_projection;
 mod e2e_stamp_undo_920;
 mod e2e_statement_binds_relations_920;
 mod e2e_statement_binds_scopes_920;
+mod e2e_statement_binds_unreachable_920;
 mod e2e_statement_resolved_call_names;
 mod e2e_statement_triggers_920;
 mod e2e_statement_triggers_bound_920;
