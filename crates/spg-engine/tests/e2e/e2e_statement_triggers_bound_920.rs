@@ -283,3 +283,73 @@ fn a_cascade_after_a_moved_path_fires_the_bound_child() {
     run(&mut e, "DELETE FROM p");
     assert_eq!(run(&mut e, LOGGED), fired);
 }
+
+#[test]
+fn a_qualified_truncate_fires_the_named_tables_triggers() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE SCHEMA s3",
+        "CREATE TABLE public.d (id int)",
+        "CREATE TABLE s3.d (id int)",
+        "CREATE TABLE public.lg (n serial, msg text)",
+        LOG,
+        "CREATE TRIGGER pb BEFORE TRUNCATE ON public.d FOR EACH STATEMENT EXECUTE FUNCTION lg()",
+        "CREATE TRIGGER pa AFTER TRUNCATE ON public.d FOR EACH STATEMENT EXECUTE FUNCTION lg()",
+        "CREATE TRIGGER sb BEFORE TRUNCATE ON s3.d FOR EACH STATEMENT EXECUTE FUNCTION lg()",
+        "CREATE TRIGGER sa AFTER TRUNCATE ON s3.d FOR EACH STATEMENT EXECUTE FUNCTION lg()",
+        "INSERT INTO public.d VALUES (1),(2),(3)",
+        "INSERT INTO s3.d VALUES (7),(8)",
+        "SET search_path = s3, public",
+    ] {
+        run(&mut e, sql);
+    }
+    let fired = "pb public.d BEFORE TRUNCATE | pa public.d AFTER TRUNCATE";
+    let counts = "SELECT (SELECT count(*) FROM public.d), (SELECT count(*) FROM s3.d)";
+    run(&mut e, "BEGIN");
+    run(&mut e, "TRUNCATE public.d");
+    assert_eq!(run(&mut e, LOGGED), fired);
+    assert_eq!(run(&mut e, counts), "0|2");
+    run(&mut e, "ROLLBACK");
+    run(&mut e, "TRUNCATE public.d");
+    assert_eq!(run(&mut e, LOGGED), fired);
+    assert_eq!(run(&mut e, counts), "0|2");
+}
+
+#[test]
+fn a_cascade_child_keeps_its_old_rows_after_the_parent_trigger_moved_the_path() {
+    let mut e = Engine::new();
+    let lo = transition_log("lo", "ot", "old");
+    for sql in [
+        "CREATE SCHEMA s3",
+        "CREATE TABLE public.p (id int PRIMARY KEY)",
+        "CREATE TABLE public.c (id int, pid int REFERENCES public.p ON DELETE CASCADE)",
+        "CREATE TABLE s3.p (id int PRIMARY KEY)",
+        "CREATE TABLE s3.c (id int, pid int REFERENCES s3.p ON DELETE CASCADE)",
+        "CREATE TABLE public.lg (n serial, msg text)",
+        "CREATE FUNCTION mvs() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
+         EXECUTE 'SET LOCAL search_path = s3'; INSERT INTO public.lg (msg) \
+         VALUES (TG_NAME||' '||TG_TABLE_SCHEMA||'.'||TG_TABLE_NAME||' '||TG_WHEN||' '||TG_OP); \
+         RETURN NULL; END$$",
+        &lo,
+        "CREATE TRIGGER pa AFTER DELETE ON public.p FOR EACH STATEMENT EXECUTE FUNCTION mvs()",
+        "CREATE TRIGGER ca AFTER DELETE ON public.c REFERENCING OLD TABLE AS ot \
+         FOR EACH STATEMENT EXECUTE FUNCTION lo()",
+        "CREATE TRIGGER sca AFTER DELETE ON s3.c REFERENCING OLD TABLE AS ot \
+         FOR EACH STATEMENT EXECUTE FUNCTION lo()",
+        "INSERT INTO public.p VALUES (1),(2)",
+        "INSERT INTO public.c VALUES (10,1),(20,2),(30,2)",
+        "INSERT INTO s3.p VALUES (1),(2)",
+        "INSERT INTO s3.c VALUES (70,1),(80,2)",
+    ] {
+        run(&mut e, sql);
+    }
+    let fired = "pa public.p AFTER DELETE | ca public.c STATEMENT old 20,30";
+    run(&mut e, "BEGIN");
+    run(&mut e, "DELETE FROM p WHERE id = 2");
+    assert_eq!(run(&mut e, LOGGED), fired);
+    assert_eq!(run(&mut e, "SHOW search_path"), "s3");
+    run(&mut e, "ROLLBACK");
+    run(&mut e, "DELETE FROM p WHERE id = 2");
+    assert_eq!(run(&mut e, LOGGED), fired);
+    assert_eq!(run(&mut e, "SHOW search_path"), "\"$user\", public");
+}
