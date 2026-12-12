@@ -16,6 +16,7 @@ use crate::{CancelToken, Engine, EngineError, QueryResult};
 /// The parts of the statement a per-row run reads.
 struct Target<'s> {
     table: &'s str,
+    qualified: bool,
     alias: String,
     filter: Option<&'s Expr>,
     sets: Vec<&'s Expr>,
@@ -32,6 +33,7 @@ fn target(stmt: &Statement) -> Option<Target<'_>> {
         {
             Some(Target {
                 table: &u.table,
+                qualified: u.table_qualified,
                 alias: alias(&u.alias, &u.table),
                 filter: u.where_.as_ref(),
                 sets: u.assignments.iter().map(|(_, e)| e).collect(),
@@ -42,6 +44,7 @@ fn target(stmt: &Statement) -> Option<Target<'_>> {
         {
             Some(Target {
                 table: &d.table,
+                qualified: d.table_qualified,
                 alias: alias(&d.alias, &d.table),
                 filter: d.where_.as_ref(),
                 sets: Vec::new(),
@@ -118,14 +121,20 @@ impl Engine {
             return Ok(None);
         }
         let table = spg_sql::parser::parse_stored_statement(&alloc::format!(
-            "SELECT ctid, * FROM {} AS \"{}\"",
-            t.table,
+            "SELECT ctid, * FROM t AS \"{}\"",
             t.alias.replace('"', "\"\"")
         ))
         .map_err(EngineError::Parse)?;
         let Statement::Select(mut source) = table else {
             return Ok(None);
         };
+        // the rows are read from the relation the statement's name was bound
+        // to, by that key itself rather than the key written back as text
+        let Some(from) = source.from.as_mut() else {
+            return Ok(None);
+        };
+        from.primary.name = String::from(t.table);
+        from.primary.qualified = t.qualified;
         let (plain, writing) = match t.filter {
             Some(w) if in_filter => self.split_filter(w),
             other => (other.cloned(), None),
