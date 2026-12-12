@@ -571,12 +571,7 @@ pub fn cast_value_ref_in(
             // regclass column casts its value to the column's type
             v @ Value::RegClass(..) if matches!(target, CastTarget::RegClass) => Ok(v),
             v @ Value::RegType(..) if matches!(target, CastTarget::RegType) => Ok(v),
-            other => Err(EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "::regtype / ::regclass accepts TEXT (name) or integer (oid), got {}",
-                    crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                ),
-            }),
+            other => Err(super::reg_types::not_castable(&other, target)),
         },
         // v7.10.11 — `::TEXT[]`. Decode PG external array form
         // when input is Text; pass through unchanged when it is
