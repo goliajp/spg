@@ -2,7 +2,8 @@
 //! its `pg_rewrite` row, and the dependencies recorded on it. The rule,
 //! not the view, depends on what the body reads: on each column of a
 //! relation it names, or on the relation when it names none of its
-//! columns; the rule in turn belongs to its view.
+//! columns, and on each user function it calls; the rule in turn belongs
+//! to its view.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -19,6 +20,7 @@ pub(crate) const VIEW_RULE_OID_BASE: i64 = 1_000_000_000;
 
 const PG_CLASS: i64 = 1259;
 const PG_REWRITE: i64 = 2618;
+const PG_PROC: i64 = 1255;
 
 /// The view whose `_RETURN` rule `oid` is.
 pub(crate) fn view_of_rule(oid: i64) -> Option<i64> {
@@ -80,10 +82,31 @@ pub(crate) fn view_rule_depend_rows(cat: &Catalog) -> Vec<Row<'static>> {
             for (oid, n) in &read.columns {
                 rows.push(dep_row(rule, (PG_CLASS, *oid, *n), "n"));
             }
+            for f in called_functions(cat, &sel) {
+                rows.push(dep_row(rule, (PG_PROC, f, 0), "n"));
+            }
         }
         rows.push(dep_row(rule, (PG_CLASS, view, 0), "i"));
     }
     rows
+}
+
+/// The user functions a view's stored body calls, by oid, bound as the
+/// body binds them whatever the reader's search path.
+fn called_functions(cat: &Catalog, sel: &spg_sql::ast::SelectStatement) -> Vec<i64> {
+    let mut out = Vec::new();
+    crate::statement_calls::each(sel, &mut |name, args| {
+        let called = crate::ddl::function_deps::stored_call_target(cat, name, args, &[]);
+        let key = called.and_then(|d| {
+            (cat.functions().iter()).find_map(|(k, f)| core::ptr::eq(f, d).then_some(k))
+        });
+        if let Some(k) = key {
+            out.push(super::function_oid_of_key(cat, k));
+        }
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The columns of the relation `key`, with their numbers.

@@ -44,16 +44,6 @@ impl Engine {
         call_reaches(self.active_catalog(), name, args, &[], fkey)
     }
 
-    fn calls(&self, e: &Expr, fkey: &str) -> bool {
-        let mut hit = false;
-        crate::describe::walk_expr(e, &mut |x| {
-            if let Expr::FunctionCall { name, args, .. } = x {
-                hit |= self.call_resolves_to(name, args, fkey);
-            }
-        });
-        hit
-    }
-
     /// The triggers whose function is `fkey`: each one's name and table.
     pub(crate) fn triggers_calling(&self, fkey: &str) -> Vec<(String, String)> {
         let cat = self.active_catalog();
@@ -70,8 +60,29 @@ impl Engine {
             .collect()
     }
 
+    /// Whether the stored expression `text` (a default, CHECK or index
+    /// expression) calls `fkey`, its names bound as [`stored_call_target`]
+    /// binds them, whatever the session's path.
     pub(crate) fn text_calls(&self, text: &str, fkey: &str) -> bool {
-        spg_sql::parser::parse_expression(text).is_ok_and(|e| self.calls(&e, fkey))
+        self.table_text_calls(text, &[], fkey)
+    }
+
+    /// [`Engine::text_calls`] for an expression stored on a table whose
+    /// columns are `cols`, which type the arguments it passes.
+    fn table_text_calls(&self, text: &str, cols: &[spg_storage::ColumnSchema], fkey: &str) -> bool {
+        let Ok(e) = spg_sql::parser::parse_expression(text) else {
+            return false;
+        };
+        let cat = self.active_catalog();
+        let mut hit = false;
+        crate::describe::walk_expr(&e, &mut |x| {
+            if let Expr::FunctionCall { name, args, .. } = x {
+                hit |= stored_call_target(cat, name, args, cols).is_some_and(|f| {
+                    spg_storage::function_signature_key(&f.name, &f.args_repr) == fkey
+                });
+            }
+        });
+        hit
     }
 
     /// The defaults, CHECK constraints and expression indexes calling
@@ -84,10 +95,11 @@ impl Engine {
             let Some(t) = cat.get(&key).filter(|_| cat.in_current_database(&key)) else {
                 continue;
             };
-            for c in &t.schema().columns {
+            let cols = &t.schema().columns;
+            for c in cols {
                 if c.default_text
                     .as_deref()
-                    .is_some_and(|d| self.text_calls(d, fkey))
+                    .is_some_and(|d| self.table_text_calls(d, cols, fkey))
                 {
                     out.push(Dependent::Default(key.clone(), c.name.clone()));
                 }
@@ -95,14 +107,14 @@ impl Engine {
             let checks = &t.schema().checks;
             let names = crate::system_catalog::pg_check_connames(t, &key, checks);
             for (c, n) in checks.iter().zip(names) {
-                if self.text_calls(&c.expr, fkey) {
+                if self.table_text_calls(&c.expr, cols, fkey) {
                     out.push(Dependent::Check(key.clone(), n));
                 }
             }
             for i in t.indices() {
                 if i.expression
                     .as_deref()
-                    .is_some_and(|x| self.text_calls(x, fkey))
+                    .is_some_and(|x| self.table_text_calls(x, cols, fkey))
                 {
                     out.push(Dependent::Index(key.clone(), i.name.clone()));
                 }
@@ -210,6 +222,32 @@ pub(crate) fn call_target<'c>(
             })
             .or_else(|| crate::default_text::user_call_args::reached_over(cat, name, args, cols)),
     }
+}
+
+/// The user function a call in stored text reaches. A stored default,
+/// CHECK, index expression or view body writes another schema's function
+/// qualified and `public`'s or a built-in bare, so a bare name is looked up
+/// in `public` after the built-ins, never on the session's path; overloads
+/// are told apart by the arguments' types as a call is resolved.
+pub(crate) fn stored_call_target<'c>(
+    cat: &'c spg_storage::Catalog,
+    name: &str,
+    args: &[Expr],
+    cols: &[spg_storage::ColumnSchema],
+) -> Option<&'c spg_storage::FunctionDef> {
+    use crate::default_text::user_resolve::Reached;
+    let target = || match crate::default_text::user_call_args::reach(cat, name, args, cols) {
+        Some((_, Ok(Reached::User(f, _)))) => Some(f),
+        Some((_, Ok(_))) => None,
+        _ => call_target(cat, name, args, cols),
+    };
+    #[cfg(feature = "std")]
+    {
+        let public = alloc::vec![String::from(spg_sql::namespace::PUBLIC)];
+        spg_storage::name_context::with_search_path_at(public, (None, None, Vec::new()), target)
+    }
+    #[cfg(not(feature = "std"))]
+    target()
 }
 
 /// Whether `a` has a type of its own to rank overloads by.

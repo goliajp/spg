@@ -37,7 +37,7 @@ mod exclusions;
 mod field_collation;
 mod fk_index;
 mod fulltext_keys;
-mod function_deps;
+pub(crate) mod function_deps;
 mod generated;
 pub(crate) mod index_drop;
 mod index_key_collations;
