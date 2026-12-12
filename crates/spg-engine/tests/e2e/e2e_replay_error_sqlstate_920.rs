@@ -101,3 +101,77 @@ fn an_old_nested_regclass_handler_keeps_its_index_keys() {
         "2"
     );
 }
+
+#[test]
+fn a_jsonb_insert_handler_replays_with_the_old_sqlstate_and_message() {
+    let mut engine = Engine::new();
+    assert_eq!(run(&mut engine, "CREATE TABLE handled (v text)"), "");
+    let block = r#"DO $$ BEGIN
+        PERFORM jsonb_insert('{"a":1}','{a}','2');
+    EXCEPTION WHEN SQLSTATE '42883' THEN
+        INSERT INTO handled VALUES (SQLERRM);
+    END $$"#;
+    engine.replay_as_older_release(true);
+    let replayed = spg_engine::replaying_committed(|| run(&mut engine, block));
+    engine.replay_as_older_release(false);
+    assert_eq!(replayed, "");
+    assert_eq!(
+        run(&mut engine, "SELECT v FROM handled"),
+        r#"jsonb_insert(): cannot replace existing key "a""#
+    );
+}
+
+#[test]
+fn an_old_jsonb_insert_handler_keeps_its_expression_index_keys() {
+    let mut engine = Engine::new();
+    assert_eq!(run(&mut engine, "CREATE TABLE indexed (v int)"), "");
+    assert_eq!(run(&mut engine, "INSERT INTO indexed VALUES (1)"), "");
+    let setup = r#"CREATE FUNCTION compat_key(int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM jsonb_insert('{"a":1}','{a}','2');
+            RETURN 0;
+        EXCEPTION WHEN SQLSTATE '42883' THEN
+            RETURN $1;
+        END $$"#;
+    engine.replay_as_older_release(true);
+    let outcomes = spg_engine::replaying_committed(|| {
+        [
+            run(&mut engine, setup),
+            run(
+                &mut engine,
+                "CREATE INDEX compat_idx ON indexed (compat_key(v))",
+            ),
+        ]
+    });
+    engine.replay_as_older_release(false);
+    assert_eq!(outcomes, ["", ""]);
+    assert_eq!(run(&mut engine, "INSERT INTO indexed VALUES (2)"), "");
+    assert_eq!(
+        run(&mut engine, "SELECT v FROM indexed WHERE compat_key(v) = 1"),
+        "1"
+    );
+    assert_eq!(
+        run(&mut engine, "SELECT v FROM indexed WHERE compat_key(v) = 2"),
+        "2"
+    );
+}
+
+#[test]
+fn an_old_jsonb_insert_handler_catches_the_error_from_dynamic_sql() {
+    let mut engine = Engine::new();
+    let setup = r#"CREATE FUNCTION compat_dynamic() RETURNS text LANGUAGE plpgsql AS $$
+        BEGIN
+            EXECUTE 'SELECT jsonb_insert(''{"a":1}'',''{a}'',''2'')';
+            RETURN NULL;
+        EXCEPTION WHEN SQLSTATE '42883' THEN
+            RETURN SQLERRM;
+        END $$"#;
+    engine.replay_as_older_release(true);
+    let created = spg_engine::replaying_committed(|| run(&mut engine, setup));
+    engine.replay_as_older_release(false);
+    assert_eq!(created, "");
+    assert_eq!(
+        run(&mut engine, "SELECT compat_dynamic()"),
+        r#"jsonb_insert(): cannot replace existing key "a""#
+    );
+}

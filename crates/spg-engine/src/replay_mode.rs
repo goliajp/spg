@@ -20,6 +20,7 @@ mod imp {
     const OLDER_BODY: u8 = 1;
     const NEW_BODY: u8 = 2;
     const DYNAMIC: u8 = 3;
+    const OLDER_BODY_DYNAMIC: u8 = 4;
 
     struct RestoreBody(u8);
 
@@ -57,7 +58,19 @@ mod imp {
 
     #[must_use]
     pub(crate) fn running_client() -> impl Sized {
-        running(DYNAMIC)
+        running(if older_body() {
+            OLDER_BODY_DYNAMIC
+        } else {
+            DYNAMIC
+        })
+    }
+
+    fn older_body() -> bool {
+        BODY.with(|b| matches!(b.get(), OLDER_BODY | OLDER_BODY_DYNAMIC))
+    }
+
+    pub(crate) fn legacy_diagnostics() -> bool {
+        older_release() || older_body()
     }
 
     pub(crate) fn stored() -> bool {
@@ -112,6 +125,10 @@ mod imp {
 
     pub(crate) fn running_client() -> impl Sized {}
 
+    pub(crate) const fn legacy_diagnostics() -> bool {
+        false
+    }
+
     pub(crate) const fn stored() -> bool {
         false
     }
@@ -143,6 +160,9 @@ mod imp {
 }
 
 pub(crate) use imp::active;
+/// Dynamic SQL uses client name resolution, but a handler in an older stored body
+/// can still depend on the SQLSTATE and message that its EXECUTE raised.
+pub(crate) use imp::legacy_diagnostics;
 /// Run `run`, a statement the log replays, with the refusals a newer
 /// build added at analysis left out.
 pub use imp::replaying_committed;

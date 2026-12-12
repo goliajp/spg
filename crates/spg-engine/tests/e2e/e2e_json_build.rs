@@ -310,3 +310,18 @@ fn jsonb_insert_errors_on_existing_object_key() {
     let r = e.execute(r#"SELECT jsonb_insert('{"a": 1}', '{a}', '2')"#);
     assert!(r.is_err(), "jsonb_insert on existing key must error");
 }
+
+#[test]
+fn mysql_dialect_keeps_its_jsonb_insert_duplicate_key_error() {
+    let mut e = Engine::new();
+    e.set_mysql_dialect(true);
+    let err = e
+        .execute(r#"SELECT jsonb_insert('{"a":1}','{a}','2')"#)
+        .unwrap_err();
+    let (code, message) = spg_engine::sqlstate::error_to_wire(&err);
+    assert_eq!(code, "42883");
+    assert_eq!(
+        message,
+        r#"jsonb_insert(): cannot replace existing key "a""#
+    );
+}
