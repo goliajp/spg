@@ -554,6 +554,7 @@ mod e2e_lateral_typed_args_920;
 mod e2e_lateral_with_920;
 mod e2e_ledger_red_l3_v7381;
 mod e2e_limit_offset_null_920;
+mod e2e_limit_offset_param_values_920;
 mod e2e_limits;
 mod e2e_local_setting_query_920;
 mod e2e_lock_timeout_next_statement_920;
