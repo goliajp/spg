@@ -1333,6 +1333,7 @@ mod e2e_value_distinct_920;
 mod e2e_values_as_text_920;
 mod e2e_values_function_calls_920;
 mod e2e_values_session_zone_920;
+mod e2e_values_xid_oid_aggregates_920;
 mod e2e_varchar_array_concat_920;
 mod e2e_varchar_arrays_920;
 mod e2e_variadic_builtin_overload_920;
