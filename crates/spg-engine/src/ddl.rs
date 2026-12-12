@@ -1361,7 +1361,7 @@ impl Engine {
         }
         // Nothing matched; respect IF EXISTS.
         if if_exists {
-            return Ok(());
+            return self.skip_missing_constraint(tbl, &name);
         }
         // PG's wording: DROP says "of relation", ADD "for relation"
         Err(EngineError::Unsupported(alloc::format!(
