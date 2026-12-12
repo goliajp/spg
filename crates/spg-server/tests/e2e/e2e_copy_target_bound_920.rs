@@ -4,7 +4,9 @@
 //! BEFORE row trigger calling `set_config('search_path', 'nowhere', true)`
 //! left the second record with `relation "d" does not exist`. PostgreSQL
 //! 18.6 fills the relation the COPY named to the last record, in a
-//! transaction block and outside one; expected values are its answers.
+//! transaction block and outside one, and a server-side file COPY fires
+//! its closing AFTER statement trigger on that relation when the COPY
+//! ends; expected values are its answers.
 
 use std::net::TcpStream;
 
@@ -14,7 +16,12 @@ use crate::e2e_copy_903::{ok, open, rows, run};
 const MOVE_PATH: &str = "CREATE FUNCTION trg() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
      PERFORM set_config('search_path', 'nowhere', true); RETURN NEW; END$$";
 
-fn server() -> (common::ChildGuard, TcpStream) {
+/// Logs each statement trigger that fires, with the table it fired on.
+const LOG: &str = "CREATE FUNCTION lg() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
+     INSERT INTO public.lg VALUES (TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME || ' ' || TG_WHEN \
+     || ' ' || TG_OP || ' ' || TG_LEVEL); RETURN NULL; END$$";
+
+fn bare_server() -> (common::ChildGuard, TcpStream, std::path::PathBuf) {
     let dir = common::tmp_base().join(format!(
         "spg-e2e-copy-bound-{}-{}",
         std::process::id(),
@@ -27,6 +34,14 @@ fn server() -> (common::ChildGuard, TcpStream) {
         .spawn();
     let child = common::ChildGuard(raw);
     let mut s = open(addrs.pgwire.as_ref().unwrap());
+    for sql in ["CREATE TABLE public.lg (msg text)", LOG] {
+        ok(&mut s, sql);
+    }
+    (child, s, dir)
+}
+
+fn server() -> (common::ChildGuard, TcpStream) {
+    let (child, mut s, _) = bare_server();
     for sql in [
         "CREATE TABLE d (id int)",
         "INSERT INTO public.d VALUES (1),(2),(3),(4),(5),(6),(7),(8)",
@@ -98,4 +113,40 @@ fn a_temporary_table_still_shadows_its_namesake() {
     assert_eq!(tag, "COPY 2");
     assert_eq!(rows(&mut s, "SELECT count(*) FROM pg_temp.d"), "2\n");
     assert_eq!(rows(&mut s, "SELECT count(*) FROM public.d"), "8\n");
+}
+
+#[test]
+fn a_file_copy_fires_on_the_table_it_bound() {
+    let (_child, mut s, dir) = bare_server();
+    let file = dir.join("u.txt");
+    std::fs::write(&file, "1\n2\n3\n").unwrap();
+    for sql in [
+        "CREATE SCHEMA s2",
+        "CREATE TABLE s2.u (id int)",
+        "CREATE TABLE public.u (id int)",
+        "CREATE FUNCTION mv() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
+         PERFORM set_config('search_path', 'public', true); RETURN NEW; END$$",
+        "CREATE TRIGGER mv BEFORE INSERT ON s2.u FOR EACH ROW EXECUTE FUNCTION mv()",
+        "CREATE TRIGGER la AFTER INSERT ON s2.u FOR EACH STATEMENT EXECUTE FUNCTION lg()",
+        "CREATE TRIGGER lb AFTER INSERT ON public.u FOR EACH STATEMENT EXECUTE FUNCTION lg()",
+        "SET search_path = s2, public",
+        "BEGIN",
+    ] {
+        ok(&mut s, sql);
+    }
+    let copy = format!("COPY u FROM '{}'", file.display());
+    assert_eq!(copied(&mut s, &copy, ""), "COPY 3");
+    assert_eq!(rows(&mut s, "SHOW search_path"), "public\n");
+    let fired = "s2.u AFTER INSERT STATEMENT\n";
+    assert_eq!(rows(&mut s, "SELECT msg FROM public.lg"), fired);
+    let counts = "SELECT (SELECT count(*) FROM s2.u), (SELECT count(*) FROM public.u)";
+    assert_eq!(rows(&mut s, counts), "3|0\n");
+    ok(&mut s, "COMMIT");
+    // outside a block: the path is restored, the rows land in s2.u again
+    ok(&mut s, "SET search_path = s2, public");
+    ok(&mut s, "TRUNCATE public.lg");
+    assert_eq!(copied(&mut s, &copy, ""), "COPY 3");
+    assert_eq!(rows(&mut s, "SHOW search_path"), "s2, public\n");
+    assert_eq!(rows(&mut s, "SELECT msg FROM public.lg"), fired);
+    assert_eq!(rows(&mut s, counts), "6|0\n");
 }

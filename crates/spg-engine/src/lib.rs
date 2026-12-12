@@ -75,7 +75,6 @@ pub mod copy;
 mod copy_freeze;
 pub mod copy_from;
 mod copy_null_input;
-mod copy_target_bound;
 mod copy_triggers;
 pub mod cost_counters;
 mod cte_namesakes;
@@ -700,7 +699,8 @@ pub type HbaFn = fn() -> HbaFile;
 pub use hba_rules::{HbaFile, HbaRule};
 /// What the host reports for `pg_config()`, as (name, setting) pairs.
 pub type PgConfigFn = fn() -> Vec<(String, String)>;
-/// A setting only the host knows (`port`, `data_directory`, …): its value and its `pg_settings.source`.
+/// A setting only the host knows (`port`, `data_directory`, …): its value
+/// and its `pg_settings.source`.
 pub type ServerSettingFn = fn(&str) -> Option<(String, &'static str)>;
 /// What an abbreviation meant in a zone at a UTC instant: (offset, DST);
 /// with the flag, the zone's offset then when it never used the abbreviation.
