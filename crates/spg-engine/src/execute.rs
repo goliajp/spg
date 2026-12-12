@@ -3129,13 +3129,13 @@ impl Engine {
         options: &spg_sql::ast::CopyOptions,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39 (read01 round 94) — `COPY (<query>) TO STDOUT`: run the inner statement and render
-        // its result set with the same per-format cell encoder the table form uses.
+        // `COPY (<query>) TO`: the inner statement's rows, encoded as the table form's are
         if let Some(q) = query {
             return self.exec_copy_to_query(q, options, cancel);
         }
         let tx = self.current_tx.unwrap_or(crate::IMPLICIT_TX);
         let target = self.copy_target(tx, table_name, table_qualified, columns)?;
+        self.copy_to_read_gate(table_name, table_qualified, columns)?;
         let encoder = crate::copy::CopyToEncoder::new(options, &target.names, Some(&target))?;
         let style = self.render_style();
         let tz = self.session_tz();

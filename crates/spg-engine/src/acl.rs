@@ -5,6 +5,7 @@
 mod all_in_schema;
 pub(crate) mod builtin_functions;
 mod column_grants;
+mod copy_read;
 pub(crate) mod explode;
 mod function_calls;
 mod function_grants;
@@ -860,8 +861,7 @@ pub(crate) fn bare_table_ref(name: String) -> TableRef {
     }
 }
 
-// the non-table objects: PUBLIC starts with USAGE on `public` and CONNECT +
-// TEMPORARY on the database, and CREATE on neither
+// non-table objects: PUBLIC holds USAGE on `public`, CONNECT + TEMPORARY on the database
 
 impl Engine {
     /// The privileges `roles` hold on the `public` schema, PG's defaults

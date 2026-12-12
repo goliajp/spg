@@ -158,3 +158,46 @@ fn copy_text_bool_renders_t_f() {
     // true / false.
     assert_eq!(lines(&mut e, "COPY ctb TO STDOUT"), ["t", "f"]);
 }
+
+/// A role without SELECT reads nothing through `COPY t TO`; a column grant
+/// lets it copy just those columns. Expected values are PostgreSQL 18.6's.
+#[test]
+fn copy_to_checks_the_readers_privileges() {
+    use crate::e2e_fk_internal_triggers_920::run;
+    const DENIED_D: &str = "ERROR:  42501: permission denied for table d";
+    const DENIED_C: &str = "ERROR:  42501: permission denied for table c";
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE ROLE cr LOGIN",
+        "CREATE TABLE d (a int, b int)",
+        "INSERT INTO d VALUES (1, 10), (2, 20)",
+        "CREATE TABLE c (a int, b int)",
+        "INSERT INTO c VALUES (3, 30)",
+        "GRANT SELECT (a) ON c TO cr",
+        "CREATE TABLE g (a int, b int)",
+        "INSERT INTO g VALUES (4, 40)",
+        "GRANT SELECT (a, b) ON g TO cr",
+        "SET ROLE cr",
+    ] {
+        assert_eq!(run(&mut e, sql), "", "{sql}");
+    }
+    for (sql, want) in [
+        ("COPY public.d TO STDOUT", DENIED_D),
+        ("COPY d TO STDOUT", DENIED_D),
+        ("COPY d (a) TO STDOUT", DENIED_D),
+        ("COPY c TO STDOUT", DENIED_C),
+        ("COPY c (a) TO STDOUT", "3"),
+        ("COPY c (a, b) TO STDOUT", DENIED_C),
+        ("COPY c (b) TO STDOUT", DENIED_C),
+        (
+            "COPY c (nosuch) TO STDOUT",
+            "ERROR:  42703: column \"nosuch\" of relation \"c\" does not exist",
+        ),
+        ("COPY g TO STDOUT", "4\t40"),
+        ("COPY (SELECT * FROM d) TO STDOUT", DENIED_D),
+        ("COPY (SELECT a FROM c) TO STDOUT", "3"),
+        ("COPY (SELECT b FROM c) TO STDOUT", DENIED_C),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
