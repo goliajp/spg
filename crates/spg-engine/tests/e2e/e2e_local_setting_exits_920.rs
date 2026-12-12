@@ -222,3 +222,44 @@ fn an_update_of_pg_settings_in_a_body_does_not_end_its_statement() {
     assert_eq!(run(&mut e, read), "0|3MB", "P3");
     assert_eq!(logged(&mut e), "d 3MB");
 }
+
+// a query a body runs for `UPDATE pg_settings` panics inside a block that
+// catches it: the panic ends that query, not the statement around it, so
+// the body's SET LOCAL lasts until the statement ends (PostgreSQL 18.6, with
+// an ordinary error in the inner query)
+#[test]
+fn a_panic_caught_inside_a_body_does_not_end_its_statement() {
+    let mut e = engine();
+    for sql in [
+        "CREATE TABLE lgn (n serial, t text)",
+        "CREATE TABLE tn (a int)",
+        "CREATE FUNCTION trg_n() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
+         SET LOCAL my.x = 't'; \
+         BEGIN UPDATE pg_settings SET setting = '2MB' WHERE name = 'work_mem'; \
+         EXCEPTION WHEN OTHERS THEN NULL; END; \
+         INSERT INTO lgn (t) VALUES (current_setting('my.x') || ' ' || current_setting('work_mem')); \
+         RETURN new; END$$",
+        "CREATE TRIGGER n BEFORE INSERT ON tn FOR EACH ROW EXECUTE FUNCTION trg_n()",
+        BOOM,
+    ] {
+        e.execute(sql).unwrap();
+    }
+    let r = e.execute(
+        "DO $$BEGIN SET LOCAL my.x = 'a'; \
+         BEGIN UPDATE pg_settings SET setting = '2MB' WHERE name = 'work_mem'; \
+         EXCEPTION WHEN OTHERS THEN NULL; END; \
+         INSERT INTO lgn (t) VALUES (current_setting('my.x') || ' ' || current_setting('work_mem')); END$$",
+    );
+    assert!(r.is_ok(), "{r:?}");
+    let r = e.execute("INSERT INTO tn VALUES (1)");
+    assert!(r.is_ok(), "{r:?}");
+    e.injection_store().detach("planner_first_row_fetch");
+    assert_eq!(run(&mut e, "SELECT t FROM lgn ORDER BY n"), "a 4MB\nt 4MB");
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT current_setting('my.x'), current_setting('work_mem')"
+        ),
+        "0|4MB"
+    );
+}
