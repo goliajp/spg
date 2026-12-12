@@ -444,10 +444,7 @@ impl Engine {
                 // SELECT only once the statement reads a value (a WHERE, a
                 // right-hand side), and only on the columns it reads, as on PG
                 let mut sub = SelectStatement::default();
-                sub.from = Some(spg_sql::ast::FromClause {
-                    primary: bare_table_ref(u.table.clone()),
-                    joins: alloc::vec::Vec::new(),
-                });
+                sub.from = Some(select_reads::written_target(&u.table, &u.alias));
                 sub.where_ = u.where_.clone();
                 for (_, e) in &u.assignments {
                     sub.items.push(SelectItem::Expr {
@@ -473,10 +470,7 @@ impl Engine {
             Statement::Delete(d) => {
                 self.acl_require(&d.table, priv_bits::DELETE)?;
                 let mut sub = SelectStatement::default();
-                sub.from = Some(spg_sql::ast::FromClause {
-                    primary: bare_table_ref(d.table.clone()),
-                    joins: alloc::vec::Vec::new(),
-                });
+                sub.from = Some(select_reads::written_target(&d.table, &d.alias));
                 sub.where_ = d.where_.clone();
                 if let Some(r) = &d.returning {
                     for item in r {

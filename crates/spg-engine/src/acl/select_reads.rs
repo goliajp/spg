@@ -2,10 +2,22 @@
 
 use alloc::string::String;
 
-use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, TableRef};
+use spg_sql::ast::{ColumnName, Expr, FromClause, SelectItem, SelectStatement, TableRef};
 
-use super::ColRead;
+use super::{ColRead, bare_table_ref};
 use crate::Engine;
+
+/// The FROM an UPDATE / DELETE gate reads its WHERE and RETURNING against:
+/// the target under the name the statement reads it by, so `x.secret` in
+/// `UPDATE d AS x … WHERE x.secret = …` is a read of `d.secret`.
+pub(super) fn written_target(table: &str, alias: &Option<String>) -> FromClause {
+    let mut primary = bare_table_ref(String::from(table));
+    primary.alias = alias.clone();
+    FromClause {
+        primary,
+        joins: alloc::vec::Vec::new(),
+    }
+}
 
 impl Engine {
     /// Which columns of which base tables a SELECT reads: a qualified name by
