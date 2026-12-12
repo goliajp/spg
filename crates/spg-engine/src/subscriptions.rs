@@ -227,13 +227,8 @@ impl Engine {
         })
     }
 
-    /// v6.1.4 — `DROP SUBSCRIPTION`. Silent no-op when the name
-    /// doesn't exist (PG-compatible). The associated worker is
-    /// torn down by spg-server when it observes the catalog
-    /// change at the next snapshot or via the engine's
-    /// subscriptions accessor (the worker polls the catalog on
-    /// reconnect; v6.1.5's filter-side will tighten this to an
-    /// explicit signal).
+    /// `DROP SUBSCRIPTION`. The server tears the worker down when it
+    /// next polls the catalog.
     pub(crate) fn exec_drop_subscription(
         &mut self,
         name: &str,
@@ -252,6 +247,11 @@ impl Engine {
                 sqlstate: "42704".into(),
                 message: alloc::format!("subscription \"{name}\" does not exist"),
             });
+        }
+        if !removed {
+            self.notice(alloc::format!(
+                "subscription \"{name}\" does not exist, skipping"
+            ));
         }
         Ok(QueryResult::CommandOk {
             affected: usize::from(removed),
