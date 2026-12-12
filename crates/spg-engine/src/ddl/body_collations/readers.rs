@@ -147,7 +147,9 @@ impl Engine {
 }
 
 /// `function f(integer)`, or `procedure p()`, with its schema unless the
-/// path reaches it by its bare name.
+/// path reaches it by its bare name: a built-in of the same signature
+/// comes first unless the path lists the schema ahead of `pg_catalog`, so
+/// a `public.lower(text)` is shown with its schema.
 pub(crate) fn routine_shown(cat: &Catalog, f: &FunctionDef) -> String {
     let kind = if crate::procedure::is_procedure(f) {
         "procedure"
@@ -155,7 +157,18 @@ pub(crate) fn routine_shown(cat: &Catalog, f: &FunctionDef) -> String {
         "function"
     };
     let bare = bare_of(&f.name);
-    let name = if cat.functions_on_path(bare).iter().any(|g| g.name == f.name) {
+    let types = spg_storage::signature::identity_types(&f.args_repr);
+    let ahead =
+        (cat.schemas_before_catalog().iter()).any(|s| s.eq_ignore_ascii_case(schema_of(&f.name)));
+    let hidden = |oid: i64| {
+        cat.builtin_hidden(
+            spg_storage::OidClass::Function,
+            u32::try_from(oid).expect("a built-in oid fits in u32"),
+        )
+    };
+    let builtin = crate::system_catalog::builtin_function(bare, Some(&types));
+    let builtin_first = !ahead && matches!(builtin, Ok(Some((oid, _))) if !hidden(oid));
+    let name = if !builtin_first && cat.functions_on_path(bare).iter().any(|g| g.name == f.name) {
         String::from(bare)
     } else {
         alloc::format!("{}.{bare}", schema_of(&f.name))

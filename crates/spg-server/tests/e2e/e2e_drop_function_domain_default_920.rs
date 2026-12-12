@@ -192,3 +192,49 @@ fn the_domain_goes_once_with_its_check_and_its_users() {
     );
     let _ = child.kill();
 }
+
+#[test]
+fn a_public_function_a_builtin_hides_is_named_with_its_schema() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE FUNCTION public.lower(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT ''x'''",
+        "CREATE DOMAIN public.d3 AS text DEFAULT public.lower('A')",
+        "CREATE TABLE t3 (id int, a text DEFAULT public.lower('B'), b d3)",
+        "INSERT INTO t3 (id) VALUES (1)",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(one(&mut s, "SELECT * FROM t3"), "1|x|x");
+    let detail = |f: &str| {
+        format!(
+            "type d3 depends on function {f}\n\
+             column b of table t3 depends on type d3\n\
+             default value for column a of table t3 depends on function {f}"
+        )
+    };
+    let f = "public.lower(text)";
+    assert_eq!(
+        err_detail(&mut s, "DROP FUNCTION public.lower(text)"),
+        (refused(f), detail(f))
+    );
+    // public ahead of pg_catalog reaches the user's by its bare name
+    ok(&mut s, "SET search_path = public, pg_catalog");
+    let f = "lower(text)";
+    assert_eq!(
+        err_detail(&mut s, "DROP FUNCTION public.lower(text)"),
+        (refused(f), detail(f))
+    );
+    ok(&mut s, "RESET search_path");
+    assert_eq!(
+        notices(&mut s, "DROP FUNCTION public.lower(text) CASCADE"),
+        cascade(&[
+            "type d3",
+            "column b of table t3",
+            "default value for column a of table t3"
+        ])
+    );
+    ok(&mut s, "INSERT INTO t3 (id) VALUES (2)");
+    assert_eq!(one(&mut s, "SELECT * FROM t3 ORDER BY id"), "1|x,2|NULL");
+    let _ = child.kill();
+}
