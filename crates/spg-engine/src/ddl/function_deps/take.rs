@@ -19,6 +19,10 @@ impl Engine {
                 }
                 Dependent::Default(t, c) => self.alter_column_drop_default(&t, c)?,
                 Dependent::Check(t, n) => self.alter_drop_foreign_key(&t, n, false)?,
+                Dependent::Generated(t, c) => {
+                    self.drop_column_from(&t, c, true, true, crate::ddl::Reach::FromParent)?;
+                }
+                Dependent::DomainCheck(domain, n) => self.drop_domain_check(&domain, &n),
                 Dependent::Index(t, n) => {
                     self.exec_drop_index(n, false, Some(t))?;
                 }
@@ -38,5 +42,13 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    fn drop_domain_check(&mut self, domain: &str, name: &str) {
+        let cat = self.active_catalog_mut();
+        let mut def =
+            (cat.domain_types().get(domain).cloned()).expect("a domain reached is in the catalog");
+        def.checks.retain(|c| c.name != name);
+        cat.replace_domain_type(def);
     }
 }

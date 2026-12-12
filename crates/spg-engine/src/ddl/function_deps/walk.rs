@@ -76,7 +76,11 @@ impl Walk {
         }
         let owner = match d {
             Dependent::Relation(k) | Dependent::Routine(k) | Dependent::Aggregate(k) => Some(k),
-            Dependent::Default(t, _) | Dependent::Check(t, _) | Dependent::Index(t, _) => Some(t),
+            Dependent::Default(t, _)
+            | Dependent::Check(t, _)
+            | Dependent::Generated(t, _)
+            | Dependent::Index(t, _) => Some(t),
+            Dependent::DomainCheck(d, _) => Some(d),
             Dependent::Trigger(_, t) => Some(t),
             Dependent::TypeUse(u) => Some(match u {
                 spg_storage::TypeUse::Column { table, .. } => table,
@@ -167,6 +171,9 @@ impl Engine {
                 views.map(|(_, v)| self.relation_dependent(v)).collect()
             }
             Dependent::Relation(v) => self.relation_direct(v, walk.bodies()),
+            Dependent::Generated(t, c) => (self.views_reading(t, c).into_iter())
+                .map(|(_, v)| self.relation_dependent(v))
+                .collect(),
             _ => return,
         };
         for (_, d) in sorted(direct) {
@@ -224,7 +231,7 @@ impl Engine {
         let table_oid = |t: &str| crate::system_catalog::relation_oid(cat, t);
         for d in self.table_parts_calling(fkey) {
             let at = match &d {
-                Dependent::Default(t, _) => table_oid(t),
+                Dependent::Default(t, _) | Dependent::Generated(t, _) => table_oid(t),
                 Dependent::Check(t, n) => {
                     crate::system_catalog::constraint_oids::table_constraint_oid(cat, t, n)
                 }
@@ -234,6 +241,11 @@ impl Engine {
                 _ => None,
             };
             out.push((at, d));
+        }
+        for (domain, n) in self.domain_checks_calling(fkey) {
+            let typ = oid(OidClass::Type, &domain);
+            let at = typ.and_then(|t| oid(OidClass::Constraint, &alloc::format!("d{t}/{n}")));
+            out.push((at, Dependent::DomainCheck(domain, n)));
         }
         for (s, t) in self.casts_calling(fkey) {
             let at = oid(OidClass::Cast, &spg_storage::cast_key(&s, &t));
@@ -273,6 +285,9 @@ impl Engine {
                 alloc::format!("default value for column {c} of table {}", rel(t))
             }
             Dependent::Check(t, n) => alloc::format!("constraint {n} on table {}", rel(t)),
+            Dependent::Generated(t, c) => alloc::format!("column {c} of table {}", rel(t)),
+            // PostgreSQL 18.6 names a domain's constraint without its domain
+            Dependent::DomainCheck(_, n) => alloc::format!("constraint {n}"),
             Dependent::Index(_, n) => alloc::format!("index {n}"),
             Dependent::Cast(s, t) => {
                 alloc::format!("cast {}", crate::user_casts::cast_shown(cat, s, t))

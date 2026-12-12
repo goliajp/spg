@@ -140,16 +140,15 @@ fn drop_function_refuses_on_stored_calls_under_an_empty_path() {
                 .to_string()
         )
     );
-    // postgresql also prints `constraint dq_check depends on function
-    // s3.h(integer)` and `column b of table public.q4 depends on function
-    // s3.h(integer)`, both missing here, and `index public.q2i` where this
-    // prints `index q2i`
+    // postgresql prints `index public.q2i` where this prints `index q2i`
     let (msg, detail) = err_detail(&mut s, "drop function s3.h(int)");
     assert_eq!(msg, refused("s3.h(integer)"));
     for line in [
         "default value for column a of table public.q2 depends on function s3.h(integer)",
         "constraint q2_a_check on table public.q2 depends on function s3.h(integer)",
+        "constraint dq_check depends on function s3.h(integer)",
         "view public.qv depends on function s3.h(integer)",
+        "column b of table public.q4 depends on function s3.h(integer)",
     ] {
         assert!(detail.lines().any(|l| l == line), "{line}\n{detail}");
     }
@@ -179,14 +178,13 @@ fn drop_function_refuses_on_stored_calls_under_an_empty_path() {
                 .to_string()
         )
     );
-    // postgresql also prints `constraint dm_check depends on function
-    // public.f(integer)`, missing here, and `index public.t2i` where this
-    // prints `index t2i`
+    // postgresql prints `index public.t2i` where this prints `index t2i`
     let (msg, detail) = err_detail(&mut s, "drop function public.f(int)");
     assert_eq!(msg, refused("public.f(integer)"));
     for line in [
         "default value for column a of table public.t1 depends on function public.f(integer)",
         "constraint t1_d_check on table public.t1 depends on function public.f(integer)",
+        "constraint dm_check depends on function public.f(integer)",
         "view public.v1 depends on function public.f(integer)",
         "default value for column a of table public.t3 depends on function public.f(integer)",
     ] {

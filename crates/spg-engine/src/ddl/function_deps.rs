@@ -1,6 +1,7 @@
 //! What depends on a function, for `DROP FUNCTION`: the routines and
 //! aggregates that call it, the views and materialized views that call it,
-//! and the column defaults, CHECK constraints and expression indexes that
+//! and the column defaults, stored generated columns, CHECK constraints,
+//! domain CHECKs and indexes (by a key expression or the predicate) that
 //! call it, with what depends on each in turn. PostgreSQL 18.6 refuses the
 //! drop under RESTRICT, naming each, and takes them under CASCADE.
 
@@ -22,6 +23,10 @@ pub(crate) enum Dependent {
     Relation(String),
     Default(String, String),
     Check(String, String),
+    /// a stored generated column, by its table and name
+    Generated(String, String),
+    /// a domain's CHECK, by the domain and the constraint's name
+    DomainCheck(String, String),
     Index(String, String),
     Cast(String, String),
     Operator(spg_storage::OperatorKey),
@@ -85,8 +90,8 @@ impl Engine {
         hit
     }
 
-    /// The defaults, CHECK constraints and expression indexes calling
-    /// `fkey`, table by table.
+    /// The defaults, generated columns, CHECK constraints and indexes
+    /// calling `fkey`, table by table.
     fn table_parts_calling(&self, fkey: &str) -> Vec<Dependent> {
         let cat = self.active_catalog();
         let mut out = Vec::new();
@@ -96,12 +101,17 @@ impl Engine {
                 continue;
             };
             let cols = &t.schema().columns;
-            for c in cols {
-                if c.default_text
-                    .as_deref()
-                    .is_some_and(|d| self.table_text_calls(d, cols, fkey))
-                {
+            // the columns share the table's place in the walk's order, which
+            // reverses them: last first, to be listed in column order
+            for c in cols.iter().rev() {
+                let calls = |x: &Option<String>| {
+                    x.as_deref()
+                        .is_some_and(|x| self.table_text_calls(x, cols, fkey))
+                };
+                if calls(&c.default_text) {
                     out.push(Dependent::Default(key.clone(), c.name.clone()));
+                } else if calls(&c.generated_stored_expr) {
+                    out.push(Dependent::Generated(key.clone(), c.name.clone()));
                 }
             }
             let checks = &t.schema().checks;
@@ -112,11 +122,29 @@ impl Engine {
                 }
             }
             for i in t.indices() {
-                if i.expression
-                    .as_deref()
-                    .is_some_and(|x| self.table_text_calls(x, cols, fkey))
+                let parts =
+                    (0..=i.extra_column_positions.len()).filter_map(|n| i.part_expression(n));
+                if parts
+                    .chain(i.partial_predicate.as_deref())
+                    .any(|x| self.table_text_calls(x, cols, fkey))
                 {
                     out.push(Dependent::Index(key.clone(), i.name.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The domain CHECKs calling `fkey`, each by its domain and name.
+    fn domain_checks_calling(&self, fkey: &str) -> Vec<(String, String)> {
+        let cat = self.active_catalog();
+        let mut out = Vec::new();
+        // the listing holds this database's domains alone
+        for (key, d) in cat.domain_types().iter() {
+            let value = [spg_storage::ColumnSchema::new("value", d.base_type, true)];
+            for c in &d.checks {
+                if self.table_text_calls(&c.expr, &value, fkey) {
+                    out.push((key.clone(), c.name.clone()));
                 }
             }
         }

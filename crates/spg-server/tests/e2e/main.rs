@@ -339,6 +339,7 @@ mod e2e_drop_column_920;
 mod e2e_drop_column_cascade_920;
 mod e2e_drop_function_builtin_first_920;
 mod e2e_drop_function_deps_920;
+mod e2e_drop_function_more_dependents_920;
 mod e2e_drop_matview_dependents_920;
 mod e2e_drop_other_temp_view_920;
 mod e2e_drop_procedure_caret_920;
