@@ -38,6 +38,29 @@ fn a_relation_has_no_column_of_an_anonymous_row_type() {
     }
 }
 
+/// A NULL cast to `record` is a column of the pseudo-type too, whichever
+/// statement makes the relation.
+#[test]
+fn a_null_record_column_is_refused_in_every_relation() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        ("CREATE VIEW v1 AS SELECT null::record r", pseudo("r")),
+        (
+            "CREATE MATERIALIZED VIEW m1 AS SELECT null::record r",
+            pseudo("r"),
+        ),
+        ("CREATE TABLE t1 AS SELECT null::record r", pseudo("r")),
+        ("SELECT null::record r INTO t2", pseudo("r")),
+        ("CREATE VIEW v2 AS SELECT 1 a, null::record b", pseudo("b")),
+        (
+            "SELECT count(*) FROM pg_class WHERE relname IN ('v1', 'm1', 't1', 't2', 'v2')",
+            String::from("0"),
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
+
 /// A policy's row constructor is written back `ROW(...)`, as PostgreSQL
 /// writes it (SPG wrote `row(...)`).
 #[test]
