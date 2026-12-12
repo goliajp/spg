@@ -4634,7 +4634,8 @@ impl Engine {
             }
             name if let Some(value) = crate::each_table::value_type(name) => {
                 let arg = arg0.unwrap_or(Value::Null);
-                let rows = crate::each_table::rows(&arg, name, value).map_err(EngineError::Eval)?;
+                let rows = crate::each_table::rows(&arg, name, value, ctx.mysql_dialect)
+                    .map_err(EngineError::Eval)?;
                 Ok((rows, crate::each_table::columns(value)))
             }
             // v7.39 (read01 round 76) — `jsonb_populate_record(NULL::t, j)` /
@@ -5015,8 +5016,8 @@ impl Engine {
             crate::each_table::refuse_unless_hstore(arg_expr, &arg_value, cat)
                 .map_err(EngineError::Eval)?;
         }
-        let rows =
-            crate::each_table::rows(&arg_value, each_fn, value_ty).map_err(EngineError::Eval)?;
+        let rows = crate::each_table::rows(&arg_value, each_fn, value_ty, ctx.mysql_dialect)
+            .map_err(EngineError::Eval)?;
         let alias = primary.alias.clone().unwrap_or_else(|| each_fn.to_string());
         let mut schema_cols = crate::each_table::columns(value_ty);
         // `AS t(k, v)` renames key/value positionally (PG behaviour); the
@@ -11806,8 +11807,8 @@ pub(crate) fn top_level_srf_output(
             if matches!(arg, Value::Null) {
                 return Ok(Vec::new());
             }
-            let items =
-                crate::json::array_element_rows(&arg, as_text, name).map_err(EngineError::Eval)?;
+            let items = crate::json::array_element_rows_in(&arg, as_text, name, ctx.mysql_dialect)
+                .map_err(EngineError::Eval)?;
             let wrap = if as_text {
                 Value::text::<String>
             } else {
@@ -11873,7 +11874,8 @@ pub(crate) fn top_level_srf_output(
             if matches!(arg, Value::Null) {
                 return Ok(Vec::new());
             }
-            let pairs = crate::json::each_rows(&arg, as_text, name).map_err(EngineError::Eval)?;
+            let pairs = crate::json::each_rows_in(&arg, as_text, name, ctx.mysql_dialect)
+                .map_err(EngineError::Eval)?;
             Ok(pairs
                 .into_iter()
                 .map(|(k, v)| {

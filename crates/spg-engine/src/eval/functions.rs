@@ -2618,7 +2618,7 @@ fn apply_builtin_arms(
                 return Ok(Value::Null);
             }
             let as_text = name.ends_with("_text");
-            let items = crate::json::array_element_rows(&args[0], as_text, name)?;
+            let items = crate::json::array_element_rows_in(&args[0], as_text, name, ctx.mysql_dialect)?;
             Ok(match name {
                 _ if as_text => Value::TextArray(items),
                 "json_array_elements" => Value::JsonArray(items),
