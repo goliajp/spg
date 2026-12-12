@@ -44,21 +44,28 @@ pub(crate) fn interpreted(
         || crate::eval::functions::user_first::picks_user(name, syntax, args, ctx)
 }
 
-/// `e`, the error for a call no function answers, naming it `pg_catalog.f`.
-pub(crate) fn named_as_written(e: EvalError) -> EvalError {
+/// `e`, the error for a call no function answers, naming it `schema.f`.
+pub(crate) fn named_as_written(e: EvalError, schema: &str) -> EvalError {
     match e {
         EvalError::TypeMismatch { detail }
             if detail.starts_with("function ")
-                && !detail.starts_with("function pg_catalog.")
+                && !detail.starts_with(&alloc::format!("function {schema}."))
                 && detail.contains(") does not exist") =>
         {
-            let detail = detail.replacen("function ", "function pg_catalog.", 1);
+            let detail = detail.replacen("function ", &alloc::format!("function {schema}."), 1);
             EvalError::TypeMismatch { detail }
         }
         EvalError::WrongArity { name, types } => EvalError::WrongArity {
-            name: alloc::format!("pg_catalog.{name}"),
+            name: alloc::format!("{schema}.{name}"),
             types,
         },
+        other => other,
+    }
+}
+
+fn as_written(e: EngineError, schema: &str) -> EngineError {
+    match e {
+        EngineError::Eval(e) => EngineError::Eval(named_as_written(e, schema)),
         other => other,
     }
 }
@@ -73,6 +80,7 @@ impl Engine {
         lowered: &str,
         args: &[Expr],
         cols: &[ColumnSchema],
+        rows: &[(String, String)],
     ) -> ControlFlow<Option<EngineError>> {
         if !is_qualified(lowered) {
             return ControlFlow::Continue(());
@@ -80,12 +88,10 @@ impl Engine {
         let cat = self.active_catalog();
         let schema = schema_of(lowered);
         if schema == "pg_catalog" {
-            return ControlFlow::Break(self.unresolved_call(bare_of(lowered), args, cols).map(
-                |e| match e {
-                    EngineError::Eval(e) => EngineError::Eval(named_as_written(e)),
-                    other => other,
-                },
-            ));
+            return ControlFlow::Break(
+                self.unresolved_call_in(bare_of(lowered), args, cols, rows)
+                    .map(|e| as_written(e, schema)),
+            );
         }
         if !cat.schema_exists(schema) {
             return ControlFlow::Break(Some(crate::schema_acl::schema_missing(schema)));
@@ -94,7 +100,10 @@ impl Engine {
             && cat.aggregates_on_path(lowered).is_empty()
             && cat.schema_reaches_builtins(schema)
         {
-            return ControlFlow::Break(self.unresolved_call(bare_of(lowered), args, cols));
+            return ControlFlow::Break(
+                self.unresolved_call_in(bare_of(lowered), args, cols, rows)
+                    .map(|e| as_written(e, schema)),
+            );
         }
         ControlFlow::Continue(())
     }

@@ -44,7 +44,7 @@ impl Engine {
                 .map(EngineError::Eval);
         }
         if let core::ops::ControlFlow::Break(answer) =
-            self.unresolved_qualified(lowered, args, cols)
+            self.unresolved_qualified(lowered, args, cols, rows)
         {
             return answer;
         }

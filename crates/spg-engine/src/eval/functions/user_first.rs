@@ -88,7 +88,7 @@ pub(crate) fn eval(
                     syntax,
                     spg_sql::ast::CallSyntax::Catalog | spg_sql::ast::CallSyntax::Sql
                 ) {
-                    crate::catalog_named::named_as_written(e)
+                    crate::catalog_named::named_as_written(e, "pg_catalog")
                 } else {
                     e
                 }

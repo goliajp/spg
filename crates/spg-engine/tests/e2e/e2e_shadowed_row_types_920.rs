@@ -43,6 +43,12 @@ fn a_public_row_type_stays_public_under_a_temporary_table() {
                 "ERROR:  42883: function f(a) does not exist\nHINT:  No function matches the \
                  given name and argument types. You might need to add explicit type casts.",
             ),
+            ("SELECT public.f(t) FROM public.a t", "1"),
+            (
+                "SELECT public.f(t) FROM a t",
+                "ERROR:  42883: function public.f(a) does not exist\nHINT:  No function matches the \
+                 given name and argument types. You might need to add explicit type casts.",
+            ),
             ("SELECT * FROM g()", "1|p"),
             (
                 "SELECT (NULL::public.a).x IS NULL, (row(1, 'p')::public.a).y, pg_typeof(NULL::public.a)",
@@ -65,6 +71,7 @@ fn a_public_row_type_stays_public_under_a_temporary_table() {
                 "r a|SETOF a|r a[]",
             ),
             ("SELECT f(t) FROM a t", "1"),
+            ("SELECT public.f(t) FROM a t", "1"),
             ("SELECT f(row(5, 'q')::a)", "5"),
             ("DROP FUNCTION f(a)", ""),
             ("DROP FUNCTION h(a[])", ""),
@@ -191,6 +198,13 @@ fn a_bare_row_type_is_the_temporary_table_that_hides_public() {
                 "t",
             ),
             ("SELECT f(t) FROM a t", "tmp"),
+            ("SELECT public.f(t) FROM a t", "tmp"),
+            ("SELECT public.f(t) FROM pg_temp.a t", "tmp"),
+            (
+                "SELECT public.f(t) FROM public.a t",
+                "ERROR:  42883: function public.f(public.a) does not exist\nHINT:  No function \
+             matches the given name and argument types. You might need to add explicit type casts.",
+            ),
             (
                 "SELECT f(t) FROM public.a t",
                 "ERROR:  42883: function f(public.a) does not exist\nHINT:  No function matches \

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, SelectStatement};
 use spg_sql::namespace::bare_of;
-use spg_storage::ColumnSchema;
+use spg_storage::{ColumnSchema, FunctionDef};
 
 use crate::conversions::pg_type_name_for_error;
 use crate::eval::functions::info_schema_helpers::is_helper;
@@ -44,6 +44,38 @@ pub(crate) fn call_types(
                 })
         })
         .collect()
+}
+
+/// A named argument's value, or the argument itself.
+fn unnamed(a: &Expr) -> &Expr {
+    match a {
+        Expr::NamedArg { expr, .. } => expr,
+        other => other,
+    }
+}
+
+/// The type of `f`'s parameter that argument `i`, `a`, fills: a named one
+/// by its name, a positional one past the fixed ones by the element of a
+/// VARIADIC array.
+fn slot_type(f: &FunctionDef, i: usize, a: &Expr) -> Option<String> {
+    let input = spg_storage::signature::input_args(&f.args_repr);
+    let declared = spg_storage::function_arg_types(&input);
+    if let Expr::NamedArg { name, .. } = a {
+        let names = spg_storage::function_arg_names(&input);
+        let at = names.iter().position(|p| p.eq_ignore_ascii_case(name))?;
+        return declared.get(at).cloned();
+    }
+    let last = declared.len().checked_sub(1)?;
+    if !crate::routine_defaults::variadic(f) || i < last {
+        return declared.get(i).cloned();
+    }
+    let d = declared.get(last)?.trim();
+    Some(String::from(match d.strip_suffix("[]") {
+        Some(elem) => elem,
+        None if d.eq_ignore_ascii_case("anyarray") => "anyelement",
+        None if d.eq_ignore_ascii_case("anycompatiblearray") => "anycompatible",
+        None => d,
+    }))
 }
 
 impl Engine {
@@ -104,12 +136,16 @@ impl Engine {
             "anycompatible",
             "anycompatiblenonarray",
         ];
-        // a row constructor takes any value, a row too (`ROW(t)` is one field)
-        if spg_sql::namespace::is_qualified(lowered) || lowered == "row" {
+        // a row constructor takes any value, a row too (`ROW(t)` is one field);
+        // a name written with its schema is judged by that schema's functions
+        if lowered == "row" {
             return None;
         }
-        // a name a column takes is that column
-        let row_of = |a: &Expr| static_arg_type(a, cols).map_or_else(|| row_of(a, rows), |_| None);
+        // a name a column takes is that column; a named argument is its value
+        let row_of = |a: &Expr| {
+            let a = unnamed(a);
+            static_arg_type(a, cols).map_or_else(|| row_of(a, rows), |_| None)
+        };
         let row_args: Vec<Option<String>> = args.iter().map(row_of).collect();
         if row_args.iter().all(Option::is_none) {
             return None;
@@ -123,7 +159,7 @@ impl Engine {
             .map(|(a, r)| match r {
                 Some(_) => None,
                 None => Some(
-                    static_arg_type(a, cols)
+                    static_arg_type(unnamed(a), cols)
                         .filter(|t| t != "unknown")
                         .and_then(|t| crate::conversions::regtype_name_to_oid(&t))
                         .unwrap_or(0),
@@ -155,13 +191,11 @@ impl Engine {
                 || (row == "record" && crate::plpgsql::row_type(cat, declared).is_some())
         };
         let accepted = user.iter().any(|f| {
-            let input = spg_storage::signature::input_args(&f.args_repr);
-            let declared = spg_storage::function_arg_types(&input);
-            declared.len() == args.len()
-                && declared
-                    .iter()
-                    .zip(&row_args)
-                    .all(|(d, r)| r.as_ref().is_none_or(|r| takes(d, r)))
+            crate::routine_defaults::takes(f, args.len())
+                && (args.iter().zip(&row_args).enumerate()).all(|(i, (a, r))| {
+                    r.as_ref()
+                        .is_none_or(|r| slot_type(f, i, a).is_some_and(|d| takes(&d, r)))
+                })
         });
         if accepted {
             return None;
@@ -169,7 +203,13 @@ impl Engine {
         let types: Option<Vec<String>> = args
             .iter()
             .zip(row_args)
-            .map(|(a, r)| r.or_else(|| static_arg_type(a, cols)))
+            .map(|(a, r)| {
+                let ty = r.or_else(|| static_arg_type(unnamed(a), cols))?;
+                Some(match a {
+                    Expr::NamedArg { name, .. } => alloc::format!("{name} => {ty}"),
+                    _ => ty,
+                })
+            })
             .collect();
         Some(EngineError::Eval(EvalError::TypeMismatch {
             detail: alloc::format!(
