@@ -23,6 +23,10 @@ use spg_storage::Catalog;
 use crate::Engine;
 
 mod merges;
+mod own;
+mod spelled;
+
+pub(crate) use spelled::{key_sql, relation_sql};
 
 impl Engine {
     pub(crate) fn bind_written_relations(&self, stmt: &mut Statement) {
@@ -30,6 +34,9 @@ impl Engine {
             return;
         }
         let cat = self.active_catalog();
+        if cat.functions_here().next().is_some() {
+            own::statement(cat, stmt);
+        }
         shadowed_dml(cat, stmt);
         // `COMMENT ON COLUMN t.c`: the table part is a relation name
         if let Statement::CommentOn { kind, name, .. } = stmt
@@ -374,23 +381,4 @@ fn written_names<'a>(
         Statement::Delete(d) => merges::in_ctes(&mut d.ctes, &[], rel),
         _ => {}
     }
-}
-
-/// A relation's catalog key as SQL that reads back to it whatever the
-/// search path.
-pub(crate) fn key_sql(key: &str) -> String {
-    if key.starts_with(Catalog::INTERNAL_NAME_MARKER) {
-        return alloc::format!("\"{}\"", key.replace('"', "\"\""));
-    }
-    spg_sql::namespace::written_sql(key, true)
-}
-
-pub(crate) fn relation_sql(cat: &Catalog, name: &str) -> String {
-    let key = cat
-        .get(name)
-        .map_or_else(|| name.into(), |t| t.schema().name.clone());
-    if key.starts_with(Catalog::INTERNAL_NAME_MARKER) {
-        return alloc::format!("\"{}\"", key.replace('"', "\"\""));
-    }
-    spg_sql::namespace::written_sql(&key, true)
 }
