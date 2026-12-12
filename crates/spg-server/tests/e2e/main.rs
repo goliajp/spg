@@ -349,6 +349,7 @@ mod e2e_drop_other_temp_view_920;
 mod e2e_drop_procedure_caret_920;
 mod e2e_drop_role_deps_920;
 mod e2e_drop_schema_dependents_920;
+mod e2e_drop_schema_operators_notice_920;
 mod e2e_drop_schema_order_920;
 mod e2e_drop_sequence_deps_920;
 mod e2e_drop_tables_920;
