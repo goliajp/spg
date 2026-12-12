@@ -7,6 +7,7 @@
 mod e2e;
 mod e2e_abs_neg_types_round107;
 mod e2e_acc_converge_round665;
+mod e2e_acl_bound_relation_920;
 mod e2e_acl_functions;
 mod e2e_acl_round57;
 mod e2e_add_column_inline_check_v7383;
