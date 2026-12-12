@@ -42,6 +42,7 @@ mod e2e_application_name;
 mod e2e_array_2d_upgrade_920;
 mod e2e_array_agg_all_null_type_920;
 mod e2e_array_agg_of_arrays_920;
+mod e2e_array_agg_smallint_type_920;
 mod e2e_array_bounds_920;
 mod e2e_array_columns_920;
 mod e2e_array_concat_920;

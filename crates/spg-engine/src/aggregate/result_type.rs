@@ -72,7 +72,8 @@ pub(super) fn infer_agg_type(
             Some(DataType::BoolArray) => DataType::BoolArray2D,
             // another array is the same type, of one more dimension
             Some(t) if crate::conversions::array_element_type(t).is_some() => t,
-            Some(DataType::Int | DataType::SmallInt) => DataType::IntArray,
+            Some(DataType::Int) => DataType::IntArray,
+            Some(DataType::SmallInt) => DataType::SmallIntArray,
             Some(DataType::BigInt) => DataType::BigIntArray,
             Some(DataType::Bool) => DataType::BoolArray,
             Some(DataType::Date) => DataType::DateArray,
