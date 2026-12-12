@@ -42,13 +42,13 @@ impl Engine {
     /// INSERTs into the table fire none.
     pub(crate) fn copy_statement_triggers(
         &mut self,
-        table: &str,
+        (table, qualified): (&str, bool),
         before: bool,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
         let Some(key) = self
             .active_catalog()
-            .get(table)
+            .get_written(table, qualified)
             .map(|t| t.schema().name.clone())
         else {
             return Err(EngineError::Storage(
@@ -88,17 +88,32 @@ impl Engine {
     /// run: the transaction's end is what bounds what it holds.
     pub(crate) fn exec_copy_statement_triggers(
         &mut self,
-        table: &str,
-        before: bool,
+        stmt: &Statement,
         cancel: CancelToken<'_>,
     ) -> Result<crate::QueryResult, EngineError> {
+        let Statement::CopyStatementTriggers {
+            table,
+            table_qualified,
+            before,
+        } = stmt
+        else {
+            unreachable!("only a COPY STATEMENT TRIGGERS statement is dispatched here")
+        };
+        let (table, before) = ((table.as_str(), *table_qualified), *before);
         if !self.current_tx.is_some_and(|tx| self.is_tx_open(tx)) {
             return Err(EngineError::Unsupported(String::from(
                 "COPY STATEMENT TRIGGERS can only be used in transaction blocks",
             )));
         }
-        // only for a table one may insert into, as COPY FROM requires
-        self.acl_require_write_columns(table, &[], spg_storage::priv_bits::INSERT)?;
+        // only for a table one may insert into, as COPY FROM requires; the
+        // AFTER one releases only what a BEFORE one checked and held, and
+        // the search path a trigger moved since would check another table
+        if before {
+            // the table the triggers resolve, not the bare name along the path
+            let key = self.target_key(table.0, table.1);
+            let key = crate::bind_names::exact_name(self.active_catalog(), &key);
+            self.acl_require_write_columns(&key, &[], spg_storage::priv_bits::INSERT)?;
+        }
         self.copy_statement_triggers(table, before, cancel)?;
         Ok(crate::QueryResult::CommandOk {
             affected: 0,

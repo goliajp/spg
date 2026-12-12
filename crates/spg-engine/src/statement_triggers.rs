@@ -12,9 +12,10 @@ use crate::{CancelToken, Engine, EngineError, triggers};
 
 mod fk_written;
 
-/// The table a statement fires statement triggers on, and the events, in
-/// the order its BEFORE triggers fire (its AFTER ones fire in reverse).
-pub(crate) fn fired_by(stmt: &Statement) -> Option<(&str, Vec<&'static str>)> {
+/// The table a statement fires statement triggers on, whether its schema
+/// was written, and the events, in the order its BEFORE triggers fire (its
+/// AFTER ones fire in reverse).
+pub(crate) fn fired_by(stmt: &Statement) -> Option<(&str, bool, Vec<&'static str>)> {
     Some(match stmt {
         Statement::Insert(s) => {
             let mut events = alloc::vec!["INSERT"];
@@ -23,10 +24,10 @@ pub(crate) fn fired_by(stmt: &Statement) -> Option<(&str, Vec<&'static str>)> {
             {
                 events.push("UPDATE");
             }
-            (s.table.as_str(), events)
+            (s.table.as_str(), s.table_qualified, events)
         }
-        Statement::Update(s) => (s.table.as_str(), alloc::vec!["UPDATE"]),
-        Statement::Delete(s) => (s.table.as_str(), alloc::vec!["DELETE"]),
+        Statement::Update(s) => (s.table.as_str(), s.table_qualified, alloc::vec!["UPDATE"]),
+        Statement::Delete(s) => (s.table.as_str(), s.table_qualified, alloc::vec!["DELETE"]),
         Statement::Merge(s) => {
             let has = |f: fn(&MergeAction) -> bool| s.clauses.iter().any(|c| f(&c.action));
             let events = [
@@ -39,25 +40,22 @@ pub(crate) fn fired_by(stmt: &Statement) -> Option<(&str, Vec<&'static str>)> {
                 .filter(|(_, on)| *on)
                 .map(|(e, _)| *e)
                 .collect();
-            (s.target.as_str(), events)
+            (s.target.as_str(), false, events)
         }
         _ => return None,
     })
 }
 
 impl Engine {
-    /// The statement triggers on `table` for `event` at `timing`, in name
-    /// order, with their functions.
+    /// The statement triggers on the table keyed `key` for `event` at
+    /// `timing`, in name order, with their functions.
     fn statement_triggers(
         &self,
-        table: &str,
+        key: &str,
         event: &str,
         timing: &str,
     ) -> Vec<(spg_storage::FunctionDef, String, String)> {
         let cat = self.active_catalog();
-        let Some(key) = cat.get(table).map(|t| t.schema().name.clone()) else {
-            return Vec::new();
-        };
         let mut found: Vec<&spg_storage::TriggerDef> = cat
             .triggers()
             .iter()
@@ -82,8 +80,10 @@ impl Engine {
             .collect()
     }
 
-    /// Fire `table`'s statement triggers for `events` at `timing`, and run
-    /// what their bodies queued.
+    /// Fire the statement triggers of the table keyed `table` for `events`
+    /// at `timing`, and run what their bodies queued. The key is the one the
+    /// statement bound when it started: a trigger may have moved the search
+    /// path to a schema holding a table of the same name since.
     pub(crate) fn fire_statement_triggers(
         &mut self,
         table: &str,
@@ -96,7 +96,7 @@ impl Engine {
         }
         let Some((key, columns)) = self
             .active_catalog()
-            .get(table)
+            .get_by_key(table)
             .map(|t| (t.schema().name.clone(), t.schema().columns.clone()))
         else {
             return Ok(());
@@ -109,9 +109,9 @@ impl Engine {
             .get("default_text_search_config")
             .cloned();
         for event in events.iter().filter(|e| !(held && **e == "INSERT")) {
-            let list = self.statement_triggers(table, event, timing);
+            let list = self.statement_triggers(&key, event, timing);
             // before the statement's first write or after its last: what PG shows
-            let reader = self.reader_for(table, list.iter().map(|(f, ..)| f));
+            let reader = self.reader_at(&key, list.iter().map(|(f, ..)| f));
             let reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
             let types = self.parse_types();
             for (function, when, name) in &list {
@@ -120,12 +120,12 @@ impl Engine {
                 }
                 let after = timing.eq_ignore_ascii_case("AFTER");
                 let ctes = if after {
-                    self.transition_ctes(table, name, event)?
+                    self.transition_ctes(&key, name, event)?
                 } else {
                     Vec::new()
                 };
                 let own =
-                    (!ctes.is_empty()).then(|| self.reader_with(table, ctes.clone()).caught_up());
+                    (!ctes.is_empty()).then(|| self.reader_with(&key, ctes.clone()).caught_up());
                 let sink = triggers::NoticeSink::default();
                 let meta = triggers::TgMeta {
                     op: event,
@@ -136,7 +136,7 @@ impl Engine {
                 let fired = triggers::fire_row_trigger_reading(
                     function,
                     (None, None),
-                    table,
+                    &key,
                     &columns,
                     &[],
                     cfg.as_deref(),
@@ -157,20 +157,26 @@ impl Engine {
     }
 
     /// Run a statement between its table's BEFORE and AFTER statement
-    /// triggers: `fires` is what [`fired_by`] said of it.
+    /// triggers: `fires` is what [`Self::statement_fires`] said of it.
     pub(crate) fn with_statement_triggers(
         &mut self,
-        fires: Option<(String, Vec<&'static str>)>,
+        fires: Option<(String, String, Vec<&'static str>)>,
         cancel: CancelToken<'_>,
         run: impl FnOnce(&mut Self) -> Result<crate::QueryResult, EngineError>,
     ) -> Result<crate::QueryResult, EngineError> {
-        let Some((table, mut events)) = fires else {
-            return run(self);
+        let Some((written, table, mut events)) = fires else {
+            // a statement a trigger runs (a SELECT whose WITH inserts) did
+            // not bind the outer statement's table by that name
+            let outer = self.sess_mut().fk_written.bound.take();
+            let r = run(self);
+            self.sess_mut().fk_written.bound = outer;
+            return r;
         };
         self.fire_statement_triggers(&table, &events, "BEFORE", cancel)?;
         let collecting = self.begin_transitions(&table);
         // a statement a trigger runs inside `run` notes its own children
         let outer = core::mem::take(&mut self.sess_mut().fk_written);
+        self.sess_mut().fk_written.bound = Some((written, table.clone()));
         let r = run(self);
         let mut written = core::mem::replace(&mut self.sess_mut().fk_written, outer);
         let r = r.inspect_err(|_| {
@@ -211,12 +217,31 @@ impl Engine {
         Ok(r)
     }
 
-    /// What a statement fires statement triggers on, when any trigger exists.
-    pub(crate) fn statement_fires(&self, stmt: &Statement) -> Option<(String, Vec<&'static str>)> {
+    /// What a statement fires statement triggers on, when any trigger
+    /// exists: the name it wrote, the key that name takes it to as it
+    /// starts, and the events.
+    pub(crate) fn statement_fires(
+        &self,
+        stmt: &Statement,
+    ) -> Option<(String, String, Vec<&'static str>)> {
         if self.active_catalog().triggers().is_empty() {
             return None;
         }
-        fired_by(stmt).map(|(table, events)| (String::from(table), events))
+        let (table, qualified, events) = fired_by(stmt)?;
+        let key = self.start_key(table, qualified);
+        Some((String::from(table), key, events))
+    }
+
+    /// The key a statement naming `table` binds as it starts; the name
+    /// itself when it names no table.
+    pub(crate) fn start_key(&self, table: &str, qualified: bool) -> String {
+        let cat = self.active_catalog();
+        let found = if qualified {
+            cat.get_written(table, true)
+        } else {
+            cat.get(table)
+        };
+        found.map_or_else(|| String::from(table), |t| t.schema().name.clone())
     }
 
     /// TRUNCATE between each listed table's TRUNCATE statement triggers.
@@ -226,11 +251,12 @@ impl Engine {
         cancel: CancelToken<'_>,
         run: impl FnOnce(&mut Self) -> Result<crate::QueryResult, EngineError>,
     ) -> Result<crate::QueryResult, EngineError> {
-        for t in tables {
+        let keys: Vec<String> = tables.iter().map(|t| self.start_key(t, false)).collect();
+        for t in &keys {
             self.fire_statement_triggers(t, &["TRUNCATE"], "BEFORE", cancel)?;
         }
         let r = run(self)?;
-        for t in tables {
+        for t in &keys {
             self.fire_statement_triggers(t, &["TRUNCATE"], "AFTER", cancel)?;
         }
         Ok(r)

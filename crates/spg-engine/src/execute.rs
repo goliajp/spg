@@ -2339,8 +2339,8 @@ impl Engine {
             ))),
             // 9.0.3 — the rows arrive out of band; the host streams them
             // through `copy_target` / `copy_row`.
-            Statement::CopyStatementTriggers { table, before, .. } => {
-                self.exec_copy_statement_triggers(&table, before, cancel)
+            ref s @ Statement::CopyStatementTriggers { .. } => {
+                self.exec_copy_statement_triggers(s, cancel)
             }
             Statement::CopyFromStdin { .. } => Err(EngineError::Unsupported(
                 "COPY FROM STDIN: the host must stream the rows".into(),

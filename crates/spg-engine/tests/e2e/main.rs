@@ -1802,6 +1802,7 @@ mod e2e_statement_binds_relations_920;
 mod e2e_statement_binds_scopes_920;
 mod e2e_statement_resolved_call_names;
 mod e2e_statement_triggers_920;
+mod e2e_statement_triggers_bound_920;
 mod e2e_string_agg;
 mod e2e_string_alias_v7392;
 mod e2e_strpos;

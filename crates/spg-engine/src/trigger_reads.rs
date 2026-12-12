@@ -125,6 +125,17 @@ impl Engine {
         table: &str,
         defs: impl IntoIterator<Item = &'f spg_storage::FunctionDef>,
     ) -> Option<TriggerReader> {
+        let target = (self.active_catalog().get_written(table, false))
+            .map_or_else(|| String::from(table), |t| t.schema().name.clone());
+        self.reader_at(&target, defs)
+    }
+
+    /// [`Self::reader_for`] the table keyed `key`.
+    pub(crate) fn reader_at<'f>(
+        &self,
+        key: &str,
+        defs: impl IntoIterator<Item = &'f spg_storage::FunctionDef>,
+    ) -> Option<TriggerReader> {
         use spg_sql::lexer::Token;
         let cat = self.active_catalog();
         let types = self.parse_types();
@@ -143,12 +154,9 @@ impl Engine {
                 })
                 || spg_sql::parse_function_body(&def.body).map_or(true, |b| may_repeat_a_name(&b))
         };
-        let target = cat
-            .get_written(table, false)
-            .map_or_else(|| String::from(table), |t| t.schema().name.clone());
         defs.into_iter().any(reads).then(|| TriggerReader {
             engine: self.trigger_reader(),
-            target,
+            target: String::from(key),
             behind: true,
             ctes: Vec::new(),
         })
@@ -157,15 +165,16 @@ impl Engine {
     /// A reader for `table`'s triggers whatever their bodies do: a WHEN
     /// condition calls functions too.
     pub(crate) fn reader_always(&self, table: &str) -> TriggerReader {
-        self.reader_with(table, Vec::new())
+        let key = self.table_key(table).unwrap_or_else(|| String::from(table));
+        self.reader_with(&key, Vec::new())
     }
 
-    /// A reader whose queries see the transition tables `ctes`.
-    pub(crate) fn reader_with(&self, table: &str, ctes: Vec<spg_sql::ast::Cte>) -> TriggerReader {
-        let target = self.table_key(table).unwrap_or_else(|| String::from(table));
+    /// A reader for the table keyed `key` whose queries see the transition
+    /// tables `ctes`.
+    pub(crate) fn reader_with(&self, key: &str, ctes: Vec<spg_sql::ast::Cte>) -> TriggerReader {
         TriggerReader {
             engine: self.trigger_reader(),
-            target,
+            target: String::from(key),
             behind: true,
             ctes,
         }

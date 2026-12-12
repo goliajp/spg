@@ -39,6 +39,8 @@ pub(crate) struct FkWritten {
     pub(crate) row_after: Vec<FkAfterRows>,
     /// The rows written in children with a trigger reading transition tables.
     frames: Vec<Frame>,
+    /// The name the statement wrote for its table, and the key it bound.
+    pub(crate) bound: Option<(String, String)>,
 }
 
 impl Engine {
@@ -77,10 +79,10 @@ impl Engine {
         Ok((gone, images))
     }
 
-    /// The AFTER triggers on `child` for `event` once the statement is done:
-    /// its row triggers reading transition tables, then its statement
-    /// triggers, over the rows `written` holds for it (none, when it holds
-    /// none).
+    /// The AFTER triggers on the table keyed `child` for `event` once the
+    /// statement is done: its row triggers reading transition tables, then
+    /// its statement triggers, over the rows `written` holds for it (none,
+    /// when it holds none).
     pub(crate) fn fire_fk_after(
         &mut self,
         child: &str,
@@ -88,9 +90,10 @@ impl Engine {
         written: &FkWritten,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
-        let Some(key) = self.table_key(child) else {
+        if self.active_catalog().get_by_key(child).is_none() {
             return self.fire_statement_triggers(child, &[event], "AFTER", cancel);
-        };
+        }
+        let key = String::from(child);
         let held = written.frames.iter().find(|fr| fr.table == key);
         let frame = Frame {
             table: key,

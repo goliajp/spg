@@ -143,25 +143,30 @@ pub(crate) fn with_ctes(stmt: &mut Statement, ctes: &[Cte]) {
 }
 
 impl Engine {
-    /// Start collecting the rows a statement on `table` changes, when a
-    /// trigger there reads them; whether it did.
-    pub(crate) fn begin_transitions(&mut self, table: &str) -> bool {
+    /// Start collecting the rows a statement on the table keyed `key`
+    /// changes, when a trigger there reads them; whether it did.
+    pub(crate) fn begin_transitions(&mut self, key: &str) -> bool {
         // a held COPY's INSERTs are its rows, collected in its own frame
-        let Some(key) = self
-            .table_key(table)
-            .filter(|k| self.sess().copy_hold.as_ref() != Some(k))
-        else {
-            return false;
-        };
-        let keeps =
-            (self.active_catalog().triggers().iter()).any(|t| t.table == key && has_transitions(t));
+        let keeps = self.sess().copy_hold.as_deref() != Some(key)
+            && (self.active_catalog().triggers().iter())
+                .any(|t| t.table == key && has_transitions(t));
         if keeps {
             self.sess_mut().transitions.push(Frame {
-                table: key,
+                table: String::from(key),
                 ..Frame::default()
             });
         }
         keeps
+    }
+
+    /// The key of the table a statement's writes name `table`: the one the
+    /// running statement bound as it started when it is that name, which a
+    /// trigger moving the search path since does not change.
+    pub(crate) fn trigger_key(&self, table: &str) -> String {
+        match &self.sess().fk_written.bound {
+            Some((written, key)) if written == table => key.clone(),
+            _ => self.table_key(table).unwrap_or_else(|| String::from(table)),
+        }
     }
 
     pub(crate) fn end_transitions(&mut self) -> Option<Frame> {
@@ -174,7 +179,7 @@ impl Engine {
 
     /// The frame the rows `table` is changing go to, if it is collecting.
     fn frame_for(&mut self, table: &str) -> Option<&mut Frame> {
-        let key = self.table_key(table)?;
+        let key = self.trigger_key(table);
         self.sess_mut()
             .transitions
             .last_mut()
@@ -231,7 +236,8 @@ impl Engine {
         if !self.collects(table) {
             return;
         }
-        let Some(t) = self.active_catalog().get(table) else {
+        let key = self.trigger_key(table);
+        let Some(t) = self.active_catalog().get_by_key(&key) else {
             return;
         };
         let old = |pos: usize| t.rows()[pos].values.clone();
@@ -264,18 +270,15 @@ impl Engine {
         }
     }
 
-    /// The tables trigger `name` on `table` reads for `event`, from its innermost frame.
+    /// The tables trigger `name` on the table keyed `key` reads for
+    /// `event`, from its innermost frame.
     pub(crate) fn transition_ctes(
         &mut self,
-        table: &str,
+        key: &str,
         name: &str,
         event: &str,
     ) -> Result<Vec<Cte>, EngineError> {
         let cat = self.active_catalog();
-        let Some(t) = cat.get(table) else {
-            return Ok(Vec::new());
-        };
-        let key = t.schema().name.clone();
         let Some(def) = (cat.triggers().iter())
             .find(|d| d.table == key && d.name == name && has_transitions(d))
             .cloned()
@@ -288,7 +291,7 @@ impl Engine {
         let mut out = Vec::new();
         for (named, old) in [(&def.old_table, true), (&def.new_table, false)] {
             if !named.is_empty() {
-                out.push(cte(named, &self.hold(&key, at, event, old)?)?);
+                out.push(cte(named, &self.hold(key, at, event, old)?)?);
             }
         }
         Ok(out)
@@ -296,7 +299,7 @@ impl Engine {
 }
 
 impl Engine {
-    /// The statement on `table` is done: its row triggers with transition
+    /// The statement on the table keyed `table` is done: its row triggers with transition
     /// tables, row by row, then its AFTER statement triggers for `events`;
     /// the frame `collecting` began goes either way.
     pub(crate) fn finish_transitions(
@@ -326,7 +329,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
         let cat = self.active_catalog();
-        let Some(t) = cat.get(table) else {
+        let Some(t) = cat.get_by_key(table) else {
             return Ok(());
         };
         let (key, columns) = (t.schema().name.clone(), t.schema().columns.clone());

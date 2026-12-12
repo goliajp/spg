@@ -71,7 +71,8 @@ impl Engine {
         events: &[&str],
         cancel: crate::CancelToken<'_>,
     ) -> Result<(), crate::EngineError> {
-        let mut children = self.written_children(table, events);
+        let key = self.trigger_key(table);
+        let mut children = self.written_children(&key, events);
         for entry in self.sess().fk_written.children.clone() {
             if !children.contains(&entry) {
                 children.push(entry);
@@ -105,22 +106,19 @@ impl Engine {
         }
     }
 
-    /// The tables a DELETE of `table` writes through its referencing keys'
-    /// ON DELETE actions, with what each does.
+    /// The tables a DELETE of the table keyed `key` writes through its
+    /// referencing keys' ON DELETE actions, with what each does.
     pub(super) fn written_children(
         &self,
-        table: &str,
+        key: &str,
         events: &[&str],
     ) -> Vec<(String, &'static str)> {
         use spg_storage::FkAction;
         let cat = self.active_catalog();
-        let Some(key) = cat.get(table).map(|t| t.schema().name.clone()) else {
-            return Vec::new();
-        };
-        if !events.contains(&"DELETE") {
+        if cat.get_by_key(key).is_none() || !events.contains(&"DELETE") {
             return Vec::new();
         }
-        let targets = referenced_tables(cat, &key);
+        let targets = referenced_tables(cat, key);
         let mut out: Vec<(String, &'static str)> = Vec::new();
         for t in cat.iter_tables() {
             for fk in t.schema().foreign_keys.iter().filter(|fk| {
