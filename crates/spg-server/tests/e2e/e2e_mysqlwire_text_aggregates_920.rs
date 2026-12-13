@@ -6,7 +6,9 @@
 //! do not exist.
 
 use crate::e2e_mysqlwire_column_meta_920::defs;
-use crate::e2e_mysqlwire_query::{auth_open_mode_with_db, exec_ok, query_rows, spawn};
+use crate::e2e_mysqlwire_query::{
+    auth_open_mode, auth_open_mode_with_db, exec_ok, query_rows, query_scalar, spawn,
+};
 
 fn rows(s: &mut std::net::TcpStream, sql: &str) -> Vec<Vec<String>> {
     query_rows(s, sql)
@@ -67,4 +69,40 @@ fn strings_are_summed_as_doubles() {
     let nested = "with w as (select sum(s) a from t) select a, b, q from w, \
                   (select avg(c) b from t where g = 1) d, (select sum(q) q from (select s q from t) e) f";
     assert_eq!(rows(&mut s, nested), [["4", "-49.25", "4"]]);
+}
+
+#[test]
+fn group_concat_preserves_decimal_scale() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    exec_ok(&mut s, "CREATE TABLE amounts (id INT, amount DECIMAL(6,2))");
+    exec_ok(
+        &mut s,
+        "INSERT INTO amounts VALUES (1,1.50),(2,2.25),(3,NULL),(4,-12.30),(5,1.50)",
+    );
+    assert_eq!(
+        query_scalar(
+            &mut s,
+            "SELECT GROUP_CONCAT(amount) FROM amounts WHERE id <= 2"
+        ),
+        "1.50,2.25",
+    );
+    assert_eq!(
+        query_rows(
+            &mut s,
+            "SELECT GROUP_CONCAT(amount ORDER BY id DESC SEPARATOR '|'), \
+             GROUP_CONCAT(DISTINCT amount ORDER BY amount) FROM amounts",
+        ),
+        vec![vec![
+            Some(String::from("1.50|-12.30|2.25|1.50")),
+            Some(String::from("-12.30,1.50,2.25"))
+        ]],
+    );
+    assert_eq!(
+        query_rows(
+            &mut s,
+            "SELECT GROUP_CONCAT(amount) FROM amounts WHERE id = 3"
+        ),
+        vec![vec![None]],
+    );
 }
