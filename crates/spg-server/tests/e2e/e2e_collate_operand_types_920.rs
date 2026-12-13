@@ -69,3 +69,26 @@ fn a_type_refuses_what_its_operands_cannot_take() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn collation_refusal_names_the_composite_column_type() {
+    let (child, mut s) = start(&unique_dir());
+    let _child = crate::common::ChildGuard(child);
+    ok(&mut s, "CREATE TYPE cp AS (x int, y text)");
+    ok(&mut s, "CREATE TABLE p (r cp, j jsonb, s text)");
+    for (sql, type_name) in [
+        ("SELECT s FROM p ORDER BY r COLLATE \"C\"", "cp"),
+        ("SELECT q.s FROM p q ORDER BY q.r COLLATE \"C\"", "cp"),
+        ("SELECT s FROM p ORDER BY j COLLATE \"C\"", "jsonb"),
+    ] {
+        let position = sql.find("COLLATE").unwrap() + 1;
+        assert_eq!(
+            refusal(&mut s, sql),
+            format!("42804 collations are not supported by type {type_name} @{position} | ")
+        );
+    }
+    assert_eq!(
+        ok(&mut s, "SELECT s FROM p ORDER BY s COLLATE \"C\""),
+        Vec::<String>::new()
+    );
+}
