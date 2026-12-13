@@ -2961,6 +2961,14 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
             }
         }
         first @ ("CREATE" | "ALTER" | "DROP") => tags::ddl_object(sql, first),
+        "SET"
+            if matches!(
+                spg_sql::parser::parse_statement(sql),
+                Ok(spg_sql::ast::Statement::SetConstraints { .. })
+            ) =>
+        {
+            "SET CONSTRAINTS".to_string()
+        }
         "GRANT" | "REVOKE" => spg_sql::parser::parse_statement(sql)
             .map(|stmt| command_tag_for_ast(&stmt, affected))
             .unwrap_or(first),
@@ -4593,22 +4601,9 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         Statement::CreateSubscription(_) => "CREATE SUBSCRIPTION".to_string(),
         Statement::AlterSubscription(_) => "ALTER SUBSCRIPTION".to_string(),
         Statement::DropSubscription { .. } => "DROP SUBSCRIPTION".to_string(),
-        // v7.40.11 — the utility statements, which every one of them
-        // tagged `OK` over the extended protocol while the simple path
-        // (which reads the SQL's first word) got them right. Two
-        // functions answering one question; this is the half that had
-        // no arms. Measured on PostgreSQL 18.6 through Parse/Bind/
-        // Execute — the left column is what a driver is told:
-        //
-        //   SET work_mem='5MB'        SET          COMMENT ON …   COMMENT
-        //   RESET work_mem            RESET        GRANT …        GRANT
-        //   RESET ALL                 RESET        REVOKE …       REVOKE
-        //   SET LOCAL …               SET          PREPARE p AS   PREPARE
-        //   DISCARD ALL               DISCARD ALL  DEALLOCATE p   DEALLOCATE
-        //   ANALYZE / VACUUM / CHECKPOINT   their own verb
-        //
-        // (psycopg and JDBC read the tag; pgbouncer tracks transactions by it)
+        // utility tags are visible to clients on both protocol paths
         Statement::SetParameter { .. } | Statement::SetParameterList(_) => "SET".to_string(),
+        Statement::SetConstraints { .. } => "SET CONSTRAINTS".into(),
         Statement::ResetParameter(_) => "RESET".to_string(),
         Statement::Discard(target) => format!("DISCARD {target}"),
         Statement::Analyze(_) => "ANALYZE".to_string(),

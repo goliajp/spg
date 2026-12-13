@@ -240,7 +240,6 @@ fn a_utility_statement_carries_pgs_command_tag() {
     let _guard = common::ChildGuard(raw);
     simple(&mut s, "CREATE TABLE ut (a INT)");
 
-    // (sql, PG 18.6's tag)
     let cases: &[(&str, &str)] = &[
         ("SET work_mem = '5MB'", "SET"),
         ("RESET work_mem", "RESET"),
@@ -260,6 +259,21 @@ fn a_utility_statement_carries_pgs_command_tag() {
         assert!(run.error.is_none(), "{sql}: {:?}", run.error);
         assert_eq!(&run.tag, want, "{sql}");
     }
+}
+
+#[test]
+fn set_constraints_reports_its_command_tag_in_both_protocols() {
+    let (raw, mut s) = server();
+    let _guard = common::ChildGuard(raw);
+    let sql = "SET /* timing */ CONSTRAINTS ALL DEFERRED";
+    let messages = crate::e2e_error_position_900::query(&mut s, sql);
+    let tag = messages.iter().find(|m| m.ty == b'C').expect(sql);
+    let run = parse_describe_execute(&mut s, sql);
+    assert!(run.error.is_none(), "{sql}: {:?}", run.error);
+    assert_eq!(
+        (tag.body.as_slice(), run.tag.as_str()),
+        (b"SET CONSTRAINTS\0".as_slice(), "SET CONSTRAINTS")
+    );
 }
 
 /// And the tags that were already right, so the new arms cannot have
