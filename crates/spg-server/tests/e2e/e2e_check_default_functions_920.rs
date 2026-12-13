@@ -73,3 +73,56 @@ fn a_check_or_a_default_calls_a_user_function() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn a_saved_check_cast_error_has_no_position_in_the_write() {
+    use crate::common::ChildGuard;
+    use crate::e2e_error_position_900::refused;
+
+    let (child, mut s) = start(&unique_dir());
+    let _child = ChildGuard(child);
+    for sql in [
+        "CREATE FUNCTION check_value(int) RETURNS int LANGUAGE SQL IMMUTABLE AS 'SELECT $1'",
+        "CREATE TABLE check_sample (s text, CHECK (check_value(s::int) <> 6))",
+        "INSERT INTO check_sample VALUES ('3')",
+    ] {
+        ok(&mut s, sql);
+    }
+    let message = "invalid input syntax for type integer: \"A\"";
+    for sql in [
+        "INSERT INTO check_sample VALUES ('A')",
+        "UPDATE check_sample SET s = 'A'",
+    ] {
+        assert_eq!(refused(&mut s, sql), ("22P02".into(), message.into(), None));
+    }
+    let sql = "INSERT INTO check_sample SELECT 'A'::int::text";
+    let at = sql.find("'A'").unwrap() + 1;
+    assert_eq!(
+        refused(&mut s, sql),
+        ("22P02".into(), message.into(), Some(at.to_string()))
+    );
+    assert_eq!(ok(&mut s, "SELECT s FROM check_sample"), ["3"]);
+}
+
+#[test]
+fn a_saved_check_cast_keeps_mysql_datetime_error() {
+    use crate::common::{ChildGuard, ServerBuilder};
+    use crate::e2e_mysql_lock_tables_blocks_writer_920::{connect, ok, run};
+
+    let dir = unique_dir();
+    let (child, addresses) = ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_mysqlwire()
+        .spawn();
+    let _child = ChildGuard(child);
+    let mut s = connect(&addresses.mysqlwire.unwrap());
+    ok(
+        &mut s,
+        "CREATE TABLE check_wire (s varchar(10), CHECK (s::date IS NOT NULL))",
+    );
+    assert_eq!(
+        run(&mut s, "INSERT INTO check_wire VALUES ('2020-99-99')"),
+        Err(1292)
+    );
+    assert_eq!(ok(&mut s, "SELECT count(*) FROM check_wire"), ["0"]);
+}

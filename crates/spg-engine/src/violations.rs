@@ -33,9 +33,10 @@ impl EngineError {
     #[must_use]
     pub fn innermost(&self) -> &Self {
         match self {
-            Self::At { inner, .. } | Self::Located { inner, .. } | Self::OnTable { inner, .. } => {
-                inner.innermost()
-            }
+            Self::At { inner, .. }
+            | Self::Located { inner, .. }
+            | Self::Unlocated { inner }
+            | Self::OnTable { inner, .. } => inner.innermost(),
             other => other,
         }
     }

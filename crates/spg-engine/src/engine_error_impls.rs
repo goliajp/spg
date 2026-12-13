@@ -11,9 +11,10 @@ use crate::eval::EvalError;
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::At { inner, .. } | Self::Located { inner, .. } | Self::OnTable { inner, .. } => {
-                inner.fmt(f)
-            }
+            Self::At { inner, .. }
+            | Self::Located { inner, .. }
+            | Self::Unlocated { inner }
+            | Self::OnTable { inner, .. } => inner.fmt(f),
             Self::Hinted { hint, inner } => write!(f, "{inner}\n{hint}"),
             Self::Parse(e) => write!(f, "parse: {e}"),
             Self::Storage(e) => write!(f, "storage: {e}"),
@@ -109,5 +110,28 @@ impl EngineError {
 impl From<EvalError> for EngineError {
     fn from(e: EvalError) -> Self {
         Self::Eval(e)
+    }
+}
+
+impl EngineError {
+    /// The statement token this error points at, when it points at one. The
+    /// host maps it to a character offset on the cold error path, by re-tokenizing.
+    #[must_use]
+    pub fn error_token(&self) -> Option<usize> {
+        match self {
+            Self::Eval(
+                EvalError::ColumnNotFound { token, .. }
+                | EvalError::QualifiedColumnNotFound { token, .. }
+                | EvalError::UnknownQualifier { token, .. }
+                | EvalError::UngroupedOuterColumn { token, .. }
+                // 9.0.0 — a predicate that is not boolean points where it
+                // starts, as PostgreSQL's caret does (measured on 18.6 for a
+                // column, a qualified column, a cast and a bare literal).
+                | EvalError::NotBoolean { token, .. },
+            ) => token.index(),
+            Self::At { token, inner } => token.index().or_else(|| inner.error_token()),
+            Self::OnTable { inner, .. } | Self::Hinted { inner, .. } => inner.error_token(),
+            _ => None,
+        }
     }
 }
