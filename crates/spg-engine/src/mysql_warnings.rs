@@ -21,6 +21,32 @@ impl Engine {
             });
     }
 
+    /// Validate a statement before the MySQL server registers its binary prepared handle.
+    ///
+    /// # Errors
+    /// Returns the declaration, sort-binding, or unsupported-statement diagnostic.
+    pub fn check_mysql_prepare(&mut self, stmt: &Statement) -> Result<(), EngineError> {
+        if let Statement::ShowParameter(name) = stmt
+            && ShowDiagnostics::named(name).is_some()
+        {
+            let message = "This command is not supported in the prepared statement protocol yet";
+            return Err(self.mysql_diagnostic_error(1295, String::from(message)));
+        }
+        self.check_mysql_temporal_declarations(stmt)?;
+        self.check_mysql_prepared_distinct_order(stmt)
+    }
+
+    fn mysql_diagnostic_error(&mut self, code: u16, message: String) -> EngineError {
+        let session = self.sess_mut();
+        session.mysql_warnings = alloc::vec![MysqlWarning {
+            level: "Error",
+            code,
+            message: message.clone(),
+        }];
+        session.mysql_statement_warning_count = 1;
+        EngineError::Unsupported(message)
+    }
+
     /// Replace the diagnostics area with numeric declaration warnings from binary prepare.
     pub fn mysql_prepare_diagnostics(&mut self, stmt: &Statement) -> usize {
         let mut warnings = Vec::new();

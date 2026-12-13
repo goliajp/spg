@@ -1,6 +1,6 @@
 use spg_sql::ast::{AlterTableTarget, ColumnDef, Statement};
 
-use crate::{Engine, EngineError, MysqlWarning};
+use crate::{Engine, EngineError};
 
 const MAX_TEMPORAL_PRECISION: i64 = 6;
 
@@ -59,13 +59,6 @@ impl Engine {
         let message = alloc::format!(
             "Too-big precision {precision} specified for '{column}'. Maximum is {MAX_TEMPORAL_PRECISION}."
         );
-        let session = self.sess_mut();
-        session.mysql_warnings = alloc::vec![MysqlWarning {
-            level: "Error",
-            code: 1426,
-            message: message.clone(),
-        }];
-        session.mysql_statement_warning_count = 1;
-        Err(EngineError::Unsupported(message))
+        Err(self.mysql_diagnostic_error(1426, message))
     }
 }
