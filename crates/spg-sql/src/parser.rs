@@ -6313,10 +6313,6 @@ impl Parser {
     }
 
     fn parse_set_value(&mut self) -> Result<crate::ast::SetValue, ParseError> {
-        Self::parse_set_value_inner(self)
-    }
-
-    fn parse_set_value_inner(&mut self) -> Result<crate::ast::SetValue, ParseError> {
         match self.advance() {
             Token::String(s) => Ok(crate::ast::SetValue::String(s)),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("default") => {
@@ -6369,6 +6365,9 @@ impl Parser {
                     "expected numeric after `-` in SET value, got {other:?}"
                 ))),
             },
+            Token::Colon if !self.mysql_dialect => {
+                Err(self.err_at(self.consumed_pos(), "unexpected token in SET value".into()))
+            }
             other => Err(self.err(format!(
                 "expected literal, identifier, or DEFAULT after `=` in SET, got {other:?}"
             ))),
