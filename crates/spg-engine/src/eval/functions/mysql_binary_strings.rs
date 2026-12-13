@@ -123,35 +123,6 @@ pub(super) fn date_arguments(name: &str, args: &[Value<'_>]) -> Option<Vec<Value
     )
 }
 
-/// A match over two binary strings compares bytes; over one, it is error
-/// 3995. The match type after them is kept.
-pub(crate) fn regexp_arguments(args: &[Value<'_>]) -> Result<Vec<Value<'static>>, EvalError> {
-    let charset = |v: &Value<'_>| match v {
-        Value::Bytes(_) => "binary",
-        _ => "utf8mb4_0900_ai_ci",
-    };
-    if let [a, b, ..] = args
-        && charset(a) != charset(b)
-        && !a.is_null()
-        && !b.is_null()
-    {
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "Character set '{}' cannot be used in conjunction with '{}' in call to regexp_like.",
-                charset(a),
-                charset(b)
-            ),
-        });
-    }
-    Ok(args
-        .iter()
-        .map(|a| match a {
-            Value::Bytes(b) => Value::text(b.iter().map(|b| char::from(*b)).collect::<String>()),
-            other => other.clone().into_owned(),
-        })
-        .collect())
-}
-
 /// The arguments of a call over a binary string, a character for a byte.
 pub(super) fn arguments(name: &str, args: &[Value<'_>]) -> Option<Vec<Value<'static>>> {
     if !args.iter().any(|a| matches!(a, Value::Bytes(_))) || !NAMES.contains(&name) {

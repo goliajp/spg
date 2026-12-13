@@ -9,6 +9,7 @@
 //! 'B')` is 1 under `utf8mb4_0900_ai_ci` and 0 over binary strings.
 
 mod anchors;
+mod binary;
 use anchors::LINE_TERMINATORS;
 pub(super) use anchors::{Anchors, End, line_start};
 
@@ -38,6 +39,8 @@ pub(crate) fn by_session(
         name,
         args,
         session.as_deref().is_none_or(crate::collate::folds_case),
+        &[],
+        ctx,
     )
 }
 
@@ -49,6 +52,8 @@ pub(crate) fn call(
     name: &str,
     args: &[Value<'_>],
     fold: bool,
+    expressions: &[Expr],
+    ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
     if crate::replay_mode::older_release() {
         return None;
@@ -66,12 +71,13 @@ pub(crate) fn call(
     if args.iter().any(Value::is_null) {
         return Some(Ok(Value::Null));
     }
-    if name == "regexp_like" && args.iter().any(|a| matches!(a, Value::Bytes(_))) {
-        return Some(
-            crate::eval::functions::mysql_binary_strings::regexp_arguments(args)
-                .and_then(|a| Call::new(name, &a, false))
-                .and_then(|c| like(&c)),
-        );
+    if args.iter().any(|arg| matches!(arg, Value::Bytes(_))) {
+        if let Err(error) = binary::check(name, args, expressions, ctx) {
+            return Some(Err(error));
+        }
+        if name == "regexp_like" {
+            return Some(Call::new(name, &binary::arguments(args), false).and_then(|c| like(&c)));
+        }
     }
     Some(Call::new(name, args, fold).and_then(|c| match name {
         "regexp_like" => like(&c),
