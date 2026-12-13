@@ -4,7 +4,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use super::{Parser, typed_literal_cast_target};
+use super::Parser;
 use crate::ast::{CastTarget, Expr, Literal};
 use crate::lexer::Token;
 
@@ -15,7 +15,7 @@ impl Parser {
     /// column of fewer digits stores it, as MySQL 9.7 does.
     pub(super) fn typed_literal(&mut self, ident: &str) -> Expr {
         let lower = ident.to_ascii_lowercase();
-        let target = typed_literal_cast_target(&lower).expect("guard checked");
+        let target = cast_target(&lower, self.mysql_dialect).expect("guard checked");
         let Token::String(lit) = self.advance() else {
             unreachable!("guard checked a string token");
         };
@@ -36,6 +36,44 @@ impl Parser {
             target,
         }
     }
+}
+
+/// v7.37 — map a scalar type keyword to its [`CastTarget`] for the PG
+/// `TYPE 'literal'` typed-literal syntax (`time '10:30'` == `'10:30'::time`).
+/// `interval` is intentionally absent (handled by its own parser arm).
+/// Returns `None` for names that aren't sensible as a bare typed literal, so
+/// the caller falls back to treating the ident as a column reference.
+pub(super) fn cast_target(ident: &str, mysql: bool) -> Option<CastTarget> {
+    Some(match ident {
+        "date" => CastTarget::Date,
+        "timestamp" | "datetime" => CastTarget::Timestamp,
+        "timestamptz" => CastTarget::Timestamptz,
+        "bool" | "boolean" => CastTarget::Bool,
+        "int" | "integer" | "int4" => CastTarget::Int,
+        "bigint" | "int8" => CastTarget::BigInt,
+        "float8" | "double precision" => CastTarget::Float,
+        "uuid" => CastTarget::Uuid,
+        "bytea" => CastTarget::Bytea,
+        "json" => CastTarget::Json,
+        "jsonb" => CastTarget::Jsonb,
+        "tsvector" if !mysql => CastTarget::TsVector,
+        // Types without a dedicated CastTarget variant flow through the
+        // generic Named path (engine resolves via column_type_to_data_type).
+        "time" | "timetz" | "smallint" | "int2" | "numeric" | "decimal"
+        | "real" | "float4" | "inet" | "cidr" | "macaddr" | "macaddr8"
+        | "money" | "bit" | "varbit"
+        // Geometric types accept the `TYPE 'literal'` prefix spelling too.
+        | "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle"
+        // Range / multirange types likewise.
+        | "int4range" | "int8range" | "numrange" | "daterange" | "tsrange"
+        | "tstzrange" | "int4multirange" | "int8multirange" | "nummultirange"
+        | "datemultirange" | "tsmultirange" | "tstzmultirange"
+        // v7.39 (read01 round 18) — oid / name / jsonpath literal prefixes.
+        | "oid" | "name" | "jsonpath" | "pg_lsn" | "varchar" | "text" | "xid" | "xid8" => {
+            CastTarget::Named(alloc::string::String::from(ident))
+        }
+        _ => return None,
+    })
 }
 
 fn named(name: String) -> CastTarget {

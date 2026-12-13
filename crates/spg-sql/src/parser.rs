@@ -18376,7 +18376,8 @@ impl Parser {
             Token::Ident(s) if s.eq_ignore_ascii_case("case") => self.parse_case_atom(),
             // a typed literal; without a string after it the ident is a column
             Token::Ident(s)
-                if typed_literal_cast_target(&s.to_ascii_lowercase()).is_some()
+                if typed_literal::cast_target(&s.to_ascii_lowercase(), self.mysql_dialect)
+                    .is_some()
                     && matches!(self.peek(), Token::String(_)) =>
             {
                 Ok(self.typed_literal(&s))
@@ -21713,43 +21714,6 @@ fn scale_mysql_interval(count: &str, unit: &str) -> Option<(i32, i32, i64)> {
         "month" => (i32::try_from(n).ok()?, 0, 0),
         "quarter" => (i32::try_from(n.checked_mul(3)?).ok()?, 0, 0),
         "year" => (i32::try_from(n.checked_mul(12)?).ok()?, 0, 0),
-        _ => return None,
-    })
-}
-
-/// v7.37 — map a scalar type keyword to its [`CastTarget`] for the PG
-/// `TYPE 'literal'` typed-literal syntax (`time '10:30'` == `'10:30'::time`).
-/// `interval` is intentionally absent (handled by its own parser arm).
-/// Returns `None` for names that aren't sensible as a bare typed literal, so
-/// the caller falls back to treating the ident as a column reference.
-fn typed_literal_cast_target(ident: &str) -> Option<CastTarget> {
-    Some(match ident {
-        "date" => CastTarget::Date,
-        "timestamp" | "datetime" => CastTarget::Timestamp,
-        "timestamptz" => CastTarget::Timestamptz,
-        "bool" | "boolean" => CastTarget::Bool,
-        "int" | "integer" | "int4" => CastTarget::Int,
-        "bigint" | "int8" => CastTarget::BigInt,
-        "float8" | "double precision" => CastTarget::Float,
-        "uuid" => CastTarget::Uuid,
-        "bytea" => CastTarget::Bytea,
-        "json" => CastTarget::Json,
-        "jsonb" => CastTarget::Jsonb,
-        // Types without a dedicated CastTarget variant flow through the
-        // generic Named path (engine resolves via column_type_to_data_type).
-        "time" | "timetz" | "smallint" | "int2" | "numeric" | "decimal"
-        | "real" | "float4" | "inet" | "cidr" | "macaddr" | "macaddr8"
-        | "money" | "bit" | "varbit"
-        // Geometric types accept the `TYPE 'literal'` prefix spelling too.
-        | "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle"
-        // Range / multirange types likewise.
-        | "int4range" | "int8range" | "numrange" | "daterange" | "tsrange"
-        | "tstzrange" | "int4multirange" | "int8multirange" | "nummultirange"
-        | "datemultirange" | "tsmultirange" | "tstzmultirange"
-        // v7.39 (read01 round 18) — oid / name / jsonpath literal prefixes.
-        | "oid" | "name" | "jsonpath" | "pg_lsn" | "varchar" | "text" | "xid" | "xid8" => {
-            CastTarget::Named(alloc::string::String::from(ident))
-        }
         _ => return None,
     })
 }
