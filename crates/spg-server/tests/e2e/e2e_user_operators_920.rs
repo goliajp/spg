@@ -14,6 +14,7 @@ use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 mod bigint_declarations;
 mod declarations;
 mod int_declarations;
+mod mixed_int_declarations;
 
 #[test]
 fn builtin_bigint_inequality_operator_drop_rolls_back() {

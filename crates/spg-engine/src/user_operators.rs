@@ -151,6 +151,12 @@ impl Engine {
                 )));
             }
         };
+        if crate::replay_mode::older_release() && builtin::legacy_create_was_noop(&fkey) {
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        }
         let key = (name, left.unwrap_or_default(), right_key);
         // a shell an earlier operator's commutator or negator named is filled
         let shell = match cat.user_operator(&key) {
