@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{CastTarget, Expr, Literal};
 use spg_storage::{DataType, Value};
 
-use super::{Call, instr, like};
+use super::{Call, instr, like, replace, substr};
 use crate::eval::{EvalContext, EvalError, find_column_pos};
 
 pub(super) fn call(
@@ -24,6 +24,19 @@ pub(super) fn call(
         "regexp_instr" if matches!(args[0], Value::Bytes(_)) => {
             let args = arguments(args);
             Some(Call::new(name, &args, false).and_then(|c| instr(&c, &args)))
+        }
+        "regexp_substr" if matches!(args[0], Value::Bytes(_)) => Some(
+            Call::new(name, &arguments(args), false)
+                .and_then(|c| substr(&c))
+                .map(bytes),
+        ),
+        "regexp_replace" if matches!(args[0], Value::Bytes(_)) => {
+            let args = arguments(args);
+            Some(
+                Call::new(name, &args, false)
+                    .and_then(|c| replace(&c, &args))
+                    .map(bytes),
+            )
         }
         _ => None,
     }
@@ -128,6 +141,16 @@ fn mixed_collations(name: &str, first: &str, other: &str) -> EvalError {
         detail: alloc::format!(
             "Character set '{first}' cannot be used in conjunction with '{other}' in call to {name}."
         ),
+    }
+}
+
+/// Back to one byte per character: every character came from an input byte.
+fn bytes(value: Value<'static>) -> Value<'static> {
+    match value {
+        // every character is below 256, so the cast keeps it whole
+        #[allow(clippy::cast_possible_truncation)]
+        Value::Text(text) => Value::bytes(text.chars().map(|c| c as u8).collect::<Vec<u8>>()),
+        other => other,
     }
 }
 

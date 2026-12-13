@@ -1,8 +1,10 @@
 use spg_sql::ast::{Expr, SelectItem, SelectStatement};
+use spg_storage::Row;
 
+use crate::eval::{EvalContext, EvalError};
 use crate::{Engine, EngineError};
 
-use super::{binary, signature};
+use super::{binary, int, signature};
 
 pub(crate) fn check_select(engine: &Engine, select: &SelectStatement) -> Result<(), EngineError> {
     if crate::replay_mode::older_release() {
@@ -24,13 +26,31 @@ pub(crate) fn check_select(engine: &Engine, select: &SelectStatement) -> Result<
                 let cols = scope.get_or_insert_with(|| {
                     crate::describe::columns::named(engine.active_catalog(), select)
                 });
-                binary::check_declared(name, args, &engine.ev_ctx(cols, None))
+                let ctx = engine.ev_ctx(cols, None);
+                binary::check_declared(name, args, &ctx)
+                    .and_then(|()| check_return_option(name, args, &ctx))
                     .map_err(EngineError::Eval)
             },
             &mut |_| Ok(()),
         )?;
     }
     Ok(())
+}
+
+/// A constant return option of regexp_instr other than 0 or 1 is an error
+/// before any row is read, even when no row comes.
+fn check_return_option(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Result<(), EvalError> {
+    let Some(option) = args.get(4).filter(|_| name == "regexp_instr") else {
+        return Ok(());
+    };
+    if !crate::eval::functions::sql_frame::is_constant_arg(option) {
+        return Ok(());
+    }
+    let value = crate::eval::eval_expr(option, &Row::new(alloc::vec::Vec::new()), ctx)?;
+    if value.is_null() || matches!(int(&value), 0 | 1) {
+        return Ok(());
+    }
+    Err(super::bad_return_option())
 }
 
 fn expressions(select: &SelectStatement) -> impl Iterator<Item = &Expr> {

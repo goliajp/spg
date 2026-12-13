@@ -59,7 +59,11 @@ pub(crate) fn call(
         return None;
     }
     if args.iter().any(Value::is_null) {
-        return Some(binary::check_declared(name, expressions, ctx).map(|()| Value::Null));
+        return Some(
+            binary::check_declared(name, expressions, ctx)
+                .and_then(|()| check_beside_null(name, args, fold))
+                .map(|()| Value::Null),
+        );
     }
     if args.iter().any(|arg| matches!(arg, Value::Bytes(_)))
         && let Some(value) = binary::call(name, args, expressions, ctx)
@@ -94,15 +98,35 @@ struct Call<'a> {
     occurrence: i64,
 }
 
+/// The index of the position argument and of the match type.
+fn layout(name: &str) -> (usize, usize) {
+    match name {
+        // regexp_like takes no position; its third argument is the match type
+        "regexp_like" => (3, 2),
+        "regexp_substr" => (2, 4),
+        "regexp_instr" => (2, 5),
+        _ => (3, 5),
+    }
+}
+
+/// A NULL argument makes the answer NULL, but a bad match type or an empty
+/// pattern is still an error, unless the NULL is the match type itself.
+fn check_beside_null(name: &str, args: &[Value<'_>], fold: bool) -> Result<(), EvalError> {
+    let flags = args.get(layout(name).1);
+    if flags.is_some_and(Value::is_null) {
+        return Ok(());
+    }
+    match_type(name, flags.map(text).transpose()?.as_deref(), fold)?;
+    match &args[1] {
+        Value::Text(t) if t.is_empty() => Err(empty_pattern()),
+        Value::Bytes(b) if b.is_empty() => Err(empty_pattern()),
+        _ => Ok(()),
+    }
+}
+
 impl<'a> Call<'a> {
     fn new(name: &'a str, args: &[Value<'_>], fold: bool) -> Result<Self, EvalError> {
-        let (first, flags_at) = match name {
-            // regexp_like takes neither; its third argument is the match type
-            "regexp_like" => (3, 2),
-            "regexp_substr" => (2, 4),
-            "regexp_instr" => (2, 5),
-            _ => (3, 5),
-        };
+        let (first, flags_at) = layout(name);
         let flags = args.get(flags_at).map(text).transpose()?;
         let mode = match_type(name, flags.as_deref(), fold)?;
         Ok(Self {
@@ -181,10 +205,7 @@ fn build(
 ) -> Result<ReNode, EvalError> {
     crate::bump_counter!(crate::cost_counters::MYSQL_REGEX_COMPILES);
     if pattern.is_empty() {
-        return Err(raised(
-            "HY000",
-            "Illegal argument to a regular expression.".into(),
-        ));
+        return Err(empty_pattern());
     }
     let anchors = Anchors {
         multiline: lines,
@@ -269,10 +290,7 @@ fn like(c: &Call<'_>) -> Result<Value<'static>, EvalError> {
 fn instr(c: &Call<'_>, args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     let end = args.get(4).map_or(0, int);
     if end != 0 && end != 1 {
-        return Err(raised(
-            "HY000",
-            "Incorrect arguments to regexp_instr: return_option must be 1 or 0.".into(),
-        ));
+        return Err(bad_return_option());
     }
     if c.pos < 1 {
         return Err(out_of_bounds());
@@ -433,6 +451,17 @@ fn int(v: &Value<'_>) -> i64 {
     #[allow(clippy::cast_possible_truncation)] // saturates, as a position past any string should
     let n = n.unwrap_or(0.0).round() as i64;
     n
+}
+
+fn bad_return_option() -> EvalError {
+    raised(
+        "HY000",
+        "Incorrect arguments to regexp_instr: return_option must be 1 or 0.".into(),
+    )
+}
+
+fn empty_pattern() -> EvalError {
+    raised("HY000", "Illegal argument to a regular expression.".into())
 }
 
 fn out_of_bounds() -> EvalError {
