@@ -101,3 +101,84 @@ fn mixed_integer_arithmetic_operators_use_bigint_after_reopen() {
         );
     }));
 }
+#[test]
+fn mixed_integer_comparison_operators_use_boolean_after_reopen() {
+    let operators = [
+        MixedIntegerOperator {
+            symbol: "=#",
+            function: "eq",
+            oids: [852, 474],
+            answers: ["f", "f"],
+        },
+        MixedIntegerOperator {
+            symbol: "<>#",
+            function: "ne",
+            oids: [853, 475],
+            answers: ["t", "t"],
+        },
+        MixedIntegerOperator {
+            symbol: "<#",
+            function: "lt",
+            oids: [854, 476],
+            answers: ["t", "f"],
+        },
+        MixedIntegerOperator {
+            symbol: ">#",
+            function: "gt",
+            oids: [855, 477],
+            answers: ["f", "t"],
+        },
+        MixedIntegerOperator {
+            symbol: "<=#",
+            function: "le",
+            oids: [856, 478],
+            answers: ["t", "f"],
+        },
+        MixedIntegerOperator {
+            symbol: ">=#",
+            function: "ge",
+            oids: [857, 479],
+            answers: ["f", "t"],
+        },
+    ];
+    let dir = unique_dir();
+    let (child, mut stream) = start(&dir);
+    declare(&mut stream, &operators);
+    let bad_signature =
+        "CREATE OPERATOR !# (FUNCTION = pg_catalog.int84eq, LEFTARG = int, RIGHTARG = bigint)";
+    assert_eq!(refused(&mut stream, bad_signature).0, "42883");
+    let _child = crate::common::ChildGuard(across_restarts(&dir, child, |stream| {
+        check_operators(stream, &operators, 16);
+        assert_eq!(
+            one(stream, "SELECT 7::int =# 7::bigint, 7::bigint =# 7::int"),
+            "t|t"
+        );
+    }));
+}
+#[test]
+fn mixed_integer_operator_declarations_do_not_create_objects_on_legacy_replay() {
+    let dir = unique_dir();
+    // this 9.1.0 WAL contains two no-op CREATE OPERATOR records and three persisted rows
+    let wal = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../xtests/upgrade-fixtures/replay-resolution/910-wal-mixed-operators/d.wal"
+    ));
+    std::fs::write(dir.join("d.wal"), wal).unwrap();
+    let (child, mut stream) = start(&dir);
+    let _child = crate::common::ChildGuard(child);
+    assert_eq!(
+        one(
+            &mut stream,
+            "SELECT string_agg(tag || ':' || value, ',' ORDER BY tag) FROM r136_old_data",
+        ),
+        "body-local:,builtin-add:4294967290,builtin-less:true",
+    );
+    assert_eq!(
+        one(
+            &mut stream,
+            "SELECT count(*) FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace
+             WHERE n.nspname = 'public' AND o.oprname IN ('+#', '<#')",
+        ),
+        "0",
+    );
+}
