@@ -1,12 +1,5 @@
-//! MySQL's regexp_like, regexp_instr, regexp_substr and regexp_replace, as
-//! MySQL 9.7.4 answers them: a NULL argument answers NULL; the position
-//! counts characters from 1; an occurrence below 1 is the first, except
-//! that regexp_replace's 0, its default, replaces every match; the match
-//! type is any run of `c`, `i`, `m`, `n`, `u`, the last of `c` and `i`
-//! winning; `.` stops at a newline unless `n` is given. A replacement
-//! names a group as `$N`. Without `c`
-//! or `i` the case follows the arguments' collation, so `regexp_like('abc',
-//! 'B')` is 1 under `utf8mb4_0900_ai_ci` and 0 over binary strings.
+//! MySQL's regular-expression functions, with 1-based positions, ICU-style
+//! replacement groups, and match options that override the input collation.
 
 mod anchors;
 mod binary;
@@ -69,7 +62,7 @@ pub(crate) fn call(
         return None;
     }
     if args.iter().any(Value::is_null) {
-        return Some(Ok(Value::Null));
+        return Some(binary::check_declared(name, expressions, ctx).map(|()| Value::Null));
     }
     if args.iter().any(|arg| matches!(arg, Value::Bytes(_)))
         && let Some(value) = binary::call(name, args, expressions, ctx)
@@ -243,6 +236,7 @@ pub(crate) fn literal_like(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> 
     if !ctx.mysql_dialect
         || !name.eq_ignore_ascii_case("regexp_like")
         || crate::replay_mode::older_release()
+        || binary::check_declared("regexp_like", args, ctx).is_err()
     {
         return None;
     }

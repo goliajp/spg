@@ -1,8 +1,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::Expr;
-use spg_storage::Value;
+use spg_sql::ast::{CastTarget, Expr, Literal};
+use spg_storage::{DataType, Value};
 
 use super::{Call, instr, like};
 use crate::eval::{EvalContext, EvalError, find_column_pos};
@@ -39,11 +39,7 @@ fn check(
             let index = index + 1;
             let first = collation(&args[0], expressions.first(), ctx);
             let other = collation(arg, expressions.get(index), ctx);
-            return Err(EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "Character set '{first}' cannot be used in conjunction with '{other}' in call to {name}."
-                ),
-            });
+            return Err(mixed_collations(name, first, other));
         }
     }
     Ok(())
@@ -66,9 +62,70 @@ fn collation<'a>(
         }
         _ => {}
     }
+    connection_collation(ctx)
+}
+
+pub(super) fn check_declared(
+    name: &str,
+    expressions: &[Expr],
+    ctx: &EvalContext<'_>,
+) -> Result<(), EvalError> {
+    let string_count = if name == "regexp_replace" { 3 } else { 2 };
+    let Some([first, rest @ ..]) = expressions.get(..string_count) else {
+        return Ok(());
+    };
+    let Some(first) = declared_collation(first, ctx) else {
+        return Ok(());
+    };
+    for arg in rest {
+        if let Some(other) = declared_collation(arg, ctx)
+            && (first == "binary") != (other == "binary")
+        {
+            return Err(mixed_collations(name, first, other));
+        }
+    }
+    Ok(())
+}
+
+fn declared_collation<'a>(arg: &'a Expr, ctx: &'a EvalContext<'_>) -> Option<&'a str> {
+    match arg {
+        Expr::Literal(Literal::String(_)) => Some(connection_collation(ctx)),
+        Expr::Collate { collation, .. } => Some(collation),
+        Expr::Cast { target, .. } => match target {
+            CastTarget::Named(name)
+                if name == "bytea" || name == "binary" || name.starts_with("binary(") =>
+            {
+                Some("binary")
+            }
+            CastTarget::Text => Some(connection_collation(ctx)),
+            _ => None,
+        },
+        Expr::Column(column) => {
+            let column = &ctx.columns[find_column_pos(column, ctx)?];
+            if column.ty == DataType::Bytes && column.mysql_binary.is_some_and(|b| !b.fixed) {
+                Some("binary")
+            } else if crate::system_catalog::mysql_is_character_type(column) {
+                Some(crate::system_catalog::mysql_collation_name(column))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn connection_collation<'a>(ctx: &'a EvalContext<'_>) -> &'a str {
     ctx.engine
         .and_then(|engine| engine.session_param("collation_connection"))
         .unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION)
+}
+
+fn mixed_collations(name: &str, first: &str, other: &str) -> EvalError {
+    EvalError::TypeMismatch {
+        detail: alloc::format!(
+            "Character set '{first}' cannot be used in conjunction with '{other}' in call to {name}."
+        ),
+    }
 }
 
 /// Pass one character per input byte to the matcher, so each index counts bytes.
