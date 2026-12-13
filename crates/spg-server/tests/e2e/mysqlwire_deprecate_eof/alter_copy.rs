@@ -129,7 +129,7 @@ fn copy_modify_integer_counts_visible_rows_and_changes_the_default() {
 }
 
 #[test]
-fn copy_modify_varchar_rewrites_even_when_the_length_prefix_stays_the_same() {
+fn modify_varchar_reports_records_for_copy_and_implicit_widening() {
     with_protocols(|conn, modern, prepared| {
         for (clause, records, default) in [
             (
@@ -149,6 +149,7 @@ fn copy_modify_varchar_rewrites_even_when_the_length_prefix_stays_the_same() {
                 2,
                 b"\x04More",
             ),
+            ("MODIFY b VARCHAR(63) DEFAULT 'More'", 0, b"\x04More"),
             (
                 "MODIFY b VARCHAR(64) DEFAULT 'More', ALGORITHM=COPY",
                 2,
@@ -169,6 +170,24 @@ fn copy_modify_varchar_rewrites_even_when_the_length_prefix_stays_the_same() {
             );
             query_ok(conn, "DROP TABLE copy_t");
         }
+    });
+}
+
+#[test]
+fn varchar_widening_preserves_the_ok_packet_for_a_folded_default() {
+    with_protocols(|conn, modern, prepared| {
+        fixture(conn, true);
+        alter(conn, modern, prepared, "MODIFY b VARCHAR(63) DEFAULT 1 + 2");
+        assert_ok_info(conn, 0, 2, 0, "");
+        query_ok(conn, "INSERT INTO copy_t (a) VALUES (10)");
+        rows(
+            conn,
+            modern,
+            "SELECT b FROM copy_t WHERE a=10",
+            1,
+            &[b"\x013"],
+        );
+        query_ok(conn, "DROP TABLE copy_t");
     });
 }
 

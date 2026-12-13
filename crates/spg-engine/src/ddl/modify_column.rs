@@ -7,6 +7,8 @@ mod copy;
 mod rewrite;
 mod varchar;
 
+use spg_sql::ast::Literal;
+
 use super::*;
 use crate::mysql_command_info::integer_alter_records;
 use varchar::VarcharGrowth;
@@ -62,6 +64,7 @@ impl Engine {
         definition.nullable &= !primary;
         let inline_key = super::add_column::inline_key_of(&definition);
         let inline_check = definition.check.clone();
+        let literal_default = matches!(definition.default, Some(Expr::Literal(Literal::String(_))));
         let mut new = self.column_schema_of(definition, mysql)?;
         self.resolve_declared_type(&mut new)?;
         self.bind_column_collation(&mut new);
@@ -74,7 +77,9 @@ impl Engine {
             && rename_to.is_none()
             && !cols.iter().any(|c| c.generated_stored_expr.is_some())
         {
-            VarcharGrowth::between(&old, &new, copy)
+            VarcharGrowth::between(&old, &new, copy).filter(|growth| {
+                literal_default || !matches!(growth, VarcharGrowth::SamePrefixWithChangedDefault)
+            })
         } else {
             None
         };
@@ -91,12 +96,11 @@ impl Engine {
         }
         let generated = new.generated_stored_expr.is_some();
         let converted_rows = self.replace_column(&key, pos, &old, &new, !generated)?;
-        let records = if copy || matches!(varchar_growth, Some(VarcharGrowth::WiderPrefix)) {
-            Some(converted_rows)
-        } else if plain_alter && !generated {
-            integer_alter_records(&old, &new, converted_rows)
-        } else {
-            None
+        let records = match (copy, varchar_growth) {
+            (true, _) | (_, Some(VarcharGrowth::WiderPrefix)) => Some(converted_rows),
+            (_, Some(VarcharGrowth::SamePrefixWithChangedDefault)) => Some(0),
+            _ if plain_alter && !generated => integer_alter_records(&old, &new, converted_rows),
+            _ => None,
         };
         self.install_rewritten_column(&key, &old, &new, &cols)?;
         self.install_modified_column_constraints(tbl, inline_key, inline_check)?;

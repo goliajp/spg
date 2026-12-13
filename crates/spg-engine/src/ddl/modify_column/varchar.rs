@@ -1,9 +1,10 @@
-use spg_storage::{ColumnSchema, DataType};
+use spg_storage::{ColumnSchema, DataType, Value};
 
 use crate::Engine;
 
 pub(super) enum VarcharGrowth {
     SamePrefix,
+    SamePrefixWithChangedDefault,
     WiderPrefix,
 }
 
@@ -12,9 +13,16 @@ impl VarcharGrowth {
         let (DataType::Varchar(before), DataType::Varchar(after)) = (old.ty, new.ty) else {
             return None;
         };
+        let changed_literal_default = !copy
+            && old.default != new.default
+            && [old, new].into_iter().all(|col| {
+                matches!(&col.default, Some(Value::Text(_)))
+                    && col.runtime_default.is_none()
+                    && !col.mysql.as_ref().is_some_and(|meta| meta.expr_default)
+            });
         let mut same_type = new.clone();
         same_type.ty = old.ty;
-        if copy {
+        if copy || changed_literal_default {
             same_type.default.clone_from(&old.default);
             same_type.default_text.clone_from(&old.default_text);
         }
@@ -25,8 +33,11 @@ impl VarcharGrowth {
         let bytes = crate::mysql_decl::char_bytes(crate::mysql_decl::charset_of(collation));
         // MySQL sizes the length prefix from the declared maximum in bytes.
         let short_limit = 255 / bytes;
-        Some(if before <= short_limit && after > short_limit {
-            Self::WiderPrefix
+        if before <= short_limit && after > short_limit {
+            return (!changed_literal_default).then_some(Self::WiderPrefix);
+        }
+        Some(if changed_literal_default {
+            Self::SamePrefixWithChangedDefault
         } else {
             Self::SamePrefix
         })
