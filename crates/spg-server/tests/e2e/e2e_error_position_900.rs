@@ -457,3 +457,17 @@ fn collate_position_on_extended_parse() {
         .expect("Parse ErrorResponse");
     assert_eq!(field(&error.body, b'P').as_deref(), Some("26"), "{sql}");
 }
+
+#[test]
+fn e2e_colon_token_error_position_920() {
+    let (_child, mut stream) =
+        crate::e2e_drop_column_920::start(&crate::e2e_table_locks_920::unique_dir());
+    assert_eq!(
+        refused(&mut stream, "SET search_path = :mysp;"),
+        (
+            "42601".into(),
+            "syntax error at or near \":\"".into(),
+            Some("19".into()),
+        )
+    );
+}
