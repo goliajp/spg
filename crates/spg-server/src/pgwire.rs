@@ -210,7 +210,8 @@ fn handle_pg_simple_query(
         // a ROLLBACK TO too
         let text = std::str::from_utf8(sql_bytes).unwrap_or_default();
         let is_tx_control = spg_sql::tx_control::tx_control(text)
-            .is_some_and(|c| c.ends() || c == spg_sql::tx_control::TxControl::RollbackTo);
+            .is_some_and(|c| c.ends() || c == spg_sql::tx_control::TxControl::RollbackTo)
+            || prepares_transaction(text);
         if !is_tx_control {
             send_error(
                 wbuf,
@@ -2828,6 +2829,16 @@ fn execute_verb_for(state: &ServerState, sql: &str) -> Option<&'static str> {
         .and_then(|e| e.prepared_statement_verb(name))
 }
 
+fn prepares_transaction(sql: &str) -> bool {
+    let mut words = spg_sql::tx_control::words(sql);
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("prepare"))
+        && words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("transaction"))
+}
+
 fn command_tag(sql: &str, affected: usize) -> String {
     command_tag_with_execute_verb(sql, affected, None)
 }
@@ -2858,6 +2869,7 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
         // on PG 18.6: `START TRANSACTION` and `START TRANSACTION READ
         // ONLY` both answer `START TRANSACTION`.
         "START" => "START TRANSACTION".to_string(),
+        "PREPARE" if prepares_transaction(sql) => "ROLLBACK".to_string(),
         "LOCK" => "LOCK TABLE".to_string(),
         // v7.39 (round 320, V53) — PG tags DISCARD with the target it
         // named: `DISCARD ALL` / `DISCARD PLANS` / …
@@ -4563,6 +4575,7 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         Statement::Begin(_) => "BEGIN".to_string(),
         Statement::Commit | Statement::CommitAndChain => "COMMIT".to_string(),
         Statement::Rollback | Statement::RollbackAndChain => "ROLLBACK".to_string(),
+        Statement::PrepareTransaction(_) => "ROLLBACK".to_string(),
         Statement::Savepoint(_) => "SAVEPOINT".to_string(),
         Statement::RollbackToSavepoint(_) => "ROLLBACK".to_string(),
         Statement::ReleaseSavepoint(_) => "RELEASE".to_string(),

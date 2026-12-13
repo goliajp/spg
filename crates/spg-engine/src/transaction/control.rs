@@ -55,6 +55,30 @@ impl Engine {
         }
     }
 
+    pub(crate) fn prepare_transaction_disabled(&mut self) -> Result<QueryResult, EngineError> {
+        if self.in_mysql_dialect() || self.sess().routine_depth > 0 {
+            return Err(EngineError::Unsupported(String::from(
+                "prepared transactions are disabled HINT: Set \"max_prepared_transactions\" \
+                 to a nonzero value.",
+            )));
+        }
+        if self.own_open_tx().is_none_or(|tx| self.tx_is_implicit(tx)) {
+            self.warning(String::from("there is no transaction in progress"));
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        }
+        self.rollback_fits_here()?;
+        self.end_block(false)?;
+        Err(raised(
+            "55000",
+            String::from(
+                "prepared transactions are disabled\nHINT:  Set \"max_prepared_transactions\" to a nonzero value.",
+            ),
+        ))
+    }
+
     /// The transaction block a savepoint command about `name` runs in.
     /// `None` when there is nothing to do: MySQL takes a SAVEPOINT outside
     /// a transaction, and forgets it at once.

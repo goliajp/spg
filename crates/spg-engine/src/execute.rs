@@ -1406,7 +1406,12 @@ impl Engine {
             match stmt {
                 Statement::Rollback | Statement::RollbackToSavepoint(_) => {}
                 // PG performs a ROLLBACK for a COMMIT in an aborted tx
-                Statement::Commit => {
+                ref ending
+                    if matches!(ending, Statement::Commit)
+                        || (!self.sess().speaks_mysql
+                            && self.sess().routine_depth == 0
+                            && matches!(ending, Statement::PrepareTransaction(_))) =>
+                {
                     self.rollback_fits_here()?;
                     let r = self.dispatch_stmt_inner(Statement::Rollback, cancel);
                     self.set_current_tx_aborted(false);
@@ -1858,10 +1863,7 @@ impl Engine {
                 ..
             }) => self.exec_statistics_statement(s),
             Statement::Call { name, args } => self.exec_call(&name, &args),
-            Statement::PrepareTransaction(_) => Err(EngineError::Unsupported(String::from(
-                "prepared transactions are disabled HINT: Set \"max_prepared_transactions\" \
-                 to a nonzero value.",
-            ))),
+            Statement::PrepareTransaction(_) => self.prepare_transaction_disabled(),
             Statement::CreateTable(mut s) => {
                 s.temporary |= self.take_temp_schema(&mut s.name, &mut s.name_qualified);
                 let (name, qualified) = (s.name.clone(), s.name_qualified);
