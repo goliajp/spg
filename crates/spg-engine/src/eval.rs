@@ -41,7 +41,7 @@ mod padded;
 mod relation_size;
 pub(crate) use no_such_function::{NO_FUNCTION_HINT, written_function_name};
 mod array_cast;
-mod array_slices;
+pub(crate) mod array_slices;
 pub(crate) mod at_time_zone;
 mod cast_exists;
 pub(crate) use dml_session::DmlSession;

@@ -127,3 +127,46 @@ fn foreach_walks_an_array() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn foreach_slices_keep_the_trailing_dimensions_and_bounds() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    let array = "'[3:4][5:5][6:7]={{{1,2}},{{3,NULL}}}'::int[]";
+    for (target, slice, want) in [
+        ("int", "", vec!["1", "2", "3", "<NULL>"]),
+        ("int[]", "SLICE 1", vec!["[6:7]={1,2}", "[6:7]={3,NULL}"]),
+        (
+            "int[]",
+            "SLICE 2",
+            vec!["[5:5][6:7]={{1,2}}", "[5:5][6:7]={{3,NULL}}"],
+        ),
+        (
+            "int[]",
+            "SLICE 3",
+            vec!["[3:4][5:5][6:7]={{{1,2}},{{3,NULL}}}"],
+        ),
+    ] {
+        let sql = format!(
+            "DO $$ DECLARE x {target}; BEGIN FOREACH x {slice} IN ARRAY {array} \
+             LOOP RAISE NOTICE '%', x; END LOOP; END $$"
+        );
+        let msgs = query(&mut s, &sql);
+        assert!(msgs.iter().all(|m| m.ty != b'E'), "{sql}");
+        let notes: Vec<_> = msgs
+            .iter()
+            .filter(|m| m.ty == b'N')
+            .filter_map(|m| field(&m.body, b'M'))
+            .collect();
+        assert_eq!(notes, want, "{sql}");
+    }
+    let msgs = query(
+        &mut s,
+        "DO $$ DECLARE x int[]; BEGIN FOREACH x SLICE 4 IN ARRAY ARRAY[[[1]]] \
+         LOOP END LOOP; END $$",
+    );
+    let error = msgs.iter().find(|m| m.ty == b'E').unwrap();
+    assert_eq!(field(&error.body, b'C').as_deref(), Some("2202E"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

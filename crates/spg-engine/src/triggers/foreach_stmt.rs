@@ -6,13 +6,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, PlPgSqlStmt};
-use spg_storage::{Row, Value};
+use spg_storage::{Row, ShapedArray, Value};
 
 use super::{
     BodyCtx, BodyOutcome, DeferredEmbeddedStmt, TriggerError, eval_with_new_old_and_locals,
     execute_stmts, jump_is_mine,
 };
-use crate::eval::values::{array_elements, array_len};
+use crate::eval::values::{array_2d_dims, array_elements, array_len};
 
 /// What one FOREACH statement names: its variable, slice, array, body and
 /// label.
@@ -52,16 +52,17 @@ pub(super) fn execute_foreach(
     if matches!(v, Value::Null) {
         return Err(fail("22004", "FOREACH expression must not be null".into()));
     }
-    // a 1-D array has a length; a 2-D one only its rows
-    let dims = match (array_len(&v), array_elements(&v)) {
-        (Some(_), _) => 1,
-        (None, Some(_)) => 2,
-        (None, None) => {
+    let dims = match &v {
+        Value::Shaped(a) => a.dims.len(),
+        _ if array_len(&v).is_some() => 1,
+        _ if array_2d_dims(&v).is_some() => 2,
+        _ => {
             let ty = crate::eval::strings::pg_typeof_name(&v);
             let msg = alloc::format!("FOREACH expression must yield an array, not type {ty}");
             return Err(fail("42804", msg));
         }
     };
+    let slice = slice as usize;
     if slice > dims {
         let msg = alloc::format!("slice dimension ({slice}) is out of the valid range 0..{dims}");
         return Err(fail("2202E", msg));
@@ -72,9 +73,10 @@ pub(super) fn execute_foreach(
         let msg = "FOREACH ... SLICE loop variable must be of an array type".into();
         return Err(fail("42804", msg));
     }
-    let items: Vec<Value<'static>> = match (dims, slice) {
+    let items = match (&v, slice) {
         (_, s) if s == dims => alloc::vec![v],
-        (2, 0) => array_elements(&v)
+        (Value::Shaped(a), s) => shaped_items(a, s),
+        (_, 0) if dims == 2 => array_elements(&v)
             .unwrap_or_default()
             .iter()
             .flat_map(|row| array_elements(row).unwrap_or_default())
@@ -118,4 +120,24 @@ pub(super) fn execute_foreach(
     }
     super::diagnostics::set_found(locals, any);
     Ok(BodyOutcome::FellThrough)
+}
+
+fn shaped_items(a: &ShapedArray, slice: usize) -> Vec<Value<'static>> {
+    if slice == 0 {
+        return array_elements(&a.items).expect("shaped array has flat elements");
+    }
+    let len = array_len(&a.items).expect("shaped array has flat elements");
+    if len == 0 {
+        return Vec::new();
+    }
+    let trailing = &a.dims[a.dims.len() - slice..];
+    let stride = trailing.iter().map(|&(_, n)| n as usize).product::<usize>();
+    (0..len)
+        .step_by(stride)
+        .map(|start| {
+            let items = crate::eval::array_slices::slice(&a.items, |_| (start, start + stride))
+                .expect("shaped array has flat elements");
+            Value::shaped(trailing.to_vec(), items)
+        })
+        .collect()
 }

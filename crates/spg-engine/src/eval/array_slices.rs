@@ -20,6 +20,9 @@ pub(crate) fn slice(
     window: impl FnOnce(usize) -> (usize, usize),
 ) -> Option<Value<'static>> {
     let (s, e) = window(super::values::array_len(v)?);
+    if let Value::ElemArray(el, items) = v {
+        return Some(Value::ElemArray(*el, items[s..e].to_vec()));
+    }
     let elems: Vec<Value<'static>> = (s..e)
         .filter_map(|i| super::values::array_element_at(v, i))
         .collect();
@@ -224,10 +227,6 @@ fn one_dim(
         Value::TextArray(items) => {
             let (s, e) = window(items.len());
             Ok(Value::TextArray(items[s..e].to_vec()))
-        }
-        Value::ElemArray(el, items) => {
-            let (s, e) = window(items.len());
-            Ok(Value::ElemArray(el, items[s..e].to_vec()))
         }
         Value::IntArray(items) => {
             let (s, e) = window(items.len());
