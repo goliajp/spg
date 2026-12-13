@@ -13,6 +13,8 @@ pub enum MysqlShown {
     Columns(String),
     /// `SHOW [FULL] TABLES [FROM db]`.
     Tables(Option<String>),
+    /// `SHOW {DATABASES | SCHEMAS} LIKE 'pattern'`.
+    Databases,
     /// `SHOW CREATE {DATABASE | SCHEMA} [IF NOT EXISTS] db`.
     CreateDatabase { name: String, if_not_exists: bool },
 }
@@ -36,6 +38,7 @@ impl fmt::Display for MysqlShow {
         f.write_str(if self.full { "SHOW FULL " } else { "SHOW " })?;
         match &self.what {
             MysqlShown::Columns(t) => write!(f, "COLUMNS FROM {t}")?,
+            MysqlShown::Databases => f.write_str("DATABASES")?,
             MysqlShown::Tables(database) => {
                 f.write_str("TABLES")?;
                 if let Some(name) = database {

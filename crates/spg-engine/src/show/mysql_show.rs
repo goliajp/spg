@@ -18,6 +18,11 @@ impl Engine {
         let (columns, rows) = match &s.what {
             MysqlShown::Columns(table) => self.mysql_columns_of(table, s.full)?,
             MysqlShown::Tables(database) => self.mysql_shown_tables(database.as_deref(), s)?,
+            MysqlShown::Databases => {
+                let columns = Self::mysql_show_database_columns(s);
+                let rows = self.mysql_database_rows(s.filter.as_ref())?;
+                return Ok(QueryResult::Rows { columns, rows });
+            }
             MysqlShown::CreateDatabase {
                 name,
                 if_not_exists,
@@ -34,6 +39,53 @@ impl Engine {
             Some(f) => self.shown_rows(&columns, rows, f, &s.what)?,
         };
         Ok(QueryResult::Rows { columns, rows })
+    }
+
+    fn mysql_database_rows(
+        &self,
+        filter: Option<&MysqlShowFilter>,
+    ) -> Result<Vec<Row<'static>>, EngineError> {
+        match filter {
+            Some(MysqlShowFilter::Like(pattern)) => {
+                let mut chars: Vec<_> = pattern.chars().collect();
+                // MySQL treats the last unmatched escape as a literal backslash.
+                if chars.iter().rev().take_while(|c| **c == '\\').count() % 2 != 0 {
+                    chars.push('\\');
+                }
+                let mut rows = Vec::new();
+                for name in self.listed_database_names() {
+                    if crate::eval::like_match_str(&name, &chars, 0)? {
+                        rows.push(Row::new(alloc::vec![Value::text(name)]));
+                    }
+                }
+                Ok(rows)
+            }
+            Some(filter) => self.shown_rows(
+                &[ColumnSchema::new("Database", DataType::Text, false)],
+                self.database_listing(),
+                filter,
+                &MysqlShown::Databases,
+            ),
+            None => Ok(self.database_listing()),
+        }
+    }
+
+    fn mysql_show_database_columns(show: &MysqlShow) -> Vec<ColumnSchema> {
+        let label = match &show.filter {
+            Some(MysqlShowFilter::Like(pattern)) => alloc::format!("Database ({pattern})"),
+            _ => String::from("Database"),
+        };
+        alloc::vec![ColumnSchema::new(label, DataType::Text, false)]
+    }
+
+    pub(crate) fn describe_mysql_show(&self, show: &MysqlShow) -> Option<Vec<ColumnSchema>> {
+        match &show.what {
+            MysqlShown::Tables(db) => {
+                Some(self.mysql_show_table_columns(db.as_deref(), show, true))
+            }
+            MysqlShown::Databases => Some(Self::mysql_show_database_columns(show)),
+            _ => None,
+        }
     }
 
     /// The rows LIKE or WHERE keeps.

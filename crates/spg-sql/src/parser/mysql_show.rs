@@ -103,13 +103,20 @@ impl Parser {
         let full = self.show_word(1) == "full";
         let at = 1 + usize::from(full);
         let word = self.show_word(at);
-        if !self.mysql_dialect || !matches!(word.as_str(), "columns" | "fields" | "tables") {
+        let databases = !full
+            && matches!(word.as_str(), "databases" | "schemas")
+            && matches!(self.tokens.get(self.pos + at + 1), Some(Token::Like));
+        if !self.mysql_dialect
+            || !(databases || matches!(word.as_str(), "columns" | "fields" | "tables"))
+        {
             return Ok(None);
         }
         for _ in 0..=at {
             self.advance();
         }
-        let what = if word == "tables" {
+        let what = if databases {
+            MysqlShown::Databases
+        } else if word == "tables" {
             let database = self
                 .in_or_from()
                 .then(|| self.expect_one_ident())
