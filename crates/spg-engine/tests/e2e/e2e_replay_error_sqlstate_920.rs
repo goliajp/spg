@@ -67,6 +67,33 @@ fn old_stored_handlers_keep_their_error_codes_in_index_keys() {
 }
 
 #[test]
+fn a_nested_regclass_handler_replays_with_the_old_sqlstate_and_message() {
+    for literal in [
+        "[1:1][1:2]={{pg_class,pg_type}}",
+        "{{pg_class,pg_type}}",
+        "[0:1]={pg_class,pg_type}",
+    ] {
+        let mut engine = Engine::new();
+        assert_eq!(run(&mut engine, "CREATE TABLE handled (v text)"), "");
+        let block = format!(
+            "DO $$ BEGIN
+                INSERT INTO handled SELECT '{literal}'::regclass[]::text;
+             EXCEPTION WHEN SQLSTATE '42883' THEN
+                INSERT INTO handled VALUES (SQLERRM);
+             END $$"
+        );
+        engine.replay_as_older_release(true);
+        let replayed = spg_engine::replaying_committed(|| run(&mut engine, &block));
+        engine.replay_as_older_release(false);
+        assert_eq!(replayed, "", "{literal}");
+        assert_eq!(
+            run(&mut engine, "SELECT v FROM handled"),
+            format!("malformed array literal: \"{literal}\"")
+        );
+    }
+}
+
+#[test]
 fn an_old_nested_regclass_handler_keeps_its_index_keys() {
     let mut engine = Engine::new();
     assert_eq!(run(&mut engine, "CREATE TABLE indexed (v int)"), "");
@@ -199,5 +226,5 @@ fn old_dynamic_sql_keeps_its_array_and_json_shape_errors() {
         assert_eq!(created, "", "{expression}");
         run(&mut engine, "SELECT shape_error()")
     });
-    assert_eq!(actual, ["22P02", "42883"]);
+    assert_eq!(actual, ["42883", "42883"]);
 }
