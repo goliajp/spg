@@ -24,7 +24,7 @@ impl Engine {
     /// Validate a statement before the MySQL server registers its binary prepared handle.
     ///
     /// # Errors
-    /// Returns the declaration, sort-binding, or unsupported-statement diagnostic.
+    /// Returns a declaration, select analysis, or unsupported-statement diagnostic.
     pub fn check_mysql_prepare(&mut self, stmt: &Statement) -> Result<(), EngineError> {
         if let Statement::ShowParameter(name) = stmt
             && ShowDiagnostics::named(name).is_some()
@@ -33,7 +33,11 @@ impl Engine {
             return Err(self.mysql_diagnostic_error(1295, String::from(message)));
         }
         self.check_mysql_temporal_declarations(stmt)?;
-        self.check_mysql_prepared_distinct_order(stmt)
+        self.check_mysql_prepared_distinct_order(stmt)?;
+        if let Statement::Select(select) = stmt {
+            crate::eval::check_mysql_regexp_collations(self, select)?;
+        }
+        Ok(())
     }
 
     fn mysql_diagnostic_error(&mut self, code: u16, message: String) -> EngineError {
