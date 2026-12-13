@@ -16,6 +16,29 @@ use crate::{Engine, EngineError};
 mod lateral_refs;
 pub(crate) use lateral_refs::reads_item_beside;
 
+pub(crate) fn refuse_unbound_projection_columns(stmt: &SelectStatement) -> Result<(), EngineError> {
+    let mut columns = Vec::new();
+    for item in &stmt.items {
+        if let SelectItem::Expr { expr, .. } = item {
+            crate::select::collect_plain_column_refs(expr, &mut columns);
+        }
+    }
+    let Some(column) = columns.into_iter().next() else {
+        return Ok(());
+    };
+    Err(EngineError::Eval(match column.qualifier {
+        Some(qualifier) => EvalError::UnknownQualifier {
+            qualifier,
+            column: column.name,
+            token: column.token,
+        },
+        None => EvalError::ColumnNotFound {
+            name: column.name,
+            token: column.token,
+        },
+    }))
+}
+
 impl Engine {
     /// v7.40.11 — the same check against a NAMED catalog.
     ///

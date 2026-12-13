@@ -432,6 +432,32 @@ fn an_error_at_parse_carries_its_position() {
 }
 
 #[test]
+fn e2e_describe_missing_column_920() {
+    let (_child, mut stream) =
+        crate::e2e_drop_column_920::start(&crate::e2e_table_locks_920::unique_dir());
+    for sql in ["SELECT zzz_nosuch", "SELECT 1 + zzz_nosuch"] {
+        let mut parse = vec![0];
+        parse.extend_from_slice(sql.as_bytes());
+        parse.extend_from_slice(&[0, 0, 0]);
+        send_msg(&mut stream, b'P', &parse);
+        send_msg(&mut stream, b'D', &[b'S', 0]);
+        send_msg(&mut stream, b'S', &[]);
+        let messages = read_until_ready(&mut stream);
+        let error = messages
+            .iter()
+            .find(|m| m.ty == b'E')
+            .expect("ErrorResponse");
+        assert_eq!(field(&error.body, b'C').as_deref(), Some("42703"), "{sql}");
+        assert_eq!(
+            field(&error.body, b'M').as_deref(),
+            Some("column \"zzz_nosuch\" does not exist"),
+            "{sql}"
+        );
+        assert_eq!(field(&error.body, b'P'), Some(at(sql, "zzz_nosuch")));
+    }
+}
+
+#[test]
 fn collate_position_on_simple_query() {
     let (_child, mut stream) =
         crate::e2e_drop_column_920::start(&crate::e2e_table_locks_920::unique_dir());
