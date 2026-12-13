@@ -5539,15 +5539,7 @@ pub(crate) fn update_state(
                 }
             }
         }
-        // v7.17.0 — string_agg(value, separator). NULL value is
-        // skipped (PG aggregate-skip-null). v7.39 (round 762,
-        // F31-C2) — the separator is PER ROW in PG (the old note's
-        // "using the last value at finalize" claim was measured
-        // false): each surviving item records its own row's
-        // separator in `item_seps`; the `separator` snapshot stays
-        // for the constant-path consumers. count is bumped so we can
-        // distinguish "empty group → NULL" from "all-NULL group →
-        // NULL".
+        // Each item keeps its row's separator. Constant paths use `separator`.
         AggKind::StringAgg => {
             let has_arg2 = arg2.is_some();
             match arg2 {
@@ -5558,11 +5550,12 @@ pub(crate) fn update_state(
             if is_null {
                 return Ok(());
             }
-            // Text collects as-is; other scalars coerce to their
-            // text rendering (MySQL group_concat semantics — also
-            // matches PG's cast-then-aggregate idiom for
-            // string_agg(v::text, sep)).
-            let rendered = render_string_agg_item(v);
+            let rendered = match v {
+                Value::Numeric { .. } | Value::NumericBig(_) if mysql && name == "group_concat" => {
+                    Some(Value::text(crate::eval::value_to_text(v)))
+                }
+                _ => render_string_agg_item(v),
+            };
             if let Some(item) = rendered {
                 st.items.push(item);
                 // v7.39 (round 762, F31-C2) — the row's own separator
