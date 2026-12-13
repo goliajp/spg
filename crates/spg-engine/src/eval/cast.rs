@@ -9,6 +9,7 @@
 mod aclitem;
 pub(crate) mod catalog_columns;
 pub(crate) mod interval;
+mod mysql_binary;
 mod round;
 pub(crate) use round::round_temporal_to_precision;
 pub(crate) mod vector;
@@ -95,26 +96,6 @@ fn zero_reg(target: &CastTarget) -> Value<'static> {
     } else {
         Value::RegClass(0, "-".into())
     }
-}
-
-/// v7.39 (round 355, M13) — `BINARY expr` / `CAST(expr AS BINARY[(n)])`.
-fn cast_mysql_binary(v: Value<'static>, name: &str) -> Result<Value<'static>, EvalError> {
-    let limit: Option<usize> = name
-        .split_once('(')
-        .and_then(|(_, rest)| rest.trim_end_matches(')').trim().parse().ok());
-    let mut bytes = match v {
-        Value::Null => return Ok(Value::Null),
-        Value::Bytes(b) => b.into_owned(),
-        other => crate::eval::values::value_to_text(&other).into_bytes(),
-    };
-    if let Some(n) = limit {
-        if bytes.len() > n {
-            crate::mysql_bad_string::note_cut("BINARY", n, &String::from_utf8_lossy(&bytes))?;
-        }
-        // a shorter one is padded with zero bytes
-        bytes.resize(n, 0);
-    }
-    Ok(Value::bytes(bytes))
 }
 
 /// v7.39 (round 352, M8) — `CAST(x AS SIGNED)` / `CAST(x AS UNSIGNED)`.
@@ -1040,14 +1021,11 @@ pub fn cast_value_ref_in(
                     }),
                 };
             }
-            // MySQL's `BINARY` / `BINARY(n)` coerces the collation, not the
-            // type: the value passes through, `(n)` truncates to n bytes, and
-            // comparison becomes byte-wise (`compare_is_case_insensitive`)
             if mysql
                 && (name.eq_ignore_ascii_case("binary")
                     || name.to_ascii_lowercase().starts_with("binary("))
             {
-                return cast_mysql_binary(v, name);
+                return mysql_binary::cast(v, name);
             }
             // MySQL's SIGNED / UNSIGNED: a string's leading number (`'12abc'`
             // → 12), a fraction rounded half away from zero, a negative

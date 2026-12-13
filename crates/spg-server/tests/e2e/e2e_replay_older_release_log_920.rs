@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::e2e_comments_920::copy_dir;
-use crate::e2e_drop_column_920::{err, one, start};
+use crate::e2e_drop_column_920::{across_restarts, err, one, start};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 const T: &str = "SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM t";
@@ -162,6 +162,49 @@ fn an_older_release_log_replays_mysql_regexp_calls_to_what_it_committed() {
         ),
         "2,14"
     );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// 9.1.0 committed `7:1` from `'abc' REGEXP BINARY 'B'` in a MySQL INSERT
+/// SELECT. The same log created a real DUAL table, copied its rows to
+/// another table, and created a view over it.
+#[test]
+fn an_older_release_log_replays_mysql_binary_regexp_and_real_dual() {
+    let dir = fixture("910-wal-binary-regexp-legacy");
+    let (child, _) = start(&dir);
+    let mut child = across_restarts(&dir, child, |s| {
+        for table in ["dual", "saved", "legacy_view"] {
+            let sql = format!("SELECT string_agg(x::text, ',' ORDER BY x) FROM {table}");
+            assert_eq!(one(s, &sql), "9,11");
+        }
+        assert_eq!(
+            one(s, "SELECT id || ':' || matched FROM regexp_legacy_applied"),
+            "7:1"
+        );
+        assert_eq!(one(s, "SELECT count(*) FROM spg_wal_quarantine"), "0");
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A second 9.1.0 server wrote these INSERT SELECT results using BINARY on
+/// a nullable column in RLIKE, on both sides of REGEXP, in NOT REGEXP, and
+/// on the pattern of a case-sensitive regexp_like function call.
+#[test]
+fn an_older_release_log_replays_mysql_binary_regexp_variants() {
+    let dir = fixture("910-wal-binary-regexp-independent");
+    let (child, _) = start(&dir);
+    let mut child = across_restarts(&dir, child, |s| {
+        assert_eq!(
+            one(
+                s,
+                "SELECT string_agg(id || ':' || matched, ',' ORDER BY id) FROM regex_written"
+            ),
+            "1:1,2:0,3:0,4:1,5:1,6:0"
+        );
+        assert_eq!(one(s, "SELECT count(*) FROM spg_wal_quarantine"), "0");
+    });
     child.kill().unwrap();
     child.wait().unwrap();
 }
