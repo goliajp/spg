@@ -279,11 +279,11 @@ fn written_names<'a>(
         | Statement::RenameTrigger { table: name, .. }
         | Statement::RenameRule { table: name, .. }
         | Statement::ShowColumns(name) => rel.push(name),
-        Statement::MysqlShow(s) => match &mut s.what {
-            spg_sql::mysql_show::MysqlShown::Columns(name) => rel.push(name),
-            spg_sql::mysql_show::MysqlShown::CreateDatabase { .. }
-            | spg_sql::mysql_show::MysqlShown::Tables(_) => {}
-        },
+        Statement::MysqlShow(s) => {
+            if let spg_sql::mysql_show::MysqlShown::Columns(name) = &mut s.what {
+                rel.push(name);
+            }
+        }
         Statement::Vacuum { tables, .. }
         | Statement::Analyze(tables)
         | Statement::MysqlMaintain(_, tables) => {

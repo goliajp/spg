@@ -276,30 +276,20 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 Phase 3.P0-58 — `SHOW DATABASES` / `SHOW SCHEMAS`. SPG is single-database so the
-    /// result is the canonical MySQL set every mysql/MariaDB client expects at connect time:
-    /// `information_schema`, `mysql`, `performance_schema`, `sys`, plus a `postgres` slot so
-    /// dual-stack callers find their PG-compatible database too.
+    /// `SHOW DATABASES` / `SHOW SCHEMAS`, using the same names as information_schema.schemata.
     pub(crate) fn exec_show_databases(&self) -> QueryResult {
         let columns = alloc::vec![ColumnSchema::new("Database", DataType::Text, false)];
-        // v7.39.2 — the REAL databases, from the same place `pg_database`
-        // reads them, plus MySQL's system schemas.
-        //
-        // It was a fixed list, so a database this server had just been asked to create was absent
-        // from it while `pg_database` listed it — the two wires answering the same question
-        // differently. That is the defect sentori reported against 7.38.18 for `pg_database` itself
-        // ("a migration tool's 'does this database exist', and a backup script that enumerates
-        // all"); the MySQL spelling of the question was never given the same treatment.
-        //
-        // The names are aliases onto one database (see `CREATE
-        // DATABASE`), which is what makes listing them honest rather
-        // than a promise of isolation.
-        let rows: Vec<Row<'static>> = self
-            .listed_database_names()
+        QueryResult::Rows {
+            columns,
+            rows: self.database_listing(),
+        }
+    }
+
+    fn database_listing(&self) -> Vec<Row<'static>> {
+        self.listed_database_names()
             .into_iter()
             .map(|n| Row::new(alloc::vec![Value::text(n)]))
-            .collect();
-        QueryResult::Rows { columns, rows }
+            .collect()
     }
 
     /// `SHOW COLUMNS FROM <table>` — one row per column with the

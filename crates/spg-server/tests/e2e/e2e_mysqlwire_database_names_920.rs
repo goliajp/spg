@@ -8,7 +8,11 @@
 use std::time::Duration;
 
 use crate::common;
-use crate::e2e_mysqlwire_query::{auth_open_mode_with_db, err_of, exec_ok, query_scalar};
+use crate::e2e_mysqlwire_query::{
+    auth_open_mode, auth_open_mode_with_db, column_names, err_of, exec_ok, query_rows,
+    query_scalar, spawn,
+};
+use crate::e2e_mysqlwire_stmt::{read_prepare_ok, send_prepare};
 use crate::e2e_table_locks_920::unique_dir;
 
 #[test]
@@ -283,4 +287,36 @@ fn a_transaction_in_a_created_database_commits() {
         ),
         "1b,2c,3d,4e"
     );
+}
+
+#[test]
+fn show_databases_like_matches_names_case_sensitively() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for name in ["listing_a", "listing_b", "listingx"] {
+        exec_ok(&mut s, &format!("CREATE DATABASE {name}"));
+    }
+    let sql = r"SHOW DATABASES LIKE 'listing\\_%'";
+    send_prepare(&mut s, sql);
+    let (_, columns, params) = read_prepare_ok(&mut s);
+    assert_eq!((columns, params), (1, 0));
+    assert_eq!(column_names(&mut s, sql), [r"Database (listing\_%)"]);
+    assert_eq!(
+        query_rows(&mut s, sql),
+        [
+            vec![Some(String::from("listing_a"))],
+            vec![Some(String::from("listing_b"))]
+        ],
+    );
+    assert_eq!(
+        query_scalar(&mut s, "SHOW SCHEMAS LIKE 'listing_a'"),
+        "listing_a",
+    );
+    let no_rows: Vec<Vec<Option<String>>> = Vec::new();
+    assert_eq!(
+        query_rows(&mut s, "SHOW DATABASES LIKE 'LISTING%'"),
+        no_rows
+    );
+    assert_eq!(query_rows(&mut s, "SHOW DATABASES LIKE 'missing'"), no_rows);
+    assert_eq!(column_names(&mut s, "SHOW DATABASES"), ["Database"]);
 }
