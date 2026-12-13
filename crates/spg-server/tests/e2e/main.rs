@@ -1469,6 +1469,7 @@ mod cross_version_compat;
 mod e2e_array_order_920;
 mod e2e_autocommit_row_locks_903;
 mod e2e_catalog_reads_920;
+mod e2e_compatibility_diagnostics_920;
 mod e2e_connection_limits_904;
 mod e2e_control_functions_920;
 mod e2e_copy_903;

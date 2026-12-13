@@ -1,3 +1,4 @@
+// CARVE-OUT: existing constraint enforcement and key routing
 //! Write-time constraint enforcement split out of `lib.rs`: foreign-key resolution / enforcement
 //! (resolve_foreign_key, enforce_fk_inserts, plan_fk_parent_deletions / plan_fk_parent_updates,
 //! the cascade helpers), UNIQUE / PK enforcement
@@ -25,6 +26,7 @@ mod conflict_key_exists;
 use conflict_key_exists::on_conflict_key_exists;
 mod deferred_exclusions;
 mod exclusion_ops;
+mod match_full;
 mod parent_deletes;
 pub(crate) use parent_deletes::plan_fk_parent_deletions;
 pub(crate) mod partition_fks;
@@ -3435,10 +3437,11 @@ pub(crate) fn enforce_fk_inserts(
                             continue;
                         }
                         if null_cnt > 0 {
-                            return Err(EngineError::Unsupported(
-                                "insert or update violates foreign key constraint: MATCH FULL \
-                                 does not allow mixing of null and nonnull key values"
-                                    .into(),
+                            return Err(match_full::mixed_null_key(
+                                catalog,
+                                child_table,
+                                fk,
+                                mysql,
                             ));
                         }
                     }
