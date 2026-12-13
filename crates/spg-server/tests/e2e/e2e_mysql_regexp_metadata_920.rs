@@ -159,3 +159,39 @@ fn mysql_regexp_instr_column_can_be_null_on_the_outer_join_side() {
     assert_eq!(columns[0].4 & 1, 0, "{columns:?}");
     assert_eq!(query_rows(&mut s, sql), [vec![None]]);
 }
+
+#[test]
+fn mysql_regexp_refuses_mixing_declared_binary_null_with_text() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regex_declared_null");
+    exec_ok(&mut s, "SET NAMES latin1");
+    exec_ok(&mut s, "CREATE TABLE t (b varbinary(9), f binary(4))");
+    exec_ok(&mut s, "INSERT INTO t VALUES (NULL, NULL)");
+    for (sql, name) in [
+        (
+            "SELECT regexp_like(CAST(NULL AS BINARY), 'b')",
+            "regexp_like",
+        ),
+        ("SELECT regexp_instr(b, 'b') FROM t", "regexp_instr"),
+        (
+            "SELECT regexp_like(CAST(f AS BINARY), 'b') FROM t",
+            "regexp_like",
+        ),
+    ] {
+        let message = format!(
+            "Character set 'binary' cannot be used in conjunction with 'latin1_swedish_ci' in call to {name}."
+        );
+        assert_eq!(
+            err_of(&mut s, sql),
+            (3995, "HY000".into(), message),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        query_rows(
+            &mut s,
+            "SELECT regexp_like(NULL, X'62'), regexp_like(f, 'b') FROM t"
+        ),
+        [vec![None, None]],
+    );
+}
