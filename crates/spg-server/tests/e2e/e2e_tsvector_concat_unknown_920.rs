@@ -43,3 +43,25 @@ fn an_untyped_literal_takes_the_typed_side() {
     assert_eq!(field(&e.body, b'P').as_deref(), Some("27"));
     let _ = child.kill();
 }
+
+#[test]
+fn tsvector_typed_literal_has_the_cast_type_and_value() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for (sql, want) in [
+        ("SELECT tsvector 'a b'", "'a' 'b'"),
+        ("SELECT TSVECTOR 'b:2 a:1 b:4'", "'a':1 'b':2,4"),
+        ("SELECT pg_typeof(tsvector '')::text", "tsvector"),
+        ("SELECT tsvector FROM (VALUES (42)) v(tsvector)", "42"),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+    let msgs = query(&mut s, "SELECT tsvector 'bad:'");
+    let error = msgs.iter().find(|m| m.ty == b'E').unwrap();
+    assert_eq!(
+        field(&error.body, b'M').as_deref(),
+        Some("syntax error in tsvector: \"bad:\"")
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
