@@ -1864,6 +1864,12 @@ impl Engine {
             }) => self.exec_statistics_statement(s),
             Statement::Call { name, args } => self.exec_call(&name, &args),
             Statement::PrepareTransaction(_) => self.prepare_transaction_disabled(),
+            Statement::CommitPrepared(gid) => {
+                self.finish_prepared_transaction("COMMIT PREPARED", &gid)
+            }
+            Statement::RollbackPrepared(gid) => {
+                self.finish_prepared_transaction("ROLLBACK PREPARED", &gid)
+            }
             Statement::CreateTable(mut s) => {
                 s.temporary |= self.take_temp_schema(&mut s.name, &mut s.name_qualified);
                 let (name, qualified) = (s.name.clone(), s.name_qualified);

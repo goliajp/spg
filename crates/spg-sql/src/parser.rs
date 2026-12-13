@@ -2126,6 +2126,9 @@ impl Parser {
             }
             Token::Commit => {
                 self.advance();
+                if let Some(gid) = self.prepared_transaction_end_id()? {
+                    return Ok(Statement::CommitPrepared(gid));
+                }
                 self.parse_transaction_end(true)
             }
             // r1066 (7.38 S5.1) — `END [WORK | TRANSACTION]` is PG's COMMIT synonym; only reachable
@@ -2140,6 +2143,9 @@ impl Parser {
             }
             Token::Rollback => {
                 self.advance();
+                if let Some(gid) = self.prepared_transaction_end_id()? {
+                    return Ok(Statement::RollbackPrepared(gid));
+                }
                 // `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] <name>` returns to that savepoint
                 // without ending the transaction
                 let to = match self.peek() {

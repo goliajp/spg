@@ -90,3 +90,32 @@ fn disabled_prepare_transaction_reports_a_hint_and_ends_the_block() {
     let tag = messages.iter().find(|message| message.ty == b'C').unwrap();
     assert_eq!(tag.body, b"ROLLBACK\0");
 }
+
+#[test]
+fn finishing_a_prepared_transaction_reports_a_missing_identifier() {
+    let (child, mut client) = start(&unique_dir());
+    let _child = ChildGuard(child);
+    for command in ["COMMIT PREPARED", "ROLLBACK PREPARED"] {
+        let sql = format!("{command} /* comment */ 'it''s missing'");
+        let messages = query(&mut client, &sql);
+        let error = messages.iter().find(|message| message.ty == b'E').unwrap();
+        assert_eq!(field(&error.body, b'C').as_deref(), Some("42704"), "{sql}");
+        assert_eq!(
+            field(&error.body, b'M').as_deref(),
+            Some("prepared transaction with identifier \"it's missing\" does not exist"),
+            "{sql}"
+        );
+
+        ok(&mut client, "BEGIN");
+        let messages = query(&mut client, &sql);
+        let error = messages.iter().find(|message| message.ty == b'E').unwrap();
+        let expected = format!("{command} cannot run inside a transaction block");
+        assert_eq!(field(&error.body, b'C').as_deref(), Some("25001"), "{sql}");
+        assert_eq!(
+            field(&error.body, b'M').as_deref(),
+            Some(expected.as_str()),
+            "{sql}"
+        );
+        ok(&mut client, "ROLLBACK");
+    }
+}
