@@ -137,10 +137,10 @@ pub(crate) fn check_statement(engine: &Engine, stmt: &Statement) -> Result<(), E
     }
 }
 
-/// [`check_statement`] for a SELECT.
+/// Collation checks before a SELECT reads rows.
 pub(crate) fn check_select(engine: &Engine, s: &SelectStatement) -> Result<(), EngineError> {
     if engine.sess().speaks_mysql {
-        return Ok(());
+        return crate::eval::check_mysql_regexp_collations(engine, s);
     }
     let w = Walk {
         engine,
