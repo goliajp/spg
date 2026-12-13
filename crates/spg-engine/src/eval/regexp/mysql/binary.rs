@@ -4,9 +4,29 @@ use alloc::vec::Vec;
 use spg_sql::ast::Expr;
 use spg_storage::Value;
 
+use super::{Call, instr, like};
 use crate::eval::{EvalContext, EvalError, find_column_pos};
 
-pub(super) fn check(
+pub(super) fn call(
+    name: &str,
+    args: &[Value<'_>],
+    expressions: &[Expr],
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    if let Err(error) = check(name, args, expressions, ctx) {
+        return Some(Err(error));
+    }
+    match name {
+        "regexp_like" => Some(Call::new(name, &arguments(args), false).and_then(|c| like(&c))),
+        "regexp_instr" if matches!(args[0], Value::Bytes(_)) => {
+            let args = arguments(args);
+            Some(Call::new(name, &args, false).and_then(|c| instr(&c, &args)))
+        }
+        _ => None,
+    }
+}
+
+fn check(
     name: &str,
     args: &[Value<'_>],
     expressions: &[Expr],
@@ -51,8 +71,8 @@ fn collation<'a>(
         .unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION)
 }
 
-/// The existing byte-wise predicate passes one character per input byte to the matcher.
-pub(super) fn arguments(args: &[Value<'_>]) -> Vec<Value<'static>> {
+/// Pass one character per input byte to the matcher, so each index counts bytes.
+fn arguments(args: &[Value<'_>]) -> Vec<Value<'static>> {
     args.iter()
         .map(|arg| match arg {
             Value::Bytes(bytes) => Value::text(

@@ -112,6 +112,41 @@ fn check_regex_integer_metadata(sql: &str, length: u32, value: u8) {
 }
 
 #[test]
+fn mysql_regexp_instr_counts_binary_operands_in_bytes() {
+    use crate::e2e_mysqlwire_query::{read_packet, read_rows, send_query};
+
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regex_binary_instr");
+    exec_ok(&mut s, "CREATE TABLE t (b varbinary(9))");
+    exec_ok(&mut s, "INSERT INTO t VALUES (X'61FF62FF')");
+    send_query(
+        &mut s,
+        "SELECT regexp_instr(b, X'FF', 1, 2), regexp_instr(X'616263', X'62'), \
+                regexp_instr(X'6142', X'62'), regexp_instr(X'6142', X'62', 1, 1, 0, 'i'), \
+                regexp_instr(X'C3A962', X'62', 1, 1, 1), regexp_instr(X'', X'62') FROM t",
+    );
+    let (_, columns) = read_packet(&mut s);
+    assert_ne!(
+        columns[0],
+        0xff,
+        "{}",
+        String::from_utf8_lossy(&columns[9..])
+    );
+    assert_eq!(columns, [6]);
+    assert_eq!(
+        read_rows(&mut s, &columns),
+        [vec![
+            Some("4".into()),
+            Some("2".into()),
+            Some("0".into()),
+            Some("2".into()),
+            Some("4".into()),
+            Some("0".into()),
+        ]]
+    );
+}
+
+#[test]
 fn mysql_regexp_instr_column_can_be_null_on_the_outer_join_side() {
     use crate::e2e_mysqlwire_column_meta_920::defs;
 
