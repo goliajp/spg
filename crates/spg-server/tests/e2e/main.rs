@@ -642,6 +642,7 @@ mod e2e_mysql_long_names_920;
 mod e2e_mysql_mixed_case_key_920;
 mod e2e_mysql_no_auto_value_on_zero_920;
 mod e2e_mysql_privacy_920;
+mod e2e_mysql_regexp_metadata_920;
 mod e2e_mysql_regexp_position_args_920;
 mod e2e_mysql_reported_values_920;
 mod e2e_mysql_row_order_920;

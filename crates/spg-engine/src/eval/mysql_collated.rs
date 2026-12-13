@@ -55,10 +55,8 @@ pub(super) fn call(
     }
     let by = super::resolve::text_compare_of(first, second, ctx);
     let lower = name.to_ascii_lowercase();
-    // a binary string takes the by-value path, which compares its bytes
     if lower.starts_with("regexp_")
-        && !values.iter().any(|v| matches!(v, Value::Bytes(_)))
-        && let Some(v) = super::regexp::mysql::call(&lower, &values, by.fold_case)
+        && let Some(v) = super::regexp::mysql::call(&lower, &values, by.fold_case, args, ctx)
     {
         return v.map(Some);
     }
