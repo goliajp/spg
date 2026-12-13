@@ -1,0 +1,43 @@
+//! MySQL metadata for result columns.
+
+use spg_sql::ast::{Expr, Literal, SelectStatement};
+use spg_storage::ColumnSchema;
+
+use super::{Ctx, Num, computed_column, num_of};
+
+pub(crate) fn column(expr: &Expr, select: &SelectStatement, cx: &Ctx<'_>, c: &mut ColumnSchema) {
+    computed_column(expr, select, cx, c);
+    if let Expr::FunctionCall { name, args, .. } = expr
+        && name.eq_ignore_ascii_case("round")
+        && c.mysql_int_width.is_some()
+        && let Some(arg) = args.first()
+        && let Some(Num::Int(int)) = num_of(arg, select, cx)
+    {
+        // ROUND reserves 21 characters for signed and unsigned integer results
+        c.is_unsigned = int.is_unsigned();
+    }
+}
+
+/// Lengths MySQL gives by how a value is written: a DOUBLE literal
+/// (`2.5e0`) is as long as its label (an alias hides it), the clock's TIME
+/// (`curtime(3)`) is `hh:mm:ss` and its fraction, 8 or 12, where any other
+/// TIME is 10 or 14.
+pub(crate) fn written_len(expr: &Expr, c: &mut ColumnSchema) {
+    match expr {
+        Expr::Literal(Literal::Float(_)) => {
+            c.mysql_len = u32::try_from(c.name.chars().count()).ok();
+        }
+        Expr::FunctionCall { name, args, .. }
+            if ["curtime", "current_time", "utc_time"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n)) =>
+        {
+            let fsp = match args.first() {
+                Some(Expr::Literal(Literal::Integer(n))) => u32::try_from(*n).ok(),
+                _ => Some(0),
+            };
+            c.mysql_len = fsp.map(|f| if f == 0 { 8 } else { 9 + f });
+        }
+        _ => {}
+    }
+}

@@ -8,8 +8,11 @@
 //! flagged a lone `count(*)` not BINARY.
 
 use crate::e2e_mysqlwire_binary_int_920::raw_row;
-use crate::e2e_mysqlwire_column_meta_920::defs;
-use crate::e2e_mysqlwire_query::{auth_open_mode_with_db, exec_ok, query_rows, spawn};
+use crate::e2e_mysqlwire_column_meta_920::{defs, parse_def};
+use crate::e2e_mysqlwire_query::{
+    auth_open_mode_with_db, exec_ok, query_rows, read_columns_eof, read_packet, spawn,
+};
+use crate::e2e_mysqlwire_stmt::{send_prepare, write_packet};
 
 const TABLE: &str = "create table t (ti tinyint not null, tu tinyint unsigned not null, \
      mi mediumint not null, i int not null, iu int unsigned not null, b bigint not null, \
@@ -139,4 +142,82 @@ fn round_and_truncate_add_no_decimals() {
     );
     let got: Vec<String> = rows[0].iter().map(|v| v.clone().unwrap()).collect();
     assert_eq!(got, ["7", "7", "1.50", "1.50", "1.5", "1.5", "20"]);
+}
+
+#[test]
+fn e2e_mysql_round_unsigned_year_decimals_920_round() {
+    let mut row = 17_u64.to_le_bytes().to_vec();
+    row.extend_from_slice(&17_u64.to_le_bytes());
+    row.extend_from_slice(&20_u64.to_le_bytes());
+    row.extend_from_slice(&(-17_i64).to_le_bytes());
+    row.extend_from_slice(b"\x031.3");
+    row.extend_from_slice(&17_u32.to_le_bytes());
+    assert_expression_metadata(
+        "select round(u, 1), round(u), round(u, -1), round(i, 1), round(d, 1), u from metadata",
+        &[
+            (0x08, 21, 0x20, 0),
+            (0x08, 21, 0x20, 0),
+            (0x08, 21, 0x20, 0),
+            (0x08, 21, 0, 0),
+            (0xf6, 7, 0, 1),
+            (0x03, 10, 0x20, 0),
+        ],
+        &row,
+    );
+}
+
+#[test]
+fn e2e_mysql_round_unsigned_year_decimals_920_year() {
+    let mut row = 2023_u16.to_le_bytes().to_vec();
+    row.extend_from_slice(&2024_u16.to_le_bytes());
+    assert_expression_metadata(
+        "select year(ts), y from metadata",
+        &[(0x0d, 4, 0x20, 0), (0x0d, 4, 0x60, 0)],
+        &row,
+    );
+}
+
+fn assert_expression_metadata(sql: &str, want: &[(u8, u32, u16, u8)], row: &[u8]) {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "il");
+    exec_ok(
+        &mut s,
+        "create table metadata (u int unsigned not null, i int not null, ts timestamp(3), y year, d decimal(5,2))",
+    );
+    exec_ok(
+        &mut s,
+        "insert into metadata values (17, -17, '2023-01-02 03:04:05.125', 2024, 1.25)",
+    );
+
+    let shape = |(_, _, len, ty, flags, decimals)| (ty, len, flags & 0x60, decimals);
+    let text: Vec<_> = defs(&mut s, sql).into_iter().map(shape).collect();
+    assert_eq!(text, want, "COM_QUERY: {sql}");
+
+    send_prepare(&mut s, sql);
+    let (_, ok) = read_packet(&mut s);
+    assert_eq!(ok[0], 0, "{ok:?}");
+    let id = &ok[1..5];
+    let columns = u16::from_le_bytes(ok[5..7].try_into().unwrap());
+    assert_eq!(usize::from(columns), want.len());
+    assert_eq!(&ok[7..9], &[0, 0]);
+    let read_defs = |s: &mut _| -> Vec<_> {
+        (0..columns)
+            .map(|_| shape(parse_def(&read_packet(s).1)))
+            .collect()
+    };
+    assert_eq!(read_defs(&mut s), want, "COM_STMT_PREPARE: {sql}");
+    read_columns_eof(&mut s);
+
+    let mut execute = vec![0x17];
+    execute.extend_from_slice(id);
+    execute.push(0);
+    execute.extend_from_slice(&1u32.to_le_bytes());
+    write_packet(&mut s, 0, &execute);
+    assert_eq!(read_packet(&mut s).1, [u8::try_from(columns).unwrap()]);
+    assert_eq!(read_defs(&mut s), want, "COM_STMT_EXECUTE: {sql}");
+    read_columns_eof(&mut s);
+    let (_, actual_row) = read_packet(&mut s);
+    assert_eq!(&actual_row[..2], &[0, 0]);
+    assert_eq!(&actual_row[2..], row, "binary row: {sql}");
+    read_columns_eof(&mut s);
 }

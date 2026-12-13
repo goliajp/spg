@@ -51,6 +51,10 @@ impl Int {
         self.digits
     }
 
+    pub(crate) const fn is_unsigned(self) -> bool {
+        self.unsigned
+    }
+
     /// The type MySQL holds a value of this one in when it passes it through
     /// a temporary table (a window function's): one width up, TINYINT to INT
     /// and INT to BIGINT, as long as before.
