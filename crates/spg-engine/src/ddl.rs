@@ -3144,44 +3144,6 @@ impl Engine {
         })
     }
 
-    /// 9.0.0 (C9) — the key an unqualified CREATE puts the relation under:
-    /// the first EXISTING schema on the path, or none (3F000). A name that
-    /// carries a schema, or a temporary one's, is left alone.
-    pub(crate) fn creation_key(
-        &self,
-        name: &str,
-        written_qualified: bool,
-    ) -> Result<String, EngineError> {
-        // A temporary relation has a namespace of its own, and an
-        // internally synthesised one belongs to no database.
-        if name.starts_with(spg_storage::Catalog::TEMP_NAME_MARKER)
-            || name.starts_with(spg_storage::Catalog::INTERNAL_NAME_MARKER)
-        {
-            return Ok(String::from(name));
-        }
-        let cat = self.active_catalog();
-        // 9.0.2 (C9) — a schema the client WROTE is final: `public.t2`
-        // arrives looking like `t2` (sentori: 9.0.1 put it in `sa`).
-        let key = if written_qualified || spg_sql::namespace::is_qualified(name) {
-            String::from(name)
-        } else {
-            match cat
-                .effective_search_path()
-                .iter()
-                .find(|s| cat.schema_exists(s))
-                .cloned()
-            {
-                Some(schema) => spg_sql::namespace::qualified_key(&schema, name),
-                None => {
-                    return Err(EngineError::Unsupported(String::from(
-                        "no schema has been selected to create in",
-                    )));
-                }
-            }
-        };
-        Ok(self.qualified_creation_key(&key))
-    }
-
     fn ensure_schema_exists(&self, key: &str) -> Result<(), EngineError> {
         let schema = spg_sql::namespace::schema_of(key);
         if self.active_catalog().schema_exists(schema) {
