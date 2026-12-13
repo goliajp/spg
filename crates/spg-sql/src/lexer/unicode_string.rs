@@ -1,24 +1,174 @@
-//! A `U&'…'` literal, and the NUL an escape may decode to, which a
-//! PostgreSQL text value cannot hold.
+//! PostgreSQL Unicode-escaped strings and quoted names.
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 
-use super::{LexError, LexErrorKind, Token, peek_eq};
+use super::{Dialect, LexError, LexErrorKind, Token, lex_quoted, peek_eq, skip_block_comment};
 
-/// Lex a PG `U&'...'` Unicode string literal. `start` points at the opening quote. Decodes `\XXXX`
-/// (4 hex), `\+XXXXXX` (6 hex), `\\` → backslash, `''` → quote; the default escape is `\`. (A
-/// trailing `UESCAPE 'c'` clause and the `U&"..."` identifier form are separate follow-ups.)
-/// Unless `keep_nul`, one an escape of which decodes to NUL is refused.
+/// The Unicode escape is read after the quoted body, before decoding that body.
 pub(super) fn lex_unicode_string(
     input: &str,
     start: usize,
+    dialect: Dialect,
     keep_nul: bool,
 ) -> Result<(Token, usize), LexError> {
-    let (tok, consumed) = decode_unicode_string(input, start)?;
-    if !keep_nul {
-        refuse_nul(&tok, input, (start, start + consumed), false)?;
+    let quote = input.as_bytes()[start];
+    let ident = quote == b'"';
+    let (_, quoted_len) = lex_quoted(input, start, quote, ident)?;
+    let quoted_end = start + quoted_len;
+    let (escape, end) = if dialect.speaks_mysql {
+        (b'\\', quoted_end)
+    } else {
+        escape_clause(input, quoted_end, keep_nul || dialect.older_release)?
+    };
+    let keep_nul = keep_nul && !ident && end == quoted_end;
+    let text =
+        decode(input, start + 1, quoted_end - 1, quote, escape, keep_nul).map_err(|mut e| {
+            if !dialect.speaks_mysql && e.kind == LexErrorKind::InvalidUnicodeEscape {
+                e.kind = LexErrorKind::MalformedUnicodeStringEscape;
+            }
+            e
+        })?;
+    let token = if ident {
+        if text.is_empty() {
+            return Err(LexError {
+                kind: LexErrorKind::ZeroLengthDelimitedIdent,
+                pos: start - 2,
+            });
+        }
+        Token::QuotedIdent(text)
+    } else {
+        Token::String(text)
+    };
+    Ok((token, end - start))
+}
+
+fn escape_clause(input: &str, end: usize, stored: bool) -> Result<(u8, usize), LexError> {
+    let keyword = skip_trivia(input, end)?;
+    let rest = &input[keyword..];
+    let word = rest
+        .split(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+        .next()
+        .expect("split always has a first item");
+    if !word.eq_ignore_ascii_case("uescape") {
+        return Ok((b'\\', end));
     }
-    Ok((tok, consumed))
+    let start = skip_trivia(input, keyword + word.len())?;
+    if !peek_eq(input.as_bytes(), start, b'\'') {
+        // an old stored SELECT may have used uescape as a bare alias
+        if stored {
+            return Ok((b'\\', end));
+        }
+        let rest = &input[start..];
+        let token = rest
+            .split_once(|c: char| !c.is_alphanumeric() && c != '_')
+            .map_or(rest, |(word, _)| word);
+        let token = if token.is_empty() {
+            rest.chars().next().map_or(String::new(), |c| c.to_string())
+        } else {
+            token.to_string()
+        };
+        return Err(LexError {
+            kind: LexErrorKind::ExpectedUnicodeEscapeString(token),
+            pos: start,
+        });
+    }
+    let (Token::String(text), len) = lex_quoted(input, start, b'\'', false)? else {
+        unreachable!("single quoted string")
+    };
+    if let [escape] = text.as_bytes()
+        && !escape.is_ascii_hexdigit()
+        && !escape.is_ascii_whitespace()
+        && !matches!(escape, b'+' | b'\'' | b'"' | 0x0b)
+    {
+        return Ok((*escape, start + len));
+    }
+    Err(LexError {
+        kind: LexErrorKind::InvalidUnicodeEscapeCharacter(input[start..start + len].into()),
+        pos: start,
+    })
+}
+
+fn skip_trivia(input: &str, mut i: usize) -> Result<usize, LexError> {
+    loop {
+        let rest = input[i..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        i = input.len() - rest.len();
+        if let Some(comment) = rest.strip_prefix("--") {
+            i = comment.find('\n').map_or(input.len(), |n| i + 2 + n);
+        } else if rest.starts_with("/*") && !rest.starts_with("/*!") {
+            i = skip_block_comment(input.as_bytes(), i, !rest.starts_with("/*+"))?;
+        } else {
+            return Ok(i);
+        }
+    }
+}
+
+fn decode(
+    input: &str,
+    start: usize,
+    end: usize,
+    quote: u8,
+    escape: u8,
+    keep_nul: bool,
+) -> Result<String, LexError> {
+    let mut out = String::new();
+    let mut i = start;
+    while i < end {
+        let byte = input.as_bytes()[i];
+        if byte == quote || (byte == escape && peek_eq(input.as_bytes(), i + 1, escape)) {
+            out.push(char::from(byte));
+            i += 2;
+        } else if byte == escape {
+            let (ch, next) = code_point(&input[..end], i, escape, keep_nul)?;
+            out.push(ch);
+            i = next;
+        } else {
+            let ch = input[i..].chars().next().expect("UTF-8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    Ok(out)
+}
+
+fn code_point(
+    input: &str,
+    start: usize,
+    escape: u8,
+    keep_nul: bool,
+) -> Result<(char, usize), LexError> {
+    let invalid = || LexError {
+        kind: LexErrorKind::InvalidUnicodeEscapeValue(None),
+        pos: start,
+    };
+    let (mut value, mut end) = hex_value(input, start)?;
+    if (0xd800..=0xdbff).contains(&value) && peek_eq(input.as_bytes(), end, escape) {
+        let (low, next) = hex_value(input, end)?;
+        if (0xdc00..=0xdfff).contains(&low) {
+            value = 0x10000 + ((value - 0xd800) << 10) + (low - 0xdc00);
+            end = next;
+        }
+    }
+    let ch = char::from_u32(value)
+        .filter(|&c| c != '\0' || keep_nul)
+        .ok_or_else(invalid)?;
+    Ok((ch, end))
+}
+
+fn hex_value(input: &str, start: usize) -> Result<(u32, usize), LexError> {
+    let (first, end) = if peek_eq(input.as_bytes(), start + 1, b'+') {
+        (start + 2, start + 8)
+    } else {
+        (start + 1, start + 5)
+    };
+    input
+        .get(first..end)
+        .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .map(|value| (value, end))
+        .ok_or(LexError {
+            kind: LexErrorKind::InvalidUnicodeEscape,
+            pos: start,
+        })
 }
 
 /// A PostgreSQL `E'…'` literal from its opening quote at `start`; unless
@@ -30,79 +180,16 @@ pub(super) fn lex_pg_escape_string(
 ) -> Result<(Token, usize), LexError> {
     let (tok, consumed) = super::lex_escape_string(input, start, false, b'\'')?;
     if !keep_nul {
-        refuse_nul(&tok, input, (start, start + consumed), true)?;
+        refuse_escape_string_nul(&tok, input, (start, start + consumed))?;
     }
     Ok((tok, consumed))
 }
 
-fn decode_unicode_string(input: &str, start: usize) -> Result<(Token, usize), LexError> {
-    let bytes = input.as_bytes();
-    debug_assert_eq!(bytes[start], b'\'');
-    let hex_char = |hex: &str, pos: usize| -> Result<char, LexError> {
-        u32::from_str_radix(hex, 16)
-            .ok()
-            .and_then(char::from_u32)
-            .ok_or(LexError {
-                kind: LexErrorKind::InvalidUnicodeEscape,
-                pos,
-            })
-    };
-    let mut i = start + 1;
-    let mut s = String::new();
-    loop {
-        if i >= bytes.len() {
-            return Err(LexError {
-                kind: LexErrorKind::UnterminatedString,
-                pos: start,
-            });
-        }
-        let b = bytes[i];
-        if b == b'\'' {
-            if peek_eq(bytes, i + 1, b'\'') {
-                s.push('\'');
-                i += 2;
-                continue;
-            }
-            i += 1;
-            break;
-        }
-        if b == b'\\' {
-            if peek_eq(bytes, i + 1, b'\\') {
-                s.push('\\');
-                i += 2;
-                continue;
-            }
-            let (lo, hi) = if peek_eq(bytes, i + 1, b'+') {
-                (i + 2, i + 8) // \+XXXXXX
-            } else {
-                (i + 1, i + 5) // \XXXX
-            };
-            if hi > bytes.len() || !input.is_char_boundary(lo) || !input.is_char_boundary(hi) {
-                return Err(LexError {
-                    kind: LexErrorKind::InvalidUnicodeEscape,
-                    pos: i,
-                });
-            }
-            s.push(hex_char(&input[lo..hi], i)?);
-            i = hi;
-            continue;
-        }
-        let ch = input[i..].chars().next().expect("valid utf-8 boundary");
-        s.push(ch);
-        i += ch.len_utf8();
-    }
-    Ok((Token::String(s), i - start))
-}
-
-/// PostgreSQL's refusal of a string literal, `input[from..to]` from its
-/// opening quote, whose escapes decode to NUL: a Unicode escape is an
-/// invalid escape value (in an `E'…'`, named as written), a byte escape an
-/// invalid byte sequence.
-fn refuse_nul(
+/// In an E string, a Unicode NUL names its escape and a byte NUL is an invalid byte.
+fn refuse_escape_string_nul(
     tok: &Token,
     input: &str,
     (from, to): (usize, usize),
-    escape_string: bool,
 ) -> Result<(), LexError> {
     if !matches!(tok, Token::String(s) if s.contains('\0')) {
         return Ok(());
@@ -118,25 +205,19 @@ fn refuse_nul(
             i += 1;
             continue;
         }
-        let zero = match (escape_string, b.get(i + 1)) {
-            (_, Some(b'\\')) => {
-                i += 2;
-                continue;
-            }
-            (true, Some(b'u')) => zeros(i + 2, 4).then_some(6),
-            (true, Some(b'U')) => zeros(i + 2, 8).then_some(10),
-            (true, _) => None,
-            (false, Some(b'+')) => zeros(i + 2, 6).then_some(8),
-            (false, _) => zeros(i + 1, 4).then_some(5),
+        let len = match b.get(i + 1) {
+            Some(b'u') if zeros(i + 2, 4) => Some(6),
+            Some(b'U') if zeros(i + 2, 8) => Some(10),
+            _ => None,
         };
-        if let Some(len) = zero {
-            let written = escape_string.then(|| String::from(&input[i..i + len]));
+        if let Some(len) = len {
+            let written = String::from(&input[i..i + len]);
             return Err(LexError {
-                kind: LexErrorKind::InvalidUnicodeEscapeValue(written),
+                kind: LexErrorKind::InvalidUnicodeEscapeValue(Some(written)),
                 pos: i,
             });
         }
-        i += if escape_string { 2 } else { 1 };
+        i += 2;
     }
     Err(LexError {
         kind: LexErrorKind::InvalidByteSequence(0),

@@ -108,6 +108,13 @@ fn respelled<'a>(cat: &Catalog, text: &'a str) -> Cow<'a, str> {
             Some(Token::Ident(s) | Token::QuotedIdent(s)) => s,
             _ => continue,
         };
+        if [i + 1, at].into_iter().any(|i| {
+            text.as_bytes()[offsets[i]..]
+                .get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"u&\""))
+        }) {
+            continue;
+        }
         let Some(row) = row_for(cat, name, in_catalog) else {
             continue;
         };
@@ -186,11 +193,12 @@ mod tests {
             stored_text(&cat, older),
             "SELECT a COLLATE \"C\", b COLLATE pg_catalog.\"de-DE-x-icu\" FROM t"
         );
-        // `U&"…"` lexes as `u`, `&` and a quoted name, so the name after
-        // COLLATE is `u`, which no row answers: the text is left alone
+        // keep Unicode-escaped names as written in old definitions
         for text in [
             "SELECT a COLLATE U&\"c\" FROM t",
             "SELECT a COLLATE u&\"\\0063\" FROM t",
+            r#"SELECT a COLLATE U&"!0063" UESCAPE '!' FROM t"#,
+            r#"SELECT a COLLATE U&"pg_catalog".c FROM t"#,
             "SELECT a COLLATE \"C\" FROM t",
         ] {
             assert!(

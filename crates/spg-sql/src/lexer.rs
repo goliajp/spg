@@ -1,3 +1,4 @@
+// CARVE-OUT: the token definitions and scanner share one dispatch table
 //! Lexer for the PG-dialect subset that SPG accepts.
 //!
 //! v0.2 token stream is value-only — no source spans yet. Errors do report the byte offset where
@@ -9,10 +10,12 @@
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::fmt;
 
+mod error;
 mod operator;
 mod unicode_string;
+
+pub use error::{LexError, LexErrorKind};
 
 use unicode_string::{lex_pg_escape_string, lex_unicode_string};
 
@@ -322,80 +325,6 @@ pub enum Token {
     Eof,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum LexErrorKind {
-    /// An E-string's byte escapes (`\NNN`, `\xHH`, decoded as bytes) are not valid UTF-8.
-    InvalidByteSequence(u8),
-    UnknownChar(char),
-    UnterminatedString,
-    UnterminatedQuotedIdent,
-    /// `""`: PostgreSQL has no empty name
-    ZeroLengthDelimitedIdent,
-    UnterminatedBlockComment,
-    BadNumber(String),
-    /// A numeric literal followed directly by a name character (`12__34`, `123abc`).
-    TrailingJunkAfterNumber(String),
-    /// A radix prefix with no digits (`0x`, `0o`, `0b`): (radix name, literal).
-    InvalidRadixLiteral(&'static str, String),
-    InvalidUnicodeEscape,
-    /// A Unicode escape whose value no text holds (`\u0000`), as an `E'…'`
-    /// literal wrote it; a `U&'…'` literal's is not named.
-    InvalidUnicodeEscapeValue(Option<String>),
-    /// A PostgreSQL operator longer than the catalog name limit.
-    OperatorTooLong(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LexError {
-    pub kind: LexErrorKind,
-    pub pos: usize,
-}
-
-impl fmt::Display for LexError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            LexErrorKind::InvalidByteSequence(b) => {
-                write!(f, "invalid byte sequence for encoding \"UTF8\": 0x{b:02x}")
-            }
-            LexErrorKind::UnknownChar(c) => write!(f, "unknown char {c:?} at byte {}", self.pos),
-            LexErrorKind::UnterminatedString => {
-                write!(f, "unterminated string literal at byte {}", self.pos)
-            }
-            LexErrorKind::UnterminatedQuotedIdent => {
-                write!(f, "unterminated quoted identifier at byte {}", self.pos)
-            }
-            LexErrorKind::ZeroLengthDelimitedIdent => {
-                f.write_str("zero-length delimited identifier at or near \"\"\"\"")
-            }
-            LexErrorKind::UnterminatedBlockComment => {
-                write!(f, "unterminated /* */ comment at byte {}", self.pos)
-            }
-            LexErrorKind::BadNumber(s) => {
-                write!(f, "invalid number literal {s:?} at byte {}", self.pos)
-            }
-            LexErrorKind::TrailingJunkAfterNumber(s) => {
-                write!(f, "trailing junk after numeric literal at or near \"{s}\"")
-            }
-            LexErrorKind::InvalidRadixLiteral(radix, s) => {
-                write!(f, "invalid {radix} integer at or near \"{s}\"")
-            }
-            LexErrorKind::InvalidUnicodeEscape => {
-                write!(f, "invalid Unicode escape at byte {}", self.pos)
-            }
-            LexErrorKind::InvalidUnicodeEscapeValue(Some(w)) => {
-                write!(f, "invalid Unicode escape value at or near \"{w}\"")
-            }
-            LexErrorKind::InvalidUnicodeEscapeValue(None) => {
-                f.write_str("invalid Unicode escape value")
-            }
-            LexErrorKind::OperatorTooLong(op) => {
-                write!(f, "operator too long at or near \"{op}\"")
-            }
-        }
-    }
-}
-
 /// r1038 — whether the text between two string literals makes them ONE
 /// literal: SQL's implicit concatenation.
 ///
@@ -671,42 +600,7 @@ pub(crate) fn tokenize_reading(
                     i = end + 2;
                     continue;
                 }
-                i += 2;
-                let mut closed = false;
-                // v7.38.18 — PostgreSQL's block comments NEST and
-                // MySQL's do not, and the two rules disagree on the
-                // same input. `SELECT /* a /* b */ c */ 1` is `1` on PG
-                // 18.4 and a syntax error here; `SELECT /* a /* b */ 1`
-                // is `1` on MySQL 9, where the first `*/` closes it.
-                // Both were measured before this was written.
-                //
-                // The dialect flag SPG already threads for backslash
-                // escapes picks the rule, because there is no reading
-                // that satisfies both.
-                let mut depth = 1usize;
-                while i + 1 < bytes.len() {
-                    if !speaks_mysql && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                        depth += 1;
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                        i += 2;
-                        depth -= 1;
-                        if depth == 0 {
-                            closed = true;
-                            break;
-                        }
-                        continue;
-                    }
-                    i += 1;
-                }
-                if !closed {
-                    return Err(LexError {
-                        kind: LexErrorKind::UnterminatedBlockComment,
-                        pos: start,
-                    });
-                }
+                i = skip_block_comment(bytes, i, !speaks_mysql)?;
             }
             // bare `*/` (closing of the v7.14 MySQL versioned-comment opener that didn't consume
             // the closer). We treat it as an inline comment terminator and skip 2 bytes.
@@ -770,9 +664,12 @@ pub(crate) fn tokenize_reading(
                 // continue one (`'a'\nE'b'` is a syntax error): the plain arm sees it as the head
                 last_string_end = Some(i);
             }
-            // a `U&'...'` Unicode string literal
-            b'U' | b'u' if peek_eq(bytes, i + 1, b'&') && peek_eq(bytes, i + 2, b'\'') => {
-                let (tok, consumed) = lex_unicode_string(input, i + 2, keep_nul)?;
+            b'U' | b'u'
+                if peek_eq(bytes, i + 1, b'&')
+                    && (peek_eq(bytes, i + 2, b'\'')
+                        || (!speaks_mysql && peek_eq(bytes, i + 2, b'"'))) =>
+            {
+                let (tok, consumed) = lex_unicode_string(input, i + 2, dialect, keep_nul)?;
                 out.push(tok);
                 i += 2 + consumed;
             }
@@ -2243,6 +2140,32 @@ fn lex_number(s: &str, mysql: bool) -> Result<(Token, usize), LexErrorKind> {
             Err(_) => Ok((Token::Numeric(lit.to_string()), i)),
         }
     }
+}
+
+// PostgreSQL nests block comments and MySQL closes at the first delimiter.
+fn skip_block_comment(bytes: &[u8], start: usize, nested: bool) -> Result<usize, LexError> {
+    let mut i = start + 2;
+    let mut depth = 1;
+    while let Some(pair) = bytes.get(i..i + 2) {
+        match pair {
+            b"/*" if nested => {
+                depth += 1;
+                i += 2;
+            }
+            b"*/" => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return Ok(i);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Err(LexError {
+        kind: LexErrorKind::UnterminatedBlockComment,
+        pos: start,
+    })
 }
 
 /// v7.38.18 — the index of the `*/` that closes a comment body starting
