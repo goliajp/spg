@@ -575,6 +575,10 @@ pub enum EngineError {
         at: spg_sql::element_position::Element,
         inner: alloc::boxed::Box<EngineError>,
     },
+    /// An error whose expression belongs to the catalog, outside the client's SQL.
+    Unlocated {
+        inner: alloc::boxed::Box<EngineError>,
+    },
     /// A constraint violation, with the key of the table it is reported on.
     OnTable {
         table: String,
@@ -650,29 +654,6 @@ pub enum EngineError {
         sqlstate: alloc::borrow::Cow<'static, str>,
         message: String,
     },
-}
-
-impl EngineError {
-    /// The statement token this error points at, when it points at one. The
-    /// host maps it to a character offset on the cold error path, by re-tokenizing.
-    #[must_use]
-    pub fn error_token(&self) -> Option<usize> {
-        match self {
-            Self::Eval(
-                eval::EvalError::ColumnNotFound { token, .. }
-                | eval::EvalError::QualifiedColumnNotFound { token, .. }
-                | eval::EvalError::UnknownQualifier { token, .. }
-                | eval::EvalError::UngroupedOuterColumn { token, .. }
-                // 9.0.0 — a predicate that is not boolean points where it
-                // starts, as PostgreSQL's caret does (measured on 18.6 for a
-                // column, a qualified column, a cast and a bare literal).
-                | eval::EvalError::NotBoolean { token, .. },
-            ) => token.index(),
-            Self::At { token, inner } => token.index().or_else(|| inner.error_token()),
-            Self::OnTable { inner, .. } | Self::Hinted { inner, .. } => inner.error_token(),
-            _ => None,
-        }
-    }
 }
 
 /// "Now" in microseconds since the Unix epoch, injected by the caller

@@ -46,6 +46,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // a positioned error is classified by what it wraps
     if let EngineError::At { inner, .. }
     | EngineError::Located { inner, .. }
+    | EngineError::Unlocated { inner }
     | EngineError::OnTable { inner, .. } = e
     {
         return classify(inner);

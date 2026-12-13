@@ -232,9 +232,9 @@ impl WireError {
 fn reported_table(e: &crate::EngineError) -> Option<&str> {
     match e {
         crate::EngineError::OnTable { table, .. } => Some(table),
-        crate::EngineError::At { inner, .. } | crate::EngineError::Located { inner, .. } => {
-            reported_table(inner)
-        }
+        crate::EngineError::At { inner, .. }
+        | crate::EngineError::Located { inner, .. }
+        | crate::EngineError::Unlocated { inner } => reported_table(inner),
         _ => None,
     }
 }
