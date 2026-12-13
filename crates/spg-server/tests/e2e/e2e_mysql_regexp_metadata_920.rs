@@ -49,3 +49,61 @@ fn mysql_regexp_mixed_strings_report_the_operand_collations() {
         [vec![Some("1".into()), Some("2".into()), None]]
     );
 }
+
+#[test]
+fn mysql_regexp_instr_reports_an_integer_even_when_null() {
+    use crate::e2e_mysqlwire_column_meta_920::{defs, parse_def};
+    use crate::e2e_mysqlwire_query::{read_columns_eof, read_packet, write_packet};
+
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regex_types");
+    let sql = "SELECT regexp_instr('abc', NULL) AS n, regexp_instr('abc', 'b') AS p";
+    let flags = 0x01 | 0x20 | 0x80;
+    let check = |(name, charset, len, ty, actual_flags, dec), nullable: bool| {
+        assert_eq!(
+            (charset, len, ty, actual_flags & flags, dec),
+            (63, 21, 0x08, if nullable { 0x80 } else { 0x81 }, 0),
+            "{name}"
+        );
+    };
+    let columns = defs(&mut s, sql);
+    assert_eq!(columns.len(), 2);
+    check(columns[0].clone(), true);
+    check(columns[1].clone(), false);
+
+    let mut prepare = vec![0x16];
+    prepare.extend_from_slice(sql.as_bytes());
+    write_packet(&mut s, 0, &prepare);
+    let (_, prepared) = read_packet(&mut s);
+    assert_eq!(prepared[0], 0, "{prepared:?}");
+    assert_eq!(&prepared[5..9], &[2, 0, 0, 0]);
+    check(parse_def(&read_packet(&mut s).1), true);
+    check(parse_def(&read_packet(&mut s).1), false);
+    read_columns_eof(&mut s);
+
+    let mut execute = vec![0x17];
+    execute.extend_from_slice(&prepared[1..5]);
+    execute.extend_from_slice(&[0, 1, 0, 0, 0]);
+    write_packet(&mut s, 0, &execute);
+    assert_eq!(read_packet(&mut s).1, [2]);
+    check(parse_def(&read_packet(&mut s).1), true);
+    check(parse_def(&read_packet(&mut s).1), false);
+    read_columns_eof(&mut s);
+    let (_, row) = read_packet(&mut s);
+    assert_eq!(row, [0, 4, 2, 0, 0, 0, 0, 0, 0, 0]);
+    read_columns_eof(&mut s);
+}
+
+#[test]
+fn mysql_regexp_instr_column_can_be_null_on_the_outer_join_side() {
+    use crate::e2e_mysqlwire_column_meta_920::defs;
+
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regex_join");
+    let sql = "SELECT d.p FROM (SELECT 1 AS id) a \
+               LEFT JOIN (SELECT REGEXP_INSTR('abc', 'b') AS p) d ON a.id=0";
+    let columns = defs(&mut s, sql);
+    assert_eq!(columns.len(), 1);
+    assert_eq!(columns[0].4 & 1, 0, "{columns:?}");
+    assert_eq!(query_rows(&mut s, sql), [vec![None]]);
+}
