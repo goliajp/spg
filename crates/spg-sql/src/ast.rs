@@ -743,9 +743,9 @@ pub enum Statement {
         name: String,
         args: Vec<Expr>,
     },
-    /// `PREPARE TRANSACTION '<gid>'`: refused, as PG refuses it when
-    /// `max_prepared_transactions` is 0.
     PrepareTransaction(String),
+    CommitPrepared(String),
+    RollbackPrepared(String),
     Empty,
     /// `DECLARE <name> [BINARY] [INSENSITIVE] [[NO] SCROLL] CURSOR
     /// [{WITH|WITHOUT} HOLD] FOR <select>`, how drivers stream large results.
@@ -3752,6 +3752,8 @@ impl Statement {
             | Self::RollbackToSavepoint { .. }
             | Self::ReleaseSavepoint { .. }
             | Self::PrepareTransaction { .. }
+            | Self::CommitPrepared(_)
+            | Self::RollbackPrepared(_)
             | Self::SetTransaction { .. }
             | Self::SetTransactionSnapshot(_)
             | Self::SetConstraints { .. }
@@ -5510,6 +5512,8 @@ impl Statement {
             | Statement::Deallocate(_)
             | Statement::Call { .. }
             | Statement::PrepareTransaction(_)
+            | Statement::CommitPrepared(_)
+            | Statement::RollbackPrepared(_)
             | Statement::CreateStatistics { .. }
             | Statement::AlterStatisticsTarget { .. }
             // v7.39 (round 318, V51) — KILL signals another connection;
@@ -5988,7 +5992,16 @@ impl fmt::Display for Statement {
                 }
                 f.write_str(")")
             }
-            Self::PrepareTransaction(gid) => write!(f, "PREPARE TRANSACTION '{gid}'"),
+            Self::PrepareTransaction(gid)
+            | Self::CommitPrepared(gid)
+            | Self::RollbackPrepared(gid) => {
+                f.write_str(match self {
+                    Self::PrepareTransaction(_) => "PREPARE TRANSACTION ",
+                    Self::CommitPrepared(_) => "COMMIT PREPARED ",
+                    _ => "ROLLBACK PREPARED ",
+                })?;
+                write_quoted(f, gid)
+            }
             Self::Deallocate(None) => f.write_str("DEALLOCATE ALL"),
             Self::Deallocate(Some(n)) => write!(f, "DEALLOCATE {}", quote_ident(n)),
             Self::DeclareCursor {

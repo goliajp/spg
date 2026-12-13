@@ -79,6 +79,18 @@ impl Engine {
         ))
     }
 
+    pub(crate) fn finish_prepared_transaction(
+        &self,
+        command: &str,
+        gid: &str,
+    ) -> Result<QueryResult, EngineError> {
+        self.require_no_transaction_block(command)?;
+        Err(raised(
+            "42704",
+            format!("prepared transaction with identifier \"{gid}\" does not exist"),
+        ))
+    }
+
     /// The transaction block a savepoint command about `name` runs in.
     /// `None` when there is nothing to do: MySQL takes a SAVEPOINT outside
     /// a transaction, and forgets it at once.
