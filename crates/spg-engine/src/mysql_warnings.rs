@@ -8,6 +8,8 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::{CancelToken, Engine, EngineError, MysqlWarning, QueryResult, TxId};
 
+mod temporal;
+
 impl Engine {
     pub(crate) fn mysql_note(&mut self, code: u16, message: String) {
         self.sess_mut()
@@ -17,48 +19,6 @@ impl Engine {
                 code,
                 message,
             });
-    }
-
-    /// Validate temporal precision for a new ordinary MySQL `CREATE TABLE`.
-    ///
-    /// # Errors
-    /// Returns `ER_TOO_BIG_PRECISION` and records it in the session's diagnostics.
-    pub fn check_mysql_temporal_declarations(
-        &mut self,
-        stmt: &Statement,
-    ) -> Result<(), EngineError> {
-        const MAX_PRECISION: i64 = 6;
-        let Statement::CreateTable(create) = stmt else {
-            return Ok(());
-        };
-        if !self.in_mysql_dialect()
-            || crate::replay_mode::active()
-            || create.temporary
-            || create.unlogged
-            || create.partition_by.is_some()
-            || create.partition_of.is_some()
-            || !create.inherits.is_empty()
-            || !create.like_specs.is_empty()
-        {
-            return Ok(());
-        }
-        let Some((column, precision)) = create.columns.iter().find_map(|column| {
-            let precision = column.mysql_written_fsp.filter(|&n| n > MAX_PRECISION)?;
-            Some((&column.name, precision))
-        }) else {
-            return Ok(());
-        };
-        let message = alloc::format!(
-            "Too-big precision {precision} specified for '{column}'. Maximum is {MAX_PRECISION}."
-        );
-        let session = self.sess_mut();
-        session.mysql_warnings = alloc::vec![MysqlWarning {
-            level: "Error",
-            code: 1426,
-            message: message.clone(),
-        }];
-        session.mysql_statement_warning_count = 1;
-        Err(EngineError::Unsupported(message))
     }
 
     /// Replace the diagnostics area with numeric declaration warnings from binary prepare.

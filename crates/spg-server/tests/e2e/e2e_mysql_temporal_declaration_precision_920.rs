@@ -93,6 +93,105 @@ fn binary_prepare_rejects_excessive_temporal_precision_before_execute() {
 }
 
 #[test]
+fn alter_temporal_precision_is_checked_before_any_table_change() {
+    let (_guard, addr) = spawn();
+    let mut stream = auth_open_mode(&addr);
+    exec_ok(
+        &mut stream,
+        "CREATE TABLE alter_precision (id INT PRIMARY KEY, d DATETIME(3), m TIME(3))",
+    );
+    exec_ok(
+        &mut stream,
+        "INSERT INTO alter_precision VALUES (7, '2020-01-02 03:04:05.123', '03:04:05.456')",
+    );
+    let rows = query_rows(&mut stream, "SELECT * FROM alter_precision");
+    let definition = query_rows(&mut stream, "SHOW CREATE TABLE alter_precision");
+    for (sql, precision, name) in [
+        (
+            "ALTER TABLE alter_precision ADD COLUMN `Written Add` TIMESTAMP(7)",
+            7,
+            "Written Add",
+        ),
+        (
+            "ALTER TABLE alter_precision MODIFY d DATETIME(256)",
+            256,
+            "d",
+        ),
+        (
+            "ALTER TABLE alter_precision CHANGE m `Written Change` TIME(7)",
+            7,
+            "Written Change",
+        ),
+        (
+            "ALTER TABLE alter_precision ADD c INT, ADD `First Bad` DATETIME(7), ADD later TIME(9)",
+            7,
+            "First Bad",
+        ),
+        ("ALTER TABLE no_table ADD c DATETIME(7)", 7, "c"),
+    ] {
+        assert_alter_precision_error(&mut stream, sql, precision, name);
+    }
+    assert_eq!(
+        query_rows(&mut stream, "SELECT * FROM alter_precision"),
+        rows
+    );
+    assert_eq!(
+        query_rows(&mut stream, "SHOW CREATE TABLE alter_precision"),
+        definition
+    );
+}
+
+fn assert_alter_precision_error(
+    stream: &mut std::net::TcpStream,
+    sql: &str,
+    precision: u16,
+    name: &str,
+) {
+    let expected = precision_error(precision, name);
+    assert_eq!(err_of(stream, sql), expected, "{sql}");
+    let diagnostics = [vec![
+        Some("Error".into()),
+        Some("1426".into()),
+        Some(expected.2.clone()),
+    ]];
+    assert_eq!(query_rows(stream, "SHOW WARNINGS"), diagnostics);
+    let mut payload = vec![0x16];
+    payload.extend_from_slice(sql.as_bytes());
+    write_packet(stream, 0, &payload);
+    let (_, response) = read_packet(stream);
+    assert_eq!(response[0], 0xff, "{sql}: {response:?}");
+    assert_eq!(err_parts(&response), expected, "{sql}");
+    assert_eq!(query_rows(stream, "SHOW WARNINGS"), diagnostics);
+}
+
+#[test]
+fn binary_alter_accepts_the_maximum_temporal_precision() {
+    let (_guard, addr) = spawn();
+    let mut stream = auth_open_mode(&addr);
+    exec_ok(&mut stream, "CREATE TABLE alter_precision (id INT)");
+    write_packet(
+        &mut stream,
+        0,
+        b"\x16ALTER TABLE alter_precision ADD legal TIME(6)",
+    );
+    let (_, response) = read_packet(&mut stream);
+    assert_eq!(response[0], 0, "{response:?}");
+    let mut execute = vec![0x17];
+    execute.extend_from_slice(&response[1..5]);
+    execute.extend_from_slice(&[0, 1, 0, 0, 0]);
+    write_packet(&mut stream, 0, &execute);
+    let (_, response) = read_packet(&mut stream);
+    assert_eq!(response[0], 0, "{response:?}");
+    assert_eq!(
+        query_scalar(
+            &mut stream,
+            "SELECT datetime_precision FROM information_schema.columns WHERE table_name = 'alter_precision' AND column_name = 'legal'"
+        ),
+        "6"
+    );
+}
+
+#[test]
 fn columns_catalog_reports_mysql_temporal_precision() {
     let (_guard, addr) = spawn();
     let mut stream = auth_open_mode(&addr);
