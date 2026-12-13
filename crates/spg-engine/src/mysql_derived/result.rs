@@ -16,9 +16,16 @@ pub(crate) fn column(
     let Expr::FunctionCall { name, args, .. } = expr else {
         return;
     };
-    if name.eq_ignore_ascii_case("regexp_instr") {
+    let regexp_len = if name.eq_ignore_ascii_case("regexp_instr") {
+        Some(21)
+    } else if name.eq_ignore_ascii_case("regexp_like") {
+        Some(1)
+    } else {
+        None
+    };
+    if let Some(len) = regexp_len {
         c.ty = DataType::BigInt;
-        c.mysql_len = Some(21);
+        c.mysql_len = Some(len);
         if direct {
             let read =
                 |column: &ColumnName| crate::mysql_not_null::column_not_null(column, select, cx, 0);
