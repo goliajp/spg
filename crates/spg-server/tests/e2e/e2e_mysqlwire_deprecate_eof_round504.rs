@@ -311,6 +311,49 @@ fn assert_ok_info(stream: &mut TcpStream, affected: u8, status: u8, warnings: u8
 }
 
 #[test]
+fn binary_prepare_rejects_show_diagnostics_and_replaces_its_area() {
+    let (_guard, addr) = spawn();
+    let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
+    let message = b"This command is not supported in the prepared statement protocol yet";
+    for modern in [false, true] {
+        let mut stream = auth_with(&addr, caps | if modern { CLIENT_DEPRECATE_EOF } else { 0 });
+        for sql in [
+            "SHOW WARNINGS",
+            "SHOW ERRORS",
+            "SHOW COUNT(*) WARNINGS",
+            "SHOW COUNT(*) ERRORS",
+        ] {
+            send_query(&mut stream, "DROP TABLE IF EXISTS no_diagnostic_table");
+            assert_ok_info(&mut stream, 0, 2, 1, "");
+            let mut prepare = vec![0x16];
+            prepare.extend_from_slice(sql.as_bytes());
+            write_packet(&mut stream, 0, &prepare);
+            let error = read_packet(&mut stream).1;
+            assert_eq!(&error[..9], b"\xff\x0f\x05#HY000", "{sql}");
+            assert_eq!(&error[9..], message, "{sql}");
+
+            for show in ["SHOW WARNINGS", "SHOW ERRORS"] {
+                send_query(&mut stream, show);
+                assert_eq!(read_packet(&mut stream).1, [3]);
+                for _ in 0..3 {
+                    assert_eq!(read_packet(&mut stream).1[0], 3);
+                }
+                if !modern {
+                    assert_eq!(read_packet(&mut stream).1, [0xfe, 0, 0, 2, 0]);
+                }
+                let mut row = b"\x05Error\x041295\x44".to_vec();
+                row.extend_from_slice(message);
+                assert_eq!(read_packet(&mut stream).1, row, "{sql}");
+                assert_eq!(read_packet(&mut stream).1[0], 0xfe);
+            }
+        }
+        prepare_no_params(&mut stream, "SELECT 1", modern);
+        send_query(&mut stream, "SHOW WARNINGS");
+        assert_warning_rows(&mut stream, modern, 0, 0);
+    }
+}
+
+#[test]
 fn multi_row_insert_ok_info_reports_the_statement_counts() {
     let (_guard, addr) = spawn();
     let mut s = auth_with(

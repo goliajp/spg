@@ -18,6 +18,11 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Incorrect time value:", 1292, "22007"),
     ("Invalid default value for", 1067, "42000"),
     ("Too-big precision ", 1426, "42000"),
+    (
+        "This command is not supported in the prepared statement protocol yet",
+        1295,
+        "HY000",
+    ),
     ("Incorrect date value:", 1292, "22007"),
     ("Incorrect datetime value:", 1292, "22007"),
     ("Incorrect DATE value:", 1525, "HY000"),
