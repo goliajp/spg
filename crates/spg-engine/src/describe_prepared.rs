@@ -105,6 +105,9 @@ impl Engine {
         let cat = staged.as_ref().unwrap_or_else(|| self.active_catalog());
         self.validate_from_relations(s, cat)?;
         self.validate_clause_columns_in(s, cat)?;
+        if s.from.is_none() && !self.sess().speaks_mysql {
+            crate::column_check::refuse_unbound_projection_columns(s)?;
+        }
         self.validate_function_names(s)?;
         self.validate_literal_coercions(s)?;
         self.validate_function_arity(s)?;
