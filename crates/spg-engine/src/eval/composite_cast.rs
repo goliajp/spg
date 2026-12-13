@@ -211,15 +211,21 @@ pub(super) fn apply_composite_cast_typed(
     match v {
         Value::Null => Ok(Value::Null),
         Value::Composite(fields) => cast_fields(fields, comp, cat, written, |_| fit),
+        // the same text represents a null field in a one-field record
+        Value::Text(s) if comp.fields.is_empty() && s.trim() == "()" => {
+            Ok(Value::Composite(alloc::vec::Vec::new()))
+        }
         Value::Text(s) => {
-            let raw = parse_record_text(s.as_ref()).ok_or_else(|| EvalError::TypeMismatch {
-                detail: alloc::format!("malformed record literal: \"{s}\""),
-            })?;
-            if raw.len() != comp.fields.len() {
-                return Err(EvalError::TypeMismatch {
+            let raw = parse_record_text(&s)
+                .filter(|raw| raw.len() == comp.fields.len())
+                .ok_or_else(|| EvalError::TypeMismatch {
                     detail: alloc::format!("malformed record literal: \"{s}\""),
-                });
-            }
+                })?;
+            // record text is read as an assignment, never cut
+            let fit = match fit {
+                Fit::Explicit => Fit::Assigned,
+                fit => fit,
+            };
             let mut out: alloc::vec::Vec<(alloc::string::String, Value<'static>)> =
                 alloc::vec::Vec::with_capacity(raw.len());
             for (i, ((fname, fty), field_text)) in comp.fields.iter().zip(raw).enumerate() {
@@ -228,12 +234,6 @@ pub(super) fn apply_composite_cast_typed(
                     None => Value::Null,
                     Some(t) => {
                         let field = (*fty, field_atttypmod(comp, i));
-                        // record text is read as an assignment, never cut
-                        let fit = if fit == Fit::Stored {
-                            fit
-                        } else {
-                            Fit::Assigned
-                        };
                         coerce_composite_field(Value::text(t), fname, field, ut, cat, fit)?
                     }
                 };
