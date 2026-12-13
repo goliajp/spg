@@ -324,3 +324,45 @@ fn a_merge_query_a_whole_row_and_a_rule_keep_the_name_written() {
         &[("SELECT * FROM public.t", "2|x")],
     );
 }
+
+#[test]
+fn a_default_partition_blocks_a_concurrent_detach() {
+    use crate::common::ChildGuard;
+    use crate::e2e_error_position_900::refused;
+
+    let (child, mut s) = start(&unique_dir());
+    let _child = ChildGuard(child);
+    for sql in [
+        "CREATE SCHEMA placement",
+        "CREATE TABLE placement.p(i int) PARTITION BY RANGE (i)",
+        "CREATE TABLE placement.normal PARTITION OF placement.p FOR VALUES FROM (1) TO (4)",
+        "CREATE TABLE placement.other PARTITION OF placement.p DEFAULT",
+        "INSERT INTO placement.p VALUES (2), (6)",
+    ] {
+        ok(&mut s, sql);
+    }
+    let message = "cannot detach partitions concurrently when a default partition exists";
+    for child in ["normal", "other", "missing"] {
+        let sql =
+            format!("ALTER TABLE placement.p DETACH PARTITION placement.{child} CONCURRENTLY");
+        assert_eq!(
+            refused(&mut s, &sql),
+            ("55000".into(), message.into(), None)
+        );
+    }
+    assert_eq!(
+        ok(&mut s, "SELECT i FROM placement.p ORDER BY i"),
+        ["2", "6"]
+    );
+    ok(
+        &mut s,
+        "ALTER TABLE placement.p DETACH PARTITION placement.other",
+    );
+    ok(
+        &mut s,
+        "ALTER TABLE placement.p DETACH PARTITION placement.normal CONCURRENTLY",
+    );
+    assert_eq!(ok(&mut s, "SELECT count(*) FROM placement.p"), ["0"]);
+    assert_eq!(ok(&mut s, "SELECT i FROM placement.normal"), ["2"]);
+    assert_eq!(ok(&mut s, "SELECT i FROM placement.other"), ["6"]);
+}
