@@ -224,3 +224,48 @@ fn mysql_regexp_refuses_mixed_columns_without_reading_a_row() {
     let rows = query_rows(&mut s, "SELECT regexp_like(b, X'62') FROM t");
     assert_eq!(rows, [] as [Vec<Option<String>>; 0]);
 }
+
+#[test]
+fn mysql_regexp_rejects_mixed_collations_in_prepare() {
+    use crate::e2e_mysqlwire_query::{err_parts, read_packet, write_packet};
+
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regex_prepare_collations");
+    exec_ok(&mut s, "SET NAMES latin1");
+    exec_ok(
+        &mut s,
+        "CREATE TABLE t (b varbinary(9), c varchar(9) COLLATE utf8mb4_bin)",
+    );
+    for (sql, name, first, other) in [
+        (
+            "SELECT regexp_replace(c, 'b', X'58') FROM t",
+            "regexp_replace",
+            "utf8mb4_bin",
+            "binary",
+        ),
+        (
+            "SELECT c FROM t WHERE 1=0 AND regexp_like(b, c)",
+            "regexp_like",
+            "binary",
+            "utf8mb4_bin",
+        ),
+        (
+            "SELECT CAST(NULL AS BINARY) RLIKE 'b'",
+            "regexp_like",
+            "binary",
+            "latin1_swedish_ci",
+        ),
+    ] {
+        let mut prepare = vec![0x16];
+        prepare.extend_from_slice(sql.as_bytes());
+        write_packet(&mut s, 0, &prepare);
+        let message = format!(
+            "Character set '{first}' cannot be used in conjunction with '{other}' in call to {name}."
+        );
+        assert_eq!(
+            err_parts(&read_packet(&mut s).1),
+            (3995, "HY000".into(), message),
+            "{sql}"
+        );
+    }
+}
