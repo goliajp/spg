@@ -123,6 +123,35 @@ pub(crate) fn cast(
     })
 }
 
+pub(crate) fn reshape_regclass(
+    v: Value<'static>,
+    mut elements: impl FnMut(Value<'static>) -> Result<Value<'static>, EvalError>,
+) -> Result<Value<'static>, EvalError> {
+    let shape = if crate::replay_mode::legacy_diagnostics() {
+        // old regclass[] used the flat text[] reader and its error
+        if let Value::Text(text) = &v
+            && starts_with_shape(text)
+        {
+            return Err(EvalError::Raised {
+                sqlstate: "42883".into(),
+                message: format!("malformed array literal: \"{text}\""),
+            });
+        }
+        LiteralShape::ExplicitBounds
+    } else {
+        LiteralShape::NestedBraces
+    };
+    reshape(v, shape, &mut elements).unwrap_or_else(elements)
+}
+
+fn starts_with_shape(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with('[')
+        || text
+            .strip_prefix('{')
+            .is_some_and(|body| body.trim_start().starts_with('{'))
+}
+
 /// [`cast`] with the plain array cast given as `elements`.
 pub(crate) fn reshape(
     v: Value<'static>,

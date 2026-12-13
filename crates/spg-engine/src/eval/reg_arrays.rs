@@ -11,15 +11,7 @@ use spg_storage::{RegElem, RegItem, Value};
 /// `ARRAY[…]` / `array_agg` of reg* values of one type; `None` otherwise.
 pub(crate) fn from_values(vals: &[Value<'static>]) -> Option<Value<'static>> {
     let (elem, ..) = vals.iter().find_map(RegElem::of)?;
-    let mut items: Vec<RegItem> = Vec::with_capacity(vals.len());
-    for v in vals {
-        match RegElem::of(v) {
-            Some((e, oid, name)) if e == elem => items.push(Some((oid, name.into()))),
-            None if matches!(v, Value::Null) => items.push(None),
-            _ => return None,
-        }
-    }
-    Some(Value::RegArray(elem, items))
+    rebuild(elem, vals)
 }
 
 /// The `pos`-th element as a scalar reg* value.
@@ -228,7 +220,6 @@ pub(crate) fn cast_arm(
         &spg_sql::ast::CastTarget,
     ) -> Result<Value<'static>, super::EvalError>,
 ) -> Result<Result<Value<'static>, super::EvalError>, Value<'static>> {
-    use crate::array_shape::LiteralShape::{ExplicitBounds, NestedBraces};
     if let Value::RegArray(e, items) = &v
         && let Some(out) = cast_from(*e, items, target)
     {
@@ -239,15 +230,16 @@ pub(crate) fn cast_arm(
     };
     let to = element_target(elem);
     let mut elements = |v| cast(elem, v, |l| scalar(l, &to));
-    let shape = if elem == RegElem::Class
-        && !ctx.mysql_dialect
-        && !crate::replay_mode::legacy_diagnostics()
-    {
-        NestedBraces
+    Ok(if elem == RegElem::Class && !ctx.mysql_dialect {
+        crate::array_shape::reshape_regclass(v, elements)
     } else {
-        ExplicitBounds
-    };
-    Ok(crate::array_shape::reshape(v, shape, &mut elements).unwrap_or_else(elements))
+        crate::array_shape::reshape(
+            v,
+            crate::array_shape::LiteralShape::ExplicitBounds,
+            &mut elements,
+        )
+        .unwrap_or_else(elements)
+    })
 }
 
 /// `ARRAY[r, 5]` beside a reg* value reads an integer element as that
