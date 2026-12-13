@@ -3,6 +3,8 @@
 //! expression it reads (`select x from (select i + 0 x from t) d` is a BIGINT
 //! of 12, NOT NULL as `i` is), as it gives the expression written outside.
 
+pub(crate) mod result;
+
 use alloc::boxed::Box;
 use alloc::string::String;
 
@@ -293,29 +295,5 @@ pub(crate) fn keep_int_type(c: &mut ColumnSchema, o: Option<&MysqlOrigin>) {
     if let Some(o) = o.filter(|o| o.int_width.is_some()) {
         c.mysql_int_width = o.int_width;
         c.is_unsigned |= o.flags & crate::mysql_origins::UNSIGNED != 0;
-    }
-}
-
-/// Lengths MySQL gives by how a value is written: a DOUBLE literal
-/// (`2.5e0`) is as long as its label (an alias hides it), the clock's TIME
-/// (`curtime(3)`) is `hh:mm:ss` and its fraction, 8 or 12, where any other
-/// TIME is 10 or 14.
-pub(crate) fn written_len(expr: &Expr, c: &mut ColumnSchema) {
-    match expr {
-        Expr::Literal(spg_sql::ast::Literal::Float(_)) => {
-            c.mysql_len = u32::try_from(c.name.chars().count()).ok();
-        }
-        Expr::FunctionCall { name, args, .. }
-            if ["curtime", "current_time", "utc_time"]
-                .iter()
-                .any(|n| name.eq_ignore_ascii_case(n)) =>
-        {
-            let fsp = match args.first() {
-                Some(Expr::Literal(spg_sql::ast::Literal::Integer(n))) => u32::try_from(*n).ok(),
-                _ => Some(0),
-            };
-            c.mysql_len = fsp.map(|f| if f == 0 { 8 } else { 9 + f });
-        }
-        _ => {}
     }
 }

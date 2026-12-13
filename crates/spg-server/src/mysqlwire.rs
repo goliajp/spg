@@ -2597,7 +2597,7 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
         // rather than truncating to a wrong small number.
         DataType::Numeric { scale, .. } => u8::try_from(scale).unwrap_or(0x1f),
         // a temporal column's fractional seconds
-        _ if temporal_column(c.ty) => c.mysql_fsp.unwrap_or(0),
+        _ if temporal_column(c.ty) && c.ty != DataType::Year => c.mysql_fsp.unwrap_or(0),
         _ => 0x00,
     };
     // a ZEROFILL `FLOAT(m,d)` prints its `d` places
