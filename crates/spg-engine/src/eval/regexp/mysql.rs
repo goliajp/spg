@@ -71,13 +71,10 @@ pub(crate) fn call(
     if args.iter().any(Value::is_null) {
         return Some(Ok(Value::Null));
     }
-    if args.iter().any(|arg| matches!(arg, Value::Bytes(_))) {
-        if let Err(error) = binary::check(name, args, expressions, ctx) {
-            return Some(Err(error));
-        }
-        if name == "regexp_like" {
-            return Some(Call::new(name, &binary::arguments(args), false).and_then(|c| like(&c)));
-        }
+    if args.iter().any(|arg| matches!(arg, Value::Bytes(_)))
+        && let Some(value) = binary::call(name, args, expressions, ctx)
+    {
+        return Some(value);
     }
     Some(Call::new(name, args, fold).and_then(|c| match name {
         "regexp_like" => like(&c),
