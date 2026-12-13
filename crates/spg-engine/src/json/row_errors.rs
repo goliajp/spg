@@ -38,5 +38,5 @@ pub(super) fn non_array(name: &str, value: &JsonValue, mysql: bool) -> EvalError
 }
 
 fn current_diagnostic(mysql: bool) -> bool {
-    !mysql && !crate::replay_mode::older_release() && !crate::replay_mode::stored()
+    !mysql && !crate::replay_mode::legacy_diagnostics()
 }

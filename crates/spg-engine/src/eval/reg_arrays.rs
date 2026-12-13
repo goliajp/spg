@@ -241,8 +241,7 @@ pub(crate) fn cast_arm(
     let mut elements = |v| cast(elem, v, |l| scalar(l, &to));
     let shape = if elem == RegElem::Class
         && !ctx.mysql_dialect
-        && !crate::replay_mode::older_release()
-        && !crate::replay_mode::stored()
+        && !crate::replay_mode::legacy_diagnostics()
     {
         NestedBraces
     } else {
