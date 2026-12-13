@@ -6,7 +6,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, UpdateStatement};
+use spg_sql::ast::{Expr, SetValue, UpdateStatement};
 use spg_storage::Value;
 
 use crate::{Engine, EngineError, QueryResult};
@@ -33,10 +33,7 @@ impl Engine {
     ) -> Result<Option<Value<'static>>, EngineError> {
         let pval = match value {
             Value::Text(s) => s.into_owned(),
-            Value::Null => {
-                self.clear_param_in_session(&pname);
-                return Ok(Some(Value::Null));
-            }
+            Value::Null => return self.reset_set_config(pname, is_local).map(Some),
             _ => return Ok(None),
         };
         // `SET` in function form: it refuses what `SET` refuses, and answers
@@ -52,27 +49,77 @@ impl Engine {
         let passing = cfg!(not(feature = "std")) && is_local && self.own_open_tx().is_none();
         let before = self.session_param(&pname).map(String::from);
         if is_local && !passing {
-            self.set_local_param(pname.clone(), spg_sql::ast::SetValue::String(pval));
+            self.set_local_param(pname.clone(), SetValue::String(pval));
         } else {
-            self.set_param_in_session(pname.clone(), spg_sql::ast::SetValue::String(pval));
+            self.set_param_in_session(pname.clone(), SetValue::String(pval));
         }
-        let shown = match self.exec_show_parameter(pname.clone())? {
-            QueryResult::Rows { mut rows, .. } if rows.len() == 1 => {
-                rows.remove(0).values.remove(0)
-            }
-            _ => {
-                return Err(EngineError::Internal(alloc::format!(
-                    "SHOW {pname} is not one value"
-                )));
-            }
-        };
+        let shown = self.shown_setting(pname.clone())?;
         if passing {
             match before {
-                Some(v) => self.set_session_param(pname, spg_sql::ast::SetValue::String(v)),
+                Some(v) => self.set_session_param(pname, SetValue::String(v)),
                 None => self.clear_session_param(&pname),
             }
         }
         Ok(Some(shown))
+    }
+
+    fn reset_set_config(
+        &mut self,
+        name: String,
+        is_local: bool,
+    ) -> Result<Value<'static>, EngineError> {
+        let key = name.to_ascii_lowercase();
+        if !is_local
+            || self.in_mysql_dialect()
+            || matches!(key.as_str(), "sql_mode" | "foreign_key_checks")
+            || crate::replay_mode::older_release()
+        {
+            self.clear_param_in_session(&key);
+            return Ok(Value::Null);
+        }
+
+        self.check_parameter_change(&key, crate::parameter_acls::Via::Set)?;
+        if cfg!(not(feature = "std")) && self.own_open_tx().is_none() {
+            let before = self.session_param(&key).map(String::from);
+            self.clear_session_param(&key);
+            let shown = self.shown_setting(name);
+            if let Some(value) = before {
+                self.set_session_param(key, SetValue::String(value));
+            }
+            return shown;
+        }
+
+        if self.begins_local_change(&key) {
+            self.clear_session_param(&key);
+        }
+        self.shown_setting(name)
+    }
+
+    /// Apply a local setting for the current statement or transaction.
+    pub(crate) fn set_local_param(&mut self, name: String, value: SetValue) {
+        if self.begins_local_change(&name) {
+            self.set_session_param(name, value);
+        }
+    }
+
+    fn begins_local_change(&mut self, name: &str) -> bool {
+        if self.own_open_tx().is_none() {
+            let before = self.session_param(name).map(String::from);
+            return crate::routine_settings::scoped_local(name, before);
+        }
+        let _ = self.tx_gucs();
+        true
+    }
+
+    fn shown_setting(&mut self, pname: String) -> Result<Value<'static>, EngineError> {
+        match self.exec_show_parameter(pname.clone())? {
+            QueryResult::Rows { mut rows, .. } if rows.len() == 1 => {
+                Ok(rows.remove(0).values.remove(0))
+            }
+            _ => Err(EngineError::Internal(alloc::format!(
+                "SHOW {pname} is not one value"
+            ))),
+        }
     }
 
     /// See the module comment.

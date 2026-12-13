@@ -224,21 +224,6 @@ impl Engine {
         }))
     }
 
-    /// Apply a `SET LOCAL`: it lasts until the transaction ends, outside a block the statement's.
-    pub(crate) fn set_local_param(&mut self, name: String, value: spg_sql::ast::SetValue) {
-        if self.own_open_tx().is_none() {
-            let before = self
-                .session_param(&name.to_ascii_lowercase())
-                .map(String::from);
-            if crate::routine_settings::scoped_local(&name, before) {
-                self.set_session_param(name, value);
-            }
-            return;
-        }
-        let _ = self.tx_gucs(); // record the settings before the first change
-        self.set_session_param(name, value);
-    }
-
     /// Apply a plain `SET` (or `set_config(…, false)`): in a transaction
     /// block it is kept at COMMIT and undone at ROLLBACK.
     pub(crate) fn set_param_in_session(&mut self, name: String, value: spg_sql::ast::SetValue) {
