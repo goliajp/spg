@@ -165,6 +165,9 @@ pub(super) fn of_parse_error(
     if p.message.starts_with("Unknown character set: ") {
         return (1115, "42000", p.message.clone());
     }
+    if p.message == "No tables used" {
+        return (1096, "HY000", p.message.clone());
+    }
     if p.message.starts_with("All parts of a PRIMARY KEY") {
         return (1171, "42000", p.message.clone());
     }

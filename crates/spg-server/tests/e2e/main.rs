@@ -709,6 +709,7 @@ mod e2e_mysqlwire_deviation_type_920;
 mod e2e_mysqlwire_errno_round429;
 mod e2e_mysqlwire_exponent_literal_920;
 mod e2e_mysqlwire_fk_errors_920;
+mod e2e_mysqlwire_from_dual_920;
 mod e2e_mysqlwire_grouped_flags_920;
 #[allow(
     clippy::cast_lossless,

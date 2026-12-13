@@ -711,6 +711,7 @@ mod index_keys;
 mod interval_qualifier;
 mod interval_text;
 pub use interval_text::{parse_interval_text, parse_interval_text_before_920};
+mod from_clause;
 mod json_table;
 mod json_table_columns;
 mod language;
@@ -11093,13 +11094,11 @@ impl Parser {
             };
             self.pending_select_into = Some((name, temporary, unlogged));
         }
-        // Scope the TABLESAMPLE lowering channel to this SELECT:
-        // stash whatever an enclosing select accumulated, collect
-        // our own FROM's predicates, restore after the combine.
+        // Scope the TABLESAMPLE predicates to this SELECT.
         let enclosing_sample_preds = core::mem::take(&mut self.pending_sample_preds);
         let mut from = if matches!(self.peek(), Token::From) {
             self.advance();
-            Some(self.parse_from_clause()?)
+            self.select_from(&items)?
         } else {
             None
         };
@@ -16892,34 +16891,6 @@ impl Parser {
             name: name.into(),
             args,
         })
-    }
-
-    /// FROM-clause: a primary table reference plus zero-or-more joined
-    /// peers expressed via either `, <table>` (cross-product, no ON) or
-    /// `[INNER|LEFT|RIGHT [OUTER]|FULL [OUTER]|CROSS] JOIN <table> [ON expr]`.
-    /// v1.10 keeps the join list flat (left-associative nested-loop
-    /// semantics).
-    fn parse_from_clause(&mut self) -> Result<FromClause, ParseError> {
-        let (mut primary, mut joins) = self.parse_first_from_item()?;
-        let last = joins.last().map_or(&primary, |j: &FromJoin| &j.table);
-        let primary_qual = last.alias.clone().unwrap_or_else(|| last.name.clone());
-        joins.extend(self.parse_from_joins(&primary_qual)?);
-        // in a join, an `each` call takes the table-function path, which
-        // joins and reads the rows before it, as a function in FROM may
-        if !joins.is_empty() {
-            for t in core::iter::once(&mut primary).chain(joins.iter_mut().map(|j| &mut j.table)) {
-                if let Some((name, arg)) = t.jsonb_each_text_arg.take() {
-                    let correlated = Self::expr_has_any_column(&arg);
-                    t.table_fn_call = Some(Box::new((name, alloc::vec![*arg])));
-                    if correlated {
-                        let aliases = t.unnest_column_aliases.clone();
-                        *t = Self::wrap_correlated_srf(core::mem::take(t));
-                        t.unnest_column_aliases = aliases;
-                    }
-                }
-            }
-        }
-        Ok(FromClause { primary, joins })
     }
 
     /// v7.39 (round 420) — the join tail of a FROM clause, factored out of
