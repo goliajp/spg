@@ -52,17 +52,34 @@ fn mysql_regexp_mixed_strings_report_the_operand_collations() {
 
 #[test]
 fn mysql_regexp_instr_reports_an_integer_even_when_null() {
+    check_regex_integer_metadata(
+        "SELECT regexp_instr('abc', NULL) AS n, regexp_instr('abc', 'b') AS p",
+        21,
+        2,
+    );
+}
+
+#[test]
+fn mysql_regexp_like_reports_a_single_digit_integer_even_when_null() {
+    check_regex_integer_metadata(
+        "SELECT regexp_like('abc', NULL) AS n, regexp_like('abc', 'B') AS p",
+        1,
+        1,
+    );
+    check_regex_integer_metadata("SELECT 'abc' RLIKE NULL AS n, 'abc' RLIKE 'q' AS p", 1, 0);
+}
+
+fn check_regex_integer_metadata(sql: &str, length: u32, value: u8) {
     use crate::e2e_mysqlwire_column_meta_920::{defs, parse_def};
     use crate::e2e_mysqlwire_query::{read_columns_eof, read_packet, write_packet};
 
     let (_guard, addr) = spawn();
     let mut s = auth_open_mode_with_db(&addr, "regex_types");
-    let sql = "SELECT regexp_instr('abc', NULL) AS n, regexp_instr('abc', 'b') AS p";
     let flags = 0x01 | 0x20 | 0x80;
     let check = |(name, charset, len, ty, actual_flags, dec), nullable: bool| {
         assert_eq!(
             (charset, len, ty, actual_flags & flags, dec),
-            (63, 21, 0x08, if nullable { 0x80 } else { 0x81 }, 0),
+            (63, length, 0x08, if nullable { 0x80 } else { 0x81 }, 0),
             "{name}"
         );
     };
@@ -90,7 +107,7 @@ fn mysql_regexp_instr_reports_an_integer_even_when_null() {
     check(parse_def(&read_packet(&mut s).1), false);
     read_columns_eof(&mut s);
     let (_, row) = read_packet(&mut s);
-    assert_eq!(row, [0, 4, 2, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(row, [0, 4, value, 0, 0, 0, 0, 0, 0, 0]);
     read_columns_eof(&mut s);
 }
 
