@@ -31,9 +31,8 @@ pub(crate) fn refuse_on_type(
     }
 }
 
-/// A COLLATE on an enum value, written as a cast to the enum or as an enum
-/// column: refused as on the column, though the value is text underneath.
-pub(crate) fn refuse_on_enum(
+/// A COLLATE refusal names the declared enum or composite type.
+pub(crate) fn refuse_on_named_type(
     e: &spg_sql::ast::Expr,
     cols: &[spg_storage::ColumnSchema],
     pg: Option<&spg_storage::Catalog>,
@@ -49,9 +48,11 @@ pub(crate) fn refuse_on_enum(
         ) => cat
             .typename_key(n)
             .filter(|k| cat.enum_types().contains_key(k)),
-        (Expr::Column(c), _) => (cols.iter())
-            .find(|s| s.name.eq_ignore_ascii_case(&c.name))
-            .and_then(|s| s.user_enum_type.clone()),
+        (Expr::Column(c), _) => crate::describe::columns::column(cols, c).and_then(|col| {
+            col.user_enum_type
+                .clone()
+                .or_else(|| col.user_composite_type.clone())
+        }),
         _ => None,
     };
     match named {

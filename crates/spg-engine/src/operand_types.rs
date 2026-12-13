@@ -98,7 +98,7 @@ pub(crate) fn check_level(
     sampled(false)?;
     // an ORDER BY key carries its COLLATE beside the expression
     for o in stmt.order_by.iter().filter(|o| o.collation.is_some()) {
-        collatable(&o.expr, cols, (!mysql).then_some(cat))?;
+        collatable(&o.expr, cols, pg)?;
     }
     if !mysql {
         no_operators::keys(stmt, cols)?;
@@ -140,7 +140,7 @@ fn resolve_operators(
 }
 
 fn collatable(e: &Expr, cols: &[ColumnSchema], pg: Option<&Catalog>) -> Result<(), EngineError> {
-    crate::collate_column::refuse_on_enum(e, cols, pg)?;
+    crate::collate_column::refuse_on_named_type(e, cols, pg)?;
     let user = pg.and_then(|cat| crate::range_user::projected(e, cols, cat));
     match user.map(|(_, t)| t).or_else(|| typed(e, cols)) {
         Some(t) if !crate::collate::is_collatable(&t) => Err(crate::collate::not_collatable_error(
