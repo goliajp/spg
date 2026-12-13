@@ -23,11 +23,11 @@ pub(crate) fn shown_args(types: &[String]) -> String {
     if types.is_empty() {
         return String::from("*");
     }
-    types
-        .iter()
-        .map(|t| shown_type(t))
-        .collect::<Vec<_>>()
-        .join(", ")
+    signature_types(types).join(", ")
+}
+
+fn signature_types(types: &[String]) -> Vec<String> {
+    types.iter().map(|t| shown_type(t)).collect()
 }
 
 fn args_repr(types: &[String]) -> String {
@@ -239,8 +239,7 @@ impl Engine {
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
         // every name is looked up before a built-in one is refused, as on PG
-        let mut keys: Vec<String> = Vec::new();
-        let mut builtin = None;
+        let (mut keys, mut builtin) = (Vec::new(), None);
         for (name, types) in items {
             if let Some(key) = self.aggregate_key(name, types)? {
                 self.require_written_owner(Owned::Aggregate, Some(&key), name)?;
@@ -277,7 +276,7 @@ impl Engine {
             return Err(refused(format!(
                 "cannot drop function {}({}) because it is required by the database system",
                 bare_of(name),
-                shown_args(types)
+                signature_types(types).join(",")
             )));
         }
         for key in &keys {

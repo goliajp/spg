@@ -105,3 +105,29 @@ fn builtin_functions_are_pinned_and_commentable() {
     run(&mut s, "RESET ROLE");
     assert_eq!(ok(&mut s, "SELECT lower('A')"), ["a"]);
 }
+
+#[test]
+fn drop_builtin_aggregate_message_uses_the_catalog_signature() {
+    let (child, mut s) =
+        crate::e2e_drop_column_920::start(&crate::e2e_table_locks_920::unique_dir());
+    let _child = common::ChildGuard(child);
+    for (sql, signature) in [
+        (
+            "DROP AGGREGATE regr_sxy(float8, float8)",
+            "regr_sxy(double precision,double precision)",
+        ),
+        ("DROP AGGREGATE pg_catalog.count(*)", "count()"),
+    ] {
+        let (code, message, _) = refused(&mut s, sql);
+        assert_eq!(code, "2BP01");
+        assert_eq!(
+            message,
+            format!(
+                "cannot drop function {signature} because it is required by the database system"
+            )
+        );
+    }
+    let (code, message, _) = refused(&mut s, "DROP AGGREGATE sum(integer), missing(int,text)");
+    assert_eq!(code, "42883");
+    assert_eq!(message, "aggregate missing(integer, text) does not exist");
+}
