@@ -1,14 +1,32 @@
 //! MySQL metadata for result columns.
 
-use spg_sql::ast::{Expr, Literal, SelectStatement};
-use spg_storage::ColumnSchema;
+use spg_sql::ast::{ColumnName, Expr, Literal, SelectStatement};
+use spg_storage::{ColumnSchema, DataType};
 
 use super::{Ctx, Num, computed_column, num_of};
 
-pub(crate) fn column(expr: &Expr, select: &SelectStatement, cx: &Ctx<'_>, c: &mut ColumnSchema) {
+pub(crate) fn column(
+    expr: &Expr,
+    select: &SelectStatement,
+    cx: &Ctx<'_>,
+    c: &mut ColumnSchema,
+    direct: bool,
+) {
     computed_column(expr, select, cx, c);
-    if let Expr::FunctionCall { name, args, .. } = expr
-        && name.eq_ignore_ascii_case("round")
+    let Expr::FunctionCall { name, args, .. } = expr else {
+        return;
+    };
+    if name.eq_ignore_ascii_case("regexp_instr") {
+        c.ty = DataType::BigInt;
+        c.mysql_len = Some(21);
+        if direct {
+            let read =
+                |column: &ColumnName| crate::mysql_not_null::column_not_null(column, select, cx, 0);
+            c.nullable = args
+                .iter()
+                .any(|arg| !crate::mysql_not_null::not_null(arg, &read));
+        }
+    } else if name.eq_ignore_ascii_case("round")
         && c.mysql_int_width.is_some()
         && let Some(arg) = args.first()
         && let Some(Num::Int(int)) = num_of(arg, select, cx)

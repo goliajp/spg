@@ -74,7 +74,7 @@ pub(crate) fn fill(
             } => {
                 // what a derived table or a view computes keeps its MySQL type outside
                 if let Some((e, inner)) = crate::mysql_derived::computed(c, &s, &cx, 0) {
-                    crate::mysql_derived::result::column(&e, &inner, &cx, &mut columns[at]);
+                    crate::mysql_derived::result::column(&e, &inner, &cx, &mut columns[at], false);
                 } else if crate::mysql_derived::grouped(&s) {
                     // a grouped query reads its keys back, as NOT NULL as their columns
                     columns[at].nullable = !crate::mysql_not_null::column_not_null(c, &s, &cx, 0);
@@ -82,7 +82,7 @@ pub(crate) fn fill(
                 1
             }
             SelectItem::Expr { expr, .. } => {
-                crate::mysql_derived::result::column(expr, &s, &cx, &mut columns[at]);
+                crate::mysql_derived::result::column(expr, &s, &cx, &mut columns[at], true);
                 crate::mysql_derived::result::written_len(expr, &mut columns[at]);
                 1
             }
