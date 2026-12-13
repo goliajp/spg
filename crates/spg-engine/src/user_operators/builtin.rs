@@ -157,6 +157,66 @@ const MIXED_INTEGER_BUILTINS: &[Builtin] = &[
         oid: 1277,
         result: DataType::BigInt,
     },
+    Builtin {
+        key: "pg_catalog\0int48eq",
+        oid: 852,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int84eq",
+        oid: 474,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int48ne",
+        oid: 853,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int84ne",
+        oid: 475,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int48lt",
+        oid: 854,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int84lt",
+        oid: 476,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int48gt",
+        oid: 855,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int84gt",
+        oid: 477,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int48le",
+        oid: 856,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int84le",
+        oid: 478,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int48ge",
+        oid: 857,
+        result: DataType::Bool,
+    },
+    Builtin {
+        key: "pg_catalog\0int84ge",
+        oid: 479,
+        result: DataType::Bool,
+    },
 ];
 
 pub(super) fn by_key(key: &str) -> Option<&'static Builtin> {
