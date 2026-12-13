@@ -195,3 +195,32 @@ fn mysql_regexp_refuses_mixing_declared_binary_null_with_text() {
         [vec![None, None]],
     );
 }
+
+#[test]
+fn mysql_regexp_refuses_mixed_columns_without_reading_a_row() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regex_empty_source");
+    exec_ok(
+        &mut s,
+        "CREATE TABLE t (b varbinary(9), c varchar(9) COLLATE utf8mb4_bin)",
+    );
+    for (sql, first, other) in [
+        ("SELECT regexp_like(b, c) FROM t", "binary", "utf8mb4_bin"),
+        (
+            "SELECT regexp_like(t.c, t.b) FROM t WHERE 1=0",
+            "utf8mb4_bin",
+            "binary",
+        ),
+    ] {
+        let message = format!(
+            "Character set '{first}' cannot be used in conjunction with '{other}' in call to regexp_like."
+        );
+        assert_eq!(
+            err_of(&mut s, sql),
+            (3995, "HY000".into(), message),
+            "{sql}"
+        );
+    }
+    let rows = query_rows(&mut s, "SELECT regexp_like(b, X'62') FROM t");
+    assert_eq!(rows, [] as [Vec<Option<String>>; 0]);
+}

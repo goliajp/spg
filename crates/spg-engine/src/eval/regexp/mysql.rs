@@ -3,8 +3,10 @@
 
 mod anchors;
 mod binary;
+mod declared;
 use anchors::LINE_TERMINATORS;
 pub(super) use anchors::{Anchors, End, line_start};
+pub(crate) use declared::check_select;
 
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -51,13 +53,7 @@ pub(crate) fn call(
     if crate::replay_mode::older_release() {
         return None;
     }
-    let (least, most) = match name {
-        "regexp_like" => (2, 3),
-        "regexp_instr" => (2, 6),
-        "regexp_substr" => (2, 5),
-        "regexp_replace" => (3, 6),
-        _ => return None,
-    };
+    let (name, least, most) = signature(name)?;
     if args.len() < least || args.len() > most {
         return None;
     }
@@ -75,6 +71,17 @@ pub(crate) fn call(
         "regexp_substr" => substr(&c),
         _ => replace(&c, args),
     }))
+}
+
+fn signature(name: &str) -> Option<(&'static str, usize, usize)> {
+    [
+        ("regexp_like", 2, 3),
+        ("regexp_instr", 2, 6),
+        ("regexp_substr", 2, 5),
+        ("regexp_replace", 3, 6),
+    ]
+    .into_iter()
+    .find(|(builtin, _, _)| name.eq_ignore_ascii_case(builtin))
 }
 
 struct Call<'a> {
