@@ -202,11 +202,11 @@ pub(crate) fn literal(
     use spg_storage::DataType as D;
     let ty = declared(locals, name)?;
     let dt = crate::conversions::type_name_to_data_type(ty)?;
-    if !matches!(
-        dt,
-        D::Timestamptz | D::Json | D::Jsonb | D::Varchar(_) | D::Char(_) | D::Name
-    ) {
-        return None;
+    match (&v, dt) {
+        (_, D::Timestamptz | D::Json | D::Jsonb | D::Varchar(_) | D::Char(_) | D::Name) => {}
+        // an array constructor with no typed element would be inferred as text[]
+        (Value::IntArray(items), D::IntArray) if items.iter().all(Option::is_none) => {}
+        _ => return None,
     }
     let lit = crate::substitute::value_to_literal_expr_typed(v, Some(dt)).ok()?;
     Some(spg_sql::ast::Expr::Cast {

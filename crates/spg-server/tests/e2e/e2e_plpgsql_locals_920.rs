@@ -92,3 +92,25 @@ fn variables_reach_sql_with_their_values_and_types() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn plpgsql_array_var_init_keeps_the_integer_element_type() {
+    let (child, mut s) = start(&unique_dir());
+    let _child = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "CREATE FUNCTION b5_slices() RETURNS integer[] LANGUAGE plpgsql AS $$ \
+         DECLARE x integer[]; r integer[] := '{}'; BEGIN \
+         FOREACH x SLICE 1 IN ARRAY ARRAY[[1,2],[3,4]] LOOP \
+             r := array_append(r, x[2]); \
+         END LOOP; RETURN r; END $$",
+    );
+    ok(
+        &mut s,
+        "CREATE FUNCTION append_after_null() RETURNS integer[] LANGUAGE plpgsql AS $$ \
+         DECLARE r integer[] DEFAULT '{NULL}'; BEGIN \
+         r := array_append(r, 2); RETURN r; END $$",
+    );
+    assert_eq!(ok(&mut s, "SELECT b5_slices()"), ["{2,4}"]);
+    assert_eq!(ok(&mut s, "SELECT append_after_null()"), ["{NULL,2}"]);
+}
