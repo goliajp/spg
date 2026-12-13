@@ -40,7 +40,14 @@ fn statement_position(e: &EngineError, sql: &str) -> Option<usize> {
     if msg.starts_with("invalid byte sequence for encoding") {
         return None;
     }
-    let found = super::position::raw_error_position(e, sql);
+    let found = super::position::raw_error_position(e, sql).or_else(|| {
+        if msg != "no schema has been selected to create in" {
+            return None;
+        }
+        let (tokens, offsets) = lexer::tokenize_with_offsets(sql, Dialect::PG).ok()?;
+        let target = created_table_at(&tokens)?;
+        Some(sql[..offsets[target]].chars().count() + 1)
+    });
     // a token the engine carried is where it was raised; a name read back out
     // of the message can land on the wrong statement part
     let carried = matches!(e, EngineError::Parse(_) | EngineError::Located { .. })
@@ -214,6 +221,9 @@ fn in_an_expression(tokens: &[Token], at: usize, word: &dyn Fn(&Token) -> String
 /// makes starts, as a token index: the only schema lookup PostgreSQL
 /// draws a caret for (not `AS SELECT`, not a `REFERENCES` target).
 fn created_table_at(tokens: &[Token]) -> Option<usize> {
+    if tokens.first() != Some(&Token::Create) {
+        return None;
+    }
     let table = tokens
         .iter()
         .take(4)
