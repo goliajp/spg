@@ -269,3 +269,101 @@ fn mysql_regexp_rejects_mixed_collations_in_prepare() {
         );
     }
 }
+
+#[test]
+fn mysql_regexp_matches_a_fixed_binary_column_byte_by_byte() {
+    use crate::e2e_mysqlwire_query::{
+        read_columns_eof, read_packet, read_rows, send_query, write_packet,
+    };
+
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regex_fixed_binary");
+    exec_ok(&mut s, "SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+    exec_ok(
+        &mut s,
+        "CREATE TABLE t (id int, f binary(4), p binary(8), q binary(1), g binary(4), \
+         ci varchar(9) COLLATE utf8mb4_0900_ai_ci)",
+    );
+    exec_ok(
+        &mut s,
+        "INSERT INTO t VALUES (1, X'61FF62FF', 'ab', 'b', X'C3A96200', 'B'), \
+         (2, 'xyz', '^ab', 'x', X'E9620000', 'é')",
+    );
+    let row = |values: &[&str]| -> Vec<Option<String>> {
+        values.iter().map(|v| Some((*v).to_owned())).collect()
+    };
+    for (sql, want) in [
+        (
+            "SELECT regexp_like(f, 'b'), f RLIKE 'b', f REGEXP 'y', regexp_instr(f, 'b'), \
+             regexp_instr(f, '$'), regexp_instr(p, '$'), regexp_instr(p, '[^a-z^]'), \
+             regexp_like(f, 'a.b'), regexp_like(f, 'B') FROM t ORDER BY id",
+            vec![
+                row(&["1", "1", "0", "3", "5", "9", "3", "1", "0"]),
+                row(&["0", "0", "1", "0", "5", "9", "4", "0", "0"]),
+            ],
+        ),
+        (
+            "SELECT regexp_like('abc', q), 'abc' REGEXP q, regexp_instr('abcabc', q, 1, 2), \
+             regexp_instr('xÿb', q), regexp_like('ab', p) FROM t ORDER BY id",
+            vec![
+                row(&["1", "1", "5", "4", "0"]),
+                row(&["0", "0", "0", "1", "0"]),
+            ],
+        ),
+        (
+            "SELECT regexp_like(g, 'é'), regexp_like(g, ci), regexp_instr(g, 'b'), \
+             regexp_like(g, 'B' COLLATE utf8mb4_0900_ai_ci), regexp_like(g, 'B', 'i') \
+             FROM t ORDER BY id",
+            vec![
+                row(&["1", "0", "3", "1", "1"]),
+                row(&["0", "1", "2", "1", "1"]),
+            ],
+        ),
+        (
+            "SELECT id FROM t WHERE regexp_like(f, 'b') OR 'xyz' REGEXP q ORDER BY id",
+            vec![row(&["1"]), row(&["2"])],
+        ),
+        (
+            "SELECT id FROM t WHERE regexp_instr(g, ci) > 0 ORDER BY id",
+            vec![row(&["2"])],
+        ),
+    ] {
+        send_query(&mut s, sql);
+        let (_, columns) = read_packet(&mut s);
+        assert_ne!(
+            columns[0],
+            0xff,
+            "{sql}: {}",
+            String::from_utf8_lossy(&columns)
+        );
+        assert_eq!(read_rows(&mut s, &columns), want, "{sql}");
+    }
+    let message = "Character set 'binary' cannot be used in conjunction with \
+                   'utf8mb4_0900_ai_ci' in call to regexp_like.";
+    assert_eq!(
+        err_of(&mut s, "SELECT regexp_like(CAST(f AS BINARY), 'b') FROM t"),
+        (3995, "HY000".into(), message.into())
+    );
+
+    let sql = "SELECT regexp_like(f, 'b'), regexp_instr(f, 'b') FROM t WHERE id = 1";
+    let mut prepare = vec![0x16];
+    prepare.extend_from_slice(sql.as_bytes());
+    write_packet(&mut s, 0, &prepare);
+    let (_, prepared) = read_packet(&mut s);
+    assert_eq!(prepared[0], 0, "{prepared:?}");
+    read_packet(&mut s);
+    read_packet(&mut s);
+    read_columns_eof(&mut s);
+    let mut execute = vec![0x17];
+    execute.extend_from_slice(&prepared[1..5]);
+    execute.extend_from_slice(&[0, 1, 0, 0, 0]);
+    write_packet(&mut s, 0, &execute);
+    let (_, count) = read_packet(&mut s);
+    assert_eq!(count, [2], "{}", String::from_utf8_lossy(&count));
+    read_packet(&mut s);
+    read_packet(&mut s);
+    read_columns_eof(&mut s);
+    let (_, row) = read_packet(&mut s);
+    assert_eq!(row, [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0]);
+    read_columns_eof(&mut s);
+}

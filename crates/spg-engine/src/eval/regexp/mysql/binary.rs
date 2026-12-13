@@ -13,6 +13,9 @@ pub(super) fn call(
     expressions: &[Expr],
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
+    if let Some(value) = super::fixed::call(name, args, expressions, ctx) {
+        return Some(value);
+    }
     if let Err(error) = check(name, args, expressions, ctx) {
         return Some(Err(error));
     }

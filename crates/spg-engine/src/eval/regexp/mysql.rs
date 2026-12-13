@@ -4,6 +4,7 @@
 mod anchors;
 mod binary;
 mod declared;
+mod fixed;
 use anchors::LINE_TERMINATORS;
 pub(super) use anchors::{Anchors, End, line_start};
 pub(crate) use declared::check_select;
