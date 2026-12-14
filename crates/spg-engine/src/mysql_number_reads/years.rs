@@ -60,10 +60,33 @@ impl Scope<'_> {
             if regexp && !regexp_takes_string(name, i) {
                 continue;
             }
-            if self.is_year(e) || (regexp && self.is_number(e)) {
+            if self.is_year(e) || (regexp && self.is_number(e) && !self.read_as_number(name, i, e))
+            {
                 wrap(e, to.clone());
             }
         }
+    }
+
+    /// An integer column of this statement's own FROM, as regexp_substr's
+    /// or regexp_replace's string, which MySQL reads as a number's digits
+    /// beside a binary string; an outer query's column is given as a value.
+    fn read_as_number(&self, name: &str, i: usize, e: &Expr) -> bool {
+        let Expr::Column(c) = e else {
+            return false;
+        };
+        let string = match name {
+            "regexp_substr" => i < 2,
+            "regexp_replace" => i < 3,
+            _ => false,
+        };
+        let own = &self.cols[..self.own];
+        let col = crate::describe::columns::column(self.cols, c);
+        string
+            && !crate::replay_mode::older_release()
+            && col.is_some_and(|col| {
+                own.iter().any(|o| core::ptr::eq(o, col))
+                    && crate::mysql_derived::regexp_shape::number_width(col).is_some()
+            })
     }
 
     pub(super) fn years(&self, lhs: &mut Expr, op: BinOp, rhs: &mut Expr) {

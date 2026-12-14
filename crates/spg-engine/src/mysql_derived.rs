@@ -3,6 +3,7 @@
 //! expression it reads (`select x from (select i + 0 x from t) d` is a BIGINT
 //! of 12, NOT NULL as `i` is), as it gives the expression written outside.
 
+pub(crate) mod regexp_shape;
 pub(crate) mod result;
 
 use alloc::boxed::Box;

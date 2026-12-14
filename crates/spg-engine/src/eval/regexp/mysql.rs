@@ -8,6 +8,7 @@ mod case_fold;
 mod declared;
 mod fixed;
 mod replacement;
+mod shaped;
 use anchors::LINE_TERMINATORS;
 pub(super) use anchors::{Anchors, End, line_start};
 pub(crate) use declared::{check_select, expressions};
@@ -61,6 +62,11 @@ pub(crate) fn call(
     if args.len() < least || args.len() > most {
         return None;
     }
+    let args = match shaped::call(name, args, fold, expressions, ctx) {
+        Ok(answer) => return Some(answer),
+        Err(others) => others,
+    };
+    let args = &*args;
     if args.iter().any(Value::is_null) {
         return Some(
             binary::check_declared(name, expressions, ctx)

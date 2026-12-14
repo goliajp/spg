@@ -216,3 +216,19 @@ fn mysql_regexp_statement_keeps_each_pattern_by_match_type() {
     ];
     assert_eq!(got, want);
 }
+
+/// An integer column as regexp_substr's or regexp_replace's string replays
+/// as 9.1.0 ran it, read as text, and commits what 9.1.0 committed.
+#[test]
+fn mysql_regexp_replays_an_older_release_over_an_integer_column() {
+    let mut e = mysql();
+    e.execute("CREATE TABLE r (id int, s text, p text)")
+        .unwrap();
+    let sql = "INSERT INTO r SELECT id, regexp_substr(n, '1'), regexp_replace(n, '1', 'x') \
+               FROM rc WHERE id < 3";
+    e.replay_as_older_release(true);
+    e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    e.replay_as_older_release(false);
+    assert_eq!(ids(&mut e, "SELECT s FROM r ORDER BY id"), "1,1");
+    assert_eq!(ids(&mut e, "SELECT p FROM r ORDER BY id"), "x2,2x");
+}

@@ -25,6 +25,7 @@ pub(super) fn item_columns(cat: &Catalog, t: &TableRef, ctes: &[&Cte]) -> Vec<Co
     let outside = Scope {
         cat,
         cols: &[],
+        own: 0,
         ctes: &owned,
         params: &[],
     };
@@ -63,13 +64,16 @@ pub(crate) fn rewrite(
     let none = Scope {
         cat,
         cols: &[],
+        own: 0,
         ctes: &[],
         params,
     };
     let of = |table: &str, qualified: bool| {
         let t = cat.get_written(table, qualified);
+        let cols = t.map_or(&[][..], |t| t.schema().columns.as_slice());
         Scope {
-            cols: t.map_or(&[], |t| t.schema().columns.as_slice()),
+            cols,
+            own: cols.len(),
             ..none
         }
     };

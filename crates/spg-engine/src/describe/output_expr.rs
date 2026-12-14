@@ -46,6 +46,15 @@ pub(crate) fn describe_output_expr(
             nullable: true,
         });
     }
+    if matches!(dialect, crate::describe_sample::Dialect::MySql)
+        && let Some(ty) = super::mysql_view_regexp::pg_type(e, schema_cols)
+    {
+        return Some(ExprShape {
+            name: pg_select_item_name(e, schema_cols),
+            ty,
+            nullable: true,
+        });
+    }
     if matches!(
         e,
         Expr::Column(_)

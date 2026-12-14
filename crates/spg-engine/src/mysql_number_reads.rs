@@ -48,6 +48,8 @@ use kind::{Kind, as_double, wrap};
 struct Scope<'a> {
     cat: &'a Catalog,
     cols: &'a [ColumnSchema],
+    /// How many of `cols`, from the first, are the statement's own FROM's.
+    own: usize,
     ctes: &'a [Cte],
     params: &'a [MysqlRowParam<'a>],
 }
@@ -293,6 +295,7 @@ impl Scope<'_> {
         let cols = self.columns_of(s, &ctes);
         let here = Scope {
             cols: &cols,
+            own: cols.len() - self.cols.len(),
             ctes: &ctes,
             ..*self
         };

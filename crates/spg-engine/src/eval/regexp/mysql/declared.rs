@@ -10,6 +10,9 @@ pub(crate) fn check_select(engine: &Engine, select: &SelectStatement) -> Result<
     if crate::replay_mode::older_release() {
         return Ok(());
     }
+    for inner in inner_selects(select) {
+        check_select(engine, inner)?;
+    }
     let mut scope = None;
     for expr in expressions(select) {
         expr.for_each_node(
@@ -27,7 +30,8 @@ pub(crate) fn check_select(engine: &Engine, select: &SelectStatement) -> Result<
                     crate::describe::columns::named(engine.active_catalog(), select)
                 });
                 let ctx = engine.ev_ctx(cols, None);
-                binary::check_declared(name, args, &ctx)
+                super::shaped::declared(name, args, &ctx)
+                    .unwrap_or_else(|| binary::check_declared(name, args, &ctx))
                     .and_then(|()| check_return_option(name, args, &ctx))
                     .map_err(EngineError::Eval)
             },
@@ -51,6 +55,18 @@ fn check_return_option(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Resu
         return Ok(());
     }
     Err(super::bad_return_option())
+}
+
+/// The queries of `select`'s derived tables, WITH and UNION, each checked
+/// with its own columns before a row is read.
+fn inner_selects(select: &SelectStatement) -> impl Iterator<Item = &SelectStatement> {
+    let derived = (select.from.iter())
+        .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
+        .filter_map(|t| t.lateral_subquery.as_deref());
+    let ctes = select.ctes.iter().filter_map(|c| c.body.as_select());
+    derived
+        .chain(ctes)
+        .chain(select.unions.iter().map(|(_, u)| u))
 }
 
 pub(crate) fn expressions(select: &SelectStatement) -> impl Iterator<Item = &Expr> {

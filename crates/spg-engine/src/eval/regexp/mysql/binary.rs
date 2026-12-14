@@ -6,6 +6,7 @@ use spg_storage::{DataType, Value};
 
 use super::{Call, instr, like, replace, substr};
 use crate::eval::{EvalContext, EvalError, find_column_pos};
+use crate::mysql_derived::regexp_shape::number_width;
 
 pub(super) fn call(
     name: &str,
@@ -72,7 +73,9 @@ fn collation<'a>(
     match expression {
         Some(Expr::Collate { collation, .. }) => return collation,
         Some(Expr::Column(column)) => {
-            if let Some(index) = find_column_pos(column, ctx) {
+            if let Some(index) = find_column_pos(column, ctx)
+                && number_width(&ctx.columns[index]).is_none()
+            {
                 return crate::system_catalog::mysql_collation_name(&ctx.columns[index]);
             }
         }
@@ -118,7 +121,11 @@ fn declared_collation<'a>(arg: &'a Expr, ctx: &'a EvalContext<'_>) -> Option<&'a
         },
         Expr::Column(column) => {
             let column = &ctx.columns[find_column_pos(column, ctx)?];
-            if column.ty == DataType::Bytes && column.mysql_binary.is_some_and(|b| !b.fixed) {
+            // an integer column is read as text of the connection's collation
+            if number_width(column).is_some() {
+                Some(connection_collation(ctx))
+            } else if column.ty == DataType::Bytes && column.mysql_binary.is_some_and(|b| !b.fixed)
+            {
                 Some("binary")
             } else if crate::system_catalog::mysql_is_character_type(column) {
                 Some(crate::system_catalog::mysql_collation_name(column))
@@ -130,13 +137,13 @@ fn declared_collation<'a>(arg: &'a Expr, ctx: &'a EvalContext<'_>) -> Option<&'a
     }
 }
 
-fn connection_collation<'a>(ctx: &'a EvalContext<'_>) -> &'a str {
+pub(super) fn connection_collation<'a>(ctx: &'a EvalContext<'_>) -> &'a str {
     ctx.engine
         .and_then(|engine| engine.session_param("collation_connection"))
         .unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION)
 }
 
-fn mixed_collations(name: &str, first: &str, other: &str) -> EvalError {
+pub(super) fn mixed_collations(name: &str, first: &str, other: &str) -> EvalError {
     EvalError::TypeMismatch {
         detail: alloc::format!(
             "Character set '{first}' cannot be used in conjunction with '{other}' in call to {name}."
@@ -144,12 +151,15 @@ fn mixed_collations(name: &str, first: &str, other: &str) -> EvalError {
     }
 }
 
-/// Back to one byte per character: every character came from an input byte.
-fn bytes(value: Value<'static>) -> Value<'static> {
+/// Back to one byte per character; a character a character string gave
+/// that no byte holds is `?`.
+pub(super) fn bytes(value: Value<'static>) -> Value<'static> {
     match value {
-        // every character is below 256, so the cast keeps it whole
-        #[allow(clippy::cast_possible_truncation)]
-        Value::Text(text) => Value::bytes(text.chars().map(|c| c as u8).collect::<Vec<u8>>()),
+        Value::Text(text) => Value::bytes(
+            text.chars()
+                .map(|c| u8::try_from(c).unwrap_or(b'?'))
+                .collect::<Vec<u8>>(),
+        ),
         other => other,
     }
 }

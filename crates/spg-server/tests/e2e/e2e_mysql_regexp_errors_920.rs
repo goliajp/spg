@@ -5,6 +5,7 @@ use crate::e2e_mysqlwire_query::{
 };
 
 mod case_fold;
+mod result_values;
 
 fn illegal() -> (u16, String, String) {
     (

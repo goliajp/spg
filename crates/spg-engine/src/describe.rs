@@ -38,6 +38,7 @@ pub(crate) use crate::describe_sample::{Dialect, Typing};
 pub(crate) use with_query::with_query_columns;
 mod output_expr;
 pub(crate) use output_expr::describe_output_expr;
+mod mysql_view_regexp;
 mod placeholders;
 pub(crate) use placeholders::max_placeholder;
 
@@ -516,6 +517,8 @@ fn describe_view(
     // CTEs), typed as the PostgreSQL it was parsed as
     let typing = Typing::Evaluated(Dialect::Postgres);
     let mut out = describe_select_columns(&select, catalog, typing, &[], depth);
+    view.mysql_made
+        .then(|| mysql_view_regexp::retype(&select, catalog, &mut out));
     // A rename list overrides the body's own names, positionally.
     if !view.columns.is_empty() && view.columns.len() == out.len() {
         for (slot, name) in out.iter_mut().zip(view.columns.iter()) {
