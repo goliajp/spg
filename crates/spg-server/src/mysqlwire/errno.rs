@@ -28,6 +28,8 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Incorrect DATE value:", 1525, "HY000"),
     ("Incorrect DATETIME value:", 1525, "HY000"),
     ("Unknown character set: ", 1115, "42000"),
+    // a row where one value is wanted
+    ("Operand should contain 1 column(s)", 1241, "21000"),
     // an integer variable given a string, decimal, ON or NULL (measured on 9.7.4)
     ("Incorrect argument type to variable '", 1232, "42000"),
     ("COLLATION '", 1253, "42000"),
@@ -165,6 +167,9 @@ pub(super) fn of_parse_error(
     if p.message.starts_with("Unknown character set: ") {
         return (1115, "42000", p.message.clone());
     }
+    if p.message == spg_sql::parser::mysql_row_operand::ROW_OPERAND {
+        return (1241, "21000", p.message.clone());
+    }
     if p.message == "No tables used" {
         return (1096, "HY000", p.message.clone());
     }
@@ -178,8 +183,13 @@ pub(super) fn of_parse_error(
     (1064, "42000", text)
 }
 
-/// A key of a table definition the engine refused in PostgreSQL's words.
+/// A key of a table definition the engine refused in PostgreSQL's words,
+/// or a subquery of more than one column where one value is wanted.
 pub(super) fn of_key_fault(msg: &str) -> Option<(u16, &'static str, String)> {
+    if msg == "subquery must return only one column" {
+        let operand = spg_sql::parser::mysql_row_operand::ROW_OPERAND;
+        return Some((1241, "21000", operand.into()));
+    }
     if msg.starts_with("multiple primary keys for table \"") {
         return Some((1068, "42000", String::from("Multiple primary key defined")));
     }

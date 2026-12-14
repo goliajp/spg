@@ -9,6 +9,7 @@
 
 pub(crate) mod dml_types;
 mod expr;
+pub(crate) mod mysql_row_operand;
 mod scope;
 
 use alloc::boxed::Box;
@@ -140,6 +141,7 @@ pub(crate) fn check_statement(engine: &Engine, stmt: &Statement) -> Result<(), E
 /// Collation checks before a SELECT reads rows.
 pub(crate) fn check_select(engine: &Engine, s: &SelectStatement) -> Result<(), EngineError> {
     if engine.sess().speaks_mysql {
+        mysql_row_operand::check(s)?;
         return crate::eval::check_mysql_regexp_collations(engine, s);
     }
     let w = Walk {

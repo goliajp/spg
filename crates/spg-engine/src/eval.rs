@@ -190,6 +190,7 @@ use math::{
     f64_exp, f64_ln, f64_powi, f64_round_half_away, f64_trunc, prng_next_f64, prng_next_u64,
 };
 pub(crate) use regexp::mysql::check_select as check_mysql_regexp_collations;
+pub(crate) use regexp::mysql::expressions as mysql_select_expressions;
 pub(crate) use regexp::regexp_split;
 pub(crate) use regexp::{CompiledRe, compile_re, compiled_is_match, regexp_matches_rows};
 use regexp::{regexp_matches, regexp_replace};

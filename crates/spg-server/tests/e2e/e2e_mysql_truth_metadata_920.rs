@@ -219,3 +219,6 @@ fn mysql_in_over_a_union_may_be_null() {
     }
     assert_eq!(row, expected);
 }
+
+pub(crate) mod both;
+mod row_operand;

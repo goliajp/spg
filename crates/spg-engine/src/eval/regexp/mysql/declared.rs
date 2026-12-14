@@ -53,7 +53,7 @@ fn check_return_option(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Resu
     Err(super::bad_return_option())
 }
 
-fn expressions(select: &SelectStatement) -> impl Iterator<Item = &Expr> {
+pub(crate) fn expressions(select: &SelectStatement) -> impl Iterator<Item = &Expr> {
     let projections = select.items.iter().filter_map(|item| match item {
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,

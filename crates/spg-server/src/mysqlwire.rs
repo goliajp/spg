@@ -1838,8 +1838,8 @@ fn handle_com_stmt_prepare(
                 (param_oids.len() as u16, cols, warnings)
             }
             Err(e) => {
-                let msg = format!("{e:?}");
-                return write_packet(stream, start_seqno, &encode_err_packet(1064, "42000", &msg));
+                let (errno, state, msg) = errno::of_parse_error(sql, &e);
+                return write_packet(stream, start_seqno, &encode_err_packet(errno, state, &msg));
             }
         }
     };

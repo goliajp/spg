@@ -694,6 +694,7 @@ mod default_expr;
 mod explain;
 mod key_parts;
 mod mysql_interval;
+pub mod mysql_row_operand;
 pub use current_of::{CURRENT_OF, current_of};
 use mysql_interval::{make_interval_call, mysql_interval_unit};
 mod declare_cursor;
@@ -19025,6 +19026,7 @@ impl Parser {
             if matches!(self.peek(), Token::Distinct) {
                 return self.parse_row_distinct(row, negated);
             }
+            self.row_test()?;
             if !matches!(self.peek(), Token::Null) {
                 return Err(self.err(alloc::format!(
                     "expected NULL after row IS [NOT], got {:?}",
@@ -19056,13 +19058,7 @@ impl Parser {
             // `(1,'a')::text` → `(1,a)`, `SELECT (1,2,3)` → `(1,2,3)`. Postfix
             // (`::text`, `.field`) applies at the caller just as it does for the
             // ROW(...) node. All the comparison / predicate forms returned above.
-            _ => {
-                return Ok(Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: String::from("row"),
-                    args: row,
-                });
-            }
+            _ => return Ok(Self::row_value(row)),
         };
         let operator = self.pos;
         self.advance();
@@ -20957,11 +20953,7 @@ impl Parser {
                 if comparison_follows && !row_items.is_empty() {
                     return self.parse_row_comparison_tail(row_items);
                 }
-                return Ok(Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: String::from("row"),
-                    args: row_items,
-                });
+                return Ok(Self::row_value(row_items));
             }
             if let Some(call) = self.parse_xml_head(&first)? {
                 return Ok(call);
