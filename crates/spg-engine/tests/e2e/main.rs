@@ -811,6 +811,7 @@ mod e2e_mysql_set_bitmask_round390;
 mod e2e_mysql_set_fns;
 mod e2e_mysql_setop_collation_round410;
 mod e2e_mysql_sha1_hex_round415;
+mod e2e_mysql_short_circuit_920;
 mod e2e_mysql_statistics_columns_920;
 mod e2e_mysql_stddev_pop_round381;
 mod e2e_mysql_str_coerce_round408;
