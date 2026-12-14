@@ -28,6 +28,8 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Incorrect DATE value:", 1525, "HY000"),
     ("Incorrect DATETIME value:", 1525, "HY000"),
     ("Unknown character set: ", 1115, "42000"),
+    ("Cannot create a JSON value from a string ", 3144, "22032"),
+    ("Incorrect type for argument ", 3064, "HY000"),
     // a row where one value is wanted
     ("Operand should contain 1 column(s)", 1241, "21000"),
     // an integer variable given a string, decimal, ON or NULL (measured on 9.7.4)

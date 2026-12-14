@@ -2,7 +2,8 @@
 //! release stored: INSTR, LOCATE and POSITION compared by the collation of
 //! both strings, so `instr('Bb', 'b' COLLATE utf8mb4_bin)` and
 //! `instr('Bb', BINARY 'b')` stored 2, where this release, as MySQL 9.7
-//! does, searches by the string searched alone and answers 1.
+//! does, searches by the string searched alone and answers 1. JSON_QUOTE
+//! quoted a binary string, which this release refuses as MySQL does.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -41,4 +42,19 @@ fn mysql_search_replays_an_older_release_by_both_collations() {
         e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
     }
     assert_eq!(texts(&mut e, "SELECT v FROM s ORDER BY id"), "1,1,1,1");
+}
+
+#[test]
+fn mysql_json_quote_replays_an_older_release_quoting_a_binary_string() {
+    let mut e = Engine::new();
+    e.set_mysql_dialect(true);
+    e.execute("CREATE TABLE q (v text)").unwrap();
+    let sql = "INSERT INTO q SELECT json_quote(_binary 'a')";
+    e.replay_as_older_release(true);
+    e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    e.replay_as_older_release(false);
+    assert_eq!(texts(&mut e, "SELECT v FROM q"), "\"a\"");
+    let err = e.execute(sql).unwrap_err().to_string();
+    assert!(err.contains("CHARACTER SET 'binary'"), "{err}");
+    assert_eq!(texts(&mut e, "SELECT count(*) FROM q"), "1");
 }

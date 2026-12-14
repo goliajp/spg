@@ -1,7 +1,8 @@
 //! The MySQL functions that compare strings as `=` does, by the collation
 //! of their arguments: `instr('ab', 'B')` is 2, `strcmp('a', 'A')` 0, and
 //! `nullif('a', 'A')` NULL, and the regexp functions ignore case by the
-//! same collation (`regexp_like('abc', 'B')` is 1). Measured on MySQL 9.7.
+//! same collation (`regexp_like('abc', 'B')` is 1). `json_quote` refuses an
+//! argument of the binary character set. Measured on MySQL 9.7.
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -22,6 +23,7 @@ pub(super) fn is_one(name: &str, ctx: &EvalContext<'_>) -> bool {
             "field",
             "find_in_set",
             "instr",
+            "json_quote",
             "locate",
             "nullif",
             "position",
@@ -43,6 +45,13 @@ pub(super) fn call(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Option<Value<'static>>, EvalError> {
+    // an older release's log quoted any argument
+    if let [arg] = args
+        && name.eq_ignore_ascii_case("json_quote")
+        && !crate::replay_mode::older_release()
+    {
+        return json_quote(arg, row, ctx).map(Some);
+    }
     let [first, second, ..] = args else {
         return Ok(None);
     };
@@ -81,6 +90,33 @@ pub(super) fn call(
         None => super::apply_function(name, &values, ctx).map(Some),
     }
 }
+
+/// MySQL quotes a character string only: a binary string, whose bytes
+/// have no character set, and any other type are refused.
+fn json_quote(
+    arg: &Expr,
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let value = eval_expr(arg, row, ctx)?;
+    let binary = match arg {
+        Expr::Collate { collation, .. } => collation.eq_ignore_ascii_case("binary"),
+        other => super::resolve::is_binary_coerced(other),
+    };
+    let detail = match value {
+        Value::Null => return Ok(Value::Null),
+        Value::Bytes(_) => JSON_OF_BINARY,
+        Value::Text(_) if binary => JSON_OF_BINARY,
+        Value::Text(_) => return super::apply_function("json_quote", &[value], ctx),
+        _ => "Incorrect type for argument 1 in function json_quote.",
+    };
+    Err(EvalError::TypeMismatch {
+        detail: String::from(detail),
+    })
+}
+
+const JSON_OF_BINARY: &str =
+    "Cannot create a JSON value from a string with CHARACTER SET 'binary'.";
 
 fn nullif(
     a: &Expr,

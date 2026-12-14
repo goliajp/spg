@@ -222,4 +222,5 @@ fn mysql_in_over_a_union_may_be_null() {
 
 mod binary_search;
 pub(crate) mod both;
+mod json_quote_binary;
 mod row_operand;
