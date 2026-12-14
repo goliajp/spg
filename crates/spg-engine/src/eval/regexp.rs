@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
-use super::{EvalError, text_arg};
+use super::EvalError;
 
 mod bounds;
 pub(super) mod calls;
@@ -26,7 +26,7 @@ use bounds::{consume_lazy_suffix, quantifier_at, re_parse_bound, skip_comments};
 pub(crate) use calls::regexp_matches_rows;
 pub(crate) use calls::regexp_split;
 pub(super) use calls::{regexp_match, regexp_matches, regexp_replace};
-use flags::{Opts, compile_with};
+use flags::{Opts, compile_with, text_arg};
 use fold::fold_case;
 pub(super) use positions::{regexp_count, regexp_instr, regexp_like, regexp_substr};
 pub(crate) use similar::similar_to_regex;

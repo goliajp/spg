@@ -3,6 +3,7 @@
 
 mod anchors;
 mod binary;
+pub(crate) mod cache;
 mod case_fold;
 mod declared;
 mod fixed;
@@ -14,6 +15,7 @@ pub(super) use replacement::named_group;
 
 use alloc::borrow::Cow;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use spg_storage::Value;
@@ -21,8 +23,8 @@ use spg_storage::Value;
 use spg_sql::ast::{Expr, Literal};
 
 use super::flags::compile_named;
-use super::{ClassMember, CompiledRe, Opts, ReNode, max_group, re_find, re_find_caps};
-use crate::eval::{EvalContext, EvalError, mysql_number_of, text_arg, value_to_f64};
+use super::{ClassMember, CompiledRe, Opts, ReNode, max_group, re_find, re_find_caps, text_arg};
+use crate::eval::{EvalContext, EvalError, mysql_number_of, value_to_f64};
 
 /// [`call`] where only the values are known: the session's collation
 /// decides the case, as it does for literals.
@@ -71,7 +73,7 @@ pub(crate) fn call(
     {
         return Some(value);
     }
-    Some(Call::new(name, args, fold).and_then(|c| match name {
+    Some(Call::new(name, args, fold, ctx).and_then(|c| match name {
         "regexp_like" => like(&c),
         "regexp_instr" => instr(&c, args),
         "regexp_substr" => substr(&c),
@@ -100,7 +102,7 @@ struct Built {
 struct Call<'a> {
     name: &'a str,
     subject: Vec<char>,
-    re: Built,
+    re: Arc<Built>,
     /// the position as given, counted from 1
     pos: i64,
     occurrence: i64,
@@ -133,13 +135,18 @@ fn check_beside_null(name: &str, args: &[Value<'_>], fold: bool) -> Result<(), E
 }
 
 impl<'a> Call<'a> {
-    fn new(name: &'a str, args: &[Value<'_>], fold: bool) -> Result<Self, EvalError> {
+    fn new(
+        name: &'a str,
+        args: &[Value<'_>],
+        fold: bool,
+        ctx: &EvalContext<'_>,
+    ) -> Result<Self, EvalError> {
         let (first, flags_at) = layout(name);
         let flags = args.get(flags_at).map(text).transpose()?;
         let mode = match_type(name, flags.as_deref(), fold)?;
         Ok(Self {
             name,
-            re: build(&text(&args[1])?, mode)?,
+            re: cache::compiled(&text(&args[1])?, mode, ctx)?,
             subject: text(&args[0])?.chars().collect(),
             pos: args.get(first).map_or(1, int),
             occurrence: args.get(first + 1).map_or(0, int),
@@ -183,11 +190,7 @@ impl<'a> Call<'a> {
 
 /// What a match type asks for: ignore case, `^` and `$` at lines, `.`
 /// matching a newline.
-fn match_type(
-    name: &str,
-    flags: Option<&str>,
-    fold: bool,
-) -> Result<(bool, bool, bool, bool), EvalError> {
+fn match_type(name: &str, flags: Option<&str>, fold: bool) -> Result<cache::Mode, EvalError> {
     let (mut ci, mut lines, mut dot_all, mut unix_lines) = (fold, false, false, false);
     for c in flags.unwrap_or_default().chars() {
         match c {
@@ -207,10 +210,7 @@ fn match_type(
     Ok((ci, lines, dot_all, unix_lines))
 }
 
-fn build(
-    pattern: &str,
-    (ci, lines, dot_all, unix_lines): (bool, bool, bool, bool),
-) -> Result<Built, EvalError> {
+fn build(pattern: &str, (ci, lines, dot_all, unix_lines): cache::Mode) -> Result<Built, EvalError> {
     crate::bump_counter!(crate::cost_counters::MYSQL_REGEX_COMPILES);
     if pattern.is_empty() {
         return Err(empty_pattern());

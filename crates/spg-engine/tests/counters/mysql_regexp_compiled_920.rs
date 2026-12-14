@@ -1,6 +1,8 @@
 //! A literal pattern of MySQL's `regexp_like` / `REGEXP` in a filter is
 //! compiled once for the statement. Sent to the call per row instead, it
-//! compiled the pattern for every row it was asked about.
+//! compiled the pattern for every row it was asked about; so did any pattern
+//! of `regexp_instr`, `regexp_substr` and `regexp_replace`, which now compile
+//! each distinct pattern once.
 
 use spg_engine::Engine;
 use spg_engine::cost_counters::MYSQL_REGEX_COMPILES;
@@ -21,6 +23,10 @@ fn mysql_regexp_compiled_once_per_statement() {
         "SELECT count(*) FROM t WHERE c REGEXP 'ROW1'",
         "SELECT count(*) FROM t WHERE b NOT RLIKE 'row1'",
         "SELECT count(*) FROM t WHERE regexp_like(c, '^row[0-9]+$', 'c')",
+        "SELECT count(regexp_replace(c, '[a-zß]', 'x')) FROM t",
+        "SELECT sum(length(regexp_substr(c, '[a-zß]+'))) FROM t",
+        "SELECT sum(regexp_instr(c, '[一-龥]+')), sum(regexp_instr(b, 'ROW')) FROM t",
+        "SELECT count(regexp_substr(c, left(b, 3))) FROM t",
     ] {
         let before = MYSQL_REGEX_COMPILES.load(Relaxed);
         e.execute(sql).unwrap();

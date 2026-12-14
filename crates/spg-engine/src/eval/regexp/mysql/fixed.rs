@@ -49,7 +49,7 @@ pub(super) fn call(
             (other, _) => other.clone().into_owned(),
         })
         .collect();
-    Some(Call::new(name, &args, fold).and_then(|c| match name {
+    Some(Call::new(name, &args, fold, ctx).and_then(|c| match name {
         "regexp_like" => like(&c),
         _ => instr(&c, &args),
     }))

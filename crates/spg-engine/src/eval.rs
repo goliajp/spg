@@ -319,6 +319,7 @@ pub struct EvalContext<'a> {
     /// How many columns `table_alias` has, when others follow them: the
     /// sources a write joins, or the row ON CONFLICT turned away.
     pub(crate) own_columns: Option<usize>,
+    pub(crate) mysql_patterns: core::cell::RefCell<Vec<regexp::mysql::cache::Compiled>>,
 }
 
 /// v7.38 (T24) — the transaction-id surface PG's `txid_*` family exposes.
@@ -436,6 +437,7 @@ impl<'a> EvalContext<'a> {
             typing_only: false,
             padded: core::cell::RefCell::new(Vec::new()),
             own_columns: None,
+            mysql_patterns: core::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -5200,21 +5202,6 @@ fn error_on_null(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
         });
     }
     Ok(args[0].clone().into_owned())
-}
-
-/// A regex argument as text; NULL is None, which the caller answers as NULL.
-fn text_arg(v: &Value) -> Result<Option<String>, EvalError> {
-    match v {
-        Value::Text(s) => Ok(Some(s.to_string())),
-        Value::Char1(c) => Ok(Some(crate::conversions::format_char1(*c))),
-        Value::Null => Ok(None),
-        other => Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "regex function expects TEXT arg, got {}",
-                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-            ),
-        }),
-    }
 }
 
 // month names for the date formatters in `eval::strings` (`date_format_mysql`)

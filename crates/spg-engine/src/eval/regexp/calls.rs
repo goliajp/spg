@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use spg_storage::Value;
 
 use super::flags::{Opts, compile_with, prepare};
-use super::{Caps, max_group, re_find_caps, scan};
-use crate::eval::{EvalError, text_arg};
+use super::{Caps, max_group, re_find_caps, scan, text_arg};
+use crate::eval::EvalError;
 
 fn wrong_arity(name: &str, args: &[Value<'_>]) -> EvalError {
     EvalError::WrongArity {

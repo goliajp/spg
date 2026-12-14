@@ -20,20 +20,20 @@ pub(super) fn call(
         return Some(Err(error));
     }
     match name {
-        "regexp_like" => Some(Call::new(name, &arguments(args), false).and_then(|c| like(&c))),
+        "regexp_like" => Some(Call::new(name, &arguments(args), false, ctx).and_then(|c| like(&c))),
         "regexp_instr" if matches!(args[0], Value::Bytes(_)) => {
             let args = arguments(args);
-            Some(Call::new(name, &args, false).and_then(|c| instr(&c, &args)))
+            Some(Call::new(name, &args, false, ctx).and_then(|c| instr(&c, &args)))
         }
         "regexp_substr" if matches!(args[0], Value::Bytes(_)) => Some(
-            Call::new(name, &arguments(args), false)
+            Call::new(name, &arguments(args), false, ctx)
                 .and_then(|c| substr(&c))
                 .map(bytes),
         ),
         "regexp_replace" if matches!(args[0], Value::Bytes(_)) => {
             let args = arguments(args);
             Some(
-                Call::new(name, &args, false)
+                Call::new(name, &args, false, ctx)
                     .and_then(|c| replace(&c, &args))
                     .map(bytes),
             )

@@ -144,3 +144,75 @@ fn mysql_regexp_replays_an_older_release_without_unicode_folding() {
         "2"
     );
 }
+
+/// A statement keeps the patterns it compiled by pattern text and match
+/// type: the same pattern with and without `c`, and on a case-insensitive
+/// and a `utf8mb4_bin` column, gets a pattern of its own each, also when
+/// twelve patterns rotate through the eight kept and every row replaces
+/// entries; three match types per row keep a replaced entry from always
+/// having held the same one. The answers are MySQL 9.7.4's.
+#[test]
+fn mysql_regexp_statement_keeps_each_pattern_by_match_type() {
+    let mut e = Engine::new();
+    e.set_mysql_dialect(true);
+    e.execute(
+        "CREATE TABLE rk (id INT, a VARCHAR(20), b VARCHAR(20) COLLATE utf8mb4_bin, p VARCHAR(16))",
+    )
+    .unwrap();
+    let patterns = [
+        "a", "b+", "c.", "[d]", "e$", "^qq", "g|z", "h?i", "j{1}", "k", "l", "m[a-z]",
+    ];
+    let subjects = ["qqAbCdEfGhIjKlMn", "qqabcdefghijklmn", "qqABCDEFGHIJKLMN"];
+    let values: Vec<String> = (0..24)
+        .map(|i| {
+            let s = subjects[i % 3];
+            format!("({i},'{s}','{s}','{}')", patterns[i % 12])
+        })
+        .collect();
+    e.execute(&format!("INSERT INTO rk VALUES {}", values.join(",")))
+        .unwrap();
+    let sql = "SELECT id, regexp_instr(a,'B'), regexp_instr(a,'B',1,1,0,'c'), regexp_instr(b,'B'), \
+               regexp_instr(b,'B',1,1,0,'i'), regexp_instr(a,p), regexp_instr(b,p), \
+               regexp_instr(a,p,1,1,0,'c'), regexp_instr(b,p,1,1,0,'i'), \
+               regexp_instr(a,p,1,1,0,'m') FROM rk ORDER BY id";
+    let QueryResult::Rows { rows, .. } = e.execute(sql).unwrap() else {
+        panic!("{sql}: expected rows");
+    };
+    let got: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            r.values
+                .iter()
+                .map(spg_engine::eval::value_to_text)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let want = [
+        "0 4 0 0 4 3 0 0 3 3",
+        "1 4 0 0 4 4 4 4 4 4",
+        "2 4 4 4 4 5 0 0 5 5",
+        "3 4 0 0 4 6 6 6 6 6",
+        "4 4 0 0 4 0 0 0 0 0",
+        "5 4 4 4 4 1 1 1 1 1",
+        "6 4 0 0 4 9 0 0 9 9",
+        "7 4 0 0 4 10 10 10 10 10",
+        "8 4 4 4 4 12 0 0 12 12",
+        "9 4 0 0 4 13 0 0 13 13",
+        "10 4 0 0 4 14 14 14 14 14",
+        "11 4 4 4 4 15 0 0 15 15",
+        "12 4 0 0 4 3 0 0 3 3",
+        "13 4 0 0 4 4 4 4 4 4",
+        "14 4 4 4 4 5 0 0 5 5",
+        "15 4 0 0 4 6 6 6 6 6",
+        "16 4 0 0 4 0 0 0 0 0",
+        "17 4 4 4 4 1 1 1 1 1",
+        "18 4 0 0 4 9 0 0 9 9",
+        "19 4 0 0 4 10 10 10 10 10",
+        "20 4 4 4 4 12 0 0 12 12",
+        "21 4 0 0 4 13 0 0 13 13",
+        "22 4 0 0 4 14 14 14 14 14",
+        "23 4 4 4 4 15 0 0 15 15",
+    ];
+    assert_eq!(got, want);
+}

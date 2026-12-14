@@ -7,14 +7,29 @@
 //! behaviour, `t`/`x` tight or expanded syntax, `b`/`e`/`q` the flavour
 //! (basic, extended, quoted literal).
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_storage::Value;
 
 use super::posix::{basic_to_advanced, extended_to_advanced};
 use super::{ReNode, fold_case, re_parse_alt, strip_regex_extended_whitespace};
-use crate::eval::{EvalError, text_arg};
+use crate::eval::EvalError;
+
+/// A regex argument as text; NULL is None, which the caller answers as NULL.
+pub(super) fn text_arg(v: &Value) -> Result<Option<String>, EvalError> {
+    match v {
+        Value::Text(s) => Ok(Some(s.to_string())),
+        Value::Char1(c) => Ok(Some(crate::conversions::format_char1(*c))),
+        Value::Null => Ok(None),
+        other => Err(EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "regex function expects TEXT arg, got {}",
+                crate::conversions::pg_type_name_for_error_opt(other.data_type())
+            ),
+        }),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Flavor {
