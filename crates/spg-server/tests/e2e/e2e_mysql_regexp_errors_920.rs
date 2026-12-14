@@ -5,6 +5,7 @@ use crate::e2e_mysqlwire_query::{
 };
 
 mod case_fold;
+mod result_ctas;
 mod result_values;
 mod result_wire;
 
