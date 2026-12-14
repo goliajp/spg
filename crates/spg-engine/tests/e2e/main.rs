@@ -1642,6 +1642,7 @@ mod e2e_mod;
 mod e2e_multi_col_exists_pullup;
 mod e2e_multi_col_index;
 mod e2e_multirange;
+mod e2e_mysql_collated_older_920;
 mod e2e_mysql_conditional;
 mod e2e_mysql_face_v7400;
 mod e2e_mysql_inline_enum;

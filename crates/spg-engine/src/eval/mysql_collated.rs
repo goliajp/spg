@@ -53,8 +53,16 @@ pub(super) fn call(
     for a in args {
         values.push(eval_expr(a, row, ctx)?);
     }
-    let by = super::resolve::text_compare_of(first, second, ctx);
     let lower = name.to_ascii_lowercase();
+    // a search goes by the string searched, whatever the one sought is; an
+    // older release's log replays the collation of both
+    let older = crate::replay_mode::older_release();
+    let by = match lower.as_str() {
+        _ if older => super::resolve::text_compare_of(first, second, ctx),
+        "instr" | "position" => super::resolve::text_compare_of(first, first, ctx),
+        "locate" => super::resolve::text_compare_of(second, second, ctx),
+        _ => super::resolve::text_compare_of(first, second, ctx),
+    };
     if lower.starts_with("regexp_")
         && let Some(v) = super::regexp::mysql::call(&lower, &values, by.fold_case, args, ctx)
     {
@@ -64,8 +72,8 @@ pub(super) fn call(
         "strcmp" => strcmp(&values, &by),
         "field" => field(&values, &by),
         "find_in_set" if by.fold_case => find_in_set(&values),
-        "instr" | "position" if by.fold_case => search(values.first(), values.get(1), None),
-        "locate" if by.fold_case => search(values.get(1), values.first(), values.get(2)),
+        "instr" | "position" if by.fold_case => search(values.first(), values.get(1), None, !older),
+        "locate" if by.fold_case => search(values.get(1), values.first(), values.get(2), !older),
         _ => None,
     };
     match found {
@@ -159,13 +167,20 @@ fn find_in_set(values: &[Value<'_>]) -> Option<Value<'static>> {
 
 /// Where `needle` first is in `hay`, from its character `from` on, case and
 /// accents folded; a character may fold to two (`ß` to `ss`), and a match
-/// begins at a whole one.
+/// begins at a whole one. A binary `needle` is read as its characters when
+/// `read_bytes`.
 fn search(
     hay: Option<&Value<'_>>,
     needle: Option<&Value<'_>>,
     from: Option<&Value<'_>>,
+    read_bytes: bool,
 ) -> Option<Value<'static>> {
-    let (hay, needle) = (text(hay?)?, text(needle?)?);
+    // a binary string sought in a character string is read as its characters
+    let needle = match needle? {
+        Value::Bytes(b) if read_bytes => String::from_utf8_lossy(b),
+        other => text(other)?,
+    };
+    let hay = text(hay?)?;
     let from = match from {
         None => 1,
         Some(Value::SmallInt(n)) => i64::from(*n),

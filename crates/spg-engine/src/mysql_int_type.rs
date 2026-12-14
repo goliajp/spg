@@ -226,7 +226,7 @@ fn function(name: &str, args: &[Expr], col: &dyn Fn(&ColumnName) -> Option<Int>)
         "sign" | "count" | "count_star" | "bit_count" | "ord" => fixed(20),
         "unix_timestamp" if !args.is_empty() => fixed(20),
         "length" | "char_length" | "character_length" | "octet_length" | "locate" | "instr"
-        | "field" => fixed(10),
+        | "position" | "field" => fixed(10),
         "crc32" => Some(Int::big(10, true)),
         "year" => Some(Int::big(4, true)),
         "datediff" => fixed(8),

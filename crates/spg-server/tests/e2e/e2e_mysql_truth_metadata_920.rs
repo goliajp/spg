@@ -220,5 +220,6 @@ fn mysql_in_over_a_union_may_be_null() {
     assert_eq!(row, expected);
 }
 
+mod binary_search;
 pub(crate) mod both;
 mod row_operand;
