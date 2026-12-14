@@ -39,6 +39,64 @@ fn one_letter_lists_the_one_character_foldings() {
 }
 
 #[test]
+fn many_lists_the_multi_letter_foldings_by_folding() {
+    let mut from_folds: Vec<(&str, char)> = FOLDS
+        .iter()
+        .filter(|&&(_, f)| f.chars().nth(1).is_some())
+        .map(|&(k, f)| (f, k))
+        .collect();
+    from_folds.sort_unstable();
+    assert_eq!(MANY, &from_folds[..]);
+    let run: Vec<char> = "ss".chars().collect();
+    assert_eq!(folding_to(&run).collect::<Vec<_>>(), ['\u{DF}', '\u{1E9E}']);
+}
+
+#[test]
+fn pairs_lists_how_every_multi_letter_folding_starts() {
+    let mut from_folds: Vec<(char, char)> = MANY
+        .iter()
+        .filter_map(|&(f, _)| {
+            let mut chars = f.chars();
+            Some((chars.next()?, chars.next()?))
+        })
+        .collect();
+    from_folds.dedup();
+    assert_eq!(PAIRS, &from_folds[..]);
+}
+
+#[test]
+fn a_character_outside_the_cased_spans_is_only_itself() {
+    for &(_, to) in ONE_LETTER {
+        assert!(cased(to), "{to:?}");
+    }
+    for c in (0..0x3_0000)
+        .filter_map(char::from_u32)
+        .filter(|&c| !cased(c))
+    {
+        assert_eq!(members(c, fold_of(c)), [c], "{c:?}");
+    }
+}
+
+#[test]
+fn ascii_members_are_what_the_case_tables_give() {
+    for c in (0..0x80u8).map(char::from) {
+        let fold = fold_of(c);
+        let mut found = Vec::new();
+        near(c, &mut found);
+        if let Fold::One(f) = fold {
+            near(f, &mut found);
+        }
+        for &(k, _) in FOLDS {
+            near(k, &mut found);
+        }
+        found.retain(|&m| fold_of(m) == fold);
+        found.sort_unstable();
+        found.dedup();
+        assert_eq!(ascii_members(c), found, "{c:?}");
+    }
+}
+
+#[test]
 fn every_character_with_a_case_is_in_a_cased_span() {
     let spanned = |c: char| CASED.iter().any(|&(lo, hi)| (lo..=hi).contains(&c));
     assert!(CASED.windows(2).all(|w| w[0].1 < w[1].0));

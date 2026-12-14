@@ -8,14 +8,13 @@
 //! matched left to right without overlaps: `sss` takes the first two
 //! letters as the run.
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 mod tables;
 #[cfg(test)]
 mod tests;
 
-use tables::{CASED, FOLDS, ONE_LETTER};
+use tables::{CASED, FOLDS, MANY, ONE_LETTER, PAIRS};
 
 use super::super::{ClassMember, ReNode, variable_length};
 
@@ -28,6 +27,9 @@ enum Fold {
 }
 
 fn fold_of(c: char) -> Fold {
+    if c.is_ascii() {
+        return Fold::One(c.to_ascii_lowercase());
+    }
     if let Ok(at) = FOLDS.binary_search_by_key(&c, |&(k, _)| k) {
         let folded = FOLDS[at].1;
         let mut chars = folded.chars();
@@ -44,6 +46,22 @@ fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
         (Some(c), None) => Some(c),
         _ => None,
     }
+}
+
+/// Whether `c` lies in a [`CASED`] span; a character outside them is its
+/// own folding and no other character's.
+fn cased(c: char) -> bool {
+    let at = CASED.partition_point(|&(_, hi)| hi < c);
+    CASED.get(at).is_some_and(|&(lo, _)| lo <= c)
+}
+
+/// The characters whose folding is the letters `run`.
+fn folding_to(run: &[char]) -> impl Iterator<Item = char> + '_ {
+    let from = MANY.partition_point(|&(f, _)| f.chars().lt(run.iter().copied()));
+    MANY[from..]
+        .iter()
+        .take_while(|&&(f, _)| f.chars().eq(run.iter().copied()))
+        .map(|&(_, k)| k)
 }
 
 /// The one-character folding a backreference compares by.
@@ -68,26 +86,48 @@ fn near(c: char, out: &mut Vec<char>) {
 /// Every single character whose folding is `fold`; `c` is one of them,
 /// or, for a one-letter folding, the folding itself.
 fn members(c: char, fold: Fold) -> Vec<char> {
+    if c.is_ascii() {
+        return ascii_members(c);
+    }
+    let f = match fold {
+        Fold::One(f) => f,
+        // only the characters [`MANY`] lists fold to several letters
+        Fold::Many(letters) => {
+            let from = MANY.partition_point(|&(to, _)| to < letters);
+            return MANY[from..]
+                .iter()
+                .take_while(|&&(to, _)| to == letters)
+                .map(|&(_, k)| k)
+                .collect();
+        }
+    };
     let mut found = Vec::new();
     near(c, &mut found);
-    if let Fold::One(f) = fold {
-        near(f, &mut found);
-    }
-    // of the characters with a folding of their own, those with this one
-    // and what their cases reach
-    match fold {
-        Fold::One(f) => ONE_LETTER
-            .iter()
-            .filter(|&&(_, to)| to == f)
-            .for_each(|&(k, _)| near(k, &mut found)),
-        Fold::Many(letters) => FOLDS
-            .iter()
-            .filter(|&&(_, to)| to == letters)
-            .for_each(|&(k, _)| near(k, &mut found)),
-    }
+    near(f, &mut found);
+    // of the characters with a one-letter folding of their own, those with
+    // this one and what their cases reach
+    ONE_LETTER
+        .iter()
+        .filter(|&&(_, to)| to == f)
+        .for_each(|&(k, _)| near(k, &mut found));
     found.retain(|&m| fold_of(m) == fold);
     found.sort_unstable();
     found.dedup();
+    found
+}
+
+/// [`members`] of an ASCII character, read without the case tables: its
+/// two cases, and the only characters folding to an ASCII letter, `ſ` to
+/// `s` and the kelvin sign to `k`, which sort after ASCII.
+fn ascii_members(c: char) -> Vec<char> {
+    let low = c.to_ascii_lowercase();
+    let mut found = alloc::vec![c.to_ascii_uppercase(), low];
+    found.dedup();
+    match low {
+        's' => found.push('\u{17F}'),
+        'k' => found.push('\u{212A}'),
+        _ => {}
+    }
     found
 }
 
@@ -101,6 +141,9 @@ fn class(chars: Vec<char>) -> ReNode {
 /// A literal: the class of its case-equivalents, and for a multi-letter
 /// folding also the letters it folds to.
 fn literal(c: char) -> ReNode {
+    if !cased(c) {
+        return ReNode::Literal(c);
+    }
     let fold = fold_of(c);
     let same = class(members(c, fold));
     match fold {
@@ -115,21 +158,21 @@ fn literal(c: char) -> ReNode {
 /// The characters with a multi-letter folding that the literals starting
 /// `items` spell, with how many literals that takes; the longest first.
 fn spelled(items: &[ReNode]) -> Option<(usize, Vec<char>)> {
-    let mut letters = String::new();
-    let mut runs = Vec::new();
+    let mut letters = [' '; 3];
+    let mut n = 0;
     for item in items.iter().take(3) {
         let ReNode::Literal(c) = item else { break };
         let Fold::One(f) = fold_of(*c) else { break };
-        letters.push(f);
-        runs.push(letters.clone());
+        letters[n] = f;
+        n += 1;
     }
-    runs.iter().enumerate().skip(1).rev().find_map(|(at, run)| {
-        let chars: Vec<char> = FOLDS
-            .iter()
-            .filter(|&&(_, f)| f == run.as_str())
-            .map(|&(k, _)| k)
-            .collect();
-        (!chars.is_empty()).then(|| (at + 1, chars))
+    // a pattern may be compiled per row: most runs stop here
+    if n < 2 || PAIRS.binary_search(&(letters[0], letters[1])).is_err() {
+        return None;
+    }
+    (2..=n).rev().find_map(|len| {
+        let chars: Vec<char> = folding_to(&letters[..len]).collect();
+        (!chars.is_empty()).then_some((len, chars))
     })
 }
 
@@ -157,33 +200,26 @@ pub(super) fn fold_case(node: &mut ReNode) {
             *variable = variable_length(inner);
         }
         ReNode::Lookahead { inner, .. } | ReNode::Group { inner, .. } => fold_case(inner),
-        ReNode::Concat(items) => *items = fold_run(core::mem::take(items)),
+        ReNode::Concat(items) => fold_run(items),
         ReNode::Alt(items) => items.iter_mut().for_each(fold_case),
         ReNode::Backref { ci, .. } => *ci = Some(simple),
         _ => {}
     }
 }
 
-fn fold_run(items: Vec<ReNode>) -> Vec<ReNode> {
-    let mut out = Vec::with_capacity(items.len());
+fn fold_run(items: &mut Vec<ReNode>) {
     let mut at = 0;
     while at < items.len() {
         if let Some((taken, chars)) = spelled(&items[at..]) {
-            let mut letters = items[at..at + taken].to_vec();
+            let mut letters: Vec<ReNode> = items.drain(at..at + taken).collect();
             letters.iter_mut().for_each(fold_case);
-            out.push(ReNode::Alt(alloc::vec![
-                ReNode::Concat(letters),
-                class(chars)
-            ]));
-            at += taken;
-            continue;
+            let run = ReNode::Alt(alloc::vec![ReNode::Concat(letters), class(chars)]);
+            items.insert(at, run);
+        } else {
+            fold_case(&mut items[at]);
         }
-        let mut item = items[at].clone();
-        fold_case(&mut item);
-        out.push(item);
         at += 1;
     }
-    out
 }
 
 /// The case-equivalents of a range's characters that fall outside it,
