@@ -37,13 +37,21 @@ pub(super) fn compiled(
     drop(kept);
     let built = Arc::new(super::build(pattern, mode)?);
     let mut kept = ctx.mysql_patterns.borrow_mut();
-    if kept.len() == KEPT {
-        kept.remove(0);
+    if kept.len() < KEPT {
+        kept.push(Compiled {
+            pattern: pattern.into(),
+            mode,
+            built: Arc::clone(&built),
+        });
+        return Ok(built);
     }
-    kept.push(Compiled {
-        pattern: pattern.into(),
-        mode,
-        built: Arc::clone(&built),
-    });
+    // rows that cycle through more patterns than are kept miss every time:
+    // the oldest entry's text buffer is reused rather than reallocated
+    kept.rotate_left(1);
+    let newest = &mut kept[KEPT - 1];
+    newest.pattern.clear();
+    newest.pattern.push_str(pattern);
+    newest.mode = mode;
+    newest.built = Arc::clone(&built);
     Ok(built)
 }
