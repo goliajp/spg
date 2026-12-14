@@ -36,7 +36,7 @@ struct Walk<'a> {
 /// mixes collations by rules of its own.
 pub(crate) fn check_statement(engine: &Engine, stmt: &Statement) -> Result<(), EngineError> {
     if engine.sess().speaks_mysql {
-        return Ok(());
+        return mysql_row_operand::check_write(stmt);
     }
     dml_types::refused_first(engine, stmt)?;
     let w = Walk {

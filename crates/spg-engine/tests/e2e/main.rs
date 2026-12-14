@@ -1652,6 +1652,7 @@ mod e2e_mysql_procedure;
 mod e2e_mysql_regexp_compiled_920;
 mod e2e_mysql_regexp_operand_920;
 mod e2e_mysql_rename_auto_increment_920;
+mod e2e_mysql_row_operand_older_920;
 mod e2e_mysql_time_alias;
 mod e2e_mysql_tinyint1_coerce;
 mod e2e_mysql_upsert;

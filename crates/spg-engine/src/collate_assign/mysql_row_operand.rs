@@ -7,7 +7,7 @@
 
 use alloc::collections::BTreeSet;
 
-use spg_sql::ast::{BinOp, Expr, SelectStatement};
+use spg_sql::ast::{BinOp, Expr, SelectStatement, Statement};
 use spg_sql::parser::mysql_row_operand::ROW_OPERAND;
 
 use crate::EngineError;
@@ -23,10 +23,24 @@ fn at(e: &Expr) -> usize {
 /// Refuse `select` when one of its expressions, or a subquery's, holds a
 /// row where one value is wanted.
 pub(crate) fn check(select: &SelectStatement) -> Result<(), EngineError> {
+    check_all(crate::eval::mysql_select_expressions(select))
+}
+
+/// The same refusal for an UPDATE's SET and WHERE and a DELETE's WHERE,
+/// before a row changes.
+pub(crate) fn check_write(stmt: &Statement) -> Result<(), EngineError> {
+    match stmt {
+        Statement::Update(u) => check_all(u.assignments.iter().map(|(_, e)| e).chain(&u.where_)),
+        Statement::Delete(d) => check_all(d.where_.iter()),
+        _ => Ok(()),
+    }
+}
+
+fn check_all<'a>(exprs: impl Iterator<Item = &'a Expr>) -> Result<(), EngineError> {
     if crate::replay_mode::older_release() {
         return Ok(());
     }
-    for expr in crate::eval::mysql_select_expressions(select) {
+    for expr in exprs {
         // the rows a comparison of rows holds, met before them in the walk
         let mut taken = BTreeSet::new();
         expr.for_each_node(

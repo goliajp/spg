@@ -34,6 +34,7 @@ impl Engine {
         }
         self.check_mysql_temporal_declarations(stmt)?;
         self.check_mysql_prepared_distinct_order(stmt)?;
+        crate::collate_assign::mysql_row_operand::check_write(stmt)?;
         if let Statement::Select(select) = stmt {
             crate::collate_assign::mysql_row_operand::check(select)?;
             crate::eval::check_mysql_regexp_collations(self, select)?;
