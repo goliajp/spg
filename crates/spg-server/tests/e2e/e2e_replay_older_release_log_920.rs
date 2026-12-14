@@ -166,6 +166,44 @@ fn an_older_release_log_replays_mysql_regexp_calls_to_what_it_committed() {
     child.wait().unwrap();
 }
 
+/// A MySQL CREATE TABLE … SELECT of regexp_substr and regexp_replace that
+/// 9.1.0 logged replays to the `text` columns 9.1.0 made, and the row with
+/// 12-character values 9.1.0 committed to them survives replay. The
+/// fixture is the log 9.1.0 left, in a MySQL session, after:
+///
+/// ```text
+///   create table m (id int, v varchar(9))
+///   insert into m values (1, 'abc')
+///   create table c as select id, regexp_substr(v,'b') a, regexp_replace(v,'b','X') r,
+///       regexp_substr(cast(v as binary),'b') cb, regexp_replace(cast(v as binary),'b','X') cr from m
+///   insert into c values (2, 'abcdefghijkl', 'abcdefghijkl', 'abcdefghijkl', 'abcdefghijkl')
+/// ```
+#[test]
+fn an_older_release_log_replays_mysql_regexp_table_columns() {
+    let dir = fixture("910-wal-mysql-regexp-ctas");
+    let (child, _) = start(&dir);
+    let mut child = across_restarts(&dir, child, |s| {
+        assert_eq!(
+            one(
+                s,
+                "SELECT string_agg(column_name || ':' || data_type, ',' ORDER BY ordinal_position) \
+                 FROM information_schema.columns WHERE table_name = 'c'"
+            ),
+            "id:integer,a:text,r:text,cb:text,cr:text"
+        );
+        assert_eq!(
+            one(
+                s,
+                "SELECT string_agg(concat_ws(':', id, a, r, cb, cr), ',' ORDER BY id) FROM c"
+            ),
+            "1:b:aXc:b:aXc,2:abcdefghijkl:abcdefghijkl:abcdefghijkl:abcdefghijkl"
+        );
+        assert_eq!(one(s, "SELECT count(*) FROM spg_wal_quarantine"), "0");
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// 9.1.0 committed `7:1` from `'abc' REGEXP BINARY 'B'` in a MySQL INSERT
 /// SELECT. The same log created a real DUAL table, copied its rows to
 /// another table, and created a view over it.
