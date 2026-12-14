@@ -38,6 +38,8 @@ pub(crate) use crate::describe_sample::{Dialect, Typing};
 pub(crate) use with_query::with_query_columns;
 mod output_expr;
 pub(crate) use output_expr::describe_output_expr;
+mod placeholders;
+pub(crate) use placeholders::max_placeholder;
 
 /// One-shot describe of a prepared `Statement`.
 ///
@@ -1660,49 +1662,6 @@ fn walk_placeholder_type_contexts(
                         }
                     }
                 });
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(crate) fn max_placeholder(stmt: &Statement) -> u16 {
-    let mut max: u16 = 0;
-    walk_statement(stmt, &mut |e| {
-        if let Expr::Placeholder(n) = e {
-            max = max.max(*n);
-        }
-    });
-    max
-}
-
-fn walk_statement(stmt: &Statement, f: &mut impl FnMut(&Expr)) {
-    match stmt {
-        Statement::Select(s) => walk_select(s, f),
-        Statement::Insert(s) => {
-            for row in &s.rows {
-                for e in row {
-                    walk_expr(e, f);
-                }
-            }
-        }
-        Statement::Update(s) => {
-            for (_, e) in &s.assignments {
-                walk_expr(e, f);
-            }
-            if let Some(w) = &s.where_ {
-                walk_expr(w, f);
-            }
-        }
-        Statement::Delete(s) => {
-            if let Some(w) = &s.where_ {
-                walk_expr(w, f);
-            }
-        }
-        // v7.39 (round 225) — the body is a whole Statement (SELECT or DML).
-        Statement::Explain(inner) => {
-            if let Statement::Select(sel) = &*inner.inner {
-                walk_select(sel, f);
             }
         }
         _ => {}
