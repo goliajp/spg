@@ -53,11 +53,18 @@
 //! The effect on errors is one-directional and matches PG's: an error
 //! that used to be raised may now be short-circuited past. It cannot
 //! introduce one.
+//!
+//! A MySQL warning is not one-directional: MySQL reads a string column
+//! compared with a number only on the rows the conjuncts written before
+//! it let through, and warns for each of them. A MySQL conjunction with
+//! such a conjunct keeps its written order.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{BinOp, Expr};
+
+use crate::eval::EvalContext;
 
 /// The same conjunction with its cheap, total conjuncts first, or
 /// `None` when there is nothing to move.
@@ -75,7 +82,7 @@ use spg_sql::ast::{BinOp, Expr};
 /// delete it — matched the baseline exactly.
 #[cold]
 #[inline(never)]
-pub(crate) fn reordered(e: &Expr) -> Option<Expr> {
+pub(crate) fn reordered(e: &Expr, ctx: &EvalContext<'_>) -> Option<Expr> {
     // Flattened BY REFERENCE, and cloned only if the answer is `Some`.
     // The first version collected owned clones before deciding, and the
     // decision is usually "nothing to move": on the customer profile
@@ -84,7 +91,7 @@ pub(crate) fn reordered(e: &Expr) -> Option<Expr> {
     // is entered far more often than once per query.
     let mut parts: Vec<&Expr> = Vec::new();
     flatten_and(e, &mut parts);
-    if parts.len() < 2 {
+    if parts.len() < 2 || crate::eval::mysql_truth::keeps_written_order(&parts, ctx) {
         return None;
     }
     let cheap_count = parts.iter().take_while(|p| cheap_and_total(p)).count();

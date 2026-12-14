@@ -5939,7 +5939,7 @@ impl Engine {
                 // that file, and adding a function to it cost this
                 // query 11 % through layout alone while doing no work
                 // for it. See `crate::qualorder`.
-                match crate::qualorder::reordered(w) {
+                match crate::qualorder::reordered(w, &ctx) {
                     Some(r) => eval::compile_expr(&r, &ctx),
                     None => eval::compile_expr(w, &ctx),
                 }
@@ -6264,7 +6264,7 @@ impl Engine {
                 // that file, and adding a function to it cost this
                 // query 11 % through layout alone while doing no work
                 // for it. See `crate::qualorder`.
-                match crate::qualorder::reordered(w) {
+                match crate::qualorder::reordered(w, &ctx) {
                     Some(r) => eval::compile_expr(&r, &ctx),
                     None => eval::compile_expr(w, &ctx),
                 }

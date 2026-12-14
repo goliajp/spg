@@ -27,7 +27,7 @@ pub(crate) mod mysql_numbers;
 pub(crate) mod mysql_operands;
 pub(crate) mod mysql_row_order;
 pub(crate) mod mysql_temporal_cmp;
-mod mysql_truth;
+pub(crate) mod mysql_truth;
 pub(crate) use mysql_truth::{as_mysql_truth, predicate_is_true};
 use mysql_truth::{eval_mysql_connective, mysql_not, mysql_truthy};
 pub(crate) mod mysql_unix_timestamp;

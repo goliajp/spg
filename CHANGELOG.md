@@ -61,6 +61,13 @@ the current build; this file is a release-organized view.
   row. Updating the original input recomputes the dependent columns.
 - MySQL `CREATE TABLE … AS SELECT` preserves column defaults and nullability
   from source tables and infers the types and lengths of computed columns.
+- MySQL `AND` and `OR` no longer evaluate the right operand once the left
+  one decides the result. `SELECT 1 OR last_insert_id(42)` leaves
+  `LAST_INSERT_ID()` unchanged, and a string column on the right that is
+  not read no longer warns. This also holds for views, CHECK constraints,
+  generated columns and defaults created by SPG 9.1.0: a strict `UPDATE`
+  through a 9.1.0 view whose condition is decided by its left operand, such
+  as `WHERE k > 0 OR vc = 1`, no longer fails with error 1292.
 
 ## [9.1.0] — 2026-09-24
 

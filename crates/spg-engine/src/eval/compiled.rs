@@ -695,7 +695,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 // conjunctive predicate there is, and paying a nested program
                 // per row for it measured +42% to +60% on the panel — a real
                 // regression, reproduced, for a short circuit that can never change an answer.
-                if !can_raise_at_run_time(rhs) {
+                if !can_raise_at_run_time(rhs) && super::mysql_truth::eager_rhs(rhs, ctx) {
                     compile_into(lhs, ctx, steps);
                     compile_into(rhs, ctx, steps);
                     steps.push(Step::Binary(*op));
@@ -2120,22 +2120,15 @@ where
             Step::Connective { op, rhs } => {
                 crate::bump_counter!(STEP_VM_BINARY_FIRE);
                 let l = stack.pop().unwrap_or(Value::Null).into_owned();
-                // The left decides, or it does not. A NULL decides nothing:
-                // NULL AND false is false, so the right side is still needed.
-                match (op, &l) {
-                    (BinOp::And, Value::Bool(false)) => {
-                        stack.push(Value::Bool(false));
-                        continue;
-                    }
-                    (BinOp::Or, Value::Bool(true)) => {
-                        stack.push(Value::Bool(true));
-                        continue;
-                    }
-                    _ => {}
+                // the left decides, or it does not: NULL AND false is false
+                let (l, decided) = super::mysql_truth::connective_left(*op, l, ctx)?;
+                if decided {
+                    stack.push(l);
+                    continue;
                 }
                 run_compiled_steps(rhs, row, ctx, stack)?;
                 let r = stack.pop().unwrap_or(Value::Null).into_owned();
-                stack.push(apply_binary(*op, l, r)?);
+                stack.push(super::mysql_truth::connective_join(*op, l, r, ctx)?);
             }
             Step::BinaryCi(op, tc, collated) => {
                 let n = stack.len();
