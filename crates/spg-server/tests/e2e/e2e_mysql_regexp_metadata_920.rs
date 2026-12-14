@@ -69,6 +69,65 @@ fn mysql_regexp_like_reports_a_single_digit_integer_even_when_null() {
     check_regex_integer_metadata("SELECT 'abc' RLIKE NULL AS n, 'abc' RLIKE 'q' AS p", 1, 0);
 }
 
+#[test]
+fn mysql_negated_regexp_reports_a_single_digit_integer_even_when_null() {
+    check_regex_integer_metadata(
+        "SELECT 'a' NOT RLIKE NULL AS n, 'a' NOT REGEXP 'b' AS p",
+        1,
+        1,
+    );
+    check_regex_integer_metadata(
+        "SELECT NOT regexp_like(NULL, 'b') AS n, NOT ('a' REGEXP 'b') AS p",
+        1,
+        1,
+    );
+}
+
+#[test]
+fn mysql_regexp_on_binary_literals_is_not_null() {
+    check_regex_integer_metadata(
+        "SELECT X'61' NOT REGEXP NULL AS n, X'61' REGEXP X'62' AS p",
+        1,
+        0,
+    );
+    check_regex_integer_metadata(
+        "SELECT NOT regexp_like(NULL, X'62') AS n, X'61' NOT RLIKE X'62' AS p",
+        1,
+        1,
+    );
+}
+
+#[test]
+fn mysql_negated_regexp_read_from_a_derived_table_keeps_its_metadata() {
+    use crate::e2e_mysqlwire_column_meta_920::defs;
+
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regex_negated_derived");
+    exec_ok(
+        &mut s,
+        "CREATE TABLE t (c varchar(9) NOT NULL, b varbinary(9) NOT NULL, n varchar(9))",
+    );
+    exec_ok(&mut s, "INSERT INTO t VALUES ('abc', X'616263', NULL)");
+    let sql = "SELECT d.x, d.y, d.v FROM (SELECT c NOT REGEXP 'b' AS x, \
+               b NOT REGEXP X'62' AS y, n NOT REGEXP 'b' AS v FROM t) d";
+    let flags = 0x01 | 0x20 | 0x80;
+    let columns: Vec<_> = (defs(&mut s, sql).into_iter())
+        .map(|(name, charset, len, ty, f, dec)| (name, charset, len, ty, f & flags, dec))
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("x".into(), 63, 1, 0x08, 0x81, 0),
+            ("y".into(), 63, 1, 0x08, 0x81, 0),
+            ("v".into(), 63, 1, 0x08, 0x80, 0),
+        ]
+    );
+    assert_eq!(
+        query_rows(&mut s, sql),
+        [vec![Some("0".into()), Some("0".into()), None]]
+    );
+}
+
 fn check_regex_integer_metadata(sql: &str, length: u32, value: u8) {
     use crate::e2e_mysqlwire_column_meta_920::{defs, parse_def};
     use crate::e2e_mysqlwire_query::{read_columns_eof, read_packet, write_packet};

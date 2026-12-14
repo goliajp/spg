@@ -1,6 +1,6 @@
 //! MySQL metadata for result columns.
 
-use spg_sql::ast::{ColumnName, Expr, Literal, SelectStatement};
+use spg_sql::ast::{ColumnName, Expr, Literal, SelectStatement, UnOp};
 use spg_storage::{ColumnSchema, DataType};
 
 use super::{Ctx, Num, computed_column, num_of};
@@ -13,7 +13,7 @@ pub(crate) fn column(
     direct: bool,
 ) {
     computed_column(expr, select, cx, c);
-    let Expr::FunctionCall { name, args, .. } = expr else {
+    let Expr::FunctionCall { name, args, .. } = negated_regexp_like(expr).unwrap_or(expr) else {
         return;
     };
     let regexp_len = if name.eq_ignore_ascii_case("regexp_instr") {
@@ -41,6 +41,29 @@ pub(crate) fn column(
         // ROUND reserves 21 characters for signed and unsigned integer results
         c.is_unsigned = int.is_unsigned();
     }
+}
+
+/// The regexp_like call under one or more NOTs: NOT REGEXP keeps its
+/// one-digit integer
+fn negated_regexp_like(expr: &Expr) -> Option<&Expr> {
+    let Expr::Unary {
+        op: UnOp::Not,
+        expr: operand,
+    } = expr
+    else {
+        return None;
+    };
+    let mut e = &**operand;
+    while let Expr::Unary {
+        op: UnOp::Not,
+        expr: operand,
+    } = e
+    {
+        e = operand;
+    }
+    let like =
+        matches!(e, Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("regexp_like"));
+    like.then_some(e)
 }
 
 /// Lengths MySQL gives by how a value is written: a DOUBLE literal

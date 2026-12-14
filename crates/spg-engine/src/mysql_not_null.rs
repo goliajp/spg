@@ -112,6 +112,11 @@ pub(crate) fn not_null(e: &Expr, column: &dyn Fn(&ColumnName) -> bool) -> bool {
         Expr::IsNull { .. } => true,
         Expr::InList { expr, list, .. } => nn(expr) && list.iter().all(nn),
         Expr::Like { expr, pattern, .. } => nn(expr) && nn(pattern),
+        // a hex or bit literal, `X'61'`, is a string cast to bytea
+        Expr::Cast {
+            expr,
+            target: CastTarget::Named(n),
+        } if n == "bytea" && matches!(**expr, Expr::Literal(Literal::String(_))) => true,
         Expr::Cast { expr, target } => cast_keeps(target) && nn(expr),
         Expr::Case {
             branches,
