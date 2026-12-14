@@ -102,9 +102,10 @@ fn mysql_regexp_replays_an_older_release_ignoring_case() {
 /// (read from the published 9.1.0 image): `regexp_like('Straße','STRASSE')`
 /// is 0, and so is a stored generated column over the same match; the
 /// compiled filter of `s REGEXP 'STRASSE'` matched only `strasse`, and
-/// `regexp_like(s, 'STRASSE')` neither row. This release folds case as
-/// MySQL does: rewriting the row recomputes 1, and a row 9.1.0 let past a
-/// CHECK is refused when it is next updated.
+/// `regexp_like(s, 'STRASSE')` neither row; `$１` in a replacement was
+/// text. (9.1.0 refused a `(?<g>…)` pattern, so no log holds `${g}`.)
+/// This release folds case as MySQL does: rewriting the row recomputes 1,
+/// and a row 9.1.0 let past a CHECK is refused when it is next updated.
 #[test]
 fn mysql_regexp_replays_an_older_release_without_unicode_folding() {
     let mut e = Engine::new();
@@ -122,6 +123,8 @@ fn mysql_regexp_replays_an_older_release_without_unicode_folding() {
         "INSERT INTO k SELECT 2, count(*) FROM w WHERE regexp_like(s, 'STRASSE')",
         "CREATE TABLE c (id int, s varchar(20), CHECK (s NOT REGEXP 'strasse'))",
         "INSERT INTO c VALUES (1, 'Straße')",
+        "CREATE TABLE s2 (v text)",
+        "INSERT INTO s2 SELECT regexp_replace('abc','(b)','$１')",
     ] {
         e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
     }
@@ -129,6 +132,9 @@ fn mysql_regexp_replays_an_older_release_without_unicode_folding() {
     assert_eq!(ids(&mut e, "SELECT v FROM s"), "0");
     assert_eq!(ids(&mut e, "SELECT g FROM g"), "0");
     assert_eq!(ids(&mut e, "SELECT n FROM k ORDER BY id"), "1,0");
+    assert_eq!(ids(&mut e, "SELECT v FROM s2"), "a$１c");
+    let sql = "SELECT regexp_replace('abc','(b)','$１')";
+    assert_eq!(ids(&mut e, sql), "abc");
     e.execute("UPDATE g SET id = 2").unwrap();
     assert_eq!(ids(&mut e, "SELECT g FROM g"), "1");
     assert_eq!(ids(&mut e, "SELECT id FROM c"), "1");

@@ -6,9 +6,11 @@ mod binary;
 mod case_fold;
 mod declared;
 mod fixed;
+mod replacement;
 use anchors::LINE_TERMINATORS;
 pub(super) use anchors::{Anchors, End, line_start};
 pub(crate) use declared::{check_select, expressions};
+pub(super) use replacement::named_group;
 
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -18,9 +20,8 @@ use spg_storage::Value;
 
 use spg_sql::ast::{Expr, Literal};
 
-use super::{
-    Caps, ClassMember, CompiledRe, Opts, ReNode, compile_with, max_group, re_find, re_find_caps,
-};
+use super::flags::compile_named;
+use super::{ClassMember, CompiledRe, Opts, ReNode, max_group, re_find, re_find_caps};
 use crate::eval::{EvalContext, EvalError, mysql_number_of, text_arg, value_to_f64};
 
 /// [`call`] where only the values are known: the session's collation
@@ -89,10 +90,17 @@ fn signature(name: &str) -> Option<(&'static str, usize, usize)> {
     .find(|(builtin, _, _)| name.eq_ignore_ascii_case(builtin))
 }
 
+/// A compiled pattern and the names `(?<name>…)` gave its groups, each
+/// with the group's number.
+struct Built {
+    node: ReNode,
+    names: Vec<(String, usize)>,
+}
+
 struct Call<'a> {
     name: &'a str,
     subject: Vec<char>,
-    node: ReNode,
+    re: Built,
     /// the position as given, counted from 1
     pos: i64,
     occurrence: i64,
@@ -131,7 +139,7 @@ impl<'a> Call<'a> {
         let mode = match_type(name, flags.as_deref(), fold)?;
         Ok(Self {
             name,
-            node: build(&text(&args[1])?, mode)?,
+            re: build(&text(&args[1])?, mode)?,
             subject: text(&args[0])?.chars().collect(),
             pos: args.get(first).map_or(1, int),
             occurrence: args.get(first + 1).map_or(0, int),
@@ -160,7 +168,7 @@ impl<'a> Call<'a> {
         let mut at = from;
         let mut seen = 0;
         while at <= self.subject.len() {
-            let Some((s, e)) = re_find(&self.node, &self.subject, at)? else {
+            let Some((s, e)) = re_find(&self.re.node, &self.subject, at)? else {
                 return Ok(None);
             };
             seen += 1;
@@ -202,7 +210,7 @@ fn match_type(
 fn build(
     pattern: &str,
     (ci, lines, dot_all, unix_lines): (bool, bool, bool, bool),
-) -> Result<ReNode, EvalError> {
+) -> Result<Built, EvalError> {
     crate::bump_counter!(crate::cost_counters::MYSQL_REGEX_COMPILES);
     if pattern.is_empty() {
         return Err(empty_pattern());
@@ -211,7 +219,7 @@ fn build(
         multiline: lines,
         unix_lines,
     };
-    let mut node = compile_with(
+    let (mut node, names) = compile_named(
         pattern,
         Opts {
             mysql_anchors: Some(anchors),
@@ -225,7 +233,7 @@ fn build(
     if !dot_all {
         restrict_dot(&mut node, unix_lines);
     }
-    Ok(node)
+    Ok(Built { node, names })
 }
 
 pub(super) fn quantifier_without_operand(prefix: &[char]) -> EvalError {
@@ -278,13 +286,15 @@ pub(crate) fn literal_like(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> 
         return None;
     };
     let fold = crate::eval::resolve::text_compare_of(&args[0], &args[1], ctx).fold_case;
-    let node = build(pattern, match_type(name, flags, fold).ok()?).ok()?;
+    let node = build(pattern, match_type(name, flags, fold).ok()?)
+        .ok()?
+        .node;
     let matchall = super::matchall_length_bounds(&node);
     Some(CompiledRe { node, matchall })
 }
 
 fn like(c: &Call<'_>) -> Result<Value<'static>, EvalError> {
-    Ok(Value::Bool(re_find(&c.node, &c.subject, 0)?.is_some()))
+    Ok(Value::Bool(re_find(&c.re.node, &c.subject, 0)?.is_some()))
 }
 
 fn instr(c: &Call<'_>, args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
@@ -322,20 +332,20 @@ fn replace(c: &Call<'_>, args: &[Value<'_>]) -> Result<Value<'static>, EvalError
     let with: Vec<char> = text(&args[2])?.chars().collect();
     // 0 replaces every match; below 0 is the first
     let target = if c.occurrence < 0 { 1 } else { c.occurrence };
-    let groups = max_group(&c.node);
+    let groups = max_group(&c.re.node);
     let s = &c.subject;
     let mut out: String = s[..start].iter().collect();
     let mut at = start;
     let mut seen = 0;
     while at <= s.len() {
-        let Some(((a, b), caps)) = re_find_caps(&c.node, s, at, groups)? else {
+        let Some(((a, b), caps)) = re_find_caps(&c.re.node, s, at, groups)? else {
             break;
         };
         seen += 1;
         out.extend(&s[at..a]);
         at = b;
         if target == 0 || seen == target {
-            expand(&with, s, (a, b), &caps, groups, &mut out)?;
+            replacement::expand(&with, s, (a, b), (&caps, groups, &c.re.names), &mut out)?;
             if target != 0 {
                 break;
             }
@@ -351,64 +361,6 @@ fn replace(c: &Call<'_>, args: &[Value<'_>]) -> Result<Value<'static>, EvalError
         out.extend(&s[at..]);
     }
     Ok(Value::text(out))
-}
-
-/// ICU's replacement: `$` and a digit name a group (`$0` the match), more
-/// digits joining while the number stays a group, so `$10` beside one group
-/// is group 1 and a `0`; a group past the last is error 3686, and `$`
-/// before anything else 3887. A backslash takes the next character as it
-/// is; a lone one at the end is dropped.
-fn expand(
-    with: &[char],
-    s: &[char],
-    whole: (usize, usize),
-    caps: &Caps,
-    groups: usize,
-    out: &mut String,
-) -> Result<(), EvalError> {
-    let digit = |at: usize| {
-        with.get(at)
-            .and_then(|c| c.to_digit(10))
-            .map(|d| d as usize)
-    };
-    let mut i = 0;
-    while i < with.len() {
-        match with[i] {
-            '\\' => {
-                out.extend(with.get(i + 1));
-                i += 2;
-            }
-            '$' => {
-                let Some(mut g) = digit(i + 1) else {
-                    return Err(raised(
-                        "HY000",
-                        "A capture group has an invalid name.".into(),
-                    ));
-                };
-                i += 2;
-                while let Some(d) = digit(i).filter(|d| g * 10 + d <= groups) {
-                    g = g * 10 + d;
-                    i += 1;
-                }
-                if g > groups {
-                    return Err(out_of_bounds());
-                }
-                let span = if g == 0 {
-                    Some(whole)
-                } else {
-                    caps.get(g).copied().flatten()
-                };
-                if let Some((a, b)) = span {
-                    out.extend(&s[a..b]);
-                }
-            }
-            ch => {
-                out.push(ch);
-                i += 1;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn restrict_dot(node: &mut ReNode, unix_lines: bool) {

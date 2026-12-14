@@ -135,3 +135,94 @@ fn mysql_regexp_substr_and_replace_take_binary_strings() {
         assert_eq!(err_of(&mut s, sql), want, "{sql}");
     }
 }
+
+/// REGEXP_REPLACE's replacement text as MySQL 9.7.4 reads it: a decimal
+/// digit of any script names a group (`$１`), and `${name}` names a group
+/// by the name `(?<name>…)` gave it.
+#[test]
+fn mysql_replacement_groups_by_any_digit_and_by_name() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "regexp_replacement");
+    for (sql, want) in [
+        ("SELECT regexp_replace('abc','(b)','$１')", "abc"),
+        ("SELECT regexp_replace('abc','(b)','[$١]')", "a[b]c"),
+        ("SELECT regexp_replace('abc','(b)','[$１０]')", "a[b０]c"),
+        ("SELECT regexp_replace('abc','(?<g>b)','${g}')", "abc"),
+        (
+            "SELECT regexp_replace('abc','(a)(?<g>b)(c)','[${g}$3]')",
+            "[bc]",
+        ),
+        (
+            "SELECT regexp_replace('a(bc','[(](?<g1>b)','<${g1}>')",
+            "a<b>c",
+        ),
+        (
+            "SELECT regexp_replace('abc','(?<g>b)','[\\\\${g}]')",
+            "a[${g}]c",
+        ),
+        (
+            "SELECT regexp_replace('a(b','[](](?<n>b)','<${n}>')",
+            "a<b>",
+        ),
+        (
+            "SELECT regexp_replace('a]b','[\\\\]](?<n>b)','<${n}>')",
+            "a<b>",
+        ),
+        (
+            "SELECT regexp_replace('a(b','\\\\((?<n>b)','<${n}>')",
+            "a<b>",
+        ),
+        (
+            "SELECT regexp_replace('xab','(?:x)(a)(?<n>b)','<${n}$1>')",
+            "<ba>",
+        ),
+        (
+            "SELECT regexp_replace('ab','(?=a)(?<n>a)(b)','<${n}$2>')",
+            "<ab>",
+        ),
+        (
+            "SELECT regexp_replace('ab','[[:alpha:]](?<n>b)','<${n}>')",
+            "<b>",
+        ),
+        ("SELECT regexp_substr('abc','(?<g>b)')", "b"),
+        ("SELECT regexp_instr('abc','(?<g>b)')", "2"),
+    ] {
+        assert_eq!(query_rows(&mut s, sql), [[Some(want.to_string())]], "{sql}");
+    }
+    let invalid = |message: &str, code| (code, "HY000".to_string(), message.to_string());
+    for (sql, want) in [
+        (
+            "SELECT regexp_replace('abc','b','$１')",
+            invalid("Index out of bounds in regular expression search.", 3686),
+        ),
+        (
+            "SELECT regexp_replace('abc','(b)','${1}')",
+            invalid("A capture group has an invalid name.", 3887),
+        ),
+        (
+            "SELECT regexp_replace('abc','(?<g>b)','[${G}]')",
+            invalid("A capture group has an invalid name.", 3887),
+        ),
+        (
+            "SELECT regexp_like('abc','(?<g_x>b)')",
+            invalid("A capture group has an invalid name.", 3887),
+        ),
+        (
+            "SELECT regexp_like('ab','(?<n>a)(?<n>b)')",
+            invalid("A capture group has an invalid name.", 3887),
+        ),
+        (
+            "SELECT regexp_like('ab','(?<n>a)|(?<n>b)')",
+            invalid("A capture group has an invalid name.", 3887),
+        ),
+        (
+            "SELECT regexp_like('abc','(?<1g>b)')",
+            invalid(
+                "Syntax error in regular expression on line 1, character 4.",
+                3688,
+            ),
+        ),
+    ] {
+        assert_eq!(err_of(&mut s, sql), want, "{sql}");
+    }
+}

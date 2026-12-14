@@ -327,7 +327,7 @@ fn re_parse_alt(
     chars: &[char],
     p: &mut usize,
     depth: u32,
-    ng: &mut usize,
+    ng: &mut flags::Groups,
     o: Opts,
 ) -> Result<ReNode, EvalError> {
     // v7.37.16 Epic Rx P0 — bound group nesting so `"((((…"` can't
@@ -353,7 +353,7 @@ fn re_parse_concat(
     chars: &[char],
     p: &mut usize,
     depth: u32,
-    ng: &mut usize,
+    ng: &mut flags::Groups,
     o: Opts,
 ) -> Result<ReNode, EvalError> {
     let mut items: Vec<ReNode> = Vec::new();
@@ -464,20 +464,15 @@ fn re_parse_atom(
     chars: &[char],
     p: &mut usize,
     depth: u32,
-    ng: &mut usize,
+    ng: &mut flags::Groups,
     o: Opts,
 ) -> Result<ReNode, EvalError> {
     let c = chars[*p];
     match c {
         '(' => {
             *p += 1;
-            // `(?...)` prefixes: `(?:` non-capturing group, `(?=`/`(?!` lookahead
-            // assertions. (Capturing `(...)` groups are matched transparently
-            // today; per-group capture extraction — needed for regexp_match
-            // arrays / substring(from pattern) / `\N` in regexp_replace — is a
-            // separate D.9 slice.)
+            // `(?:` non-capturing, `(?=` / `(?!` lookahead, MySQL's `(?<name>` capturing
             let mut lookahead: Option<bool> = None;
-            // A capturing group unless it's `(?:…)` or a lookaround `(?=`/`(?!`.
             let mut capturing = true;
             if *p + 1 < chars.len() && chars[*p] == '?' {
                 match chars[*p + 1] {
@@ -495,9 +490,14 @@ fn re_parse_atom(
                         capturing = false;
                         *p += 2;
                     }
+                    '<' if o.mysql_anchors.is_some()
+                        && !matches!(chars.get(*p + 2), Some('=' | '!')) =>
+                    {
+                        *p = mysql::named_group(chars, *p + 2, ng)?;
+                    }
                     // options are only read at the very start of a pattern
-                    // (`compile_with`); anywhere else, as for PCRE's named and
-                    // atomic groups, the `?` has nothing to quantify
+                    // (`compile_with`); anywhere else, as for PCRE's atomic
+                    // groups, the `?` has nothing to quantify
                     _ => {
                         return Err(EvalError::TypeMismatch {
                             detail: "invalid regular expression: quantifier operand invalid".into(),
@@ -508,8 +508,8 @@ fn re_parse_atom(
             // v7.38 (read01) — reserve this group's number BEFORE parsing the
             // inner so nested groups number in source order (`(a(b))` → 1, 2).
             let group_idx = if capturing {
-                let idx = *ng;
-                *ng += 1;
+                let idx = ng.next;
+                ng.next += 1;
                 Some(idx)
             } else {
                 None
@@ -655,7 +655,7 @@ fn re_parse_atom(
                     Ok(ReNode::Literal(char::from_u32(code).unwrap_or('\u{fffd}')))
                 }
                 // v7.38 (read01, T7-br) — `\1`..`\9` backreference. A
-                // forward/unopened reference (`n >= *ng`, since `*ng` is the
+                // forward/unopened reference (`n >= ng.next`, since that is the
                 // next group number to assign) errors like PG.
                 d @ '1'..='9' => {
                     let mut n = (d as usize) - ('0' as usize);
@@ -663,7 +663,7 @@ fn re_parse_atom(
                         n = n * 10 + ((chars[*p] as usize) - ('0' as usize));
                         *p += 1;
                     }
-                    if n == 0 || n >= *ng {
+                    if n == 0 || n >= ng.next {
                         return Err(EvalError::TypeMismatch {
                             detail: "invalid regular expression: invalid backreference number"
                                 .into(),

@@ -165,9 +165,24 @@ fn invalid(what: &str) -> EvalError {
     }
 }
 
+/// The capturing groups the parser has opened: the number the next one
+/// takes, and the names MySQL's `(?<name>…)` gave, each with its number.
+pub(super) struct Groups {
+    pub(super) next: usize,
+    pub(super) names: Vec<(String, usize)>,
+}
+
 /// Compile `pat` under `opts`: directors and the leading embedded options
 /// first, then the body in the flavour they leave.
-pub(super) fn compile_with(pat: &str, mut opts: Opts) -> Result<ReNode, EvalError> {
+pub(super) fn compile_with(pat: &str, opts: Opts) -> Result<ReNode, EvalError> {
+    compile_named(pat, opts).map(|(node, _)| node)
+}
+
+/// [`compile_with`], with the names `(?<name>…)` gave the pattern's groups.
+pub(super) fn compile_named(
+    pat: &str,
+    mut opts: Opts,
+) -> Result<(ReNode, Vec<(String, usize)>), EvalError> {
     // a quoted pattern has no newline or layout rules to apply
     if opts.flavor == Flavor::Quoted && (opts.nl_stop || opts.nl_anchor || opts.expanded) {
         return Err(invalid("invalid argument to regex function"));
@@ -197,6 +212,11 @@ pub(super) fn compile_with(pat: &str, mut opts: Opts) -> Result<ReNode, EvalErro
         }
         start = i + 1;
     }
+    // capturing groups number from 1; group 0 is the whole match
+    let mut groups = Groups {
+        next: 1,
+        names: Vec::new(),
+    };
     let mut node = match opts.flavor {
         Flavor::Quoted => {
             ReNode::Concat(all[start..].iter().map(|&c| ReNode::Literal(c)).collect())
@@ -213,9 +233,7 @@ pub(super) fn compile_with(pat: &str, mut opts: Opts) -> Result<ReNode, EvalErro
                 _ => {}
             }
             let mut p = 0;
-            // capturing groups number from 1; group 0 is the whole match
-            let mut ng = 1usize;
-            let n = re_parse_alt(&body, &mut p, 0, &mut ng, opts)?;
+            let n = re_parse_alt(&body, &mut p, 0, &mut groups, opts)?;
             if p != body.len() {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!("regex compile: trailing chars at pos {p} in {pat:?}"),
@@ -227,7 +245,7 @@ pub(super) fn compile_with(pat: &str, mut opts: Opts) -> Result<ReNode, EvalErro
     if opts.icase {
         fold_case(&mut node, opts.ascii);
     }
-    Ok(node)
+    Ok((node, groups.names))
 }
 
 /// a `regexp_like` whose pattern and flags are both literals; `ascii` as
