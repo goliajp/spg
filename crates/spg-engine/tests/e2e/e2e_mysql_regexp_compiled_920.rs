@@ -96,3 +96,45 @@ fn mysql_regexp_replays_an_older_release_ignoring_case() {
     assert_ne!(older, newer, "{sql}: the older reading came from the cache");
     assert_eq!(e.prepare_cached(sql).unwrap(), newer, "{sql}");
 }
+
+/// 9.1.0 answered MySQL's regexp calls as PostgreSQL's, by simple case
+/// mapping, so the statements it logged replay to what its server stored
+/// (read from the published 9.1.0 image): `regexp_like('Straße','STRASSE')`
+/// is 0, and so is a stored generated column over the same match; the
+/// compiled filter of `s REGEXP 'STRASSE'` matched only `strasse`, and
+/// `regexp_like(s, 'STRASSE')` neither row. This release folds case as
+/// MySQL does: rewriting the row recomputes 1, and a row 9.1.0 let past a
+/// CHECK is refused when it is next updated.
+#[test]
+fn mysql_regexp_replays_an_older_release_without_unicode_folding() {
+    let mut e = Engine::new();
+    e.set_mysql_dialect(true);
+    e.replay_as_older_release(true);
+    for sql in [
+        "CREATE TABLE s (v boolean)",
+        "INSERT INTO s SELECT regexp_like('Straße','STRASSE')",
+        "CREATE TABLE g (id int, s varchar(20), g boolean AS (s REGEXP 'strasse') STORED)",
+        "INSERT INTO g (id, s) VALUES (1, 'Straße')",
+        "CREATE TABLE w (s varchar(20))",
+        "INSERT INTO w VALUES ('Straße'), ('strasse')",
+        "CREATE TABLE k (id int, n int)",
+        "INSERT INTO k SELECT 1, count(*) FROM w WHERE s REGEXP 'STRASSE'",
+        "INSERT INTO k SELECT 2, count(*) FROM w WHERE regexp_like(s, 'STRASSE')",
+        "CREATE TABLE c (id int, s varchar(20), CHECK (s NOT REGEXP 'strasse'))",
+        "INSERT INTO c VALUES (1, 'Straße')",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    e.replay_as_older_release(false);
+    assert_eq!(ids(&mut e, "SELECT v FROM s"), "0");
+    assert_eq!(ids(&mut e, "SELECT g FROM g"), "0");
+    assert_eq!(ids(&mut e, "SELECT n FROM k ORDER BY id"), "1,0");
+    e.execute("UPDATE g SET id = 2").unwrap();
+    assert_eq!(ids(&mut e, "SELECT g FROM g"), "1");
+    assert_eq!(ids(&mut e, "SELECT id FROM c"), "1");
+    assert!(e.execute("UPDATE c SET id = 2").is_err());
+    assert_eq!(
+        ids(&mut e, "SELECT count(*) FROM w WHERE s REGEXP 'STRASSE'"),
+        "2"
+    );
+}

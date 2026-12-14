@@ -3,6 +3,7 @@
 
 mod anchors;
 mod binary;
+mod case_fold;
 mod declared;
 mod fixed;
 use anchors::LINE_TERMINATORS;
@@ -18,8 +19,7 @@ use spg_storage::Value;
 use spg_sql::ast::{Expr, Literal};
 
 use super::{
-    Caps, ClassMember, CompiledRe, Opts, ReNode, compile_with, fold_case, max_group, re_find,
-    re_find_caps,
+    Caps, ClassMember, CompiledRe, Opts, ReNode, compile_with, max_group, re_find, re_find_caps,
 };
 use crate::eval::{EvalContext, EvalError, mysql_number_of, text_arg, value_to_f64};
 
@@ -220,7 +220,7 @@ fn build(
     )
     .map_err(pattern_error)?;
     if ci {
-        fold_case(&mut node, false);
+        case_fold::fold_case(&mut node);
     }
     if !dot_all {
         restrict_dot(&mut node, unix_lines);

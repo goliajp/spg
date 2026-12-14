@@ -4,6 +4,8 @@ use crate::e2e_mysqlwire_query::{
     auth_open_mode_with_db, err_of, err_parts, exec_ok, query_rows, read_packet, spawn,
 };
 
+mod case_fold;
+
 fn illegal() -> (u16, String, String) {
     (
         3685,
