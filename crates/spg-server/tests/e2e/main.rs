@@ -655,6 +655,7 @@ mod e2e_mysql_temporal_compare_and_cast_920;
 mod e2e_mysql_temporal_declaration_precision_920;
 mod e2e_mysql_text_key_920;
 mod e2e_mysql_time_literal_fraction_920;
+mod e2e_mysql_truth_metadata_920;
 mod e2e_mysql_unix_timestamp_edges_920;
 mod e2e_mysql_variable_surfaces_v7411;
 mod e2e_mysql_view_drop_920;

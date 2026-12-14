@@ -109,7 +109,15 @@ pub(crate) fn not_null(e: &Expr, column: &dyn Fn(&ColumnName) -> bool) -> bool {
             | BinOp::InetContains => nn(lhs) && nn(rhs),
             _ => false,
         },
-        Expr::IsNull { .. } => true,
+        Expr::IsNull { .. } | Expr::BoolTest { .. } | Expr::Exists { .. } => true,
+        // a list item one SELECT computes from no column; MySQL counts any
+        // UNION as nullable, even of constants
+        Expr::InSubquery { expr, subquery, .. } => {
+            nn(expr)
+                && subquery.unions.is_empty()
+                && matches!(subquery.items.as_slice(),
+                    [SelectItem::Expr { expr, .. }] if not_null(expr, &|_| false))
+        }
         Expr::InList { expr, list, .. } => nn(expr) && list.iter().all(nn),
         Expr::Like { expr, pattern, .. } => nn(expr) && nn(pattern),
         // a hex or bit literal, `X'61'`, is a string cast to bytea

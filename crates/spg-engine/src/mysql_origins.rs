@@ -65,8 +65,9 @@ pub(crate) fn fill(
         c.mysql_origin = o.map(Box::new);
     }
     let items = from_items(&s);
+    let text = crate::mysql_derived::result::literal_texts(&s, sql, dialect);
     let mut at = 0;
-    for item in &s.items {
+    for (i, item) in s.items.iter().enumerate() {
         at += match item {
             SelectItem::Expr {
                 expr: Expr::Column(c),
@@ -83,7 +84,7 @@ pub(crate) fn fill(
             }
             SelectItem::Expr { expr, .. } => {
                 crate::mysql_derived::result::column(expr, &s, &cx, &mut columns[at], true);
-                crate::mysql_derived::result::written_len(expr, &mut columns[at]);
+                crate::mysql_derived::result::written_len(expr, text(i), &mut columns[at]);
                 1
             }
             SelectItem::Wildcard => (items.iter())

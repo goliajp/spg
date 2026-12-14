@@ -47,18 +47,43 @@ const MODIFIERS: &[&str] = &[
 #[must_use]
 pub fn mysql_select_labels(sql: &str, dialect: Dialect) -> Option<Vec<Option<String>>> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(sql, dialect).ok()?;
-    let raw = |i: usize| -> &str {
-        let to = offsets.get(i + 1).copied().unwrap_or(sql.len());
-        sql.get(offsets[i]..to).map_or("", str::trim_end)
-    };
-    let word = |i: usize| raw(i).to_ascii_lowercase();
-    // one statement only
-    let more = tokens.windows(2).any(|w| {
-        matches!(w[0], Token::Semicolon) && !matches!(w[1], Token::Semicolon | Token::Eof)
-    });
-    if more {
-        return None;
+    let raw = |i: usize| raw_token(sql, &offsets, i);
+    let items = select_items(&tokens, &raw)?;
+    let mut labels = Vec::with_capacity(items.len());
+    for it in &items {
+        labels.push(match label(&tokens, it, &raw) {
+            Item::Star => return None,
+            Item::Label(l) => Some(l),
+            Item::Expression => None,
+        });
     }
+    Some(labels)
+}
+
+/// Per item of the outermost SELECT list of `sql`, its first token past any
+/// opening parentheses as written (comments are not tokens); `None` when
+/// `sql` is not one SELECT.
+#[must_use]
+pub fn mysql_select_item_leads(sql: &str, dialect: Dialect) -> Option<Vec<&str>> {
+    let (tokens, offsets) = lexer::tokenize_with_offsets(sql, dialect).ok()?;
+    let raw = |i: usize| raw_token(sql, &offsets, i);
+    let items = select_items(&tokens, &raw)?;
+    let lead = |it: &Vec<usize>| {
+        let i = it.iter().find(|&&i| !matches!(tokens[i], Token::LParen))?;
+        Some(raw(*i))
+    };
+    items.iter().map(lead).collect()
+}
+
+/// Token `i` of `sql` as written, without the space after it.
+fn raw_token<'a>(sql: &'a str, offsets: &[usize], i: usize) -> &'a str {
+    let to = offsets.get(i + 1).copied().unwrap_or(sql.len());
+    sql.get(offsets[i]..to).map_or("", str::trim_end)
+}
+
+/// The token indexes of each item of the outermost SELECT list.
+fn select_items<'a>(tokens: &[Token], raw: &dyn Fn(usize) -> &'a str) -> Option<Vec<Vec<usize>>> {
+    let word = |i: usize| raw(i).to_ascii_lowercase();
     // one statement only
     let more = tokens.windows(2).any(|w| {
         matches!(w[0], Token::Semicolon) && !matches!(w[1], Token::Semicolon | Token::Eof)
@@ -104,15 +129,7 @@ pub fn mysql_select_labels(sql: &str, dialect: Dialect) -> Option<Vec<Option<Str
         }
         items.last_mut()?.push(i);
     }
-    let mut labels = Vec::with_capacity(items.len());
-    for it in &items {
-        labels.push(match label(&tokens, it, &raw) {
-            Item::Star => return None,
-            Item::Label(l) => Some(l),
-            Item::Expression => None,
-        });
-    }
-    Some(labels)
+    Some(items)
 }
 
 /// What one SELECT item says about its label.
