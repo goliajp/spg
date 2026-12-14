@@ -199,6 +199,8 @@ impl crate::Engine {
             db: self.session_param("spg.database").unwrap_or("spg"),
             dialect: self.sql_dialect(),
             ctes: &ctes,
+            connection: (self.session_param("collation_connection"))
+                .unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION),
         };
         let read = crate::mysql_origins::of_select(q, &cx, 0).unwrap_or_default();
         let mut members = read.into_iter().map(|(_, o)| o.and_then(|o| o.members));

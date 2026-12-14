@@ -7,7 +7,7 @@
 //! NULLs make a binary string too. An operand of a kind not measured, a
 //! connection not of utf8mb4, and an older release's log make no answer.
 
-use spg_sql::ast::{CastTarget, ColumnName, Expr, Literal};
+use spg_sql::ast::{CastTarget, ColumnName, Expr, Literal, SelectStatement};
 use spg_sql::mysql_column::MysqlLobSize;
 use spg_storage::{ColumnSchema, DataType, MysqlIntWidth};
 
@@ -419,6 +419,72 @@ fn concat<'a>(args: &'a [Expr], cx: &Ctx<'a>) -> Option<(Kind, u32, &'a str)> {
         .find(|o| o.kind == Kind::Char)
         .map_or(cx.connection, |o| o.collation);
     Some((Kind::Char, sum(&|o| o.width), collation))
+}
+
+/// A result column's MySQL definition: its type code, length, and whether
+/// it is a binary string that cannot be NULL.
+pub(crate) struct Wire {
+    pub(crate) code: u8,
+    pub(crate) length: u32,
+    pub(crate) binary: bool,
+    pub(crate) not_null: bool,
+}
+
+impl Shape<'_> {
+    /// The column definition MySQL sends; `None` where it is not known.
+    pub(crate) fn wire(&self) -> Option<Wire> {
+        let (length, bytes, binary) = match self.outcome {
+            Outcome::Char { collation, chars } => (
+                chars.saturating_mul(4),
+                chars.saturating_mul(per_char(collation)),
+                false,
+            ),
+            Outcome::Binary { bytes } => (bytes, bytes, true),
+            Outcome::Mismatch { .. } => return None,
+        };
+        let not_null = match (binary && self.replace, self.not_null) {
+            (false, _) => false,
+            (true, known) => known?,
+        };
+        Some(Wire {
+            code: type_code(bytes),
+            length,
+            binary,
+            not_null,
+        })
+    }
+}
+
+/// VAR_STRING, MEDIUM_BLOB or LONG_BLOB, by the bytes a value can hold.
+const fn type_code(bytes: u32) -> u8 {
+    match bytes {
+        0..=65_535 => 0xfd,
+        65_536..=16_777_215 => 0xfa,
+        _ => 0xfb,
+    }
+}
+
+/// The shape of `name(args)` in `s`'s list, each column read as the stored
+/// table's column it comes from; a view's or a computed column has none.
+pub(crate) fn of_item<T>(
+    name: &str,
+    args: &[Expr],
+    s: &SelectStatement,
+    cx: &crate::mysql_origins::Ctx<'_>,
+    then: impl FnOnce(&Shape<'_>) -> Option<T>,
+) -> Option<T> {
+    let items = crate::mysql_origins::from_items(s);
+    let column = |c: &ColumnName| {
+        let o = crate::mysql_origins::column(c, &items, cx, 0)?;
+        let qualified = alloc::format!("{}.{}", o.db, o.org_table);
+        let table = (cx.cat.get(&qualified)).or_else(|| cx.cat.get(&o.org_table))?;
+        (table.schema().columns.iter()).find(|col| col.name.eq_ignore_ascii_case(&o.org_name))
+    };
+    let shaped = Ctx {
+        connection: cx.connection,
+        column: &column,
+    };
+    then(&shape(name, args, &shaped)?)
 }
 
 #[cfg(test)]

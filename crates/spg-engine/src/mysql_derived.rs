@@ -105,11 +105,12 @@ pub(crate) fn cte_body(t: &TableRef, cx: &Ctx<'_>) -> Option<SelectStatement> {
     Some(body)
 }
 
-/// The body of the view `name`, as a SELECT.
+/// The body of the view `name`, as a SELECT. The body is stored as written
+/// back out, `'\x62'::bytea` for `X'62'`, which only the stored form reads.
 fn view_body(name: &str, cx: &Ctx<'_>) -> Option<SelectStatement> {
     let bare = spg_sql::namespace::bare_of(name);
     let view = cx.cat.view(name).or_else(|| cx.cat.view(bare))?;
-    match spg_sql::parser::parse_statement_with(&view.body, cx.dialect).ok()? {
+    match spg_sql::parser::parse_stored_statement(&view.body).ok()? {
         Statement::Select(body) => Some(body),
         _ => None,
     }

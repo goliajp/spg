@@ -35,7 +35,7 @@ mod column_meta;
 mod diagnostics;
 use binary_time::encode_binary_time;
 use column_meta::{
-    binary_column, column_flags, mysql_column_length, mysql_column_type, temporal_column, wire_type,
+    binary_column, column_flags, decimals, mysql_column_length, mysql_column_type, wire_type,
 };
 use diagnostics::StatementDiagnostics;
 use std::io::{Read, Write};
@@ -2590,19 +2590,7 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     buf.push(mysql_column_type(c));
     let flags = column_flags(c, origin, binary);
     buf.extend_from_slice(&flags.to_le_bytes());
-    // decimals: 0x1f = "no fixed decimal point" for floats.
-    let decimals: u8 = match ty {
-        DataType::Float => 0x1f,
-        // v7.39 (round 271) — the protocol's decimals byte is a u8; a scale past it saturates
-        // rather than truncating to a wrong small number.
-        DataType::Numeric { scale, .. } => u8::try_from(scale).unwrap_or(0x1f),
-        // a temporal column's fractional seconds
-        _ if temporal_column(c.ty) && c.ty != DataType::Year => c.mysql_fsp.unwrap_or(0),
-        _ => 0x00,
-    };
-    // a ZEROFILL `FLOAT(m,d)` prints its `d` places
-    let zerofill = origin.and_then(|o| o.zerofill);
-    buf.push(zerofill.and_then(|z| z.places).unwrap_or(decimals));
+    buf.push(decimals(c));
     // 2-byte trailing filler.
     buf.extend_from_slice(&[0u8, 0u8]);
     buf

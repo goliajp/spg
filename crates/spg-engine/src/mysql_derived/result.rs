@@ -14,6 +14,19 @@ pub(crate) fn column(
     direct: bool,
 ) {
     computed_column(expr, select, cx, c);
+    if let Expr::FunctionCall { name, args, .. } = expr
+        && let Some(wire) = super::regexp_shape::of_item(name, args, select, cx, |s| s.wire())
+    {
+        c.ty = if wire.binary {
+            DataType::Bytes
+        } else {
+            DataType::Text
+        };
+        (c.mysql_len, c.mysql_binary) = (Some(wire.length), None);
+        c.nullable = !wire.not_null;
+        c.result_kind = spg_storage::ResultKind::MysqlString(wire.code);
+        return;
+    }
     if direct && crate::mysql_int_type::is_truth(expr) {
         // a truth value is a one-digit BIGINT whatever it compares, NULL included
         c.ty = DataType::Bool;

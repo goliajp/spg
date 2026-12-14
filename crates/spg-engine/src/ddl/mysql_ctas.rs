@@ -13,11 +13,15 @@ pub(super) fn columns(
     columns: &mut [ColumnSchema],
 ) -> Result<(), EngineError> {
     let ctes: Vec<_> = select.ctes.iter().collect();
+    let connection = engine
+        .session_param("collation_connection")
+        .unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION);
     let cx = Ctx {
         cat: engine.active_catalog(),
         db: engine.session_param("spg.database").unwrap_or("spg"),
         dialect: engine.sql_dialect(),
         ctes: &ctes,
+        connection,
     };
     if !select.unions.is_empty() {
         crate::mysql_union::fill(columns, select, &cx);
@@ -28,9 +32,6 @@ pub(super) fn columns(
     }
     let scope = crate::mysql_derived::source_columns(select, &cx);
     let source = |name: &spg_sql::ast::ColumnName| crate::describe::columns::column(&scope, name);
-    let connection = engine
-        .session_param("collation_connection")
-        .unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION);
     for (column, item) in columns.iter_mut().zip(&select.items) {
         let SelectItem::Expr { expr, .. } = item else {
             continue;

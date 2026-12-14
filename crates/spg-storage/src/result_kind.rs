@@ -17,6 +17,8 @@ pub enum ResultKind {
     /// A computed GROUP BY key, read back as a column of the grouping.
     GroupedComputed,
     NullLiteral,
+    /// A MySQL string an expression computes, sent as this column type.
+    MysqlString(u8),
 }
 
 impl ResultKind {

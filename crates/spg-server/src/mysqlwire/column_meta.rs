@@ -18,8 +18,10 @@ pub(super) fn wire_type(c: &ColumnSchema) -> DataType {
 /// DATETIME (`now()` too), or TIMESTAMP for one declared so; and TIME, and
 /// BINARY(n) / VARBINARY(n) MySQL's STRING / VAR_STRING of bytes.
 pub(super) fn mysql_column_type(c: &ColumnSchema) -> u8 {
-    if c.result_kind == ResultKind::NullLiteral {
-        return 0x06;
+    match c.result_kind {
+        ResultKind::NullLiteral => return 0x06,
+        ResultKind::MysqlString(ty) => return ty,
+        _ => {}
     }
     if let Some(b) = c.mysql_binary {
         return if b.fixed { 0xfe } else { 0xfd };
@@ -270,8 +272,8 @@ pub(super) fn column_flags(
         _ => 0,
     }
     | if matches!(c.ty, DataType::Bytes) {
-        // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB
-        if c.mysql_binary.is_some() {
+        // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB, and so is a computed binary string
+        if c.mysql_binary.is_some() || matches!(c.result_kind, ResultKind::MysqlString(_)) {
             0x80
         } else {
             0x10 | 0x80
@@ -286,4 +288,21 @@ pub(super) fn column_flags(
     } else {
         0
     }
+}
+
+/// The decimals byte: 31 ("no fixed decimal point") for a float and a
+/// computed string, a decimal's scale, a temporal column's fractional
+/// seconds, the places a ZEROFILL `FLOAT(m,d)` prints.
+pub(super) fn decimals(c: &ColumnSchema) -> u8 {
+    let places = c.mysql_origin.as_deref().and_then(|o| o.zerofill?.places);
+    let decimals = match wire_type(c) {
+        _ if matches!(c.result_kind, ResultKind::MysqlString(_)) => 0x1f,
+        DataType::Float => 0x1f,
+        // the protocol's decimals byte is a u8; a scale past it saturates
+        // rather than truncating to a wrong small number
+        DataType::Numeric { scale, .. } => u8::try_from(scale).unwrap_or(0x1f),
+        _ if temporal_column(c.ty) && c.ty != DataType::Year => c.mysql_fsp.unwrap_or(0),
+        _ => 0x00,
+    };
+    places.unwrap_or(decimals)
 }

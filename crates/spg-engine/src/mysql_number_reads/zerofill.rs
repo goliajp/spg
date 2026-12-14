@@ -252,6 +252,7 @@ impl<'a> Reads<'a> {
             db: "",
             dialect: self.env.dialect,
             ctes: self.ctes,
+            connection: crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION,
         };
         crate::mysql_origins::column(c, self.scope, &cx, 0)?.zerofill
     }

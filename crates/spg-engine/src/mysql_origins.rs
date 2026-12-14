@@ -31,25 +31,24 @@ pub(crate) struct Ctx<'a> {
     pub(crate) dialect: spg_sql::lexer::Dialect,
     /// The statement's WITH queries, which name FROM items before tables do.
     pub(crate) ctes: &'a [&'a spg_sql::ast::Cte],
+    /// The session's `collation_connection`.
+    pub(crate) connection: &'a str,
 }
 
 /// Each column of `columns`, the result of `sql`, given its origin.
-pub(crate) fn fill(
-    columns: &mut [ColumnSchema],
-    sql: &str,
-    dialect: spg_sql::lexer::Dialect,
-    cat: &Catalog,
-    db: &str,
-) {
+pub(crate) fn fill(columns: &mut [ColumnSchema], sql: &str, engine: &crate::Engine) {
+    let dialect = engine.sql_dialect();
     let Ok(Statement::Select(s)) = spg_sql::parser::parse_statement_with(sql, dialect) else {
         return;
     };
     let ctes: Vec<&spg_sql::ast::Cte> = s.ctes.iter().collect();
     let cx = Ctx {
-        cat,
-        db,
+        cat: engine.active_catalog(),
+        db: engine.session_param("spg.database").unwrap_or("spg"),
         dialect,
         ctes: &ctes,
+        connection: (engine.session_param("collation_connection"))
+            .unwrap_or(crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION),
     };
     if !s.unions.is_empty() {
         return crate::mysql_union::fill(columns, &s, &cx);
@@ -87,17 +86,33 @@ pub(crate) fn fill(
                 crate::mysql_derived::result::written_len(expr, text(i), &mut columns[at]);
                 1
             }
-            SelectItem::Wildcard => (items.iter())
-                .filter_map(|t| columns_of(t, &cx, 0))
-                .map(|c| c.len())
-                .sum(),
+            SelectItem::Wildcard => {
+                (items.iter()).fold(0, |n, t| n + starred(t, &s, &cx, &mut columns[at + n..]))
+            }
             SelectItem::QualifiedWildcard(q) => {
                 (items.iter().find(|t| shown(t).eq_ignore_ascii_case(q)))
-                    .and_then(|t| columns_of(t, &cx, 0))
-                    .map_or(0, |c| c.len())
+                    .map_or(0, |t| starred(t, &s, &cx, &mut columns[at..]))
             }
         };
     }
+}
+
+/// The columns `t` gives a `*` or `t.*`, the first of `columns`: a regexp
+/// call a derived table, a WITH query or a view computes keeps its MySQL
+/// type, as one read by name does. How many columns it gives.
+fn starred(t: &TableRef, s: &SelectStatement, cx: &Ctx<'_>, columns: &mut [ColumnSchema]) -> usize {
+    let names = columns_of(t, cx, 0).unwrap_or_default();
+    for ((name, _), c) in names.iter().zip(columns.iter_mut()) {
+        let named = ColumnName::qualified(shown(t), name.as_str());
+        if let Some((e, inner)) = crate::mysql_derived::computed(&named, s, cx, 0)
+            && let Expr::FunctionCall { name, args, .. } = &e
+            && crate::mysql_derived::regexp_shape::of_item(name, args, &inner, cx, |s| s.wire())
+                .is_some()
+        {
+            crate::mysql_derived::result::column(&e, &inner, cx, c, false);
+        }
+    }
+    names.len()
 }
 
 pub(crate) fn from_items(s: &SelectStatement) -> Vec<&TableRef> {

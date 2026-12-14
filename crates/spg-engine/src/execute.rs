@@ -1132,8 +1132,7 @@ impl Engine {
     /// each is read from, which MySQL's column definitions carry.
     pub fn mysql_columns(&self, columns: &mut [ColumnSchema], sql: &str) {
         crate::mysql_labels::relabel(columns, sql, self.sql_dialect(), self.active_catalog());
-        let db = self.session_param("spg.database").unwrap_or("spg");
-        crate::mysql_origins::fill(columns, sql, self.sql_dialect(), self.active_catalog(), db);
+        crate::mysql_origins::fill(columns, sql, self);
     }
 
     /// The extended protocol's execute, told which text this statement is
