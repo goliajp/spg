@@ -776,6 +776,7 @@ mod e2e_mysql_interval_expr_round422;
 mod e2e_mysql_interval_fn_round409;
 mod e2e_mysql_introducer_v7392;
 mod e2e_mysql_is_true_round397;
+mod e2e_mysql_is_unknown_920;
 mod e2e_mysql_json;
 mod e2e_mysql_json_array;
 mod e2e_mysql_json_merge;

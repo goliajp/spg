@@ -4560,9 +4560,9 @@ fn eval_bool_test_arm(
     let hit = match (value, &v) {
         // IS UNKNOWN — the input is NULL.
         (None, Value::Null) => true,
-        // v7.39 (round 625) — and PG rejects a non-boolean here too: `argument of IS UNKNOWN must
-        // be type boolean`. MySQL has no IS UNKNOWN, so there is no dialect branch.
-        (None, Value::Bool(_)) => false,
+        // PG rejects a non-boolean here (`argument of IS UNKNOWN must be type boolean`); MySQL asks
+        // only whether it is NULL and reads no truth from it, so `'abc' IS UNKNOWN` warns of nothing
+        (None, _) if ctx.mysql_dialect || matches!(v, Value::Bool(_)) => false,
         (None, other) => {
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!(

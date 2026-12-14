@@ -147,6 +147,12 @@ impl Scope<'_> {
                 op: UnOp::Neg | UnOp::BitNot,
                 expr,
             } => self.truth_number(expr),
+            // IS UNKNOWN reads no truth, so a string there warns of nothing
+            Expr::BoolTest {
+                expr,
+                value: Some(_),
+                ..
+            } => self.read_column(expr),
             Expr::Like { expr, pattern, .. } => {
                 self.truth_number(expr);
                 self.truth_number(pattern);

@@ -723,6 +723,7 @@ mod e2e_mysqlwire_grouped_flags_920;
 mod e2e_mysqlwire_handshake;
 mod e2e_mysqlwire_ignore_920;
 mod e2e_mysqlwire_int_lengths_920;
+mod e2e_mysqlwire_is_unknown_920;
 mod e2e_mysqlwire_isolation_920;
 mod e2e_mysqlwire_math_domain_920;
 mod e2e_mysqlwire_messages_v7400;

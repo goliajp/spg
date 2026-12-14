@@ -173,8 +173,7 @@ impl Scope<'_> {
                 Expr::Unary {
                     op: UnOp::Neg | UnOp::Not,
                     expr,
-                }
-                | Expr::BoolTest { expr, .. } => self.read_column(expr),
+                } => self.read_column(expr),
                 // the complement of a binary string is one, of text a number
                 Expr::Unary {
                     op: UnOp::BitNot,
