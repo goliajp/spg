@@ -620,6 +620,9 @@ mod e2e_mysql_bound_limit_920;
 mod e2e_mysql_case_when_int_920;
 mod e2e_mysql_compound_interval_920;
 mod e2e_mysql_ctas_920;
+mod e2e_mysql_ctas_derived_920;
+mod e2e_mysql_ctas_names_920;
+mod e2e_mysql_ctas_union_920;
 mod e2e_mysql_date_add_microsecond_920;
 mod e2e_mysql_ddl_crash_920;
 mod e2e_mysql_distinct_order_920;
@@ -1066,6 +1069,7 @@ mod e2e_relative_dates_920;
 mod e2e_repeated_key_column_920;
 mod e2e_replay_collation_ddl_920;
 mod e2e_replay_default_collate_920;
+mod e2e_replay_older_release_derived_star_920;
 mod e2e_replay_older_release_log_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_replay_only;

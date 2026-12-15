@@ -253,18 +253,21 @@ fn mysql_regexp_results_make_mysql_s_columns() {
     }
 }
 
-/// A `*` expanded into the table's columns leaves them as they were and
-/// the regexp result beside them makes its own column. One left as it is
-/// keeps every column as SPG made it, so none takes the type of the item
-/// beside it: MySQL makes `r` varchar(9) there, SPG text.
+/// A `*` expanded into the columns of a table, a derived table or a join
+/// leaves them as they were and the regexp result beside them makes its own
+/// column.
 #[test]
 fn mysql_regexp_results_make_mysql_s_columns_under_a_star() {
     let (_guard, mut s) = open("regexp_ctas_star");
     let sql = "CREATE TABLE s6 AS SELECT *, regexp_substr(v, 'b') r FROM (SELECT v, n FROM t) d";
     exec_ok(&mut s, sql);
     assert_eq!(
-        written(&mut s, "s6")[..2],
-        ["`v` varchar(9) DEFAULT NULL", "`n` int DEFAULT NULL"]
+        written(&mut s, "s6"),
+        [
+            "`v` varchar(9) DEFAULT NULL",
+            "`n` int DEFAULT NULL",
+            "`r` varchar(9) DEFAULT NULL"
+        ]
     );
     for (table, sql) in [
         ("s3", "SELECT *, regexp_substr(v, 'b') r FROM t"),

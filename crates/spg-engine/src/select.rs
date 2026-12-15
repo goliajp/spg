@@ -10950,7 +10950,7 @@ pub(crate) fn resolve_projection_column<'a>(
 /// without it `SELECT SUM(qty) … GROUP BY qty WITH ROLLUP` answered
 /// `column "qty" does not exist`, because a UNION's ORDER BY can only
 /// name output columns.
-fn is_synthetic_group_col(name: &str) -> bool {
+pub(crate) fn is_synthetic_group_col(name: &str) -> bool {
     name.starts_with("__grp_ord_") || name.starts_with("__grp_key_")
 }
 

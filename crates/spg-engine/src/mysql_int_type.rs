@@ -43,6 +43,27 @@ impl Int {
         }
     }
 
+    /// A YEAR beside a number: four digits, and of the narrowest type.
+    pub(crate) const fn year() -> Self {
+        Self {
+            width: Some(W::Tiny),
+            digits: 4,
+            unsigned: true,
+        }
+    }
+
+    /// The same type `len` long.
+    pub(crate) fn with_len(self, len: u32) -> Self {
+        Self {
+            digits: len.saturating_sub(u32::from(!self.unsigned)),
+            ..self
+        }
+    }
+
+    pub(crate) const fn width(self) -> Option<W> {
+        self.width
+    }
+
     pub(crate) fn len(self) -> u32 {
         self.digits + u32::from(!self.unsigned)
     }

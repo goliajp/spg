@@ -6,8 +6,9 @@
 pub(crate) mod regexp_shape;
 pub(crate) mod result;
 mod trace;
+pub(crate) mod with_queries;
 
-pub(crate) use trace::{computed, cte_body};
+pub(crate) use trace::{Branch, Source, computed, named, trace};
 
 use alloc::boxed::Box;
 use alloc::string::String;

@@ -136,6 +136,7 @@ pub(super) fn star_columns(
 pub(super) fn nested_join_stars(
     cat: &spg_storage::Catalog,
     body: &mut spg_sql::ast::SelectStatement,
+    with: &[&spg_sql::ast::Cte],
 ) -> bool {
     use spg_sql::ast::{ColumnName, Expr, SelectItem, SrcToken};
     let Some(from) = &body.from else {
@@ -159,11 +160,12 @@ pub(super) fn nested_join_stars(
     let per_item: Vec<(String, Vec<(Option<String>, String, bool)>)> = (tables.iter())
         .map(|t| {
             let cols = if t.nested_join {
-                crate::nested_joins::columns_for_star(cat, t)
+                crate::nested_joins::columns_for_star(cat, t, with)
             } else {
                 let typing = crate::describe::Typing::Static;
-                (crate::describe::relation_columns(t, cat, typing, &[], 0).unwrap_or_default())
+                (crate::describe::relation_columns(t, cat, typing, with, 0).unwrap_or_default())
                     .into_iter()
+                    .filter(|c| !crate::select::is_synthetic_group_col(&c.name))
                     .map(|c| (Some(label(t)), c.name, true))
                     .collect()
             };
@@ -228,4 +230,25 @@ pub(super) fn wildcard_column_item(
         }),
         alias: None,
     }
+}
+
+/// The columns a derived table `(SELECT …) d` gives its `*`; `None` when `r`
+/// is not one, or its columns cannot be named apart (two of one name, or
+/// none described).
+pub(super) fn derived_table_columns(
+    cat: &spg_storage::Catalog,
+    r: &spg_sql::ast::TableRef,
+    with: &[&spg_sql::ast::Cte],
+) -> Option<Vec<String>> {
+    if r.lateral_subquery.is_none() || r.srf_wrapper || r.nested_join || r.renamed_relation {
+        return None;
+    }
+    let typing = crate::describe::Typing::Static;
+    let cols = crate::describe::relation_columns(r, cat, typing, with, 0)?;
+    let names: Vec<String> = (cols.into_iter().map(|c| c.name))
+        .filter(|n| !crate::select::is_synthetic_group_col(n))
+        .collect();
+    let twice = (names.iter().enumerate())
+        .any(|(i, n)| names[..i].iter().any(|p| p.eq_ignore_ascii_case(n)));
+    (!twice).then_some(names)
 }

@@ -476,8 +476,7 @@ pub(crate) fn of_item<T>(
     let items = crate::mysql_origins::from_items(s);
     let column = |c: &ColumnName| {
         let o = crate::mysql_origins::column(c, &items, cx, 0)?;
-        let qualified = alloc::format!("{}.{}", o.db, o.org_table);
-        let table = (cx.cat.get(&qualified)).or_else(|| cx.cat.get(&o.org_table))?;
+        let table = crate::mysql_origins::origin_table(&o, cx)?;
         (table.schema().columns.iter()).find(|col| col.name.eq_ignore_ascii_case(&o.org_name))
     };
     let shaped = Ctx {

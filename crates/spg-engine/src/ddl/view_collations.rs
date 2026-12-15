@@ -100,8 +100,13 @@ impl Engine {
     /// A materialized view's body as it is stored, as [`Self::bind_view_body`]:
     /// a REFRESH under another search path reads the relations the body
     /// named when it was made.
-    pub(super) fn bind_matview_body(&self, body: &mut SelectStatement) -> Result<(), EngineError> {
-        self.expand_view_wildcards(body)?;
+    /// `mysql_ctas` is a MySQL CREATE TABLE … SELECT's.
+    pub(super) fn bind_matview_body(
+        &self,
+        body: &mut SelectStatement,
+        mysql_ctas: bool,
+    ) -> Result<(), EngineError> {
+        self.expand_wildcards(body, mysql_ctas, &[])?;
         crate::row_stars::expand_select(self.active_catalog(), body);
         crate::qualify::bind_relations(body, self.active_catalog());
         self.bind_ts_configs(body);

@@ -507,7 +507,7 @@ fn describe_view(
     view: &spg_storage::ViewDef,
     depth: usize,
 ) -> Vec<ColumnSchema> {
-    let Ok(Statement::Select(select)) = spg_sql::parser::parse_stored_statement(&view.body) else {
+    let Some(select) = crate::view_database::body(view, catalog) else {
         return Vec::new();
     };
     if depth > MAX_DESCRIBE_DEPTH {

@@ -117,14 +117,18 @@ pub(super) fn joined(
 /// The columns of the nested join `t` as a view stores its `*`: each with
 /// its relation, none for a merged one, and whether `*` shows it (a
 /// relation's own `a.*` shows all of its own).
-pub(crate) fn columns_for_star(cat: &Catalog, t: &TableRef) -> Vec<(Option<String>, String, bool)> {
+pub(crate) fn columns_for_star(
+    cat: &Catalog,
+    t: &TableRef,
+    with: &[&spg_sql::ast::Cte],
+) -> Vec<(Option<String>, String, bool)> {
     let Some(from) = t.lateral_subquery.as_deref().and_then(|q| q.from.as_ref()) else {
         return Vec::new();
     };
     let mut nested = BTreeMap::new();
     for inner in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
         if inner.nested_join {
-            let cols = columns_for_star(cat, inner)
+            let cols = columns_for_star(cat, inner, with)
                 .into_iter()
                 .map(|(relation, name, visible)| Column {
                     relation: relation.unwrap_or_default(),
@@ -138,7 +142,8 @@ pub(crate) fn columns_for_star(cat: &Catalog, t: &TableRef) -> Vec<(Option<Strin
         }
     }
     // a merged column under the relation it is read from
-    (joined(cat, from, &[], &nested).into_iter())
+    (joined(cat, from, with, &nested).into_iter())
+        .filter(|c| !crate::select::is_synthetic_group_col(&c.name))
         .map(|c| {
             let relation = (!c.relation.is_empty()).then_some(c.relation);
             (relation.or(c.read.qualifier), c.name, c.visible)

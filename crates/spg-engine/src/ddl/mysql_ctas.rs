@@ -8,14 +8,84 @@ use spg_storage::{ColumnSchema, DataType, MysqlBinary, Row, Value};
 use crate::{Engine, EngineError, mysql_origins::Ctx};
 
 mod regexp;
+mod through;
+pub(crate) mod union;
 
 use regexp::regexp_column;
+use through::passed_on;
 
-pub(super) fn columns(
+/// Whether `s` is a CREATE TABLE … SELECT whose columns MySQL's rules make:
+/// a MySQL session's. A release before 9.2.0 gave those it logged the types
+/// of the rows, and the rows it logged after them may fit no other.
+pub(super) fn applies(engine: &Engine, s: &spg_sql::ast::CreateMaterializedViewStatement) -> bool {
+    s.as_plain_table && engine.sess().speaks_mysql && !crate::replay_mode::older_release()
+}
+
+/// Leaves the columns and rows as the query gave them, all nullable. In a
+/// MySQL session an AVG is stored at its scale, and a cast to BINARY, which
+/// gives a string typed as bytes here, is the TEXT column a release before
+/// 9.2.0 made of it; one made an AVG's column of no scale.
+pub(super) fn as_given(made: &mut [ColumnSchema], rows: &mut [Row<'static>], mysql: bool) {
+    for (at, column) in made.iter_mut().enumerate() {
+        column.nullable = true;
+        let any = |is: fn(&Value<'_>) -> bool| mysql && rows.iter().any(|row| is(&row.values[at]));
+        if column.ty == DataType::Bytes && any(|v| matches!(v, Value::Text(_))) {
+            column.ty = DataType::Text;
+        }
+        if matches!(column.ty, DataType::Numeric { precision: 0, .. })
+            && crate::replay_mode::older_release()
+            && any(|v| crate::aggregate::mysql_avg::average_scale(v).is_some())
+        {
+            column.ty = DataType::Numeric {
+                precision: 0,
+                scale: 0,
+            };
+        }
+    }
+    crate::aggregate::mysql_avg::materialize_rows(rows, mysql);
+}
+
+/// Gives the columns and rows `select` made, `bound` being it with its `*`
+/// spelled out, the types MySQL's CREATE TABLE … SELECT stores them as.
+pub(super) fn shape(
+    engine: &Engine,
+    select: &SelectStatement,
+    bound: &SelectStatement,
+    made: &mut [ColumnSchema],
+    rows: &mut [Row<'static>],
+) -> Result<(), EngineError> {
+    if let Some(name) = starred_twice(select, made) {
+        let message = super::duplicate_column_message(name, true);
+        return Err(EngineError::Unsupported(message));
+    }
+    columns(engine, bound, made)?;
+    coerce_rows(rows, made)
+}
+
+/// The first column a second `*` repeats in `select` or a derived table in
+/// it, which MySQL refuses; over a join USING or NATURAL the rows have it
+/// once only.
+fn starred_twice<'a>(select: &SelectStatement, made: &'a [ColumnSchema]) -> Option<&'a str> {
+    let mut stars = (select.items.iter().enumerate())
+        .filter(|(_, item)| matches!(item, SelectItem::Wildcard))
+        .map(|(at, _)| at);
+    if let (Some(at), Some(_)) = (stars.next(), stars.next())
+        && select.from.as_ref().is_some_and(crate::join_using::merges)
+    {
+        return made.get(at).map(|c| c.name.as_str());
+    }
+    (crate::mysql_origins::from_items(select).into_iter())
+        .filter_map(|t| t.lateral_subquery.as_deref())
+        .find_map(|q| starred_twice(q, made))
+}
+
+fn columns(
     engine: &Engine,
     select: &SelectStatement,
     columns: &mut [ColumnSchema],
 ) -> Result<(), EngineError> {
+    let placed_in = crate::mysql_derived::with_queries::read_in_place(select);
+    let select = placed_in.as_ref().unwrap_or(select);
     let ctes: Vec<_> = select.ctes.iter().collect();
     let connection = engine
         .session_param("collation_connection")
@@ -35,43 +105,86 @@ pub(super) fn columns(
         return Ok(());
     }
     let scope = crate::mysql_derived::source_columns(select, &cx);
-    let source = |name: &spg_sql::ast::ColumnName| crate::describe::columns::column(&scope, name);
-    // a `*` left unexpanded would put the items out of step with the columns
-    let in_step = select.items.len() == columns.len();
-    for (column, item) in columns.iter_mut().zip(&select.items) {
-        let SelectItem::Expr { expr, .. } = item else {
-            continue;
-        };
-        if let Expr::Column(name) = expr
-            && let Some(original) = source(name)
-        {
-            if in_step
-                && let Some((e, inner)) = crate::mysql_derived::computed(name, select, &cx, 0)
-                && regexp_column(&e, &inner, &cx, true, column)
-            {
-                continue;
-            }
-            let nullable = !crate::mysql_not_null::column_not_null(name, select, &cx, 0);
+    for (at, expr) in placed(&select.items, columns.len()) {
+        item(expr, select, &scope, &cx, false, &mut columns[at])?;
+    }
+    Ok(())
+}
+
+/// Gives `column` the definition MySQL makes for `expr`, an item of `select`.
+/// `scope` and `derived` are as [`computed`] takes them.
+fn item(
+    expr: &Expr,
+    select: &SelectStatement,
+    scope: &[ColumnSchema],
+    cx: &Ctx<'_>,
+    derived: bool,
+    column: &mut ColumnSchema,
+) -> Result<(), EngineError> {
+    if let Expr::Column(name) = expr {
+        if passed_on(name, select, cx, column)? {
+            return Ok(());
+        }
+        if let Some(original) = crate::describe::columns::column(scope, name) {
+            let nullable = !crate::mysql_not_null::column_not_null(name, select, cx, 0);
             copied(column, original, nullable);
-        } else {
-            if in_step && regexp_column(expr, select, &cx, false, column) {
-                continue;
-            }
-            crate::mysql_derived::computed_column(expr, select, &cx, column);
-            if crate::mysql_number_reads::bytes::is_literal(expr) {
-                column.nullable = false;
-            }
-            if int_literal(expr) || int_coalesce(expr, &source) {
-                column.ty = DataType::Int;
-                column.mysql_int_width = None;
-                column.is_unsigned = false;
-            }
-            if let Some(shape) = string_shape(expr, &source, connection) {
-                string_column(column, shape, connection);
-            }
-            column.default = implicit_default(column)?;
+            return Ok(());
         }
     }
+    computed(expr, select, scope, cx, derived, column)
+}
+
+/// Each written item with the place of the column it makes, of `columns`.
+/// A `*` left unexpanded makes the columns the items before and after it
+/// leave; an item between two has no known place, and none has where the
+/// rows are not as wide as the items say.
+fn placed(items: &[SelectItem], columns: usize) -> Vec<(usize, &Expr)> {
+    let star = |i: &SelectItem| !matches!(i, SelectItem::Expr { .. });
+    let first = items.iter().position(star).unwrap_or(items.len());
+    let last = items.iter().rposition(star).unwrap_or(items.len());
+    let written = items.iter().filter(|i| !star(i)).count();
+    if columns < written || first == items.len() && columns != written {
+        return Vec::new();
+    }
+    (items.iter().enumerate())
+        .filter_map(|(i, item)| match item {
+            SelectItem::Expr { expr, .. } if i < first => Some((i, expr)),
+            SelectItem::Expr { expr, .. } if i > last => Some((columns - (items.len() - i), expr)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Gives `column` the definition MySQL makes for `expr`, computed in
+/// `select`, whose FROM columns `scope` describes; `derived` when it is read
+/// through a derived table or a view.
+fn computed(
+    expr: &Expr,
+    select: &SelectStatement,
+    scope: &[ColumnSchema],
+    cx: &Ctx<'_>,
+    derived: bool,
+    column: &mut ColumnSchema,
+) -> Result<(), EngineError> {
+    if regexp_column(expr, select, cx, derived, column) {
+        return Ok(());
+    }
+    let source = |name: &spg_sql::ast::ColumnName| {
+        through::stored(name, select, cx).or_else(|| crate::describe::columns::column(scope, name))
+    };
+    crate::mysql_derived::computed_column(expr, select, cx, column);
+    if crate::mysql_number_reads::bytes::is_literal(expr) {
+        column.nullable = false;
+    }
+    if int_literal(expr) || int_coalesce(expr, &source) {
+        column.ty = DataType::Int;
+        column.mysql_int_width = None;
+        column.is_unsigned = false;
+    }
+    if let Some(shape) = string_shape(expr, &source, cx.connection) {
+        string_column(column, shape, cx.connection);
+    }
+    column.default = implicit_default(column)?;
     Ok(())
 }
 
@@ -284,8 +397,17 @@ fn implicit_default(column: &ColumnSchema) -> Result<Option<Value<'static>>, Eng
     if column.nullable {
         return Ok(None);
     }
+    if let Some(first) = column.inline_enum_variants.iter().flatten().next() {
+        return Ok(Some(Value::text(first.clone())));
+    }
     let value = match column.ty {
-        DataType::Bytes => Value::bytes(Vec::new()),
+        DataType::Bytes => {
+            let fixed = column.mysql_binary.filter(|b| b.fixed);
+            Value::bytes(alloc::vec![0; fixed.map_or(0, |b| b.len as usize)])
+        }
+        DataType::Time => Value::Time(0),
+        DataType::Bool => Value::Bool(false),
+        DataType::Year => Value::Year(0),
         DataType::Text | DataType::Varchar(_) | DataType::Char(_) => Value::text(""),
         ty if crate::eval::is_numeric_type(ty) => Value::Int(0),
         _ => return Ok(None),
@@ -293,10 +415,7 @@ fn implicit_default(column: &ColumnSchema) -> Result<Option<Value<'static>>, Eng
     crate::conversions::coerce_value(value, column.ty, &column.name, 0).map(Some)
 }
 
-pub(super) fn coerce_rows(
-    rows: &mut [Row<'static>],
-    columns: &[ColumnSchema],
-) -> Result<(), EngineError> {
+fn coerce_rows(rows: &mut [Row<'static>], columns: &[ColumnSchema]) -> Result<(), EngineError> {
     for row in rows {
         for (at, (value, column)) in row.values.iter_mut().zip(columns).enumerate() {
             let value_to_store =

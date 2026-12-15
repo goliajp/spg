@@ -5,11 +5,11 @@
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    BinOp, CastTarget, ColumnName, Expr, JoinKind, Literal, SelectItem, SelectStatement, Statement,
-    TableRef, UnOp,
+    BinOp, CastTarget, ColumnName, Expr, JoinKind, Literal, SelectItem, SelectStatement, TableRef,
+    UnOp,
 };
 
-use crate::mysql_origins::{Ctx, DEPTH, from_items, shown};
+use crate::mysql_origins::{Ctx, DEPTH, Relation, from_items, shown};
 
 /// Not NULL when every argument is not: the rest may be NULL whatever
 /// they read (`/` and `%` divide by zero, most string and date functions).
@@ -209,20 +209,21 @@ fn item_column_not_null(t: &TableRef, name: &str, cx: &Ctx<'_>, depth: usize) ->
         return Some(false);
     }
     if let Some(sub) = &t.lateral_subquery {
-        return select_column_not_null(sub, name, cx, depth + 1);
+        // a WITH query in it may go by a table's name
+        let sub = crate::mysql_derived::with_queries::read_in_place(sub);
+        return sub.map_or(Some(false), |sub| {
+            select_column_not_null(&sub, name, cx, depth + 1)
+        });
     }
-    let bare = spg_sql::namespace::bare_of(&t.name);
-    if let Some(table) = cx.cat.get(&t.name).or_else(|| cx.cat.get(bare)) {
-        let col = table
-            .schema()
-            .columns
-            .iter()
-            .find(|c| c.name.eq_ignore_ascii_case(name))?;
-        return Some(!col.nullable);
-    }
-    let view = cx.cat.view(&t.name).or_else(|| cx.cat.view(bare))?;
-    let Ok(Statement::Select(body)) = spg_sql::parser::parse_statement_with(&view.body, cx.dialect)
-    else {
+    let view = match crate::mysql_origins::relation(cx.cat, t)? {
+        Relation::Table(table) => {
+            let col =
+                (table.schema().columns.iter()).find(|c| c.name.eq_ignore_ascii_case(name))?;
+            return Some(!col.nullable);
+        }
+        Relation::View(view) => view,
+    };
+    let Some(body) = crate::view_database::body(view, cx.cat) else {
         return Some(false);
     };
     // a view's columns may be named apart from its body's: take the item at its place

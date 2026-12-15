@@ -14,7 +14,26 @@ impl Engine {
         &self,
         body: &mut spg_sql::ast::SelectStatement,
     ) -> Result<(), EngineError> {
+        self.expand_wildcards(body, false, &[])
+    }
+
+    /// The same, `derived` expanding the `*` of derived tables too: a MySQL
+    /// CREATE TABLE … SELECT reads each column back to what computes it.
+    /// `around` are the WITH queries `body` may read beside its own; a `*`
+    /// over one is left as written.
+    ///
+    /// # Errors
+    /// As [`Self::expand_view_wildcards`].
+    pub(super) fn expand_wildcards(
+        &self,
+        body: &mut spg_sql::ast::SelectStatement,
+        derived: bool,
+        around: &[&spg_sql::ast::Cte],
+    ) -> Result<(), EngineError> {
         use spg_sql::ast::SelectItem;
+        let own = body.ctes.clone();
+        let mut with: alloc::vec::Vec<_> = own.iter().collect();
+        with.extend(around);
         // a FROM subquery's `*` too, as PostgreSQL stores every one expanded
         for t in (body.from.iter_mut()).flat_map(|f| {
             core::iter::once(&mut f.primary).chain(f.joins.iter_mut().map(|j| &mut j.table))
@@ -22,10 +41,13 @@ impl Engine {
             if let Some(q) =
                 (t.lateral_subquery.as_deref_mut()).filter(|_| !t.srf_wrapper && !t.nested_join)
             {
-                self.expand_view_wildcards(q)?;
+                self.expand_wildcards(q, derived, &with)?;
             }
         }
-        if view_columns::nested_join_stars(self.active_catalog(), body) {
+        if crate::mysql_derived::with_queries::reads_one(body, &with) {
+            return Ok(());
+        }
+        if view_columns::nested_join_stars(self.active_catalog(), body, &with) {
             return Ok(());
         }
         let Some(from) = &body.from else {
@@ -47,7 +69,7 @@ impl Engine {
                     r,
                     self.active_catalog(),
                     crate::describe::Typing::Static,
-                    &[],
+                    &with,
                     0,
                 ) else {
                     return Ok(());
@@ -79,6 +101,7 @@ impl Engine {
                     fn_item().and_then(|(f, _)| crate::table_fn_shape::item_columns_in(cat, f))
                 })
                 .or_else(|| view_columns::json_table_columns(r))
+                .or_else(|| view_columns::derived_table_columns(cat, derived.then_some(r)?, &with))
             {
                 rels.push((label, cols));
                 continue;

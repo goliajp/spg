@@ -6,8 +6,20 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CteBody, Expr, SelectItem, SelectStatement, TableRef};
-use spg_storage::Catalog;
+use spg_sql::ast::{CteBody, Expr, SelectItem, SelectStatement, Statement, TableRef};
+use spg_storage::{Catalog, ViewDef};
+
+/// The stored body of `view`, its tables named as [`qualify`] does in one a
+/// MySQL session made. It is stored as written back out, `'\x62'::bytea`
+/// for `X'62'`, which only the stored form reads.
+pub(crate) fn body(view: &ViewDef, cat: &Catalog) -> Option<SelectStatement> {
+    let Ok(Statement::Select(mut body)) = spg_sql::parser::parse_stored_statement(&view.body)
+    else {
+        return None;
+    };
+    qualify(&mut body, &view.name, cat, view.mysql_made);
+    Some(body)
+}
 
 /// `body`, the view keyed `view`, with each table it names without a
 /// database named in the view's (in the session's own, that names the same),

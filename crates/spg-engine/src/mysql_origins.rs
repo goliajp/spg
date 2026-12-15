@@ -6,10 +6,11 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::mysql_derived::Source;
 use crate::show::{ColumnKey, Leads};
 
 use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, Statement, TableRef};
-use spg_storage::{Catalog, ColumnSchema, DataType, MysqlIntWidth, MysqlOrigin};
+use spg_storage::{Catalog, ColumnSchema, DataType, MysqlIntWidth, MysqlOrigin, Table, ViewDef};
 
 /// MySQL's column definition flags.
 const PRI_KEY: u16 = 0x0002;
@@ -41,6 +42,7 @@ pub(crate) fn fill(columns: &mut [ColumnSchema], sql: &str, engine: &crate::Engi
     let Ok(Statement::Select(s)) = spg_sql::parser::parse_statement_with(sql, dialect) else {
         return;
     };
+    let s = crate::mysql_derived::with_queries::read_in_place(&s).unwrap_or(s);
     let ctes: Vec<&spg_sql::ast::Cte> = s.ctes.iter().collect();
     let cx = Ctx {
         cat: engine.active_catalog(),
@@ -73,8 +75,15 @@ pub(crate) fn fill(columns: &mut [ColumnSchema], sql: &str, engine: &crate::Engi
                 ..
             } => {
                 // what a derived table or a view computes keeps its MySQL type outside
-                if let Some((e, inner)) = crate::mysql_derived::computed(c, &s, &cx, 0) {
-                    crate::mysql_derived::result::column(&e, &inner, &cx, &mut columns[at], false);
+                let traced = crate::mysql_derived::trace(c, &s, &cx, 0);
+                if let Some(Source::Computed(found)) = traced.as_ref().map(|t| &t.source) {
+                    let (e, inner) = &**found;
+                    crate::mysql_derived::result::column(e, inner, &cx, &mut columns[at], false);
+                } else if let Some((Source::Union(branches), padded)) =
+                    traced.as_ref().map(|t| (&t.source, t.padded))
+                {
+                    crate::ddl::mysql_ctas::union::sent(&mut columns[at], branches, &cx);
+                    columns[at].nullable |= padded;
                 } else if crate::mysql_derived::grouped(&s) {
                     // a grouped query reads its keys back, as NOT NULL as their columns
                     columns[at].nullable = !crate::mysql_not_null::column_not_null(c, &s, &cx, 0);
@@ -185,14 +194,52 @@ pub(crate) fn column(
         .1
 }
 
+/// What a FROM item that names a relation reads.
+pub(crate) enum Relation<'a> {
+    Table(&'a Table),
+    View(&'a ViewDef),
+}
+
+/// The relation `t` names: one of the database it is written with before
+/// one of its bare name, which a stored view body writes `public.t`.
+pub(crate) fn relation<'a>(cat: &'a Catalog, t: &TableRef) -> Option<Relation<'a>> {
+    let named = |name: &str| {
+        let table = cat.get(name).map(Relation::Table);
+        table.or_else(|| cat.view(name).map(Relation::View))
+    };
+    let bare = spg_sql::namespace::bare_of(&t.name);
+    named(&t.name).or_else(|| named(bare))
+}
+
+/// The stored table an origin names.
+pub(crate) fn origin_table<'a>(o: &MysqlOrigin, cx: &Ctx<'a>) -> Option<&'a Table> {
+    // the session's own names reach its temporary tables first
+    if !o.db.is_empty() && o.db != cx.db {
+        let schema = spg_sql::namespace::PUBLIC;
+        let key = spg_sql::namespace::database_key(&o.db, schema, &o.org_table);
+        return cx.cat.get_written(&key, true);
+    }
+    cx.cat.get(&o.org_table)
+}
+
 /// Each column a FROM item gives, by name, with its origin.
 pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Named>> {
     let (cat, db) = (cx.cat, cx.db);
     // a derived table or a WITH query names itself; its columns' sources stay
     // theirs, and one it computes is its own, of no source table
-    let body = match &t.lateral_subquery {
-        Some(sub) => Some((**sub).clone()),
-        None => crate::mysql_derived::cte_body(t, cx),
+    let named_so = |c: &&&spg_sql::ast::Cte| c.name.eq_ignore_ascii_case(&t.name);
+    let query = match (&t.lateral_subquery, cx.ctes.iter().find(named_so)) {
+        (Some(sub), _) => Some((&**sub, &t.unnest_column_aliases)),
+        (None, Some(cte)) => match &cte.body {
+            spg_sql::ast::CteBody::Select(q) => Some((q, &cte.column_overrides)),
+            _ => return None,
+        },
+        (None, None) => None,
+    };
+    let body = match query.map(|(q, names)| crate::mysql_derived::named(q, names, cx)) {
+        Some((body, true)) => Some(body),
+        Some((_, false)) => return None,
+        None => None,
     };
     if let Some(body) = body {
         let alias = String::from(shown(t));
@@ -223,12 +270,11 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
     if !t.names_a_relation() {
         return None;
     }
-    // a stored view body writes `public.t`, which MySQL reads as database `public`
-    let bare = spg_sql::namespace::bare_of(&t.name);
-    if let Some(table) = cat.get(&t.name).or_else(|| cat.get(bare)) {
+    // `dv.t` is in database `dv`, whichever the session is in
+    let named_db = spg_sql::namespace::database_of(&t.name).filter(|d| !d.is_empty());
+    let found = relation(cat, t)?;
+    if let Relation::Table(table) = found {
         let org_table = String::from(spg_sql::namespace::bare_of(&t.name));
-        // `dv.t` is in database `dv`, whichever the session is in
-        let named_db = spg_sql::namespace::database_of(&t.name).filter(|d| !d.is_empty());
         let cols = &table.schema().columns;
         let keys = crate::show::column_keys(cat, table);
         return Some(
@@ -260,12 +306,11 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
                 .collect(),
         );
     }
-    let view = cat.view(&t.name).or_else(|| cat.view(bare))?;
-    // a view is the table of its columns; one it computes names no schema
-    let body = spg_sql::parser::parse_statement_with(&view.body, cx.dialect).ok()?;
-    let Statement::Select(body) = body else {
+    let Relation::View(view) = found else {
         return None;
     };
+    // a view is the table of its columns; one it computes names no schema
+    let body = crate::view_database::body(view, cat)?;
     let inner = of_select(&body, cx, depth + 1)?;
     let names = crate::describe::describe_view_columns(cat, &view.name);
     let name = String::from(spg_sql::namespace::bare_of(&t.name));
@@ -274,7 +319,7 @@ pub(crate) fn columns_of(t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Option<Vec
             .map(|((_, o), col)| {
                 let origin = MysqlOrigin {
                     db: if o.is_some() {
-                        String::from(db)
+                        String::from(named_db.unwrap_or(db))
                     } else {
                         String::new()
                     },

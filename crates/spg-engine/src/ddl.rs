@@ -52,7 +52,7 @@ pub(crate) use matview_base::TxMatviewChanges;
 mod modify_column;
 mod mysql_alter_view;
 mod mysql_check_names;
-mod mysql_ctas;
+pub(crate) mod mysql_ctas;
 pub(crate) mod mysql_drop;
 mod mysql_view_breaks;
 mod mysql_widths;
@@ -5094,9 +5094,9 @@ impl Engine {
         }
         // stored as PostgreSQL analyses it: `*` expanded, names bound
         let mut mat_body = s.body.clone();
-        self.bind_matview_body(&mut mat_body)?;
+        let mysql_ctas = mysql_ctas::applies(self, &s);
+        self.bind_matview_body(&mut mat_body, mysql_ctas)?;
         let body_repr = alloc::format!("{mat_body}");
-        let mysql_ctas = s.as_plain_table && self.sess().speaks_mysql;
         // the body runs, simplified, to learn the columns (and, WITH DATA, the rows)
         let coll = (!self.sess().speaks_mysql).then(|| self.database_collation());
         let body = ctas_simplify::query(&s, coll);
@@ -5138,12 +5138,9 @@ impl Engine {
         // a result column's nullability is a fact about the query, not a constraint on the table
         // made from it: PG 18.6 gives `count(*) AS n` attnotnull f in a CTAS or materialized view
         if mysql_ctas {
-            mysql_ctas::columns(self, &mat_body, &mut cols)?;
-            mysql_ctas::coerce_rows(&mut rows, &cols)?;
+            mysql_ctas::shape(self, &s.body, &mat_body, &mut cols, &mut rows)?;
         } else {
-            for c in &mut cols {
-                c.nullable = true;
-            }
+            mysql_ctas::as_given(&mut cols, &mut rows, self.sess().speaks_mysql);
         }
         // `CREATE TABLE t AS SELECT 1 AS a, 2 AS a` is refused, on the resolved names: `SELECT *`
         // has none until the body has run, which is also where PostgreSQL checks it. Before
