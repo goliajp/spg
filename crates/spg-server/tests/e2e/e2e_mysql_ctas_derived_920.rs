@@ -277,6 +277,11 @@ const SHAPES: &[(&str, &[&str], Option<&str>)] = &[
         ],
         Some("C"),
     ),
+    (
+        "SELECT concat(vn, b42) b FROM (SELECT * FROM ty) d",
+        &["`b` varbinary(32) DEFAULT NULL"],
+        Some("767671000000"),
+    ),
 ];
 
 pub(crate) fn open(db: &str) -> (crate::common::ChildGuard, TcpStream) {
