@@ -13,8 +13,12 @@ use crate::eval::{EvalContext, EvalError};
 /// matching a newline, only `\n` ending a line.
 pub(super) type Mode = (bool, bool, bool, bool);
 
-/// The patterns kept for one statement, the oldest dropped first.
-const KEPT: usize = 8;
+/// The patterns kept for one statement. Once full, the first `KEPT - 1`
+/// stay and the last slot takes each new pattern: rows cycling through
+/// more patterns than are kept still hit the stable ones, where dropping
+/// the oldest first would miss on every row, and a run of rows sharing
+/// one pattern hits the last slot.
+const KEPT: usize = 32;
 
 #[derive(Clone)]
 pub(crate) struct Compiled {
@@ -45,9 +49,7 @@ pub(super) fn compiled(
         });
         return Ok(built);
     }
-    // rows that cycle through more patterns than are kept miss every time:
-    // the oldest entry's text buffer is reused rather than reallocated
-    kept.rotate_left(1);
+    // the last slot's text buffer is reused rather than reallocated
     let newest = &mut kept[KEPT - 1];
     newest.pattern.clear();
     newest.pattern.push_str(pattern);
