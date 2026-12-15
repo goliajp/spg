@@ -188,3 +188,18 @@ fn a_range_adds_its_case_equivalents_as_runs() {
     }
     assert_eq!(folded('σ', 'σ'), "[Single('Σ'), Single('ς')]");
 }
+
+#[test]
+fn a_character_without_cases_adds_no_member() {
+    // the class behind `.` is compared with every character of a subject
+    let mut dot = super::super::LINE_TERMINATORS
+        .iter()
+        .copied()
+        .map(ClassMember::Single)
+        .collect::<Vec<_>>();
+    super::sets::fold_set(&mut dot, None);
+    assert_eq!(dot.len(), super::super::LINE_TERMINATORS.len());
+    let mut letter = alloc::vec![ClassMember::Single('s')];
+    super::sets::fold_set(&mut letter, None);
+    assert_eq!(letter.len(), 3);
+}

@@ -14,7 +14,7 @@ use super::super::super::ClassMember;
 use super::super::set::{Op, Steps};
 use super::held::Held;
 use super::tables::{CASED, ONE_LETTER};
-use super::{fold_of, members, near};
+use super::{cased, fold_of, members, near};
 
 /// Add to a set's members their case-equivalents; `held` takes the
 /// characters the folded set matches.
@@ -22,11 +22,14 @@ pub(super) fn fold_set(set: &mut Vec<ClassMember>, mut held: Option<&mut Held>) 
     let mut added = Vec::new();
     for m in set.iter_mut() {
         match m {
-            ClassMember::Single(c) => added.extend(
+            // `.` is such a set: what folds to nothing else adds no member
+            ClassMember::Single(c) if cased(*c) => added.extend(
                 members(*c, fold_of(*c))
                     .into_iter()
+                    .filter(|other| other != c)
                     .map(ClassMember::Single),
             ),
+            ClassMember::Single(_) => {}
             ClassMember::Range(a, b) => range_members(*a, *b, &mut added),
             ClassMember::InSet(_) | ClassMember::NotInSet(_) => {
                 fold_nested(m, held.as_deref_mut());
