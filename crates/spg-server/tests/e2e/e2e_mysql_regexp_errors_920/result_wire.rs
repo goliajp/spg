@@ -124,7 +124,7 @@ fn open(db: &str) -> (crate::common::ChildGuard, TcpStream) {
 }
 
 /// `sql`'s columns, over the text protocol and prepared, at prepare and at execute.
-fn sent(s: &mut TcpStream, sql: &str, want: &[(&str, Shape)]) {
+pub(super) fn sent(s: &mut TcpStream, sql: &str, want: &[(&str, Shape)]) {
     let want: Vec<_> = (want.iter())
         .map(|(n, (cs, len, ty, fl, dec))| ((*n).to_string(), *cs, *len, *ty, *fl, *dec))
         .collect();

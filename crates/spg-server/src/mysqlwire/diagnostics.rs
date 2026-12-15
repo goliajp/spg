@@ -8,6 +8,8 @@ pub(super) struct StatementDiagnostics {
     pub(super) warnings: u16,
     info: Option<String>,
     ok_status_flags: u16,
+    /// The character set the session asked its results in.
+    pub(super) results: String,
 }
 
 impl StatementDiagnostics {
@@ -26,6 +28,9 @@ impl StatementDiagnostics {
             warnings,
             info,
             ok_status_flags,
+            results: (engine.session_param("character_set_results"))
+                .unwrap_or("utf8mb4")
+                .to_ascii_lowercase(),
         }
     }
 
@@ -41,4 +46,12 @@ impl StatementDiagnostics {
         }
         packet
     }
+}
+
+/// One clock reading for the statement about to run, its log record
+/// included, so a recovery runs it at that instant.
+pub(super) fn statement_clock(state: &crate::ServerState) -> Option<impl Sized + use<>> {
+    crate::handles::local(state)
+        .ok()
+        .map(|e| e.begin_statement())
 }

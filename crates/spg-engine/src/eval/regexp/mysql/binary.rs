@@ -151,13 +151,43 @@ pub(super) fn mixed_collations(name: &str, first: &str, other: &str) -> EvalErro
     }
 }
 
-/// Back to one byte per character; a character a character string gave
-/// that no byte holds is `?`.
+/// MySQL's latin1 is Windows-1252: what bytes 0x80 to 0x9f stand for. The
+/// five Windows-1252 leaves unassigned stand for the control character of
+/// their own number.
+const HIGH: [char; 32] = [
+    '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+];
+
+fn latin1_char(byte: u8) -> char {
+    match byte {
+        0x80..=0x9f => HIGH[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
+}
+
+/// `bytes` of MySQL's latin1 as text.
+#[must_use]
+pub fn latin1_text(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| latin1_char(b)).collect()
+}
+
+fn latin1_byte(c: char) -> Option<u8> {
+    match u8::try_from(c) {
+        Ok(byte) if !(0x80..=0x9f).contains(&byte) => Some(byte),
+        _ => (HIGH.iter().position(|&h| h == c)).and_then(|i| u8::try_from(0x80 + i).ok()),
+    }
+}
+
+/// Back to one latin1 byte per character; a character a character string
+/// gave that latin1 does not hold is `?`.
 pub(super) fn bytes(value: Value<'static>) -> Value<'static> {
     match value {
         Value::Text(text) => Value::bytes(
             text.chars()
-                .map(|c| u8::try_from(c).unwrap_or(b'?'))
+                .map(|c| latin1_byte(c).unwrap_or(b'?'))
                 .collect::<Vec<u8>>(),
         ),
         other => other,
@@ -168,12 +198,7 @@ pub(super) fn bytes(value: Value<'static>) -> Value<'static> {
 fn arguments(args: &[Value<'_>]) -> Vec<Value<'static>> {
     args.iter()
         .map(|arg| match arg {
-            Value::Bytes(bytes) => Value::text(
-                bytes
-                    .iter()
-                    .map(|&byte| char::from(byte))
-                    .collect::<String>(),
-            ),
+            Value::Bytes(bytes) => Value::text(latin1_text(bytes)),
             other => other.clone().into_owned(),
         })
         .collect()

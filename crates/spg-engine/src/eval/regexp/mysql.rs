@@ -16,6 +16,7 @@ mod shaped;
 use anchors::Anchors;
 use anchors::LINE_TERMINATORS;
 pub(super) use anchors::{End, line_start};
+pub use binary::latin1_text;
 pub(crate) use declared::{check_select, expressions};
 use expanded::Stripped;
 pub(super) use options::{Modes, end_run, of_group as group_options, open_paren};

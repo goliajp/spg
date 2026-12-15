@@ -1599,8 +1599,7 @@ fn handle_com_query(
     // 7.38.1 S2.2 — the lock wait loop, mysql-wire edition.
     let mut wait = lock_wait::LockWait::begin(conn_state);
     // v8.0 — how long `pg_sleep` asked the host to sleep, taken under the engine guard and served
-    // after it drops. The pgwire path has done this since the sleep became real; this one had not,
-    // so the same statement slept over one wire and returned at once over the other.
+    // after it drops, as the pgwire path does.
     let mut pending_sleep_us;
     // 9.2.0 — first next to other connections' statements (a read
     // section) unless the statement ends a transaction or commits as it ends; the engine sends
@@ -1609,6 +1608,8 @@ fn handle_com_query(
     let in_tx = (!*autocommit && !is_tx_control(sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(sql, in_tx);
+    // one reading for the statement, its log record included, so replay runs it at that instant
+    let _clock = diagnostics::statement_clock(state);
     let (outcome, insert_id, logged, diagnostics) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
@@ -1627,12 +1628,9 @@ fn handle_com_query(
             // query would run under another connection's dialect / params (V15).
             engine.set_current_session(session_id);
             open_implicit_transaction(&mut engine, conn_tx_id, *autocommit, sql, conn_state);
-            // v7.40.11 — read the OK packet's insert id under the SAME guard that ran the
-            // statement. It lives on the shared engine, so a concurrent connection's insert between
-            // the unlock and the reply would otherwise be reported as this connection's generated
-            // key.
-            // 9.2.0 (S2) — a write outside a transaction that only writes
-            // rows a log reader can name is logged as them.
+            // v7.40.11 — the OK packet's insert id is read under the guard that ran the statement,
+            // or another connection's insert could show as this one's. 9.2.0 (S2) — a write outside
+            // a transaction that only writes rows a log reader can name is logged as them.
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
@@ -1713,7 +1711,8 @@ fn handle_com_query(
                 &diagnostics.encode_ok(affected as u64, insert_id, status),
             )?;
         }
-        Ok(QueryResult::Rows { columns, rows }) => {
+        Ok(QueryResult::Rows { columns, mut rows }) => {
+            column_meta::recode_made_strings(&columns, &mut rows, &diagnostics.results);
             encode_text_result_set(
                 stream,
                 &columns,
@@ -1957,9 +1956,10 @@ fn handle_com_stmt_execute(
             .clone_from(&entry.numeric_row_params);
     }
 
-    // Bind + execute via engine; 7.38.1 S2.2 — lock wait loop (see handle_com_query).
+    // Bind + execute via engine, under one clock reading; 7.38.1 S2.2 — lock wait loop and 9.2.0
+    // read section first, as handle_com_query
+    let _clock = diagnostics::statement_clock(state);
     let mut wait = lock_wait::LockWait::begin(conn_state);
-    // 9.2.0 — read section first; see handle_com_query.
     let in_tx = (!*autocommit && !is_tx_control(&entry.sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(&entry.sql, in_tx);
@@ -2087,8 +2087,8 @@ fn handle_com_stmt_execute(
                 &diagnostics.encode_ok(affected as u64, insert_id, status),
             )?;
         }
-        Ok(QueryResult::Rows { columns, rows }) => {
-            // v7.17.0 Phase 3.P0-76 — true binary result rows.
+        Ok(QueryResult::Rows { columns, mut rows }) => {
+            column_meta::recode_made_strings(&columns, &mut rows, &diagnostics.results);
             encode_binary_result_set(
                 stream,
                 &columns,
@@ -2604,9 +2604,7 @@ fn encode_text_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
                 // MySQL text protocol: NULL is a single byte 0xfb.
                 buf.push(0xfb);
             }
-            // v7.39.2 — a binary string goes out as its bytes. MySQL's `X'41'` is the byte 0x41 and
-            // prints as `A`; routing it through the text renderer gave PG's `\x41` form, and
-            // rendering it through a String would re-encode any byte above 0x7f as two UTF-8 bytes.
+            // a binary string goes out as its raw bytes, `X'41'` as `A`, not in PG's `\x41` form
             Value::Bytes(b) => encode_lenenc_string(&mut buf, b),
             other => {
                 let p = columns.get(i).and_then(|c| column_meta::padded(other, c));

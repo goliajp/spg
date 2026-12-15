@@ -1,5 +1,4 @@
-//! Expression evaluator: a parsed `Expr` over a `Row` and the row's column
-//! schema gives a `Value`, with SQL's three-valued logic for NULL.
+//! Evaluates a parsed `Expr` over a `Row` and its schema, with SQL's three-valued logic for NULL.
 
 use alloc::borrow::Cow;
 use alloc::format;
@@ -194,6 +193,7 @@ use math::{
 };
 pub(crate) use regexp::mysql::check_select as check_mysql_regexp_collations;
 pub(crate) use regexp::mysql::expressions as mysql_select_expressions;
+pub use regexp::mysql::latin1_text as mysql_latin1_text;
 pub(crate) use regexp::regexp_split;
 pub(crate) use regexp::{CompiledRe, compile_re, compiled_is_match, regexp_matches_rows};
 use regexp::{regexp_matches, regexp_replace};

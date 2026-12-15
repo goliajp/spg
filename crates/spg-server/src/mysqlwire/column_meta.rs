@@ -306,3 +306,36 @@ pub(super) fn decimals(c: &ColumnSchema) -> u8 {
     };
     places.unwrap_or(decimals)
 }
+
+/// Turn each string regexp_substr and regexp_replace made of binary
+/// operands into what goes out: it is latin1 to MySQL, which sends it in
+/// the character set the session asked its results in, though it declares
+/// the column binary. With none asked for (`NULL`, `binary`) and in latin1
+/// itself the bytes go out as they are.
+pub(super) fn recode_made_strings(
+    columns: &[ColumnSchema],
+    rows: &mut [spg_storage::Row],
+    results: &str,
+) {
+    let recode: fn(&[u8]) -> Vec<u8> = match results {
+        "utf8mb4" | "utf8mb3" | "utf8" => |b| spg_engine::eval::mysql_latin1_text(b).into_bytes(),
+        "ascii" => |b| {
+            (b.iter())
+                .map(|b| if b.is_ascii() { *b } else { b'?' })
+                .collect()
+        },
+        _ => return,
+    };
+    for (i, c) in columns.iter().enumerate() {
+        if !matches!(c.result_kind, ResultKind::MysqlString(_)) {
+            continue;
+        }
+        for row in rows.iter_mut() {
+            if let Value::Bytes(b) = &row.values[i]
+                && !b.is_ascii()
+            {
+                row.values[i] = Value::bytes(recode(b));
+            }
+        }
+    }
+}

@@ -14,8 +14,11 @@ pub(crate) fn column(
     direct: bool,
 ) {
     computed_column(expr, select, cx, c);
-    if let Expr::FunctionCall { name, args, .. } = expr
-        && let Some(wire) = super::regexp_shape::of_item(name, args, select, cx, |s| s.wire())
+    // a scalar subquery is the string its one item is, NULL where it has no row
+    let scalar = scalar_item(expr);
+    let (call, read) = scalar.unwrap_or((expr, select));
+    if let Expr::FunctionCall { name, args, .. } = call
+        && let Some(wire) = super::regexp_shape::of_item(name, args, read, cx, |s| s.wire())
     {
         c.ty = if wire.binary {
             DataType::Bytes
@@ -23,7 +26,7 @@ pub(crate) fn column(
             DataType::Text
         };
         (c.mysql_len, c.mysql_binary) = (Some(wire.length), None);
-        c.nullable = !wire.not_null;
+        c.nullable = !wire.not_null || scalar.is_some();
         c.result_kind = spg_storage::ResultKind::MysqlString(wire.code);
         return;
     }
@@ -59,6 +62,17 @@ pub(crate) fn column(
     {
         // ROUND reserves 21 characters for signed and unsigned integer results
         c.is_unsigned = int.is_unsigned();
+    }
+}
+
+/// The one item a scalar subquery computes, with the subquery.
+fn scalar_item(expr: &Expr) -> Option<(&Expr, &SelectStatement)> {
+    let Expr::ScalarSubquery(s) = expr else {
+        return None;
+    };
+    match s.items.as_slice() {
+        [SelectItem::Expr { expr, .. }] if s.unions.is_empty() => Some((expr, s)),
+        _ => None,
     }
 }
 

@@ -4,7 +4,7 @@
 //! column is read as its digits.
 
 use alloc::borrow::Cow;
-use alloc::string::{String, ToString};
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{ColumnName, Expr, Literal};
@@ -98,9 +98,9 @@ fn number(v: &Value<'_>) -> Option<Value<'static>> {
     }
 }
 
-/// One character per byte, so the matcher counts bytes.
+/// One latin1 character per byte, so the matcher counts bytes.
 fn byte_chars(b: &[u8]) -> Value<'static> {
-    Value::text(b.iter().map(|&c| char::from(c)).collect::<String>())
+    Value::text(super::binary::latin1_text(b))
 }
 
 /// Before any row is read: 3995 where the shape is one, nothing more to

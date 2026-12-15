@@ -803,6 +803,7 @@ mod e2e_mysql_order_collation_round411;
 mod e2e_mysql_pad_space_round375;
 mod e2e_mysql_prefixed_unique_920;
 mod e2e_mysql_referential_constraints_920;
+mod e2e_mysql_regexp_binary_latin1_920;
 mod e2e_mysql_regexp_op_round380;
 mod e2e_mysql_rejected_row_keeps_auto_increment_920;
 mod e2e_mysql_row_count_round426;

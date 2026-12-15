@@ -8,7 +8,9 @@ mod case_fold;
 mod escapes;
 mod nested_set;
 mod options;
+mod result_cross_db;
 mod result_ctas;
+mod result_latin1;
 mod result_values;
 mod result_wire;
 
