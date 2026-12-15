@@ -6,7 +6,9 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use spg_engine::{EngineError, substitute_placeholders_typed};
+use spg_engine::{
+    EngineError, mysql_located_text, mysql_logged_text, substitute_placeholders_typed,
+};
 use spg_sql::ast::Statement;
 use spg_sql::lexer::{Dialect, Token, tokenize_with_offsets};
 use spg_sql::parser::parse_statement;
@@ -15,6 +17,26 @@ use spg_storage::Value;
 use super::{
     Portal, PreparedStmt, engine_error_to_wire_conn, missing, parse_error_position, read_cstring,
 };
+
+/// `ast`, a prepared statement, as SQL with `params` bound.
+pub(super) fn bound_text(
+    ast: Statement,
+    params: &[Value<'static>],
+    oids: &[u32],
+) -> Result<String, EngineError> {
+    bound(ast, params, oids, mysql_logged_text)
+}
+
+/// `ast` with `params` bound, written by `text`.
+fn bound(
+    mut ast: Statement,
+    params: &[Value<'static>],
+    oids: &[u32],
+    text: fn(&Statement) -> String,
+) -> Result<String, EngineError> {
+    substitute_placeholders_typed(&mut ast, params, oids)?;
+    Ok(text(&ast))
+}
 
 /// What the client sent for the statement the Execute in `body` runs.
 pub(super) fn executed_text<'a>(
@@ -65,10 +87,7 @@ fn in_both(
     params: &[Value<'static>],
     at: usize,
 ) -> Option<()> {
-    let render = |mut ast: Statement| {
-        substitute_placeholders_typed(&mut ast, params, &stmt.bind_oids).ok()?;
-        Some(ast.to_string())
-    };
+    let render = |ast: Statement| bound(ast, params, &stmt.bind_oids, mysql_located_text).ok();
     let rendered = render(stmt.ast.clone())?;
     let there = missing::located_position(e, &rendered)?;
     let tokenize = |s: &str| tokenize_with_offsets(s, Dialect::PG).ok();

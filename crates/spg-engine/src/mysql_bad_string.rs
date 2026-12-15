@@ -61,16 +61,20 @@ fn temporal(target: &CastTarget) -> bool {
 }
 
 /// A binary string cast to a character type: its UTF-8 characters, or NULL with warning 1300,
-/// which names the first three bytes from the bad one on. A date or time reads it as it is shown.
-pub(crate) fn cast(b: &[u8], target: &CastTarget) -> Option<Value<'static>> {
+/// which names the first three bytes from the bad one on. A date or time reads it as it is shown,
+/// and a hexadecimal literal read as a truth value is the number it answers.
+pub(crate) fn cast(b: &[u8], target: &CastTarget) -> Result<Option<Value<'static>>, EvalError> {
+    if let Some(v) = crate::mysql_number_reads::hex_truths::read(b, target)? {
+        return Ok(Some(v));
+    }
     if temporal(target) || matches!(target, CastTarget::Named(n) if n == BYTES_SHOWN) {
-        return Some(Value::text(shown(b)));
+        return Ok(Some(Value::text(shown(b))));
     }
     if !crate::eval::cast::cast_reads_bytes_as_characters(target) {
-        return None;
+        return Ok(None);
     }
     let e = match core::str::from_utf8(b) {
-        Ok(s) => return Some(Value::text(String::from(s))),
+        Ok(s) => return Ok(Some(Value::text(String::from(s)))),
         Err(e) => e,
     };
     let mut bad = String::new();
@@ -81,7 +85,7 @@ pub(crate) fn cast(b: &[u8], target: &CastTarget) -> Option<Value<'static>> {
         1300,
         &format!("Invalid utf8mb4 character string: '{bad}'"),
     );
-    Some(Value::Null)
+    Ok(Some(Value::Null))
 }
 
 /// `v` cast to `CHAR(n)`, cut to `n` characters when it is longer.

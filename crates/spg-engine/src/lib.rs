@@ -261,7 +261,7 @@ mod mysql_labels;
 mod mysql_names;
 mod mysql_not_null;
 mod mysql_number_reads;
-pub use mysql_number_reads::MysqlRowParam;
+pub use mysql_number_reads::{MysqlRowParam, mysql_located_text, mysql_logged_text};
 mod mysql_origins;
 mod mysql_select_limit;
 mod mysql_store;

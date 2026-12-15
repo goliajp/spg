@@ -24,11 +24,17 @@ std::thread_local! {
     static PENDING: core::cell::RefCell<Option<(&'static str, String)>> = const { core::cell::RefCell::new(None) };
     static WARNED: core::cell::RefCell<Vec<crate::MysqlWarning>> = const { core::cell::RefCell::new(Vec::new()) };
     static ROW_BINDS: core::cell::RefCell<Vec<i64>> = const { core::cell::RefCell::new(Vec::new()) };
+    /// The places of the statement's literals already read and warned of.
+    static READ_AT: core::cell::RefCell<Vec<String>> = const { core::cell::RefCell::new(Vec::new()) };
     static ROW: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
 }
 
 /// While it lives, a truncated string answers as the statement makes it.
-pub(crate) struct Entered(#[allow(dead_code)] u8, #[cfg(feature = "std")] Vec<i64>);
+pub(crate) struct Entered(
+    #[allow(dead_code)] u8,
+    #[cfg(feature = "std")] Vec<i64>,
+    #[cfg(feature = "std")] Vec<String>,
+);
 
 impl Drop for Entered {
     fn drop(&mut self) {
@@ -37,6 +43,7 @@ impl Drop for Entered {
             MODE.with(|m| m.set(self.0));
             PENDING.with(|p| p.borrow_mut().take());
             ROW_BINDS.with(|seen| *seen.borrow_mut() = core::mem::take(&mut self.1));
+            READ_AT.with(|read| *read.borrow_mut() = core::mem::take(&mut self.2));
         }
     }
 }
@@ -57,7 +64,8 @@ pub(crate) fn enter_for(engine: &crate::Engine, stmt: &Statement) -> Option<Ente
     {
         PENDING.with(|p| p.borrow_mut().take());
         let seen = ROW_BINDS.with(|seen| core::mem::take(&mut *seen.borrow_mut()));
-        Some(Entered(MODE.with(|m| m.replace(mode)), seen))
+        let read = READ_AT.with(|read| core::mem::take(&mut *read.borrow_mut()));
+        Some(Entered(MODE.with(|m| m.replace(mode)), seen, read))
     }
     #[cfg(not(feature = "std"))]
     {
@@ -97,6 +105,24 @@ pub(crate) fn note_row_binding_once(index: i64, warn: impl FnOnce()) {
     }
     #[cfg(not(feature = "std"))]
     let _ = (index, warn);
+}
+
+/// Whether the statement reads the literal at `place` for the first time.
+pub(crate) fn first_read_of(place: &str) -> bool {
+    #[cfg(feature = "std")]
+    return READ_AT.with(|read| {
+        let mut read = read.borrow_mut();
+        let first = !read.iter().any(|p| p == place);
+        if first {
+            read.push(String::from(place));
+        }
+        first
+    });
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = place;
+        true
+    }
 }
 
 pub(crate) fn note_message(message: String) {

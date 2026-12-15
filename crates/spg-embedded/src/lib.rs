@@ -3535,7 +3535,7 @@ impl Database {
         {
             let mut wal_stmt = stmt.stmt.clone();
             crate::wal_render_with_params(&mut wal_stmt, params);
-            let canonical = format!("{wal_stmt}");
+            let canonical = spg_engine::mysql_logged_text(&wal_stmt);
             ticket = self.wal_after_ok(&canonical, modified, true)?;
         }
         Ok((result, ticket))

@@ -1,6 +1,5 @@
 //! The `WHERE CURRENT OF`s of a statement, put in place before it runs.
 
-use alloc::format;
 use alloc::string::String;
 
 use spg_sql::ast::{Cte, CteBody, DeleteStatement, Expr, Literal, Statement, UpdateStatement};
@@ -100,7 +99,7 @@ impl Engine {
             _ => false,
         };
         if found && self.sess().routine_depth == 0 {
-            self.logged_as = Some(format!("{stmt}"));
+            self.logged_as = Some(crate::mysql_logged_text(stmt));
         }
         Ok(())
     }

@@ -18,7 +18,8 @@
 //!   * INSERT one row        (catalog mutate hot path)
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use spg_engine::Engine;
+use spg_engine::{Engine, mysql_logged_text};
+use spg_sql::ast::Statement;
 
 fn fresh_engine() -> Engine {
     let mut eng = Engine::new();
@@ -124,12 +125,33 @@ fn bench_insert_one(c: &mut Criterion) {
     });
 }
 
+/// What logging a prepared write with its parameters bound costs.
+fn bench_bind_final_render(c: &mut Criterion) {
+    let values: Vec<String> = (0..1000).map(|i| format!("({i}, 'user-{i}')")).collect();
+    let sql = format!("INSERT INTO users (id, name) VALUES {}", values.join(", "));
+    let stmt = spg_sql::parser::parse_statement(&sql).expect("parses");
+    let renders: [(&str, fn(&Statement) -> String); 2] = [
+        ("bind_final_render_1000_rows", Statement::to_string),
+        ("bind_final_render_1000_rows_logged", mysql_logged_text),
+    ];
+    for (id, render) in renders {
+        c.bench_function(id, |b| {
+            b.iter_batched(
+                || stmt.clone(),
+                |stmt| black_box(render(&stmt)),
+                criterion::BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
 criterion_group!(
     benches,
     bench_select_one,
     bench_select_where,
     bench_select_aggregate,
     bench_order_limit,
-    bench_insert_one
+    bench_insert_one,
+    bench_bind_final_render
 );
 criterion_main!(benches);

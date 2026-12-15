@@ -54,7 +54,7 @@ use missing::parse_error_position;
 use notices::{drain_notices, send_notice, send_row_notices};
 use parse_cached::{parse_cached, recheck_names, reread_by_path};
 pub(crate) use split::split_top_level_statements;
-use statement_position::{ExecuteError, executed_text, in_parse_text, refusal};
+use statement_position::{ExecuteError, bound_text, executed_text, in_parse_text, refusal};
 use user_types::{encode_binary_node, enum_oids, wire_types};
 
 use std::cell::RefCell;
@@ -2234,10 +2234,9 @@ fn log_prepared(
     // no record, so its bind-final text is not rendered.
     let as_rows = engine.tx_row_redo(conn_state.tx_id) || engine.row_changes_pending();
     if wrote && !params.is_empty() && !as_rows {
-        let mut bind_ast = stmt.ast.clone();
-        spg_engine::substitute_placeholders_typed(&mut bind_ast, params, &stmt.bind_oids)
+        let text = bound_text(stmt.ast.clone(), params, &stmt.bind_oids)
             .map_err(|e| std::io::Error::other(format!("bind-final render failed: {e}")))?;
-        return log_wire_statement(state, engine, &bind_ast.to_string(), result, conn_state);
+        return log_wire_statement(state, engine, &text, result, conn_state);
     }
     log_wire_statement(state, engine, &stmt.sql, result, conn_state)
 }
@@ -4261,14 +4260,8 @@ fn handle_execute(
         let bind_sql = if portal.params.is_empty() {
             stmt.sql.clone()
         } else {
-            let mut bind_ast = stmt.ast.clone();
-            spg_engine::substitute_placeholders_typed(
-                &mut bind_ast,
-                &portal.params,
-                &stmt.bind_oids,
-            )
-            .map_err(|e| proto(format!("Execute: bind-final render failed: {e}")))?;
-            bind_ast.to_string()
+            bound_text(stmt.ast.clone(), &portal.params, &stmt.bind_oids)
+                .map_err(|e| proto(format!("Execute: bind-final render failed: {e}")))?
         };
         // Fresh per-task flag — same reasoning as the simple-query
         // route (no watchdog on this path; timeout sessions excluded).

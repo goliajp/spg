@@ -9,6 +9,7 @@ use spg_sql::ast::{BinOp, CastTarget, Expr, Literal, SelectItem, SelectStatement
 use spg_storage::{ColumnSchema, DataType};
 
 use super::Scope;
+use super::hex_truths::{Place, fold};
 use super::kind::wrap;
 
 impl Scope<'_> {
@@ -128,7 +129,10 @@ impl Scope<'_> {
         self.literals(e);
         match e {
             Expr::Binary { lhs, op, rhs } => match op {
-                BinOp::And | BinOp::Or | BinOp::LogicalXor => {}
+                BinOp::And | BinOp::Or | BinOp::LogicalXor => {
+                    fold(lhs, Place::Once, self.at);
+                    fold(rhs, Place::Once, self.at);
+                }
                 _ if self.asks_truth(lhs, *op, rhs) || self.asks_truth(rhs, *op, lhs) => {}
                 BinOp::Eq
                 | BinOp::NotEq
@@ -147,12 +151,19 @@ impl Scope<'_> {
                 op: UnOp::Neg | UnOp::BitNot,
                 expr,
             } => self.truth_number(expr),
+            Expr::Unary {
+                op: UnOp::Not,
+                expr,
+            } => fold(expr, Place::Once, self.at),
             // IS UNKNOWN reads no truth, so a string there warns of nothing
             Expr::BoolTest {
                 expr,
                 value: Some(_),
                 ..
-            } => self.read_column(expr),
+            } => {
+                fold(expr, Place::Once, self.at);
+                self.read_column(expr);
+            }
             Expr::Like { expr, pattern, .. } => {
                 self.truth_number(expr);
                 self.truth_number(pattern);
@@ -165,6 +176,11 @@ impl Scope<'_> {
                 branches,
                 else_branch,
             } => {
+                if operand.is_none() {
+                    branches
+                        .iter_mut()
+                        .for_each(|(w, _)| fold(w, Place::Each, self.at));
+                }
                 if let Some(operand) = operand {
                     self.mixed(
                         core::iter::once(&mut **operand).chain(branches.iter_mut().map(|(w, _)| w)),
@@ -187,6 +203,9 @@ impl Scope<'_> {
                 let name = name.to_ascii_lowercase();
                 match name.as_str() {
                     "if" => {
+                        if let Some(condition) = args.first_mut() {
+                            fold(condition, Place::Each, self.at);
+                        }
                         self.mixed(args.iter_mut().skip(1));
                         self.picked(args.iter_mut().skip(1));
                     }

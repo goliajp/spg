@@ -25,6 +25,7 @@ mod e2e_freeze_visible;
 mod e2e_legacy_wal_crc_920;
 mod e2e_legacy_wal_zero_hole_920;
 mod e2e_metrics;
+mod e2e_mysql_hex_log_920;
 mod e2e_mysql_printed_replay_920;
 mod e2e_mysql_session_replay_920;
 mod e2e_mysql_wal_lexing_920;

@@ -2005,7 +2005,7 @@ fn handle_com_stmt_execute(
                 let mut bind = stmt.clone();
                 spg_engine::substitute_placeholders(&mut bind, &params)
                     .ok()
-                    .map(|()| bind.to_string())
+                    .map(|()| spg_engine::mysql_logged_text(&bind))
             };
             // See the COM_QUERY path: the insert id is read under the guard that ran the statement.
             // 9.1.0 — with the PREPARE's own text, so the statement

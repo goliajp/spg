@@ -17,6 +17,8 @@ use spg_storage::{Catalog, ColumnSchema, DataType};
 
 pub(crate) mod bytes;
 mod coercible;
+mod hex_shared;
+pub(crate) mod hex_truths;
 mod kind;
 mod literals;
 mod picks;
@@ -26,6 +28,7 @@ mod truths;
 pub(crate) mod years;
 mod zerofill;
 
+pub use hex_truths::{mysql_located_text, mysql_logged_text};
 pub(crate) use kind::{BYTES_SHOWN, QUIET_DOUBLE};
 pub use row_pairs::MysqlRowParam;
 
@@ -52,6 +55,7 @@ struct Scope<'a> {
     own: usize,
     ctes: &'a [Cte],
     params: &'a [MysqlRowParam<'a>],
+    at: &'a hex_truths::Wide,
 }
 
 impl<'a> Scope<'a> {
@@ -315,6 +319,10 @@ impl Scope<'_> {
         let order = s.order_by.iter_mut().map(|o| &mut o.expr);
         for e in s.group_by.iter_mut().flatten().chain(order) {
             here.rewrite(e);
+            hex_truths::unread(e);
+        }
+        if self.at.at.get() > 0 {
+            hex_shared::share(s, self.cat);
         }
     }
 }

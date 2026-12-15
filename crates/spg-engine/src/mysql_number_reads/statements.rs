@@ -22,12 +22,14 @@ pub(super) fn item_columns(cat: &Catalog, t: &TableRef, ctes: &[&Cte]) -> Vec<Co
         return cols;
     };
     let owned: Vec<Cte> = ctes.iter().map(|c| (*c).clone()).collect();
+    let at = super::hex_truths::Wide::new(false);
     let outside = Scope {
         cat,
         cols: &[],
         own: 0,
         ctes: &owned,
         params: &[],
+        at: &at,
     };
     let inside = outside.columns_of(body, &owned);
     let here = Scope {
@@ -61,12 +63,25 @@ pub(crate) fn rewrite(
     params: &[MysqlRowParam<'_>],
     bind_projected_rows: bool,
 ) {
+    rewrite_in(stmt, cat, params, bind_projected_rows, false);
+}
+
+/// [`rewrite`]; `shown`, the statement EXPLAIN shows.
+fn rewrite_in(
+    stmt: &mut Statement,
+    cat: &Catalog,
+    params: &[MysqlRowParam<'_>],
+    bind_projected_rows: bool,
+    shown: bool,
+) {
+    let at = super::hex_truths::Wide::new(shown);
     let none = Scope {
         cat,
         cols: &[],
         own: 0,
         ctes: &[],
         params,
+        at: &at,
     };
     let of = |table: &str, qualified: bool| {
         let t = cat.get_written(table, qualified);
@@ -79,7 +94,7 @@ pub(crate) fn rewrite(
     };
     match stmt {
         Statement::Select(s) => none.select(s, bind_projected_rows),
-        Statement::Explain(x) => rewrite(&mut x.inner, cat, params, false),
+        Statement::Explain(x) => rewrite_in(&mut x.inner, cat, params, false, true),
         Statement::CreateMaterializedView(m) if m.as_plain_table => none.select(&mut m.body, false),
         Statement::Insert(i) => {
             crate::mysql_invisible::name_columns(i, cat);
@@ -115,6 +130,9 @@ pub(crate) fn rewrite(
         Statement::Delete(d) => {
             let target = of(&d.table, d.table_qualified);
             d.where_.iter_mut().for_each(|e| target.truth(e));
+        }
+        Statement::SetUserVars(vars, _) if !crate::replay_mode::older_release() => {
+            vars.iter_mut().for_each(|(_, e)| none.rewrite(e));
         }
         _ => {}
     }

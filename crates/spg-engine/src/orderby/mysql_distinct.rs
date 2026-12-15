@@ -5,7 +5,9 @@ mod sources;
 
 pub(crate) use join_aliases::{JoinAliases, requires_projected_sort};
 
-use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement};
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, Literal, OrderBy, SelectItem, SelectStatement, Statement};
 use spg_storage::Catalog;
 
 use self::sources::{BindError, Sources};
@@ -79,6 +81,43 @@ pub(crate) fn bind_mysql_distinct_order_aliases(stmt: &mut SelectStatement, cat:
     }
 }
 
+/// Full projection matches for normalized sort terms in an ordinary DISTINCT join.
+pub(crate) fn join_order_matches(
+    stmt: &SelectStatement,
+    cat: &Catalog,
+    normalize: impl Fn(&Expr) -> Option<Expr>,
+) -> Option<Vec<Option<usize>>> {
+    if !stmt.distinct || !ordinary_mysql_order(stmt) {
+        return None;
+    }
+    let from = stmt.from.as_ref().filter(|from| !from.joins.is_empty())?;
+    let sources = Sources::of(cat, from)?;
+    let projected: Vec<_> = stmt
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            SelectItem::Expr { expr, .. } => normalize(expr).map(|expr| (index, expr)),
+            _ => None,
+        })
+        .collect();
+    Some(
+        stmt.order_by
+            .iter()
+            .map(|order| {
+                let term = normalize(&order.expr)?;
+                let (bound, _) = sources
+                    .bind_term(&term, sort_aliases(stmt, order, &sources))
+                    .ok()?;
+                projected
+                    .iter()
+                    .find(|(_, expr)| matches_order_item(order, &sources, expr, &bound))
+                    .map(|(index, _)| *index)
+            })
+            .collect(),
+    )
+}
+
 /// MySQL can sort distinct rows by an expression over the selected columns.
 pub(super) fn check(
     stmt: &SelectStatement,
@@ -111,7 +150,7 @@ pub(super) fn check(
 
 fn check_term(
     stmt: &SelectStatement,
-    order: &spg_sql::ast::OrderBy,
+    order: &OrderBy,
     sources: &Sources<'_>,
 ) -> Result<(), BindError> {
     if matches!(order.expr, Expr::Literal(Literal::Integer(_)))
@@ -122,12 +161,8 @@ fn check_term(
     if !sources.is_joined() && lists_expression(stmt, order, sources, &order.expr) {
         return Ok(());
     }
-    let aliases = if sources.is_joined() && !matches!(order.expr, Expr::Column(_)) {
-        &stmt.items[..]
-    } else {
-        &[]
-    };
-    let (expression, columns) = sources.bind_term(&order.expr, aliases)?;
+    let (expression, columns) =
+        sources.bind_term(&order.expr, sort_aliases(stmt, order, sources))?;
     if sources.is_joined() && lists_expression(stmt, order, sources, &expression) {
         return Ok(());
     }
@@ -148,18 +183,39 @@ fn check_term(
     Ok(())
 }
 
+fn sort_aliases<'a>(
+    stmt: &'a SelectStatement,
+    order: &OrderBy,
+    sources: &Sources<'_>,
+) -> &'a [SelectItem] {
+    if sources.is_joined() && !matches!(order.expr, Expr::Column(_)) {
+        &stmt.items
+    } else {
+        &[]
+    }
+}
+
 fn lists_expression(
     stmt: &SelectStatement,
-    order: &spg_sql::ast::OrderBy,
+    order: &OrderBy,
     sources: &Sources<'_>,
     expression: &Expr,
 ) -> bool {
     stmt.items.iter().any(|item| match item {
-        SelectItem::Expr { expr, .. } => match &order.collation {
-            None => sources.same_expression(expr, expression),
-            Some(name) => matches!(expr, Expr::Collate { expr, collation, .. }
-                if collation.eq_ignore_ascii_case(name) && sources.same_expression(expr, expression)),
-        },
+        SelectItem::Expr { expr, .. } => matches_order_item(order, sources, expr, expression),
         _ => false,
     })
+}
+
+fn matches_order_item(
+    order: &OrderBy,
+    sources: &Sources<'_>,
+    selected: &Expr,
+    expression: &Expr,
+) -> bool {
+    match &order.collation {
+        None => sources.same_expression(selected, expression),
+        Some(name) => matches!(selected, Expr::Collate { expr, collation, .. }
+            if collation.eq_ignore_ascii_case(name) && sources.same_expression(expr, expression)),
+    }
 }

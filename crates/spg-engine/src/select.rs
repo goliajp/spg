@@ -13193,7 +13193,7 @@ fn collect_named_cast_targets(e: &Expr, out: &mut Vec<alloc::string::String>) {
     match e {
         Expr::Cast { expr, target } => {
             if let spg_sql::ast::CastTarget::Named(n) = target {
-                out.push(n.clone());
+                out.extend((!crate::mysql_number_reads::hex_truths::is_mark(n)).then(|| n.clone()));
             }
             collect_named_cast_targets(expr, out);
         }

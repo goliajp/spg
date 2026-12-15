@@ -254,8 +254,8 @@ pub fn cast_value_ref_in(
     // `CAST(x AS CHAR)` lowers onto `Text` in the MySQL dialect (it is
     // UNBOUNDED there, round 352); `CHAR(n)` / `VARCHAR(n)` arrive named.
     let v = match &v {
-        Value::Bytes(b) if mysql => match crate::mysql_bad_string::cast(b, target) {
-            Some(Value::Null) => return Ok(Value::Null),
+        Value::Bytes(b) if mysql => match crate::mysql_bad_string::cast(b, target)? {
+            Some(v @ (Value::Null | Value::BigInt(_))) => return Ok(v),
             Some(t) => t,
             None => v,
         },

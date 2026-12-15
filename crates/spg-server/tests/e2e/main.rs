@@ -1,3 +1,4 @@
+// CARVE-OUT: one `mod` line per e2e test file of this single test target
 #[path = "../common/mod.rs"]
 mod common;
 mod e2e_aborted_commit_920;
@@ -724,6 +725,8 @@ mod e2e_mysqlwire_grouped_flags_920;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_handshake;
+mod e2e_mysqlwire_hex_replay_920;
+mod e2e_mysqlwire_hex_truth_920;
 mod e2e_mysqlwire_ignore_920;
 mod e2e_mysqlwire_int_lengths_920;
 mod e2e_mysqlwire_is_unknown_920;
