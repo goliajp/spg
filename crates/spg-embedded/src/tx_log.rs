@@ -3,6 +3,8 @@
 use spg_sql::ast::Statement;
 use spg_sql::tx_control::{TxControl, tx_control};
 
+use crate::session_record::{Kind, TxPart};
+
 /// A transaction-control statement the engine accepted.
 pub(crate) enum TxLogEvent {
     Begin,
@@ -31,30 +33,51 @@ pub(crate) fn control(sql: &str) -> Option<TxLogEvent> {
 }
 
 /// The bind-final text of each statement of an open transaction that
-/// changed something, in order, and where each open savepoint stands.
+/// changed something, in order, in parts of one session image and kind,
+/// and where each open savepoint stands: how many statements came before it.
 #[derive(Debug, Default)]
 pub(crate) struct TxWalBuffer {
-    statements: Vec<String>,
+    parts: Vec<TxPart>,
     savepoints: Vec<(String, usize)>,
 }
 
 impl TxWalBuffer {
-    pub(crate) fn push(&mut self, statement: String) {
-        self.statements.push(statement);
+    /// `statement`, read as `kind` in the session `payload` holds.
+    pub(crate) fn push(&mut self, statement: String, kind: Kind, payload: Option<&[u8]>) {
+        match self.parts.last_mut() {
+            Some(last) if last.kind == kind && last.payload.as_deref() == payload => {
+                last.statements.push(statement);
+            }
+            _ => self.parts.push(TxPart {
+                kind,
+                payload: payload.map(<[u8]>::to_vec),
+                statements: vec![statement],
+            }),
+        }
     }
 
-    pub(crate) fn into_statements(self) -> Vec<String> {
-        self.statements
+    pub(crate) fn into_parts(self) -> Vec<TxPart> {
+        self.parts
+    }
+
+    fn len(&self) -> usize {
+        self.parts.iter().map(|p| p.statements.len()).sum()
     }
 
     pub(crate) fn savepoint(&mut self, name: String) {
-        self.savepoints.push((name, self.statements.len()));
+        let at = self.len();
+        self.savepoints.push((name, at));
     }
 
     /// What came after the savepoint goes; it stays open.
     pub(crate) fn rollback_to(&mut self, name: &str) {
         if let Some(at) = self.position(name) {
-            self.statements.truncate(self.savepoints[at].1);
+            let mut keep = self.savepoints[at].1;
+            self.parts.retain_mut(|p| {
+                p.statements.truncate(keep);
+                keep -= p.statements.len();
+                !p.statements.is_empty()
+            });
             self.savepoints.truncate(at + 1);
         }
     }

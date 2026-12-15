@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use spg_engine::{Engine, EngineError};
 
 use crate::replay_statement::{self, QuarantinedStmt};
+use crate::session_record::{self, Kind, Replaying};
+use crate::split::split_statements_in;
 use crate::{
     Database, WAL_V3_TYPE_DURABILITY_CHECKPOINT, WAL_V4_TYPE_AUTO_COMMIT_SQL,
     WAL_V4_TYPE_CHECKPOINT_MARKER, WAL_V4_TYPE_TX_COMMIT_SQL, WAL_V5_TYPE_ROW_REDO, io_err,
-    kept_commits, parse_wal_records, row_changes, split_statements,
+    kept_commits, parse_wal_records, row_changes,
 };
 
 /// What replaying a log did.
@@ -53,14 +55,21 @@ pub(crate) fn replay_chunks(
         floor,
         quarantined: Vec::new(),
     };
+    let mut session = Replaying::new(engine);
     for chunk in chunks {
         let bytes = std::fs::read(chunk).map_err(io_err)?;
         if bytes.is_empty() {
             continue;
         }
         let before = out.quarantined.len();
-        let applied = replay_wal_filtered(&bytes, engine, floor, include, &mut out.quarantined)
-            .map_err(|m| EngineError::Storage(spg_storage::StorageError::Corrupt(m)))?;
+        let applied = replay_wal_filtered(
+            &bytes,
+            engine,
+            &mut session,
+            (floor, include),
+            &mut out.quarantined,
+        )
+        .map_err(|m| EngineError::Storage(spg_storage::StorageError::Corrupt(m)))?;
         replay_statement::note(engine, chunk, &out.quarantined[before..]);
         out.applied = out.applied.saturating_add(applied);
         if let Ok(records) = parse_wal_records(&bytes) {
@@ -133,8 +142,8 @@ impl Database {
 fn replay_wal_filtered(
     wal_bytes: &[u8],
     engine: &mut Engine,
-    floor_lsn: Option<u64>,
-    include: &dyn Fn(u64, Option<i64>) -> bool,
+    session: &mut Replaying,
+    (floor_lsn, include): (Option<u64>, &dyn Fn(u64, Option<i64>) -> bool),
     quarantine: &mut Vec<QuarantinedStmt>,
 ) -> Result<usize, String> {
     let records = parse_wal_records(wal_bytes)?;
@@ -174,12 +183,19 @@ fn replay_wal_filtered(
             inputs = Some(replay_statement::decode_inputs(r.sql, r.offset)?);
             continue;
         }
-        let mut drew = inputs.take();
+        if Replaying::holds(r.type_byte) {
+            session.hold(r.type_byte, r.sql, r.offset)?;
+            continue;
+        }
+        let (drew, held) = (inputs.take(), session.take());
         // Skip markers + non-SQL records.
         if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
             || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
             || r.type_byte == replay_statement::VERSION
         {
+            if r.type_byte == replay_statement::VERSION && older {
+                session.this_release(engine);
+            }
             older &= r.type_byte != replay_statement::VERSION;
             marker_count += 1;
             continue;
@@ -191,6 +207,7 @@ fn replay_wal_filtered(
             || r.type_byte == WAL_V5_TYPE_ROW_REDO
             || r.type_byte == row_changes::RECORD
             || r.type_byte == kept_commits::RECORD
+            || r.type_byte == session_record::TX_PARTS
         {
             if let Some(lsn) = r.commit_lsn {
                 if lsn <= floor_lsn.unwrap_or(0) || !include(lsn, r.commit_unix_us) {
@@ -239,10 +256,7 @@ fn replay_wal_filtered(
         }
         let (limit, sql) = kept_commits::split(r.type_byte, r.sql, r.offset)?;
         engine.set_replay_commit_limit(limit);
-        let sql = match std::str::from_utf8(sql) {
-            Ok(s) => s,
-            Err(e) => return Err(format!("non-UTF-8 SQL at offset {}: {e}", r.offset)),
-        };
+        let parts = Replaying::parts(r.type_byte, sql, r.offset, held)?;
         // v7.21 — a tx-commit record carries the whole transaction
         // as a `";\n"`-joined script; auto-commit records are a
         // single statement, for which split_statements is a no-op.
@@ -256,19 +270,7 @@ fn replay_wal_filtered(
         // statement that re-applies non-idempotently, and skipping
         // just it reconstructs the runtime state.
         let t = std::time::Instant::now();
-        for stmt in split_statements(sql) {
-            if let Err(e) = replay_statement::run(engine, stmt, older, drew.take()) {
-                if older {
-                    return Err(replay_statement::refusal(stmt, r.offset, &e));
-                }
-                quarantine.push(QuarantinedStmt {
-                    offset: r.offset,
-                    sql: stmt.to_string(),
-                    error: format!("{e:?}"),
-                    message: e.to_string(),
-                });
-            }
-        }
+        replay_statement::run_parts(engine, session, &parts, older, drew, r.offset, quarantine)?;
         sql_us += t.elapsed().as_micros();
         sql_count += 1;
         applied += 1;
@@ -358,6 +360,9 @@ pub fn revert_wal_to_seq(
     // flips `SPG_WAL_ROW_REDO` default ON, so freshly written WALs
     // are V5 ROW_REDO; the PITR utility must understand them too.
     let mut engine = Engine::new();
+    let mut session = Replaying::new(&engine);
+    let mut older = true;
+    let corrupt = |m: String| EngineError::Storage(spg_storage::StorageError::Corrupt(m));
     let mut applied = 0u64;
     let mut inputs = None;
     let records = parse_wal_records(&wal_bytes)
@@ -373,12 +378,22 @@ pub fn revert_wal_to_seq(
             );
             continue;
         }
-        let mut drew = inputs.take();
+        if Replaying::holds(r.type_byte) {
+            session
+                .hold(r.type_byte, r.sql, r.offset)
+                .map_err(corrupt)?;
+            continue;
+        }
+        let (mut drew, held) = (inputs.take(), session.take());
         // Markers don't count toward the seq budget — they're metadata.
         if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
             || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
             || r.type_byte == replay_statement::VERSION
         {
+            if r.type_byte == replay_statement::VERSION && older {
+                session.this_release(&mut engine);
+                older = false;
+            }
             continue;
         }
         if r.type_byte == WAL_V5_TYPE_ROW_REDO {
@@ -400,14 +415,17 @@ pub fn revert_wal_to_seq(
         }
         // V1-V3 (legacy SQL) and V4 AUTO_COMMIT_SQL / TX_COMMIT_SQL —
         // re-execute the SQL payload.
-        let sql = core::str::from_utf8(r.sql).map_err(|e| {
-            EngineError::Storage(spg_storage::StorageError::Corrupt(format!(
-                "PITR: WAL record at offset {}: non-UTF-8 SQL: {e}",
-                r.offset
-            )))
-        })?;
-        for stmt in split_statements(sql) {
-            replay_statement::execute(&mut engine, stmt, drew.take())?;
+        let parts = Replaying::parts(r.type_byte, r.sql, r.offset, held).map_err(corrupt)?;
+        for part in &parts {
+            let lexing = session.enter(&mut engine, part);
+            for stmt in split_statements_in(part.sql, lexing) {
+                let mut run = |e: &mut Engine| replay_statement::execute(e, stmt, drew.take());
+                match part.kind {
+                    Kind::Printed => spg_engine::reading_printed(|| run(&mut engine))?,
+                    Kind::Verbatim => run(&mut engine)?,
+                };
+            }
+            session.leave(&mut engine, older);
         }
         applied += 1;
     }

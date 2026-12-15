@@ -141,6 +141,7 @@ mod legacy_wal;
 mod replay;
 mod replay_statement;
 mod row_changes;
+mod session_record;
 pub use replay::{WalReplay, revert_wal_to_seq, sorted_wal_chunks};
 mod snapshot_lsn;
 mod split;
@@ -1605,21 +1606,6 @@ fn encode_v6_auto_commit(
     )
 }
 
-fn encode_v6_tx_commit(
-    script: &str,
-    prev_lsn: u64,
-    commit_lsn: u64,
-    commit_unix_us: i64,
-) -> Vec<u8> {
-    encode_v6_framed(
-        WAL_V4_TYPE_TX_COMMIT_SQL,
-        script.as_bytes(),
-        prev_lsn,
-        commit_lsn,
-        commit_unix_us,
-    )
-}
-
 fn encode_v6_checkpoint_marker(
     prev_lsn: u64,
     commit_lsn: u64,
@@ -1918,6 +1904,8 @@ pub struct Database {
     /// `WAL_V4_TYPE_TX_COMMIT_SQL` record (ROLLBACK just drops it).
     /// Always `None` for in-memory databases.
     tx_wal: Option<TxWalBuffer>,
+    /// The session the running statement started in, as the log holds it.
+    session_log: session_record::Logged,
     /// v7.37.14 (A2.2 [PG+]) — count of user threads currently
     /// holding the engine lock (i.e. mid-execute). Background
     /// tasks (freezer / flusher) read this BEFORE attempting to
@@ -2053,8 +2041,10 @@ impl Database {
     /// CLI tools.
     #[must_use]
     pub fn open_in_memory() -> Self {
+        let engine = engine_with_query_byte_budget(Engine::new().with_clock(wall_clock_micros));
         Self {
-            engine: engine_with_query_byte_budget(Engine::new().with_clock(wall_clock_micros)),
+            session_log: session_record::Logged::new(&engine),
+            engine,
             persistence: None,
             commit_lsn: AtomicU64::new(0),
             tx_wal: None,
@@ -2275,6 +2265,7 @@ impl Database {
             wal_parse::drop_torn_tail(last).map_err(wal_salvage::hint(&db_path))?;
         }
         stage("wal::sorted_chunks", &mut last_stage);
+        let session_log = session_record::Logged::new(&engine);
         let replayed = replay::replay_chunks(&chunk_paths, &mut engine, &|_, _| true, &|m| {
             snapshot_lsn::floor(&db_path, m)
         })
@@ -2364,6 +2355,7 @@ impl Database {
             engine,
             commit_lsn: AtomicU64::new(initial_lsn),
             tx_wal: None,
+            session_log,
             active_query_count: Arc::new(core::sync::atomic::AtomicU32::new(0)),
             persistence: Some(PersistenceCtx {
                 db_path,
@@ -2767,6 +2759,7 @@ impl Database {
             EngineError::Storage(spg_storage::StorageError::Corrupt(format!("restore: {e}")))
         })?;
         let db = Self {
+            session_log: session_record::Logged::new(&engine),
             engine,
             persistence: None,
             commit_lsn: AtomicU64::new(0),
@@ -3062,6 +3055,7 @@ impl Database {
     ) -> Result<(QueryResult, Option<WalTicket>), EngineError> {
         // held until the record is written, which logs what it drew on
         let _clock = self.engine.begin_statement();
+        self.note_session()?;
         self.request_row_redo();
         let result = self.engine.execute(sql).or_else(|e| self.failed(sql, e))?;
         // v7.37 Epic Du — a bare `CHECKPOINT` forces an immediate,
@@ -3083,7 +3077,7 @@ impl Database {
         // r180 — RETURNING DML answers Rows; wal_worthy recognises it
         // (the CommandOk-only gate silently dropped those records).
         let modified = wal_worthy(&result, sql);
-        let ticket = self.wal_after_ok(sql, modified)?;
+        let ticket = self.wal_after_ok(sql, modified, false)?;
         Ok((result, ticket))
     }
 
@@ -3098,17 +3092,13 @@ impl Database {
     /// What the open transaction kept, as its commit record; the buffer
     /// is closed.
     fn tx_commit_record(&mut self) -> Option<Vec<u8>> {
-        let statements = self.tx_wal.take()?.into_statements();
-        if statements.is_empty() {
+        let parts = self.tx_wal.take()?.into_parts();
+        if parts.is_empty() {
             return None;
         }
         let lsn = self.commit_lsn.fetch_add(1, Ordering::SeqCst) + 1;
-        Some(encode_v6_tx_commit(
-            &statements.join(";\n"),
-            lsn.saturating_sub(1),
-            lsn,
-            wall_clock_micros(),
-        ))
+        let (prev, at) = (lsn.saturating_sub(1), wall_clock_micros());
+        Some(session_record::commit_record(&parts, prev, lsn, at))
     }
 
     /// A statement that failed may have ended the transaction: a COMMIT.
@@ -3142,6 +3132,7 @@ impl Database {
         &mut self,
         canonical: &str,
         modified_catalog: bool,
+        printed: bool,
     ) -> Result<Option<WalTicket>, EngineError> {
         if self.persistence.is_none() {
             return Ok(None);
@@ -3150,6 +3141,7 @@ impl Database {
         let rows = self.engine.take_committed_row_changes();
         let logged_as = self.engine.statement_logged_as().map(String::from);
         let canonical = logged_as.as_deref().unwrap_or(canonical);
+        let kind = self.session_log.kind(printed || logged_as.is_some());
         let control = tx_log::control(canonical);
         if self.engine.statement_ran_as_rollback() {
             self.tx_wal = None;
@@ -3194,7 +3186,7 @@ impl Database {
                 let persistable = |sql: &str| !sql_is_read_only(sql) || sql_is_dmlish(sql);
                 if let Some(buf) = &mut self.tx_wal {
                     if persistable(canonical) {
-                        buf.push(canonical.to_string());
+                        buf.push(canonical.to_string(), kind, self.session_log.payload());
                     }
                     // it committed the block, as MySQL's DDL does
                     if !self.engine.in_transaction() {
@@ -3209,7 +3201,8 @@ impl Database {
                         }
                         None => {
                             let at = wall_clock_micros();
-                            let mut r = replay_statement::inputs(prev_lsn, lsn, at);
+                            let mut r = self.session_log.framed(kind, prev_lsn, lsn, at);
+                            r.extend(replay_statement::inputs(prev_lsn, lsn, at));
                             r.extend(encode_v6_auto_commit(canonical, prev_lsn, lsn, at));
                             r
                         }
@@ -3518,6 +3511,7 @@ impl Database {
         params: &[Value<'static>],
     ) -> Result<(QueryResult, Option<WalTicket>), EngineError> {
         let _clock = self.engine.begin_statement();
+        self.note_session()?;
         self.request_row_redo();
         let result = self.engine.execute_prepared(stmt.stmt.clone(), params);
         let result = result.inspect_err(|_| self.forget_ended_tx())?;
@@ -3542,7 +3536,7 @@ impl Database {
             let mut wal_stmt = stmt.stmt.clone();
             crate::wal_render_with_params(&mut wal_stmt, params);
             let canonical = format!("{wal_stmt}");
-            ticket = self.wal_after_ok(&canonical, modified)?;
+            ticket = self.wal_after_ok(&canonical, modified, true)?;
         }
         Ok((result, ticket))
     }

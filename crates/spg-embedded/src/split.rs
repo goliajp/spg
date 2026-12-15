@@ -5,6 +5,8 @@
 pub(crate) struct Lexing {
     /// A backslash in a plain string is an escape.
     pub(crate) backslash_escapes: bool,
+    /// `"…"` is a string, as in a MySQL session without ANSI_QUOTES.
+    pub(crate) double_quoted_strings: bool,
     /// A statement in the script that names `sql_mode` or
     /// `standard_conforming_strings` changes that for what follows it.
     pub(crate) sql_mode_signal: bool,
@@ -14,7 +16,15 @@ impl Lexing {
     /// A script nothing is known about.
     pub(crate) const LEGACY: Self = Self {
         backslash_escapes: false,
+        double_quoted_strings: false,
         sql_mode_signal: true,
+    };
+
+    /// Text the printer wrote from a syntax tree: PostgreSQL's spelling.
+    pub(crate) const PRINTED: Self = Self {
+        backslash_escapes: false,
+        double_quoted_strings: false,
+        sql_mode_signal: false,
     };
 }
 
@@ -78,6 +88,29 @@ pub(crate) fn strip_leading_sql_noise(mut s: &str) -> &str {
     }
 }
 
+/// Where the string opened by the quote at `i` closes (`bytes.len()` when
+/// it does not): a doubled quote stays in it, and with `escapes` so does a
+/// quote after a backslash.
+fn skip_string(bytes: &[u8], mut i: usize, escapes: bool) -> usize {
+    let quote = bytes[i];
+    i += 1;
+    while i < bytes.len() {
+        if escapes && bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == quote {
+            if bytes.get(i + 1) == Some(&quote) {
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
 /// Split a multi-statement SQL script into individual statements on
 /// top-level `;`, honouring single-quoted strings (with `''`
 /// escapes), double-quoted identifiers, dollar-quoted bodies
@@ -132,23 +165,11 @@ pub(crate) fn split_statements_in(sql: &str, lexing: Lexing) -> Vec<&str> {
                         && matches!(bytes[i - 1], b'e' | b'E')
                         && !(i >= 2
                             && (bytes[i - 2].is_ascii_alphanumeric() || bytes[i - 2] == b'_')));
-                i += 1;
-                while i < bytes.len() {
-                    if escape_string && bytes[i] == b'\\' {
-                        // Skip the escaped byte (covers \' and \\).
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == b'\'' {
-                        // `''` is an escaped quote inside the literal.
-                        if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                            i += 2;
-                            continue;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
+                i = skip_string(bytes, i, escape_string);
+            }
+            b'"' if lexing.double_quoted_strings => {
+                has_content = true;
+                i = skip_string(bytes, i, mysql_escapes);
             }
             b'"' => {
                 has_content = true;

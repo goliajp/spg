@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 
 use spg_engine::{EngineError, QueryResult};
 
+use crate::session_record::Kind;
 use crate::{Database, WalTicket, encode_v6_framed, wall_clock_micros};
 
 pub(crate) const RECORD: u8 = 0x14;
@@ -45,7 +46,9 @@ impl Database {
         payload.extend_from_slice(sql.as_bytes());
         if let Some(p) = self.persistence.as_mut() {
             let lsn = self.commit_lsn.fetch_add(1, Ordering::SeqCst) + 1;
-            let record = encode_v6_framed(RECORD, &payload, lsn - 1, lsn, wall_clock_micros());
+            let at = wall_clock_micros();
+            let mut record = self.session_log.framed(Kind::Verbatim, lsn - 1, lsn, at);
+            record.extend(encode_v6_framed(RECORD, &payload, lsn - 1, lsn, at));
             let (group, seq) = (Arc::clone(&p.wal), p.wal.enqueue(&record));
             WalTicket { group, seq }.wait()?;
         }

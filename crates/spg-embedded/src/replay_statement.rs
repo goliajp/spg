@@ -15,6 +15,8 @@ use std::path::Path;
 
 use spg_engine::{Engine, EngineError, QueryResult, StatementInputs};
 
+use crate::session_record::{Kind, Part, Replaying};
+use crate::split::split_statements_in;
 use crate::{encode_v6_framed, wall_clock_micros};
 
 /// The record type; the payload is the version, as text. It takes no LSN
@@ -53,17 +55,54 @@ pub(crate) fn decode_inputs(
     })
 }
 
+/// Run the parts of one logged text, each in its session, as [`run`] runs
+/// a statement. One that fails is quarantined, or, logged by a release
+/// before 9.2.0, stops the open.
+pub(crate) fn run_parts(
+    engine: &mut Engine,
+    session: &mut Replaying,
+    parts: &[Part<'_>],
+    older: bool,
+    mut drew: Option<(StatementInputs, Vec<i64>)>,
+    offset: usize,
+    quarantine: &mut Vec<QuarantinedStmt>,
+) -> Result<(), String> {
+    for part in parts {
+        let lexing = session.enter(engine, part);
+        for stmt in split_statements_in(part.sql, lexing) {
+            if let Err(e) = run(engine, stmt, older, part.kind, drew.take()) {
+                if older {
+                    return Err(refusal(stmt, offset, &e));
+                }
+                quarantine.push(QuarantinedStmt {
+                    offset,
+                    sql: stmt.to_string(),
+                    error: format!("{e:?}"),
+                    message: e.to_string(),
+                });
+            }
+        }
+        session.leave(engine, older);
+    }
+    Ok(())
+}
+
 /// Run `stmt` as recovery does: it committed where it first ran, perhaps
 /// under a build that refused less; with `older`, one before 9.2.0; with
-/// `inputs`, on the clock and random state it first drew on.
+/// `inputs`, on the clock and random state it first drew on; a `Printed`
+/// one read as the printer wrote it.
 pub(crate) fn run(
     engine: &mut Engine,
     stmt: &str,
     older: bool,
+    kind: Kind,
     inputs: Option<(StatementInputs, Vec<i64>)>,
 ) -> Result<QueryResult, EngineError> {
     engine.replay_as_older_release(older);
-    let outcome = spg_engine::replaying_committed(|| execute(engine, stmt, inputs));
+    let outcome = spg_engine::replaying_committed(|| match kind {
+        Kind::Printed => spg_engine::reading_printed(|| execute(engine, stmt, inputs)),
+        Kind::Verbatim => execute(engine, stmt, inputs),
+    });
     engine.replay_as_older_release(false);
     outcome
 }
