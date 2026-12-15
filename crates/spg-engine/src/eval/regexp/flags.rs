@@ -48,7 +48,8 @@ pub(super) struct Opts {
     /// `^` and `$` also match right after / before a newline
     pub(super) nl_anchor: bool,
     pub(super) expanded: bool,
-    pub(super) mysql_anchors: Option<super::mysql::Anchors>,
+    /// what the match type of a MySQL call asks for
+    pub(super) mysql: Option<super::mysql::Modes>,
     /// only ASCII letters have other case forms, as under a collation whose
     /// case mapping is ASCII's (`C`, `POSIX`, `ucs_basic`)
     pub(super) ascii: bool,
@@ -61,7 +62,7 @@ impl Opts {
         nl_stop: false,
         nl_anchor: false,
         expanded: false,
-        mysql_anchors: None,
+        mysql: None,
         ascii: false,
     };
 
@@ -181,10 +182,14 @@ fn invalid(what: &str) -> EvalError {
 }
 
 /// The capturing groups the parser has opened: the number the next one
-/// takes, and the names MySQL's `(?<name>…)` gave, each with its number.
+/// takes, and the names MySQL's `(?<name>…)` gave, each with its number;
+/// the last character a MySQL bracket expression named; and the options
+/// MySQL's match type and `(?i)` groups leave where the parser stands.
 pub(super) struct Groups {
     pub(super) next: usize,
     pub(super) names: Vec<(String, usize)>,
+    pub(super) set_literal: Option<u32>,
+    pub(super) mysql: Option<super::mysql::Modes>,
 }
 
 /// Compile `pat` under `opts`: directors and the leading embedded options
@@ -204,14 +209,17 @@ pub(super) fn compile_named(
     }
     let all: Vec<char> = pat.chars().collect();
     let mut start = 0;
-    if opts.flavor != Flavor::Quoted && all.starts_with(&['*', '*', '*']) {
+    // MySQL has no directors, and its options can stand anywhere
+    let leading = opts.mysql.is_none();
+    if leading && opts.flavor != Flavor::Quoted && all.starts_with(&['*', '*', '*']) {
         match all.get(3) {
             Some('=') => (opts.flavor, start) = (Flavor::Quoted, 4),
             Some(':') => (opts.flavor, start) = (Flavor::Advanced, 4),
             _ => {}
         }
     }
-    if opts.flavor == Flavor::Advanced
+    if leading
+        && opts.flavor == Flavor::Advanced
         && all[start..].starts_with(&['(', '?'])
         && all.get(start + 2).is_some_and(|c| c.is_alphabetic())
     {
@@ -231,6 +239,8 @@ pub(super) fn compile_named(
     let mut groups = Groups {
         next: 1,
         names: Vec::new(),
+        set_literal: None,
+        mysql: opts.mysql,
     };
     let mut node = match opts.flavor {
         Flavor::Quoted => {

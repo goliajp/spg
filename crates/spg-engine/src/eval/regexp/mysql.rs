@@ -6,12 +6,19 @@ mod binary;
 pub(crate) mod cache;
 mod case_fold;
 mod declared;
+mod escape;
+mod expanded;
 mod fixed;
+mod options;
 mod replacement;
+pub(super) mod set;
 mod shaped;
+use anchors::Anchors;
 use anchors::LINE_TERMINATORS;
-pub(super) use anchors::{Anchors, End, line_start};
+pub(super) use anchors::{End, line_start};
 pub(crate) use declared::{check_select, expressions};
+use expanded::Stripped;
+pub(super) use options::{Modes, end_run, of_group as group_options, open_paren};
 pub(super) use replacement::named_group;
 
 use alloc::borrow::Cow;
@@ -24,7 +31,7 @@ use spg_storage::Value;
 use spg_sql::ast::{Expr, Literal};
 
 use super::flags::compile_named;
-use super::{ClassMember, CompiledRe, Opts, ReNode, max_group, re_find, re_find_caps, text_arg};
+use super::{CompiledRe, Opts, ReNode, max_group, re_find, re_find_caps, text_arg};
 use crate::eval::{EvalContext, EvalError, mysql_number_of, value_to_f64};
 
 /// [`call`] where only the values are known: the session's collation
@@ -221,28 +228,42 @@ fn build(pattern: &str, (ci, lines, dot_all, unix_lines): cache::Mode) -> Result
     if pattern.is_empty() {
         return Err(empty_pattern());
     }
-    let anchors = Anchors {
-        multiline: lines,
-        unix_lines,
+    let modes = Modes {
+        ignore_case: ci,
+        dot_all,
+        anchors: Anchors {
+            multiline: lines,
+            unix_lines,
+        },
     };
-    let (mut node, names) = compile_named(
-        pattern,
+    let stripped = expanded::strip(pattern);
+    let (node, names) = compile_named(
+        stripped.as_ref().map_or(pattern, |s| &s.pattern),
         Opts {
-            mysql_anchors: Some(anchors),
+            mysql: Some(modes),
             ..Opts::DEFAULT
         },
     )
-    .map_err(pattern_error)?;
-    if ci {
-        case_fold::fold_case(&mut node);
-    }
-    if !dot_all {
-        restrict_dot(&mut node, unix_lines);
-    }
+    .map_err(|e| pattern_error(e, pattern, stripped.as_ref()))?;
     Ok(Built { node, names })
 }
 
+/// What the message of a syntax error starts with until the index after it
+/// is made a line and a character.
+const SYNTAX_ERROR_AT: &str = "mysql syntax error at ";
+
+/// A syntax error at the character after `prefix`.
 pub(super) fn quantifier_without_operand(prefix: &[char]) -> EvalError {
+    EvalError::TypeMismatch {
+        detail: alloc::format!("{SYNTAX_ERROR_AT}{}", prefix.len()),
+    }
+}
+
+/// The syntax error at character `at` of the compiled pattern, placed in
+/// `pattern` as written.
+fn syntax_error(at: usize, pattern: &str, stripped: Option<&Stripped>) -> EvalError {
+    let at = stripped.map_or(at, |s| s.at[at]);
+    let prefix: Vec<char> = pattern.chars().take(at).collect();
     let line = 1 + prefix.iter().filter(|&&c| c == '\n').count();
     let character = 1 + prefix.iter().rev().take_while(|&&c| c != '\n').count();
     raised(
@@ -251,10 +272,16 @@ pub(super) fn quantifier_without_operand(prefix: &[char]) -> EvalError {
     )
 }
 
-fn pattern_error(error: EvalError) -> EvalError {
+fn pattern_error(error: EvalError, pattern: &str, stripped: Option<&Stripped>) -> EvalError {
     let EvalError::TypeMismatch { detail } = &error else {
         return error;
     };
+    if let Some(at) = detail
+        .strip_prefix(SYNTAX_ERROR_AT)
+        .and_then(|at| at.parse().ok())
+    {
+        return syntax_error(at, pattern, stripped);
+    }
     let message = match detail.as_str() {
         "invalid regular expression: parentheses () not balanced" => {
             "Mismatched parenthesis in regular expression."
@@ -264,6 +291,15 @@ fn pattern_error(error: EvalError) -> EvalError {
         }
         "invalid regular expression: brackets [] not balanced" => {
             "The regular expression contains an unclosed bracket expression."
+        }
+        "invalid regular expression: invalid character range" => {
+            "The regular expression contains an [x-y] character range where x comes after y."
+        }
+        "invalid regular expression: invalid character class" => {
+            "Illegal argument to a regular expression."
+        }
+        "invalid regular expression: regular expression is too complex" => {
+            "Internal error in the regular expression library."
         }
         _ => return error,
     };
@@ -367,32 +403,6 @@ fn replace(c: &Call<'_>, args: &[Value<'_>]) -> Result<Value<'static>, EvalError
         out.extend(&s[at..]);
     }
     Ok(Value::text(out))
-}
-
-fn restrict_dot(node: &mut ReNode, unix_lines: bool) {
-    match node {
-        ReNode::AnyChar => {
-            *node = ReNode::Class {
-                members: if unix_lines {
-                    alloc::vec![ClassMember::Single('\n')]
-                } else {
-                    LINE_TERMINATORS
-                        .iter()
-                        .copied()
-                        .map(ClassMember::Single)
-                        .collect()
-                },
-                negated: true,
-            };
-        }
-        ReNode::Quant { inner, .. }
-        | ReNode::Lookahead { inner, .. }
-        | ReNode::Group { inner, .. } => restrict_dot(inner, unix_lines),
-        ReNode::Concat(v) | ReNode::Alt(v) => {
-            v.iter_mut().for_each(|n| restrict_dot(n, unix_lines));
-        }
-        _ => {}
-    }
 }
 
 fn text(v: &Value<'_>) -> Result<String, EvalError> {

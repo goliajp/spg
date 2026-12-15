@@ -10,10 +10,13 @@
 
 use alloc::vec::Vec;
 
+mod held;
+mod sets;
 mod tables;
 #[cfg(test)]
 mod tests;
 
+use sets::fold_set;
 use tables::{CASED, FOLDS, MANY, ONE_LETTER, PAIRS};
 
 use super::super::{ClassMember, ReNode, variable_length};
@@ -176,39 +179,25 @@ fn spelled(items: &[ReNode]) -> Option<(usize, Vec<char>)> {
     })
 }
 
-/// Rewrite a compiled regex to match ignoring case as MySQL does.
-pub(super) fn fold_case(node: &mut ReNode) {
+/// Rewrite an atom to match ignoring case as MySQL does.
+fn fold_case(node: &mut ReNode) {
     match node {
         ReNode::Literal(c) => *node = literal(*c),
-        ReNode::Class { members, .. } => {
-            let mut extra = Vec::new();
-            let mut runs = Vec::new();
-            for m in members.iter() {
-                match *m {
-                    ClassMember::Single(c) => extra.extend(self::members(c, fold_of(c))),
-                    ClassMember::Range(a, b) => range_members(a, b, &mut runs),
-                    ClassMember::NotInSet(_) => {}
-                }
-            }
-            members.extend(extra.into_iter().map(ClassMember::Single));
-            members.extend(runs);
-        }
+        ReNode::Class { members, .. } => fold_set(members, None),
         ReNode::Quant {
             inner, variable, ..
         } => {
             fold_case(inner);
             *variable = variable_length(inner);
         }
-        ReNode::Lookahead { inner, .. } | ReNode::Group { inner, .. } => fold_case(inner),
-        ReNode::Concat(items) => fold_run(items),
-        ReNode::Alt(items) => items.iter_mut().for_each(fold_case),
         ReNode::Backref { ci, .. } => *ci = Some(simple),
         _ => {}
     }
 }
 
-fn fold_run(items: &mut Vec<ReNode>) {
-    let mut at = 0;
+/// Rewrite the atoms `items[at..]`, one after another in the pattern, to
+/// match ignoring case as MySQL does.
+pub(super) fn fold_run(items: &mut Vec<ReNode>, mut at: usize) {
     while at < items.len() {
         if let Some((taken, chars)) = spelled(&items[at..]) {
             let mut letters: Vec<ReNode> = items.drain(at..at + taken).collect();
@@ -218,56 +207,6 @@ fn fold_run(items: &mut Vec<ReNode>) {
         } else {
             fold_case(&mut items[at]);
         }
-        at += 1;
-    }
-}
-
-/// The case-equivalents of a range's characters that fall outside it,
-/// one-letter foldings only, merged into runs: `[a-z]` adds `A-Z`, `K`
-/// and `ſ`. A pattern is compiled per row, so only the range's characters
-/// inside [`CASED`] are read, and none of `[一-龥]`.
-fn range_members(a: char, b: char, out: &mut Vec<ClassMember>) {
-    let inside = |c: char| a <= c && c <= b;
-    let mut forms = Vec::with_capacity(5);
-    let mut outside = |c: char, to: &mut Vec<char>| {
-        forms.clear();
-        near(c, &mut forms);
-        to.extend(forms.iter().copied().filter(|&f| !inside(f)));
-    };
-    let mut found = Vec::new();
-    for &(lo, hi) in CASED {
-        for c in lo.max(a)..=hi.min(b) {
-            outside(c, &mut found);
-        }
-    }
-    found.sort_unstable();
-    found.dedup();
-    // a one-letter folding the range reaches adds its character and that
-    // folding's cases
-    let mut added = Vec::new();
-    for &(k, f) in ONE_LETTER {
-        if inside(k) || inside(f) || found.binary_search(&f).is_ok() || added.contains(&f) {
-            added.push(k);
-            outside(f, &mut added);
-        }
-    }
-    found.extend(added.into_iter().filter(|&c| !inside(c)));
-    found.sort_unstable();
-    found.dedup();
-    let mut at = 0;
-    while at < found.len() {
-        let first = found[at];
-        while found
-            .get(at + 1)
-            .is_some_and(|&n| n as u32 == found[at] as u32 + 1)
-        {
-            at += 1;
-        }
-        out.push(if first == found[at] {
-            ClassMember::Single(first)
-        } else {
-            ClassMember::Range(first, found[at])
-        });
         at += 1;
     }
 }

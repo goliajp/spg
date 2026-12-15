@@ -1,3 +1,4 @@
+use super::sets::range_members;
 use super::*;
 
 #[test]
@@ -180,7 +181,7 @@ fn a_range_adds_its_case_equivalents_as_runs() {
             .flat_map(|m| match *m {
                 ClassMember::Single(c) => c..=c,
                 ClassMember::Range(lo, hi) => lo..=hi,
-                ClassMember::NotInSet(_) => unreachable!(),
+                _ => unreachable!("ranges only add characters"),
             })
             .collect();
         assert_eq!(chars, by_scan(a, b), "{a:?}-{b:?}");

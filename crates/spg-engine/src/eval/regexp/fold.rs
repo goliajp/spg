@@ -52,7 +52,7 @@ fn fold_with(node: &mut ReNode, forms: Forms, lower: fn(char) -> char) {
                 match *m {
                     ClassMember::Single(c) => push_forms(c, forms, &mut extra),
                     ClassMember::Range(a, b) => push_range_forms(a, b, forms, &mut extra),
-                    ClassMember::NotInSet(_) => {}
+                    ClassMember::NotInSet(_) | ClassMember::InSet(_) | ClassMember::Steps(_) => {}
                 }
             }
             members.extend(extra);

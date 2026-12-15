@@ -250,6 +250,10 @@ enum ClassMember {
     /// and need no variant. Union semantics across the whole class are
     /// preserved: `[a\D]` matches `'a'` OR any non-digit.
     NotInSet(Vec<ClassMember>),
+    /// A set of its own inside a MySQL bracket expression.
+    InSet(Vec<ClassMember>),
+    /// Sets joined by MySQL's set operators.
+    Steps(mysql::set::Steps),
 }
 
 /// PG ARE word-boundary assertion flavours (regc_locale.c semantics).
@@ -334,7 +338,12 @@ fn re_parse_alt(
 ) -> Result<ReNode, EvalError> {
     // v7.37.16 Epic Rx P0 — bound group nesting so `"((((…"` can't
     // blow the parser's own recursion stack.
-    if depth > PARSE_DEPTH_LIMIT {
+    let limit = if ng.mysql.is_some() {
+        mysql::set::NESTING_LIMIT
+    } else {
+        PARSE_DEPTH_LIMIT
+    };
+    if depth > limit {
         return Err(EvalError::TypeMismatch {
             detail: "invalid regular expression: regular expression is too complex".into(),
         });
@@ -359,18 +368,24 @@ fn re_parse_concat(
     o: Opts,
 ) -> Result<ReNode, EvalError> {
     let mut items: Vec<ReNode> = Vec::new();
+    // where the atoms after the last group start
+    let mut run = 0;
     while skip_comments(chars, p) < chars.len() {
         let c = chars[*p];
         if c == '|' || c == ')' {
             break;
         }
         if quantifier_at(chars, *p)? {
-            if o.mysql_anchors.is_some() {
+            if ng.mysql.is_some() {
                 return Err(mysql::quantifier_without_operand(&chars[..*p]));
             }
             return Err(EvalError::TypeMismatch {
                 detail: "invalid regular expression: quantifier operand invalid".into(),
             });
+        }
+        if c == '(' && mysql::open_paren(chars, p, &mut items, run, ng)? {
+            run = items.len();
+            continue;
         }
         let atom = re_parse_atom(chars, p, depth, ng, o)?;
         let constraint = matches!(
@@ -454,7 +469,11 @@ fn re_parse_concat(
             atom
         };
         items.push(quantified);
+        if c == '(' {
+            run = items.len();
+        }
     }
+    mysql::end_run(&mut items, run, ng);
     if items.len() == 1 {
         Ok(items.pop().unwrap())
     } else {
@@ -476,6 +495,7 @@ fn re_parse_atom(
             // `(?:` non-capturing, `(?=` / `(?!` lookahead, MySQL's `(?<name>` capturing
             let mut lookahead: Option<bool> = None;
             let mut capturing = true;
+            let outer = ng.mysql;
             if *p + 1 < chars.len() && chars[*p] == '?' {
                 match chars[*p + 1] {
                     ':' => {
@@ -492,14 +512,16 @@ fn re_parse_atom(
                         capturing = false;
                         *p += 2;
                     }
-                    '<' if o.mysql_anchors.is_some()
-                        && !matches!(chars.get(*p + 2), Some('=' | '!')) =>
-                    {
+                    '<' if ng.mysql.is_some() && !matches!(chars.get(*p + 2), Some('=' | '!')) => {
                         *p = mysql::named_group(chars, *p + 2, ng)?;
                     }
-                    // options are only read at the very start of a pattern
-                    // (`compile_with`); anywhere else, as for PCRE's atomic
-                    // groups, the `?` has nothing to quantify
+                    letter if ng.mysql.is_some() && !matches!(letter, '<' | '>' | '#') => {
+                        *p = mysql::group_options(chars, *p + 1, ng)?;
+                        capturing = false;
+                    }
+                    // PostgreSQL reads options only at the very start of a
+                    // pattern (`compile_with`); anywhere else, as for PCRE's
+                    // atomic groups, the `?` has nothing to quantify
                     _ => {
                         return Err(EvalError::TypeMismatch {
                             detail: "invalid regular expression: quantifier operand invalid".into(),
@@ -523,6 +545,7 @@ fn re_parse_atom(
                 });
             }
             *p += 1;
+            ng.mysql = outer;
             match lookahead {
                 Some(negative) => Ok(ReNode::Lookahead {
                     negative,
@@ -537,11 +560,14 @@ fn re_parse_atom(
                 },
             }
         }
+        '[' if ng.mysql.is_some() => mysql::set::parse(chars, p, depth + 1, ng),
         '[' => re_parse_class(chars, p, o),
         '.' => {
             *p += 1;
             Ok(if o.nl_stop {
                 not_newline()
+            } else if let Some(modes) = ng.mysql {
+                modes.dot()
             } else {
                 ReNode::AnyChar
             })
@@ -550,8 +576,8 @@ fn re_parse_atom(
             *p += 1;
             Ok(if o.nl_anchor {
                 ReNode::LineStart
-            } else if let Some(anchors) = o.mysql_anchors {
-                anchors.start()
+            } else if let Some(modes) = ng.mysql {
+                modes.anchors.start()
             } else {
                 ReNode::Start
             })
@@ -560,8 +586,8 @@ fn re_parse_atom(
             *p += 1;
             Ok(if o.nl_anchor {
                 ReNode::LineEnd
-            } else if let Some(anchors) = o.mysql_anchors {
-                anchors.end()
+            } else if let Some(modes) = ng.mysql {
+                modes.anchors.end()
             } else {
                 ReNode::End
             })
@@ -621,11 +647,11 @@ fn re_parse_atom(
                 'M' => Ok(ReNode::WordBoundary(WordBoundaryKind::EndWord)),
                 // unlike ^ and $, absolute boundaries ignore the multiline flag
                 'A' => Ok(ReNode::Start),
-                'Z' if o.mysql_anchors.is_some() => Ok(ReNode::MysqlEnd(mysql::End::FinalLine {
+                'Z' if ng.mysql.is_some() => Ok(ReNode::MysqlEnd(mysql::End::FinalLine {
                     unix_lines: false,
                 })),
                 'Z' => Ok(ReNode::End),
-                'z' if o.mysql_anchors.is_some() => Ok(ReNode::End),
+                'z' if ng.mysql.is_some() => Ok(ReNode::End),
                 // Character-entry escapes matching PG ARE semantics (regc_lex.c).
                 'a' => Ok(ReNode::Literal('\u{07}')), // alert (BEL)
                 'e' => Ok(ReNode::Literal('\u{1b}')), // escape (ESC)
@@ -695,6 +721,15 @@ fn class_matches(member: &ClassMember, c: char) -> bool {
         ClassMember::Single(s) => *s == c,
         ClassMember::Range(a, b) => c >= *a && c <= *b,
         ClassMember::NotInSet(subs) => !subs.iter().any(|m| class_matches(m, c)),
+        ClassMember::InSet(subs) => subs.iter().any(|m| class_matches(m, c)),
+        ClassMember::Steps(steps) => steps.iter().fold(false, |joined, (op, set)| {
+            let found = || set.iter().any(|m| class_matches(m, c));
+            match op {
+                mysql::set::Op::Or => joined || found(),
+                mysql::set::Op::And => joined && found(),
+                mysql::set::Op::Minus => joined && !found(),
+            }
+        }),
     }
 }
 

@@ -5,6 +5,9 @@ use crate::e2e_mysqlwire_query::{
 };
 
 mod case_fold;
+mod escapes;
+mod nested_set;
+mod options;
 mod result_ctas;
 mod result_values;
 mod result_wire;
@@ -209,6 +212,13 @@ fn mysql_replacement_groups_by_any_digit_and_by_name() {
         (
             "SELECT regexp_like('abc','(?<g_x>b)')",
             invalid("A capture group has an invalid name.", 3887),
+        ),
+        (
+            "SELECT regexp_replace('a[b','[a[](?<n>b)','<${n}>')",
+            invalid(
+                "The regular expression contains an unclosed bracket expression.",
+                3696,
+            ),
         ),
         (
             "SELECT regexp_like('ab','(?<n>a)(?<n>b)')",

@@ -89,6 +89,11 @@ const SENTENCES: &[(&str, u16, &str)] = &[
         "HY000",
     ),
     ("Illegal argument to a regular expression.", 3685, "HY000"),
+    (
+        "Internal error in the regular expression library.",
+        3687,
+        "HY000",
+    ),
     ("Syntax error in regular expression on line ", 3688, "HY000"),
     (
         "Mismatched parenthesis in regular expression.",
@@ -105,7 +110,22 @@ const SENTENCES: &[(&str, u16, &str)] = &[
         3696,
         "HY000",
     ),
+    (
+        "The regular expression contains an [x-y] character range where x comes after y.",
+        3697,
+        "HY000",
+    ),
+    (
+        "Unrecognized escape sequence in regular expression.",
+        3689,
+        "HY000",
+    ),
     ("A capture group has an invalid name.", 3887, "HY000"),
+    (
+        "Invalid match mode flag in regular expression.",
+        3900,
+        "HY000",
+    ),
     // DROP PRIMARY KEY under an AUTO_INCREMENT column no other key covers
     (
         "Incorrect table definition; there can be only one auto column",
