@@ -16,6 +16,8 @@ use spg_sql::ast::{Expr, SelectItem, SelectStatement, TableRef};
 use crate::eval::EvalError;
 use crate::{Engine, EngineError};
 
+mod ordered;
+
 /// A FROM item as the column check sees it.
 #[derive(Clone)]
 pub(crate) enum Source<'a> {
@@ -48,21 +50,7 @@ impl Engine {
         let Some(mut names) = self.inner_columns(t) else {
             return Ok(None);
         };
-        let aliases = &t.unnest_column_aliases;
-        if aliases.len() > names.len() {
-            return Err(EngineError::Raised {
-                sqlstate: "42P10".into(),
-                message: alloc::format!(
-                    "table \"{}\" has {} columns available but {} columns specified",
-                    t.alias.as_deref().unwrap_or_default(),
-                    names.len(),
-                    aliases.len()
-                ),
-            });
-        }
-        for (n, a) in names.iter_mut().zip(aliases) {
-            n.clone_from(a);
-        }
+        apply_derived_aliases(t, &mut names)?;
         Ok(Some(names))
     }
 
@@ -131,6 +119,25 @@ impl Engine {
         }
         Some(names)
     }
+}
+
+fn apply_derived_aliases(t: &TableRef, names: &mut [String]) -> Result<(), EngineError> {
+    let aliases = &t.unnest_column_aliases;
+    if aliases.len() > names.len() {
+        return Err(EngineError::Raised {
+            sqlstate: "42P10".into(),
+            message: alloc::format!(
+                "table \"{}\" has {} columns available but {} columns specified",
+                t.alias.as_deref().unwrap_or_default(),
+                names.len(),
+                aliases.len()
+            ),
+        });
+    }
+    for (n, a) in names.iter_mut().zip(aliases) {
+        n.clone_from(a);
+    }
+    Ok(())
 }
 
 /// `outer` are the items of the statements this one is a subquery of.

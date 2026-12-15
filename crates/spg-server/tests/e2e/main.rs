@@ -729,6 +729,7 @@ mod e2e_mysqlwire_grouped_flags_920;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_handshake;
+mod e2e_mysqlwire_hex_conditions_920;
 mod e2e_mysqlwire_hex_replay_920;
 mod e2e_mysqlwire_hex_truth_920;
 mod e2e_mysqlwire_ignore_920;

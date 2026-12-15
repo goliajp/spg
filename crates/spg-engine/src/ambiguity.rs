@@ -39,6 +39,18 @@ pub(crate) fn shared_alias(items: &[spg_sql::ast::SelectItem], idx: usize, name:
 }
 
 impl Engine {
+    pub(crate) fn source_column_count(&self, source: &Source<'_>, name: &str) -> usize {
+        match source {
+            Source::Derived(cols) => cols.iter().filter(|n| self.col_name_eq(n, name)).count(),
+            Source::Table(t) => t
+                .schema()
+                .columns
+                .iter()
+                .filter(|column| self.col_name_eq(crate::derived_names::shown(&column.name), name))
+                .count(),
+        }
+    }
+
     /// A name two columns of this statement's own items have, or two of
     /// the item it is qualified by (a derived table's `(SELECT 1 AS a, 2 AS
     /// a)`). A USING or NATURAL join merges its name, and a DML
@@ -49,13 +61,7 @@ impl Engine {
         sources: &[(String, Source<'_>)],
         c: &spg_sql::ast::ColumnName,
     ) -> bool {
-        let count = |t: &Source<'_>| match t {
-            Source::Derived(cols) => cols.iter().filter(|n| self.col_name_eq(n, &c.name)).count(),
-            // a CTE's repeated names were kept apart when it was stored
-            Source::Table(t) => (t.schema().columns.iter())
-                .filter(|k| self.col_name_eq(crate::derived_names::shown(&k.name), &c.name))
-                .count(),
-        };
+        let count = |t| self.source_column_count(t, &c.name);
         if let Some(q) = &c.qualifier {
             // a system column a join's rewrite appends is that item's own again
             let named = named_by(sources, q);

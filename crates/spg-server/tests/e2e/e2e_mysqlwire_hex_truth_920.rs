@@ -35,7 +35,7 @@ fn text(s: &mut TcpStream, sql: &str) -> Got {
 }
 
 /// One binary row, its values read as the column types say.
-fn binary_row(row: &[u8], types: &[(u8, u16)]) -> Vec<Option<String>> {
+pub(crate) fn binary_row(row: &[u8], types: &[(u8, u16)]) -> Vec<Option<String>> {
     let mut at = 1 + (types.len() + 9) / 8;
     let mut out = Vec::new();
     for (k, (ty, flags)) in types.iter().enumerate() {

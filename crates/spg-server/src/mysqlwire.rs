@@ -1014,7 +1014,8 @@ fn mysql_error_parts(
     db: &str,
     sql: &str,
 ) -> (u16, &'static str, String) {
-    let (errno, sqlstate, msg) = mysql_error_parts_inner(e, db, sql);
+    let (errno, sqlstate, msg) = spg_engine::Engine::mysql_condition_error_parts(e, db)
+        .unwrap_or_else(|| mysql_error_parts_inner(e, db, sql));
     // v7.40.0 — MySQL has no HINT. PostgreSQL appends one on its own
     // line and SPG carried it, verbatim, into a MySQL error packet:
     //
@@ -1174,11 +1175,6 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Unknown database '") => {
             (1049, "42000", m.clone())
         }
-        spg_engine::EngineError::Unsupported(m)
-            if m.starts_with("Table '") && m.ends_with("' doesn't exist") =>
-        {
-            (1146, "42S02", m.clone())
-        }
         // MySQL 9.7: `ERROR 1452 (23000) Cannot add or update a child row: …`, and 1451 for the parent
         spg_engine::EngineError::Unsupported(m)
             if m.starts_with("Cannot add or update a child row: ") =>
@@ -1322,21 +1318,6 @@ fn mysql_error_parts_inner(
             "42S22",
             format!("Unknown column '{qualifier}.{column}' in 'field list'"),
         ),
-        // The tail matters: `column "a" of relation "t" ALREADY EXISTS` is the duplicate-column
-        // error (1060), and the first version of this arm matched it on the prefix alone and
-        // renumbered it 1054. The pin round 429 wrote for that errno said so.
-        spg_engine::EngineError::Unsupported(m)
-            if m.starts_with("column \"")
-                && m.contains("\" of relation \"")
-                && m.ends_with("does not exist") =>
-        {
-            let col = m.split('"').nth(1).unwrap_or_default().to_string();
-            (
-                1054,
-                "42S22",
-                format!("Unknown column '{col}' in 'field list'"),
-            )
-        }
         // v7.39.2 — a column name that matches more than one source. MySQL 9.7.2: `ERROR 1052
         // (23000) Column 'a' in field list is ambiguous`; SPG carries PostgreSQL's `column
         // reference "a" is ambiguous`, which the PG wire keeps, and answered 1064 here — a parse
@@ -1350,15 +1331,6 @@ fn mysql_error_parts_inner(
                 "23000",
                 format!("Column '{col}' in field list is ambiguous"),
             )
-        }
-        // v7.39.2 — an unknown column, worded and numbered as MySQL does. The engine names the
-        // CLAUSE (`in 'where clause'`), which is what 9.7.2 does and what PostgreSQL does not; the
-        // errno that goes with those words is 1054 / 42S22, the same pair the PG SQLSTATE already
-        // maps to.
-        spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
-            if detail.starts_with("Unknown column '") =>
-        {
-            (1054, "42S22", detail.clone())
         }
         // v7.39.2 — the same failure reached through an EXPRESSION
         // (`SELECT 'a' COLLATE nosuch_ci`) rather than a declaration.
@@ -1826,15 +1798,12 @@ fn handle_com_stmt_prepare(
         };
         // use the preparing connection's dialect
         engine.set_current_session(session_id);
-        match engine.prepare(sql) {
-            Ok(stmt) => {
-                if let Err(error) = engine.check_mysql_prepare(&stmt) {
-                    return write_packet(stream, start_seqno, &errno::err_packet(&error, sql));
-                }
-                let (param_oids, mut cols) = engine.describe_prepared(&stmt);
-                engine.mysql_columns(&mut cols, sql);
-                let warnings = engine.mysql_prepare_diagnostics(&stmt);
-                (param_oids.len() as u16, cols, warnings)
+        match engine.prepare_mysql_binary(sql, conn_tx_id) {
+            Ok(Ok((params, cols, warnings))) => (params.len() as u16, cols, warnings),
+            Ok(Err(error)) => {
+                let db = engine.session_param("spg.database").unwrap_or("spg");
+                let (errno, state, msg) = mysql_error_parts(&error, db, sql);
+                return write_packet(stream, start_seqno, &encode_err_packet(errno, state, &msg));
             }
             Err(e) => {
                 let (errno, state, msg) = errno::of_parse_error(sql, &e);
@@ -1982,8 +1951,22 @@ fn handle_com_stmt_execute(
             // autocommit off a prepared write committed on the spot, and a
             // ROLLBACK did not undo it.
             open_implicit_transaction(&mut engine, conn_tx_id, *autocommit, &entry.sql, conn_state);
-            let stmt = match engine.prepare_mysql_execute(&entry.sql, &row_params) {
-                Ok(s) => s,
+            let (stmt, render) = match engine.prepare_mysql_binary_execute(
+                conn_tx_id,
+                &entry.sql,
+                &row_params,
+                &params,
+            ) {
+                Ok(Ok(prepared)) => prepared,
+                Ok(Err(error)) => {
+                    let db = engine.session_param("spg.database").unwrap_or("spg");
+                    let (errno, state, msg) = mysql_error_parts(&error, db, &entry.sql);
+                    return write_packet(
+                        stream,
+                        start_seqno,
+                        &encode_err_packet(errno, state, &msg),
+                    );
+                }
                 Err(e) => {
                     let msg = format!("{e:?}");
                     return write_packet(
@@ -1993,20 +1976,7 @@ fn handle_com_stmt_execute(
                     );
                 }
             };
-            // v7.33 (A1) — render the bind-final SQL for the WAL before
-            // execute_prepared consumes the statement (writes only; a
-            // substitute failure leaves render None and execute reports it).
             let is_select = matches!(&stmt, spg_sql::ast::Statement::Select(_));
-            let render = if is_select {
-                None
-            } else if params.is_empty() {
-                Some(entry_sql.clone()) // a rendering has not all that MySQL's DDL says
-            } else {
-                let mut bind = stmt.clone();
-                spg_engine::substitute_placeholders(&mut bind, &params)
-                    .ok()
-                    .map(|()| spg_engine::mysql_logged_text(&bind))
-            };
             // See the COM_QUERY path: the insert id is read under the guard that ran the statement.
             // 9.1.0 — with the PREPARE's own text, so the statement
             // reaches `spg_stat_query` and the slow-query log the way a simple-query one does.

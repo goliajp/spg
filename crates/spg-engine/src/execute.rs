@@ -455,7 +455,7 @@ impl Engine {
         // with its names bound, before joins are rewritten and reordered
         self.drop_decided_sides(stmt);
         crate::nested_joins::rewrite(self.active_catalog(), stmt);
-        crate::select::flatten_derived::pull_up(self.active_catalog(), stmt);
+        crate::select::flatten_derived::pull_up(self.active_catalog(), stmt, mysql);
         if let Statement::Select(s) = stmt {
             crate::bind_names::user_information_schema_relations(self.active_catalog(), s);
             self.expand_row_fields(s);
@@ -466,14 +466,14 @@ impl Engine {
                 crate::orderby::bind_mysql_distinct_order_aliases(s, self.active_catalog());
             }
             resolve_order_by_position(s);
-            // cost-based JOIN reorder, none for one table or non-INNER joins;
-            // `SPG_TEST_PLAN_DETERMINISTIC=1` pins it for tests
-            reorder::reorder_joins_with(
-                s,
-                &self.world.catalog,
-                &self.seen_statistics(),
-                self.env_cfg.plan_deterministic,
-            );
+            if !mysql || !crate::mysql_number_reads::hex_marks::leading_join_conditions(s) {
+                reorder::reorder_joins_with(
+                    s,
+                    &self.world.catalog,
+                    &self.seen_statistics(),
+                    self.env_cfg.plan_deterministic,
+                );
+            }
         }
         again
     }
@@ -1766,16 +1766,15 @@ impl Engine {
             core::ops::ControlFlow::Continue(stmt) => stmt,
             core::ops::ControlFlow::Break(done) => return Ok(done),
         };
-        // calls that change engine state (writing functions, sequences,
-        // advisory locks, `pg_sleep`, large objects) resolved before every
-        // statement; `nextval` / `currval` outside VALUES draw per row
+        let mut stmt = stmt;
+        self.mysql_read_conditions(&mut stmt)?;
+        // writing functions and sequences outside VALUES can draw per row
         if let Some(done) = self.writing_dml_per_row(&stmt)? {
             return Ok(done);
         }
         if let Some(done) = self.writing_returning(&stmt)? {
             return Ok(done);
         }
-        let mut stmt = stmt;
         self.settle_set_targets(&mut stmt)?;
         self.pre_resolve_writing_calls(&mut stmt)?;
         self.pre_resolve_sequence_calls_in_statement(&mut stmt)?;
@@ -2473,7 +2472,7 @@ impl Engine {
             Statement::Explain(e) if e.executed_dml().is_some() => {
                 self.exec_explain_analyze_dml(&e, cancel)
             }
-            Statement::Explain(e) => self.exec_explain(&e, cancel),
+            Statement::Explain(e) => self.explain_shown(&e, cancel),
             Statement::AlterIndex(s) => {
                 let result = self.exec_alter_index(s)?;
                 self.sync_index_oids();

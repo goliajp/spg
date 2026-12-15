@@ -54,9 +54,14 @@ pub(crate) fn enter_for(engine: &crate::Engine, stmt: &Statement) -> Option<Ente
     if !s.speaks_mysql {
         return None;
     }
-    let writes = match stmt {
+    let inner = match stmt {
+        Statement::Explain(e) => &e.inner,
+        _ => stmt,
+    };
+    let writes = match inner {
         Statement::Insert(i) => !i.mysql_ignore,
-        Statement::Update(_) | Statement::Delete(_) => true,
+        Statement::Update(u) => !u.mysql_ignore,
+        Statement::Delete(d) => !d.mysql_ignore,
         _ => false,
     };
     let mode = if writes && s.mysql_strict { 2 } else { 1 };
@@ -208,6 +213,20 @@ pub(crate) fn note_error(code: u16, message: &str) {
     let _ = (code, message);
 }
 
+pub(crate) fn note_terminal_error(code: u16, message: &str) {
+    #[cfg(feature = "std")]
+    if !WARNED.with(|warnings| {
+        warnings
+            .borrow()
+            .last()
+            .is_some_and(|w| w.level == "Error" && w.code == code && w.message == message)
+    }) {
+        note_error(code, message);
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = (code, message);
+}
+
 #[cfg(feature = "std")]
 fn record(level: &'static str, code: u16, message: String) {
     WARNED.with(|w| {
@@ -276,13 +295,20 @@ pub(crate) fn append_assignment_conditions(warnings: &mut Vec<crate::MysqlWarnin
     let _ = warnings;
 }
 
+pub(crate) fn take_warned() -> Vec<crate::MysqlWarning> {
+    #[cfg(feature = "std")]
+    return WARNED.with(|w| core::mem::take(&mut *w.borrow_mut()));
+    #[cfg(not(feature = "std"))]
+    Vec::new()
+}
+
 /// The statement's truncation warnings, into its diagnostics.
 pub(crate) fn publish(engine: &mut crate::Engine) {
     #[cfg(feature = "std")]
     engine
         .sess_mut()
         .mysql_stmt_warnings
-        .append(&mut WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())));
+        .append(&mut take_warned());
     #[cfg(not(feature = "std"))]
     let _ = engine;
 }

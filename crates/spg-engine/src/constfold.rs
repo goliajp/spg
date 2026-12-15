@@ -112,7 +112,7 @@ fn fold_where(w: &mut Expr, mysql: bool, drop: Decided) {
         if is_false_or_null(c) {
             never = true;
         } else {
-            others_droppable &= connective::droppable(c, drop);
+            others_droppable &= connective::droppable(c, mysql, drop);
         }
     }
     if never && others_droppable {

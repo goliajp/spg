@@ -37,17 +37,11 @@ pub(super) enum Place {
 pub(super) struct Wide {
     /// How many were met, in the order written.
     pub(super) at: Cell<u32>,
-    /// The statement is shown by EXPLAIN, which prints its plan: each is
-    /// the 0 it reads as, with no mark to print.
-    pub(super) shown: bool,
 }
 
 impl Wide {
-    pub(super) fn new(shown: bool) -> Self {
-        Self {
-            at: Cell::new(0),
-            shown,
-        }
+    pub(super) fn new() -> Self {
+        Self { at: Cell::new(0) }
     }
 }
 
@@ -61,7 +55,7 @@ pub(super) fn fold(e: &mut Expr, place: Place, wide: &Wide) {
         return;
     };
     let significant = bytes.iter().skip_while(|b| **b == 0).count();
-    if significant <= 8 || wide.shown {
+    if significant <= 8 {
         let truth = (1..=8).contains(&significant);
         *e = Expr::Literal(Literal::Integer(i64::from(truth)));
         return;
@@ -217,10 +211,18 @@ fn unmarked_text(stmt: &Statement, how: Spelling) -> String {
 }
 
 /// `stmt` to be printed, each literal too wide to read spelt `how`.
+pub(super) fn unmark_for_display(stmt: &mut Statement) {
+    unmark_statement(stmt, Spelling::Hex);
+}
+
 fn unmark_statement(stmt: &mut Statement, how: Spelling) {
     let f = &mut |e: &mut Expr| unmark(e, how);
     let _ = match stmt {
         Statement::Select(s) => unmark_select(s, how),
+        Statement::Explain(e) => {
+            unmark_statement(&mut e.inner, how);
+            Ok(())
+        }
         Statement::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, f),
         Statement::Update(u) => crate::substitute::walk_update_exprs_mut(u, f),
         Statement::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, f),

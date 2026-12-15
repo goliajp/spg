@@ -9,7 +9,6 @@
 //! so does an IN list of numbers or a `<=>` beside one; PostgreSQL has neither.
 
 use alloc::borrow::Cow;
-use alloc::vec::Vec;
 
 use spg_sql::ast::{BinOp, CastTarget, Cte, CteBody, Expr, SelectItem, SelectStatement, UnOp};
 use spg_sql::lexer::Dialect;
@@ -17,6 +16,9 @@ use spg_storage::{Catalog, ColumnSchema, DataType};
 
 pub(crate) mod bytes;
 mod coercible;
+mod hex_ahead;
+mod hex_explain;
+pub(crate) mod hex_marks;
 mod hex_shared;
 pub(crate) mod hex_truths;
 mod kind;
@@ -56,16 +58,7 @@ struct Scope<'a> {
     ctes: &'a [Cte],
     params: &'a [MysqlRowParam<'a>],
     at: &'a hex_truths::Wide,
-}
-
-impl<'a> Scope<'a> {
-    /// The columns of the FROM of `s`, then this scope's.
-    fn columns_of(&self, s: &SelectStatement, ctes: &[Cte]) -> Cow<'a, [ColumnSchema]> {
-        let refs: Vec<&Cte> = ctes.iter().collect();
-        crate::describe::columns::in_scope(s, self.cat, self.cols, &|t| {
-            statements::item_columns(self.cat, t, &refs)
-        })
-    }
+    cond: bool,
 }
 
 impl Scope<'_> {
@@ -120,7 +113,11 @@ impl Scope<'_> {
     /// `e` where a truth value is taken.
     fn truth(&self, e: &mut Expr) {
         self.read_column(e);
-        self.rewrite(e);
+        Scope {
+            cond: true,
+            ..*self
+        }
+        .rewrite(e);
     }
 
     fn binary(&self, lhs: &mut Expr, op: BinOp, rhs: &mut Expr) {
@@ -300,6 +297,7 @@ impl Scope<'_> {
         let here = Scope {
             cols: &cols,
             own: cols.len() - self.cols.len(),
+            cond: false,
             ctes: &ctes,
             ..*self
         };

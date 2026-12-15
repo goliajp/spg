@@ -25,12 +25,12 @@ pub(super) fn simplify(e: &Expr, mysql: bool, drop: Decided) -> Option<Expr> {
         } => truth(expr).and_then(|b| constant(!b)),
         Expr::Binary { lhs, op, rhs } => match (op, truth(lhs), truth(rhs)) {
             (BinOp::And | BinOp::Or, Some(b), _)
-                if droppable(rhs, drop) && b == (*op == BinOp::Or) =>
+                if droppable(rhs, mysql, drop) && b == (*op == BinOp::Or) =>
             {
                 constant(b)
             }
             (BinOp::And | BinOp::Or, _, Some(b))
-                if droppable(lhs, drop) && b == (*op == BinOp::Or) =>
+                if droppable(lhs, mysql, drop) && b == (*op == BinOp::Or) =>
             {
                 constant(b)
             }
@@ -44,10 +44,10 @@ pub(super) fn simplify(e: &Expr, mysql: bool, drop: Decided) -> Option<Expr> {
 }
 
 /// Whether `e` may be dropped beside a constant that decides its connective.
-pub(super) fn droppable(e: &Expr, drop: Decided) -> bool {
+pub(super) fn droppable(e: &Expr, mysql: bool, drop: Decided) -> bool {
     match drop {
         Decided::Keep => matches!(e, Expr::Literal(Literal::Bool(_))),
-        Decided::Drop => absorbable(e),
+        Decided::Drop => absorbable(e, mysql),
     }
 }
 
@@ -75,9 +75,11 @@ pub(super) fn decides_a_side(e: &Expr) -> bool {
 /// A predicate a constant beside it may absorb: boolean by its shape, and
 /// not a constant left unfolded (that one raises, as PostgreSQL's planner
 /// raises folding it).
-pub(super) fn absorbable(e: &Expr) -> bool {
+fn absorbable(e: &Expr, mysql: bool) -> bool {
     matches!(e, Expr::Literal(Literal::Bool(_)))
-        || (predicate(e) && !crate::eval::compiled::constant_expr(e))
+        || (predicate(e)
+            && !crate::eval::compiled::constant_expr(e)
+            && (!mysql || !crate::mysql_number_reads::hex_marks::contains(e)))
 }
 
 /// An expression that is a boolean by its shape.

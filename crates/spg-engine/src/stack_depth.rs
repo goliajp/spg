@@ -75,3 +75,11 @@ pub(crate) fn exceeded() -> bool {
     #[cfg(not(feature = "std"))]
     false
 }
+
+/// Refuse another recursive analysis phase when the statement's stack is full.
+pub(crate) fn check() -> Result<(), crate::eval::EvalError> {
+    if exceeded() {
+        return Err(crate::eval::EvalError::StackDepthExceeded);
+    }
+    Ok(())
+}

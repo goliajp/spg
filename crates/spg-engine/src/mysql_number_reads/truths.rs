@@ -125,6 +125,28 @@ impl Scope<'_> {
         }
     }
 
+    fn conditional_place<'e>(&self, branches: impl Iterator<Item = &'e Expr>) -> Place {
+        if self.cond
+            && branches.into_iter().all(|expr| {
+                expr.for_each_node(
+                    &mut |node| {
+                        if matches!(node, Expr::Column(_)) {
+                            Err(())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    &mut |_| Err(()),
+                )
+                .is_ok()
+            })
+        {
+            Place::Once
+        } else {
+            Place::Each
+        }
+    }
+
     pub(super) fn truths(&self, e: &mut Expr) {
         self.literals(e);
         match e {
@@ -177,9 +199,15 @@ impl Scope<'_> {
                 else_branch,
             } => {
                 if operand.is_none() {
+                    let place = self.conditional_place(
+                        branches
+                            .iter()
+                            .map(|(_, then)| then)
+                            .chain(else_branch.as_deref()),
+                    );
                     branches
                         .iter_mut()
-                        .for_each(|(w, _)| fold(w, Place::Each, self.at));
+                        .for_each(|(w, _)| fold(w, place, self.at));
                 }
                 if let Some(operand) = operand {
                     self.mixed(
@@ -203,8 +231,9 @@ impl Scope<'_> {
                 let name = name.to_ascii_lowercase();
                 match name.as_str() {
                     "if" => {
+                        let place = self.conditional_place(args.iter().skip(1));
                         if let Some(condition) = args.first_mut() {
-                            fold(condition, Place::Each, self.at);
+                            fold(condition, place, self.at);
                         }
                         self.mixed(args.iter_mut().skip(1));
                         self.picked(args.iter_mut().skip(1));

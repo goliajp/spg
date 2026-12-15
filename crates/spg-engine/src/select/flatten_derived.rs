@@ -271,7 +271,7 @@ pub(super) fn try_flatten_derived(
 /// table, pulled up, before any path runs it.
 // kept out of the frame of the statement pre-pass, which nested queries recurse through
 #[inline(never)]
-pub(crate) fn pull_up(cat: &spg_storage::Catalog, stmt: &mut spg_sql::ast::Statement) {
+pub(crate) fn pull_up(cat: &spg_storage::Catalog, stmt: &mut spg_sql::ast::Statement, mysql: bool) {
     use spg_sql::ast::Statement;
     let s = match stmt {
         Statement::Explain(e) => match e.inner.as_mut() {
@@ -284,6 +284,9 @@ pub(crate) fn pull_up(cat: &spg_storage::Catalog, stmt: &mut spg_sql::ast::State
     let Some(from) = s.from.as_ref().filter(|f| f.joins.is_empty()) else {
         return;
     };
+    if mysql && crate::mysql_number_reads::hex_marks::derived_conditions(s, &from.primary) {
+        return;
+    }
     // only where nothing q lists goes unread: the checks after this one see
     // the query as written, and a column it drops would escape them
     if let Some((flat, true)) = try_flatten_derived(s, &from.primary, cat) {

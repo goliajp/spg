@@ -1897,7 +1897,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         let merge = matches!(&*e.inner, spg_sql::ast::Statement::Merge(_));
-        let mut tree = match &*e.inner {
+        let mut tree = match self.mysql_explain_display(e).inner.as_ref() {
             spg_sql::ast::Statement::Merge(m) => self.merge_plan_tree(m)?,
             dml => self.dml_plan_tree(dml).expect("ANALYZE DML builds a tree"),
         };
@@ -1955,6 +1955,7 @@ impl Engine {
     pub(crate) fn exec_explain(
         &self,
         e: &spg_sql::ast::ExplainStatement,
+        run: Option<&SelectStatement>,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         // PostgreSQL plans only what analyses: a missing relation or column
@@ -2012,7 +2013,7 @@ impl Engine {
             }
         } else if e.analyze {
             // Analyzing a DML statement requires the write dispatcher.
-            let Some(sel) = sel else {
+            let Some(sel) = run.or(sel) else {
                 return Err(EngineError::Unsupported(String::from(
                     "EXPLAIN ANALYZE on INSERT/UPDATE/DELETE/MERGE cannot run on the read-only path",
                 )));
@@ -2053,7 +2054,7 @@ impl Engine {
             // it cannot claim); measuring the other walk gave a sort that had gone
             // to disk `quicksort` and stage timings of a path the client never took.
             // what ANALYZE does with them either way.
-            let exec_rows =
+            let row_count =
                 self.execute_readonly_select_streaming_prepared(sel, cancel, |item| {
                     let _ = matches!(item, crate::StreamItem::Row(_));
                     Ok(())
@@ -2071,7 +2072,6 @@ impl Engine {
                     deltas.insert(k.clone(), d);
                 }
             }
-            let row_count = exec_rows;
             // Re-render the tree with the measured blocks attached. Timing
             // rides the top node only (see fill_actuals); TIMING OFF and
             // the test-mode GUC suppress it entirely.

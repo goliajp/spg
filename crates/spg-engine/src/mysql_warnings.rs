@@ -6,8 +6,10 @@ use alloc::vec::Vec;
 use spg_sql::ast::{AlterTableTarget, BinOp, Expr, ModifyColumn, Statement};
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
-use crate::{CancelToken, Engine, EngineError, MysqlWarning, QueryResult, TxId};
+use crate::{Engine, EngineError, MysqlWarning, QueryResult, TxId};
 
+mod binary;
+mod conditions;
 mod temporal;
 
 impl Engine {
@@ -39,7 +41,7 @@ impl Engine {
             crate::collate_assign::mysql_row_operand::check(select)?;
             crate::eval::check_mysql_regexp_collations(self, select)?;
         }
-        Ok(())
+        self.prepare_mysql_condition_reads(stmt)
     }
 
     fn mysql_diagnostic_error(&mut self, code: u16, message: String) -> EngineError {
@@ -53,9 +55,9 @@ impl Engine {
         EngineError::Unsupported(message)
     }
 
-    /// Replace the diagnostics area with numeric declaration warnings from binary prepare.
+    /// Append numeric declaration warnings to the binary prepare diagnostics area.
     pub fn mysql_prepare_diagnostics(&mut self, stmt: &Statement) -> usize {
-        let mut warnings = Vec::new();
+        let mut warnings = core::mem::take(&mut self.sess_mut().mysql_warnings);
         match stmt {
             Statement::CreateTable(create) => {
                 for column in &create.columns {
@@ -75,27 +77,15 @@ impl Engine {
             }
             _ => {}
         }
-        let count = warnings.len();
-        self.sess_mut().mysql_warnings = warnings;
-        count
+        self.set_mysql_prepare_warnings(warnings)
     }
 
-    /// Execute a MySQL binary statement after its declaration diagnostics have been sent.
-    ///
-    /// # Errors
-    /// Returns an error if binding or executing the statement fails.
-    pub fn execute_mysql_binary(
-        &mut self,
-        stmt: Statement,
-        params: &[Value<'static>],
-        tx: TxId,
-        sql: &str,
-    ) -> Result<QueryResult, EngineError> {
-        let reported = matches!(&stmt, Statement::CreateTable(_) | Statement::AlterTable(_));
-        let before = core::mem::replace(&mut self.sess_mut().mysql_binary_execute, reported);
-        let result = self.execute_prepared_in_as(stmt, params, tx, CancelToken::none(), Some(sql));
-        self.sess_mut().mysql_binary_execute = before;
-        result
+    fn set_mysql_prepare_warnings(&mut self, warnings: Vec<MysqlWarning>) -> usize {
+        let count = warnings.len();
+        let session = self.sess_mut();
+        session.mysql_warnings = warnings;
+        session.mysql_statement_warning_count = count;
+        count
     }
 
     /// Opens the transaction a statement with autocommit off begins by itself;

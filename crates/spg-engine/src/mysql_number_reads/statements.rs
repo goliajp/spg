@@ -1,40 +1,63 @@
 //! What is rewritten where: each statement MySQL gives a string to, and
 //! the columns of the FROM items an expression reads.
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Cte, Expr, OnConflictAction, SelectItem, Statement, TableRef};
+use spg_sql::ast::{Cte, Expr, OnConflictAction, SelectItem, SelectStatement, Statement, TableRef};
 use spg_storage::{Catalog, ColumnSchema, DataType, MysqlBinary};
 
 use super::kind::Kind;
 use super::{MysqlRowParam, Scope};
 
+impl<'a> Scope<'a> {
+    /// The columns of the FROM of `s`, then this scope's.
+    pub(super) fn columns_of(&self, s: &SelectStatement, ctes: &[Cte]) -> Cow<'a, [ColumnSchema]> {
+        let refs: Vec<&Cte> = ctes.iter().collect();
+        crate::describe::columns::in_scope(s, self.cat, self.cols, &|t| {
+            item_columns(self.cat, t, &refs)
+        })
+    }
+}
+
 /// One FROM item's columns. A query's output that is no column of its own
 /// FROM is an expression, which is never read quietly.
 pub(super) fn item_columns(cat: &Catalog, t: &TableRef, ctes: &[&Cte]) -> Vec<ColumnSchema> {
+    typed_item_columns(cat, t, ctes, &[])
+}
+
+fn typed_item_columns(
+    cat: &Catalog,
+    t: &TableRef,
+    ctes: &[&Cte],
+    active: &[&SelectStatement],
+) -> Vec<ColumnSchema> {
     let typing = crate::describe_sample::Typing::Static;
     let mut cols = crate::describe::relation_columns(t, cat, typing, ctes, 0).unwrap_or_default();
     let body = t.lateral_subquery.as_deref().or_else(|| {
-        let cte = ctes.iter().find(|c| c.name == t.name)?;
+        let cte = ctes.iter().find(|c| !t.qualified && c.name == t.name)?;
         cte.body.as_select()
     });
     let Some(body) = body.filter(|b| b.items.len() == cols.len()) else {
         return cols;
     };
-    let owned: Vec<Cte> = ctes.iter().map(|c| (*c).clone()).collect();
-    let at = super::hex_truths::Wide::new(false);
-    let outside = Scope {
+    if active.iter().any(|&seen| core::ptr::eq(seen, body)) {
+        return cols;
+    }
+    let mut active = active.to_vec();
+    active.push(body);
+    let inside = crate::describe::columns::in_scope(body, cat, &[], &|item| {
+        typed_item_columns(cat, item, ctes, &active)
+    });
+    let at = super::hex_truths::Wide::new();
+    let here = Scope {
         cat,
-        cols: &[],
+        cols: &inside,
         own: 0,
-        ctes: &owned,
+        ctes: &[],
         params: &[],
         at: &at,
-    };
-    let inside = outside.columns_of(body, &owned);
-    let here = Scope {
-        cols: &inside,
-        ..outside
+        cond: false,
     };
     for (c, i) in cols.iter_mut().zip(&body.items) {
         let SelectItem::Expr { expr, .. } = i else {
@@ -63,18 +86,7 @@ pub(crate) fn rewrite(
     params: &[MysqlRowParam<'_>],
     bind_projected_rows: bool,
 ) {
-    rewrite_in(stmt, cat, params, bind_projected_rows, false);
-}
-
-/// [`rewrite`]; `shown`, the statement EXPLAIN shows.
-fn rewrite_in(
-    stmt: &mut Statement,
-    cat: &Catalog,
-    params: &[MysqlRowParam<'_>],
-    bind_projected_rows: bool,
-    shown: bool,
-) {
-    let at = super::hex_truths::Wide::new(shown);
+    let at = super::hex_truths::Wide::new();
     let none = Scope {
         cat,
         cols: &[],
@@ -82,6 +94,7 @@ fn rewrite_in(
         ctes: &[],
         params,
         at: &at,
+        cond: false,
     };
     let of = |table: &str, qualified: bool| {
         let t = cat.get_written(table, qualified);
@@ -94,7 +107,7 @@ fn rewrite_in(
     };
     match stmt {
         Statement::Select(s) => none.select(s, bind_projected_rows),
-        Statement::Explain(x) => rewrite_in(&mut x.inner, cat, params, false, true),
+        Statement::Explain(x) => rewrite(&mut x.inner, cat, params, false),
         Statement::CreateMaterializedView(m) if m.as_plain_table => none.select(&mut m.body, false),
         Statement::Insert(i) => {
             crate::mysql_invisible::name_columns(i, cat);

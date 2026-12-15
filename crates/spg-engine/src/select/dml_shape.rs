@@ -86,6 +86,45 @@ impl Engine {
     }
 }
 
+impl Engine {
+    pub(crate) fn validate_dml_predicate_relations(
+        &self,
+        ctes: &[spg_sql::ast::Cte],
+        from: Option<&spg_sql::ast::FromClause>,
+        predicate: Option<&Expr>,
+        cat: &spg_storage::Catalog,
+    ) -> Result<(), EngineError> {
+        let mut names = self.check_dml_ctes(ctes, cat)?;
+        let mut nested = alloc::vec::Vec::new();
+        if let Some(from) = from {
+            for table in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table))
+            {
+                if table.kind() == spg_sql::ast::FromItemKind::Relation
+                    && !names.contains(&table.name)
+                    && !self.relation_resolves(cat, &table.name)
+                {
+                    return Err(EngineError::Storage(
+                        spg_storage::StorageError::TableNotFound {
+                            name: table.name.clone(),
+                        },
+                    ));
+                }
+                super::collect_nested_selects_of_table(table, &mut nested);
+            }
+            for on in from.joins.iter().filter_map(|join| join.on.as_ref()) {
+                super::collect_nested_selects(on, &mut nested);
+            }
+        }
+        if let Some(predicate) = predicate {
+            super::collect_nested_selects(predicate, &mut nested);
+        }
+        for child in nested {
+            self.check_select_relations(child, cat, &mut names)?;
+        }
+        Ok(())
+    }
+}
+
 fn dml_shaped_select(
     table: &str,
     alias: Option<&str>,
