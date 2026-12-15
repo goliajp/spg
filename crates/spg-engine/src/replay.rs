@@ -43,7 +43,97 @@ pub struct SessionImage {
     pub mysql_only_full_group_by: bool,
 }
 
+/// An image a log record cannot hold.
+#[derive(Debug)]
+pub enum ImageTooLarge {
+    /// A parameter's name or value is 4 GiB or longer.
+    Parameter,
+    /// There are more parameters than a `u32` counts.
+    Count,
+}
+
+const FLAG_MYSQL: u8 = 1;
+const FLAG_BACKSLASH: u8 = 1 << 1;
+const FLAG_STRICT: u8 = 1 << 2;
+const FLAG_ANSI_QUOTES: u8 = 1 << 3;
+const FLAG_FULL_GROUP_BY: u8 = 1 << 4;
+
+impl SessionImage {
+    /// Session `id` and its image as a log holds them: `[u32 LE id][u8
+    /// flags][u32 LE n]`, then `n` parameters, each `[u32 LE len][name]
+    /// [u32 LE len][value]`.
+    ///
+    /// # Errors
+    /// [`ImageTooLarge`] when a length does not fit its field.
+    pub fn encode(&self, id: u32) -> Result<Vec<u8>, ImageTooLarge> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&id.to_le_bytes());
+        let mut flags = 0u8;
+        for (on, bit) in [
+            (self.speaks_mysql, FLAG_MYSQL),
+            (self.backslash_escapes, FLAG_BACKSLASH),
+            (self.mysql_strict, FLAG_STRICT),
+            (self.mysql_ansi_quotes, FLAG_ANSI_QUOTES),
+            (self.mysql_only_full_group_by, FLAG_FULL_GROUP_BY),
+        ] {
+            if on {
+                flags |= bit;
+            }
+        }
+        out.push(flags);
+        let n = u32::try_from(self.params.len()).map_err(|_| ImageTooLarge::Count)?;
+        out.extend_from_slice(&n.to_le_bytes());
+        for s in self.params.iter().flat_map(|(k, v)| [k, v]) {
+            let len = u32::try_from(s.len()).map_err(|_| ImageTooLarge::Parameter)?;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        }
+        Ok(out)
+    }
+
+    /// What [`Self::encode`] wrote, read back; `None` when `payload` is
+    /// anything else.
+    #[must_use]
+    pub fn decode(payload: &[u8]) -> Option<(u32, Self)> {
+        fn word(b: &[u8]) -> Option<(u32, &[u8])> {
+            let (n, rest) = b.split_first_chunk::<4>()?;
+            Some((u32::from_le_bytes(*n), rest))
+        }
+        fn text(b: &[u8]) -> Option<(String, &[u8])> {
+            let (n, rest) = word(b)?;
+            let (s, rest) = rest.split_at_checked(n as usize)?;
+            Some((String::from(core::str::from_utf8(s).ok()?), rest))
+        }
+        let (id, rest) = word(payload)?;
+        let (flags, rest) = rest.split_first()?;
+        let (n, mut rest) = word(rest)?;
+        let mut params = Vec::new();
+        for _ in 0..n {
+            let (name, after) = text(rest)?;
+            let (value, after) = text(after)?;
+            params.push((name, value));
+            rest = after;
+        }
+        let image = Self {
+            params,
+            speaks_mysql: flags & FLAG_MYSQL != 0,
+            backslash_escapes: flags & FLAG_BACKSLASH != 0,
+            mysql_strict: flags & FLAG_STRICT != 0,
+            mysql_ansi_quotes: flags & FLAG_ANSI_QUOTES != 0,
+            mysql_only_full_group_by: flags & FLAG_FULL_GROUP_BY != 0,
+        };
+        rest.is_empty().then_some((id, image))
+    }
+}
+
 impl crate::Engine {
+    /// How many times the image of the calling thread's session has
+    /// changed: the same number in one session is the same image.
+    #[must_use]
+    pub fn session_settings_gen(&self) -> u64 {
+        self.sess().settings_gen
+    }
+
     /// The image of the session the calling thread acts for.
     #[must_use]
     pub fn session_image(&self) -> SessionImage {
@@ -232,5 +322,28 @@ impl crate::Engine {
         self.tx_catalogs
             .get(&tx)
             .is_some_and(|st| st.cached_snapshot.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes every log a server wrote holds an image as.
+    #[test]
+    fn session_image_bytes_are_the_servers() {
+        let image = SessionImage {
+            params: alloc::vec![("a".into(), "b".into())],
+            speaks_mysql: true,
+            mysql_strict: true,
+            ..SessionImage::default()
+        };
+        let bytes = [
+            7, 0, 0, 0, 5, 1, 0, 0, 0, 1, 0, 0, 0, b'a', 1, 0, 0, 0, b'b',
+        ];
+        assert_eq!(image.encode(7).unwrap(), bytes);
+        assert_eq!(SessionImage::decode(&bytes), Some((7, image)));
+        assert_eq!(SessionImage::decode(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(SessionImage::decode(&[&bytes[..], &[0]].concat()), None);
     }
 }

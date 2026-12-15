@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use spg_engine::{Engine, SessionImage, TxId};
+use spg_engine::{Engine, ImageTooLarge, SessionImage, TxId};
 
 use crate::wal::encode_wal_v3_record;
 
@@ -86,44 +86,14 @@ pub(crate) fn encode_rows_as_transaction(
     Ok(out)
 }
 
-const FLAG_MYSQL: u8 = 1;
-const FLAG_BACKSLASH: u8 = 1 << 1;
-const FLAG_STRICT: u8 = 1 << 2;
-const FLAG_ANSI_QUOTES: u8 = 1 << 3;
-const FLAG_FULL_GROUP_BY: u8 = 1 << 4;
-
-fn push_str(out: &mut Vec<u8>, s: &str) -> std::io::Result<()> {
-    let len = u32::try_from(s.len())
-        .map_err(|_| std::io::Error::other("session parameter too large for the WAL"))?;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-    Ok(())
-}
-
 /// The record that opens session `id` with `image`.
 pub(crate) fn encode_session_open(id: u32, image: &SessionImage) -> std::io::Result<Vec<u8>> {
-    let mut p = Vec::new();
-    p.extend_from_slice(&id.to_le_bytes());
-    let mut flags = 0u8;
-    for (on, bit) in [
-        (image.speaks_mysql, FLAG_MYSQL),
-        (image.backslash_escapes, FLAG_BACKSLASH),
-        (image.mysql_strict, FLAG_STRICT),
-        (image.mysql_ansi_quotes, FLAG_ANSI_QUOTES),
-        (image.mysql_only_full_group_by, FLAG_FULL_GROUP_BY),
-    ] {
-        if on {
-            flags |= bit;
-        }
-    }
-    p.push(flags);
-    let n = u32::try_from(image.params.len())
-        .map_err(|_| std::io::Error::other("too many session parameters for the WAL"))?;
-    p.extend_from_slice(&n.to_le_bytes());
-    for (k, v) in &image.params {
-        push_str(&mut p, k)?;
-        push_str(&mut p, v)?;
-    }
+    let p = image.encode(id).map_err(|e| {
+        std::io::Error::other(match e {
+            ImageTooLarge::Parameter => "session parameter too large for the WAL",
+            ImageTooLarge::Count => "too many session parameters for the WAL",
+        })
+    })?;
     encode_wal_v3_record(WAL_V3_TYPE_SESSION_OPEN, &p)
 }
 
@@ -161,41 +131,6 @@ impl<'a> Reader<'a> {
     }
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn str(&mut self) -> Option<String> {
-        let n = self.u32()? as usize;
-        String::from_utf8(self.take(n)?.to_vec()).ok()
-    }
-}
-
-fn decode_session_open(payload: &[u8], frame_off: usize) -> std::io::Result<(u32, SessionImage)> {
-    let mut r = Reader {
-        bytes: payload,
-        at: 0,
-    };
-    let parse = |r: &mut Reader<'_>| -> Option<(u32, SessionImage)> {
-        let id = r.u32()?;
-        let flags = *r.take(1)?.first()?;
-        let n = r.u32()?;
-        let mut params = Vec::with_capacity(n as usize);
-        for _ in 0..n {
-            params.push((r.str()?, r.str()?));
-        }
-        Some((
-            id,
-            SessionImage {
-                params,
-                speaks_mysql: flags & FLAG_MYSQL != 0,
-                backslash_escapes: flags & FLAG_BACKSLASH != 0,
-                mysql_strict: flags & FLAG_STRICT != 0,
-                mysql_ansi_quotes: flags & FLAG_ANSI_QUOTES != 0,
-                mysql_only_full_group_by: flags & FLAG_FULL_GROUP_BY != 0,
-            },
-        ))
-    };
-    match parse(&mut r) {
-        Some(v) if r.at == payload.len() => Ok(v),
-        _ => Err(bad(frame_off, "session_open")),
     }
 }
 
@@ -307,7 +242,8 @@ impl ReplayState {
     ) -> std::io::Result<bool> {
         match tag {
             WAL_V3_TYPE_SESSION_OPEN => {
-                let (id, image) = decode_session_open(payload, frame_off)?;
+                let (id, image) =
+                    SessionImage::decode(payload).ok_or_else(|| bad(frame_off, "session_open"))?;
                 let id = self.local(id);
                 self.close(engine, id);
                 engine.set_current_session(id);

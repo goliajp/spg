@@ -451,7 +451,7 @@ pub use execute::{RowCells, StreamItem};
 /// 9.0.0 — see [`Engine::prepare_select_streaming`].
 pub use readonly::PreparedSelect;
 pub use reg_names::reg_text;
-pub use replay::SessionImage;
+pub use replay::{ImageTooLarge, SessionImage};
 pub use replay_mode::replaying_committed;
 pub use row_redo::StatementUndo;
 pub use {implicit_alias::is_duplicate_name_refusal, prepared_stats::TypeReading};
