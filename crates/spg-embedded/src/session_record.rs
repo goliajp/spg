@@ -119,7 +119,7 @@ pub(crate) struct TxPart {
 pub(crate) fn commit_record(parts: &[TxPart], prev_lsn: u64, lsn: u64, at: i64) -> Vec<u8> {
     if let [part] = parts {
         let mut out = framed(part.kind, part.payload.as_deref(), prev_lsn, lsn, at);
-        let script = part.statements.join(";\n");
+        let script = part.script();
         out.extend(encode_v6_framed(
             crate::WAL_V4_TYPE_TX_COMMIT_SQL,
             script.as_bytes(),
@@ -140,7 +140,7 @@ pub(crate) fn commit_record(parts: &[TxPart], prev_lsn: u64, lsn: u64, at: i64) 
     for part in parts {
         p.push(u8::from(part.kind == Kind::Printed));
         put(&mut p, part.payload.as_deref().unwrap_or_default());
-        put(&mut p, part.statements.join(";\n").as_bytes());
+        put(&mut p, part.script().as_bytes());
     }
     encode_v6_framed(TX_PARTS, &p, prev_lsn, lsn, at)
 }
@@ -256,11 +256,7 @@ impl Replaying {
         self.applied = true;
         match part.kind {
             Kind::Printed => Lexing::PRINTED,
-            Kind::Verbatim => Lexing {
-                backslash_escapes: image.backslash_escapes,
-                double_quoted_strings: image.speaks_mysql && !image.mysql_ansi_quotes,
-                sql_mode_signal: false,
-            },
+            Kind::Verbatim => Lexing::verbatim(image),
         }
     }
 

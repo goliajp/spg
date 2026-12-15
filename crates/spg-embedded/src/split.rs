@@ -1,12 +1,16 @@
 //! Splitting a script into its statements.
 
-/// How a script's strings are written.
+use spg_engine::SessionImage;
+
+/// The quoting and comments a script uses.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lexing {
     /// A backslash in a plain string is an escape.
     pub(crate) backslash_escapes: bool,
     /// `"…"` is a string, as in a MySQL session without ANSI_QUOTES.
     pub(crate) double_quoted_strings: bool,
+    /// `#` opens a line comment in the MySQL dialect.
+    pub(crate) mysql_line_comments: bool,
     /// A statement in the script that names `sql_mode` or
     /// `standard_conforming_strings` changes that for what follows it.
     pub(crate) sql_mode_signal: bool,
@@ -17,27 +21,29 @@ impl Lexing {
     pub(crate) const LEGACY: Self = Self {
         backslash_escapes: false,
         double_quoted_strings: false,
+        mysql_line_comments: false,
         sql_mode_signal: true,
     };
+
+    pub(crate) fn verbatim(image: &SessionImage) -> Self {
+        Self {
+            backslash_escapes: image.backslash_escapes,
+            double_quoted_strings: image.speaks_mysql && !image.mysql_ansi_quotes,
+            mysql_line_comments: image.speaks_mysql,
+            sql_mode_signal: false,
+        }
+    }
 
     /// Text the printer wrote from a syntax tree: PostgreSQL's spelling.
     pub(crate) const PRINTED: Self = Self {
         backslash_escapes: false,
         double_quoted_strings: false,
+        mysql_line_comments: false,
         sql_mode_signal: false,
     };
 }
 
-/// Strip leading whitespace, `--` line comments and NON-conditional
-/// block comments from a chunk so statement-head checks (COPY
-/// detection most notably) see the first real token. pg_dump
-/// prefixes every data block with a `-- Data for Name: …;` banner —
-/// which itself contains semicolons, so head checks must run on the
-/// stripped text. MySQL executable conditional comments (`/*!`) are
-/// content and stay.
-/// v7.22 — see `split_statements`' `mysql_escapes` tracking. Only
-/// short chunks are inspected (the signal statements are one-liners;
-/// COPY data blocks are skipped by the length guard).
+/// Short dump preambles can change how later strings are quoted.
 fn note_dialect_signals(chunk: &str, mysql_escapes: &mut bool) {
     if chunk.len() > 4096 {
         return;
@@ -88,7 +94,7 @@ pub(crate) fn strip_leading_sql_noise(mut s: &str) -> &str {
     }
 }
 
-/// Where the string opened by the quote at `i` closes (`bytes.len()` when
+/// Where the string or identifier opened at `i` closes (`bytes.len()` when
 /// it does not): a doubled quote stays in it, and with `escapes` so does a
 /// quote after a backslash.
 fn skip_string(bytes: &[u8], mut i: usize, escapes: bool) -> usize {
@@ -111,32 +117,26 @@ fn skip_string(bytes: &[u8], mut i: usize, escapes: bool) -> usize {
     i
 }
 
-/// Split a multi-statement SQL script into individual statements on
-/// top-level `;`, honouring single-quoted strings (with `''`
-/// escapes), double-quoted identifiers, dollar-quoted bodies
-/// (`$tag$ … $tag$`), line comments (`--`) and MySQL executable
-/// conditional comments (`/*!… */` stay statement content; plain
-/// nested block comments don't). Chunks that contain no statement
-/// content (whitespace / comments only) are dropped. PG's
-/// simple-query protocol does this server-side; the embed path owns
-/// it here.
-///
-/// v7.22 (mailrs round-13 gap 1) — psql meta-command lines are
-/// dropped for client parity: a line whose first non-whitespace
-/// byte is `\` BETWEEN statements (PG 18's pg_dump wraps scripts in
-/// `\restrict` / `\unrestrict`) never reaches the parser, the same
-/// way psql consumes `\`-lines client-side and never sends them. A
-/// mid-statement backslash stays an ordinary byte — pg_dump only
-/// emits meta-commands between statements.
+/// Split SQL at top-level semicolons, keeping COPY data and executable
+/// MySQL comments, and dropping psql meta-command lines between statements.
 pub fn split_statements(sql: &str) -> Vec<&str> {
     split_statements_in(sql, Lexing::LEGACY)
 }
 
 pub(crate) fn split_statements_in(sql: &str, lexing: Lexing) -> Vec<&str> {
+    split(sql, lexing).0
+}
+
+pub(crate) fn ends_in_line_comment(sql: &str, lexing: Lexing) -> bool {
+    split(sql, lexing).1
+}
+
+fn split(sql: &str, lexing: Lexing) -> (Vec<&str>, bool) {
     let bytes = sql.as_bytes();
     let mut stmts = Vec::new();
     let mut start = 0usize;
     let mut has_content = false;
+    let mut ends_in_line_comment = false;
     // a statement naming `sql_mode` (mysqldump's preamble) switches plain
     // strings to backslash escapes, `standard_conforming_strings` back
     let mut mysql_escapes = lexing.backslash_escapes;
@@ -167,16 +167,10 @@ pub(crate) fn split_statements_in(sql: &str, lexing: Lexing) -> Vec<&str> {
                             && (bytes[i - 2].is_ascii_alphanumeric() || bytes[i - 2] == b'_')));
                 i = skip_string(bytes, i, escape_string);
             }
-            b'"' if lexing.double_quoted_strings => {
+            quote @ (b'"' | b'`') => {
                 has_content = true;
-                i = skip_string(bytes, i, mysql_escapes);
-            }
-            b'"' => {
-                has_content = true;
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += 1;
-                }
+                let escapes = quote == b'"' && lexing.double_quoted_strings && mysql_escapes;
+                i = skip_string(bytes, i, escapes);
             }
             b'$' => {
                 // Possible dollar-quote opener `$tag$` (tag may be
@@ -204,10 +198,13 @@ pub(crate) fn split_statements_in(sql: &str, lexing: Lexing) -> Vec<&str> {
                 }
                 has_content = true;
             }
-            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+            byte if (byte == b'-' && bytes.get(i + 1) == Some(&b'-'))
+                || (byte == b'#' && lexing.mysql_line_comments) =>
+            {
                 while i < bytes.len() && bytes[i] != b'\n' {
                     i += 1;
                 }
+                ends_in_line_comment = i == bytes.len();
             }
             b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
                 // v7.22 (round-13 T3) — MySQL conditional comments
@@ -245,9 +242,7 @@ pub(crate) fn split_statements_in(sql: &str, lexing: Lexing) -> Vec<&str> {
             b';' => {
                 if has_content {
                     let head = &sql[start..i];
-                    // `COPY … FROM stdin;` owns its data through the `\.`
-                    // line, `;`s and all; pg_dump's comment banner is
-                    // stripped before the head is read
+                    // `COPY … FROM stdin;` owns its data up to the `\.` line.
                     let head_clean = strip_leading_sql_noise(head);
                     let is_copy_head = head_clean
                         .get(..4)
@@ -303,5 +298,5 @@ pub(crate) fn split_statements_in(sql: &str, lexing: Lexing) -> Vec<&str> {
     if has_content {
         stmts.push(&sql[start..]);
     }
-    stmts
+    (stmts, ends_in_line_comment)
 }

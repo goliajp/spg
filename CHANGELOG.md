@@ -39,7 +39,8 @@ the current build; this file is a release-organized view.
   session settings it ran with, including MySQL `sql_mode` and PostgreSQL
   `search_path`. Previously, replay could reject a keyless `UPDATE`, split
   a quoted string at a semicolon, or create a table in the wrong schema.
-  The default PostgreSQL session writes the same records as before.
+  Existing PostgreSQL logging stays byte-compatible for ordinary SQL.
+  A newline protects the separator after a trailing line comment.
 - Queries inside SQL and PL/pgSQL functions now contribute to the caller's
   serializable read/write dependency checks. In SPG 9.1.0, two transactions
   could both commit after each used a function to read the table the other

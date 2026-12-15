@@ -1,9 +1,11 @@
 //! What of an open transaction its commit record will hold.
 
+use spg_engine::SessionImage;
 use spg_sql::ast::Statement;
 use spg_sql::tx_control::{TxControl, tx_control};
 
 use crate::session_record::{Kind, TxPart};
+use crate::split::{Lexing, ends_in_line_comment};
 
 /// A transaction-control statement the engine accepted.
 pub(crate) enum TxLogEvent {
@@ -91,4 +93,36 @@ impl TxWalBuffer {
     fn position(&self, name: &str) -> Option<usize> {
         self.savepoints.iter().rposition(|(n, _)| n == name)
     }
+}
+
+impl TxPart {
+    pub(crate) fn script(&self) -> String {
+        let Some((last, preceding)) = self.statements.split_last() else {
+            return String::new();
+        };
+        if self.kind == Kind::Printed || !preceding.iter().any(|sql| may_end_in_line_comment(sql)) {
+            return self.statements.join(";\n");
+        }
+        let lexing = self
+            .payload
+            .as_deref()
+            .and_then(SessionImage::decode)
+            .map_or(Lexing::LEGACY, |(_, image)| Lexing::verbatim(&image));
+        let mut script = String::new();
+        for sql in preceding {
+            script.push_str(sql);
+            // a line comment would swallow the separator without this newline
+            if may_end_in_line_comment(sql) && ends_in_line_comment(sql, lexing) {
+                script.push('\n');
+            }
+            script.push_str(";\n");
+        }
+        script.push_str(last);
+        script
+    }
+}
+
+fn may_end_in_line_comment(sql: &str) -> bool {
+    let last_line = sql.rsplit_once('\n').map_or(sql, |(_, last)| last);
+    last_line.contains('#') || last_line.contains("--")
 }
