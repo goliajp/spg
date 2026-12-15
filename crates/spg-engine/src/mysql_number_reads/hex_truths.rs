@@ -210,9 +210,10 @@ fn unmarked_text(stmt: &Statement, how: Spelling) -> String {
     stmt.to_string()
 }
 
-/// `stmt` to be printed, each literal too wide to read spelt `how`.
+/// Remove internal truth markers while keeping plan expressions well typed.
 pub(super) fn unmark_for_display(stmt: &mut Statement) {
-    unmark_statement(stmt, Spelling::Hex);
+    // The plan builder can inspect the literal's value before formatting it.
+    unmark_statement(stmt, Spelling::Cast);
 }
 
 fn unmark_statement(stmt: &mut Statement, how: Spelling) {
