@@ -2191,13 +2191,11 @@ fn find_comment_end(bytes: &[u8], from: usize) -> Option<usize> {
 fn body_is_only_hints(body: &[u8]) -> bool {
     let text = core::str::from_utf8(body).unwrap_or("");
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    // `/*!50003 CREATE*/ /*!50017 DEFINER=…*/ …` is how mysqldump writes a trigger
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("create") {
         return false;
     }
-    // v7.38.18 — SEVERAL words, because a hint can be more than one:
-    // `FORCE INDEX (PRIMARY)`, `SQL_SMALL_RESULT`, `STRAIGHT_JOIN`. The
-    // first version accepted one word plus an optional argument and
-    // `FORCE INDEX (…)` stayed a syntax error.
+    // a hint can be several words: `FORCE INDEX (PRIMARY)`
     let mut chars = trimmed.chars().peekable();
     let mut saw_word = false;
     while let Some(c) = chars.next() {

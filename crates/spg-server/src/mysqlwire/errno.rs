@@ -126,6 +126,19 @@ const SENTENCES: &[(&str, u16, &str)] = &[
         3900,
         "HY000",
     ),
+    // a trigger's name and body, measured on 9.7.4
+    ("Trigger already exists", 1359, "HY000"),
+    (
+        "Access denied; you need (at least one of) the ",
+        1227,
+        "42000",
+    ),
+    ("Trigger does not exist", 1360, "HY000"),
+    ("The user specified as a definer (", 1449, "HY000"),
+    ("Updating of ", 1362, "HY000"),
+    ("Unknown system variable ", 1193, "HY000"),
+    ("There is no NEW row in on ", 1363, "HY000"),
+    ("There is no OLD row in on ", 1363, "HY000"),
     // DROP PRIMARY KEY under an AUTO_INCREMENT column no other key covers
     (
         "Incorrect table definition; there can be only one auto column",
@@ -137,7 +150,8 @@ const SENTENCES: &[(&str, u16, &str)] = &[
 pub(super) fn of_sentence(msg: &str) -> Option<(u16, &'static str)> {
     // `SELECT command denied to user 'a'@'h' for table 't'`
     if msg.contains(" command denied to user '") {
-        return Some((1142, "42000"));
+        let column = msg.contains(" for column '");
+        return Some((if column { 1143 } else { 1142 }, "42000"));
     }
     if msg.starts_with("Expression #") && msg.ends_with("this is incompatible with DISTINCT") {
         return Some((3065, "HY000"));
@@ -151,7 +165,9 @@ pub(super) fn of_sentence(msg: &str) -> Option<(u16, &'static str)> {
     if msg.starts_with("View '") && msg.contains("' references invalid table(s) or column(s)") {
         return Some((1356, "HY000"));
     }
-    if msg.starts_with('\'') && msg.ends_with("' is not VIEW") {
+    if msg.starts_with('\'')
+        && (msg.ends_with("' is not VIEW") || msg.ends_with("' is not BASE TABLE"))
+    {
         return Some((1347, "HY000"));
     }
     if msg.starts_with("An expression of a check constraint '") {

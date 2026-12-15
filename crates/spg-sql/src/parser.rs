@@ -465,6 +465,7 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
     parse_statement_noting(input, dialect).map(|(stmt, _)| stmt)
 }
 
+pub use mysql_trigger::parse_mysql_trigger_body;
 pub use plpgsql_body::{parse_function_body, parse_function_body_reading};
 pub use statement_text::{
     parse_expression, parse_noting_leaving_collations, parse_readonly_noting, parse_statement,
@@ -725,6 +726,7 @@ mod mysql_database;
 mod mysql_lock_tables;
 mod mysql_show;
 mod mysql_table_options;
+mod mysql_trigger;
 mod mysql_view_prefix;
 mod nested_joins;
 mod not_null;
@@ -2436,16 +2438,8 @@ impl Parser {
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("trigger") => {
                         self.advance();
                         let if_exists = self.consume_if_exists();
-                        let name = self.expect_ident_like()?;
-                        // ON <table>
-                        if !matches!(self.peek(), Token::On) {
-                            return Err(self.err(alloc::format!(
-                                "expected ON <table> after DROP TRIGGER {name:?}, got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        let table = self.expect_relation_name()?;
+                        let name = self.dropped_trigger_name()?;
+                        let table = self.dropped_trigger_table(&name)?;
                         Ok(Statement::DropTrigger {
                             name,
                             table,
@@ -3835,12 +3829,9 @@ impl Parser {
                 self.advance();
                 self.parse_create_rule_after_keyword(false)
             }
-            // v7.39 (read01 round 82) — CREATE CONSTRAINT TRIGGER. A constraint trigger is a
-            // row-level AFTER trigger that additionally carries DEFERRABLE / INITIALLY DEFERRED
-            // timing; the `parse_create_trigger` path already tolerates and skips those clauses, so
-            // consuming the CONSTRAINT keyword and reusing it makes the statement parse and the
-            // trigger fire. (The deferral timing itself is not yet honoured — SPG fires it as a
-            // plain AFTER trigger, which is correct behaviour for every non-deferred use.)
+            // CREATE CONSTRAINT TRIGGER: a row-level AFTER trigger that also carries DEFERRABLE /
+            // INITIALLY DEFERRED, which `parse_create_trigger` skips. (The deferral is not honoured:
+            // SPG fires it as a plain AFTER trigger, right for every non-deferred use.)
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("constraint") => {
                 self.advance();
                 if !matches!(self.peek(), Token::Ident(t) | Token::QuotedIdent(t)
@@ -3852,6 +3843,7 @@ impl Parser {
                     )));
                 }
                 self.advance();
+                self.refuse_pg_trigger_clauses(Some(self.pos - 2))?;
                 self.parse_create_trigger_after_keyword(false)
             }
             // v7.17.0 — CREATE [TEMPORARY] SEQUENCE …
@@ -5120,12 +5112,12 @@ impl Parser {
         false
     }
 
-    /// v7.12.4 — body of `CREATE [OR REPLACE] TRIGGER`. The
-    /// `[OR REPLACE]` flag and the `TRIGGER` keyword have already been consumed.
+    /// `CREATE [OR REPLACE] TRIGGER`, past the `TRIGGER` keyword.
     fn parse_create_trigger_after_keyword(
         &mut self,
         or_replace: bool,
     ) -> Result<Statement, ParseError> {
+        self.refuse_pg_trigger_clauses(or_replace.then(|| self.pos - 1))?;
         let name = self.expect_ident_like()?;
         let timing = {
             let ident = self.expect_ident_like()?;
@@ -5217,8 +5209,10 @@ impl Parser {
                 )));
             }
         };
+        let mysql_body = self.mysql_trigger_body(for_each)?;
         // v7.39 (round 138) — optional `WHEN ( condition )` before EXECUTE.
-        let when_condition = if matches!(self.peek(),
+        let when_condition = if mysql_body.is_none()
+            && matches!(self.peek(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("when"))
         {
             self.advance();
@@ -5226,33 +5220,10 @@ impl Parser {
         } else {
             None
         };
-        // EXECUTE FUNCTION/PROCEDURE name(...)
-        let exec = self.expect_ident_like()?;
-        if !exec.eq_ignore_ascii_case("execute") {
-            return Err(self.err(alloc::format!(
-                "expected EXECUTE FUNCTION/PROCEDURE in CREATE TRIGGER, got {exec:?}"
-            )));
-        }
-        let fn_or_proc = self.expect_ident_like()?;
-        if !(fn_or_proc.eq_ignore_ascii_case("function")
-            || fn_or_proc.eq_ignore_ascii_case("procedure"))
-        {
-            return Err(self.err(alloc::format!(
-                "expected FUNCTION / PROCEDURE after EXECUTE, got {fn_or_proc:?}"
-            )));
-        }
-        let function = self.expect_routine_name()?;
-        // Optional empty arg list `()`.
-        if matches!(self.peek(), Token::LParen) {
-            self.advance();
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "v7.12.4 trigger function calls take no args; got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-        }
+        let function = match mysql_body {
+            Some(_) => String::new(),
+            None => self.trigger_function()?,
+        };
         Ok(Statement::CreateTrigger(CreateTriggerStatement {
             name,
             or_replace,
@@ -5264,6 +5235,7 @@ impl Parser {
             update_columns,
             referencing,
             when_condition,
+            mysql_body,
         }))
     }
 

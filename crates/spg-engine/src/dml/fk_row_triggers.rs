@@ -62,7 +62,8 @@ fn planned(
 
 impl Engine {
     /// The child's row triggers at `timing` that `step` fires: an action's
-    /// UPDATE sets the key columns, which `UPDATE OF` asks after.
+    /// UPDATE sets the key columns, which `UPDATE OF` asks after. A
+    /// foreign key's action fires no MySQL trigger; one on DELETE sets nothing.
     pub(crate) fn fk_row_triggers(&self, step: &FkChildStep, timing: &str) -> TriggerList {
         let table = step.child_table();
         if let FkChildAction::SetNull { columns, .. } | FkChildAction::SetDefault { columns, .. } =
@@ -74,7 +75,9 @@ impl Engine {
                     .collect(),
                 None => Vec::new(),
             };
-            return self.update_triggers(table, timing, &set);
+            let mut fired = self.update_triggers(table, timing, &set);
+            fired.retain(|(fd, ..)| fd.language != crate::mysql_triggers::LANGUAGE);
+            return fired;
         }
         (self
             .snapshot_row_triggers(table, "DELETE", timing)

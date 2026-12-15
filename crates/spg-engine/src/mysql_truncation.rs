@@ -74,6 +74,48 @@ pub(crate) fn enter_for(engine: &crate::Engine, stmt: &Statement) -> Option<Ente
     }
 }
 
+/// While it lives, a MySQL trigger's body runs: what it cuts short is an
+/// error under a strict `sql_mode`, whatever statement fires it, and what
+/// it warns of is gone as it ends.
+pub(crate) struct Body {
+    #[cfg(feature = "std")]
+    outer: (
+        u8,
+        Option<(&'static str, String)>,
+        Vec<crate::MysqlWarning>,
+        Vec<i64>,
+    ),
+}
+
+impl Drop for Body {
+    fn drop(&mut self) {
+        #[cfg(feature = "std")]
+        {
+            MODE.with(|m| m.set(self.outer.0));
+            PENDING.with(|p| *p.borrow_mut() = self.outer.1.take());
+            WARNED.with(|w| *w.borrow_mut() = core::mem::take(&mut self.outer.2));
+            ROW_BINDS.with(|seen| *seen.borrow_mut() = core::mem::take(&mut self.outer.3));
+        }
+    }
+}
+
+pub(crate) fn enter_body(strict: bool) -> Body {
+    #[cfg(feature = "std")]
+    return Body {
+        outer: (
+            MODE.with(|m| m.replace(if strict { 2 } else { 1 })),
+            PENDING.with(|p| p.borrow_mut().take()),
+            WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())),
+            ROW_BINDS.with(|seen| core::mem::take(&mut *seen.borrow_mut())),
+        ),
+    };
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = strict;
+        Body {}
+    }
+}
+
 /// `s` was read as a number past its leading one.
 pub(crate) fn note(s: &str) {
     note_message(alloc::format!("Truncated incorrect DOUBLE value: '{s}'"));

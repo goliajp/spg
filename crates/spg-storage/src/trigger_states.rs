@@ -20,6 +20,7 @@ mod tests {
                 when_condition: alloc::string::String::new(),
                 old_table: alloc::string::String::new(),
                 new_table: alloc::string::String::new(),
+                mysql: None,
             });
         }
         c

@@ -268,6 +268,7 @@ mod mysql_store;
 mod mysql_table_rules;
 mod mysql_time;
 mod mysql_time_fns;
+mod mysql_triggers;
 mod mysql_truncation;
 mod mysql_tx_modes;
 mod mysql_union;
@@ -340,6 +341,7 @@ mod sequence_def;
 mod sequence_join;
 mod session;
 mod session_auth;
+mod session_reads;
 mod settings_update;
 mod show;
 mod signal_privilege;
@@ -454,6 +456,9 @@ pub use reg_names::reg_text;
 pub use replay::{ImageTooLarge, SessionImage};
 pub use replay_mode::{reading_printed, replaying_committed};
 pub use row_redo::StatementUndo;
+pub use session_reads::{
+    replay_session_reads, statement_session_reads, with_replayed_session_reads,
+};
 pub use {implicit_alias::is_duplicate_name_refusal, prepared_stats::TypeReading};
 
 use bytebudget::*;
@@ -1015,11 +1020,8 @@ pub(crate) struct SessionBag {
     /// at. On the shared engine it leaked between connections: one session's
     /// COMMIT reset the level another was still running under.
     pub(crate) current_isolation_level: spg_sql::ast::IsolationLevel,
-    /// v7.39 (round 306) — open large-object descriptors. Per session from the start, deliberately:
-    /// r277/r279/r283 each landed a piece of per-connection state on the process-wide engine first
-    /// and had to be unpicked afterwards, so this one never gets a process-wide version to regress
-    /// from. PG additionally scopes descriptors to the transaction, so the table is emptied at
-    /// COMMIT / ROLLBACK.
+    /// Open large-object descriptors, per session. PG additionally scopes descriptors to the
+    /// transaction, so the table is emptied at COMMIT / ROLLBACK.
     pub(crate) lo_descriptors: BTreeMap<i32, LargeObjectDescriptor>,
     /// Next descriptor number to hand out. PG starts at 0 and counts up
     /// within a transaction, restarting once the transaction ends.
@@ -1036,9 +1038,8 @@ pub(crate) struct SessionBag {
     /// MySQL's `ROW_COUNT()`, per session: the rows a DML statement changed,
     /// -1 after a SELECT, 0 after DDL and in a fresh session.
     pub(crate) row_count: i64,
-    /// v7.39 (round 430) — MySQL USER variables (`SET @x = 5`). Per SESSION like `last_insert_id` /
-    /// `row_count`; its own namespace, separate from the `@@` session parameters. Reading an unset
-    /// one answers NULL, as MariaDB does.
+    /// MySQL USER variables (`SET @x = 5`), per SESSION, their names apart from the `@@` session
+    /// parameters'. Reading an unset one answers NULL, as MariaDB does.
     pub(crate) user_vars: BTreeMap<String, spg_storage::Value<'static>>,
     /// v7.39 (round 436) — the logical names of this session's TEMPORARY
     /// tables. Each is stored in the catalog under a per-session prefix; this
@@ -1824,15 +1825,7 @@ impl Engine {
         if name == self.session_user() || name == self.login_user() {
             return true;
         }
-        // The engine's default identity exists even before any CREATE USER.
-        //
-        // and so does `postgres`, which `pg_roles` lists as the bootstrap
-        // superuser and nearly every pg_dump names (`OWNER TO postgres`)
-        self.effective_users().contains(name)
-            || name.eq_ignore_ascii_case("admin")
-            || name.eq_ignore_ascii_case("postgres")
-            // PG's predefined roles exist without anyone creating them
-            || crate::role_directory::predefined_role(name)
+        self.role_is_defined(name)
     }
 
     /// v7.39 (round 520) — the role an oid names, as `pg_get_userbyid` reports it.
@@ -2898,13 +2891,12 @@ impl Engine {
         }
     }
 
-    /// v7.39 (round 417) — the current session's id (for MySQL
-    /// `IS_USED_LOCK`, which reports the connection that holds a lock).
-    /// v7.39 (round 430) — read one of this session's MySQL USER
-    /// variables. `None` when it was never set, which the caller turns
-    /// into NULL (MariaDB reads an unset user variable as NULL).
-    pub(crate) fn user_var(&self, name: &str) -> Option<&spg_storage::Value<'static>> {
-        self.sess().user_vars.get(name)
+    /// One of this session's MySQL user variables; NULL when never set.
+    pub(crate) fn user_var(&self, name: &str) -> spg_storage::Value<'static> {
+        session_reads::read(&alloc::format!("@{name}"), || {
+            let set = self.sess().user_vars.get(name);
+            set.cloned().unwrap_or(spg_storage::Value::Null)
+        })
     }
 
     pub(crate) fn current_session_id(&self) -> u32 {

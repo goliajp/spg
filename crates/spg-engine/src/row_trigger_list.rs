@@ -44,6 +44,13 @@ impl Engine {
             if !self.when_holds(when, row.as_ref(), old_row, schema_cols)? {
                 continue;
             }
+            if fd.language == crate::mysql_triggers::LANGUAGE {
+                if !is_after {
+                    let at = (trigger_reader, table_name);
+                    row = self.fire_mysql_trigger(at, fd, (row, old_row), schema_cols)?;
+                }
+                continue;
+            }
             let meta = triggers::TgMeta {
                 op,
                 name: tgname,

@@ -24,6 +24,7 @@ pub mod mysql_database;
 pub mod mysql_interval;
 pub mod mysql_labels;
 pub mod mysql_show;
+pub mod mysql_trigger;
 pub mod namespace;
 pub mod parser;
 mod plpgsql_jumps;

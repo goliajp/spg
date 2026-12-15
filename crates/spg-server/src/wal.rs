@@ -8,8 +8,8 @@ mod crc_tests;
 pub(crate) use autocommit::run_autocommit;
 mod inputs;
 pub(crate) use inputs::{
-    WAL_V3_TYPE_COMMIT_LIMIT, WAL_V3_TYPE_COUNTERS, encode_commit_limit,
-    encode_wal_volatile_inputs, log_failed_counters,
+    WAL_V3_TYPE_COMMIT_LIMIT, WAL_V3_TYPE_COUNTERS, WAL_V3_TYPE_SESSION_READS, encode_commit_limit,
+    encode_session_reads, encode_wal_volatile_inputs, log_failed_counters,
 };
 use std::env;
 use std::io::Write;
@@ -916,7 +916,7 @@ pub(crate) fn write_wal_statement(
     let wall = spg_engine::statement_wall_readings();
     write_wal_statement_with(
         state,
-        prefix,
+        &[prefix, &encode_session_reads()?].concat(),
         sql,
         mysql,
         spg_engine::statement_volatiles(),
@@ -948,9 +948,7 @@ pub(crate) fn write_wal_statement_with(
     // 9.0.4 — what the statement drew from goes in front of it; see
     // `WAL_V3_TYPE_VOLATILE_INPUTS`. This path runs on the connection's
     // own thread, inside the statement guard the wire opened, so the readings are the statement's.
-    // No engine lock here: this runs with it already held on some
-    // paths, and both readings live per backend anyway.
-    // 9.2.0 — whose statement it is goes first; see `wal_session`.
+    // Whose statement it is goes first; see `wal_session`.
     let mut entry = prefix.to_vec();
     entry.extend_from_slice(&encode_wal_volatile_inputs(volatiles, wall)?);
     if mysql {
@@ -1176,11 +1174,6 @@ pub(crate) fn statement_of_record(
 /// append) is dropped with a warning to stderr. Non-truncation
 /// errors — engine rejected SQL, bad UTF-8, CRC mismatch, unknown
 /// v3 type — are fatal: the operator must inspect.
-///
-/// v5.4: type-tag dispatch is delegated to `dispatch_v3_record` so
-/// new v3 kinds (like `durability_checkpoint`) extend the namespace
-/// without inflating this function past the per-function line
-/// budget.
 /// 9.0.4 / 9.2.0 — `state` holds what the preceding prefix records
 /// carried (the volatile inputs, the session and transaction); a SQL
 /// record consumes them. Records that are not SQL leave them alone, so a
@@ -1196,6 +1189,10 @@ pub(crate) fn dispatch_v3_record(
     match tag {
         WAL_V3_TYPE_VOLATILE_INPUTS => {
             (state.volatiles, state.wall) = inputs::decode(payload, frame_off)?;
+            Ok(false)
+        }
+        WAL_V3_TYPE_SESSION_READS => {
+            state.session_reads = payload.to_vec();
             Ok(false)
         }
         WAL_V3_TYPE_COMMIT_LIMIT => {

@@ -157,7 +157,7 @@ impl Engine {
         self.restore_mysql_auto_counters(undo);
     }
 
-    pub(super) fn release_unused_mysql_auto(&mut self) {
+    pub(crate) fn release_unused_mysql_auto(&mut self) {
         if let Some(undo) = self.sess_mut().mysql_auto_undo.take() {
             self.restore_mysql_auto_counters(undo);
         }

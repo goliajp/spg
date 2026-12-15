@@ -39,6 +39,21 @@ pub(super) fn decode(
     Ok((Some(inputs), wall))
 }
 
+/// In front of a statement that read its session's user variables,
+/// `LAST_INSERT_ID()`, `ROW_COUNT()` or `CONNECTION_ID()`: what it read.
+/// A session is described again after a checkpoint without them, and a
+/// replayed read of `@v` answered NULL.
+pub(crate) const WAL_V3_TYPE_SESSION_READS: u8 = 0x13;
+
+/// The record for the statement this thread is running; empty when it
+/// read nothing of its session.
+pub(crate) fn encode_session_reads() -> std::io::Result<Vec<u8>> {
+    spg_engine::statement_session_reads().map_or_else(
+        || Ok(Vec::new()),
+        |read| encode_wal_v3_record(WAL_V3_TYPE_SESSION_READS, &read),
+    )
+}
+
 /// 9.2.0 — in front of a DO or CALL that failed after a COMMIT in its body:
 /// the COMMIT it kept its work to, which a recovery stops it at (a `u32`),
 /// then the counters it drew past it (`Engine::routine_commits_kept`).

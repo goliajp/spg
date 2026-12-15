@@ -59,13 +59,19 @@ pub(crate) fn trigger_def(
         .unwrap_or_else(|| t.when_condition.clone());
         alloc::format!(" WHEN ({pred})")
     };
-    Some(alloc::format!(
-        "CREATE TRIGGER {} {} {} ON {}{} FOR EACH {level}{when} EXECUTE FUNCTION {}()",
+    let head = alloc::format!(
+        "CREATE TRIGGER {} {} {} ON {}{} FOR EACH {level}{when}",
         t.name,
         t.timing.to_ascii_uppercase(),
         events.join(" OR "),
         relation_shown(&t.table, qualify, !pretty),
         referencing(t),
+    );
+    if let Some(m) = &t.mysql {
+        return Some(alloc::format!("{head} {}", m.body));
+    }
+    Some(alloc::format!(
+        "{head} EXECUTE FUNCTION {}()",
         // bare where the path reaches this very function by its name
         match spg_sql::namespace::split_key(&t.function) {
             (schema, name)

@@ -16,7 +16,7 @@ impl Parser {
         let prefixed = matches!(self.peek(), Token::Ident(s) if Self::starts_mysql_view_prefix(s));
         let mut security = None;
         if prefixed {
-            security = self.consume_mysql_view_prefix()?;
+            security = self.consume_mysql_view_prefix()?.security;
             self.expect_keyword_ident("view")?;
         } else if self.peek_keyword_ident("view") && self.defines_view_next() {
             self.advance();

@@ -2713,12 +2713,12 @@ impl Engine {
                 })
             }
             Statement::CreateFunction(s) => self.exec_create_function(s),
-            Statement::CreateTrigger(s) => self.exec_create_trigger(s),
+            Statement::CreateTrigger(s) => self.exec_create_any_trigger(s),
             Statement::DropTrigger {
                 name,
                 table,
                 if_exists,
-            } => self.exec_drop_trigger(&name, &table, if_exists),
+            } => self.exec_drop_any_trigger(&name, &table, if_exists),
             Statement::CreateRule(s) => self.exec_create_rule(s),
             Statement::DropRule {
                 name,

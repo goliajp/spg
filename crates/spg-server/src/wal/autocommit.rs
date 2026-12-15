@@ -111,6 +111,7 @@ fn run_autocommit_in(
                 encode_wal_auto_commit_sql_metrics(sql, &state.metrics)?
             };
             let mut framed = prefix;
+            framed.extend_from_slice(&super::encode_session_reads()?);
             framed.extend_from_slice(&encode_wal_volatile_inputs(
                 volatiles,
                 &spg_engine::statement_wall_readings(),

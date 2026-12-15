@@ -4296,8 +4296,7 @@ impl Engine {
         })
     }
 
-    /// `CREATE [OR REPLACE] TRIGGER`: the function must exist; the trigger
-    /// is kept for the row-write hooks to consult.
+    /// `CREATE [OR REPLACE] TRIGGER`: the function must exist; the row-write hooks consult it.
     pub(crate) fn exec_create_trigger(
         &mut self,
         s: spg_sql::ast::CreateTriggerStatement,
@@ -4372,6 +4371,7 @@ impl Engine {
                 .unwrap_or_default(),
             old_table,
             new_table,
+            mysql: None,
         };
         self.active_catalog_mut()
             .create_trigger(def, s.or_replace)

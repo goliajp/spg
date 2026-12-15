@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
 mod assigned_value;
-mod auto_renumber;
+pub(crate) mod auto_renumber;
 mod by_row;
 pub(crate) mod child_rows;
 pub(crate) mod conflict_resolve;
@@ -2612,12 +2612,20 @@ impl Engine {
             .filter(|clause| insert_mysql && stmt.rows.len() > 1 && clause.mysql_lowered)
             .and_then(|clause| super::mysql_command_info::InsertConflictInfo::of(&clause.action));
         let mut rows_begun = 0;
+        let given = (
+            stmt.columns.as_deref(),
+            stmt.rows.first().map_or(0, Vec::len),
+        );
         let parsed = parse_insert_rows(
             Some(&*self),
             table,
             Some(cat_for_insert),
             stmt.rows,
-            column_meta,
+            &crate::mysql_triggers::insert_row::omittable(
+                &before_insert_triggers,
+                given,
+                column_meta,
+            ),
             &tuple_pos,
             expected_tuple_len,
             clock,
@@ -2645,43 +2653,34 @@ impl Engine {
                 return Err(self.mysql_rows_begun(rows_begun, e));
             }
         };
-        // Stage 2 — FK enforcement on the immutable catalog.
-        // Non-lexical lifetimes release the mutable borrow on
-        // `table` here since stage 1 was the last use. The
-        // parent-table lookup runs before any row is committed.
+        // Stage 2 — the parent-table lookup runs before any row is committed.
         let uniqueness = table.schema().uniqueness_constraints.clone();
         // v7.39 (round 210) — EXCLUDE constraints run alongside uniqueness on
         // the post-ON-CONFLICT row set.
         let exclusions = table.schema().exclusion_constraints.clone();
         let mut renumber = self.mysql_auto_renumber(
             stmt.on_conflict.as_ref(),
+            &before_insert_triggers,
             table,
-            column_meta,
             &seq_floors,
-            &minted,
-            all_values.len(),
+            &auto_renumber::Read {
+                rows: all_values.len(),
+                minted: &minted,
+                zero_is_written: auto_zero_mode == AutoZeroMode::Preserve,
+            },
         )?;
         if auto_zero_mode == AutoZeroMode::Preserve && minted.is_empty() {
             self.release_unused_mysql_auto();
         }
-        // v7.39 (round 712) — a constraint that is DEFERRED right now sits
-        // out the statement-time check; the COMMIT sweep (or a SET
-        // CONSTRAINTS … IMMEDIATE) runs it instead. This is the enforcement
-        // half of F08: a transient duplicate healed before COMMIT is a
-        // legal PG sequence that used to fail here on the first INSERT.
-        // (Placed after `table`'s borrow ends — the filter reads the
-        // catalog again for the synthesised constraint name.)
-        // v7.38.18 (C12) — into the STATEMENT's area, not the visible
-        // one. `dispatch_stmt_inner` swaps it into view when the
-        // statement ends, which is what makes a read return the
-        // previous statement's warnings the way MySQL 9 does.
-        // (Placed once the table borrow above is done.)
+        // into the STATEMENT's area: `dispatch_stmt_inner` swaps it into view when the statement
+        // ends, so a read returns the previous statement's warnings as MySQL 9 does
         self.sess_mut()
             .mysql_stmt_warnings
             .append(&mut stmt_warnings);
-        // 9.2.0 — named through the active catalog: the transaction's copy
-        // is empty for one that writes in place, so `SET CONSTRAINTS name`
-        // could not find the constraint there.
+        // a constraint DEFERRED right now sits out the statement-time check; the COMMIT sweep or SET
+        // CONSTRAINTS … IMMEDIATE runs it. Named through the active catalog: the transaction's
+        // copy is empty for one that writes in place, so `SET CONSTRAINTS name` could not find
+        // the constraint there.
         let deferred = self.uniques_deferred_now(&stmt.table);
         let uniqueness: Vec<_> = uniqueness
             .into_iter()
@@ -2692,12 +2691,8 @@ impl Engine {
             })
             .map(|(_, uc)| uc)
             .collect();
-        // v7.39 (round 347, M2) — MySQL's LAST_INSERT_ID() reports the
-        // FIRST value this statement generated, and is left ALONE by a
-        // statement that generated none (measured on MariaDB 11: an
-        // explicit id, an UPDATE and an insert into a table with no
-        // AUTO_INCREMENT column all leave it unchanged). Set once the
-        // borrow on `table` is released.
+        // MySQL's LAST_INSERT_ID() reports the first value this statement
+        // generated, and a statement that generated none leaves it alone.
         if renumber.is_none() {
             self.publish_insert_ids(first_auto, first_auto_key);
         }
@@ -2722,9 +2717,7 @@ impl Engine {
         // FK / CHECK / UNIQUE so those guards reason about the
         // computed value the way they would for any literal column.
         apply_generated_stored_columns(self, column_meta, &mut all_values, insert_mysql_dialect)?;
-        // v7.39 (round 141) — conditional DO INSTEAD NOTHING: drop the proposed
-        // rows a rule's WHERE (over NEW = the post-default row) blocks, before any
-        // constraint check, matching PG's query-rewrite ordering.
+        // conditional DO INSTEAD NOTHING drops the rows a rule's WHERE blocks before any check
         // An unconditional INSTEAD rule (NOTHING or a command) replaces the
         // INSERT: every rule command, ALSO or INSTEAD, runs in name order over
         // the proposed rows (NEW the post-default tuple), and the count is the
@@ -2825,7 +2818,11 @@ impl Engine {
             cfg,
             all_values,
             (insert_mysql_dialect, stmt.on_conflict.is_none()),
+            renumber.as_mut(),
         )?;
+        if let Some(r) = renumber.as_ref().filter(|_| stmt.on_conflict.is_none()) {
+            self.publish_renumbered(r);
+        }
         enforce_not_null(self.active_catalog(), &key, &all_values)?;
         // v7.13.0 — CHECK constraint enforcement (mailrs round-5 G3).
         // v7.39 (round 525) — with the session: a CHECK may name one.
@@ -2858,8 +2855,8 @@ impl Engine {
                     all_values,
                     renumber.as_mut(),
                 )?;
-                if let Some(r) = renumber {
-                    self.publish_insert_ids(r.first_auto, r.first_key);
+                if let Some(r) = &renumber {
+                    self.publish_renumbered(r);
                 }
                 all_values = kept;
                 self.sess_mut().mysql_stmt_warnings.extend(warnings);
@@ -4315,13 +4312,8 @@ fn parse_insert_rows(
                 };
                 if auto_increment_needs_value(col, &raw, generate_on_zero) {
                     let next = if mysql {
-                        let next = match auto_cursors.get(&i) {
-                            Some(n) => *n,
-                            None => auto_cursor_seed(table, i, col, seq_floors)?,
-                        };
-                        auto_cursors.insert(i, next + 1);
                         minted.push((all_values.len(), i));
-                        next
+                        auto_renumber::mint(table, (i, col), seq_floors, auto_cursors)?
                     } else {
                         pg_next_auto(table, i, col, seq_floors, auto_cursors)?
                     };
@@ -4468,13 +4460,8 @@ fn parse_insert_rows(
                 };
                 if auto_increment_needs_value(col, &raw, generate_on_zero) {
                     let next = if mysql {
-                        let next = match auto_cursors.get(&i) {
-                            Some(n) => *n,
-                            None => auto_cursor_seed(table, i, col, seq_floors)?,
-                        };
-                        auto_cursors.insert(i, next + 1);
                         minted.push((all_values.len(), i));
-                        next
+                        auto_renumber::mint(table, (i, col), seq_floors, auto_cursors)?
                     } else {
                         pg_next_auto(table, i, col, seq_floors, auto_cursors)?
                     };

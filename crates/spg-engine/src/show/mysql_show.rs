@@ -33,6 +33,8 @@ impl Engine {
                 let row = Row::new(alloc::vec![Value::text(name.clone()), Value::text(text)]);
                 (columns.into(), alloc::vec![row])
             }
+            MysqlShown::Triggers(db) => self.mysql_shown_triggers(db.as_deref())?,
+            MysqlShown::CreateTrigger(name) => self.mysql_show_create_trigger(name)?,
         };
         let rows = match &s.filter {
             None => rows,
@@ -96,15 +98,17 @@ impl Engine {
         filter: &MysqlShowFilter,
         what: &MysqlShown,
     ) -> Result<Vec<Row<'static>>, EngineError> {
+        let triggers = matches!(what, MysqlShown::Triggers(_));
         let wanted = match filter {
             MysqlShowFilter::Where(e) => (**e).clone(),
             MysqlShowFilter::Like(p) => Expr::Like {
                 expr: alloc::boxed::Box::new(Expr::Column(ColumnName::bare(
-                    columns[0].name.clone(),
+                    // SHOW TRIGGERS LIKE is over the table
+                    columns[if triggers { 2 } else { 0 }].name.clone(),
                 ))),
                 pattern: alloc::boxed::Box::new(Expr::Literal(Literal::String(p.clone()))),
                 negated: false,
-                case_insensitive: !matches!(what, MysqlShown::Tables(_)),
+                case_insensitive: !(triggers || matches!(what, MysqlShown::Tables(_))),
             },
         };
         let ctx = self.ev_ctx(columns, None);

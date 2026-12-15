@@ -154,17 +154,14 @@ pub(crate) enum ApplyMode {
 pub(crate) struct ReplayState {
     /// What a statement the engine rejects does to the stream.
     mode: ApplyMode,
-    /// The log names another server's sessions (a follower's primary, a
-    /// subscriber's publisher): each gets a session of its own here, from
-    /// [`foreign_session`]. A follower's own clients number from the same
-    /// counter, so the primary's session 1 would set, and end, the follower's.
+    /// The log names another server's sessions (a follower's primary, a subscriber's publisher),
+    /// numbered from the same counter as the clients here: each gets a session of its own, from
+    /// [`foreign_session`].
     foreign: bool,
     /// The log's session ids and the sessions they got here.
     ///
-    /// 9.2.0 — every subscription added the same fixed offset, so two
-    /// publishers' sessions with the same id were one session on the
-    /// subscriber: a unit from the second publisher replaced the first's
-    /// search path, and the first's next write went to the second's schema.
+    /// Two publishers' sessions with the same id are two here, so that a unit
+    /// of one leaves the other its search path.
     mapped: BTreeMap<u32, u32>,
     /// Each subscription's view of its publisher's sessions, for the
     /// `SUBSCRIPTION_UNIT` records this log holds.
@@ -172,6 +169,8 @@ pub(crate) struct ReplayState {
     /// What the last volatile-inputs record carried, and its clock readings.
     pub(crate) volatiles: Option<spg_engine::StatementInputs>,
     pub(crate) wall: Vec<i64>,
+    /// What the next statement read of its session.
+    pub(crate) session_reads: Vec<u8>,
     /// The COMMIT the next statement stops at (`WAL_V3_TYPE_COMMIT_LIMIT`).
     pub(crate) commit_limit: Option<(u32, Vec<u8>)>,
     /// What the last `SESSION` prefix said, waiting for its statement.
@@ -182,9 +181,8 @@ pub(crate) struct ReplayState {
     txs: BTreeMap<u32, TxId>,
     /// Sessions recovery has opened.
     sessions: BTreeSet<u32>,
-    /// 9.2.0 (S1) — sessions whose transaction's rows could not be applied: recovery rolled
-    /// the transaction back, and skips what the log holds of it until it ends, so no part of
-    /// it commits.
+    /// Sessions whose transaction's rows could not be applied: recovery rolled it back, and
+    /// skips what the log holds of it until it ends, so no part of it commits.
     quarantined: BTreeSet<u32>,
     /// The file being replayed and where the replayed bytes start in it.
     pub(crate) origin: quarantine::Origin,
@@ -334,12 +332,12 @@ impl ReplayState {
             return Err(bad(frame_off, "row changes outside a transaction"));
         };
         (self.volatiles, self.wall) = (None, Vec::new());
+        self.session_reads.clear();
         if self.quarantined.contains(&session) {
             return Ok(());
         }
-        // A subscriber's tables are its own: it runs the rows as
-        // statements, under its own constraints, one at a time, and a
-        // duplicate it already holds is passed over as for any statement.
+        // A subscriber's tables are its own: it runs the rows as statements, under its own
+        // constraints, one at a time, and a duplicate it already holds is passed over.
         if self.mode == ApplyMode::TolerateDuplicates {
             engine.set_current_session(session);
             let statements = engine.row_change_statements(tables).map_err(|e| {
@@ -379,6 +377,7 @@ impl ReplayState {
         mysql: bool,
     ) -> Result<spg_engine::QueryResult, spg_engine::EngineError> {
         let volatiles = self.volatiles.take();
+        let session_reads = core::mem::take(&mut self.session_reads);
         let older = self.writer.older();
         self.writer.replayed_older |= older;
         let tx = match self.prefix.take() {
@@ -387,8 +386,7 @@ impl ReplayState {
                 None
             }
             Some((session, in_tx)) => {
-                // 9.2.0 (S1) — the rest of a transaction whose rows were
-                // quarantined, up to and including its end, is not applied.
+                // the rest of a quarantined transaction is not applied
                 if in_tx && self.quarantined.contains(&session) {
                     if crate::wal_tx_edge(sql) != crate::TxEdge::Neither {
                         self.quarantined.remove(&session);
@@ -409,9 +407,10 @@ impl ReplayState {
             engine.set_mysql_dialect(true);
         }
         spg_engine::replay_wall_readings(core::mem::take(&mut self.wall));
+        spg_engine::replay_session_reads(&session_reads)
+            .map_err(spg_engine::EngineError::Storage)?;
         engine.set_replay_commit_limit(self.commit_limit.take());
-        // it committed where it first ran, perhaps under a build that
-        // refused less
+        // it committed where it first ran, perhaps under a build that refused less
         let outcome = spg_engine::replaying_committed(|| match (tx, volatiles) {
             (Some(tx), Some(inputs)) => engine.replay_statement_in(tx, inputs, sql),
             (Some(tx), None) => engine.execute_in(sql, tx),
@@ -854,6 +853,7 @@ fn open_transactions(log: &[u8]) -> std::io::Result<BTreeMap<u32, Vec<u8>>> {
                 }
                 Some(
                     crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS
+                    | crate::wal::WAL_V3_TYPE_SESSION_READS
                     | crate::wal::WAL_V3_TYPE_COMMIT_LIMIT
                     | WAL_V3_TYPE_TARGET,
                 ) => {

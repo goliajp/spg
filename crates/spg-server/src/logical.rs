@@ -333,7 +333,9 @@ impl LogicalDecoder {
                 self.sent_images.clear();
             }
             Some(
-                crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS | crate::wal::WAL_V3_TYPE_COMMIT_LIMIT,
+                crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS
+                | crate::wal::WAL_V3_TYPE_SESSION_READS
+                | crate::wal::WAL_V3_TYPE_COMMIT_LIMIT,
             ) => self.prefix.extend_from_slice(raw),
             Some(WAL_V3_TYPE_TARGET) => {
                 self.target = Some(

@@ -362,6 +362,9 @@ impl Engine {
                         &values,
                     )?;
                     if let Some(new_row) = updated {
+                        if let Some(rn) = renumber.as_deref_mut() {
+                            rn.updates(r, &values, &old_row_vals);
+                        }
                         turns.insert(target_pos, kept.len());
                         pending_updates.push((target_pos, new_row, old_row_vals));
                     } else {

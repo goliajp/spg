@@ -46,13 +46,20 @@ pub(crate) struct TxWalBuffer {
 impl TxWalBuffer {
     /// `statement`, read as `kind` in the session `payload` holds.
     pub(crate) fn push(&mut self, statement: String, kind: Kind, payload: Option<&[u8]>) {
+        let reads = spg_engine::statement_session_reads().unwrap_or_default();
         match self.parts.last_mut() {
-            Some(last) if last.kind == kind && last.payload.as_deref() == payload => {
+            Some(last)
+                if reads.is_empty()
+                    && last.reads.is_empty()
+                    && last.kind == kind
+                    && last.payload.as_deref() == payload =>
+            {
                 last.statements.push(statement);
             }
             _ => self.parts.push(TxPart {
                 kind,
                 payload: payload.map(<[u8]>::to_vec),
+                reads,
                 statements: vec![statement],
             }),
         }

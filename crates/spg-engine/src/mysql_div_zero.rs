@@ -67,6 +67,22 @@ pub(crate) fn enter(stmt: &Statement, mode: Option<&str>, strict: bool) -> Enter
     }
 }
 
+/// Begin a MySQL trigger's body, whatever statement fires it: a division
+/// by zero `raises`, or answers NULL and warns nothing.
+pub(crate) fn enter_body(raises: bool) -> Entered {
+    #[cfg(feature = "std")]
+    return Entered(
+        RAISES.with(|r| r.replace(raises)),
+        ACTIVE.with(|a| a.replace(true)),
+        WARNS.with(|w| w.replace(false)),
+    );
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = raises;
+        Entered(false, false, false)
+    }
+}
+
 /// Whether a MySQL statement is running on this backend.
 pub(crate) fn active() -> bool {
     #[cfg(feature = "std")]

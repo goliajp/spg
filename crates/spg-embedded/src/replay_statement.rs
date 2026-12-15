@@ -15,7 +15,7 @@ use std::path::Path;
 
 use spg_engine::{Engine, EngineError, QueryResult, StatementInputs};
 
-use crate::session_record::{Kind, Part, Replaying};
+use crate::session_record::{Kind, Part, Replaying, SESSION_READS};
 use crate::split::split_statements_in;
 use crate::{encode_v6_framed, wall_clock_micros};
 
@@ -33,20 +33,22 @@ pub(crate) fn version(lsn: u64) -> Vec<u8> {
 /// server writes for it. Without it a replayed `now()`, `random()` or
 /// `clock_timestamp()` answers the moment and state of the replay.
 pub(crate) const INPUTS: u8 = 0x05;
+pub(crate) type ClockReads = (StatementInputs, Vec<i64>);
 
 /// The inputs record for the statement running now, framed as the
 /// statement's own record at `lsn` will be; empty when no clock runs.
 pub(crate) fn inputs(prev_lsn: u64, lsn: u64, at: i64) -> Vec<u8> {
-    StatementInputs::recorded()
+    let mut framed = StatementInputs::recorded()
         .map(|p| encode_v6_framed(INPUTS, &p, prev_lsn, lsn, at))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(reads) = spg_engine::statement_session_reads() {
+        framed.extend(encode_v6_framed(SESSION_READS, &reads, prev_lsn, lsn, at));
+    }
+    framed
 }
 
 /// An inputs record's payload read back.
-pub(crate) fn decode_inputs(
-    payload: &[u8],
-    at: usize,
-) -> Result<(StatementInputs, Vec<i64>), String> {
+pub(crate) fn decode_inputs(payload: &[u8], at: usize) -> Result<ClockReads, String> {
     StatementInputs::decode(payload).ok_or_else(|| {
         format!(
             "WAL statement inputs at offset {at} has {}-byte payload",
@@ -63,14 +65,16 @@ pub(crate) fn run_parts(
     session: &mut Replaying,
     parts: &[Part<'_>],
     older: bool,
-    mut drew: Option<(StatementInputs, Vec<i64>)>,
+    mut drew: Option<ClockReads>,
     offset: usize,
     quarantine: &mut Vec<QuarantinedStmt>,
 ) -> Result<(), String> {
     for part in parts {
         let lexing = session.enter(engine, part);
+        let mut reads = part.reads;
         for stmt in split_statements_in(part.sql, lexing) {
-            if let Err(e) = run(engine, stmt, older, part.kind, drew.take()) {
+            let inputs = (drew.take(), core::mem::take(&mut reads));
+            if let Err(e) = run(engine, stmt, older, part.kind, inputs) {
                 if older {
                     return Err(refusal(stmt, offset, &e));
                 }
@@ -96,7 +100,7 @@ pub(crate) fn run(
     stmt: &str,
     older: bool,
     kind: Kind,
-    inputs: Option<(StatementInputs, Vec<i64>)>,
+    inputs: (Option<ClockReads>, &[u8]),
 ) -> Result<QueryResult, EngineError> {
     engine.replay_as_older_release(older);
     let outcome = spg_engine::replaying_committed(|| match kind {
@@ -111,15 +115,16 @@ pub(crate) fn run(
 pub(crate) fn execute(
     engine: &mut Engine,
     stmt: &str,
-    inputs: Option<(StatementInputs, Vec<i64>)>,
+    (inputs, reads): (Option<ClockReads>, &[u8]),
 ) -> Result<QueryResult, EngineError> {
-    match inputs {
+    spg_engine::with_replayed_session_reads(reads, || match inputs {
         Some((inputs, wall)) => {
             spg_engine::replay_wall_readings(wall);
             engine.replay_statement(inputs, stmt)
         }
         None => engine.execute(stmt),
-    }
+    })
+    .map_err(EngineError::Storage)?
 }
 
 /// What stops an open at an older release's statement that fails here.

@@ -2333,10 +2333,7 @@ pub enum ReturnTarget {
     Expr(Expr),
 }
 
-/// v7.12.4 — `CREATE [OR REPLACE] TRIGGER`. Always row-level (`FOR EACH ROW`) in v7.12.4 —
-/// statement-level triggers parse but the executor refuses them. `WHEN (cond)` clauses are out of
-/// scope; the trigger function can short-circuit on a leading IF inside its body once v7.12.5 lands
-/// IF.
+/// `CREATE [OR REPLACE] TRIGGER`, PostgreSQL's or, in a MySQL session, MySQL's with its body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTriggerStatement {
     pub name: String,
@@ -2345,25 +2342,21 @@ pub struct CreateTriggerStatement {
     /// At least one event; `INSERT OR UPDATE OR DELETE` parses to three entries in order.
     pub events: Vec<TriggerEvent>,
     pub table: String,
-    /// `FOR EACH ROW` vs `FOR EACH STATEMENT`. v7.12.4 ships
-    /// only `Row`; `Statement` parses but the executor refuses.
+    /// `FOR EACH ROW` vs `FOR EACH STATEMENT`.
     pub for_each: TriggerForEach,
-    /// Name of the function to invoke. The function must exist at CREATE TRIGGER time —
-    /// PG18-measured (round 753): PG refuses a forward reference (`function no_such_fn() does not
-    /// exist`), so requiring it IS the PG behaviour (the old note claimed the opposite).
+    /// Name of the function to invoke, which must exist at CREATE TRIGGER time, as in PG 18.
     pub function: String,
-    /// `UPDATE OF col, col, …` column-list filter (mailrs round-5 G7). Non-empty only when the
-    /// events list contains UPDATE and the user wrote the column-list filter. PG fires the trigger
-    /// only when at least one of these columns appears in the SET clause; SPG conservatively fires
-    /// on any UPDATE matching the listed columns or rewriting them at the row level. Empty vec = no
-    /// filter (fire on every UPDATE).
+    /// `UPDATE OF col, col, …`, empty when not written: every UPDATE fires it then. PG fires the
+    /// trigger only when the SET clause names one of these columns; SPG conservatively fires on any
+    /// UPDATE matching the listed columns or rewriting them at the row level.
     pub update_columns: Vec<String>,
     /// `REFERENCING { OLD | NEW } TABLE [AS] name`, as written.
     pub referencing: Vec<TriggerTransition>,
-    /// v7.39 (round 138) — `WHEN ( condition )` row-level filter: the row
-    /// trigger fires only when the condition (over NEW / OLD) is true. `None`
-    /// = no WHEN (fire unconditionally). Not allowed on INSTEAD OF triggers.
+    /// `WHEN ( condition )`: the row trigger fires only when the condition (over NEW / OLD) is
+    /// true; `None` fires it always. Not allowed on INSTEAD OF triggers.
     pub when_condition: Option<Expr>,
+    /// A MySQL trigger's body; its `function` is empty.
+    pub mysql_body: Option<crate::mysql_trigger::MysqlTriggerBody>,
 }
 
 /// v7.39 (round 139) — `CREATE RULE` query-rewrite rule AST node.
@@ -7400,6 +7393,9 @@ impl fmt::Display for CreateTriggerStatement {
         if self.or_replace {
             f.write_str("OR REPLACE ")?;
         }
+        if let Some(d) = self.mysql_body.as_ref().and_then(|b| b.definer.as_ref()) {
+            write!(f, "DEFINER = {d} ")?;
+        }
         write!(f, "TRIGGER {} ", quote_ident(&self.name))?;
         match self.timing {
             TriggerTiming::Before => f.write_str("BEFORE")?,
@@ -7436,7 +7432,10 @@ impl fmt::Display for CreateTriggerStatement {
             TriggerForEach::Row => f.write_str("ROW")?,
             TriggerForEach::Statement => f.write_str("STATEMENT")?,
         }
-        write!(f, " EXECUTE FUNCTION {}()", quote_ident(&self.function))
+        match &self.mysql_body {
+            Some(body) => write!(f, " {}", body.text),
+            None => write!(f, " EXECUTE FUNCTION {}()", quote_ident(&self.function)),
+        }
     }
 }
 

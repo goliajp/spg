@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use spg_storage::{ColumnSchema, Row, Value};
 
 use crate::dml::apply_generated_stored_columns;
+use crate::dml::auto_renumber::AutoRenumber;
 use crate::row_trigger_list::Timing;
 use crate::trigger_reads::TriggerReader;
 use crate::{CancelToken, Engine, EngineError};
@@ -20,7 +21,8 @@ impl Engine {
     /// The proposed rows through `table`'s BEFORE INSERT row triggers: as
     /// they return them, a row returned as NULL left out. Without `follow`
     /// (ON CONFLICT, which decides a row's fate after all of them ran) the
-    /// queries see the table only for the first row.
+    /// queries see the table only for the first row. The rows take their
+    /// AUTO_INCREMENT values from `renumber` once their triggers have run.
     pub(crate) fn before_insert_rows(
         &mut self,
         (table, key): (&str, &str),
@@ -29,6 +31,7 @@ impl Engine {
         session_cfg: Option<&str>,
         rows: Vec<Vec<Value<'static>>>,
         (mysql, follow): (bool, bool),
+        mut renumber: Option<&mut AutoRenumber>,
     ) -> Result<Vec<Vec<Value<'static>>>, EngineError> {
         // a one-row statement's row is in once it is written
         let many = rows.len() > 1;
@@ -46,8 +49,9 @@ impl Engine {
         let mut reader = self
             .reader_for(table, list.iter().map(|(fd, ..)| fd))
             .map(TriggerReader::caught_up);
-        for (i, values) in rows.into_iter().enumerate() {
-            let fired = self.fire_row_trigger_list_in(
+        for (i, mut values) in rows.into_iter().enumerate() {
+            let zeros = (renumber.as_ref()).map_or_else(Vec::new, |r| r.hide(i, &mut values));
+            let mut fired = self.fire_row_trigger_list_in(
                 reader.as_ref(),
                 (table, columns, &list),
                 ("INSERT", Timing::Before),
@@ -55,6 +59,9 @@ impl Engine {
                 session_cfg,
                 (&mut deferred, &mut notices),
             )?;
+            if let (Some(row), Some(r)) = (&mut fired, renumber.as_deref_mut()) {
+                r.fired((i, out.len()), zeros, &mut row.values, follow);
+            }
             match (&fired, reader.as_mut()) {
                 (Some(r), Some(reader)) if follow => reader.saw_insert(r.values.clone()),
                 (_, Some(reader)) => reader.fall_behind(),
@@ -67,6 +74,9 @@ impl Engine {
                 self.execute_deferred_trigger_stmts(queued, CancelToken::none())?;
                 self.mysql_first_row_checked((table, key), columns, out.first(), true)?;
             }
+        }
+        if follow && renumber.is_some_and(|r| r.wrote_no_generated_id()) {
+            self.release_unused_mysql_auto();
         }
         // stored generated columns follow what the triggers made of the row
         apply_generated_stored_columns(self, columns, &mut out, mysql)?;

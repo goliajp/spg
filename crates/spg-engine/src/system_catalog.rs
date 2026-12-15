@@ -6850,9 +6850,9 @@ pub(crate) fn synth_info_constraint_column_usage(
     (schema, rows)
 }
 
-/// v7.37.17 — synthesise `information_schema.triggers`. pgAdmin's trigger panel and SQLAlchemy read
-/// this. PG explodes one row per (trigger × event); SPG mirrors that.
-pub(crate) fn synth_info_triggers(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+/// `information_schema.triggers`, one row per (trigger × event) as PG has it.
+pub(crate) fn synth_info_triggers(e: &crate::Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    let cat = e.active_catalog();
     let schema = alloc::vec![
         ColumnSchema::new("trigger_catalog", DataType::Text, false),
         ColumnSchema::new("trigger_schema", DataType::Text, false),
@@ -6865,26 +6865,25 @@ pub(crate) fn synth_info_triggers(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         ColumnSchema::new("action_timing", DataType::Text, false),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for trg in cat.triggers() {
-        for event in &trg.events {
-            rows.push(Row::new(alloc::vec![
-                Value::text("spg"),
-                Value::text("public"),
-                Value::text(trg.name.clone()),
-                Value::text(event.clone()),
-                Value::text("public"),
-                Value::text(trg.table.clone()),
-                Value::text(alloc::format!("EXECUTE FUNCTION {}()", trg.function)),
-                Value::text(trg.for_each.clone()),
-                Value::text(trg.timing.clone()),
-            ]));
-        }
+    for trg in cat.triggers().iter().filter(|t| e.lists_trigger(t)) {
+        let Some(table) = cat.listed_name(&trg.table) else {
+            continue;
+        };
+        let nsp = cat.listed_schema(&trg.table);
+        let action = match &trg.mysql {
+            Some(m) => m.body.clone(),
+            None => alloc::format!("EXECUTE FUNCTION {}()", trg.function),
+        };
+        let action = [action.as_str(), &trg.for_each, &trg.timing];
+        rows.extend(trg.events.iter().map(|event| {
+            let cells = (["spg", nsp, &trg.name, event, nsp, table].into_iter()).chain(action);
+            Row::new(cells.map(|c| Value::text(String::from(c))).collect())
+        }));
     }
     (schema, rows)
 }
 
-/// v7.37.17 — synthesise `information_schema.check_constraints`. One row per CHECK expression,
-/// named `{table}_check{i}` (the same synthetic convention pg_constraint's CHECK rows use).
+/// `information_schema.check_constraints`, one row per CHECK, named as pg_constraint names it.
 pub(crate) fn synth_info_check_constraints(
     cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {

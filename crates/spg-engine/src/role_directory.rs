@@ -223,6 +223,14 @@ fn recorded_owners(engine: &Engine) -> BTreeSet<String> {
 }
 
 impl Engine {
+    /// A stored or built-in role, independent of the connection's login name.
+    pub(crate) fn role_is_defined(&self, name: &str) -> bool {
+        self.effective_users().contains(name)
+            || name.eq_ignore_ascii_case("admin")
+            || name.eq_ignore_ascii_case("postgres")
+            || predefined_role(name)
+    }
+
     /// 8.0.3 — record the running role as the owner of a view or a type
     /// just created. `CREATE OR REPLACE` of an existing one keeps its
     /// owner, as in PG.
@@ -239,4 +247,14 @@ impl Engine {
             self.type_takes_defaults(name);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_session_identity_is_not_a_role_definition() {
+    let mut engine = Engine::new();
+    engine.set_session_user("local_identity");
+    assert!(engine.role_exists("local_identity"));
+    assert!(!engine.role_is_defined("local_identity"));
+    assert!(engine.role_is_defined("postgres"));
 }

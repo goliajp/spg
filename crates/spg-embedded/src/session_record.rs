@@ -10,9 +10,11 @@
 //! session stays the session for everything the statement runs.
 //!
 //! A committed transaction is one record. When its statements were read
-//! in more than one image, or some were printed, it is `TX_PARTS`:
-//! `[u32 LE n]`, then `n` parts, each `[u8 kind: 0 verbatim, 1 printed]
-//! [u32 LE len][image; 0 bytes = the fresh one][u32 LE len][script]`.
+//! in more than one image or spelling, or carry session reads, it is `TX_PARTS`:
+//! `[u32 LE n]`, then `n` parts. Each starts with one byte: bit 0 means
+//! printed, bit 1 means a length-prefixed record of session reads follows.
+//! The image and SQL script follow as length-prefixed fields. An empty
+//! image means the fresh session. A part with reads holds one statement.
 
 use spg_engine::{Engine, EngineError, ImageTooLarge, SessionImage};
 
@@ -22,6 +24,9 @@ use crate::{Database, encode_v6_framed};
 pub(crate) const SESSION: u8 = 0x06;
 pub(crate) const TX_PARTS: u8 = 0x18;
 pub(crate) const SESSION_PRINTED: u8 = 0x19;
+pub(crate) const SESSION_READS: u8 = 0x1A;
+const PRINTED: u8 = 1;
+const HAS_READS: u8 = 2;
 
 /// How a logged text is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,13 +116,16 @@ fn too_large(e: ImageTooLarge) -> EngineError {
 pub(crate) struct TxPart {
     pub(crate) kind: Kind,
     pub(crate) payload: Option<Vec<u8>>,
+    pub(crate) reads: Vec<u8>,
     pub(crate) statements: Vec<String>,
 }
 
 /// A committed transaction's record at `lsn`: its script, behind its
 /// session's record, or its parts.
 pub(crate) fn commit_record(parts: &[TxPart], prev_lsn: u64, lsn: u64, at: i64) -> Vec<u8> {
-    if let [part] = parts {
+    if let [part] = parts
+        && part.reads.is_empty()
+    {
         let mut out = framed(part.kind, part.payload.as_deref(), prev_lsn, lsn, at);
         let script = part.script();
         out.extend(encode_v6_framed(
@@ -138,7 +146,11 @@ pub(crate) fn commit_record(parts: &[TxPart], prev_lsn: u64, lsn: u64, at: i64) 
         p.extend_from_slice(b);
     };
     for part in parts {
-        p.push(u8::from(part.kind == Kind::Printed));
+        let flags = u8::from(part.kind == Kind::Printed) | (u8::from(!part.reads.is_empty()) << 1);
+        p.push(flags);
+        if !part.reads.is_empty() {
+            put(&mut p, &part.reads);
+        }
         put(&mut p, part.payload.as_deref().unwrap_or_default());
         put(&mut p, part.script().as_bytes());
     }
@@ -150,6 +162,7 @@ pub(crate) struct Part<'a> {
     pub(crate) kind: Kind,
     pub(crate) image: Option<SessionImage>,
     pub(crate) sql: &'a str,
+    pub(crate) reads: &'a [u8],
 }
 
 /// Replay's view of the session records: the one waiting for its text,
@@ -157,6 +170,7 @@ pub(crate) struct Part<'a> {
 pub(crate) struct Replaying {
     default: SessionImage,
     held: Option<(Kind, SessionImage)>,
+    reads: Vec<u8>,
     seen: u64,
     applied: bool,
 }
@@ -175,6 +189,7 @@ impl Replaying {
         Self {
             default: engine.session_image(),
             held: None,
+            reads: Vec::new(),
             seen: engine.session_settings_gen(),
             applied: false,
         }
@@ -182,10 +197,15 @@ impl Replaying {
 
     /// Whether `tag` is a session record, which [`Self::hold`] takes.
     pub(crate) fn holds(tag: u8) -> bool {
-        tag == SESSION || tag == SESSION_PRINTED
+        matches!(tag, SESSION | SESSION_PRINTED | SESSION_READS)
     }
 
     pub(crate) fn hold(&mut self, tag: u8, payload: &[u8], at: usize) -> Result<(), String> {
+        if tag == SESSION_READS {
+            check_reads(payload, at)?;
+            self.reads = payload.to_vec();
+            return Ok(());
+        }
         let (_, image) =
             SessionImage::decode(payload).ok_or_else(|| malformed("session record", at))?;
         let kind = if tag == SESSION_PRINTED {
@@ -198,8 +218,8 @@ impl Replaying {
     }
 
     /// The session record waiting for this record goes, used or not.
-    pub(crate) fn take(&mut self) -> Option<(Kind, SessionImage)> {
-        self.held.take()
+    pub(crate) fn take(&mut self) -> (Option<(Kind, SessionImage)>, Vec<u8>) {
+        (self.held.take(), core::mem::take(&mut self.reads))
     }
 
     /// The parts of text record `tag`, with `held` the session record in front of it.
@@ -208,11 +228,17 @@ impl Replaying {
         payload: &'a [u8],
         at: usize,
         held: Option<(Kind, SessionImage)>,
+        reads: &'a [u8],
     ) -> Result<Vec<Part<'a>>, String> {
         if tag != TX_PARTS {
             let (kind, image) = held.map_or((Kind::Verbatim, None), |(k, i)| (k, Some(i)));
             let sql = utf8(payload, at)?;
-            return Ok(vec![Part { kind, image, sql }]);
+            return Ok(vec![Part {
+                kind,
+                image,
+                sql,
+                reads,
+            }]);
         }
         let bad = || malformed("transaction parts", at);
         fn field(b: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -222,14 +248,24 @@ impl Replaying {
         let (n, mut rest) = payload.split_first_chunk::<4>().ok_or_else(bad)?;
         let mut parts = Vec::new();
         for _ in 0..u32::from_le_bytes(*n) {
-            let (kind, after) = rest.split_first().ok_or_else(bad)?;
+            let (&flags, after) = rest.split_first().ok_or_else(bad)?;
+            if flags & !(PRINTED | HAS_READS) != 0 {
+                return Err(bad());
+            }
+            let (reads, after) = if flags & HAS_READS == 0 {
+                (&[][..], after)
+            } else {
+                let (reads, after) = field(after).ok_or_else(bad)?;
+                check_reads(reads, at)?;
+                (reads, after)
+            };
             let (image, after) = field(after).ok_or_else(bad)?;
             let (sql, after) = field(after).ok_or_else(bad)?;
             rest = after;
-            let kind = match kind {
-                0 => Kind::Verbatim,
-                1 => Kind::Printed,
-                _ => return Err(bad()),
+            let kind = if flags & PRINTED == 0 {
+                Kind::Verbatim
+            } else {
+                Kind::Printed
             };
             let image = match image {
                 [] => None,
@@ -239,6 +275,7 @@ impl Replaying {
                 kind,
                 image,
                 sql: utf8(sql, at)?,
+                reads,
             });
         }
         if !rest.is_empty() {
@@ -282,6 +319,12 @@ impl Replaying {
     }
 }
 
+fn check_reads(payload: &[u8], at: usize) -> Result<(), String> {
+    spg_storage::keyed_redo::decode_named_values(payload)
+        .map(|_| ())
+        .map_err(|_| malformed("session reads", at))
+}
+
 impl Database {
     /// Note the session the statement starting now runs in, for the log.
     pub(crate) fn note_session(&mut self) -> Result<(), EngineError> {
@@ -289,5 +332,35 @@ impl Database {
             self.session_log.refresh(&self.engine)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_record_types_are_distinct() {
+        let mut tags = [
+            crate::WAL_V3_TYPE_AUTO_COMMIT_SQL,
+            crate::WAL_V3_TYPE_DURABILITY_CHECKPOINT,
+            crate::WAL_V4_TYPE_AUTO_COMMIT_SQL,
+            crate::WAL_V4_TYPE_CHECKPOINT_MARKER,
+            crate::WAL_V4_TYPE_TX_COMMIT_SQL,
+            crate::WAL_V5_TYPE_ROW_REDO,
+            crate::replay_statement::VERSION,
+            crate::replay_statement::INPUTS,
+            crate::kept_commits::RECORD,
+            crate::row_changes::RECORD,
+            SESSION,
+            SESSION_PRINTED,
+            TX_PARTS,
+            SESSION_READS,
+        ];
+        tags.sort_unstable();
+        assert!(
+            tags.windows(2).all(|pair| pair[0] != pair[1]),
+            "{tags:02x?}"
+        );
     }
 }

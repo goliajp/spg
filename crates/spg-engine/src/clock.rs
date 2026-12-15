@@ -993,9 +993,8 @@ pub struct StatementClock {
 impl StatementClock {
     /// Pin `clock`'s reading for the statement about to run.
     ///
-    /// The clock is read only when this IS the statement — a
-    /// re-entrant begin reads nothing, which a host whose clock counts
-    /// its calls can tell.
+    /// The clock is read only when this IS the statement: a host whose
+    /// clock counts its calls can tell.
     pub(crate) fn begin(clock: Option<crate::ClockFn>) -> Self {
         let prev = load_stmt_start();
         let prev_random = load_stmt_random();
@@ -1015,13 +1014,13 @@ impl StatementClock {
             spg_storage::set_statement_micros(us);
             store_stmt_random(crate::eval::math::random_state());
             wall_readings::begin();
+            crate::session_reads::begin();
         }
         Self { prev, prev_random }
     }
 
-    /// 9.0.4 — pin the readings recovery recorded, rather than taking
-    /// fresh ones, and put the PRNG back on the state the statement
-    /// drew from.
+    /// Pin the readings recovery recorded, rather than fresh ones, and
+    /// put the PRNG back on the state the statement drew from.
     pub(crate) fn begin_at(inputs: StatementInputs) -> Self {
         let StatementInputs {
             at: micros,
@@ -1040,6 +1039,7 @@ impl StatementClock {
             crate::eval::math::restore_random_state(random);
             store_stmt_random(random);
             wall_readings::begin();
+            crate::session_reads::begin();
         }
         Self { prev, prev_random }
     }

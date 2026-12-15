@@ -19,6 +19,10 @@ use crate::{CancelToken, Engine, QueryResult};
 /// is now.
 pub(crate) struct TriggerReader {
     engine: Engine,
+    /// MySQL triggers run in a session of their own each: the triggers'
+    /// keys, and an engine for each key but the first, which is `engine`'s
+    /// when no trigger of PostgreSQL's is among them.
+    mysql: Vec<(SessionKey, Option<Engine>)>,
     target: String,
     /// whether the target may differ from what PostgreSQL would show, so
     /// a query of it is refused
@@ -27,10 +31,24 @@ pub(crate) struct TriggerReader {
     ctes: Vec<spg_sql::ast::Cte>,
 }
 
+/// What tells the session of one MySQL trigger from another's: its settings and its definer.
+type SessionKey = (Vec<String>, Option<String>);
+
+fn session_key(fd: &spg_storage::FunctionDef) -> SessionKey {
+    (fd.config.clone(), fd.owner.clone())
+}
+
 impl TriggerReader {
     /// The engine it reads through.
     pub(crate) fn engine(&self) -> &Engine {
         &self.engine
+    }
+
+    /// The engine in the session the MySQL trigger `fd` runs in.
+    pub(crate) fn mysql_engine(&self, fd: &spg_storage::FunctionDef) -> Option<&Engine> {
+        let key = session_key(fd);
+        let (_, own) = self.mysql.iter().find(|(k, _)| *k == key)?;
+        Some(own.as_ref().unwrap_or(&self.engine))
     }
 
     /// From here on the reader shows the target as the statement has left
@@ -46,31 +64,31 @@ impl TriggerReader {
         self.behind = true;
     }
 
-    /// The target, in the reader's own copy.
-    fn copy_of(&mut self) -> Option<&mut spg_storage::Table> {
-        self.engine
-            .active_catalog_mut()
-            .get_by_key_mut(&self.target)
+    /// The target, in each copy the reader has.
+    fn copies(&mut self) -> impl Iterator<Item = &mut spg_storage::Table> {
+        let own = self.mysql.iter_mut().filter_map(|(_, e)| e.as_mut());
+        (core::iter::once(&mut self.engine).chain(own))
+            .filter_map(|e| e.active_catalog_mut().get_by_key_mut(&self.target))
     }
 
     /// A row the statement has written to the target, as the next row's
     /// trigger sees it.
     pub(crate) fn saw_insert(&mut self, values: Vec<Value<'static>>) {
-        if let Some(t) = self.copy_of() {
-            let _ = t.insert(spg_storage::Row::new(values));
+        for t in self.copies() {
+            let _ = t.insert(spg_storage::Row::new(values.clone()));
         }
     }
 
     /// A row at `pos` the statement has changed to `values`.
     pub(crate) fn saw_update(&mut self, pos: usize, values: Vec<Value<'static>>) {
-        if let Some(t) = self.copy_of() {
-            let _ = t.update_row(pos, values);
+        for t in self.copies() {
+            let _ = t.update_row(pos, values.clone());
         }
     }
 
     /// A row at `pos` the statement has deleted.
     pub(crate) fn saw_delete(&mut self, pos: usize) {
-        if let Some(t) = self.copy_of() {
+        for t in self.copies() {
             t.mark_rows_deleted(&[pos], spg_storage::row_header::XMIN_FROZEN);
         }
     }
@@ -81,6 +99,7 @@ impl TriggerReader {
     pub(crate) fn over(cat: &spg_storage::Catalog) -> TriggerReader {
         TriggerReader {
             engine: Engine::over(cat),
+            mysql: Vec::new(),
             target: String::new(),
             behind: true,
             ctes: Vec::new(),
@@ -142,6 +161,9 @@ impl Engine {
         let shadowed =
             |t: &Token| matches!(t, Token::Ident(n) if types.iter().any(|(b, _)| b == n));
         let reads = |def: &spg_storage::FunctionDef| {
+            if def.language == crate::mysql_triggers::LANGUAGE {
+                return true;
+            }
             let Ok(tokens) = spg_sql::lexer::tokenize_stored(&def.body) else {
                 return true;
             };
@@ -154,8 +176,40 @@ impl Engine {
                 })
                 || spg_sql::parse_function_body(&def.body).map_or(true, |b| may_repeat_a_name(&b))
         };
-        defs.into_iter().any(reads).then(|| TriggerReader {
-            engine: self.trigger_reader(),
+        let defs: Vec<_> = defs.into_iter().collect();
+        if !defs.iter().copied().any(reads) {
+            return None;
+        }
+        let (theirs, plain): (Vec<_>, Vec<_>) =
+            (defs.into_iter()).partition(|def| def.language == crate::mysql_triggers::LANGUAGE);
+        let mut engine = self.trigger_reader();
+        let mut mysql: Vec<(SessionKey, Option<Engine>)> = Vec::new();
+        let mut users = None;
+        for fd in theirs {
+            let key = session_key(fd);
+            if mysql.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let users = users.get_or_insert_with(|| {
+                let committed = &self.world.users;
+                let visible = self.effective_users();
+                if core::ptr::eq(committed.as_ref(), visible) {
+                    committed.clone()
+                } else {
+                    alloc::sync::Arc::new(visible.clone())
+                }
+            });
+            let own = if mysql.is_empty() && plain.is_empty() {
+                engine = engine.in_mysql_trigger(fd, users.clone());
+                None
+            } else {
+                Some(self.trigger_reader().in_mysql_trigger(fd, users.clone()))
+            };
+            mysql.push((key, own));
+        }
+        Some(TriggerReader {
+            engine,
+            mysql,
             target: String::from(key),
             behind: true,
             ctes: Vec::new(),
@@ -174,6 +228,7 @@ impl Engine {
     pub(crate) fn reader_with(&self, key: &str, ctes: Vec<spg_sql::ast::Cte>) -> TriggerReader {
         TriggerReader {
             engine: self.trigger_reader(),
+            mysql: Vec::new(),
             target: String::from(key),
             behind: true,
             ctes,
@@ -195,6 +250,12 @@ impl Engine {
         let mine = self.sess();
         let theirs = &mut engine.session0;
         theirs.session_params = mine.session_params.clone();
+        theirs.user_vars = mine.user_vars.clone();
+        theirs.row_count = mine.row_count;
+        let id = mine
+            .last_insert_id
+            .load(core::sync::atomic::Ordering::Relaxed);
+        theirs.last_insert_id = id.into();
         (theirs.names, theirs.path_role) = (mine.names.clone(), mine.path_role.clone());
         theirs.type_path = mine.type_path.copy();
         theirs.speaks_mysql = mine.speaks_mysql;
@@ -258,6 +319,15 @@ impl TriggerReader {
     }
 
     fn rows(&self, function: &str, stmt: &Statement) -> Result<QueryResult, TriggerError> {
+        self.rows_in(&self.engine, function, stmt)
+    }
+
+    fn rows_in(
+        &self,
+        engine: &Engine,
+        function: &str,
+        stmt: &Statement,
+    ) -> Result<QueryResult, TriggerError> {
         let Statement::Select(s) = stmt else {
             return Err(TriggerError::EvalFailed {
                 function: function.into(),
@@ -276,7 +346,7 @@ impl TriggerReader {
             &with_ctes
         };
         // with the transition tables in scope, as the body names them
-        (self.engine.refuse_duplicate_names_in_query(s))
+        (engine.refuse_duplicate_names_in_query(s))
             .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))?;
         if self.behind && self.reads_target(stmt) {
             return Err(TriggerError::Sql {
@@ -288,8 +358,7 @@ impl TriggerReader {
                 ),
             });
         }
-        self.engine
-            .exec_select_cancel(s, CancelToken::none())
+        (engine.exec_select_cancel(s, CancelToken::none()))
             .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))
     }
 
@@ -330,7 +399,17 @@ impl TriggerReader {
         function: &str,
         stmt: &Statement,
     ) -> Result<Value<'static>, TriggerError> {
-        Ok(match self.rows(function, stmt)? {
+        self.value_in(&self.engine, function, stmt)
+    }
+
+    /// [`Self::select_into`], through `engine`.
+    pub(crate) fn value_in(
+        &self,
+        engine: &Engine,
+        function: &str,
+        stmt: &Statement,
+    ) -> Result<Value<'static>, TriggerError> {
+        Ok(match self.rows_in(engine, function, stmt)? {
             QueryResult::Rows { rows, .. } => rows
                 .into_iter()
                 .next()

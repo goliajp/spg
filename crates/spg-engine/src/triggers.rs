@@ -2137,7 +2137,7 @@ impl Engine {
     )> {
         let cat = self.active_catalog();
         let key = cat.stored_relation_key(table);
-        let mut matching: Vec<&spg_storage::TriggerDef> = (cat.triggers().iter())
+        let matching: Vec<&spg_storage::TriggerDef> = (cat.triggers().iter())
             .filter(|t| {
                 self.fires_now(t.enabled)
                     && t.table == key
@@ -2147,18 +2147,10 @@ impl Engine {
                     && t.events.iter().any(|e| e.eq_ignore_ascii_case(event))
             })
             .collect();
-        // same-event triggers fire in NAME order, PG18-measured (a_trig before z_trig regardless of
-        // creation order); the catalog Vec keeps insertion order.
-        matching.sort_by(|a, b| a.name.cmp(&b.name));
-        matching
-            .into_iter()
-            // a trigger names its function, which takes no arguments, so one
-            // matches; the trigger's own name rides along for TG_NAME
-            .filter_map(|t| {
-                cat.functions_named(&t.function)
-                    .first()
-                    .map(|f| ((*f).clone(), t.when_condition.clone(), t.name.clone()))
-            })
+        // a trigger names its function, which takes no arguments, so one matches; the trigger's
+        // own name rides along for TG_NAME
+        (crate::mysql_triggers::fired(cat, matching).into_iter())
+            .map(|(t, f)| (f, t.when_condition.clone(), t.name.clone()))
             .collect()
     }
 
@@ -2175,7 +2167,7 @@ impl Engine {
     )> {
         let cat = self.active_catalog();
         let key = cat.stored_relation_key(table);
-        let mut matching: Vec<&spg_storage::TriggerDef> = (cat.triggers().iter())
+        let matching: Vec<&spg_storage::TriggerDef> = (cat.triggers().iter())
             .filter(|t| {
                 self.fires_now(t.enabled)
                     && t.table == key
@@ -2185,20 +2177,11 @@ impl Engine {
                     && t.events.iter().any(|e| e.eq_ignore_ascii_case("UPDATE"))
             })
             .collect();
-        // v7.39 (round 755, F31-B2) — NAME order, PG18-measured.
-        matching.sort_by(|a, b| a.name.cmp(&b.name));
-        matching
-            .into_iter()
-            // (fd, UPDATE-OF cols, WHEN text, trigger name).
-            .filter_map(|t| {
-                cat.functions_named(&t.function).first().map(|fd| {
-                    (
-                        (*fd).clone(),
-                        t.update_columns.clone(),
-                        t.when_condition.clone(),
-                        t.name.clone(),
-                    )
-                })
+        // (fd, UPDATE-OF cols, WHEN text, trigger name)
+        (crate::mysql_triggers::fired(cat, matching).into_iter())
+            .map(|(t, f)| {
+                let (of, when) = (t.update_columns.clone(), t.when_condition.clone());
+                (f, of, when, t.name.clone())
             })
             .collect()
     }

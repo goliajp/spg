@@ -74,6 +74,7 @@ mod tests {
             when_condition: String::new(),
             old_table: String::new(),
             new_table: String::new(),
+            mysql: None,
         }
     }
 

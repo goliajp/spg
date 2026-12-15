@@ -1470,8 +1470,7 @@ impl Engine {
                 }
                 // v7.37.17 — information_schema.triggers.
                 "__spg_info_triggers" => {
-                    let (schema, rows) =
-                        crate::system_catalog::synth_info_triggers(self.active_catalog());
+                    let (schema, rows) = crate::system_catalog::synth_info_triggers(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.37.17 — information_schema.check_constraints.

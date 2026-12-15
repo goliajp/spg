@@ -22,6 +22,12 @@ use crate::e2e_table_locks_920::{connect, ok, unique_dir};
 /// A server on both wires with password roles: `a` and `b` plain, `p` in
 /// `pg_read_all_stats`, `r` in `pg_read_all_data`, `su` a superuser.
 fn server() -> (crate::common::ChildGuard, String) {
+    let (child, _, my) = set_up();
+    (child, my)
+}
+
+/// [`server`], with an open PostgreSQL session of a superuser.
+pub(crate) fn set_up() -> (crate::common::ChildGuard, TcpStream, String) {
     let dir = unique_dir();
     let (child, addrs) = crate::common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
@@ -40,7 +46,11 @@ fn server() -> (crate::common::ChildGuard, String) {
     ] {
         ok(&mut s, sql);
     }
-    (crate::common::ChildGuard(child), addrs.mysqlwire.unwrap())
+    (
+        crate::common::ChildGuard(child),
+        s,
+        addrs.mysqlwire.unwrap(),
+    )
 }
 
 /// The server's first reply to a password login naming `db` (none when
@@ -74,7 +84,7 @@ fn handshake(addr: &str, user: &str, db: &str) -> (TcpStream, Vec<u8>) {
     (s, reply)
 }
 
-fn login(addr: &str, user: &str) -> TcpStream {
+pub(crate) fn login(addr: &str, user: &str) -> TcpStream {
     let (s, reply) = handshake(addr, user, "");
     assert_eq!(reply[0], 0x00, "{user} could not log in: {reply:?}");
     s

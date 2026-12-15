@@ -187,7 +187,7 @@ fn replay_wal_filtered(
             session.hold(r.type_byte, r.sql, r.offset)?;
             continue;
         }
-        let (drew, held) = (inputs.take(), session.take());
+        let (drew, (held, reads)) = (inputs.take(), session.take());
         // Skip markers + non-SQL records.
         if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
             || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
@@ -256,7 +256,7 @@ fn replay_wal_filtered(
         }
         let (limit, sql) = kept_commits::split(r.type_byte, r.sql, r.offset)?;
         engine.set_replay_commit_limit(limit);
-        let parts = Replaying::parts(r.type_byte, sql, r.offset, held)?;
+        let parts = Replaying::parts(r.type_byte, sql, r.offset, held, &reads)?;
         // v7.21 — a tx-commit record carries the whole transaction
         // as a `";\n"`-joined script; auto-commit records are a
         // single statement, for which split_statements is a no-op.
@@ -384,7 +384,7 @@ pub fn revert_wal_to_seq(
                 .map_err(corrupt)?;
             continue;
         }
-        let (mut drew, held) = (inputs.take(), session.take());
+        let (mut drew, (held, reads)) = (inputs.take(), session.take());
         // Markers don't count toward the seq budget — they're metadata.
         if r.type_byte == WAL_V3_TYPE_DURABILITY_CHECKPOINT
             || r.type_byte == WAL_V4_TYPE_CHECKPOINT_MARKER
@@ -415,15 +415,18 @@ pub fn revert_wal_to_seq(
         }
         // V1-V3 (legacy SQL) and V4 AUTO_COMMIT_SQL / TX_COMMIT_SQL —
         // re-execute the SQL payload.
-        let parts = Replaying::parts(r.type_byte, r.sql, r.offset, held).map_err(corrupt)?;
+        let parts =
+            Replaying::parts(r.type_byte, r.sql, r.offset, held, &reads).map_err(corrupt)?;
         for part in &parts {
             let lexing = session.enter(&mut engine, part);
+            let mut reads = part.reads;
             for stmt in split_statements_in(part.sql, lexing) {
-                let mut run = |e: &mut Engine| replay_statement::execute(e, stmt, drew.take());
-                match part.kind {
-                    Kind::Printed => spg_engine::reading_printed(|| run(&mut engine))?,
-                    Kind::Verbatim => run(&mut engine)?,
-                };
+                let input = (drew.take(), core::mem::take(&mut reads));
+                let run = || replay_statement::execute(&mut engine, stmt, input);
+                spg_engine::replaying_committed(|| match part.kind {
+                    Kind::Printed => spg_engine::reading_printed(run),
+                    Kind::Verbatim => run(),
+                })?;
             }
             session.leave(&mut engine, older);
         }

@@ -17,6 +17,10 @@ pub enum MysqlShown {
     Databases,
     /// `SHOW CREATE {DATABASE | SCHEMA} [IF NOT EXISTS] db`.
     CreateDatabase { name: String, if_not_exists: bool },
+    /// `SHOW TRIGGERS [FROM db]`, its LIKE over the table's name.
+    Triggers(Option<String>),
+    /// `SHOW CREATE TRIGGER name`, or the key of one in a named database.
+    CreateTrigger(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,8 +43,12 @@ impl fmt::Display for MysqlShow {
         match &self.what {
             MysqlShown::Columns(t) => write!(f, "COLUMNS FROM {t}")?,
             MysqlShown::Databases => f.write_str("DATABASES")?,
-            MysqlShown::Tables(database) => {
-                f.write_str("TABLES")?;
+            MysqlShown::Tables(database) | MysqlShown::Triggers(database) => {
+                f.write_str(if matches!(self.what, MysqlShown::Tables(_)) {
+                    "TABLES"
+                } else {
+                    "TRIGGERS"
+                })?;
                 if let Some(name) = database {
                     write!(f, " FROM `{}`", name.replace('`', "``"))?;
                 }
@@ -51,6 +59,17 @@ impl fmt::Display for MysqlShow {
             } => {
                 let exists = if *if_not_exists { "IF NOT EXISTS " } else { "" };
                 write!(f, "CREATE DATABASE {exists}`{}`", name.replace('`', "``"))?;
+            }
+            MysqlShown::CreateTrigger(name) => {
+                let (db, bare) = (
+                    crate::namespace::database_of(name),
+                    crate::namespace::bare_of(name),
+                );
+                f.write_str("CREATE TRIGGER ")?;
+                if let Some(db) = db.filter(|d| !d.is_empty()) {
+                    write!(f, "`{}`.", db.replace('`', "``"))?;
+                }
+                write!(f, "`{}`", bare.replace('`', "``"))?;
             }
         }
         match &self.filter {

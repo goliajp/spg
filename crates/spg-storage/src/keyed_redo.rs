@@ -200,6 +200,37 @@ fn decode_plain(bytes: &[u8]) -> Result<Vec<TableChanges>, StorageError> {
     Ok(tables)
 }
 
+/// Named values, readable by every later release as a row's are.
+#[must_use]
+pub fn encode_named_values(values: &[(&str, &Value<'static>)]) -> Vec<u8> {
+    let mut out = alloc::vec![crate::FILE_VERSION];
+    write_len(&mut out, values.len());
+    for (name, v) in values {
+        codec::write_str(&mut out, name);
+        write_tagged(&mut out, v);
+    }
+    out
+}
+
+/// Read [`encode_named_values`]' bytes back.
+///
+/// # Errors
+/// `Corrupt` for a truncated payload or bytes left over after the last value.
+pub fn decode_named_values(bytes: &[u8]) -> Result<Vec<(String, Value<'static>)>, StorageError> {
+    let mut cur = codec::Cursor::new(bytes);
+    let file_version = cur.read_u8()?;
+    let mut cur = cur.with_codec_version(file_version);
+    let n = cur.read_u32()? as usize;
+    let mut values = Vec::with_capacity(n.min(4096));
+    for _ in 0..n {
+        values.push((cur.read_str()?, cur.read_value()?));
+    }
+    if cur.pos != bytes.len() {
+        return Err(StorageError::Corrupt("named values: trailing bytes".into()));
+    }
+    Ok(values)
+}
+
 fn write_len(out: &mut Vec<u8>, n: usize) {
     codec::write_u32(
         out,
@@ -210,16 +241,20 @@ fn write_len(out: &mut Vec<u8>, n: usize) {
 fn write_values(out: &mut Vec<u8>, values: &[Value<'static>]) {
     write_len(out, values.len());
     for v in values {
-        match v {
-            // under text's tag it would read back as text, and a value
-            // stored as a table's row type is rewritten only as JSON
-            Value::Json(s) => {
-                out.push(codec::TYPED_BODY_TAG);
-                codec::write_data_type(out, crate::DataType::Json);
-                codec::write_str(out, s);
-            }
-            _ => codec::write_value(out, v),
+        write_tagged(out, v);
+    }
+}
+
+fn write_tagged(out: &mut Vec<u8>, v: &Value<'static>) {
+    match v {
+        // under text's tag it would read back as text, and a value
+        // stored as a table's row type is rewritten only as JSON
+        Value::Json(s) => {
+            out.push(codec::TYPED_BODY_TAG);
+            codec::write_data_type(out, crate::DataType::Json);
+            codec::write_str(out, s);
         }
+        _ => codec::write_value(out, v),
     }
 }
 

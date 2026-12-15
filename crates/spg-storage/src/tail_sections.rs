@@ -66,6 +66,11 @@ const SECTIONS: &[(u8, Write, Read)] = &[
         Catalog::read_field_typmods,
     ),
     (158, Catalog::write_mysql_views, Catalog::read_mysql_views),
+    (
+        159,
+        Catalog::write_mysql_triggers,
+        Catalog::read_mysql_triggers,
+    ),
 ];
 
 impl Catalog {

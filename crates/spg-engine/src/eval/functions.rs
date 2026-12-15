@@ -8750,15 +8750,12 @@ fn apply_builtin_arms(
         // gets its own id (and `SHOW PROCESSLIST` can be joined against
         // it) instead of the constant 1 every connection used to see.
         // Embedded (no host slot) keeps 1: one logical connection.
-        ids::connection_id => Ok(Value::BigInt(
-            i64::from(crate::host::backend_pid()),
+        ids::connection_id => Ok(crate::session_reads::read(
+            crate::session_reads::CONNECTION_ID,
+            || Value::BigInt(i64::from(crate::host::backend_pid())),
         )),
         ids::sleep => mysql_sleep::sleep(args, ctx),
         ids::benchmark => Ok(Value::Int(0)),
-        // v7.39 (round 347, M2) — LAST_INSERT_ID() answers the session's
-        // real value. It was hard-coded 0, so a client that inserted a row
-        // and then used the id as the parent key for the next insert wrote
-        // a 0 — silently, since 0 is a legal integer.
         // One argument SETS it and returns it, which is MySQL's own way of
         // stashing a value in the session (measured: LAST_INSERT_ID(42)
         // answers 42 and every later bare call answers 42 too).
@@ -8767,9 +8764,10 @@ fn apply_builtin_arms(
                 return Ok(Value::BigInt(0));
             };
             match args.first() {
-                None => Ok(Value::BigInt(
-                    engine.sess().last_insert_id.load(core::sync::atomic::Ordering::Relaxed),
-                )),
+                None => Ok(crate::session_reads::read(crate::session_reads::LAST_INSERT_ID, || {
+                    let id = &engine.sess().last_insert_id;
+                    Value::BigInt(id.load(core::sync::atomic::Ordering::Relaxed))
+                })),
                 Some(Value::Null) => Ok(Value::Null),
                 Some(v) => {
                     let n = match v {
@@ -8781,6 +8779,7 @@ fn apply_builtin_arms(
                     engine
                         .sess().last_insert_id
                         .store(n, core::sync::atomic::Ordering::Relaxed);
+                    crate::session_reads::set(crate::session_reads::LAST_INSERT_ID);
                     Ok(Value::BigInt(n))
                 }
             }
@@ -8793,9 +8792,11 @@ fn apply_builtin_arms(
         // second time — the first one's SELECT is itself the "last
         // statement". Without an engine (a bare expression evaluation)
         // there is no session to read, so the never-ran answer stands.
-        ids::row_count => Ok(Value::BigInt(
-            ctx.engine.map_or(-1, |engine| engine.sess().row_count),
-        )),
+        ids::row_count => Ok(ctx.engine.map_or(Value::BigInt(-1), |engine| {
+            crate::session_reads::read(crate::session_reads::ROW_COUNT, || {
+                Value::BigInt(engine.sess().row_count)
+            })
+        })),
         // MySQL uuid_short() — 64-bit sequential-ish id off the
         // PRNG (uniqueness within a session, like MySQL's within-
         // server promise).
@@ -13266,10 +13267,7 @@ fn apply_builtin_arms(
                 return Ok(Value::Null);
             };
             Ok(ctx.engine.map_or(Value::Null, |engine| {
-                engine
-                    .user_var(&name.to_ascii_lowercase())
-                    .cloned()
-                    .unwrap_or(Value::Null)
+                engine.user_var(&name.to_ascii_lowercase())
             }))
         }
         ids::__spg_session_var => {

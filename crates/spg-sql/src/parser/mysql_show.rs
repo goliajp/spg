@@ -107,7 +107,7 @@ impl Parser {
             && matches!(word.as_str(), "databases" | "schemas")
             && matches!(self.tokens.get(self.pos + at + 1), Some(Token::Like));
         if !self.mysql_dialect
-            || !(databases || matches!(word.as_str(), "columns" | "fields" | "tables"))
+            || !(databases || matches!(word.as_str(), "columns" | "fields" | "tables" | "triggers"))
         {
             return Ok(None);
         }
@@ -116,12 +116,16 @@ impl Parser {
         }
         let what = if databases {
             MysqlShown::Databases
-        } else if word == "tables" {
+        } else if matches!(word.as_str(), "tables" | "triggers") {
             let database = self
                 .in_or_from()
                 .then(|| self.expect_one_ident())
                 .transpose()?;
-            MysqlShown::Tables(database)
+            if word == "tables" {
+                MysqlShown::Tables(database)
+            } else {
+                MysqlShown::Triggers(database)
+            }
         } else {
             if !self.in_or_from() {
                 return Err(self.err("expected FROM".into()));
@@ -137,6 +141,17 @@ impl Parser {
     }
 
     fn show_create_database(&mut self) -> Result<Option<Statement>, ParseError> {
+        if self.mysql_dialect && self.show_word(1) == "create" && self.show_word(2) == "trigger" {
+            for _ in 0..3 {
+                self.advance();
+            }
+            let what = MysqlShown::CreateTrigger(self.mysql_trigger_name()?);
+            return Ok(Some(Statement::MysqlShow(Box::new(MysqlShow {
+                what,
+                full: false,
+                filter: None,
+            }))));
+        }
         let named = matches!(self.show_word(2).as_str(), "database" | "schema");
         if !self.mysql_dialect || self.show_word(1) != "create" || !named {
             return Ok(None);

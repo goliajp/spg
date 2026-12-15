@@ -16,6 +16,9 @@ use spg_storage::{StorageError, priv_bits};
 
 use crate::{Engine, EngineError};
 
+/// Set in the session a trigger's body runs in, where its definer is another account.
+pub(crate) const DEFINER_KEY: &str = "spg.trigger_definer";
+
 impl Engine {
     /// The refusal of `wanted` on the table or view `table`: PostgreSQL's
     /// sentence for its kind, or MySQL's on a MySQL session.
@@ -28,12 +31,30 @@ impl Engine {
             };
         }
         EngineError::Unsupported(alloc::format!(
-            "{} command denied to user '{}'@'{}' for table '{}'",
+            "{} command denied to user {} for table '{}'",
             privilege_name(wanted),
-            self.session_user(),
-            self.client_host(),
+            self.denied_account(),
             spg_sql::namespace::relname(table)
         ))
+    }
+
+    /// The refusal of `wanted` on one column, errno 1143.
+    pub(crate) fn column_denied(&self, (table, column): (&str, &str), wanted: u16) -> EngineError {
+        EngineError::Unsupported(alloc::format!(
+            "{} command denied to user {} for column '{column}' in table '{}'",
+            privilege_name(wanted),
+            self.denied_account(),
+            spg_sql::namespace::relname(table)
+        ))
+    }
+
+    /// The account a refusal names: the login and where it comes from, or
+    /// the account a trigger runs as.
+    fn denied_account(&self) -> String {
+        match self.session_param(DEFINER_KEY) {
+            Some(definer) => alloc::format!("'{definer}'@'%'"),
+            None => alloc::format!("'{}'@'{}'", self.session_user(), self.client_host()),
+        }
     }
 
     /// A missing table refused as if it existed, unless the session holds
@@ -120,6 +141,9 @@ impl Wants {
             Statement::Insert(i) => (Some(i.table.clone()), priv_bits::INSERT),
             Statement::Update(u) => (Some(u.table.clone()), priv_bits::UPDATE),
             Statement::Delete(d) => (Some(d.table.clone()), priv_bits::DELETE),
+            Statement::CreateTrigger(t) if t.mysql_body.is_some() => {
+                (Some(t.table.clone()), priv_bits::TRIGGER)
+            }
             _ => return None,
         };
         Some(Self { target, verb })

@@ -77,9 +77,11 @@ mod result_kind;
 pub use result_kind::ResultKind;
 mod mysql_origin;
 pub use mysql_origin::{MysqlMembers, MysqlOrigin, MysqlZerofill};
+pub use mysql_triggers::MysqlTrigger;
 mod body_release;
 mod cluster_index;
 mod composite_typmods;
+mod mysql_triggers;
 mod mysql_views;
 mod replica_identity;
 mod role_names;
@@ -5562,24 +5564,18 @@ pub fn normalize_type_name(ty: &str) -> String {
     .to_string()
 }
 
-/// v7.12.4 — catalogued trigger. References its function by
-/// name; the function must exist at TRIGGER creation time
-/// (forward references are deferred to v7.12.5+).
+/// A catalogued trigger, naming its function, which must exist when the trigger is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerDef {
     pub name: String,
     /// Watched table. Trigger is dropped when the table drops.
     pub table: String,
-    /// `"BEFORE"` / `"AFTER"` / `"INSTEAD OF"`. Stored as the
-    /// uppercased keyword so deserialised catalogs round-trip
-    /// without canonicalisation surprises.
+    /// `"BEFORE"` / `"AFTER"` / `"INSTEAD OF"`, uppercased.
     pub timing: String,
     /// Each entry is one of `"INSERT"` / `"UPDATE"` / `"DELETE"`
     /// / `"TRUNCATE"`. `INSERT OR UPDATE` parses to two entries.
     pub events: Vec<String>,
-    /// `"ROW"` / `"STATEMENT"`. v7.12.4 ships `"ROW"` only;
-    /// `"STATEMENT"` parses and persists but the executor
-    /// refuses it at trigger fire time.
+    /// `"ROW"` / `"STATEMENT"`.
     pub for_each: String,
     /// Name of the PL/pgSQL function to invoke.
     pub function: String,
@@ -5598,6 +5594,8 @@ pub struct TriggerDef {
     /// The `REFERENCING OLD TABLE` / `NEW TABLE` names; empty without one.
     pub old_table: String,
     pub new_table: String,
+    /// A MySQL trigger's body and session; its `function` is empty.
+    pub mysql: Option<MysqlTrigger>,
 }
 
 /// A query-rewrite RULE, keyed by `(name, table)`; its texts are re-parsed at rewrite time.
@@ -6679,7 +6677,7 @@ impl Catalog {
         // v7.39 (read01 round 62) — functions are keyed by SIGNATURE now. A
         // trigger names its function by NAME (a trigger function takes no
         // arguments), so the existence check goes through the name index.
-        if self.functions_named(&def.function).is_empty() {
+        if def.mysql.is_none() && self.functions_named(&def.function).is_empty() {
             // v7.39 (round 710) — PG's wording: the FUNCTION is what does
             // not exist (`function nosuch_fn() does not exist`), and the
             // old message rode `Corrupt`'s on-disk banner besides.
@@ -9277,8 +9275,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v152 what MySQL declared of a column and a table beside their types; v153 the `[]`s of an
 /// array column's and a composite field's declared type; v154 the chosen clustering index; v155
 /// which routines and views this release stored; v156 how each routine's body was written.
-/// v157 a composite field's type modifier; v158 which views a MySQL client made.
-const FILE_VERSION: u8 = 158;
+/// v157 a composite field's type modifier; v158 which views a MySQL client made; v159 MySQL triggers.
+const FILE_VERSION: u8 = 159;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11075,6 +11073,7 @@ impl Catalog {
                     when_condition,
                     old_table,
                     new_table,
+                    mysql: None,
                 });
             }
         }
