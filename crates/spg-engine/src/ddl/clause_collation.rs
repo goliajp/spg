@@ -120,7 +120,7 @@ impl Engine {
         let client = !crate::replay_mode::active()
             && !crate::replay_mode::nested()
             && !self.sess().older_release_statement;
-        let dialect = self.sql_dialect();
+        let dialect = crate::replay_mode::as_printed(self.sql_dialect());
         if client && !dialect.speaks_mysql {
             crate::zero_length_casts::refuse(sql, dialect)?;
         }
@@ -132,7 +132,7 @@ impl Engine {
         sql: &str,
         readonly: bool,
     ) -> Result<(Statement, Vec<String>), ParseError> {
-        let dialect = self.sql_dialect();
+        let dialect = crate::replay_mode::as_printed(self.sql_dialect());
         let logged = crate::replay_mode::active();
         let types = self.parse_types();
         let parse = |left: &[String]| {

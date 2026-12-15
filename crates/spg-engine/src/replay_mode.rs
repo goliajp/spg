@@ -12,6 +12,7 @@ mod imp {
 
     std::thread_local! {
         static REPLAYING: Cell<bool> = const { Cell::new(false) };
+        static PRINTED: Cell<bool> = const { Cell::new(false) };
         static OLDER: Cell<bool> = const { Cell::new(false) };
         static BODY: Cell<u8> = const { Cell::new(CLIENT) };
     }
@@ -49,6 +50,15 @@ mod imp {
 
     pub(crate) fn active() -> bool {
         REPLAYING.with(Cell::get)
+    }
+
+    pub fn reading_printed<R>(run: impl FnOnce() -> R) -> R {
+        let _restore = Restore(&PRINTED, PRINTED.with(|r| r.replace(true)));
+        run()
+    }
+
+    pub(crate) fn printed() -> bool {
+        PRINTED.with(Cell::get)
     }
 
     #[must_use]
@@ -121,6 +131,14 @@ mod imp {
         false
     }
 
+    pub fn reading_printed<R>(run: impl FnOnce() -> R) -> R {
+        run()
+    }
+
+    pub(crate) const fn printed() -> bool {
+        false
+    }
+
     pub(crate) fn running_stored(_older: bool) -> impl Sized {}
 
     pub(crate) fn running_client() -> impl Sized {}
@@ -163,9 +181,29 @@ pub(crate) use imp::active;
 /// Dynamic SQL uses client name resolution, but a handler in an older stored body
 /// can still depend on the SQLSTATE and message that its EXECUTE raised.
 pub(crate) use imp::legacy_diagnostics;
+/// Run `run`, a statement the log holds as the printer wrote it from a
+/// syntax tree, whatever the session's spelling: text parsed as a
+/// statement is read as PostgreSQL spells it (no backslash escapes, `"…"`
+/// an identifier), while the session stays as it is for everything else
+/// the statement does, a stored view body read for its columns included.
+pub use imp::reading_printed;
 /// Run `run`, a statement the log replays, with the refusals a newer
 /// build added at analysis left out.
 pub use imp::replaying_committed;
+
+/// `d`, the session's dialect, for the text of the statement running on
+/// this thread: the printer's spelling while [`reading_printed`] runs one.
+pub(crate) fn as_printed(d: spg_sql::lexer::Dialect) -> spg_sql::lexer::Dialect {
+    if imp::printed() {
+        spg_sql::lexer::Dialect {
+            backslash_escapes: false,
+            double_quoted_identifiers: true,
+            ..d
+        }
+    } else {
+        d
+    }
+}
 /// While the value `this_release` answers lives, what runs is read as this release reads it, in
 /// a statement an older one logged too: an index key, which every later lookup computes so.
 pub(crate) use imp::this_release;

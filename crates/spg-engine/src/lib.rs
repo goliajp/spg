@@ -452,7 +452,7 @@ pub use execute::{RowCells, StreamItem};
 pub use readonly::PreparedSelect;
 pub use reg_names::reg_text;
 pub use replay::{ImageTooLarge, SessionImage};
-pub use replay_mode::replaying_committed;
+pub use replay_mode::{reading_printed, replaying_committed};
 pub use row_redo::StatementUndo;
 pub use {implicit_alias::is_duplicate_name_refusal, prepared_stats::TypeReading};
 
