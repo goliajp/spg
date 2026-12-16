@@ -198,13 +198,6 @@ impl Engine {
         cols: &[ColumnSchema],
     ) -> Result<Option<Row<'static>>, EngineError> {
         self.require_mysql_trigger_account(fd)?;
-        let sets = assignments(fd)?;
-        if sets.is_empty() {
-            return Ok(new);
-        }
-        let Some(mut row) = new else {
-            return Ok(None);
-        };
         let own;
         let reader = match reader.filter(|r| r.mysql_engine(fd).is_some()) {
             Some(r) => r,
@@ -213,12 +206,19 @@ impl Engine {
                 (own.as_ref()).ok_or_else(|| refused("a trigger has no reader".into()))?
             }
         };
+        reader
+            .mysql_engine(fd)
+            .expect("a reader was selected for fd")
+            .authorize_mysql_trigger_activation(table)?;
+        let Some(mut row) = new else {
+            return Ok(None);
+        };
         let mode = mode_of(fd);
         let _conditions = session::Conditions::enter(&mode);
         let non_strict = !mode.contains("STRICT_");
         // MySQL clears a trigger's warnings as it ends
         let mut bent = Vec::new();
-        for set in sets {
+        for set in assignments(fd)? {
             let Some(at) = cols
                 .iter()
                 .position(|c| c.name.eq_ignore_ascii_case(&set.column))

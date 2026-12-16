@@ -40,7 +40,7 @@ impl Engine {
 
     /// The refusal of `wanted` on one column, errno 1143.
     pub(crate) fn column_denied(&self, (table, column): (&str, &str), wanted: u16) -> EngineError {
-        EngineError::Unsupported(alloc::format!(
+        EngineError::MysqlColumnDenied(alloc::format!(
             "{} command denied to user {} for column '{column}' in table '{}'",
             privilege_name(wanted),
             self.denied_account(),

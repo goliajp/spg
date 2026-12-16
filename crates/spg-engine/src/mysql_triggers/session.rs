@@ -80,7 +80,18 @@ impl Conditions {
 }
 
 impl Engine {
-    pub(super) fn require_mysql_trigger_account(
+    pub(super) fn authorize_mysql_trigger_activation(
+        &self,
+        table: &str,
+    ) -> Result<(), EngineError> {
+        // Committed SQL keeps its original authorization decision during replay.
+        if crate::replay_mode::active() {
+            return Ok(());
+        }
+        self.acl_require(table, priv_bits::TRIGGER)
+    }
+
+    pub(crate) fn require_mysql_trigger_account(
         &self,
         fd: &FunctionDef,
     ) -> Result<(), EngineError> {
@@ -200,5 +211,37 @@ impl TriggerReader {
         engine.preprocess(select);
         engine.rewrite_for_run(select);
         (self.value_in(engine, &fd.name, select)).map_err(crate::triggers::trigger_error_to_engine)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Engine, EngineError};
+
+    #[test]
+    fn trigger_activation_requires_a_trigger_grant_on_the_target_table() {
+        let mut engine = Engine::new();
+        for sql in [
+            "CREATE ROLE trigger_editor",
+            "CREATE TABLE observations (id int)",
+            "CREATE TABLE readings (id int)",
+            "GRANT SELECT ON observations TO trigger_editor",
+            "GRANT TRIGGER ON readings TO trigger_editor",
+            "SET ROLE trigger_editor",
+        ] {
+            engine.execute(sql).unwrap();
+        }
+        engine.set_mysql_dialect(true);
+
+        assert!(engine.active_catalog().get_by_key("readings").is_some());
+        engine
+            .authorize_mysql_trigger_activation("readings")
+            .unwrap();
+        let denied = engine
+            .authorize_mysql_trigger_activation("observations")
+            .unwrap_err();
+        assert!(matches!(denied, EngineError::Unsupported(message)
+            if message.starts_with("TRIGGER command denied to user ")
+                && message.ends_with(" for table 'observations'")));
     }
 }
