@@ -38,12 +38,18 @@ fn text(db: &mut Database, sql: &str) -> String {
 
 /// A copy of the log 9.1.0 left; the database file to open, and its WAL directory.
 fn log_910_left(tag: &str) -> (PathBuf, PathBuf) {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../xtests/upgrade-fixtures/replay-resolution/embedded-910-wal/d.spgdb.wal");
     let dir = std::env::temp_dir().join("spg-tests").join(format!(
         "spg-replay-older-{tag}-{}",
         crate::common::unique_nanos()
     ));
+    copy_910_log("embedded-910-wal", &dir)
+}
+
+fn copy_910_log(fixture: &str, dir: &Path) -> (PathBuf, PathBuf) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/replay-resolution")
+        .join(fixture)
+        .join("d.spgdb.wal");
     let wal = dir.join("d.spgdb.wal");
     std::fs::create_dir_all(&wal).unwrap();
     for entry in std::fs::read_dir(&fixture).unwrap() {
@@ -61,6 +67,53 @@ fn quarantine_files(wal: &Path) -> usize {
             name.to_string_lossy().starts_with("quarantine-")
         })
         .count()
+}
+
+/// Check the result of an embedded 9.1.0 WAL after recovery and after reopening its checkpoint.
+pub(crate) fn with_910_replay(fixture: &str, check: impl Fn(&mut Database)) {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, wal) = copy_910_log(fixture, dir.path());
+    {
+        let mut db = Database::open_path(&path).unwrap();
+        check(&mut db);
+        assert_eq!(quarantine_files(&wal), 0);
+        db.checkpoint().unwrap();
+    }
+    let mut db = Database::open_path(&path).unwrap();
+    check(&mut db);
+    assert_eq!(quarantine_files(&wal), 0);
+}
+
+/// `embedded-910-wal-generated-do` was recorded by `v9.1.0` with `SPG_WAL_ROW_REDO=0`.
+/// The old release returned the same rows live and when opening a fresh copy of its log.
+///
+/// ```sql
+/// CREATE TABLE t (id int PRIMARY KEY, n int, g int GENERATED ALWAYS AS (n * 2) STORED);
+/// CREATE INDEX t_g_idx ON t (g);
+/// INSERT INTO t (id, n) VALUES (1, 10), (2, 15);
+/// DO $$ BEGIN
+///   UPDATE t SET n = n + 1 WHERE id = 1;
+///   INSERT INTO t (id, n) VALUES (3, 18);
+/// END $$;
+/// UPDATE t SET n = n + 2 WHERE g = 30;
+/// ```
+#[test]
+fn replay_910_wal_preserves_committed_results() {
+    with_910_replay("embedded-910-wal-generated-do", |db| {
+        let rows = db.query("SELECT id, n, g FROM t ORDER BY id").unwrap();
+        assert_eq!(
+            rows,
+            [
+                vec![Value::Int(1), Value::Int(11), Value::Int(22)],
+                vec![Value::Int(2), Value::Int(17), Value::Int(34)],
+                vec![Value::Int(3), Value::Int(18), Value::Int(36)],
+            ]
+        );
+        let lookup = "SELECT id FROM t WHERE g = 34";
+        let plan = db.explain(lookup).unwrap().join("\n");
+        assert!(plan.contains("t_g_idx"), "{plan}");
+        assert_eq!(db.query(lookup).unwrap(), [vec![Value::Int(2)]]);
+    });
 }
 
 #[test]
