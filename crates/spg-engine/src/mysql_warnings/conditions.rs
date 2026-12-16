@@ -53,6 +53,7 @@ impl Engine {
             {
                 (1146, "42S02", m.clone())
             }
+            EngineError::MysqlColumnDenied(message) => (1143, "42000", message.clone()),
             EngineError::Unsupported(m)
                 if m.split_once(" command denied to user '")
                     .is_some_and(|(verb, _)| {
@@ -89,5 +90,38 @@ impl Engine {
             crate::mysql_truncation::note_terminal_error(code, &message);
         }
         error
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Engine;
+    use spg_storage::priv_bits;
+
+    #[test]
+    fn command_denial_errno_distinguishes_tables_and_columns() {
+        let mut engine = Engine::new();
+        engine.set_mysql_dialect(true);
+        engine.set_session_user("editor");
+
+        let table = engine.relation_denied("readings", priv_bits::UPDATE);
+        assert_eq!(
+            Engine::mysql_condition_error_parts(&table, "spg"),
+            Some((
+                1142,
+                "42000",
+                "UPDATE command denied to user 'editor'@'localhost' for table 'readings'".into(),
+            ))
+        );
+
+        let column = engine.column_denied(("readings", "title"), priv_bits::UPDATE);
+        assert_eq!(
+            Engine::mysql_condition_error_parts(&column, "spg"),
+            Some((
+                1143,
+                "42000",
+                "UPDATE command denied to user 'editor'@'localhost' for column 'title' in table 'readings'".into(),
+            ))
+        );
     }
 }
