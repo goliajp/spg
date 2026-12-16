@@ -12,12 +12,58 @@ use crate::dml::apply_generated_stored_columns;
 use crate::dml::auto_renumber::AutoRenumber;
 use crate::row_trigger_list::Timing;
 use crate::trigger_reads::TriggerReader;
-use crate::{CancelToken, Engine, EngineError};
+use crate::{CancelToken, Engine, EngineError, triggers};
 
 /// An ON CONFLICT DO UPDATE's row: its position, the new values, the old.
 pub(crate) type Upsert = (usize, Vec<Value<'static>>, Vec<Value<'static>>);
 
 impl Engine {
+    /// Whether the BEFORE triggers let this row proceed to deletion.
+    pub(crate) fn before_delete_keeps_row(
+        &self,
+        (table, columns, list): (
+            &str,
+            &[ColumnSchema],
+            &[(spg_storage::FunctionDef, String, String)],
+        ),
+        (reader, types, session_cfg): (Option<&TriggerReader>, &[(String, String)], Option<&str>),
+        old: &Row<'static>,
+        (deferred, notices): (
+            &mut Vec<triggers::DeferredEmbeddedStmt>,
+            &mut Vec<(crate::NoticeSeverity, String)>,
+        ),
+    ) -> Result<bool, EngineError> {
+        for (fd, when, name) in list {
+            if !self.when_holds(when, None, Some(old), columns)? {
+                continue;
+            }
+            if fd.language == crate::mysql_triggers::LANGUAGE {
+                self.fire_mysql_trigger((reader, table), fd, (None, Some(old)), columns)?;
+                continue;
+            }
+            let raise_sink = triggers::NoticeSink::default();
+            let fired = triggers::fire_row_trigger_reading(
+                fd,
+                (None, Some(old)),
+                table,
+                columns,
+                &[],
+                session_cfg,
+                false,
+                &triggers::TgMeta::row("DELETE", name, self.firing_depth()),
+                Some(&raise_sink),
+                (reader, types),
+            );
+            notices.extend(raise_sink.into_inner());
+            let (outcome, ran) = fired.map_err(triggers::trigger_error_to_engine)?;
+            deferred.extend(ran);
+            if matches!(outcome, triggers::TriggerOutcome::Skip) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The proposed rows through `table`'s BEFORE INSERT row triggers: as
     /// they return them, a row returned as NULL left out. Without `follow`
     /// (ON CONFLICT, which decides a row's fate after all of them ran) the

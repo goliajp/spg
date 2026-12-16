@@ -1873,34 +1873,16 @@ impl Engine {
                 Vec::with_capacity(to_delete_rows.len());
             for (pos, old_vals) in positions.iter().zip(to_delete_rows.iter()) {
                 let old_row = Row::new(old_vals.clone());
-                let mut cancel_this = false;
-                for (fd, when, tgname) in &before_delete_triggers {
-                    if !self.when_holds(when, None, Some(&old_row), &schema_cols)? {
-                        continue;
-                    }
-                    let raise_sink = triggers::NoticeSink::default();
-                    let fired = triggers::fire_row_trigger_reading(
-                        fd,
-                        (None, Some(&old_row)),
-                        &stmt.table,
-                        &schema_cols,
-                        &[],
+                if self.before_delete_keeps_row(
+                    (&stmt.table, &schema_cols, &before_delete_triggers),
+                    (
+                        trigger_reader.as_ref(),
+                        &types,
                         trigger_session_cfg.as_deref(),
-                        false,
-                        &triggers::TgMeta::row("DELETE", tgname, self.firing_depth()),
-                        Some(&raise_sink),
-                        (trigger_reader.as_ref(), &types),
-                    );
-                    raised_notices.extend(raise_sink.into_inner());
-                    let (outcome, deferred) =
-                        fired.map_err(|e| crate::triggers::trigger_error_to_engine(e))?;
-                    deferred_embedded.extend(deferred);
-                    if matches!(outcome, triggers::TriggerOutcome::Skip) {
-                        cancel_this = true;
-                        break;
-                    }
-                }
-                if !cancel_this {
+                    ),
+                    &old_row,
+                    (&mut deferred_embedded, &mut raised_notices),
+                )? {
                     if let Some(r) = trigger_reader.as_mut() {
                         r.saw_delete(*pos);
                     }

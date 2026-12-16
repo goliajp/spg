@@ -63,7 +63,8 @@ fn planned(
 impl Engine {
     /// The child's row triggers at `timing` that `step` fires: an action's
     /// UPDATE sets the key columns, which `UPDATE OF` asks after. A
-    /// foreign key's action fires no MySQL trigger; one on DELETE sets nothing.
+    /// MySQL's foreign key actions do not run trigger bodies. Keep legacy
+    /// BEFORE DELETE entries so the cascade can preserve their outcome.
     pub(crate) fn fk_row_triggers(&self, step: &FkChildStep, timing: &str) -> TriggerList {
         let table = step.child_table();
         if let FkChildAction::SetNull { columns, .. } | FkChildAction::SetDefault { columns, .. } =
@@ -82,6 +83,7 @@ impl Engine {
         (self
             .snapshot_row_triggers(table, "DELETE", timing)
             .into_iter())
+        .filter(|(fd, ..)| timing != "AFTER" || fd.language != crate::mysql_triggers::LANGUAGE)
         .map(|(fd, when, name)| (fd, Vec::new(), when, name))
         .collect()
     }
@@ -121,6 +123,11 @@ impl Engine {
                 // a DELETE trigger whose WHEN fails passes the row on
                 if new.is_none() && !self.when_holds(&trigger.2, None, Some(&old), &columns)? {
                     continue;
+                }
+                if trigger.0.language == crate::mysql_triggers::LANGUAGE {
+                    // committed statement logs depend on this child row surviving
+                    self.require_mysql_trigger_account(&trigger.0)?;
+                    continue 'rows;
                 }
                 let fired = self.fire_row_trigger_list(
                     table,

@@ -41,7 +41,9 @@ fn a_trigger_sets_new_columns_in_order() {
         "CREATE TRIGGER t1 BEFORE INSERT ON t FOR EACH ROW SET NEW.b = concat('x', NEW.a)",
         "CREATE TRIGGER t2 BEFORE UPDATE ON t FOR EACH ROW \
          BEGIN SET NEW.c = OLD.a + 100; SET NEW.b = upper(NEW.b); END",
+        "CREATE TRIGGER t_after AFTER UPDATE ON t FOR EACH ROW BEGIN END",
         "CREATE TRIGGER t3 BEFORE INSERT ON u FOR EACH ROW SET NEW.a = NEW.id * 2, NEW.c := NEW.a + 1",
+        "CREATE TRIGGER u_before BEFORE DELETE ON u FOR EACH ROW BEGIN END",
         "INSERT INTO t (id, a) VALUES (1, 5), (2, 7)",
         "UPDATE t SET b = 'yy', a = 9 WHERE id = 1",
         "INSERT INTO u (id, a) VALUES (3, 1)",
@@ -58,10 +60,8 @@ fn a_trigger_sets_new_columns_in_order() {
     e.execute("DROP TRIGGER IF EXISTS t3").unwrap();
     assert_eq!(refused(&mut e, "DROP TRIGGER t3"), "Trigger does not exist");
     e.execute("INSERT INTO u (id, a) VALUES (5, 1)").unwrap();
-    assert_eq!(
-        rows(&mut e, "SELECT a, c FROM u WHERE id = 5"),
-        [["1", "NULL"]]
-    );
+    e.execute("DELETE FROM u WHERE id = 3").unwrap();
+    assert_eq!(rows(&mut e, "SELECT id, a, c FROM u"), [["5", "1", "NULL"]]);
 }
 
 #[test]
