@@ -23,6 +23,14 @@
 //!          ANALYZE t                              (arbiter-analyzed only)
 //!          INSERT INTO t VALUES (4,'X') ON CONFLICT (lower(a)) DO NOTHING
 //!          (arbiter-up: DO UPDATE SET a = 'q')
+//!   oc-uuid: u (id uuid PRIMARY KEY, seq int, v int), index u_seq (seq),
+//!          ('…1',5,0) frozen through u_seq
+//!          INSERT INTO u VALUES ('…1',7,1) ON CONFLICT (id) DO UPDATE SET v = 9
+//!   oc-composite: m (a int, b int, seq int, v int, PRIMARY KEY (a, b)),
+//!          index m_seq (seq), (1,1,5,0) frozen through m_seq
+//!          INSERT INTO m VALUES (1,1,7,1) ON CONFLICT (a, b) DO UPDATE SET v = 9
+//!   oc-other-key: t (id int PRIMARY KEY, a text UNIQUE), (1,'x') frozen
+//!          INSERT INTO t VALUES (1,'y') ON CONFLICT (a) DO UPDATE SET a = 'q'
 //! ```
 //!
 //! `arbiter-killed` is `arbiter-cold` with the process ended and the database
@@ -108,4 +116,18 @@ fn replay_910_insert_select_reads_the_cold_rows() {
         let case = format!("statements/{case}");
         replay(&case, "arch", "(1,a) (2,b) (3,c) (4,d)");
     }
+}
+
+/// 9.1.0 made no cold row hot for ON CONFLICT: the arbiter missed the cold
+/// row and the INSERT added a second row with its key.
+#[test]
+fn replay_910_on_conflict_leaves_the_cold_rows_cold() {
+    let uuid = "00000000-0000-0000-0000-000000000001";
+    replay(
+        "statements/oc-uuid",
+        "u",
+        &format!("({uuid},5,0) ({uuid},7,1)"),
+    );
+    replay("statements/oc-composite", "m", "(1,1,5,0) (1,1,7,1)");
+    replay("statements/oc-other-key", "t", "(1,x) (1,y)");
 }
