@@ -8058,17 +8058,16 @@ impl Catalog {
     /// `Row`. Decoupled from [`Catalog::lookup_by_pk`] so callers
     /// iterating a multi-locator slice (e.g. the engine's index
     /// seek path) can dispatch per locator instead of getting back
-    /// only the first row for a key. Returns `None` when the
-    /// segment isn't registered, the key isn't `u64`-coercible, or
-    /// the segment doesn't actually carry the key (bloom or page-
-    /// index reject).
+    /// only the first row for a key. `table_key` is the table's
+    /// `schema().name`. `None` when the segment isn't registered, the
+    /// key isn't `u64`-coercible, or the segment doesn't carry it.
     pub fn resolve_cold_locator(
         &self,
-        table_name: &str,
+        table_key: &str,
         segment_id: u32,
         key: &IndexKey,
     ) -> Option<Row<'static>> {
-        let t = self.get(table_name)?;
+        let t = self.cold_table(table_key)?;
         let u64_key = index_key_as_u64(key)?;
         let seg = self.cold_segments.get(segment_id as usize)?.as_ref()?;
         let payload = seg.lookup(u64_key)?;
@@ -8149,7 +8148,7 @@ impl Catalog {
     /// in the segment file becomes garbage — recoverable when a
     /// future cold-segment compaction job lands.
     ///
-    /// Returns:
+    /// `table_name` is the table's `schema().name`. Returns:
     /// - `Ok(Some(new_hot_idx))` when the key resolved through a
     ///   cold locator and the promote completed. `new_hot_idx` is
     ///   the position the row now occupies in `table.rows`.
@@ -8180,7 +8179,7 @@ impl Catalog {
         // schema short-term so we can then take `&mut self` for the
         // hot-side insert.
         let schema = self
-            .get(table_name)
+            .cold_table(table_name)
             .ok_or_else(|| {
                 StorageError::Corrupt(format!("promote_cold_row: table {table_name:?} not found"))
             })?
@@ -8207,7 +8206,7 @@ impl Catalog {
         // every BTree index covering the row's keyed columns, and
         // increments `hot_bytes`.
         let t = self
-            .get_mut(table_name)
+            .cold_table_mut(table_name)
             .expect("table existed at lookup time");
         t.insert(row)?;
         let new_hot_idx =
@@ -8227,24 +8226,22 @@ impl Catalog {
     /// every `Cold` locator for `key` on `index_name` is removed
     /// so PK lookups stop returning it.
     ///
+    /// `table_name` is the table's `schema().name`.
     /// Returns the number of cold locators retired (0 when the key
     /// has no cold entries — the DELETE fell on a hot row or a
     /// key that was already absent). Errors when the table /
     /// index doesn't exist or the index isn't `BTree`.
     ///
-    /// Cold-segment compaction (which merges shadowed-heavy
-    /// segments and reclaims their disk footprint) lands in a
-    /// later v5.x sub-version; until then, repeated UPDATE/DELETE
-    /// of cold rows can amplify cold-segment disk usage by up to
-    /// 1-2× — still well under typical LSM-tree shadowing because
-    /// SPG segments are bulk-baked, not write-merged.
+    /// Until cold-segment compaction merges shadowed-heavy segments,
+    /// repeated UPDATE/DELETE of cold rows can amplify cold-segment
+    /// disk usage by up to 1-2×.
     pub fn shadow_cold_row(
         &mut self,
         table_name: &str,
         index_name: &str,
         key: &IndexKey,
     ) -> Result<usize, StorageError> {
-        let t = self.get_mut(table_name).ok_or_else(|| {
+        let t = self.cold_table_mut(table_name).ok_or_else(|| {
             StorageError::Corrupt(format!("shadow_cold_row: table {table_name:?} not found"))
         })?;
         t.remove_cold_locators_for_key(index_name, key)
@@ -8503,7 +8500,7 @@ impl Catalog {
         index_name: &str,
         key: &IndexKey,
     ) -> Result<Option<(u32, u32)>, StorageError> {
-        let t = self.get(table_name).ok_or_else(|| {
+        let t = self.cold_table(table_name).ok_or_else(|| {
             StorageError::Corrupt(format!("find_cold_locator: table {table_name:?} not found"))
         })?;
         let idx = t

@@ -460,6 +460,7 @@ mod e2e_from_clause_placeholder_v7408;
 mod e2e_from_function_scope_920;
 mod e2e_from_values;
 mod e2e_fromless_aggregate_round106;
+mod e2e_frozen_rows_by_key_920;
 mod e2e_fts_catalogs_round650;
 mod e2e_fts_default_config_round44;
 mod e2e_fts_introspection;

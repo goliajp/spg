@@ -3114,11 +3114,9 @@ pub(crate) fn iter_cold_rows_with_pk_key(
     out
 }
 
-/// v7.36 — name of the PK BTree index on `table` if there's a
-/// single-column PRIMARY KEY. Used by UPDATE / DELETE cold-tier
-/// fixup paths to thread the PK index name into
-/// `Catalog::promote_cold_row` / `shadow_cold_row`.
-pub(crate) fn pk_btree_index_name(table: &spg_storage::Table) -> Option<String> {
+/// The key of `table` and the name of the BTree index of its one-column
+/// PRIMARY KEY, for `Catalog::promote_cold_row` / `shadow_cold_row`.
+pub(crate) fn pk_btree_index(table: &spg_storage::Table) -> Option<(String, String)> {
     let schema = table.schema();
     let pk_col_pos = schema
         .uniqueness_constraints
@@ -3127,7 +3125,7 @@ pub(crate) fn pk_btree_index_name(table: &spg_storage::Table) -> Option<String> 
         .map(|u| u.columns[0])?;
     table.indices().iter().find_map(|i| {
         if i.column_position == pk_col_pos && matches!(i.kind, spg_storage::IndexKind::BTree(_)) {
-            Some(i.name.clone())
+            Some((schema.name.clone(), i.name.clone()))
         } else {
             None
         }

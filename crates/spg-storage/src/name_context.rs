@@ -53,7 +53,8 @@ pub struct NameContext {
     pub keys_name_their_database: bool,
     /// Statements a release before 9.2.0 logged are being replayed: a bare
     /// keyword type name (`numeric`) reaches a user type of that name on
-    /// the path, as it did when they ran.
+    /// the path, and a table's frozen rows are looked for by its name, as
+    /// they were when they ran.
     pub older_type_names: bool,
 }
 
@@ -274,6 +275,23 @@ impl crate::Catalog {
             return Names::Thread(Arc::new(ctx));
         }
         names
+    }
+
+    /// The table filed under `key`, for its frozen rows. A release before
+    /// 9.2.0 looked the key up as a name, so a table in front of it hid
+    /// them from the statements it logged.
+    pub(crate) fn cold_table(&self, key: &str) -> Option<&crate::Table> {
+        if self.names().older_type_names {
+            return self.get(key);
+        }
+        self.get_by_key(key)
+    }
+
+    pub(crate) fn cold_table_mut(&mut self, key: &str) -> Option<&mut crate::Table> {
+        if self.names().older_type_names {
+            return self.get_mut(key);
+        }
+        self.get_by_key_mut(key)
     }
 
     /// Whether the bare type name `written` is one the grammar reads as

@@ -76,6 +76,10 @@ the current build; this file is a release-organized view.
   as `WHERE k > 0 OR vc = 1`, no longer fails with error 1292.
 - MySQL `SHOW TABLES` lists to an account only the tables and views it
   holds a privilege on, as MySQL does.
+- Rows a freeze moved to a cold segment are read and written from another
+  MySQL database, and behind a table of the same name earlier on the
+  search path or in `pg_temp`. SPG 9.1.0 could leave them out of a read,
+  and an `UPDATE` or `DELETE` by key did not change them.
 - MySQL `CHECK TABLE`, `OPTIMIZE TABLE`, `REPAIR TABLE` and `CHECKSUM TABLE`
   answer MySQL's result sets, for several tables, views, temporary tables
   and names that do not exist, and take MySQL's options. `CHECKSUM TABLE`

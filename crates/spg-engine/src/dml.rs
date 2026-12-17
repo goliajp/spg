@@ -713,16 +713,16 @@ impl Engine {
                 self.active_catalog()
                     .get_written(stmt.table.as_str(), stmt.table_qualified)
                     .map_or("C", spg_storage::Table::db_collation),
-            ) && let Some(idx_name) = self
+            ) && let Some((table_key, idx_name)) = self
                 .active_catalog()
                 .get_written(&stmt.table, stmt.table_qualified)
-                .and_then(|t| t.index_on(col_pos).map(|i| i.name.clone()))
+                .and_then(|t| Some((t.schema().name.clone(), t.index_on(col_pos)?.name.clone())))
             {
                 // Promote may be a no-op (key is hot-only or absent); we don't care about the
                 // return value here — the subsequent hot walk will either match or not.
                 let _ = self
                     .active_catalog_mut()
-                    .promote_cold_row(&stmt.table, &idx_name, &key);
+                    .promote_cold_row(&table_key, &idx_name, &key);
             } else {
                 // v7.36 (cold-tier coverage) — UPDATE with a non-PK WHERE on a cold-bearing table
                 // previously missed cold-tier matching rows because the candidate walk only
@@ -761,17 +761,15 @@ impl Engine {
                     keys
                 };
                 if !pre_promote_keys.is_empty()
-                    && let Some(idx_name) = self
+                    && let Some((table_key, idx_name)) = self
                         .active_catalog()
                         .get_written(&stmt.table, stmt.table_qualified)
-                        .and_then(crate::constraints::pk_btree_index_name)
+                        .and_then(crate::constraints::pk_btree_index)
                 {
                     for key in pre_promote_keys {
-                        let _ = self.active_catalog_mut().promote_cold_row(
-                            &stmt.table,
-                            &idx_name,
-                            &key,
-                        );
+                        let _ = self
+                            .active_catalog_mut()
+                            .promote_cold_row(&table_key, &idx_name, &key);
                     }
                 }
             }
@@ -1466,14 +1464,14 @@ impl Engine {
                 self.active_catalog()
                     .get_written(stmt.table.as_str(), stmt.table_qualified)
                     .map_or("C", spg_storage::Table::db_collation),
-            ) && let Some(idx_name) = self
+            ) && let Some((table_key, idx_name)) = self
                 .active_catalog()
                 .get_written(&stmt.table, stmt.table_qualified)
-                .and_then(|t| t.index_on(col_pos).map(|i| i.name.clone()))
+                .and_then(|t| Some((t.schema().name.clone(), t.index_on(col_pos)?.name.clone())))
             {
                 cold_shadow_count = self
                     .active_catalog_mut()
-                    .shadow_cold_row(&stmt.table, &idx_name, &key)
+                    .shadow_cold_row(&table_key, &idx_name, &key)
                     .unwrap_or(0);
             } else {
                 // v7.36 (cold-tier coverage) — DELETE with a non-PK
@@ -1513,15 +1511,15 @@ impl Engine {
                     keys
                 };
                 if !pre_shadow_keys.is_empty()
-                    && let Some(idx_name) = self
+                    && let Some((table_key, idx_name)) = self
                         .active_catalog()
                         .get_written(&stmt.table, stmt.table_qualified)
-                        .and_then(crate::constraints::pk_btree_index_name)
+                        .and_then(crate::constraints::pk_btree_index)
                 {
                     for key in pre_shadow_keys {
                         cold_shadow_count += self
                             .active_catalog_mut()
-                            .shadow_cold_row(&stmt.table, &idx_name, &key)
+                            .shadow_cold_row(&table_key, &idx_name, &key)
                             .unwrap_or(0);
                     }
                 }
