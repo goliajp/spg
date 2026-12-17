@@ -204,6 +204,13 @@ pub(crate) fn refuses() -> bool {
     taken().refuses
 }
 
+/// Whether a zero value the running MySQL statement writes to a date column
+/// is refused, or warned of, as a written `0000-00-00` is. A statement a
+/// release before 9.2.0 logged stored it.
+pub(crate) fn unwelcome(v: &Value<'_>) -> bool {
+    is_zero(v) && !readable() && !crate::replay_mode::older_release()
+}
+
 /// What a cast of the zero value `v` gives; `None` when the cast's own rules
 /// answer. MySQL's DATE and DATETIME casts make it NULL under
 /// `NO_ZERO_DATE`.

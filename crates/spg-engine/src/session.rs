@@ -286,7 +286,10 @@ impl Engine {
         let key = name.to_ascii_lowercase();
         // a boolean or enumerated parameter keeps the value as SHOW reads it
         let settled = crate::guc_values::settled(&key, &normalised).ok().flatten();
-        let normalised = settled.unwrap_or(normalised);
+        let normalised = match settled.unwrap_or(normalised) {
+            list if key == "sql_mode" => crate::mysql_sql_modes::sql_mode_list(list),
+            value => value,
+        };
         let mysql = (crate::mysql_vars::constant(&key)).filter(|_| self.sess().speaks_mysql);
         let normalised =
             (mysql.and_then(|v| v.set_to(&normalised))).map_or(normalised, |v| v.at_at().into());
@@ -319,9 +322,8 @@ impl Engine {
         //            READ ONLY transaction.
         //     SPG    accepted
         //
-        // It writes the PostgreSQL name and does not keep its own copy,
-        // so `default_read_only()` — which both variable surfaces and
-        // the transaction machinery ask — is the one answer.
+        // It writes the PostgreSQL name and does not keep its own copy, so `default_read_only()`,
+        // which both variable surfaces and the transaction machinery ask, is the one answer.
         if key == "transaction_read_only" && self.sess().speaks_mysql && (value_on || value_off) {
             self.sess_settings_mut().session_params.insert(
                 alloc::string::String::from("default_transaction_read_only"),
@@ -336,10 +338,9 @@ impl Engine {
         // under `names` and the expansion lives here, beside the rest of
         // the MySQL session semantics.
         //
-        // An unknown charset sets the character_set_* trio and leaves
-        // `collation_connection` alone rather than guessing: a session
-        // that pads differently from what it was told is worse than one
-        // that did not change.
+        // An unknown charset sets the character_set_* trio and leaves `collation_connection` alone
+        // rather than guessing: a session that pads differently from what it was told is worse than
+        // one that did not change.
         if key == "names" {
             for k in [
                 "character_set_client",
@@ -378,10 +379,9 @@ impl Engine {
         // dialect, so a flip invalidates the plan cache.
         let new_escapes = if key == "sql_mode" {
             // MySQL/MariaDB turn backslash escapes OFF only when the
-            // sql_mode list contains NO_BACKSLASH_ESCAPES; any other
-            // value (including an empty list) leaves them ON. Verified
-            // vs MariaDB: `SET sql_mode='STRICT_TRANS_TABLES'` → `'\n'`
-            // is a newline, `='NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES'`
+            // sql_mode list contains NO_BACKSLASH_ESCAPES; any other value (including an empty list)
+            // leaves them ON. Verified vs MariaDB: `SET sql_mode='STRICT_TRANS_TABLES'` → `'\n'` is
+            // a newline, `='NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES'`
             // → two bytes. sql_mode is a full replacement, so evaluate
             // the whole new value rather than tracking a delta.
             Some(

@@ -98,6 +98,15 @@ the current build; this file is a release-organized view.
   MySQL clients and `mysqldump` read back. PostgreSQL has no such date: a
   PostgreSQL client or `pg_dump` that reads one gets SQLSTATE `22008`
   naming the column. See `docs/MYSQL_DROPIN.md` for how to replace them.
+  With `NO_ZERO_DATE` in `sql_mode`, storing such a value read from
+  another column or table is error 1292 in strict mode and warning 1264
+  otherwise, as writing it is.
+
+- `SET sql_mode = 'TRADITIONAL'` and `'ANSI'` turn on the modes they stand
+  for, as far as SPG has them, and `@@sql_mode` lists them all, as MySQL
+  does. SPG 9.1.0 took both names for no mode, so `TRADITIONAL` left the
+  session without strict mode. `PIPES_AS_CONCAT`, in `ANSI`'s list, still
+  has no effect.
 
 ## [9.1.0] — 2026-09-24
 

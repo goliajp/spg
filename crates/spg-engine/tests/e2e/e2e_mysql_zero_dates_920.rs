@@ -259,7 +259,7 @@ fn a_mode_without_no_zero_date_stores_it_unwarned() {
 }
 
 #[test]
-fn no_zero_date_refuses_a_literal_and_keeps_a_stored_value() {
+fn no_zero_date_refuses_a_literal_and_reads_a_stored_value() {
     let mut e = my();
     run(&mut e, "SET sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE'");
     let refused = |e: &mut Engine, sql: &str| e.execute(sql).unwrap_err().to_string();
@@ -274,22 +274,25 @@ fn no_zero_date_refuses_a_literal_and_keeps_a_stored_value() {
     let got = refused(&mut e, "SELECT id FROM z WHERE d = '0000-00-00'");
     assert!(got.contains("Incorrect DATE value: '0000-00-00'"), "{got}");
     run(&mut e, "CREATE TABLE c (id int, d date, dt datetime)");
-    run(&mut e, "INSERT INTO c SELECT id, d, dt FROM z WHERE id = 1");
-    run(&mut e, "CREATE TABLE a AS SELECT id, d, dt FROM z");
+    for sql in [
+        "INSERT INTO c SELECT id, d, dt FROM z WHERE id = 1",
+        "CREATE TABLE a AS SELECT id, d, dt FROM z",
+    ] {
+        let got = refused(&mut e, sql);
+        assert!(
+            got.contains("Incorrect date value: '0000-00-00' for column 'd' at row 1"),
+            "{sql}: {got}"
+        );
+    }
     check(
         &mut e,
         &[
-            ("SELECT d, dt FROM c", &["0000-00-00|0000-00-00 00:00:00"]),
-            (
-                "SELECT d, dt FROM a WHERE id = 1",
-                &["0000-00-00|0000-00-00 00:00:00.000"],
-            ),
             (
                 "SELECT cast(d AS date), date(dt), d = 0, year(d) FROM z WHERE id = 1",
                 &["NULL|NULL|1|0"],
             ),
             (
-                "SELECT d FROM z WHERE id = 1 UNION ALL SELECT d FROM c",
+                "SELECT d FROM z WHERE id = 1 UNION ALL SELECT d FROM z WHERE id = 1",
                 &["0000-00-00", "0000-00-00"],
             ),
         ],

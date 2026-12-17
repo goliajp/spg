@@ -2247,6 +2247,7 @@ impl Engine {
                 if s.ctes.is_empty() {
                     self.resolve_insert_subqueries(&mut s, cancel)?;
                 }
+                self.judged_zero_cells(&mut s);
                 self.check_published_upsert(&s)?;
                 let pin = self.returning_reads(s.returning.as_ref());
                 self.reading_as_of_now(pin, |e| e.exec_insert(s))

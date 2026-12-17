@@ -147,9 +147,9 @@ pub(super) fn hash<H: Hasher>(v: &Value<'static>, h: &mut H) {
             h.write_u8(TAG_CID);
             h.write_u32(*x);
         }
-        // a catalog reference equals its oid as a bigint
         // the two are equal
         Value::ZeroDate | Value::ZeroTimestamp => h.write_u8(TAG_ZERO_DATE),
+        // a catalog reference equals its oid as a bigint
         Value::RegClass(oid, _)
         | Value::RegProc(oid, _)
         | Value::RegType(oid, _)

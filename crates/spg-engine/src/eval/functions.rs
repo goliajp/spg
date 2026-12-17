@@ -8644,10 +8644,10 @@ fn apply_builtin_arms(
         //   * mod(-7, 3) = -1
         //   * mod(7, -3) = 1
         //   * mod(-7, -3) = -1
-        // Division by zero → error. NULL on any arg → NULL. PG `power(x, y)` / `pow(x, y)` — x^y.
-        // Integer exponent → exact via repeated multiplication
-        // (no precision loss). Fractional exponent → exp(y*ln(x))
-        // via the no_std exp/ln series helpers. x=0 with negative y → error (1/0). NULL → NULL.
+        // Division by zero → error. NULL on any arg → NULL.
+        // PG `power(x, y)` / `pow(x, y)` — x^y. Integer exponent → exact via repeated
+        // multiplication. Fractional exponent → exp(y*ln(x)) via the no_std exp/ln series
+        // helpers. x=0 with negative y → error (1/0). NULL → NULL.
         // PG `sqrt(x)` — square root. Negative input → error. PG `sign(x)` — -1 / 0 / 1.
         // PG `random()` — uniform float in [0, 1). Per-row /
         // per-call: each evaluation returns a different value

@@ -67,6 +67,40 @@ fn an_interval_from_a_zero_date_is_past_every_date() {
     }
 }
 
+/// The same over days beside each other, with a zero date on either side.
+#[test]
+fn a_frame_of_adjacent_days_leaves_the_zero_dates_out() {
+    let mut e = dates();
+    for sql in [
+        "CREATE TABLE n (id int PRIMARY KEY, d date NOT NULL, dt datetime NOT NULL)",
+        "INSERT INTO n VALUES (1, 0, 0), (2, '2020-01-02', '2020-01-02'), \
+         (3, '2020-01-03', '2020-01-03'), (4, 0, 0)",
+    ] {
+        e.execute(sql).unwrap_or_else(|x| panic!("{sql}: {x}"));
+    }
+    for (over, want) in [
+        (
+            "ORDER BY d RANGE BETWEEN INTERVAL 1 DAY PRECEDING AND CURRENT ROW",
+            ["1|0", "2|0", "3|0", "4|0"],
+        ),
+        (
+            "ORDER BY dt RANGE BETWEEN INTERVAL 1 DAY PRECEDING AND INTERVAL 1 DAY FOLLOWING",
+            ["1|0", "2|0", "3|0", "4|0"],
+        ),
+        (
+            "ORDER BY d DESC RANGE BETWEEN INTERVAL 1 DAY PRECEDING AND CURRENT ROW",
+            ["1|4", "2|2", "3|1", "4|4"],
+        ),
+        (
+            "ORDER BY d RANGE BETWEEN UNBOUNDED PRECEDING AND INTERVAL 1 DAY FOLLOWING",
+            ["1|4", "2|4", "3|4", "4|4"],
+        ),
+    ] {
+        let sql = format!("SELECT id, count(*) OVER ({over}) FROM n ORDER BY id");
+        check(&mut e, &[(&sql, &want)]);
+    }
+}
+
 #[test]
 fn postgresql_counts_no_interval_from_it() {
     let mut e = dates();

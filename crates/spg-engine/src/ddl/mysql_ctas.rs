@@ -59,6 +59,7 @@ pub(super) fn shape(
         return Err(EngineError::Unsupported(message));
     }
     columns(engine, bound, made)?;
+    crate::mysql_store::judge(engine, rows, made)?;
     coerce_rows(rows, made)
 }
 
