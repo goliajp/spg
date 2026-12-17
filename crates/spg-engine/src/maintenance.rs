@@ -15,11 +15,10 @@ use crate::{
 };
 
 impl Engine {
-    /// v6.2.0 — `ANALYZE [<table>]` runtime. Bare `ANALYZE` walks
-    /// every user table; `ANALYZE <name>` re-stats one. For each
-    /// target table, single-pass scan + per-column histogram +
-    /// `null_frac` + `n_distinct`. Replaces the table's prior
-    /// stats; resets the modified-row counter.
+    /// v6.2.0 — `ANALYZE [<table>]` runtime. Bare `ANALYZE` walks every user table; `ANALYZE
+    /// <name>` re-stats one. For each target table, single-pass scan + per-column histogram +
+    /// `null_frac` + `n_distinct`. Replaces the table's prior stats; resets the modified-row
+    /// counter.
     ///
     /// A large table is sampled (`crate::analyze`).
     /// v7.39 (round 320, V53) — `DISCARD { ALL | PLANS | SEQUENCES | TEMP }`.
@@ -83,8 +82,8 @@ impl Engine {
         &mut self,
         targets: &[MaintainedRelation],
     ) -> Result<QueryResult, EngineError> {
-        // `SPG_TEST_STATS_FROZEN=1` keeps a test's statistics, and so its
-        // plans, fixed across sessions
+        // `SPG_TEST_STATS_FROZEN=1` keeps a test's statistics, and so its plans, fixed across
+        // sessions
         if self.env_cfg().stats_frozen {
             return Ok(QueryResult::CommandOk {
                 affected: 0,
@@ -93,7 +92,8 @@ impl Engine {
         }
         // MySQL answers `ANALYZE TABLE` with a result set, one verdict per written name
         if self.sess().speaks_mysql && !targets.is_empty() {
-            return self.mysql_maintain(MysqlTableOperation::Analyze, targets);
+            let none = crate::CancelToken::none();
+            return self.mysql_maintain(MysqlTableOperation::Analyze, targets, none);
         }
         // the active catalog: the tables this transaction created count
         let tables = if targets.is_empty() {

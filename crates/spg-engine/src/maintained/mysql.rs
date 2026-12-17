@@ -1,17 +1,23 @@
 //! MySQL's `ANALYZE`, `CHECK`, `OPTIMIZE` and `REPAIR TABLE`: a result set
 //! with a verdict per written name, in MySQL 9.7.4's words. ANALYZE takes
 //! statistics, OPTIMIZE frees dead rows and does too, CHECK compares the
-//! table's rows with its layout whatever its options ask, and REPAIR does
-//! nothing, as it does nothing to an InnoDB table.
+//! table's rows with its layout whatever its options ask, next to other
+//! connections' statements, and REPAIR does nothing, as it does nothing to
+//! an InnoDB table.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{MaintainedRelation, MysqlTableOperation};
 use spg_sql::namespace::{bare_of, database_of, is_qualified, schema_of};
-use spg_storage::{ColumnSchema, DataType, MysqlOrigin, ResultKind, Row, RowLocator, Value};
+use spg_storage::{ColumnSchema, DataType, MysqlOrigin, ResultKind, Row, Value};
 
-use crate::{Engine, EngineError, QueryResult};
+use crate::{CancelToken, Engine, EngineError, QueryResult};
+
+mod check;
+
+/// The type and text of each message about one written name.
+type Verdict = Vec<(&'static str, String)>;
 
 pub(super) const INFORMATION_SCHEMA: &str = "information_schema";
 
@@ -52,6 +58,41 @@ pub(super) fn text_column(name: &str, ty: u8, len: u32) -> ColumnSchema {
     col.mysql_len = Some(len);
     col.mysql_origin = Some(alloc::boxed::Box::new(MysqlOrigin::default()));
     col
+}
+
+fn ok() -> Verdict {
+    alloc::vec![("status", "OK".into())]
+}
+
+fn failed(message: String) -> Verdict {
+    alloc::vec![("Error", message), ("status", "Operation failed".into())]
+}
+
+fn corrupt(message: String) -> Verdict {
+    alloc::vec![("Error", message), ("error", "Corrupt".into())]
+}
+
+/// Adds a row to `rows` for each message about the name shown as `label`.
+fn tell(
+    rows: &mut Vec<Row<'static>>,
+    label: &str,
+    operation: MysqlTableOperation,
+    verdict: Verdict,
+) {
+    rows.extend(verdict.into_iter().map(|(kind, text)| {
+        let row = [label.into(), operation.name().into(), kind.into(), text];
+        Row::new(row.into_iter().map(Value::text).collect())
+    }));
+}
+
+fn answer(rows: Vec<Row<'static>>) -> QueryResult {
+    let columns = alloc::vec![
+        text_column("Table", 0xfd, 512),
+        text_column("Op", 0xfd, 40),
+        text_column("Msg_type", 0xfd, 40),
+        text_column("Msg_text", 0xfa, 0x18_0000),
+    ];
+    QueryResult::Rows { columns, rows }
 }
 
 impl Engine {
@@ -96,25 +137,20 @@ impl Engine {
         &mut self,
         operation: MysqlTableOperation,
         targets: &[MaintainedRelation],
+        cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        use MysqlTableOperation::{Analyze, Flush, Optimize};
-        if operation == Flush {
-            return self.mysql_flush_tables(targets);
+        use MysqlTableOperation::{Analyze, Check, Flush, Optimize};
+        match operation {
+            Flush => return self.mysql_flush_tables(targets),
+            Check => return self.mysql_check(targets, cancel),
+            _ => {}
         }
         let mut tables = Vec::new();
         let mut rows = Vec::new();
         for target in targets {
             let found = self.mysql_target(&target.name);
-            let verdict = self.mysql_verdict(operation, &target.name, &found)?;
-            rows.extend(verdict.into_iter().map(|(kind, text)| {
-                let row = [
-                    found.label.clone(),
-                    operation.name().into(),
-                    kind.into(),
-                    text,
-                ];
-                Row::new(row.into_iter().map(Value::text).collect())
-            }));
+            let verdict = self.mysql_verdict(operation, &target.name, &found);
+            tell(&mut rows, &found.label, operation, verdict);
             let works = matches!(operation, Analyze | Optimize);
             if works
                 && let TargetKind::Table(keys) = &found.kind
@@ -135,33 +171,20 @@ impl Engine {
         if !tables.is_empty() {
             self.analyze_tables(&tables, false)?;
         }
-        let columns = alloc::vec![
-            text_column("Table", 0xfd, 512),
-            text_column("Op", 0xfd, 40),
-            text_column("Msg_type", 0xfd, 40),
-            text_column("Msg_text", 0xfa, 0x18_0000),
-        ];
-        Ok(QueryResult::Rows { columns, rows })
+        Ok(answer(rows))
     }
 
-    /// The type and text of each message about one written name.
     fn mysql_verdict(
         &self,
         operation: MysqlTableOperation,
         name: &str,
         target: &MysqlTarget,
-    ) -> Result<Vec<(&'static str, String)>, EngineError> {
-        use MysqlTableOperation::{Check, Optimize, Repair};
-        let failed = |message: String| {
-            alloc::vec![("Error", message), ("status", "Operation failed".into())]
-        };
-        let corrupt =
-            |message: String| alloc::vec![("Error", message), ("error", "Corrupt".into())];
-        let ok = ("status", String::from("OK"));
+    ) -> Verdict {
+        use MysqlTableOperation::{Optimize, Repair};
         if let Some(message) = self.mysql_unlocked(name, matches!(operation, Optimize | Repair)) {
-            return Ok(failed(message));
+            return failed(message);
         }
-        Ok(match (&target.kind, operation) {
+        match (&target.kind, operation) {
             (TargetKind::Table(_), Repair) => alloc::vec![(
                 "note",
                 "The storage engine for the table doesn't support repair".into()
@@ -171,58 +194,12 @@ impl Engine {
                     "note",
                     "Table does not support optimize, doing recreate + analyze instead".into()
                 ),
-                ok,
+                ("status", "OK".into()),
             ],
-            (TargetKind::Table(keys), Check)
-                if !keys.iter().all(|key| self.table_layout_is_consistent(key)) =>
-            {
-                corrupt("Inconsistent table layout".into())
-            }
-            (TargetKind::Table(keys), Check)
-                if let unread = self.unreadable_frozen_rows(keys)
-                    && unread != 0 =>
-            {
-                corrupt(alloc::format!("{unread} frozen rows cannot be read"))
-            }
-            (TargetKind::View, Check) => match self.refuse_write_through_invalid_view(name) {
-                Err(EngineError::Unsupported(message)) => corrupt(message),
-                other => other.map(|()| alloc::vec![ok])?,
-            },
-            (TargetKind::Table(_), _) | (TargetKind::System, Check) => alloc::vec![ok],
+            (TargetKind::Table(_), _) => ok(),
             (TargetKind::NoDatabase, _) => corrupt(target.refusal()),
             _ => failed(target.refusal()),
-        })
-    }
-
-    fn table_layout_is_consistent(&self, key: &str) -> bool {
-        self.active_catalog().get_by_key(key).is_some_and(|table| {
-            let row_count = table.row_count();
-            let width = table.schema().columns.len();
-            table.headers().len() == row_count
-                && table.rowids().len() == row_count
-                && table.rows().iter().all(|row| row.values.len() == width)
-        })
-    }
-
-    /// How many rows a freeze moved out of the tables `keys` name no
-    /// segment gives back, which every read leaves out.
-    fn unreadable_frozen_rows(&self, keys: &[String]) -> usize {
-        let cat = self.active_catalog();
-        let tables = keys.iter().filter_map(|key| cat.get_by_key(key));
-        let mut unread = 0;
-        for table in tables.filter(|t| t.has_cold_rows_fast()) {
-            let key = &table.schema().name;
-            for (row, at) in table.cold_capable_indices().flat_map(|i| i.iter_asc()) {
-                for locator in at {
-                    if let RowLocator::Cold { segment_id, .. } = locator
-                        && cat.resolve_cold_locator(key, *segment_id, row).is_none()
-                    {
-                        unread += 1;
-                    }
-                }
-            }
         }
-        unread
     }
 
     fn mysql_flush_tables(

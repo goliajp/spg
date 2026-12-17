@@ -88,7 +88,7 @@ fn from_select(sel: &spg_sql::ast::SelectStatement, out: &mut Vec<String>) {
 /// Classify for the RC rebase. SELECTs with data-modifying CTEs count as DML against each CTE
 /// target (PG runs them in the same tx).
 pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClass {
-    use spg_sql::ast::{CteBody, Statement as S};
+    use spg_sql::ast::{CteBody, MysqlTableOperation, Statement as S};
     let cte_targets = |ctes: &[spg_sql::ast::Cte]| -> Option<Vec<String>> {
         let mut targets = Vec::new();
         for c in ctes {
@@ -158,6 +158,7 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         | S::ShowColumns { .. }
         | S::MysqlShow(_)
         | S::MysqlChecksum { .. }
+        | S::MysqlMaintain(MysqlTableOperation::Check, _)
         | S::ShowUsers
         // v7.40.12 — `SHOW <param>`, `RESET <param>` and `LOCK TABLE` were missing from this list,
         // so they fell to `Other` and POISONED the RC rebase: a plain `SHOW work_mem` inside a
@@ -187,8 +188,7 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
 pub(crate) struct TxGucs {
     /// The settings before the transaction changed any: what ROLLBACK restores.
     before: BTreeMap<String, String>,
-    /// The settings the transaction's plain `SET`s leave, without its
-    /// `SET LOCAL`s: what COMMIT keeps.
+    /// The settings its plain `SET`s leave, without its `SET LOCAL`s: what COMMIT keeps.
     kept: BTreeMap<String, String>,
     /// Per savepoint: its name, the settings and `kept` when it was made.
     savepoints: Vec<(String, BTreeMap<String, String>, BTreeMap<String, String>)>,

@@ -279,3 +279,29 @@ fn the_information_schema_names_to_an_account_what_mysql_names() {
     assert_eq!(lines(&mut r, &tables).len(), 12);
     assert_eq!(lines(&mut r, checks), ["4"]);
 }
+
+/// A view is listed to its owner, whoever owns the views beside it.
+#[test]
+fn a_view_is_listed_to_its_owner() {
+    let (_guard, mut pg, addr) = set_up();
+    for sql in [
+        "CREATE TABLE base (i int)",
+        "CREATE VIEW own AS SELECT i FROM base",
+        "CREATE VIEW of_b AS SELECT i FROM base",
+        "CREATE VIEW of_su AS SELECT i FROM base",
+        "ALTER VIEW own OWNER TO a",
+        "ALTER VIEW of_b OWNER TO b",
+    ] {
+        ok(&mut pg, sql);
+    }
+    for (user, mine) in [("a", "own"), ("b", "of_b")] {
+        let mut s = login(&addr, user);
+        for sql in [
+            "SHOW TABLES",
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'spg'",
+            "SELECT table_name FROM information_schema.columns WHERE table_schema = 'spg'",
+        ] {
+            assert_eq!(lines(&mut s, sql), [mine], "{user}: {sql}");
+        }
+    }
+}

@@ -1,15 +1,13 @@
 //! 9.2.0 — table-level locks, as PostgreSQL takes them.
 //!
-//! DDL waits for the transactions that hold its tables, as on PostgreSQL;
-//! without that it could land between another transaction's writes and its
-//! COMMIT, and recovery lost that transaction.
+//! DDL waits for the transactions that hold its tables, as on PostgreSQL; without that it could
+//! land between another transaction's writes and its COMMIT, and recovery lost that transaction.
 //!
-//! Each statement takes PostgreSQL's mode on each table it names (a read
-//! `AccessShare`, a locking read `RowShare`, a write `RowExclusive`, DDL
-//! its command's mode), held to the end of its transaction or, outside
-//! one, of itself. A request that cannot be granted is `LockWouldBlock`,
-//! in the same wait-for graph as row locks ([`crate::locks::LockTable`]).
-//! Outside a transaction a statement keeps nothing until it comes to wait.
+//! Each statement takes PostgreSQL's mode on each table it names (a read `AccessShare`, a locking
+//! read `RowShare`, a write `RowExclusive`, DDL its command's mode), held to the end of its
+//! transaction or, outside one, of itself. A request that cannot be granted is `LockWouldBlock`, in
+//! the same wait-for graph as row locks ([`crate::locks::LockTable`]). Outside a transaction a
+//! statement keeps nothing until it comes to wait.
 
 extern crate alloc;
 
@@ -17,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-use spg_sql::ast::{SelectStatement, Statement, TableLockMode};
+use spg_sql::ast::{MysqlTableOperation, SelectStatement, Statement, TableLockMode};
 use spg_storage::row_header::RelId;
 
 use crate::locks::{LockOutcome, WaitPolicy};
@@ -85,13 +83,14 @@ pub(crate) fn statement_table_locks(
                 M::AccessExclusive,
             );
         }
+        Statement::MysqlChecksum { tables: t, .. }
+        | Statement::MysqlMaintain(MysqlTableOperation::Check, t) => {
+            tables(&mut out, t.iter().map(|r| &r.name), M::AccessShare);
+        }
         Statement::Vacuum { tables: t, .. }
         | Statement::Analyze(t)
         | Statement::MysqlMaintain(_, t) => {
             tables(&mut out, t.iter().map(|r| &r.name), M::ShareUpdateExclusive)
-        }
-        Statement::MysqlChecksum { tables: t, .. } => {
-            tables(&mut out, t.iter().map(|r| &r.name), M::AccessShare);
         }
         Statement::DropIndexes { names, .. } => {
             out.extend(
@@ -152,9 +151,8 @@ const fn moved_sequence(stmt: &Statement) -> Option<&String> {
     }
 }
 
-/// PostgreSQL 18's mode per `ALTER TABLE` subaction (measured): mostly
-/// `AccessExclusive`; `VALIDATE CONSTRAINT` / `CLUSTER ON`
-/// `ShareUpdateExclusive`; `ADD FOREIGN KEY` `ShareRowExclusive` on both
+/// PostgreSQL 18's mode per `ALTER TABLE` subaction (measured): mostly `AccessExclusive`; `VALIDATE
+/// CONSTRAINT` / `CLUSTER ON` `ShareUpdateExclusive`; `ADD FOREIGN KEY` `ShareRowExclusive` on both
 /// tables, or a referenced row could be deleted under the new constraint.
 fn alter_table_locks(
     out: &mut Vec<(Target, TableLockMode)>,
@@ -190,6 +188,7 @@ fn alter_table_locks(
 
 /// Does `stmt` take a mode stronger than a write's — DDL, maintenance?
 const fn takes_a_strong_lock(stmt: &Statement) -> bool {
+    use MysqlTableOperation as O;
     matches!(
         stmt,
         Statement::DropTable { .. }
@@ -204,7 +203,7 @@ const fn takes_a_strong_lock(stmt: &Statement) -> bool {
             | Statement::RenameTables(_)
             | Statement::Vacuum { .. }
             | Statement::Analyze(_)
-            | Statement::MysqlMaintain(..)
+            | Statement::MysqlMaintain(O::Analyze | O::Optimize | O::Repair | O::Flush, _)
             | Statement::DropIndex { .. }
             | Statement::DropIndexes { .. }
             | Statement::AlterIndex(_)
@@ -240,14 +239,14 @@ impl crate::Engine {
         Ok(locked)
     }
 
-    /// Must a read or write of this statement be recorded: it runs in a
-    /// transaction, or a strong mode is held or waited for somewhere.
+    /// Must a read or write of this statement be recorded: it runs in a transaction, or a strong
+    /// mode is held or waited for somewhere.
     fn table_locks_needed(&self) -> bool {
         self.locks_in_tx() || self.shared.rel_strong.load(Ordering::Acquire) != 0
     }
 
-    /// 9.2.0 — `AccessShare` on every table a SELECT reads; `RowShare`
-    /// for one with a locking clause.
+    /// 9.2.0 — `AccessShare` on every table a SELECT reads; `RowShare` for one with a locking
+    /// clause.
     pub(crate) fn take_select_locks(&self, s: &SelectStatement) -> Result<(), EngineError> {
         self.check_mysql_locked_select(s)?;
         if !self.table_locks_needed() && (s.locking.is_none() || !self.statement_waits()) {
@@ -329,10 +328,9 @@ impl crate::Engine {
         })
     }
 
-    /// Each target as the table it names (relation, key, mode), in one
-    /// order for every statement so two that lock the same tables do not
-    /// deadlock on the order alone. A name that is not a table (a view, a
-    /// typo) is left for the statement to answer for.
+    /// Each target as the table it names (relation, key, mode), in one order for every statement so
+    /// two that lock the same tables do not deadlock on the order alone. A name that is not a table
+    /// (a view, a typo) is left for the statement to answer for.
     pub(crate) fn resolve_table_targets(
         &self,
         wanted: Vec<(Target, TableLockMode)>,
@@ -485,9 +483,8 @@ impl crate::Engine {
         self.lock_identity(v)
     }
 
-    /// 9.2.0 — the table locks of this session end, and its
-    /// transaction-level advisory locks: its transaction has, or its
-    /// statement outside one has (unless that statement is waiting for one,
+    /// 9.2.0 — the table locks of this session end, and its transaction-level advisory locks: its
+    /// transaction has, or its statement outside one has (unless that statement is waiting for one,
     /// and keeps its place in the queue for its next try).
     pub(crate) fn release_session_table_locks(&self) {
         self.advisory_end_transaction();
@@ -499,8 +496,8 @@ impl crate::Engine {
             .store(locks.strong_relation_locks(), Ordering::Release);
     }
 
-    /// 9.2.0 — this session gave up waiting: its requests leave the queues
-    /// (and, outside a transaction, what its statement held is released).
+    /// 9.2.0 — this session gave up waiting: its requests leave the queues (and, outside a
+    /// transaction, what its statement held is released).
     pub(crate) fn withdraw_session_table_locks(&mut self, in_tx: bool) {
         let owner = self.session_id();
         let mut locks = self.shared.locks.lock();

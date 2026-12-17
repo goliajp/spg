@@ -3,7 +3,7 @@
 use spg_sql::ast::CastTarget;
 
 /// What a cast leaves of its operand's fractional digits.
-pub(super) enum CastFsp {
+pub(crate) enum CastFsp {
     /// the digits it declares, as in `CAST(x AS DATETIME(3))`, which the
     /// parser carries in the `Named` spelling
     Declared(u8),
@@ -14,7 +14,7 @@ pub(super) enum CastFsp {
     Operand,
 }
 
-pub(super) fn cast_target_fsp(target: &CastTarget) -> CastFsp {
+pub(crate) fn cast_target_fsp(target: &CastTarget) -> CastFsp {
     let name = match target {
         CastTarget::Timestamp => return CastFsp::Bare,
         CastTarget::Named(n) => n.to_ascii_lowercase(),

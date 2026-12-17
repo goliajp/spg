@@ -201,8 +201,9 @@ fn a_checksum_follows_the_rows_and_not_their_order() {
     assert_eq!(checksum(&mut s, "same").as_deref(), Some("3025558942"));
 }
 
-/// A column made over the PostgreSQL protocol keeps six digits of a second
-/// when it declares none: the numbers are MySQL's for that precision.
+/// A column made over the PostgreSQL protocol with no precision declared:
+/// the numbers are MySQL's for a DATETIME where the second is whole, and for
+/// a DATETIME(6) where it is not.
 #[test]
 fn a_postgresql_time_column_is_read_at_its_own_precision() {
     let dir = unique_dir();
@@ -222,7 +223,8 @@ fn a_postgresql_time_column_is_read_at_its_own_precision() {
         ("time", "01:02:03.1", Some(2_746_542_330u32)),
         ("time", "01:02:03.9", Some(3_225_835_808)),
         ("time(2)", "01:02:03.9", Some(485_033_432)),
-        ("time", "24:00:00", Some(4_241_486_728)),
+        ("timestamp", "2026-12-17 11:12:13", Some(1_695_428_438)),
+        ("time", "24:00:00", Some(2_386_360_474)),
         // what MySQL's columns do not hold
         ("timestamp", "infinity", None),
         ("timestamp", "-infinity", None),

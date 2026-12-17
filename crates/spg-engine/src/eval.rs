@@ -56,7 +56,7 @@ use typeof_names::pg_typeof_as_regtype;
 pub(crate) use typeof_names::pg_typeof_name_for_datatype;
 pub(crate) mod binop;
 pub(crate) mod cast;
-mod cast_fsp;
+pub(crate) mod cast_fsp;
 pub mod compiled;
 pub(crate) mod regproc;
 mod user_typed_args;

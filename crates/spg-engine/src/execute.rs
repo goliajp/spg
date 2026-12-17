@@ -2518,7 +2518,7 @@ impl Engine {
                 "WAIT FOR WAL POSITION must be handled by the server layer".into(),
             )),
             Statement::Analyze(tables) => self.exec_analyze(&tables),
-            Statement::MysqlMaintain(op, tables) => self.mysql_maintain(op, &tables),
+            Statement::MysqlMaintain(op, tables) => self.mysql_maintain(op, &tables, cancel),
             Statement::MysqlChecksum { tables, quick } => {
                 self.mysql_checksum(&tables, quick, cancel)
             }

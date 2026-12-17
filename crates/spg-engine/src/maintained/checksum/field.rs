@@ -72,12 +72,13 @@ pub(super) fn value(col: &ColumnSchema, v: &Value<'_>, out: &mut Vec<u8>) -> Opt
             } else {
                 return None;
             }
-            fraction(us.rem_euclid(SECOND), digits(col), out);
+            let part = us.rem_euclid(SECOND);
+            fraction(part, digits(col, part), out);
         }
         // the bytes a NOT NULL column without a value holds too
         (DataType::Date, Value::ZeroDate)
         | (DataType::Timestamp | DataType::Timestamptz, Value::ZeroTimestamp) => zero(col, out)?,
-        (DataType::Time, Value::Time(us)) => time(*us, digits(col), out),
+        (DataType::Time, Value::Time(us)) => time(*us, digits(col, *us % SECOND), out),
         (DataType::Year, Value::Year(y)) => {
             out.push(u8::try_from(y.saturating_sub(1900)).ok()?);
         }
@@ -124,9 +125,9 @@ pub(super) fn zero(col: &ColumnSchema, out: &mut Vec<u8>) -> Option<()> {
             } else {
                 big_endian(DATETIME_ZERO, 5, out);
             }
-            fraction(0, digits(col), out);
+            fraction(0, digits(col, 0), out);
         }
-        DataType::Time => time(0, digits(col), out),
+        DataType::Time => time(0, digits(col, 0), out),
         DataType::Year => zeros(1, out),
         DataType::Bit(n) => zeros(n.div_ceil(8) as usize, out),
         DataType::Vector { .. } => {}
@@ -239,10 +240,12 @@ fn decimal(text: &str, precision: u16, scale: i16, out: &mut Vec<u8>) -> Option<
 
 const DATETIME_ZERO: i64 = 0x80_0000_0000;
 
-/// The digits a time column keeps of a second: a PostgreSQL column that
-/// declares none keeps six.
-fn digits(col: &ColumnSchema) -> u8 {
-    col.mysql_fsp.or(col.time_precision).unwrap_or(6)
+/// The digits of a second a value with `part` microseconds is read with: a
+/// column that declares none is MySQL's `DATETIME` for a whole second, and
+/// for a fraction, which a `DATETIME` has no room for, its `DATETIME(6)`.
+fn digits(col: &ColumnSchema, part: i64) -> u8 {
+    let declared = col.mysql_fsp.or(col.time_precision);
+    declared.unwrap_or(if part == 0 { 0 } else { 6 })
 }
 
 /// Year, month and day, for a year MySQL's dates have.

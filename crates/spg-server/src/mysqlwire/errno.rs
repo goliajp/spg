@@ -3,6 +3,17 @@
 //! PostgreSQL's one 22003 is two MySQL errnos (1264, 1690), and its 42704
 //! covers types and operator classes MySQL would not number as a key.
 
+/// A statement stopped by `KILL QUERY`, in MySQL's number and words.
+pub(super) fn interrupted() -> (u16, &'static str, String) {
+    (1317, "70100", "Query execution was interrupted".to_string())
+}
+
+/// Whether the error is the one a loop without the statement's token, such
+/// as grouping or a routine's body, stops with when it finds it killed.
+pub(super) fn is_killed(pg_state: &str, msg: &str) -> bool {
+    pg_state == "57014" && msg == "canceling statement due to user request"
+}
+
 /// Leading words, errno, SQLSTATE; all measured on 9.7.2.
 const SENTENCES: &[(&str, u16, &str)] = &[
     // the strict-mode refusals of a value that does not fit its column
@@ -237,4 +248,27 @@ pub(super) fn of_key_fault(msg: &str) -> Option<(u16, &'static str, String)> {
     let name = (msg.strip_prefix("column \""))?.strip_suffix("\" named in key does not exist")?;
     let message = format!("Key column '{name}' doesn't exist in table");
     Some((1072, "42000", message))
+}
+
+#[cfg(test)]
+mod tests {
+    use spg_engine::EngineError;
+    use spg_engine::eval::EvalError;
+
+    fn answered(message: &str) -> (u16, &'static str, String) {
+        let raised = EngineError::Eval(EvalError::Raised {
+            sqlstate: "57014".into(),
+            message: message.into(),
+        });
+        super::super::mysql_error_parts(&raised, "d", "SELECT 1")
+    }
+
+    #[test]
+    fn only_a_cancel_the_client_asked_for_is_an_interrupted_query() {
+        let killed = answered("canceling statement due to user request");
+        assert_eq!(killed, super::interrupted());
+        assert_eq!(killed.0, 1317);
+        let timed_out = answered("canceling statement due to statement timeout");
+        assert_ne!(timed_out.0, 1317, "{timed_out:?}");
+    }
 }

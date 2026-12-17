@@ -33,6 +33,15 @@ protocol shim:
   table with a functional index, a character set other than `utf8mb4`,
   `utf8mb3`, `latin1`, `ascii`, `ucs2` or the UTF-16 and UTF-32 ones,
   a type MySQL does not have, or a date or time outside MySQL's range.
+  A time column that declares no precision, such as one a PostgreSQL
+  client made, counts each whole-second value as a `DATETIME` and each
+  value with a fraction of a second as a `DATETIME(6)`.
+- `CREATE TABLE … SELECT` gives a column made by a bare
+  `CAST(… AS DATETIME)` or `CAST(… AS TIME)` no digits of a second, as
+  MySQL does. A time column the query computes otherwise, such as
+  `NOW()`, a time function over a string literal or a `UNION` whose
+  branches declare none, declares no precision and keeps the fraction of a second a later `INSERT`
+  writes, where MySQL rounds it to the column's precision.
 - SSL upgrade via `CLIENT_SSL` capability bit.
 
 Clients, and what each claim rests on. v7.40.11 rewrote this list:

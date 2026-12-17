@@ -176,6 +176,7 @@ fn a_mysql_datetime_argument_keeps_its_wall_clock() {
                 std::slice::from_ref(&at),
                 spg_engine::IMPLICIT_TX,
                 sql,
+                spg_engine::CancelToken::none(),
             ) {
                 Ok(spg_engine::QueryResult::Rows { rows, .. }) => {
                     spg_engine::eval::value_to_text(&rows[0].values[0])

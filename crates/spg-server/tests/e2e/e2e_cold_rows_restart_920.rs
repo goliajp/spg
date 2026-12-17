@@ -206,3 +206,43 @@ fn a_transaction_keeps_its_cold_row_writes_across_another_commit() {
     });
     assert_kept(&dir, want);
 }
+
+/// CHECK TABLE of a connection outside a transaction, which runs next to
+/// other connections' statements, finds the frozen rows a lost segment held.
+#[test]
+fn mysql_check_reports_cold_rows_no_segment_gives_back() {
+    let verdicts = |my: &mut TcpStream| -> Vec<String> {
+        (query_rows(my, "check table p, c").iter())
+            .map(|r| r.iter().flatten().cloned().collect::<Vec<_>>().join("|"))
+            .collect()
+    };
+    on_server(&database("check"), |_, my| {
+        assert_eq!(
+            verdicts(my),
+            ["spg.p|check|status|OK", "spg.c|check|status|OK"]
+        );
+    });
+    let mut engine = Engine::new();
+    engine
+        .execute("CREATE TABLE p (id int PRIMARY KEY)")
+        .unwrap();
+    engine
+        .execute("CREATE TABLE c (id int PRIMARY KEY)")
+        .unwrap();
+    engine
+        .execute("INSERT INTO p VALUES (1), (2), (3)")
+        .unwrap();
+    engine.freeze_oldest_to_cold("p", "p_pkey", 2).unwrap();
+    let dir = scratch("checkbad");
+    lay_out(&dir, &engine.snapshot(), Vec::new());
+    on_server(&dir, |_, my| {
+        assert_eq!(
+            verdicts(my),
+            [
+                "spg.p|check|Error|2 frozen rows cannot be read",
+                "spg.p|check|error|Corrupt",
+                "spg.c|check|status|OK",
+            ]
+        );
+    });
+}

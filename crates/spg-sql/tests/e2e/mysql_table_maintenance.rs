@@ -42,4 +42,9 @@ fn only_checksum_reads_and_neither_is_a_statement_of_postgresql() {
     for sql in ["CHECKSUM TABLE a", "REPAIR TABLE a", "ANALYZE TABLES a"] {
         assert!(parse_statement(sql).is_err(), "{sql}");
     }
+    // a dump's CHECK and OPTIMIZE are skipped, not run
+    for sql in ["CHECK TABLE a", "OPTIMIZE TABLE a"] {
+        let stmt = parse_statement(sql);
+        assert!(matches!(stmt, Ok(Statement::Empty)), "{sql}: {stmt:?}");
+    }
 }

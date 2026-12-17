@@ -2,7 +2,7 @@ use alloc::string::ToString;
 
 use spg_storage::Value;
 
-use crate::{Engine, QueryResult};
+use crate::{CancelToken, Engine, QueryResult};
 
 #[test]
 fn preparing_and_binding_mysql_uses_the_private_transaction_catalog() {
@@ -38,7 +38,7 @@ fn preparing_and_binding_mysql_uses_the_private_transaction_catalog() {
     assert!(!stmt.to_string().contains("hex:"));
     assert_eq!(engine.current_tx, original);
     let result = engine
-        .execute_mysql_binary(stmt.clone(), &bindings, tx, sql)
+        .execute_mysql_binary(stmt.clone(), &bindings, tx, sql, CancelToken::none())
         .unwrap();
     let QueryResult::Rows { rows, .. } = result else {
         panic!("{result:?}")
@@ -51,7 +51,11 @@ fn preparing_and_binding_mysql_uses_the_private_transaction_catalog() {
         engine.mysql_warnings()
     );
     assert_eq!(engine.current_tx, original);
-    assert!(engine.execute_mysql_binary(stmt, &[], tx, sql).is_err());
+    assert!(
+        engine
+            .execute_mysql_binary(stmt, &[], tx, sql, CancelToken::none())
+            .is_err()
+    );
     assert_eq!(engine.current_tx, original);
 
     let refused = "SELECT i FROM local_t WHERE NOT 0x010203040506070809 AND gone > 1";
@@ -126,7 +130,9 @@ fn binary_integer_condition_keeps_the_parameter_until_binding() {
         }
         engine.fold_constants(&mut stmt);
         assert_eq!(if_args(&stmt), expected);
-        let outcome = engine.execute_mysql_binary(stmt, &[], tx, sql).unwrap();
+        let outcome = engine
+            .execute_mysql_binary(stmt, &[], tx, sql, CancelToken::none())
+            .unwrap();
         assert!(matches!(outcome, QueryResult::Rows { rows, .. } if rows.is_empty()));
         assert_eq!(
             engine

@@ -1044,16 +1044,12 @@ fn mysql_error_parts_inner(
     sql: &str,
 ) -> (u16, &'static str, String) {
     match e {
-        // v7.39.3 — a parse error gets MySQL's own sentence, not
-        // PostgreSQL's with a MySQL errno stapled on.
+        // a parse error gets MySQL's own sentence, not PostgreSQL's with a MySQL errno stapled on
         spg_engine::EngineError::Parse(p) => errno::of_parse_error(sql, p),
         spg_engine::EngineError::UnknownThreadId(_) => (1094, "HY000", e.to_string()),
         spg_engine::EngineError::NotThreadOwner(_) => (1095, "HY000", e.to_string()),
         spg_engine::EngineError::ConnectionKilled => (1927, "70100", e.to_string()),
-        // a statement stopped by `KILL QUERY` is MySQL's 1317, in its own words
-        spg_engine::EngineError::Cancelled => {
-            (1317, "70100", "Query execution was interrupted".to_string())
-        }
+        spg_engine::EngineError::Cancelled => errno::interrupted(),
         // The MySQL errno is derived from pgwire's SQLSTATE classification, so the two protocols
         // never disagree on which failure it was; clients branch on it (1062 upserts, 1050
         // idempotent migrations). v7.40.0 — and a duplicate key is worded as MySQL words it, by the
@@ -1376,6 +1372,9 @@ fn mysql_error_parts_inner(
         _ => {
             let (pg_state, msg) = crate::pgwire::engine_error_to_wire(e);
             let msg = crate::strip_internal_error_prefixes(&msg).to_string();
+            if errno::is_killed(&pg_state, &msg) {
+                return errno::interrupted();
+            }
             if let Some((errno, state)) = errno::of_sentence(&msg) {
                 return (errno, state, msg);
             }
@@ -1613,7 +1612,7 @@ fn handle_com_query(
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
-            let mut r = engine.execute_in(sql, conn_tx_id);
+            let mut r = engine.execute_in_with_cancel(sql, conn_tx_id, wait.token(sql));
             engine.cut_to_mysql_select_limit(&mut r, sql);
             if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
                 alone = true;
@@ -1977,7 +1976,8 @@ fn handle_com_stmt_execute(
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
-            let mut r = engine.execute_mysql_binary(stmt, &params, conn_tx_id, &entry_sql);
+            let cancel = wait.token(&entry_sql);
+            let mut r = engine.execute_mysql_binary(stmt, &params, conn_tx_id, &entry_sql, cancel);
             engine.cut_to_mysql_select_limit(&mut r, &entry_sql);
             if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
                 alone = true;

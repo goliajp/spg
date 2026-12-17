@@ -11,11 +11,13 @@
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
-use spg_storage::{AclItem, Catalog, OidClass, priv_bits};
+use spg_storage::{AclItem, Catalog, NonTableKind, OidClass, priv_bits};
 
 use crate::Engine;
 use crate::acl::{column_privs, list, privs_of_roles};
+use crate::role_directory::RoleDirectory;
 
 const ON_COLUMNS: u16 =
     priv_bits::SELECT | priv_bits::INSERT | priv_bits::UPDATE | priv_bits::REFERENCES;
@@ -25,6 +27,8 @@ pub(crate) struct Held<'a> {
     roles: BTreeSet<String>,
     /// What it holds on every relation there is.
     everywhere: u16,
+    /// Made once, at the first view: it reads every owner there is.
+    directory: OnceCell<RoleDirectory>,
 }
 
 impl Engine {
@@ -39,6 +43,7 @@ impl Engine {
             engine: self,
             roles,
             everywhere,
+            directory: OnceCell::new(),
         }
     }
 
@@ -56,7 +61,7 @@ impl Engine {
 impl Held<'_> {
     /// Whether a listing names the relation stored under `key`.
     pub(crate) fn lists(&self, key: &str) -> bool {
-        self.relation(key) != 0 || self.on_columns(key) != 0
+        self.everywhere != 0 || self.relation(key) != 0 || self.on_columns(key) != 0
     }
 
     /// The tables of `cat`'s database a listing names, by key.
@@ -75,7 +80,11 @@ impl Held<'_> {
     /// stored under `key`.
     pub(crate) fn lists_column(&self, key: &str) -> impl Fn(usize) -> bool {
         let cat = self.engine.active_catalog();
-        let whole = self.relation(key);
+        let whole = if self.everywhere & ON_COLUMNS != 0 {
+            self.everywhere
+        } else {
+            self.relation(key)
+        };
         let table = cat.get_by_key(key).map(|t| &t.schema().columns);
         let view = cat.oid_of(OidClass::View, key);
         move |at| {
@@ -91,16 +100,20 @@ impl Held<'_> {
 
     /// Held on the relation as a whole.
     fn relation(&self, key: &str) -> u16 {
+        if self.everywhere == priv_bits::ALL {
+            return self.everywhere;
+        }
         let cat = self.engine.active_catalog();
         let granted = if let Some(table) = cat.get_by_key(key) {
             let schema = table.schema();
             privs_of_roles(schema, self.engine.table_owner(schema), &self.roles)
         } else if let Some(oid) = cat.oid_of(OidClass::View, key) {
-            let owner = self.engine.view_owner(key);
+            let directory = (self.directory).get_or_init(|| RoleDirectory::of(self.engine));
+            let owner = directory.owner_name(cat.object_owner(NonTableKind::View, key));
             list::held(
                 cat.object_acl_of(b'v', oid),
                 list::TABLE,
-                &owner,
+                owner,
                 &self.roles,
             )
         } else {
