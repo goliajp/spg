@@ -2915,19 +2915,16 @@ impl Engine {
         (parent_name, places): (String, RowPlaces<'_>),
     ) -> Result<QueryResult, EngineError> {
         use spg_storage::PartitionRole;
-        // 9.0.0 — `RETURNING` and `ON CONFLICT` used to be refused here
-        // ("route through the child explicitly"), which asks the caller
-        // to know which partition a row lands in — the one thing
-        // routing exists to answer. PostgreSQL 18.6 takes both.
+        // 9.0.0 — `RETURNING` and `ON CONFLICT` used to be refused here ("route through the
+        // child explicitly"), which asks the caller to know which partition a row lands in — the
+        // one thing routing exists to answer. PostgreSQL 18.6 takes both.
         //
-        // They change HOW the rows are routed, not whether: measured,
-        // PG returns the RETURNING rows in the statement's ORIGINAL
-        // tuple order, interleaved across partitions, and `ON CONFLICT
-        // DO NOTHING` returns no row for a tuple it skipped. Bucketing
-        // by child loses both — the order and the per-tuple
-        // attribution — so those two run a tuple at a time, in order.
-        // Everything else keeps the bucketed path, which is one
-        // statement per child rather than one per row.
+        // They change HOW the rows are routed, not whether: measured, PG returns the RETURNING
+        // rows in the statement's ORIGINAL tuple order, interleaved across partitions, and `ON
+        // CONFLICT DO NOTHING` returns no row for a tuple it skipped. Bucketing by child loses
+        // both — the order and the per-tuple attribution — so those two run a tuple at a time, in
+        // order. Everything else keeps the bucketed path, which is one statement per child rather
+        // than one per row.
         let per_row = stmt.returning.is_some() || stmt.on_conflict.is_some();
         let (parent_columns, key_positions): (Vec<spg_storage::ColumnSchema>, Vec<usize>) = {
             let parent = crate::partition::keyed(self.active_catalog(), &parent_name);

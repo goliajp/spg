@@ -56,8 +56,6 @@ impl Engine {
         mut renumber: Option<&mut auto_renumber::AutoRenumber>,
         (ours_from, (places, ignore)): (usize, (RowPlaces<'_>, bool)),
     ) -> Result<Resolved, EngineError> {
-        // a zero date the SET gives is warned of, not refused
-        let bend = !self.sess().mysql_strict || ignore;
         let mut pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)> =
             Vec::new();
         let (mut skipped_count, mut turns) = (0usize, BTreeMap::new());
@@ -188,8 +186,8 @@ impl Engine {
             if let Some(rn) = &renumber {
                 rn.assign(r, &mut values);
             }
-            // SQL spec: NULL in any conflict key part means "no conflict
-            // possible" — UNLESS the constraint says NULLS NOT DISTINCT.
+            // SQL spec: NULL in any conflict key part means "no conflict possible" — UNLESS the
+            // constraint says NULLS NOT DISTINCT.
             let mut collides_with_table = false;
             let mut collides_with_batch = false;
             // Which arbiter hit, and the row it hit — the DO UPDATE row
@@ -308,8 +306,7 @@ impl Engine {
                     },
                     true,
                 ) => {
-                    // v7.38 (read01 sweep) — PG refuses to touch a row twice in
-                    // one command (21000).
+                    // v7.38 (read01 sweep) — PG refuses to touch a row twice in one command (21000).
                     if collides_with_batch {
                         return Err(EngineError::Unsupported(AFFECTED_TWICE.into()));
                     }
@@ -364,7 +361,11 @@ impl Engine {
                         self,
                         (&old_row_vals, returning::Version::at(table, target_pos)),
                         &values,
-                        (places.nth(r), bend, &mut warnings),
+                        (
+                            places.nth(r),
+                            !self.sess().mysql_strict || ignore,
+                            &mut warnings,
+                        ),
                     )?;
                     if let Some(new_row) = updated {
                         if let Some(rn) = renumber.as_deref_mut() {
