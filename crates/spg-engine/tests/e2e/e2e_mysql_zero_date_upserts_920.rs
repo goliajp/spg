@@ -150,3 +150,21 @@ fn a_postgresql_session_refuses_the_null_default() {
     assert!(got.contains("null value in column \"d\""), "{got}");
     check(&mut e, &[("SELECT d FROM nn", &["2020-01-01"])]);
 }
+
+/// Stated difference: a zero date literal on the right of an assignment is
+/// refused as invalid input in every mode; MySQL 9.7.4 stores it with 1264
+/// when strict mode is off.
+#[test]
+fn a_zero_date_literal_assignment_is_refused_in_every_mode() {
+    let mut e = upserts();
+    let sql = "INSERT INTO df VALUES (1, '2020-02-02') ON DUPLICATE KEY UPDATE d = '0000-00-00'";
+    for mode in [STRICT, LOOSE] {
+        run(&mut e, mode);
+        refused(
+            &mut e,
+            sql,
+            "date/time field value out of range: \"0000-00-00\"",
+        );
+    }
+    check(&mut e, &[("SELECT id, d FROM df", &["1|2020-01-01"])]);
+}
