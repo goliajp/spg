@@ -125,6 +125,10 @@ pub(super) fn encode_value_into(v: &Value, out: &mut String) {
                 crate::eval::values::value_to_text(&Value::Timestamp(*t)).replacen(' ', "T", 1);
             write_json(&JsonValue::String(txt), out);
         }
+        Value::ZeroTimestamp => {
+            let txt = crate::zero_dates::text_fsp(v, 6);
+            write_json(&JsonValue::String(txt), out);
+        }
         // Fall-through: every other type (Date / Interval / Uuid / Bytea /
         // Time / Money / …) renders via the canonical PG-faithful text
         // renderer, wrapped as a JSON string — never a Rust debug dump.

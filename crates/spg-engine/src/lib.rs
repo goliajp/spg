@@ -390,6 +390,7 @@ pub mod triggers;
 pub mod type_names;
 pub mod users;
 mod window;
+pub mod zero_dates;
 mod zero_length_casts;
 pub mod zero_refusal;
 mod zone_casts;
@@ -427,8 +428,7 @@ pub const MYSQL_KNOWN_ENGINES: &[&str] = &[
 ];
 
 /// The `sql_mode` a fresh MySQL session reports: only flags SPG enforces,
-/// each verified on MySQL 9.7.2 by the statement only it refuses, in
-/// MySQL's order. `SET sql_mode` is honoured and read back.
+/// each verified on MySQL 9.7.2 by the statement only it refuses, in MySQL's order. `SET sql_mode` is honoured and read back.
 pub const MYSQL_DEFAULT_SQL_MODE: &str = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
 
 /// What `@@version_comment` answers: SPG says what it is.

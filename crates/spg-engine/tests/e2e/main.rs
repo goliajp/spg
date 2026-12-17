@@ -1668,6 +1668,7 @@ mod e2e_mysql_user_db;
 mod e2e_mysql_view_algorithm;
 mod e2e_mysql_view_labels_920;
 mod e2e_mysql_year;
+mod e2e_mysql_zero_dates_920;
 mod e2e_named_window;
 mod e2e_network_bit_xml;
 mod e2e_now_bare_call;

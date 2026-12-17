@@ -113,6 +113,12 @@ fn read(s: &str) -> Option<Parts> {
         return None;
     }
     let seconds = i64::from(at(0) * 3600 + at(1) * 60 + at(2));
+    // `00-00-00` is the zero date, no day of 2000
+    let y = if y == 2000 && m == 0 && d == 0 && seconds == 0 && micros == 0 && !s.starts_with('2') {
+        0
+    } else {
+        y
+    };
     Some(Parts {
         y,
         m,
@@ -128,8 +134,23 @@ pub(super) fn value(s: &str) -> Option<Value<'static>> {
     whole(s).map(|(v, _)| v)
 }
 
+/// The zero value `s` writes in any `sql_mode`, and whether more follows it.
+pub(crate) fn zero(s: &str) -> Option<(Value<'static>, bool)> {
+    let r = read(s).filter(|r| (r.y, r.m, r.d) == (0, 0, 0))?;
+    match r.time {
+        None => Some((Value::ZeroDate, r.cut)),
+        Some(0) => Some((Value::ZeroTimestamp, r.cut)),
+        Some(_) => None,
+    }
+}
+
 /// [`value`], and whether something follows the date.
 pub(crate) fn whole(s: &str) -> Option<(Value<'static>, bool)> {
+    if crate::zero_dates::readable()
+        && let Some(zero) = zero(s)
+    {
+        return Some(zero);
+    }
     let r = read(s).filter(|r| r.m > 0 && r.d > 0)?;
     let days = super::days_from_civil(r.y, r.m, r.d);
     let v = match r.time {
@@ -284,6 +305,23 @@ pub(super) enum Arguments {
     Answer(Value<'static>),
 }
 
+/// Whether the date function `name` warns of a string that is the zero date:
+/// it counts from a day. LAST_DAY warns of a column too.
+fn counts_days(name: &str) -> bool {
+    !matches!(
+        name,
+        "date"
+            | "date_format"
+            | "day"
+            | "dayofmonth"
+            | "last_day"
+            | "month"
+            | "monthname"
+            | "quarter"
+            | "year"
+    )
+}
+
 /// The arguments of the date function `name`, the strings at `positions`
 /// read as dates; `None` when there are none.
 pub(super) fn arguments(
@@ -291,6 +329,15 @@ pub(super) fn arguments(
     args: &[Value<'_>],
     positions: &[usize],
 ) -> Result<Option<Arguments>, EvalError> {
+    if crate::zero_dates::readable()
+        && matches!(name, "addtime" | "subtime")
+        && let Some(Value::Text(s)) = args.first()
+        && zero(s).is_some()
+    {
+        note_bad_date(s, true);
+        crate::mysql_truncation::check()?;
+        return Ok(Some(Arguments::Answer(Value::Null)));
+    }
     let datetime = matches!(
         name,
         "adddate"
@@ -302,6 +349,7 @@ pub(super) fn arguments(
             | "timestamp"
             | "timestampadd"
             | "timestampdiff"
+            | "to_seconds"
     );
     if matches!(name, "addtime" | "subtime" | "time_format" | "timediff")
         || !positions
@@ -317,6 +365,11 @@ pub(super) fn arguments(
         };
         let r = read(s);
         let part = match (&r, name) {
+            (Some(r), "year" | "month" | "quarter" | "day" | "dayofmonth")
+                if crate::zero_dates::readable() && (r.y, r.m, r.d) == (0, 0, 0) =>
+            {
+                Some(0)
+            }
             (Some(r), "year") if r.y > 0 => Some(r.y),
             (Some(r), "month") if r.y > 0 => Some(r.m.cast_signed()),
             (Some(r), "quarter") if r.y > 0 && r.m == 0 => Some(0),
@@ -324,7 +377,10 @@ pub(super) fn arguments(
             _ => None,
         };
         let v = value(s);
-        if r.is_none_or(|r| r.cut) || (v.is_none() && part.is_none()) {
+        let no_day = v.as_ref().is_some_and(crate::zero_dates::is_zero)
+            && counts_days(name)
+            && !(name == "timestamp" && args.len() == 1);
+        if no_day || r.is_none_or(|r| r.cut) || (v.is_none() && part.is_none()) {
             crate::mysql_truncation::note_message(if datetime {
                 alloc::format!("Incorrect datetime value: '{s}'")
             } else {

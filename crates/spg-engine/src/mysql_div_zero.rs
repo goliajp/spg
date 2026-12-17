@@ -28,7 +28,7 @@ std::thread_local! {
 }
 
 /// While it lives, a division by zero answers as `stmt` makes it.
-pub(crate) struct Entered(bool, bool, bool);
+pub(crate) struct Entered(bool, bool, bool, bool);
 
 impl Drop for Entered {
     fn drop(&mut self) {
@@ -37,6 +37,7 @@ impl Drop for Entered {
             RAISES.with(|r| r.set(self.0));
             ACTIVE.with(|a| a.set(self.1));
             WARNS.with(|w| w.set(self.2));
+            crate::zero_dates::leave(self.3);
         }
     }
 }
@@ -59,27 +60,29 @@ pub(crate) fn enter(stmt: &Statement, mode: Option<&str>, strict: bool) -> Enter
         RAISES.with(|r| r.replace(raises)),
         ACTIVE.with(|a| a.replace(true)),
         WARNS.with(|w| w.replace(errs)),
+        crate::zero_dates::enter(mode),
     );
     #[cfg(not(feature = "std"))]
     {
-        let _ = raises;
-        Entered(false, false, false)
+        let _ = (raises, mode);
+        Entered(false, false, false, false)
     }
 }
 
 /// Begin a MySQL trigger's body, whatever statement fires it: a division
-/// by zero `raises`, or answers NULL and warns nothing.
-pub(crate) fn enter_body(raises: bool) -> Entered {
+/// by zero `raises`, or answers NULL and warns nothing; `mode` is its `sql_mode`.
+pub(crate) fn enter_body(raises: bool, mode: Option<&str>) -> Entered {
     #[cfg(feature = "std")]
     return Entered(
         RAISES.with(|r| r.replace(raises)),
         ACTIVE.with(|a| a.replace(true)),
         WARNS.with(|w| w.replace(false)),
+        crate::zero_dates::enter(mode),
     );
     #[cfg(not(feature = "std"))]
     {
-        let _ = raises;
-        Entered(false, false, false)
+        let _ = (raises, mode);
+        Entered(false, false, false, false)
     }
 }
 

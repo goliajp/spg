@@ -206,6 +206,27 @@ pub(super) fn date(
         _ => return Ok(v),
     };
     let only_date = col.ty == DataType::Date;
+    let zero = match &v {
+        Value::Text(_) => crate::eval::mysql_dates::zero(&shown),
+        _ if whole_part(&v) == Some(0) => Some((Value::ZeroDate, false)),
+        _ => None,
+    };
+    if let Some((zero, cut)) = zero {
+        let readable = crate::zero_dates::readable();
+        if (cut || !readable) && !w.bend {
+            return Err(rejected_date(col, w, &shown));
+        }
+        let stored = if only_date {
+            Value::ZeroDate
+        } else {
+            Value::ZeroTimestamp
+        };
+        return match (cut, readable) {
+            (true, _) => w.truncated(col, stored),
+            (false, true) => Ok(stored),
+            (false, false) => w.out_of_range(col, stored),
+        };
+    }
     let read = match &v {
         Value::Text(_) => crate::eval::mysql_dates::whole(&shown),
         _ => crate::eval::mysql_dates::whole(&padded(&shown)),

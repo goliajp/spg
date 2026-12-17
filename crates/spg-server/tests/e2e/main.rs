@@ -767,6 +767,7 @@ mod e2e_mysqlwire_unary_plus_920;
 mod e2e_mysqlwire_union_types_920;
 mod e2e_mysqlwire_view_database_920;
 mod e2e_mysqlwire_window_types_920;
+mod e2e_mysqlwire_zero_dates_920;
 mod e2e_name_arrays_920;
 mod e2e_named_composite_collation_920;
 mod e2e_native_error_text_920;
@@ -1082,6 +1083,7 @@ mod e2e_replay_collation_ddl_920;
 mod e2e_replay_default_collate_920;
 mod e2e_replay_older_release_derived_star_920;
 mod e2e_replay_older_release_log_920;
+mod e2e_replay_older_release_zero_dates_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_replay_only;
 mod e2e_replay_precision_upgrade_920;

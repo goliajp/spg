@@ -30,6 +30,7 @@
 //!
 //! Reference: <https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_packets.html>
 
+mod binary_date;
 mod binary_time;
 mod column_meta;
 mod diagnostics;
@@ -2173,7 +2174,8 @@ fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>)
         Value::BpChar(s) => {
             encode_lenenc_string(out, s.trim_end_matches(' ').as_bytes());
         }
-        Value::Date(days) => encode_binary_date(out, *days),
+        Value::ZeroDate | Value::ZeroTimestamp => out.push(0),
+        Value::Date(days) => binary_date::encode(out, *days),
         Value::Time(us) => encode_binary_time(out, *us),
         Value::Timestamp(us) => {
             let is_tz = matches!(declared, Some(DataType::Timestamptz));
@@ -2188,15 +2190,6 @@ fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>)
             encode_lenenc_string(out, text.as_bytes());
         }
     }
-}
-
-fn encode_binary_date(out: &mut Vec<u8>, days_since_epoch: i32) {
-    // 1 byte length + (4 bytes: year u16, month u8, day u8)
-    let (year, month, day) = ymd_from_days_since_epoch(days_since_epoch);
-    out.push(4);
-    out.extend_from_slice(&year.to_le_bytes());
-    out.push(month);
-    out.push(day);
 }
 
 fn encode_binary_datetime(out: &mut Vec<u8>, micros_since_epoch: i64, _is_tz: bool) {
@@ -2424,6 +2417,8 @@ fn decode_binary_param(
             let s = String::from_utf8_lossy(&bytes).into_owned();
             Ok((Value::text(s), consumed))
         }
+        // MYSQL_TYPE_DATE, DATETIME and TIMESTAMP
+        0x0a | 0x0c | 0x07 => binary_date::decode(ty == 0x0a, buf),
         other => Err(format!("unsupported binary param type 0x{other:02x}")),
     }
 }

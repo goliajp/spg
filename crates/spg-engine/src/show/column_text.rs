@@ -154,6 +154,7 @@ pub(crate) fn shown(v: &Value<'static>, col: &ColumnSchema) -> String {
     let text = match v {
         Value::Bool(b) => String::from(if *b { "1" } else { "0" }),
         Value::Timestamp(_) | Value::Time(_) => fractional(v, col.mysql_fsp.unwrap_or(0)),
+        Value::ZeroTimestamp => crate::zero_dates::text_fsp(v, col.mysql_fsp.unwrap_or(0)),
         Value::Float(x) if col.mysql_float_md.is_some() => fixed(*x, col),
         Value::Real(x) if col.mysql_float_md.is_some() => fixed(f64::from(*x), col),
         v => crate::eval::value_to_text(v),

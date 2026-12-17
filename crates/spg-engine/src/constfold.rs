@@ -179,7 +179,7 @@ fn typed_literal(v: spg_storage::Value<'static>) -> Expr {
                 scale: *scale,
             });
         }
-        _ => return Expr::Literal(crate::clock::value_to_literal(v)),
+        _ => return crate::zero_dates::written(v),
     };
     Expr::Cast {
         expr: alloc::boxed::Box::new(Expr::Literal(crate::clock::value_to_literal(v))),

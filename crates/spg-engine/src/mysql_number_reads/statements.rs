@@ -138,11 +138,17 @@ pub(crate) fn rewrite(
                 target.given(e, target.named(c));
                 target.rewrite(e);
             }
-            u.where_.iter_mut().for_each(|e| target.truth(e));
+            if let Some(e) = &mut u.where_ {
+                super::zero_nulls::rewrite_target(e, target.cols);
+                target.truth(e);
+            }
         }
         Statement::Delete(d) => {
             let target = of(&d.table, d.table_qualified);
-            d.where_.iter_mut().for_each(|e| target.truth(e));
+            if let Some(e) = &mut d.where_ {
+                super::zero_nulls::rewrite_target(e, target.cols);
+                target.truth(e);
+            }
         }
         Statement::SetUserVars(vars, _) if !crate::replay_mode::older_release() => {
             vars.iter_mut().for_each(|(_, e)| none.rewrite(e));

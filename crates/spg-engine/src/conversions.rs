@@ -2066,6 +2066,9 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
     if let Some(kind) = spg_storage::TextKind::from_type_name(n) {
         return Some(DataType::TextTyped(kind));
     }
+    if let Some(t) = crate::zero_dates::target_type(n) {
+        return Some(t);
+    }
     // `interval hour to minute`, `numeric(p,s)` and the other typmod spellings
     if crate::eval::cast::interval::typmod(n).is_some() {
         return Some(DataType::Interval);
@@ -4589,8 +4592,7 @@ pub(crate) fn coerce_value(
             Some((family, bits, addr)) => Some(Value::Inet { family, bits, addr }),
             None => {
                 // v7.39 (round 262) — PG's wording: the lowercase type
-                // name and no column suffix (the cidr arm below already
-                // had it right).
+                // name and no column suffix (the cidr arm below already had it right).
                 return Err(EngineError::Eval(EvalError::TypeMismatch {
                     detail: alloc::format!("invalid input syntax for type inet: {s:?}"),
                 }));
@@ -4706,8 +4708,7 @@ pub(crate) fn coerce_value(
                     // stored two bits wide — a column that promises a fixed
                     // width silently holding another one. PG 18.4:
                     // `bit string length 2 does not match type bit(3)`, and
-                    // `bit string too long for type bit varying(3)` past a
-                    // varying cap.
+                    // `bit string too long for type bit varying(3)` past a varying cap.
                     match bit_ty {
                         // A bare `bit` is `bit(1)` in PG, as the arm above.
                         DataType::Bit(n) => {
@@ -4766,8 +4767,7 @@ pub(crate) fn coerce_value(
         // v7.39 (round 634) — bytea to an integer reads the bytes
         // BIG-ENDIAN, all of them, and errors when the result does not fit.
         // Measured on PG: `'\x3132'` is 12594, a single `'\x31'` is 49, an
-        // empty bytea is 0, and three bytes into a smallint is
-        // "smallint out of range".
+        // empty bytea is 0, and three bytes into a smallint is "smallint out of range".
         (Value::Bytes(b), DataType::SmallInt | DataType::Int | DataType::BigInt) => {
             let mut acc: i128 = 0;
             for byte in b.iter() {
@@ -4800,8 +4800,7 @@ pub(crate) fn coerce_value(
         // 9.0.0 — and `"char"` is a SIGNED byte, so the integer must be
         // one: PG 18.6 accepts -128..127 and raises `"char" out of
         // range` outside, where SPG took the low byte of anything
-        // (`128::"char"` was accepted and `(-128)::"char"::int`
-        // answered 128).
+        // (`128::"char"` was accepted and `(-128)::"char"::int` answered 128).
         (Value::Int(n), DataType::Char1) => Some(Value::Char1(char1_from_int(i64::from(n))?)),
         (Value::SmallInt(n), DataType::Char1) => Some(Value::Char1(char1_from_int(i64::from(n))?)),
         (Value::BigInt(n), DataType::Char1) => Some(Value::Char1(char1_from_int(n)?)),
@@ -4809,8 +4808,7 @@ pub(crate) fn coerce_value(
             // v7.39 (read01 utils/adt, char.c) — charin accepts the
             // `\ooo` octal form charout produces for high bytes
             // ('\101'::"char" = 'A'); otherwise the FIRST byte, with
-            // any remainder silently discarded (PG's compatibility
-            // provision); empty = 0x00.
+            // any remainder silently discarded (PG's compatibility provision); empty = 0x00.
             let bytes = s.as_bytes();
             if bytes.len() == 4
                 && bytes[0] == b'\\'
@@ -4894,8 +4892,7 @@ pub(crate) fn coerce_value(
             Some((a, b, c)) => Some(Value::Line { a, b, c }),
             None => {
                 // v7.39 (round 775, F31 J6) — the degenerate `{0,0,C}`
-                // form gets PG's OWN sentence (measured), not the
-                // generic syntax one.
+                // form gets PG's OWN sentence (measured), not the generic syntax one.
                 let zero_ab = s
                     .trim()
                     .strip_prefix('{')
@@ -5112,8 +5109,7 @@ pub(crate) fn coerce_value(
         (Value::Text(s), DataType::BoolArray) => {
             // v7.39 (read01 round 92) — a 2-D bool literal `{{t,f},{f,t}}`
             // becomes a BoolArray2D (the ::int[]/::text[] cast path learned this
-            // separately; the typed-array coerce path routes here). 1-D stays a
-            // BoolArray.
+            // separately; the typed-array coerce path routes here). 1-D stays a BoolArray.
             if let Some(rows) = crate::eval::values::split_2d_rows(&s) {
                 let mut row_vals: Vec<Value<'static>> = Vec::with_capacity(rows.len());
                 for r in &rows {
@@ -5552,6 +5548,10 @@ pub(crate) fn coerce_value(
         }
         // DATE ↔ TIMESTAMP convertibility (DATE → midnight,
         // TIMESTAMP → day truncation).
+        (Value::ZeroDate | Value::ZeroTimestamp, DataType::Date) => Some(Value::ZeroDate),
+        (Value::ZeroDate | Value::ZeroTimestamp, DataType::Timestamp | DataType::Timestamptz) => {
+            Some(Value::ZeroTimestamp)
+        }
         (Value::Date(i32::MAX), DataType::Timestamp | DataType::Timestamptz) => {
             Some(Value::Timestamp(i64::MAX))
         }

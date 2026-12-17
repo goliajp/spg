@@ -83,6 +83,7 @@ pub(crate) fn temporal_number(v: Value<'static>) -> Value<'static> {
         Value::Date(d) => super::format_date(*d),
         Value::Timestamp(us) => super::format_timestamp(*us),
         Value::Time(us) => super::format_time(*us),
+        Value::ZeroDate | Value::ZeroTimestamp => return Value::BigInt(0),
         _ => return v,
     };
     let (neg, body) = shown
@@ -209,7 +210,7 @@ pub(super) fn coerce_interval_base(operand: &mut Value<'static>) -> bool {
         Value::Int(n) => (Some(i64::from(*n)), alloc::format!("{n}")),
         Value::BigInt(n) => (Some(*n), alloc::format!("{n}")),
         Value::Text(s) => {
-            let v = super::mysql_dates::value(s);
+            let v = super::mysql_dates::value(s).filter(|v| !crate::zero_dates::is_zero(v));
             let none = v.is_none();
             if none {
                 crate::mysql_truncation::note_datetime(s);
@@ -222,7 +223,7 @@ pub(super) fn coerce_interval_base(operand: &mut Value<'static>) -> bool {
             let whole = shown.split('.').next().and_then(|w| w.parse().ok());
             (whole, shown)
         }
-        _ => return false,
+        v => return crate::zero_dates::is_zero(v),
     };
     match digits.and_then(super::functions::mysql_int_as_temporal) {
         Some(v) => {

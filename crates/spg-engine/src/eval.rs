@@ -29,7 +29,9 @@ pub(crate) mod mysql_temporal_cmp;
 pub(crate) mod mysql_truth;
 pub(crate) use mysql_truth::{as_mysql_truth, predicate_is_true};
 use mysql_truth::{eval_mysql_connective, mysql_not, mysql_truthy};
+mod in_list;
 pub(crate) mod mysql_unix_timestamp;
+mod mysql_zero_fns;
 use mysql_numbers::{is_decimal, mysql_negate_text, mysql_number_cast};
 pub(crate) use mysql_numbers::{mysql_cast_integer_text, value_is_zero};
 pub(crate) use mysql_numbers::{mysql_double_of, mysql_leading_number, mysql_number_of};
@@ -2079,6 +2081,9 @@ fn eval_cast_arm(
     }
     let pushed = array_cast::constructor(expr, target);
     let v = eval_expr(pushed.as_ref().unwrap_or(expr), row, ctx)?;
+    if let Some(v) = crate::zero_dates::of_target(&v, target) {
+        return Ok(v);
+    }
     if let Some(r) = crate::user_casts::apply(expr, target, &v, ctx) {
         return r;
     }
@@ -3991,7 +3996,16 @@ fn eval_case_arm(
     };
     for (when_expr, then_expr) in branches {
         let when_value = eval_expr(when_expr, row, ctx)?;
+        let by_date = (operand.as_deref().zip(operand_value.as_ref()))
+            .filter(|_| ctx.mysql_dialect)
+            .and_then(|(o, v)| {
+                // a zero date is read in any `sql_mode` here, as a column's text is
+                let zero = matches!(&when_value, Value::Text(s) if mysql_dates::zero(s).is_some());
+                let when = if zero { o } else { when_expr };
+                mysql_temporal_cmp::compare(BinOp::Eq, o, when, v, &when_value, ctx)
+            });
         let matched = match &operand_value {
+            _ if let Some(equal) = by_date => matches!(equal?, Value::Bool(true)),
             // v7.39 (round 346, M1) — the WHEN condition is a truth value, not a boolean-shaped
             // one: `CASE WHEN 1 THEN 'a' END` used to answer NULL in BOTH dialects, where MariaDB
             // answers `a` and PG raises `argument of CASE/WHEN must be type boolean`.
@@ -4047,7 +4061,7 @@ fn eval_in_list_arm(
     // PG resolves the whole list's type BEFORE comparing anything, so `1 IN (1, 'a'::text)` is
     // refused, where comparing item by item stops at the first match and answers true. Checked
     // statically: evaluating the rest of the list to inspect it would change when side effects fire.
-    require_in_list_comparable(expr, list, ctx)?;
+    in_list::require_comparable(expr, list, ctx)?;
     collation_use::check("string comparison", core::iter::once(expr).chain(list), ctx)?;
     // a MySQL session folds text before the membership test, so `t IN ('FOO')` matches 'Foo'.
     // `BINARY` is not reachable through a bare column needle here; the fold is text-only. v7.39
@@ -4211,6 +4225,12 @@ pub(crate) fn extract_from_value(
         && let Some(n) = mysql_dates::time_part(us, field)
     {
         return Ok(Value::numeric(n.into(), 0));
+    }
+    if crate::zero_dates::is_zero(&v) {
+        return match crate::zero_dates::unrepresentable(&v, None, None) {
+            Some(e) if !ctx.mysql_dialect => Err(e),
+            _ => Ok(mysql_zero_fns::extracted(field)),
+        };
     }
     // WEEK is MySQL's week of mode 0, not the ISO one
     if ctx.mysql_dialect && *field == spg_sql::ast::ExtractField::Week {
@@ -5645,77 +5665,6 @@ impl crate::Engine {
 /// to, reporting the value (not a type mismatch) when it will not convert.
 fn unify_array_elements(items: &[Expr], vals: &mut [Value<'static>]) -> Result<(), EvalError> {
     unify_construct_values("ARRAY", items, vals)
-}
-
-/// v7.39 (round 238) — an `IN (...)` list must be comparable with its needle. Reports the operator
-/// the way PG does ("operator does not exist: integer = text"), and — like round 237 — judges only
-/// the operands whose type is genuinely known.
-fn require_in_list_comparable(
-    needle: &Expr,
-    list: &[Expr],
-    ctx: &EvalContext<'_>,
-) -> Result<(), EvalError> {
-    // MySQL compares across types
-    if ctx.mysql_dialect {
-        return Ok(());
-    }
-    let known_ty = |e: &Expr| {
-        matches!(e, Expr::Cast { .. } | Expr::Literal(_) | Expr::Column(_))
-            .then(|| ctx.describe(e).map(|s| s.ty))
-            .flatten()
-    };
-    // An untyped literal adopts the needle's type, so it never conflicts,
-    // and so does a reg cast, which carries an oid but describes as text.
-    let reg_cast = |e: &Expr| {
-        match e {
-            Expr::Cast { target, .. } => match target {
-                spg_sql::ast::CastTarget::RegClass | spg_sql::ast::CastTarget::RegType => true,
-                // `regproc` and `regnamespace` have no variant of their
-                // own; they arrive through the generic named path.
-                spg_sql::ast::CastTarget::Named(n) => {
-                    n.eq_ignore_ascii_case("regproc")
-                        || n.eq_ignore_ascii_case("regnamespace")
-                        || n.eq_ignore_ascii_case("regtype")
-                        || n.eq_ignore_ascii_case("regclass")
-                }
-                _ => false,
-            },
-            _ => false,
-        }
-    };
-    let untyped = |e: &Expr| {
-        reg_cast(e)
-            || matches!(
-                e,
-                Expr::Literal(spg_sql::ast::Literal::String(_))
-                    | Expr::Literal(spg_sql::ast::Literal::Null)
-            )
-    };
-    // The needle can be untyped too (`NULL IN (1,2)`): SPG has no `Unknown` DataType, so a bare
-    // NULL describes as TEXT and would look like a text needle conflicting with integer list items.
-    if untyped(needle) {
-        return Ok(());
-    }
-    let Some(nt) = known_ty(needle) else {
-        return Ok(());
-    };
-    for item in list {
-        if untyped(item) {
-            continue;
-        }
-        let Some(it) = known_ty(item) else { continue };
-        if !crate::conversions::types_unify(nt, it) {
-            return Err(EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "operator does not exist: {} = {}\nHINT:  No operator matches the given name \
-                     and argument types. You might need to add explicit type casts.",
-                    crate::conversions::pg_type_name_for_error(nt),
-                    crate::conversions::pg_type_name_for_error(it),
-                ),
-            });
-        }
-    }
-    Ok(())
 }
 
 /// Branch-type resolution from declared types, for constructs whose branches must not all run: CASE

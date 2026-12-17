@@ -1087,8 +1087,7 @@ fn range_offset_bounds(
     slice: &[(Vec<Value<'static>>, Vec<(Value, bool, Option<bool>)>, usize)],
 ) -> Result<(usize, usize), EngineError> {
     // An INTERVAL offset drives the temporal path (DATE / TIMESTAMP
-    // ORDER BY key); the numeric-f64 path below handles integer /
-    // numeric offsets.
+    // ORDER BY key); the numeric-f64 path below handles integer / numeric offsets.
     if matches!(
         start,
         FrameBound::IntervalPreceding { .. } | FrameBound::IntervalFollowing { .. }
@@ -1172,6 +1171,8 @@ fn range_order_key_micros(key: &[(Value, bool, Option<bool>)]) -> Option<(i64, b
     let micros = match v {
         Value::Date(d) => crate::conversions::date_days_to_micros(*d),
         Value::Timestamp(t) => *t,
+        // ahead of any date MySQL holds
+        v if crate::zero_dates::is_zero(v) => crate::conversions::date_days_to_micros(-1_000_000),
         _ => return None,
     };
     Some((micros, !*desc))
@@ -1341,8 +1342,7 @@ fn groups_offset_bounds(
 }
 
 /// Find the inclusive index of the first row with the same ORDER
-/// BY key as `slice[i]`. Slice is already sorted by partition then
-/// order, so peers are contiguous.
+/// BY key as `slice[i]`. Slice is already sorted by partition then order, so peers are contiguous.
 #[allow(clippy::type_complexity)]
 fn peer_group_start(
     slice: &[(Vec<Value<'static>>, Vec<(Value, bool, Option<bool>)>, usize)],

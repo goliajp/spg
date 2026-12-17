@@ -161,6 +161,9 @@ fn column_hash(v: &Value<'_>) -> Option<u64> {
         Value::Text(s) => hash_bytes(s.as_bytes(), PARTITION_SEED),
         // trailing blanks do not count
         Value::BpChar(s) => hash_bytes(s.trim_end_matches(' ').as_bytes(), PARTITION_SEED),
+        Value::ZeroDate | Value::ZeroTimestamp => {
+            hash_i64(crate::zero_dates::place(v)?, PARTITION_SEED)
+        }
         other => unreachable!("a HASH partition key of a type the DDL refuses: {other:?}"),
     })
 }

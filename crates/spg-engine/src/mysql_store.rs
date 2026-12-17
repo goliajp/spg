@@ -115,7 +115,12 @@ fn carried(v: Value<'static>, col: &ColumnSchema) -> Value<'static> {
     let v = crate::aggregate::mysql_avg::exact_value(v);
     match col.ty {
         _ if col.inline_enum_variants.is_some() || col.inline_set_variants.is_some() => match v {
-            Value::Bytes(_) | Value::Date(_) | Value::Timestamp(_) | Value::Time(_) => text(v),
+            Value::Bytes(_)
+            | Value::Date(_)
+            | Value::Timestamp(_)
+            | Value::Time(_)
+            | Value::ZeroDate
+            | Value::ZeroTimestamp => text(v),
             v => v,
         },
         // a TEXT or BLOB column takes a FLOAT's own digits, a shorter one its DOUBLE's
@@ -126,9 +131,18 @@ fn carried(v: Value<'static>, col: &ColumnSchema) -> Value<'static> {
         DataType::Text | DataType::Varchar(_) | DataType::Char(_) => text(v),
         DataType::Bytes => bytes(v),
         t if is_numeric_type(t) => number(v),
-        DataType::Year if matches!(v, Value::Timestamp(_) | Value::Time(_)) => temporal_number(v),
+        DataType::Year
+            if matches!(v, Value::Timestamp(_) | Value::Time(_))
+                || crate::zero_dates::is_zero(&v) =>
+        {
+            temporal_number(v)
+        }
         DataType::Date | DataType::Timestamp | DataType::Timestamptz | DataType::Time => match v {
-            Value::Date(_) if col.ty == DataType::Time => Value::Time(0),
+            Value::Date(_) | Value::ZeroDate | Value::ZeroTimestamp if col.ty == DataType::Time => {
+                Value::Time(0)
+            }
+            // FALSE is the number 0, a zero date
+            Value::Bool(_) if col.ty != DataType::Time => number(v),
             Value::Year(_) | Value::Bool(_) | Value::Bytes(_) | Value::Json(_) => text(v),
             v => v,
         },
