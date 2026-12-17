@@ -80,6 +80,9 @@ the current build; this file is a release-organized view.
   answer MySQL's result sets, for several tables, views, temporary tables
   and names that do not exist, and take MySQL's options. `CHECKSUM TABLE`
   gives the number MySQL gives for the same rows.
+- MySQL `SHOW COLUMNS` of a temporary table writes `NULL` in `Extra` for a
+  column with nothing to say and leaves `DEFAULT_GENERATED` out, and
+  `ANALYZE` takes `TABLES` for `TABLE`.
 
 - In a MySQL session without strict `sql_mode`, `UPDATE … SET col = NULL`
   on a NOT NULL column stores MySQL's implicit value for the type and

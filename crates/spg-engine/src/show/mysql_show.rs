@@ -237,6 +237,7 @@ impl Engine {
             columns.remove(2);
         }
         let keys = super::column_keys(cat, t);
+        let temporary = bare_of(&t.schema().name).starts_with(Catalog::TEMP_NAME_MARKER);
         let row = |(i, c): (usize, &ColumnSchema)| {
             let default = match column_text::default(c) {
                 Default::None => Value::Null,
@@ -250,7 +251,11 @@ impl Engine {
                 Value::text::<&str>(if c.nullable { "YES" } else { "NO" }),
                 Value::text::<&str>(keys[i].shown()),
                 default,
-                Value::text(column_text::extra(c)),
+                Value::text(if temporary {
+                    column_text::temporary_extra(c)
+                } else {
+                    column_text::extra(c)
+                }),
             ];
             if full {
                 let comment = c.mysql.as_ref().and_then(|m| m.comment.clone());
