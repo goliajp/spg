@@ -1024,6 +1024,7 @@ mod e2e_policy_constants_920;
 mod e2e_polroles_oids_900;
 mod e2e_positional_order_round80;
 mod e2e_positional_params_920;
+mod e2e_postgresql_reads_zero_dates_920;
 mod e2e_prefix_walk_nullable_v7411;
 mod e2e_prepare_execute_pg_dump_compat;
 mod e2e_prepare_param_deduction_v7384;
