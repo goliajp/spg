@@ -24,12 +24,12 @@ pub(crate) fn my() -> Engine {
     e
 }
 
-fn run(e: &mut Engine, sql: &str) {
+pub(crate) fn run(e: &mut Engine, sql: &str) {
     e.execute(sql).unwrap_or_else(|x| panic!("{sql}: {x}"));
 }
 
 /// The rows of `sql`, as the engine's text.
-fn rows(e: &mut Engine, sql: &str) -> Vec<String> {
+pub(crate) fn rows(e: &mut Engine, sql: &str) -> Vec<String> {
     let QueryResult::Rows { rows, columns } =
         e.execute(sql).unwrap_or_else(|x| panic!("{sql}: {x}"))
     else {
@@ -351,45 +351,6 @@ fn a_bound_value_a_default_and_a_view_keep_it() {
 }
 
 #[test]
-fn a_date_compares_with_a_number_by_its_digits() {
-    let mut e = my();
-    run(
-        &mut e,
-        "CREATE TABLE n (id int, d date, dt datetime, KEY (d), KEY (dt))",
-    );
-    run(
-        &mut e,
-        "INSERT INTO n VALUES (1, '2020-01-02', '2020-01-02 03:04:05'), (2, '1970-01-03', NULL)",
-    );
-    for (cond, ids) in [
-        ("d = 20200102", "1"),
-        // an index holds days: 2 is none of them
-        ("d = 2", "NULL"),
-        ("d > 19700103", "1"),
-        ("d IN (19700103, 5)", "2"),
-        ("dt = 20200102030405", "1"),
-        ("dt < 20200102030405.5", "1"),
-        ("19700103 = d", "2"),
-    ] {
-        let sql = format!("SELECT group_concat(id ORDER BY id) FROM n WHERE {cond}");
-        assert_eq!(rows(&mut e, &sql), [ids], "{cond}");
-    }
-    check(
-        &mut e,
-        &[
-            (
-                "SELECT count(*) FROM n JOIN (SELECT 20200102 AS k) q ON n.d = q.k",
-                &["1"],
-            ),
-            (
-                "SELECT cast(d AS signed), cast(dt AS unsigned) FROM n WHERE id = 1",
-                &["20200102|20200102030405"],
-            ),
-        ],
-    );
-}
-
-#[test]
 fn an_interval_frame_and_a_partition_hold_it() {
     let mut e = my();
     run(
@@ -417,7 +378,16 @@ fn an_interval_frame_and_a_partition_hold_it() {
         &mut e,
         "CREATE TABLE r0 PARTITION OF r FOR VALUES FROM (MINVALUE) TO ('2000-01-01')",
     );
+    run(
+        &mut e,
+        "CREATE TABLE rt (t timestamp) PARTITION BY RANGE (t)",
+    );
+    run(
+        &mut e,
+        "CREATE TABLE rt0 PARTITION OF rt FOR VALUES FROM (MINVALUE) TO ('2000-01-01')",
+    );
     e.set_mysql_dialect(true);
+    run(&mut e, "INSERT INTO rt SELECT dt FROM z WHERE id = 1");
     run(&mut e, "INSERT INTO h SELECT d FROM z WHERE id = 1");
     run(&mut e, "INSERT INTO r SELECT d FROM z WHERE id = 1");
     run(&mut e, "ALTER TABLE r ALTER d SET DEFAULT '0000-00-00'");
@@ -428,6 +398,7 @@ fn an_interval_frame_and_a_partition_hold_it() {
         &[
             ("SELECT d FROM h", &["0000-00-00"]),
             ("SELECT d FROM r0", &["0000-00-00", "0000-00-00"]),
+            ("SELECT count(*) FROM rt0 WHERE t = 0", &["1"]),
         ],
     );
 }
