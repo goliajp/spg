@@ -1044,7 +1044,7 @@ impl<'a> SegmentReader<'a> {
     }
 
     /// v7.23/v7.27 — the codec version implied by this segment's
-    /// inner magic (0 legacy / 46 / 47). Callers thread this into
+    /// inner magic (0 legacy / 46 / 47 / 160). Callers thread this into
     /// `decode_row_body_dense`.
     #[must_use]
     pub fn codec_version(&self) -> u8 {
@@ -1133,7 +1133,7 @@ impl OwnedSegment {
     }
 
     /// v7.23/v7.27 — the codec version implied by this segment's
-    /// inner magic (0 legacy / 46 / 47). Callers thread this into
+    /// inner magic (0 legacy / 46 / 47 / 160). Callers thread this into
     /// `decode_row_body_dense`.
     #[must_use]
     pub fn codec_version(&self) -> u8 {
