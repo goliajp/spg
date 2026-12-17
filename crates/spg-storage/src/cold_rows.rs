@@ -106,6 +106,7 @@ impl Table {
     /// stale reference still names never becomes another row's.
     pub fn truncate(&mut self) {
         if self.has_cold_rows_fast() {
+            self.forget_cold_keys();
             for idx in &mut self.indices {
                 if let IndexKind::BTree(map) = &mut idx.kind {
                     *map = PersistentBTreeMap::new();
@@ -173,7 +174,7 @@ impl Table {
                 column: column_name.into(),
             }
         })?;
-        self.indices.push(Index {
+        self.push_index(Index {
             declared_am: None,
             kind: IndexKind::BTree(map),
             holds_cold: cold > 0,

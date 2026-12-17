@@ -255,11 +255,17 @@ impl Engine {
     /// have several, and one more for an index where a version failed, its
     /// `failed` the first failure. The other versions and indexes go on,
     /// since a merge done before it exists nowhere but in the reports until
-    /// the caller has persisted it (see [`CompactReport`]).
+    /// the caller has persisted it (see [`CompactReport`]). Refused while
+    /// any transaction is open, as a freeze is: one that made a cold row
+    /// hot or deleted it repeats that at COMMIT by the row's segment, which
+    /// a merge renumbers. A log replays it where it ran.
     pub fn compact_cold_segments_with_target(
         &mut self,
         target_segment_bytes: u64,
     ) -> Result<Vec<(String, String, CompactReport)>, EngineError> {
+        if self.in_transaction() && !crate::replay_mode::active() {
+            return Err(EngineError::Unsupported("a transaction is open".into()));
+        }
         let mut reports: Vec<(String, String, CompactReport)> = Vec::new();
         for tname in self.active_catalog().table_names() {
             if is_internal_table_name(&tname) {

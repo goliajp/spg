@@ -19,6 +19,12 @@
 //! `encode_row_body_dense` so the catalog's reverse decode in
 //! `resolve_cold_locator` round-trips to the right `Row`.
 
+mod cold_key_map;
+mod cold_key_match;
+mod cold_keys;
+mod cold_rows_920;
+mod cold_rows_per_table;
+
 use spg_engine::{Engine, QueryResult};
 use spg_storage::{
     Catalog, IndexKey, RowLocator, SEGMENT_PAGE_BYTES, Value, encode_row_body_dense, encode_segment,

@@ -100,6 +100,42 @@ impl Database {
     }
 }
 
+/// v7.2.1 — pick the highest-`hot_bytes` user table with a
+/// BTree integer-PK index. Returns `(table, index_name)` so the
+/// caller can dispatch through `freeze_oldest_to_cold`.
+pub(crate) fn pick_freeze_target(db: &Database) -> Option<(String, String)> {
+    let cat = db.engine.catalog();
+    let mut best: Option<(String, String, u64)> = None;
+    for name in cat.table_names() {
+        let Some(t) = cat.get(&name) else { continue };
+        if t.row_count() == 0 {
+            continue;
+        }
+        let cols = &t.schema().columns;
+        let Some(idx) = t.indices().iter().find(|i| {
+            matches!(i.kind, spg_storage::IndexKind::BTree(_))
+                && i.column_position < cols.len()
+                && matches!(
+                    cols[i.column_position].ty,
+                    spg_storage::DataType::SmallInt
+                        | spg_storage::DataType::Int
+                        | spg_storage::DataType::BigInt
+                )
+        }) else {
+            continue;
+        };
+        let hot = t.hot_bytes();
+        match best {
+            None => best = Some((name, idx.name.clone(), hot)),
+            Some((_, _, best_hot)) if hot > best_hot => {
+                best = Some((name, idx.name.clone(), hot));
+            }
+            _ => {}
+        }
+    }
+    best.map(|(t, i, _)| (t, i))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

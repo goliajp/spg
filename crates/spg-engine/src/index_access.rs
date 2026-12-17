@@ -2874,7 +2874,7 @@ fn try_expression_index_seek(
     Some(out)
 }
 
-fn probe_key(
+pub(crate) fn probe_key(
     schema_cols: &[ColumnSchema],
     col_pos: usize,
     value: &Value<'_>,

@@ -14,6 +14,8 @@ use crate::eval::EvalContext;
 use crate::system_columns::{mentions_system_column, with_system_columns};
 use crate::{CancelToken, Engine, EngineError};
 
+mod pins;
+
 /// The table and WHERE of an UPDATE or DELETE.
 pub(super) struct Target<'a> {
     pub(super) table: &'a str,
@@ -61,14 +63,17 @@ impl Engine {
     }
 
     /// Makes the cold rows `clause` updates for `rows` hot ones: those with
-    /// the primary key of one.
+    /// the primary key of one. A release before 9.2.0 made none hot, and
+    /// replaying its log makes none either.
     pub(super) fn promote_conflicting(
         &mut self,
         table_name: &str,
         clause: &spg_sql::ast::OnConflictClause,
         rows: &[Vec<Value<'static>>],
     ) -> Result<(), EngineError> {
-        if !matches!(clause.action, spg_sql::ast::OnConflictAction::Update { .. }) {
+        if crate::replay_mode::older_release()
+            || !matches!(clause.action, spg_sql::ast::OnConflictAction::Update { .. })
+        {
             return Ok(());
         }
         let catalog = self.active_catalog();
@@ -118,9 +123,10 @@ impl Engine {
     }
 
     /// The key of the table of the cold rows `target` names, and the rows.
-    /// A WHERE that pins a column by equality reads only what an index on the
-    /// column files under the value; every other index holding cold rows is
-    /// read whole.
+    /// A WHERE that pins the primary key reads what the table's map of cold
+    /// rows files under it (see [`pins`]). Else one that pins a column by
+    /// equality reads only what an index on the column files under the
+    /// value, and every other index holding cold rows is read whole.
     fn cold_targets(
         &self,
         target: &Target<'_>,
@@ -140,6 +146,9 @@ impl Engine {
             let named = self.cold_keys_as_910(table, target, cancel)?;
             return Ok(named.map(|(index, keys)| (table_key, Named::Keys(index, keys))));
         }
+        if let Some(rows) = self.cold_targets_by_key(table, target, cancel)? {
+            return Ok(Some((table_key, Named::Rows(rows))));
+        }
         let pinned = target
             .where_
             .and_then(|w| self.pinned_column(table, target, w));
@@ -157,6 +166,40 @@ impl Engine {
             rows.extend(cold.into_iter().map(|c| (c.index, c.key, c.segment)));
         }
         Ok(Some((table_key, Named::Rows(rows))))
+    }
+
+    /// The cold rows a WHERE pinning every column of the primary key names,
+    /// through the table's map of them; `None` where it pins less, or a
+    /// column [`pins::pk_keys`] does not take, or the map is incomplete.
+    fn cold_targets_by_key(
+        &self,
+        table: &Table,
+        target: &Target<'_>,
+        cancel: CancelToken<'_>,
+    ) -> Result<Option<Vec<(String, IndexKey, u32)>>, EngineError> {
+        let schema = table.schema();
+        let (Some(w), Some(pk)) = (
+            target.where_,
+            (schema.uniqueness_constraints.iter()).find(|u| u.is_primary_key),
+        ) else {
+            return Ok(None);
+        };
+        let alias = target.alias.unwrap_or(target.table);
+        let mysql = self.sess().speaks_mysql;
+        let Some(keys) = pins::pk_keys(w, table, alias, mysql, &pk.columns) else {
+            return Ok(None);
+        };
+        let catalog = self.active_catalog();
+        let Some(cold) = ColdKeys::of(catalog, table).filter(ColdKeys::complete) else {
+            return Ok(None);
+        };
+        debug_assert_eq!(cold.pk(), pk.columns.as_slice());
+        let met = self.meeting_where(table, target, cold.pinned(&keys), cancel)?;
+        Ok(Some(
+            met.into_iter()
+                .map(|c| (c.index, c.key, c.segment))
+                .collect(),
+        ))
     }
 
     /// The column and key a WHERE of the form `column = value` pins.

@@ -244,6 +244,7 @@ impl Catalog {
         merged: u32,
     ) {
         let table = self.get_mut(table_name).expect("checked by cold_index");
+        table.forget_cold_keys();
         let idx = table.indices.iter_mut().find(|i| i.name == index_name);
         let IndexKind::BTree(map) = &mut idx.expect("checked by cold_index").kind else {
             unreachable!("checked by cold_index");

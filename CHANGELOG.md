@@ -41,7 +41,28 @@ the current build; this file is a release-organized view.
   same. `UPDATE`, `DELETE`, `TRUNCATE`, and `INSERT` of a primary key a cold
   row has, with or without `ON CONFLICT`, now act on cold rows as on others,
   and the log 9.1.0 wrote for changes to them replays to what it had
-  committed.
+  committed, with one exception: where the data directory cannot tell
+  whether the database was opened again between a freeze and a later
+  statement, an `INSERT … SELECT` from the table is replayed reading its
+  cold rows, and so is an `ON CONFLICT` on an expression index, so the
+  replay can hold rows 9.1.0 did not insert.
+- `Database::freeze_oldest_to_cold` returns an error while a transaction
+  is open, and the embedded background freezer skips its turn while one is
+  open; `COMPACT COLD SEGMENTS` is refused while a transaction is open as
+  well. A transaction that wrote a cold row could otherwise lose the write
+  at `COMMIT`.
+- A table whose cold rows are filed under another column than its primary
+  key keeps a map from primary key to cold row, made by the first statement
+  that needs it, so an `INSERT`, and an `UPDATE` or `DELETE` naming the
+  primary key, no longer read every cold row; `COMMIT` checks only the
+  transaction's own rows against them. A statement that changes a cold row
+  (`UPDATE`, `DELETE`, `ON CONFLICT DO UPDATE` of one) makes the map be
+  read again once.
+- In a MySQL session, a `bigint` primary key compared to a string literal
+  beyond 2^53 is compared exactly when the row is in the cold tier, as it
+  is when the row is hot: `DELETE
+  FROM b WHERE id = '9007199254740992'` no longer deletes the cold row
+  9007199254740993.
 - Embedded WAL recovery and point-in-time restore replay SQL with the
   session settings it ran with, including MySQL `sql_mode` and PostgreSQL
   `search_path`. Previously, replay could reject a keyless `UPDATE`, split

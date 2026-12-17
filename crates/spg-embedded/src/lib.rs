@@ -135,6 +135,7 @@ use std::thread::{self, JoinHandle};
 
 mod checkpoint_worker;
 mod cold_files;
+use cold_files::pick_freeze_target;
 mod control;
 mod crash;
 mod kept_commits;
@@ -170,7 +171,8 @@ use wal_scan::parse_wal_prefix;
 /// `Engine`. Microseconds since the Unix epoch; clamps to
 /// `i64::MAX` if the system clock is far-future. Used by SQL's
 /// `NOW()` / `CURRENT_TIMESTAMP` / `CURRENT_DATE` rewrite layer
-/// so PG-idiomatic time queries work without the caller wiring their own clock.
+/// so PG-idiomatic time queries work without the caller wiring
+/// their own clock.
 /// v7.36 (mailrs ask #4) — flatten an `EXPLAIN` QueryResult into
 /// the QUERY PLAN string lines. `EXPLAIN` always returns a single-
 /// column TEXT table; anything else is treated as no plan output.
@@ -212,7 +214,8 @@ fn autowarm_cold_tier_on_open(db: &Database) {
     // inject a wait that fires after open_path's commit but before the
     // first warm-up pass: simulates "concurrent client hits cold pages
     // while warm-up is still doing its initial scan". Pairs with
-    // `checkpoint_cow_swap_post` for full crash-recovery race coverage.
+    // `checkpoint_cow_swap_post` for full crash-recovery race
+    // coverage.
     spg_engine::injection_point!("cold_tier_wakeup_resume", &budget_ms);
     let start = std::time::Instant::now();
     let touched = db.warm_up_cold_tier();
@@ -4014,42 +4017,6 @@ fn background_freezer_loop(
         }
         guard.compact_when_due(&opts, &mut settled);
     }
-}
-
-/// v7.2.1 — pick the highest-`hot_bytes` user table with a
-/// BTree integer-PK index. Returns `(table, index_name)` so the
-/// caller can dispatch through `freeze_oldest_to_cold`.
-fn pick_freeze_target(db: &Database) -> Option<(String, String)> {
-    let cat = db.engine.catalog();
-    let mut best: Option<(String, String, u64)> = None;
-    for name in cat.table_names() {
-        let Some(t) = cat.get(&name) else { continue };
-        if t.row_count() == 0 {
-            continue;
-        }
-        let cols = &t.schema().columns;
-        let Some(idx) = t.indices().iter().find(|i| {
-            matches!(i.kind, spg_storage::IndexKind::BTree(_))
-                && i.column_position < cols.len()
-                && matches!(
-                    cols[i.column_position].ty,
-                    spg_storage::DataType::SmallInt
-                        | spg_storage::DataType::Int
-                        | spg_storage::DataType::BigInt
-                )
-        }) else {
-            continue;
-        };
-        let hot = t.hot_bytes();
-        match best {
-            None => best = Some((name, idx.name.clone(), hot)),
-            Some((_, _, best_hot)) if hot > best_hot => {
-                best = Some((name, idx.name.clone(), hot));
-            }
-            _ => {}
-        }
-    }
-    best.map(|(t, i, _)| (t, i))
 }
 
 /// v7.7.6 — decode one WAL record from a byte tail. Returns

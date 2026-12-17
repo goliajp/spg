@@ -24,6 +24,10 @@ use crate::{Engine, EngineError};
 mod batch_keys;
 mod check_eval;
 pub(crate) mod cold_keys;
+mod cold_rows_by_pk;
+pub(crate) use cold_rows_by_pk::{
+    iter_cold_rows_of_parent, iter_cold_rows_with_locator_map, iter_cold_rows_with_pk_key,
+};
 mod conflict_key_exists;
 use conflict_key_exists::on_conflict_key_exists;
 mod deferred_exclusions;
@@ -2995,128 +2999,6 @@ fn parse_check_cached(src: &str) -> Result<alloc::rc::Rc<Expr>, spg_sql::parser:
 
 pub(crate) use check_eval::enforce_check_constraints;
 
-/// v7.36 — enumerate cold-tier rows of `parent` for FK / UNIQUE
-/// validation paths that can't reach `Engine::iter_cold_rows_of_table`
-/// (free-function callers with a `&Catalog` instead of `&Engine`).
-/// Same shape: PK-backed BTree iteration + `resolve_cold_locator`
-/// per cold locator, no dedup state because the PK uniqueness contract gives per-row uniqueness.
-pub(crate) fn iter_cold_rows_of_parent(
-    catalog: &Catalog,
-    parent: &spg_storage::Table,
-) -> Vec<Row<'static>> {
-    let schema = parent.schema();
-    let Some(pk_col_pos) = schema
-        .uniqueness_constraints
-        .iter()
-        .find(|u| u.is_primary_key && u.columns.len() == 1)
-        .map(|u| u.columns[0])
-    else {
-        return Vec::new();
-    };
-    let Some(idx) = parent.indices().iter().find(|i| {
-        i.column_position == pk_col_pos && matches!(i.kind, spg_storage::IndexKind::BTree(_))
-    }) else {
-        return Vec::new();
-    };
-    let table_name = schema.name.as_str();
-    let mut out = Vec::new();
-    for (key, locators) in idx.iter_asc() {
-        for loc in locators {
-            if let spg_storage::RowLocator::Cold { segment_id, .. } = loc
-                && let Some(row) = catalog.resolve_cold_locator(table_name, *segment_id, key)
-            {
-                out.push(row);
-            }
-        }
-    }
-    out
-}
-
-/// v7.36 — companion to `iter_cold_rows_of_parent` that also
-/// builds a `(segment_id, page_offset) → cold_offset` map for the
-/// INL probe. Walking the PK BTree yields one cold row per
-/// uniquely-identified locator (the PK uniqueness contract gives
-/// per-row dedup), so the offset assigned during materialisation
-/// is the row's index in the returned Vec. The map is then used
-/// by `JoinSrc::Mixed::cold_locator_offset` to translate a Cold
-/// locator coming from ANY index on the same table — locators
-/// across indices share the same `(segment_id, page_offset)` for the same row.
-pub(crate) fn iter_cold_rows_with_locator_map(
-    catalog: &Catalog,
-    table: &spg_storage::Table,
-) -> (Vec<Row<'static>>, hashbrown::HashMap<i64, usize>) {
-    let schema = table.schema();
-    let Some(pk_col_pos) = schema
-        .uniqueness_constraints
-        .iter()
-        .find(|u| u.is_primary_key && u.columns.len() == 1)
-        .map(|u| u.columns[0])
-    else {
-        return (Vec::new(), hashbrown::HashMap::new());
-    };
-    let Some(idx) = table.indices().iter().find(|i| {
-        i.column_position == pk_col_pos && matches!(i.kind, spg_storage::IndexKind::BTree(_))
-    }) else {
-        return (Vec::new(), hashbrown::HashMap::new());
-    };
-    let table_name = schema.name.as_str();
-    let mut rows = Vec::new();
-    let mut map: hashbrown::HashMap<i64, usize> = hashbrown::HashMap::new();
-    for (key, locators) in idx.iter_asc() {
-        // Keyed by the integer PK value — the cold-tier architecture
-        // already requires an integer PK (`index_key_as_u64` is what
-        // `resolve_cold_locator` calls), so locators whose
-        // `IndexKey` isn't `Int` never resolve and are skipped.
-        let spg_storage::IndexKey::Int(pk_value) = key else {
-            continue;
-        };
-        for loc in locators {
-            if let spg_storage::RowLocator::Cold { segment_id, .. } = loc
-                && let Some(row) = catalog.resolve_cold_locator(table_name, *segment_id, key)
-            {
-                let offset = rows.len();
-                rows.push(row);
-                map.insert(*pk_value, offset);
-            }
-        }
-    }
-    (rows, map)
-}
-
-/// [`iter_cold_rows_of_parent`] with each row's primary key, the only key
-/// `Catalog::promote_cold_row` and `shadow_cold_row` accept.
-pub(crate) fn iter_cold_rows_with_pk_key(
-    catalog: &Catalog,
-    table: &spg_storage::Table,
-) -> Vec<(spg_storage::IndexKey, Row<'static>)> {
-    let schema = table.schema();
-    let Some(pk_col_pos) = schema
-        .uniqueness_constraints
-        .iter()
-        .find(|u| u.is_primary_key && u.columns.len() == 1)
-        .map(|u| u.columns[0])
-    else {
-        return Vec::new();
-    };
-    let Some(idx) = table.indices().iter().find(|i| {
-        i.column_position == pk_col_pos && matches!(i.kind, spg_storage::IndexKind::BTree(_))
-    }) else {
-        return Vec::new();
-    };
-    let table_name = schema.name.as_str();
-    let mut out = Vec::new();
-    for (key, locators) in idx.iter_asc() {
-        for loc in locators {
-            if let spg_storage::RowLocator::Cold { segment_id, .. } = loc
-                && let Some(row) = catalog.resolve_cold_locator(table_name, *segment_id, key)
-            {
-                out.push((key.clone(), row));
-            }
-        }
-    }
-    out
-}
-
 /// The key of `table` and the name of the BTree index of its one-column
 /// PRIMARY KEY, for `Catalog::promote_cold_row` / `shadow_cold_row`.
 pub(crate) fn pk_btree_index(table: &spg_storage::Table) -> Option<(String, String)> {
@@ -3215,7 +3097,8 @@ pub(crate) fn enforce_fk_inserts(
             };
         for (batch_idx, row_values) in rows.iter().enumerate() {
             // Single-column FK fast path: try the parent's BTree
-            // index for an O(log n) lookup. Composite FKs fall back to a parent-row scan.
+            // index for an O(log n) lookup. Composite FKs fall back
+            // to a parent-row scan.
             if let Some((idx, space)) = &single_probe {
                 let v = &row_values[fk.local_columns[0]];
                 if matches!(v, Value::Null) {
@@ -3456,7 +3339,8 @@ pub(crate) fn any_fk_child_references(catalog: &Catalog, table_name: &str) -> bo
 /// is being inserted or removed by a transaction still running — the
 /// transactions to wait for first.
 pub(crate) enum ChildPlan {
-    /// The steps, and the referenced keys the write removes (to claim, see [`crate::fk_claims`]).
+    /// The steps, and the referenced keys the write removes (to claim,
+    /// see [`crate::fk_claims`]).
     Steps(Vec<FkChildStep>, Vec<crate::fk_claims::RefKey>),
     Wait(InFlight),
 }
@@ -3559,7 +3443,8 @@ fn set_value_steps(plan: SetValuePlan) -> impl Iterator<Item = FkChildStep> {
 ///
 /// `plan_with_old` is `(row_position, old_values, new_values)` so
 /// the planner can detect "did this row's parent key actually
-/// change?" — only rows where at least one referenced parent column moved trigger inbound work.
+/// change?" — only rows where at least one referenced parent
+/// column moved trigger inbound work.
 pub(crate) fn plan_fk_parent_updates(
     catalog: &Catalog,
     parent_table_name: &str,
@@ -3591,7 +3476,8 @@ pub(crate) fn plan_fk_parent_updates(
             continue;
         }
         let child_name = child.schema().name.clone();
-        // the actions come after the UPDATE: a child it writes too is read as it leaves it
+        // the actions come after the UPDATE: a child it writes too is read
+        // as it leaves it
         let written: BTreeMap<usize, &Vec<Value<'static>>> = (plan_with_old.iter())
             .filter(|_| child_name == parent_table_name)
             .map(|(pos, _, new)| (*pos, new))
@@ -4044,7 +3930,7 @@ impl Engine {
                 let (mysql, live) = (self.sess().speaks_mysql, &self.check_snapshot());
                 validate_uniqueness_whole_table(cat, tname, uc, mysql, live)?;
                 if uc.is_primary_key {
-                    cold_keys::refuse_cold_keys_of_live_rows(cat, tname, mysql, live)?;
+                    cold_keys::refuse_cold_keys_of_live_rows(cat, tname, mysql, (live, &own))?;
                 }
             }
         }

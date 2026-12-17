@@ -206,3 +206,33 @@ fn compaction_after_a_promotion_a_truncate_and_a_rollback() {
     assert_eq!(ok(&mut e, "UPDATE t SET v = 'x' WHERE id IN (2, 5)"), "2");
     assert_eq!(ok(&mut e, "SELECT count(*) FROM t"), "8");
 }
+
+/// Compaction is refused while another connection's transaction is open:
+/// that one repeats its delete or promotion of a cold row at COMMIT by the
+/// row's segment, which a merge renumbers.
+#[test]
+fn compaction_is_refused_while_a_transaction_is_open() {
+    let setup = [
+        "CREATE TABLE t (id int PRIMARY KEY, v text)",
+        "INSERT INTO t SELECT g, 'r' || g FROM generate_series(1, 6) g",
+    ];
+    let rows = "SELECT string_agg(id || ':' || v, ' ' ORDER BY id) FROM t";
+    for (write, want) in [
+        ("DELETE FROM t WHERE id = 2", "1:r1 3:r3 4:r4 5:r5 6:r6"),
+        (
+            "UPDATE t SET v = 'X' WHERE id = 2",
+            "1:r1 2:X 3:r3 4:r4 5:r5 6:r6",
+        ),
+    ] {
+        let mut e = frozen(&setup, "t", "t_pkey", 1, 3);
+        let a = e.alloc_tx_id();
+        e.execute_in("BEGIN", a).unwrap();
+        assert_eq!(e.execute_in(write, a).map(|_| ()), Ok(()), "{write}");
+        let err = run(&mut e, "COMPACT COLD SEGMENTS").expect_err(write);
+        assert!(err.contains("a transaction is open"), "{write}: {err}");
+        e.execute_in("COMMIT", a).unwrap();
+        assert_eq!(ok(&mut e, rows), want, "{write}");
+        ok(&mut e, "COMPACT COLD SEGMENTS");
+        assert_eq!(ok(&mut e, rows), want, "{write} compacted");
+    }
+}

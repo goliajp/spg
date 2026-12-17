@@ -5,6 +5,33 @@
 use super::*;
 
 impl Catalog {
+    /// v5.2.3: shadow a frozen row's index entry. Used by DELETE
+    /// when the row to remove lives in a cold-tier segment — the
+    /// row body stays in the segment file (becoming garbage) but
+    /// every `Cold` locator for `key` on `index_name` is removed
+    /// so PK lookups stop returning it.
+    ///
+    /// `table_name` is the table's `schema().name`.
+    /// Returns the number of cold locators retired (0 when the key
+    /// has no cold entries — the DELETE fell on a hot row or a
+    /// key that was already absent). Errors when the table /
+    /// index doesn't exist or the index isn't `BTree`.
+    ///
+    /// Until cold-segment compaction merges shadowed-heavy segments,
+    /// repeated UPDATE/DELETE of cold rows can amplify cold-segment
+    /// disk usage by up to 1-2×.
+    pub fn shadow_cold_row(
+        &mut self,
+        table_name: &str,
+        index_name: &str,
+        key: &IndexKey,
+    ) -> Result<usize, StorageError> {
+        let t = self.cold_table_mut(table_name).ok_or_else(|| {
+            StorageError::Corrupt(format!("shadow_cold_row: table {table_name:?} not found"))
+        })?;
+        t.remove_cold_locators_for_key(index_name, key)
+    }
+
     /// Makes every cold row `index_name` files under `key` a hot row of the
     /// table filed under `table_name` (its `schema().name`), and takes their
     /// cold locators out. The position the last of them took; `None` when
@@ -170,6 +197,7 @@ impl Table {
         key: &IndexKey,
         segment_id: u32,
     ) -> Result<usize, StorageError> {
+        self.forget_cold_keys();
         let idx = (self.indices.iter_mut().find(|i| i.name == index_name)).ok_or_else(|| {
             StorageError::Corrupt(format!(
                 "remove_cold_locator: index {index_name:?} not found"

@@ -17,6 +17,8 @@ pub mod bloom;
 mod builtins;
 mod codec;
 mod cold_compaction;
+mod cold_key_map;
+mod cold_locators;
 mod cold_promote;
 mod cold_rows;
 mod collations;
@@ -126,6 +128,7 @@ mod view_defaults;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
 pub use cold_compaction::CompactReport;
+pub use cold_key_map::{ColdKeyCell, ColdKeyEntry, ColdKeyMap};
 pub use collations::{CollationDef, index_key::collations_order_alike};
 pub use comments::*;
 pub use conversions::ConversionDef;
@@ -5008,6 +5011,7 @@ pub struct Table {
     cold_row_count_stale: bool,
     /// ANALYZE set `cold_row_count` since the table was loaded
     cold_rows_analyzed: bool,
+    cold_keys: Arc<cold_key_map::ColdKeyCell>,
     /// v7.34 (crash-recovery P0 #2) — row-level redo capture buffer.
     /// `None` (default, in-memory mode) captures nothing — zero overhead.
     /// `Some` (set by the engine when persistence is on, before a
@@ -7617,6 +7621,7 @@ impl Catalog {
         };
         let t = Arc::make_mut(&mut self.tables[at]);
         let table_key = t.schema.name.clone();
+        t.forget_cold_keys();
         for i in &mut t.indices {
             if i.name == old {
                 i.name = new.to_string();
@@ -7650,6 +7655,7 @@ impl Catalog {
             }
             let t = Arc::make_mut(t);
             let before = t.indices.len();
+            t.forget_cold_keys();
             t.indices.retain(|i| i.name != name);
             if t.indices.len() != before {
                 return true;
@@ -7669,6 +7675,7 @@ impl Catalog {
         let idx = self.resolve_index(table)?;
         let t = self.table_mut_at(idx)?;
         let before = t.indices.len();
+        t.forget_cold_keys();
         t.indices.retain(|i| i.name != name);
         Some(t.indices.len() != before)
     }
@@ -8143,33 +8150,6 @@ impl Catalog {
             }
         }
         None
-    }
-
-    /// v5.2.3: shadow a frozen row's index entry. Used by DELETE
-    /// when the row to remove lives in a cold-tier segment — the
-    /// row body stays in the segment file (becoming garbage) but
-    /// every `Cold` locator for `key` on `index_name` is removed
-    /// so PK lookups stop returning it.
-    ///
-    /// `table_name` is the table's `schema().name`.
-    /// Returns the number of cold locators retired (0 when the key
-    /// has no cold entries — the DELETE fell on a hot row or a
-    /// key that was already absent). Errors when the table /
-    /// index doesn't exist or the index isn't `BTree`.
-    ///
-    /// Until cold-segment compaction merges shadowed-heavy segments,
-    /// repeated UPDATE/DELETE of cold rows can amplify cold-segment
-    /// disk usage by up to 1-2×.
-    pub fn shadow_cold_row(
-        &mut self,
-        table_name: &str,
-        index_name: &str,
-        key: &IndexKey,
-    ) -> Result<usize, StorageError> {
-        let t = self.cold_table_mut(table_name).ok_or_else(|| {
-            StorageError::Corrupt(format!("shadow_cold_row: table {table_name:?} not found"))
-        })?;
-        t.remove_cold_locators_for_key(index_name, key)
     }
 
     /// v6.7.4 — read-only slice preparation for the parallel
