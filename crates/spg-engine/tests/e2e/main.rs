@@ -1680,6 +1680,7 @@ mod e2e_mysql_zero_date_operands_920;
 mod e2e_mysql_zero_date_readonly_920;
 mod e2e_mysql_zero_date_writes_920;
 mod e2e_mysql_zero_dates_920;
+mod e2e_mysqldump_statements_920;
 mod e2e_named_window;
 mod e2e_network_bit_xml;
 mod e2e_now_bare_call;

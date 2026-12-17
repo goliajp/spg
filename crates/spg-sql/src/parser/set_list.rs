@@ -33,11 +33,11 @@ impl Parser {
         // `, name =` / `, name TO` continues a MySQL multi-assign; any
         // other comma continues the list
         while matches!(self.peek(), Token::Comma) {
-            let is_assign =
-                matches!(
-                    self.tokens.get(self.pos + 1),
-                    Some(Token::Ident(_) | Token::QuotedIdent(_) | Token::SessionVar(_))
-                ) && matches!(self.tokens.get(self.pos + 2), Some(Token::Eq | Token::To));
+            let name = self.pos + 1 + usize::from(self.mysql_scope_at(self.pos + 1));
+            let is_assign = matches!(
+                self.tokens.get(name),
+                Some(Token::Ident(_) | Token::QuotedIdent(_) | Token::SessionVar(_))
+            ) && matches!(self.tokens.get(name + 1), Some(Token::Eq | Token::To));
             if is_assign {
                 break;
             }
@@ -46,6 +46,29 @@ impl Parser {
             value = SetValue::String(format!("{}, {}", text(&value), text(&next)));
         }
         Ok(value)
+    }
+
+    /// The name one assignment of a `SET` sets. In MySQL each may have its
+    /// own scope: `SET SESSION a = 1, SESSION b = 2`.
+    pub(super) fn parse_assigned_name(&mut self) -> Result<String, ParseError> {
+        if self.mysql_scope_at(self.pos) {
+            self.advance();
+        }
+        self.parse_set_param_name()
+    }
+
+    fn mysql_scope_at(&self, at: usize) -> bool {
+        let scope = |s: &str| {
+            ["session", "local", "global"]
+                .iter()
+                .any(|w| s.eq_ignore_ascii_case(w))
+        };
+        self.mysql_dialect
+            && matches!(self.tokens.get(at), Some(Token::Ident(s)) if scope(s))
+            && matches!(
+                self.tokens.get(at + 1),
+                Some(Token::Ident(_) | Token::QuotedIdent(_))
+            )
     }
 }
 

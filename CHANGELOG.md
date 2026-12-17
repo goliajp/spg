@@ -108,6 +108,11 @@ the current build; this file is a release-organized view.
   session without strict mode. `PIPES_AS_CONCAT`, in `ANSI`'s list, still
   has no effect.
 
+- `mysqldump` 9.7 dumps a table from SPG. It stopped at `SET SESSION a = 1,
+  SESSION b = 2` and at `SHOW TABLE STATUS`, which were syntax errors.
+  `SHOW TABLE STATUS` takes `LIKE` and `WHERE` and lists the current
+  database; its `FROM` is still refused.
+
 ## [9.1.0] — 2026-09-24
 
 A transaction that writes nothing now costs nothing, and the two

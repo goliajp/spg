@@ -727,6 +727,7 @@ mod mysql_lock_tables;
 mod mysql_maintain;
 mod mysql_show;
 mod mysql_table_options;
+mod mysql_table_status;
 mod mysql_trigger;
 mod mysql_view_prefix;
 mod nested_joins;
@@ -3210,9 +3211,8 @@ impl Parser {
                         local: set_local,
                     });
                 }
-                // v7.14.0 — MySQL `SET NAMES <charset> [COLLATE
-                // <collation>]` — change the connection client
-                // charset. SPG stores UTF-8 always and orders bytewise; accept as a no-op.
+                // `SET NAMES <charset> [COLLATE <collation>]`: the connection's charset, always
+                // UTF-8 in storage
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("names"))
                 {
                     self.advance();
@@ -3459,7 +3459,7 @@ impl Parser {
                             self.advance();
                             session_setting(&s)
                         }
-                        Token::Ident(_) | Token::QuotedIdent(_) => self.parse_set_param_name()?,
+                        Token::Ident(_) | Token::QuotedIdent(_) => self.parse_assigned_name()?,
                         other => {
                             return Err(self.err(format!(
                                 "expected parameter name after SET, got {other:?}"
