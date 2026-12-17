@@ -45,6 +45,7 @@ mod range_columns_920;
 mod redo_tombstone_recovery;
 mod redo_typed_values_920;
 mod reindex_after_crash_920;
+mod replay_older_cold_keys_920;
 mod replay_older_cold_writes_920;
 mod replay_older_compaction_920;
 mod replay_older_dates_920;

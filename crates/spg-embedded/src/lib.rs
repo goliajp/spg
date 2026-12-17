@@ -170,8 +170,7 @@ use wal_scan::parse_wal_prefix;
 /// `Engine`. Microseconds since the Unix epoch; clamps to
 /// `i64::MAX` if the system clock is far-future. Used by SQL's
 /// `NOW()` / `CURRENT_TIMESTAMP` / `CURRENT_DATE` rewrite layer
-/// so PG-idiomatic time queries work without the caller wiring
-/// their own clock.
+/// so PG-idiomatic time queries work without the caller wiring their own clock.
 /// v7.36 (mailrs ask #4) — flatten an `EXPLAIN` QueryResult into
 /// the QUERY PLAN string lines. `EXPLAIN` always returns a single-
 /// column TEXT table; anything else is treated as no plan output.
@@ -213,8 +212,7 @@ fn autowarm_cold_tier_on_open(db: &Database) {
     // inject a wait that fires after open_path's commit but before the
     // first warm-up pass: simulates "concurrent client hits cold pages
     // while warm-up is still doing its initial scan". Pairs with
-    // `checkpoint_cow_swap_post` for full crash-recovery race
-    // coverage.
+    // `checkpoint_cow_swap_post` for full crash-recovery race coverage.
     spg_engine::injection_point!("cold_tier_wakeup_resume", &budget_ms);
     let start = std::time::Instant::now();
     let touched = db.warm_up_cold_tier();
@@ -3993,7 +3991,9 @@ fn background_freezer_loop(
         let Ok(mut guard) = db.lock() else {
             return;
         };
-        if guard.engine.catalog().hot_tier_bytes() <= opts.hot_tier_bytes {
+        if guard.engine.in_transaction()
+            || guard.engine.catalog().hot_tier_bytes() <= opts.hot_tier_bytes
+        {
             continue;
         }
         let Some((table, index)) = pick_freeze_target(&guard) else {

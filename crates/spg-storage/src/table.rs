@@ -28,6 +28,7 @@ impl Table {
             hot_bytes: 0,
             cold_row_count: 0,
             cold_row_count_stale: false,
+            cold_rows_analyzed: false,
             redo_log: None,
             excl_indexes: Vec::new(),
             tx_write_tracks: alloc::vec::Vec::new(),
@@ -267,8 +268,7 @@ impl Table {
     /// writer per shadow; on the base this bounds memory to the last
     /// writer's footprint). See `Table::tx_write_track`.
     fn write_track_for(&mut self, v: u64) -> &mut TxWriteTrack {
-        /// Writers of one table at once, before the least recently written
-        /// track goes.
+        /// Writers of one table at once, before the least recently written track goes.
         const MAX_WRITE_TRACKS: usize = 8;
         let tracks = &mut self.tx_write_tracks;
         match tracks.iter().position(|t| t.version == v) {
@@ -336,8 +336,7 @@ impl Table {
     /// prune dead index entries under. See `prune_horizon`.
     ///
     /// The engine sets this from `vacuum_oldest_active()` before a
-    /// statement's inserts. `0` disables pruning, which is the default and
-    /// is always safe.
+    /// statement's inserts. `0` disables pruning, which is the default and is always safe.
     pub fn set_prune_horizon(&mut self, horizon: u64) {
         self.prune_horizon = horizon;
     }
@@ -530,8 +529,7 @@ impl Table {
     /// new versions of UPDATEs (`xmin == v`); `tombstoned` carries the
     /// ids DELETE / UPDATE-old-version stamped (`xmax == v`). A row
     /// both inserted and tombstoned by the same version appears in
-    /// both lists; replay applies inserts first, tombstones second —
-    /// net effect identical.
+    /// both lists; replay applies inserts first, tombstones second — net effect identical.
     #[must_use]
     pub fn extract_tx_writeset(&self, v: u64) -> crate::TxWriteSet {
         // v7.38.2 (R2) — incremental fast path: the funnels recorded
@@ -629,8 +627,7 @@ impl Table {
     ///
     /// The versions are the rows' own, so this is what a rollback does
     /// where the rows are shared — no copy of the table from before is
-    /// needed. Returns `false` when the track does not name `v`: `v` wrote
-    /// nothing here.
+    /// needed. Returns `false` when the track does not name `v`: `v` wrote nothing here.
     pub fn undo_version(&mut self, v: u64) -> bool {
         if !self.wrote_as(v) {
             return false;
@@ -2890,6 +2887,7 @@ impl Table {
             .iter_mut()
             .find(|i| i.name == index_name)
             .ok_or_else(|| StorageError::Corrupt(format!("index {index_name:?} not found")))?;
+        idx.holds_cold = true;
         let map = match &mut idx.kind {
             IndexKind::BTree(map) => map,
             IndexKind::Nsw(_)
@@ -4125,6 +4123,7 @@ impl Table {
                     extra_expressions,
                     extra_collations,
                     usage,
+                    holds_cold: _,
                 } = idx;
                 RebuildDesc {
                     name: name.clone(),
@@ -4449,6 +4448,7 @@ impl Table {
                 extra_expressions: Vec::new(),
                 extra_collations: Vec::new(),
                 usage: alloc::sync::Arc::default(),
+                holds_cold: false,
             });
             return Ok(());
         }

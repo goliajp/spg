@@ -1,53 +1,160 @@
 //! Keys held by rows of the cold tier. Such a row is in the index it was
 //! frozen through and in no other, and no scan of the hot rows meets it.
 
+use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_storage::{Catalog, ForeignKeyConstraint, IndexKey, RowLocator, Table, Value};
+use spg_storage::{Catalog, ForeignKeyConstraint, Index, IndexKey, Row, RowLocator, Table, Value};
 
-use super::{fk_restrict_message, pk_btree_index, unique_violation};
+use super::{fk_restrict_message, unique_violation};
 use crate::EngineError;
 
-/// The cold row with the primary key of `row`: the index that has it and its
-/// key there. A table without cold rows is not asked for a key.
-pub(crate) fn cold_row_with_key(
-    table: &Table,
-    row: &[Value<'static>],
-) -> Option<(alloc::string::String, IndexKey)> {
-    if !table.has_cold_rows_fast() {
-        return None;
-    }
-    let (_, name) = pk_btree_index(table)?;
-    let index = table.indices().iter().find(|i| i.name == name)?;
-    let key = IndexKey::from_value(row.get(index.column_position)?)?;
-    let cold = |loc: &RowLocator| matches!(loc, RowLocator::Cold { .. });
-    index
-        .lookup_eq(&key)
-        .iter()
-        .any(cold)
-        .then_some((name, key))
+/// A row of the cold tier: the index that files it, its key there, the
+/// segment that holds it, and its values.
+pub(crate) struct ColdRow {
+    pub(crate) index: String,
+    pub(crate) key: IndexKey,
+    pub(crate) segment: u32,
+    pub(crate) row: Row<'static>,
 }
 
-/// Refuses the first of `rows` whose primary key a cold row has. Releases
+/// The cold rows `index` files, under `key` only when there is one.
+pub(crate) fn cold_rows_in(
+    catalog: &Catalog,
+    table: &Table,
+    index: &Index,
+    key: Option<&IndexKey>,
+) -> Vec<ColdRow> {
+    let name = table.schema().name.as_str();
+    let mut out = Vec::new();
+    let mut take = |key: &IndexKey, locators: &spg_storage::posting::PostingList| {
+        for loc in locators {
+            if let RowLocator::Cold { segment_id, .. } = *loc
+                && let Some(row) = catalog.resolve_cold_locator(name, segment_id, key)
+            {
+                let (index, key) = (index.name.clone(), key.clone());
+                out.push(ColdRow {
+                    index,
+                    key,
+                    segment: segment_id,
+                    row,
+                });
+            }
+        }
+    };
+    match key {
+        Some(key) => take(key, index.lookup_eq(key)),
+        None => {
+            for (key, locators) in index.iter_asc() {
+                take(key, locators);
+            }
+        }
+    }
+    out
+}
+
+/// The cold rows of `table` by the primary key they hold, read once for a
+/// statement. A row is looked up in an index on a key column; an index on
+/// another column is read whole. `None` for a table without cold rows or
+/// without a primary key.
+pub(crate) struct ColdKeys<'a> {
+    catalog: &'a Catalog,
+    table: &'a Table,
+    pk: Vec<usize>,
+    probed: Vec<&'a Index>,
+    read: BTreeMap<String, Vec<ColdRow>>,
+}
+
+impl<'a> ColdKeys<'a> {
+    pub(crate) fn of(catalog: &'a Catalog, table: &'a Table) -> Option<Self> {
+        if !table.has_cold_rows_fast() {
+            return None;
+        }
+        let schema = table.schema();
+        let pk = (schema.uniqueness_constraints.iter()).find(|u| u.is_primary_key)?;
+        let pk = pk.columns.clone();
+        let (probed, whole): (Vec<&Index>, Vec<&Index>) = table
+            .cold_indices()
+            .partition(|i| pk.contains(&i.column_position));
+        let mut read: BTreeMap<String, Vec<ColdRow>> = BTreeMap::new();
+        for index in whole {
+            for cold in cold_rows_in(catalog, table, index, None) {
+                read.entry(key_of(&cold.row.values, &pk))
+                    .or_default()
+                    .push(cold);
+            }
+        }
+        Some(Self {
+            catalog,
+            table,
+            pk,
+            probed,
+            read,
+        })
+    }
+
+    /// The cold rows whose primary key is the one `row` has.
+    pub(crate) fn holding(&self, row: &[Value<'static>]) -> Vec<ColdRow> {
+        let want = key_of(row, &self.pk);
+        let mut out = Vec::new();
+        for index in &self.probed {
+            let Some(key) = row
+                .get(index.column_position)
+                .and_then(IndexKey::from_value)
+            else {
+                continue;
+            };
+            let found = cold_rows_in(self.catalog, self.table, index, Some(&key));
+            out.extend(
+                found
+                    .into_iter()
+                    .filter(|c| key_of(&c.row.values, &self.pk) == want),
+            );
+        }
+        if let Some(read) = self.read.get(&want) {
+            out.extend(read.iter().map(|c| ColdRow {
+                index: c.index.clone(),
+                key: c.key.clone(),
+                segment: c.segment,
+                row: c.row.clone(),
+            }));
+        }
+        out
+    }
+}
+
+fn key_of(row: &[Value<'static>], columns: &[usize]) -> String {
+    let key: Vec<Value<'static>> = (columns.iter())
+        .map(|&c| row.get(c).cloned().unwrap_or(Value::Null))
+        .collect();
+    crate::aggregate::encode_key(&key)
+}
+
+/// Refuses the first of `rows` whose primary key a cold row has, when the
+/// key is `checked` now (a deferred one is checked at COMMIT). Releases
 /// before 9.2.0 accepted it, and so does replaying their logs.
 pub(super) fn refuse_cold_keys<'r>(
     cat: &Catalog,
     key: &str,
     rows: impl Iterator<Item = &'r Vec<Value<'static>>>,
     mysql: bool,
+    checked: bool,
 ) -> Result<(), EngineError> {
-    let Some(table) = cat.get_by_key(key).filter(|t| t.has_cold_rows_fast()) else {
-        return Ok(());
-    };
-    if crate::replay_mode::older_release() {
+    if !checked || crate::replay_mode::older_release() {
         return Ok(());
     }
-    let schema = table.schema();
-    let Some(uc) = (schema.uniqueness_constraints.iter()).find(|u| u.is_primary_key) else {
+    let Some(table) = cat.get_by_key(key) else {
         return Ok(());
     };
+    let Some(cold) = ColdKeys::of(cat, table) else {
+        return Ok(());
+    };
+    let schema = table.schema();
+    let uc = (schema.uniqueness_constraints.iter()).find(|u| u.is_primary_key);
+    let uc = uc.expect("ColdKeys::of found one");
     for row in rows {
-        if cold_row_with_key(table, row).is_some() {
+        if !cold.holding(row).is_empty() {
             let name = crate::system_catalog::pg_unique_conname(table, uc, key);
             let column = |&i: &usize| schema.columns[i].name.clone();
             let names: Vec<_> = uc.columns.iter().map(column).collect();
@@ -56,6 +163,40 @@ pub(super) fn refuse_cold_keys<'r>(
         }
     }
     Ok(())
+}
+
+/// Whether the primary key of `table` is among the keys `uniqueness` checks now.
+pub(super) fn primary_checked(uniqueness: &[spg_storage::UniquenessConstraint]) -> bool {
+    uniqueness.iter().any(|u| u.is_primary_key)
+}
+
+/// Whether the primary key of `table` is checked under `deferred`, the
+/// constraints an UPDATE sets aside, by their position.
+pub(super) fn primary_checked_under(cat: &Catalog, table: &str, deferred: &[bool]) -> bool {
+    let Some(t) = cat.get_by_key(table) else {
+        return false;
+    };
+    let ucs = &t.schema().uniqueness_constraints;
+    (ucs.iter().position(|u| u.is_primary_key))
+        .is_some_and(|at| !deferred.get(at).copied().unwrap_or(false))
+}
+
+/// The deferred primary key of `table`, at COMMIT or `SET CONSTRAINTS …
+/// IMMEDIATE`: no live row may have a key a cold row has.
+pub(super) fn refuse_cold_keys_of_live_rows(
+    cat: &Catalog,
+    key: &str,
+    mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
+) -> Result<(), EngineError> {
+    let Some(t) = cat.get_by_key(key).filter(|t| t.has_cold_rows_fast()) else {
+        return Ok(());
+    };
+    let rows: Vec<Vec<Value<'static>>> = (t.rows().iter().enumerate())
+        .filter(|(i, _)| t.is_row_visible(*i, live))
+        .map(|(_, r)| r.values.clone())
+        .collect();
+    refuse_cold_keys(cat, key, rows.iter(), mysql, true)
 }
 
 /// The refusal of a parent key's removal that a cold row of `child`

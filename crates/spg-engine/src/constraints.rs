@@ -593,8 +593,16 @@ pub(crate) fn index_arbiter_hit(
             }
         }
     }
+    // a release before 9.2.0 descended the index, and read no cold row, in a
+    // table it counted none of; one opened since its log began had its
+    // expression index complete, and the log does not say it was not opened
+    let as_910 = crate::replay_mode::older_release()
+        && matches!(idx.kind, spg_storage::IndexKind::BTree(_))
+        && !mysql
+        && table.index_collation(idx).is_none()
+        && table.cold_row_count_as_910() == 0;
     // a cold row is in the index it was frozen through and in no other
-    if table.has_cold_rows_fast() {
+    if table.has_cold_rows_fast() && !as_910 {
         for row in iter_cold_rows_of_parent(catalog, table) {
             if candidate(&row.values)? {
                 return Ok(ArbiterHit::Cold);
@@ -2991,8 +2999,7 @@ pub(crate) use check_eval::enforce_check_constraints;
 /// validation paths that can't reach `Engine::iter_cold_rows_of_table`
 /// (free-function callers with a `&Catalog` instead of `&Engine`).
 /// Same shape: PK-backed BTree iteration + `resolve_cold_locator`
-/// per cold locator, no dedup state because the PK uniqueness
-/// contract gives per-row uniqueness.
+/// per cold locator, no dedup state because the PK uniqueness contract gives per-row uniqueness.
 pub(crate) fn iter_cold_rows_of_parent(
     catalog: &Catalog,
     parent: &spg_storage::Table,
@@ -3033,8 +3040,7 @@ pub(crate) fn iter_cold_rows_of_parent(
 /// is the row's index in the returned Vec. The map is then used
 /// by `JoinSrc::Mixed::cold_locator_offset` to translate a Cold
 /// locator coming from ANY index on the same table — locators
-/// across indices share the same `(segment_id, page_offset)` for
-/// the same row.
+/// across indices share the same `(segment_id, page_offset)` for the same row.
 pub(crate) fn iter_cold_rows_with_locator_map(
     catalog: &Catalog,
     table: &spg_storage::Table,
@@ -3209,8 +3215,7 @@ pub(crate) fn enforce_fk_inserts(
             };
         for (batch_idx, row_values) in rows.iter().enumerate() {
             // Single-column FK fast path: try the parent's BTree
-            // index for an O(log n) lookup. Composite FKs fall back
-            // to a parent-row scan.
+            // index for an O(log n) lookup. Composite FKs fall back to a parent-row scan.
             if let Some((idx, space)) = &single_probe {
                 let v = &row_values[fk.local_columns[0]];
                 if matches!(v, Value::Null) {
@@ -3451,8 +3456,7 @@ pub(crate) fn any_fk_child_references(catalog: &Catalog, table_name: &str) -> bo
 /// is being inserted or removed by a transaction still running — the
 /// transactions to wait for first.
 pub(crate) enum ChildPlan {
-    /// The steps, and the referenced keys the write removes (to claim,
-    /// see [`crate::fk_claims`]).
+    /// The steps, and the referenced keys the write removes (to claim, see [`crate::fk_claims`]).
     Steps(Vec<FkChildStep>, Vec<crate::fk_claims::RefKey>),
     Wait(InFlight),
 }
@@ -3555,8 +3559,7 @@ fn set_value_steps(plan: SetValuePlan) -> impl Iterator<Item = FkChildStep> {
 ///
 /// `plan_with_old` is `(row_position, old_values, new_values)` so
 /// the planner can detect "did this row's parent key actually
-/// change?" — only rows where at least one referenced parent
-/// column moved trigger inbound work.
+/// change?" — only rows where at least one referenced parent column moved trigger inbound work.
 pub(crate) fn plan_fk_parent_updates(
     catalog: &Catalog,
     parent_table_name: &str,
@@ -3588,8 +3591,7 @@ pub(crate) fn plan_fk_parent_updates(
             continue;
         }
         let child_name = child.schema().name.clone();
-        // the actions come after the UPDATE: a child it writes too is read
-        // as it leaves it
+        // the actions come after the UPDATE: a child it writes too is read as it leaves it
         let written: BTreeMap<usize, &Vec<Value<'static>>> = (plan_with_old.iter())
             .filter(|_| child_name == parent_table_name)
             .map(|(pos, _, new)| (*pos, new))
@@ -4039,13 +4041,11 @@ impl Engine {
                 })
                 .collect();
             for (uc, _) in &deferred_ucs {
-                validate_uniqueness_whole_table(
-                    cat,
-                    tname,
-                    uc,
-                    self.sess().speaks_mysql,
-                    &self.check_snapshot(),
-                )?;
+                let (mysql, live) = (self.sess().speaks_mysql, &self.check_snapshot());
+                validate_uniqueness_whole_table(cat, tname, uc, mysql, live)?;
+                if uc.is_primary_key {
+                    cold_keys::refuse_cold_keys_of_live_rows(cat, tname, mysql, live)?;
+                }
             }
         }
         deferred_exclusions::check(cat, st, &tables, &own, only, &self.check_snapshot())?;

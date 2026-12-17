@@ -3134,19 +3134,18 @@ impl Engine {
         catalog
     }
 
-    /// v6.7.0 — public shim around `Catalog::freeze_oldest_to_cold`
-    /// so tests + the spg-server freezer can drive a freeze without
-    /// reaching into the private `active_catalog_mut`. v6.7.4
-    /// parallel freezer will build on this surface.
-    ///
-    /// Marks the table's cached `cold_row_count` stale because the
-    /// freeze added cold locators that ANALYZE hasn't yet refreshed.
+    /// v6.7.0 — `Catalog::freeze_oldest_to_cold` on the committed tables.
+    /// Refused while any transaction is open: one that wrote a row the
+    /// freeze moves, or that works on a copy of the tables, would lose it.
     pub fn freeze_oldest_to_cold(
         &mut self,
         table_name: &str,
         index_name: &str,
         max_rows: usize,
     ) -> Result<spg_storage::FreezeReport, EngineError> {
+        if self.in_transaction() {
+            return Err(EngineError::Unsupported("a transaction is open".into()));
+        }
         let report = self
             .active_catalog_mut()
             .freeze_oldest_to_cold(table_name, index_name, max_rows)

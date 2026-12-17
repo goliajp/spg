@@ -6,8 +6,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
-use spg_storage::{IndexKey, Row, RowLocator, StorageError, Table, Value};
+use spg_storage::{IndexKey, Row, StorageError, Table, Value};
 
+use crate::constraints::cold_keys::{ColdKeys, ColdRow, cold_rows_in};
 use crate::constraints::{iter_cold_rows_with_pk_key, pk_btree_index};
 use crate::eval::EvalContext;
 use crate::system_columns::{mentions_system_column, with_system_columns};
@@ -21,6 +22,16 @@ pub(super) struct Target<'a> {
     pub(super) where_: Option<&'a Expr>,
 }
 
+/// The cold rows a statement names.
+enum Named {
+    /// Each row, by its index, key and segment.
+    Rows(Vec<(String, IndexKey, u32)>),
+    /// What a release before 9.2.0 named: keys of one index, of which it
+    /// made one row hot and dropped the others, and whose failures it
+    /// ignored.
+    Keys(String, Vec<IndexKey>),
+}
+
 impl Engine {
     /// Makes the cold rows `target` names hot ones. Asking costs a table
     /// without cold rows nothing: it needs no mutable borrow of it.
@@ -29,12 +40,22 @@ impl Engine {
         target: &Target<'_>,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
-        let Some((table, index, keys)) = self.cold_targets(target, cancel)? else {
+        let Some((table, named)) = self.cold_targets(target, cancel)? else {
             return Ok(());
         };
-        for key in &keys {
-            let catalog = self.active_catalog_mut();
-            (catalog.promote_cold_row(&table, &index, key)).map_err(EngineError::Storage)?;
+        let catalog = self.active_catalog_mut();
+        match named {
+            Named::Rows(rows) => {
+                for (index, key, segment) in &rows {
+                    (catalog.promote_cold_locator(&table, index, key, *segment))
+                        .map_err(EngineError::Storage)?;
+                }
+            }
+            Named::Keys(index, keys) => {
+                for key in &keys {
+                    let _ = catalog.promote_first_cold_row(&table, &index, key);
+                }
+            }
         }
         Ok(())
     }
@@ -47,18 +68,19 @@ impl Engine {
         clause: &spg_sql::ast::OnConflictClause,
         rows: &[Vec<Value<'static>>],
     ) -> Result<(), EngineError> {
-        let updates = matches!(clause.action, spg_sql::ast::OnConflictAction::Update { .. });
-        let Some(table) = (self.active_catalog().get_by_key(table_name))
-            .filter(|t| updates && t.has_cold_rows_fast())
+        if !matches!(clause.action, spg_sql::ast::OnConflictAction::Update { .. }) {
+            return Ok(());
+        }
+        let catalog = self.active_catalog();
+        let Some(cold) = (catalog.get_by_key(table_name)).and_then(|t| ColdKeys::of(catalog, t))
         else {
             return Ok(());
         };
-        let held: Vec<_> = (rows.iter())
-            .filter_map(|row| crate::constraints::cold_keys::cold_row_with_key(table, row))
-            .collect();
-        for (index, key) in &held {
+        let held: Vec<ColdRow> = rows.iter().flat_map(|row| cold.holding(row)).collect();
+        for c in &held {
             let catalog = self.active_catalog_mut();
-            (catalog.promote_cold_row(table_name, index, key)).map_err(EngineError::Storage)?;
+            (catalog.promote_cold_locator(table_name, &c.index, &c.key, c.segment))
+                .map_err(EngineError::Storage)?;
         }
         Ok(())
     }
@@ -71,14 +93,23 @@ impl Engine {
         target: &Target<'_>,
         cancel: CancelToken<'_>,
     ) -> Result<usize, EngineError> {
-        let Some((table, index, keys)) = self.cold_targets(target, cancel)? else {
+        let Some((table, named)) = self.cold_targets(target, cancel)? else {
             return Ok(0);
         };
+        let catalog = self.active_catalog_mut();
         let mut deleted = 0;
-        for key in &keys {
-            let catalog = self.active_catalog_mut();
-            deleted +=
-                (catalog.shadow_cold_row(&table, &index, key)).map_err(EngineError::Storage)?;
+        match named {
+            Named::Rows(rows) => {
+                for (index, key, segment) in &rows {
+                    deleted += (catalog.shadow_cold_locator(&table, index, key, *segment))
+                        .map_err(EngineError::Storage)?;
+                }
+            }
+            Named::Keys(index, keys) => {
+                for key in &keys {
+                    deleted += catalog.shadow_cold_row(&table, &index, key).unwrap_or(0);
+                }
+            }
         }
         if deleted > 0 && self.own_open_tx().is_some() {
             self.poison_tx_rebase();
@@ -86,66 +117,112 @@ impl Engine {
         Ok(deleted)
     }
 
-    /// The key of the table of the cold rows `target` names, the index they
-    /// are filed under and their keys in it. No other index of the table has them, and a primary key the
-    /// WHERE pins comes back whether or not a cold row has it.
+    /// The key of the table of the cold rows `target` names, and the rows.
+    /// A WHERE that pins a column by equality reads only what an index on the
+    /// column files under the value; every other index holding cold rows is
+    /// read whole.
     fn cold_targets(
         &self,
         target: &Target<'_>,
         cancel: CancelToken<'_>,
-    ) -> Result<Option<(String, String, Vec<IndexKey>)>, EngineError> {
+    ) -> Result<Option<(String, Named)>, EngineError> {
         let catalog = self.active_catalog();
-        let table = catalog
-            .get_written(target.table, target.qualified)
-            .ok_or_else(|| {
-                EngineError::Storage(StorageError::TableNotFound {
-                    name: target.table.into(),
-                })
-            })?;
+        let table = (catalog.get_written(target.table, target.qualified)).ok_or_else(|| {
+            EngineError::Storage(StorageError::TableNotFound {
+                name: target.table.into(),
+            })
+        })?;
         if !table.has_cold_rows_fast() {
             return Ok(None);
         }
         let table_key = table.schema().name.clone();
-        let primary = pk_btree_index(table).map(|(_, index)| index);
-        if let Some(w) = target.where_
-            && let Some((col, key)) = crate::index_access::try_pk_predicate(
-                w,
-                &table.schema().columns,
-                target.alias.unwrap_or(target.table),
-                self.sess().speaks_mysql,
-                table.db_collation(),
-            )
-            && let Some(index) = table.index_on(col)
-            && (index.lookup_eq(&key).iter().any(RowLocator::is_cold)
-                || primary.as_ref() == Some(&index.name)
-                // releases before 9.2.0 asked whichever index the column has
-                || crate::replay_mode::older_release())
-        {
-            return Ok(Some((table_key, index.name.clone(), alloc::vec![key])));
+        if crate::replay_mode::older_release() {
+            let named = self.cold_keys_as_910(table, target, cancel)?;
+            return Ok(named.map(|(index, keys)| (table_key, Named::Keys(index, keys))));
         }
-        let Some(index) = primary else {
-            return Ok(None);
-        };
-        let keys = match target.where_ {
-            Some(w) => self.cold_keys_where(table, target, w, cancel)?,
-            // releases before 9.2.0 left the cold rows out of a statement
-            // without a WHERE
-            None if crate::replay_mode::older_release() => Vec::new(),
-            None => {
-                let rows = iter_cold_rows_with_pk_key(catalog, table);
-                rows.into_iter().map(|(key, _)| key).collect()
-            }
-        };
-        Ok(Some((table_key, index, keys)))
+        let pinned = target
+            .where_
+            .and_then(|w| self.pinned_column(table, target, w));
+        let mut rows = Vec::new();
+        for index in table.cold_indices() {
+            let cold = match &pinned {
+                Some((col, key)) if index.column_position == *col => {
+                    cold_rows_in(catalog, table, index, Some(key))
+                }
+                _ => {
+                    let all = cold_rows_in(catalog, table, index, None);
+                    self.meeting_where(table, target, all, cancel)?
+                }
+            };
+            rows.extend(cold.into_iter().map(|c| (c.index, c.key, c.segment)));
+        }
+        Ok(Some((table_key, Named::Rows(rows))))
     }
 
-    fn cold_keys_where(
+    /// The column and key a WHERE of the form `column = value` pins.
+    fn pinned_column(
         &self,
         table: &Table,
         target: &Target<'_>,
         w: &Expr,
+    ) -> Option<(usize, IndexKey)> {
+        crate::index_access::try_pk_predicate(
+            w,
+            &table.schema().columns,
+            target.alias.unwrap_or(target.table),
+            self.sess().speaks_mysql,
+            table.db_collation(),
+        )
+    }
+
+    /// What a release before 9.2.0 named: the key a WHERE pinned in the
+    /// index on its column, else the keys of the primary key's index whose
+    /// rows meet the WHERE, and none for a statement without one.
+    fn cold_keys_as_910(
+        &self,
+        table: &Table,
+        target: &Target<'_>,
         cancel: CancelToken<'_>,
-    ) -> Result<Vec<IndexKey>, EngineError> {
+    ) -> Result<Option<(String, Vec<IndexKey>)>, EngineError> {
+        let Some(w) = target.where_ else {
+            return Ok(None);
+        };
+        if let Some((col, key)) = self.pinned_column(table, target, w)
+            && let Some(index) = table.index_on(col)
+        {
+            return Ok(Some((index.name.clone(), alloc::vec![key])));
+        }
+        let Some((_, index)) = pk_btree_index(table) else {
+            return Ok(None);
+        };
+        let rows = iter_cold_rows_with_pk_key(self.active_catalog(), table).into_iter();
+        let cold: Vec<ColdRow> = rows
+            .map(|(key, row)| {
+                let index = index.clone();
+                // the segment is not asked for: a key names its rows here
+                ColdRow {
+                    index,
+                    key,
+                    segment: 0,
+                    row,
+                }
+            })
+            .collect();
+        let met = self.meeting_where(table, target, cold, cancel)?;
+        Ok(Some((index, met.into_iter().map(|c| c.key).collect())))
+    }
+
+    /// The rows of `cold` that meet the WHERE of `target`.
+    fn meeting_where(
+        &self,
+        table: &Table,
+        target: &Target<'_>,
+        cold: Vec<ColdRow>,
+        cancel: CancelToken<'_>,
+    ) -> Result<Vec<ColdRow>, EngineError> {
+        let Some(w) = target.where_ else {
+            return Ok(cold);
+        };
         let catalog = self.active_catalog();
         // a cold row has no place or version to show: only its table's OID
         let system = mentions_system_column(w).then(|| {
@@ -164,22 +241,19 @@ impl Engine {
             .with_default_text_search_config(search_config)
             .with_catalog(catalog)
             .with_session(&session);
-        let mut keys = Vec::new();
-        for (n, (key, row)) in iter_cold_rows_with_pk_key(catalog, table)
-            .into_iter()
-            .enumerate()
-        {
+        let mut met = Vec::new();
+        for (n, c) in cold.into_iter().enumerate() {
             if n.is_multiple_of(256) {
                 cancel.check()?;
             }
-            let mut values = row.values;
+            let mut values = c.row.values.clone();
             values.extend(system.iter().flatten().cloned());
             let row = Row::new(values);
-            let met = self.eval_expr_with_correlated(w, &row, &ctx, cancel, None)?;
-            if crate::eval::predicate_is_true(&met, "WHERE", ctx.mysql_dialect)? {
-                keys.push(key);
+            let value = self.eval_expr_with_correlated(w, &row, &ctx, cancel, None)?;
+            if crate::eval::predicate_is_true(&value, "WHERE", ctx.mysql_dialect)? {
+                met.push(c);
             }
         }
-        Ok(keys)
+        Ok(met)
     }
 }

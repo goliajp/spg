@@ -17,6 +17,7 @@ pub mod bloom;
 mod builtins;
 mod codec;
 mod cold_compaction;
+mod cold_promote;
 mod cold_rows;
 mod collations;
 mod column_fill;
@@ -3238,6 +3239,9 @@ pub struct Index {
     /// way; the leading part's is `collation`.
     pub extra_collations: Vec<Option<String>>,
     pub usage: alloc::sync::Arc<IndexUsage>,
+    /// A freeze has filed cold rows here since the table was loaded or
+    /// truncated. Only such an index has to be searched for them.
+    pub holds_cold: bool,
 }
 
 impl Index {
@@ -3712,6 +3716,7 @@ impl Index {
             extra_expressions: Vec::new(),
             extra_collations: Vec::new(),
             usage: alloc::sync::Arc::default(),
+            holds_cold: false,
         }
     }
 
@@ -5001,6 +5006,8 @@ pub struct Table {
     /// ANALYZE. The virtual-table surface reports the cached value
     /// regardless (operators run ANALYZE to refresh).
     cold_row_count_stale: bool,
+    /// ANALYZE set `cold_row_count` since the table was loaded
+    cold_rows_analyzed: bool,
     /// v7.34 (crash-recovery P0 #2) — row-level redo capture buffer.
     /// `None` (default, in-memory mode) captures nothing — zero overhead.
     /// `Some` (set by the engine when persistence is on, before a
@@ -8138,88 +8145,6 @@ impl Catalog {
         None
     }
 
-    /// v5.2.3: promote a frozen row back to the hot tier so an
-    /// UPDATE / DELETE can mutate it. Reads the cold-tier row body
-    /// (decoded from its registered segment), pushes it into
-    /// `table.rows` via [`Table::insert`] (which also adds a fresh
-    /// `Hot(new_idx)` locator on `index_name`), then retires the
-    /// shadowed `Cold` locator via
-    /// [`Table::remove_cold_locators_for_key`]. The cold-tier row
-    /// in the segment file becomes garbage — recoverable when a
-    /// future cold-segment compaction job lands.
-    ///
-    /// `table_name` is the table's `schema().name`. Returns:
-    /// - `Ok(Some(new_hot_idx))` when the key resolved through a
-    ///   cold locator and the promote completed. `new_hot_idx` is
-    ///   the position the row now occupies in `table.rows`.
-    /// - `Ok(None)` when the key has no Cold locator on the index
-    ///   (already hot, or wasn't present at all). Callers treat this
-    ///   as "nothing to do here, fall back to the hot-only path".
-    ///
-    /// Errors when the table / index doesn't exist, the index isn't
-    /// `BTree`, the cold segment is missing / can't decode the row,
-    /// or the inferred row body fails `Table::insert` validation.
-    pub fn promote_cold_row(
-        &mut self,
-        table_name: &str,
-        index_name: &str,
-        key: &IndexKey,
-    ) -> Result<Option<usize>, StorageError> {
-        let cold_loc = self.find_cold_locator(table_name, index_name, key)?;
-        let Some((segment_id, _page_offset)) = cold_loc else {
-            return Ok(None);
-        };
-        let u64_key = index_key_as_u64(key).ok_or_else(|| {
-            StorageError::Corrupt(
-                "promote_cold_row: key type not coercible to u64 (cold tier requires integer PK)"
-                    .into(),
-            )
-        })?;
-        // Read the row body from the segment. Borrow the segment +
-        // schema short-term so we can then take `&mut self` for the
-        // hot-side insert.
-        let schema = self
-            .cold_table(table_name)
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!("promote_cold_row: table {table_name:?} not found"))
-            })?
-            .schema
-            .clone();
-        let seg = self
-            .cold_segments
-            .get(segment_id as usize)
-            .and_then(|s| s.as_ref())
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!(
-                    "promote_cold_row: segment {segment_id} not registered on catalog"
-                ))
-            })?;
-        let payload = seg.lookup(u64_key).ok_or_else(|| {
-            StorageError::Corrupt(format!(
-                "promote_cold_row: key {u64_key} resolves to segment {segment_id} \
-                 but the segment's bloom/page lookup didn't return a row"
-            ))
-        })?;
-        let (row, _consumed) = decode_row_body_dense(&payload, &schema, seg.codec_version())?;
-        // Insert the promoted row into the hot tier. `Table::insert`
-        // appends to `self.rows`, adds a `Hot(new_idx)` locator to
-        // every BTree index covering the row's keyed columns, and
-        // increments `hot_bytes`.
-        let t = self
-            .cold_table_mut(table_name)
-            .expect("table existed at lookup time");
-        t.insert(row)?;
-        let new_hot_idx =
-            t.rows.len().checked_sub(1).ok_or_else(|| {
-                StorageError::Corrupt("promote_cold_row: empty after insert".into())
-            })?;
-        // The hot insert added Hot(new_idx) alongside the still-
-        // present Cold locator. Drop the Cold entry so future
-        // lookups return only the fresh hot row.
-        t.remove_cold_locators_for_key(index_name, key)?;
-        Ok(Some(new_hot_idx))
-    }
-
     /// v5.2.3: shadow a frozen row's index entry. Used by DELETE
     /// when the row to remove lives in a cold-tier segment — the
     /// row body stays in the segment file (becoming garbage) but
@@ -8487,46 +8412,6 @@ impl Catalog {
             bytes_freed,
             segment_bytes: seg_bytes,
         })
-    }
-
-    /// Internal helper: scan `(table, index)` for a `Cold` locator
-    /// keyed by `key`. Returns `Ok(Some((segment_id, page_offset)))`
-    /// when found, `Ok(None)` when the key has only hot entries
-    /// or no entries at all, `Err` on the same input-validation
-    /// errors as the public `promote_cold_row` / `shadow_cold_row`.
-    fn find_cold_locator(
-        &self,
-        table_name: &str,
-        index_name: &str,
-        key: &IndexKey,
-    ) -> Result<Option<(u32, u32)>, StorageError> {
-        let t = self.cold_table(table_name).ok_or_else(|| {
-            StorageError::Corrupt(format!("find_cold_locator: table {table_name:?} not found"))
-        })?;
-        let idx = t
-            .indices
-            .iter()
-            .find(|i| i.name == index_name)
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!(
-                    "find_cold_locator: index {index_name:?} not found on {table_name:?}"
-                ))
-            })?;
-        if !matches!(idx.kind, IndexKind::BTree(_)) {
-            return Err(StorageError::Corrupt(format!(
-                "find_cold_locator: index {index_name:?} is NSW; promote-on-write only applies to BTree indices"
-            )));
-        }
-        for loc in idx.lookup_eq(key) {
-            if let RowLocator::Cold {
-                segment_id,
-                page_offset,
-            } = *loc
-            {
-                return Ok(Some((segment_id, page_offset)));
-            }
-        }
-        Ok(None)
     }
 }
 

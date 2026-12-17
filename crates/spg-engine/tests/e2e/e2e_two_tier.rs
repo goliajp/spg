@@ -367,28 +367,19 @@ fn update_on_hot_pk_still_works_after_promote_hook_added() {
 }
 
 #[test]
-fn delete_with_non_pk_where_does_not_touch_cold_rows() {
-    // A WHERE clause the planner can't push to an index seek
-    // (e.g. `name = ...`) must fall back to the hot-only path —
-    // cold rows are immutable to non-indexed DELETEs in v5.2.3.
-    // Validates the conservative behaviour V5_DESIGN.md spelled
-    // out (cold-tier scan-fanout lands later).
+fn delete_with_non_pk_where_reaches_cold_rows() {
+    // a WHERE no index answers reads the cold rows too, as SELECT does
     let mut engine = boot_engine_with_users();
     register_cold_users(&mut engine, &[(100, "ivy"), (200, "joe")]);
     let r = engine
         .execute("DELETE FROM users WHERE name = 'ivy'")
         .expect("DELETE runs");
-    match r {
-        QueryResult::CommandOk { affected, .. } => {
-            // Hot tier is empty — `name='ivy'` doesn't match any
-            // hot row, the cold tier is bypassed, affected=0.
-            assert_eq!(affected, 0, "non-PK DELETE doesn't reach cold tier");
-        }
-        QueryResult::Rows { .. } => panic!("DELETE returns CommandOk"),
-        _ => panic!("unexpected QueryResult variant"),
-    }
-    // Cold row still there.
-    assert_eq!(select_name_by_id(&mut engine, 100).as_deref(), Some("ivy"));
+    let QueryResult::CommandOk { affected, .. } = r else {
+        panic!("DELETE returns CommandOk");
+    };
+    assert_eq!(affected, 1);
+    assert_eq!(select_name_by_id(&mut engine, 100), None);
+    assert_eq!(select_name_by_id(&mut engine, 200).as_deref(), Some("joe"));
 }
 
 #[test]

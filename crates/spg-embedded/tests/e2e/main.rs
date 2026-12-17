@@ -13,6 +13,7 @@ mod e2e_background_freezer;
 mod e2e_chaos;
 mod e2e_checkpoint_cow;
 mod e2e_checkpoint_crash_window_920;
+mod e2e_cold_keys_reopen_920;
 mod e2e_cold_rows_reopen_920;
 mod e2e_cold_scan_single_file;
 mod e2e_cold_tier_manifest;

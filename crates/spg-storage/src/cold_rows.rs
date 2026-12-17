@@ -21,6 +21,18 @@ impl Table {
     pub fn set_cold_row_count(&mut self, n: u64) {
         self.cold_row_count = n;
         self.cold_row_count_stale = false;
+        self.cold_rows_analyzed = true;
+    }
+
+    /// The count a release before 9.2.0 had: none until an ANALYZE since
+    /// the table was loaded counted them.
+    #[must_use]
+    pub const fn cold_row_count_as_910(&self) -> u64 {
+        if self.cold_rows_analyzed {
+            self.cold_row_count
+        } else {
+            0
+        }
     }
 
     /// v6.7.0 — mark the cached count as potentially out of date.
@@ -84,6 +96,12 @@ impl Table {
             .filter(|i| matches!(i.kind, IndexKind::BTree(_)))
     }
 
+    /// The indexes of [`Self::cold_capable_indices`] a freeze has filed rows
+    /// under since the table was loaded or truncated.
+    pub fn cold_indices(&self) -> impl Iterator<Item = &Index> {
+        self.cold_capable_indices().filter(|i| i.holds_cold)
+    }
+
     /// Removes every row, hot and cold. Row ids are not reused, so one a
     /// stale reference still names never becomes another row's.
     pub fn truncate(&mut self) {
@@ -91,6 +109,7 @@ impl Table {
             for idx in &mut self.indices {
                 if let IndexKind::BTree(map) = &mut idx.kind {
                     *map = PersistentBTreeMap::new();
+                    idx.holds_cold = false;
                 }
             }
             self.set_cold_row_count(0);
@@ -157,6 +176,7 @@ impl Table {
         self.indices.push(Index {
             declared_am: None,
             kind: IndexKind::BTree(map),
+            holds_cold: cold > 0,
             ..Index::new_btree(name, column_position)
         });
         self.cold_row_count = self.cold_row_count.max(cold);
@@ -168,7 +188,8 @@ impl Catalog {
     /// A release before 9.2.0 logged an UPDATE of a cold row as the hot copy
     /// it made of it and what became of the copy; that it dropped the cold
     /// row is not in the log. `run` has been applied: drop the cold rows it
-    /// holds a copy of.
+    /// holds a copy of. Only a copy the run goes on to update or delete is
+    /// one: a plain INSERT of a row equal to a cold one is a second row.
     pub(crate) fn retire_promoted(
         &mut self,
         table_name: &str,
@@ -180,9 +201,12 @@ impl Catalog {
         let table_key = table.schema().name.clone();
         let mut promoted: Vec<(String, IndexKey)> = Vec::new();
         for change in run {
-            let RowChange::Insert { row, .. } = change else {
+            let RowChange::Insert { row, rowid, .. } = change else {
                 continue;
             };
+            if !superseded(run, *rowid) {
+                continue;
+            }
             for idx in table.cold_capable_indices() {
                 let Some(key) = IndexKey::from_value(&row.values[idx.column_position]) else {
                     continue;
@@ -208,52 +232,82 @@ impl Catalog {
 }
 
 impl Table {
-    /// Makes the cold rows `copy`, an earlier clone of this table, has made
-    /// hot since hot ones here too, under the same row ids, so that what else
-    /// was done to them there can be repeated here.
-    pub fn repeat_promotions(&mut self, copy: &Table) -> Result<(), StorageError> {
+    /// Repeats here what a transaction did to the cold rows of `base`, the
+    /// table it started from, in `copy`, its version of it: a row it made hot
+    /// is made hot here under the same row id, so that what else was done to
+    /// it there can be repeated, and one it deleted where it was is deleted.
+    /// A cold locator `base` did not have, one a freeze added since, is left.
+    pub fn repeat_promotions(&mut self, base: &Table, copy: &Table) -> Result<(), StorageError> {
         if !self.has_cold_rows_fast() {
             return Ok(());
         }
         let here: alloc::collections::BTreeSet<_> = self.rowids.iter().copied().collect();
-        let cold = |l: &crate::posting::PostingList| l.iter().any(RowLocator::is_cold);
-        let mut retired: Vec<(String, IndexKey)> = Vec::new();
+        let mut retired: Vec<(String, IndexKey, u32)> = Vec::new();
         let mut promoted = crate::TxWriteSet::default();
         for idx in self.cold_capable_indices() {
-            let Some(theirs) = copy.indices.iter().find(|i| i.name == idx.name) else {
+            let (Some(was), Some(theirs)) =
+                (base.index_named(&idx.name), copy.index_named(&idx.name))
+            else {
                 continue;
             };
             let IndexKind::BTree(map) = &idx.kind else {
                 continue;
             };
             for (key, locators) in map.iter() {
-                let now = theirs.lookup_eq(key);
-                if !cold(locators) || cold(now) {
+                let (was, now) = (was.lookup_eq(key), theirs.lookup_eq(key));
+                let gone = (locators.iter())
+                    .filter_map(|l| cold_segment(*l))
+                    .filter(|s| was.iter().any(|l| cold_segment(*l) == Some(*s)))
+                    .filter(|s| !now.iter().any(|l| cold_segment(*l) == Some(*s)));
+                let before = retired.len();
+                retired.extend(gone.map(|s| (idx.name.clone(), key.clone(), s)));
+                if retired.len() == before {
                     continue;
                 }
-                retired.push((idx.name.clone(), key.clone()));
                 for at in now.iter().filter_map(|l| l.as_hot()) {
-                    let frozen = copy
-                        .headers
-                        .get(at)
+                    let frozen = (copy.headers.get(at))
                         .is_some_and(|h| h.xmin == crate::row_header::XMIN_FROZEN);
                     if let (Some(id), Some(row)) = (copy.rowids.get(at), copy.rows.get(at))
                         && frozen
                         && !here.contains(id)
+                        && !promoted.inserted.iter().any(|(had, _)| had == id)
                     {
                         promoted.inserted.push((*id, row.clone()));
                     }
                 }
             }
         }
-        for (index, key) in &retired {
-            self.remove_cold_locators_for_key(index, key)?;
+        for (index, key, segment) in &retired {
+            self.remove_cold_locator(index, key, *segment)?;
         }
         if !promoted.inserted.is_empty() {
             self.replay_tx_writeset(&promoted, crate::row_header::XMIN_FROZEN);
         }
         Ok(())
     }
+
+    fn index_named(&self, name: &str) -> Option<&Index> {
+        self.indices.iter().find(|i| i.name == name)
+    }
+}
+
+const fn cold_segment(loc: RowLocator) -> Option<u32> {
+    match loc {
+        RowLocator::Cold { segment_id, .. } => Some(segment_id),
+        RowLocator::Hot(_) => None,
+    }
+}
+
+/// Whether a change of `run` updates or deletes the row it inserted as `id`.
+fn superseded(run: &[&RowChange], id: crate::row_header::RowId) -> bool {
+    id != crate::row_header::RowId::UNASSIGNED
+        && run.iter().any(|change| match change {
+            RowChange::Update { rowid, .. } => *rowid == id,
+            RowChange::Delete { rowids, .. } | RowChange::Tombstone { rowids, .. } => {
+                rowids.contains(&id)
+            }
+            RowChange::Insert { .. } => false,
+        })
 }
 
 /// The ids of the rows a replay has so far: those of `loaded` still `live`,
