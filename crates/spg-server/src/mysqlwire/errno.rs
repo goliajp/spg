@@ -9,7 +9,7 @@ pub(super) fn interrupted() -> (u16, &'static str, String) {
 }
 
 /// Whether the error is the one a loop without the statement's token, such
-/// as grouping or a routine's body, stops with when it finds it killed.
+/// as grouping or a routine's body, stops with when it finds it cancelled.
 pub(super) fn is_killed(pg_state: &str, msg: &str) -> bool {
     pg_state == "57014" && msg == "canceling statement due to user request"
 }

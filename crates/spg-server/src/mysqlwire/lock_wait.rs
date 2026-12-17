@@ -40,9 +40,10 @@ impl<'a> LockWait<'a> {
         }
     }
 
-    /// What `KILL QUERY` stops the statement `sql` by. One that ends a
-    /// transaction runs on: stopped as it starts, it would leave the
-    /// transaction open and the client not knowing it.
+    /// The connection's cancel flag, which `pg_cancel_backend` raises while
+    /// `sql` runs (`KILL QUERY` only reaches lock waits). None for BEGIN,
+    /// COMMIT, ROLLBACK and SET, which a cancel at their start would leave
+    /// half done.
     pub(super) fn token(&self, sql: &str) -> CancelToken<'a> {
         if super::is_tx_control(sql) {
             CancelToken::none()
