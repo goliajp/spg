@@ -24,6 +24,14 @@ protocol shim:
   `COM_STATISTICS`, `COM_FIELD_LIST`, the SHOW family
   (`SHOW DATABASES` / `SHOW CREATE TABLE` / `SHOW INDEXES` /
   `SHOW STATUS` / `SHOW VARIABLES` / `SHOW PROCESSLIST`).
+- Table maintenance — `ANALYZE`, `CHECK`, `OPTIMIZE`, `REPAIR` and
+  `CHECKSUM TABLE` answer MySQL's result sets. `OPTIMIZE` frees dead
+  rows and refreshes statistics, `CHECK` compares the rows with the
+  table's layout whatever its options, and `REPAIR` does nothing, as
+  on an InnoDB table. `CHECKSUM` gives MySQL's number for the same
+  rows, and refuses a table with a functional index, a character set
+  other than `utf8mb4`, `utf8mb3`, `latin1`, `ascii`, `ucs2` or the
+  UTF-16 and UTF-32 ones, or a type MySQL does not have.
 - SSL upgrade via `CLIENT_SSL` capability bit.
 
 Clients, and what each claim rests on. v7.40.11 rewrote this list:

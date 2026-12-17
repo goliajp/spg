@@ -1538,7 +1538,7 @@ impl Engine {
         // a nested START TRANSACTION), where PG keeps the DDL inside it. Ahead
         // of the undo, which the DDL then has as an autocommit statement does.
         self.settle_mysql_set_values(&mut stmt)?;
-        self.check_autocommit(&stmt)?;
+        self.check_before_commit(&stmt)?;
         if self.commits_first(&stmt) {
             self.commit_first()?;
         }
@@ -2507,17 +2507,16 @@ impl Engine {
             Statement::DropSubscription { name, if_exists } => {
                 self.exec_drop_subscription(&name, if_exists)
             }
-            // v6.1.7 — WAIT FOR WAL POSITION needs `lag_state`, which lives in spg-server's
-            // ServerState. The engine surfaces a clear error; the server-layer dispatch intercepts
-            // the SQL before it reaches the engine on a server build, so this arm only fires for
-            // engine-only callers (spg-embedded, lib tests).
+            // a server answers it before the engine sees it; only an engine without one gets here
             Statement::WaitForWalPosition { .. } => Err(EngineError::Unsupported(
                 "WAIT FOR WAL POSITION must be handled by the server layer".into(),
             )),
             Statement::Analyze(tables) => self.exec_analyze(&tables),
             Statement::MysqlMaintain(op, tables) => self.mysql_maintain(op, &tables),
-            // v7.39.9 — MySQL's `RENAME TABLE a TO b [, c TO d]`: each pair
-            // goes through `ALTER TABLE … RENAME TO`, so the two agree.
+            Statement::MysqlChecksum { tables, quick } => {
+                self.mysql_checksum(&tables, quick, cancel)
+            }
+            // MySQL's `RENAME TABLE`: each pair goes through `ALTER TABLE … RENAME TO`, so the two agree
             Statement::RenameTables(pairs) => {
                 for (from, to) in pairs {
                     self.exec_alter_table_subaction(

@@ -128,9 +128,8 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         S::Insert(i) => dml(&i.table, &i.ctes),
         S::Update(u) => dml(&u.table, &u.ctes),
         S::Delete(d) => dml(&d.table, &d.ctes),
-        // 9.2.0 — row DML on its target, now that its DELETE branch tombstones in place as a DELETE
-        // does. As `Other` it held no RowExclusive lock, was left out of the tables a transaction
-        // wrote (so COMMIT checked no deferred constraint and stamped no SERIALIZABLE conflict for
+        // row DML on its target. As `Other` it held no RowExclusive lock, was left out of the tables
+        // a transaction wrote (so COMMIT checked no deferred constraint and stamped no SERIALIZABLE conflict for
         // it), and moved an in-place transaction onto a copy, losing its savepoints.
         S::Merge(m) => match cte_targets(&m.ctes) {
             Some(mut t) => {
@@ -139,8 +138,8 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
             }
             None => TxStmtClass::Other,
         },
-        // v7.39 (round 495) — the SET family is SESSION state, not catalog
-        // data, so it cannot invalidate a write-set replay and must not poison the rebase.
+        // the SET family is session state, not catalog data, so it cannot invalidate
+        // a write-set replay and must not poison the rebase.
         //
         // Falling to the catch-all made a REPEATABLE READ transaction with a
         // SET install its shadow wholesale, deleting another session's commits (`iso_matrix` M5).
@@ -158,6 +157,7 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         | S::ShowProcesslist
         | S::ShowColumns { .. }
         | S::MysqlShow(_)
+        | S::MysqlChecksum { .. }
         | S::ShowUsers
         // v7.40.12 — `SHOW <param>`, `RESET <param>` and `LOCK TABLE` were missing from this list,
         // so they fell to `Other` and POISONED the RC rebase: a plain `SHOW work_mem` inside a

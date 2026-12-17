@@ -53,7 +53,8 @@ impl Engine {
             .is_none_or(|v| on_or_off(v) != Some(false))
     }
 
-    pub(crate) fn check_autocommit(&self, stmt: &Statement) -> Result<(), EngineError> {
+    /// What refuses `stmt` before it commits the open transaction.
+    pub(crate) fn check_before_commit(&mut self, stmt: &Statement) -> Result<(), EngineError> {
         if !self.sess().speaks_mysql {
             return Ok(());
         }
@@ -66,7 +67,8 @@ impl Engine {
                 )));
             }
         }
-        Ok(())
+        (self.refuse_mysql_maintenance(stmt))
+            .map_err(|(code, message)| self.mysql_diagnostic_error(code, message))
     }
 
     /// Does `stmt` commit the transaction it is in before it runs?

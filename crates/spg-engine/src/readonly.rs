@@ -367,6 +367,9 @@ impl Engine {
             Statement::ShowProcesslist => Ok(self.exec_show_processlist()),
             Statement::ShowColumns(table) => self.exec_show_columns(&table),
             Statement::MysqlShow(s) => self.exec_mysql_show(&s),
+            Statement::MysqlChecksum { tables, quick } => {
+                self.mysql_checksum(&tables, quick, cancel)
+            }
             Statement::ShowUsers => Ok(self.exec_show_users()),
             // the wire routes `SHOW <name>` down the read path
             Statement::ShowParameter(name) => self.exec_show_parameter(name),

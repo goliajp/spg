@@ -25,8 +25,7 @@ use crate::{EngineError, ddl::column_statistics::alters_only_fillfactor};
 
 mod mysql_lock_tables;
 
-/// What an engine made for part of a statement keeps of the whole: what it
-/// sees, its session, and the version it locks under in a transaction.
+/// What an engine made for part of a statement keeps of the whole.
 #[derive(Debug)]
 pub(crate) struct PartOf {
     pub(crate) view: spg_storage::snapshot::Snapshot,
@@ -34,8 +33,7 @@ pub(crate) struct PartOf {
     pub(crate) tx: Option<u64>,
 }
 
-/// What a statement locks: a table, the table of an index of the name, or
-/// the tables that draw from a sequence of the name.
+/// What a statement locks by name.
 #[derive(Clone, Debug)]
 pub(crate) enum Target {
     Table(String),
@@ -44,8 +42,7 @@ pub(crate) enum Target {
     TablesOfSequence(String),
 }
 
-/// The table locks a statement other than a plain SELECT takes: its targets in its write or
-/// DDL mode, and what it reads (`read_tables`) in `AccessShare`.
+/// What a statement other than a plain SELECT locks; `read_tables` in `AccessShare`.
 pub(crate) fn statement_table_locks(
     stmt: &Statement,
     read_tables: &[String],
@@ -92,6 +89,9 @@ pub(crate) fn statement_table_locks(
         | Statement::Analyze(t)
         | Statement::MysqlMaintain(_, t) => {
             tables(&mut out, t.iter().map(|r| &r.name), M::ShareUpdateExclusive)
+        }
+        Statement::MysqlChecksum { tables: t, .. } => {
+            tables(&mut out, t.iter().map(|r| &r.name), M::AccessShare);
         }
         Statement::DropIndexes { names, .. } => {
             out.extend(

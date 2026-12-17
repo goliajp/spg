@@ -76,6 +76,10 @@ the current build; this file is a release-organized view.
   as `WHERE k > 0 OR vc = 1`, no longer fails with error 1292.
 - MySQL `SHOW TABLES` lists to an account only the tables and views it
   holds a privilege on, as MySQL does.
+- MySQL `CHECK TABLE`, `OPTIMIZE TABLE`, `REPAIR TABLE` and `CHECKSUM TABLE`
+  answer MySQL's result sets, for several tables, views, temporary tables
+  and names that do not exist, and take MySQL's options. `CHECKSUM TABLE`
+  gives the number MySQL gives for the same rows.
 
 - In a MySQL session without strict `sql_mode`, `UPDATE … SET col = NULL`
   on a NOT NULL column stores MySQL's implicit value for the type and
