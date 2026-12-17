@@ -152,8 +152,8 @@ fn a_postgresql_session_refuses_the_null_default() {
 }
 
 /// Stated difference: a zero date literal on the right of an assignment is
-/// refused as invalid input in every mode; MySQL 9.7.4 stores it with 1264
-/// when strict mode is off.
+/// refused in every mode with a date/time field value out of range error;
+/// MySQL 9.7.4 stores it with 1264 when strict mode is off.
 #[test]
 fn a_zero_date_literal_assignment_is_refused_in_every_mode() {
     let mut e = upserts();
