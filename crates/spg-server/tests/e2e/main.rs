@@ -218,6 +218,8 @@ mod e2e_column_statistics_920;
 mod e2e_column_storage_920;
 mod e2e_comments_920;
 mod e2e_commit_disk_920;
+#[allow(unsafe_code)]
+mod e2e_compaction_files_920;
 mod e2e_composite_array_in_subquery_920;
 mod e2e_composite_array_join_keys_920;
 mod e2e_composite_collation_restart_920;

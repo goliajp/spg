@@ -15,6 +15,7 @@ mod e2e_checkpoint_cow;
 mod e2e_checkpoint_crash_window_920;
 mod e2e_cold_scan_single_file;
 mod e2e_cold_tier_manifest;
+mod e2e_compaction_files_920;
 mod e2e_embedded_keyed_redo_920;
 mod e2e_embedded_volatile_replay_920;
 

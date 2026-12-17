@@ -209,7 +209,13 @@ impl Engine {
 
     pub(crate) fn exec_compact_cold_segments(&mut self) -> Result<QueryResult, EngineError> {
         let target = COMPACTION_TARGET_DEFAULT_BYTES;
-        let reports = self.compact_cold_segments_with_target(target)?;
+        let mut reports = self.compact_cold_segments_with_target(target)?;
+        for (table, index, report) in &reports {
+            if let Some(e) = &report.failed {
+                self.warning(alloc::format!("{table}.{index} was not compacted: {e}"));
+            }
+        }
+        reports.retain(|(_, _, report)| report.merged_segment_id.is_some());
         let columns = alloc::vec![
             ColumnSchema::new("table_name", DataType::Text, false),
             ColumnSchema::new("index_name", DataType::Text, false),
@@ -238,48 +244,48 @@ impl Engine {
         Ok(QueryResult::Rows { columns, rows })
     }
 
-    /// v6.7.3 — public shim around `Catalog::compact_cold_segments`
-    /// driving every BTree index on every user table. Returns one
-    /// `(table, index, report)` triple for each merge that
-    /// actually happened (no-op (table, index) pairs are filtered
-    /// out so callers can size persist-side work to the live
-    /// merges). Caller is responsible for persisting each
-    /// `report.merged_segment_bytes` and updating the on-disk
-    /// segment registry; engine layer is no_std and never
-    /// touches disk.
-    ///
-    /// Marks every touched table's cached `cold_row_count` stale
-    /// — compaction GC'd some shadowed rows, so the count must be
-    /// re-derived on the next ANALYZE.
+    /// `Catalog::compact_cold_segments` for every BTree index of every user
+    /// table. Answers a `(table, index, report)` for each one that merged,
+    /// left a segment out or failed. An index that fails is unchanged and
+    /// says why in its report's `failed`; the others go on, since a merge
+    /// done before it exists nowhere but in the reports until the caller
+    /// has persisted it (see [`CompactReport`]).
     pub fn compact_cold_segments_with_target(
         &mut self,
         target_segment_bytes: u64,
     ) -> Result<Vec<(String, String, CompactReport)>, EngineError> {
-        let table_names = self.active_catalog().table_names();
         let mut reports: Vec<(String, String, CompactReport)> = Vec::new();
-        for tname in table_names {
+        for tname in self.active_catalog().table_names() {
             if is_internal_table_name(&tname) {
                 continue;
             }
-            let idx_names: Vec<String> = {
-                let Some(t) = self.active_catalog().get(&tname) else {
-                    continue;
-                };
-                t.indices()
-                    .iter()
-                    .filter(|i| matches!(i.kind, IndexKind::BTree(_)))
-                    .map(|i| i.name.clone())
-                    .collect()
+            let Some(t) = self.active_catalog().get(&tname) else {
+                continue;
             };
+            let idx_names: Vec<String> = t
+                .indices()
+                .iter()
+                .filter(|i| matches!(i.kind, IndexKind::BTree(_)))
+                .map(|i| i.name.clone())
+                .collect();
             for iname in idx_names {
-                let report = self
-                    .active_catalog_mut()
+                let catalog = self.active_catalog_mut();
+                let report = catalog
                     .compact_cold_segments(&tname, &iname, target_segment_bytes)
-                    .map_err(EngineError::Storage)?;
-                if report.merged_segment_id.is_some() {
-                    if let Some(t) = self.active_catalog_mut().get_mut(&tname) {
-                        t.mark_cold_row_count_stale();
-                    }
+                    .unwrap_or_else(|e| CompactReport {
+                        failed: Some(e),
+                        ..CompactReport::default()
+                    });
+                if report.merged_segment_id.is_some()
+                    && let Some(t) = catalog.get_mut(&tname)
+                {
+                    // the merge dropped rows no locator referenced
+                    t.mark_cold_row_count_stale();
+                }
+                if report.merged_segment_id.is_some()
+                    || !report.left_out.is_empty()
+                    || report.failed.is_some()
+                {
                     reports.push((tname.clone(), iname, report));
                 }
             }

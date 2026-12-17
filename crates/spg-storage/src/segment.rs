@@ -126,13 +126,12 @@ pub const SEGMENT_MAGIC_V3: [u8; 8] = *b"SPGSEG\x03\x00";
 /// ts lexemes escape too, not just short strings). Maps onto
 /// catalog codec_version 47; V3 maps to 46, V1 to legacy 0.
 pub const SEGMENT_MAGIC_V4: [u8; 8] = *b"SPGSEG\x04\x00";
+pub(crate) const V4_SEGMENT_CODEC_VERSION: u8 = 47;
 
-/// Inner-format v5 magic, every new segment's: row bodies as catalog
-/// version 160 lays them out, with a form byte before each date and timestamp.
+/// Every new segment's magic: rows as catalog version 160 lays them out.
 pub const SEGMENT_MAGIC_V5: [u8; 8] = *b"SPGSEG\x05\x00";
 
-/// What V5 maps to, whatever the catalog's version becomes: a later row
-/// layout needs a magic of its own.
+/// What V5 maps to; a later row layout needs a magic of its own.
 pub(crate) const NEW_SEGMENT_CODEC_VERSION: u8 = 160;
 
 /// v6.7.1 — BRIN sidecar tag inside the v2 envelope's inner bytes.
@@ -625,7 +624,7 @@ fn parse_segment_metadata(bytes: &[u8]) -> Result<SegmentMetadata, SegmentError>
     let codec_version: u8 = if magic == SEGMENT_MAGIC_V5 {
         NEW_SEGMENT_CODEC_VERSION
     } else if magic == SEGMENT_MAGIC_V4 {
-        47
+        V4_SEGMENT_CODEC_VERSION
     } else if magic == SEGMENT_MAGIC_V3 {
         46
     } else if magic == SEGMENT_MAGIC {

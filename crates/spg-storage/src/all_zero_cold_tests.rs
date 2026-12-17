@@ -197,23 +197,40 @@ fn compaction_reads_each_segment_in_its_own_layout() {
 }
 
 #[test]
-fn a_row_that_does_not_fill_its_cell_stops_the_compaction() {
+fn a_segment_with_a_row_that_does_not_fill_its_cell_is_left_out() {
     let mut c = cold_table();
     let good = freeze_v5(&mut c, &zero_rows(1));
     let bad = load_v4(&mut c, &earlier_rows(11), 1);
     let before = c.serialize();
-    let refused = c.compact_cold_segments("t", "by_id", u64::MAX);
-    assert!(
-        matches!(refused, Err(StorageError::Corrupt(_))),
-        "{refused:?}"
-    );
-    assert!(c.serialize() == before, "no locator moved");
+    let report = c.compact_cold_segments("t", "by_id", u64::MAX).unwrap();
     assert_eq!(
-        c.cold_segment_ids_global(),
-        [good, bad],
-        "no segment dropped"
+        (report.merged_segment_id, report.left_out),
+        (None, vec![bad])
     );
+    assert_eq!(c.serialize(), before, "no locator moved");
+    assert_eq!(c.cold_segment_ids_global(), [good, bad]);
+
+    let old = load_v4(&mut c, &earlier_rows(21), 0);
+    let bytes = c.cold_segment(bad).unwrap().bytes().to_vec();
+    let report = c.compact_cold_segments("t", "by_id", u64::MAX).unwrap();
+    assert_eq!(
+        (report.sources, report.left_out),
+        (vec![good, old], vec![bad])
+    );
+    let merged = report.merged_segment_id.unwrap();
+    assert_eq!(c.cold_segment_ids_global(), [bad, merged]);
+    assert_eq!(c.cold_segment(bad).unwrap().bytes(), bytes);
     assert_reads(&c, &zero_rows(1));
+    assert_reads(&c, &earlier_rows(21));
+
+    // with one segment left to merge, another pass rewrites nothing
+    let before = c.serialize();
+    let report = c.compact_cold_segments("t", "by_id", u64::MAX).unwrap();
+    assert_eq!(
+        (report.merged_segment_id, report.left_out),
+        (None, vec![bad])
+    );
+    assert_eq!(c.serialize(), before);
 }
 
 #[test]

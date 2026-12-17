@@ -16,6 +16,7 @@ pub mod bignum;
 pub mod bloom;
 mod builtins;
 mod codec;
+mod cold_compaction;
 mod cold_recode;
 mod collations;
 mod column_fill;
@@ -123,6 +124,7 @@ mod view_column_acls;
 mod view_defaults;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
+pub use cold_compaction::CompactReport;
 pub use collations::{CollationDef, index_key::collations_order_alike};
 pub use comments::*;
 pub use conversions::ConversionDef;
@@ -181,7 +183,7 @@ pub use self::segment::{
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
@@ -3312,40 +3314,6 @@ pub struct FreezeSlice {
     /// `prepare_freeze_slice`; the coordinator does only a
     /// k-way merge to reach the global PK ordering [`encode_segment`] requires.
     pub rows: Vec<(u64, Vec<u8>, IndexKey)>,
-}
-
-/// v6.7.3 — outcome of a [`Catalog::compact_cold_segments`] call.
-/// The catalog state has already been mutated when this is returned:
-/// the merged segment is loaded into `cold_segments`, the source
-/// segment slots are tombstoned (`None`), and every BTree-index
-/// `RowLocator::Cold` that previously pointed at a source now
-/// points at the merged segment. The caller's remaining job is to
-/// persist `merged_segment_bytes` under
-/// `<db>.spg/segments/seg_<merged_segment_id>.spg` and update the
-/// in-memory `segment_id → path` map (remove the source ids, add
-/// the merged id) so the next CHECKPOINT writes a manifest that
-/// no longer lists the retired sources.
-///
-/// On a no-op (fewer than 2 candidate segments under the threshold),
-/// `merged_segment_id` is `None` and `sources` is empty; the catalog was not mutated.
-#[derive(Debug, Clone)]
-pub struct CompactReport {
-    /// Source segment ids that were merged + tombstoned.
-    pub sources: Vec<u32>,
-    /// Id allocated for the merged segment. `None` on no-op.
-    pub merged_segment_id: Option<u32>,
-    /// Encoded merged-segment bytes (empty on no-op).
-    pub merged_segment_bytes: Vec<u8>,
-    /// Number of rows that landed in the merged segment.
-    pub merged_rows: usize,
-    /// `Σ source.num_rows − merged_rows`. Rows present in source
-    /// segment payloads but unreferenced by any live BTree
-    /// `Cold` locator — DELETE'd-but-still-frozen rows that compaction GC'd during the merge.
-    pub deleted_rows_pruned: usize,
-    /// `Σ source.bytes() − merged.bytes()`. Estimate of on-disk
-    /// space the merge will reclaim once the source segment files
-    /// are GC'd. Saturating subtract — never negative.
-    pub bytes_reclaimed_estimate: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -8525,216 +8493,6 @@ impl Catalog {
         })
     }
 
-    /// Merge every cold segment on `(table, index)` smaller than
-    /// `target_segment_bytes` into one new segment, repoint the index's Cold
-    /// locators at it and tombstone the sources; rows no locator references
-    /// are dropped. Fewer than two candidates change nothing (`None`). Every
-    /// mutation follows the read-only gather. Errors for a missing table or
-    /// index, a non-BTree index, a key not u64-coercible, or a source row
-    /// that cannot be read.
-    pub fn compact_cold_segments(
-        &mut self,
-        table_name: &str,
-        index_name: &str,
-        target_segment_bytes: u64,
-    ) -> Result<CompactReport, StorageError> {
-        // --- validation phase ----------------------------------
-        let t = self.get(table_name).ok_or_else(|| {
-            StorageError::Corrupt(format!(
-                "compact_cold_segments: table {table_name:?} not found"
-            ))
-        })?;
-        let idx = t
-            .indices
-            .iter()
-            .find(|i| i.name == index_name)
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!(
-                    "compact_cold_segments: index {index_name:?} not found on {table_name:?}"
-                ))
-            })?;
-        let map = match &idx.kind {
-            IndexKind::BTree(m) => m,
-            IndexKind::Nsw(_)
-            | IndexKind::Brin { .. }
-            | IndexKind::Gin(_)
-            | IndexKind::GinTrgm(_)
-            | IndexKind::GinFulltext(_)
-            | IndexKind::GinJsonb(_)
-            | IndexKind::BTreeMulti(_) => {
-                return Err(StorageError::Corrupt(format!(
-                    "compact_cold_segments: index {index_name:?} is not BTree; \
-                     compaction applies only to BTree cold-tier indices"
-                )));
-            }
-        };
-
-        // --- gather phase --------------------------------------
-        // Step A: every segment_id this BTree index Cold-references.
-        let mut referenced_ids: BTreeSet<u32> = BTreeSet::new();
-        for (_key, locators) in map.iter() {
-            for loc in locators {
-                if let RowLocator::Cold { segment_id, .. } = loc {
-                    referenced_ids.insert(*segment_id);
-                }
-            }
-        }
-        // Step B: keep only the small + still-active ones.
-        let candidate_set: BTreeSet<u32> = referenced_ids
-            .into_iter()
-            .filter(|id| {
-                self.cold_segments
-                    .get(*id as usize)
-                    .and_then(|s| s.as_deref())
-                    .is_some_and(|s| (s.bytes().len() as u64) < target_segment_bytes)
-            })
-            .collect();
-        if candidate_set.len() < 2 {
-            return Ok(CompactReport {
-                sources: Vec::new(),
-                merged_segment_id: None,
-                merged_segment_bytes: Vec::new(),
-                merged_rows: 0,
-                deleted_rows_pruned: 0,
-                bytes_reclaimed_estimate: 0,
-            });
-        }
-        // Step C: pre-count source rows for the deleted-pruned metric.
-        let mut source_row_count: usize = 0;
-        let mut source_byte_total: u64 = 0;
-        for &id in &candidate_set {
-            let seg = self.cold_segments[id as usize]
-                .as_ref()
-                .expect("candidate selected only when slot is Some");
-            source_row_count = source_row_count.saturating_add(seg.meta().num_rows as usize);
-            source_byte_total = source_byte_total.saturating_add(seg.bytes().len() as u64);
-        }
-        // Step D: collect (key, body) pairs from every live Cold locator pointing at a
-        // candidate. dedupe by key — one BTree key resolves to at most one cold payload (the
-        // freezer + promote/shadow flow keeps Cold locators unique per key).
-        let mut collected: BTreeMap<u64, (Vec<u8>, IndexKey)> = BTreeMap::new();
-        for (key, locators) in map.iter() {
-            for loc in locators {
-                let RowLocator::Cold { segment_id, .. } = loc else {
-                    continue;
-                };
-                if !candidate_set.contains(segment_id) {
-                    continue;
-                }
-                let u64_key = index_key_as_u64(key).ok_or_else(|| {
-                    StorageError::Corrupt(format!(
-                        "compact_cold_segments: index {index_name:?} has non-integer Cold key; \
-                         cold tier requires IndexKey::Int (Text PK lands in v5.5+)"
-                    ))
-                })?;
-                let seg = self.cold_segments[*segment_id as usize]
-                    .as_ref()
-                    .expect("candidate slot guaranteed Some above");
-                let payload = seg.lookup(u64_key).ok_or_else(|| {
-                    StorageError::Corrupt(format!(
-                        "compact_cold_segments: BTree {index_name:?} points key={u64_key} \
-                         at segment {segment_id} but the segment lookup missed"
-                    ))
-                })?;
-                let body = cold_recode::body_for_new_segment(payload, seg, &t.schema)?;
-                collected.insert(u64_key, (body, key.clone()));
-                break;
-            }
-        }
-        let merged_rows = collected.len();
-        let deleted_rows_pruned = source_row_count.saturating_sub(merged_rows);
-
-        // Step E: encode the merged segment. `BTreeMap<u64, _>`
-        // iteration is ascending by key, which is what
-        // `encode_segment` requires.
-        let seg_rows: Vec<(u64, Vec<u8>)> = collected
-            .iter()
-            .map(|(k, (body, _))| (*k, body.clone()))
-            .collect();
-        let (seg_bytes, _meta) = encode_segment(seg_rows.into_iter(), 0.01, SEGMENT_PAGE_BYTES)
-            .map_err(|e| StorageError::Corrupt(format!("compact_cold_segments: encode: {e}")))?;
-        let merged_bytes_len = seg_bytes.len() as u64;
-
-        // --- atomic mutation phase ------------------------------
-        let merged_segment_id = self
-            .load_segment_bytes(seg_bytes.clone())
-            .map_err(|e| StorageError::Corrupt(format!("compact_cold_segments: load: {e}")))?;
-
-        // Rewrite the BTree index: every Cold locator pointing at
-        // a candidate source becomes a Cold locator pointing at
-        // the merged segment. Use a flat collect-then-replace
-        // pattern so we never hold a `&self` borrow across the
-        // `&mut self` write.
-        let entries: Vec<(IndexKey, crate::posting::PostingList)> = {
-            let t = self
-                .get(table_name)
-                .expect("table existed at the start of this fn");
-            let idx = t
-                .indices
-                .iter()
-                .find(|i| i.name == index_name)
-                .expect("index existed at the start of this fn");
-            let IndexKind::BTree(map) = &idx.kind else {
-                unreachable!("validated above");
-            };
-            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-        };
-        let t_mut = self
-            .get_mut(table_name)
-            .expect("table existed at the start of this fn");
-        let idx_mut = t_mut
-            .indices
-            .iter_mut()
-            .find(|i| i.name == index_name)
-            .expect("index existed at the start of this fn");
-        let IndexKind::BTree(map_mut) = &mut idx_mut.kind else {
-            unreachable!("validated above");
-        };
-        for (key, locators) in entries {
-            let mut new_locs = crate::posting::PostingList::new();
-            let mut changed = false;
-            for loc in &locators {
-                match *loc {
-                    RowLocator::Cold {
-                        segment_id,
-                        page_offset: _,
-                    } if candidate_set.contains(&segment_id) => {
-                        let replacement = RowLocator::Cold {
-                            segment_id: merged_segment_id,
-                            page_offset: 0,
-                        };
-                        if !new_locs.contains(replacement) {
-                            new_locs.push(replacement);
-                        }
-                        changed = true;
-                    }
-                    other => new_locs.push(other),
-                }
-            }
-            if changed {
-                map_mut.insert_mut(key, new_locs);
-            }
-        }
-
-        // Tombstone every source slot. Last step — failures here
-        // would leave the segment double-referenced in both
-        // memory + manifest, but `tombstone_segment` only errors
-        // on out-of-bounds, which we've already validated.
-        for &id in &candidate_set {
-            self.tombstone_segment(id)?;
-        }
-
-        let bytes_reclaimed_estimate = source_byte_total.saturating_sub(merged_bytes_len);
-        Ok(CompactReport {
-            sources: candidate_set.into_iter().collect(),
-            merged_segment_id: Some(merged_segment_id),
-            merged_segment_bytes: seg_bytes,
-            merged_rows,
-            deleted_rows_pruned,
-            bytes_reclaimed_estimate,
-        })
-    }
-
     /// Internal helper: scan `(table, index)` for a `Cold` locator
     /// keyed by `key`. Returns `Ok(Some((segment_id, page_offset)))`
     /// when found, `Ok(None)` when the key has only hot entries
@@ -11631,5 +11389,7 @@ mod all_zero_cold_tests;
 mod all_zero_key_tests;
 #[cfg(test)]
 mod all_zero_tests;
+#[cfg(test)]
+mod cold_compaction_tests;
 #[cfg(test)]
 mod tests;
