@@ -134,30 +134,50 @@ pub(super) fn value(s: &str) -> Option<Value<'static>> {
     whole(s).map(|(v, _)| v)
 }
 
-/// The zero value `s` writes in any `sql_mode`, and whether more follows it.
-pub(crate) fn zero(s: &str) -> Option<(Value<'static>, bool)> {
-    let r = read(s).filter(|r| (r.y, r.m, r.d) == (0, 0, 0))?;
-    match r.time {
-        None => Some((Value::ZeroDate, r.cut)),
-        Some(0) => Some((Value::ZeroTimestamp, r.cut)),
-        Some(_) => None,
-    }
+/// What a string reads as, each with whether something follows it.
+pub(crate) enum Dated {
+    /// The zero value it writes in any `sql_mode`.
+    Zero(Value<'static>, bool),
+    /// A DATE, or a DATETIME when it has a time.
+    Whole(Value<'static>, bool),
 }
 
-/// [`value`], and whether something follows the date.
-pub(crate) fn whole(s: &str) -> Option<(Value<'static>, bool)> {
-    if crate::zero_dates::readable()
-        && let Some(zero) = zero(s)
-    {
-        return Some(zero);
+/// `s` read once: its zero value or its whole date; `None` when it is
+/// neither.
+pub(crate) fn dated(s: &str) -> Option<Dated> {
+    let r = read(s)?;
+    if (r.y, r.m, r.d) == (0, 0, 0) {
+        return match r.time {
+            None => Some(Dated::Zero(Value::ZeroDate, r.cut)),
+            Some(0) => Some(Dated::Zero(Value::ZeroTimestamp, r.cut)),
+            Some(_) => None,
+        };
     }
-    let r = read(s).filter(|r| r.m > 0 && r.d > 0)?;
+    if r.m == 0 || r.d == 0 {
+        return None;
+    }
     let days = super::days_from_civil(r.y, r.m, r.d);
     let v = match r.time {
         Some(us) => Value::Timestamp(i64::from(days) * DAY + us),
         None => Value::Date(days),
     };
-    Some((v, r.cut))
+    Some(Dated::Whole(v, r.cut))
+}
+
+/// The zero value `s` writes in any `sql_mode`, and whether more follows it.
+pub(crate) fn zero(s: &str) -> Option<(Value<'static>, bool)> {
+    match dated(s)? {
+        Dated::Zero(v, cut) => Some((v, cut)),
+        Dated::Whole(..) => None,
+    }
+}
+
+/// [`value`], and whether something follows the date.
+pub(crate) fn whole(s: &str) -> Option<(Value<'static>, bool)> {
+    match dated(s)? {
+        Dated::Whole(v, cut) => Some((v, cut)),
+        Dated::Zero(v, cut) => crate::zero_dates::readable().then_some((v, cut)),
+    }
 }
 
 pub(super) fn note_bad_date(text: &str, date: bool) {
@@ -405,4 +425,40 @@ pub(super) fn to_seconds(v: &Value<'_>) -> Value<'static> {
         _ => return Value::Null,
     };
     Value::BigInt(us.div_euclid(1_000_000) + 719_528 * 86_400)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(s: &str) -> Option<(bool, Value<'static>, bool)> {
+        dated(s).map(|d| match d {
+            Dated::Zero(v, cut) => (true, v, cut),
+            Dated::Whole(v, cut) => (false, v, cut),
+        })
+    }
+
+    #[test]
+    fn one_read_tells_zero_from_whole() {
+        assert_eq!(of("0000-00-00"), Some((true, Value::ZeroDate, false)));
+        assert_eq!(
+            of("00-00-00 00:00:00 x"),
+            Some((true, Value::ZeroTimestamp, true))
+        );
+        assert_eq!(of("0000-00-00 01:00:00"), None);
+        assert_eq!(of("2020-00-05"), None);
+        assert_eq!(of("2000-00-00"), None);
+        let day = super::super::days_from_civil(2020, 1, 2);
+        assert_eq!(of("2020-01-02"), Some((false, Value::Date(day), false)));
+        assert_eq!(
+            of("20200102030405"),
+            Some((
+                false,
+                Value::Timestamp(i64::from(day) * DAY + 11_045_000_000),
+                false
+            ))
+        );
+        assert!(zero("2020-01-02x").is_none());
+        assert_eq!(whole("2020-01-02x"), Some((Value::Date(day), true)));
+    }
 }

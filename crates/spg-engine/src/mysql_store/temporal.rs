@@ -7,6 +7,7 @@ use spg_storage::{ColumnSchema, DataType, NumericKind, Value};
 use super::{Write, text};
 use crate::EngineError;
 use crate::eval::is_numeric_type;
+use crate::eval::mysql_dates::{self, Dated};
 
 const DAY: i64 = 86_400_000_000;
 
@@ -206,10 +207,12 @@ pub(super) fn date(
         _ => return Ok(v),
     };
     let only_date = col.ty == DataType::Date;
-    let zero = match &v {
-        Value::Text(_) => crate::eval::mysql_dates::zero(&shown),
-        _ if whole_part(&v) == Some(0) => Some((Value::ZeroDate, false)),
-        _ => None,
+    let dated = matches!(v, Value::Text(_)).then(|| mysql_dates::dated(&shown));
+    let zero = match &dated {
+        Some(Some(Dated::Zero(zero, cut))) => Some((zero.clone(), *cut)),
+        Some(_) => None,
+        None if whole_part(&v) == Some(0) => Some((Value::ZeroDate, false)),
+        None => None,
     };
     if let Some((zero, cut)) = zero {
         let readable = crate::zero_dates::readable();
@@ -227,9 +230,10 @@ pub(super) fn date(
             (false, false) => w.out_of_range(col, stored),
         };
     }
-    let read = match &v {
-        Value::Text(_) => crate::eval::mysql_dates::whole(&shown),
-        _ => crate::eval::mysql_dates::whole(&padded(&shown)),
+    let read = match dated {
+        Some(Some(Dated::Whole(d, cut))) => Some((d, cut)),
+        Some(_) => None,
+        None => mysql_dates::whole(&padded(&shown)),
     };
     let (read, cut) = match read {
         Some((d, cut)) => (Some(d), cut),
