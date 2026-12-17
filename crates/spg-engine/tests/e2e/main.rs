@@ -737,6 +737,7 @@ mod e2e_mysql_column_labels_round506;
 mod e2e_mysql_component_fns;
 mod e2e_mysql_concat_null_round374;
 mod e2e_mysql_conv_fns;
+mod e2e_mysql_ctas_bare_cast_920;
 mod e2e_mysql_database_names_920;
 mod e2e_mysql_date_add_type_round373;
 mod e2e_mysql_date_fns;

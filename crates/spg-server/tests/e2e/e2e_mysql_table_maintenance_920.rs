@@ -89,6 +89,7 @@ fn each_statement_answers_for_every_name_it_lists() {
         ("nodb.t", corrupt),
     ];
     says(&mut s, "CHECK TABLE broken, nodb.t", &rows);
+    assert_eq!(lines(&mut s, "SHOW WARNINGS"), [""; 0]);
     for sql in [
         "REPAIR TABLE a, nosuch, tmp, v",
         "REPAIR LOCAL TABLES a, nosuch, tmp, v QUICK EXTENDED USE_FRM",
@@ -285,6 +286,7 @@ fn a_table_lock_tables_does_not_cover_fails_in_its_row() {
         ("d.tmp", OK),
     ];
     says(&mut s, "CHECK TABLE a, b, tmp", &rows);
+    assert_eq!(lines(&mut s, "SHOW WARNINGS"), [""; 0]);
     says(&mut s, "ANALYZE TABLE a, b, tmp", &rows);
     says(
         &mut s,
@@ -445,4 +447,25 @@ fn none_of_them_is_written_to_the_log() {
     let (_guard, addr) = start();
     let mut s = auth_open_mode(&addr);
     assert_eq!(lines(&mut s, "CHECKSUM TABLE a"), ["spg.a|2865344526"]);
+}
+
+/// CHECK takes a reader's lock, so a transaction that keeps maintenance off
+/// a table does not hold it back; ANALYZE waits for that transaction.
+#[test]
+fn check_waits_for_no_lock_a_reader_does_not() {
+    let (_guard, mut pg, addr) = set_up();
+    let mut s = login(&addr, "su");
+    exec_ok(&mut s, "CREATE TABLE t (i INT)");
+    for sql in ["BEGIN", "LOCK TABLE t IN SHARE UPDATE EXCLUSIVE MODE"] {
+        ok(&mut pg, sql);
+    }
+    exec_ok(&mut s, "SET lock_wait_timeout = 1");
+    says(&mut s, "CHECK TABLE t", &[("spg.t", OK)]);
+    // in a transaction it commits first and runs alone, under the same lock
+    exec_ok(&mut s, "SET autocommit = 0");
+    says(&mut s, "CHECK TABLE t", &[("spg.t", OK)]);
+    exec_ok(&mut s, "SET autocommit = 1");
+    let (errno, _, message) = err_of(&mut s, "ANALYZE TABLE t");
+    assert_eq!(errno, 1205, "{message}");
+    ok(&mut pg, "ROLLBACK");
 }
