@@ -85,12 +85,14 @@ pub(crate) fn plan_fk_parent_deletions(
                         .enumerate()
                         .all(|(i, &li)| crow.values.get(li) == Some(parent_key[i]))
                 }) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "DELETE on {cur_parent:?}: cold-tier child row in {child_name:?} \
-                         references the doomed parent key; cold-tier mutation by this \
-                         FK action is a v7.37 candidate. Run COMPACT or move the cold \
-                         rows back to the hot tier and retry."
-                    )));
+                    return Err(super::cold_keys::cold_child_refusal(
+                        catalog,
+                        &cur_parent,
+                        (child, &child_name),
+                        fk,
+                        &parent_key,
+                        (fk.on_delete, "DELETE"),
+                    ));
                 }
                 for (child_row_idx, child_row) in child.rows().iter().enumerate() {
                     if child_name == cur_parent

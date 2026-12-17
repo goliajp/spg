@@ -195,6 +195,7 @@ mod e2e_clause_refusals_920;
 mod e2e_clock_keyword_function_920;
 mod e2e_clock_replay_920;
 mod e2e_cluster_index_920;
+mod e2e_cold_rows_restart_920;
 mod e2e_collate_en_us_symbols_920;
 mod e2e_collate_operand_types_920;
 mod e2e_collated_literal_type_920;

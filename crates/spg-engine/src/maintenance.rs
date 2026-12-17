@@ -190,7 +190,12 @@ impl Engine {
                 }));
             };
             affected = affected.saturating_add(t.row_count());
-            t.truncate();
+            // releases before 9.2.0 left the cold rows there
+            if crate::replay_mode::older_release() {
+                t.truncate_hot();
+            } else {
+                t.truncate();
+            }
             let key = t.schema().name.clone();
             // every table emptied, also one CASCADE or a partitioned parent took with it
             self.table_emptied(&key);

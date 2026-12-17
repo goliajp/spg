@@ -17,6 +17,7 @@ pub mod bloom;
 mod builtins;
 mod codec;
 mod cold_compaction;
+mod cold_rows;
 mod collations;
 mod column_fill;
 mod comments;
@@ -4990,19 +4991,10 @@ pub struct Table {
     scan_stats: ScanStats,
     indices: Vec<Index>,
     hot_bytes: u64,
-    /// v6.7.0 — cached count of rows currently materialised in the
-    /// cold tier via `RowLocator::Cold` entries across THIS table's
-    /// indices. Populated by `ANALYZE` (walks every BTree index and
-    /// counts Cold locators); the count survives until the next
-    /// ANALYZE recomputes it. Surfaced via `spg_statistic.cold_row_count`
-    /// and `spg_stat_segment.table_name`.
-    ///
-    /// Honest scope: this is a CACHED count, not a live one.
-    /// Freezer / promote / DELETE don't currently update the cache
-    /// incrementally — they invalidate it by setting the
-    /// `cold_row_count_stale` flag, and the next ANALYZE re-walks.
-    /// Incremental maintenance is a v6.7.x candidate if observation
-    /// shows the ANALYZE walk cost dominates.
+    /// v6.7.0 — cached count of this table's rows in the cold tier. Exact
+    /// once loaded (a snapshot's cold locators are counted as they are read)
+    /// and after `ANALYZE`; a freeze, promotion or DELETE in between sets
+    /// `cold_row_count_stale`. `spg_statistic.cold_row_count` shows it.
     cold_row_count: u64,
     /// v6.7.0 — set when the cached `cold_row_count` may be wrong
     /// because rows moved into / out of the cold tier since the last
@@ -7216,6 +7208,7 @@ impl Catalog {
         }
         for (table_name, run) in runs {
             self.apply_redo_run_on_table(&table_name, &run)?;
+            self.retire_promoted(&table_name, &run)?;
         }
         Ok(())
     }
@@ -7245,6 +7238,7 @@ impl Catalog {
         // ORIGINAL row position so later Updates win.
         let original_rows: alloc::vec::Vec<Row<'static>> = table.rows().iter().cloned().collect();
         let mut live: alloc::vec::Vec<bool> = alloc::vec![true; original_rows.len()];
+        let has_cold = table.has_cold_rows_fast();
         let mut tail: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::new();
         // Overlay: index into ORIGINAL row space (existing rows
         // 0..original_rows.len()) or into tail (offset
@@ -7343,7 +7337,9 @@ impl Catalog {
                         tail[abs - live.len()] = Row::new(new_row.clone());
                     }
                 }
-                RowChange::Delete { positions, .. } => {
+                RowChange::Delete {
+                    positions, rowids, ..
+                } => {
                     // De-dup + sort so the translate walk stays
                     // monotone (the second translate doesn't have
                     // to redo work the first one did, in principle;
@@ -7351,6 +7347,10 @@ impl Catalog {
                     // position). Bounds-filter silently mirrors
                     // `Table::delete_rows`.
                     let mut sorted: alloc::vec::Vec<usize> = positions.clone();
+                    if has_cold {
+                        let there = cold_rows::row_ids(&live, &orig_rowids, &tail_rowids);
+                        sorted = cold_rows::still_hot(positions, rowids, &there);
+                    }
                     sorted.sort_unstable();
                     sorted.dedup();
                     // Walk live[] once per Delete record to

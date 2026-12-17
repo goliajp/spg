@@ -25,6 +25,7 @@ pub(crate) fn enforce_unique_keys_inserts(
     live: &Snapshot,
 ) -> Result<(), EngineError> {
     let every_key = |rows: &[Vec<Value<'static>>]| {
+        super::cold_keys::refuse_cold_keys(cat, table, rows.iter(), mysql)?;
         super::enforce_uniqueness_inserts(cat, table, uniqueness, rows, mysql, live)?;
         super::enforce_unique_index_inserts(cat, table, rows, mysql, live)
     };
@@ -38,7 +39,8 @@ pub(crate) fn enforce_unique_keys_inserts(
         .cloned()
         .collect();
     let breaks = |rows: &[Vec<Value<'static>>]| {
-        super::enforce_uniqueness_inserts(cat, table, &now, rows, mysql, live).is_err()
+        super::cold_keys::refuse_cold_keys(cat, table, rows.iter(), mysql).is_err()
+            || super::enforce_uniqueness_inserts(cat, table, &now, rows, mysql, live).is_err()
             || super::enforce_unique_index_inserts(cat, table, rows, mysql, live).is_err()
     };
     // the shortest leading run of rows that breaks a key ends at the first row breaking one
@@ -91,6 +93,8 @@ pub(crate) fn enforce_unique_keys_updates(
     live: &Snapshot,
 ) -> Result<(), EngineError> {
     let check = |keys: &super::UpdateKeys<'_>, rows: &[(usize, Vec<Value<'static>>)]| {
+        let rows_now = rows.iter().map(|(_, row)| row);
+        super::cold_keys::refuse_cold_keys(cat, table, rows_now, mysql)?;
         super::enforce_unique_updates_of(cat, table, rows, changed, keys, mysql, live, None)
     };
     let all = super::UpdateKeys {

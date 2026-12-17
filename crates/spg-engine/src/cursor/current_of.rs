@@ -78,7 +78,13 @@ fn with_positions(
     }
     let mut out = s.clone();
     let found = super::exposed::expose(cat, &mut out, &mut 0);
-    if found.is_empty() {
+    // a cold row has no place: a scan for `ctid` leaves it out
+    let cold = |key: &str| cat.get_by_key(key).is_some_and(Table::has_cold_rows_fast);
+    let reads_cold = |key: &String| {
+        let parts = crate::partition::children_of_parent(cat, key);
+        cold(key) || parts.iter().any(|k| cold(k))
+    };
+    if found.is_empty() || found.iter().any(|e| reads_cold(&e.source.table)) {
         return (s.clone(), Vec::new());
     }
     let mut sources = Vec::new();

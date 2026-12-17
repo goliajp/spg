@@ -12,6 +12,7 @@ mod assigned_value;
 pub(crate) mod auto_renumber;
 mod by_row;
 pub(crate) mod child_rows;
+mod cold_rows;
 pub(crate) mod conflict_resolve;
 pub(crate) mod conflict_scope;
 mod conflict_update;
@@ -294,7 +295,7 @@ use crate::{
     CancelToken, Engine, EngineError, QueryResult, canonicalize_set_value, check_unsigned_range,
     enforce_check_constraints, enforce_enum_label, enforce_not_null, enforce_unique_index_inserts,
     enforce_uniqueness_inserts, eval, expr_has_subquery, literal_expr_to_value,
-    resolve_column_default_free, triggers, try_index_seek_positions, try_pk_predicate,
+    resolve_column_default_free, triggers, try_index_seek_positions,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -685,95 +686,13 @@ impl Engine {
             .session_params
             .get("default_text_search_config")
             .cloned();
-        // a PK-equality WHERE matching a cold row promotes it to the end of `rows` first, for the
-        // SET loop to find (the hot row lands before the cold locator retires, so no lookup sees a
-        // gap); only a table with cold rows asks, as asking takes the table's mutable borrow
-        let has_cold_rows = self
-            .active_catalog()
-            .get_written(&stmt.table, stmt.table_qualified)
-            .is_some_and(spg_storage::Table::has_cold_rows_fast);
-        if has_cold_rows && let Some(w) = &stmt.where_ {
-            let schema_cols = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .ok_or_else(|| {
-                    EngineError::Storage(StorageError::TableNotFound {
-                        name: stmt.table.clone(),
-                    })
-                })?
-                .schema()
-                .columns
-                .clone();
-            if let Some((col_pos, key)) = try_pk_predicate(
-                w,
-                &schema_cols,
-                stmt.alias.as_deref().unwrap_or(stmt.table.as_str()),
-                self.sess().speaks_mysql,
-                // v7.38.18 (S2) — this table's database collation.
-                self.active_catalog()
-                    .get_written(stmt.table.as_str(), stmt.table_qualified)
-                    .map_or("C", spg_storage::Table::db_collation),
-            ) && let Some((table_key, idx_name)) = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .and_then(|t| Some((t.schema().name.clone(), t.index_on(col_pos)?.name.clone())))
-            {
-                // Promote may be a no-op (key is hot-only or absent); we don't care about the
-                // return value here — the subsequent hot walk will either match or not.
-                let _ = self
-                    .active_catalog_mut()
-                    .promote_cold_row(&table_key, &idx_name, &key);
-            } else {
-                // v7.36 (cold-tier coverage) — UPDATE with a non-PK WHERE on a cold-bearing table
-                // previously missed cold-tier matching rows because the candidate walk only
-                // iterates `(0..table.row_count())` (hot). Walk each cold row, eval WHERE against
-                // it, and promote every match to the hot tier so the regular SET loop below picks
-                // it up. Costs one segment-page read + decode per cold row scanned — bounded by the
-                // table's cold-row count.
-                let pre_promote_keys: Vec<spg_storage::IndexKey> = {
-                    let mut keys = Vec::new();
-                    // the O(1) `has_cold_rows_fast` first: counting the cold
-                    // locators walks every index (O(table)) for a "> 0"; it is
-                    // conservative, so the exact walk still runs when it says yes
-                    if let Some(t) = self
-                        .active_catalog()
-                        .get_written(&stmt.table, stmt.table_qualified)
-                        && t.has_cold_rows_fast()
-                        && t.count_cold_locators() > 0
-                    {
-                        // v7.39 (round 524) — the cold-row scan evaluates the
-                        // same predicate as the hot path and must read the same session.
-                        let cold_sess = self.dml_session();
-                        let ctx = eval::EvalContext::new(
-                            &schema_cols,
-                            Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
-                        )
-                        .with_session(&cold_sess);
-                        for (key, row) in
-                            crate::constraints::iter_cold_rows_with_pk_key(self.active_catalog(), t)
-                        {
-                            let cond = eval::eval_expr(w, &row, &ctx).map_err(EngineError::Eval)?;
-                            if crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)? {
-                                keys.push(key);
-                            }
-                        }
-                    }
-                    keys
-                };
-                if !pre_promote_keys.is_empty()
-                    && let Some((table_key, idx_name)) = self
-                        .active_catalog()
-                        .get_written(&stmt.table, stmt.table_qualified)
-                        .and_then(crate::constraints::pk_btree_index)
-                {
-                    for key in pre_promote_keys {
-                        let _ = self
-                            .active_catalog_mut()
-                            .promote_cold_row(&table_key, &idx_name, &key);
-                    }
-                }
-            }
-        }
+        let target = cold_rows::Target {
+            table: &stmt.table,
+            qualified: stmt.table_qualified,
+            alias: stmt.alias.as_deref(),
+            where_: stmt.where_.as_ref(),
+        };
+        self.promote_cold_targets(&target, cancel)?;
 
         // v7.12.1 — cache session FTS config before the table
         // mut-borrow (same reason as exec_delete).
@@ -1436,103 +1355,28 @@ impl Engine {
             .session_params
             .get("default_text_search_config")
             .cloned();
-        // v5.2.3: PK-targeted DELETE → first retire any cold-tier
-        // locator for the key. The cold row body stays in the
-        // segment (becoming shadowed garbage that a future
-        // compaction pass reclaims) but the index no longer
-        // resolves it. The shadow count contributes to the
-        // affected total; the subsequent hot walk handles any hot rows for the same key.
-        let mut cold_shadow_count: usize = 0;
-        if let Some(w) = &stmt.where_ {
-            let schema_cols = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .ok_or_else(|| {
-                    EngineError::Storage(StorageError::TableNotFound {
-                        name: stmt.table.clone(),
-                    })
-                })?
-                .schema()
-                .columns
-                .clone();
-            if let Some((col_pos, key)) = try_pk_predicate(
-                w,
-                &schema_cols,
-                stmt.alias.as_deref().unwrap_or(stmt.table.as_str()),
-                self.sess().speaks_mysql,
-                // v7.38.18 (S2) — this table's database collation.
-                self.active_catalog()
-                    .get_written(stmt.table.as_str(), stmt.table_qualified)
-                    .map_or("C", spg_storage::Table::db_collation),
-            ) && let Some((table_key, idx_name)) = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .and_then(|t| Some((t.schema().name.clone(), t.index_on(col_pos)?.name.clone())))
-            {
-                cold_shadow_count = self
-                    .active_catalog_mut()
-                    .shadow_cold_row(&table_key, &idx_name, &key)
-                    .unwrap_or(0);
-            } else {
-                // v7.36 (cold-tier coverage) — DELETE with a non-PK
-                // WHERE on a cold-bearing table previously missed
-                // cold-tier matching rows. Walk each cold row, eval
-                // WHERE against it, and shadow the matching PK keys
-                // (retiring the cold-tier index entries; the row
-                // body becomes shadowed garbage that compaction reclaims).
-                let pre_shadow_keys: Vec<spg_storage::IndexKey> = {
-                    let mut keys = Vec::new();
-                    // the O(1) `has_cold_rows_fast` first: counting the cold
-                    // locators walks every index (O(table)) for a "> 0"; it is
-                    // conservative, so the exact walk still runs when it says yes
-                    if let Some(t) = self
-                        .active_catalog()
-                        .get_written(&stmt.table, stmt.table_qualified)
-                        && t.has_cold_rows_fast()
-                        && t.count_cold_locators() > 0
-                    {
-                        // v7.39 (round 524) — the cold-row scan evaluates the
-                        // same predicate as the hot path and must read the same session.
-                        let cold_sess = self.dml_session();
-                        let ctx = eval::EvalContext::new(
-                            &schema_cols,
-                            Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
-                        )
-                        .with_session(&cold_sess);
-                        for (key, row) in
-                            crate::constraints::iter_cold_rows_with_pk_key(self.active_catalog(), t)
-                        {
-                            let cond = eval::eval_expr(w, &row, &ctx).map_err(EngineError::Eval)?;
-                            if crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)? {
-                                keys.push(key);
-                            }
-                        }
-                    }
-                    keys
-                };
-                if !pre_shadow_keys.is_empty()
-                    && let Some((table_key, idx_name)) = self
-                        .active_catalog()
-                        .get_written(&stmt.table, stmt.table_qualified)
-                        .and_then(crate::constraints::pk_btree_index)
-                {
-                    for key in pre_shadow_keys {
-                        cold_shadow_count += self
-                            .active_catalog_mut()
-                            .shadow_cold_row(&table_key, &idx_name, &key)
-                            .unwrap_or(0);
-                    }
-                }
-            }
-        }
-
-        // v7.37.17 (Phase E2) — a cold-tier shadow is a PHYSICAL index
-        // edit inside the tx's shadow catalog, not a versioned row
-        // write; the RC rebase cannot re-express it. Poison the rebase
-        // so this tx keeps its frozen view (never loses the shadow).
-        if cold_shadow_count > 0 && self.own_open_tx().is_some() {
-            self.poison_tx_rebase();
-        }
+        let target = cold_rows::Target {
+            table: &stmt.table,
+            qualified: stmt.table_qualified,
+            alias: stmt.alias.as_deref(),
+            where_: stmt.where_.as_ref(),
+        };
+        // v7.37.16 — old-row snapshot need, decided before the &mut
+        // borrow too (reads the catalog): FK children, row triggers, or
+        // RETURNING are the only consumers of `to_delete_rows`.
+        let need_old_rows = !before_delete_triggers.is_empty()
+            || !after_delete_triggers.is_empty()
+            || self.collects(&stmt.table)
+            || stmt.returning.is_some()
+            || crate::constraints::any_fk_child_references(self.active_catalog(), &stmt.table);
+        // a cold row nothing reads again goes without becoming a hot one
+        let unread = !need_old_rows && stmt.order_limit.is_none();
+        let cold_deleted = if unread || crate::replay_mode::older_release() {
+            self.shadow_cold_targets(&target, cancel)?
+        } else {
+            self.promote_cold_targets(&target, cancel)?;
+            0
+        };
         // v7.12.1 — cache the session FTS config as an owned
         // String before the mutable table borrow below; the
         // ctx-builder then references it via `as_deref` so the
@@ -1613,14 +1457,6 @@ impl Engine {
         // v7.37.16 — snapshot for the DELETE target walk, taken BEFORE
         // the &mut table borrow below (current_snapshot needs &self).
         let scan_snapshot = self.current_snapshot();
-        // v7.37.16 — old-row snapshot need, decided before the &mut
-        // borrow too (reads the catalog): FK children, row triggers, or
-        // RETURNING are the only consumers of `to_delete_rows`.
-        let need_old_rows = !before_delete_triggers.is_empty()
-            || !after_delete_triggers.is_empty()
-            || self.collects(&stmt.table)
-            || stmt.returning.is_some()
-            || crate::constraints::any_fk_child_references(self.active_catalog(), &stmt.table);
         // v7.39 (read01 round 54) — carry the catalog. Without it an
         // `m = 'happy'::mood` (or ::regclass / composite / domain) in an
         // UPDATE / DELETE WHERE failed outright with "unsupported cast target
@@ -1928,7 +1764,7 @@ impl Engine {
                 })
             })?;
         let affected = if by_row {
-            by_row_deleted + cold_shadow_count
+            by_row_deleted + cold_deleted
         } else if inplace {
             // xmax is stamped only on the in-place path (the other path's
             // `delete_rows` logs the delete itself), in one multi-row redo
@@ -1937,9 +1773,9 @@ impl Engine {
             for &pos in &positions {
                 not_updated_concurrently(table, pos, xmax)?;
             }
-            table.mark_rows_deleted(&positions, xmax) + cold_shadow_count
+            table.mark_rows_deleted(&positions, xmax) + cold_deleted
         } else {
-            table.delete_rows(&positions) + cold_shadow_count
+            table.delete_rows(&positions) + cold_deleted
         };
         let _ = table;
         let early = self.delete_early(stmt, &to_delete_rows, versions, sources)?;
@@ -2809,6 +2645,7 @@ impl Engine {
         self.wait_for_uncommitted_unique_keys(&key, &all_values, None)?;
         let (pending_updates, turns, skipped_count) = match &stmt.on_conflict {
             Some(clause) => {
+                self.promote_conflicting(&key, clause, &all_values)?;
                 let (kept, pending, turns, skipped, warnings) = self.resolve_insert_on_conflict(
                     &key,
                     stmt.alias.as_deref().unwrap_or(&stmt.table),

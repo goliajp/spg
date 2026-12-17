@@ -128,7 +128,7 @@ impl crate::Engine {
         }
         let table = self.active_catalog().get(&p.name)?;
         let schema = table.schema();
-        if table.cold_row_count() > 0
+        if table.has_cold_rows_fast()
             || schema.row_security
             || crate::partition::has_children(self.active_catalog(), &schema.name)
             || !reads_its_row_alone(s, &schema.columns)

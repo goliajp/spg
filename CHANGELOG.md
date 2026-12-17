@@ -35,6 +35,13 @@ the current build; this file is a release-organized view.
 
 ### Fixed
 
+- Rows in the cold tier are found after a database is opened again. A table
+  loaded from a snapshot did not know it had any, so `SELECT` without its key,
+  `count(*)`, joins, `COPY` and `pg_dump` left them out; SPG 9.1.0 did the
+  same. `UPDATE`, `DELETE`, `TRUNCATE`, and `INSERT` of a primary key a cold
+  row has, with or without `ON CONFLICT`, now act on cold rows as on others,
+  and the log 9.1.0 wrote for changes to them replays to what it had
+  committed.
 - Embedded WAL recovery and point-in-time restore replay SQL with the
   session settings it ran with, including MySQL `sql_mode` and PostgreSQL
   `search_path`. Previously, replay could reject a keyless `UPDATE`, split

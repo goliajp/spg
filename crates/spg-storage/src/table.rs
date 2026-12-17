@@ -908,108 +908,6 @@ impl Table {
         self.hot_bytes
     }
 
-    /// v6.7.0 — cached count of cold-tier rows. See struct field
-    /// docs for the staleness contract.
-    #[must_use]
-    pub const fn cold_row_count(&self) -> u64 {
-        self.cold_row_count
-    }
-
-    /// v6.7.0 — overwrite the cached count. Called by the engine's
-    /// `analyze_one_table` after walking the indices.
-    pub fn set_cold_row_count(&mut self, n: u64) {
-        self.cold_row_count = n;
-        self.cold_row_count_stale = false;
-    }
-
-    /// v6.7.0 — mark the cached count as potentially out of date.
-    /// Called by freezer / promote / DELETE paths so a subsequent
-    /// `spg_statistic` read knows the number may not reflect the
-    /// current state.
-    pub fn mark_cold_row_count_stale(&mut self) {
-        self.cold_row_count_stale = true;
-    }
-
-    /// v6.7.0 — report whether the cached count is known to be out
-    /// of date. Exposed for completeness; the virtual table surface
-    /// returns the cached value regardless.
-    #[must_use]
-    pub const fn cold_row_count_stale(&self) -> bool {
-        self.cold_row_count_stale
-    }
-
-    /// v7.36 — O(1) "could this table possibly have cold rows?"
-    /// predicate, intended for perf-critical executor hot paths
-    /// that just need to skip the cold-tier branch when there's
-    /// definitely nothing there. Reads the cached `cold_row_count`:
-    ///   - cache fresh + cache == 0 → return false (fast path)
-    ///   - cache stale → return true (conservative; the executor
-    ///     pays the cold-aware path's `iter_cold_rows_*` cost but
-    ///     stays correct)
-    ///   - cache fresh + cache > 0 → return true
-    /// `count_cold_locators` remains the right call for the EXACT
-    /// count (ANALYZE etc.) — its O(N) walk is unsuitable per join
-    /// stage.
-    #[must_use]
-    pub const fn has_cold_rows_fast(&self) -> bool {
-        self.cold_row_count_stale || self.cold_row_count > 0
-    }
-
-    /// r944 — every BTree index a cold row could have been filed under.
-    ///
-    /// The freeze writes a row's locator into exactly ONE index
-    /// (`register_cold_locators` takes a single index name) and the
-    /// freezer picks that index by its own rule, so a reader that guesses
-    /// a different one finds nothing. Round 943 is that bug: the freezer
-    /// chose the first BTree index over any integer column, the scan
-    /// looked at the first index on the primary key's column, and 15
-    /// frozen rows of 40 vanished from a plain `SELECT`.
-    ///
-    /// Union over all of them rather than guessing one. Because each
-    /// row's locator exists in exactly one index, the union yields every
-    /// row once and needs no visited-set.
-    ///
-    /// Deliberately NOT filtered to declared-unique indices. Freezing
-    /// through an index whose keys repeat is a real limitation —
-    /// `resolve_cold_locator` resolves BY KEY and cannot say which of two
-    /// rows sharing one was meant — but that limit belongs to the freeze,
-    /// which builds the segment keyed that way. Filtering it here only
-    /// hides rows that were frozen anyway, which is the bug rather than a
-    /// guard against it; the freezer's own tests freeze tables whose
-    /// integer index carries no uniqueness constraint.
-    pub fn cold_capable_indices(&self) -> impl Iterator<Item = &Index> {
-        self.indices
-            .iter()
-            .filter(|i| matches!(i.kind, IndexKind::BTree(_)))
-    }
-
-    /// v6.7.0 — walk every BTree index and count `RowLocator::Cold`
-    /// entries; return the MAX across indices. The freeze path
-    /// (`freeze_oldest_to_cold`) writes cold locators to ONE
-    /// designated index — that index ends up with the full per-row
-    /// count. MAX-across-indices yields the precise count when a
-    /// PK-style index exists; for multi-index tables without a
-    /// covering index it's a lower bound (rare in practice).
-    /// Caller responsibility: only invoke under `engine.write()`
-    /// or after taking ownership; the walk is O(N) over every
-    /// (key, locator) pair.
-    #[must_use]
-    pub fn count_cold_locators(&self) -> u64 {
-        let mut best: u64 = 0;
-        for idx in &self.indices {
-            if let IndexKind::BTree(map) = &idx.kind {
-                let n: u64 = map
-                    .iter()
-                    .map(|(_, locs)| locs.iter().filter(|l| l.is_cold()).count() as u64)
-                    .sum();
-                if n > best {
-                    best = n;
-                }
-            }
-        }
-        best
-    }
-
     pub fn schema(&self) -> &TableSchema {
         &self.schema
     }
@@ -2132,52 +2030,6 @@ impl Table {
         self.add_nsw_index_inner(name, column_name, graph.m, graph.metric, Some(graph))
     }
 
-    /// Restore a `BTree` index from a pre-built `(IndexKey, Vec<RowLocator>)`
-    /// map. Used by [`Catalog::deserialize`] when reading a v9 (or later)
-    /// catalog snapshot — the map travels on disk so cold-tier locators
-    /// survive a round-trip, instead of being rebuilt from `self.rows`
-    /// (which would lose every Cold entry). Same error contract as
-    /// [`Table::add_index`].
-    pub fn restore_btree_index(
-        &mut self,
-        name: String,
-        column_name: &str,
-        map: PersistentBTreeMap<IndexKey, crate::posting::PostingList>,
-    ) -> Result<(), StorageError> {
-        if self.indices.iter().any(|i| i.name == name) {
-            return Err(StorageError::DuplicateIndex { name });
-        }
-        let column_position = self.schema.column_position(column_name).ok_or_else(|| {
-            StorageError::ColumnNotFound {
-                column: column_name.into(),
-            }
-        })?;
-        self.indices.push(Index {
-            declared_am: None,
-            name,
-            column_position,
-            kind: IndexKind::BTree(map),
-            included_columns: Vec::new(),
-            constraint_internal: false,
-            constraint_backing: false,
-            partial_predicate: None,
-            expression: None,
-            is_unique: false,
-            nulls_not_distinct: false,
-            descending: false,
-            nulls_first: None,
-            collation: None,
-            extra_column_positions: Vec::new(),
-            extra_orders: Vec::new(),
-            prefix_len: None,
-            extra_prefix_lens: Vec::new(),
-            extra_expressions: Vec::new(),
-            extra_collations: Vec::new(),
-            usage: alloc::sync::Arc::default(),
-        });
-        Ok(())
-    }
-
     /// v7.38.1 (L12) — snapshot-restore counterpart for a tag-7
     /// multi-column B-tree. The extras arrive via the per-index
     /// appendix, which `Catalog::deserialize` applies after this call —
@@ -2313,7 +2165,7 @@ impl Table {
         name: &str,
         values: &[Option<Value<'static>>],
     ) -> Result<bool, StorageError> {
-        if values.len() != self.rows.len() || self.cold_row_count > 0 {
+        if values.len() != self.rows.len() || self.has_cold_rows_fast() {
             return Ok(false);
         }
         let Some(pos) = self.indices.iter().position(|i| i.name == name) else {
@@ -3468,24 +3320,6 @@ impl Table {
     /// are rebuilt from scratch (cheaper than tracking incremental
     /// shifts across both B-tree and NSW). Returns the number of
     /// rows removed.
-    /// v7.17.0 Phase 1.3 — wipe every row. Used by REFRESH
-    /// MATERIALIZED VIEW; same effect as `delete_rows((0..N).into())`
-    /// but skips the per-position bookkeeping for the all-removed
-    /// fast path. Indices are rebuilt (empty).
-    pub fn truncate(&mut self) {
-        self.invalidate_expr_indices();
-        self.rows = PersistentVec::new();
-        // v7.37.15 (Phase A.2) — keep headers lock-step.
-        self.headers = PersistentVec::new();
-        // v7.37.15 (Phase C.1) — clear rowids lock-step. `next_rowid`
-        // is NOT reset: ids stay globally monotonic within the
-        // relation so a post-truncate insert never reuses a pre-
-        // truncate id that a stale reference might still name.
-        self.rowids = PersistentVec::new();
-        self.hot_bytes = 0;
-        self.rebuild_indices();
-    }
-
     pub fn delete_rows(&mut self, positions: &[usize]) -> usize {
         // v7.37.15 (Epic W slice 1) — capture the RowIds of the targeted
         // rows BEFORE the deletion shifts them out. One id per input
@@ -4114,7 +3948,7 @@ impl Table {
     /// deployment shape are small); the alternative — incremental
     /// shift bookkeeping across B-tree + NSW — would be far more
     /// invasive than the savings justify.
-    fn rebuild_indices(&mut self) {
+    pub(crate) fn rebuild_indices(&mut self) {
         // Rebuilding from `column_position` cannot reproduce an
         // expression index's keys; it would refill it with the leading
         // column's values, which is the shape this version removed.

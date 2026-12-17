@@ -15,7 +15,7 @@ use spg_manifest::{CatalogManifest, ColdSegmentEntry, manifest_path};
 use spg_storage::{Catalog, IndexKey, OwnedSegment, RowLocator};
 use spg_wire::{Frame, Op, build_query, encode, parse_data_row_batch, parse_error_response};
 
-fn scratch(label: &str) -> PathBuf {
+pub(crate) fn scratch(label: &str) -> PathBuf {
     let nanos = common::unique_nanos();
     let dir = common::tmp_base().join(format!("spg-e2e-compaction-{label}-{nanos}"));
     std::fs::create_dir_all(dir.join("spg.spg/segments")).unwrap();
@@ -23,7 +23,7 @@ fn scratch(label: &str) -> PathBuf {
 }
 
 /// Puts `snapshot` and `segments`, numbered from 0, where a server keeps them.
-fn lay_out(dir: &Path, snapshot: &[u8], segments: Vec<Vec<u8>>) {
+pub(crate) fn lay_out(dir: &Path, snapshot: &[u8], segments: Vec<Vec<u8>>) {
     let db = dir.join("spg.db");
     std::fs::write(&db, snapshot).unwrap();
     let mut cold_segments = Vec::new();

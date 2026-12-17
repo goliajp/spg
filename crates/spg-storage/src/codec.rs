@@ -848,8 +848,8 @@ fn deserialize_indices(
             0 => {
                 if version >= 9 {
                     // entries inline, so cold locators come back as they went
-                    let map = read_btree_map(cur)?;
-                    t.restore_btree_index(idx_name, &column_name, map)?;
+                    let (map, cold) = read_btree_map(cur)?;
+                    t.restore_counted_btree_index(idx_name, &column_name, map, cold)?;
                 } else {
                     // v8 wrote no entries (and no cold locators): rebuild
                     t.add_index(idx_name, &column_name)?;
@@ -1195,11 +1195,10 @@ fn deserialize_indices(
 /// Parse a v9 `BTree` index payload — `[u32 entry_count]` followed by
 /// `entry_count` `(IndexKey, Vec<RowLocator>)` pairs. The locator list
 /// uses the v5.1 tag-prefixed wire format (`RowLocator::read_le`).
-fn read_btree_map(
-    cur: &mut Cursor<'_>,
-) -> Result<PersistentBTreeMap<IndexKey, crate::posting::PostingList>, StorageError> {
+fn read_btree_map(cur: &mut Cursor<'_>) -> Result<crate::cold_rows::CountedMap, StorageError> {
     let entry_count = cur.read_u32()? as usize;
     let mut map = PersistentBTreeMap::new();
+    let mut cold = 0;
     for _ in 0..entry_count {
         let key = cur.read_index_key()?;
         let locator_count = cur.read_u32()? as usize;
@@ -1210,11 +1209,12 @@ fn read_btree_map(
                 StorageError::Corrupt(format!("row_locator decode at offset {}: {e}", cur.pos))
             })?;
             cur.pos += consumed;
+            cold += u64::from(loc.is_cold());
             locators.push(loc);
         }
         map.insert_mut(key, locators);
     }
-    Ok(map)
+    Ok((map, cold))
 }
 
 /// v7.12.3 — parse a `Gin` index payload. Mirrors [`read_btree_map`]

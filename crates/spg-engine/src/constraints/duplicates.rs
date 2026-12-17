@@ -336,7 +336,7 @@ pub(crate) fn mysql_column_arbiter_hit(
     });
     match hot {
         Some(at) => ArbiterHit::Hot(at),
-        None if table.cold_row_count() > 0
+        None if table.has_cold_rows_fast()
             && super::iter_cold_rows_of_parent(catalog, table)
                 .iter()
                 .any(matches) =>

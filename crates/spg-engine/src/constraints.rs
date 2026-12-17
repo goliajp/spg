@@ -23,6 +23,7 @@ use crate::{Engine, EngineError};
 
 mod batch_keys;
 mod check_eval;
+pub(crate) mod cold_keys;
 mod conflict_key_exists;
 use conflict_key_exists::on_conflict_key_exists;
 mod deferred_exclusions;
@@ -570,8 +571,7 @@ pub(crate) fn index_arbiter_hit(
     let probeable = matches!(idx.kind, spg_storage::IndexKind::BTree(_))
         && !mysql
         && (idx.expression.is_none() || crate::expr_index::readable(table, &idx.name))
-        && table.index_collation(idx).is_none()
-        && table.cold_row_count() == 0;
+        && table.index_collation(idx).is_none();
     if probeable && let Some(lead) = spg_storage::IndexKey::from_value(&key[0]) {
         for loc in idx.lookup_eq(&lead) {
             let spg_storage::RowLocator::Hot(ri) = loc else {
@@ -586,19 +586,19 @@ pub(crate) fn index_arbiter_hit(
                 return Ok(ArbiterHit::Hot(*ri));
             }
         }
-        return Ok(ArbiterHit::None);
-    }
-    for (ri, row) in table.rows().iter().enumerate() {
-        if !table.is_row_visible(ri, live) {
-            continue;
-        }
-        if candidate(&row.values)? {
-            return Ok(ArbiterHit::Hot(ri));
+    } else {
+        for (ri, row) in table.rows().iter().enumerate() {
+            if table.is_row_visible(ri, live) && candidate(&row.values)? {
+                return Ok(ArbiterHit::Hot(ri));
+            }
         }
     }
-    for row in iter_cold_rows_of_parent(catalog, table) {
-        if candidate(&row.values)? {
-            return Ok(ArbiterHit::Cold);
+    // a cold row is in the index it was frozen through and in no other
+    if table.has_cold_rows_fast() {
+        for row in iter_cold_rows_of_parent(catalog, table) {
+            if candidate(&row.values)? {
+                return Ok(ArbiterHit::Cold);
+            }
         }
     }
     Ok(ArbiterHit::None)
@@ -3026,11 +3026,6 @@ pub(crate) fn iter_cold_rows_of_parent(
 }
 
 /// v7.36 — companion to `iter_cold_rows_of_parent` that also
-/// surfaces the PK key alongside each cold-tier row. Used by
-/// UPDATE / DELETE non-PK WHERE paths to promote / shadow each
-/// matching cold-tier row by its PK key (the only key
-/// `Catalog::promote_cold_row` and `shadow_cold_row` accept).
-/// v7.36 — companion to `iter_cold_rows_of_parent` that also
 /// builds a `(segment_id, page_offset) → cold_offset` map for the
 /// INL probe. Walking the PK BTree yields one cold row per
 /// uniquely-identified locator (the PK uniqueness contract gives
@@ -3082,6 +3077,8 @@ pub(crate) fn iter_cold_rows_with_locator_map(
     (rows, map)
 }
 
+/// [`iter_cold_rows_of_parent`] with each row's primary key, the only key
+/// `Catalog::promote_cold_row` and `shadow_cold_row` accept.
 pub(crate) fn iter_cold_rows_with_pk_key(
     catalog: &Catalog,
     table: &spg_storage::Table,
@@ -3650,12 +3647,14 @@ pub(crate) fn plan_fk_parent_updates(
                         .enumerate()
                         .all(|(i, &li)| crow.values.get(li) == Some(old_key[i]))
                 }) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "UPDATE on {parent_table_name:?}: cold-tier child row in \
-                         {child_name:?} references the changing parent key; cold-tier \
-                         mutation by this FK action is a v7.37 candidate. Run COMPACT \
-                         or move the cold rows back to the hot tier and retry."
-                    )));
+                    return Err(cold_keys::cold_child_refusal(
+                        catalog,
+                        parent_table_name,
+                        (child, &child_name),
+                        fk,
+                        &old_key,
+                        (fk.on_update, "UPDATE"),
+                    ));
                 }
                 for (child_row_idx, child_row) in child.rows().iter().enumerate() {
                     let values = (written.get(&child_row_idx)).map_or(&child_row.values, |new| new);
