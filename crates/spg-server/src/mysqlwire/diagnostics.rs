@@ -1,6 +1,6 @@
 use spg_engine::{Engine, EngineError, QueryResult};
 
-use super::{encode_lenenc_string, encode_ok_with_affected};
+use super::{encode_err_packet, encode_lenenc_string, encode_ok_with_affected, mysql_error_parts};
 
 const SERVER_STATUS_DB_DROPPED: u16 = 0x0100;
 
@@ -16,7 +16,7 @@ impl StatementDiagnostics {
     pub(super) fn capture(engine: &Engine, result: &Result<QueryResult, EngineError>) -> Self {
         let warnings = u16::try_from(engine.mysql_statement_warning_count()).unwrap_or(u16::MAX);
         let info = match result {
-            Ok(QueryResult::CommandOk { affected, .. }) => engine.mysql_statement_info(*affected),
+            Ok(QueryResult::CommandOk { .. }) => engine.mysql_statement_info(),
             _ => None,
         };
         let ok_status_flags = if engine.mysql_statement_is_drop_database() {
@@ -46,6 +46,17 @@ impl StatementDiagnostics {
         }
         packet
     }
+}
+
+/// The error packet of a failed statement, whose error joins the warnings
+/// it gave before it.
+pub(super) fn failed(state: &crate::ServerState, e: &EngineError, sql: &str) -> Vec<u8> {
+    let mut engine = crate::handles::local(state).expect("engine");
+    // the session's database has one home, where `USE` writes it too
+    let db = engine.session_param("spg.database").unwrap_or("spg");
+    let (errno, sqlstate, msg) = mysql_error_parts(e, db, sql);
+    engine.mysql_list_error(errno, &msg);
+    encode_err_packet(errno, sqlstate, &msg)
 }
 
 /// One clock reading for the statement about to run, its log record

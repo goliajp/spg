@@ -117,6 +117,11 @@ impl ClientCaps {
     pub(crate) const fn deprecate_eof(self) -> bool {
         self.0 & CLIENT_DEPRECATE_EOF != 0
     }
+
+    /// An UPDATE answers the rows it matched, not those it changed.
+    pub(crate) const fn found_rows(self) -> bool {
+        self.0 & CLIENT_FOUND_ROWS != 0
+    }
 }
 
 /// utf8mb4 collation id — what MySQL 8.0+ servers advertise by default.
@@ -641,6 +646,7 @@ fn command_loop(
             engine.set_current_session(session_id);
             // Sets both axes; see `Engine::set_mysql_wire_session`.
             engine.set_mysql_wire_session();
+            engine.set_mysql_found_rows(caps.found_rows());
             // the account the handshake proved, judged by its own grants, row policies and
             // attributes; an open-mode login is unverified and stays the superuser it was
             if !user.is_empty() {
@@ -1662,20 +1668,7 @@ fn handle_com_query(
     match outcome {
         Err(e) if lock_wait::killed(conn_state, &e) => {} // dropped with no reply, as in MySQL
         Err(e) => {
-            // v7.39.2 — the session's database has ONE home, the engine's `spg.database` GUC
-            // (`USE` writes there; the wire's `conn_state.database` copy only COM_INIT_DB writes).
-            let db = {
-                let eng = crate::handles::local(state).expect("engine");
-                eng.session_param("spg.database")
-                    .unwrap_or("spg")
-                    .to_string()
-            };
-            let (errno, sqlstate, msg) = mysql_error_parts(&e, &db, sql);
-            write_packet(
-                stream,
-                start_seqno,
-                &encode_err_packet(errno, sqlstate, &msg),
-            )?;
+            write_packet(stream, start_seqno, &diagnostics::failed(state, &e, sql))?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
             write_packet(
@@ -2036,19 +2029,10 @@ fn handle_com_stmt_execute(
     match outcome {
         Err(e) if lock_wait::killed(conn_state, &e) => {} // dropped with no reply, as in MySQL
         Err(e) => {
-            // v7.39.2 — the session's database has ONE home, the engine's `spg.database` GUC
-            // (`USE` writes there; the wire's `conn_state.database` copy only COM_INIT_DB writes).
-            let db = {
-                let eng = crate::handles::local(state).expect("engine");
-                eng.session_param("spg.database")
-                    .unwrap_or("spg")
-                    .to_string()
-            };
-            let (errno, sqlstate, msg) = mysql_error_parts(&e, &db, &entry.sql);
             write_packet(
                 stream,
                 start_seqno,
-                &encode_err_packet(errno, sqlstate, &msg),
+                &diagnostics::failed(state, &e, &entry.sql),
             )?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {

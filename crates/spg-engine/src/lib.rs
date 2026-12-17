@@ -935,15 +935,15 @@ pub(crate) struct SessionBag {
     /// generated; a statement that generates none — an explicit id, an UPDATE, a DELETE, a plain
     /// table — leaves it alone.
     pub(crate) last_insert_id: core::sync::atomic::AtomicI64,
-    /// MySQL's `ROW_COUNT()`, per session: the rows a DML statement changed,
-    /// -1 after a SELECT, 0 after DDL and in a fresh session.
+    /// MySQL's `ROW_COUNT()`, see [`Engine::note_row_count`]; 0 in a fresh session.
     pub(crate) row_count: i64,
+    /// see [`Engine::set_mysql_found_rows`]
+    pub(crate) mysql_found_rows: bool,
     /// MySQL USER variables (`SET @x = 5`), per SESSION, their names apart from the `@@` session
     /// parameters'. Reading an unset one answers NULL, as MariaDB does.
     pub(crate) user_vars: BTreeMap<String, spg_storage::Value<'static>>,
-    /// v7.39 (round 436) — the logical names of this session's TEMPORARY
-    /// tables. Each is stored in the catalog under a per-session prefix; this
-    /// set is what says "resolve `t` to my temp one" and what `end_session` walks to drop them.
+    /// The logical names of this session's TEMPORARY tables, each stored under a per-session
+    /// prefix: what says "resolve `t` to my temp one" and what `end_session` drops.
     pub(crate) temp_tables: alloc::collections::BTreeSet<String>,
     /// v7.39 (round 469) — the session's TEMPORARY sequences and views, by logical name. Separate
     /// sets because dropping one at session end has to name the catalog map it lives in.
@@ -951,17 +951,15 @@ pub(crate) struct SessionBag {
     pub(crate) temp_views: alloc::collections::BTreeSet<String>,
     /// Has the session made its `pg_temp_N`, which stays until it ends (as PG's).
     pub(crate) temp_namespace_made: bool,
-    /// The diagnostics area of the statement that is running RIGHT NOW, which is not the one a read
-    /// returns. MySQL 9 answers `SELECT @@warning_count` with the PREVIOUS statement's count and
-    /// only then replaces the visible set with its own (a second read in a row therefore answers
-    /// 0). Producers fill this; [`Engine::dispatch_stmt_inner`] publishes it into `mysql_warnings`
-    /// when the statement ends. Never live across statements, so it is not part of [`SessionBag`].
+    /// The running statement's diagnostics area, apart from the one a read returns: `SELECT
+    /// @@warning_count` answers the previous statement's count, a second one in a row 0.
+    /// [`Engine::dispatch_stmt_inner`] publishes it into `mysql_warnings` as the statement ends.
     pub(crate) mysql_stmt_warnings: Vec<MysqlWarning>,
+    /// `mysql_warnings` lack the error that followed them
+    pub(crate) mysql_error_unlisted: bool,
     /// The binary protocol already issued numeric declaration warnings at prepare.
     pub(crate) mysql_binary_execute: bool,
-    /// v7.39 — is the open transaction read-only. `BEGIN READ ONLY` was
-    /// parsed and discarded, so the mode existed only in the SQL text and
-    /// every write inside such a transaction was accepted and committed.
+    /// The open transaction is read-only.
     pub(crate) current_tx_read_only: bool,
     /// the open transaction's DEFERRABLE property (`transaction_deferrable`)
     pub(crate) current_tx_deferrable: bool,
@@ -1101,12 +1099,14 @@ impl Default for SessionBag {
             cursors: BTreeMap::new(),
             last_insert_id: core::sync::atomic::AtomicI64::new(0),
             row_count: 0,
+            mysql_found_rows: false,
             user_vars: BTreeMap::new(),
             temp_tables: alloc::collections::BTreeSet::new(),
             temp_sequences: alloc::collections::BTreeSet::new(),
             temp_views: alloc::collections::BTreeSet::new(),
             temp_namespace_made: false,
             mysql_stmt_warnings: Vec::new(),
+            mysql_error_unlisted: false,
             mysql_binary_execute: false,
             current_tx_read_only: false,
             current_tx_deferrable: false,

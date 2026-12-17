@@ -19,6 +19,8 @@ pub(super) struct Written {
     pub(super) news: Vec<Vec<Value<'static>>>,
     /// the rows as they were, for RETURNING OLD
     pub(super) olds: Vec<Vec<Value<'static>>>,
+    /// the rows a MySQL UPDATE matched, those IGNORE skipped included
+    matched: usize,
     written: usize,
     /// the rows whose values changed: MySQL counts those
     changed: usize,
@@ -27,6 +29,15 @@ pub(super) struct Written {
     pub(super) old_versions: Vec<Option<(returning::Version, u64)>>,
     transition: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
     after_rows: Vec<(Row<'static>, Row<'static>)>,
+}
+
+impl Written {
+    pub(super) fn of(matched: usize) -> Self {
+        Self {
+            matched,
+            ..Self::default()
+        }
+    }
 }
 
 /// How the rows are written, read before the table is borrowed.
@@ -200,19 +211,18 @@ impl Engine {
         self.execute_deferred_trigger_stmts(deferred, cancel)?;
         // MySQL reports the rows changed (`UPDATE t SET v = v` changes none),
         // PostgreSQL every row matched
-        let affected = if self.sess().speaks_mysql {
-            self.mysql_note_update(w.written);
-            w.changed
+        let (affected, changed) = if self.sess().speaks_mysql {
+            (self.mysql_note_update(w.matched, w.changed), w.changed)
         } else {
-            w.written
+            (w.written, w.written)
         };
         // this connection's transaction state, not the engine-wide one: an
         // autocommit write must count toward auto-analyze
-        if self.catalog_change_is_committed() && affected > 0 {
-            self.count_modified_rows(&stmt.table, affected as u64);
+        if self.catalog_change_is_committed() && changed > 0 {
+            self.count_modified_rows(&stmt.table, changed as u64);
         }
         self.count_writes(&stmt.table, 0, w.written, 0);
-        if affected > 0 {
+        if changed > 0 {
             self.maybe_autovacuum(&stmt.table);
         }
         if let Some(r) = early.done(self) {

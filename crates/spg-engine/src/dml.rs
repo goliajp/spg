@@ -39,6 +39,7 @@ mod partition_move;
 pub(crate) mod returning;
 mod returning_early;
 use returning_early::Early;
+mod row_warnings;
 mod rule_actions;
 mod set_targets;
 mod source_leaves;
@@ -835,19 +836,6 @@ impl Engine {
                 })?;
             targets.push((pos, expr));
         }
-        // v7.17.0 Phase 2.1 — for every column with an `ON UPDATE CURRENT_TIMESTAMP` binding that
-        // the caller did NOT explicitly set, schedule an automatic override. Reuses
-        // `eval_runtime_default_free` so the same canonical runtime-expression whitelist (now /
-        // current_timestamp / current_date / …) governs both DEFAULT and ON UPDATE.
-        let mut on_update_overrides: Vec<(usize, String)> = Vec::new();
-        for (i, col) in schema_cols.iter().enumerate() {
-            if targets.iter().any(|(p, _)| *p == i) {
-                continue;
-            }
-            if let Some(src) = &col.on_update_runtime {
-                on_update_overrides.push((i, src.clone()));
-            }
-        }
         // v7.39 (read01 round 54) — carry the catalog. Without it an `m = 'happy'::mood` (or
         // ::regclass / composite / domain) in an UPDATE / DELETE WHERE failed outright with
         // "unsupported cast target `::mood`" — the same SELECT worked. The clone shares the tables
@@ -929,7 +917,8 @@ impl Engine {
         // otherwise be planned beside its live successor and applied twice
         // a MySQL session's assignments, checked as an INSERT's are; a log an
         // older release wrote keeps that release's reading
-        let (mut matched, mysql, mut bent) = (0usize, self.sess().speaks_mysql, Vec::new());
+        let mut bent = row_warnings::RowWarnings::default();
+        let (mut matched, mysql) = (0usize, self.sess().speaks_mysql);
         let non_strict = mysql && !self.sess().mysql_strict;
         let as_mysql = mysql && !crate::replay_mode::older_release();
         let key = self.target_key(&stmt.table, stmt.table_qualified);
@@ -940,7 +929,7 @@ impl Engine {
         let items = update_set::SetItems {
             cols: schema_cols,
             targets: &targets,
-            auto: &on_update_overrides,
+            auto: update_set::auto_columns(&schema.columns, &targets),
             now: clock_for_on_update,
             sess: &sess,
             mysql,
@@ -1043,6 +1032,9 @@ impl Engine {
             if let Some(n) = ol.limit {
                 planned.truncate(n as usize);
             }
+            if !ol.order_by.is_empty() {
+                bent.order = Some(planned.iter().map(|(p, _)| *p).collect());
+            }
             for (n, (pos, new)) in planned.iter_mut().enumerate().filter(|_| picks_first) {
                 let row = &table.rows()[*pos];
                 let with_ctid = wants_ctid.then(|| {
@@ -1056,9 +1048,6 @@ impl Engine {
         // planned must stay position-sorted: downstream passes
         // (FK pairing, trigger walks, the apply loop) iterate it
         // assuming ascending row order, which the full-scan path guaranteed implicitly.
-        let order: Option<Vec<usize>> = (stmt.order_limit.as_deref())
-            .filter(|ol| self.sess().speaks_mysql && !ol.order_by.is_empty())
-            .map(|_| planned.iter().map(|(p, _)| *p).collect());
         planned.sort_by_key(|(i, _)| *i);
         // 9.2.0 — a run after a wait keeps only the rows its first run
         // matched, at their newest version (`epq`).
@@ -1076,7 +1065,8 @@ impl Engine {
         {
             planned.retain(|(p, _)| !crate::read_view::changed_here(t, *p, own));
         }
-        bent.retain(|(p, _)| planned.binary_search_by_key(p, |(q, _)| *q).is_ok());
+        bent.keep(&planned);
+        matched = planned.len();
         let (cfg, mysql) = (trigger_session_cfg.as_deref(), self.sess().speaks_mysql);
         if self.writes_by_row(&before_update_triggers) {
             #[cfg(feature = "std")]
@@ -1123,15 +1113,26 @@ impl Engine {
         planned = self.before_update_rows(target, (schema_cols, &set), cfg, planned, held)?;
         // a row IGNORE skips is warned of after the assignments
         let warned = self.sess().mysql_stmt_warnings.len();
-        let plan_with_old = self.check_update_plan(
-            (&stmt.table, stmt.table_qualified),
+        let view = view_check.as_ref();
+        let order = bent.order.take();
+        let checked = self.check_update_plan(
+            target,
             schema_cols,
             &mut planned,
             &sess,
-            view_check.as_ref(),
+            view,
             order.as_deref(),
             update_keys::UpdateChecks::Now(&mut Default::default()),
-        )?;
+        );
+        bent.at = match &checked {
+            Err(e) if !bent.is_empty() && !matches!(e, EngineError::LockWouldBlock) => {
+                let order = order.as_deref();
+                self.first_refused_row(target, schema_cols, &planned, &sess, view, order)
+            }
+            _ => None,
+        };
+        bent.order = order;
+        let plan_with_old = checked?;
         // the copy shares every table: held while the table is written, the
         // write copied the table's schema and indexes first
         drop(cat_for_ctx);
@@ -1145,8 +1146,7 @@ impl Engine {
         let positions = planned.iter().map(|(pos, _)| *pos);
         let target = (stmt.table.as_str(), stmt.table_qualified);
         self.lock_targets(target, positions, crate::locks::LockMode::NoKeyUpdate, v)?;
-        let bent = bent.into_iter().map(|(_, w)| w);
-        (self.sess_mut().mysql_stmt_warnings).splice(warned..warned, bent);
+        (self.sess_mut().mysql_stmt_warnings).splice(warned..warned, bent.all());
         // 9.0.3 — the function scope an expression index may call, read
         // before the table is borrowed for the apply (`ExprKeyPlan::row_keys`)
         let key_functions = crate::expr_index::function_scope(self.active_catalog(), &stmt.table);
@@ -1186,16 +1186,13 @@ impl Engine {
                 return Err(EngineError::NeedsRowSection(alloc::vec![key]));
             };
             self.record_update_pairs(&stmt.table, pairs);
-            let matched = plan_with_old.len();
-            self.count_writes(&stmt.table, 0, matched, 0);
+            let written = plan_with_old.len();
+            self.count_writes(&stmt.table, 0, written, 0);
             let affected = if mysql {
-                self.mysql_note_update(matched);
-                plan_with_old
-                    .iter()
-                    .filter(|(_, old, new)| old != new)
-                    .count()
+                let changed = (plan_with_old.iter()).filter(|(_, old, new)| old != new);
+                self.mysql_note_update(matched, changed.count())
             } else {
-                matched
+                written
             };
             if let Some(items) = &stmt.returning {
                 let (old, new): (Vec<_>, Vec<_>) = plan_with_old
@@ -1205,7 +1202,7 @@ impl Engine {
                 let images = returning::Images {
                     old: Some(old),
                     new: Some(new.clone()),
-                    xmax: alloc::vec![0i64; matched],
+                    xmax: alloc::vec![0i64; written],
                     old_versions: versions.iter().map(|(was, _)| Some((*was, v))).collect(),
                     versions: versions.into_iter().map(|(_, now)| now).collect(),
                     sources,
@@ -1244,7 +1241,7 @@ impl Engine {
             prune_horizon,
             key_functions,
         };
-        let mut w = update_rows::Written::default();
+        let mut w = update_rows::Written::of(matched);
         self.write_update_rows((&stmt.table, stmt.table_qualified), &planned, &how, &mut w)?;
         drop(trigger_reader);
         let cfg = trigger_session_cfg.as_deref();
@@ -2894,7 +2891,8 @@ impl Engine {
         let mysql_upsert_kind = if mysql {
             match stmt.on_conflict.as_ref().map(|c| &c.action) {
                 Some(spg_sql::ast::OnConflictAction::Update { assignments, .. }) => {
-                    Some(if assignments.is_empty() {
+                    // CLIENT_FOUND_ROWS counts an unchanged row once too
+                    Some(if assignments.is_empty() || self.sess().mysql_found_rows {
                         MysqlUpsertCount::Replace
                     } else {
                         MysqlUpsertCount::OnDuplicate

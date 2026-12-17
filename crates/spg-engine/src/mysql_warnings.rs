@@ -243,6 +243,21 @@ impl Engine {
         }
         session.mysql_warnings = core::mem::take(&mut session.mysql_stmt_warnings);
         session.mysql_statement_warning_count = session.mysql_warnings.len();
+        session.mysql_error_unlisted =
+            result.is_err() && (session.mysql_warnings.last()).is_some_and(|w| w.level != "Error");
+    }
+
+    /// The error the last statement failed with, which the wire numbers
+    /// and words: listed after the warnings the statement gave before it.
+    pub fn mysql_list_error(&mut self, code: u16, message: &str) {
+        let session = self.sess_mut();
+        if core::mem::take(&mut session.mysql_error_unlisted) {
+            session.mysql_warnings.push(MysqlWarning {
+                level: "Error",
+                code,
+                message: String::from(message),
+            });
+        }
     }
 }
 

@@ -18,7 +18,13 @@ use crate::e2e_table_locks_920::unique_dir;
 const STRICT: &str = "SET sql_mode = 'STRICT_TRANS_TABLES'";
 
 /// The OK packet's affected rows, warning count and rows matched.
-fn read_ok(s: &mut TcpStream) -> (u64, u16, u64) {
+pub(crate) fn read_ok(s: &mut TcpStream) -> (u64, u16, u64) {
+    let (affected, warnings, matched, _) = read_counts(s);
+    (affected, warnings, matched)
+}
+
+/// The same, and the rows its text says were changed.
+pub(crate) fn read_counts(s: &mut TcpStream) -> (u64, u16, u64, u64) {
     let (_, p) = read_packet(s);
     assert_eq!(p[0], 0, "{}", String::from_utf8_lossy(&p));
     let (affected, n) = read_lenenc(&p, 1);
@@ -27,12 +33,13 @@ fn read_ok(s: &mut TcpStream) -> (u64, u16, u64) {
     let warnings = u16::from_le_bytes([p[at], p[at + 1]]);
     let info = String::from_utf8(read_lenenc_string(&p, at + 2).0).unwrap();
     let matched = info.strip_prefix("Rows matched: ").unwrap();
-    let matched = matched.split(' ').next().unwrap().parse().unwrap();
+    let (matched, changed) = matched.split_once("  Changed: ").unwrap();
+    let changed = changed.split(' ').next().unwrap().parse().unwrap();
     assert!(info.ends_with(&format!("Warnings: {warnings}")), "{info}");
-    (affected, warnings, matched)
+    (affected, warnings, matched.parse().unwrap(), changed)
 }
 
-fn update(s: &mut TcpStream, sql: &str) -> (u64, u16, u64) {
+pub(crate) fn update(s: &mut TcpStream, sql: &str) -> (u64, u16, u64) {
     send_query(s, sql);
     read_ok(s)
 }
@@ -46,7 +53,7 @@ fn execute_with_null(s: &mut TcpStream, id: u32) {
     write_packet(s, 0, &p);
 }
 
-fn rows(s: &mut TcpStream, sql: &str) -> Vec<String> {
+pub(crate) fn rows(s: &mut TcpStream, sql: &str) -> Vec<String> {
     (query_rows(s, sql).into_iter())
         .map(|r| {
             let cells: Vec<String> = (r.into_iter())
@@ -57,7 +64,7 @@ fn rows(s: &mut TcpStream, sql: &str) -> Vec<String> {
         .collect()
 }
 
-fn warned(cols: &[&str]) -> Vec<String> {
+pub(crate) fn warned(cols: &[&str]) -> Vec<String> {
     (cols.iter())
         .map(|c| format!("Warning|1048|Column '{c}' cannot be null"))
         .collect()
@@ -223,7 +230,7 @@ fn a_trigger_and_an_auto_timestamp() {
 }
 
 /// A server on the database `d` in `dir`, its log as rows or as statements.
-fn start(dir: &Path, row_redo: &str) -> (common::ChildGuard, TcpStream) {
+pub(crate) fn start(dir: &Path, row_redo: &str) -> (common::ChildGuard, TcpStream) {
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
         .arg("-")
@@ -236,7 +243,7 @@ fn start(dir: &Path, row_redo: &str) -> (common::ChildGuard, TcpStream) {
     (guard, s)
 }
 
-fn crash(mut guard: common::ChildGuard) {
+pub(crate) fn crash(mut guard: common::ChildGuard) {
     guard.0.kill().unwrap();
     guard.0.wait().unwrap();
 }

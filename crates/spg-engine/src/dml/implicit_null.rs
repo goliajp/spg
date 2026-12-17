@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use spg_storage::{ColumnSchema, DataType, Value};
 
 use super::fk_row_triggers::TriggerList;
+use super::row_warnings::RowWarnings;
 use crate::{EngineError, MysqlWarning};
 
 /// What the column stores for a NULL; `None` for a type MySQL has not.
@@ -83,11 +84,15 @@ impl NullRule<'_> {
 /// The NULLs a statement's SET left for the BEFORE triggers, settled row by row.
 pub(crate) struct HeldNulls<'a> {
     pub(crate) rule: NullRule<'a>,
-    /// each with the position of its row
-    pub(crate) warnings: &'a mut Vec<(usize, MysqlWarning)>,
+    pub(crate) warnings: &'a mut RowWarnings,
 }
 
 impl HeldNulls<'_> {
+    /// The triggers of the row at `pos` are next.
+    pub(crate) fn take_up(&mut self, pos: usize) {
+        self.warnings.at = Some(pos);
+    }
+
     /// The columns of `row` that hold a NULL of the statement's which no
     /// trigger of `list` assigns.
     pub(crate) fn of_statement(
@@ -127,7 +132,7 @@ impl HeldNulls<'_> {
             }
             let mut one = Vec::new();
             row[i] = self.rule.store(col, row, &mut one)?;
-            self.warnings.extend(one.into_iter().map(|w| (pos, w)));
+            self.warnings.extend(pos, one);
         }
         Ok(())
     }

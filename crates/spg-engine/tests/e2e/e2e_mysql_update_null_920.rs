@@ -9,17 +9,17 @@ use std::cell::Cell;
 use spg_engine::{Engine, QueryResult};
 use spg_storage::Value;
 
-const DAY: i64 = 86_400_000_000;
+pub(crate) const DAY: i64 = 86_400_000_000;
 
 std::thread_local! {
     static NOW: Cell<i64> = const { Cell::new(19_000 * DAY) };
 }
 
-fn on_day(d: i64) {
+pub(crate) fn on_day(d: i64) {
     NOW.with(|n| n.set(d * DAY));
 }
 
-fn mysql(mode: &str) -> Engine {
+pub(crate) fn mysql(mode: &str) -> Engine {
     let mut e = Engine::new().with_clock(|| NOW.with(Cell::get));
     e.set_mysql_wire_session();
     run(&mut e, "SET time_zone = '+00:00'");
@@ -27,26 +27,26 @@ fn mysql(mode: &str) -> Engine {
     e
 }
 
-fn set_mode(e: &mut Engine, mode: &str) {
+pub(crate) fn set_mode(e: &mut Engine, mode: &str) {
     run(e, &format!("SET sql_mode = '{mode}'"));
 }
 
 /// The rows changed.
-fn run(e: &mut Engine, sql: &str) -> usize {
+pub(crate) fn run(e: &mut Engine, sql: &str) -> usize {
     match e.execute(sql) {
         Ok(QueryResult::CommandOk { affected, .. }) => affected,
         other => panic!("{sql}: {other:?}"),
     }
 }
 
-fn values(e: &mut Engine, sql: &str) -> Vec<Vec<Value<'static>>> {
+pub(crate) fn values(e: &mut Engine, sql: &str) -> Vec<Vec<Value<'static>>> {
     match e.execute(sql).unwrap() {
         QueryResult::Rows { rows, .. } => rows.into_iter().map(|r| r.values).collect(),
         other => panic!("{other:?}"),
     }
 }
 
-fn rows(e: &mut Engine, sql: &str) -> Vec<String> {
+pub(crate) fn rows(e: &mut Engine, sql: &str) -> Vec<String> {
     (values(e, sql).iter())
         .map(|r| {
             let cells: Vec<String> = r.iter().map(spg_engine::eval::value_to_text).collect();
@@ -60,13 +60,13 @@ fn refused(e: &mut Engine, sql: &str) -> String {
 }
 
 /// The column a 1048 refusal names.
-fn refused_null(e: &mut Engine, sql: &str) -> String {
+pub(crate) fn refused_null(e: &mut Engine, sql: &str) -> String {
     let m = refused(e, sql);
     let (_, rest) = (m.split_once("null value in column \"")).unwrap_or_else(|| panic!("{m}"));
     rest.split('"').next().unwrap().to_string()
 }
 
-fn warned(e: &mut Engine) -> Vec<(i32, String)> {
+pub(crate) fn warned(e: &mut Engine) -> Vec<(i32, String)> {
     (values(e, "SHOW WARNINGS").into_iter())
         .map(|r| {
             let Value::Int(code) = r[1] else {
@@ -77,7 +77,7 @@ fn warned(e: &mut Engine) -> Vec<(i32, String)> {
         .collect()
 }
 
-fn nulls(cols: &[&str]) -> Vec<(i32, String)> {
+pub(crate) fn nulls(cols: &[&str]) -> Vec<(i32, String)> {
     (cols.iter())
         .map(|c| (1048, format!("Column '{c}' cannot be null")))
         .collect()
@@ -151,14 +151,16 @@ fn every_type_stores_its_implicit_value() {
             &mut e,
             &format!("SELECT COUNT(*) FROM t_{c} WHERE {c} IS NULL"),
         );
-        assert_eq!(null, [[Value::BigInt(0)]], "{c}");
+        // where a NOT NULL DATE or DATETIME is compared, its zero is NULL too
+        let counted = i64::from(["d", "dt", "d3"].contains(&c));
+        assert_eq!(null, [[Value::BigInt(counted)]], "{c}");
         set_mode(&mut e, "STRICT_TRANS_TABLES");
         assert_eq!(refused_null(&mut e, &set), c);
         set_mode(&mut e, "");
     }
 }
 
-fn shapes(mode: &str) -> Engine {
+pub(crate) fn shapes(mode: &str) -> Engine {
     let mut e = mysql(mode);
     run(
         &mut e,

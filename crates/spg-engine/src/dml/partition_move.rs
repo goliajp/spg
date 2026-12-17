@@ -16,8 +16,11 @@ use spg_sql::ast::{
 };
 use spg_storage::{ColumnSchema, Row, Value};
 
+use super::implicit_null::NullRule;
 use super::returning::{Images, Version};
+use super::row_warnings::RowWarnings;
 use super::source_rows::SourceRows;
+use super::update_set::{self, SetItems};
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
 /// The rows one partition gave up: their columns, and each with the source
@@ -44,6 +47,14 @@ fn insert(table: String, columns: Vec<String>, rows: Vec<Vec<Expr>>) -> InsertSt
         mysql_ignore: false,
     }
 }
+
+/// The rows before and after SET, as the parent has them, and the source
+/// columns each was read with.
+struct Moved(
+    Vec<Vec<Value<'static>>>,
+    Vec<Vec<Value<'static>>>,
+    Vec<(Vec<ColumnSchema>, Vec<Value<'static>>)>,
+);
 
 fn literals(row: &[Value<'static>]) -> Result<Vec<Expr>, EngineError> {
     row.iter()
@@ -79,44 +90,22 @@ impl Engine {
             Some(s) => s.set.iter().collect(),
             None => stmt.assignments.iter().map(|(_, e)| e).collect(),
         };
-        let (mut pre, mut post) = (Vec::new(), Vec::new());
-        let mut read: Vec<(Vec<ColumnSchema>, Vec<Value<'static>>)> = Vec::new();
-        let computed = (|| {
-            for t in &taken {
-                let ctx = self.ev_ctx(&t.columns, Some(&alias));
-                let mut memo = crate::memoize::MemoizeCache::default();
-                // the parent's columns, where the partition keeps them
-                let at: Vec<Option<usize>> = (parent_cols.iter())
-                    .map(|p| t.columns[..width].iter().position(|c| c.name == p.name))
-                    .collect();
-                for row in &t.rows {
-                    let old: Vec<Value<'static>> = (at.iter())
-                        .map(|i| i.map_or(Value::Null, |i| row.values[i].clone()))
-                        .collect();
-                    let mut new = old.clone();
-                    for ((name, _), expr) in stmt.assignments.iter().zip(&set) {
-                        let Some(k) =
-                            (parent_cols.iter()).position(|c| c.name.eq_ignore_ascii_case(name))
-                        else {
-                            continue;
-                        };
-                        new[k] = self.eval_expr_with_correlated(
-                            expr,
-                            row,
-                            &ctx,
-                            cancel,
-                            Some(&mut memo),
-                        )?;
-                    }
-                    pre.push(old);
-                    post.push(new);
-                    read.push((t.columns[width..].to_vec(), row.values[width..].to_vec()));
-                }
+        let mut bent = RowWarnings::default();
+        let moved = self.moved_rows(
+            (stmt, &set),
+            (&parent, &parent_cols, &alias),
+            &taken,
+            cancel,
+            &mut bent,
+        );
+        let (computed, (pre, mut post, read)) = match moved {
+            Ok(Moved(pre, post, read)) => {
+                (self.sess_mut().mysql_stmt_warnings).extend(bent.all());
+                let rows = (post.iter().map(|r| literals(r))).collect::<Result<Vec<_>, _>>();
+                (rows, (pre, post, read))
             }
-            post.iter()
-                .map(|r| literals(r))
-                .collect::<Result<Vec<_>, _>>()
-        })();
+            Err(e) => (Err(e), Default::default()),
+        };
         // A system column is the new version's, which only the reinsert
         // that writes it can answer, in the partition it lands in.
         let sys_returning = stmt.returning.as_ref().filter(|r| {
@@ -152,8 +141,14 @@ impl Engine {
             }
         }
         let Some(items) = &stmt.returning else {
+            let changed = pre.iter().zip(&post).filter(|(old, new)| old != new);
+            let affected = if self.follows_mysql() {
+                self.mysql_note_update(pre.len(), changed.count())
+            } else {
+                pre.len()
+            };
             return Ok(QueryResult::CommandOk {
-                affected: pre.len(),
+                affected,
                 modified_catalog: false,
             });
         };
@@ -180,6 +175,83 @@ impl Engine {
         };
         let parent = crate::bind_names::exact_name(self.active_catalog(), &parent);
         self.build_returning(&parent, stmt.alias.as_deref(), items, post, images)
+    }
+
+    fn follows_mysql(&self) -> bool {
+        self.sess().speaks_mysql && !crate::replay_mode::older_release()
+    }
+
+    /// The rows of `taken` before and after SET.
+    fn moved_rows(
+        &self,
+        (stmt, set): (&UpdateStatement, &[&Expr]),
+        (parent, parent_cols, alias): (&str, &[ColumnSchema], &str),
+        taken: &[Taken],
+        cancel: CancelToken<'_>,
+        bent: &mut RowWarnings,
+    ) -> Result<Moved, EngineError> {
+        let width = parent_cols.len();
+        let (mut pre, mut post) = (Vec::new(), Vec::new());
+        let mut read = Vec::new();
+        let (mysql, sess) = (self.follows_mysql(), self.dml_session());
+        for t in taken {
+            let ctx = self.ev_ctx(&t.columns, Some(alias));
+            let mut memo = crate::memoize::MemoizeCache::default();
+            // the parent's columns, where the partition keeps them
+            let at: Vec<Option<usize>> = (parent_cols.iter())
+                .map(|p| t.columns[..width].iter().position(|c| c.name == p.name))
+                .collect();
+            let own = &t.columns[..width];
+            let targets: Vec<(usize, &Expr)> = (stmt.assignments.iter().zip(set))
+                .filter_map(|((name, _), e)| {
+                    let at = own.iter().position(|c| c.name.eq_ignore_ascii_case(name));
+                    at.map(|i| (i, *e))
+                })
+                .collect();
+            let non_strict = !self.sess().mysql_strict;
+            let items = mysql.then(|| SetItems {
+                cols: &t.columns,
+                targets: &targets,
+                auto: update_set::auto_columns(own, &targets),
+                now: self.default_now_micros(),
+                sess: &sess,
+                mysql,
+                non_strict,
+                in_order: stmt.from_sources.is_none(),
+                nulls: Some(NullRule {
+                    table: parent,
+                    strict: !non_strict,
+                }),
+                hold_nulls: false,
+            });
+            for row in &t.rows {
+                let old: Vec<Value<'static>> = (at.iter())
+                    .map(|i| i.map_or(Value::Null, |i| row.values[i].clone()))
+                    .collect();
+                let mut new = old.clone();
+                if let Some(items) = &items {
+                    let (n, at_end) = (pre.len(), (&ctx, cancel));
+                    let set = self.set_row(items, (n, n + 1, width), row, None, at_end, bent)?;
+                    new = (at.iter())
+                        .map(|i| i.map_or(Value::Null, |i| set[i].clone()))
+                        .collect();
+                }
+                let each = stmt.assignments.iter().zip(set).filter(|_| !mysql);
+                for ((name, _), expr) in each {
+                    let Some(k) =
+                        (parent_cols.iter()).position(|c| c.name.eq_ignore_ascii_case(name))
+                    else {
+                        continue;
+                    };
+                    new[k] =
+                        self.eval_expr_with_correlated(expr, row, &ctx, cancel, Some(&mut memo))?;
+                }
+                pre.push(old);
+                post.push(new);
+                read.push((t.columns[width..].to_vec(), row.values[width..].to_vec()));
+            }
+        }
+        Ok(Moved(pre, post, read))
     }
 
     /// Insert the rows of `all` one by one, RETURNING reading each one's

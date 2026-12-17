@@ -10,6 +10,7 @@ use spg_sql::ast::Expr;
 use spg_storage::{ColumnSchema, Row, Value};
 
 use super::implicit_null::{NullRule, breaks, implicit_value};
+use super::row_warnings::RowWarnings;
 use super::source_rows::SourceRows;
 use super::{assigned_value, is_column_default_marker, mysql_assign};
 use crate::eval::{self, DmlSession, EvalContext, SessionCoercion};
@@ -17,19 +18,31 @@ use crate::{
     CancelToken, Engine, EngineError, MysqlWarning, eval_runtime_default_free, expr_has_subquery,
 };
 
+/// The `ON UPDATE` columns of `cols` no target of SET assigns, and their expressions.
+pub(super) fn auto_columns(
+    cols: &[ColumnSchema],
+    targets: &[(usize, &Expr)],
+) -> Vec<(usize, String)> {
+    let assigned = |i: usize| targets.iter().any(|(p, _)| *p == i);
+    (cols.iter().enumerate())
+        .filter(|(i, _)| !assigned(*i))
+        .filter_map(|(i, c)| c.on_update_runtime.clone().map(|src| (i, src)))
+        .collect()
+}
+
 /// What a SET list reads and writes, the same for every row.
 pub(super) struct SetItems<'a> {
     /// the columns a row is read with, a system column's included
     pub(super) cols: &'a [ColumnSchema],
     pub(super) targets: &'a [(usize, &'a Expr)],
     /// the `ON UPDATE` columns SET leaves alone, and their expressions
-    pub(super) auto: &'a [(usize, String)],
+    pub(super) auto: Vec<(usize, String)>,
     pub(super) now: Option<i64>,
     pub(super) sess: &'a DmlSession,
     /// a MySQL session, and whether it bends what does not fit
     pub(super) mysql: bool,
     pub(super) non_strict: bool,
-    /// items read what the ones before them gave
+    /// items read what the ones before them gave; then there are no source rows
     pub(super) in_order: bool,
     /// the rule for a NULL in a NOT NULL column; none when the checks after decide
     pub(super) nulls: Option<NullRule<'a>>,
@@ -47,9 +60,11 @@ impl Engine {
         row: &Row<'static>,
         sources: Option<&mut SourceRows>,
         (ctx, cancel): (&EvalContext<'_>, CancelToken<'_>),
-        bent: &mut Vec<(usize, MysqlWarning)>,
+        bent: &mut RowWarnings,
     ) -> Result<Vec<Value<'static>>, EngineError> {
-        let mut new: Vec<Value<'static>> = row.values[..arity].to_vec();
+        // what an item in order reads is the new row itself, system columns and all
+        let kept = if s.in_order { row.values.len() } else { arity };
+        let mut new = Row::new(row.values[..kept].to_vec());
         let mut warnings = Vec::new();
         let (joined_cols, joined_row);
         let mut set_ctx = ctx.clone();
@@ -64,22 +79,22 @@ impl Engine {
         } else {
             row
         };
-        let mut so_far = (s.in_order && s.targets.len() > 1).then(|| source_row.clone());
-        for (at, expr) in s.targets {
-            let read = so_far.as_ref().unwrap_or(source_row);
+        let assigned = s.targets.iter().try_for_each(|(at, expr)| {
+            let read = if s.in_order { &new } else { source_row };
             let v = self.set_value(s, (*at, nth), expr, read, (&set_ctx, cancel), &mut warnings)?;
-            if let Some(r) = &mut so_far {
-                r.values[*at] = v.clone();
-            }
-            new[*at] = v;
-        }
+            new.values[*at] = v;
+            Ok::<_, EngineError>(())
+        });
+        bent.extend(pos, warnings);
+        assigned?;
+        let mut new = new.values;
+        new.truncate(arity);
         if !s.auto.is_empty() && (s.nulls.is_none() || changes(s.cols, &row.values, &new)?) {
-            for (at, src) in s.auto {
+            for (at, src) in &s.auto {
                 let ty = s.cols[*at].ty;
                 new[*at] = eval_runtime_default_free(src, ty, s.now, Some(s.sess), None)?;
             }
         }
-        bent.extend(warnings.into_iter().map(|w| (pos, w)));
         Ok(new)
     }
 
@@ -127,13 +142,17 @@ impl Engine {
 }
 
 /// Whether `new` differs from `old`, a NULL still held for the triggers
-/// counted as the value it would be stored as.
+/// counted as the value it would be stored as. A generated column follows
+/// the others, and holds no value yet when SET gives it DEFAULT.
 fn changes(
     cols: &[ColumnSchema],
     old: &[Value<'static>],
     new: &[Value<'static>],
 ) -> Result<bool, EngineError> {
     for ((col, old), new) in cols.iter().zip(old).zip(new) {
+        if col.generated_stored_expr.is_some() {
+            continue;
+        }
         let held = if breaks(new, col) {
             implicit_value(col)?
         } else {

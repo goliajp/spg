@@ -186,14 +186,7 @@ impl Engine {
             self.mysql_columns(columns, sql);
         }
         let result = result.map_err(|e| self.as_written(e, sql));
-        // ROW_COUNT() reads the last successful statement: rows a DML
-        // changed, -1 for a row-returning one, 0 for DDL (MariaDB 11)
-        if let Ok(res) = &result {
-            self.sess_mut().row_count = match res {
-                QueryResult::CommandOk { affected, .. } => i64::try_from(*affected).unwrap_or(-1),
-                QueryResult::Rows { .. } => -1,
-            };
-        }
+        self.note_row_count(&result);
         // PG counts a statement outside a transaction block as one implicit
         // xact; a block is counted by its COMMIT / ROLLBACK, BEGIN not at all
         if !pre_in_tx && !self.tx_catalogs.contains_key(&tx_id) {
@@ -1179,6 +1172,7 @@ impl Engine {
         {
             self.mysql_columns(columns, sql);
         }
+        self.note_row_count(&result);
         if let Ok(ok) = &result {
             let row_count: u64 = match ok {
                 QueryResult::Rows { rows, .. } => rows.len() as u64,

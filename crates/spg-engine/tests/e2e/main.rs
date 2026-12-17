@@ -833,6 +833,7 @@ mod e2e_mysql_unsigned_arith_round467;
 mod e2e_mysql_unsigned_wide_round389;
 mod e2e_mysql_update_null_920;
 mod e2e_mysql_update_order_limit_round413;
+mod e2e_mysql_update_rows_920;
 mod e2e_mysql_upsert_count_round427;
 mod e2e_mysql_upsert_select_round419;
 mod e2e_mysql_user_vars_round430;
