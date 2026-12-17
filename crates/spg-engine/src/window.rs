@@ -10,6 +10,7 @@ use crate::eval::NO_FUNCTION_HINT;
 use alloc::vec::Vec;
 
 mod generic;
+mod zero_frame;
 use generic::generic_aggregate_window;
 
 use spg_sql::ast::{
@@ -993,8 +994,7 @@ fn frame_bounds_for_row(
             };
             let lo_s = bound(start);
             let hi_s = bound(end);
-            // Empty frame: end before partition start, start past the
-            // partition end, or (degenerate) start after end.
+            // Empty frame: end before partition start, start past its end, or start after end.
             if hi_s < 0 || lo_s > last_s || lo_s > hi_s {
                 return Ok((1, 0)); // lo > hi ⇒ caller treats as empty
             }
@@ -1003,9 +1003,8 @@ fn frame_bounds_for_row(
             (lo, hi)
         }
         FrameKind::Range | FrameKind::Groups => {
-            // RANGE and GROUPS bounds are peer-aware: UNBOUNDED and
-            // CURRENT ROW map to the partition's extent at the peer group
-            // boundary (explicit offsets are refused at effective_frame).
+            // RANGE and GROUPS bounds are peer-aware: UNBOUNDED and CURRENT ROW map to the
+            // partition's extent at the peer group boundary (offsets are refused at effective_frame).
             let lo = match start {
                 FrameBound::UnboundedPreceding => 0,
                 FrameBound::CurrentRow => peer_group_start(slice, i),
@@ -1076,9 +1075,8 @@ fn null_peer_frame(i: usize, slice: &[FrameRow<'_>]) -> Option<(usize, usize)> {
 }
 
 /// `RANGE BETWEEN <offset> PRECEDING/FOLLOWING` — value-based frame bounds. Row
-/// `j` is in the frame iff its ORDER BY value lies within the offset window
-/// around row `i`'s value. Requires a single numeric ORDER BY column (PG's own
-/// restriction for numeric RANGE offsets); errors honestly otherwise.
+/// `j` is in the frame iff its ORDER BY value lies within the offset window around row `i`'s
+/// value. Requires a single numeric ORDER BY column (PG's own restriction for numeric RANGE offsets).
 #[allow(clippy::type_complexity)]
 fn range_offset_bounds(
     start: &FrameBound,
@@ -1117,9 +1115,9 @@ fn range_offset_bounds(
         return Ok(frame);
     }
     let (v, asc) = range_order_key_f64(&slice[i].1).ok_or_else(unsupported)?;
-    // The value a bound resolves to, given the ordering direction. PRECEDING is
-    // "earlier in the order": smaller values under ASC, larger under DESC.
-    // FOLLOWING is the mirror. UNBOUNDED means no limit on that side.
+    // The value a bound resolves to, given the ordering direction. PRECEDING is "earlier in the
+    // order": smaller values under ASC, larger under DESC. FOLLOWING is the mirror. UNBOUNDED means
+    // no limit on that side.
     let bound_value = |b: &FrameBound| -> Option<f64> {
         match b {
             FrameBound::OffsetPreceding(k) => Some(if asc { v - *k as f64 } else { v + *k as f64 }),
@@ -1131,9 +1129,9 @@ fn range_offset_bounds(
             }
         }
     };
-    // Window in value space [lo_val, hi_val] (inclusive). Under ASC the start
-    // bound sets the low value and the end bound the high value; under DESC the
-    // roles flip because larger values come first in the ordering.
+    // Window in value space [lo_val, hi_val] (inclusive). Under ASC the start bound sets the low
+    // value and the end bound the high value; under DESC the roles flip because larger values come
+    // first in the ordering.
     let (lo_val, hi_val) = if asc {
         (bound_value(start), bound_value(end))
     } else {
@@ -1160,9 +1158,8 @@ fn range_offset_bounds(
     Ok((lo, hi))
 }
 
-/// A single DATE / TIMESTAMP ORDER BY key as microseconds-since-epoch,
-/// for INTERVAL RANGE-offset arithmetic. `None` unless there is exactly
-/// one order column and it is temporal.
+/// A single DATE / TIMESTAMP ORDER BY key as microseconds-since-epoch, for INTERVAL RANGE-offset
+/// arithmetic. `None` unless there is exactly one order column and it is temporal.
 fn range_order_key_micros(key: &[(Value, bool, Option<bool>)]) -> Option<(i64, bool)> {
     if key.len() != 1 {
         return None;
@@ -1171,8 +1168,8 @@ fn range_order_key_micros(key: &[(Value, bool, Option<bool>)]) -> Option<(i64, b
     let micros = match v {
         Value::Date(d) => crate::conversions::date_days_to_micros(*d),
         Value::Timestamp(t) => *t,
-        // ahead of any date MySQL holds
-        v if crate::zero_dates::is_zero(v) => crate::conversions::date_days_to_micros(-1_000_000),
+        // ahead of any date
+        v if crate::zero_dates::is_zero(v) => i64::MIN + 1,
         _ => return None,
     };
     Some((micros, !*desc))
@@ -1197,9 +1194,9 @@ fn range_offset_bounds_interval(
         return Ok(frame);
     }
     let (v, asc) = range_order_key_micros(&slice[i].1).ok_or_else(unsupported)?;
-    // The instant a bound resolves to. PRECEDING is "earlier in the
-    // order" — subtract the interval under ASC, add it under DESC;
-    // FOLLOWING mirrors. Interval subtraction negates all components,
+    let from = zero_frame::origin(i, slice, asc)?;
+    // The instant a bound resolves to. PRECEDING is "earlier in the order" — subtract the interval
+    // under ASC, add it under DESC; FOLLOWING mirrors. Interval subtraction negates all components,
     // matching PG's `timestamp - interval`.
     let bound_value = |b: &FrameBound| -> Result<Option<i64>, EngineError> {
         let (mo, da, mi, subtract) = match b {
@@ -1218,6 +1215,9 @@ fn range_offset_bounds_interval(
             FrameBound::OffsetPreceding(_) | FrameBound::OffsetFollowing(_) => {
                 return Err(unsupported());
             }
+        };
+        let Some(v) = from else {
+            return Ok(Some(i64::MAX));
         };
         let sign = if subtract { -1 } else { 1 };
         let boundary =
