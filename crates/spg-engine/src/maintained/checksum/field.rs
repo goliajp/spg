@@ -244,7 +244,7 @@ fn datetime(us: i64, out: &mut Vec<u8>) -> Option<()> {
 
 /// Hours, minutes and seconds, six bits each for the last two.
 const fn clock(seconds: i64) -> i64 {
-    (seconds / 3600) << 12 | (seconds / 60 % 60) << 6 | seconds % 60
+    (seconds / 3600) << 12 | (seconds / 60 % 60) << 6 | (seconds % 60)
 }
 
 /// A fraction of a second takes a byte for every two digits declared.
@@ -256,7 +256,7 @@ fn fraction(us: i64, fsp: u8, out: &mut Vec<u8>) {
 fn time(us: i64, fsp: u8, out: &mut Vec<u8>) {
     let bytes = u32::from(fsp.div_ceil(2));
     let size = us.abs();
-    let packed = clock(size / SECOND) << (8 * bytes) | size % SECOND / 10i64.pow(6 - 2 * bytes);
+    let packed = (clock(size / SECOND) << (8 * bytes)) | (size % SECOND / 10i64.pow(6 - 2 * bytes));
     let signed = if us < 0 { -packed } else { packed };
     big_endian(signed + (0x80_0000 << (8 * bytes)), 3 + bytes as usize, out);
 }
