@@ -90,6 +90,14 @@ fn assignments(fd: &FunctionDef) -> Result<Vec<MysqlTriggerSet>, EngineError> {
     spg_sql::parser::parse_mysql_trigger_body(&fd.body, dialect).map_err(|e| refused(e.message))
 }
 
+/// The columns of NEW the body of `fd` assigns; none of a PostgreSQL trigger.
+pub(crate) fn assigned_columns(fd: &FunctionDef) -> Result<Vec<String>, EngineError> {
+    if fd.language != LANGUAGE {
+        return Ok(Vec::new());
+    }
+    Ok(assignments(fd)?.into_iter().map(|s| s.column).collect())
+}
+
 impl Engine {
     /// `CREATE TRIGGER`, MySQL's when it has a body.
     pub(crate) fn exec_create_any_trigger(

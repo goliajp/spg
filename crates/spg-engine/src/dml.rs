@@ -18,6 +18,7 @@ mod conflict_update;
 mod cte_order;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
+pub(crate) mod implicit_null;
 mod insert_by_row;
 mod insert_keys;
 use insert_keys::InsertScope;
@@ -44,6 +45,7 @@ mod source_leaves;
 mod source_rows;
 mod update_keys;
 mod update_rows;
+mod update_set;
 mod view_instead;
 mod view_over_base;
 pub(crate) mod view_refs;
@@ -290,9 +292,8 @@ use crate::row_trigger_list::Timing;
 use crate::{
     CancelToken, Engine, EngineError, QueryResult, canonicalize_set_value, check_unsigned_range,
     enforce_check_constraints, enforce_enum_label, enforce_not_null, enforce_unique_index_inserts,
-    enforce_uniqueness_inserts, eval, eval_runtime_default_free, expr_has_subquery,
-    literal_expr_to_value, resolve_column_default_free, triggers, try_index_seek_positions,
-    try_pk_predicate,
+    enforce_uniqueness_inserts, eval, expr_has_subquery, literal_expr_to_value,
+    resolve_column_default_free, triggers, try_index_seek_positions, try_pk_predicate,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -926,9 +927,32 @@ impl Engine {
         };
         // the scan sees only visible rows: a tombstoned old version would
         // otherwise be planned beside its live successor and applied twice
-        // a MySQL session's assignments, checked as an INSERT's are
+        // a MySQL session's assignments, checked as an INSERT's are; a log an
+        // older release wrote keeps that release's reading
         let (mut matched, mysql, mut bent) = (0usize, self.sess().speaks_mysql, Vec::new());
         let non_strict = mysql && !self.sess().mysql_strict;
+        let as_mysql = mysql && !crate::replay_mode::older_release();
+        let key = self.target_key(&stmt.table, stmt.table_qualified);
+        let null_rule = || implicit_null::NullRule {
+            table: &key,
+            strict: !non_strict,
+        };
+        let items = update_set::SetItems {
+            cols: schema_cols,
+            targets: &targets,
+            auto: &on_update_overrides,
+            now: clock_for_on_update,
+            sess: &sess,
+            mysql,
+            non_strict,
+            in_order: as_mysql && stmt.from_sources.is_none(),
+            nulls: as_mysql.then(null_rule),
+            hold_nulls: !before_update_triggers.is_empty(),
+        };
+        // MySQL picks the rows of an ORDER BY before it assigns to any
+        let picks_first =
+            as_mysql && (stmt.order_limit.as_deref()).is_some_and(|ol| !ol.order_by.is_empty());
+        let arity = schema.columns.len();
         // `LIMIT n` with no order: a row past it is not read at all
         let first = mysql_assign::rows_read(stmt, mysql);
         for (loop_n, &i) in candidate_positions.iter().enumerate() {
@@ -966,61 +990,14 @@ impl Engine {
                     continue;
                 }
             }
+            if picks_first {
+                planned.push((i, Vec::new()));
+                continue;
+            }
             matched += 1;
-            let mut new_vals = row.values.clone();
-            // SET reads the source row beside the target's
-            let (joined_cols, joined_row);
-            let mut set_ctx = ctx.clone();
-            let set_row = if let Some(src) = sources.as_mut() {
-                self.read_source_row(src, i, where_row, &ctx, cancel)?;
-                joined_cols = [schema_cols, &src.columns].concat();
-                set_ctx.columns = &joined_cols;
-                let mut values = where_row.values.clone();
-                values.extend(src.row(i));
-                joined_row = Row::new(values);
-                &joined_row
-            } else {
-                where_row
-            };
-            let ctx = &set_ctx;
-            for (pos, expr) in &targets {
-                if is_column_default_marker(expr) {
-                    let bend = non_strict.then_some(&mut bent);
-                    new_vals[*pos] = self.assigned_default(&schema_cols[*pos], &sess, bend)?;
-                    continue;
-                }
-                // v7.31 (round-28) — correlated scalar subquery in SET (`SET c = (SELECT … WHERE x
-                // = target.col)`) binds the target row as its outer context. The non-correlated
-                // case was materialised up front by resolve_expr_subqueries at the UPDATE entry.
-                let v = if expr_has_subquery(expr) {
-                    self.eval_expr_with_correlated(expr, set_row, ctx, cancel, None)?
-                } else {
-                    eval::eval_expr(expr, set_row, ctx)?
-                };
-                let sc = crate::eval::SessionCoercion::from_ctx(ctx);
-                let col = &schema_cols[*pos];
-                let v = assigned_value::read(v, expr, col, ctx, sc.as_ref())?;
-                let v = if mysql {
-                    let v = crate::mysql_store::read(v, expr, ctx.columns, col);
-                    mysql_assign::assign(v, col, matched, non_strict, sc.as_ref(), &mut bent)?
-                } else {
-                    v
-                };
-                new_vals[*pos] = assigned_value::fit(v, expr, (*pos, col), ctx, sc.as_ref())?;
-            }
-            // v7.17.0 Phase 2.1 — apply ON UPDATE overrides for
-            // any column the SET clause didn't touch.
-            for (pos, src) in &on_update_overrides {
-                let v = eval_runtime_default_free(
-                    src,
-                    schema_cols[*pos].ty,
-                    clock_for_on_update,
-                    Some(&sess),
-                    None,
-                )?;
-                new_vals[*pos] = v;
-            }
-            planned.push((i, new_vals));
+            let (at, src) = ((i, matched, arity), sources.as_mut());
+            let new = self.set_row(&items, at, where_row, src, (&ctx, cancel), &mut bent)?;
+            planned.push((i, new));
         }
         // v7.39 (round 413) — MySQL `UPDATE … ORDER BY … LIMIT n`. Sort the matched rows by the
         // ORDER BY keys (evaluated on the pre-image row), truncate to the LIMIT, then restore
@@ -1066,6 +1043,15 @@ impl Engine {
             if let Some(n) = ol.limit {
                 planned.truncate(n as usize);
             }
+            for (n, (pos, new)) in planned.iter_mut().enumerate().filter(|_| picks_first) {
+                let row = &table.rows()[*pos];
+                let with_ctid = wants_ctid.then(|| {
+                    crate::system_columns::row_with_system_columns(table, *pos, row, table_oid)
+                });
+                let row = with_ctid.as_ref().unwrap_or(row);
+                let (at, src) = ((*pos, n + 1, arity), sources.as_mut());
+                *new = self.set_row(&items, at, row, src, (&ctx, cancel), &mut bent)?;
+            }
         }
         // planned must stay position-sorted: downstream passes
         // (FK pairing, trigger walks, the apply loop) iterate it
@@ -1090,6 +1076,7 @@ impl Engine {
         {
             planned.retain(|(p, _)| !crate::read_view::changed_here(t, *p, own));
         }
+        bent.retain(|(p, _)| planned.binary_search_by_key(p, |(q, _)| *q).is_ok());
         let (cfg, mysql) = (trigger_session_cfg.as_deref(), self.sess().speaks_mysql);
         if self.writes_by_row(&before_update_triggers) {
             #[cfg(feature = "std")]
@@ -1129,7 +1116,13 @@ impl Engine {
             return self.finish_update(stmt, after, w, sources, cancel);
         }
         let target = (stmt.table.as_str(), stmt.table_qualified);
-        planned = self.before_update_rows(target, (schema_cols, &set), cfg, planned, mysql)?;
+        let held = as_mysql.then(|| implicit_null::HeldNulls {
+            rule: null_rule(),
+            warnings: &mut bent,
+        });
+        planned = self.before_update_rows(target, (schema_cols, &set), cfg, planned, held)?;
+        // a row IGNORE skips is warned of after the assignments
+        let warned = self.sess().mysql_stmt_warnings.len();
         let plan_with_old = self.check_update_plan(
             (&stmt.table, stmt.table_qualified),
             schema_cols,
@@ -1152,7 +1145,8 @@ impl Engine {
         let positions = planned.iter().map(|(pos, _)| *pos);
         let target = (stmt.table.as_str(), stmt.table_qualified);
         self.lock_targets(target, positions, crate::locks::LockMode::NoKeyUpdate, v)?;
-        self.sess_mut().mysql_stmt_warnings.append(&mut bent);
+        let bent = bent.into_iter().map(|(_, w)| w);
+        (self.sess_mut().mysql_stmt_warnings).splice(warned..warned, bent);
         // 9.0.3 — the function scope an expression index may call, read
         // before the table is borrowed for the apply (`ExprKeyPlan::row_keys`)
         let key_functions = crate::expr_index::function_scope(self.active_catalog(), &stmt.table);

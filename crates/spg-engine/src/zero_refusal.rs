@@ -21,8 +21,9 @@ fn zero_in<'v, 'a>(v: &'v Value<'a>) -> Option<&'v Value<'a>> {
 /// # Errors
 /// 22008, naming the column, the MySQL value and the PostgreSQL type.
 pub fn check_cell(v: &Value<'_>, column: Option<&ColumnSchema>) -> Result<(), EngineError> {
-    let refused = zero_in(v)
-        .and_then(|zero| unrepresentable(zero, column.map(|c| c.ty), column.map(|c| c.name.as_str())));
+    let refused = zero_in(v).and_then(|zero| {
+        unrepresentable(zero, column.map(|c| c.ty), column.map(|c| c.name.as_str()))
+    });
     refused.map_or(Ok(()), |e| Err(EngineError::Eval(e)))
 }
 

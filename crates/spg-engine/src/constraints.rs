@@ -2903,11 +2903,17 @@ pub(crate) fn key_text(v: &Value<'_>) -> String {
     }
 }
 
-/// v7.39 (read01 round 117) — PG's 23502 NOT NULL check over a batch of
-/// fully-assembled rows (defaults / generated columns already applied).
-/// Raised PRE-WRITE alongside the FK / CHECK guards, so a violating row aborts
-/// the whole statement before any row is written (no partial rows) and carries
-/// PG's `DETAIL: Failing row contains (...)`, from the schema's own flag.
+pub(crate) fn null_refused(col: &str, row: &[Value<'static>], table: &str) -> EngineError {
+    EngineError::Unsupported(alloc::format!(
+        "null value in column \"{col}\" of relation \"{}\" \
+         violates not-null constraint DETAIL: Failing row contains ({}).",
+        shown_relname(table),
+        format_failing_row(row)
+    ))
+}
+
+/// PG's 23502 check over fully-assembled rows (defaults and generated columns applied), before
+/// any row is written.
 pub(crate) fn enforce_not_null(
     catalog: &Catalog,
     table_name: &str,
@@ -2931,13 +2937,7 @@ pub(crate) fn enforce_not_null(
                 return Err(EngineError::Unsupported(domain_null_error(catalog, dname)));
             }
             if !col.nullable {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "null value in column \"{}\" of relation \"{rel}\" \
-                     violates not-null constraint DETAIL: Failing row contains ({}).",
-                    col.name,
-                    format_failing_row(row),
-                    rel = shown_relname(table_name)
-                )));
+                return Err(null_refused(&col.name, row, table_name));
             }
         }
     }
