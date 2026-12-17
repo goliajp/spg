@@ -1899,6 +1899,7 @@ mod e2e_with_ordinality;
 mod e2e_writable_cte;
 mod e2e_writable_cte_select;
 mod e2e_year_column_type_v73913;
+mod e2e_zero_date_row_redo_920;
 mod e2e_zoned_constants_920;
 mod harness_920;
 mod hot_row_index_bounded_911;

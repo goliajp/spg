@@ -16,6 +16,7 @@ pub mod bignum;
 pub mod bloom;
 mod builtins;
 mod codec;
+mod cold_recode;
 mod collations;
 mod column_fill;
 mod comments;
@@ -34,6 +35,7 @@ mod function_types;
 pub mod fused_lanes;
 pub mod halfvec;
 mod home_database;
+mod index_key_order;
 mod index_range_walk;
 mod index_usage;
 mod interval_fields;
@@ -2499,10 +2501,14 @@ pub type MultiKey = alloc::sync::Arc<[IndexKey]>;
 /// can't participate in a B-tree index — `f64` is only `PartialOrd`, NULL
 /// has SQL-three-valued semantics, and Vector belongs to the (future) HNSW
 /// path. Index lookups on those columns fall back to full scan.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IndexKey {
     Int(i64),
+    /// [`Value::ZeroDate`], among the integers where dates are.
+    ZeroDate,
+    /// [`Value::ZeroTimestamp`], among the integers where timestamps are.
+    ZeroTimestamp,
     Text(String),
     Bool(bool),
     /// v7.17.0 — `Value::Uuid` index key. Comparison is byte-wise
@@ -2937,6 +2943,11 @@ impl IndexKey {
                 Value::Bytes(b) => Some(Self::Bytes(b.to_vec())),
                 _ => None,
             },
+            _ if matches!(v, Value::ZeroDate | Value::ZeroTimestamp) => match ty {
+                DataType::Date => Some(Self::ZeroDate),
+                DataType::Timestamp | DataType::Timestamptz => Some(Self::ZeroTimestamp),
+                _ => None,
+            },
             _ => match Self::from_value(v) {
                 Some(Self::Numeric(_) | Self::Bytes(_)) => None,
                 other => other,
@@ -2953,9 +2964,10 @@ impl IndexKey {
     pub fn from_value(v: &Value<'_>) -> Option<Self> {
         match v {
             // v8.0 — `void` is never a sort or index key.
-            Value::Void | Value::ZeroDate | Value::ZeroTimestamp => None,
-            // v7.37.43 (INSUBQ B-4) — BigInt hits first (the dominant
-            // INSUBQ shape probes PK as BigInt). Tiny micro-win.
+            Value::Void => None,
+            Value::ZeroDate => Some(Self::ZeroDate),
+            Value::ZeroTimestamp => Some(Self::ZeroTimestamp),
+            // first: the most common probe, a key column's BigInt
             Value::BigInt(n) => Some(Self::Int(*n)),
             Value::SmallInt(n) => Some(Self::Int(i64::from(*n))),
             Value::Int(n) => Some(Self::Int(i64::from(*n))),
@@ -2963,8 +2975,7 @@ impl IndexKey {
             // v7.38 (read01, T11) — bpchar keys compare blank-insensitively.
             Value::BpChar(s) => Some(Self::Text(s.trim_end_matches(' ').to_string())),
             Value::Bool(b) => Some(Self::Bool(*b)),
-            // Date/Timestamp use their integer storage repr as the
-            // index key — same order semantics, same comparison.
+            // the integer a date or time is stored as orders as it does
             Value::Date(d) => Some(Self::Int(i64::from(*d))),
             Value::Timestamp(t) | Value::Timestamptz(t) => Some(Self::Int(*t)),
             // v7.17.0: UUID indexable via byte-wise ordering. Lookup on `id = '...'::uuid` resolves
@@ -4812,6 +4823,11 @@ pub fn range_excl_index_key(v: &Value<'_>) -> Option<(i128, u8)> {
             Value::BigInt(n) => i128::from(*n),
             Value::Date(n) => i128::from(*n),
             Value::Timestamp(n) => i128::from(*n),
+            // after both bounds at -infinity, before every finite one
+            Value::ZeroDate => return Some((i128::from(i32::MIN), 2 + u8::from(!*lower_inc))),
+            Value::ZeroTimestamp => {
+                return Some((i128::from(i64::MIN), 2 + u8::from(!*lower_inc)));
+            }
             _ => return None,
         },
     };
@@ -4886,6 +4902,9 @@ pub fn brin_scalar(v: &Value<'_>) -> Option<i64> {
         Value::Int(n) => Some(i64::from(*n)),
         Value::BigInt(n) | Value::Timestamp(n) => Some(*n),
         Value::Date(d) => Some(i64::from(*d)),
+        // -infinity's: a summary may reach too far, never too short
+        Value::ZeroDate => Some(i64::from(i32::MIN)),
+        Value::ZeroTimestamp => Some(i64::MIN),
         Value::Bool(b) => Some(i64::from(*b)),
         _ => None,
     }
@@ -8018,13 +8037,8 @@ impl Catalog {
             .map_err(|e| StorageError::Corrupt(format!("freeze_oldest_to_cold: encode: {e}")))?;
 
         // --- atomic swap phase: mutations only past this point ---
-        // v5.2.3 made `Table::rebuild_indices` preserve every Cold
-        // locator across the per-table rebuild, so `delete_rows`
-        // below no longer wipes prior-freeze cold entries. The pre-
-        // v5.2.3 capture-then-re-register that used to live here
-        // was removed in v5.3.1 — keeping it would double-count
-        // every prior-frozen key's Cold locator on each subsequent
-        // freeze.
+        // `Table::rebuild_indices` preserves every Cold locator, so `delete_rows` below leaves
+        // prior freezes' entries; registering them again would double-count them.
         let bytes_before = self.get(table_name).expect("just validated").hot_bytes();
         let positions: Vec<usize> = (0..max_rows).collect();
         let t_mut = self
@@ -8595,11 +8609,9 @@ impl Catalog {
             source_row_count = source_row_count.saturating_add(seg.meta().num_rows as usize);
             source_byte_total = source_byte_total.saturating_add(seg.bytes().len() as u64);
         }
-        // Step D: collect (key, body) pairs from every live Cold
-        // locator pointing at a candidate. dedupe by key — one
-        // BTree key resolves to at most one cold payload (the
-        // freezer + promote/shadow flow keeps Cold locators
-        // unique per key).
+        // Step D: collect (key, body) pairs from every live Cold locator pointing at a
+        // candidate. dedupe by key — one BTree key resolves to at most one cold payload (the
+        // freezer + promote/shadow flow keeps Cold locators unique per key).
         let mut collected: BTreeMap<u64, (Vec<u8>, IndexKey)> = BTreeMap::new();
         for (key, locators) in map.iter() {
             for loc in locators {
@@ -8624,7 +8636,8 @@ impl Catalog {
                          at segment {segment_id} but the segment lookup missed"
                     ))
                 })?;
-                collected.insert(u64_key, (payload, key.clone()));
+                let body = cold_recode::body_for_new_segment(payload, seg, &t.schema)?;
+                collected.insert(u64_key, (body, key.clone()));
                 break;
             }
         }
@@ -8770,21 +8783,17 @@ impl Catalog {
 /// almost never wide enough to be sharded into a cold tier.
 fn index_key_as_u64(key: &IndexKey) -> Option<u64> {
     match key {
-        // Reinterpret the i64 bit pattern as u64. Cold-tier segments
-        // are sorted by this u64 view, so the chosen interpretation
-        // only has to match between insert (bake_segment / freezer)
-        // and lookup — using cast_unsigned keeps both sides honest
-        // and silences clippy::cast_sign_loss.
+        // the i64's bit pattern as u64: cold segments are sorted by this view, so it only has
+        // to match between the writers (bake_segment / freezer) and lookup
         IndexKey::Int(n) => Some(n.cast_unsigned()),
-        // Text / Bool / Uuid / Bytes / Numeric PKs aren't representable
-        // as u64 and so can't participate in the u64-sorted cold-tier
-        // segment PK layout. Same deferral story as Text — lookup falls
-        // through the in-memory btree.
+        // no u64 of their own (every one is an integer's), so no place in a segment
         IndexKey::Text(_)
         | IndexKey::Bool(_)
         | IndexKey::Uuid(_)
         | IndexKey::Bytes(_)
         | IndexKey::Numeric(_)
+        | IndexKey::ZeroDate
+        | IndexKey::ZeroTimestamp
         | IndexKey::Null => None,
     }
 }
@@ -9282,7 +9291,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// array column's and a composite field's declared type; v154 the chosen clustering index; v155
 /// which routines and views this release stored; v156 how each routine's body was written.
 /// v157 a composite field's type modifier; v158 which views a MySQL client made; v159 MySQL triggers.
-const FILE_VERSION: u8 = 159;
+/// v160 a form byte before each DATE, TIMESTAMP and TIMESTAMPTZ cell, and MySQL's all-zero ones.
+const FILE_VERSION: u8 = 160;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -9341,29 +9351,6 @@ const FILE_VERSION_CRC_TRAILER: u8 = 54;
 /// v3.0.2 dense-row layout; pre-v8 catalogs require an offline migration.
 const MIN_SUPPORTED_FILE_VERSION: u8 = 8;
 
-// IndexKey wire format (v9):
-//   tag 0 = Int  → [i64 LE]
-//   tag 1 = Text → [u16 LE len + UTF-8 bytes] (via write_str / read_str)
-//   tag 2 = Bool → [u8 0/1]
-const INDEX_KEY_TAG_INT: u8 = 0;
-const INDEX_KEY_TAG_TEXT: u8 = 1;
-const INDEX_KEY_TAG_BOOL: u8 = 2;
-/// v7.17.0 — `IndexKey::Uuid([u8; 16])`. Body = raw 16 bytes
-/// (RFC 4122 byte order). Persisted only in FILE_VERSION 36+
-/// catalogs.
-const INDEX_KEY_TAG_UUID: u8 = 3;
-/// r1039 — `IndexKey::Bytes`. Body = [u32 LE len][raw bytes].
-/// Persisted only in FILE_VERSION 90+ catalogs.
-const INDEX_KEY_TAG_BYTES: u8 = 4;
-/// r1039 — `IndexKey::Numeric`. Body = [u8 class][u8 neg][i32 LE exp]
-/// [u32 LE digit count][one byte per decimal digit, 0..=9, MSD first].
-/// Persisted only in FILE_VERSION 90+ catalogs.
-const INDEX_KEY_TAG_NUMERIC: u8 = 5;
-/// v7.38.1 (L12) — `IndexKey::Null`, a NULL component inside a
-/// composite key. No body. Persisted only inside tag-7 multi-index
-/// payloads, FILE_VERSION 91+.
-const INDEX_KEY_TAG_NULL: u8 = 6;
-
 impl Catalog {
     /// Serialize the whole catalog (schema + every row) into a self-contained
     /// byte buffer. Format is documented above the impl block.
@@ -9405,7 +9392,7 @@ impl Catalog {
                 out.push(u8::from(c.nullable));
                 match &c.default {
                     None => out.push(0),
-                    Some(v) => codec::write_default(&mut out, v, c.ty),
+                    Some(v) => codec::write_default(&mut out, v, c.ty, version),
                 }
                 out.push(u8::from(c.auto_increment));
             }
@@ -9414,11 +9401,10 @@ impl Catalog {
                 u32::try_from(t.rows.len()).expect("≤ 4G rows/table"),
             );
             // v3.0.2 dense row encoding (FILE_VERSION 8): per-row NULL
-            // bitmap, then tightly-packed bodies. Identical wire format
-            // as before — extracted into `encode_row_body_dense` so cold-
-            // tier segments (v5.1+) can share the encoding.
+            // bitmap, then tightly-packed bodies, as cold segments have them
             for row in &t.rows {
-                out.extend_from_slice(&encode_row_body_dense(row, &t.schema));
+                codec::encode_row_body_dense_at(row, &t.schema, version, &mut out)
+                    .expect("a row the version can store");
             }
             // Index definitions. Per-index payload:
             //   [name][col_pos u16][kind u8]
@@ -9451,7 +9437,7 @@ impl Catalog {
                             u32::try_from(map.len()).expect("≤ 4G index entries/index"),
                         );
                         for (key, locators) in map {
-                            write_index_key(&mut out, key);
+                            write_index_key(&mut out, key, version);
                             write_u32(
                                 &mut out,
                                 u32::try_from(locators.len()).expect("≤ 4G locators/key"),
@@ -9479,7 +9465,7 @@ impl Catalog {
                                 u16::try_from(key.len()).expect("≤ 65k key components"),
                             );
                             for component in key.iter() {
-                                write_index_key(&mut out, component);
+                                write_index_key(&mut out, component, version);
                             }
                             write_u32(
                                 &mut out,
@@ -11639,5 +11625,11 @@ impl Catalog {
     }
 }
 
+#[cfg(test)]
+mod all_zero_cold_tests;
+#[cfg(test)]
+mod all_zero_key_tests;
+#[cfg(test)]
+mod all_zero_tests;
 #[cfg(test)]
 mod tests;

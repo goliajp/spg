@@ -127,6 +127,14 @@ pub const SEGMENT_MAGIC_V3: [u8; 8] = *b"SPGSEG\x03\x00";
 /// catalog codec_version 47; V3 maps to 46, V1 to legacy 0.
 pub const SEGMENT_MAGIC_V4: [u8; 8] = *b"SPGSEG\x04\x00";
 
+/// Inner-format v5 magic, every new segment's: row bodies as catalog
+/// version 160 lays them out, with a form byte before each date and timestamp.
+pub const SEGMENT_MAGIC_V5: [u8; 8] = *b"SPGSEG\x05\x00";
+
+/// What V5 maps to, whatever the catalog's version becomes: a later row
+/// layout needs a magic of its own.
+pub(crate) const NEW_SEGMENT_CODEC_VERSION: u8 = 160;
+
 /// v6.7.1 — BRIN sidecar tag inside the v2 envelope's inner bytes.
 /// Distinguishes "inner is plain v1 bytes" (current) from "inner is
 /// `[BRIN_SIDECAR_MAGIC][u32 brin_section_len][BRIN entries][v1 segment bytes]`".
@@ -378,13 +386,11 @@ where
                 row_bytes_in_page.clear();
                 first_pk_in_page = None;
             }
-            // v7.23 (round-14) — a single row larger than the page
-            // becomes its own UNPADDED jumbo page (mail bodies /
-            // document text routinely exceed any sane page size,
-            // and rows are indivisible). Page boundaries are read
-            // from the page index offsets, which jumbo pages keep
-            // exact; v1 fixed-width files satisfy the same offsets,
-            // so the reader has no per-version branch.
+            // v7.23 (round-14) — a single row larger than the page becomes its own UNPADDED
+            // jumbo page (mail bodies / document text routinely exceed any sane page size, and
+            // rows are indivisible). Page boundaries are read from the page index offsets, which
+            // jumbo pages keep exact; v1 fixed-width files satisfy the same offsets, so the
+            // reader has no per-version branch.
             if 4 + 4 + row_bytes.len() > page_size_bytes as usize {
                 let page_file_offset =
                     u32::try_from(pages_bytes_total).expect("pages region fits u32");
@@ -441,11 +447,8 @@ where
             + pages_bytes_total
             + FOOTER_LEN,
     );
-    // v7.27 — new segments carry the V4 inner magic: row bodies use
-    // the full escaped-length codec (strings since V3; BYTEA,
-    // TEXT[] elements and ts lexemes since V4). Layout is otherwise
-    // byte-identical to v1.
-    out.extend_from_slice(&SEGMENT_MAGIC_V4);
+    // the magic names the row bodies' layout; the rest is v1's
+    out.extend_from_slice(&SEGMENT_MAGIC_V5);
     let body_start = out.len();
     out.extend_from_slice(&num_rows_u32.to_le_bytes());
     out.extend_from_slice(&num_pages.to_le_bytes());
@@ -465,10 +468,8 @@ where
     );
     out.extend_from_slice(&page_index_bytes);
     for page in &pages {
-        // v7.23 — pages are page_size-wide EXCEPT jumbo pages
-        // (single rows larger than the page), which are exactly
-        // their natural size. Offsets in the page index are exact
-        // either way.
+        // v7.23 — pages are page_size-wide EXCEPT jumbo pages (single rows larger than the
+        // page), which are exactly their natural size. Offsets in the index are exact either way.
         debug_assert!(
             page.len() == page_size_bytes as usize || page.len() > page_size_bytes as usize,
             "page neither fixed-size nor jumbo: {} vs {page_size_bytes}",
@@ -598,7 +599,7 @@ struct SegmentMetadata {
     bloom: BloomFilter,
     page_index: Vec<PageIndexEntry>,
     /// v7.23/v7.27 — codec version implied by the inner magic
-    /// (V1 → 0 legacy, V3 → 46, V4 → 47). Threaded into
+    /// (V1 → 0 legacy, V3 → 46, V4 → 47, V5 → 160). Threaded into
     /// `decode_row_body_dense`.
     codec_version: u8,
     /// File offset where the first page starts. The metadata hides
@@ -621,7 +622,9 @@ fn parse_segment_metadata(bytes: &[u8]) -> Result<SegmentMetadata, SegmentError>
     }
     let mut magic = [0u8; 8];
     magic.copy_from_slice(&bytes[..8]);
-    let codec_version: u8 = if magic == SEGMENT_MAGIC_V4 {
+    let codec_version: u8 = if magic == SEGMENT_MAGIC_V5 {
+        NEW_SEGMENT_CODEC_VERSION
+    } else if magic == SEGMENT_MAGIC_V4 {
         47
     } else if magic == SEGMENT_MAGIC_V3 {
         46
@@ -665,11 +668,9 @@ fn parse_segment_metadata(bytes: &[u8]) -> Result<SegmentMetadata, SegmentError>
     }
     let page_index = parse_page_index(&bytes[page_index_off..page_index_off + page_index_len])?;
     let pages_start_offset = page_index_off + page_index_len;
-    // v7.23 — jumbo pages make the pages region variable-width, so
-    // the exact-length check from fixed-width days only holds for
-    // v1 inner files. For both formats the structural invariants
-    // are: every indexed page offset lies inside the pages region,
-    // and the region ends exactly at the footer.
+    // v7.23 — jumbo pages make the pages region variable-width, so the exact-length check from
+    // fixed-width days only holds for v1 inner files. For both formats the structural invariants
+    // are: every indexed page offset lies inside the pages region, which ends at the footer.
     let pages_total_bytes = num_pages as usize * page_size_bytes as usize;
     let expected_total = pages_start_offset + pages_total_bytes + FOOTER_LEN;
     let exact_len_applies = codec_version == 0;
@@ -689,9 +690,8 @@ fn parse_segment_metadata(bytes: &[u8]) -> Result<SegmentMetadata, SegmentError>
             bytes.len()
         )));
     }
-    // CRC footer check (body excludes magic + the CRC itself).
-    // v7.23 — the footer sits at the END of the input; for v1 that
-    // coincides with the fixed-width expected_total, for V3 (jumbo
+    // CRC footer check (body excludes magic + the CRC itself). v7.23 — the footer sits at the
+    // END of the input; for v1 that coincides with the fixed-width expected_total, for V3 (jumbo
     // pages) only the input length is authoritative.
     let stored_crc_off = bytes.len() - FOOTER_LEN;
     let stored_crc = u32::from_le_bytes([
@@ -1386,7 +1386,7 @@ mod tests {
     #[test]
     fn legacy_v1_segments_still_load_via_from_bytes() {
         // A v7.23 binary must still read v1-magic files written by a
-        // pre-v7.23 binary. Since v7.23 the encoder emits V3, so the
+        // pre-v7.23 binary. The encoder emits V5, so the
         // v1 fixture is built by patching the magic back — legal
         // because (a) the CRC footer excludes the magic and (b) a
         // short-row segment's byte layout is identical between v1
@@ -1396,7 +1396,7 @@ mod tests {
         let rows = build_rows(100);
         let (mut v1_bytes, _) =
             encode_segment(rows.into_iter(), 0.01, SEGMENT_PAGE_BYTES).expect("encode");
-        assert_eq!(&v1_bytes[..8], &SEGMENT_MAGIC_V4, "encoder emits V4");
+        assert_eq!(&v1_bytes[..8], &SEGMENT_MAGIC_V5, "encoder emits V5");
         v1_bytes[..8].copy_from_slice(&SEGMENT_MAGIC);
         // OwnedSegment::from_bytes should handle these unchanged —
         // and report the old string codec.
