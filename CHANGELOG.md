@@ -75,6 +75,14 @@ the current build; this file is a release-organized view.
   through a 9.1.0 view whose condition is decided by its left operand, such
   as `WHERE k > 0 OR vc = 1`, no longer fails with error 1292.
 
+- In a MySQL session without strict `sql_mode`, `UPDATE … SET col = NULL`
+  on a NOT NULL column stores MySQL's implicit value for the type and
+  raises warning 1048 for each row. SPG 9.1.0 refused it with error 1048.
+  A `DATE`, `DATETIME` or `TIMESTAMP` takes MySQL's all-zero value, which
+  MySQL clients and `mysqldump` read back. PostgreSQL has no such date: a
+  PostgreSQL client or `pg_dump` that reads one gets SQLSTATE `22008`
+  naming the column. See `docs/MYSQL_DROPIN.md` for how to replace them.
+
 ## [9.1.0] — 2026-09-24
 
 A transaction that writes nothing now costs nothing, and the two

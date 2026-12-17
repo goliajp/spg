@@ -46,6 +46,7 @@ mod statement_position;
 mod tags;
 mod user_types;
 mod violation;
+mod zero_dates;
 use binary_datetime::{days_out, micros_out};
 use bind_error::BindError;
 use logging::log_statement;
@@ -56,6 +57,7 @@ use parse_cached::{parse_cached, recheck_names, reread_by_path};
 pub(crate) use split::split_top_level_statements;
 use statement_position::{ExecuteError, bound_text, executed_text, in_parse_text, refusal};
 use user_types::{encode_binary_node, enum_oids, wire_types};
+use zero_dates::row_error;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -487,7 +489,7 @@ fn handle_pg_simple_query(
                     if r.is_ok() {
                         wrote_header = true;
                     }
-                    r.map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))
+                    r.map_err(row_error)
                 }
                 spg_engine::StreamItem::Row(cells) => {
                     send_row_notices(wbuf, &streamed_notices)?;
@@ -502,7 +504,7 @@ fn handle_pg_simple_query(
                             &wire_tz,
                         );
                         first_row_size = Some(wbuf.len() - before);
-                        return r.map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()));
+                        return r.map_err(row_error);
                     }
                     encode_data_row_cells(
                         wbuf,
@@ -512,11 +514,9 @@ fn handle_pg_simple_query(
                         &wire_style,
                         &wire_tz,
                     )
-                    .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                    .map_err(row_error)?;
                     if wbuf.len() >= WBUF_FLUSH_WATERMARK {
-                        stream
-                            .write_all(wbuf)
-                            .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                        stream.write_all(wbuf).map_err(row_error)?;
                         wbuf.clear();
                     }
                     Ok(())
@@ -558,7 +558,7 @@ fn handle_pg_simple_query(
                     if !header_written {
                         cols_storage.extend_from_slice(columns);
                         send_row_description(wbuf, columns, &engine_lock.enum_type_oids(columns))
-                            .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                            .map_err(row_error)?;
                         header_written = true;
                         // set at header time: the `!wrote_header` arm runs the
                         // statement again, which is wrong once rows are out
@@ -574,14 +574,12 @@ fn handle_pg_simple_query(
                         &wire_style,
                         &wire_tz,
                     )
-                    .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                    .map_err(row_error)?;
                     if first_row_size.is_none() {
                         first_row_size = Some(wbuf.len() - before);
                     }
                     if wbuf.len() >= WBUF_FLUSH_WATERMARK {
-                        stream
-                            .write_all(wbuf)
-                            .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                        stream.write_all(wbuf).map_err(row_error)?;
                         wbuf.clear();
                     }
                     Ok(())
@@ -595,7 +593,7 @@ fn handle_pg_simple_query(
                 if !header_written {
                     cols_storage.extend_from_slice(&columns);
                     send_row_description(wbuf, &columns, &engine_lock.enum_type_oids(&columns))
-                        .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                        .map_err(row_error)?;
                 }
                 wrote_header = true;
                 Ok(n)
@@ -609,7 +607,7 @@ fn handle_pg_simple_query(
                     (spg_engine::QueryResult::Rows { columns, rows }, mut notices) => {
                         cols_storage.extend_from_slice(&columns);
                         send_row_description(wbuf, &columns, &engine_lock.enum_type_oids(&columns))
-                            .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                            .map_err(row_error)?;
                         wrote_header = true;
                         for (i, row) in rows.iter().enumerate() {
                             // v7.37 (round 824) — the engine's own fallback loop was missing this
@@ -631,14 +629,12 @@ fn handle_pg_simple_query(
                                 &wire_style,
                                 &wire_tz,
                             )
-                            .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                            .map_err(row_error)?;
                             if first_row_size.is_none() {
                                 first_row_size = Some(wbuf.len() - before);
                             }
                             if wbuf.len() >= WBUF_FLUSH_WATERMARK {
-                                stream.write_all(wbuf).map_err(|e| {
-                                    spg_engine::EngineError::Unsupported(e.to_string())
-                                })?;
+                                stream.write_all(wbuf).map_err(row_error)?;
                                 wbuf.clear();
                             }
                         }
@@ -4185,7 +4181,7 @@ fn handle_execute(
                             &wire_style,
                             &wire_tz,
                         )
-                        .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))
+                        .map_err(row_error)
                     }
                 },
                 // 9.1.0 — the Parse message's text, so a driver's
@@ -4420,15 +4416,10 @@ fn handle_execute(
         .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
-            // v7.39 (binary results / tokio-postgres) — PG's Execute
-            // response carries NO RowDescription (that belongs to
-            // Describe); strict clients treat a 'T' here as an
-            // unexpected message. The pre-7.39 behaviour of re-sending
-            // it per Execute broke tokio-postgres's query path.
+            // PG's Execute response carries no RowDescription (that belongs to Describe);
+            // strict clients treat a 'T' here as an unexpected message
             let n = rows.len();
-            // v7.37.42-arena Phase 3 — per-Execute arena for the cell
-            // text-format fallback payloads in the materialised
-            // extended-protocol path.
+            // per-Execute arena for the cells' text
             let row_arena = bumpalo::Bump::new();
             // v7.39 (cursors) — cap the batch and suspend the rest.
             let emit_end = if max_rows > 0 { max_rows.min(n) } else { n };
@@ -4441,6 +4432,7 @@ fn handle_execute(
             } else {
                 Vec::new()
             };
+            let refused = |e: &EngineError| refusal(e, conn_state, stmt, &portal.params);
             for row in &rows[..emit_end] {
                 if wants_binary {
                     encode_data_row_formats(
@@ -4453,10 +4445,10 @@ fn handle_execute(
                         &wire_style,
                         &wire_tz,
                     )
-                    .map_err(|e| proto(e.to_string()))?;
+                    .map_err(|e| refused(&row_error(e)))?;
                 } else {
                     encode_data_row(stream, &columns, row, &row_arena, &wire_style, &wire_tz)
-                        .map_err(|e| proto(e.to_string()))?;
+                        .map_err(|e| refused(&row_error(e)))?;
                 }
             }
             let tag = command_tag_for_rows_ast(&stmt.ast, n);
@@ -7448,6 +7440,7 @@ fn encode_data_row_formats(
     body.extend_from_slice(&(cols.len() as u16).to_be_bytes());
     for (i, c) in cols.iter().enumerate() {
         let v = row.values.get(i).unwrap_or(&Value::Null);
+        zero_dates::check(v, Some(c))?;
         if col_is_binary(formats, i)
             && let Some(Some(wire)) = wires.get(i)
         {
@@ -7484,7 +7477,7 @@ fn send_data_row(stream: &mut dyn Write, cols: &[ColumnSchema], row: &Row) -> st
     let style = spg_engine::eval::RenderStyle::default();
     let tz = spg_engine::SessionTz::Utc;
     for (i, v) in row.values.iter().enumerate() {
-        encode_pg_text_cell(&mut body, v, cols.get(i).map(|c| c.ty), &arena, &style, &tz)?;
+        encode_pg_text_cell(&mut body, v, cols.get(i), &arena, &style, &tz)?;
     }
     send_msg(stream, b'D', &body)
 }
@@ -7509,7 +7502,10 @@ fn encode_data_row_from_refs(
     out.extend_from_slice(&[0u8; 4]); // length placeholder, backpatched below
     out.extend_from_slice(&n.to_be_bytes());
     for (i, v) in values.iter().enumerate() {
-        encode_pg_text_cell(out, v, cols.get(i).map(|c| c.ty), arena, style, tz)?;
+        if let Err(e) = encode_pg_text_cell(out, v, cols.get(i), arena, style, tz) {
+            out.truncate(frame_start);
+            return Err(e);
+        }
     }
     let body_plus_len_field = out.len() - frame_start - 1;
     let len = u32::try_from(body_plus_len_field)
@@ -7584,7 +7580,10 @@ fn encode_data_row_from_values(
     out.extend_from_slice(&[0u8; 4]); // length placeholder, backpatched below
     out.extend_from_slice(&n.to_be_bytes());
     for (i, v) in values.iter().enumerate() {
-        encode_pg_text_cell(out, v, cols.get(i).map(|c| c.ty), arena, style, tz)?;
+        if let Err(e) = encode_pg_text_cell(out, v, cols.get(i), arena, style, tz) {
+            out.truncate(frame_start);
+            return Err(e);
+        }
     }
     let body_plus_len_field = out.len() - frame_start - 1;
     let len = u32::try_from(body_plus_len_field)
@@ -7608,11 +7607,12 @@ fn encode_data_row_from_values(
 fn encode_pg_text_cell(
     out: &mut Vec<u8>,
     v: &Value<'_>,
-    ty: Option<DataType>,
+    col: Option<&ColumnSchema>,
     arena: &bumpalo::Bump,
     style: &spg_engine::eval::RenderStyle,
     tz: &spg_engine::SessionTz,
 ) -> std::io::Result<()> {
+    let ty = col.map(|c| c.ty);
     match v {
         Value::Null => {
             out.extend_from_slice(&(-1i32).to_be_bytes());
@@ -7651,7 +7651,7 @@ fn encode_pg_text_cell(
         {
             return write_cell_date(out, *days);
         }
-        _ => {}
+        _ => zero_dates::check(v, col)?,
     }
     match value_to_pg_text(v, ty, arena, style, tz) {
         None => out.extend_from_slice(&(-1i32).to_be_bytes()),

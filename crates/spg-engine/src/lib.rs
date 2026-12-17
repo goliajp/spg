@@ -390,6 +390,7 @@ pub mod triggers;
 pub mod type_names;
 pub mod users;
 mod window;
+pub mod zero_dates;
 mod zero_length_casts;
 mod zone_casts;
 mod zoned_literals;
@@ -3436,7 +3437,8 @@ impl Engine {
         &self,
         result: Result<QueryResult, EngineError>,
     ) -> Result<QueryResult, EngineError> {
-        if let Ok(QueryResult::Rows { rows, .. }) = &result {
+        if let Ok(QueryResult::Rows { columns, rows }) = &result {
+            self.refuse_zero_dates(columns, rows)?;
             if let Some(cap) = self.max_query_rows
                 && rows.len() > cap
             {
@@ -3452,11 +3454,9 @@ impl Engine {
     }
 }
 
-/// v7.31 (memory campaign — ceiling-first / never-die, design v1) — per-table slice of the
-/// engine's resident-memory accounting. `hot_encoded_bytes` is the storage layer's maintained
-/// meter (what the rows encode to); `approx_resident_bytes` is what they COST in RAM (per-cell
-/// enum slots + heap payloads via `approx_row_bytes`) — the gap between the two is the
-/// representation multiplier the round-26 report measured at ~11× end-to-end.
+/// Per-table slice of the engine's resident-memory accounting. `hot_encoded_bytes` is what the
+/// rows encode to (the storage layer's meter); `approx_resident_bytes` is what they cost in RAM
+/// (per-cell enum slots + heap payloads via `approx_row_bytes`).
 #[derive(Debug, Clone)]
 pub struct TableMemoryStats {
     pub name: String,

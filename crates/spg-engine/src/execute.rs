@@ -3174,26 +3174,26 @@ impl Engine {
                 encoder.encode(&names)
             )]));
         }
-        let encode = |row: &spg_storage::Row<'_>| {
-            let cells: alloc::vec::Vec<Option<String>> = positions
-                .iter()
-                .map(|&(p, ty)| {
-                    row.values
-                        .get(p)
-                        .and_then(|v| crate::copy::copy_cell_text(v, Some(ty), &style, &tz))
-                })
-                .collect();
-            encoder.encode(&cells)
+        let encode = |row: &spg_storage::Row<'_>| -> Result<Value<'static>, EngineError> {
+            let mut cells: alloc::vec::Vec<Option<String>> =
+                alloc::vec::Vec::with_capacity(positions.len());
+            for &(p, ty) in &positions {
+                let Some(v) = row.values.get(p) else {
+                    cells.push(None);
+                    continue;
+                };
+                crate::zero_dates::check_cell(v, schema_cols.get(p))?;
+                cells.push(crate::copy::copy_cell_text(v, Some(ty), &style, &tz));
+            }
+            Ok(Value::text(encoder.encode(&cells)))
         };
         for (_, row) in table.scan_visible(&snap) {
             cancel.check()?;
-            out_rows.push(spg_storage::Row::new(alloc::vec![Value::text(encode(row))]));
+            out_rows.push(spg_storage::Row::new(alloc::vec![encode(row)?]));
         }
         for row in self.iter_cold_rows_of_table(table) {
             cancel.check()?;
-            out_rows.push(spg_storage::Row::new(alloc::vec![Value::text(encode(
-                &row
-            ))]));
+            out_rows.push(spg_storage::Row::new(alloc::vec![encode(&row)?]));
         }
         Ok(QueryResult::Rows {
             columns: alloc::vec![spg_storage::ColumnSchema::new(

@@ -119,8 +119,8 @@ pub fn engine_value_kind(v: &EngineValue) -> Kind {
         // fell to the non-exhaustive catch-all and reported Kind::Null,
         // which fails every type check.
         EngineValue::Real(_) => Kind::Float,
-        EngineValue::Date(_) => Kind::Date,
-        EngineValue::Timestamp(_) => Kind::Timestamp,
+        EngineValue::Date(_) | EngineValue::ZeroDate => Kind::Date,
+        EngineValue::Timestamp(_) | EngineValue::ZeroTimestamp => Kind::Timestamp,
         EngineValue::Json(_) => Kind::Json,
         // v7.17.0 Phase 3.P0-69 — UUID bridges to uuid::Uuid /
         // String.

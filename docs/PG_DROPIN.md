@@ -171,6 +171,12 @@ hstore's `hstore` are built in, and can be used without
 and adds the extension's rows to `pg_extension`, `pg_type` and
 `pg_proc`, which `pg_dump` reads.
 
+A table written over the MySQL protocol can hold MySQL's all-zero date
+(`0000-00-00`), which no PostgreSQL `date` or `timestamp` can be. Reading
+one over the PostgreSQL protocol, in `COPY … TO` or through `pg_dump`
+fails with SQLSTATE `22008` and names the column;
+[`MYSQL_DROPIN.md`](MYSQL_DROPIN.md) says how to find and replace them.
+
 SPG keeps only tables, sequences and views in a session's temporary
 namespace. When `pg_temp` is the first schema of the search path
 (`SET search_path = pg_temp, public`), PostgreSQL creates every object a

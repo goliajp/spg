@@ -116,6 +116,95 @@ fn replay_910_wal_preserves_committed_results() {
     });
 }
 
+/// `embedded-910-wal-mysql-update-null` was recorded by `v9.1.0` with `SPG_WAL_ROW_REDO=0`,
+/// which refused each UPDATE to NULL and answered what `ordinary` reads, live and from a copy
+/// of its log.
+///
+/// ```sql
+/// CREATE TABLE t (id int PRIMARY KEY, n int NOT NULL DEFAULT 8, s varchar(12) NOT NULL,
+///   d date NOT NULL, dt timestamp(3) NOT NULL);
+/// CREATE INDEX t_d_idx ON t (d);
+/// INSERT INTO t VALUES (1, 17, 'original', '2020-01-02', '2020-01-02 03:04:05.123'),
+///   (2, 18, 'other', '2020-01-02', '2020-01-02 03:04:05.456');
+/// SET sql_mode='';
+/// UPDATE t SET n = NULL WHERE id = 1;
+/// UPDATE t SET s = NULL WHERE id = 1;
+/// UPDATE t SET d = NULL WHERE id = 1;
+/// UPDATE t SET d = '2021-02-02', dt = '2021-02-02 05:06:07.890' WHERE id = 1;
+/// ```
+#[test]
+fn replay_910_mysql_update_null_preserves_committed_results() {
+    let ordinary = |db: &mut Database| {
+        assert_eq!(
+            db.query("SELECT id, n, s, d, dt FROM t ORDER BY id")
+                .unwrap(),
+            [
+                vec![
+                    Value::Int(1),
+                    Value::Int(17),
+                    Value::text("original"),
+                    Value::Date(18_660),
+                    Value::Timestamp(1_612_242_367_890_000),
+                ],
+                vec![
+                    Value::Int(2),
+                    Value::Int(18),
+                    Value::text("other"),
+                    Value::Date(18_263),
+                    Value::Timestamp(1_577_934_245_456_000),
+                ],
+            ]
+        );
+        for (day, id) in [("2021-02-02", 1), ("2020-01-02", 2)] {
+            let lookup = format!("SELECT id FROM t WHERE d = '{day}'");
+            assert_eq!(db.query(&lookup).unwrap(), [vec![Value::Int(id)]]);
+        }
+    };
+    with_910_replay("embedded-910-wal-mysql-update-null", ordinary);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, wal) = copy_910_log("embedded-910-wal-mysql-update-null", dir.path());
+    let mut db = Database::open_path(&path).unwrap();
+    ordinary(&mut db);
+    db.execute("SET sql_mode=''").unwrap();
+    db.execute("UPDATE t SET n = NULL, s = NULL, d = NULL, dt = NULL WHERE id = 1")
+        .unwrap();
+    for checkpoint in [false, true] {
+        if checkpoint {
+            db.checkpoint().unwrap();
+        }
+        db.simulate_crash();
+        Database::force_unlock(&path).unwrap();
+        db = Database::open_path(&path).unwrap();
+        // a PostgreSQL session cannot read the date, and reads the rest
+        let refused = db.query("SELECT d FROM t").unwrap_err().to_string();
+        assert!(refused.contains("MySQL zero date"), "{refused}");
+        assert_eq!(
+            db.query("SELECT d FROM t WHERE id = 2").unwrap(),
+            [vec![Value::Date(18_263)]]
+        );
+        db.execute("SET sql_mode=''").unwrap();
+        assert_eq!(
+            db.query("SELECT n, s, d, dt FROM t WHERE id = 1").unwrap(),
+            [vec![
+                Value::Int(0),
+                Value::text(""),
+                Value::ZeroDate,
+                Value::ZeroTimestamp,
+            ]]
+        );
+        assert_eq!(
+            db.query("SELECT id FROM t WHERE d = '0000-00-00'").unwrap(),
+            [vec![Value::Int(1)]]
+        );
+        assert_eq!(
+            db.query("SELECT id FROM t WHERE d = '2020-01-02'").unwrap(),
+            [vec![Value::Int(2)]]
+        );
+        assert_eq!(quarantine_files(&wal), 0);
+    }
+}
+
 #[test]
 fn a_log_910_left_replays_to_what_it_committed() {
     let (path, wal) = log_910_left("rows");
