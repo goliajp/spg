@@ -130,6 +130,17 @@ fn mysql_keys_compared_as_numbers_and_padded() {
     assert_eq!(ok(&mut e, "SELECT id FROM tp ORDER BY id"), "abd");
 }
 
+/// A NO PAD byte-order key compared to a number is compared as numbers
+/// too, which a lookup of the number's key does not do.
+#[test]
+fn a_mysql_byte_order_key_compared_as_a_number() {
+    let mut e = mysql();
+    let ty = "varchar(8) COLLATE utf8mb4_0900_bin";
+    frozen(&mut e, "tn", ty, &["'123'", "'124'"]);
+    assert_eq!(ok(&mut e, "DELETE FROM tn WHERE id = 123"), "1");
+    assert_eq!(ok(&mut e, "SELECT id FROM tn ORDER BY id"), "124");
+}
+
 /// A bigint key compared to a string beyond 2^53 is compared exactly, as
 /// the index seek of a hot row compares it, not as a double.
 #[test]

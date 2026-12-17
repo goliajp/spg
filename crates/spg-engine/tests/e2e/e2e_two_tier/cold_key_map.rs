@@ -103,6 +103,81 @@ fn writes_to_hot_rows_read_no_cold_row() {
     assert_eq!(ok(&mut e, "SELECT count(*), sum(v) FROM u"), "1008|6");
 }
 
+/// A freeze changes the cold rows: the first write after it reads them all
+/// again, the second none.
+#[test]
+fn a_freeze_reads_the_cold_rows_again_once() {
+    let mut e = thousand_cold();
+    let insert = |n: u32| format!("INSERT INTO u VALUES ({}, {n}, 0)", id(n));
+    reads(&mut e, &insert(2001));
+    e.freeze_oldest_to_cold("u", "u_seq", 5).unwrap();
+    assert_eq!(reads(&mut e, &insert(2002)), (1005, "1".into()));
+    assert_eq!(reads(&mut e, &insert(2003)), (0, "1".into()));
+}
+
+/// Renaming the index the cold rows are filed under changes the map's
+/// index once, not on every statement.
+#[test]
+fn a_renamed_index_reads_the_cold_rows_again_once() {
+    let mut e = thousand_cold();
+    let insert = |n: u32| format!("INSERT INTO u VALUES ({}, {n}, 0)", id(n));
+    reads(&mut e, &insert(2001));
+    ok(&mut e, "ALTER INDEX u_seq RENAME TO u_seq2");
+    assert_eq!(reads(&mut e, &insert(2002)), (1000, "1".into()));
+    assert_eq!(reads(&mut e, &insert(2003)), (0, "1".into()));
+}
+
+/// A VACUUM rebuilds the indexes with the cold rows they had, so the map
+/// stays. 999 updates stay under the inline autovacuum's 1000 dead rows.
+/// The legacy write path leaves nothing to vacuum.
+#[cfg(not(feature = "mvcc-inplace-off"))]
+#[test]
+fn a_vacuum_keeps_the_map() {
+    let mut e = thousand_cold();
+    let update = format!("UPDATE u SET v = v + 1 WHERE id = {}", id(1001));
+    reads(&mut e, &update);
+    for _ in 1..999 {
+        ok(&mut e, &update);
+    }
+    assert_eq!(e.vacuum_pass(true).rows_reclaimed, 999);
+    ok(&mut e, "VACUUM u");
+    assert_eq!(e.vacuum_pass(true).rows_reclaimed, 0);
+    assert_eq!(reads(&mut e, &update), (0, "1".into()));
+    assert_eq!(ok(&mut e, "SELECT count(*), sum(v) FROM u"), "1010|1000");
+}
+
+/// After every row frozen through `u_b` is made hot, a VACUUM leaves `u_b`
+/// no longer holding cold rows, and the map made with it is not the one the
+/// statements after need: they make a new one once.
+#[cfg(not(feature = "mvcc-inplace-off"))]
+#[test]
+fn a_vacuum_after_an_index_drained_reads_the_cold_rows_again_once() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE u (id uuid PRIMARY KEY, a int, b int, v int)",
+        "CREATE INDEX u_a ON u (a)",
+        "CREATE INDEX u_b ON u (b)",
+        "INSERT INTO u SELECT ('00000000-0000-0000-0000-' || lpad(g::text, 12, '0'))::uuid, \
+         g, g, 0 FROM generate_series(1, 1010) g",
+    ] {
+        ok(&mut e, sql);
+    }
+    e.freeze_oldest_to_cold("u", "u_a", 500).unwrap();
+    e.freeze_oldest_to_cold("u", "u_b", 500).unwrap();
+    let insert = |n: u32| format!("INSERT INTO u VALUES ({}, {n}, {n}, 0)", id(n));
+    reads(&mut e, &insert(2001));
+    let drain = "UPDATE u SET v = 1 WHERE b BETWEEN 501 AND 1000";
+    assert_eq!(ok(&mut e, drain), "500");
+    assert_eq!(reads(&mut e, &insert(2002)), (0, "1".into()));
+    assert_eq!(e.vacuum_pass(true).rows_reclaimed, 500);
+    ok(&mut e, "VACUUM u");
+    assert_eq!(reads(&mut e, &insert(2003)), (500, "1".into()));
+    assert_eq!(reads(&mut e, &insert(2004)), (0, "1".into()));
+    duplicate(&mut e, &insert(10));
+    duplicate(&mut e, &insert(600));
+    assert_eq!(ok(&mut e, "SELECT count(*), sum(v) FROM u"), "1014|500");
+}
+
 /// Each change of the cold rows is seen by the next statement.
 #[test]
 fn the_map_follows_the_cold_rows() {

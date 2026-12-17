@@ -3793,6 +3793,7 @@ impl Table {
         // expression index's keys; it would refill it with the leading
         // column's values, which is the shape this version removed.
         self.invalidate_expr_indices();
+        let kept = self.cold_keys_before_rebuild();
         // v5.2.3: capture every `Cold` locator on every BTree index
         // before the rebuild, so the from-rows re-emission below
         // (which only produces `Hot` locators) doesn't drop cold-
@@ -4234,6 +4235,7 @@ impl Table {
         if !self.excl_indexes.is_empty() {
             self.rebuild_excl_indexes();
         }
+        self.cold_keys_after_rebuild(kept);
     }
 
     fn add_nsw_index_inner(

@@ -57,7 +57,9 @@ the current build; this file is a release-organized view.
   primary key, no longer read every cold row; `COMMIT` checks only the
   transaction's own rows against them. A statement that changes a cold row
   (`UPDATE`, `DELETE`, `ON CONFLICT DO UPDATE` of one) makes the map be
-  read again once.
+  read again once, and so does every freeze: the first write to the table
+  after each freeze reads all its cold rows, at a cost that grows with
+  their number, also when the embedded background freezer ran it.
 - In a MySQL session, a `bigint` primary key compared to a string literal
   beyond 2^53 is compared exactly when the row is in the cold tier, as it
   is when the row is hot: `DELETE

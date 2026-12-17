@@ -90,6 +90,24 @@ impl Table {
         self.forget_cold_keys();
         self.indices.push(index);
     }
+
+    /// Taken before a rebuild of the indexes: the handle, and the indexes
+    /// holding cold rows, the ones a map is made from.
+    pub(crate) fn cold_keys_before_rebuild(&self) -> (Arc<ColdKeyCell>, Vec<String>) {
+        let names = self.cold_indices().map(|i| i.name.clone()).collect();
+        (Arc::clone(&self.cold_keys), names)
+    }
+
+    /// A rebuild files the same cold locators under the same names, so the
+    /// map it dropped is still right; but it clears `holds_cold` on an index
+    /// with no cold locator left, and a map made from that index would then
+    /// fail the check on every hit, so the empty handle stays.
+    pub(crate) fn cold_keys_after_rebuild(&mut self, kept: (Arc<ColdKeyCell>, Vec<String>)) {
+        let (cell, names) = kept;
+        if self.cold_indices().map(|i| &i.name).eq(names.iter()) {
+            self.cold_keys = cell;
+        }
+    }
 }
 
 impl Catalog {
