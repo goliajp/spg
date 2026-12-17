@@ -170,8 +170,8 @@ answers differ from MySQL 9.7.4:
   reports the place of the row that holds it.
 - A zero date literal on the right of an `ON DUPLICATE KEY UPDATE`
   assignment, such as `ON DUPLICATE KEY UPDATE d = '0000-00-00'`, is
-  refused as invalid input in every mode. MySQL stores it with warning
-  1264 when strict mode is off.
+  refused in every mode with a date/time field value out of range
+  error. MySQL stores it with warning 1264 when strict mode is off.
 - A multi-table `UPDATE` that gives a column its own value, such as
   `UPDATE z, y SET z.d = z.d WHERE z.id = y.id`, succeeds without a
   warning. MySQL fails with 1292 on some of these statements (with a
