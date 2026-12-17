@@ -24,6 +24,7 @@ mod bind_error;
 pub(crate) mod chained;
 mod copy_context;
 mod copy_freeze;
+mod copy_out;
 mod deadlock_wait;
 mod deferred_parse;
 pub(crate) mod failed_block;
@@ -6201,41 +6202,15 @@ fn handle_copy_to_stdout(
             return Ok(());
         }
     };
-    let col_count = columns.len();
-    // CopyOutResponse 'H' body, same layout as CopyInResponse.
-    let mut body = Vec::with_capacity(3 + col_count * 2);
-    body.push(0);
-    body.extend_from_slice(&u16::try_from(col_count).unwrap_or(0).to_be_bytes());
-    for _ in 0..col_count {
-        body.extend_from_slice(&0u16.to_be_bytes());
-    }
-    send_msg(stream, b'H', &body)?;
-    let (style, tz) = crate::handles::local(state)
-        .map(|e| (e.render_style(), e.session_tz()))
-        .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
-    let mut send_line = |stream: &mut dyn ReadWrite, cells: &[Option<String>]| {
-        let mut line = encoder.encode(cells);
-        line.push('\n');
-        send_msg(stream, b'd', line.as_bytes())
-    };
-    if opts.header {
-        let header: Vec<Option<String>> = names.iter().cloned().map(Some).collect();
-        send_line(stream, &header)?;
-    }
-    for row in &rows {
-        let cells: Vec<Option<String>> = row
-            .values
-            .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                spg_engine::copy::copy_cell_text(v, columns.get(i).map(|c| c.ty), &style, &tz)
-            })
-            .collect();
-        send_line(stream, &cells)?;
-    }
-    send_msg(stream, b'c', &[])?; // CopyDone
-    send_command_complete(stream, &format!("COPY {}", rows.len()))?;
-    Ok(())
+    copy_out::send(
+        stream,
+        state,
+        &encoder,
+        &names,
+        &columns,
+        &rows,
+        opts.header,
+    )
 }
 
 // ---- Auth helpers (cleartext + SCRAM) ----

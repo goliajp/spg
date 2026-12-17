@@ -3425,20 +3425,16 @@ impl Engine {
             .map_err(EngineError::Storage)
     }
 
-    /// Read-only execute path. Succeeds for `SELECT` / `SHOW TABLES`
-    /// / `SHOW COLUMNS`; returns `EngineError::WriteRequired` for
-    /// every other statement, so the caller can fall through to the
-    /// `&mut self` `execute` path under a write lock. Engine state is
-    /// not mutated even on the success path (`rewrite_clock_calls`
-    /// and `resolve_order_by_position` both mutate the locally-owned AST, not `self`).
-    /// The result's row and byte budgets are enforced here, once, after
-    /// the executor materialises the rows.
+    /// The result's zero dates, as the rows' entry `path` has them judged,
+    /// and its row and byte budgets, enforced here, once, after the
+    /// executor materialises the rows.
     fn enforce_row_limit(
         &self,
         result: Result<QueryResult, EngineError>,
+        path: zero_refusal::RowsPath,
     ) -> Result<QueryResult, EngineError> {
         if let Ok(QueryResult::Rows { columns, rows }) = &result {
-            self.refuse_zero_dates(columns, rows)?;
+            self.refuse_zero_dates(columns, rows, path)?;
             if let Some(cap) = self.max_query_rows
                 && rows.len() > cap
             {

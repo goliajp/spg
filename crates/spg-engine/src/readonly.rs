@@ -388,6 +388,6 @@ impl Engine {
             Statement::Explain(e) if e.executed_dml().is_none() => self.explain_shown(&e, cancel),
             _ => Err(EngineError::WriteRequired),
         };
-        self.enforce_row_limit(result)
+        self.enforce_row_limit(result, crate::zero_refusal::RowsPath::ReadOnly)
     }
 }

@@ -127,3 +127,33 @@ fn a_copy_of_a_mysql_session_refuses_it() {
         assert!(text.contains("in column \"d\""), "{sql}: {text}");
     }
 }
+
+/// A host that sends rows to a PostgreSQL client refuses their zero dates
+/// itself, so the engine leaves a read's rows to it; a write's rows and an
+/// embedded session's are still refused here.
+#[test]
+fn only_a_read_for_a_postgresql_client_is_left_to_its_host() {
+    let code = |r: Result<spg_engine::QueryResult, spg_engine::EngineError>| match r {
+        Ok(spg_engine::QueryResult::Rows { rows, .. }) => format!("{} rows", rows.len()),
+        Ok(other) => format!("{other:?}"),
+        Err(e) => spg_engine::sqlstate::error_to_wire(&e).0.into_owned(),
+    };
+    for item in [
+        "CASE WHEN id = 1 THEN z ELSE 'none' END",
+        "CASE WHEN id = 1 THEN z ELSE 1 END",
+    ] {
+        let sql = format!("SELECT {item} FROM z ORDER BY id");
+        let mut embedded = my();
+        embedded.set_mysql_dialect(false);
+        let mut host = my();
+        host.set_mysql_dialect(false);
+        host.set_postgresql_client();
+        let answers = [
+            code(host.execute_readonly(&sql)),
+            code(host.execute(&sql)),
+            code(embedded.execute_readonly(&sql)),
+            code(embedded.execute(&sql)),
+        ];
+        assert_eq!(answers, ["2 rows", "22008", "22008", "22008"], "{sql}");
+    }
+}

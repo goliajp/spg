@@ -305,10 +305,10 @@ fn round740_delta_engages_at_server_scale() {
 
 /// The sequence the zero-date REFRESH tests of the server drive — create,
 /// refresh, insert, refresh — reaches the delta path: with ordinary rows
-/// the second refresh is applied from the buffer.
+/// the second refresh is applied from the buffer. Its own count says so:
+/// the delta path counts the two rows it applied, a full refresh all three.
 #[test]
 fn a_refresh_after_inserts_takes_the_delta_path() {
-    use core::sync::atomic::Ordering;
     let mut e = Engine::new();
     e.execute("CREATE TABLE z920 (id int PRIMARY KEY, d date)")
         .unwrap();
@@ -319,8 +319,10 @@ fn a_refresh_after_inserts_takes_the_delta_path() {
     e.execute("REFRESH MATERIALIZED VIEW mv920").unwrap();
     e.execute("INSERT INTO z920 VALUES (2, '2020-01-03'), (3, '2020-01-04')")
         .unwrap();
-    let applied0 = spg_engine::MATVIEW_DELTA_APPLIED.load(Ordering::Relaxed);
-    e.execute("REFRESH MATERIALIZED VIEW mv920").unwrap();
-    assert!(spg_engine::MATVIEW_DELTA_APPLIED.load(Ordering::Relaxed) > applied0);
+    let refreshed = e.execute("REFRESH MATERIALIZED VIEW mv920").unwrap();
+    assert!(
+        matches!(refreshed, QueryResult::CommandOk { affected: 2, .. }),
+        "{refreshed:?}"
+    );
     assert_eq!(one(&mut e, "SELECT count(*) FROM mv920"), "3");
 }

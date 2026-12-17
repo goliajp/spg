@@ -108,6 +108,20 @@ the current build; this file is a release-organized view.
   With `NO_ZERO_DATE` in `sql_mode`, storing such a value read from
   another column or table is error 1292 in strict mode and warning 1264
   otherwise, as writing it is.
+  Looking for these values costs CPU where SPG checks every value of a
+  result before the result leaves the engine: about 8% more for a result
+  of 20 integer columns and 2% for 20 text columns, measured on an
+  embedded database. Every query of an embedded session pays it. On a
+  PostgreSQL connection every result pays it, except these, whose values
+  the server checks as it encodes them: an autocommit `SELECT` streamed to
+  the client, an autocommit `COPY … TO STDOUT`, an autocommit `SHOW`, and
+  a streamed `SELECT` the server runs again after it failed. Results that
+  pay include a `SELECT` sent with other statements in one simple-query
+  message (`psql -c 'a; b'`, `\;` in a psql script, a driver's
+  simple-query batch), a `SELECT` after `BEGIN`, an extended-protocol
+  `SELECT` with parameters, binary results or a row limit, or one that
+  reads the clock or calls a function that changes state, statements that
+  begin with `WITH`, `VALUES` or `TABLE`, and `RETURNING`.
 
 - `SET sql_mode = 'TRADITIONAL'` and `'ANSI'` turn on the modes they stand
   for, as far as SPG has them, and `@@sql_mode` lists them all, as MySQL

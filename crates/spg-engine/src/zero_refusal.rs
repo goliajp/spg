@@ -6,6 +6,15 @@ use spg_storage::{Row, Value};
 use crate::zero_dates::{refuse_unless, unrepresentable, zero_in};
 use crate::{ColumnSchema, Engine, EngineError};
 
+/// Which entry a statement's rows leave the engine by.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RowsPath {
+    /// `execute`: any statement, a write's RETURNING included.
+    Execute,
+    /// `execute_readonly`: a read under the read lock.
+    ReadOnly,
+}
+
 /// Who a session's rows go to.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Reader {
@@ -55,6 +64,11 @@ pub(crate) fn as_text(v: &Value<'_>) -> Result<Value<'static>, EngineError> {
 
 impl Engine {
     /// The current session answers a client of the PostgreSQL protocol.
+    ///
+    /// The host then checks every cell it sends for the four values
+    /// [`check_cell`] refuses, so the rows of [`Engine::execute_readonly`]
+    /// are left to it; those of [`Engine::execute`], a write's RETURNING
+    /// among them, are still judged here, before the write commits.
     pub fn set_postgresql_client(&mut self) {
         self.sess_settings_mut().reader.postgresql = true;
     }
@@ -65,9 +79,15 @@ impl Engine {
         &self,
         columns: &[ColumnSchema],
         rows: &[Row<'static>],
+        path: RowsPath,
     ) -> Result<(), EngineError> {
         let s = self.sess();
         if s.speaks_mysql && !s.reader.postgresql || s.reader.later || s.routine_depth > 0 {
+            return Ok(());
+        }
+        // a read's rows reach a postgresql client only through its encoder,
+        // which refuses the same cells; a write's are committed before that
+        if s.reader.postgresql && matches!(path, RowsPath::ReadOnly) {
             return Ok(());
         }
         // every value: an expression's column mixes records, dates and text

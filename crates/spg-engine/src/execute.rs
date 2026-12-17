@@ -2851,7 +2851,7 @@ impl Engine {
                 })
             }
         };
-        self.enforce_row_limit(result)
+        self.enforce_row_limit(result, crate::zero_refusal::RowsPath::Execute)
     }
 }
 
