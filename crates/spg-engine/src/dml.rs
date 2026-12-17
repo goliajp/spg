@@ -1114,25 +1114,15 @@ impl Engine {
         // a row IGNORE skips is warned of after the assignments
         let warned = self.sess().mysql_stmt_warnings.len();
         let view = view_check.as_ref();
-        let order = bent.order.take();
-        let checked = self.check_update_plan(
+        let plan_with_old = self.check_update_plan(
             target,
             schema_cols,
             &mut planned,
             &sess,
             view,
-            order.as_deref(),
+            bent.order.as_deref(),
             update_keys::UpdateChecks::Now(&mut Default::default()),
-        );
-        bent.at = match &checked {
-            Err(e) if !bent.is_empty() && !matches!(e, EngineError::LockWouldBlock) => {
-                let order = order.as_deref();
-                self.first_refused_row(target, schema_cols, &planned, &sess, view, order)
-            }
-            _ => None,
-        };
-        bent.order = order;
-        let plan_with_old = checked?;
+        )?;
         // the copy shares every table: held while the table is written, the
         // write copied the table's schema and indexes first
         drop(cat_for_ctx);

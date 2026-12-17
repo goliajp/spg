@@ -206,11 +206,8 @@ impl Engine {
         };
         for (pos, new, old) in pending {
             let old_row = Row::new(old);
-            let nulls = match &mut held {
-                Some(h) => {
-                    h.take_up(pos);
-                    HeldNulls::of_statement(columns, &new, &list)?
-                }
+            let nulls = match held {
+                Some(_) => HeldNulls::of_statement(columns, &new, &list)?,
                 None => Vec::new(),
             };
             let fired = self.fire_row_trigger_list_in(

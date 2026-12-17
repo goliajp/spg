@@ -88,11 +88,6 @@ pub(crate) struct HeldNulls<'a> {
 }
 
 impl HeldNulls<'_> {
-    /// The triggers of the row at `pos` are next.
-    pub(crate) fn take_up(&mut self, pos: usize) {
-        self.warnings.at = Some(pos);
-    }
-
     /// The columns of `row` that hold a NULL of the statement's which no
     /// trigger of `list` assigns.
     pub(crate) fn of_statement(

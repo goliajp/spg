@@ -1,26 +1,24 @@
-//! 9.2.0 — SHOW WARNINGS after an UPDATE that fails outside strict mode
-//! once it has assigned: MySQL takes the rows one by one and lists what they
-//! warned of up to the one that failed, then the error. SPG listed nothing.
-//! Expected answers are MySQL 9.7.4's.
+//! 9.2.0 — an UPDATE that fails outside strict mode once it has assigned:
+//! the error is MySQL 9.7.4's, no row changes, and SHOW WARNINGS does not
+//! list what the rows warned of. MySQL lists that up to the row that failed,
+//! and then the error; how many rows that is stands beside each statement.
 
 use std::net::TcpStream;
+use std::process::Child;
 use std::time::Duration;
 
 use crate::e2e_mysql_found_rows_920::execute;
 use crate::e2e_mysql_nonstrict_update_null_920::{read_ok, rows, warned};
 use crate::e2e_mysqlwire_query::{auth_open_mode, exec_ok, read_packet, send_query, spawn};
+use crate::e2e_table_locks_920::{connect, ok};
 
 fn null(col: &str) -> String {
     warned(&[col]).remove(0)
 }
 
-fn cut(col: &str, row: usize) -> String {
-    format!("Warning|1265|Data truncated for column '{col}' at row {row}")
-}
-
-/// `sql` fails, sent as text and prepared, and SHOW WARNINGS lists `before`
-/// and then the error.
-fn fails(s: &mut TcpStream, sql: &str, before: &[String], code: u16, message: &str) {
+/// `sql` fails with `code` and `message`, sent as text and prepared, and
+/// SHOW WARNINGS lists `listed`.
+fn fails(s: &mut TcpStream, sql: &str, listed: &[String], code: u16, message: &str) {
     for prepared in [false, true] {
         if prepared {
             execute(s, sql);
@@ -30,17 +28,17 @@ fn fails(s: &mut TcpStream, sql: &str, before: &[String], code: u16, message: &s
         let (_, p) = read_packet(s);
         assert_eq!(p[0], 0xff, "{sql}");
         assert_eq!(u16::from_le_bytes([p[1], p[2]]), code, "{sql}");
-        let listed = rows(s, "SHOW WARNINGS");
-        let mut all = before.to_vec();
-        all.push(format!("Error|{code}|{message}"));
-        assert_eq!(listed, all, "{sql} prepared {prepared}");
-        let errors = rows(s, "SELECT @@warning_count, @@error_count");
-        assert_eq!(errors, [format!("{}|1", all.len())]);
+        let (_, text) = p.split_at(9);
+        assert!(text.ends_with(message.as_bytes()), "{sql}");
+        assert_eq!(rows(s, "SHOW WARNINGS"), listed, "{sql} {prepared}");
+        let errors = usize::from(!listed.is_empty());
+        let counts = rows(s, "SELECT @@warning_count, @@error_count");
+        assert_eq!(counts, [format!("{}|{errors}", listed.len())], "{sql}");
     }
 }
 
 #[test]
-fn the_rows_up_to_the_one_that_failed_are_warned_of() {
+fn a_failed_update_lists_no_assignment_warnings() {
     let (_guard, addr) = spawn();
     let mut s = auth_open_mode(&addr);
     for sql in [
@@ -67,57 +65,60 @@ fn the_rows_up_to_the_one_that_failed_are_warned_of() {
         exec_ok(&mut s, sql);
     }
     let dup = |v: u8| format!("Duplicate entry '{v}' for key 'un.n'");
-    let (n, nd) = (|| null("n"), || null("nd"));
     let set = "UPDATE un SET n = NULL";
-    fails(&mut s, set, &[n(), n()], 1062, &dup(0));
+    // MySQL: two rows
+    fails(&mut s, set, &[], 1062, &dup(0));
     let set = "UPDATE un SET nd = NULL, n = IF(id = 1, 3, n)";
-    fails(&mut s, set, &[nd()], 1062, &dup(3));
+    // one
+    fails(&mut s, set, &[], 1062, &dup(3));
     let set = "UPDATE un SET nd = NULL, n = IF(id = 3, 1, n)";
-    fails(&mut s, set, &[nd(), nd(), nd()], 1062, &dup(1));
-    // the rows are numbered, and fail, in ORDER BY's order
+    // three
+    fails(&mut s, set, &[], 1062, &dup(1));
     let set = "UPDATE un SET nd = IF(id = 1, NULL, '7x'), n = IF(id = 2, 1, n) ORDER BY id DESC";
-    let last = [cut("nd", 1), cut("nd", 2)];
-    fails(&mut s, set, &last, 1062, &dup(1));
+    // two, of 1265
+    fails(&mut s, set, &[], 1062, &dup(1));
     let broken = "Check constraint 'ck_chk_1' is violated.";
     let set = "UPDATE ck SET n = NULL";
-    fails(&mut s, set, &[n(), n(), n()], 3819, broken);
-    fails(&mut s, &format!("{set} WHERE id = 4"), &[n()], 3819, broken);
+    // three, then one
+    fails(&mut s, set, &[], 3819, broken);
+    fails(&mut s, &format!("{set} WHERE id = 4"), &[], 3819, broken);
     let orphan = "Cannot add or update a child row: a foreign key constraint fails \
                   (`spg`.`ch`, CONSTRAINT `ch_ibfk_1` FOREIGN KEY (`p`) REFERENCES `p` (`id`))";
-    fails(&mut s, "UPDATE ch SET p = NULL", &[null("p")], 1452, orphan);
+    // one
+    fails(&mut s, "UPDATE ch SET p = NULL", &[], 1452, orphan);
     let parent = "Cannot delete or update a parent row: a foreign key constraint fails \
                   (`spg`.`cn`, CONSTRAINT `cn_ibfk_1` FOREIGN KEY (`a`) REFERENCES `pn` (`a`))";
     let set = "UPDATE pn SET b = NULL, a = a + 10";
-    fails(&mut s, set, &[null("b"), null("b")], 1451, parent);
-    // what the check itself warned of comes after the assignments'
+    // two
+    fails(&mut s, set, &[], 1451, parent);
+    // what the check itself warned of is listed; MySQL has the 1048 before it
     let set = "UPDATE cw SET n = NULL, s = '9x'";
     let odd = "Warning|1292|Truncated incorrect DOUBLE value: '9x'".to_string();
     let broken = "Check constraint 'cw_chk_1' is violated.";
-    fails(&mut s, set, &[n(), odd], 3819, broken);
-    for (by, taken) in [(1, 2), (2, 1)] {
-        send_query(&mut s, &format!("UPDATE vc SET n = NULL, m = m + {by}"));
-        assert_eq!(read_packet(&mut s).1[0], 0xff);
-        let listed = rows(&mut s, "SHOW WARNINGS");
-        assert_eq!(listed[..listed.len() - 1], vec![n(); taken], "m + {by}");
+    let error = format!("Error|3819|{broken}");
+    fails(&mut s, set, &[odd, error], 3819, broken);
+    // a view's check, and a subquery that fails while the second item is
+    // read; MySQL lists one 1048 or two
+    for sql in [
+        "UPDATE vc SET n = NULL, m = m + 1",
+        "UPDATE vc SET n = NULL, m = m + 2",
+        "UPDATE un SET n = NULL, nd = (SELECT id FROM ck WHERE ck.id >= un.id)",
+    ] {
+        send_query(&mut s, sql);
+        assert_eq!(read_packet(&mut s).1[0], 0xff, "{sql}");
+        assert!(rows(&mut s, "SHOW WARNINGS").is_empty(), "{sql}");
     }
-    // a subquery that fails while the second item is read
-    let many = "Subquery returns more than 1 row";
-    let set = "UPDATE un SET n = NULL, nd = (SELECT id FROM ck WHERE ck.id >= un.id)";
-    send_query(&mut s, set);
-    assert_eq!(read_packet(&mut s).1[0], 0xff);
-    let listed = rows(&mut s, "SHOW WARNINGS");
-    assert_eq!(listed, [n(), format!("Error|1242|{many}")]);
     let all = rows(&mut s, "SELECT * FROM un ORDER BY id");
     assert_eq!(all, ["1|1|1", "2|2|2", "3|3|3"]);
     // a statement that does not parse lists nothing of the one before it
     send_query(&mut s, "UPDATE un SET SET");
     assert_eq!(read_packet(&mut s).1[0], 0xff);
     exec_ok(&mut s, "UPDATE un SET nd = NULL WHERE id = 1");
-    assert_eq!(rows(&mut s, "SHOW WARNINGS"), [nd()]);
+    assert_eq!(rows(&mut s, "SHOW WARNINGS"), [null("nd")]);
 }
 
 #[test]
-fn a_trigger_settles_one_row_before_the_next() {
+fn a_row_failing_behind_a_trigger_lists_none_either() {
     let (_guard, addr) = spawn();
     let mut s = auth_open_mode(&addr);
     for sql in [
@@ -129,11 +130,11 @@ fn a_trigger_settles_one_row_before_the_next() {
     ] {
         exec_ok(&mut s, sql);
     }
-    let two = [cut("nd", 1), null("n"), cut("nd", 2), null("n")];
+    // MySQL: 1265 and 1048 of two rows
     for order in ["", " ORDER BY id DESC"] {
         let set = format!("UPDATE un SET nd = '7x', n = NULL{order}");
         let dup = "Duplicate entry '0' for key 'un.n'";
-        fails(&mut s, &set, &two, 1062, dup);
+        fails(&mut s, &set, &[], 1062, dup);
     }
     exec_ok(&mut s, "DROP TRIGGER ub");
     exec_ok(
@@ -142,7 +143,7 @@ fn a_trigger_settles_one_row_before_the_next() {
     );
     let set = "UPDATE un SET nd = '7x', n = NULL";
     let refused = "Column 's' cannot be null";
-    fails(&mut s, set, &two, 1048, refused);
+    fails(&mut s, set, &[], 1048, refused);
     let all = rows(&mut s, "SELECT * FROM un ORDER BY id");
     assert_eq!(all, ["1|1|1|a", "2|2|2|b", "3|3|3|c"]);
 }
@@ -176,4 +177,115 @@ fn a_row_the_wait_brought_in_is_not_warned_of() {
     assert_eq!((changed, u64::from(warnings)), (matched, matched));
     let zeros = rows(&mut s, "SELECT COUNT(*) FROM t WHERE n = 0");
     assert_eq!(zeros, [matched.to_string()]);
+}
+
+/// Both wires of one server, the MySQL one outside strict mode.
+fn both() -> (Child, TcpStream, TcpStream) {
+    let dir = crate::e2e_table_locks_920::unique_dir();
+    let (child, addrs) = crate::common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .arg("-")
+        .arg_path(&dir.join("d.wal"))
+        .with_pgwire()
+        .with_mysqlwire()
+        .spawn();
+    let mut my = auth_open_mode(&addrs.mysqlwire.unwrap());
+    exec_ok(&mut my, "SET sql_mode = ''");
+    (child, connect(&addrs.pgwire.unwrap()), my)
+}
+
+/// Past the checks and the row locks the warnings are the statement's
+/// already: a row, or the statement, that fails there takes them back.
+#[test]
+fn a_failure_behind_the_write_takes_the_warnings_back() {
+    let (child, mut pg, mut my) = both();
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN IF NEW.id = 2 THEN RAISE EXCEPTION 'not this row'; END IF; RETURN NEW; END $$",
+        "CREATE FUNCTION never() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'not at all'; END $$",
+        "CREATE FUNCTION fine() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN IF NEW.id = 9 THEN RAISE EXCEPTION 'no nine'; END IF; RETURN NEW; END $$",
+        "CREATE TABLE tr (id int PRIMARY KEY, n int NOT NULL)",
+        "CREATE TABLE ts (id int PRIMARY KEY, n int NOT NULL)",
+        "CREATE TABLE tf (id int PRIMARY KEY, n int NOT NULL)",
+        "CREATE TRIGGER a AFTER UPDATE ON tr FOR EACH ROW EXECUTE FUNCTION no()",
+        "CREATE TRIGGER a AFTER UPDATE ON ts FOR EACH STATEMENT EXECUTE FUNCTION never()",
+        "CREATE TRIGGER a AFTER UPDATE ON tf FOR EACH ROW EXECUTE FUNCTION fine()",
+        "CREATE TABLE pk (id int NOT NULL, n int NOT NULL) PARTITION BY RANGE (id)",
+        "CREATE TABLE pk0 PARTITION OF pk FOR VALUES FROM (0) TO (10)",
+        "CREATE TABLE pk1 PARTITION OF pk FOR VALUES FROM (10) TO (100)",
+        "INSERT INTO tr VALUES (1, 1), (2, 2), (3, 3)",
+        "INSERT INTO ts VALUES (1, 1), (2, 2), (3, 3)",
+        "INSERT INTO tf VALUES (1, 1), (2, 2), (3, 3)",
+        "INSERT INTO pk VALUES (5, 1), (50, 2)",
+    ] {
+        ok(&mut pg, sql);
+    }
+    let mut listed = Vec::new();
+    for (sql, table, was) in [
+        ("UPDATE tr SET n = NULL", "tr", "1|1 2|2 3|3"),
+        ("UPDATE ts SET n = NULL", "ts", "1|1 2|2 3|3"),
+        (
+            "UPDATE pk SET n = NULL, id = IF(id = 5, 200, id)",
+            "pk",
+            "5|1 50|2",
+        ),
+    ] {
+        send_query(&mut my, sql);
+        assert_eq!(read_packet(&mut my).1[0], 0xff, "{sql}");
+        listed.push(rows(&mut my, "SHOW WARNINGS").len());
+        let left = rows(&mut my, &format!("SELECT * FROM {table} ORDER BY id"));
+        assert_eq!(left.join(" "), was, "{sql}");
+    }
+    assert_eq!(listed, [0; 3]);
+    // a change inside another statement's WITH, which MySQL cannot write,
+    // keeps them: the statement that failed is the SELECT
+    send_query(
+        &mut my,
+        "WITH u AS (UPDATE tr SET n = NULL RETURNING id) SELECT * FROM u",
+    );
+    assert_eq!(read_packet(&mut my).1[0], 0xff);
+    let listed = rows(&mut my, "SHOW WARNINGS");
+    assert_eq!(listed[..3], vec![null("n"); 3]);
+    assert!(
+        listed.len() == 4 && listed[3].starts_with("Error|"),
+        "{listed:?}"
+    );
+    // statements that succeed, with and without a trigger, in a transaction too
+    for around in [["BEGIN", "ROLLBACK"], ["SET @x = 1", "SET @x = NULL"]] {
+        exec_ok(&mut my, around[0]);
+        for sql in ["UPDATE tf SET n = NULL", "UPDATE pk SET n = NULL"] {
+            exec_ok(&mut my, sql);
+            let each = if sql.contains("tf") { 3 } else { 2 };
+            assert_eq!(
+                rows(&mut my, "SHOW WARNINGS"),
+                vec![null("n"); each],
+                "{sql}"
+            );
+        }
+        exec_ok(&mut my, around[1]);
+    }
+}
+
+/// The row goes back through INSERT when its partition key changes; what
+/// the UPDATE warned of is all that is listed.
+#[test]
+fn an_enum_in_a_moved_row_is_warned_of_once() {
+    let (child, mut pg, mut my) = both();
+    let _guard = crate::common::ChildGuard(child);
+    exec_ok(&mut my, "CREATE TABLE src (e ENUM('a', 'b') NOT NULL)");
+    for sql in [
+        "CREATE TABLE pe (id int NOT NULL, e text NOT NULL) PARTITION BY RANGE (id)",
+        "CREATE TABLE pe0 PARTITION OF pe FOR VALUES FROM (0) TO (10)",
+        "CREATE TABLE pe1 PARTITION OF pe FOR VALUES FROM (10) TO (100)",
+        "INSERT INTO pe VALUES (5, 'b')",
+    ] {
+        ok(&mut pg, sql);
+    }
+    exec_ok(&mut my, "ALTER TABLE pe MODIFY e ENUM('a', 'b') NOT NULL");
+    exec_ok(&mut my, "UPDATE pe SET id = 50, e = NULL");
+    assert_eq!(rows(&mut my, "SHOW WARNINGS"), [null("e")]);
+    assert_eq!(rows(&mut my, "SELECT id, e FROM pe"), ["50|"]);
 }

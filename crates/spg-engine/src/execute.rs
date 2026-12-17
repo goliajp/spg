@@ -1695,6 +1695,7 @@ impl Engine {
         let keys = self.mysql_keys_before(&stmt);
         let wants = crate::mysql_denial::Wants::of(self, &stmt);
         let command = self.mysql_command_shape(&stmt);
+        let update = self.sess().speaks_mysql && matches!(stmt, Statement::Update(_));
         let mut dml_info = None;
         let result = self.with_statement_triggers(fires, cancel, |e| {
             let outer = e.sess_mut().mysql_dml_info.take();
@@ -1711,6 +1712,10 @@ impl Engine {
         }
         if fills && result.is_ok() {
             self.name_home_by_write();
+        }
+        // a row's warning may be published before a later row fails
+        if update && result.is_err() {
+            self.sess_mut().mysql_stmt_warnings.clear();
         }
         crate::mysql_div_zero::publish(self);
         crate::mysql_truncation::publish(self);

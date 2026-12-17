@@ -113,6 +113,11 @@ empty string, `0000-00-00` for a `DATE`, `0000-00-00 00:00:00` for a
 `DATETIME` or `TIMESTAMP`. In strict mode the statement still fails with
 error 1048. SPG 9.1.0 refused it in every mode.
 
+When the `UPDATE` fails outside strict mode, for instance on a duplicate key,
+`SHOW WARNINGS` does not list what its rows warned of, nor the rows an
+`UPDATE IGNORE` had skipped. MySQL lists them up to the row that failed, and
+then the error. The error itself is in the error packet either way.
+
 The all-zero date and time are stored as they are, and MySQL clients and
 `mysqldump` read them back. PostgreSQL has no such date. A PostgreSQL
 client that reads one gets SQLSTATE `22008`, and so does `pg_dump` of the
