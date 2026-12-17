@@ -4088,6 +4088,7 @@ pub(crate) fn coerce_value(
         }
     }
     let Some(actual) = v.data_type() else {
+        crate::zero_refusal::refuse_stored_records(core::slice::from_ref(&v))?;
         return coerce_untyped_value(v, expected, col_name, position);
     };
     if actual == expected {
@@ -4342,8 +4343,7 @@ pub(crate) fn coerce_value(
                     div *= 10.0;
                 }
                 let x = (scaled as f64 / div) as f32;
-                // v7.39 (round 270) — same underflow rule at real's
-                // (much nearer) bottom end.
+                // v7.39 (round 270) — same underflow rule at real's (much nearer) bottom end.
                 if x == 0.0 && scaled != 0 {
                     return Err(real_out_of_range(&crate::eval::format_numeric(
                         scaled, scale,

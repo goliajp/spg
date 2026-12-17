@@ -41,6 +41,9 @@ pub struct SessionImage {
     pub mysql_ansi_quotes: bool,
     /// MySQL `sql_mode` carries ONLY_FULL_GROUP_BY.
     pub mysql_only_full_group_by: bool,
+    /// The session answers a client of the PostgreSQL protocol, which reads
+    /// no MySQL zero date whatever dialect the session speaks.
+    pub postgresql_client: bool,
 }
 
 /// An image a log record cannot hold.
@@ -57,6 +60,7 @@ const FLAG_BACKSLASH: u8 = 1 << 1;
 const FLAG_STRICT: u8 = 1 << 2;
 const FLAG_ANSI_QUOTES: u8 = 1 << 3;
 const FLAG_FULL_GROUP_BY: u8 = 1 << 4;
+const FLAG_POSTGRESQL_CLIENT: u8 = 1 << 5;
 
 impl SessionImage {
     /// Session `id` and its image as a log holds them: `[u32 LE id][u8
@@ -75,6 +79,7 @@ impl SessionImage {
             (self.mysql_strict, FLAG_STRICT),
             (self.mysql_ansi_quotes, FLAG_ANSI_QUOTES),
             (self.mysql_only_full_group_by, FLAG_FULL_GROUP_BY),
+            (self.postgresql_client, FLAG_POSTGRESQL_CLIENT),
         ] {
             if on {
                 flags |= bit;
@@ -121,6 +126,7 @@ impl SessionImage {
             mysql_strict: flags & FLAG_STRICT != 0,
             mysql_ansi_quotes: flags & FLAG_ANSI_QUOTES != 0,
             mysql_only_full_group_by: flags & FLAG_FULL_GROUP_BY != 0,
+            postgresql_client: flags & FLAG_POSTGRESQL_CLIENT != 0,
         };
         rest.is_empty().then_some((id, image))
     }
@@ -149,6 +155,7 @@ impl crate::Engine {
             mysql_strict: s.mysql_strict,
             mysql_ansi_quotes: s.mysql_ansi_quotes,
             mysql_only_full_group_by: s.mysql_only_full_group_by,
+            postgresql_client: s.reader.postgresql,
         }
     }
 
@@ -265,6 +272,7 @@ impl crate::Engine {
         s.mysql_strict = image.mysql_strict;
         s.mysql_ansi_quotes = image.mysql_ansi_quotes;
         s.mysql_only_full_group_by = image.mysql_only_full_group_by;
+        s.reader.postgresql = image.postgresql_client;
         s.plan_cache.clear();
         self.refresh_render_style();
         self.refresh_name_folding();
@@ -345,5 +353,23 @@ mod tests {
         assert_eq!(SessionImage::decode(&bytes), Some((7, image)));
         assert_eq!(SessionImage::decode(&bytes[..bytes.len() - 1]), None);
         assert_eq!(SessionImage::decode(&[&bytes[..], &[0]].concat()), None);
+    }
+
+    /// A client of the PostgreSQL protocol is bit 5; an image written
+    /// before the bit existed reads as another client's.
+    #[test]
+    fn a_postgresql_client_is_bit_five() {
+        let image = SessionImage {
+            speaks_mysql: true,
+            postgresql_client: true,
+            ..SessionImage::default()
+        };
+        let bytes = [3, 0, 0, 0, 0x21, 0, 0, 0, 0];
+        assert_eq!(image.encode(3).unwrap(), bytes);
+        assert_eq!(SessionImage::decode(&bytes), Some((3, image)));
+        let older = SessionImage::decode(&[3, 0, 0, 0, 1, 0, 0, 0, 0])
+            .unwrap()
+            .1;
+        assert!(older.speaks_mysql && !older.postgresql_client);
     }
 }

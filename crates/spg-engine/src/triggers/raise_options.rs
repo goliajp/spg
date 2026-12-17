@@ -95,8 +95,7 @@ pub(super) fn format_raise_message(fmt: &str, args: &[String]) -> String {
 
 /// `v`, which a message shows the client; a zero date only MySQL's reads.
 pub(super) fn told(v: Value<'static>) -> Result<Value<'static>, EvalError> {
-    let mysql = crate::mysql_div_zero::active() || crate::replay_mode::active();
-    crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(&v))?;
+    crate::zero_dates::refuse_unless(crate::mysql_div_zero::active(), core::slice::from_ref(&v))?;
     Ok(v)
 }
 

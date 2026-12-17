@@ -567,7 +567,7 @@ fn run_stmts<'s>(
                         let col = &ctx.columns[pos];
                         let to = |v| crate::conversions::coerce_value(v, col.ty, &col.name, pos);
                         row.values[pos] = to(evaluated.clone())
-                            .or_else(|_| to(Value::text(crate::eval::value_to_text(&evaluated))))
+                            .or_else(|_| to(crate::zero_refusal::as_text(&evaluated)?))
                             .map_err(crate::plpgsql::errors::engine_to_eval)
                             .map_err(|c| ctx.failed(c))?;
                     }
