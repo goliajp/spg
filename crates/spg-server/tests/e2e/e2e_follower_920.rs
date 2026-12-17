@@ -244,3 +244,69 @@ fn a_follower_restarted_mid_transaction_keeps_the_first_half() {
     }
     assert_eq!(seen, "1 2 99", "the follower holds the whole transaction");
 }
+
+/// The rows the primary's freezer moves to the cold tier, and a TRUNCATE
+/// that takes them out of it, reach the follower as the primary has them.
+#[test]
+fn a_follower_follows_a_freeze_and_a_truncate_of_cold_rows() {
+    let dir = unique_dir("cold");
+    let (p_raw, p_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("p.db"))
+        .arg("-")
+        .arg_path(&dir.join("p.wal"))
+        .env("SPG_HOT_TIER_BYTES", "32")
+        .env("SPG_FREEZER_TICK_MS", "50")
+        .env("SPG_FREEZER_BATCH_ROWS", "3")
+        .with_repl()
+        .with_pgwire()
+        .spawn();
+    let _p = common::ChildGuard(p_raw);
+    let (f_raw, f_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("f.db"))
+        .arg("-")
+        .arg_path(&dir.join("f.wal"))
+        .env(
+            "SPG_FOLLOW_OF",
+            p_addrs.repl.as_ref().expect("repl").as_str(),
+        )
+        .with_pgwire()
+        .spawn();
+    let _f = common::ChildGuard(f_raw);
+    let mut a = connect(&p_addrs.pgwire.expect("primary pgwire"), &[]);
+    let mut f = connect(&f_addrs.pgwire.expect("follower pgwire"), &[]);
+    ok(&mut a, "CREATE TABLE t (id INT PRIMARY KEY, pad TEXT)");
+    ok(&mut a, "CREATE TABLE u (id INT)");
+    for i in 1..=12 {
+        ok(&mut a, &format!("INSERT INTO t VALUES ({i}, 'row-{i}')"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while query(&mut a, "SELECT * FROM spg_stat_segment").map_or(0, |r| r.len()) < 2 {
+        assert!(Instant::now() < deadline, "the freezer froze nothing");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let listing = "SELECT string_agg(id::text, ' ' ORDER BY id) FROM t";
+    let follows = |f: &mut TcpStream, mark: i32, want: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let marked = format!("SELECT count(*) FROM u WHERE id = {mark}");
+        while ids(f, &marked) != "1" {
+            assert!(
+                Instant::now() < deadline,
+                "the follower did not apply {mark}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(ids(f, listing), want);
+    };
+    let all = (1..=12)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(ids(&mut a, listing), all);
+    ok(&mut a, "INSERT INTO u VALUES (1)");
+    follows(&mut f, 1, &all);
+    ok(&mut a, "TRUNCATE t");
+    ok(&mut a, "INSERT INTO t VALUES (99, 'last')");
+    assert_eq!(ids(&mut a, listing), "99");
+    ok(&mut a, "INSERT INTO u VALUES (2)");
+    follows(&mut f, 2, "99");
+}
