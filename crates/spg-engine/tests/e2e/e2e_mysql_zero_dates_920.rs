@@ -114,6 +114,8 @@ fn it_compares_below_every_date_and_equals_its_text_and_zero() {
         ("d = '0000-00-00'", "1"),
         ("dt = '0000-00-00 00:00:00'", "1"),
         ("d = 0", "1"),
+        ("d = CAST('0000-00-00' AS DATE)", "1"),
+        ("dt >= CAST('0000-00-00' AS DATETIME)", "1,2"),
         ("d = s", "1,2"),
         ("d < '1000-01-01'", "1"),
         ("d > '0000-00-00'", "2"),
@@ -390,12 +392,18 @@ fn a_date_compares_with_a_number_by_its_digits() {
 #[test]
 fn an_interval_frame_and_a_partition_hold_it() {
     let mut e = my();
+    run(
+        &mut e,
+        "INSERT INTO z VALUES (3, '1960-01-01', 0, NULL, NULL), (4, '1960-01-02', 0, NULL, NULL), \
+         (5, '1980-01-01', 0, NULL, NULL)",
+    );
+    // the zero date is a day before none of them
     check(
         &mut e,
         &[(
-            "SELECT id, count(*) OVER (ORDER BY d RANGE BETWEEN UNBOUNDED PRECEDING AND \
-             INTERVAL 1 DAY FOLLOWING) FROM z ORDER BY id",
-            &["1|1", "2|2"],
+            "SELECT * FROM (SELECT id, count(*) OVER (ORDER BY d DESC RANGE BETWEEN UNBOUNDED \
+             PRECEDING AND INTERVAL 1 DAY FOLLOWING) FROM z) q WHERE id > 1 ORDER BY id",
+            &["2|1", "3|4", "4|4", "5|2"],
         )],
     );
     e.set_mysql_dialect(false);
@@ -412,11 +420,14 @@ fn an_interval_frame_and_a_partition_hold_it() {
     e.set_mysql_dialect(true);
     run(&mut e, "INSERT INTO h SELECT d FROM z WHERE id = 1");
     run(&mut e, "INSERT INTO r SELECT d FROM z WHERE id = 1");
+    run(&mut e, "ALTER TABLE r ALTER d SET DEFAULT '0000-00-00'");
+    run(&mut e, "SET sql_mode = DEFAULT");
+    run(&mut e, "INSERT INTO r VALUES (DEFAULT)");
     check(
         &mut e,
         &[
             ("SELECT d FROM h", &["0000-00-00"]),
-            ("SELECT d FROM r0", &["0000-00-00"]),
+            ("SELECT d FROM r0", &["0000-00-00", "0000-00-00"]),
         ],
     );
 }
@@ -446,5 +457,22 @@ fn statistics_and_plans_read_it() {
     run(
         &mut e,
         "EXPLAIN ANALYZE SELECT * FROM z WHERE d > '0000-00-00' ORDER BY d",
+    );
+}
+
+#[test]
+fn a_dump_of_the_engine_holds_it() {
+    let mut e = my();
+    let dump = e.dump_sql().unwrap();
+    let mut restored = Engine::new();
+    for stmt in dump.split(";\n").filter(|s| !s.trim().is_empty()) {
+        run(&mut restored, stmt);
+    }
+    check(
+        &mut restored,
+        &[(
+            "SELECT id FROM z WHERE d < '0001-01-01' AND dt < '0001-01-01'",
+            &["1"],
+        )],
     );
 }
