@@ -64,7 +64,7 @@ pub(super) fn value(col: &ColumnSchema, v: &Value<'_>, out: &mut Vec<u8>) -> Opt
             DataType::Timestamp | DataType::Timestamptz,
             Value::Timestamp(us) | Value::Timestamptz(us),
         ) => {
-            let seconds = us.div_euclid(SECOND);
+            let (seconds, part) = (us.div_euclid(SECOND), us.rem_euclid(SECOND));
             if !col.mysql_declared_timestamp {
                 datetime(seconds, out)?;
             } else if (1..TIMESTAMP_END).contains(&seconds) {
@@ -72,7 +72,6 @@ pub(super) fn value(col: &ColumnSchema, v: &Value<'_>, out: &mut Vec<u8>) -> Opt
             } else {
                 return None;
             }
-            let part = us.rem_euclid(SECOND);
             fraction(part, digits(col, part), out);
         }
         // the bytes a NOT NULL column without a value holds too
@@ -240,12 +239,10 @@ fn decimal(text: &str, precision: u16, scale: i16, out: &mut Vec<u8>) -> Option<
 
 const DATETIME_ZERO: i64 = 0x80_0000_0000;
 
-/// The digits of a second a value with `part` microseconds is read with: a
-/// column that declares none is MySQL's `DATETIME` for a whole second, and
-/// for a fraction, which a `DATETIME` has no room for, its `DATETIME(6)`.
+/// Digits of a second; where the column declares none, DATETIME's, or DATETIME(6)'s for a fraction.
 fn digits(col: &ColumnSchema, part: i64) -> u8 {
-    let declared = col.mysql_fsp.or(col.time_precision);
-    declared.unwrap_or(if part == 0 { 0 } else { 6 })
+    let undeclared = if part == 0 { 0 } else { 6 };
+    col.mysql_fsp.or(col.time_precision).unwrap_or(undeclared)
 }
 
 /// Year, month and day, for a year MySQL's dates have.
