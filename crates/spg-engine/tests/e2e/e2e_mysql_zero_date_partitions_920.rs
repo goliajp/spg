@@ -65,7 +65,7 @@ fn a_partition_judges_a_written_default_but_not_an_omitted_one() {
     // moving a row to another partition writes none of its columns anew
     let moved = e.execute("UPDATE p SET id = 200 WHERE id = 1").unwrap();
     assert!(matches!(moved, QueryResult::CommandOk { affected: 1, .. }));
-    assert!(e.mysql_warnings().is_empty());
+    assert_eq!(e.mysql_warnings().len(), 0);
     run(&mut e, LOOSE);
     warned(
         &mut e,
