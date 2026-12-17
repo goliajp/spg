@@ -114,9 +114,11 @@ empty string, `0000-00-00` for a `DATE`, `0000-00-00 00:00:00` for a
 error 1048. SPG 9.1.0 refused it in every mode.
 
 When the `UPDATE` fails outside strict mode, for instance on a duplicate key,
-`SHOW WARNINGS` does not list what its rows warned of, nor the rows an
-`UPDATE IGNORE` had skipped. MySQL lists them up to the row that failed, and
-then the error. The error itself is in the error packet either way.
+`SHOW WARNINGS` does not list the warnings of its assignments (1048, 1265,
+1364), nor the rows an `UPDATE IGNORE` had skipped. MySQL lists them up to
+the row that failed, and then the error. Warnings an expression gave, such as
+1292 and 1365, are still listed, with the error after them. The error itself
+is in the error packet either way.
 
 The all-zero date and time are stored as they are, and MySQL clients and
 `mysqldump` read them back. PostgreSQL has no such date. A PostgreSQL

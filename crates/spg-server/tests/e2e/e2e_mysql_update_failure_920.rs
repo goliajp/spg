@@ -1,7 +1,8 @@
 //! 9.2.0 — an UPDATE that fails outside strict mode once it has assigned:
-//! the error is MySQL 9.7.4's, no row changes, and SHOW WARNINGS does not
-//! list what the rows warned of. MySQL lists that up to the row that failed,
-//! and then the error; how many rows that is stands beside each statement.
+//! no row changes, and SHOW WARNINGS does not list what the assignments
+//! warned of. MySQL 9.7.4 lists that up to the row that failed, and then the
+//! error; how many rows that is stands beside each statement. The errors are
+//! MySQL's, but for the view check's.
 
 use std::net::TcpStream;
 use std::process::Child;
@@ -28,8 +29,7 @@ fn fails(s: &mut TcpStream, sql: &str, listed: &[String], code: u16, message: &s
         let (_, p) = read_packet(s);
         assert_eq!(p[0], 0xff, "{sql}");
         assert_eq!(u16::from_le_bytes([p[1], p[2]]), code, "{sql}");
-        let (_, text) = p.split_at(9);
-        assert!(text.ends_with(message.as_bytes()), "{sql}");
+        assert_eq!(String::from_utf8_lossy(&p[9..]), message, "{sql}");
         assert_eq!(rows(s, "SHOW WARNINGS"), listed, "{sql} {prepared}");
         let errors = usize::from(!listed.is_empty());
         let counts = rows(s, "SELECT @@warning_count, @@error_count");
@@ -99,14 +99,26 @@ fn a_failed_update_lists_no_assignment_warnings() {
     fails(&mut s, set, &[odd, error], 3819, broken);
     // a view's check, and a subquery that fails while the second item is
     // read; MySQL lists one 1048 or two
-    for sql in [
-        "UPDATE vc SET n = NULL, m = m + 1",
-        "UPDATE vc SET n = NULL, m = m + 2",
-        "UPDATE un SET n = NULL, nd = (SELECT id FROM ck WHERE ck.id >= un.id)",
+    for (by, id) in [(1, 2), (2, 1)] {
+        let refused = format!(
+            "new row violates check option for view \"vc\" \
+             DETAIL: Failing row contains ({id}, 0, 3)."
+        );
+        let set = format!("UPDATE vc SET n = NULL, m = m + {by}");
+        fails(&mut s, &set, &[], 1064, &refused);
+    }
+    let set = "UPDATE un SET n = NULL, nd = (SELECT id FROM ck WHERE ck.id >= un.id)";
+    let many = "Subquery returns more than 1 row";
+    fails(&mut s, set, &[], 1242, many);
+    for (table, was) in [
+        ("ck", "1|1|1 2|2|2 3|3|3 4|4|4"),
+        ("ch", "1|1 2|2"),
+        ("pn", "1|1 2|2 3|3"),
+        ("cw", "1|1|9"),
+        ("vt", "1|1|1 2|2|2 3|3|3"),
     ] {
-        send_query(&mut s, sql);
-        assert_eq!(read_packet(&mut s).1[0], 0xff, "{sql}");
-        assert!(rows(&mut s, "SHOW WARNINGS").is_empty(), "{sql}");
+        let all = rows(&mut s, &format!("SELECT * FROM {table} ORDER BY 1"));
+        assert_eq!(all.join(" "), was, "{table}");
     }
     let all = rows(&mut s, "SELECT * FROM un ORDER BY id");
     assert_eq!(all, ["1|1|1", "2|2|2", "3|3|3"]);
