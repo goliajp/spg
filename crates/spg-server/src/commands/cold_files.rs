@@ -69,15 +69,6 @@ pub(crate) fn run_compact_cold_segments_command(
     let merged_count = (reports.iter())
         .filter(|(_, _, r)| r.merged_segment_id.is_some())
         .count();
-    for (table, index, report) in &reports {
-        if !report.left_out.is_empty() {
-            eprintln!(
-                "spg-server: COMPACT left segments {:?} of {table}.{index} as they are: \
-                 their rows cannot be rewritten faithfully",
-                report.left_out
-            );
-        }
-    }
     let mut failed: Vec<String> = (reports.iter())
         .filter_map(|(t, i, r)| Some(format!("{t}.{i}: {}", r.failed.as_ref()?)))
         .collect();

@@ -1,5 +1,5 @@
 //! Cold segments whose rows hold all-zero dates and timestamps: which layout
-//! each segment's rows are read in, compaction across layouts, promotion,
+//! each segment's rows are read in, compaction, promotion,
 //! and the freezes that are refused.
 
 use super::*;
@@ -54,14 +54,12 @@ fn id_of(row: &Row<'_>) -> i64 {
     }
 }
 
-/// Load `rows` as a segment the release that wrote V4 left behind, with
-/// `junk` bytes after each row's body.
-fn load_v4(c: &mut Catalog, rows: &[Row<'static>], junk: usize) -> u32 {
+/// Load `rows` as a segment the release that wrote V4 left behind.
+fn load_v4(c: &mut Catalog, rows: &[Row<'static>]) -> u32 {
     let schema = c.get("t").unwrap().schema().clone();
     let bodies = rows.iter().map(|r| {
         let mut body = Vec::new();
         encode_row_body_dense_at(r, &schema, 159, &mut body).unwrap();
-        body.resize(body.len() + junk, 0);
         (id_of(r).cast_unsigned(), body)
     });
     let (mut bytes, _) = encode_segment(
@@ -133,14 +131,14 @@ fn reopened(c: &Catalog) -> Catalog {
 }
 
 #[test]
-fn compaction_reads_each_segment_in_its_own_layout() {
+fn compacted_rows_read_in_the_layout_they_were_written_in() {
     type Load = fn(&mut Catalog) -> Vec<Row<'static>>;
     let v4_low: Load = |c| {
-        load_v4(c, &earlier_rows(1), 0);
+        load_v4(c, &earlier_rows(1));
         earlier_rows(1)
     };
     let v4_high: Load = |c| {
-        load_v4(c, &earlier_rows(11), 0);
+        load_v4(c, &earlier_rows(11));
         earlier_rows(11)
     };
     let v5_low: Load = |c| {
@@ -151,11 +149,9 @@ fn compaction_reads_each_segment_in_its_own_layout() {
         freeze_v5(c, &zero_rows(11));
         zero_rows(11)
     };
-    for (name, loads) in [
-        ("V4 and V4", [v4_low, v4_high]),
-        ("V4 and V5", [v4_low, v5_high]),
-        ("V5 and V4", [v5_low, v4_high]),
-        ("V5 and V5", [v5_low, v5_high]),
+    for (name, codec, loads) in [
+        ("V4 and V4", 47, [v4_low, v4_high]),
+        ("V5 and V5", 160, [v5_low, v5_high]),
     ] {
         let mut c = cold_table();
         let rows: Vec<Row<'static>> = loads.iter().flat_map(|load| load(&mut c)).collect();
@@ -170,7 +166,7 @@ fn compaction_reads_each_segment_in_its_own_layout() {
         assert_eq!(c.cold_segment_ids_global(), [merged], "{name}");
         assert_eq!(
             c.cold_segment(merged).unwrap().codec_version(),
-            160,
+            codec,
             "{name}"
         );
         assert_reads(&c, &rows);
@@ -194,43 +190,6 @@ fn compaction_reads_each_segment_in_its_own_layout() {
         assert_eq!(c.get("t").unwrap().rows().len(), 0);
         assert_reads(&reopened(&c), &rows);
     }
-}
-
-#[test]
-fn a_segment_with_a_row_that_does_not_fill_its_cell_is_left_out() {
-    let mut c = cold_table();
-    let good = freeze_v5(&mut c, &zero_rows(1));
-    let bad = load_v4(&mut c, &earlier_rows(11), 1);
-    let before = c.serialize();
-    let report = c.compact_cold_segments("t", "by_id", u64::MAX).unwrap();
-    assert_eq!(
-        (report.merged_segment_id, report.left_out),
-        (None, vec![bad])
-    );
-    assert_eq!(c.serialize(), before, "no locator moved");
-    assert_eq!(c.cold_segment_ids_global(), [good, bad]);
-
-    let old = load_v4(&mut c, &earlier_rows(21), 0);
-    let bytes = c.cold_segment(bad).unwrap().bytes().to_vec();
-    let report = c.compact_cold_segments("t", "by_id", u64::MAX).unwrap();
-    assert_eq!(
-        (report.sources, report.left_out),
-        (vec![good, old], vec![bad])
-    );
-    let merged = report.merged_segment_id.unwrap();
-    assert_eq!(c.cold_segment_ids_global(), [bad, merged]);
-    assert_eq!(c.cold_segment(bad).unwrap().bytes(), bytes);
-    assert_reads(&c, &zero_rows(1));
-    assert_reads(&c, &earlier_rows(21));
-
-    // with one segment left to merge, another pass rewrites nothing
-    let before = c.serialize();
-    let report = c.compact_cold_segments("t", "by_id", u64::MAX).unwrap();
-    assert_eq!(
-        (report.merged_segment_id, report.left_out),
-        (None, vec![bad])
-    );
-    assert_eq!(c.serialize(), before);
 }
 
 #[test]

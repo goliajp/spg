@@ -1,7 +1,7 @@
-//! Cold segments of tables with a NUMERIC column that a 9.1.0 database left
-//! stay byte for byte as they are when their table is compacted: the release
-//! put a form byte before each numeric and a magic on the segment that says
-//! there is none, so nothing read from them may be written back.
+//! Cold rows with a NUMERIC that a 9.1.0 database left keep every byte when
+//! their table is compacted: the release put a form byte before each numeric
+//! and a magic on the segment that says there is none, so nothing read from
+//! them may be written back.
 //!
 //! `xtests/upgrade-fixtures/cold-numeric-910` is the directory spg-embedded
 //! 9.1.0 left after
@@ -66,7 +66,7 @@ fn file(segment: u32) -> Vec<u8> {
 }
 
 #[test]
-fn numeric_segments_of_910_are_left_as_they_are() {
+fn numeric_rows_of_910_are_merged_byte_for_byte() {
     let text = || ("note", DataType::Text);
     for (table, columns, segments, rows, fits) in [
         ("b_price", vec![("price", numeric(2))], [2, 3], 2, false),
@@ -76,23 +76,24 @@ fn numeric_segments_of_910_are_left_as_they_are() {
     ] {
         let mut c = opened(table, &columns, segments, rows);
         let schema = c.get(table).unwrap().schema().clone();
-        let body = c.cold_segment(0).unwrap().lookup(1).unwrap();
-        let read = decode_row_body_dense(&body, &schema, 47);
+        let keys = 1..=2 * rows.cast_unsigned();
+        let body = |c: &Catalog, segment, key| c.cold_segment(segment).unwrap().lookup(key);
+        let before: Vec<_> = (keys.clone())
+            .map(|key| body(&c, u32::from(key > rows.cast_unsigned()), key).unwrap())
+            .collect();
+        let read = decode_row_body_dense(&before[0], &schema, 47);
         assert_eq!(
-            read.is_ok_and(|(_, used)| used == body.len()),
+            read.is_ok_and(|(_, used)| used == before[0].len()),
             fits,
             "{table}"
         );
-        let before = c.serialize();
         let report = c.compact_cold_segments(table, "pkey", u64::MAX).unwrap();
-        assert_eq!(
-            (report.merged_segment_id, report.left_out),
-            (None, vec![0, 1]),
-            "{table}"
-        );
-        assert_eq!(c.serialize(), before, "{table}: no locator moved");
-        for (id, segment) in (0..).zip(segments) {
-            assert_eq!(c.cold_segment(id).unwrap().bytes(), file(segment));
+        assert_eq!(report.sources, [0, 1], "{table}");
+        assert_eq!(&report.merged_segment_bytes[..8], b"SPGSEG\x04\x00");
+        let merged = report.merged_segment_id.unwrap();
+        assert_eq!(c.cold_segment_ids_global(), [merged], "{table}");
+        for (key, bytes) in keys.zip(before) {
+            assert_eq!(body(&c, merged, key), Some(bytes), "{table} {key}");
         }
     }
 }

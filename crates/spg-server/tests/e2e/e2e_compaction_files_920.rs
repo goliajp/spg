@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use spg_engine::Engine;
 use spg_manifest::{CatalogManifest, ColdSegmentEntry, manifest_path};
-use spg_storage::{Catalog, IndexKey, RowLocator};
+use spg_storage::{Catalog, IndexKey, OwnedSegment, RowLocator};
 use spg_wire::{Frame, Op, build_query, encode, parse_data_row_batch, parse_error_response};
 
 fn scratch(label: &str) -> PathBuf {
@@ -106,30 +106,45 @@ fn assert_found(s: &mut TcpStream, table: &str) {
 /// `good` before `missing` by name, each with two segments; a locator of the
 /// second names a row its segment does not hold.
 fn one_good_one_failing(label: &str) -> PathBuf {
+    good_and_failing(label, &[5, 5])
+}
+
+/// [`one_good_one_failing`] with a segment of the second table per header
+/// version in `layouts`, the first of each version naming such a row.
+fn good_and_failing(label: &str, layouts: &[u8]) -> PathBuf {
     let mut engine = Engine::new();
     let mut segments = Vec::new();
-    for table in ["good", "missing"] {
+    for (table, layouts) in [("good", &[5, 5][..]), ("missing", layouts)] {
         for sql in [
             format!("CREATE TABLE {table} (id int PRIMARY KEY, note text)"),
             format!("INSERT INTO {table} VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')"),
+            format!("INSERT INTO {table} VALUES (5, 'e'), (6, 'f'), (7, 'g'), (8, 'h')"),
         ] {
             engine.execute(&sql).unwrap();
         }
-        for _ in 0..2 {
+        for layout in layouts {
             let index = format!("{table}_pkey");
             let report = engine.freeze_oldest_to_cold(table, &index, 2).unwrap();
-            segments.push(report.segment_bytes);
+            let mut bytes = report.segment_bytes;
+            // rows of int and text are the same bytes in either version
+            bytes[6] = *layout;
+            segments.push(bytes);
         }
     }
     let mut catalog: Catalog = engine.catalog().clone();
-    // a row its segment does not hold
-    let astray = RowLocator::Cold {
-        segment_id: 2,
-        page_offset: 0,
-    };
     let t = catalog.get_mut("missing").unwrap();
-    t.register_cold_locators("missing_pkey", [(IndexKey::Int(99), astray)])
-        .unwrap();
+    for (at, segment_id) in (0..layouts.len()).zip(2..) {
+        if !layouts[..at].contains(&layouts[at]) {
+            // a row its segment does not hold
+            let astray = RowLocator::Cold {
+                segment_id,
+                page_offset: 0,
+            };
+            let key = IndexKey::Int(99 - i64::from(segment_id));
+            t.register_cold_locators("missing_pkey", [(key, astray)])
+                .unwrap();
+        }
+    }
     engine.replace_catalog(catalog);
     let dir = scratch(label);
     lay_out(&dir, &engine.snapshot(), segments);
@@ -197,7 +212,7 @@ fn a_merged_segment_that_cannot_be_written_holds_the_checkpoint_back() {
 }
 
 #[test]
-fn a_910_database_compacts_around_its_numeric_segments() {
+fn a_910_database_keeps_its_rows_byte_for_byte_when_compacted() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../xtests/upgrade-fixtures/cold-numeric-910");
     let segment = |id: u32| format!("seg_{id}.spg");
@@ -210,19 +225,38 @@ fn a_910_database_compacts_around_its_numeric_segments() {
 
     on_server(&dir, |s| {
         assert_eq!(run(s, "COMPACT COLD SEGMENTS"), Ok(0));
-        assert_eq!(run(s, "SELECT * FROM spg_stat_segment"), Ok(7));
+        assert_eq!(run(s, "SELECT * FROM spg_stat_segment"), Ok(4));
         run(s, "CHECKPOINT").unwrap();
     });
     on_server(&dir, |s| {
         assert_found(s, "a_good");
-        assert_eq!(run(s, "SELECT * FROM spg_stat_segment"), Ok(7));
+        assert_eq!(run(s, "SELECT * FROM spg_stat_segment"), Ok(4));
     });
     let manifest = read(manifest_path(&dir.join("spg.db")));
     let listed = CatalogManifest::deserialize(&manifest).unwrap();
     let ids: Vec<u32> = listed.cold_segments.iter().map(|e| e.segment_id).collect();
-    assert_eq!(ids, [2, 3, 4, 5, 6, 7, 8]);
-    for id in 2..8 {
-        let file = dir.join("spg.spg/segments").join(segment(id));
-        assert_eq!(read(file), old[id as usize], "segment {id}");
+    assert_eq!(ids, [8, 9, 10, 11]);
+    let rows = |bytes: Vec<u8>| {
+        let segment = OwnedSegment::from_bytes(bytes).unwrap();
+        assert_eq!(segment.codec_version(), 47);
+        segment.scan().collect::<Vec<_>>()
+    };
+    for (merged, sources) in (8..).zip(old.chunks(2)) {
+        let file = dir.join("spg.spg/segments").join(segment(merged));
+        let before: Vec<_> = sources.iter().cloned().flat_map(rows).collect();
+        assert_eq!(rows(read(file)), before, "segment {merged}");
     }
+}
+
+/// Two layouts of one index that both fail are one line of the answer.
+#[test]
+fn an_index_that_fails_twice_is_named_once() {
+    let dir = good_and_failing("twice", &[4, 4, 5, 5]);
+    on_server(&dir, |s| {
+        let failed = run(s, "COMPACT COLD SEGMENTS").unwrap_err();
+        assert_eq!(failed.matches("missing_pkey").count(), 2, "{failed}");
+        assert!(failed.contains("at segment 2"), "the first: {failed}");
+        assert!(failed.contains("1 other merges were kept"), "{failed}");
+        assert_found(s, "good");
+    });
 }

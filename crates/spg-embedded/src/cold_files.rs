@@ -69,9 +69,9 @@ impl Database {
     }
 
     /// The background freezer's compaction: one pass when more segments than
-    /// `opts` allows have gathered. `settled` is how many the last pass had
-    /// to leave as they were; they do not count, or every tick would merge
-    /// the rest again.
+    /// `opts` allows have gathered. `settled` is how many there were
+    /// after the last pass. They do not count: where a pass leaves more than
+    /// `opts` allows, every tick would merge the one it has just frozen.
     pub(crate) fn compact_when_due(&mut self, opts: &FreezerOptions, settled: &mut usize) {
         let segments = self.cold_segment_count();
         *settled = segments.min(*settled);
@@ -91,14 +91,12 @@ impl Database {
         if let Err(e) = self.save_segments() {
             eprintln!("spg-embedded: merged segments were not written: {e:?}");
         }
-        let mut merged = 0;
         for (table, index, report) in &reports {
-            merged += usize::from(report.merged_segment_id.is_some());
             if let Some(e) = &report.failed {
                 eprintln!("spg-embedded: background compact on {table}.{index} failed: {e:?}");
             }
         }
-        *settled = self.cold_segment_count().saturating_sub(merged);
+        *settled = self.cold_segment_count();
     }
 }
 
@@ -120,6 +118,40 @@ mod tests {
         };
         let mut settled = 10;
         for left in [1, 2, 1] {
+            db.freeze_oldest_to_cold("t", "t_pkey", 1).unwrap();
+            db.compact_when_due(&opts, &mut settled);
+            assert_eq!(db.cold_segment_count(), left);
+        }
+    }
+
+    /// More segments than the threshold are left for good here; a tick that
+    /// counted them would merge the one it has just frozen every time.
+    #[test]
+    fn a_pass_waits_for_as_many_new_segments_as_the_threshold_allows() {
+        let mut db = Database::open_in_memory();
+        for sql in [
+            "CREATE TABLE t (id int PRIMARY KEY)",
+            "INSERT INTO t SELECT generate_series(1, 9)",
+            "CREATE TABLE a (id int PRIMARY KEY)",
+            "INSERT INTO a VALUES (1)",
+            "CREATE TABLE b (id int PRIMARY KEY)",
+            "INSERT INTO b VALUES (1)",
+        ] {
+            db.execute(sql).unwrap();
+        }
+        for table in ["a", "b"] {
+            let pkey = format!("{table}_pkey");
+            db.freeze_oldest_to_cold(table, &pkey, 1).unwrap();
+        }
+        let opts = FreezerOptions {
+            compact_when_segments_exceed: 1,
+            ..FreezerOptions::default()
+        };
+        let mut settled = 0;
+        db.freeze_oldest_to_cold("t", "t_pkey", 1).unwrap();
+        db.compact_when_due(&opts, &mut settled);
+        assert_eq!((db.cold_segment_count(), settled), (3, 3), "the first pass");
+        for left in [4, 3, 4, 3, 4, 3] {
             db.freeze_oldest_to_cold("t", "t_pkey", 1).unwrap();
             db.compact_when_due(&opts, &mut settled);
             assert_eq!(db.cold_segment_count(), left);

@@ -244,12 +244,13 @@ impl Engine {
         Ok(QueryResult::Rows { columns, rows })
     }
 
-    /// `Catalog::compact_cold_segments` for every BTree index of every user
-    /// table. Answers a `(table, index, report)` for each one that merged,
-    /// left a segment out or failed. An index that fails is unchanged and
-    /// says why in its report's `failed`; the others go on, since a merge
-    /// done before it exists nowhere but in the reports until the caller
-    /// has persisted it (see [`CompactReport`]).
+    /// Merges the small cold segments of every BTree index of every user
+    /// table, those of each header version among themselves, oldest first.
+    /// Answers a `(table, index, report)` for each merge, so an index may
+    /// have several, and one more for an index where a version failed, its
+    /// `failed` the first failure. The other versions and indexes go on,
+    /// since a merge done before it exists nowhere but in the reports until
+    /// the caller has persisted it (see [`CompactReport`]).
     pub fn compact_cold_segments_with_target(
         &mut self,
         target_segment_bytes: u64,
@@ -270,22 +271,30 @@ impl Engine {
                 .collect();
             for iname in idx_names {
                 let catalog = self.active_catalog_mut();
-                let report = catalog
-                    .compact_cold_segments(&tname, &iname, target_segment_bytes)
-                    .unwrap_or_else(|e| CompactReport {
-                        failed: Some(e),
-                        ..CompactReport::default()
-                    });
-                if report.merged_segment_id.is_some()
-                    && let Some(t) = catalog.get_mut(&tname)
+                let mut failed = None;
+                for version in catalog.mergeable_cold_versions(&tname, &iname, target_segment_bytes)
                 {
-                    // the merge dropped rows no locator referenced
-                    t.mark_cold_row_count_stale();
+                    match catalog.compact_cold_segments_of_version(
+                        &tname,
+                        &iname,
+                        target_segment_bytes,
+                        version,
+                    ) {
+                        Ok(report) => {
+                            if let Some(t) = catalog.get_mut(&tname) {
+                                // the merge dropped rows no locator referenced
+                                t.mark_cold_row_count_stale();
+                            }
+                            reports.push((tname.clone(), iname.clone(), report));
+                        }
+                        Err(e) => failed = failed.or(Some(e)),
+                    }
                 }
-                if report.merged_segment_id.is_some()
-                    || !report.left_out.is_empty()
-                    || report.failed.is_some()
-                {
+                if failed.is_some() {
+                    let report = CompactReport {
+                        failed,
+                        ..CompactReport::default()
+                    };
                     reports.push((tname.clone(), iname, report));
                 }
             }

@@ -1,6 +1,6 @@
 //! 9.2.0 — segments a compaction merged outlive the process, whatever
-//! another table of the same pass answers; and segments it has to leave as
-//! they are do not make the background pass rewrite the others every tick.
+//! another table of the same pass answers; and segments a pass leaves do not
+//! make the background pass merge the newest one into them every tick.
 //!
 //! `xtests/upgrade-fixtures/cold-numeric-910` is a database spg-embedded
 //! 9.1.0 left: tables `a_good`, `b_price`, `c_tail` and `d_wide`, each with
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use spg_embedded::{Database, FreezerOptions, QueryResult};
-use spg_storage::{IndexKey, RowLocator};
+use spg_storage::{IndexKey, RowLocator, Value};
 
 fn scratch(label: &str) -> PathBuf {
     let nanos = crate::common::unique_nanos();
@@ -207,31 +207,78 @@ fn the_statement_keeps_its_merges_and_names_the_table_that_failed() {
     assert_found(&mut db, "good");
 }
 
+/// The layout and the bytes of each cold row of `table`.
+fn cold_rows(db: &Database, table: &str) -> Vec<(u8, Vec<u8>)> {
+    let catalog = db.engine().catalog();
+    let pkey = format!("{table}_pkey");
+    let t = catalog.get(table).unwrap();
+    let by_id = t.indices().iter().find(|i| i.name == pkey).unwrap();
+    (1..=4)
+        .filter_map(|id| Some((id, by_id.lookup_eq(&IndexKey::Int(id)).first()?)))
+        .map(|(id, loc)| {
+            let RowLocator::Cold { segment_id, .. } = loc else {
+                panic!("{table} {id} is hot");
+            };
+            let segment = catalog.cold_segment(segment_id).unwrap();
+            let body = segment.lookup(id.cast_unsigned()).unwrap();
+            (segment.codec_version(), body)
+        })
+        .collect()
+}
+
 #[test]
-fn a_910_database_compacts_around_its_numeric_segments() {
+fn a_910_database_compacts_without_changing_a_row() {
+    const TABLES: [&str; 4] = ["a_good", "b_price", "c_tail", "d_wide"];
     let dir = scratch("fixture");
     let mut db = opened_910(&dir);
-    let file = |id: u32| std::fs::read(segment_file(&dir, id)).unwrap();
-    let before: Vec<_> = (2..8).map(file).collect();
+    let before = TABLES.map(|t| cold_rows(&db, t));
+    assert_eq!(before.each_ref().map(Vec::len), [4, 4, 2, 2]);
     let QueryResult::Rows { rows, .. } = db.execute("COMPACT COLD SEGMENTS").unwrap() else {
         panic!("a row per merge");
     };
-    assert_eq!(rows.len(), 1, "a_good alone: {rows:?}");
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(db.cold_segment_count(), 4);
     let mut db = checkpoint_and_reopen(db, &dir);
+    assert_eq!(TABLES.map(|t| cold_rows(&db, t)), before);
+    assert!(before.iter().flatten().all(|(layout, _)| *layout == 47));
     for (id, text) in [(1, "one"), (2, "two"), (3, "three"), (4, "four")] {
         let note = note_of(&mut db, "a_good", id);
         assert!(note.contains(text), "{id}: {note}");
     }
-    let catalog = db.engine().catalog();
-    for (id, bytes) in (2..8).zip(&before) {
-        assert_eq!(file(id), *bytes, "segment {id}");
-        assert_eq!(catalog.cold_segment(id).unwrap().bytes(), bytes);
-    }
 }
 
 #[test]
-fn segments_left_out_do_not_make_every_tick_merge_the_others() {
+fn a_row_promoted_from_a_merged_910_segment_reads_the_same_once_frozen_again() {
+    let dir = scratch("promoted");
+    let mut db = opened_910(&dir);
+    let read = "SELECT id, at::text, note FROM a_good WHERE id = 1";
+    let was = [
+        Value::Int(1),
+        Value::text("2024-02-29 12:00:00"),
+        Value::text("one"),
+    ];
+    let expect = |db: &mut Database| assert_eq!(db.query(read).unwrap(), [was.to_vec()]);
+    db.execute("COMPACT COLD SEGMENTS").unwrap();
+    expect(&mut db);
+    let mut catalog = db.engine().catalog().clone();
+    let at = catalog.promote_cold_row("a_good", "a_good_pkey", &IndexKey::Int(1));
+    assert_eq!(at.unwrap(), Some(0));
+    db.engine_mut().replace_catalog(catalog);
+    expect(&mut db);
+    db.freeze_oldest_to_cold("a_good", "a_good_pkey", 1)
+        .unwrap();
+    let layouts = cold_rows(&db, "a_good")
+        .into_iter()
+        .map(|(layout, _)| layout);
+    assert_eq!(layouts.collect::<Vec<_>>(), [160, 47, 47, 47]);
+    expect(&mut db);
+    expect(&mut checkpoint_and_reopen(db, &dir));
+}
+
+#[test]
+fn segments_left_by_a_pass_do_not_make_every_tick_merge() {
     const ROWS: usize = 40;
+    const THRESHOLD: usize = 2;
     let dir = scratch("ticks");
     let mut db = opened_910(&dir);
     db.execute("CREATE TABLE warm (id int PRIMARY KEY)")
@@ -241,15 +288,12 @@ fn segments_left_out_do_not_make_every_tick_merge_the_others() {
             .unwrap();
     }
     let frozen = |db: &Database| db.engine().catalog().get("warm").unwrap().row_count() == 0;
-    // fewer than the six segments that cannot merge
-    let mut db = run_freezer(db, freezer(4), frozen);
-    let catalog = db.engine().catalog();
-    for id in 2..8 {
-        assert!(catalog.cold_segment(id).is_some(), "segment {id}");
-    }
-    let merges = catalog.cold_segment_slot_count() - 8 - ROWS;
-    assert!(merges > 0, "the pass ran");
-    assert!(merges <= ROWS / 4, "{merges} merges of {ROWS} new segments");
+    let mut db = run_freezer(db, freezer(THRESHOLD), frozen);
+    // the first pass merges each of the four tables and leaves five segments
+    let merges = db.engine().catalog().cold_segment_slot_count() - 8 - ROWS - 4;
+    assert!(merges > 0, "the pass ran again");
+    let most = ROWS / (THRESHOLD + 1);
+    assert!(merges <= most, "{merges} merges of {ROWS} new segments");
     for id in 0..ROWS {
         let rows = db.query(&format!("SELECT id FROM warm WHERE id = {id}"));
         assert_eq!(rows.unwrap().len(), 1, "{id}");

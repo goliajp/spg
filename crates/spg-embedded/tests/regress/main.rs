@@ -44,6 +44,7 @@ mod range_columns_920;
 mod redo_tombstone_recovery;
 mod redo_typed_values_920;
 mod reindex_after_crash_920;
+mod replay_older_compaction_920;
 mod replay_older_dates_920;
 mod replay_older_mysql_log_920;
 mod replay_older_release_log_920;

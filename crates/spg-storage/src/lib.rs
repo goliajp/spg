@@ -17,7 +17,6 @@ pub mod bloom;
 mod builtins;
 mod codec;
 mod cold_compaction;
-mod cold_recode;
 mod collations;
 mod column_fill;
 mod comments;

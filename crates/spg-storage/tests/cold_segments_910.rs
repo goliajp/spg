@@ -1,5 +1,5 @@
 //! The cold segments a 9.1.0 database left are read, compacted with each
-//! other and with a new one, and keep every date and timestamp.
+//! other but not with a new one, and keep every date and timestamp.
 //!
 //! `xtests/upgrade-fixtures/cold-segments-910` holds the two files of
 //! spg-embedded 9.1.0 after
@@ -107,16 +107,10 @@ fn assert_reads(c: &Catalog, rows: &[Row<'static>]) {
 }
 
 #[test]
-fn segments_of_910_compact_with_each_other_and_with_a_new_one() {
+fn segments_of_910_compact_with_each_other_and_not_with_a_new_one() {
     let mut c = opened();
     let mut rows = frozen_by_910();
     assert_reads(&c, &rows);
-    let first = c.compact_cold_segments("t", "t_pkey", u64::MAX).unwrap();
-    assert_eq!((first.sources, first.merged_rows), (vec![0, 1], 4));
-    assert_eq!(&first.merged_segment_bytes[..8], b"SPGSEG\x05\x00");
-    assert_reads(&c, &rows);
-
-    let mut c = opened();
     rows.push(row(
         5,
         Value::ZeroDate,
@@ -126,8 +120,12 @@ fn segments_of_910_compact_with_each_other_and_with_a_new_one() {
     ));
     c.get_mut("t").unwrap().insert(rows[4].clone()).unwrap();
     c.freeze_oldest_to_cold("t", "t_pkey", 1).unwrap();
-    let all = c.compact_cold_segments("t", "t_pkey", u64::MAX).unwrap();
-    assert_eq!((all.sources, all.merged_rows), (vec![0, 1, 2], 5));
+    let merge = |c: &mut Catalog| c.compact_cold_segments("t", "t_pkey", u64::MAX).unwrap();
+    let old = merge(&mut c);
+    assert_eq!((old.sources, old.merged_rows), (vec![0, 1], 4));
+    assert_eq!(&old.merged_segment_bytes[..8], b"SPGSEG\x04\x00");
+    assert_eq!(c.cold_segment_ids_global(), [2, 3]);
+    assert_eq!(merge(&mut c).merged_segment_id, None);
     assert_reads(&c, &rows);
     let at = c
         .promote_cold_row("t", "t_pkey", &IndexKey::Int(1))
