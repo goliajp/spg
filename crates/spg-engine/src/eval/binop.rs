@@ -2135,7 +2135,7 @@ pub(crate) fn add_interval_to_micros(
     // v7.39 (read01 timestamp.c) — PG's lower bound (4714-11-24 BC, Unix-epoch
     // microseconds); arithmetic below it errors like PG. The upper bound
     // differs by the epochs (SPG counts from 1970, PG from 2000: year 294247
-    // against 294276). A finite result on i64::MAX would read as infinity.
+    // against 294276), recorded delta RD-3; a finite result on i64::MAX reads as infinity
     const TS_MIN: i64 = -210_866_803_200_000_000;
     if out < TS_MIN || super::fraction_seconds::finite_micros(Some(out)).is_none() {
         return Err(ts_out_of_range());
