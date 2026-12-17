@@ -153,7 +153,7 @@ No setting turns the error into a substitute date.
 When `sql_mode` holds `NO_ZERO_DATE`, a zero date written to a `DATE`,
 `DATETIME` or `TIMESTAMP` column from anything but the column itself (a
 literal, an expression, a subquery, `DEFAULT`, `INSERT … SELECT`, an
-`ON DUPLICATE KEY UPDATE` assignment) fails with error 1292 in strict
+expression or `DEFAULT` in an `ON DUPLICATE KEY UPDATE` assignment) fails with error 1292 in strict
 mode and is stored with warning 1264 otherwise, as in MySQL 9.7. These
 answers differ from MySQL 9.7.4:
 
@@ -165,7 +165,13 @@ answers differ from MySQL 9.7.4:
   the row of the first partition written, and in a non-strict mode lists
   the warnings in that order. MySQL reports the first row. When the
   partitions are chosen by a zero date key, MySQL also gives a 1292 for
-  it; SPG gives the 1264 alone.
+  it; SPG gives the 1264 alone. In strict mode, when a row's zero date
+  is refused while partitions are chosen, MySQL reports row 1; SPG
+  reports the place of the row that holds it.
+- A zero date literal on the right of an `ON DUPLICATE KEY UPDATE`
+  assignment, such as `ON DUPLICATE KEY UPDATE d = '0000-00-00'`, is
+  refused as invalid input in every mode. MySQL stores it with warning
+  1264 when strict mode is off.
 - A multi-table `UPDATE` that gives a column its own value, such as
   `UPDATE z, y SET z.d = z.d WHERE z.id = y.id`, succeeds without a
   warning. MySQL fails with 1292 on some of these statements (with a

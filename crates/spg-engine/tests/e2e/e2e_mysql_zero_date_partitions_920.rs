@@ -87,6 +87,7 @@ fn a_partition_numbers_a_row_by_its_place_in_the_statement() {
     let upsert = "INSERT INTO t (id, d) VALUES (1, '2021-01-01'), (2, '2000-01-01') \
                   ON DUPLICATE KEY UPDATE e = VALUES(e)";
     run(&mut e, STRICT);
+    // a stated difference for r: mysql 9.7.4 reports its pruning error at row 1
     for sql in [
         "INSERT INTO r VALUES (1, '2021-01-01'), (2, DEFAULT)",
         upsert,

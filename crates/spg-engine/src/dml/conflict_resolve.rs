@@ -338,8 +338,7 @@ impl Engine {
                     if target_pos >= ours_from {
                         return Err(EngineError::Unsupported(AFFECTED_TWICE.into()));
                     }
-                    // Claim this key so a later duplicate in the same batch is
-                    // caught above, on the arbiter that produced the hit.
+                    // claim the key: a later duplicate in the batch is caught above, on this arbiter
                     seen_keys[hit_arbiter].push(key_tuple_owned);
                     // Snapshot the pre-update row: PG's `RETURNING OLD.*` on a
                     // DO UPDATE returns the conflicting row as it was BEFORE the update applied.
@@ -357,15 +356,12 @@ impl Engine {
                             where_.as_ref(),
                         )?),
                     };
+                    let lenient = !self.sess().mysql_strict || ignore;
                     let updated = update.apply(
                         self,
                         (&old_row_vals, returning::Version::at(table, target_pos)),
                         &values,
-                        (
-                            places.nth(r),
-                            !self.sess().mysql_strict || ignore,
-                            &mut warnings,
-                        ),
+                        (places.nth(r), lenient, &mut warnings),
                     )?;
                     if let Some(new_row) = updated {
                         if let Some(rn) = renumber.as_deref_mut() {
