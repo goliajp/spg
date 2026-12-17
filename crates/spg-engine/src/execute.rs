@@ -3182,7 +3182,7 @@ impl Engine {
                     cells.push(None);
                     continue;
                 };
-                crate::zero_dates::check_cell(v, schema_cols.get(p))?;
+                crate::zero_refusal::check_cell(v, schema_cols.get(p))?;
                 cells.push(crate::copy::copy_cell_text(v, Some(ty), &style, &tz));
             }
             Ok(Value::text(encoder.encode(&cells)))

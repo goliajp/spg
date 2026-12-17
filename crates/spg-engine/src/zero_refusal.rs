@@ -1,32 +1,10 @@
-//! MySQL's all-zero date and time, which no PostgreSQL date or timestamp
-//! can be: a PostgreSQL session that reads one is refused, 22008.
-
-use alloc::format;
-use alloc::string::String;
+//! A PostgreSQL session's rows hold no MySQL all-zero date: reading one is
+//! refused, 22008.
 
 use spg_storage::{DataType, Row, Value};
 
-use crate::eval::EvalError;
+use crate::zero_dates::unrepresentable;
 use crate::{ColumnSchema, Engine, EngineError};
-
-/// The refusal of `zero` read from `column` as `ty`.
-fn refusal(zero: &Value<'_>, column: Option<&str>, ty: DataType) -> EngineError {
-    let (what, reads) = match zero {
-        Value::ZeroDate => ("date '0000-00-00'", "date"),
-        _ if ty == DataType::Timestamptz => {
-            ("datetime '0000-00-00 00:00:00'", "timestamp with time zone")
-        }
-        _ => (
-            "datetime '0000-00-00 00:00:00'",
-            "timestamp without time zone",
-        ),
-    };
-    let place = column.map_or_else(String::new, |c| format!(" in column \"{c}\""));
-    EngineError::Eval(EvalError::Raised {
-        sqlstate: "22008".into(),
-        message: format!("MySQL zero {what}{place} cannot be represented as {reads}"),
-    })
-}
 
 /// The all-zero value `v` is, or holds in a record.
 fn zero_in<'v, 'a>(v: &'v Value<'a>) -> Option<&'v Value<'a>> {
@@ -43,14 +21,9 @@ fn zero_in<'v, 'a>(v: &'v Value<'a>) -> Option<&'v Value<'a>> {
 /// # Errors
 /// 22008, naming the column, the MySQL value and the PostgreSQL type.
 pub fn check_cell(v: &Value<'_>, column: Option<&ColumnSchema>) -> Result<(), EngineError> {
-    match zero_in(v) {
-        None => Ok(()),
-        Some(zero) => Err(refusal(
-            zero,
-            column.map(|c| c.name.as_str()),
-            column.map_or(DataType::Timestamp, |c| c.ty),
-        )),
-    }
+    let refused = zero_in(v)
+        .and_then(|zero| unrepresentable(zero, column.map(|c| c.ty), column.map(|c| c.name.as_str())));
+    refused.map_or(Ok(()), |e| Err(EngineError::Eval(e)))
 }
 
 impl Engine {

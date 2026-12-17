@@ -390,8 +390,8 @@ pub mod triggers;
 pub mod type_names;
 pub mod users;
 mod window;
-pub mod zero_dates;
 mod zero_length_casts;
+pub mod zero_refusal;
 mod zone_casts;
 mod zoned_literals;
 

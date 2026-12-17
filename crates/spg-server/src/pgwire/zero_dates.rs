@@ -17,7 +17,7 @@ impl std::error::Error for Refused {}
 
 /// Refuse a cell that is or holds an all-zero date.
 pub(super) fn check(v: &Value<'_>, col: Option<&ColumnSchema>) -> std::io::Result<()> {
-    spg_engine::zero_dates::check_cell(v, col).map_err(|e| std::io::Error::other(Refused(e)))
+    spg_engine::zero_refusal::check_cell(v, col).map_err(|e| std::io::Error::other(Refused(e)))
 }
 
 /// What a failure to write a row is to the statement that sent it.
