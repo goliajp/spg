@@ -13253,8 +13253,7 @@ fn apply_builtin_arms(
         }
         // v7.14.0 — PG dump preamble emits
         // `SELECT pg_catalog.set_config('search_path', '', false);`
-        // and friends. SPG is single-schema; accept-as-no-op
-        // returning either the new value or NULL.
+        // and friends. SPG is single-schema; accept-as-no-op returning either the new value or NULL.
         ids::set_config => Ok(args
             .get(1)
             .cloned()
