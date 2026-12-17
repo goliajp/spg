@@ -13260,6 +13260,7 @@ fn apply_builtin_arms(
             .cloned()
             .map(Value::into_owned)
             .unwrap_or(Value::Null)),
+        ids::__spg_mysql_zero_given => Ok(crate::mysql_store::zero_given(args)),
         // a MySQL user variable (`@x`): its own per-session namespace, NULL
         // when unset; there is none without an engine
         ids::__spg_user_var => {

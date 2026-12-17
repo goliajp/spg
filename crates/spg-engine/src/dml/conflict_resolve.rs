@@ -8,6 +8,7 @@ use spg_storage::{Row, Value};
 
 pub(crate) mod conflict_names;
 
+use super::insert_placed::RowPlaces;
 use super::{auto_renumber, conflict_update, returning};
 use crate::{Engine, EngineError, lookup_row_position_by_keys};
 
@@ -37,12 +38,13 @@ impl Engine {
         table_name: &str,
         // what the statement knows the table as
         target: &str,
-        clause: &spg_sql::ast::OnConflictClause,
+        // the clause, where the rows stand in the statement, and its IGNORE
+        (clause, placed): (&spg_sql::ast::OnConflictClause, (RowPlaces<'_>, bool)),
         all_values: Vec<Vec<Value<'static>>>,
         renumber: Option<&mut auto_renumber::AutoRenumber>,
     ) -> Result<Resolved, EngineError> {
         let rows = (table_name, target, clause);
-        self.resolve_on_conflict_from(rows, all_values, renumber, usize::MAX)
+        self.resolve_on_conflict_from(rows, all_values, renumber, (usize::MAX, placed))
     }
 
     /// As `resolve_insert_on_conflict`, where the rows at or past
@@ -52,8 +54,10 @@ impl Engine {
         (table_name, target, clause): (&str, &str, &spg_sql::ast::OnConflictClause),
         all_values: Vec<Vec<Value<'static>>>,
         mut renumber: Option<&mut auto_renumber::AutoRenumber>,
-        ours_from: usize,
+        (ours_from, (places, ignore)): (usize, (RowPlaces<'_>, bool)),
     ) -> Result<Resolved, EngineError> {
+        // a zero date the SET gives is warned of, not refused
+        let bend = !self.sess().mysql_strict || ignore;
         let mut pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)> =
             Vec::new();
         let (mut skipped_count, mut turns) = (0usize, BTreeMap::new());
@@ -360,6 +364,7 @@ impl Engine {
                         self,
                         (&old_row_vals, returning::Version::at(table, target_pos)),
                         &values,
+                        (places.nth(r), bend, &mut warnings),
                     )?;
                     if let Some(new_row) = updated {
                         if let Some(rn) = renumber.as_deref_mut() {

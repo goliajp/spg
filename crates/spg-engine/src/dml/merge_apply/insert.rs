@@ -92,7 +92,7 @@ impl Engine {
                 overriding: *overriding,
                 mysql_ignore: false,
             };
-            let done = self.exec_insert_inner(insert, st.insert_scope);
+            let done = self.exec_insert_inner(insert, (st.insert_scope, Default::default()));
             // a BEFORE INSERT trigger may have dropped the row
             let wrote = match done? {
                 QueryResult::CommandOk { affected: n, .. } => n > 0,

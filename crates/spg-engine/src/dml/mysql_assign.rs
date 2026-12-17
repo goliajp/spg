@@ -15,7 +15,7 @@ use crate::EngineError;
 use crate::eval::SessionCoercion;
 use crate::mysql_store::DateErrors;
 
-use super::{FitMode, InsertScope};
+use super::{FitMode, InsertScope, RowPlaces};
 
 /// `v` for column `col` of the `row`-th row the UPDATE changes; what a
 /// non-strict session bent goes to `warnings`.
@@ -54,13 +54,15 @@ pub(crate) fn assign(
 pub(super) struct InsertDiagnostics<'a> {
     pub(super) warnings: &'a mut Vec<crate::MysqlWarning>,
     date_errors: DateErrors,
+    /// the number each row is given
+    pub(super) places: RowPlaces<'a>,
 }
 
 impl<'a> InsertDiagnostics<'a> {
     pub(super) fn new(
         stmt: &InsertStatement,
         columns: usize,
-        scope: InsertScope,
+        (scope, places): (InsertScope, RowPlaces<'a>),
         fit: FitMode,
         warnings: &'a mut Vec<crate::MysqlWarning>,
     ) -> Self {
@@ -78,6 +80,7 @@ impl<'a> InsertDiagnostics<'a> {
         Self {
             warnings,
             date_errors,
+            places,
         }
     }
 

@@ -17,6 +17,7 @@ use spg_storage::{ColumnSchema, ExclusionConstraint, ForeignKeyConstraint};
 use spg_storage::{PolicyCmd, Row, StorageError, UniquenessConstraint, Value};
 
 use super::by_row::Target;
+use super::insert_placed::RowPlaces;
 use super::{
     InsertApplied, InsertScope, InsertTarget, ViewCheck, apply_generated_stored_columns,
     insert_parsed_rows,
@@ -129,7 +130,7 @@ impl Engine {
         let sess = self.dml_session();
         let mut applied = InsertApplied::default();
         let (mut inserted, mut plan) = (Vec::new(), Vec::new());
-        for values in rows {
+        for (nth, values) in rows.into_iter().enumerate() {
             let row = self.fire_row_trigger_list_in(
                 None,
                 (table, u.cols, &before_insert),
@@ -152,8 +153,10 @@ impl Engine {
             self.wait_for_uncommitted_unique_keys(u.key, &one, None)?;
             let (kept, pending) = if let Some(clause) = u.clause {
                 self.promote_conflicting(u.key, clause, &one)?;
+                let place = [nth + 1];
+                let placed = (start, (RowPlaces(Some(&place)), false));
                 let (kept, pending, _, _, warnings) =
-                    self.resolve_on_conflict_from((u.key, alias, clause), one, None, start)?;
+                    self.resolve_on_conflict_from((u.key, alias, clause), one, None, placed)?;
                 self.sess_mut().mysql_stmt_warnings.extend(warnings);
                 (kept, pending)
             } else {

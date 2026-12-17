@@ -22,7 +22,9 @@ pub(crate) mod fk_row_triggers;
 pub(crate) mod implicit_null;
 mod insert_by_row;
 mod insert_keys;
+mod insert_placed;
 use insert_keys::InsertScope;
+use insert_placed::RowPlaces;
 mod instant_source;
 mod merge_apply;
 mod merge_exec;
@@ -2158,27 +2160,10 @@ impl Engine {
         })
     }
 
-    pub(crate) fn exec_insert(
-        &mut self,
-        mut stmt: InsertStatement,
-    ) -> Result<QueryResult, EngineError> {
-        self.refuse_write_through_invalid_view(&stmt.table)?;
-        crate::insert_fields::fold(&mut stmt, self.active_catalog())?;
-        self.assign_insert(&mut stmt)?;
-        self.spell_exactly(&mut stmt.table, stmt.table_qualified);
-        // a NOT NULL rejection names the relation (the storage layer has
-        // no table name), and a violation is reported on the table
-        let table = stmt.table.clone();
-        self.bump_table_change(&table);
-        let key = self.target_key(&table, stmt.table_qualified);
-        self.insert_giving_back(stmt)
-            .map_err(|e| enrich_not_null(e, &key))
-    }
-
     fn exec_insert_inner(
         &mut self,
         mut stmt: InsertStatement,
-        scope: InsertScope,
+        (scope, places): (InsertScope, RowPlaces<'_>),
     ) -> Result<QueryResult, EngineError> {
         // read once: `insert_parsed_rows` holds the table and cannot reach `self`
         let insert_mysql_dialect = self.sess().speaks_mysql;
@@ -2276,7 +2261,7 @@ impl Engine {
                 stmt.table_qualified,
             )
         {
-            return self.exec_insert_route_partition_parent(stmt, parent);
+            return self.exec_insert_route_partition_parent(stmt, (parent, places));
         }
         // `INSERT … SELECT`: run the SELECT, then insert its rows as VALUES
         // rows. Volatile defaults travel in the select list, row by row.
@@ -2399,7 +2384,7 @@ impl Engine {
         let diagnostics = mysql_assign::InsertDiagnostics::new(
             &stmt,
             schema_cols_len,
-            scope,
+            (scope, places),
             fit,
             &mut stmt_warnings,
         );
@@ -2649,7 +2634,7 @@ impl Engine {
                 let (kept, pending, turns, skipped, warnings) = self.resolve_insert_on_conflict(
                     &key,
                     stmt.alias.as_deref().unwrap_or(&stmt.table),
-                    clause,
+                    (clause, (places, stmt.mysql_ignore)),
                     all_values,
                     renumber.as_mut(),
                 )?;
@@ -2924,10 +2909,10 @@ impl Engine {
     /// Route an INSERT into a partitioned table to the children the rows'
     /// keys pick (a `Range` child, else the `Default` one), re-issued per
     /// child; the parent receives no rows. The key column must be among the columns written.
-    pub(crate) fn exec_insert_route_partition_parent(
+    fn exec_insert_route_partition_parent(
         &mut self,
         mut stmt: InsertStatement,
-        parent_name: String,
+        (parent_name, places): (String, RowPlaces<'_>),
     ) -> Result<QueryResult, EngineError> {
         use spg_storage::PartitionRole;
         // 9.0.0 — `RETURNING` and `ON CONFLICT` used to be refused here
@@ -3032,13 +3017,13 @@ impl Engine {
         let router = crate::partition::route::Router::new(self.active_catalog(), &parent_name);
         let key_cols: Vec<&spg_storage::ColumnSchema> =
             key_positions.iter().map(|p| &parent_columns[*p]).collect();
-        // tuples by destination child; the per-row path keeps the written order
-        let mut buckets = alloc::collections::BTreeMap::<String, Vec<Vec<Expr>>>::new();
-        let mut ordered: Vec<(String, Vec<Vec<Expr>>)> = Vec::new();
+        // tuples by destination child, and their places; the per-row path keeps the written order
+        let mut buckets = alloc::collections::BTreeMap::<String, (Vec<Vec<Expr>>, Vec<_>)>::new();
+        let mut ordered: Vec<(String, (Vec<Vec<Expr>>, Vec<usize>))> = Vec::new();
         let key_sess = self.dml_session();
         let key_zone = self.session_coercion();
         let key_ctx = crate::eval::EvalContext::new(&[], None).with_session(&key_sess);
-        for tuple in stmt.rows {
+        for (nth, tuple) in stmt.rows.into_iter().enumerate() {
             // every key column, read as its column's type in the session's zone
             let mut keys = Vec::with_capacity(key_positions.len());
             for (p, ix) in key_positions.iter().zip(&key_tuple_indexes) {
@@ -3080,21 +3065,24 @@ impl Engine {
                 let at = |us| crate::system_catalog::shown_at(us, &key_ctx);
                 crate::partition::route::no_partition(&parent_name, &key_cols, &keys, &at)
             })?;
+            let place = places.nth(nth);
             if per_row {
-                ordered.push((target, alloc::vec![tuple]));
+                ordered.push((target, (alloc::vec![tuple], alloc::vec![place])));
             } else {
-                buckets.entry(target).or_default().push(tuple);
+                let (rows, at) = buckets.entry(target).or_default();
+                rows.push(tuple);
+                at.push(place);
             }
         }
         let mut total_affected: usize = 0;
         let mut returned_rows: Vec<spg_storage::Row<'static>> = Vec::new();
         let mut returned_columns: Option<Vec<spg_storage::ColumnSchema>> = None;
-        let batches: Vec<(String, Vec<Vec<Expr>>)> = if per_row {
+        let batches: Vec<(String, (Vec<Vec<Expr>>, Vec<usize>))> = if per_row {
             ordered
         } else {
             buckets.into_iter().collect()
         };
-        for (child_name, rows) in batches {
+        for (child_name, (rows, at)) in batches {
             let cat = self.active_catalog();
             let reordered =
                 crate::partition::attach_columns::reordered_at(cat, &child_name).is_some();
@@ -3120,7 +3108,7 @@ impl Engine {
                 // Routing a row to its partition keeps the statement's IGNORE.
                 mysql_ignore: stmt.mysql_ignore,
             };
-            match self.exec_insert(child_stmt)? {
+            match self.exec_insert_placed(child_stmt, RowPlaces(Some(&at)))? {
                 QueryResult::CommandOk { affected, .. } => total_affected += affected,
                 QueryResult::Rows { columns, mut rows } => {
                     total_affected += rows.len();
@@ -4034,7 +4022,7 @@ fn parse_insert_rows(
     // MySQL numbers the rows of one statement from 1 in its warnings.
     for tuple in rows {
         *rows_begun += 1;
-        let row_no = *rows_begun;
+        let row_no = diagnostics.places.nth(*rows_begun - 1);
         // v7.38 (read01 sweep) — with no explicit column list, PG lets a row
         // supply FEWER values than the table has columns; the trailing columns
         // take their DEFAULT (or NULL). A row is still rejected for supplying

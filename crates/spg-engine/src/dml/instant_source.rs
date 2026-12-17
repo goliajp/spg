@@ -44,6 +44,7 @@ pub(super) fn values_source_names_an_instant(
     catalog: Option<&spg_storage::Catalog>,
     order: crate::eval::DateOrder,
 ) -> bool {
+    let e = crate::mysql_store::written_cell(e);
     if crate::replay_mode::older_release() {
         expr_names_an_instant(e, order)
     } else {
@@ -91,18 +92,19 @@ pub(super) fn values_cell_to_value(
     if let Some(v) = crate::reg_columns::eval_reg_cell(&e, catalog, sess, engine) {
         return v;
     }
+    let written = crate::mysql_store::written_cell(&e);
     // a MySQL expression reads its operands by MySQL's rules (`'5y' + 1`, `abs('2x')`)
     if let Some(sess) = sess
-        && (crate::eval::dml_session::reads_setting(&e)
-            || crate::event_triggers::asked_in(&e)
+        && (crate::eval::dml_session::reads_setting(written)
+            || crate::event_triggers::asked_in(written)
             || !crate::replay_mode::older_release()
-                && matches!(&e, Expr::Array(items) if crate::array_stack::has_array_operand(items))
-            || !matches!(e, Expr::Literal(_))
+                && matches!(written, Expr::Array(items) if crate::array_stack::has_array_operand(items))
+            || !matches!(written, Expr::Literal(_))
                 && (sess.mysql
                     || target_ty.is_some_and(uses_source_zone)
                         && !crate::replay_mode::older_release()
                         && matches!(
-                            source_temporal_type(&e, &[], catalog),
+                            source_temporal_type(written, &[], catalog),
                             Some(DataType::Timestamp | DataType::Timestamptz)
                         )))
     {
@@ -110,7 +112,7 @@ pub(super) fn values_cell_to_value(
     }
     // a release before 9.2.0 read an instant's cast in VALUES on UTC
     if let Some(sess) = sess
-        && let Expr::Cast { expr, target } = &e
+        && let Expr::Cast { expr, target } = written
         && ((matches!(
             target,
             spg_sql::ast::CastTarget::Timestamp

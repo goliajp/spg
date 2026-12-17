@@ -18,7 +18,7 @@ pub(super) fn origin(
     let Some(zero) = slice.iter().find(|r| is_zero(&r.1[0].0)) else {
         return Ok(key(&slice[i]));
     };
-    if !crate::mysql_div_zero::active() {
+    if !crate::mysql_div_zero::active() || crate::zero_dates::refuses() {
         return unrepresentable(&zero.1[0].0, None, None).map_or(Ok(None), Err);
     }
     // ascending, the zero dates come first and move the edges for the rest

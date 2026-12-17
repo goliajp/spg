@@ -78,6 +78,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "__setval_draw",
     "__similar_to",
     "__spg_mysql_compound_interval",
+    "__spg_mysql_zero_given",
     "__spg_session_var",
     "__spg_user_var",
     "__stored_record",

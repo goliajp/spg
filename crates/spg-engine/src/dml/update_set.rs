@@ -113,6 +113,14 @@ impl Engine {
             // warned of as 1364, or refused, already
             let unset = s.nulls.is_some() && s.non_strict && breaks(&v, col);
             let implicit = if unset { implicit_value(col)? } else { None };
+            // a declared zero default is judged as a written one; an implicit zero is not
+            if s.mysql && col.runtime_default.is_none() && crate::zero_dates::unwelcome(&v) {
+                let (v, sc) = (
+                    crate::mysql_store::given(v, col),
+                    SessionCoercion::from_ctx(ctx),
+                );
+                return mysql_assign::assign(v, col, nth, s.non_strict, sc.as_ref(), warnings);
+            }
             return Ok(implicit.unwrap_or(v));
         }
         // a correlated subquery reads the target row as its outer one; any

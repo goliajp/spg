@@ -117,3 +117,16 @@ fn no_sql_mode_lets_one_out_as_text() {
         );
     }
 }
+
+#[test]
+fn no_sql_mode_lets_one_out_of_a_range_frame() {
+    let dir = unique_dir();
+    let (_guard, _my, mut pg) = server(&dir);
+    let sql = "SELECT count(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL '1 day' PRECEDING \
+               AND CURRENT ROW) FROM z";
+    for mode in MODES {
+        ok(&mut pg, mode);
+        let e = q(&mut pg, sql).expect_err(sql);
+        assert!(e.starts_with("22008 MySQL zero date"), "{mode}: {e}");
+    }
+}

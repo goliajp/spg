@@ -394,7 +394,12 @@ fn an_interval_frame_and_a_partition_hold_it() {
     run(&mut e, "INSERT INTO h SELECT d FROM z WHERE id = 1");
     run(&mut e, "INSERT INTO r SELECT d FROM z WHERE id = 1");
     run(&mut e, "ALTER TABLE r ALTER d SET DEFAULT '0000-00-00'");
+    // MySQL's default mode is strict and takes no zero date
     run(&mut e, "SET sql_mode = DEFAULT");
+    let refused = e.execute("INSERT INTO r VALUES (DEFAULT)").unwrap_err();
+    let date = "Incorrect date value: '0000-00-00' for column 'd' at row 1";
+    assert!(refused.to_string().contains(date), "{refused}");
+    run(&mut e, "SET sql_mode = 'NO_ZERO_DATE'");
     run(&mut e, "INSERT INTO r VALUES (DEFAULT)");
     check(
         &mut e,

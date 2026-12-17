@@ -4,11 +4,11 @@
 //! of elsewhere. A column given its own value, or left to its default,
 //! keeps it.
 
-use spg_sql::ast::{Expr, InsertStatement};
+use spg_sql::ast::{CallSyntax, Expr, InsertStatement, Literal};
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use super::{DateErrors, Write, for_column};
-use crate::zero_dates::{is_zero, of_target, text_fsp, unwelcome};
+use crate::zero_dates::{is_zero, of_target, readable, text_fsp, unwelcome};
 use crate::{Engine, EngineError};
 
 fn holds_dates(col: &ColumnSchema) -> bool {
@@ -65,32 +65,91 @@ pub(crate) fn judge(
     Ok(())
 }
 
-impl Engine {
-    /// The zero dates a subquery or a parameter left in the VALUES of `s`,
-    /// as the text [`for_column`] judges. A log's own statement keeps the
-    /// ones it holds, which may be defaults written out.
-    pub(crate) fn judged_zero_cells(&self, s: &mut InsertStatement) {
-        let zero = |e: &Expr| match e {
-            Expr::Cast { expr, target } => match expr.as_ref() {
-                Expr::Literal(spg_sql::ast::Literal::String(t)) => {
-                    of_target(&Value::text(t.clone()), target)
-                }
-                _ => None,
-            },
+/// The function a VALUES cell of a date column is wrapped in, which gives
+/// [`for_column`] the text of a zero value the `sql_mode` does not take.
+const GIVEN: &str = "__spg_mysql_zero_given";
+
+/// What `__spg_mysql_zero_given(v, fsp)` answers: `v`, but a zero value the
+/// statement does not take is its text, with `fsp` digits of a second.
+pub(crate) fn zero_given(args: &[Value<'_>]) -> Value<'static> {
+    let v = args.first().map_or(Value::Null, |v| v.clone().into_owned());
+    if !unwelcome(&v) {
+        return v;
+    }
+    let fsp = match args.get(1) {
+        Some(Value::Int(n)) => u8::try_from(*n).unwrap_or(0),
+        Some(Value::BigInt(n)) => u8::try_from(*n).unwrap_or(0),
+        _ => 0,
+    };
+    Value::text(text_fsp(&v, fsp))
+}
+
+/// The cell the user wrote, inside the wrapping a VALUES cell of a date
+/// column is given.
+pub(crate) fn written_cell(e: &Expr) -> &Expr {
+    match e {
+        Expr::FunctionCall { name, args, .. } if name == GIVEN && args.len() == 2 => &args[0],
+        _ => e,
+    }
+}
+
+/// The zero value a cell that is the whole zero-date cast of a bare
+/// subquery's answer or of a bound parameter reads as.
+fn whole_zero(e: &Expr) -> Option<Value<'static>> {
+    match e {
+        Expr::Cast { expr, target } => match expr.as_ref() {
+            Expr::Literal(Literal::String(t)) => of_target(&Value::text(t.clone()), target),
             _ => None,
-        };
-        let judged = |e: &Expr| zero(e).is_some_and(|v| unwelcome(&v));
-        if !self.sess().speaks_mysql
-            || crate::replay_mode::active()
-            || !s.rows.iter().flatten().any(judged)
-        {
+        },
+        _ => None,
+    }
+}
+
+/// A VALUES cell of the date column `col` as the statement gives it. A
+/// literal is judged as written; a DEFAULT other than a constant zero stays
+/// the marker the row loop knows; any other cell yields its zero value as
+/// the text [`for_column`] judges.
+fn judged_cell(cell: &mut Expr, col: &ColumnSchema) {
+    let text = |v| Expr::Literal(crate::clock::value_to_literal(given(v, col)));
+    if matches!(cell, Expr::Literal(_)) {
+        return;
+    }
+    if crate::dml::is_column_default_marker(cell) {
+        let zero = (col.default.as_ref()).filter(|v| col.runtime_default.is_none() && unwelcome(v));
+        if let Some(v) = zero {
+            *cell = text(v.clone());
+        }
+        return;
+    }
+    if let Some(v) = whole_zero(cell) {
+        *cell = text(v);
+        return;
+    }
+    let fsp = Expr::Literal(Literal::Integer(i64::from(col.mysql_fsp.unwrap_or(0))));
+    let written = core::mem::replace(cell, Expr::Literal(Literal::Null));
+    *cell = Expr::FunctionCall {
+        name: GIVEN.into(),
+        args: alloc::vec![written, fsp],
+        syntax: CallSyntax::Written,
+    };
+}
+
+impl Engine {
+    /// The VALUES of `s`, a MySQL session's own statement, with each cell of a
+    /// date column given as [`judged_cell`] gives it. A log's own statement
+    /// was judged when it ran.
+    pub(crate) fn judged_zero_cells(&self, s: &mut InsertStatement) {
+        if !self.sess().speaks_mysql || crate::replay_mode::active() || readable() {
             return;
         }
         let cols = self.mysql_written_columns(s);
+        if !cols.iter().flatten().any(|c| holds_dates(c)) {
+            return;
+        }
         for row in &mut s.rows {
             for (cell, col) in row.iter_mut().zip(&cols) {
-                if let Some(v) = zero(cell).filter(|_| holds_dates(col)) {
-                    *cell = Expr::Literal(crate::clock::value_to_literal(given(v, col)));
+                if let Some(col) = col.filter(|c| holds_dates(c)) {
+                    judged_cell(cell, col);
                 }
             }
         }

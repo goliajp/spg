@@ -1,7 +1,8 @@
 //! 9.2.0 — a stored `0000-00-00` written to a date column under
 //! `NO_ZERO_DATE`: MySQL judges it as the literal, an error under a strict
 //! mode and a warning elsewhere, but a column given its own value, or left
-//! to its default, keeps it. Every answer here was measured on MySQL 9.7.4.
+//! to its default, keeps it. Every answer here was measured on MySQL 9.7.4,
+//! but one stated difference.
 
 use spg_engine::Engine;
 
@@ -24,15 +25,15 @@ fn zeros() -> Engine {
     e
 }
 
-const STRICT: &str = "SET sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE'";
-const LOOSE: &str = "SET sql_mode = 'NO_ZERO_DATE'";
+pub(crate) const STRICT: &str = "SET sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE'";
+pub(crate) const LOOSE: &str = "SET sql_mode = 'NO_ZERO_DATE'";
 
-fn refused(e: &mut Engine, sql: &str, why: &str) {
+pub(crate) fn refused(e: &mut Engine, sql: &str, why: &str) {
     let got = e.execute(sql).expect_err(sql).to_string();
     assert!(got.contains(why), "{sql}: {got}");
 }
 
-fn warned(e: &mut Engine, sql: &str, warnings: &[&str]) {
+pub(crate) fn warned(e: &mut Engine, sql: &str, warnings: &[&str]) {
     run(e, sql);
     let got: Vec<_> = (e.mysql_warnings().iter())
         .map(|w| {
@@ -234,8 +235,34 @@ fn a_source_row_of_another_table_gives_it_anew() {
         "UPDATE y, z SET y.d = z.d WHERE y.id = z.id AND z.id = 1",
         "Incorrect date value: '0000-00-00' for column 'd' at row 1",
     );
-    run(&mut e, "UPDATE z, y SET z.d = z.d WHERE y.id = z.id");
     check(&mut e, &[("SELECT d FROM y WHERE id = 1", &["2020-01-02"])]);
+}
+
+/// A stated difference, not MySQL's answer: a multi-table UPDATE giving a
+/// column its own zero date keeps it. MySQL 9.7.4 takes `UPDATE z, y SET
+/// z.d = z.d` alone, but refuses these three with 1292 under a strict mode
+/// and warns 1264 elsewhere, as its plan writes the first table's rows
+/// through a temporary one.
+#[test]
+fn a_multi_table_update_keeps_a_column_s_own_zero_date() {
+    let mut e = zeros();
+    run(&mut e, "CREATE TABLE y (id int PRIMARY KEY, d date)");
+    run(&mut e, "INSERT INTO y VALUES (1, NULL), (3, NULL)");
+    for mode in [STRICT, LOOSE] {
+        run(&mut e, mode);
+        for sql in [
+            "UPDATE z, y SET z.d = z.d WHERE y.id = z.id",
+            "UPDATE z JOIN y ON z.id = y.id SET z.d = z.d",
+            "UPDATE z a JOIN z b ON a.id = b.id SET a.d = a.d WHERE a.id = 1",
+        ] {
+            warned(&mut e, sql, &[]);
+        }
+    }
+    let zero = "0000-00-00";
+    check(
+        &mut e,
+        &[("SELECT d FROM z ORDER BY id", &[zero, "2020-01-02", zero])],
+    );
 }
 
 #[test]

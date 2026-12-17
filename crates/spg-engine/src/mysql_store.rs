@@ -23,7 +23,7 @@ mod temporal;
 mod zeros;
 
 pub(crate) use temporal::constant_year;
-pub(crate) use zeros::{given, judge, same_type};
+pub(crate) use zeros::{given, judge, same_type, written_cell, zero_given};
 
 #[derive(Clone, Copy)]
 pub(crate) enum DateErrors {
@@ -190,17 +190,31 @@ fn number(v: Value<'static>) -> Value<'static> {
 }
 
 impl crate::Engine {
-    /// The columns an INSERT writes, in the order its rows give them.
-    fn mysql_written_columns(&self, s: &InsertStatement) -> Vec<ColumnSchema> {
-        let table = (self.active_catalog()).get_written(&s.table, s.table_qualified);
-        let cols = table.map_or(&[][..], |t| t.schema().columns.as_slice());
-        match &s.columns {
-            None => cols.to_vec(),
-            Some(names) => {
-                let named = |n: &String| cols.iter().find(|c| c.name.eq_ignore_ascii_case(n));
-                names.iter().filter_map(named).cloned().collect()
-            }
+    /// The columns an INSERT writes, in the order its rows give them: through
+    /// a view, its base table's. `None` for a name none is, or a view's
+    /// computed column.
+    fn mysql_written_columns(&self, s: &InsertStatement) -> Vec<Option<&ColumnSchema>> {
+        let cat = self.active_catalog();
+        if let Some(t) = cat.get_written(&s.table, s.table_qualified) {
+            let cols = t.schema().columns.as_slice();
+            return match &s.columns {
+                None => cols.iter().map(Some).collect(),
+                Some(names) => (names.iter())
+                    .map(|n| cols.iter().find(|c| c.name.eq_ignore_ascii_case(n)))
+                    .collect(),
+            };
         }
+        let Some((base, names)) = self.view_written_columns(&s.table, s.columns.as_deref()) else {
+            return Vec::new();
+        };
+        let cols = cat
+            .get(&base)
+            .map_or(&[][..], |t| t.schema().columns.as_slice());
+        let base_col = |n: &String| cols.iter().find(|c| c.name == *n);
+        names
+            .iter()
+            .map(|n| n.as_ref().and_then(base_col))
+            .collect()
     }
 
     /// The columns a MySQL session's `INSERT … SELECT` writes, in the order
@@ -226,8 +240,8 @@ impl crate::Engine {
         };
         let read = crate::mysql_origins::of_select(q, &cx, 0).unwrap_or_default();
         let mut members = read.into_iter().map(|(_, o)| o.and_then(|o| o.members));
-        (written.into_iter())
-            .map(|c| (c, members.next().flatten()))
+        (written.into_iter().flatten())
+            .map(|c| (c.clone(), members.next().flatten()))
             .collect()
     }
 }

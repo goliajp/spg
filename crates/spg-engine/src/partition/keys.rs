@@ -42,6 +42,8 @@ fn is_float(ty: spg_storage::DataType) -> bool {
 
 /// A key value as its column holds it: text or a number given for another
 /// type is read as that type, a timestamptz in the session's zone (`ctx`).
+/// A MySQL session's all-zero date text is the zero value, which only places
+/// the row: the partition the row lands in judges the text as written.
 pub(crate) fn key_as_column(
     v: Value<'static>,
     col: &spg_storage::ColumnSchema,
@@ -49,6 +51,17 @@ pub(crate) fn key_as_column(
 ) -> Result<Value<'static>, EngineError> {
     use spg_storage::DataType as D;
     match (v, ctx) {
+        (Value::Text(s), Some(ctx))
+            if ctx.mysql_dialect
+                && !crate::replay_mode::older_release()
+                && matches!(col.ty, D::Date | D::Timestamp | D::Timestamptz)
+                && crate::eval::mysql_dates::zero(&s).is_some() =>
+        {
+            Ok(match col.ty {
+                D::Date => Value::ZeroDate,
+                _ => Value::ZeroTimestamp,
+            })
+        }
         (Value::Text(s), Some(ctx)) if col.ty == D::Timestamptz => {
             let cast = Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(spg_sql::ast::Literal::String(
