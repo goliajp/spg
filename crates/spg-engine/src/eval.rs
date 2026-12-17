@@ -4228,7 +4228,7 @@ pub(crate) fn extract_from_value(
     }
     if crate::zero_dates::is_zero(&v) {
         return match crate::zero_dates::unrepresentable(&v, None, None) {
-            Some(e) if !ctx.mysql_dialect => Err(e),
+            Some(e) if !ctx.mysql_dialect || crate::zero_dates::refuses() => Err(e),
             _ => Ok(mysql_zero_fns::extracted(field)),
         };
     }

@@ -771,36 +771,18 @@ fn handle_pg_simple_query(
             drain_notices(state, wbuf)?;
             drain_notifications(state, wbuf, conn_state)?;
             let n = rows.len();
-            // v7.37.x (SPGS PROJ wire encode tax) — calibrate the per-row reservation against the
-            // first encoded row so a 25 k-row PROJ doesn't trigger a mid-write `Vec::reserve` (each
-            // grow re-memcpys the accumulated buffer — at 25 k rows × ~100 B/row = 2.5 MB the
-            // doubling sequence from
-            // 1.6 MB reserved costs ~1.6 MB extra memcpy). Encode one
-            // row first to learn its byte size, then `reserve` enough headroom for the remaining (n
-            // - 1) rows + the CommandComplete tail. v7.37.42-arena Phase 3 — fallback materialised
-            // path also gets a per-SELECT arena for the cell text-format fallback payloads. Dropped
-            // at end of branch.
-            let mat_arena = bumpalo::Bump::new();
-            let (wire_style, wire_tz) = crate::handles::local(state)
-                .map(|e| (e.render_style(), e.session_tz()))
-                .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
-            if let Some((first, rest)) = rows.split_first() {
-                let before = wbuf.len();
-                encode_data_row(wbuf, &columns, first, &mat_arena, &wire_style, &wire_tz)?;
-                let first_size = wbuf.len() - before;
-                if rest.len() > 0 {
-                    wbuf.reserve(first_size.saturating_mul(rest.len()).saturating_add(32));
-                }
-                for row in rest {
-                    encode_data_row(wbuf, &columns, row, &mat_arena, &wire_style, &wire_tz)?;
-                }
+            if let Err(e) = zero_dates::encode_rows(wbuf, &columns, &rows, state) {
+                zero_dates::send_refusal(wbuf, &e, sql, state, conn_state)?;
+                *tx_state = after_error(state, conn_state);
+            } else {
+                // v7.39 (round 131) — a RETURNING result keeps its DML tag (`INSERT 0 n` /
+                // `UPDATE n` / `DELETE n` / `MERGE n`), only a real SELECT/VALUES/SHOW tags
+                // `SELECT n`.
+                send_command_complete(
+                    wbuf,
+                    &command_tag_for_rows_sql(sql, n, execute_verb_for(state, sql)),
+                )?;
             }
-            // v7.39 (round 131) — a RETURNING result keeps its DML tag (`INSERT 0 n` / `UPDATE n` /
-            // `DELETE n` / `MERGE n`), only a real SELECT/VALUES/SHOW tags `SELECT n`.
-            send_command_complete(
-                wbuf,
-                &command_tag_for_rows_sql(sql, n, execute_verb_for(state, sql)),
-            )?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
             // A COMMIT/END that ran in an aborted tx was rolled back — tag it so.
@@ -985,18 +967,16 @@ fn handle_pg_simple_query_one_into_wbuf(
             )?;
             drain_notices(state, wbuf)?;
             drain_notifications(state, wbuf, conn_state)?;
-            let mat_arena = bumpalo::Bump::new();
-            let (wire_style, wire_tz) = crate::handles::local(state)
-                .map(|e| (e.render_style(), e.session_tz()))
-                .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
-            for row in &rows {
-                encode_data_row(wbuf, &columns, row, &mat_arena, &wire_style, &wire_tz)?;
+            if let Err(e) = zero_dates::encode_rows(wbuf, &columns, &rows, state) {
+                zero_dates::send_refusal(wbuf, &e, sql, state, conn_state)?;
+                *tx_state = after_error(state, conn_state);
+            } else {
+                // v7.39 (round 131) — RETURNING keeps its DML tag; SELECT tags `SELECT n`.
+                send_command_complete(
+                    wbuf,
+                    &command_tag_for_rows_sql(sql, rows.len(), execute_verb_for(state, sql)),
+                )?;
             }
-            // v7.39 (round 131) — RETURNING keeps its DML tag; SELECT tags `SELECT n`.
-            send_command_complete(
-                wbuf,
-                &command_tag_for_rows_sql(sql, rows.len(), execute_verb_for(state, sql)),
-            )?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
             let tag = command_tag_with_execute_verb(sql, affected, execute_verb_for(state, sql));
@@ -1528,7 +1508,7 @@ fn run_pg_session(
             e.set_session_authenticated();
         }
     }
-    crate::handles::install_endpoints(state, &conn_state);
+    crate::handles::install_postgresql_client(state, &conn_state);
 
     // NOLOGIN, VALID UNTIL (bounding a password only), CONNECTION LIMIT
     if let Some((code, msg)) = crate::login_limits::pg(state, &user, &conn_state, pw) {
@@ -4055,7 +4035,7 @@ fn handle_execute(
         && let Some(susp) = p.suspended.as_mut()
     {
         let done = resume::next_batch(susp, max_rows, out, state, conn_state.tx_id)
-            .map_err(|e| proto(e.to_string()))?;
+            .map_err(|e| zero_dates::resumed(&row_error(e), conn_state))?;
         if done {
             p.suspended = None;
         }

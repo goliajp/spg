@@ -624,6 +624,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let start_us = self.stat_window(sql);
         self.install_statement_names();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
         // v7.38 Epic P (panic isolation) — Slice 3: route this read-only prepared-SELECT hot path
@@ -632,9 +633,8 @@ impl Engine {
         // `EngineError::Internal`, so it never unwinds through the caller's engine `RwLock` write
         // guard (poisoning it) or aborts the process. This path is read-only, so the firewall's
         // `discard_tx_on_panic` is a no-op (no shadow / writer version to drop) — exactly right:
-        // nothing to roll back, just catch + survive. `exec_select_cancel` materialises its
-        // `QueryResult` synchronously, so the whole result is produced inside the catch (statement
-        // boundary only — no per-row cost).
+        // nothing to roll back, just catch + survive. The whole result is produced inside the
+        // catch (statement boundary only — no per-row cost).
         #[cfg(feature = "std")]
         let result = self.catch_stmt_panic(|s| s.exec_select_cancel(stmt, cancel));
         #[cfg(not(feature = "std"))]
@@ -957,6 +957,7 @@ impl Engine {
     {
         let start_us = self.stat_window(sql);
         self.install_statement_names();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let stmt = &*self.run_ready(stmt);
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
@@ -972,8 +973,8 @@ impl Engine {
         // read-only SELECT hot path through the SAME `catch_unwind` firewall.
         //
         // `exec_select_streaming` pushes every row through `emit` before it returns, so this one
-        // statement-level catch covers the whole stream at no per-row cost; a panic mid-stream
-        // leaves the same partial buffer plus `Err` the wire layer handles when `emit` fails
+        // statement-level catch covers the whole stream; a panic mid-stream leaves the partial
+        // buffer plus `Err` the wire layer handles when `emit` fails
         #[cfg(feature = "std")]
         let inner = self.catch_stmt_panic(|s| s.exec_select_streaming(stmt, cancel, &mut emit));
         #[cfg(not(feature = "std"))]
@@ -1741,11 +1742,10 @@ impl Engine {
         // A read-only transaction refuses writes.
         //
         // Here because this is the one point the simple-query and the prepared paths both pass
-        // through (see the note above on the warning-area clear, which is here for the same
-        // reason). `EXECUTE` and `DO` reach it again for their inner statement, which is how PG
-        // gets `DO $$ … INSERT … $$` to fail with `cannot execute INSERT` rather than something
-        // about DO. outside a block, a statement is its own transaction of the session's default
-        // mode (`default_transaction_read_only`); a follower refuses first, in its own words
+        // through. `EXECUTE` and `DO` reach it again for their inner statement, so `DO $$ … INSERT …
+        // $$` fails with `cannot execute INSERT`. Outside a block, a statement is its own
+        // transaction of the session's default mode (`default_transaction_read_only`); a follower
+        // refuses first, in its own words.
         self.recovery_refusal(&stmt)?;
         if let Some(tag) = stmt.read_only_violation_tag()
             && if self
@@ -3227,8 +3227,9 @@ impl Engine {
             result_cols.iter().map(|c| c.name.clone()).collect();
         let encoder = crate::copy::CopyToEncoder::new(options, &out_names, None)?;
         let encode_cells = |cells: &[Option<alloc::string::String>]| encoder.encode(cells);
-        let cell_text = |v: &Value, ty: spg_storage::DataType| {
-            crate::copy::copy_cell_text(v, Some(ty), &style, &tz)
+        let cell_text = |v: &Value, c: &spg_storage::ColumnSchema| {
+            crate::zero_refusal::check_cell(v, Some(c))?;
+            Ok(crate::copy::copy_cell_text(v, Some(c.ty), &style, &tz))
         };
         let mut out_rows: alloc::vec::Vec<spg_storage::Row<'static>> = alloc::vec::Vec::new();
         if options.header {
@@ -3240,11 +3241,9 @@ impl Engine {
         }
         for row in &result_rows {
             cancel.check()?;
-            let cells: alloc::vec::Vec<Option<alloc::string::String>> = result_cols
-                .iter()
-                .enumerate()
-                .map(|(p, c)| row.values.get(p).and_then(|v| cell_text(v, c.ty)))
-                .collect();
+            let cells = (row.values.iter().zip(&result_cols))
+                .map(|(v, c)| cell_text(v, c))
+                .collect::<Result<alloc::vec::Vec<_>, EngineError>>()?;
             out_rows.push(spg_storage::Row::new(alloc::vec![Value::text(
                 encode_cells(&cells)
             )]));

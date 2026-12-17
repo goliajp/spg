@@ -740,12 +740,10 @@ fn run_stmts<'s>(
                 hint,
                 options,
             } => {
-                // Resolve every %-format placeholder by evaluating
-                // each arg expression and rendering its Value.
+                // resolve every %-format placeholder by evaluating and rendering its argument
                 let mut rendered_args: Vec<String> = Vec::with_capacity(args.len());
                 for a in args {
-                    // a timestamptz variable prints in the session's zone,
-                    // which its value alone cannot say
+                    // a timestamptz variable prints in the session's zone, which its value cannot say
                     let shown = types::shown_as_text(a, locals);
                     let v = eval_with_new_old_and_locals(
                         shown.as_ref().unwrap_or(a),
@@ -758,6 +756,7 @@ fn run_stmts<'s>(
                         ctx.default_text_search_config,
                         ctx.select_into_resolver,
                     )
+                    .and_then(raise_options::told)
                     .map_err(|cause| TriggerError::EvalFailed {
                         function: ctx.function.into(),
                         cause,
@@ -765,8 +764,7 @@ fn run_stmts<'s>(
                     rendered_args.push(raise_options::value_to_display_string(&v));
                 }
                 let mut resolved = raise_options::format_raise_message(message, &rendered_args);
-                // 9.0.0 — `USING DETAIL = …` / `HINT = …` ride in the
-                // message, which is the shape the wire already splits into the `D` and `H` fields.
+                // `USING DETAIL = …` / `HINT = …` ride in the message: the wire splits them off
                 let mut eval_opt = |e: &Option<Expr>| -> Result<Option<String>, TriggerError> {
                     let Some(e) = e else { return Ok(None) };
                     let v = eval_with_new_old_and_locals(
@@ -780,6 +778,7 @@ fn run_stmts<'s>(
                         ctx.default_text_search_config,
                         ctx.select_into_resolver,
                     )
+                    .and_then(raise_options::told)
                     .map_err(|cause| TriggerError::EvalFailed {
                         function: ctx.function.into(),
                         cause,
@@ -1087,6 +1086,7 @@ fn run_stmts<'s>(
                             ctx.default_text_search_config,
                             ctx.select_into_resolver,
                         )
+                        .and_then(raise_options::told)
                         .map_err(|cause| TriggerError::EvalFailed {
                             function: ctx.function.into(),
                             cause,

@@ -73,6 +73,7 @@ impl Engine {
     /// folds them in its session zone (`Engine::zone_folded`).
     pub fn prepare_select_streaming(&self, sql: &str) -> Result<PreparedSelect, EngineError> {
         let (mut stmt, by_path) = self.parse_for_streaming(sql)?;
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         // r1043 — the shared pre-pass. This was the third copy of the
         // list; see `Engine::preprocess`.
         let clock_folded = self.fold_clock_calls(&mut stmt);
@@ -110,6 +111,7 @@ impl Engine {
         cancel.check()?;
         self.install_statement_names();
         let _stmt_clock = self.begin_statement();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let s = &*self.run_ready(s);
         let s = &*self.counts_resolved(s, cancel)?;
         self.arm_row_marks(s);
@@ -141,6 +143,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let s = &*self.run_ready(s);
         let s = &*self.counts_resolved(s, cancel)?;
         // this path can short-circuit straight into the scalarsq streaming executor
@@ -201,6 +204,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let s = &*self.run_ready(s);
         if self.read_calls_changing_function(s) {
             return Err(EngineError::NeedsWriteSection);
@@ -258,6 +262,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let (mut stmt, _) = self.parse_for_streaming(sql)?;
         // r1043 — the shared pre-pass. THIS is the route every autocommit SELECT takes over the
         // wire, and it was the copy that mattered: `WHERE b = decode(lpad(to_hex(7),16,'0'),'hex')`
@@ -306,6 +311,7 @@ impl Engine {
         cancel.check()?;
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let (mut stmt, notices) = self.parse_leaving_collations(sql, true)?;
         self.refuse_duplicate_names(&stmt)?;
         // the same pre-pass `prepare` runs: every autocommit SELECT over
@@ -354,6 +360,7 @@ impl Engine {
         // path, not through `execute`.
         self.acl_check_statement(&stmt)?;
         self.install_statement_names();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         self.resolve_limit_exprs_in_statement(&mut stmt, cancel)?;
         let result = match stmt {
             Statement::Select(s) => self.exec_select_cancel(&s, cancel),

@@ -62,6 +62,7 @@ pub(crate) fn shift(
         Value::Timestamp(t) => *t,
         Value::Null => return Ok(Value::Null),
         other => {
+            crate::zero_dates::refuse(core::slice::from_ref(other))?;
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
                     "timezone() needs DATE or TIMESTAMP, got {}",

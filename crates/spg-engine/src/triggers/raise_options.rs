@@ -9,6 +9,7 @@ use spg_sql::ast::{Expr, RaiseErrcode};
 use spg_storage::Value;
 
 use super::TriggerError;
+use crate::eval::EvalError;
 
 /// Whether the statement wrote a format string of its own, rather than a
 /// condition name or SQLSTATE standing in as its message.
@@ -90,6 +91,13 @@ pub(super) fn format_raise_message(fmt: &str, args: &[String]) -> String {
         }
     }
     out
+}
+
+/// `v`, which a message shows the client; a zero date only MySQL's reads.
+pub(super) fn told(v: Value<'static>) -> Result<Value<'static>, EvalError> {
+    let mysql = crate::mysql_div_zero::active() || crate::replay_mode::active();
+    crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(&v))?;
+    Ok(v)
 }
 
 /// A RAISE argument as PostgreSQL writes it into the message: the value's

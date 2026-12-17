@@ -5545,6 +5545,7 @@ pub(crate) fn update_state(
             if is_null {
                 return Ok(());
             }
+            crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(v))?;
             let rendered = match v {
                 Value::Numeric { .. } | Value::NumericBig(_) if mysql && name == "group_concat" => {
                     Some(Value::text(crate::eval::value_to_text(v)))
@@ -5728,9 +5729,7 @@ pub(crate) fn update_state(
             if is_null && name.ends_with("_strict") {
                 return Ok(());
             }
-            if !mysql {
-                crate::zero_dates::refuse(core::slice::from_ref(v))?;
-            }
+            crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(v))?;
             st.items.push(v.clone().into_owned());
             // the ORDER BY key, by which finalize_synth_rows sorts the elements
             if let Some(k) = order_keys {
@@ -5749,10 +5748,8 @@ pub(crate) fn update_state(
             if matches!(val, Value::Null) && name.contains("_strict") {
                 return Ok(());
             }
-            if !mysql {
-                crate::zero_dates::refuse(core::slice::from_ref(v))?;
-                crate::zero_dates::refuse(core::slice::from_ref(&val))?;
-            }
+            crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(v))?;
+            crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(&val))?;
             if name.contains("_unique") {
                 let kt = match v {
                     Value::Text(s) | Value::Json(s) => s.to_string(),

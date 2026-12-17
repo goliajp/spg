@@ -53,7 +53,7 @@ pub fn unrepresentable(
 }
 
 /// Refuse the first zero value among `values` or in a record of them, which
-/// no PostgreSQL array, function or JSON takes.
+/// no PostgreSQL array, function, text or JSON takes.
 pub(crate) fn refuse(values: &[Value<'_>]) -> Result<(), EvalError> {
     values
         .iter()
@@ -62,11 +62,21 @@ pub(crate) fn refuse(values: &[Value<'_>]) -> Result<(), EvalError> {
         .map_or(Ok(()), Err)
 }
 
+/// [`refuse`] for an expression that a MySQL client may read, when `mysql`.
+pub(crate) fn refuse_unless(mysql: bool, values: &[Value<'_>]) -> Result<(), EvalError> {
+    if mysql && !refuses() {
+        return Ok(());
+    }
+    refuse(values)
+}
+
 /// The zero value `v` is or holds in a record.
-fn zero_in<'v, 'a>(v: &'v Value<'a>) -> Option<&'v Value<'a>> {
+pub(crate) fn zero_in<'v, 'a>(v: &'v Value<'a>) -> Option<&'v Value<'a>> {
     match v {
-        Value::Composite(fields) => fields.iter().find_map(|(_, v)| zero_in(v)),
-        v => is_zero(v).then_some(v),
+        Value::ZeroDate | Value::ZeroTimestamp => Some(v),
+        Value::Composite(fields) => fields.iter().find_map(|(_, f)| zero_in(f)),
+        Value::RecordArray(items) => items.iter().find_map(zero_in),
+        _ => None,
     }
 }
 
@@ -139,37 +149,59 @@ pub(crate) fn text_order(a: &Value<'_>, b: &Value<'_>) -> Option<Ordering> {
     order(&read(a)?, &read(b)?)
 }
 
+/// How the running MySQL statement takes a zero date.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Taken {
+    /// Its `sql_mode` has no `NO_ZERO_DATE`.
+    reads: bool,
+    /// Its client is PostgreSQL's, whose types hold none.
+    refuses: bool,
+}
+
 #[cfg(feature = "std")]
 std::thread_local! {
-    /// The running MySQL statement's `sql_mode` has no `NO_ZERO_DATE`.
-    static READ: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    static TAKEN: core::cell::Cell<Taken> = const {
+        core::cell::Cell::new(Taken { reads: false, refuses: false })
+    };
 }
 
 /// Begin a statement of a MySQL session whose `sql_mode` is `mode` (`None`
-/// for MySQL's default); what held before, for [`leave`]. A release before
-/// 9.2.0 read none, so the statements it logged do not.
-pub(crate) fn enter(mode: Option<&str>) -> bool {
-    let read = mode.is_some_and(|m| !m.to_ascii_uppercase().contains("NO_ZERO_DATE"))
+/// for MySQL's default) and whose client `refuses` a zero date; what held
+/// before, for [`leave`]. A release before 9.2.0 read none, so the
+/// statements it logged do not.
+pub(crate) fn enter(mode: Option<&str>, refuses: bool) -> Taken {
+    let reads = mode.is_some_and(|m| !m.to_ascii_uppercase().contains("NO_ZERO_DATE"))
         && !crate::replay_mode::older_release();
+    let now = Taken { reads, refuses };
     #[cfg(feature = "std")]
-    return READ.with(|r| r.replace(read));
+    return TAKEN.with(|t| t.replace(now));
     #[cfg(not(feature = "std"))]
-    read
+    now
 }
 
-pub(crate) fn leave(was: bool) {
+pub(crate) fn leave(was: Taken) {
     #[cfg(feature = "std")]
-    READ.with(|r| r.set(was));
+    TAKEN.with(|t| t.set(was));
     #[cfg(not(feature = "std"))]
     let _ = was;
 }
 
+fn taken() -> Taken {
+    #[cfg(feature = "std")]
+    return TAKEN.with(core::cell::Cell::get);
+    #[cfg(not(feature = "std"))]
+    Taken::default()
+}
+
 /// Whether the running statement reads `0000-00-00` as a date.
 pub(crate) fn readable() -> bool {
-    #[cfg(feature = "std")]
-    return READ.with(core::cell::Cell::get);
-    #[cfg(not(feature = "std"))]
-    false
+    taken().reads
+}
+
+/// Whether the running MySQL statement answers a PostgreSQL client, to
+/// which every reading of a zero date is an error.
+pub(crate) fn refuses() -> bool {
+    taken().refuses
 }
 
 /// What a cast of the zero value `v` gives; `None` when the cast's own rules
@@ -183,11 +215,12 @@ pub(crate) fn cast(
     if let Some(v) = of_target(v, target) {
         return Some(Ok(v));
     }
+    let zero = zero_in(v)?;
+    if !mysql || refuses() {
+        return unrepresentable(zero, None, None).map(Err);
+    }
     if !is_zero(v) {
         return None;
-    }
-    if !mysql {
-        return unrepresentable(v, None, None).map(Err);
     }
     let ty = match target {
         CastTarget::Date => DataType::Date,
@@ -242,10 +275,14 @@ pub(crate) fn operator(
         op,
         BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
     );
-    if compares || !(is_zero(l) || is_zero(r)) {
+    if compares {
         return None;
     }
-    if crate::mysql_div_zero::active() {
+    let zero = zero_in(l).or_else(|| zero_in(r))?;
+    if crate::mysql_div_zero::active() && !refuses() {
+        if !(is_zero(l) || is_zero(r)) {
+            return None;
+        }
         let digits = |v: &Value<'_>| {
             let v = v.clone().into_owned();
             crate::eval::mysql_operands::temporal_number(v)
@@ -257,7 +294,7 @@ pub(crate) fn operator(
             _ => Ok(Value::Null),
         });
     }
-    unrepresentable(if is_zero(l) { l } else { r }, None, None).map(Err)
+    unrepresentable(zero, None, None).map(Err)
 }
 
 /// `v` as the constant a statement's text holds.

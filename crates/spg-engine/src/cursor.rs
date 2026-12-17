@@ -393,7 +393,11 @@ impl crate::Engine {
         &mut self,
         query: spg_sql::ast::Statement,
     ) -> Result<(Vec<ColumnSchema>, Vec<Row<'static>>), EngineError> {
-        match self.execute_stmt_with_cancel(query, crate::CancelToken::none())? {
+        // the client reads none of them yet: FETCH judges the rows it returns
+        let later = core::mem::replace(&mut self.sess_mut().reader.later, true);
+        let result = self.execute_stmt_with_cancel(query, crate::CancelToken::none());
+        self.sess_mut().reader.later = later;
+        match result? {
             crate::QueryResult::Rows { columns, rows } => Ok((columns, rows)),
             _ => Err(EngineError::Unsupported(String::from(
                 "DECLARE CURSOR requires a query that returns rows",

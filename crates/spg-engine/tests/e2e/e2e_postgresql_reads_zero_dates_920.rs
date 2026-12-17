@@ -31,6 +31,12 @@ fn postgresql_refuses_to_read_it() {
         "SELECT json_agg(d) FROM z",
         "SELECT jsonb_object_agg(id, d) FROM z",
         "SELECT json_agg(z) FROM z",
+        "SELECT z::text FROM z",
+        "SELECT '' || z FROM z",
+        "SELECT z || '' FROM z",
+        "SELECT md5(z::text) FROM z",
+        "SELECT concat(z) FROM z",
+        "SELECT (array_agg(z))::text FROM z",
     ] {
         let (code, text) = state(&mut e, sql);
         assert_eq!(code, "22008", "{sql}: {text}");
@@ -39,15 +45,23 @@ fn postgresql_refuses_to_read_it() {
             "{sql}: {text}"
         );
     }
-    let (code, text) = state(&mut e, "SELECT dt - interval '1 day' FROM z");
-    assert_eq!(code, "22008", "{text}");
-    assert!(
-        text.contains(
-            "MySQL zero datetime '0000-00-00 00:00:00' cannot be represented as timestamp \
-             without time zone"
-        ),
-        "{text}"
-    );
+    for sql in [
+        "SELECT dt - interval '1 day' FROM z",
+        "SELECT dt AT TIME ZONE 'UTC' FROM z",
+        "SELECT extract(epoch FROM dt) FROM z",
+        "SELECT age(dt) FROM z",
+        "SELECT dt::date FROM z",
+    ] {
+        let (code, text) = state(&mut e, sql);
+        assert_eq!(code, "22008", "{sql}: {text}");
+        assert!(
+            text.contains(
+                "MySQL zero datetime '0000-00-00 00:00:00' cannot be represented as timestamp \
+                 without time zone"
+            ),
+            "{sql}: {text}"
+        );
+    }
     check(
         &mut e,
         &[
@@ -55,6 +69,28 @@ fn postgresql_refuses_to_read_it() {
             ("SELECT id FROM z ORDER BY d", &["1", "2"]),
         ],
     );
+}
+
+#[test]
+fn a_message_shows_no_zero_date() {
+    let mut e = my();
+    e.set_mysql_dialect(false);
+    let told = |e: &mut Engine, how: &str| {
+        e.execute(&format!(
+            "DO $$ DECLARE r record; BEGIN SELECT id, d INTO r FROM z WHERE id = 1; {how}; END $$"
+        ))
+        .map(|_| ())
+        .map_err(|e| spg_engine::sqlstate::error_to_wire(&e).0.into_owned())
+    };
+    assert_eq!(told(&mut e, "RAISE NOTICE '%', r.id"), Ok(()));
+    for how in [
+        "RAISE NOTICE '%', r.d",
+        "RAISE NOTICE '%', r",
+        "RAISE NOTICE 'x' USING DETAIL = r.d",
+        "ASSERT false, r.d",
+    ] {
+        assert_eq!(told(&mut e, how), Err("22008".into()), "{how}");
+    }
 }
 
 #[test]
@@ -77,4 +113,17 @@ fn the_error_names_the_column_and_its_type() {
         )
     );
     assert!(spg_engine::zero_dates::unrepresentable(&Value::Date(0), None, None).is_none());
+}
+
+/// COPY is PostgreSQL's whatever dialect runs it.
+#[test]
+fn a_copy_of_a_mysql_session_refuses_it() {
+    let mut e = my();
+    for copy in ["z (id, d)", "(SELECT id, d FROM z)"] {
+        let sql = format!("COPY {copy} TO STDOUT");
+        let err = e.execute(&sql).expect_err(&sql);
+        let (code, text) = spg_engine::sqlstate::error_to_wire(&err);
+        assert_eq!(code, "22008", "{sql}: {text}");
+        assert!(text.contains("in column \"d\""), "{sql}: {text}");
+    }
 }

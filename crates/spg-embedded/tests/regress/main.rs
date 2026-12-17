@@ -35,6 +35,7 @@ mod json_checkpoint_v7387;
 mod long_array_checkpoint_920;
 mod merge_target_name_920;
 mod monitoring_view_columns_920;
+mod mysql_zero_date_reads_920;
 mod overlaps_920;
 mod overload_string_types_920;
 mod partition_constraint_920;

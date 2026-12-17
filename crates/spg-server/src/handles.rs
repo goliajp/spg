@@ -301,6 +301,15 @@ pub(crate) fn install_identity(state: &ServerState, pid: u32, user: &str) {
     }
 }
 
+/// [`install_endpoints`] of a client of the PostgreSQL protocol, which it
+/// stays whatever dialect its session then speaks.
+pub(crate) fn install_postgresql_client(state: &ServerState, conn: &crate::ConnState) {
+    install_endpoints(state, conn);
+    if let Ok(mut e) = local(state) {
+        e.set_postgresql_client();
+    }
+}
+
 /// The connection's two ends, for `inet_client_addr()` and its siblings.
 pub(crate) fn install_endpoints(state: &ServerState, conn: &crate::ConnState) {
     if let Ok(mut e) = local(state) {

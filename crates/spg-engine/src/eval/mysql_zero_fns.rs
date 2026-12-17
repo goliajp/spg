@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use spg_storage::Value;
 
 use super::{EvalContext, EvalError};
-use crate::zero_dates::is_zero;
+use crate::zero_dates::{is_zero, unrepresentable, zero_in};
 
 const DAY: i64 = 86_400_000_000;
 
@@ -31,11 +31,10 @@ pub(super) fn call(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
-    if !ctx.mysql_dialect {
-        return (!ANY.contains(&name))
-            .then(|| crate::zero_dates::refuse(args).err())
-            .flatten()
-            .map(Err);
+    let zero = args.iter().find_map(zero_in)?;
+    if !ctx.mysql_dialect || crate::zero_dates::refuses() {
+        let refused = unrepresentable(zero, None, None).filter(|_| !ANY.contains(&name));
+        return refused.map(Err);
     }
     if !args.iter().any(is_zero) {
         return None;

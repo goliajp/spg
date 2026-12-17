@@ -886,9 +886,8 @@ pub(crate) struct SessionBag {
     /// does not carry it, so this starts false — and unlike [`SessionBag::mysql_strict`], false IS
     /// the zero value.
     pub(crate) mysql_ansi_quotes: bool,
-    /// Whether this session speaks MySQL, set by the mysql-wire on connect
-    /// and by `SET sql_mode`. Every dialect question reads this, not
-    /// `backslash_escapes`, which `NO_BACKSLASH_ESCAPES` turns off alone.
+    /// Whether this session speaks MySQL: the mysql-wire and `SET sql_mode` set it. Dialect
+    /// questions read this, not `backslash_escapes`, which `NO_BACKSLASH_ESCAPES` turns off alone.
     pub(crate) speaks_mysql: bool,
     /// v7.39.2 — is `ONLY_FULL_GROUP_BY` in this session's `sql_mode`?
     ///
@@ -897,8 +896,7 @@ pub(crate) struct SessionBag {
     /// 1055`. The rule SPG needs was already there — it is PostgreSQL's, enforced on the PG side
     /// and switched off wholesale for the dialect.
     ///
-    /// Starts TRUE, because MySQL's default has it. `SET sql_mode` to a
-    /// list without it restores the loose behaviour, which is also MySQL's.
+    /// Starts TRUE, as MySQL's default has it; a `sql_mode` without it is loose, as MySQL is.
     pub(crate) mysql_only_full_group_by: bool,
     /// v7.38.18 (C12) — the MySQL diagnostics area: what the last warning-generating statement bent
     /// (`Warning 1265 Data truncated`), for `SHOW WARNINGS` and `@@warning_count`. Cleared by the
@@ -992,6 +990,7 @@ pub(crate) struct SessionBag {
     pub(crate) pending_error_context: Option<String>,
     /// How many PL/pgSQL bodies are running: their statements are not top-level.
     pub(crate) routine_depth: u32,
+    pub(crate) reader: zero_refusal::Reader,
     /// How many triggers the running statement is nested in: `pg_trigger_depth()`.
     pub(crate) trigger_depth: core::sync::atomic::AtomicU32,
     pub(crate) routine_tx: crate::routine_tx::RoutineTx,
@@ -1122,6 +1121,7 @@ impl Default for SessionBag {
             older_release_statement: false,
             pending_error_context: None,
             routine_depth: 0,
+            reader: zero_refusal::Reader::default(),
             trigger_depth: core::sync::atomic::AtomicU32::new(0),
             routine_tx: Default::default(),
             unnamed_portals: 0,
