@@ -14,6 +14,7 @@ use alloc::string::String;
 use spg_sql::ast::Statement;
 use spg_storage::{StorageError, priv_bits};
 
+use crate::acl::{ColRead, column_privs, privs_of_roles};
 use crate::{Engine, EngineError};
 
 /// Set in the session a trigger's body runs in, where its definer is another account.
@@ -30,12 +31,16 @@ impl Engine {
                 crate::acl::table_denied(table)
             };
         }
-        EngineError::Unsupported(alloc::format!(
-            "{} command denied to user {} for table '{}'",
-            privilege_name(wanted),
+        EngineError::Unsupported(self.mysql_command_denied(privilege_name(wanted), table))
+    }
+
+    /// The refusal of the privileges MySQL calls `privileges` on `table`.
+    pub(crate) fn mysql_command_denied(&self, privileges: &str, table: &str) -> String {
+        alloc::format!(
+            "{privileges} command denied to user {} for table '{}'",
             self.denied_account(),
             spg_sql::namespace::relname(table)
-        ))
+        )
     }
 
     /// The refusal of `wanted` on one column, errno 1143.
@@ -79,7 +84,7 @@ impl Engine {
     /// held without a grant on the table: a superuser's, an account tier's
     /// or a predefined role's, or the database's or the schema's owner's
     /// (MySQL's privilege on `db.*`).
-    fn mysql_sees_missing(&self, key: &str, wanted: u16) -> bool {
+    pub(crate) fn mysql_sees_missing(&self, key: &str, wanted: u16) -> bool {
         let roles = self.effective_users().effective_roles(self.current_role());
         let baseline = self.coarse_tier_privs() | crate::predefined_roles::table_privs(&roles);
         if self.is_superuser() || baseline & wanted == wanted {
@@ -97,6 +102,29 @@ impl Engine {
         let schema = spg_sql::namespace::schema_of(key);
         crate::schema_acl::schema_owner(self.active_catalog(), schema)
             .is_some_and(|o| self.acts_as_owner(o))
+    }
+
+    /// Every privilege the session's role holds on the table or view
+    /// `name`, or on a column of it; `None` when there is neither.
+    pub(crate) fn mysql_relation_privs(&self, name: &str) -> Option<u16> {
+        let cat = self.active_catalog();
+        let role = self.current_role();
+        let roles = self.effective_users().effective_roles(role);
+        let held = if let Some(held) = self.view_privs(name, role) {
+            let column = self.view_columns_readable(name, &ColRead::default(), &roles);
+            held | if column { priv_bits::SELECT } else { 0 }
+        } else {
+            let schema = cat.get(name)?.schema();
+            let columns = schema.columns.iter().map(|c| column_privs(c, &roles));
+            columns.fold(
+                privs_of_roles(schema, self.table_owner(schema), &roles),
+                |a, b| a | b,
+            )
+        };
+        if self.is_superuser() {
+            return Some(priv_bits::ALL);
+        }
+        Some(held | self.coarse_tier_privs() | crate::predefined_roles::table_privs(&roles))
     }
 
     /// The host part MySQL gives the login: the client's address, or

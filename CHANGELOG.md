@@ -74,6 +74,8 @@ the current build; this file is a release-organized view.
   generated columns and defaults created by SPG 9.1.0: a strict `UPDATE`
   through a 9.1.0 view whose condition is decided by its left operand, such
   as `WHERE k > 0 OR vc = 1`, no longer fails with error 1292.
+- MySQL `SHOW TABLES` lists to an account only the tables and views it
+  holds a privilege on, as MySQL does.
 
 - In a MySQL session without strict `sql_mode`, `UPDATE … SET col = NULL`
   on a NOT NULL column stores MySQL's implicit value for the type and

@@ -5,7 +5,8 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{ColumnName, Expr, Literal};
 use spg_sql::mysql_show::{MysqlShow, MysqlShowFilter, MysqlShown};
-use spg_storage::{ColumnSchema, DataType, MysqlOrigin, Row, StorageError, Value};
+use spg_sql::namespace::bare_of;
+use spg_storage::{Catalog, ColumnSchema, DataType, MysqlOrigin, Row, StorageError, Value};
 
 use super::column_text::{self, Default};
 use crate::eval::mysql_numbers::value_is_zero;
@@ -190,10 +191,11 @@ impl Engine {
         let mut names: Vec<_> = tables
             .chain(views)
             .filter_map(|(key, kind)| {
-                let name = spg_sql::namespace::bare_of(key);
+                let name = bare_of(key);
                 (spg_sql::namespace::database_of(key) == catalog_db
-                    && !name.starts_with(spg_storage::Catalog::TEMP_NAME_MARKER)
-                    && cat.listed_name(key).is_some())
+                    && !name.starts_with(Catalog::TEMP_NAME_MARKER)
+                    && cat.listed_name(key).is_some()
+                    && self.mysql_relation_privs(key).is_some_and(|held| held != 0))
                 .then_some((name, kind))
             })
             .collect();
