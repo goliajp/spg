@@ -132,6 +132,24 @@ const CASES: &[Case] = &[
     ("(a json)", "insert into t values('[1.2345678901234567e-10,1.2345678901234567e-14,-1.2345678901234567e-15,2251799813685248.5,-4503599627370495.5,0.1234567890123456789,1.2345678901234567e-5,123456789.12345679,-1e-20,4503599627370496.0,0e5]')", 3481236321),
     ("(a json)", "insert into t values('[1.5e-13,1e-14,1.5e-14,1e-15,1.5e-15,1.5e-16,1e-16,1e-17,999999999999999.9,99999999999999.99]')", 1668819622),
     ("(a json)", r#"insert into t values('[1e14,1e15,1e16,123456789012345.5,1.5e-5,1e-10,0.00001234,123456789012345680000,18446744073709551616,-9223372036854775809,-9223372036854775808,1.7976931348623157e308,5e-324,100000000000000000000.5,1E2,0.1e1,-0,-0.0,0.30000000000000004,12345678901234567,1234567890123456.7,9007199254740993.0,1e21,1e-5,1e-4,3.0e-320]'),('{"k\\u0001":"\\b\\f\\n\\r\\t\\"\\\\\\/\\u001f\\u007f\\ud83d\\ude00","":1,"é":2,"zz":3,"a":1,"a":2, "ab":{"b":true,"a":false,"c":null}}'),('"s"'),('null'),('[]'),('{}'),('{ "x" : [ 1 , {} ] }')"#, 189426086),
+    ("(a date)", "insert into t values('0000-00-00')", 1430786406),
+    ("(a date not null)", "insert into t values('0000-00-00')", 4282505709),
+    ("(a datetime)", "insert into t values('0000-00-00 00:00:00')", 2837978102),
+    ("(a datetime not null)", "insert into t values('0000-00-00 00:00:00')", 3839933181),
+    ("(a datetime(1))", "insert into t values('0000-00-00 00:00:00')", 2255851711),
+    ("(a datetime(3))", "insert into t values('0000-00-00 00:00:00')", 2304390144),
+    ("(a datetime(6))", "insert into t values('0000-00-00 00:00:00')", 3532371385),
+    ("(a timestamp null)", "insert into t values('0000-00-00 00:00:00')", 1988518897),
+    ("(a timestamp(3) null)", "insert into t values('0000-00-00 00:00:00')", 2563081319),
+    ("(a timestamp(6) null)", "insert into t values('0000-00-00 00:00:00')", 21815026),
+    ("(a date default '0000-00-00')", "insert into t values(null)", 4282505709),
+    ("(a datetime(4) default '0000-00-00 00:00:00')", "insert into t values(null)", 3414111101),
+    ("(a timestamp(4) null default '0000-00-00 00:00:00')", "insert into t values(null)", 257594702),
+    ("(a date, b datetime, c timestamp null, d int)", "insert into t values('0000-00-00','0000-00-00','0000-00-00',1),('2026-12-17','2026-12-17 01:02:03','2026-12-17 01:02:03',2),(null,null,null,null)", 45312698),
+    ("(a date primary key)", "insert into t values('0000-00-00'),('2026-01-02')", 2963615958),
+    ("(a date)", "insert into t values('1000-01-01'),('9999-12-31'),('0001-01-01')", 3519437026),
+    ("(a datetime(6))", "insert into t values('1000-01-01 00:00:00.000001'),('9999-12-31 23:59:59.999999'),('0001-01-01')", 1785181601),
+    ("(a timestamp(6))", "insert into t values('1970-01-01 00:00:01'),('2038-01-19 03:14:07.999999')", 1319963805),
 ];
 
 fn checksum(s: &mut std::net::TcpStream, table: &str) -> Option<String> {
@@ -181,6 +199,64 @@ fn a_checksum_follows_the_rows_and_not_their_order() {
     let even = rows(&mut (1..=500).rev().map(|n| n * 2));
     exec_ok(&mut s, &format!("INSERT INTO same VALUES {even}"));
     assert_eq!(checksum(&mut s, "same").as_deref(), Some("3025558942"));
+}
+
+/// A column made over the PostgreSQL protocol keeps six digits of a second
+/// when it declares none: the numbers are MySQL's for that precision.
+#[test]
+fn a_postgresql_time_column_is_read_at_its_own_precision() {
+    let dir = unique_dir();
+    let (child, addrs) = crate::common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_pgwire()
+        .with_mysqlwire()
+        .spawn();
+    let _guard = crate::common::ChildGuard(child);
+    let mut pg = connect(addrs.pgwire.as_ref().unwrap());
+    let mut s = auth_open_mode(addrs.mysqlwire.as_ref().unwrap());
+    for (ty, value, sum) in [
+        ("timestamp", "2026-01-01 00:00:00.1", Some(1_141_430_227)),
+        ("timestamp", "2026-01-01 00:00:00.9", Some(670_721_545)),
+        ("timestamptz", "2026-01-01 00:00:00.9+00", Some(670_721_545)),
+        ("timestamp(2)", "2026-01-01 00:00:00.1", Some(3_196_735_402)),
+        ("time", "01:02:03.1", Some(2_746_542_330u32)),
+        ("time", "01:02:03.9", Some(3_225_835_808)),
+        ("time(2)", "01:02:03.9", Some(485_033_432)),
+        ("time", "24:00:00", Some(4_241_486_728)),
+        // what MySQL's columns do not hold
+        ("timestamp", "infinity", None),
+        ("timestamp", "-infinity", None),
+        ("timestamptz", "infinity", None),
+        ("timestamp", "10000-01-01", None),
+        ("timestamp", "0002-01-01 BC", None),
+        ("date", "infinity", None),
+        ("date", "10000-01-01", None),
+        ("date", "0002-01-01 BC", None),
+    ] {
+        ok(&mut pg, &format!("CREATE TABLE p (a {ty})"));
+        ok(&mut pg, &format!("INSERT INTO p VALUES ('{value}')"));
+        match sum {
+            Some(sum) => {
+                let got = checksum(&mut s, "p");
+                assert_eq!(got, Some(sum.to_string()), "{ty} {value}");
+            }
+            None => {
+                let (_, _, message) = err_of(&mut s, "CHECKSUM TABLE p");
+                let want = "column 'a' has no MySQL row format";
+                assert!(message.contains(want), "{ty} {value}: {message}");
+            }
+        }
+        ok(&mut pg, "DROP TABLE p");
+    }
+    // past the last second a MySQL TIMESTAMP holds
+    exec_ok(&mut s, "CREATE TABLE m (a TIMESTAMP NULL)");
+    for value in ["2038-01-19 03:14:08", "1970-01-01 00:00:00"] {
+        ok(&mut pg, "DELETE FROM m");
+        ok(&mut pg, &format!("INSERT INTO m VALUES ('{value}')"));
+        let (_, _, message) = err_of(&mut s, "CHECKSUM TABLE m");
+        let want = "column 'a' has no MySQL row format";
+        assert!(message.contains(want), "{value}: {message}");
+    }
 }
 
 #[test]

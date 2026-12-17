@@ -54,7 +54,9 @@ pub(crate) mod function_oids;
 pub(crate) mod indexes;
 pub(crate) mod lo_procs;
 mod mysql_keys;
-pub(crate) use mysql_keys::mysql_referential_constraints;
+pub(crate) use mysql_keys::{
+    mysql_key_column_usage, mysql_referential_constraints, mysql_table_constraints,
+};
 mod pg_aggregate;
 mod pg_conversion;
 pub(crate) mod pg_statistic_ext;
@@ -146,6 +148,7 @@ use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema, DataType, Row, SequenceDef, TableSchema, Value};
 
 use crate::ddl::column_storage;
+use crate::mysql_denial::held::Held;
 use crate::role_directory::RoleDirectory;
 use crate::show::column_text;
 use crate::{Engine, EngineError};
@@ -499,6 +502,7 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
 pub(crate) fn mysql_info_columns(
     cat: &Catalog,
     schema_name: &str,
+    held: &Held<'_>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("table_catalog", DataType::Text, false),
@@ -525,11 +529,7 @@ pub(crate) fn mysql_info_columns(
         ColumnSchema::new("srs_id", DataType::Int, true),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
-        // column it belongs in, while every catalog lookup below goes on `key`.
-        let key = tname;
-        let nsp = alloc::string::String::from(cat.listed_schema(&key));
+    for key in held.tables(cat) {
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
@@ -540,7 +540,8 @@ pub(crate) fn mysql_info_columns(
             continue;
         };
         let keys = crate::show::column_keys(cat, t);
-        for (i, col) in t.schema().columns.iter().enumerate() {
+        let listed = held.lists_column(&key);
+        for (i, col) in (t.schema().columns.iter().enumerate()).filter(|(i, _)| listed(*i)) {
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;
             rows.push(mysql_info_column_row(
@@ -554,14 +555,13 @@ pub(crate) fn mysql_info_columns(
             ));
         }
     }
-    for (vname, _) in (cat.views_all().iter()).filter(|(k, _)| cat.in_current_database(k)) {
-        let Some(vname) = cat.listed_name(vname) else {
+    for key in held.views(cat) {
+        let Some(vname) = cat.listed_name(key) else {
             continue;
         };
-        for (i, col) in crate::describe::describe_view_columns(cat, vname)
-            .iter()
-            .enumerate()
-        {
+        let listed = held.lists_column(key);
+        let columns = crate::describe::describe_view_key_columns(cat, key);
+        for (i, col) in columns.iter().enumerate().filter(|(i, _)| listed(*i)) {
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;
             rows.push(mysql_info_column_row(
@@ -715,9 +715,10 @@ fn mysql_info_column_row(
 /// `information_schema.TABLES` in MySQL's shape (21 columns, measured on
 /// 9.7.2), which a MySQL reflection reads for a table's engine and
 /// collation, with `table_schema` the database's name.
-fn mysql_info_tables(
+pub(crate) fn mysql_info_tables(
     cat: &Catalog,
     schema_name: &str,
+    held: &Held<'_>,
     next_auto: &dyn Fn(&str) -> Option<i64>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
@@ -779,11 +780,7 @@ fn mysql_info_tables(
         ])
     };
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
-        // column it belongs in, while every catalog lookup below goes on `key`.
-        let key = tname;
-        let nsp = alloc::string::String::from(cat.listed_schema(&key));
+    for key in held.tables(cat) {
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
@@ -797,8 +794,8 @@ fn mysql_info_tables(
             next_auto(&key).filter(|n| *n > 1),
         ));
     }
-    for (name, _) in (cat.views_all().iter()).filter(|(k, _)| cat.in_current_database(k)) {
-        let Some(name) = cat.listed_name(name) else {
+    for key in held.views(cat) {
+        let Some(name) = cat.listed_name(key) else {
             continue;
         };
         rows.push(row(name.to_string(), None, None));
@@ -935,13 +932,7 @@ pub(crate) use crate::prepared_stats::{
 /// v7.16.2 — synthesise `information_schema.tables`.
 pub(crate) fn synth_information_schema_tables(
     cat: &Catalog,
-    mysql: bool,
-    schema_name: &str,
-    next_auto: &dyn Fn(&str) -> Option<i64>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    if mysql {
-        return mysql_info_tables(cat, schema_name, next_auto);
-    }
     let schema = alloc::vec![
         ColumnSchema::new("table_catalog", DataType::Text, false),
         ColumnSchema::new("table_schema", DataType::Text, false),
@@ -2956,16 +2947,11 @@ pub(crate) fn synth_pg_enum(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stati
     (schema, rows)
 }
 
-/// `information_schema.table_constraints`, in the engine `mysql` picks: PostgreSQL 18.6 lists each
-/// NOT NULL column as a CHECK and names a key `<table>_pkey`; MySQL 9.7.2 lists no NOT NULL, calls
-/// every primary key `PRIMARY` and an unnamed foreign key `<table>_ibfk_<n>`.
+/// `information_schema.table_constraints` of a PostgreSQL session: PostgreSQL 18.6 lists each NOT
+/// NULL column as a CHECK and names a key `<table>_pkey`.
 pub(crate) fn synth_information_schema_table_constraints(
     cat: &Catalog,
-    mysql: Option<&str>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    if let Some(db) = mysql {
-        return mysql_keys::mysql_table_constraints(cat, db);
-    }
     let schema = alloc::vec![
         ColumnSchema::new("constraint_catalog", DataType::Text, false),
         ColumnSchema::new("constraint_schema", DataType::Text, false),
@@ -6991,13 +6977,7 @@ pub(crate) fn synth_info_sequences(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
 /// built once, in MySQL's order, and a PostgreSQL session is served the first nine.
 const KCU_PG_COLUMNS: usize = 9;
 
-pub(crate) fn synth_info_key_column_usage(
-    cat: &Catalog,
-    mysql: Option<&str>,
-) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    if let Some(db) = mysql {
-        return mysql_keys::mysql_key_column_usage(cat, db);
-    }
+pub(crate) fn synth_info_key_column_usage(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let mut schema = alloc::vec![
         ColumnSchema::new("constraint_catalog", DataType::Text, false),
         ColumnSchema::new("constraint_schema", DataType::Text, false),

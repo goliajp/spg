@@ -8,7 +8,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType, Row, Value};
 
 use crate::system_catalog::{
     CATALOG_RELATIONS, catalog_relation_columns, information_schema_data_type, is_serial,
-    mysql_column_collation, mysql_data_type_text_of, mysql_info_columns, udt_name_for,
+    mysql_column_collation, mysql_data_type_text_of, udt_name_for,
 };
 
 /// `information_schema.columns`: every table, view, system catalog and
@@ -19,13 +19,7 @@ mod type_facts;
 
 pub(crate) fn synth_information_schema_columns(
     cat: &Catalog,
-    mysql: bool,
-    // a MySQL session's database name, which reflection filters `table_schema` by
-    schema_name: &str,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    if mysql {
-        return mysql_info_columns(cat, schema_name);
-    }
     // PostgreSQL 18.6's 44 columns, from the list the view's own entry uses
     let schema = crate::info_schema::info_schema_columns("columns")
         .expect("information_schema.columns is listed");

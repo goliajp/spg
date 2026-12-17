@@ -883,20 +883,11 @@ impl Engine {
             }
             match view.as_str() {
                 "__spg_info_columns" => {
-                    let (schema, rows) = synth_information_schema_columns(
-                        self.active_catalog(),
-                        self.sess().speaks_mysql,
-                        &self.mysql_schema_name(),
-                    );
+                    let (schema, rows) = synth_information_schema_columns(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_info_tables" => {
-                    let (schema, rows) = synth_information_schema_tables(
-                        self.active_catalog(),
-                        self.sess().speaks_mysql,
-                        &self.mysql_schema_name(),
-                        &|key| self.mysql_next_auto(key),
-                    );
+                    let (schema, rows) = synth_information_schema_tables(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_class" => {
@@ -1408,9 +1399,7 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_info_key_column_usage" => {
-                    // v7.39.11 — the session's dialect decides the
-                    // column list; see the synthesiser.
-                    let (schema, rows) = synth_info_key_column_usage(self.active_catalog(), None);
+                    let (schema, rows) = synth_info_key_column_usage(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.REFERENTIAL_CONSTRAINTS.
@@ -1420,8 +1409,10 @@ impl Engine {
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.STATISTICS.
                 "__spg_info_statistics" => {
-                    let (schema, rows) = self
-                        .synth_info_statistics(self.active_catalog(), &self.mysql_schema_name());
+                    let cat = self.active_catalog();
+                    let keys = cat.visible_relation_keys();
+                    let (schema, rows) =
+                        self.synth_info_statistics(cat, &self.mysql_schema_name(), &keys);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.ROUTINES.
@@ -1457,7 +1448,6 @@ impl Engine {
                     let (schema, rows) =
                         crate::system_catalog::synth_information_schema_table_constraints(
                             self.active_catalog(),
-                            None,
                         );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }

@@ -184,6 +184,7 @@ impl Engine {
             }
         }
         let columns = self.mysql_show_table_columns(database, show, false);
+        let held = self.mysql_held();
         let tables = cat
             .iter_tables()
             .map(|table| (&table.schema().name, "BASE TABLE"));
@@ -195,7 +196,7 @@ impl Engine {
                 (spg_sql::namespace::database_of(key) == catalog_db
                     && !name.starts_with(Catalog::TEMP_NAME_MARKER)
                     && cat.listed_name(key).is_some()
-                    && self.mysql_relation_privs(key).is_some_and(|held| held != 0))
+                    && held.lists(key))
                 .then_some((name, kind))
             })
             .collect();

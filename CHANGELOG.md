@@ -75,7 +75,10 @@ the current build; this file is a release-organized view.
   through a 9.1.0 view whose condition is decided by its left operand, such
   as `WHERE k > 0 OR vc = 1`, no longer fails with error 1292.
 - MySQL `SHOW TABLES` lists to an account only the tables and views it
-  holds a privilege on, as MySQL does.
+  holds a privilege on, as MySQL does, and so do `tables`, `statistics`,
+  `table_constraints`, `check_constraints` and `referential_constraints`
+  of `information_schema`. Its `columns` and `key_column_usage` list only
+  the columns the account may SELECT, INSERT, UPDATE or reference.
 - Rows a freeze moved to a cold segment are read and written from another
   MySQL database, and behind a table of the same name earlier on the
   search path or in `pg_temp`. SPG 9.1.0 could leave them out of a read,

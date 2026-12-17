@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{MaintainedRelation, MysqlTableOperation};
 use spg_sql::namespace::{bare_of, database_of, is_qualified, schema_of};
-use spg_storage::{ColumnSchema, DataType, MysqlOrigin, ResultKind, Row, Value};
+use spg_storage::{ColumnSchema, DataType, MysqlOrigin, ResultKind, Row, RowLocator, Value};
 
 use crate::{Engine, EngineError, QueryResult};
 
@@ -117,14 +117,14 @@ impl Engine {
             }));
             let works = matches!(operation, Analyze | Optimize);
             if works
-                && matches!(found.kind, TargetKind::Table(_))
+                && let TargetKind::Table(keys) = &found.kind
                 && self
                     .mysql_unlocked(&target.name, operation == Optimize)
                     .is_none()
             {
-                tables.extend(
-                    self.maintained_tables(core::slice::from_ref(target), operation.name())?,
-                );
+                // the account's SELECT and INSERT are what MySQL asks for, not
+                // PostgreSQL's MAINTAIN
+                tables.extend(keys.iter().map(|k| (k.clone(), target.columns.clone())));
             }
         }
         if operation == Optimize {
@@ -178,6 +178,12 @@ impl Engine {
             {
                 corrupt("Inconsistent table layout".into())
             }
+            (TargetKind::Table(keys), Check)
+                if let unread = self.unreadable_frozen_rows(keys)
+                    && unread != 0 =>
+            {
+                corrupt(alloc::format!("{unread} frozen rows cannot be read"))
+            }
             (TargetKind::View, Check) => match self.refuse_write_through_invalid_view(name) {
                 Err(EngineError::Unsupported(message)) => corrupt(message),
                 other => other.map(|()| alloc::vec![ok])?,
@@ -196,6 +202,27 @@ impl Engine {
                 && table.rowids().len() == row_count
                 && table.rows().iter().all(|row| row.values.len() == width)
         })
+    }
+
+    /// How many rows a freeze moved out of the tables `keys` name no
+    /// segment gives back, which every read leaves out.
+    fn unreadable_frozen_rows(&self, keys: &[String]) -> usize {
+        let cat = self.active_catalog();
+        let tables = keys.iter().filter_map(|key| cat.get_by_key(key));
+        let mut unread = 0;
+        for table in tables.filter(|t| t.has_cold_rows_fast()) {
+            let key = &table.schema().name;
+            for (row, at) in table.cold_capable_indices().flat_map(|i| i.iter_asc()) {
+                for locator in at {
+                    if let RowLocator::Cold { segment_id, .. } = locator
+                        && cat.resolve_cold_locator(key, *segment_id, row).is_none()
+                    {
+                        unread += 1;
+                    }
+                }
+            }
+        }
+        unread
     }
 
     fn mysql_flush_tables(

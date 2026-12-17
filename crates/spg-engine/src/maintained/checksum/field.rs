@@ -13,6 +13,8 @@ use crate::system_catalog::{mysql_collation_name, mysql_is_character_type};
 const GROUP: usize = 9;
 const GROUP_BYTES: [usize; 10] = [0, 1, 1, 2, 2, 3, 3, 4, 4, 4];
 const SECOND: i64 = 1_000_000;
+/// The first second past the last a TIMESTAMP holds.
+const TIMESTAMP_END: i64 = 1 << 31;
 
 /// Whether the column is one MySQL keeps at the length of its value.
 pub(super) fn is_variable(col: &ColumnSchema) -> bool {
@@ -47,7 +49,6 @@ pub(super) fn value(col: &ColumnSchema, v: &Value<'_>, out: &mut Vec<u8>) -> Opt
         out.extend_from_slice(&integer(v)?.to_le_bytes()[..width]);
         return Some(());
     }
-    let fsp = col.mysql_fsp.unwrap_or(0);
     match (col.ty, v) {
         (DataType::Real, Value::Real(x)) => out.extend_from_slice(&x.to_le_bytes()),
         (DataType::Float, Value::Float(x)) => out.extend_from_slice(&x.to_le_bytes()),
@@ -55,22 +56,28 @@ pub(super) fn value(col: &ColumnSchema, v: &Value<'_>, out: &mut Vec<u8>) -> Opt
             decimal(&crate::eval::value_to_text(v), precision, scale, out)?;
         }
         (DataType::Date, Value::Date(days)) => {
-            let (y, m, d) = crate::eval::civil_from_days(*days);
-            let packed = u32::try_from(y).ok()? * 512 + m * 32 + d;
+            let (y, m, d) = civil(i64::from(*days))?;
+            let packed = y * 512 + m * 32 + d;
             out.extend_from_slice(&packed.to_le_bytes()[..3]);
         }
         (
             DataType::Timestamp | DataType::Timestamptz,
             Value::Timestamp(us) | Value::Timestamptz(us),
         ) => {
-            if col.mysql_declared_timestamp {
-                big_endian(us.div_euclid(SECOND), 4, out);
+            let seconds = us.div_euclid(SECOND);
+            if !col.mysql_declared_timestamp {
+                datetime(seconds, out)?;
+            } else if (1..TIMESTAMP_END).contains(&seconds) {
+                big_endian(seconds, 4, out);
             } else {
-                datetime(*us, out)?;
+                return None;
             }
-            fraction(us.rem_euclid(SECOND), fsp, out);
+            fraction(us.rem_euclid(SECOND), digits(col), out);
         }
-        (DataType::Time, Value::Time(us)) => time(*us, fsp, out),
+        // the bytes a NOT NULL column without a value holds too
+        (DataType::Date, Value::ZeroDate)
+        | (DataType::Timestamp | DataType::Timestamptz, Value::ZeroTimestamp) => zero(col, out)?,
+        (DataType::Time, Value::Time(us)) => time(*us, digits(col), out),
         (DataType::Year, Value::Year(y)) => {
             out.push(u8::try_from(y.saturating_sub(1900)).ok()?);
         }
@@ -92,7 +99,6 @@ pub(super) fn value(col: &ColumnSchema, v: &Value<'_>, out: &mut Vec<u8>) -> Opt
 
 /// What a column without a value holds when it has no constant DEFAULT.
 pub(super) fn zero(col: &ColumnSchema, out: &mut Vec<u8>) -> Option<()> {
-    let fsp = col.mysql_fsp.unwrap_or(0);
     let zeros = |n: usize, out: &mut Vec<u8>| out.resize(out.len() + n, 0);
     if let Some(all) = &col.inline_enum_variants {
         zeros(if all.len() > 255 { 2 } else { 1 }, out);
@@ -118,9 +124,9 @@ pub(super) fn zero(col: &ColumnSchema, out: &mut Vec<u8>) -> Option<()> {
             } else {
                 big_endian(DATETIME_ZERO, 5, out);
             }
-            fraction(0, fsp, out);
+            fraction(0, digits(col), out);
         }
-        DataType::Time => time(0, fsp, out),
+        DataType::Time => time(0, digits(col), out),
         DataType::Year => zeros(1, out),
         DataType::Bit(n) => zeros(n.div_ceil(8) as usize, out),
         DataType::Vector { .. } => {}
@@ -233,9 +239,21 @@ fn decimal(text: &str, precision: u16, scale: i16, out: &mut Vec<u8>) -> Option<
 
 const DATETIME_ZERO: i64 = 0x80_0000_0000;
 
-fn datetime(us: i64, out: &mut Vec<u8>) -> Option<()> {
-    let seconds = us.div_euclid(SECOND);
-    let (y, m, d) = crate::eval::civil_from_days(i32::try_from(seconds.div_euclid(86_400)).ok()?);
+/// The digits a time column keeps of a second: a PostgreSQL column that
+/// declares none keeps six.
+fn digits(col: &ColumnSchema) -> u8 {
+    col.mysql_fsp.or(col.time_precision).unwrap_or(6)
+}
+
+/// Year, month and day, for a year MySQL's dates have.
+fn civil(days: i64) -> Option<(u32, u32, u32)> {
+    let (y, m, d) = crate::eval::civil_from_days(i32::try_from(days).ok()?);
+    let y = u32::try_from(y).ok().filter(|y| *y <= 9999)?;
+    Some((y, m, d))
+}
+
+fn datetime(seconds: i64, out: &mut Vec<u8>) -> Option<()> {
+    let (y, m, d) = civil(seconds.div_euclid(86_400))?;
     let day = (i64::from(y) * 13 + i64::from(m)) << 5 | i64::from(d);
     let packed = day << 17 | clock(seconds.rem_euclid(86_400));
     big_endian(packed + DATETIME_ZERO, 5, out);

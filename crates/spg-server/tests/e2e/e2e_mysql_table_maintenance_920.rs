@@ -378,6 +378,35 @@ fn an_account_maintains_only_what_its_privileges_reach() {
     }
 }
 
+/// MySQL asks for SELECT and INSERT of both, and does the work then. The
+/// account holds no MAINTAIN, which a PostgreSQL session asks for.
+#[test]
+fn optimize_and_analyze_do_the_work_for_an_account_mysql_lets_through() {
+    let (_guard, mut pg, addr) = set_up();
+    let counts = "SELECT relname, vacuum_count, analyze_count, n_mod_since_analyze \
+                  FROM pg_stat_user_tables ORDER BY 1";
+    for sql in [
+        "CREATE TABLE analyzed (i int)",
+        "CREATE TABLE optimized (i int)",
+        "INSERT INTO analyzed VALUES (1), (2), (3)",
+        "INSERT INTO optimized VALUES (1), (2), (3)",
+        "DELETE FROM optimized WHERE i > 1",
+        "GRANT SELECT, INSERT ON analyzed, optimized TO a",
+        "SET ROLE a",
+        "ANALYZE analyzed",
+        "VACUUM ANALYZE optimized",
+        "RESET ROLE",
+    ] {
+        ok(&mut pg, sql);
+    }
+    assert_eq!(ok(&mut pg, counts), ["analyzed|0|0|3", "optimized|0|0|5"]);
+    let mut a = login(&addr, "a");
+    let rows = [("spg.optimized", RECREATED), ("spg.optimized", OK)];
+    says(&mut a, "OPTIMIZE TABLE optimized", &rows);
+    says(&mut a, "ANALYZE TABLE analyzed", &[("spg.analyzed", OK)]);
+    assert_eq!(ok(&mut pg, counts), ["analyzed|0|1|0", "optimized|1|1|0"]);
+}
+
 #[test]
 fn none_of_them_is_written_to_the_log() {
     let dir = unique_dir();

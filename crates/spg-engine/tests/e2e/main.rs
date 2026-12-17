@@ -756,6 +756,7 @@ mod e2e_mysql_float_md_v7393;
 mod e2e_mysql_float_v7392;
 mod e2e_mysql_format;
 mod e2e_mysql_format_round_round399;
+mod e2e_mysql_frozen_maintenance_920;
 mod e2e_mysql_fsp_render_round425;
 mod e2e_mysql_generated_short_round379;
 mod e2e_mysql_greatest_null_round400;

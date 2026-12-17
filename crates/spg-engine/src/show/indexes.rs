@@ -96,12 +96,13 @@ impl Engine {
         rows
     }
 
-    /// `information_schema.statistics`: the SHOW INDEX rows of every table,
-    /// in MySQL 9.7's eighteen columns.
+    /// `information_schema.statistics`: the SHOW INDEX rows of the tables
+    /// `keys` names, in MySQL 9.7's eighteen columns.
     pub(crate) fn synth_info_statistics(
         &self,
         cat: &spg_storage::Catalog,
         db: &str,
+        keys: &[String],
     ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
         let text = |n: &str, nullable| ColumnSchema::new(n, DataType::Text, nullable);
         let schema = alloc::vec![
@@ -125,8 +126,8 @@ impl Engine {
             text("expression", true),
         ];
         let mut rows = Vec::new();
-        for key in cat.visible_relation_keys() {
-            let (Some(t), Some(shown)) = (cat.get_by_key(&key), cat.listed_name(&key)) else {
+        for key in keys {
+            let (Some(t), Some(shown)) = (cat.get_by_key(key), cat.listed_name(key)) else {
                 continue;
             };
             for row in self.index_rows(cat, t, shown) {
