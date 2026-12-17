@@ -1535,14 +1535,6 @@ mod e2e_env_cfg_random_seed;
 mod e2e_env_cfg_stats_frozen;
 mod e2e_epq_chain_920;
 mod e2e_exists_decorrelation;
-#[allow(
-    clippy::cast_lossless,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::doc_markdown,
-    clippy::similar_names,
-    clippy::uninlined_format_args
-)]
 mod e2e_explain_analyze;
 mod e2e_explain_costs_off;
 mod e2e_explain_options;
@@ -1642,14 +1634,6 @@ mod e2e_limit_placeholder;
 mod e2e_locking_prepass_seek_v7382;
 mod e2e_lpad_rpad;
 mod e2e_materialized_view;
-#[allow(
-    clippy::cast_lossless,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::doc_markdown,
-    clippy::similar_names,
-    clippy::uninlined_format_args
-)]
 mod e2e_memoize;
 mod e2e_memory_stats;
 mod e2e_merge;

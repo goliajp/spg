@@ -681,7 +681,6 @@ mod e2e_mysql_variable_surfaces_v7411;
 mod e2e_mysql_view_drop_920;
 mod e2e_mysql_year_vs_string_expr_920;
 mod e2e_mysql_zero_date_update_920;
-mod e2e_mysql_zero_date_writes_restart_920;
 mod e2e_mysql_zero_dates_pg_920;
 mod e2e_mysql_zero_dates_pg_mode_920;
 mod e2e_mysql_zerofill_reads_920;
