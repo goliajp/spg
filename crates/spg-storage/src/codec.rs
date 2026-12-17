@@ -1721,6 +1721,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         Value::SmallInt(_) => 2,
         // 4-byte body: i32 / Date.
         Value::Int(_) | Value::Date(_) => 4,
+        Value::ZeroDate | Value::ZeroTimestamp => 0,
         // 8-byte body: i64 / f64 / Timestamp.
         Value::Real(_) => 4,
         Value::BigInt(_) | Value::Float(_) | Value::Timestamp(_) | Value::Timestamptz(_) => 8,
@@ -2668,7 +2669,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
 /// `write_value` rather than serialising to a temp Vec.
 fn write_value_encoded_len(v: &Value<'_>) -> usize {
     match v {
-        Value::Null => 1,
+        Value::Null | Value::ZeroDate | Value::ZeroTimestamp => 1,
         Value::SmallInt(_) => 1 + 2,
         Value::Int(_) | Value::Date(_) => 1 + 4,
         Value::BigInt(_)
@@ -2879,6 +2880,8 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
                 out.extend_from_slice(&l.to_le_bytes());
             }
         }
+        Value::ZeroDate => out.push(70),
+        Value::ZeroTimestamp => out.push(71),
         Value::Date(d) => {
             out.push(9);
             out.extend_from_slice(&d.to_le_bytes());
@@ -4485,6 +4488,8 @@ impl<'a> Cursor<'a> {
                 }
             }
             9 => Ok(Value::Date(self.read_i32()?)),
+            70 => Ok(Value::ZeroDate),
+            71 => Ok(Value::ZeroTimestamp),
             10 => Ok(Value::Timestamp(self.read_i64()?)),
             // v6.0.1: tag 11 — Sq8Vector. Pre-v6 readers fall
             // through to the catch-all and surface

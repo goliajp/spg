@@ -874,6 +874,10 @@ pub enum Value<'arena> {
     NumericBig(alloc::boxed::Box<crate::bignum::BigNumeric>),
     /// Days since the Unix epoch (1970-01-01). Negative for earlier dates.
     Date(i32),
+    /// MySQL's all-zero DATE, `0000-00-00`: no day, so no [`Self::Date`] holds it.
+    ZeroDate,
+    /// MySQL's all-zero DATETIME or TIMESTAMP, `0000-00-00 00:00:00`.
+    ZeroTimestamp,
     /// SQL `void`, what a void-returning function answers: not `Null` (PG 18.6: `pg_sleep(0.001)
     /// IS NULL` is false, `pg_typeof` says `void`). Transient: never persisted, never a sort key.
     Void,
@@ -1231,8 +1235,8 @@ impl<'arena> Value<'arena> {
                 precision: 0,
                 scale: i16::try_from(b.scale()).unwrap_or(i16::MAX),
             }),
-            Self::Date(_) => Some(DataType::Date),
-            Self::Timestamp(_) => Some(DataType::Timestamp),
+            Self::Date(_) | Self::ZeroDate => Some(DataType::Date),
+            Self::Timestamp(_) | Self::ZeroTimestamp => Some(DataType::Timestamp),
             Self::Timestamptz(_) => Some(DataType::Timestamptz),
             Self::Interval { .. } => Some(DataType::Interval),
             Self::Json(_) => Some(DataType::Json),
@@ -1355,6 +1359,8 @@ impl<'arena> Value<'arena> {
             },
             Value::NumericBig(b) => Value::NumericBig(b),
             Value::Date(d) => Value::Date(d),
+            Value::ZeroDate => Value::ZeroDate,
+            Value::ZeroTimestamp => Value::ZeroTimestamp,
             Value::Timestamp(t) => Value::Timestamp(t),
             Value::Timestamptz(t) => Value::Timestamptz(t),
             Value::Interval {
@@ -2947,7 +2953,7 @@ impl IndexKey {
     pub fn from_value(v: &Value<'_>) -> Option<Self> {
         match v {
             // v8.0 — `void` is never a sort or index key.
-            Value::Void => None,
+            Value::Void | Value::ZeroDate | Value::ZeroTimestamp => None,
             // v7.37.43 (INSUBQ B-4) — BigInt hits first (the dominant
             // INSUBQ shape probes PK as BigInt). Tiny micro-win.
             Value::BigInt(n) => Some(Self::Int(*n)),
