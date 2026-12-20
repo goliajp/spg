@@ -35,6 +35,7 @@ const TAG_LSN: u8 = 0x91;
 const TAG_XID: u8 = 0x92;
 const TAG_CID: u8 = 0x93;
 const TAG_DEBUG: u8 = 0x94;
+const TAG_ZERO_DATE: u8 = 0x95;
 
 /// Hash `v`, which `norm_hash_value` has no arm for.
 pub(super) fn hash<H: Hasher>(v: &Value<'static>, h: &mut H) {
@@ -146,6 +147,8 @@ pub(super) fn hash<H: Hasher>(v: &Value<'static>, h: &mut H) {
             h.write_u8(TAG_CID);
             h.write_u32(*x);
         }
+        // the two are equal
+        Value::ZeroDate | Value::ZeroTimestamp => h.write_u8(TAG_ZERO_DATE),
         // a catalog reference equals its oid as a bigint
         Value::RegClass(oid, _)
         | Value::RegProc(oid, _)

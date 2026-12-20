@@ -30,6 +30,7 @@
 //!
 //! Reference: <https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_packets.html>
 
+mod binary_date;
 mod binary_time;
 mod column_meta;
 mod diagnostics;
@@ -115,6 +116,11 @@ impl ClientCaps {
     /// otherwise both markers are EOF packets.
     pub(crate) const fn deprecate_eof(self) -> bool {
         self.0 & CLIENT_DEPRECATE_EOF != 0
+    }
+
+    /// An UPDATE answers the rows it matched, not those it changed.
+    pub(crate) const fn found_rows(self) -> bool {
+        self.0 & CLIENT_FOUND_ROWS != 0
     }
 }
 
@@ -640,6 +646,7 @@ fn command_loop(
             engine.set_current_session(session_id);
             // Sets both axes; see `Engine::set_mysql_wire_session`.
             engine.set_mysql_wire_session();
+            engine.set_mysql_found_rows(caps.found_rows());
             // the account the handshake proved, judged by its own grants, row policies and
             // attributes; an open-mode login is unverified and stays the superuser it was
             if !user.is_empty() {
@@ -1037,16 +1044,12 @@ fn mysql_error_parts_inner(
     sql: &str,
 ) -> (u16, &'static str, String) {
     match e {
-        // v7.39.3 — a parse error gets MySQL's own sentence, not
-        // PostgreSQL's with a MySQL errno stapled on.
+        // a parse error gets MySQL's own sentence, not PostgreSQL's with a MySQL errno stapled on
         spg_engine::EngineError::Parse(p) => errno::of_parse_error(sql, p),
         spg_engine::EngineError::UnknownThreadId(_) => (1094, "HY000", e.to_string()),
         spg_engine::EngineError::NotThreadOwner(_) => (1095, "HY000", e.to_string()),
         spg_engine::EngineError::ConnectionKilled => (1927, "70100", e.to_string()),
-        // a statement stopped by `KILL QUERY` is MySQL's 1317, in its own words
-        spg_engine::EngineError::Cancelled => {
-            (1317, "70100", "Query execution was interrupted".to_string())
-        }
+        spg_engine::EngineError::Cancelled => errno::interrupted(),
         // The MySQL errno is derived from pgwire's SQLSTATE classification, so the two protocols
         // never disagree on which failure it was; clients branch on it (1062 upserts, 1050
         // idempotent migrations). v7.40.0 — and a duplicate key is worded as MySQL words it, by the
@@ -1369,6 +1372,9 @@ fn mysql_error_parts_inner(
         _ => {
             let (pg_state, msg) = crate::pgwire::engine_error_to_wire(e);
             let msg = crate::strip_internal_error_prefixes(&msg).to_string();
+            if errno::is_killed(&pg_state, &msg) {
+                return errno::interrupted();
+            }
             if let Some((errno, state)) = errno::of_sentence(&msg) {
                 return (errno, state, msg);
             }
@@ -1606,7 +1612,7 @@ fn handle_com_query(
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
-            let mut r = engine.execute_in(sql, conn_tx_id);
+            let mut r = engine.execute_in_with_cancel(sql, conn_tx_id, wait.token(sql));
             engine.cut_to_mysql_select_limit(&mut r, sql);
             if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
                 alone = true;
@@ -1661,20 +1667,7 @@ fn handle_com_query(
     match outcome {
         Err(e) if lock_wait::killed(conn_state, &e) => {} // dropped with no reply, as in MySQL
         Err(e) => {
-            // v7.39.2 — the session's database has ONE home, the engine's `spg.database` GUC
-            // (`USE` writes there; the wire's `conn_state.database` copy only COM_INIT_DB writes).
-            let db = {
-                let eng = crate::handles::local(state).expect("engine");
-                eng.session_param("spg.database")
-                    .unwrap_or("spg")
-                    .to_string()
-            };
-            let (errno, sqlstate, msg) = mysql_error_parts(&e, &db, sql);
-            write_packet(
-                stream,
-                start_seqno,
-                &encode_err_packet(errno, sqlstate, &msg),
-            )?;
+            write_packet(stream, start_seqno, &diagnostics::failed(state, &e, sql))?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
             write_packet(
@@ -1983,7 +1976,8 @@ fn handle_com_stmt_execute(
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
-            let mut r = engine.execute_mysql_binary(stmt, &params, conn_tx_id, &entry_sql);
+            let cancel = wait.token(&entry_sql);
+            let mut r = engine.execute_mysql_binary(stmt, &params, conn_tx_id, &entry_sql, cancel);
             engine.cut_to_mysql_select_limit(&mut r, &entry_sql);
             if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
                 alone = true;
@@ -2035,19 +2029,10 @@ fn handle_com_stmt_execute(
     match outcome {
         Err(e) if lock_wait::killed(conn_state, &e) => {} // dropped with no reply, as in MySQL
         Err(e) => {
-            // v7.39.2 — the session's database has ONE home, the engine's `spg.database` GUC
-            // (`USE` writes there; the wire's `conn_state.database` copy only COM_INIT_DB writes).
-            let db = {
-                let eng = crate::handles::local(state).expect("engine");
-                eng.session_param("spg.database")
-                    .unwrap_or("spg")
-                    .to_string()
-            };
-            let (errno, sqlstate, msg) = mysql_error_parts(&e, &db, &entry.sql);
             write_packet(
                 stream,
                 start_seqno,
-                &encode_err_packet(errno, sqlstate, &msg),
+                &diagnostics::failed(state, &e, &entry.sql),
             )?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
@@ -2173,7 +2158,8 @@ fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>)
         Value::BpChar(s) => {
             encode_lenenc_string(out, s.trim_end_matches(' ').as_bytes());
         }
-        Value::Date(days) => encode_binary_date(out, *days),
+        Value::ZeroDate | Value::ZeroTimestamp => out.push(0),
+        Value::Date(days) => binary_date::encode(out, *days),
         Value::Time(us) => encode_binary_time(out, *us),
         Value::Timestamp(us) => {
             let is_tz = matches!(declared, Some(DataType::Timestamptz));
@@ -2188,15 +2174,6 @@ fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>)
             encode_lenenc_string(out, text.as_bytes());
         }
     }
-}
-
-fn encode_binary_date(out: &mut Vec<u8>, days_since_epoch: i32) {
-    // 1 byte length + (4 bytes: year u16, month u8, day u8)
-    let (year, month, day) = ymd_from_days_since_epoch(days_since_epoch);
-    out.push(4);
-    out.extend_from_slice(&year.to_le_bytes());
-    out.push(month);
-    out.push(day);
 }
 
 fn encode_binary_datetime(out: &mut Vec<u8>, micros_since_epoch: i64, _is_tz: bool) {
@@ -2424,6 +2401,8 @@ fn decode_binary_param(
             let s = String::from_utf8_lossy(&bytes).into_owned();
             Ok((Value::text(s), consumed))
         }
+        // MYSQL_TYPE_DATE, DATETIME and TIMESTAMP
+        0x0a | 0x0c | 0x07 => binary_date::decode(ty == 0x0a, buf),
         other => Err(format!("unsupported binary param type 0x{other:02x}")),
     }
 }

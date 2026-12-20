@@ -73,7 +73,7 @@ impl Conditions {
         let strict = mode.contains("STRICT_");
         let raises = strict && mode.contains("ERROR_FOR_DIVISION_BY_ZERO");
         Self(
-            crate::mysql_div_zero::enter_body(raises),
+            crate::mysql_div_zero::enter_body(raises, Some(mode)),
             crate::mysql_truncation::enter_body(strict),
         )
     }

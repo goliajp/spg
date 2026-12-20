@@ -724,8 +724,10 @@ mod mysql_alter_view;
 mod mysql_columns;
 mod mysql_database;
 mod mysql_lock_tables;
+mod mysql_maintain;
 mod mysql_show;
 mod mysql_table_options;
+mod mysql_table_status;
 mod mysql_trigger;
 mod mysql_view_prefix;
 mod nested_joins;
@@ -1963,9 +1965,7 @@ impl Parser {
                 });
             }
             // v7.39 (round 696) — SECURITY LABEL. PG18 refuses it unconditionally with `no security
-            // label providers have been loaded`, whatever object it names, because none is loaded.
-            // SPG has none either; accepting it told the caller a label had been applied when
-            // nothing anywhere records one.
+            // label providers have been loaded`, whatever object it names; SPG has none either.
             if lc == "security" {
                 self.consume_until_statement_boundary();
                 return Ok(Statement::ValidateOnly {
@@ -1976,8 +1976,7 @@ impl Parser {
             // v7.39.2 — `USE <db>` is a real statement now, and only in the MySQL dialect. It used
             // to be swallowed here with the dump noise, so `USE myapp; SELECT DATABASE()` answered
             // the same constant it answered before — MySQL 9.7.2 answers `myapp`. PostgreSQL has no
-            // USE at all, and pg_dump does not emit one, but the swallow stays on that side: it was
-            // put there for restores and taking it away is not this defect.
+            // USE at all; the swallow stays there for restores.
             if lc == "use" {
                 if self.mysql_dialect {
                     self.advance();
@@ -1990,7 +1989,9 @@ impl Parser {
             if (lc == "lock" || lc == "unlock") && self.mysql_dialect {
                 return self.mysql_lock_tables();
             }
-            if self.mysql_dialect && matches!(lc.as_str(), "optimize" | "check" | "flush") {
+            let maintains =
+                ["optimize", "check", "repair", "checksum", "flush"].contains(&lc.as_str());
+            if self.mysql_dialect && maintains {
                 return self.parse_mysql_maintenance(&lc);
             }
             if is_dump_noise_statement(&lc) {
@@ -3210,9 +3211,8 @@ impl Parser {
                         local: set_local,
                     });
                 }
-                // v7.14.0 — MySQL `SET NAMES <charset> [COLLATE
-                // <collation>]` — change the connection client
-                // charset. SPG stores UTF-8 always and orders bytewise; accept as a no-op.
+                // `SET NAMES <charset> [COLLATE <collation>]`: the connection's charset, always
+                // UTF-8 in storage
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("names"))
                 {
                     self.advance();
@@ -3459,7 +3459,7 @@ impl Parser {
                             self.advance();
                             session_setting(&s)
                         }
-                        Token::Ident(_) | Token::QuotedIdent(_) => self.parse_set_param_name()?,
+                        Token::Ident(_) | Token::QuotedIdent(_) => self.parse_assigned_name()?,
                         other => {
                             return Err(self.err(format!(
                                 "expected parameter name after SET, got {other:?}"

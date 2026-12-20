@@ -551,13 +551,13 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
         Value::Vector(_) | Value::Sq8Vector(_) => "vector",
         Value::HalfVector(_) => "halfvec",
         Value::Numeric { .. } | Value::NumericBig(_) => "numeric",
-        Value::Date(_) => "date",
+        Value::Date(_) | Value::ZeroDate => "date",
         Value::Time(_) => "time without time zone",
         Value::TimeTz { .. } => "time with time zone",
         // v7.39.13 — MySQL's `YEAR`. It fell to "unknown" below, which
         // is what a value of no type reads as, and this one has a type.
         Value::Year(_) => "year",
-        Value::Timestamp(_) => "timestamp without time zone",
+        Value::Timestamp(_) | Value::ZeroTimestamp => "timestamp without time zone",
         Value::Interval { .. } => "interval",
         Value::Json(_) => {
             // json and jsonb share Value::Json; the caller tells them apart from the expression

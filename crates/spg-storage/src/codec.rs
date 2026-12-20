@@ -4,15 +4,19 @@
 use super::*;
 
 mod counts;
+mod index_key;
 mod partition_role;
 #[cfg(test)]
 mod partition_role_tests;
 mod reg;
 mod shaped;
+mod temporal;
 mod tsvector;
 
 use counts::{LEXEMES_WEIGHTED, elem_count_len, write_elem_count};
+pub(crate) use index_key::write_index_key;
 pub(crate) use partition_role::{read_partition_role, write_partition_role};
+pub(crate) use temporal::encode_row_body_dense_at;
 use tsvector::write_tsvector_body;
 
 /// Per-table deserialize body — schema, rows, indices. Pulled out of `Catalog::deserialize` to keep
@@ -844,8 +848,8 @@ fn deserialize_indices(
             0 => {
                 if version >= 9 {
                     // entries inline, so cold locators come back as they went
-                    let map = read_btree_map(cur)?;
-                    t.restore_btree_index(idx_name, &column_name, map)?;
+                    let (map, cold) = read_btree_map(cur)?;
+                    t.restore_counted_btree_index(idx_name, &column_name, map, cold)?;
                 } else {
                     // v8 wrote no entries (and no cold locators): rebuild
                     t.add_index(idx_name, &column_name)?;
@@ -1191,11 +1195,10 @@ fn deserialize_indices(
 /// Parse a v9 `BTree` index payload — `[u32 entry_count]` followed by
 /// `entry_count` `(IndexKey, Vec<RowLocator>)` pairs. The locator list
 /// uses the v5.1 tag-prefixed wire format (`RowLocator::read_le`).
-fn read_btree_map(
-    cur: &mut Cursor<'_>,
-) -> Result<PersistentBTreeMap<IndexKey, crate::posting::PostingList>, StorageError> {
+fn read_btree_map(cur: &mut Cursor<'_>) -> Result<crate::cold_rows::CountedMap, StorageError> {
     let entry_count = cur.read_u32()? as usize;
     let mut map = PersistentBTreeMap::new();
+    let mut cold = 0;
     for _ in 0..entry_count {
         let key = cur.read_index_key()?;
         let locator_count = cur.read_u32()? as usize;
@@ -1206,11 +1209,12 @@ fn read_btree_map(
                 StorageError::Corrupt(format!("row_locator decode at offset {}: {e}", cur.pos))
             })?;
             cur.pos += consumed;
+            cold += u64::from(loc.is_cold());
             locators.push(loc);
         }
         map.insert_mut(key, locators);
     }
-    Ok(map)
+    Ok((map, cold))
 }
 
 /// v7.12.3 — parse a `Gin` index payload. Mirrors [`read_btree_map`]
@@ -1719,15 +1723,16 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
     match v {
         Value::Shaped(a) => shaped::header_len(a.dims.len()) + value_body_encoded_len(&a.items, DataType::Void),
         Value::SmallInt(_) => 2,
-        // 4-byte body: i32 / Date.
-        Value::Int(_) | Value::Date(_) => 4,
-        // 8-byte body: i64 / f64 / Timestamp.
-        Value::Real(_) => 4,
-        Value::BigInt(_) | Value::Float(_) | Value::Timestamp(_) | Value::Timestamptz(_) => 8,
+        Value::Int(_) | Value::Real(_) => 4,
+        Value::BigInt(_) | Value::Float(_) => 8,
+        Value::Date(_)
+        | Value::ZeroDate
+        | Value::Timestamp(_)
+        | Value::Timestamptz(_)
+        | Value::ZeroTimestamp => temporal::cell_len(v),
         Value::Bool(_) => 1,
-        // Text/Varchar/Char/Json share the [u16 len][utf-8] layout;
-        // v7.23 — texts >= 64 KiB take the 6-byte escape header
-        // (these sizes feed the freezer's hot-bytes budget, so the estimate must not undercount).
+        // Text/Varchar/Char/Json: [u16 len][utf-8], 6 header bytes from 64 KiB on (these sizes
+        // feed the freezer's hot-bytes budget, so the estimate must not undercount)
         Value::Text(s) | Value::Json(s) => {
             if s.len() >= STR_LEN_ESCAPE as usize {
                 6 + s.len()
@@ -2000,6 +2005,17 @@ pub fn encode_row_body_dense_masked_into(
     needed: &[bool],
     out: &mut Vec<u8>,
 ) {
+    encode_row_body(row, schema, needed, FILE_VERSION, out);
+}
+
+/// The body as `version` laid it out, which has to have a form for every value.
+fn encode_row_body(
+    row: &Row<'_>,
+    schema: &TableSchema,
+    needed: &[bool],
+    version: u8,
+    out: &mut Vec<u8>,
+) {
     debug_assert_eq!(
         row.values.len(),
         schema.columns.len(),
@@ -2022,7 +2038,7 @@ pub fn encode_row_body_dense_masked_into(
         if dropped(col_idx) || matches!(v, Value::Null) {
             continue;
         }
-        write_value_body(out, v, schema.columns[col_idx].ty);
+        write_value_body(out, v, schema.columns[col_idx].ty, version);
     }
 }
 
@@ -2100,11 +2116,11 @@ pub fn decode_row_body_dense(
 
 /// A non-NULL cell's body by its column's type, with no type tag (NULL is
 /// in the row bitmap); defaults keep the tagged `write_value`.
-fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
+fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType, version: u8) {
     match (v, ty) {
         (Value::Shaped(a), ty) => {
             shaped::write_header(out, &a.dims);
-            write_value_body(out, &a.items, ty);
+            write_value_body(out, &a.items, ty, version);
         }
         (Value::SmallInt(n), DataType::SmallInt) => out.extend_from_slice(&n.to_le_bytes()),
         (Value::Int(n), DataType::Int) => out.extend_from_slice(&n.to_le_bytes()),
@@ -2190,11 +2206,11 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         (v @ (Value::Numeric { .. } | Value::NumericBig(_)), DataType::Numeric { .. }) => {
             crate::numeric_cell::write_numeric(out, v);
         }
-        (Value::Date(d), DataType::Date) => out.extend_from_slice(&d.to_le_bytes()),
-        (
-            Value::Timestamp(t) | Value::Timestamptz(t),
+        (Value::Date(_) | Value::ZeroDate, DataType::Date)
+        | (
+            Value::Timestamp(_) | Value::Timestamptz(_) | Value::ZeroTimestamp,
             DataType::Timestamp | DataType::Timestamptz,
-        ) => out.extend_from_slice(&t.to_le_bytes()),
+        ) => temporal::write_cell(out, v, version),
         // 16 bytes, PG's field order (i64 micros, i32 days, i32 months) little-endian; wire swaps
         (
             Value::Interval {
@@ -2668,7 +2684,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
 /// `write_value` rather than serialising to a temp Vec.
 fn write_value_encoded_len(v: &Value<'_>) -> usize {
     match v {
-        Value::Null => 1,
+        Value::Null | Value::ZeroDate | Value::ZeroTimestamp => 1,
         Value::SmallInt(_) => 1 + 2,
         Value::Int(_) | Value::Date(_) => 1 + 4,
         Value::BigInt(_)
@@ -2786,7 +2802,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             let ty = v.data_type().expect("a tagless value has a type");
             out.push(TYPED_BODY_TAG);
             write_data_type(out, ty);
-            write_value_body(out, v, ty);
+            write_value_body(out, v, ty, FILE_VERSION);
         }
         // v7.38 (read01, T9) — a composite is transient: encoded as absent.
         Value::Composite(_) | Value::RecordArray(_) => out.push(0),
@@ -2879,6 +2895,8 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
                 out.extend_from_slice(&l.to_le_bytes());
             }
         }
+        Value::ZeroDate => out.push(70),
+        Value::ZeroTimestamp => out.push(71),
         Value::Date(d) => {
             out.push(9);
             out.extend_from_slice(&d.to_le_bytes());
@@ -3081,10 +3099,11 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
 
 /// A column default: flag 1 and a tagged value, or, for a value with no
 /// tag of its own, flag 2 and the body the column's rows use.
-pub(crate) fn write_default(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
+pub(crate) fn write_default(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType, version: u8) {
+    temporal::check_storable(v, version).expect("a default the version can store");
     if tagless(v) {
         out.push(2);
-        write_value_body(out, v, ty);
+        write_value_body(out, v, ty, version);
     } else {
         out.push(1);
         write_value(out, v);
@@ -3321,48 +3340,6 @@ pub(crate) fn write_str_long(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
-/// Serialise an [`IndexKey`] using the v9 tagged codec. `read_index_key`
-/// is the inverse. v8 catalogs never wrote index keys (`BTree` entries were
-/// rebuilt from `Table::rows`), so this codec is v9+ only.
-pub(crate) fn write_index_key(out: &mut Vec<u8>, key: &IndexKey) {
-    match key {
-        IndexKey::Int(n) => {
-            out.push(INDEX_KEY_TAG_INT);
-            out.extend_from_slice(&n.to_le_bytes());
-        }
-        IndexKey::Text(s) => {
-            out.push(INDEX_KEY_TAG_TEXT);
-            write_str(out, s);
-        }
-        IndexKey::Bool(b) => {
-            out.push(INDEX_KEY_TAG_BOOL);
-            out.push(u8::from(*b));
-        }
-        IndexKey::Uuid(b) => {
-            out.push(INDEX_KEY_TAG_UUID);
-            out.extend_from_slice(&b[..]);
-        }
-        IndexKey::Bytes(b) => {
-            out.push(INDEX_KEY_TAG_BYTES);
-            write_u32(out, u32::try_from(b.len()).unwrap_or(u32::MAX));
-            out.extend_from_slice(b);
-        }
-        IndexKey::Null => {
-            out.push(INDEX_KEY_TAG_NULL);
-        }
-        IndexKey::Numeric(n) => {
-            let (class, neg, exp) = n.parts();
-            let digits = n.digits();
-            out.push(INDEX_KEY_TAG_NUMERIC);
-            out.push(class);
-            out.push(u8::from(neg));
-            out.extend_from_slice(&exp.to_le_bytes());
-            write_u32(out, u32::try_from(digits.len()).unwrap_or(u32::MAX));
-            out.extend_from_slice(&digits);
-        }
-    }
-}
-
 pub(crate) struct Cursor<'a> {
     buf: &'a [u8],
     pub(crate) pos: usize,
@@ -3527,44 +3504,6 @@ impl<'a> Cursor<'a> {
             .map_err(|_| StorageError::Corrupt("invalid UTF-8 in long-string payload".into()))
     }
 
-    /// Parse an [`IndexKey`] emitted by `write_index_key` (v9 tagged
-    /// codec). Returns `StorageError::Corrupt` on unknown tag or
-    /// truncated payload.
-    pub(crate) fn read_index_key(&mut self) -> Result<IndexKey, StorageError> {
-        let tag = self.read_u8()?;
-        match tag {
-            INDEX_KEY_TAG_INT => Ok(IndexKey::Int(self.read_i64()?)),
-            INDEX_KEY_TAG_TEXT => Ok(IndexKey::Text(self.read_str()?)),
-            INDEX_KEY_TAG_BOOL => Ok(IndexKey::Bool(self.read_u8()? != 0)),
-            INDEX_KEY_TAG_UUID => {
-                let s = self.take(16)?;
-                let mut b = [0u8; 16];
-                b.copy_from_slice(s);
-                Ok(IndexKey::Uuid(b))
-            }
-            INDEX_KEY_TAG_BYTES => {
-                let n = self.read_u32()? as usize;
-                Ok(IndexKey::Bytes(self.read_bytes(n)?))
-            }
-            INDEX_KEY_TAG_NUMERIC => {
-                let class = self.read_u8()?;
-                let neg = self.read_u8()? != 0;
-                let exp = self.read_i32()?;
-                let n = self.read_u32()? as usize;
-                let digits = self.read_bytes(n)?;
-                // Rejected rather than trusted: a non-canonical key would
-                // have an `Eq` and an `Ord` that disagree, and a B-tree
-                // built on one cannot be searched.
-                crate::NumericKey::from_parts(class, neg, exp, &digits)
-                    .map(|k| IndexKey::Numeric(alloc::boxed::Box::new(k)))
-                    .ok_or_else(|| StorageError::Corrupt("non-canonical numeric index key".into()))
-            }
-            INDEX_KEY_TAG_NULL => Ok(IndexKey::Null),
-            other => Err(StorageError::Corrupt(format!(
-                "unknown index key tag: {other}"
-            ))),
-        }
-    }
     /// Schema-driven dense value decode (`FILE_VERSION` 8). Caller has
     /// already cleared the NULL bit from the row bitmap; we read the
     /// fixed-width body for the given column type. Used inside the row
@@ -3670,9 +3609,9 @@ impl<'a> Cursor<'a> {
                     })
                 }
             }
-            DataType::Date => Ok(Value::Date(self.read_i32()?)),
-            DataType::Timestamp => Ok(Value::Timestamp(self.read_i64()?)),
-            DataType::Timestamptz => Ok(Value::Timestamp(self.read_i64()?)),
+            DataType::Date | DataType::Timestamp | DataType::Timestamptz => {
+                self.read_temporal_cell(ty)
+            }
             DataType::Jsonb => Ok(Value::Json(Cow::Owned(self.read_str()?))),
             DataType::Interval => {
                 // v7.37.5 β-P2 — INTERVAL column read: 16-byte body
@@ -4485,6 +4424,8 @@ impl<'a> Cursor<'a> {
                 }
             }
             9 => Ok(Value::Date(self.read_i32()?)),
+            70 if self.codec_version >= temporal::ALL_ZERO_VERSION => Ok(Value::ZeroDate),
+            71 if self.codec_version >= temporal::ALL_ZERO_VERSION => Ok(Value::ZeroTimestamp),
             10 => Ok(Value::Timestamp(self.read_i64()?)),
             // v6.0.1: tag 11 — Sq8Vector. Pre-v6 readers fall
             // through to the catch-all and surface

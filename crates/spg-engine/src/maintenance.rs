@@ -15,11 +15,10 @@ use crate::{
 };
 
 impl Engine {
-    /// v6.2.0 — `ANALYZE [<table>]` runtime. Bare `ANALYZE` walks
-    /// every user table; `ANALYZE <name>` re-stats one. For each
-    /// target table, single-pass scan + per-column histogram +
-    /// `null_frac` + `n_distinct`. Replaces the table's prior
-    /// stats; resets the modified-row counter.
+    /// v6.2.0 — `ANALYZE [<table>]` runtime. Bare `ANALYZE` walks every user table; `ANALYZE
+    /// <name>` re-stats one. For each target table, single-pass scan + per-column histogram +
+    /// `null_frac` + `n_distinct`. Replaces the table's prior stats; resets the modified-row
+    /// counter.
     ///
     /// A large table is sampled (`crate::analyze`).
     /// v7.39 (round 320, V53) — `DISCARD { ALL | PLANS | SEQUENCES | TEMP }`.
@@ -83,8 +82,8 @@ impl Engine {
         &mut self,
         targets: &[MaintainedRelation],
     ) -> Result<QueryResult, EngineError> {
-        // `SPG_TEST_STATS_FROZEN=1` keeps a test's statistics, and so its
-        // plans, fixed across sessions
+        // `SPG_TEST_STATS_FROZEN=1` keeps a test's statistics, and so its plans, fixed across
+        // sessions
         if self.env_cfg().stats_frozen {
             return Ok(QueryResult::CommandOk {
                 affected: 0,
@@ -93,7 +92,8 @@ impl Engine {
         }
         // MySQL answers `ANALYZE TABLE` with a result set, one verdict per written name
         if self.sess().speaks_mysql && !targets.is_empty() {
-            return self.mysql_maintain(MysqlTableOperation::Analyze, targets);
+            let none = crate::CancelToken::none();
+            return self.mysql_maintain(MysqlTableOperation::Analyze, targets, none);
         }
         // the active catalog: the tables this transaction created count
         let tables = if targets.is_empty() {
@@ -190,7 +190,12 @@ impl Engine {
                 }));
             };
             affected = affected.saturating_add(t.row_count());
-            t.truncate();
+            // releases before 9.2.0 left the cold rows there
+            if crate::replay_mode::older_release() {
+                t.truncate_hot();
+            } else {
+                t.truncate();
+            }
             let key = t.schema().name.clone();
             // every table emptied, also one CASCADE or a partitioned parent took with it
             self.table_emptied(&key);
@@ -209,7 +214,13 @@ impl Engine {
 
     pub(crate) fn exec_compact_cold_segments(&mut self) -> Result<QueryResult, EngineError> {
         let target = COMPACTION_TARGET_DEFAULT_BYTES;
-        let reports = self.compact_cold_segments_with_target(target)?;
+        let mut reports = self.compact_cold_segments_with_target(target)?;
+        for (table, index, report) in &reports {
+            if let Some(e) = &report.failed {
+                self.warning(alloc::format!("{table}.{index} was not compacted: {e}"));
+            }
+        }
+        reports.retain(|(_, _, report)| report.merged_segment_id.is_some());
         let columns = alloc::vec![
             ColumnSchema::new("table_name", DataType::Text, false),
             ColumnSchema::new("index_name", DataType::Text, false),
@@ -238,48 +249,63 @@ impl Engine {
         Ok(QueryResult::Rows { columns, rows })
     }
 
-    /// v6.7.3 — public shim around `Catalog::compact_cold_segments`
-    /// driving every BTree index on every user table. Returns one
-    /// `(table, index, report)` triple for each merge that
-    /// actually happened (no-op (table, index) pairs are filtered
-    /// out so callers can size persist-side work to the live
-    /// merges). Caller is responsible for persisting each
-    /// `report.merged_segment_bytes` and updating the on-disk
-    /// segment registry; engine layer is no_std and never
-    /// touches disk.
-    ///
-    /// Marks every touched table's cached `cold_row_count` stale
-    /// — compaction GC'd some shadowed rows, so the count must be
-    /// re-derived on the next ANALYZE.
+    /// Merges the small cold segments of every BTree index of every user
+    /// table, those of each header version among themselves, oldest first.
+    /// Answers a `(table, index, report)` for each merge, so an index may
+    /// have several, and one more for an index where a version failed, its
+    /// `failed` the first failure. The other versions and indexes go on,
+    /// since a merge done before it exists nowhere but in the reports until
+    /// the caller has persisted it (see [`CompactReport`]). Refused while
+    /// any transaction is open, as a freeze is: one that made a cold row
+    /// hot or deleted it repeats that at COMMIT by the row's segment, which
+    /// a merge renumbers. A log replays it where it ran.
     pub fn compact_cold_segments_with_target(
         &mut self,
         target_segment_bytes: u64,
     ) -> Result<Vec<(String, String, CompactReport)>, EngineError> {
-        let table_names = self.active_catalog().table_names();
+        if self.in_transaction() && !crate::replay_mode::active() {
+            return Err(EngineError::Unsupported("a transaction is open".into()));
+        }
         let mut reports: Vec<(String, String, CompactReport)> = Vec::new();
-        for tname in table_names {
+        for tname in self.active_catalog().table_names() {
             if is_internal_table_name(&tname) {
                 continue;
             }
-            let idx_names: Vec<String> = {
-                let Some(t) = self.active_catalog().get(&tname) else {
-                    continue;
-                };
-                t.indices()
-                    .iter()
-                    .filter(|i| matches!(i.kind, IndexKind::BTree(_)))
-                    .map(|i| i.name.clone())
-                    .collect()
+            let Some(t) = self.active_catalog().get(&tname) else {
+                continue;
             };
+            let idx_names: Vec<String> = t
+                .indices()
+                .iter()
+                .filter(|i| matches!(i.kind, IndexKind::BTree(_)))
+                .map(|i| i.name.clone())
+                .collect();
             for iname in idx_names {
-                let report = self
-                    .active_catalog_mut()
-                    .compact_cold_segments(&tname, &iname, target_segment_bytes)
-                    .map_err(EngineError::Storage)?;
-                if report.merged_segment_id.is_some() {
-                    if let Some(t) = self.active_catalog_mut().get_mut(&tname) {
-                        t.mark_cold_row_count_stale();
+                let catalog = self.active_catalog_mut();
+                let mut failed = None;
+                for version in catalog.mergeable_cold_versions(&tname, &iname, target_segment_bytes)
+                {
+                    match catalog.compact_cold_segments_of_version(
+                        &tname,
+                        &iname,
+                        target_segment_bytes,
+                        version,
+                    ) {
+                        Ok(report) => {
+                            if let Some(t) = catalog.get_mut(&tname) {
+                                // the merge dropped rows no locator referenced
+                                t.mark_cold_row_count_stale();
+                            }
+                            reports.push((tname.clone(), iname.clone(), report));
+                        }
+                        Err(e) => failed = failed.or(Some(e)),
                     }
+                }
+                if failed.is_some() {
+                    let report = CompactReport {
+                        failed,
+                        ..CompactReport::default()
+                    };
                     reports.push((tname.clone(), iname, report));
                 }
             }

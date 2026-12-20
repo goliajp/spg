@@ -76,9 +76,7 @@ impl Engine {
                     .map(Some)
                     .map_err(EngineError::Parse);
             }
-            Ok(c.default
-                .clone()
-                .map(|v| Expr::Literal(crate::clock::value_to_literal(v))))
+            Ok(c.default.clone().map(|v| crate::zero_dates::written(v)))
         };
         let width = stmt.rows.iter().map(Vec::len).max().unwrap_or(0);
         let list = stmt

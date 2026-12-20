@@ -23,6 +23,8 @@ spg-sql    = { workspace = true }
 # Direct dep instead of transitive so Value<'arena>'s bumpalo helpers
 # (bumpalo::collections::Vec, bumpalo::collections::String) are reachable.
 bumpalo    = { workspace = true }
+# the shared cell a table keeps its map of cold rows by key in
+spin       = { version = "0.9", default-features = false, features = ["once"] }
 
 # 9.2.0 — `std` gives each server thread its own name context (see
 # `name_context`); off, the catalog's own context is the only one, which

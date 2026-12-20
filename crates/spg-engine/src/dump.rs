@@ -125,7 +125,7 @@ impl Engine {
                         let vals: Vec<String> = r
                             .values
                             .iter()
-                            .map(|v| format!("{}", crate::clock::value_to_literal(v.clone())))
+                            .map(|v| format!("{}", crate::zero_dates::written(v.clone())))
                             .collect();
                         format!("({})", vals.join(", "))
                     })

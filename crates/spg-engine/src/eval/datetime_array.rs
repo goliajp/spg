@@ -154,6 +154,7 @@ pub(super) fn constructor(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Option<Value<'static>>, EvalError> {
+    crate::zero_dates::refuse(values)?;
     if !values
         .iter()
         .any(|v| matches!(v, Value::Date(_) | Value::Timestamp(_)))

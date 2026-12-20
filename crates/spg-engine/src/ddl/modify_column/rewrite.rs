@@ -47,6 +47,9 @@ impl Converted<'_> {
             });
             return Ok(crate::conversions::mysql_ignore_fit(v, to));
         }
+        if crate::zero_dates::is_zero(&v) && crate::mysql_store::same_type(from, to) {
+            return Ok(v);
+        }
         let v = match v {
             Value::BpChar(s) => Value::text(String::from(s.trim_end_matches(' '))),
             v => v,

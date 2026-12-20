@@ -10,6 +10,7 @@ use spg_storage::{ColumnSchema, Row, Value};
 
 use crate::dml::apply_generated_stored_columns;
 use crate::dml::auto_renumber::AutoRenumber;
+use crate::dml::implicit_null::HeldNulls;
 use crate::row_trigger_list::Timing;
 use crate::trigger_reads::TriggerReader;
 use crate::{CancelToken, Engine, EngineError, triggers};
@@ -139,7 +140,7 @@ impl Engine {
         (columns, set): (&[ColumnSchema], &[String]),
         session_cfg: Option<&str>,
         planned: Vec<(usize, Vec<Value<'static>>)>,
-        mysql: bool,
+        held: Option<HeldNulls<'_>>,
     ) -> Result<Vec<(usize, Vec<Value<'static>>)>, EngineError> {
         if planned.is_empty() || self.update_triggers(table, "BEFORE", set).is_empty() {
             return Ok(planned);
@@ -159,7 +160,9 @@ impl Engine {
             .map(|((p, n), o)| (p, n, o))
             .collect();
         let kept = self.refusing_trigger_writes((table, qualified), &positions, |e| {
-            e.before_updates(table, (columns, set), session_cfg, pending, (mysql, true))
+            let mysql = e.sess().speaks_mysql;
+            let how = (mysql, true, held);
+            e.before_updates(table, (columns, set), session_cfg, pending, how)
         })?;
         Ok(kept.into_iter().map(|(pos, new, _)| (pos, new)).collect())
     }
@@ -174,18 +177,20 @@ impl Engine {
         pending: Vec<Upsert>,
         (mysql, follow): (bool, bool),
     ) -> Result<Vec<Upsert>, EngineError> {
-        self.before_updates(table, (columns, set), session_cfg, pending, (mysql, follow))
+        let how = (mysql, follow, None);
+        self.before_updates(table, (columns, set), session_cfg, pending, how)
     }
 
     /// Rows through BEFORE UPDATE triggers; with `follow`, their queries
-    /// see each row the statement has already changed.
+    /// see each row the statement has already changed; `held` settles the
+    /// NULLs an UPDATE's SET left for them.
     fn before_updates(
         &mut self,
         table: &str,
         (columns, set): (&[ColumnSchema], &[String]),
         session_cfg: Option<&str>,
         pending: Vec<Upsert>,
-        (mysql, follow): (bool, bool),
+        (mysql, follow, mut held): (bool, bool, Option<HeldNulls<'_>>),
     ) -> Result<Vec<Upsert>, EngineError> {
         let list = self.update_triggers(table, "BEFORE", set);
         if list.is_empty() || pending.is_empty() {
@@ -201,6 +206,10 @@ impl Engine {
         };
         for (pos, new, old) in pending {
             let old_row = Row::new(old);
+            let nulls = match held {
+                Some(_) => HeldNulls::of_statement(columns, &new, &list)?,
+                None => Vec::new(),
+            };
             let fired = self.fire_row_trigger_list_in(
                 reader.as_ref(),
                 (table, columns, &list),
@@ -211,6 +220,9 @@ impl Engine {
             )?;
             if let Some(row) = fired {
                 let mut one = [row.values];
+                if let Some(h) = &mut held {
+                    h.settle(pos, columns, &nulls, &mut one[0])?;
+                }
                 apply_generated_stored_columns(self, columns, &mut one, mysql)?;
                 let [new] = one;
                 if let Some(reader) = reader.as_mut().filter(|_| follow) {

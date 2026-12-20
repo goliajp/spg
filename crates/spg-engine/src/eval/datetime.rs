@@ -543,8 +543,7 @@ pub(super) fn age(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     //
     // Round 627 wrote this refusal and withdrew it, recording that three
     // tests went red and reading that as "the overload needs integers".
-    // The premise was wrong — what the overload needs is `Value::Xid`, and
-    // it has it.
+    // The premise was wrong — what the overload needs is `Value::Xid`, and it has it.
     if args.len() == 1 {
         let n = match &args[0] {
             Value::SmallInt(_) => Some("smallint"),
@@ -606,8 +605,7 @@ pub(super) fn age(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     let (ld, lt) = split(lo);
     let (y1, m1, d1) = civil_from_days(hd);
     let (y2, m2, d2) = civil_from_days(ld);
-    // days in month (m) of year (y) — via civil day arithmetic, no leap
-    // table needed.
+    // days in month (m) of year (y) — via civil day arithmetic, no leap table needed.
     let dim = |y: i32, m: u32| -> i64 {
         let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
         i64::from(days_from_civil(ny, nm, 1) - days_from_civil(y, m, 1))
@@ -665,8 +663,7 @@ pub(super) fn age(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
 ///   * `%b` — Jan-Dec (abbreviated month name)
 ///   * `%%` — literal `%`
 ///
-/// Unknown `%X` tokens pass through verbatim (MySQL emits the `%`
-/// then the unknown letter).
+/// Unknown `%X` tokens pass through verbatim (MySQL emits the `%` then the unknown letter).
 pub(super) fn date_format_mysql(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     use core::fmt::Write as _;
     if args.len() != 2 {
@@ -695,8 +692,7 @@ pub(super) fn date_format_mysql(args: &[Value<'_>]) -> Result<Value<'static>, Ev
                 t.rem_euclid(86_400_000_000),
             )
         }
-        // MySQL accepts string datetimes anywhere a DATETIME is
-        // expected.
+        // MySQL accepts string datetimes anywhere a DATETIME is expected.
         Value::Text(s) => {
             let t = parse_text_datetime(s).ok_or_else(|| EvalError::TypeMismatch {
                 detail: format!("date_format(): cannot parse datetime {s:?}"),
@@ -773,8 +769,7 @@ pub(super) fn date_format_mysql(args: &[Value<'_>]) -> Result<Value<'static>, Ev
                 let _ = write!(out, "{hh12:02}");
             }
             b'i' => {
-                // MINUTE — distinct from PG's `MI` and from MySQL's
-                // own `%M` (month name).
+                // MINUTE — distinct from PG's `MI` and from MySQL's own `%M` (month name).
                 let _ = write!(out, "{mi:02}");
             }
             b's' | b'S' => {
@@ -799,8 +794,7 @@ pub(super) fn date_format_mysql(args: &[Value<'_>]) -> Result<Value<'static>, Ev
             // bare letters, so a format string came back with `W` where
             // MariaDB writes `Monday`. Every value below is from the
             // MariaDB 11 run over nine dates (2024-01-01/07/15,
-            // 2023-01-01, 2024-12-31, 2024-02-29, 2024-03-02/03,
-            // 2021-01-01), not from the manual.
+            // 2023-01-01, 2024-12-31, 2024-02-29, 2024-03-02/03, 2021-01-01), not from the manual.
             b'k' => {
                 let _ = write!(out, "{hh24}");
             }
@@ -856,8 +850,7 @@ pub(super) fn date_format_mysql(args: &[Value<'_>]) -> Result<Value<'static>, Ev
                 out.push_str("UTC");
             }
             other => {
-                // Unknown specifier — MySQL emits the letter
-                // verbatim (without the `%`).
+                // Unknown specifier — MySQL emits the letter verbatim (without the `%`).
                 out.push(other as char);
             }
         }
@@ -978,8 +971,7 @@ fn week_of_year(y: i32, mo: u32, d: u32, days: i32, monday_first: bool) -> u32 {
 }
 
 /// `%V` / `%X`: week 1 begins on the year's FIRST SUNDAY; a date before
-/// it belongs to the previous year's last week (measured: 2024-01-01 is
-/// week 53 of 2023).
+/// it belongs to the previous year's last week (measured: 2024-01-01 is week 53 of 2023).
 fn sunday_week(days: i32) -> (i32, u32) {
     reckon_week(days, 0)
 }
@@ -1401,11 +1393,11 @@ pub(super) fn str_to_date_mysql(args: &[Value<'_>]) -> Result<Value<'static>, Ev
                 None => return Ok(Value::Null),
             },
             'm' | 'c' => match read_num(&mut ip, 2, &inp) {
-                Some(v @ 1..=12) => month = v,
+                Some(v @ 0..=12) => month = v,
                 _ => return Ok(Value::Null),
             },
             'd' | 'e' => match read_num(&mut ip, 2, &inp) {
-                Some(v @ 1..=31) => day = v,
+                Some(v @ 0..=31) => day = v,
                 _ => return Ok(Value::Null),
             },
             'H' => match read_num(&mut ip, 2, &inp) {
@@ -1511,6 +1503,14 @@ pub(super) fn str_to_date_mysql(args: &[Value<'_>]) -> Result<Value<'static>, Ev
             (h, true) => h + 12,
             (h, false) => h,
         };
+    }
+    if month == 0 || day == 0 {
+        let zero = (year, month, day, hour, minute, second, micros) == (0, 0, 0, 0, 0, 0, 0);
+        return Ok(match zero && crate::zero_dates::readable() {
+            false => Value::Null,
+            true if has_time => Value::ZeroTimestamp,
+            true => Value::ZeroDate,
+        });
     }
     let days = days_from_civil(year, month, day);
     if has_time {

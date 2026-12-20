@@ -273,10 +273,13 @@ pub(crate) fn note_warning_before_dispatch(code: u16, message: String) {
     let _ = (code, message);
 }
 
-/// The error for a truncation this statement noted, when it raises.
+/// The error for a truncation this statement noted, when it raises. One a
+/// release before 9.2.0 logged raised none.
 pub(crate) fn check() -> Result<(), EvalError> {
     #[cfg(feature = "std")]
-    if let Some((state, message)) = PENDING.with(|p| p.borrow_mut().take()) {
+    if let Some((state, message)) = PENDING.with(|p| p.borrow_mut().take())
+        && !crate::replay_mode::older_release()
+    {
         return Err(EvalError::Raised {
             sqlstate: alloc::borrow::Cow::Borrowed(state),
             message,

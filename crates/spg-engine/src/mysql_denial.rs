@@ -16,6 +16,8 @@ use spg_storage::{StorageError, priv_bits};
 
 use crate::{Engine, EngineError};
 
+pub(crate) mod held;
+
 /// Set in the session a trigger's body runs in, where its definer is another account.
 pub(crate) const DEFINER_KEY: &str = "spg.trigger_definer";
 
@@ -30,12 +32,16 @@ impl Engine {
                 crate::acl::table_denied(table)
             };
         }
-        EngineError::Unsupported(alloc::format!(
-            "{} command denied to user {} for table '{}'",
-            privilege_name(wanted),
+        EngineError::Unsupported(self.mysql_command_denied(privilege_name(wanted), table))
+    }
+
+    /// The refusal of the privileges MySQL calls `privileges` on `table`.
+    pub(crate) fn mysql_command_denied(&self, privileges: &str, table: &str) -> String {
+        alloc::format!(
+            "{privileges} command denied to user {} for table '{}'",
             self.denied_account(),
             spg_sql::namespace::relname(table)
-        ))
+        )
     }
 
     /// The refusal of `wanted` on one column, errno 1143.
@@ -79,7 +85,7 @@ impl Engine {
     /// held without a grant on the table: a superuser's, an account tier's
     /// or a predefined role's, or the database's or the schema's owner's
     /// (MySQL's privilege on `db.*`).
-    fn mysql_sees_missing(&self, key: &str, wanted: u16) -> bool {
+    pub(crate) fn mysql_sees_missing(&self, key: &str, wanted: u16) -> bool {
         let roles = self.effective_users().effective_roles(self.current_role());
         let baseline = self.coarse_tier_privs() | crate::predefined_roles::table_privs(&roles);
         if self.is_superuser() || baseline & wanted == wanted {

@@ -88,12 +88,12 @@ impl Engine {
         params: &[Value<'static>],
         tx: TxId,
         sql: &str,
+        cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         self.in_mysql_binary_tx(tx, |engine| {
             let reported = matches!(&stmt, Statement::CreateTable(_) | Statement::AlterTable(_));
             let before = core::mem::replace(&mut engine.sess_mut().mysql_binary_execute, reported);
-            let result =
-                engine.execute_prepared_in_as(stmt, params, tx, CancelToken::none(), Some(sql));
+            let result = engine.execute_prepared_in_as(stmt, params, tx, cancel, Some(sql));
             engine.sess_mut().mysql_binary_execute = before;
             result
         })

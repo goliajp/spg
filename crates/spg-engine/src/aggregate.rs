@@ -4746,8 +4746,7 @@ fn sort_synth_by_order_by(
             // by printing both sides rather than reasoning about them —
             // the first two attempts looked for `Expr::Collate` and
             // there is none. `ORDER BY t COLLATE "C"` is the caller
-            // asking for byte order and must get it on a collated
-            // database.
+            // asking for byte order and must get it on a collated database.
             if let Some(name) = &orig.collation {
                 let name = name.clone();
                 return (!crate::collate::is_byte_wise(&name)
@@ -4775,8 +4774,7 @@ fn sort_synth_by_order_by(
         .collect();
     // v6.4.0 — multi-key ORDER BY on aggregate output. Each key
     // gets its own rewrite + per-key DESC flag. (Rewrites hoisted
-    // above as `order_rewritten` — shared with the deferral
-    // safety check.)
+    // above as `order_rewritten` — shared with the deferral safety check.)
     let keys_meta: Vec<(bool, Option<bool>)> =
         order_by.iter().map(|o| (o.desc, o.nulls_first)).collect();
     // P2: compile order-by keys once (per-group sort keys are
@@ -4794,8 +4792,7 @@ fn sort_synth_by_order_by(
     // A key that names an output column (`ORDER BY 1` or an alias over a
     // set-returning item) and nothing in the synthetic schema, which has
     // `__agg_N` / `__grp_K` and no aliases, is read from the projected
-    // row, where expansion put the per-row value; synthetic names keep
-    // precedence.
+    // row, where expansion put the per-row value; synthetic names keep precedence.
     let out_key_idx = group_srfs::out_key_positions(order_rewritten, &synth_ctx, out_columns);
     let mut keystack: Vec<Value<'static>> = Vec::new();
     let mut tagged: Vec<(Vec<Value<'static>>, Row, Row)> = Vec::with_capacity(kept_synth.len());
@@ -4851,8 +4848,7 @@ fn sort_synth_by_order_by(
     // matter (`Some(k)` with `k < tagged.len()` and `k > 0`).
     // `select_nth_unstable_by` partitions in O(N), then we sort the
     // surviving prefix in O(K log K). Total = O(N + K log K) vs
-    // O(N log N) the full sort would pay — matches the inbox-listing
-    // shape PG uses.
+    // O(N log N) the full sort would pay — matches the inbox-listing shape PG uses.
     //
     match keep_n {
         Some(k) if k < tagged.len() && k > 0 => {
@@ -4877,8 +4873,7 @@ fn sort_synth_by_order_by(
 /// v7.17.0 — walk the statement again to validate the positional
 /// arity of every aggregate call site. Done after AST collection
 /// rather than inside `collect_aggregates` so the collector stays
-/// infallible; callers in `run()` can do a single early-error
-/// exit before any per-row work.
+/// infallible; callers in `run()` can do a single early-error exit before any per-row work.
 fn validate_agg_arities(
     stmt: &SelectStatement,
     _specs: &[AggSpec],
@@ -5550,6 +5545,7 @@ pub(crate) fn update_state(
             if is_null {
                 return Ok(());
             }
+            crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(v))?;
             let rendered = match v {
                 Value::Numeric { .. } | Value::NumericBig(_) if mysql && name == "group_concat" => {
                     Some(Value::text(crate::eval::value_to_text(v)))
@@ -5733,28 +5729,27 @@ pub(crate) fn update_state(
             if is_null && name.ends_with("_strict") {
                 return Ok(());
             }
+            crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(v))?;
             st.items.push(v.clone().into_owned());
-            // Attach the ORDER BY key so finalize_synth_rows sorts the
-            // elements (`json_agg(x ORDER BY x DESC)`), the same way
-            // string_agg / array_agg do.
+            // the ORDER BY key, by which finalize_synth_rows sorts the elements
             if let Some(k) = order_keys {
                 st.item_keys.extend(k);
             }
             st.num.count += 1;
         }
-        // v7.32 (round-29) — json_object_agg(key, value): keys in
-        // `items`, values in `aux_items`. A NULL key is skipped (PG
-        // raises; we drop it rather than abort the whole query).
+        // v7.32 (round-29) — json_object_agg(key, value): keys in `items`, values in `aux_items`. A
+        // NULL key is skipped (PG raises; we drop it rather than abort the whole query).
         AggKind::JsonObjectAgg => {
             if is_null {
                 return Ok(());
             }
-            // v7.39 (read01 json.c) — _strict skips NULL VALUES; _unique
-            // raises PG's duplicate-key error.
+            // _strict skips NULL VALUES; _unique raises PG's duplicate-key error
             let val = arg2.cloned().map(Value::into_owned).unwrap_or(Value::Null);
             if matches!(val, Value::Null) && name.contains("_strict") {
                 return Ok(());
             }
+            crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(v))?;
+            crate::zero_dates::refuse_unless(mysql, core::slice::from_ref(&val))?;
             if name.contains("_unique") {
                 let kt = match v {
                     Value::Text(s) | Value::Json(s) => s.to_string(),
@@ -7356,6 +7351,8 @@ fn encode_one_raw(out: &mut String, v: &Value) {
         }
         v if crate::eval::reg_arrays::group_key(v, out) => {}
         v if nested_key::push(v, out) => {}
+        // the two are equal
+        Value::ZeroDate | Value::ZeroTimestamp => out.push_str("z|"),
         Value::TsQuery(q) => crate::fts::tsquery_order::group_key(q, out),
         // a variant without an arm keys by its debug form, observably wrong
         _ => {

@@ -28,10 +28,11 @@ pub(crate) fn check_clauses(
 }
 
 /// MySQL's `information_schema.check_constraints`: one row per CHECK of
-/// every table, with its clause as MySQL writes it.
+/// the tables `keys` names, with its clause as MySQL writes it.
 pub(crate) fn check_constraints_view(
     cat: &spg_storage::Catalog,
     db: &str,
+    keys: &[String],
 ) -> Result<
     (
         Vec<spg_storage::ColumnSchema>,
@@ -50,8 +51,8 @@ pub(crate) fn check_constraints_view(
     .map(|n| ColumnSchema::new(n, DataType::Text, false))
     .collect();
     let mut rows = Vec::new();
-    for key in cat.visible_relation_keys() {
-        let (Some(t), Some(shown)) = (cat.get_by_key(&key), cat.listed_name(&key)) else {
+    for key in keys {
+        let (Some(t), Some(shown)) = (cat.get_by_key(key), cat.listed_name(key)) else {
             continue;
         };
         for (name, clause) in check_clauses(t, shown)? {

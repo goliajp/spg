@@ -9,6 +9,8 @@ use alloc::vec::Vec;
 
 use spg_storage::{Catalog, ColumnSchema, DataType, Row, Table, Value};
 
+use crate::mysql_denial::held::Held;
+
 use super::{CatalogIndex, catalog_indexes, mysql_index_name, pg_check_connames};
 
 fn text(n: &str) -> ColumnSchema {
@@ -16,8 +18,8 @@ fn text(n: &str) -> ColumnSchema {
 }
 
 /// Each listed table, by its key, with the name a client reads.
-fn tables(cat: &Catalog) -> Vec<(String, String, &Table)> {
-    (cat.visible_relation_keys().into_iter())
+fn tables<'a>(cat: &'a Catalog, held: &Held<'_>) -> Vec<(String, String, &'a Table)> {
+    (held.tables(cat).into_iter())
         .filter_map(|key| {
             let shown = String::from(cat.listed_name(&key)?);
             let t = cat.get_by_key(&key)?;
@@ -41,6 +43,7 @@ fn fk_name(fk: &spg_storage::ForeignKeyConstraint, table: &str, i: usize) -> Str
 pub(crate) fn mysql_table_constraints(
     cat: &Catalog,
     db: &str,
+    held: &Held<'_>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = [
         "constraint_catalog",
@@ -65,7 +68,7 @@ pub(crate) fn mysql_table_constraints(
             Value::text("YES"),
         ])
     };
-    for (key, shown, t) in tables(cat) {
+    for (key, shown, t) in tables(cat, held) {
         for idx in unique_keys(&all, &key) {
             // a prefixed PRIMARY KEY is the unique index named PRIMARY
             let kind = if super::mysql_is_primary(idx) {
@@ -88,6 +91,7 @@ pub(crate) fn mysql_table_constraints(
 pub(crate) fn mysql_key_column_usage(
     cat: &Catalog,
     db: &str,
+    held: &Held<'_>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let int = |n: &str, nullable| ColumnSchema::new(n, DataType::Int, nullable);
     let opt = |n: &str| ColumnSchema::new(n, DataType::Text, true);
@@ -122,8 +126,12 @@ pub(crate) fn mysql_key_column_usage(
         Row::new(v)
     };
     let none = || [Value::Null, Value::Null, Value::Null, Value::Null];
-    for (key, shown, t) in tables(cat) {
-        let col = |p: usize| t.schema().columns.get(p).map(|c| c.name.clone());
+    for (key, shown, t) in tables(cat, held) {
+        let listed = held.lists_column(&key);
+        let col = |p: usize| {
+            let column = t.schema().columns.get(p).filter(|_| listed(p));
+            column.map(|c| c.name.clone())
+        };
         for idx in unique_keys(&all, &key) {
             let name = mysql_index_name(idx);
             for (k, &p) in idx.columns.iter().enumerate() {
@@ -182,6 +190,7 @@ fn rule(a: spg_storage::FkAction) -> &'static str {
 pub(crate) fn mysql_referential_constraints(
     cat: &Catalog,
     db: &str,
+    held: &Held<'_>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = ["constraint_catalog", "constraint_schema", "constraint_name"]
         .into_iter()
@@ -201,7 +210,7 @@ pub(crate) fn mysql_referential_constraints(
         .collect();
     let all = catalog_indexes(cat);
     let mut rows = Vec::new();
-    for (_, shown, t) in tables(cat) {
+    for (_, shown, t) in tables(cat, held) {
         for (i, fk) in t.schema().foreign_keys.iter().enumerate() {
             let parent_key = cat
                 .get_written(&fk.parent_table, true)

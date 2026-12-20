@@ -3,7 +3,7 @@
 use alloc::string::String;
 
 use alloc::vec::Vec;
-use spg_sql::ast::{AlterTableTarget, BinOp, Expr, ModifyColumn, Statement};
+use spg_sql::ast::{AlterTableTarget, BinOp, Expr, ModifyColumn, MysqlTableOperation, Statement};
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::{Engine, EngineError, MysqlWarning, QueryResult, TxId};
@@ -28,9 +28,12 @@ impl Engine {
     /// # Errors
     /// Returns a declaration, select analysis, or unsupported-statement diagnostic.
     pub fn check_mysql_prepare(&mut self, stmt: &Statement) -> Result<(), EngineError> {
-        if let Statement::ShowParameter(name) = stmt
-            && ShowDiagnostics::named(name).is_some()
-        {
+        let unpreparable = match stmt {
+            Statement::ShowParameter(name) => ShowDiagnostics::named(name).is_some(),
+            Statement::MysqlMaintain(operation, _) => *operation == MysqlTableOperation::Check,
+            _ => false,
+        };
+        if unpreparable {
             let message = "This command is not supported in the prepared statement protocol yet";
             return Err(self.mysql_diagnostic_error(1295, String::from(message)));
         }
@@ -44,7 +47,7 @@ impl Engine {
         self.prepare_mysql_condition_reads(stmt)
     }
 
-    fn mysql_diagnostic_error(&mut self, code: u16, message: String) -> EngineError {
+    pub(crate) fn mysql_diagnostic_error(&mut self, code: u16, message: String) -> EngineError {
         let session = self.sess_mut();
         session.mysql_warnings = alloc::vec![MysqlWarning {
             level: "Error",
@@ -243,6 +246,21 @@ impl Engine {
         }
         session.mysql_warnings = core::mem::take(&mut session.mysql_stmt_warnings);
         session.mysql_statement_warning_count = session.mysql_warnings.len();
+        session.mysql_error_unlisted =
+            result.is_err() && (session.mysql_warnings.last()).is_some_and(|w| w.level != "Error");
+    }
+
+    /// The error the last statement failed with, which the wire numbers
+    /// and words: listed after the warnings the statement gave before it.
+    pub fn mysql_list_error(&mut self, code: u16, message: &str) {
+        let session = self.sess_mut();
+        if core::mem::take(&mut session.mysql_error_unlisted) {
+            session.mysql_warnings.push(MysqlWarning {
+                level: "Error",
+                code,
+                message: String::from(message),
+            });
+        }
     }
 }
 

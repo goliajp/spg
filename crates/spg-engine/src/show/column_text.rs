@@ -154,6 +154,7 @@ pub(crate) fn shown(v: &Value<'static>, col: &ColumnSchema) -> String {
     let text = match v {
         Value::Bool(b) => String::from(if *b { "1" } else { "0" }),
         Value::Timestamp(_) | Value::Time(_) => fractional(v, col.mysql_fsp.unwrap_or(0)),
+        Value::ZeroTimestamp => crate::zero_dates::text_fsp(v, col.mysql_fsp.unwrap_or(0)),
         Value::Float(x) if col.mysql_float_md.is_some() => fixed(*x, col),
         Value::Real(x) if col.mysql_float_md.is_some() => fixed(f64::from(*x), col),
         v => crate::eval::value_to_text(v),
@@ -181,6 +182,22 @@ pub(crate) fn fractional(v: &Value<'_>, fsp: u8) -> String {
 /// The EXTRA column: `auto_increment`, `DEFAULT_GENERATED on update
 /// CURRENT_TIMESTAMP`, `VIRTUAL GENERATED INVISIBLE`.
 pub(crate) fn extra(col: &ColumnSchema) -> String {
+    extra_parts(
+        col,
+        matches!(default(col), Default::Now(_) | Default::Expr(_)),
+    )
+}
+
+/// SHOW COLUMNS of a temporary table, which the data dictionary does not
+/// hold, leaves the default out and writes the word NULL for nothing.
+pub(super) fn temporary_extra(col: &ColumnSchema) -> String {
+    match extra_parts(col, false) {
+        none if none.is_empty() => "NULL".into(),
+        some => some,
+    }
+}
+
+fn extra_parts(col: &ColumnSchema, default_generated: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     let said = col.mysql.as_deref();
     if col.auto_increment {
@@ -197,7 +214,7 @@ pub(crate) fn extra(col: &ColumnSchema) -> String {
             .into(),
         );
     }
-    if matches!(default(col), Default::Now(_) | Default::Expr(_)) {
+    if default_generated {
         parts.push("DEFAULT_GENERATED".into());
     }
     if col.on_update_runtime.is_some() {

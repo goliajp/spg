@@ -28,7 +28,7 @@ std::thread_local! {
 }
 
 /// While it lives, a division by zero answers as `stmt` makes it.
-pub(crate) struct Entered(bool, bool, bool);
+pub(crate) struct Entered(bool, bool, bool, crate::zero_dates::Taken);
 
 impl Drop for Entered {
     fn drop(&mut self) {
@@ -37,50 +37,41 @@ impl Drop for Entered {
             RAISES.with(|r| r.set(self.0));
             ACTIVE.with(|a| a.set(self.1));
             WARNS.with(|w| w.set(self.2));
+            crate::zero_dates::leave(self.3);
         }
     }
 }
 
-/// Begin `stmt` of a MySQL session whose `sql_mode` is `mode` (`None` for
-/// MySQL's default) and that is `strict`.
-pub(crate) fn enter(stmt: &Statement, mode: Option<&str>, strict: bool) -> Entered {
-    let writes = match stmt {
-        Statement::Insert(i) => !i.mysql_ignore,
-        Statement::Update(_) => true,
-        _ => false,
-    };
-    let errs = mode.is_none_or(|m| {
-        m.to_ascii_uppercase()
-            .contains("ERROR_FOR_DIVISION_BY_ZERO")
-    });
-    let raises = writes && strict && errs;
+/// Begin a MySQL statement: a division by zero raises, or answers NULL and
+/// warns or not; `zeros` is how it takes a zero date.
+fn begin(raises: bool, warns: bool, (mode, refuses): (Option<&str>, bool)) -> Entered {
+    let zeros = crate::zero_dates::enter(mode, refuses);
     #[cfg(feature = "std")]
     return Entered(
         RAISES.with(|r| r.replace(raises)),
         ACTIVE.with(|a| a.replace(true)),
-        WARNS.with(|w| w.replace(errs)),
+        WARNS.with(|w| w.replace(warns)),
+        zeros,
     );
     #[cfg(not(feature = "std"))]
     {
-        let _ = raises;
-        Entered(false, false, false)
+        let _ = (raises, warns);
+        Entered(false, false, false, zeros)
     }
 }
 
 /// Begin a MySQL trigger's body, whatever statement fires it: a division
-/// by zero `raises`, or answers NULL and warns nothing.
-pub(crate) fn enter_body(raises: bool) -> Entered {
-    #[cfg(feature = "std")]
-    return Entered(
-        RAISES.with(|r| r.replace(raises)),
-        ACTIVE.with(|a| a.replace(true)),
-        WARNS.with(|w| w.replace(false)),
-    );
-    #[cfg(not(feature = "std"))]
-    {
-        let _ = raises;
-        Entered(false, false, false)
-    }
+/// by zero `raises`, or answers NULL and warns nothing; `mode` is its `sql_mode`.
+pub(crate) fn enter_body(raises: bool, mode: Option<&str>) -> Entered {
+    begin(raises, false, (mode, false))
+}
+
+/// Begin a read of `engine`'s session that does not pass through its
+/// dispatch, when it speaks MySQL: nothing publishes a warning of it.
+pub(crate) fn enter_read(engine: &crate::Engine) -> Option<Entered> {
+    let s = engine.sess();
+    let zeros = (engine.session_param("sql_mode"), s.reader.postgresql);
+    (s.speaks_mysql && !active()).then(|| begin(false, false, zeros))
 }
 
 /// Whether a MySQL statement is running on this backend.
@@ -129,11 +120,24 @@ pub(crate) fn answer() -> Result<Value<'static>, EvalError> {
     Ok(Value::Null)
 }
 
-/// [`enter`] for `stmt` of `engine`'s session, when it speaks MySQL.
+/// Begin `stmt` of `engine`'s session, when it speaks MySQL.
 pub(crate) fn enter_for(engine: &crate::Engine, stmt: &Statement) -> Option<Entered> {
     let s = engine.sess();
-    s.speaks_mysql
-        .then(|| enter(stmt, engine.session_param("sql_mode"), s.mysql_strict))
+    if !s.speaks_mysql {
+        return None;
+    }
+    let mode = engine.session_param("sql_mode");
+    let writes = match stmt {
+        Statement::Insert(i) => !i.mysql_ignore,
+        Statement::Update(_) => true,
+        _ => false,
+    };
+    let errs = mode.is_none_or(|m| {
+        m.to_ascii_uppercase()
+            .contains("ERROR_FOR_DIVISION_BY_ZERO")
+    });
+    let raises = writes && s.mysql_strict && errs;
+    Some(begin(raises, errs, (mode, s.reader.postgresql)))
 }
 
 /// The statement's warnings for its divisions by zero, into its diagnostics.

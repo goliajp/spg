@@ -883,20 +883,11 @@ impl Engine {
             }
             match view.as_str() {
                 "__spg_info_columns" => {
-                    let (schema, rows) = synth_information_schema_columns(
-                        self.active_catalog(),
-                        self.sess().speaks_mysql,
-                        &self.mysql_schema_name(),
-                    );
+                    let (schema, rows) = synth_information_schema_columns(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_info_tables" => {
-                    let (schema, rows) = synth_information_schema_tables(
-                        self.active_catalog(),
-                        self.sess().speaks_mysql,
-                        &self.mysql_schema_name(),
-                        &|key| self.mysql_next_auto(key),
-                    );
+                    let (schema, rows) = synth_information_schema_tables(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_class" => {
@@ -1408,9 +1399,7 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_info_key_column_usage" => {
-                    // v7.39.11 — the session's dialect decides the
-                    // column list; see the synthesiser.
-                    let (schema, rows) = synth_info_key_column_usage(self.active_catalog(), None);
+                    let (schema, rows) = synth_info_key_column_usage(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.REFERENTIAL_CONSTRAINTS.
@@ -1420,8 +1409,10 @@ impl Engine {
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.STATISTICS.
                 "__spg_info_statistics" => {
-                    let (schema, rows) = self
-                        .synth_info_statistics(self.active_catalog(), &self.mysql_schema_name());
+                    let cat = self.active_catalog();
+                    let keys = cat.visible_relation_keys();
+                    let (schema, rows) =
+                        self.synth_info_statistics(cat, &self.mysql_schema_name(), &keys);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.ROUTINES.
@@ -1457,7 +1448,6 @@ impl Engine {
                     let (schema, rows) =
                         crate::system_catalog::synth_information_schema_table_constraints(
                             self.active_catalog(),
-                            None,
                         );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
@@ -5356,8 +5346,7 @@ impl Engine {
         )?;
         // `SELECT … WHERE cond` with no FROM — the one conceptual
         // row survives only when the condition is true (previously
-        // the WHERE was silently ignored: `SELECT 1 WHERE false`
-        // returned a row).
+        // the WHERE was silently ignored: `SELECT 1 WHERE false` returned a row).
         let dummy_row = Row::new(Vec::new());
         if let Some(w) = &stmt.where_ {
             let cond = eval::eval_expr(w, &dummy_row, &ctx)?;
@@ -5609,8 +5598,7 @@ impl Engine {
         // catalog confirms the column appears as a unique constraint's
         // sole member. UNIQUE NOT NULL is required — a nullable unique
         // column may have multiple NULLs, but NULLs are already skipped
-        // above (`Value::Null => continue`), so a UNIQUE-only column is
-        // still safe to dedup-skip.
+        // above (`Value::Null => continue`), so a UNIQUE-only column is still safe to dedup-skip.
         let inner_unique = (|| -> bool {
             if inner.distinct
                 || inner.group_by.is_some()
@@ -5746,8 +5734,7 @@ impl Engine {
             return None;
         }
         // WHERE must be `<col> IN (literal list)` with no other
-        // conjuncts (the seek result is a true subset of the row
-        // population for this predicate).
+        // conjuncts (the seek result is a true subset of the row population for this predicate).
         let where_expr = stmt.where_.as_ref()?;
         let Expr::InList {
             expr: col_expr,
@@ -10565,6 +10552,7 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
         // instant in different zones sorts equal.
         Value::Date(d) => return Ok(OrderKey::Int(i128::from(*d))),
         Value::Timestamp(t) => return Ok(OrderKey::Int(i128::from(*t))),
+        v if let Some(n) = crate::zero_dates::place(v) => return Ok(OrderKey::Int(i128::from(n))),
         Value::Time(us) => return Ok(OrderKey::Int(i128::from(*us))),
         Value::Year(y) => return Ok(OrderKey::Int(i128::from(*y))),
         // the UTC instant is only half the key: PG breaks a tie between
@@ -12397,6 +12385,8 @@ pub(crate) fn extract_key_eq_value(
                     spg_storage::Value::Bool(b) => spg_storage::Value::Bool(b),
                     spg_storage::Value::Null => spg_storage::Value::Null,
                     v @ (spg_storage::Value::Numeric { .. }
+                    | spg_storage::Value::ZeroDate
+                    | spg_storage::Value::ZeroTimestamp
                     | spg_storage::Value::NumericBig(_)
                     | spg_storage::Value::Float(_)
                     | spg_storage::Value::Real(_)

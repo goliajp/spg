@@ -186,14 +186,7 @@ impl Engine {
             self.mysql_columns(columns, sql);
         }
         let result = result.map_err(|e| self.as_written(e, sql));
-        // ROW_COUNT() reads the last successful statement: rows a DML
-        // changed, -1 for a row-returning one, 0 for DDL (MariaDB 11)
-        if let Ok(res) = &result {
-            self.sess_mut().row_count = match res {
-                QueryResult::CommandOk { affected, .. } => i64::try_from(*affected).unwrap_or(-1),
-                QueryResult::Rows { .. } => -1,
-            };
-        }
+        self.note_row_count(&result);
         // PG counts a statement outside a transaction block as one implicit
         // xact; a block is counted by its COMMIT / ROLLBACK, BEGIN not at all
         if !pre_in_tx && !self.tx_catalogs.contains_key(&tx_id) {
@@ -631,6 +624,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let start_us = self.stat_window(sql);
         self.install_statement_names();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
         // v7.38 Epic P (panic isolation) — Slice 3: route this read-only prepared-SELECT hot path
@@ -639,9 +633,8 @@ impl Engine {
         // `EngineError::Internal`, so it never unwinds through the caller's engine `RwLock` write
         // guard (poisoning it) or aborts the process. This path is read-only, so the firewall's
         // `discard_tx_on_panic` is a no-op (no shadow / writer version to drop) — exactly right:
-        // nothing to roll back, just catch + survive. `exec_select_cancel` materialises its
-        // `QueryResult` synchronously, so the whole result is produced inside the catch (statement
-        // boundary only — no per-row cost).
+        // nothing to roll back, just catch + survive. The whole result is produced inside the
+        // catch (statement boundary only — no per-row cost).
         #[cfg(feature = "std")]
         let result = self.catch_stmt_panic(|s| s.exec_select_cancel(stmt, cancel));
         #[cfg(not(feature = "std"))]
@@ -964,6 +957,7 @@ impl Engine {
     {
         let start_us = self.stat_window(sql);
         self.install_statement_names();
+        let _mysql = crate::mysql_div_zero::enter_read(self);
         let stmt = &*self.run_ready(stmt);
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
@@ -979,8 +973,8 @@ impl Engine {
         // read-only SELECT hot path through the SAME `catch_unwind` firewall.
         //
         // `exec_select_streaming` pushes every row through `emit` before it returns, so this one
-        // statement-level catch covers the whole stream at no per-row cost; a panic mid-stream
-        // leaves the same partial buffer plus `Err` the wire layer handles when `emit` fails
+        // statement-level catch covers the whole stream; a panic mid-stream leaves the partial
+        // buffer plus `Err` the wire layer handles when `emit` fails
         #[cfg(feature = "std")]
         let inner = self.catch_stmt_panic(|s| s.exec_select_streaming(stmt, cancel, &mut emit));
         #[cfg(not(feature = "std"))]
@@ -1179,6 +1173,7 @@ impl Engine {
         {
             self.mysql_columns(columns, sql);
         }
+        self.note_row_count(&result);
         if let Ok(ok) = &result {
             let row_count: u64 = match ok {
                 QueryResult::Rows { rows, .. } => rows.len() as u64,
@@ -1544,7 +1539,7 @@ impl Engine {
         // a nested START TRANSACTION), where PG keeps the DDL inside it. Ahead
         // of the undo, which the DDL then has as an autocommit statement does.
         self.settle_mysql_set_values(&mut stmt)?;
-        self.check_autocommit(&stmt)?;
+        self.check_before_commit(&stmt)?;
         if self.commits_first(&stmt) {
             self.commit_first()?;
         }
@@ -1701,6 +1696,7 @@ impl Engine {
         let keys = self.mysql_keys_before(&stmt);
         let wants = crate::mysql_denial::Wants::of(self, &stmt);
         let command = self.mysql_command_shape(&stmt);
+        let update = self.sess().speaks_mysql && matches!(stmt, Statement::Update(_));
         let mut dml_info = None;
         let result = self.with_statement_triggers(fires, cancel, |e| {
             let outer = e.sess_mut().mysql_dml_info.take();
@@ -1717,6 +1713,10 @@ impl Engine {
         }
         if fills && result.is_ok() {
             self.name_home_by_write();
+        }
+        // a row's warning may be published before a later row fails
+        if update && result.is_err() {
+            self.sess_mut().mysql_stmt_warnings.clear();
         }
         crate::mysql_div_zero::publish(self);
         crate::mysql_truncation::publish(self);
@@ -1742,11 +1742,10 @@ impl Engine {
         // A read-only transaction refuses writes.
         //
         // Here because this is the one point the simple-query and the prepared paths both pass
-        // through (see the note above on the warning-area clear, which is here for the same
-        // reason). `EXECUTE` and `DO` reach it again for their inner statement, which is how PG
-        // gets `DO $$ … INSERT … $$` to fail with `cannot execute INSERT` rather than something
-        // about DO. outside a block, a statement is its own transaction of the session's default
-        // mode (`default_transaction_read_only`); a follower refuses first, in its own words
+        // through. `EXECUTE` and `DO` reach it again for their inner statement, so `DO $$ … INSERT …
+        // $$` fails with `cannot execute INSERT`. Outside a block, a statement is its own
+        // transaction of the session's default mode (`default_transaction_read_only`); a follower
+        // refuses first, in its own words.
         self.recovery_refusal(&stmt)?;
         if let Some(tag) = stmt.read_only_violation_tag()
             && if self
@@ -2248,6 +2247,7 @@ impl Engine {
                 if s.ctes.is_empty() {
                     self.resolve_insert_subqueries(&mut s, cancel)?;
                 }
+                self.judged_zero_cells(&mut s);
                 self.check_published_upsert(&s)?;
                 let pin = self.returning_reads(s.returning.as_ref());
                 self.reading_as_of_now(pin, |e| e.exec_insert(s))
@@ -2513,17 +2513,16 @@ impl Engine {
             Statement::DropSubscription { name, if_exists } => {
                 self.exec_drop_subscription(&name, if_exists)
             }
-            // v6.1.7 — WAIT FOR WAL POSITION needs `lag_state`, which lives in spg-server's
-            // ServerState. The engine surfaces a clear error; the server-layer dispatch intercepts
-            // the SQL before it reaches the engine on a server build, so this arm only fires for
-            // engine-only callers (spg-embedded, lib tests).
+            // a server answers it before the engine sees it; only an engine without one gets here
             Statement::WaitForWalPosition { .. } => Err(EngineError::Unsupported(
                 "WAIT FOR WAL POSITION must be handled by the server layer".into(),
             )),
             Statement::Analyze(tables) => self.exec_analyze(&tables),
-            Statement::MysqlMaintain(op, tables) => self.mysql_maintain(op, &tables),
-            // v7.39.9 — MySQL's `RENAME TABLE a TO b [, c TO d]`: each pair
-            // goes through `ALTER TABLE … RENAME TO`, so the two agree.
+            Statement::MysqlMaintain(op, tables) => self.mysql_maintain(op, &tables, cancel),
+            Statement::MysqlChecksum { tables, quick } => {
+                self.mysql_checksum(&tables, quick, cancel)
+            }
+            // MySQL's `RENAME TABLE`: each pair goes through `ALTER TABLE … RENAME TO`, so the two agree
             Statement::RenameTables(pairs) => {
                 for (from, to) in pairs {
                     self.exec_alter_table_subaction(
@@ -2852,7 +2851,7 @@ impl Engine {
                 })
             }
         };
-        self.enforce_row_limit(result)
+        self.enforce_row_limit(result, crate::zero_refusal::RowsPath::Execute)
     }
 }
 
@@ -3174,26 +3173,26 @@ impl Engine {
                 encoder.encode(&names)
             )]));
         }
-        let encode = |row: &spg_storage::Row<'_>| {
-            let cells: alloc::vec::Vec<Option<String>> = positions
-                .iter()
-                .map(|&(p, ty)| {
-                    row.values
-                        .get(p)
-                        .and_then(|v| crate::copy::copy_cell_text(v, Some(ty), &style, &tz))
-                })
-                .collect();
-            encoder.encode(&cells)
+        let encode = |row: &spg_storage::Row<'_>| -> Result<Value<'static>, EngineError> {
+            let mut cells: alloc::vec::Vec<Option<String>> =
+                alloc::vec::Vec::with_capacity(positions.len());
+            for &(p, ty) in &positions {
+                let Some(v) = row.values.get(p) else {
+                    cells.push(None);
+                    continue;
+                };
+                crate::zero_refusal::check_cell(v, schema_cols.get(p))?;
+                cells.push(crate::copy::copy_cell_text(v, Some(ty), &style, &tz));
+            }
+            Ok(Value::text(encoder.encode(&cells)))
         };
         for (_, row) in table.scan_visible(&snap) {
             cancel.check()?;
-            out_rows.push(spg_storage::Row::new(alloc::vec![Value::text(encode(row))]));
+            out_rows.push(spg_storage::Row::new(alloc::vec![encode(row)?]));
         }
         for row in self.iter_cold_rows_of_table(table) {
             cancel.check()?;
-            out_rows.push(spg_storage::Row::new(alloc::vec![Value::text(encode(
-                &row
-            ))]));
+            out_rows.push(spg_storage::Row::new(alloc::vec![encode(&row)?]));
         }
         Ok(QueryResult::Rows {
             columns: alloc::vec![spg_storage::ColumnSchema::new(
@@ -3229,8 +3228,9 @@ impl Engine {
             result_cols.iter().map(|c| c.name.clone()).collect();
         let encoder = crate::copy::CopyToEncoder::new(options, &out_names, None)?;
         let encode_cells = |cells: &[Option<alloc::string::String>]| encoder.encode(cells);
-        let cell_text = |v: &Value, ty: spg_storage::DataType| {
-            crate::copy::copy_cell_text(v, Some(ty), &style, &tz)
+        let cell_text = |v: &Value, c: &spg_storage::ColumnSchema| {
+            crate::zero_refusal::check_cell(v, Some(c))?;
+            Ok(crate::copy::copy_cell_text(v, Some(c.ty), &style, &tz))
         };
         let mut out_rows: alloc::vec::Vec<spg_storage::Row<'static>> = alloc::vec::Vec::new();
         if options.header {
@@ -3242,11 +3242,9 @@ impl Engine {
         }
         for row in &result_rows {
             cancel.check()?;
-            let cells: alloc::vec::Vec<Option<alloc::string::String>> = result_cols
-                .iter()
-                .enumerate()
-                .map(|(p, c)| row.values.get(p).and_then(|v| cell_text(v, c.ty)))
-                .collect();
+            let cells = (row.values.iter().zip(&result_cols))
+                .map(|(v, c)| cell_text(v, c))
+                .collect::<Result<alloc::vec::Vec<_>, EngineError>>()?;
             out_rows.push(spg_storage::Row::new(alloc::vec![Value::text(
                 encode_cells(&cells)
             )]));

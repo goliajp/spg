@@ -22,12 +22,10 @@ fn hstore_literal(pairs: &[(alloc::string::String, Option<alloc::string::String>
     }
 }
 
-/// v4.10 helper: materialise a runtime `Value` back into an AST
-/// `Expr::Literal` for the subquery-rewrite path. Supports the
-/// types `Literal` can represent (Integer / Float / Text / Bool /
-/// Null). Date / Timestamp / Numeric / Vector / Interval / JSON
-/// would lose precision through Literal and aren't supported in
-/// uncorrelated-subquery results; they error with a clear hint.
+/// v4.10 helper: materialise a runtime `Value` back into an AST `Expr::Literal` for the
+/// subquery-rewrite path. Supports the types `Literal` can represent (Integer / Float / Text /
+/// Bool / Null). Date / Timestamp / Numeric / Vector / Interval / JSON would lose precision through
+/// Literal and aren't supported in uncorrelated-subquery results; they error with a clear hint.
 pub(crate) fn value_to_literal_expr(v: Value) -> Result<Expr, EngineError> {
     value_to_literal_expr_typed(v, None)
 }
@@ -90,6 +88,9 @@ pub(crate) fn value_to_literal_expr_typed(
             target: spg_sql::ast::CastTarget::Named(alloc::string::String::from(name)),
         }
     };
+    if let Some(e) = crate::zero_dates::literal(&v) {
+        return Ok(e);
+    }
     match (&v, declared) {
         // a catalog vector subscripts from 0, which an `oid[]` would not
         (Value::OidVector(_), _) => return Ok(cast_to(&v, "oidvector", None)),
@@ -392,6 +393,9 @@ pub(crate) fn value_to_literal_expr_permissive_typed(
 }
 
 pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineError> {
+    if let Some(e) = crate::zero_dates::literal(&v) {
+        return Ok(e);
+    }
     // an array comes back as its elements cast to its own type, which an
     // assignment then judges as that type (`ARRAY[]` alone has none)
     if let Some(elems) = array_elements(&v) {
@@ -1096,8 +1100,7 @@ pub(crate) fn substitute_select(
     walk_select_exprs_mut(s, &mut |e| substitute_expr(e, params))?;
     // v7.25.1 — LIMIT/OFFSET placeholders inside CTE bodies and
     // UNION peers resolve through their own recursion (the walker
-    // above only visits Expr slots), so handle them per nested
-    // statement here.
+    // above only visits Expr slots), so handle them per nested statement here.
     for cte in &mut s.ctes {
         if let Some(sel) = cte.body.as_select_mut() {
             resolve_limit_offset_placeholders(sel, params)?;
@@ -1111,8 +1114,7 @@ pub(crate) fn substitute_select(
         resolve_limit_offset_placeholders(peer, params)?;
     }
     // v7.40.10 — a FROM item's subquery carries its own LIMIT/OFFSET
-    // and is neither a CTE nor a UNION peer. See the note in
-    // `resolve_limit_offset_placeholders`.
+    // and is neither a CTE nor a UNION peer. See the note in `resolve_limit_offset_placeholders`.
     if let Some(from) = &mut s.from {
         if let Some(sub) = &mut from.primary.lateral_subquery {
             resolve_limit_offset_placeholders(sub, params)?;
@@ -1160,12 +1162,10 @@ fn resolve_limit_offset_placeholders(
     // The expression walk DOES descend into these subqueries, which is
     // why `WHERE x = $1` inside one has always worked. A `LimitExpr` is
     // not an `Expr`, so it was never on that walk's route — the same
-    // gap the walk itself had for `unnest_expr` in 7.40.8, one field
-    // along.
+    // gap the walk itself had for `unnest_expr` in 7.40.8, one field along.
     //
     // The shape this cost a deployment: `INSERT … SELECT … FROM (…
-    // ORDER BY … LIMIT $n) x`, capping a push send's audience. It
-    // inserted every matching row.
+    // ORDER BY … LIMIT $n) x`, capping a push send's audience. It inserted every matching row.
     if let Some(from) = &mut s.from {
         if let Some(sub) = &mut from.primary.lateral_subquery {
             resolve_limit_offset_placeholders(sub, params)?;

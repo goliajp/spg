@@ -39,6 +39,8 @@ pub(crate) fn mixed_types(a: DataType, b: DataType) -> bool {
     (temporal(a) && string(b))
         || (string(a) && temporal(b))
         || (temporal(a) && temporal(b) && a != b)
+        || (temporal(a) && super::is_numeric_type(b))
+        || (super::is_numeric_type(a) && temporal(b))
 }
 
 pub(super) fn mixed_exprs(lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>) -> bool {
@@ -62,6 +64,12 @@ pub(super) fn compare(
     right: &Value<'_>,
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
+    let number = |v: &Value<'_>| v.data_type().is_some_and(super::is_numeric_type);
+    if (is_temporal(left) && number(right)) || (number(left) && is_temporal(right)) {
+        // compared as the numbers their digits spell: `d = 20200102`
+        let digits = |v: &Value<'_>| super::mysql_operands::temporal_number(v.clone().into_owned());
+        return Some(binop::compare(op, &digits(left), &digits(right)));
+    }
     ordering((lhs, rhs), (left, right), ctx)
         .map(|result| result.and_then(|order| binop::cmp_result(op, order)))
 }
@@ -72,23 +80,19 @@ pub(super) fn ordering(
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Ordering, EvalError>> {
     let (value, expr, string, other_expr, swapped) = match (left, right) {
-        (value @ (Value::Date(_) | Value::Timestamp(_) | Value::Time(_)), string)
-            if text(string).is_some() =>
-        {
+        (value, string) if is_temporal(value) && text(string).is_some() => {
             (value, lhs, string, rhs, false)
         }
-        (string, value @ (Value::Date(_) | Value::Timestamp(_) | Value::Time(_)))
-            if text(string).is_some() =>
-        {
+        (string, value) if is_temporal(value) && text(string).is_some() => {
             (value, rhs, string, lhs, true)
         }
-        (Value::Time(time), Value::Date(_) | Value::Timestamp(_)) => {
+        (Value::Time(time), other) if is_temporal(other) && !matches!(other, Value::Time(_)) => {
             return Some(Ok(timestamp_against_date(
                 on_current_date(*time, ctx),
                 right,
             )));
         }
-        (Value::Date(_) | Value::Timestamp(_), Value::Time(time)) => {
+        (other, Value::Time(time)) if is_temporal(other) && !matches!(other, Value::Time(_)) => {
             return Some(Ok(timestamp_against_date(
                 on_current_date(*time, ctx),
                 left,
@@ -107,7 +111,15 @@ pub(super) fn ordering(
     Some(result.map(|order| if swapped { order.reverse() } else { order }))
 }
 
+fn is_temporal(v: &Value<'_>) -> bool {
+    matches!(v, Value::Date(_) | Value::Timestamp(_) | Value::Time(_))
+        || crate::zero_dates::is_zero(v)
+}
+
 fn timestamp_against_date(timestamp: Value<'_>, other: &Value<'_>) -> Ordering {
+    if let Some(order) = crate::zero_dates::order(&timestamp, other) {
+        return order;
+    }
     match (timestamp, other) {
         (Value::Timestamp(a), Value::Timestamp(b)) => a.cmp(b),
         (Value::Timestamp(a), Value::Date(b)) => a.cmp(&(i64::from(*b) * DAY)),
@@ -166,7 +178,7 @@ fn compare_date(
     ctx: &EvalContext<'_>,
 ) -> Result<Ordering, EvalError> {
     let parsed = mysql_dates::whole(text);
-    let date = matches!(value, Value::Date(_));
+    let date = matches!(value, Value::Date(_) | Value::ZeroDate);
     if constant {
         let lower = if date { "date" } else { "datetime" };
         if parsed.as_ref().is_none_or(|(_, cut)| *cut) {
@@ -188,7 +200,15 @@ fn compare_date(
     if parsed.is_some() {
         mysql_dates::note_delimiter(text);
     }
-    Ok(match (value, parsed.map(|(parsed, _)| parsed)) {
+    // a column's text is its zero date in any `sql_mode`
+    let parsed = (parsed.or_else(|| mysql_dates::zero(text))).map(|(parsed, _)| parsed);
+    if let Some(order) = parsed
+        .as_ref()
+        .and_then(|p| crate::zero_dates::order(value, p))
+    {
+        return Ok(order);
+    }
+    Ok(match (value, parsed) {
         (Value::Date(a), Some(Value::Date(b))) => a.cmp(&b),
         (Value::Date(a), Some(Value::Timestamp(b))) if !constant => {
             i64::from(*a).cmp(&b.div_euclid(DAY))

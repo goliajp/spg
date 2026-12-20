@@ -20,10 +20,9 @@
 //! zero, not a digit scan: '3.7abc' → 4, '2.5' → 3, '-2.5' → -3, '1e3x' →
 //! 1000, '.5' → 1, '0x10' → 0, 'abc' / '-' / '' → 0.
 //!
-//! Two shapes stay loud on purpose. MariaDB stores a `'0000-00-00'` zero
-//! date for a bad date and an ENUM's empty error-member for a bad label;
-//! SPG can represent neither, so those still raise rather than silently
-//! store a value MySQL would not have stored.
+//! One shape stays loud on purpose. MariaDB stores a `'0000-00-00'` zero
+//! date for a bad date; SPG stores one only where it is written, and still
+//! raises for a date that is no day.
 //!
 //! Every expectation is copied from a MariaDB 11 run.
 
@@ -136,14 +135,13 @@ fn round434_without_ignore_the_same_values_still_raise() {
 }
 
 #[test]
-fn round434_shapes_spg_cannot_represent_stay_loud() {
-    // MySQL stores '0000-00-00' here. SPG has no such date, so it must
-    // keep raising rather than store something else.
+fn round434_a_date_that_is_no_day_stays_loud() {
+    // MySQL stores '0000-00-00' here; SPG does not lose the date it was given
     let mut e = mysql();
     e.execute("CREATE TABLE t(d DATE, en ENUM('a','b'))")
         .unwrap();
     e.execute("INSERT IGNORE INTO t(d) VALUES ('2020-02-30')")
-        .expect_err("no zero-date representation");
+        .expect_err("an invalid date is not made a zero one");
     e.execute("INSERT IGNORE INTO t(en) VALUES ('zzz')")
         .unwrap();
     assert_eq!(cells(&mut e, "SELECT en, length(en) FROM t"), "|0");

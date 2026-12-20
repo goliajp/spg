@@ -184,7 +184,6 @@ mod e2e_clock_precision_round349;
 mod e2e_coalesce_shortcircuit_round609;
 mod e2e_coercion_errors_round90;
 mod e2e_coercion_strictness_round625;
-mod e2e_cold_rows_per_table;
 mod e2e_cold_tier_scan_gate_round943;
 mod e2e_collate;
 mod e2e_collate_derive_round692;
@@ -460,6 +459,7 @@ mod e2e_from_clause_placeholder_v7408;
 mod e2e_from_function_scope_920;
 mod e2e_from_values;
 mod e2e_fromless_aggregate_round106;
+mod e2e_frozen_rows_by_key_920;
 mod e2e_fts_catalogs_round650;
 mod e2e_fts_default_config_round44;
 mod e2e_fts_introspection;
@@ -723,6 +723,7 @@ mod e2e_mysql_char_fn_round396;
 mod e2e_mysql_charset_fn_round377;
 mod e2e_mysql_check_clauses_920;
 mod e2e_mysql_check_names_920;
+mod e2e_mysql_check_reads_920;
 mod e2e_mysql_clock;
 mod e2e_mysql_coercion_round351;
 mod e2e_mysql_collate_binary_round370;
@@ -733,6 +734,7 @@ mod e2e_mysql_column_labels_round506;
 mod e2e_mysql_component_fns;
 mod e2e_mysql_concat_null_round374;
 mod e2e_mysql_conv_fns;
+mod e2e_mysql_ctas_bare_cast_920;
 mod e2e_mysql_database_names_920;
 mod e2e_mysql_date_add_type_round373;
 mod e2e_mysql_date_fns;
@@ -755,6 +757,7 @@ mod e2e_mysql_float_md_v7393;
 mod e2e_mysql_float_v7392;
 mod e2e_mysql_format;
 mod e2e_mysql_format_round_round399;
+mod e2e_mysql_frozen_maintenance_920;
 mod e2e_mysql_fsp_render_round425;
 mod e2e_mysql_generated_short_round379;
 mod e2e_mysql_greatest_null_round400;
@@ -816,6 +819,7 @@ mod e2e_mysql_set_fns;
 mod e2e_mysql_setop_collation_round410;
 mod e2e_mysql_sha1_hex_round415;
 mod e2e_mysql_short_circuit_920;
+mod e2e_mysql_sql_mode_lists_920;
 mod e2e_mysql_statistics_columns_920;
 mod e2e_mysql_stddev_pop_round381;
 mod e2e_mysql_str_coerce_round408;
@@ -831,7 +835,9 @@ mod e2e_mysql_unique_fold_round365;
 mod e2e_mysql_unique_name_920;
 mod e2e_mysql_unsigned_arith_round467;
 mod e2e_mysql_unsigned_wide_round389;
+mod e2e_mysql_update_null_920;
 mod e2e_mysql_update_order_limit_round413;
+mod e2e_mysql_update_rows_920;
 mod e2e_mysql_upsert_count_round427;
 mod e2e_mysql_upsert_select_round419;
 mod e2e_mysql_user_vars_round430;
@@ -1023,6 +1029,7 @@ mod e2e_policy_constants_920;
 mod e2e_polroles_oids_900;
 mod e2e_positional_order_round80;
 mod e2e_positional_params_920;
+mod e2e_postgresql_reads_zero_dates_920;
 mod e2e_prefix_walk_nullable_v7411;
 mod e2e_prepare_execute_pg_dump_compat;
 mod e2e_prepare_param_deduction_v7384;
@@ -1525,14 +1532,6 @@ mod e2e_env_cfg_random_seed;
 mod e2e_env_cfg_stats_frozen;
 mod e2e_epq_chain_920;
 mod e2e_exists_decorrelation;
-#[allow(
-    clippy::cast_lossless,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::doc_markdown,
-    clippy::similar_names,
-    clippy::uninlined_format_args
-)]
 mod e2e_explain_analyze;
 mod e2e_explain_costs_off;
 mod e2e_explain_options;
@@ -1632,14 +1631,6 @@ mod e2e_limit_placeholder;
 mod e2e_locking_prepass_seek_v7382;
 mod e2e_lpad_rpad;
 mod e2e_materialized_view;
-#[allow(
-    clippy::cast_lossless,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::doc_markdown,
-    clippy::similar_names,
-    clippy::uninlined_format_args
-)]
 mod e2e_memoize;
 mod e2e_memory_stats;
 mod e2e_merge;
@@ -1668,6 +1659,16 @@ mod e2e_mysql_user_db;
 mod e2e_mysql_view_algorithm;
 mod e2e_mysql_view_labels_920;
 mod e2e_mysql_year;
+mod e2e_mysql_zero_date_frames_920;
+mod e2e_mysql_zero_date_indexes_920;
+mod e2e_mysql_zero_date_operands_920;
+mod e2e_mysql_zero_date_partitions_920;
+mod e2e_mysql_zero_date_readonly_920;
+mod e2e_mysql_zero_date_upserts_920;
+mod e2e_mysql_zero_date_values_920;
+mod e2e_mysql_zero_date_writes_920;
+mod e2e_mysql_zero_dates_920;
+mod e2e_mysqldump_statements_920;
 mod e2e_named_window;
 mod e2e_network_bit_xml;
 mod e2e_now_bare_call;
@@ -1899,6 +1900,7 @@ mod e2e_with_ordinality;
 mod e2e_writable_cte;
 mod e2e_writable_cte_select;
 mod e2e_year_column_type_v73913;
+mod e2e_zero_date_row_redo_920;
 mod e2e_zoned_constants_920;
 mod harness_920;
 mod hot_row_index_bounded_911;

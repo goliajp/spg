@@ -582,6 +582,8 @@ fn mysql_str_arg<'a>(v: &'a Value<'_>, mysql: bool) -> Option<Cow<'a, str>> {
                     | Value::Date(_)
                     | Value::Time(_)
                     | Value::Timestamp(_)
+                    | Value::ZeroDate
+                    | Value::ZeroTimestamp
             ) =>
         {
             Some(Cow::Owned(crate::eval::values::value_to_text(v)))
@@ -1016,6 +1018,9 @@ fn apply_builtin_arms(
 ) -> Result<Value<'static>, EvalError> {
     // a built-in the role may not execute is refused where it is called
     crate::acl::builtin_functions::refuse_call(name, args, ctx)?;
+    if let Some(out) = super::mysql_zero_fns::call(name, args, ctx) {
+        return out;
+    }
     if ctx.mysql_dialect
         && let Some(args) = mysql_binary_strings::date_arguments(name, args)
     {
@@ -8640,10 +8645,9 @@ fn apply_builtin_arms(
         //   * mod(7, -3) = 1
         //   * mod(-7, -3) = -1
         // Division by zero → error. NULL on any arg → NULL.
-        // PG `power(x, y)` / `pow(x, y)` — x^y.
-        // Integer exponent → exact via repeated multiplication
-        // (no precision loss). Fractional exponent → exp(y*ln(x))
-        // via the no_std exp/ln series helpers. x=0 with negative y → error (1/0). NULL → NULL.
+        // PG `power(x, y)` / `pow(x, y)` — x^y. Integer exponent → exact via repeated
+        // multiplication. Fractional exponent → exp(y*ln(x)) via the no_std exp/ln series
+        // helpers. x=0 with negative y → error (1/0). NULL → NULL.
         // PG `sqrt(x)` — square root. Negative input → error. PG `sign(x)` — -1 / 0 / 1.
         // PG `random()` — uniform float in [0, 1). Per-row /
         // per-call: each evaluation returns a different value
@@ -8667,15 +8671,13 @@ fn apply_builtin_arms(
         // context (seeded lazily from the literal seed on the first draw),
         // so the sequence is deterministic and isolated from the global
         // `random()` PRNG. Never surfaced to SQL directly — the parser
-        // synthesises `__tsm_fract(seed) < prob/100` for a REPEATABLE
-        // sample.
+        // synthesises `__tsm_fract(seed) < prob/100` for a REPEATABLE sample.
         ids::__tsm_fract => {
             let Some(cell) = ctx.sample_rng else {
                 // Reached only when a REPEATABLE sample sits on a FROM item
                 // that isn't a direct single-table scan (e.g. a JOIN or
                 // derived-table primary), whose filter runs without a
-                // sampler cell. Honest, clear message rather than a silent
-                // wrong sample.
+                // sampler cell. Honest, clear message rather than a silent wrong sample.
                 return Err(EvalError::TypeMismatch {
                     detail: "TABLESAMPLE REPEATABLE is supported on a direct table scan; \
                              a joined / derived-table sample is not deterministic yet"
@@ -8798,13 +8800,11 @@ fn apply_builtin_arms(
             })
         })),
         // MySQL uuid_short() — 64-bit sequential-ish id off the
-        // PRNG (uniqueness within a session, like MySQL's within-
-        // server promise).
+        // PRNG (uniqueness within a session, like MySQL's within-server promise).
         ids::uuid_short => Ok(Value::BigInt(
             (super::math::prng_next_u64() >> 1) as i64,
         )),
-        // MySQL is_uuid(text) — validates the 36-char dashed or
-        // 32-char bare hex form.
+        // MySQL is_uuid(text) — validates the 36-char dashed or 32-char bare hex form.
         // v7.37.17 (17.6 siblings) — MySQL INSERT(str, pos, len,
         // newstr): replaces the len-char window starting at 1-based
         // pos with newstr. pos out of range → original string; len
@@ -13253,13 +13253,13 @@ fn apply_builtin_arms(
         }
         // v7.14.0 — PG dump preamble emits
         // `SELECT pg_catalog.set_config('search_path', '', false);`
-        // and friends. SPG is single-schema; accept-as-no-op
-        // returning either the new value or NULL.
+        // and friends. SPG is single-schema; accept-as-no-op returning either the new value or NULL.
         ids::set_config => Ok(args
             .get(1)
             .cloned()
             .map(Value::into_owned)
             .unwrap_or(Value::Null)),
+        ids::__spg_mysql_zero_given => Ok(crate::mysql_store::zero_given(args)),
         // a MySQL user variable (`@x`): its own per-session namespace, NULL
         // when unset; there is none without an engine
         ids::__spg_user_var => {

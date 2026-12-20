@@ -35,7 +35,7 @@ pub(crate) fn of(name: &str) -> u16 {
 
 ids! {
     __array_assign __array_assign_slice __currval_draw __json_array_text __lastval_draw __nextval_draw
-    __regexp_split_to_table __setval_draw __similar_to __spg_mysql_compound_interval __spg_session_var __spg_user_var __substring_similar __tsm_fract
+    __regexp_split_to_table __setval_draw __similar_to __spg_mysql_compound_interval __spg_mysql_zero_given __spg_session_var __spg_user_var __substring_similar __tsm_fract
     __xmlparse abbrev abs acldefault acos acosd acosh adddate addtime age akeys amvalidate
     any_value area armor array_append array_cat array_dims array_fill array_length array_lower
     array_ndims array_position array_positions array_prepend array_remove array_replace

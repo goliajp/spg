@@ -1860,7 +1860,7 @@ fn segment_v3_round_trips_large_text_rows() {
         })
         .collect();
     let (bytes, _) = encode_segment(rows.into_iter(), 0.01, SEGMENT_PAGE_BYTES).unwrap();
-    assert_eq!(&bytes[..8], b"SPGSEG\x04\x00", "new segments are V4");
+    assert_eq!(&bytes[..8], b"SPGSEG\x05\x00", "new segments are V5");
     let seg = OwnedSegment::from_bytes(bytes).unwrap();
     assert!(seg.codec_version() >= 47);
     let payload = seg.lookup(1).expect("pk 1 present");
@@ -1877,7 +1877,7 @@ fn segment_v3_round_trips_large_text_rows() {
 fn index_key_round_trips_large_text() {
     let key = IndexKey::Text("k".repeat(100_000));
     let mut buf = Vec::new();
-    write_index_key(&mut buf, &key);
+    write_index_key(&mut buf, &key, FILE_VERSION);
     let mut cur = Cursor::new(&buf).with_codec_version(FILE_VERSION);
     let back = cur.read_index_key().unwrap();
     assert_eq!(back, key);
@@ -3547,7 +3547,7 @@ fn encode_as_v8(cat: &Catalog) -> Vec<u8> {
         }
         write_u32(&mut out, u32::try_from(t.rows.len()).unwrap());
         for row in &t.rows {
-            out.extend_from_slice(&encode_row_body_dense(row, &t.schema));
+            encode_row_body_dense_at(row, &t.schema, 8, &mut out).unwrap();
         }
         write_u16(&mut out, u16::try_from(t.indices.len()).unwrap());
         for idx in &t.indices {
@@ -6091,7 +6091,7 @@ mod numeric_index_key {
             IndexKey::Bytes(Vec::new()),
         ] {
             let mut buf = Vec::new();
-            crate::codec::write_index_key(&mut buf, &key);
+            crate::codec::write_index_key(&mut buf, &key, crate::FILE_VERSION);
             let mut cur = crate::codec::Cursor::new(&buf);
             assert_eq!(cur.read_index_key().expect("round trip"), key);
         }

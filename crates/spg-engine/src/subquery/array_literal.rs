@@ -84,6 +84,10 @@ pub(super) fn uncorrelated_literal(
     catalog: &spg_storage::Catalog,
 ) -> Result<Expr, EngineError> {
     use spg_storage::DataType as T;
+    let fsp = column.and_then(|c| c.time_precision.or(c.mysql_fsp));
+    if let Some(zero) = crate::zero_dates::literal_fsp(&value, fsp) {
+        return Ok(zero);
+    }
     // MySQL reads a CHAR without its trailing spaces
     let value = match value {
         Value::BpChar(c) if crate::mysql_div_zero::active() => {

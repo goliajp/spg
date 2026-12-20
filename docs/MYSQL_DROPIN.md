@@ -24,6 +24,24 @@ protocol shim:
   `COM_STATISTICS`, `COM_FIELD_LIST`, the SHOW family
   (`SHOW DATABASES` / `SHOW CREATE TABLE` / `SHOW INDEXES` /
   `SHOW STATUS` / `SHOW VARIABLES` / `SHOW PROCESSLIST`).
+- Table maintenance — `ANALYZE`, `CHECK`, `OPTIMIZE`, `REPAIR` and
+  `CHECKSUM TABLE` answer MySQL's result sets. `OPTIMIZE` frees dead
+  rows and refreshes statistics, `CHECK` compares the rows with the
+  table's layout and looks up each row in cold storage whatever its
+  options, and `REPAIR` does nothing, as on an InnoDB table.
+  `CHECKSUM` gives MySQL's number for the same rows, and refuses a
+  table with a functional index, a character set other than `utf8mb4`,
+  `utf8mb3`, `latin1`, `ascii`, `ucs2` or the UTF-16 and UTF-32 ones,
+  a type MySQL does not have, or a date or time outside MySQL's range.
+  A time column that declares no precision, such as one a PostgreSQL
+  client made, counts each whole-second value as a `DATETIME` and each
+  value with a fraction of a second as a `DATETIME(6)`.
+- `CREATE TABLE … SELECT` gives a column made by a bare
+  `CAST(… AS DATETIME)` or `CAST(… AS TIME)` no digits of a second, as
+  MySQL does. A time column the query computes otherwise, such as
+  `NOW()`, a time function over a string literal or a `UNION` whose
+  branches declare none, declares no precision and keeps the fraction of a second a later `INSERT`
+  writes, where MySQL rounds it to the column's precision.
 - SSL upgrade via `CLIENT_SSL` capability bit.
 
 Clients, and what each claim rests on. v7.40.11 rewrote this list:
@@ -95,6 +113,70 @@ After `SELECT CAST('7x' AS SIGNED)`, clients receive one warning in the
 result terminator and can read warning 1292 with `SHOW WARNINGS`. SPG
 9.1.0 returned 7 with a warning count of zero and an empty `SHOW WARNINGS`
 result.
+
+### `UPDATE … SET col = NULL` on a NOT NULL column in SPG 9.2
+
+When `sql_mode` names neither `STRICT_TRANS_TABLES` nor
+`STRICT_ALL_TABLES`, the column takes MySQL's implicit value for its type
+and each row raises warning 1048, as MySQL 9.7 does: 0 for a number, an
+empty string, `0000-00-00` for a `DATE`, `0000-00-00 00:00:00` for a
+`DATETIME` or `TIMESTAMP`. In strict mode the statement still fails with
+error 1048. SPG 9.1.0 refused it in every mode.
+
+When the `UPDATE` fails outside strict mode, for instance on a duplicate key,
+`SHOW WARNINGS` does not list the warnings of its assignments (1048, 1265,
+1364), nor the rows an `UPDATE IGNORE` had skipped. MySQL lists them up to
+the row that failed, and then the error. Warnings an expression gave, such as
+1292 and 1365, are still listed, with the error after them. The error itself
+is in the error packet either way.
+
+The all-zero date and time are stored as they are, and MySQL clients and
+`mysqldump` read them back. PostgreSQL has no such date. A PostgreSQL
+client that reads one gets SQLSTATE `22008`, and so does `pg_dump` of the
+table:
+
+```text
+ERROR:  MySQL zero date '0000-00-00' in column "d" cannot be represented as date
+```
+
+Other columns and other rows of the table stay readable. To make the
+column readable from PostgreSQL, set those values over the MySQL protocol
+to a date your application accepts:
+
+```sql
+SET sql_mode = '';
+UPDATE t SET d = '1970-01-01' WHERE d = '0000-00-00';
+```
+
+No setting turns the error into a substitute date.
+
+When `sql_mode` holds `NO_ZERO_DATE`, a zero date written to a `DATE`,
+`DATETIME` or `TIMESTAMP` column from anything but the column itself (a
+literal, an expression, a subquery, `DEFAULT`, `INSERT … SELECT`, an
+expression or `DEFAULT` in an `ON DUPLICATE KEY UPDATE` assignment) fails with error 1292 in strict
+mode and is stored with warning 1264 otherwise, as in MySQL 9.7. These
+answers differ from MySQL 9.7.4:
+
+- The row number in those messages is the row's place in `VALUES`.
+  MySQL reports row 2 for a single row whose value holds a subquery, and
+  for some rows of a multi-row statement.
+- A partitioned table is written one partition at a time, in the order
+  of the partitions' names. When rows in two partitions fail, SPG reports
+  the row of the first partition written, and in a non-strict mode lists
+  the warnings in that order. MySQL reports the first row. When the
+  partitions are chosen by a zero date key, MySQL also gives a 1292 for
+  it; SPG gives the 1264 alone. In strict mode, when a row's zero date
+  is refused while partitions are chosen, MySQL reports row 1; SPG
+  reports the place of the row that holds it.
+- A zero date literal on the right of an `ON DUPLICATE KEY UPDATE`
+  assignment, such as `ON DUPLICATE KEY UPDATE d = '0000-00-00'`, is
+  refused in every mode with a date/time field value out of range
+  error. MySQL stores it with warning 1264 when strict mode is off.
+- A multi-table `UPDATE` that gives a column its own value, such as
+  `UPDATE z, y SET z.d = z.d WHERE z.id = y.id`, succeeds without a
+  warning. MySQL fails with 1292 on some of these statements (with a
+  `WHERE`, a `JOIN` or a self-join) and warns 1264 in a non-strict mode;
+  which ones depends on its plan.
 
 ### What the previous version of this section asked for
 

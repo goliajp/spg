@@ -17,6 +17,14 @@ impl Catalog {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Every grant on a column of the view with `oid`.
+    pub fn view_column_grants(&self, oid: u32) -> impl Iterator<Item = &AclItem> {
+        let of_view = (oid, 0)..=(oid, u16::MAX);
+        self.view_column_acls
+            .range(of_view)
+            .flat_map(|(_, acl)| acl)
+    }
+
     /// Replace what is granted on a view's column; empty removes it.
     pub fn set_view_column_acl(&mut self, oid: u32, attnum: u16, acl: Vec<AclItem>) {
         if acl.is_empty() {

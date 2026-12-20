@@ -1003,12 +1003,10 @@ pub enum Statement {
         /// v7.39 (round 754, F31-B4) — same contract as [`Statement::DropPublication`].
         if_exists: bool,
     },
-    /// v6.1.4 — `SHOW SUBSCRIPTIONS`. Returns one row per subscription ordered by name with `(name,
-    /// conn_str, publications, enabled, last_received_pos)`.
+    /// `SHOW SUBSCRIPTIONS`: `(name, conn_str, publications, enabled, last_received_pos)`, by name.
     ShowSubscriptions,
     /// `WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>]`. Blocks until the local server's apply
-    /// position reaches `<pos>` or `<ms>` elapses. Server-layer command: the engine refuses it
-    /// (`EngineError::Unsupported`) since `lag_state` lives in `spg-server`'s `ServerState`.
+    /// position reaches `<pos>` or `<ms>` elapses. The server answers it, not the engine.
     WaitForWalPosition {
         pos: u64,
         /// `None` → wait forever; `Some(ms)` → return after `ms`
@@ -1018,8 +1016,12 @@ pub enum Statement {
     /// `ANALYZE [table [(cols)], …]`; none names every table the role may maintain.
     Analyze(Vec<MaintainedRelation>),
     MysqlMaintain(MysqlTableOperation, Vec<MaintainedRelation>),
-    /// v7.39.9 — MySQL's top-level `RENAME TABLE a TO b [, c TO d]`. PostgreSQL has only `ALTER
-    /// TABLE … RENAME TO`, so this spelling had nowhere to go; it is what a MySQL migration writes.
+    /// MySQL's `CHECKSUM TABLE a [, b] [QUICK | EXTENDED]`, which only reads.
+    MysqlChecksum {
+        tables: Vec<MaintainedRelation>,
+        quick: bool,
+    },
+    /// MySQL's top-level `RENAME TABLE a TO b [, c TO d]`.
     RenameTables(Vec<(String, String)>),
     /// `REINDEX { INDEX | TABLE | SCHEMA | DATABASE | SYSTEM } [CONCURRENTLY]
     /// <name>` and `CLUSTER [VERBOSE] [<table> [USING <index>]]`: SPG has
@@ -3786,6 +3788,7 @@ impl Statement {
             | Self::ShowProcesslist
             | Self::ShowColumns { .. }
             | Self::MysqlShow(_)
+            | Self::MysqlChecksum { .. }
             | Self::MysqlDatabase(_)
             | Self::ShowUsers
             | Self::ShowPublications
@@ -5497,9 +5500,7 @@ impl Statement {
             // but they name a relation and PG refuses one that is not
             // there, so they are not read-only in the sense this asks.
             Statement::Maintain { .. } => false,
-            // v7.39 (round 277) — the prepared-statement surface is session state, like SET;
-            // writer-path so it lands on the engine that owns the session. EXECUTE may also run a
-            // write, and its body is only known at execution time.
+            // prepared statements are session state; EXECUTE's body is known only when it runs
             Statement::Prepare { .. }
             | Statement::Execute { .. }
             | Statement::Deallocate(_)
@@ -5509,19 +5510,17 @@ impl Statement {
             | Statement::RollbackPrepared(_)
             | Statement::CreateStatistics { .. }
             | Statement::AlterStatisticsTarget { .. }
-            // v7.39 (round 318, V51) — KILL signals another connection;
-            // it must run on the writer path that owns the registry hook.
+            // KILL runs on the writer path, which owns the registry hook
             | Statement::Kill { .. }
-            // v7.39 (round 320, V53) — DISCARD throws session state away;
-            // writer path, like SET / RESET.
+            // DISCARD throws session state away
             | Statement::Discard(_)
-            // v7.39.2 — `USE <db>` writes session state, the same way
-            // SET does, and takes the same path.
+            // `USE <db>` writes session state as SET does
             | Statement::UseDatabase(_) => false,
             // a SELECT that locks rows writes the lock table: not a read
             Statement::Select(s) if s.locking.is_some() => false,
             Statement::Explain(e) => e.executed_dml().is_none(),
             Statement::Select(_)
+            | Statement::MysqlChecksum { .. }
             | Statement::CopyTo { .. }
             | Statement::CopyToFile { .. }
             | Statement::ShowTables
@@ -5617,14 +5616,12 @@ impl Statement {
             | Statement::DropDomain { .. }
             | Statement::CreateSchema(_)
             | Statement::DropSchema { .. }
-            // v7.39 (round 218) — cursors mutate per-session cursor state
-            // (open/position/close) on the writer engine: writer path.
+            // cursors write per-session state on the writer engine
             | Statement::DeclareCursor { .. }
             | Statement::FetchCursor { .. }
             | Statement::MoveCursor { .. }
             | Statement::CloseCursor { .. }
-            // v7.39 (round 222) — LISTEN/NOTIFY mutate session channel
-            // state / the notification queue: writer path.
+            // LISTEN and NOTIFY write session channel state and the queue
             | Statement::Listen(_)
             | Statement::Notify { .. }
             | Statement::Unlisten(_)
@@ -6408,6 +6405,9 @@ impl fmt::Display for Statement {
                 maintain::write_relations(f, tables)
             }
             Self::MysqlMaintain(op, tables) => maintain::write_mysql_operation(f, *op, tables),
+            Self::MysqlChecksum { tables, quick } => {
+                maintain::write_mysql_checksum(f, tables, *quick)
+            }
             Self::CompactColdSegments => f.write_str("COMPACT COLD SEGMENTS"),
             Self::Explain(e) => {
                 if e.suggest {

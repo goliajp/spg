@@ -113,6 +113,12 @@ fn read(s: &str) -> Option<Parts> {
         return None;
     }
     let seconds = i64::from(at(0) * 3600 + at(1) * 60 + at(2));
+    // `00-00-00` is the zero date, no day of 2000
+    let y = if y == 2000 && m == 0 && d == 0 && seconds == 0 && micros == 0 && !s.starts_with('2') {
+        0
+    } else {
+        y
+    };
     Some(Parts {
         y,
         m,
@@ -128,15 +134,50 @@ pub(super) fn value(s: &str) -> Option<Value<'static>> {
     whole(s).map(|(v, _)| v)
 }
 
-/// [`value`], and whether something follows the date.
-pub(crate) fn whole(s: &str) -> Option<(Value<'static>, bool)> {
-    let r = read(s).filter(|r| r.m > 0 && r.d > 0)?;
+/// What a string reads as, each with whether something follows it.
+pub(crate) enum Dated {
+    /// The zero value it writes in any `sql_mode`.
+    Zero(Value<'static>, bool),
+    /// A DATE, or a DATETIME when it has a time.
+    Whole(Value<'static>, bool),
+}
+
+/// `s` read once: its zero value or its whole date; `None` when it is
+/// neither.
+pub(crate) fn dated(s: &str) -> Option<Dated> {
+    let r = read(s)?;
+    if (r.y, r.m, r.d) == (0, 0, 0) {
+        return match r.time {
+            None => Some(Dated::Zero(Value::ZeroDate, r.cut)),
+            Some(0) => Some(Dated::Zero(Value::ZeroTimestamp, r.cut)),
+            Some(_) => None,
+        };
+    }
+    if r.m == 0 || r.d == 0 {
+        return None;
+    }
     let days = super::days_from_civil(r.y, r.m, r.d);
     let v = match r.time {
         Some(us) => Value::Timestamp(i64::from(days) * DAY + us),
         None => Value::Date(days),
     };
-    Some((v, r.cut))
+    Some(Dated::Whole(v, r.cut))
+}
+
+/// The zero value `s` writes in any `sql_mode`, and whether more follows it.
+pub(crate) fn zero(s: &str) -> Option<(Value<'static>, bool)> {
+    match dated(s)? {
+        Dated::Zero(v, cut) => Some((v, cut)),
+        Dated::Whole(..) => None,
+    }
+}
+
+/// [`value`], and whether something follows the date.
+pub(crate) fn whole(s: &str) -> Option<(Value<'static>, bool)> {
+    match dated(s)? {
+        Dated::Whole(v, cut) => Some((v, cut)),
+        Dated::Zero(v, cut) => crate::zero_dates::readable().then_some((v, cut)),
+    }
 }
 
 pub(super) fn note_bad_date(text: &str, date: bool) {
@@ -284,6 +325,23 @@ pub(super) enum Arguments {
     Answer(Value<'static>),
 }
 
+/// Whether the date function `name` warns of a string that is the zero date:
+/// it counts from a day. LAST_DAY warns of a column too.
+fn counts_days(name: &str) -> bool {
+    !matches!(
+        name,
+        "date"
+            | "date_format"
+            | "day"
+            | "dayofmonth"
+            | "last_day"
+            | "month"
+            | "monthname"
+            | "quarter"
+            | "year"
+    )
+}
+
 /// The arguments of the date function `name`, the strings at `positions`
 /// read as dates; `None` when there are none.
 pub(super) fn arguments(
@@ -291,6 +349,15 @@ pub(super) fn arguments(
     args: &[Value<'_>],
     positions: &[usize],
 ) -> Result<Option<Arguments>, EvalError> {
+    if crate::zero_dates::readable()
+        && matches!(name, "addtime" | "subtime")
+        && let Some(Value::Text(s)) = args.first()
+        && zero(s).is_some()
+    {
+        note_bad_date(s, true);
+        crate::mysql_truncation::check()?;
+        return Ok(Some(Arguments::Answer(Value::Null)));
+    }
     let datetime = matches!(
         name,
         "adddate"
@@ -302,6 +369,7 @@ pub(super) fn arguments(
             | "timestamp"
             | "timestampadd"
             | "timestampdiff"
+            | "to_seconds"
     );
     if matches!(name, "addtime" | "subtime" | "time_format" | "timediff")
         || !positions
@@ -317,6 +385,11 @@ pub(super) fn arguments(
         };
         let r = read(s);
         let part = match (&r, name) {
+            (Some(r), "year" | "month" | "quarter" | "day" | "dayofmonth")
+                if crate::zero_dates::readable() && (r.y, r.m, r.d) == (0, 0, 0) =>
+            {
+                Some(0)
+            }
             (Some(r), "year") if r.y > 0 => Some(r.y),
             (Some(r), "month") if r.y > 0 => Some(r.m.cast_signed()),
             (Some(r), "quarter") if r.y > 0 && r.m == 0 => Some(0),
@@ -324,7 +397,10 @@ pub(super) fn arguments(
             _ => None,
         };
         let v = value(s);
-        if r.is_none_or(|r| r.cut) || (v.is_none() && part.is_none()) {
+        let no_day = v.as_ref().is_some_and(crate::zero_dates::is_zero)
+            && counts_days(name)
+            && !(name == "timestamp" && args.len() == 1);
+        if no_day || r.is_none_or(|r| r.cut) || (v.is_none() && part.is_none()) {
             crate::mysql_truncation::note_message(if datetime {
                 alloc::format!("Incorrect datetime value: '{s}'")
             } else {
@@ -349,4 +425,40 @@ pub(super) fn to_seconds(v: &Value<'_>) -> Value<'static> {
         _ => return Value::Null,
     };
     Value::BigInt(us.div_euclid(1_000_000) + 719_528 * 86_400)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(s: &str) -> Option<(bool, Value<'static>, bool)> {
+        dated(s).map(|d| match d {
+            Dated::Zero(v, cut) => (true, v, cut),
+            Dated::Whole(v, cut) => (false, v, cut),
+        })
+    }
+
+    #[test]
+    fn one_read_tells_zero_from_whole() {
+        assert_eq!(of("0000-00-00"), Some((true, Value::ZeroDate, false)));
+        assert_eq!(
+            of("00-00-00 00:00:00 x"),
+            Some((true, Value::ZeroTimestamp, true))
+        );
+        assert_eq!(of("0000-00-00 01:00:00"), None);
+        assert_eq!(of("2020-00-05"), None);
+        assert_eq!(of("2000-00-00"), None);
+        let day = super::super::days_from_civil(2020, 1, 2);
+        assert_eq!(of("2020-01-02"), Some((false, Value::Date(day), false)));
+        assert_eq!(
+            of("20200102030405"),
+            Some((
+                false,
+                Value::Timestamp(i64::from(day) * DAY + 11_045_000_000),
+                false
+            ))
+        );
+        assert!(zero("2020-01-02x").is_none());
+        assert_eq!(whole("2020-01-02x"), Some((Value::Date(day), true)));
+    }
 }

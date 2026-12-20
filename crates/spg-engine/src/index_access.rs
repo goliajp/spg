@@ -294,8 +294,7 @@ pub(crate) fn materialise_in_order(
 /// Returns `None` (→ caller full-scans) when no equality leaf
 /// hits an index OR any matching locator lives in the cold tier
 /// — the mutation paths operate on hot rows, and the PK
-/// promote-then-walk upstream already handles the
-/// cold-single-row case.
+/// promote-then-walk upstream already handles the cold-single-row case.
 pub(crate) fn try_index_seek_positions(
     where_expr: &Expr,
     schema_cols: &[ColumnSchema],
@@ -350,8 +349,7 @@ pub(crate) fn try_index_seek_positions(
             let keep = |l: spg_storage::RowLocator| match l {
                 spg_storage::RowLocator::Hot(i) => table.is_row_visible(i, snapshot),
                 // A cold locator makes the whole seek bail below; keep
-                // it so that decision is reached rather than silently
-                // dropping it here.
+                // it so that decision is reached rather than silently dropping it here.
                 spg_storage::RowLocator::Cold { .. } => true,
             };
             // v7.38.19 — see the rows variant: a composite index's
@@ -435,8 +433,7 @@ pub(crate) fn try_index_seek_positions(
                     eq_keys.push((col_pos, key.clone()));
                     // 9.0.3 — the RAW key as well: a composite tree holds
                     // tuples of raw cells, so it is probed with the value
-                    // and not with the sort key the single-column trees
-                    // are built from.
+                    // and not with the sort key the single-column trees are built from.
                     if let Some(raw) = schema_cols
                         .get(col_pos)
                         .and_then(|c| IndexKey::from_value_for_column(&value, c.ty))
@@ -486,8 +483,7 @@ pub(crate) fn try_index_seek_positions(
                 // sentori's ingest a full scan of `issues` on its first
                 // statement: `WHERE project_id = $1 AND fingerprint = $2`
                 // over `UNIQUE (project_id, fingerprint)`, 10 ms at 20,000
-                // rows against PostgreSQL 18.6's 0.1 ms, growing with the
-                // table.
+                // rows against PostgreSQL 18.6's 0.1 ms, growing with the table.
                 if !schema_cols
                     .get(pos)
                     .is_some_and(|c| crate::collate::column_key_is_bytewise(c, mysql))
@@ -539,8 +535,7 @@ pub(crate) fn try_index_seek_positions(
         // capped range walk. TPC-C's stock_level / delivery shapes are
         // `w_id = 1 AND d_id = ? AND o_id BETWEEN a AND b`: the o_id
         // range names ~200 rows while the best equality (d_id) names
-        // 30k — exact-only range parsing never saw it next to the
-        // equalities.
+        // 30k — exact-only range parsing never saw it next to the equalities.
         let mut range_bounds: Vec<(usize, Bound<IndexKey>, Bound<IndexKey>)> = Vec::new();
         for c in &conjuncts {
             let _ = collect_range_bounds(
@@ -585,8 +580,7 @@ pub(crate) fn try_index_seek_positions(
         }
         // v7.38.1 (L12) — the composite wins when it names the fewest
         // rows. `<=` on purpose: at equal counts one descent over the
-        // whole tuple beats a single-column lookup that the caller
-        // then has to re-filter.
+        // whole tuple beats a single-column lookup that the caller then has to re-filter.
         if let Some((n, locs, used)) = &best_multi
             && best.is_none_or(|(bn, _)| *n <= bn)
             && best_range.as_ref().is_none_or(|(bn, ..)| *n <= *bn)
@@ -710,8 +704,7 @@ pub(crate) fn try_index_seek_positions(
     for loc in locators {
         match *loc {
             // v7.39 (round 490) — dead versions are dropped here for the
-            // same reason as in the range walk above: the caller tests
-            // exactly this and skips.
+            // same reason as in the range walk above: the caller tests exactly this and skips.
             spg_storage::RowLocator::Hot(i) => {
                 if table.is_row_visible(i, snapshot) {
                     out.push(i);
@@ -779,8 +772,7 @@ fn try_leading_composite_prefix<'t>(
     // Measured on the published 7.39.5 image, 200,000 rows,
     // `WHERE a = 'zzz-nosuch' AND b = 42` over `(a, b)`: 7.88 ms with
     // the index and 7.53 without. The same table on a byte-ordering
-    // server answered in 0.23 ms, and the same index over an INTEGER
-    // leading column in 0.26.
+    // server answered in 0.23 ms, and the same index over an INTEGER leading column in 0.26.
     let raw;
     let key = if schema_cols
         .get(col_pos)
@@ -866,8 +858,7 @@ fn flip_comparison(op: BinOp) -> Option<BinOp> {
 
 /// Parse a single `col <op> lit` / `lit <op> col` range comparison into
 /// `(col_pos, lo, hi)` where exactly one of `lo` / `hi` is bounded. Returns
-/// None for anything that isn't a `> >= < <=` comparison of an indexable
-/// column against a literal.
+/// None for anything that isn't a `> >= < <=` comparison of an indexable column against a literal.
 fn parse_one_sided_range(
     e: &Expr,
     schema_cols: &[ColumnSchema],
@@ -2883,7 +2874,7 @@ fn try_expression_index_seek(
     Some(out)
 }
 
-fn probe_key(
+pub(crate) fn probe_key(
     schema_cols: &[ColumnSchema],
     col_pos: usize,
     value: &Value<'_>,
@@ -3124,6 +3115,15 @@ pub(crate) fn literal_as_column_value(
         | Literal::IntArray(_)
         | Literal::BigIntArray(_) => return None,
     };
+    if matches!(
+        col.ty,
+        spg_storage::DataType::Date
+            | spg_storage::DataType::Timestamp
+            | spg_storage::DataType::Timestamptz
+    ) && v.data_type().is_some_and(crate::eval::is_numeric_type)
+    {
+        return None;
+    }
     // v7.39 (round 564) — a string literal means whatever the COLUMN
     // says it means, and until here it always meant text.
     //

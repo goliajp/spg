@@ -8,9 +8,8 @@
 pub(super) use super::rebuilt_arrays::array_rebuild;
 use super::*;
 
-/// Compare two values for min/max selection. Returns Equal when
-/// values are equal (including cross-numeric-width), Less when
-/// a < b, Greater when a > b. NULL handling is upstream.
+/// Compare two values for min/max selection: Equal when they are equal (including
+/// cross-numeric-width), Less when a < b, Greater when a > b. NULL handling is upstream.
 pub(super) fn value_cmp_for_min_max(a: &Value, b: &Value, mysql: bool) -> core::cmp::Ordering {
     use core::cmp::Ordering;
     // GREATEST / LEAST over text under MySQL's default collation compare the folded form, as ORDER BY
@@ -72,14 +71,14 @@ pub(super) fn value_cmp_for_min_max(a: &Value, b: &Value, mysql: bool) -> core::
     if let (Some(av), Some(bv)) = (a_f, b_f) {
         return av.partial_cmp(&bv).unwrap_or(Ordering::Equal);
     }
-    // Text/Text and the remaining ordered types. The fallthrough
-    // used to swallow dates/timestamps/intervals as Equal, making
-    // greatest()/least() silently keep the first argument.
+    // Text/Text and the remaining ordered types. The fallthrough used to swallow dates, timestamps
+    // and intervals as Equal, making greatest()/least() silently keep the first argument.
     match (a, b) {
         (Value::Text(av), Value::Text(bv)) => av.cmp(bv),
         (Value::Bytes(av), Value::Bytes(bv)) => av.cmp(bv),
         (Value::Date(av), Value::Date(bv)) => av.cmp(bv),
         (Value::Timestamp(av), Value::Timestamp(bv)) => av.cmp(bv),
+        (a, b) if let Some(ord) = crate::zero_dates::order(a, b) => ord,
         // Date vs timestamp: lift the date to midnight micros.
         (Value::Date(av), Value::Timestamp(bv)) => {
             (i64::from(*av).saturating_mul(86_400_000_000)).cmp(bv)
@@ -151,12 +150,11 @@ pub(super) fn value_to_f64(v: &Value) -> Option<f64> {
     }
 }
 
-/// PG-style equality for nullif. Handles cross-numeric-width
-/// comparison (Int vs BigInt vs SmallInt vs Float vs Numeric);
-/// text matches text exactly; everything else uses derived PartialEq.
+/// PG-style equality for nullif: across numeric widths (Int, BigInt, SmallInt, Float, Numeric), text
+/// exactly, everything else by derived PartialEq.
 pub(super) fn values_equal_for_nullif(a: &Value, b: &Value) -> bool {
     // Same-type fast path.
-    if a == b {
+    if a == b || crate::zero_dates::order(a, b).is_some_and(core::cmp::Ordering::is_eq) {
         return true;
     }
     // Cross-int widening: SmallInt / Int / BigInt all comparable.
@@ -232,6 +230,7 @@ pub fn value_to_text_with_fsp(v: &Value, fsp: Option<u8>) -> String {
             crate::eval::format_timestamp(us.div_euclid(1_000_000) * 1_000_000),
             us.rem_euclid(1_000_000),
         ),
+        Value::ZeroDate | Value::ZeroTimestamp => return crate::zero_dates::text_fsp(v, fsp),
         // a negative MySQL TIME is a duration: its fraction counts away from zero
         Value::Time(us) => {
             let whole = crate::eval::format_time((us / 1_000_000 * 1_000_000).abs());
@@ -317,6 +316,7 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
             scale,
             kind,
         } => format_numeric_kind(*kind, *scaled, *scale),
+        Value::ZeroDate | Value::ZeroTimestamp => crate::zero_dates::text_fsp(v, 0),
         Value::Date(d) => crate::eval::format_date_styled(*d, style),
         Value::Timestamp(t) => crate::eval::format_timestamp_styled(*t, style),
         Value::Interval {

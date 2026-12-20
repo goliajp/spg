@@ -28,6 +28,7 @@ mod row_pairs;
 mod statements;
 mod truths;
 pub(crate) mod years;
+mod zero_nulls;
 mod zerofill;
 
 pub use hex_truths::{mysql_located_text, mysql_logged_text};
@@ -305,6 +306,9 @@ impl Scope<'_> {
             if let SelectItem::Expr { expr, .. } = item {
                 here.rewrite_select_item(expr, bind_projected_rows);
             }
+        }
+        if let (Some(w), Some(from)) = (&mut s.where_, &s.from) {
+            zero_nulls::rewrite(w, from, self.cat, &ctes);
         }
         let joins = s.from.iter_mut().flat_map(|f| f.joins.iter_mut());
         for e in joins

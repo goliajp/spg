@@ -651,7 +651,8 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         }
         // Cross-type compare: fall back to the debug rendering —
         // same-partition is the goal, exact order is irrelevant.
-        _ => alloc::format!("{a:?}").cmp(&alloc::format!("{b:?}")),
+        _ => crate::zero_dates::order(a, b)
+            .unwrap_or_else(|| alloc::format!("{a:?}").cmp(&alloc::format!("{b:?}"))),
     }
 }
 
@@ -823,6 +824,7 @@ pub(crate) fn canonical_value_repr(v: &Value) -> alloc::string::String {
         Value::Bool(b) => if *b { "t" } else { "f" }.to_string(),
         Value::Date(d) => eval::format_date(*d),
         Value::Timestamp(t) => eval::format_timestamp(*t),
+        Value::ZeroDate | Value::ZeroTimestamp => crate::zero_dates::text_fsp(v, 0),
         // v7.17.0 Phase 3.P0-32 — PG TIME canonical text form.
         Value::Time(us) => eval::format_time(*us),
         // v7.17.0 Phase 3.P0-33 — MySQL YEAR 4-digit zero-padded.
@@ -851,8 +853,7 @@ pub(crate) fn canonical_value_repr(v: &Value) -> alloc::string::String {
             kind,
         } => eval::format_numeric_kind(*kind, *scaled, *scale),
         // v7.5.0 — Value is #[non_exhaustive] for downstream
-        // forward-compat. Future variants fall through to Debug
-        // form here.
+        // forward-compat. Future variants fall through to Debug form here.
         _ => alloc::format!("{v:?}"),
     }
 }
@@ -975,8 +976,7 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                 if has_unions {
                     continue;
                 }
-                // Local copy: the arms below assign `order.expr`,
-                // which invalidates the `c` borrow.
+                // Local copy: the arms below assign `order.expr`, which invalidates the `c` borrow.
                 let target = c.name.clone();
                 let mut bound = false;
                 // an integer item is named by its position: put in place,
@@ -1041,8 +1041,7 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
 /// strictly less than `tagged.len()`, run `select_nth_unstable_by` to
 /// partition the prefix in O(n), then sort just that prefix in O(k
 /// log k). Total O(n + k log k), vs O(n log n) for a full sort. The
-/// caller decides what `keep` is; passing `None` (no LIMIT) keeps the
-/// full-sort behaviour.
+/// caller decides what `keep` is; passing `None` (no LIMIT) keeps the full-sort behaviour.
 ///
 /// `tagged` holds `(Option<f64>, Row)`; `None` sorts last ascending.
 /// A sort-key component: numbers as `f64`, text as its full bytes, NULLs
@@ -1063,8 +1062,7 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
 /// 48 bytes -- and two queries with no numeric column in them paid 7-8%.
 ///
 /// The ordering is the bytes, in both arms and across them, which is
-/// what `Ord` on `str` gives and what the hand-written comparator below
-/// already assumed.
+/// what `Ord` on `str` gives and what the hand-written comparator below already assumed.
 #[derive(Clone)]
 pub(crate) enum CompactText {
     Inline(u8, [u8; 15]),
@@ -1087,8 +1085,7 @@ impl CompactText {
             let mut buf = [0u8; 15];
             buf[..b.len()].copy_from_slice(b);
             // The length is stored, not inferred from a NUL: a key may
-            // legitimately contain one, and inferring would silently
-            // truncate it.
+            // legitimately contain one, and inferring would silently truncate it.
             Self::Inline(b.len() as u8, buf)
         } else {
             Self::Heap(s.into())
@@ -2306,6 +2303,9 @@ pub(crate) fn first_key_prefix(
         Value::BigInt(n) => Some((PrefixKind::Int, int_prefix(i128::from(*n)), true)),
         Value::Date(d) => Some((PrefixKind::Int, int_prefix(i128::from(*d)), true)),
         Value::Timestamp(t) => Some((PrefixKind::Int, int_prefix(i128::from(*t)), true)),
+        v if let Some(n) = crate::zero_dates::place(v) => {
+            Some((PrefixKind::Int, int_prefix(i128::from(n)), true))
+        }
         Value::Time(us) => Some((PrefixKind::Int, int_prefix(i128::from(*us)), true)),
         Value::Year(y) => Some((PrefixKind::Int, int_prefix(i128::from(*y)), true)),
         Value::Money(c) => Some((PrefixKind::Int, int_prefix(i128::from(*c)), true)),

@@ -100,6 +100,7 @@ fn zero_reg(target: &CastTarget) -> Value<'static> {
 
 /// v7.39 (round 352, M8) — `CAST(x AS SIGNED)` / `CAST(x AS UNSIGNED)`.
 fn cast_mysql_integer(v: Value<'static>, unsigned: bool) -> Result<Value<'static>, EvalError> {
+    let v = super::mysql_operands::temporal_number(v);
     // an exact integer source does not go through f64, which loses
     // precision above 2^53 and saturates on the way back
     let exact: Option<i128> = match &v {
@@ -247,6 +248,9 @@ pub fn cast_value_ref_in(
 ) -> Result<Value<'static>, EvalError> {
     if let Some(v) = crate::mysql_number_reads::years::constant(&v, target) {
         return Ok(v);
+    }
+    if let Some(out) = crate::zero_dates::cast(&v, target, mysql) {
+        return out;
     }
     // the quoted spelling (`::"regclass"`) arrives as Named; fold it into
     // the variant. MySQL casts a binary string to text by its bytes.
@@ -656,8 +660,7 @@ pub fn cast_value_ref_in(
         },
         CastTarget::Named(name) => {
             // a typmod'd array cast, `::numeric(3,1)[]` (Named
-            // "numeric(3,1)_array"): the base array, then the modifier per
-            // element
+            // "numeric(3,1)_array"): the base array, then the modifier per element
             if let Some(base_paren) = name.strip_suffix("_array")
                 && base_paren.ends_with(')')
                 && let Some(popen) = base_paren.find('(')
@@ -717,8 +720,7 @@ pub fn cast_value_ref_in(
             }
             // v7.39 (round 613) — a plain scalar spelling goes straight to
             // the tail. See `PLAIN_NAMED_TARGETS` for why that is the same
-            // thing as walking the arm, and the pin for the check that says
-            // so mechanically.
+            // thing as walking the arm, and the pin for the check that says so mechanically.
             if let Some(dt) = plain_named_target(name) {
                 return finish_named_cast(v, dt, name, None, mysql);
             }
@@ -887,8 +889,7 @@ pub fn cast_value_ref_in(
                 return Ok(out);
             }
             // v7.39 (round 511) — `'(0,1)'::tid`, so a caller can name a row
-            // it read a ctid from earlier. PG's text form is the only input
-            // shape it has.
+            // it read a ctid from earlier. PG's text form is the only input shape it has.
             if name.eq_ignore_ascii_case("tid") {
                 return match &v {
                     Value::Tid(..) => Ok(v),
@@ -1007,8 +1008,7 @@ pub fn cast_value_ref_in(
             }
             // v7.39 (read01 jsonpath.c) — `::jsonpath` parses and prints
             // the canonical form (PG's jsonpath type; SPG carries it as
-            // text — the wire OID is a recorded residual with the other
-            // literal projection OIDs).
+            // text — the wire OID is a recorded residual with the other literal projection OIDs).
             if name.eq_ignore_ascii_case("jsonpath") {
                 return match v {
                     Value::Null => Ok(Value::Null),
@@ -1140,8 +1140,7 @@ fn finish_named_cast(
     // v7.40.0 — MySQL's CAST to a temporal type answers NULL, with a
     // warning, where the value is not a date. Measured on 9.7.2:
     // `SELECT CAST('2020-99-99' AS DATE)` is NULL; the same value in an
-    // INSERT is `ERROR 1292` under STRICT_TRANS_TABLES, and that path
-    // does not come through here.
+    // INSERT is `ERROR 1292` under STRICT_TRANS_TABLES, and that path does not come through here.
     //
     // PostgreSQL raises for both, and keeps doing so.
     let temporal_target = matches!(
@@ -1200,8 +1199,7 @@ fn finish_named_cast(
 
 /// The plain scalar spellings, with the type each one resolves to, which
 /// skip re-deriving the `Named` arm for every row. A test asserts each
-/// entry's type is `type_name_to_data_type`'s and that no arm above the
-/// resolve special-cases it.
+/// entry's type is `type_name_to_data_type`'s and that no arm above the resolve special-cases it.
 const PLAIN_NAMED_TARGETS: &[(&str, spg_storage::DataType)] = &[
     ("text", spg_storage::DataType::Text),
     ("varchar", spg_storage::DataType::Varchar(0)),
@@ -1252,8 +1250,7 @@ pub(crate) const PLAIN_NAMED_HEADS: &[&str] = &[
     "decimal",
 ];
 
-/// The type a plain scalar spelling resolves to, or `None` when the name
-/// needs the whole arm.
+/// The type a plain scalar spelling resolves to, or `None` when the name needs the whole arm.
 pub(crate) fn plain_named_target(name: &str) -> Option<spg_storage::DataType> {
     if let Some(dt) = PLAIN_NAMED_TARGETS
         .iter()
@@ -1305,6 +1302,7 @@ pub(crate) fn unknown_type_error_text(name: &str) -> alloc::string::String {
 
 pub(crate) fn builtin_target_resolves(name: &str, mysql: bool) -> bool {
     if name == "__bit_literal"
+        || crate::zero_dates::target_type(name).is_some()
         || bit_cast_width(name).is_some()
         || vector::named_target(name).is_some()
     {
@@ -1786,6 +1784,7 @@ fn cast_to_interval(v: Value) -> Result<Value, EvalError> {
 fn cast_to_date(v: Value) -> Result<Value, EvalError> {
     match v {
         Value::Date(d) => Ok(Value::Date(d)),
+        Value::ZeroDate | Value::ZeroTimestamp => Ok(Value::ZeroDate),
         // Integer literals carry days since the Unix epoch — used by
         // the `CURRENT_DATE` AST rewrite to inject the wall clock.
         Value::Int(n) => Ok(Value::Date(n)),
@@ -1853,6 +1852,7 @@ fn cast_to_date(v: Value) -> Result<Value, EvalError> {
 fn cast_to_timestamp(v: Value) -> Result<Value, EvalError> {
     match v {
         Value::Timestamp(t) => Ok(Value::Timestamp(t)),
+        Value::ZeroDate | Value::ZeroTimestamp => Ok(Value::ZeroTimestamp),
         // Int / BigInt carry microseconds since the Unix epoch — used
         // by the `NOW()` / `CURRENT_TIMESTAMP` AST rewrite to inject
         // the wall clock as a plain integer literal.

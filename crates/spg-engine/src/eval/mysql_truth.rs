@@ -247,6 +247,7 @@ pub(super) fn mysql_truthy(v: &Value<'_>) -> bool {
         Value::Real(f) => *f != 0.0,
         Value::Numeric { scaled, .. } => *scaled != 0,
         Value::Text(t) | Value::BpChar(t) => mysql_number_of(t) != Value::BigInt(0),
+        Value::ZeroDate | Value::ZeroTimestamp => false,
         // Everything else converts to a non-zero number in MariaDB (a
         // DATE reads as its YYYYMMDD digits, for one).
         _ => true,

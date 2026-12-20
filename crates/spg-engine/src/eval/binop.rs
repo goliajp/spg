@@ -561,6 +561,9 @@ fn apply_native(
     if l.is_null() || r.is_null() {
         return Ok(Value::Null);
     }
+    if let Some(out) = crate::zero_dates::operator(op, &l, &r) {
+        return out;
+    }
     if let Some(out) = crate::array_shape::binary(op, &l, &r) {
         return out;
     }
@@ -2132,8 +2135,7 @@ pub(crate) fn add_interval_to_micros(
     // v7.39 (read01 timestamp.c) — PG's lower bound (4714-11-24 BC, Unix-epoch
     // microseconds); arithmetic below it errors like PG. The upper bound
     // differs by the epochs (SPG counts from 1970, PG from 2000: year 294247
-    // against 294276), recorded delta RD-3.
-    // and a finite result on i64::MAX would read as infinity
+    // against 294276), recorded delta RD-3; a finite result on i64::MAX reads as infinity
     const TS_MIN: i64 = -210_866_803_200_000_000;
     if out < TS_MIN || super::fraction_seconds::finite_micros(Some(out)).is_none() {
         return Err(ts_out_of_range());
@@ -5521,6 +5523,9 @@ pub(super) fn compare(
     r: &Value<'_>,
 ) -> Result<Value<'static>, EvalError> {
     compare_native(op, l, r).or_else(|e| {
+        if let Some(ord) = crate::zero_dates::text_order(l, r) {
+            return cmp_result(op, ord);
+        }
         if !implicit::may_convert(l, r) {
             return Err(e);
         }
@@ -5587,6 +5592,12 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         }
         (Value::Vector(_) | Value::HalfVector(_), Value::Vector(_) | Value::HalfVector(_)) => {
             return vectors::apply(op, l, r).expect("two vectors");
+        }
+        (Value::ZeroDate | Value::ZeroTimestamp, _)
+        | (_, Value::ZeroDate | Value::ZeroTimestamp)
+            if let Some(ord) = crate::zero_dates::order(l, r) =>
+        {
+            return cmp_result(op, ord);
         }
         _ => {}
     }
@@ -5738,11 +5749,11 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         // parse … for comparison" described the same fact in SPG's words,
         // which nothing matching PG's shape recognises.
         (Value::Date(a), Value::Text(b)) => {
-            let bd = parse_date_literal(b).ok_or_else(|| date_input_error(b))?;
+            let bd = parse_date_literal(b).ok_or_else(|| date_math::input_error(b))?;
             a.cmp(&bd)
         }
         (Value::Text(a), Value::Date(b)) => {
-            let ad = parse_date_literal(a).ok_or_else(|| date_input_error(a))?;
+            let ad = parse_date_literal(a).ok_or_else(|| date_math::input_error(a))?;
             ad.cmp(b)
         }
         (Value::Timestamp(a), Value::Text(b)) => {
@@ -6341,19 +6352,6 @@ fn range_type_name(kind: spg_storage::RangeKind) -> &'static str {
         K::Date => "daterange",
         K::Sub(..) => "anyrange",
     }
-}
-
-/// Why `s` is no date, in the words of date input.
-fn date_input_error(s: &str) -> EvalError {
-    super::cast::cast_value_ref_in(
-        Value::text(alloc::string::String::from(s)),
-        &spg_sql::ast::CastTarget::Date,
-        false,
-    )
-    .err()
-    .unwrap_or_else(|| EvalError::TypeMismatch {
-        detail: format!("invalid input syntax for type date: \"{s}\""),
-    })
 }
 
 #[cfg(test)]

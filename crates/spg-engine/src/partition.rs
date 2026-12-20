@@ -234,7 +234,7 @@ fn bound_i64(b: &PartitionBound) -> Option<i64> {
         PartitionBound::BigInt(n) => Some(*n),
         PartitionBound::Int(n) => Some(i64::from(*n)),
         PartitionBound::SmallInt(n) => Some(i64::from(*n)),
-        PartitionBound::Date(d) => Some(i64::from(*d) * 86_400_000_000),
+        PartitionBound::Date(d) => Some(i64::from(*d).saturating_mul(86_400_000_000)),
         PartitionBound::MinValue
         | PartitionBound::MaxValue
         | PartitionBound::Text(_)
@@ -252,6 +252,8 @@ pub(crate) fn value_to_bound(v: &spg_storage::Value) -> Option<PartitionBound> {
         Value::Int(n) => Some(PartitionBound::Int(*n)),
         Value::SmallInt(n) => Some(PartitionBound::SmallInt(*n)),
         Value::Date(d) => Some(PartitionBound::Date(*d)),
+        Value::ZeroDate => Some(PartitionBound::Date(i32::MIN + 1)),
+        Value::ZeroTimestamp => Some(PartitionBound::TimestampTz(i64::MIN + 1)),
         Value::Text(s) => match crate::eval::parse_timestamp_literal(s) {
             Some(m) => Some(PartitionBound::TimestampTz(m)),
             None => Some(PartitionBound::Text(s.clone().into_owned())),

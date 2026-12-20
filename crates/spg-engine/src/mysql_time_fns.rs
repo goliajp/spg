@@ -22,6 +22,7 @@ pub(crate) fn argument(
         Value::Null => return Ok(None),
         Value::Time(us) | Value::TimeTz { us, .. } => return Ok(Some(*us)),
         Value::Timestamp(us) => return Ok(Some(us.rem_euclid(24 * 3600 * SECOND))),
+        Value::ZeroDate | Value::ZeroTimestamp => return Ok(Some(0)),
         v => read(v).ok_or_else(|| crate::eval::EvalError::TypeMismatch {
             detail: alloc::format!(
                 "{name}: needs time, got {}",
@@ -101,7 +102,12 @@ pub(crate) fn summed(us: i64, name: &str, args: &[Value<'_>]) -> i64 {
     let written: Vec<String> = args
         .iter()
         .map(|a| match a {
-            Value::Text(_) | Value::Time(_) | Value::Date(_) | Value::Timestamp(_) => {
+            Value::Text(_)
+            | Value::Time(_)
+            | Value::Date(_)
+            | Value::Timestamp(_)
+            | Value::ZeroDate
+            | Value::ZeroTimestamp => {
                 alloc::format!("'{}'", crate::eval::value_to_text(a))
             }
             a => crate::eval::value_to_text(a),

@@ -12,15 +12,19 @@ mod assigned_value;
 pub(crate) mod auto_renumber;
 mod by_row;
 pub(crate) mod child_rows;
+mod cold_rows;
 pub(crate) mod conflict_resolve;
 pub(crate) mod conflict_scope;
 mod conflict_update;
 mod cte_order;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
+pub(crate) mod implicit_null;
 mod insert_by_row;
 mod insert_keys;
+mod insert_placed;
 use insert_keys::InsertScope;
+use insert_placed::RowPlaces;
 mod instant_source;
 mod merge_apply;
 mod merge_exec;
@@ -38,12 +42,14 @@ mod partition_move;
 pub(crate) mod returning;
 mod returning_early;
 use returning_early::Early;
+mod row_warnings;
 mod rule_actions;
 mod set_targets;
 mod source_leaves;
 mod source_rows;
 mod update_keys;
 mod update_rows;
+mod update_set;
 mod view_instead;
 mod view_over_base;
 pub(crate) mod view_refs;
@@ -290,9 +296,8 @@ use crate::row_trigger_list::Timing;
 use crate::{
     CancelToken, Engine, EngineError, QueryResult, canonicalize_set_value, check_unsigned_range,
     enforce_check_constraints, enforce_enum_label, enforce_not_null, enforce_unique_index_inserts,
-    enforce_uniqueness_inserts, eval, eval_runtime_default_free, expr_has_subquery,
-    literal_expr_to_value, resolve_column_default_free, triggers, try_index_seek_positions,
-    try_pk_predicate,
+    enforce_uniqueness_inserts, eval, expr_has_subquery, literal_expr_to_value,
+    resolve_column_default_free, triggers, try_index_seek_positions,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -683,97 +688,13 @@ impl Engine {
             .session_params
             .get("default_text_search_config")
             .cloned();
-        // a PK-equality WHERE matching a cold row promotes it to the end of `rows` first, for the
-        // SET loop to find (the hot row lands before the cold locator retires, so no lookup sees a
-        // gap); only a table with cold rows asks, as asking takes the table's mutable borrow
-        let has_cold_rows = self
-            .active_catalog()
-            .get_written(&stmt.table, stmt.table_qualified)
-            .is_some_and(spg_storage::Table::has_cold_rows_fast);
-        if has_cold_rows && let Some(w) = &stmt.where_ {
-            let schema_cols = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .ok_or_else(|| {
-                    EngineError::Storage(StorageError::TableNotFound {
-                        name: stmt.table.clone(),
-                    })
-                })?
-                .schema()
-                .columns
-                .clone();
-            if let Some((col_pos, key)) = try_pk_predicate(
-                w,
-                &schema_cols,
-                stmt.alias.as_deref().unwrap_or(stmt.table.as_str()),
-                self.sess().speaks_mysql,
-                // v7.38.18 (S2) — this table's database collation.
-                self.active_catalog()
-                    .get_written(stmt.table.as_str(), stmt.table_qualified)
-                    .map_or("C", spg_storage::Table::db_collation),
-            ) && let Some(idx_name) = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .and_then(|t| t.index_on(col_pos).map(|i| i.name.clone()))
-            {
-                // Promote may be a no-op (key is hot-only or absent); we don't care about the
-                // return value here — the subsequent hot walk will either match or not.
-                let _ = self
-                    .active_catalog_mut()
-                    .promote_cold_row(&stmt.table, &idx_name, &key);
-            } else {
-                // v7.36 (cold-tier coverage) — UPDATE with a non-PK WHERE on a cold-bearing table
-                // previously missed cold-tier matching rows because the candidate walk only
-                // iterates `(0..table.row_count())` (hot). Walk each cold row, eval WHERE against
-                // it, and promote every match to the hot tier so the regular SET loop below picks
-                // it up. Costs one segment-page read + decode per cold row scanned — bounded by the
-                // table's cold-row count.
-                let pre_promote_keys: Vec<spg_storage::IndexKey> = {
-                    let mut keys = Vec::new();
-                    // the O(1) `has_cold_rows_fast` first: counting the cold
-                    // locators walks every index (O(table)) for a "> 0"; it is
-                    // conservative, so the exact walk still runs when it says yes
-                    if let Some(t) = self
-                        .active_catalog()
-                        .get_written(&stmt.table, stmt.table_qualified)
-                        && t.has_cold_rows_fast()
-                        && t.count_cold_locators() > 0
-                    {
-                        // v7.39 (round 524) — the cold-row scan evaluates the
-                        // same predicate as the hot path and must read the same session.
-                        let cold_sess = self.dml_session();
-                        let ctx = eval::EvalContext::new(
-                            &schema_cols,
-                            Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
-                        )
-                        .with_session(&cold_sess);
-                        for (key, row) in
-                            crate::constraints::iter_cold_rows_with_pk_key(self.active_catalog(), t)
-                        {
-                            let cond = eval::eval_expr(w, &row, &ctx).map_err(EngineError::Eval)?;
-                            if crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)? {
-                                keys.push(key);
-                            }
-                        }
-                    }
-                    keys
-                };
-                if !pre_promote_keys.is_empty()
-                    && let Some(idx_name) = self
-                        .active_catalog()
-                        .get_written(&stmt.table, stmt.table_qualified)
-                        .and_then(crate::constraints::pk_btree_index_name)
-                {
-                    for key in pre_promote_keys {
-                        let _ = self.active_catalog_mut().promote_cold_row(
-                            &stmt.table,
-                            &idx_name,
-                            &key,
-                        );
-                    }
-                }
-            }
-        }
+        let target = cold_rows::Target {
+            table: &stmt.table,
+            qualified: stmt.table_qualified,
+            alias: stmt.alias.as_deref(),
+            where_: stmt.where_.as_ref(),
+        };
+        self.promote_cold_targets(&target, cancel)?;
 
         // v7.12.1 — cache session FTS config before the table
         // mut-borrow (same reason as exec_delete).
@@ -833,19 +754,6 @@ impl Engine {
                     })
                 })?;
             targets.push((pos, expr));
-        }
-        // v7.17.0 Phase 2.1 — for every column with an `ON UPDATE CURRENT_TIMESTAMP` binding that
-        // the caller did NOT explicitly set, schedule an automatic override. Reuses
-        // `eval_runtime_default_free` so the same canonical runtime-expression whitelist (now /
-        // current_timestamp / current_date / …) governs both DEFAULT and ON UPDATE.
-        let mut on_update_overrides: Vec<(usize, String)> = Vec::new();
-        for (i, col) in schema_cols.iter().enumerate() {
-            if targets.iter().any(|(p, _)| *p == i) {
-                continue;
-            }
-            if let Some(src) = &col.on_update_runtime {
-                on_update_overrides.push((i, src.clone()));
-            }
         }
         // v7.39 (read01 round 54) — carry the catalog. Without it an `m = 'happy'::mood` (or
         // ::regclass / composite / domain) in an UPDATE / DELETE WHERE failed outright with
@@ -926,9 +834,33 @@ impl Engine {
         };
         // the scan sees only visible rows: a tombstoned old version would
         // otherwise be planned beside its live successor and applied twice
-        // a MySQL session's assignments, checked as an INSERT's are
-        let (mut matched, mysql, mut bent) = (0usize, self.sess().speaks_mysql, Vec::new());
+        // a MySQL session's assignments, checked as an INSERT's are; a log an
+        // older release wrote keeps that release's reading
+        let mut bent = row_warnings::RowWarnings::default();
+        let (mut matched, mysql) = (0usize, self.sess().speaks_mysql);
         let non_strict = mysql && !self.sess().mysql_strict;
+        let as_mysql = mysql && !crate::replay_mode::older_release();
+        let key = self.target_key(&stmt.table, stmt.table_qualified);
+        let null_rule = || implicit_null::NullRule {
+            table: &key,
+            strict: !non_strict,
+        };
+        let items = update_set::SetItems {
+            cols: schema_cols,
+            targets: &targets,
+            auto: update_set::auto_columns(&schema.columns, &targets),
+            now: clock_for_on_update,
+            sess: &sess,
+            mysql,
+            non_strict,
+            in_order: as_mysql && stmt.from_sources.is_none(),
+            nulls: as_mysql.then(null_rule),
+            hold_nulls: !before_update_triggers.is_empty(),
+        };
+        // MySQL picks the rows of an ORDER BY before it assigns to any
+        let picks_first =
+            as_mysql && (stmt.order_limit.as_deref()).is_some_and(|ol| !ol.order_by.is_empty());
+        let arity = schema.columns.len();
         // `LIMIT n` with no order: a row past it is not read at all
         let first = mysql_assign::rows_read(stmt, mysql);
         for (loop_n, &i) in candidate_positions.iter().enumerate() {
@@ -966,61 +898,14 @@ impl Engine {
                     continue;
                 }
             }
+            if picks_first {
+                planned.push((i, Vec::new()));
+                continue;
+            }
             matched += 1;
-            let mut new_vals = row.values.clone();
-            // SET reads the source row beside the target's
-            let (joined_cols, joined_row);
-            let mut set_ctx = ctx.clone();
-            let set_row = if let Some(src) = sources.as_mut() {
-                self.read_source_row(src, i, where_row, &ctx, cancel)?;
-                joined_cols = [schema_cols, &src.columns].concat();
-                set_ctx.columns = &joined_cols;
-                let mut values = where_row.values.clone();
-                values.extend(src.row(i));
-                joined_row = Row::new(values);
-                &joined_row
-            } else {
-                where_row
-            };
-            let ctx = &set_ctx;
-            for (pos, expr) in &targets {
-                if is_column_default_marker(expr) {
-                    let bend = non_strict.then_some(&mut bent);
-                    new_vals[*pos] = self.assigned_default(&schema_cols[*pos], &sess, bend)?;
-                    continue;
-                }
-                // v7.31 (round-28) — correlated scalar subquery in SET (`SET c = (SELECT … WHERE x
-                // = target.col)`) binds the target row as its outer context. The non-correlated
-                // case was materialised up front by resolve_expr_subqueries at the UPDATE entry.
-                let v = if expr_has_subquery(expr) {
-                    self.eval_expr_with_correlated(expr, set_row, ctx, cancel, None)?
-                } else {
-                    eval::eval_expr(expr, set_row, ctx)?
-                };
-                let sc = crate::eval::SessionCoercion::from_ctx(ctx);
-                let col = &schema_cols[*pos];
-                let v = assigned_value::read(v, expr, col, ctx, sc.as_ref())?;
-                let v = if mysql {
-                    let v = crate::mysql_store::read(v, expr, ctx.columns, col);
-                    mysql_assign::assign(v, col, matched, non_strict, sc.as_ref(), &mut bent)?
-                } else {
-                    v
-                };
-                new_vals[*pos] = assigned_value::fit(v, expr, (*pos, col), ctx, sc.as_ref())?;
-            }
-            // v7.17.0 Phase 2.1 — apply ON UPDATE overrides for
-            // any column the SET clause didn't touch.
-            for (pos, src) in &on_update_overrides {
-                let v = eval_runtime_default_free(
-                    src,
-                    schema_cols[*pos].ty,
-                    clock_for_on_update,
-                    Some(&sess),
-                    None,
-                )?;
-                new_vals[*pos] = v;
-            }
-            planned.push((i, new_vals));
+            let (at, src) = ((i, matched, arity), sources.as_mut());
+            let new = self.set_row(&items, at, where_row, src, (&ctx, cancel), &mut bent)?;
+            planned.push((i, new));
         }
         // v7.39 (round 413) — MySQL `UPDATE … ORDER BY … LIMIT n`. Sort the matched rows by the
         // ORDER BY keys (evaluated on the pre-image row), truncate to the LIMIT, then restore
@@ -1066,13 +951,22 @@ impl Engine {
             if let Some(n) = ol.limit {
                 planned.truncate(n as usize);
             }
+            if !ol.order_by.is_empty() {
+                bent.order = Some(planned.iter().map(|(p, _)| *p).collect());
+            }
+            for (n, (pos, new)) in planned.iter_mut().enumerate().filter(|_| picks_first) {
+                let row = &table.rows()[*pos];
+                let with_ctid = wants_ctid.then(|| {
+                    crate::system_columns::row_with_system_columns(table, *pos, row, table_oid)
+                });
+                let row = with_ctid.as_ref().unwrap_or(row);
+                let (at, src) = ((*pos, n + 1, arity), sources.as_mut());
+                *new = self.set_row(&items, at, row, src, (&ctx, cancel), &mut bent)?;
+            }
         }
         // planned must stay position-sorted: downstream passes
         // (FK pairing, trigger walks, the apply loop) iterate it
         // assuming ascending row order, which the full-scan path guaranteed implicitly.
-        let order: Option<Vec<usize>> = (stmt.order_limit.as_deref())
-            .filter(|ol| self.sess().speaks_mysql && !ol.order_by.is_empty())
-            .map(|_| planned.iter().map(|(p, _)| *p).collect());
         planned.sort_by_key(|(i, _)| *i);
         // 9.2.0 — a run after a wait keeps only the rows its first run
         // matched, at their newest version (`epq`).
@@ -1090,6 +984,8 @@ impl Engine {
         {
             planned.retain(|(p, _)| !crate::read_view::changed_here(t, *p, own));
         }
+        bent.keep(&planned);
+        matched = planned.len();
         let (cfg, mysql) = (trigger_session_cfg.as_deref(), self.sess().speaks_mysql);
         if self.writes_by_row(&before_update_triggers) {
             #[cfg(feature = "std")]
@@ -1129,14 +1025,21 @@ impl Engine {
             return self.finish_update(stmt, after, w, sources, cancel);
         }
         let target = (stmt.table.as_str(), stmt.table_qualified);
-        planned = self.before_update_rows(target, (schema_cols, &set), cfg, planned, mysql)?;
+        let held = as_mysql.then(|| implicit_null::HeldNulls {
+            rule: null_rule(),
+            warnings: &mut bent,
+        });
+        planned = self.before_update_rows(target, (schema_cols, &set), cfg, planned, held)?;
+        // a row IGNORE skips is warned of after the assignments
+        let warned = self.sess().mysql_stmt_warnings.len();
+        let view = view_check.as_ref();
         let plan_with_old = self.check_update_plan(
-            (&stmt.table, stmt.table_qualified),
+            target,
             schema_cols,
             &mut planned,
             &sess,
-            view_check.as_ref(),
-            order.as_deref(),
+            view,
+            bent.order.as_deref(),
             update_keys::UpdateChecks::Now(&mut Default::default()),
         )?;
         // the copy shares every table: held while the table is written, the
@@ -1152,7 +1055,7 @@ impl Engine {
         let positions = planned.iter().map(|(pos, _)| *pos);
         let target = (stmt.table.as_str(), stmt.table_qualified);
         self.lock_targets(target, positions, crate::locks::LockMode::NoKeyUpdate, v)?;
-        self.sess_mut().mysql_stmt_warnings.append(&mut bent);
+        (self.sess_mut().mysql_stmt_warnings).splice(warned..warned, bent.all());
         // 9.0.3 — the function scope an expression index may call, read
         // before the table is borrowed for the apply (`ExprKeyPlan::row_keys`)
         let key_functions = crate::expr_index::function_scope(self.active_catalog(), &stmt.table);
@@ -1192,16 +1095,13 @@ impl Engine {
                 return Err(EngineError::NeedsRowSection(alloc::vec![key]));
             };
             self.record_update_pairs(&stmt.table, pairs);
-            let matched = plan_with_old.len();
-            self.count_writes(&stmt.table, 0, matched, 0);
+            let written = plan_with_old.len();
+            self.count_writes(&stmt.table, 0, written, 0);
             let affected = if mysql {
-                self.mysql_note_update(matched);
-                plan_with_old
-                    .iter()
-                    .filter(|(_, old, new)| old != new)
-                    .count()
+                let changed = (plan_with_old.iter()).filter(|(_, old, new)| old != new);
+                self.mysql_note_update(matched, changed.count())
             } else {
-                matched
+                written
             };
             if let Some(items) = &stmt.returning {
                 let (old, new): (Vec<_>, Vec<_>) = plan_with_old
@@ -1211,7 +1111,7 @@ impl Engine {
                 let images = returning::Images {
                     old: Some(old),
                     new: Some(new.clone()),
-                    xmax: alloc::vec![0i64; matched],
+                    xmax: alloc::vec![0i64; written],
                     old_versions: versions.iter().map(|(was, _)| Some((*was, v))).collect(),
                     versions: versions.into_iter().map(|(_, now)| now).collect(),
                     sources,
@@ -1250,7 +1150,7 @@ impl Engine {
             prune_horizon,
             key_functions,
         };
-        let mut w = update_rows::Written::default();
+        let mut w = update_rows::Written::of(matched);
         self.write_update_rows((&stmt.table, stmt.table_qualified), &planned, &how, &mut w)?;
         drop(trigger_reader);
         let cfg = trigger_session_cfg.as_deref();
@@ -1457,103 +1357,28 @@ impl Engine {
             .session_params
             .get("default_text_search_config")
             .cloned();
-        // v5.2.3: PK-targeted DELETE → first retire any cold-tier
-        // locator for the key. The cold row body stays in the
-        // segment (becoming shadowed garbage that a future
-        // compaction pass reclaims) but the index no longer
-        // resolves it. The shadow count contributes to the
-        // affected total; the subsequent hot walk handles any hot rows for the same key.
-        let mut cold_shadow_count: usize = 0;
-        if let Some(w) = &stmt.where_ {
-            let schema_cols = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .ok_or_else(|| {
-                    EngineError::Storage(StorageError::TableNotFound {
-                        name: stmt.table.clone(),
-                    })
-                })?
-                .schema()
-                .columns
-                .clone();
-            if let Some((col_pos, key)) = try_pk_predicate(
-                w,
-                &schema_cols,
-                stmt.alias.as_deref().unwrap_or(stmt.table.as_str()),
-                self.sess().speaks_mysql,
-                // v7.38.18 (S2) — this table's database collation.
-                self.active_catalog()
-                    .get_written(stmt.table.as_str(), stmt.table_qualified)
-                    .map_or("C", spg_storage::Table::db_collation),
-            ) && let Some(idx_name) = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .and_then(|t| t.index_on(col_pos).map(|i| i.name.clone()))
-            {
-                cold_shadow_count = self
-                    .active_catalog_mut()
-                    .shadow_cold_row(&stmt.table, &idx_name, &key)
-                    .unwrap_or(0);
-            } else {
-                // v7.36 (cold-tier coverage) — DELETE with a non-PK
-                // WHERE on a cold-bearing table previously missed
-                // cold-tier matching rows. Walk each cold row, eval
-                // WHERE against it, and shadow the matching PK keys
-                // (retiring the cold-tier index entries; the row
-                // body becomes shadowed garbage that compaction reclaims).
-                let pre_shadow_keys: Vec<spg_storage::IndexKey> = {
-                    let mut keys = Vec::new();
-                    // the O(1) `has_cold_rows_fast` first: counting the cold
-                    // locators walks every index (O(table)) for a "> 0"; it is
-                    // conservative, so the exact walk still runs when it says yes
-                    if let Some(t) = self
-                        .active_catalog()
-                        .get_written(&stmt.table, stmt.table_qualified)
-                        && t.has_cold_rows_fast()
-                        && t.count_cold_locators() > 0
-                    {
-                        // v7.39 (round 524) — the cold-row scan evaluates the
-                        // same predicate as the hot path and must read the same session.
-                        let cold_sess = self.dml_session();
-                        let ctx = eval::EvalContext::new(
-                            &schema_cols,
-                            Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
-                        )
-                        .with_session(&cold_sess);
-                        for (key, row) in
-                            crate::constraints::iter_cold_rows_with_pk_key(self.active_catalog(), t)
-                        {
-                            let cond = eval::eval_expr(w, &row, &ctx).map_err(EngineError::Eval)?;
-                            if crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)? {
-                                keys.push(key);
-                            }
-                        }
-                    }
-                    keys
-                };
-                if !pre_shadow_keys.is_empty()
-                    && let Some(idx_name) = self
-                        .active_catalog()
-                        .get_written(&stmt.table, stmt.table_qualified)
-                        .and_then(crate::constraints::pk_btree_index_name)
-                {
-                    for key in pre_shadow_keys {
-                        cold_shadow_count += self
-                            .active_catalog_mut()
-                            .shadow_cold_row(&stmt.table, &idx_name, &key)
-                            .unwrap_or(0);
-                    }
-                }
-            }
-        }
-
-        // v7.37.17 (Phase E2) — a cold-tier shadow is a PHYSICAL index
-        // edit inside the tx's shadow catalog, not a versioned row
-        // write; the RC rebase cannot re-express it. Poison the rebase
-        // so this tx keeps its frozen view (never loses the shadow).
-        if cold_shadow_count > 0 && self.own_open_tx().is_some() {
-            self.poison_tx_rebase();
-        }
+        let target = cold_rows::Target {
+            table: &stmt.table,
+            qualified: stmt.table_qualified,
+            alias: stmt.alias.as_deref(),
+            where_: stmt.where_.as_ref(),
+        };
+        // v7.37.16 — old-row snapshot need, decided before the &mut
+        // borrow too (reads the catalog): FK children, row triggers, or
+        // RETURNING are the only consumers of `to_delete_rows`.
+        let need_old_rows = !before_delete_triggers.is_empty()
+            || !after_delete_triggers.is_empty()
+            || self.collects(&stmt.table)
+            || stmt.returning.is_some()
+            || crate::constraints::any_fk_child_references(self.active_catalog(), &stmt.table);
+        // a cold row nothing reads again goes without becoming a hot one
+        let unread = !need_old_rows && stmt.order_limit.is_none();
+        let cold_deleted = if unread || crate::replay_mode::older_release() {
+            self.shadow_cold_targets(&target, cancel)?
+        } else {
+            self.promote_cold_targets(&target, cancel)?;
+            0
+        };
         // v7.12.1 — cache the session FTS config as an owned
         // String before the mutable table borrow below; the
         // ctx-builder then references it via `as_deref` so the
@@ -1634,14 +1459,6 @@ impl Engine {
         // v7.37.16 — snapshot for the DELETE target walk, taken BEFORE
         // the &mut table borrow below (current_snapshot needs &self).
         let scan_snapshot = self.current_snapshot();
-        // v7.37.16 — old-row snapshot need, decided before the &mut
-        // borrow too (reads the catalog): FK children, row triggers, or
-        // RETURNING are the only consumers of `to_delete_rows`.
-        let need_old_rows = !before_delete_triggers.is_empty()
-            || !after_delete_triggers.is_empty()
-            || self.collects(&stmt.table)
-            || stmt.returning.is_some()
-            || crate::constraints::any_fk_child_references(self.active_catalog(), &stmt.table);
         // v7.39 (read01 round 54) — carry the catalog. Without it an
         // `m = 'happy'::mood` (or ::regclass / composite / domain) in an
         // UPDATE / DELETE WHERE failed outright with "unsupported cast target
@@ -1949,7 +1766,7 @@ impl Engine {
                 })
             })?;
         let affected = if by_row {
-            by_row_deleted + cold_shadow_count
+            by_row_deleted + cold_deleted
         } else if inplace {
             // xmax is stamped only on the in-place path (the other path's
             // `delete_rows` logs the delete itself), in one multi-row redo
@@ -1958,9 +1775,9 @@ impl Engine {
             for &pos in &positions {
                 not_updated_concurrently(table, pos, xmax)?;
             }
-            table.mark_rows_deleted(&positions, xmax) + cold_shadow_count
+            table.mark_rows_deleted(&positions, xmax) + cold_deleted
         } else {
-            table.delete_rows(&positions) + cold_shadow_count
+            table.delete_rows(&positions) + cold_deleted
         };
         let _ = table;
         let early = self.delete_early(stmt, &to_delete_rows, versions, sources)?;
@@ -2343,27 +2160,10 @@ impl Engine {
         })
     }
 
-    pub(crate) fn exec_insert(
-        &mut self,
-        mut stmt: InsertStatement,
-    ) -> Result<QueryResult, EngineError> {
-        self.refuse_write_through_invalid_view(&stmt.table)?;
-        crate::insert_fields::fold(&mut stmt, self.active_catalog())?;
-        self.assign_insert(&mut stmt)?;
-        self.spell_exactly(&mut stmt.table, stmt.table_qualified);
-        // a NOT NULL rejection names the relation (the storage layer has
-        // no table name), and a violation is reported on the table
-        let table = stmt.table.clone();
-        self.bump_table_change(&table);
-        let key = self.target_key(&table, stmt.table_qualified);
-        self.insert_giving_back(stmt)
-            .map_err(|e| enrich_not_null(e, &key))
-    }
-
     fn exec_insert_inner(
         &mut self,
         mut stmt: InsertStatement,
-        scope: InsertScope,
+        (scope, places): (InsertScope, RowPlaces<'_>),
     ) -> Result<QueryResult, EngineError> {
         // read once: `insert_parsed_rows` holds the table and cannot reach `self`
         let insert_mysql_dialect = self.sess().speaks_mysql;
@@ -2461,7 +2261,7 @@ impl Engine {
                 stmt.table_qualified,
             )
         {
-            return self.exec_insert_route_partition_parent(stmt, parent);
+            return self.exec_insert_route_partition_parent(stmt, (parent, places));
         }
         // `INSERT … SELECT`: run the SELECT, then insert its rows as VALUES
         // rows. Volatile defaults travel in the select list, row by row.
@@ -2584,7 +2384,7 @@ impl Engine {
         let diagnostics = mysql_assign::InsertDiagnostics::new(
             &stmt,
             schema_cols_len,
-            scope,
+            (scope, places),
             fit,
             &mut stmt_warnings,
         );
@@ -2830,10 +2630,11 @@ impl Engine {
         self.wait_for_uncommitted_unique_keys(&key, &all_values, None)?;
         let (pending_updates, turns, skipped_count) = match &stmt.on_conflict {
             Some(clause) => {
+                self.promote_conflicting(&key, clause, &all_values)?;
                 let (kept, pending, turns, skipped, warnings) = self.resolve_insert_on_conflict(
                     &key,
                     stmt.alias.as_deref().unwrap_or(&stmt.table),
-                    clause,
+                    (clause, (places, stmt.mysql_ignore)),
                     all_values,
                     renumber.as_mut(),
                 )?;
@@ -2900,7 +2701,8 @@ impl Engine {
         let mysql_upsert_kind = if mysql {
             match stmt.on_conflict.as_ref().map(|c| &c.action) {
                 Some(spg_sql::ast::OnConflictAction::Update { assignments, .. }) => {
-                    Some(if assignments.is_empty() {
+                    // CLIENT_FOUND_ROWS counts an unchanged row once too
+                    Some(if assignments.is_empty() || self.sess().mysql_found_rows {
                         MysqlUpsertCount::Replace
                     } else {
                         MysqlUpsertCount::OnDuplicate
@@ -3107,25 +2909,22 @@ impl Engine {
     /// Route an INSERT into a partitioned table to the children the rows'
     /// keys pick (a `Range` child, else the `Default` one), re-issued per
     /// child; the parent receives no rows. The key column must be among the columns written.
-    pub(crate) fn exec_insert_route_partition_parent(
+    fn exec_insert_route_partition_parent(
         &mut self,
         mut stmt: InsertStatement,
-        parent_name: String,
+        (parent_name, places): (String, RowPlaces<'_>),
     ) -> Result<QueryResult, EngineError> {
         use spg_storage::PartitionRole;
-        // 9.0.0 — `RETURNING` and `ON CONFLICT` used to be refused here
-        // ("route through the child explicitly"), which asks the caller
-        // to know which partition a row lands in — the one thing
-        // routing exists to answer. PostgreSQL 18.6 takes both.
+        // 9.0.0 — `RETURNING` and `ON CONFLICT` used to be refused here ("route through the
+        // child explicitly"), which asks the caller to know which partition a row lands in — the
+        // one thing routing exists to answer. PostgreSQL 18.6 takes both.
         //
-        // They change HOW the rows are routed, not whether: measured,
-        // PG returns the RETURNING rows in the statement's ORIGINAL
-        // tuple order, interleaved across partitions, and `ON CONFLICT
-        // DO NOTHING` returns no row for a tuple it skipped. Bucketing
-        // by child loses both — the order and the per-tuple
-        // attribution — so those two run a tuple at a time, in order.
-        // Everything else keeps the bucketed path, which is one
-        // statement per child rather than one per row.
+        // They change HOW the rows are routed, not whether: measured, PG returns the RETURNING
+        // rows in the statement's ORIGINAL tuple order, interleaved across partitions, and `ON
+        // CONFLICT DO NOTHING` returns no row for a tuple it skipped. Bucketing by child loses
+        // both — the order and the per-tuple attribution — so those two run a tuple at a time, in
+        // order. Everything else keeps the bucketed path, which is one statement per child rather
+        // than one per row.
         let per_row = stmt.returning.is_some() || stmt.on_conflict.is_some();
         let (parent_columns, key_positions): (Vec<spg_storage::ColumnSchema>, Vec<usize>) = {
             let parent = crate::partition::keyed(self.active_catalog(), &parent_name);
@@ -3215,13 +3014,13 @@ impl Engine {
         let router = crate::partition::route::Router::new(self.active_catalog(), &parent_name);
         let key_cols: Vec<&spg_storage::ColumnSchema> =
             key_positions.iter().map(|p| &parent_columns[*p]).collect();
-        // tuples by destination child; the per-row path keeps the written order
-        let mut buckets = alloc::collections::BTreeMap::<String, Vec<Vec<Expr>>>::new();
-        let mut ordered: Vec<(String, Vec<Vec<Expr>>)> = Vec::new();
+        // tuples by destination child, and their places; the per-row path keeps the written order
+        let mut buckets = alloc::collections::BTreeMap::<String, (Vec<Vec<Expr>>, Vec<_>)>::new();
+        let mut ordered: Vec<(String, (Vec<Vec<Expr>>, Vec<usize>))> = Vec::new();
         let key_sess = self.dml_session();
         let key_zone = self.session_coercion();
         let key_ctx = crate::eval::EvalContext::new(&[], None).with_session(&key_sess);
-        for tuple in stmt.rows {
+        for (nth, tuple) in stmt.rows.into_iter().enumerate() {
             // every key column, read as its column's type in the session's zone
             let mut keys = Vec::with_capacity(key_positions.len());
             for (p, ix) in key_positions.iter().zip(&key_tuple_indexes) {
@@ -3263,21 +3062,24 @@ impl Engine {
                 let at = |us| crate::system_catalog::shown_at(us, &key_ctx);
                 crate::partition::route::no_partition(&parent_name, &key_cols, &keys, &at)
             })?;
+            let place = places.nth(nth);
             if per_row {
-                ordered.push((target, alloc::vec![tuple]));
+                ordered.push((target, (alloc::vec![tuple], alloc::vec![place])));
             } else {
-                buckets.entry(target).or_default().push(tuple);
+                let (rows, at) = buckets.entry(target).or_default();
+                rows.push(tuple);
+                at.push(place);
             }
         }
         let mut total_affected: usize = 0;
         let mut returned_rows: Vec<spg_storage::Row<'static>> = Vec::new();
         let mut returned_columns: Option<Vec<spg_storage::ColumnSchema>> = None;
-        let batches: Vec<(String, Vec<Vec<Expr>>)> = if per_row {
+        let batches: Vec<(String, (Vec<Vec<Expr>>, Vec<usize>))> = if per_row {
             ordered
         } else {
             buckets.into_iter().collect()
         };
-        for (child_name, rows) in batches {
+        for (child_name, (rows, at)) in batches {
             let cat = self.active_catalog();
             let reordered =
                 crate::partition::attach_columns::reordered_at(cat, &child_name).is_some();
@@ -3303,7 +3105,7 @@ impl Engine {
                 // Routing a row to its partition keeps the statement's IGNORE.
                 mysql_ignore: stmt.mysql_ignore,
             };
-            match self.exec_insert(child_stmt)? {
+            match self.exec_insert_placed(child_stmt, RowPlaces(Some(&at)))? {
                 QueryResult::CommandOk { affected, .. } => total_affected += affected,
                 QueryResult::Rows { columns, mut rows } => {
                     total_affected += rows.len();
@@ -4217,7 +4019,7 @@ fn parse_insert_rows(
     // MySQL numbers the rows of one statement from 1 in its warnings.
     for tuple in rows {
         *rows_begun += 1;
-        let row_no = *rows_begun;
+        let row_no = diagnostics.places.nth(*rows_begun - 1);
         // v7.38 (read01 sweep) — with no explicit column list, PG lets a row
         // supply FEWER values than the table has columns; the trailing columns
         // take their DEFAULT (or NULL). A row is still rejected for supplying

@@ -46,6 +46,28 @@ impl Engine {
         refs
     }
 
+    /// The base table an INSERT into the auto-updatable view `view` writes,
+    /// and the base column each of the view's columns it names is, `names`
+    /// or all in order; `None` for a computed one.
+    pub(crate) fn view_written_columns(
+        &self,
+        view: &str,
+        names: Option<&[String]>,
+    ) -> Option<(String, Vec<Option<String>>)> {
+        let vr = super::view_redirect_to_simple_base(self.active_catalog(), view)?;
+        let refs = self.view_refs(view, &vr, None, None);
+        let base_of =
+            |name: &str| match (refs.columns.iter()).find(|(c, _)| c.eq_ignore_ascii_case(name)) {
+                Some((_, Expr::Column(c))) => Some(c.name.clone()),
+                _ => None,
+            };
+        let cols = match names {
+            Some(names) => names.iter().map(|n| base_of(n)).collect(),
+            None => refs.columns.iter().map(|(n, _)| base_of(n)).collect(),
+        };
+        Some((vr.base, cols))
+    }
+
     fn view_columns(&self, view: &str) -> Vec<ColumnSchema> {
         crate::describe::describe_view_columns(self.active_catalog(), view)
     }

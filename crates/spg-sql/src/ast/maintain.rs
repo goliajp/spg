@@ -66,6 +66,7 @@ pub enum MysqlTableOperation {
     Analyze,
     Check,
     Optimize,
+    Repair,
     Flush,
 }
 
@@ -76,6 +77,7 @@ impl MysqlTableOperation {
             Self::Analyze => "analyze",
             Self::Check => "check",
             Self::Optimize => "optimize",
+            Self::Repair => "repair",
             Self::Flush => "flush",
         }
     }
@@ -116,7 +118,18 @@ pub(super) fn write_mysql_operation(
         MysqlTableOperation::Analyze => "ANALYZE TABLE",
         MysqlTableOperation::Check => "CHECK TABLE",
         MysqlTableOperation::Optimize => "OPTIMIZE TABLE",
+        MysqlTableOperation::Repair => "REPAIR TABLE",
         MysqlTableOperation::Flush => "FLUSH TABLES",
     })?;
     write_relations(f, tables)
+}
+
+pub(super) fn write_mysql_checksum(
+    f: &mut core::fmt::Formatter<'_>,
+    tables: &[MaintainedRelation],
+    quick: bool,
+) -> core::fmt::Result {
+    f.write_str("CHECKSUM TABLE")?;
+    write_relations(f, tables)?;
+    f.write_str(if quick { " QUICK" } else { "" })
 }

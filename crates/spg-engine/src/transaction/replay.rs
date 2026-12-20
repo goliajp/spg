@@ -292,7 +292,13 @@ impl Engine {
         let mut fresh = st.catalog.clone();
         let mut edited_tables = Vec::new();
         for (key, now, mut ws, cluster_index_oid) in work {
-            fresh.install_table(&key, (*now).clone());
+            let mut table = (*now).clone();
+            if let (Some(base), Some(mine)) =
+                (st.aligned.get_by_key(&key), st.catalog.get_by_key(&key))
+            {
+                (table.repeat_promotions(base, mine)).map_err(EngineError::Storage)?;
+            }
+            fresh.install_table(&key, table);
             if !self.replay_tx_writes(&mut fresh, &key, &mut ws, pairs.get(&key), v)? {
                 return Ok(());
             }

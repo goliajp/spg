@@ -265,6 +265,7 @@ mod mysql_number_reads;
 pub use mysql_number_reads::{MysqlRowParam, mysql_located_text, mysql_logged_text};
 mod mysql_origins;
 mod mysql_select_limit;
+mod mysql_sql_modes;
 mod mysql_store;
 mod mysql_table_rules;
 mod mysql_time;
@@ -390,7 +391,9 @@ pub mod triggers;
 pub mod type_names;
 pub mod users;
 mod window;
+pub mod zero_dates;
 mod zero_length_casts;
+pub mod zero_refusal;
 mod zone_casts;
 mod zoned_literals;
 
@@ -426,8 +429,7 @@ pub const MYSQL_KNOWN_ENGINES: &[&str] = &[
 ];
 
 /// The `sql_mode` a fresh MySQL session reports: only flags SPG enforces,
-/// each verified on MySQL 9.7.2 by the statement only it refuses, in
-/// MySQL's order. `SET sql_mode` is honoured and read back.
+/// each verified on MySQL 9.7.2 by the statement only it refuses, in MySQL's order. `SET sql_mode` is honoured and read back.
 pub const MYSQL_DEFAULT_SQL_MODE: &str = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
 
 /// What `@@version_comment` answers: SPG says what it is.
@@ -885,9 +887,8 @@ pub(crate) struct SessionBag {
     /// does not carry it, so this starts false — and unlike [`SessionBag::mysql_strict`], false IS
     /// the zero value.
     pub(crate) mysql_ansi_quotes: bool,
-    /// Whether this session speaks MySQL, set by the mysql-wire on connect
-    /// and by `SET sql_mode`. Every dialect question reads this, not
-    /// `backslash_escapes`, which `NO_BACKSLASH_ESCAPES` turns off alone.
+    /// Whether this session speaks MySQL: the mysql-wire and `SET sql_mode` set it. Dialect
+    /// questions read this, not `backslash_escapes`, which `NO_BACKSLASH_ESCAPES` turns off alone.
     pub(crate) speaks_mysql: bool,
     /// v7.39.2 — is `ONLY_FULL_GROUP_BY` in this session's `sql_mode`?
     ///
@@ -896,8 +897,7 @@ pub(crate) struct SessionBag {
     /// 1055`. The rule SPG needs was already there — it is PostgreSQL's, enforced on the PG side
     /// and switched off wholesale for the dialect.
     ///
-    /// Starts TRUE, because MySQL's default has it. `SET sql_mode` to a
-    /// list without it restores the loose behaviour, which is also MySQL's.
+    /// Starts TRUE, as MySQL's default has it; a `sql_mode` without it is loose, as MySQL is.
     pub(crate) mysql_only_full_group_by: bool,
     /// v7.38.18 (C12) — the MySQL diagnostics area: what the last warning-generating statement bent
     /// (`Warning 1265 Data truncated`), for `SHOW WARNINGS` and `@@warning_count`. Cleared by the
@@ -934,15 +934,15 @@ pub(crate) struct SessionBag {
     /// generated; a statement that generates none — an explicit id, an UPDATE, a DELETE, a plain
     /// table — leaves it alone.
     pub(crate) last_insert_id: core::sync::atomic::AtomicI64,
-    /// MySQL's `ROW_COUNT()`, per session: the rows a DML statement changed,
-    /// -1 after a SELECT, 0 after DDL and in a fresh session.
+    /// MySQL's `ROW_COUNT()`, see [`Engine::note_row_count`]; 0 in a fresh session.
     pub(crate) row_count: i64,
+    /// see [`Engine::set_mysql_found_rows`]
+    pub(crate) mysql_found_rows: bool,
     /// MySQL USER variables (`SET @x = 5`), per SESSION, their names apart from the `@@` session
     /// parameters'. Reading an unset one answers NULL, as MariaDB does.
     pub(crate) user_vars: BTreeMap<String, spg_storage::Value<'static>>,
-    /// v7.39 (round 436) — the logical names of this session's TEMPORARY
-    /// tables. Each is stored in the catalog under a per-session prefix; this
-    /// set is what says "resolve `t` to my temp one" and what `end_session` walks to drop them.
+    /// The logical names of this session's TEMPORARY tables, each stored under a per-session
+    /// prefix: what says "resolve `t` to my temp one" and what `end_session` drops.
     pub(crate) temp_tables: alloc::collections::BTreeSet<String>,
     /// v7.39 (round 469) — the session's TEMPORARY sequences and views, by logical name. Separate
     /// sets because dropping one at session end has to name the catalog map it lives in.
@@ -950,17 +950,15 @@ pub(crate) struct SessionBag {
     pub(crate) temp_views: alloc::collections::BTreeSet<String>,
     /// Has the session made its `pg_temp_N`, which stays until it ends (as PG's).
     pub(crate) temp_namespace_made: bool,
-    /// The diagnostics area of the statement that is running RIGHT NOW, which is not the one a read
-    /// returns. MySQL 9 answers `SELECT @@warning_count` with the PREVIOUS statement's count and
-    /// only then replaces the visible set with its own (a second read in a row therefore answers
-    /// 0). Producers fill this; [`Engine::dispatch_stmt_inner`] publishes it into `mysql_warnings`
-    /// when the statement ends. Never live across statements, so it is not part of [`SessionBag`].
+    /// The running statement's diagnostics area, apart from the one a read returns: `SELECT
+    /// @@warning_count` answers the previous statement's count, a second one in a row 0.
+    /// [`Engine::dispatch_stmt_inner`] publishes it into `mysql_warnings` as the statement ends.
     pub(crate) mysql_stmt_warnings: Vec<MysqlWarning>,
+    /// `mysql_warnings` lack the error that followed them
+    pub(crate) mysql_error_unlisted: bool,
     /// The binary protocol already issued numeric declaration warnings at prepare.
     pub(crate) mysql_binary_execute: bool,
-    /// v7.39 — is the open transaction read-only. `BEGIN READ ONLY` was
-    /// parsed and discarded, so the mode existed only in the SQL text and
-    /// every write inside such a transaction was accepted and committed.
+    /// The open transaction is read-only.
     pub(crate) current_tx_read_only: bool,
     /// the open transaction's DEFERRABLE property (`transaction_deferrable`)
     pub(crate) current_tx_deferrable: bool,
@@ -993,6 +991,7 @@ pub(crate) struct SessionBag {
     pub(crate) pending_error_context: Option<String>,
     /// How many PL/pgSQL bodies are running: their statements are not top-level.
     pub(crate) routine_depth: u32,
+    pub(crate) reader: zero_refusal::Reader,
     /// How many triggers the running statement is nested in: `pg_trigger_depth()`.
     pub(crate) trigger_depth: core::sync::atomic::AtomicU32,
     pub(crate) routine_tx: crate::routine_tx::RoutineTx,
@@ -1100,12 +1099,14 @@ impl Default for SessionBag {
             cursors: BTreeMap::new(),
             last_insert_id: core::sync::atomic::AtomicI64::new(0),
             row_count: 0,
+            mysql_found_rows: false,
             user_vars: BTreeMap::new(),
             temp_tables: alloc::collections::BTreeSet::new(),
             temp_sequences: alloc::collections::BTreeSet::new(),
             temp_views: alloc::collections::BTreeSet::new(),
             temp_namespace_made: false,
             mysql_stmt_warnings: Vec::new(),
+            mysql_error_unlisted: false,
             mysql_binary_execute: false,
             current_tx_read_only: false,
             current_tx_deferrable: false,
@@ -1121,6 +1122,7 @@ impl Default for SessionBag {
             older_release_statement: false,
             pending_error_context: None,
             routine_depth: 0,
+            reader: zero_refusal::Reader::default(),
             trigger_depth: core::sync::atomic::AtomicU32::new(0),
             routine_tx: Default::default(),
             unnamed_portals: 0,
@@ -3132,19 +3134,18 @@ impl Engine {
         catalog
     }
 
-    /// v6.7.0 — public shim around `Catalog::freeze_oldest_to_cold`
-    /// so tests + the spg-server freezer can drive a freeze without
-    /// reaching into the private `active_catalog_mut`. v6.7.4
-    /// parallel freezer will build on this surface.
-    ///
-    /// Marks the table's cached `cold_row_count` stale because the
-    /// freeze added cold locators that ANALYZE hasn't yet refreshed.
+    /// v6.7.0 — `Catalog::freeze_oldest_to_cold` on the committed tables.
+    /// Refused while any transaction is open: one that wrote a row the
+    /// freeze moves, or that works on a copy of the tables, would lose it.
     pub fn freeze_oldest_to_cold(
         &mut self,
         table_name: &str,
         index_name: &str,
         max_rows: usize,
     ) -> Result<spg_storage::FreezeReport, EngineError> {
+        if self.in_transaction() {
+            return Err(EngineError::Unsupported("a transaction is open".into()));
+        }
         let report = self
             .active_catalog_mut()
             .freeze_oldest_to_cold(table_name, index_name, max_rows)
@@ -3424,19 +3425,16 @@ impl Engine {
             .map_err(EngineError::Storage)
     }
 
-    /// Read-only execute path. Succeeds for `SELECT` / `SHOW TABLES`
-    /// / `SHOW COLUMNS`; returns `EngineError::WriteRequired` for
-    /// every other statement, so the caller can fall through to the
-    /// `&mut self` `execute` path under a write lock. Engine state is
-    /// not mutated even on the success path (`rewrite_clock_calls`
-    /// and `resolve_order_by_position` both mutate the locally-owned AST, not `self`).
-    /// The result's row and byte budgets are enforced here, once, after
-    /// the executor materialises the rows.
+    /// The result's zero dates, as the rows' entry `path` has them judged,
+    /// and its row and byte budgets, enforced here, once, after the
+    /// executor materialises the rows.
     fn enforce_row_limit(
         &self,
         result: Result<QueryResult, EngineError>,
+        path: zero_refusal::RowsPath,
     ) -> Result<QueryResult, EngineError> {
-        if let Ok(QueryResult::Rows { rows, .. }) = &result {
+        if let Ok(QueryResult::Rows { columns, rows }) = &result {
+            self.refuse_zero_dates(columns, rows, path)?;
             if let Some(cap) = self.max_query_rows
                 && rows.len() > cap
             {
@@ -3452,11 +3450,9 @@ impl Engine {
     }
 }
 
-/// v7.31 (memory campaign — ceiling-first / never-die, design v1) — per-table slice of the
-/// engine's resident-memory accounting. `hot_encoded_bytes` is the storage layer's maintained
-/// meter (what the rows encode to); `approx_resident_bytes` is what they COST in RAM (per-cell
-/// enum slots + heap payloads via `approx_row_bytes`) — the gap between the two is the
-/// representation multiplier the round-26 report measured at ~11× end-to-end.
+/// Per-table slice of the engine's resident-memory accounting. `hot_encoded_bytes` is what the
+/// rows encode to (the storage layer's meter); `approx_resident_bytes` is what they cost in RAM
+/// (per-cell enum slots + heap payloads via `approx_row_bytes`).
 #[derive(Debug, Clone)]
 pub struct TableMemoryStats {
     pub name: String,

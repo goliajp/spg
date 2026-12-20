@@ -9,17 +9,22 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, SrcToken};
 use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
+use super::implicit_null::{breaks, implicit_value};
 use super::returning::{Version, version_cells};
 use super::{assigned_value, is_column_default_marker, merge_values};
-use crate::eval::{DmlSession, EvalContext, EvalError};
+use crate::eval::{DmlSession, EvalContext, EvalError, SessionCoercion};
+use crate::mysql_store::{DateErrors, Write, for_column, given};
 use crate::select::{SYSTEM_COLUMN_TYPES, SYSTEM_COLUMNS};
 use crate::system_catalog::relation_oid;
-use crate::{CancelToken, Engine, EngineError};
+use crate::zero_dates::unwelcome;
+use crate::{CancelToken, Engine, EngineError, MysqlWarning};
 
 /// The clause, its names and subqueries resolved once for the statement.
 pub(super) struct ConflictUpdate {
     /// What the existing row is known as.
     name: String,
+    /// The table's own name, without its schema.
+    table: String,
     /// The table's columns, then the incoming row's.
     columns: Vec<ColumnSchema>,
     set: Vec<(usize, Expr)>,
@@ -77,6 +82,7 @@ impl ConflictUpdate {
         });
         Ok(Self {
             name: String::from(target),
+            table: String::from(spg_sql::namespace::bare_of(table)),
             set: (set.iter())
                 .map(|(name, e)| Ok((at(name)?, resolved(e))))
                 .collect::<Result<_, EngineError>>()?,
@@ -88,12 +94,15 @@ impl ConflictUpdate {
     }
 
     /// The row `existing` becomes, or none when the WHERE does not hold. An
-    /// empty SET is `REPLACE`'s: the incoming row itself.
+    /// empty SET is `REPLACE`'s: the incoming row itself. `nth` is the
+    /// incoming row's place in the statement, from 1, and `bend` whether what
+    /// does not fit is warned of (a non-strict session, `IGNORE`).
     pub(super) fn apply(
         &self,
         engine: &Engine,
         (existing, version): (&[Value<'static>], Version),
         incoming: &[Value<'static>],
+        (nth, bend, warnings): (usize, bool, &mut Vec<MysqlWarning>),
     ) -> Result<Option<Vec<Value<'static>>>, EngineError> {
         if self.set.is_empty() {
             return Ok(Some(incoming.to_vec()));
@@ -121,11 +130,58 @@ impl ConflictUpdate {
         for (at, e) in &self.set {
             let col = &self.columns[*at];
             new[*at] = if is_column_default_marker(e) {
-                engine.assigned_default(col, &self.sess, None)?
+                let v = engine.assigned_default(col, &self.sess, bend.then_some(&mut *warnings))?;
+                // the zero MySQL stores for a NULL here is not judged as written
+                if self.sess.mysql && breaks(&v, col) {
+                    implicit_value(col)?.unwrap_or(v)
+                } else {
+                    self.judged(v, None, col, &ctx, (nth, bend, &mut *warnings))?
+                }
             } else {
-                assigned_value::of(value(e)?, e, (*at, col), &ctx)?
+                let v = self.judged(value(e)?, Some(e), col, &ctx, (nth, bend, &mut *warnings))?;
+                assigned_value::of(v, e, (*at, col), &ctx)?
             };
         }
         Ok(Some(new))
+    }
+
+    /// `v`, the zero date a MySQL session's `e` gives `col` (`None` for its
+    /// declared default), judged as a written `0000-00-00` where the
+    /// statement's `sql_mode` takes none; the column's own value is kept.
+    fn judged(
+        &self,
+        v: Value<'static>,
+        e: Option<&Expr>,
+        col: &ColumnSchema,
+        ctx: &EvalContext<'_>,
+        (row, bend, warnings): (usize, bool, &mut Vec<MysqlWarning>),
+    ) -> Result<Value<'static>, EngineError> {
+        if !self.sess.mysql || !unwelcome(&v) || e.is_some_and(|e| self.own(e, col)) {
+            return Ok(v);
+        }
+        // a column of another type is given it by its own rules
+        let given = given(v, col);
+        if !matches!(given, Value::Text(_)) {
+            return Ok(given);
+        }
+        let zone = SessionCoercion::from_ctx(ctx);
+        let mut write = Write {
+            row,
+            bend,
+            zone: zone.as_ref(),
+            warnings,
+            date_errors: DateErrors::Deferred,
+        };
+        for_column(given, col, true, &mut write)
+    }
+
+    /// Whether `e` reads `col` itself: unqualified, or qualified by the name
+    /// the statement knows the table by, or its table's own.
+    fn own(&self, e: &Expr, col: &ColumnSchema) -> bool {
+        let Expr::Column(c) = e else {
+            return false;
+        };
+        let ours = |q: &str| crate::ambiguity::labels(&self.name, q) || q == self.table;
+        c.qualifier.as_deref().is_none_or(ours) && c.name.eq_ignore_ascii_case(&col.name)
     }
 }

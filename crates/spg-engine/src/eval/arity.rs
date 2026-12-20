@@ -78,6 +78,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "__setval_draw",
     "__similar_to",
     "__spg_mysql_compound_interval",
+    "__spg_mysql_zero_given",
     "__spg_session_var",
     "__spg_user_var",
     "__stored_record",
@@ -1220,8 +1221,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "yearweek",
 ];
 
-/// `(name, refused argument counts)`, sorted by name. A name absent
-/// here is not judged.
+/// `(name, refused argument counts)`, sorted by name. A name absent here is not judged.
 pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("__array_assign", &[0, 1, 2, 4, 5, 6, 7, 8]),
     ("__array_assign_slice", &[0, 1, 2, 3, 5, 6, 7, 8]),

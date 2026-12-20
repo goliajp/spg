@@ -17,6 +17,7 @@ pub(crate) fn stackable(items: &[Value<'static>], v: &Value<'_>) -> Result<(), E
             detail: format!("cannot accumulate {what}"),
         })
     };
+    crate::zero_dates::refuse(core::slice::from_ref(v))?;
     match (shape(v), items.first()) {
         (Some(s), _) if s.iter().product::<u32>() == 0 => refuse("empty arrays"),
         (Some(_), _) if items.iter().any(|i| matches!(i, Value::Null)) => refuse("null arrays"),

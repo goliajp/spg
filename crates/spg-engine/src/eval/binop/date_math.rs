@@ -107,3 +107,16 @@ pub(super) fn date_at_timetz(d: i32, us: i64, east: i32) -> Result<Value<'static
         .map(Value::Timestamp)
         .ok_or_else(super::ts_out_of_range)
 }
+
+/// Why `s` is no date, in the words of date input.
+pub(super) fn input_error(s: &str) -> EvalError {
+    crate::eval::cast::cast_value_ref_in(
+        Value::text(alloc::string::String::from(s)),
+        &spg_sql::ast::CastTarget::Date,
+        false,
+    )
+    .err()
+    .unwrap_or_else(|| EvalError::TypeMismatch {
+        detail: alloc::format!("invalid input syntax for type date: \"{s}\""),
+    })
+}

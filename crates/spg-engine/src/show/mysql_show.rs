@@ -5,7 +5,8 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{ColumnName, Expr, Literal};
 use spg_sql::mysql_show::{MysqlShow, MysqlShowFilter, MysqlShown};
-use spg_storage::{ColumnSchema, DataType, MysqlOrigin, Row, StorageError, Value};
+use spg_sql::namespace::bare_of;
+use spg_storage::{Catalog, ColumnSchema, DataType, MysqlOrigin, Row, StorageError, Value};
 
 use super::column_text::{self, Default};
 use crate::eval::mysql_numbers::value_is_zero;
@@ -183,6 +184,7 @@ impl Engine {
             }
         }
         let columns = self.mysql_show_table_columns(database, show, false);
+        let held = self.mysql_held();
         let tables = cat
             .iter_tables()
             .map(|table| (&table.schema().name, "BASE TABLE"));
@@ -190,10 +192,11 @@ impl Engine {
         let mut names: Vec<_> = tables
             .chain(views)
             .filter_map(|(key, kind)| {
-                let name = spg_sql::namespace::bare_of(key);
+                let name = bare_of(key);
                 (spg_sql::namespace::database_of(key) == catalog_db
-                    && !name.starts_with(spg_storage::Catalog::TEMP_NAME_MARKER)
-                    && cat.listed_name(key).is_some())
+                    && !name.starts_with(Catalog::TEMP_NAME_MARKER)
+                    && cat.listed_name(key).is_some()
+                    && held.lists(key))
                 .then_some((name, kind))
             })
             .collect();
@@ -235,6 +238,7 @@ impl Engine {
             columns.remove(2);
         }
         let keys = super::column_keys(cat, t);
+        let temporary = bare_of(&t.schema().name).starts_with(Catalog::TEMP_NAME_MARKER);
         let row = |(i, c): (usize, &ColumnSchema)| {
             let default = match column_text::default(c) {
                 Default::None => Value::Null,
@@ -248,7 +252,11 @@ impl Engine {
                 Value::text::<&str>(if c.nullable { "YES" } else { "NO" }),
                 Value::text::<&str>(keys[i].shown()),
                 default,
-                Value::text(column_text::extra(c)),
+                Value::text(if temporary {
+                    column_text::temporary_extra(c)
+                } else {
+                    column_text::extra(c)
+                }),
             ];
             if full {
                 let comment = c.mysql.as_ref().and_then(|m| m.comment.clone());

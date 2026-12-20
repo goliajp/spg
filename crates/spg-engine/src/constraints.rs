@@ -23,6 +23,11 @@ use crate::{Engine, EngineError};
 
 mod batch_keys;
 mod check_eval;
+pub(crate) mod cold_keys;
+mod cold_rows_by_pk;
+pub(crate) use cold_rows_by_pk::{
+    iter_cold_rows_of_parent, iter_cold_rows_with_locator_map, iter_cold_rows_with_pk_key,
+};
 mod conflict_key_exists;
 use conflict_key_exists::on_conflict_key_exists;
 mod deferred_exclusions;
@@ -570,8 +575,7 @@ pub(crate) fn index_arbiter_hit(
     let probeable = matches!(idx.kind, spg_storage::IndexKind::BTree(_))
         && !mysql
         && (idx.expression.is_none() || crate::expr_index::readable(table, &idx.name))
-        && table.index_collation(idx).is_none()
-        && table.cold_row_count() == 0;
+        && table.index_collation(idx).is_none();
     if probeable && let Some(lead) = spg_storage::IndexKey::from_value(&key[0]) {
         for loc in idx.lookup_eq(&lead) {
             let spg_storage::RowLocator::Hot(ri) = loc else {
@@ -586,19 +590,27 @@ pub(crate) fn index_arbiter_hit(
                 return Ok(ArbiterHit::Hot(*ri));
             }
         }
-        return Ok(ArbiterHit::None);
-    }
-    for (ri, row) in table.rows().iter().enumerate() {
-        if !table.is_row_visible(ri, live) {
-            continue;
-        }
-        if candidate(&row.values)? {
-            return Ok(ArbiterHit::Hot(ri));
+    } else {
+        for (ri, row) in table.rows().iter().enumerate() {
+            if table.is_row_visible(ri, live) && candidate(&row.values)? {
+                return Ok(ArbiterHit::Hot(ri));
+            }
         }
     }
-    for row in iter_cold_rows_of_parent(catalog, table) {
-        if candidate(&row.values)? {
-            return Ok(ArbiterHit::Cold);
+    // a release before 9.2.0 descended the index, and read no cold row, in a
+    // table it counted none of; one opened since its log began had its
+    // expression index complete, and the log does not say it was not opened
+    let as_910 = crate::replay_mode::older_release()
+        && matches!(idx.kind, spg_storage::IndexKind::BTree(_))
+        && !mysql
+        && table.index_collation(idx).is_none()
+        && table.cold_row_count_as_910() == 0;
+    // a cold row is in the index it was frozen through and in no other
+    if table.has_cold_rows_fast() && !as_910 {
+        for row in iter_cold_rows_of_parent(catalog, table) {
+            if candidate(&row.values)? {
+                return Ok(ArbiterHit::Cold);
+            }
         }
     }
     Ok(ArbiterHit::None)
@@ -2903,11 +2915,17 @@ pub(crate) fn key_text(v: &Value<'_>) -> String {
     }
 }
 
-/// v7.39 (read01 round 117) — PG's 23502 NOT NULL check over a batch of
-/// fully-assembled rows (defaults / generated columns already applied).
-/// Raised PRE-WRITE alongside the FK / CHECK guards, so a violating row aborts
-/// the whole statement before any row is written (no partial rows) and carries
-/// PG's `DETAIL: Failing row contains (...)`, from the schema's own flag.
+pub(crate) fn null_refused(col: &str, row: &[Value<'static>], table: &str) -> EngineError {
+    EngineError::Unsupported(alloc::format!(
+        "null value in column \"{col}\" of relation \"{}\" \
+         violates not-null constraint DETAIL: Failing row contains ({}).",
+        shown_relname(table),
+        format_failing_row(row)
+    ))
+}
+
+/// PG's 23502 check over fully-assembled rows (defaults and generated columns applied), before
+/// any row is written.
 pub(crate) fn enforce_not_null(
     catalog: &Catalog,
     table_name: &str,
@@ -2931,13 +2949,7 @@ pub(crate) fn enforce_not_null(
                 return Err(EngineError::Unsupported(domain_null_error(catalog, dname)));
             }
             if !col.nullable {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "null value in column \"{}\" of relation \"{rel}\" \
-                     violates not-null constraint DETAIL: Failing row contains ({}).",
-                    col.name,
-                    format_failing_row(row),
-                    rel = shown_relname(table_name)
-                )));
+                return Err(null_refused(&col.name, row, table_name));
             }
         }
     }
@@ -2987,138 +2999,9 @@ fn parse_check_cached(src: &str) -> Result<alloc::rc::Rc<Expr>, spg_sql::parser:
 
 pub(crate) use check_eval::enforce_check_constraints;
 
-/// v7.36 — enumerate cold-tier rows of `parent` for FK / UNIQUE
-/// validation paths that can't reach `Engine::iter_cold_rows_of_table`
-/// (free-function callers with a `&Catalog` instead of `&Engine`).
-/// Same shape: PK-backed BTree iteration + `resolve_cold_locator`
-/// per cold locator, no dedup state because the PK uniqueness
-/// contract gives per-row uniqueness.
-pub(crate) fn iter_cold_rows_of_parent(
-    catalog: &Catalog,
-    parent: &spg_storage::Table,
-) -> Vec<Row<'static>> {
-    let schema = parent.schema();
-    let Some(pk_col_pos) = schema
-        .uniqueness_constraints
-        .iter()
-        .find(|u| u.is_primary_key && u.columns.len() == 1)
-        .map(|u| u.columns[0])
-    else {
-        return Vec::new();
-    };
-    let Some(idx) = parent.indices().iter().find(|i| {
-        i.column_position == pk_col_pos && matches!(i.kind, spg_storage::IndexKind::BTree(_))
-    }) else {
-        return Vec::new();
-    };
-    let table_name = schema.name.as_str();
-    let mut out = Vec::new();
-    for (key, locators) in idx.iter_asc() {
-        for loc in locators {
-            if let spg_storage::RowLocator::Cold { segment_id, .. } = loc
-                && let Some(row) = catalog.resolve_cold_locator(table_name, *segment_id, key)
-            {
-                out.push(row);
-            }
-        }
-    }
-    out
-}
-
-/// v7.36 — companion to `iter_cold_rows_of_parent` that also
-/// surfaces the PK key alongside each cold-tier row. Used by
-/// UPDATE / DELETE non-PK WHERE paths to promote / shadow each
-/// matching cold-tier row by its PK key (the only key
-/// `Catalog::promote_cold_row` and `shadow_cold_row` accept).
-/// v7.36 — companion to `iter_cold_rows_of_parent` that also
-/// builds a `(segment_id, page_offset) → cold_offset` map for the
-/// INL probe. Walking the PK BTree yields one cold row per
-/// uniquely-identified locator (the PK uniqueness contract gives
-/// per-row dedup), so the offset assigned during materialisation
-/// is the row's index in the returned Vec. The map is then used
-/// by `JoinSrc::Mixed::cold_locator_offset` to translate a Cold
-/// locator coming from ANY index on the same table — locators
-/// across indices share the same `(segment_id, page_offset)` for
-/// the same row.
-pub(crate) fn iter_cold_rows_with_locator_map(
-    catalog: &Catalog,
-    table: &spg_storage::Table,
-) -> (Vec<Row<'static>>, hashbrown::HashMap<i64, usize>) {
-    let schema = table.schema();
-    let Some(pk_col_pos) = schema
-        .uniqueness_constraints
-        .iter()
-        .find(|u| u.is_primary_key && u.columns.len() == 1)
-        .map(|u| u.columns[0])
-    else {
-        return (Vec::new(), hashbrown::HashMap::new());
-    };
-    let Some(idx) = table.indices().iter().find(|i| {
-        i.column_position == pk_col_pos && matches!(i.kind, spg_storage::IndexKind::BTree(_))
-    }) else {
-        return (Vec::new(), hashbrown::HashMap::new());
-    };
-    let table_name = schema.name.as_str();
-    let mut rows = Vec::new();
-    let mut map: hashbrown::HashMap<i64, usize> = hashbrown::HashMap::new();
-    for (key, locators) in idx.iter_asc() {
-        // Keyed by the integer PK value — the cold-tier architecture
-        // already requires an integer PK (`index_key_as_u64` is what
-        // `resolve_cold_locator` calls), so locators whose
-        // `IndexKey` isn't `Int` never resolve and are skipped.
-        let spg_storage::IndexKey::Int(pk_value) = key else {
-            continue;
-        };
-        for loc in locators {
-            if let spg_storage::RowLocator::Cold { segment_id, .. } = loc
-                && let Some(row) = catalog.resolve_cold_locator(table_name, *segment_id, key)
-            {
-                let offset = rows.len();
-                rows.push(row);
-                map.insert(*pk_value, offset);
-            }
-        }
-    }
-    (rows, map)
-}
-
-pub(crate) fn iter_cold_rows_with_pk_key(
-    catalog: &Catalog,
-    table: &spg_storage::Table,
-) -> Vec<(spg_storage::IndexKey, Row<'static>)> {
-    let schema = table.schema();
-    let Some(pk_col_pos) = schema
-        .uniqueness_constraints
-        .iter()
-        .find(|u| u.is_primary_key && u.columns.len() == 1)
-        .map(|u| u.columns[0])
-    else {
-        return Vec::new();
-    };
-    let Some(idx) = table.indices().iter().find(|i| {
-        i.column_position == pk_col_pos && matches!(i.kind, spg_storage::IndexKind::BTree(_))
-    }) else {
-        return Vec::new();
-    };
-    let table_name = schema.name.as_str();
-    let mut out = Vec::new();
-    for (key, locators) in idx.iter_asc() {
-        for loc in locators {
-            if let spg_storage::RowLocator::Cold { segment_id, .. } = loc
-                && let Some(row) = catalog.resolve_cold_locator(table_name, *segment_id, key)
-            {
-                out.push((key.clone(), row));
-            }
-        }
-    }
-    out
-}
-
-/// v7.36 — name of the PK BTree index on `table` if there's a
-/// single-column PRIMARY KEY. Used by UPDATE / DELETE cold-tier
-/// fixup paths to thread the PK index name into
-/// `Catalog::promote_cold_row` / `shadow_cold_row`.
-pub(crate) fn pk_btree_index_name(table: &spg_storage::Table) -> Option<String> {
+/// The key of `table` and the name of the BTree index of its one-column
+/// PRIMARY KEY, for `Catalog::promote_cold_row` / `shadow_cold_row`.
+pub(crate) fn pk_btree_index(table: &spg_storage::Table) -> Option<(String, String)> {
     let schema = table.schema();
     let pk_col_pos = schema
         .uniqueness_constraints
@@ -3127,7 +3010,7 @@ pub(crate) fn pk_btree_index_name(table: &spg_storage::Table) -> Option<String> 
         .map(|u| u.columns[0])?;
     table.indices().iter().find_map(|i| {
         if i.column_position == pk_col_pos && matches!(i.kind, spg_storage::IndexKind::BTree(_)) {
-            Some(i.name.clone())
+            Some((schema.name.clone(), i.name.clone()))
         } else {
             None
         }
@@ -3652,12 +3535,14 @@ pub(crate) fn plan_fk_parent_updates(
                         .enumerate()
                         .all(|(i, &li)| crow.values.get(li) == Some(old_key[i]))
                 }) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "UPDATE on {parent_table_name:?}: cold-tier child row in \
-                         {child_name:?} references the changing parent key; cold-tier \
-                         mutation by this FK action is a v7.37 candidate. Run COMPACT \
-                         or move the cold rows back to the hot tier and retry."
-                    )));
+                    return Err(cold_keys::cold_child_refusal(
+                        catalog,
+                        parent_table_name,
+                        (child, &child_name),
+                        fk,
+                        &old_key,
+                        (fk.on_update, "UPDATE"),
+                    ));
                 }
                 for (child_row_idx, child_row) in child.rows().iter().enumerate() {
                     let values = (written.get(&child_row_idx)).map_or(&child_row.values, |new| new);
@@ -4042,13 +3927,11 @@ impl Engine {
                 })
                 .collect();
             for (uc, _) in &deferred_ucs {
-                validate_uniqueness_whole_table(
-                    cat,
-                    tname,
-                    uc,
-                    self.sess().speaks_mysql,
-                    &self.check_snapshot(),
-                )?;
+                let (mysql, live) = (self.sess().speaks_mysql, &self.check_snapshot());
+                validate_uniqueness_whole_table(cat, tname, uc, mysql, live)?;
+                if uc.is_primary_key {
+                    cold_keys::refuse_cold_keys_of_live_rows(cat, tname, mysql, (live, &own))?;
+                }
             }
         }
         deferred_exclusions::check(cat, st, &tables, &own, only, &self.check_snapshot())?;

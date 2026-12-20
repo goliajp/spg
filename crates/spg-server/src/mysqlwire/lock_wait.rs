@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use spg_engine::CancelToken;
 use spg_engine::lock_waits::mysql::NamedLockWaits;
 
 use crate::{ConnState, ServerState};
@@ -36,6 +37,18 @@ impl<'a> LockWait<'a> {
             conn,
             from: Instant::now(),
             named: NamedLockWaits::begin(),
+        }
+    }
+
+    /// The connection's cancel flag, which `pg_cancel_backend` raises while
+    /// `sql` runs (`KILL QUERY` only reaches lock waits). None for BEGIN,
+    /// COMMIT, ROLLBACK and SET, which a cancel at their start would leave
+    /// half done.
+    pub(super) fn token(&self, sql: &str) -> CancelToken<'a> {
+        if super::is_tx_control(sql) {
+            CancelToken::none()
+        } else {
+            CancelToken::from_flag(&self.conn.cancel_flag)
         }
     }
 
@@ -74,7 +87,7 @@ impl<'a> LockWait<'a> {
 
     fn wait_until(&self, until: Option<Instant>) -> Result<(), spg_engine::EngineError> {
         let flag = &self.conn.cancel_flag;
-        let result = crate::lock_wait(until, spg_engine::CancelToken::from_flag(flag));
+        let result = crate::lock_wait(until, CancelToken::from_flag(flag));
         if result.is_err() {
             flag.store(false, Ordering::Relaxed);
         }

@@ -28,6 +28,8 @@ impl Table {
             hot_bytes: 0,
             cold_row_count: 0,
             cold_row_count_stale: false,
+            cold_rows_analyzed: false,
+            cold_keys: alloc::sync::Arc::new(spin::Once::new()),
             redo_log: None,
             excl_indexes: Vec::new(),
             tx_write_tracks: alloc::vec::Vec::new(),
@@ -908,108 +910,6 @@ impl Table {
         self.hot_bytes
     }
 
-    /// v6.7.0 — cached count of cold-tier rows. See struct field
-    /// docs for the staleness contract.
-    #[must_use]
-    pub const fn cold_row_count(&self) -> u64 {
-        self.cold_row_count
-    }
-
-    /// v6.7.0 — overwrite the cached count. Called by the engine's
-    /// `analyze_one_table` after walking the indices.
-    pub fn set_cold_row_count(&mut self, n: u64) {
-        self.cold_row_count = n;
-        self.cold_row_count_stale = false;
-    }
-
-    /// v6.7.0 — mark the cached count as potentially out of date.
-    /// Called by freezer / promote / DELETE paths so a subsequent
-    /// `spg_statistic` read knows the number may not reflect the
-    /// current state.
-    pub fn mark_cold_row_count_stale(&mut self) {
-        self.cold_row_count_stale = true;
-    }
-
-    /// v6.7.0 — report whether the cached count is known to be out
-    /// of date. Exposed for completeness; the virtual table surface
-    /// returns the cached value regardless.
-    #[must_use]
-    pub const fn cold_row_count_stale(&self) -> bool {
-        self.cold_row_count_stale
-    }
-
-    /// v7.36 — O(1) "could this table possibly have cold rows?"
-    /// predicate, intended for perf-critical executor hot paths
-    /// that just need to skip the cold-tier branch when there's
-    /// definitely nothing there. Reads the cached `cold_row_count`:
-    ///   - cache fresh + cache == 0 → return false (fast path)
-    ///   - cache stale → return true (conservative; the executor
-    ///     pays the cold-aware path's `iter_cold_rows_*` cost but
-    ///     stays correct)
-    ///   - cache fresh + cache > 0 → return true
-    /// `count_cold_locators` remains the right call for the EXACT
-    /// count (ANALYZE etc.) — its O(N) walk is unsuitable per join
-    /// stage.
-    #[must_use]
-    pub const fn has_cold_rows_fast(&self) -> bool {
-        self.cold_row_count_stale || self.cold_row_count > 0
-    }
-
-    /// r944 — every BTree index a cold row could have been filed under.
-    ///
-    /// The freeze writes a row's locator into exactly ONE index
-    /// (`register_cold_locators` takes a single index name) and the
-    /// freezer picks that index by its own rule, so a reader that guesses
-    /// a different one finds nothing. Round 943 is that bug: the freezer
-    /// chose the first BTree index over any integer column, the scan
-    /// looked at the first index on the primary key's column, and 15
-    /// frozen rows of 40 vanished from a plain `SELECT`.
-    ///
-    /// Union over all of them rather than guessing one. Because each
-    /// row's locator exists in exactly one index, the union yields every
-    /// row once and needs no visited-set.
-    ///
-    /// Deliberately NOT filtered to declared-unique indices. Freezing
-    /// through an index whose keys repeat is a real limitation —
-    /// `resolve_cold_locator` resolves BY KEY and cannot say which of two
-    /// rows sharing one was meant — but that limit belongs to the freeze,
-    /// which builds the segment keyed that way. Filtering it here only
-    /// hides rows that were frozen anyway, which is the bug rather than a
-    /// guard against it; the freezer's own tests freeze tables whose
-    /// integer index carries no uniqueness constraint.
-    pub fn cold_capable_indices(&self) -> impl Iterator<Item = &Index> {
-        self.indices
-            .iter()
-            .filter(|i| matches!(i.kind, IndexKind::BTree(_)))
-    }
-
-    /// v6.7.0 — walk every BTree index and count `RowLocator::Cold`
-    /// entries; return the MAX across indices. The freeze path
-    /// (`freeze_oldest_to_cold`) writes cold locators to ONE
-    /// designated index — that index ends up with the full per-row
-    /// count. MAX-across-indices yields the precise count when a
-    /// PK-style index exists; for multi-index tables without a
-    /// covering index it's a lower bound (rare in practice).
-    /// Caller responsibility: only invoke under `engine.write()`
-    /// or after taking ownership; the walk is O(N) over every
-    /// (key, locator) pair.
-    #[must_use]
-    pub fn count_cold_locators(&self) -> u64 {
-        let mut best: u64 = 0;
-        for idx in &self.indices {
-            if let IndexKind::BTree(map) = &idx.kind {
-                let n: u64 = map
-                    .iter()
-                    .map(|(_, locs)| locs.iter().filter(|l| l.is_cold()).count() as u64)
-                    .sum();
-                if n > best {
-                    best = n;
-                }
-            }
-        }
-        best
-    }
-
     pub fn schema(&self) -> &TableSchema {
         &self.schema
     }
@@ -1026,6 +926,7 @@ impl Table {
     /// Used by `Engine::exec_alter_table` to flip per-table
     /// settings like `hot_tier_bytes`.
     pub fn schema_mut(&mut self) -> &mut TableSchema {
+        self.forget_cold_keys();
         alloc::sync::Arc::make_mut(&mut self.schema)
     }
 
@@ -1372,6 +1273,7 @@ impl Table {
     /// `add_index` once the engine's IF-NOT-EXISTS guard moves up,
     /// but the patch shape is the minimal change for v6.8.0.
     pub fn indices_mut(&mut self) -> &mut [Index] {
+        self.forget_cold_keys();
         &mut self.indices
     }
 
@@ -1942,7 +1844,7 @@ impl Table {
                 }
             }
         }
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2111,6 +2013,7 @@ impl Table {
             }
         }
         // 2. Drop the existing index slot + rebuild from row payload.
+        self.forget_cold_keys();
         let usage = self.indices.remove(idx_pos).usage;
         self.add_nsw_index_inner(String::from(name), &col_name, m, metric, None)?;
         if let Some(rebuilt) = self.indices.last_mut() {
@@ -2132,52 +2035,6 @@ impl Table {
         self.add_nsw_index_inner(name, column_name, graph.m, graph.metric, Some(graph))
     }
 
-    /// Restore a `BTree` index from a pre-built `(IndexKey, Vec<RowLocator>)`
-    /// map. Used by [`Catalog::deserialize`] when reading a v9 (or later)
-    /// catalog snapshot — the map travels on disk so cold-tier locators
-    /// survive a round-trip, instead of being rebuilt from `self.rows`
-    /// (which would lose every Cold entry). Same error contract as
-    /// [`Table::add_index`].
-    pub fn restore_btree_index(
-        &mut self,
-        name: String,
-        column_name: &str,
-        map: PersistentBTreeMap<IndexKey, crate::posting::PostingList>,
-    ) -> Result<(), StorageError> {
-        if self.indices.iter().any(|i| i.name == name) {
-            return Err(StorageError::DuplicateIndex { name });
-        }
-        let column_position = self.schema.column_position(column_name).ok_or_else(|| {
-            StorageError::ColumnNotFound {
-                column: column_name.into(),
-            }
-        })?;
-        self.indices.push(Index {
-            declared_am: None,
-            name,
-            column_position,
-            kind: IndexKind::BTree(map),
-            included_columns: Vec::new(),
-            constraint_internal: false,
-            constraint_backing: false,
-            partial_predicate: None,
-            expression: None,
-            is_unique: false,
-            nulls_not_distinct: false,
-            descending: false,
-            nulls_first: None,
-            collation: None,
-            extra_column_positions: Vec::new(),
-            extra_orders: Vec::new(),
-            prefix_len: None,
-            extra_prefix_lens: Vec::new(),
-            extra_expressions: Vec::new(),
-            extra_collations: Vec::new(),
-            usage: alloc::sync::Arc::default(),
-        });
-        Ok(())
-    }
-
     /// v7.38.1 (L12) — snapshot-restore counterpart for a tag-7
     /// multi-column B-tree. The extras arrive via the per-index
     /// appendix, which `Catalog::deserialize` applies after this call —
@@ -2196,7 +2053,7 @@ impl Table {
                 column: column_name.into(),
             }
         })?;
-        self.indices.push(Index {
+        self.push_index(Index {
             declared_am: None,
             kind: IndexKind::BTreeMulti(map),
             ..Index::new_btree(name, column_position)
@@ -2313,7 +2170,7 @@ impl Table {
         name: &str,
         values: &[Option<Value<'static>>],
     ) -> Result<bool, StorageError> {
-        if values.len() != self.rows.len() || self.cold_row_count > 0 {
+        if values.len() != self.rows.len() || self.has_cold_rows_fast() {
             return Ok(false);
         }
         let Some(pos) = self.indices.iter().position(|i| i.name == name) else {
@@ -2604,7 +2461,7 @@ impl Table {
             }
         }
         idx.kind = IndexKind::BTreeMulti(PersistentBTreeMap::from_sorted(grouped));
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2626,8 +2483,7 @@ impl Table {
                 column: column_name.into(),
             }
         })?;
-        self.indices
-            .push(Index::new_brin(name, column_position, column_type));
+        self.push_index(Index::new_brin(name, column_position, column_type));
         Ok(())
     }
 
@@ -2695,7 +2551,7 @@ impl Table {
         if let crate::IndexKind::Brin { summaries: s, .. } = &mut idx.kind {
             *s = summaries;
         }
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2724,7 +2580,7 @@ impl Table {
                 column: anchor_column.into(),
             }
         })?;
-        self.indices.push(Index::new_gin(name, column_position));
+        self.push_index(Index::new_gin(name, column_position));
         Ok(())
     }
 
@@ -2761,7 +2617,7 @@ impl Table {
                 }
             }
         }
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2785,7 +2641,7 @@ impl Table {
         })?;
         let mut idx = Index::new_gin(name, column_position);
         idx.kind = IndexKind::Gin(map);
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2837,7 +2693,7 @@ impl Table {
                 }
             }
         }
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2859,7 +2715,7 @@ impl Table {
         })?;
         let mut idx = Index::new_gin_trgm(name, column_position);
         idx.kind = IndexKind::GinTrgm(map);
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2909,7 +2765,7 @@ impl Table {
                 }
             }
         }
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2932,7 +2788,7 @@ impl Table {
         })?;
         let mut idx = Index::new_gin_fulltext(name, column_position);
         idx.kind = IndexKind::GinFulltext(map);
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -2983,7 +2839,7 @@ impl Table {
                 }
             }
         }
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
     }
 
@@ -3005,177 +2861,8 @@ impl Table {
         })?;
         let mut idx = Index::new_gin_jsonb(name, column_position);
         idx.kind = IndexKind::GinJsonb(map);
-        self.indices.push(idx);
+        self.push_index(idx);
         Ok(())
-    }
-
-    /// v5.1: register cold-tier locators on a `BTree` index. Used
-    /// after [`Catalog::load_segment_bytes`] to wire every cold-
-    /// tier row's PK back to its segment so
-    /// [`Catalog::lookup_by_pk`] can resolve it. Each call
-    /// appends to the index — keys that already have hot or cold
-    /// locators keep them. Returns the number of locators
-    /// registered.
-    ///
-    /// Pre-v5.2 (freezer) this is the only path that adds Cold
-    /// variants to a PB; post-freezer the background freezer
-    /// thread produces these as a batch under the engine write
-    /// lock and this API becomes its in-memory primitive.
-    ///
-    /// Errors if `index_name` doesn't exist or names an NSW graph
-    /// (NSW indices don't carry per-key row locators — they're
-    /// vector-search structures).
-    pub fn register_cold_locators<I>(
-        &mut self,
-        index_name: &str,
-        locators: I,
-    ) -> Result<usize, StorageError>
-    where
-        I: IntoIterator<Item = (IndexKey, RowLocator)>,
-    {
-        let idx = self
-            .indices
-            .iter_mut()
-            .find(|i| i.name == index_name)
-            .ok_or_else(|| StorageError::Corrupt(format!("index {index_name:?} not found")))?;
-        let map = match &mut idx.kind {
-            IndexKind::BTree(map) => map,
-            IndexKind::Nsw(_)
-            | IndexKind::Brin { .. }
-            | IndexKind::Gin(_)
-            | IndexKind::GinTrgm(_)
-            | IndexKind::GinFulltext(_)
-            | IndexKind::GinJsonb(_)
-            | IndexKind::BTreeMulti(_) => {
-                return Err(StorageError::Corrupt(format!(
-                    "index {index_name:?} is not BTree; cold locators apply only to BTree indices"
-                )));
-            }
-        };
-        let mut count = 0usize;
-        for (key, locator) in locators {
-            if let Some(entries) = map.get_mut(&key) {
-                entries.push(locator);
-            } else {
-                map.insert_mut(key, crate::posting::PostingList::single(locator));
-            }
-            count += 1;
-        }
-        // 9.2.0 — the cached count no longer covers them: without this a
-        // table given cold rows here answered `has_cold_rows_fast() ==
-        // false`, and every path that skips the cold tier on it did.
-        if count > 0 {
-            self.cold_row_count_stale = true;
-        }
-        Ok(count)
-    }
-
-    /// v7.12.3 — GIN-side parallel to [`Self::register_cold_locators`].
-    /// Re-attaches `word → cold RowLocator` posting-list entries after
-    /// the from-rows rebuild loop. Errors when the index doesn't
-    /// exist or isn't a GIN. Both tsvector-GIN and trigram-GIN
-    /// variants share posting-list shape (`String → Vec<RowLocator>`),
-    /// so this helper accepts either.
-    pub fn register_gin_cold_locators<I>(
-        &mut self,
-        index_name: &str,
-        locators: I,
-    ) -> Result<usize, StorageError>
-    where
-        I: IntoIterator<Item = (String, RowLocator)>,
-    {
-        let idx = self
-            .indices
-            .iter_mut()
-            .find(|i| i.name == index_name)
-            .ok_or_else(|| StorageError::Corrupt(format!("index {index_name:?} not found")))?;
-        let map = match &mut idx.kind {
-            // v7.17.0 Phase 2.2 — fulltext-GIN posting lists are
-            // shape-compatible with tsvector / trigram GINs, so
-            // cold-locator re-attach handles all three.
-            // v7.37.8 — JSONB-GIN shares the same posting-list shape,
-            // so it joins the same re-attach path.
-            IndexKind::Gin(map)
-            | IndexKind::GinTrgm(map)
-            | IndexKind::GinFulltext(map)
-            | IndexKind::GinJsonb(map) => map,
-            IndexKind::BTree(_)
-            | IndexKind::Nsw(_)
-            | IndexKind::Brin { .. }
-            | IndexKind::BTreeMulti(_) => {
-                return Err(StorageError::Corrupt(format!(
-                    "register_gin_cold_locators: index {index_name:?} is not GIN"
-                )));
-            }
-        };
-        let mut count = 0usize;
-        for (word, locator) in locators {
-            if let Some(entries) = map.get_mut(&word) {
-                entries.push(locator);
-            } else {
-                map.insert_mut(word, crate::posting::PostingList::single(locator));
-            }
-            count += 1;
-        }
-        Ok(count)
-    }
-
-    /// v5.2.3: remove every `Cold` locator currently registered on
-    /// `index_name` under the given `key`. `Hot` locators for the
-    /// same key are left in place — useful when a row has just been
-    /// promoted hot-side and the caller wants the old Cold pointer
-    /// retired without losing the new hot entry.
-    ///
-    /// Returns the number of cold locators removed (0 when the key
-    /// has only hot entries or the key isn't present at all).
-    /// Errors when the index doesn't exist or isn't a `BTree`.
-    pub fn remove_cold_locators_for_key(
-        &mut self,
-        index_name: &str,
-        key: &IndexKey,
-    ) -> Result<usize, StorageError> {
-        let idx = self
-            .indices
-            .iter_mut()
-            .find(|i| i.name == index_name)
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!(
-                    "remove_cold_locators_for_key: index {index_name:?} not found"
-                ))
-            })?;
-        let map = match &mut idx.kind {
-            IndexKind::BTree(map) => map,
-            IndexKind::Nsw(_)
-            | IndexKind::Brin { .. }
-            | IndexKind::Gin(_)
-            | IndexKind::GinTrgm(_)
-            | IndexKind::GinFulltext(_)
-            | IndexKind::GinJsonb(_)
-            | IndexKind::BTreeMulti(_) => {
-                return Err(StorageError::Corrupt(format!(
-                    "remove_cold_locators_for_key: index {index_name:?} is not BTree; \
-                     cold locators apply only to BTree indices"
-                )));
-            }
-        };
-        let Some(entries) = map.get(key) else {
-            return Ok(0);
-        };
-        let mut kept: crate::posting::PostingList =
-            entries.iter().copied().filter(RowLocator::is_hot).collect();
-        let removed = entries.len() - kept.len();
-        if removed == 0 {
-            return Ok(0);
-        }
-        // PersistentBTreeMap has no remove API in v5.2; when every
-        // locator for `key` was Cold, the key keeps an empty Vec
-        // entry. `Index::lookup_eq` already treats `Some(&[])` and
-        // `None` as the same empty slice (via `Vec::as_slice`), so
-        // callers can't distinguish the two. The space cost is one
-        // empty Vec per shadowed-then-promoted key — bounded and
-        // recoverable when the future compaction job lands.
-        map.insert_mut(key.clone(), kept);
-        Ok(removed)
     }
 
     /// v7.13.0 — append a new column to the schema and back-fill
@@ -3221,6 +2908,7 @@ impl Table {
         // shift; `drop_column` drops them for the same reason and the
         // enforcement falls back to a scan until they are rebuilt.
         self.excl_indexes.clear();
+        self.forget_cold_keys();
         alloc::sync::Arc::make_mut(&mut self.schema)
             .columns
             .insert(at, col);
@@ -3278,6 +2966,7 @@ impl Table {
             return;
         }
         self.excl_indexes.clear();
+        self.forget_cold_keys();
         let col = alloc::sync::Arc::make_mut(&mut self.schema)
             .columns
             .remove(from);
@@ -3333,6 +3022,7 @@ impl Table {
     /// decides which: storage cannot read an expression to know whether it
     /// mentions a column.
     pub fn drop_indices_named(&mut self, names: &[String]) {
+        self.forget_cold_keys();
         self.indices.retain(|i| !names.contains(&i.name));
     }
 
@@ -3345,6 +3035,7 @@ impl Table {
             return false;
         };
         let was = core::mem::replace(&mut idx.name, new.to_string());
+        self.forget_cold_keys();
         let identity = &mut alloc::sync::Arc::make_mut(&mut self.schema).replica_identity;
         if *identity == spg_sql::ast::ReplicaIdentity::Index(was) {
             *identity = spg_sql::ast::ReplicaIdentity::Index(new.to_string());
@@ -3428,6 +3119,7 @@ impl Table {
         // table's key reads, follows its columns down. The positions a
         // foreign key reads in its parent move with the parent
         // (`Catalog::shift_fk_parent_columns`).
+        self.forget_cold_keys();
         self.indices.retain(|idx| {
             idx.column_position != col_pos && !idx.extra_column_positions.contains(&col_pos)
         });
@@ -3468,24 +3160,6 @@ impl Table {
     /// are rebuilt from scratch (cheaper than tracking incremental
     /// shifts across both B-tree and NSW). Returns the number of
     /// rows removed.
-    /// v7.17.0 Phase 1.3 — wipe every row. Used by REFRESH
-    /// MATERIALIZED VIEW; same effect as `delete_rows((0..N).into())`
-    /// but skips the per-position bookkeeping for the all-removed
-    /// fast path. Indices are rebuilt (empty).
-    pub fn truncate(&mut self) {
-        self.invalidate_expr_indices();
-        self.rows = PersistentVec::new();
-        // v7.37.15 (Phase A.2) — keep headers lock-step.
-        self.headers = PersistentVec::new();
-        // v7.37.15 (Phase C.1) — clear rowids lock-step. `next_rowid`
-        // is NOT reset: ids stay globally monotonic within the
-        // relation so a post-truncate insert never reuses a pre-
-        // truncate id that a stale reference might still name.
-        self.rowids = PersistentVec::new();
-        self.hot_bytes = 0;
-        self.rebuild_indices();
-    }
-
     pub fn delete_rows(&mut self, positions: &[usize]) -> usize {
         // v7.37.15 (Epic W slice 1) — capture the RowIds of the targeted
         // rows BEFORE the deletion shifts them out. One id per input
@@ -4114,11 +3788,12 @@ impl Table {
     /// deployment shape are small); the alternative — incremental
     /// shift bookkeeping across B-tree + NSW — would be far more
     /// invasive than the savings justify.
-    fn rebuild_indices(&mut self) {
+    pub(crate) fn rebuild_indices(&mut self) {
         // Rebuilding from `column_position` cannot reproduce an
         // expression index's keys; it would refill it with the leading
         // column's values, which is the shape this version removed.
         self.invalidate_expr_indices();
+        let kept = self.cold_keys_before_rebuild();
         // v5.2.3: capture every `Cold` locator on every BTree index
         // before the rebuild, so the from-rows re-emission below
         // (which only produces `Hot` locators) doesn't drop cold-
@@ -4291,6 +3966,7 @@ impl Table {
                     extra_expressions,
                     extra_collations,
                     usage,
+                    holds_cold: _,
                 } = idx;
                 RebuildDesc {
                     name: name.clone(),
@@ -4344,7 +4020,7 @@ impl Table {
             match rebuild_kind {
                 RebuildKind::Nsw(m, metric) => {
                     let idx = Index::new_nsw(name, column_position, m, metric);
-                    self.indices.push(idx);
+                    self.push_index(idx);
                     let idx_pos = self.indices.len() - 1;
                     let row_indices: Vec<usize> = (0..self.rows.len()).collect();
                     for row_idx in row_indices {
@@ -4352,8 +4028,7 @@ impl Table {
                     }
                 }
                 RebuildKind::Brin(column_type) => {
-                    self.indices
-                        .push(Index::new_brin(name, column_position, column_type));
+                    self.push_index(Index::new_brin(name, column_position, column_type));
                     // v7.38.11 — recompute the summaries, which derive
                     // from the rows. Left empty, an UPDATE (which lands
                     // here) would silently turn pruning off for good.
@@ -4390,7 +4065,7 @@ impl Table {
                     idx.kind = IndexKind::BTree(
                         crate::persistent_btree::PersistentBTreeMap::from_sorted(grouped),
                     );
-                    self.indices.push(idx);
+                    self.push_index(idx);
                 }
                 // v7.38.1 (L12) — bulk build over the full column tuple.
                 // Same collect + sort + group + from_sorted shape as the
@@ -4423,7 +4098,7 @@ impl Table {
                     idx.kind = IndexKind::BTreeMulti(
                         crate::persistent_btree::PersistentBTreeMap::from_sorted(grouped),
                     );
-                    self.indices.push(idx);
+                    self.push_index(idx);
                 }
                 RebuildKind::Gin => {
                     let mut idx = Index::new_gin(name, column_position);
@@ -4443,7 +4118,7 @@ impl Table {
                             }
                         }
                     }
-                    self.indices.push(idx);
+                    self.push_index(idx);
                 }
                 RebuildKind::GinTrgm => {
                     let mut idx = Index::new_gin_trgm(name, column_position);
@@ -4467,7 +4142,7 @@ impl Table {
                             }
                         }
                     }
-                    self.indices.push(idx);
+                    self.push_index(idx);
                 }
                 RebuildKind::GinFulltext => {
                     // v7.17.0 Phase 2.2 — re-derive the lexeme
@@ -4492,7 +4167,7 @@ impl Table {
                             }
                         }
                     }
-                    self.indices.push(idx);
+                    self.push_index(idx);
                 }
                 RebuildKind::GinJsonb => {
                     // v7.37.8 — re-derive the JSONB posting list
@@ -4514,7 +4189,7 @@ impl Table {
                             }
                         }
                     }
-                    self.indices.push(idx);
+                    self.push_index(idx);
                 }
             }
             // v7.39 (round 170) — restore the captured metadata onto
@@ -4560,6 +4235,7 @@ impl Table {
         if !self.excl_indexes.is_empty() {
             self.rebuild_excl_indexes();
         }
+        self.cold_keys_after_rebuild(kept);
     }
 
     fn add_nsw_index_inner(
@@ -4593,7 +4269,7 @@ impl Table {
             });
         }
         if let Some(graph) = restore {
-            self.indices.push(Index {
+            self.push_index(Index {
                 declared_am: None,
                 name,
                 column_position,
@@ -4615,11 +4291,12 @@ impl Table {
                 extra_expressions: Vec::new(),
                 extra_collations: Vec::new(),
                 usage: alloc::sync::Arc::default(),
+                holds_cold: false,
             });
             return Ok(());
         }
         let idx = Index::new_nsw(name, column_position, m, metric);
-        self.indices.push(idx);
+        self.push_index(idx);
         let idx_pos = self.indices.len() - 1;
         // Bulk-build by walking the existing rows in order — each insert
         // sees the partial graph and links into it.

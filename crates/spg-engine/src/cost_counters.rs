@@ -3,6 +3,8 @@
 //! The ones read through `bump_counter!` count only under
 //! `perf-counters`; the others count in every build.
 
+#[cfg(feature = "std")]
+use core::cell::Cell;
 use core::sync::atomic::AtomicU64;
 
 /// Materialized-view refreshes that buffered a fan-out of changes.
@@ -42,3 +44,51 @@ pub static VECTOR_TEXT_PARSES: AtomicU64 = AtomicU64::new(0);
 pub static ROUTINE_BODY_PARSES: AtomicU64 = AtomicU64::new(0);
 /// Calls of a stored body resolved to the user function they reach.
 pub static BODY_CALL_RESOLUTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Per thread, so a test reads its own statements' while others run: the
+/// cold rows the primary key's checks and a write's search for its cold
+/// rows decoded, and the rows a COMMIT or `SET CONSTRAINTS … IMMEDIATE`
+/// handed to the check of a deferred primary key against the cold rows.
+#[cfg(feature = "std")]
+mod per_thread {
+    extern crate std;
+
+    use core::cell::Cell;
+
+    std::thread_local! {
+        pub(super) static COLD_KEY_READS: Cell<u64> = const { Cell::new(0) };
+        pub(super) static COLD_KEY_COMMIT_ROWS: Cell<u64> = const { Cell::new(0) };
+    }
+}
+
+/// The cold rows decoded on this thread (see `per_thread`).
+#[must_use]
+pub fn cold_key_reads() -> u64 {
+    #[cfg(feature = "std")]
+    return per_thread::COLD_KEY_READS.with(Cell::get);
+    #[cfg(not(feature = "std"))]
+    0
+}
+
+/// The rows checked at COMMIT on this thread (see `per_thread`).
+#[must_use]
+pub fn cold_key_commit_rows() -> u64 {
+    #[cfg(feature = "std")]
+    return per_thread::COLD_KEY_COMMIT_ROWS.with(Cell::get);
+    #[cfg(not(feature = "std"))]
+    0
+}
+
+pub(crate) fn add_cold_key_reads(n: u64) {
+    #[cfg(feature = "std")]
+    per_thread::COLD_KEY_READS.with(|c| c.set(c.get() + n));
+    #[cfg(not(feature = "std"))]
+    let _ = n;
+}
+
+pub(crate) fn add_cold_key_commit_rows(n: u64) {
+    #[cfg(feature = "std")]
+    per_thread::COLD_KEY_COMMIT_ROWS.with(|c| c.set(c.get() + n));
+    #[cfg(not(feature = "std"))]
+    let _ = n;
+}

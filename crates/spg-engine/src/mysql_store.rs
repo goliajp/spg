@@ -20,8 +20,10 @@ mod lengths;
 mod members;
 mod numbers;
 mod temporal;
+mod zeros;
 
 pub(crate) use temporal::constant_year;
+pub(crate) use zeros::{given, judge, same_type, written_cell, zero_given};
 
 #[derive(Clone, Copy)]
 pub(crate) enum DateErrors {
@@ -115,7 +117,12 @@ fn carried(v: Value<'static>, col: &ColumnSchema) -> Value<'static> {
     let v = crate::aggregate::mysql_avg::exact_value(v);
     match col.ty {
         _ if col.inline_enum_variants.is_some() || col.inline_set_variants.is_some() => match v {
-            Value::Bytes(_) | Value::Date(_) | Value::Timestamp(_) | Value::Time(_) => text(v),
+            Value::Bytes(_)
+            | Value::Date(_)
+            | Value::Timestamp(_)
+            | Value::Time(_)
+            | Value::ZeroDate
+            | Value::ZeroTimestamp => text(v),
             v => v,
         },
         // a TEXT or BLOB column takes a FLOAT's own digits, a shorter one its DOUBLE's
@@ -126,9 +133,18 @@ fn carried(v: Value<'static>, col: &ColumnSchema) -> Value<'static> {
         DataType::Text | DataType::Varchar(_) | DataType::Char(_) => text(v),
         DataType::Bytes => bytes(v),
         t if is_numeric_type(t) => number(v),
-        DataType::Year if matches!(v, Value::Timestamp(_) | Value::Time(_)) => temporal_number(v),
+        DataType::Year
+            if matches!(v, Value::Timestamp(_) | Value::Time(_))
+                || crate::zero_dates::is_zero(&v) =>
+        {
+            temporal_number(v)
+        }
         DataType::Date | DataType::Timestamp | DataType::Timestamptz | DataType::Time => match v {
-            Value::Date(_) if col.ty == DataType::Time => Value::Time(0),
+            Value::Date(_) | Value::ZeroDate | Value::ZeroTimestamp if col.ty == DataType::Time => {
+                Value::Time(0)
+            }
+            // FALSE is the number 0, a zero date
+            Value::Bool(_) if col.ty != DataType::Time => number(v),
             Value::Year(_) | Value::Bool(_) | Value::Bytes(_) | Value::Json(_) => text(v),
             v => v,
         },
@@ -147,6 +163,7 @@ fn text(v: Value<'static>) -> Value<'static> {
         },
         Value::Bool(b) => Value::text(if *b { "1" } else { "0" }),
         Value::Year(y) => Value::text(y.to_string()),
+        Value::ZeroDate | Value::ZeroTimestamp => Value::text(crate::zero_dates::text_fsp(&v, 0)),
         // a FLOAT is written as the DOUBLE it is
         Value::Real(x) => text(Value::Float(f64::from(*x))),
         _ => crate::eval::cast::cast_value_ref_in(v.clone(), &CastTarget::Text, true).unwrap_or(v),
@@ -173,6 +190,33 @@ fn number(v: Value<'static>) -> Value<'static> {
 }
 
 impl crate::Engine {
+    /// The columns an INSERT writes, in the order its rows give them: through
+    /// a view, its base table's. `None` for a name none is, or a view's
+    /// computed column.
+    fn mysql_written_columns(&self, s: &InsertStatement) -> Vec<Option<&ColumnSchema>> {
+        let cat = self.active_catalog();
+        if let Some(t) = cat.get_written(&s.table, s.table_qualified) {
+            let cols = t.schema().columns.as_slice();
+            return match &s.columns {
+                None => cols.iter().map(Some).collect(),
+                Some(names) => (names.iter())
+                    .map(|n| cols.iter().find(|c| c.name.eq_ignore_ascii_case(n)))
+                    .collect(),
+            };
+        }
+        let Some((base, names)) = self.view_written_columns(&s.table, s.columns.as_deref()) else {
+            return Vec::new();
+        };
+        let cols = cat
+            .get(&base)
+            .map_or(&[][..], |t| t.schema().columns.as_slice());
+        let base_col = |n: &String| cols.iter().find(|c| c.name == *n);
+        names
+            .iter()
+            .map(|n| n.as_ref().and_then(base_col))
+            .collect()
+    }
+
     /// The columns a MySQL session's `INSERT … SELECT` writes, in the order
     /// its SELECT gives them, and the members of the ENUM or SET column each
     /// is read from; none in a PostgreSQL session.
@@ -184,15 +228,7 @@ impl crate::Engine {
             return Vec::new();
         };
         let cat = self.active_catalog();
-        let table = cat.get_written(&s.table, s.table_qualified);
-        let cols = table.map_or(&[][..], |t| t.schema().columns.as_slice());
-        let written: Vec<ColumnSchema> = match &s.columns {
-            None => cols.to_vec(),
-            Some(names) => {
-                let named = |n: &String| cols.iter().find(|c| c.name.eq_ignore_ascii_case(n));
-                names.iter().filter_map(named).cloned().collect()
-            }
-        };
+        let written = self.mysql_written_columns(s);
         let ctes: Vec<&spg_sql::ast::Cte> = q.ctes.iter().collect();
         let cx = crate::mysql_origins::Ctx {
             cat,
@@ -204,8 +240,8 @@ impl crate::Engine {
         };
         let read = crate::mysql_origins::of_select(q, &cx, 0).unwrap_or_default();
         let mut members = read.into_iter().map(|(_, o)| o.and_then(|o| o.members));
-        (written.into_iter())
-            .map(|c| (c, members.next().flatten()))
+        (written.into_iter().flatten())
+            .map(|c| (c.clone(), members.next().flatten()))
             .collect()
     }
 }
@@ -226,6 +262,9 @@ pub(crate) fn read(
         Expr::Column(c) => crate::describe::columns::column(cols, c),
         _ => None,
     };
+    if crate::zero_dates::is_zero(&v) && from.is_some_and(|c| zeros::keeps(c, col)) {
+        return v;
+    }
     from_string(v, from.and_then(|c| c.mysql_members()).as_ref(), col)
 }
 
@@ -235,7 +274,7 @@ pub(crate) fn from_string(
     col: &ColumnSchema,
 ) -> Value<'static> {
     if !is_numeric_type(col.ty) && col.ty != DataType::Year {
-        return v;
+        return given(v, col);
     }
     from.and_then(|m| members::place(&v, m)).unwrap_or(match v {
         Value::Bytes(_) => text(v),

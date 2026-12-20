@@ -16,6 +16,11 @@ pub mod bignum;
 pub mod bloom;
 mod builtins;
 mod codec;
+mod cold_compaction;
+mod cold_key_map;
+mod cold_locators;
+mod cold_promote;
+mod cold_rows;
 mod collations;
 mod column_fill;
 mod comments;
@@ -34,6 +39,7 @@ mod function_types;
 pub mod fused_lanes;
 pub mod halfvec;
 mod home_database;
+mod index_key_order;
 mod index_range_walk;
 mod index_usage;
 mod interval_fields;
@@ -121,6 +127,8 @@ mod view_column_acls;
 mod view_defaults;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
+pub use cold_compaction::CompactReport;
+pub use cold_key_map::{ColdKeyCell, ColdKeyEntry, ColdKeyMap};
 pub use collations::{CollationDef, index_key::collations_order_alike};
 pub use comments::*;
 pub use conversions::ConversionDef;
@@ -179,7 +187,7 @@ pub use self::segment::{
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
@@ -874,6 +882,10 @@ pub enum Value<'arena> {
     NumericBig(alloc::boxed::Box<crate::bignum::BigNumeric>),
     /// Days since the Unix epoch (1970-01-01). Negative for earlier dates.
     Date(i32),
+    /// MySQL's all-zero DATE, `0000-00-00`: no day, so no [`Self::Date`] holds it.
+    ZeroDate,
+    /// MySQL's all-zero DATETIME or TIMESTAMP, `0000-00-00 00:00:00`.
+    ZeroTimestamp,
     /// SQL `void`, what a void-returning function answers: not `Null` (PG 18.6: `pg_sleep(0.001)
     /// IS NULL` is false, `pg_typeof` says `void`). Transient: never persisted, never a sort key.
     Void,
@@ -1231,8 +1243,8 @@ impl<'arena> Value<'arena> {
                 precision: 0,
                 scale: i16::try_from(b.scale()).unwrap_or(i16::MAX),
             }),
-            Self::Date(_) => Some(DataType::Date),
-            Self::Timestamp(_) => Some(DataType::Timestamp),
+            Self::Date(_) | Self::ZeroDate => Some(DataType::Date),
+            Self::Timestamp(_) | Self::ZeroTimestamp => Some(DataType::Timestamp),
             Self::Timestamptz(_) => Some(DataType::Timestamptz),
             Self::Interval { .. } => Some(DataType::Interval),
             Self::Json(_) => Some(DataType::Json),
@@ -1355,6 +1367,8 @@ impl<'arena> Value<'arena> {
             },
             Value::NumericBig(b) => Value::NumericBig(b),
             Value::Date(d) => Value::Date(d),
+            Value::ZeroDate => Value::ZeroDate,
+            Value::ZeroTimestamp => Value::ZeroTimestamp,
             Value::Timestamp(t) => Value::Timestamp(t),
             Value::Timestamptz(t) => Value::Timestamptz(t),
             Value::Interval {
@@ -2493,10 +2507,14 @@ pub type MultiKey = alloc::sync::Arc<[IndexKey]>;
 /// can't participate in a B-tree index — `f64` is only `PartialOrd`, NULL
 /// has SQL-three-valued semantics, and Vector belongs to the (future) HNSW
 /// path. Index lookups on those columns fall back to full scan.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IndexKey {
     Int(i64),
+    /// [`Value::ZeroDate`], among the integers where dates are.
+    ZeroDate,
+    /// [`Value::ZeroTimestamp`], among the integers where timestamps are.
+    ZeroTimestamp,
     Text(String),
     Bool(bool),
     /// v7.17.0 — `Value::Uuid` index key. Comparison is byte-wise
@@ -2931,6 +2949,11 @@ impl IndexKey {
                 Value::Bytes(b) => Some(Self::Bytes(b.to_vec())),
                 _ => None,
             },
+            _ if matches!(v, Value::ZeroDate | Value::ZeroTimestamp) => match ty {
+                DataType::Date => Some(Self::ZeroDate),
+                DataType::Timestamp | DataType::Timestamptz => Some(Self::ZeroTimestamp),
+                _ => None,
+            },
             _ => match Self::from_value(v) {
                 Some(Self::Numeric(_) | Self::Bytes(_)) => None,
                 other => other,
@@ -2948,8 +2971,9 @@ impl IndexKey {
         match v {
             // v8.0 — `void` is never a sort or index key.
             Value::Void => None,
-            // v7.37.43 (INSUBQ B-4) — BigInt hits first (the dominant
-            // INSUBQ shape probes PK as BigInt). Tiny micro-win.
+            Value::ZeroDate => Some(Self::ZeroDate),
+            Value::ZeroTimestamp => Some(Self::ZeroTimestamp),
+            // first: the most common probe, a key column's BigInt
             Value::BigInt(n) => Some(Self::Int(*n)),
             Value::SmallInt(n) => Some(Self::Int(i64::from(*n))),
             Value::Int(n) => Some(Self::Int(i64::from(*n))),
@@ -2957,8 +2981,7 @@ impl IndexKey {
             // v7.38 (read01, T11) — bpchar keys compare blank-insensitively.
             Value::BpChar(s) => Some(Self::Text(s.trim_end_matches(' ').to_string())),
             Value::Bool(b) => Some(Self::Bool(*b)),
-            // Date/Timestamp use their integer storage repr as the
-            // index key — same order semantics, same comparison.
+            // the integer a date or time is stored as orders as it does
             Value::Date(d) => Some(Self::Int(i64::from(*d))),
             Value::Timestamp(t) | Value::Timestamptz(t) => Some(Self::Int(*t)),
             // v7.17.0: UUID indexable via byte-wise ordering. Lookup on `id = '...'::uuid` resolves
@@ -3219,6 +3242,9 @@ pub struct Index {
     /// way; the leading part's is `collation`.
     pub extra_collations: Vec<Option<String>>,
     pub usage: alloc::sync::Arc<IndexUsage>,
+    /// A freeze has filed cold rows here since the table was loaded or
+    /// truncated. Only such an index has to be searched for them.
+    pub holds_cold: bool,
 }
 
 impl Index {
@@ -3295,40 +3321,6 @@ pub struct FreezeSlice {
     /// `prepare_freeze_slice`; the coordinator does only a
     /// k-way merge to reach the global PK ordering [`encode_segment`] requires.
     pub rows: Vec<(u64, Vec<u8>, IndexKey)>,
-}
-
-/// v6.7.3 — outcome of a [`Catalog::compact_cold_segments`] call.
-/// The catalog state has already been mutated when this is returned:
-/// the merged segment is loaded into `cold_segments`, the source
-/// segment slots are tombstoned (`None`), and every BTree-index
-/// `RowLocator::Cold` that previously pointed at a source now
-/// points at the merged segment. The caller's remaining job is to
-/// persist `merged_segment_bytes` under
-/// `<db>.spg/segments/seg_<merged_segment_id>.spg` and update the
-/// in-memory `segment_id → path` map (remove the source ids, add
-/// the merged id) so the next CHECKPOINT writes a manifest that
-/// no longer lists the retired sources.
-///
-/// On a no-op (fewer than 2 candidate segments under the threshold),
-/// `merged_segment_id` is `None` and `sources` is empty; the catalog was not mutated.
-#[derive(Debug, Clone)]
-pub struct CompactReport {
-    /// Source segment ids that were merged + tombstoned.
-    pub sources: Vec<u32>,
-    /// Id allocated for the merged segment. `None` on no-op.
-    pub merged_segment_id: Option<u32>,
-    /// Encoded merged-segment bytes (empty on no-op).
-    pub merged_segment_bytes: Vec<u8>,
-    /// Number of rows that landed in the merged segment.
-    pub merged_rows: usize,
-    /// `Σ source.num_rows − merged_rows`. Rows present in source
-    /// segment payloads but unreferenced by any live BTree
-    /// `Cold` locator — DELETE'd-but-still-frozen rows that compaction GC'd during the merge.
-    pub deleted_rows_pruned: usize,
-    /// `Σ source.bytes() − merged.bytes()`. Estimate of on-disk
-    /// space the merge will reclaim once the source segment files
-    /// are GC'd. Saturating subtract — never negative.
-    pub bytes_reclaimed_estimate: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -3727,6 +3719,7 @@ impl Index {
             extra_expressions: Vec::new(),
             extra_collations: Vec::new(),
             usage: alloc::sync::Arc::default(),
+            holds_cold: false,
         }
     }
 
@@ -4806,6 +4799,11 @@ pub fn range_excl_index_key(v: &Value<'_>) -> Option<(i128, u8)> {
             Value::BigInt(n) => i128::from(*n),
             Value::Date(n) => i128::from(*n),
             Value::Timestamp(n) => i128::from(*n),
+            // after both bounds at -infinity, before every finite one
+            Value::ZeroDate => return Some((i128::from(i32::MIN), 2 + u8::from(!*lower_inc))),
+            Value::ZeroTimestamp => {
+                return Some((i128::from(i64::MIN), 2 + u8::from(!*lower_inc)));
+            }
             _ => return None,
         },
     };
@@ -4880,6 +4878,9 @@ pub fn brin_scalar(v: &Value<'_>) -> Option<i64> {
         Value::Int(n) => Some(i64::from(*n)),
         Value::BigInt(n) | Value::Timestamp(n) => Some(*n),
         Value::Date(d) => Some(i64::from(*d)),
+        // -infinity's: a summary may reach too far, never too short
+        Value::ZeroDate => Some(i64::from(i32::MIN)),
+        Value::ZeroTimestamp => Some(i64::MIN),
         Value::Bool(b) => Some(i64::from(*b)),
         _ => None,
     }
@@ -4998,25 +4999,19 @@ pub struct Table {
     scan_stats: ScanStats,
     indices: Vec<Index>,
     hot_bytes: u64,
-    /// v6.7.0 — cached count of rows currently materialised in the
-    /// cold tier via `RowLocator::Cold` entries across THIS table's
-    /// indices. Populated by `ANALYZE` (walks every BTree index and
-    /// counts Cold locators); the count survives until the next
-    /// ANALYZE recomputes it. Surfaced via `spg_statistic.cold_row_count`
-    /// and `spg_stat_segment.table_name`.
-    ///
-    /// Honest scope: this is a CACHED count, not a live one.
-    /// Freezer / promote / DELETE don't currently update the cache
-    /// incrementally — they invalidate it by setting the
-    /// `cold_row_count_stale` flag, and the next ANALYZE re-walks.
-    /// Incremental maintenance is a v6.7.x candidate if observation
-    /// shows the ANALYZE walk cost dominates.
+    /// v6.7.0 — cached count of this table's rows in the cold tier. Exact
+    /// once loaded (a snapshot's cold locators are counted as they are read)
+    /// and after `ANALYZE`; a freeze, promotion or DELETE in between sets
+    /// `cold_row_count_stale`. `spg_statistic.cold_row_count` shows it.
     cold_row_count: u64,
     /// v6.7.0 — set when the cached `cold_row_count` may be wrong
     /// because rows moved into / out of the cold tier since the last
     /// ANALYZE. The virtual-table surface reports the cached value
     /// regardless (operators run ANALYZE to refresh).
     cold_row_count_stale: bool,
+    /// ANALYZE set `cold_row_count` since the table was loaded
+    cold_rows_analyzed: bool,
+    cold_keys: Arc<cold_key_map::ColdKeyCell>,
     /// v7.34 (crash-recovery P0 #2) — row-level redo capture buffer.
     /// `None` (default, in-memory mode) captures nothing — zero overhead.
     /// `Some` (set by the engine when persistence is on, before a
@@ -7224,6 +7219,7 @@ impl Catalog {
         }
         for (table_name, run) in runs {
             self.apply_redo_run_on_table(&table_name, &run)?;
+            self.retire_promoted(&table_name, &run)?;
         }
         Ok(())
     }
@@ -7253,6 +7249,7 @@ impl Catalog {
         // ORIGINAL row position so later Updates win.
         let original_rows: alloc::vec::Vec<Row<'static>> = table.rows().iter().cloned().collect();
         let mut live: alloc::vec::Vec<bool> = alloc::vec![true; original_rows.len()];
+        let has_cold = table.has_cold_rows_fast();
         let mut tail: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::new();
         // Overlay: index into ORIGINAL row space (existing rows
         // 0..original_rows.len()) or into tail (offset
@@ -7351,7 +7348,9 @@ impl Catalog {
                         tail[abs - live.len()] = Row::new(new_row.clone());
                     }
                 }
-                RowChange::Delete { positions, .. } => {
+                RowChange::Delete {
+                    positions, rowids, ..
+                } => {
                     // De-dup + sort so the translate walk stays
                     // monotone (the second translate doesn't have
                     // to redo work the first one did, in principle;
@@ -7359,6 +7358,10 @@ impl Catalog {
                     // position). Bounds-filter silently mirrors
                     // `Table::delete_rows`.
                     let mut sorted: alloc::vec::Vec<usize> = positions.clone();
+                    if has_cold {
+                        let there = cold_rows::row_ids(&live, &orig_rowids, &tail_rowids);
+                        sorted = cold_rows::still_hot(positions, rowids, &there);
+                    }
                     sorted.sort_unstable();
                     sorted.dedup();
                     // Walk live[] once per Delete record to
@@ -7618,6 +7621,7 @@ impl Catalog {
         };
         let t = Arc::make_mut(&mut self.tables[at]);
         let table_key = t.schema.name.clone();
+        t.forget_cold_keys();
         for i in &mut t.indices {
             if i.name == old {
                 i.name = new.to_string();
@@ -7651,6 +7655,7 @@ impl Catalog {
             }
             let t = Arc::make_mut(t);
             let before = t.indices.len();
+            t.forget_cold_keys();
             t.indices.retain(|i| i.name != name);
             if t.indices.len() != before {
                 return true;
@@ -7670,6 +7675,7 @@ impl Catalog {
         let idx = self.resolve_index(table)?;
         let t = self.table_mut_at(idx)?;
         let before = t.indices.len();
+        t.forget_cold_keys();
         t.indices.retain(|i| i.name != name);
         Some(t.indices.len() != before)
     }
@@ -8012,13 +8018,8 @@ impl Catalog {
             .map_err(|e| StorageError::Corrupt(format!("freeze_oldest_to_cold: encode: {e}")))?;
 
         // --- atomic swap phase: mutations only past this point ---
-        // v5.2.3 made `Table::rebuild_indices` preserve every Cold
-        // locator across the per-table rebuild, so `delete_rows`
-        // below no longer wipes prior-freeze cold entries. The pre-
-        // v5.2.3 capture-then-re-register that used to live here
-        // was removed in v5.3.1 — keeping it would double-count
-        // every prior-frozen key's Cold locator on each subsequent
-        // freeze.
+        // `Table::rebuild_indices` preserves every Cold locator, so `delete_rows` below leaves
+        // prior freezes' entries; registering them again would double-count them.
         let bytes_before = self.get(table_name).expect("just validated").hot_bytes();
         let positions: Vec<usize> = (0..max_rows).collect();
         let t_mut = self
@@ -8071,17 +8072,16 @@ impl Catalog {
     /// `Row`. Decoupled from [`Catalog::lookup_by_pk`] so callers
     /// iterating a multi-locator slice (e.g. the engine's index
     /// seek path) can dispatch per locator instead of getting back
-    /// only the first row for a key. Returns `None` when the
-    /// segment isn't registered, the key isn't `u64`-coercible, or
-    /// the segment doesn't actually carry the key (bloom or page-
-    /// index reject).
+    /// only the first row for a key. `table_key` is the table's
+    /// `schema().name`. `None` when the segment isn't registered, the
+    /// key isn't `u64`-coercible, or the segment doesn't carry it.
     pub fn resolve_cold_locator(
         &self,
-        table_name: &str,
+        table_key: &str,
         segment_id: u32,
         key: &IndexKey,
     ) -> Option<Row<'static>> {
-        let t = self.get(table_name)?;
+        let t = self.cold_table(table_key)?;
         let u64_key = index_key_as_u64(key)?;
         let seg = self.cold_segments.get(segment_id as usize)?.as_ref()?;
         let payload = seg.lookup(u64_key)?;
@@ -8150,117 +8150,6 @@ impl Catalog {
             }
         }
         None
-    }
-
-    /// v5.2.3: promote a frozen row back to the hot tier so an
-    /// UPDATE / DELETE can mutate it. Reads the cold-tier row body
-    /// (decoded from its registered segment), pushes it into
-    /// `table.rows` via [`Table::insert`] (which also adds a fresh
-    /// `Hot(new_idx)` locator on `index_name`), then retires the
-    /// shadowed `Cold` locator via
-    /// [`Table::remove_cold_locators_for_key`]. The cold-tier row
-    /// in the segment file becomes garbage — recoverable when a
-    /// future cold-segment compaction job lands.
-    ///
-    /// Returns:
-    /// - `Ok(Some(new_hot_idx))` when the key resolved through a
-    ///   cold locator and the promote completed. `new_hot_idx` is
-    ///   the position the row now occupies in `table.rows`.
-    /// - `Ok(None)` when the key has no Cold locator on the index
-    ///   (already hot, or wasn't present at all). Callers treat this
-    ///   as "nothing to do here, fall back to the hot-only path".
-    ///
-    /// Errors when the table / index doesn't exist, the index isn't
-    /// `BTree`, the cold segment is missing / can't decode the row,
-    /// or the inferred row body fails `Table::insert` validation.
-    pub fn promote_cold_row(
-        &mut self,
-        table_name: &str,
-        index_name: &str,
-        key: &IndexKey,
-    ) -> Result<Option<usize>, StorageError> {
-        let cold_loc = self.find_cold_locator(table_name, index_name, key)?;
-        let Some((segment_id, _page_offset)) = cold_loc else {
-            return Ok(None);
-        };
-        let u64_key = index_key_as_u64(key).ok_or_else(|| {
-            StorageError::Corrupt(
-                "promote_cold_row: key type not coercible to u64 (cold tier requires integer PK)"
-                    .into(),
-            )
-        })?;
-        // Read the row body from the segment. Borrow the segment +
-        // schema short-term so we can then take `&mut self` for the
-        // hot-side insert.
-        let schema = self
-            .get(table_name)
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!("promote_cold_row: table {table_name:?} not found"))
-            })?
-            .schema
-            .clone();
-        let seg = self
-            .cold_segments
-            .get(segment_id as usize)
-            .and_then(|s| s.as_ref())
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!(
-                    "promote_cold_row: segment {segment_id} not registered on catalog"
-                ))
-            })?;
-        let payload = seg.lookup(u64_key).ok_or_else(|| {
-            StorageError::Corrupt(format!(
-                "promote_cold_row: key {u64_key} resolves to segment {segment_id} \
-                 but the segment's bloom/page lookup didn't return a row"
-            ))
-        })?;
-        let (row, _consumed) = decode_row_body_dense(&payload, &schema, seg.codec_version())?;
-        // Insert the promoted row into the hot tier. `Table::insert`
-        // appends to `self.rows`, adds a `Hot(new_idx)` locator to
-        // every BTree index covering the row's keyed columns, and
-        // increments `hot_bytes`.
-        let t = self
-            .get_mut(table_name)
-            .expect("table existed at lookup time");
-        t.insert(row)?;
-        let new_hot_idx =
-            t.rows.len().checked_sub(1).ok_or_else(|| {
-                StorageError::Corrupt("promote_cold_row: empty after insert".into())
-            })?;
-        // The hot insert added Hot(new_idx) alongside the still-
-        // present Cold locator. Drop the Cold entry so future
-        // lookups return only the fresh hot row.
-        t.remove_cold_locators_for_key(index_name, key)?;
-        Ok(Some(new_hot_idx))
-    }
-
-    /// v5.2.3: shadow a frozen row's index entry. Used by DELETE
-    /// when the row to remove lives in a cold-tier segment — the
-    /// row body stays in the segment file (becoming garbage) but
-    /// every `Cold` locator for `key` on `index_name` is removed
-    /// so PK lookups stop returning it.
-    ///
-    /// Returns the number of cold locators retired (0 when the key
-    /// has no cold entries — the DELETE fell on a hot row or a
-    /// key that was already absent). Errors when the table /
-    /// index doesn't exist or the index isn't `BTree`.
-    ///
-    /// Cold-segment compaction (which merges shadowed-heavy
-    /// segments and reclaims their disk footprint) lands in a
-    /// later v5.x sub-version; until then, repeated UPDATE/DELETE
-    /// of cold rows can amplify cold-segment disk usage by up to
-    /// 1-2× — still well under typical LSM-tree shadowing because
-    /// SPG segments are bulk-baked, not write-merged.
-    pub fn shadow_cold_row(
-        &mut self,
-        table_name: &str,
-        index_name: &str,
-        key: &IndexKey,
-    ) -> Result<usize, StorageError> {
-        let t = self.get_mut(table_name).ok_or_else(|| {
-            StorageError::Corrupt(format!("shadow_cold_row: table {table_name:?} not found"))
-        })?;
-        t.remove_cold_locators_for_key(index_name, key)
     }
 
     /// v6.7.4 — read-only slice preparation for the parallel
@@ -8504,257 +8393,6 @@ impl Catalog {
             segment_bytes: seg_bytes,
         })
     }
-
-    /// Merge every cold segment on `(table, index)` smaller than
-    /// `target_segment_bytes` into one new segment, repoint the index's Cold
-    /// locators at it and tombstone the sources; rows no locator references
-    /// are dropped. Fewer than two candidates change nothing (`None`). Every
-    /// mutation follows the read-only gather. Errors for a missing table or
-    /// index, a non-BTree index, a key not u64-coercible, or a source row
-    /// that cannot be read.
-    pub fn compact_cold_segments(
-        &mut self,
-        table_name: &str,
-        index_name: &str,
-        target_segment_bytes: u64,
-    ) -> Result<CompactReport, StorageError> {
-        // --- validation phase ----------------------------------
-        let t = self.get(table_name).ok_or_else(|| {
-            StorageError::Corrupt(format!(
-                "compact_cold_segments: table {table_name:?} not found"
-            ))
-        })?;
-        let idx = t
-            .indices
-            .iter()
-            .find(|i| i.name == index_name)
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!(
-                    "compact_cold_segments: index {index_name:?} not found on {table_name:?}"
-                ))
-            })?;
-        let map = match &idx.kind {
-            IndexKind::BTree(m) => m,
-            IndexKind::Nsw(_)
-            | IndexKind::Brin { .. }
-            | IndexKind::Gin(_)
-            | IndexKind::GinTrgm(_)
-            | IndexKind::GinFulltext(_)
-            | IndexKind::GinJsonb(_)
-            | IndexKind::BTreeMulti(_) => {
-                return Err(StorageError::Corrupt(format!(
-                    "compact_cold_segments: index {index_name:?} is not BTree; \
-                     compaction applies only to BTree cold-tier indices"
-                )));
-            }
-        };
-
-        // --- gather phase --------------------------------------
-        // Step A: every segment_id this BTree index Cold-references.
-        let mut referenced_ids: BTreeSet<u32> = BTreeSet::new();
-        for (_key, locators) in map.iter() {
-            for loc in locators {
-                if let RowLocator::Cold { segment_id, .. } = loc {
-                    referenced_ids.insert(*segment_id);
-                }
-            }
-        }
-        // Step B: keep only the small + still-active ones.
-        let candidate_set: BTreeSet<u32> = referenced_ids
-            .into_iter()
-            .filter(|id| {
-                self.cold_segments
-                    .get(*id as usize)
-                    .and_then(|s| s.as_deref())
-                    .is_some_and(|s| (s.bytes().len() as u64) < target_segment_bytes)
-            })
-            .collect();
-        if candidate_set.len() < 2 {
-            return Ok(CompactReport {
-                sources: Vec::new(),
-                merged_segment_id: None,
-                merged_segment_bytes: Vec::new(),
-                merged_rows: 0,
-                deleted_rows_pruned: 0,
-                bytes_reclaimed_estimate: 0,
-            });
-        }
-        // Step C: pre-count source rows for the deleted-pruned metric.
-        let mut source_row_count: usize = 0;
-        let mut source_byte_total: u64 = 0;
-        for &id in &candidate_set {
-            let seg = self.cold_segments[id as usize]
-                .as_ref()
-                .expect("candidate selected only when slot is Some");
-            source_row_count = source_row_count.saturating_add(seg.meta().num_rows as usize);
-            source_byte_total = source_byte_total.saturating_add(seg.bytes().len() as u64);
-        }
-        // Step D: collect (key, body) pairs from every live Cold
-        // locator pointing at a candidate. dedupe by key — one
-        // BTree key resolves to at most one cold payload (the
-        // freezer + promote/shadow flow keeps Cold locators
-        // unique per key).
-        let mut collected: BTreeMap<u64, (Vec<u8>, IndexKey)> = BTreeMap::new();
-        for (key, locators) in map.iter() {
-            for loc in locators {
-                let RowLocator::Cold { segment_id, .. } = loc else {
-                    continue;
-                };
-                if !candidate_set.contains(segment_id) {
-                    continue;
-                }
-                let u64_key = index_key_as_u64(key).ok_or_else(|| {
-                    StorageError::Corrupt(format!(
-                        "compact_cold_segments: index {index_name:?} has non-integer Cold key; \
-                         cold tier requires IndexKey::Int (Text PK lands in v5.5+)"
-                    ))
-                })?;
-                let seg = self.cold_segments[*segment_id as usize]
-                    .as_ref()
-                    .expect("candidate slot guaranteed Some above");
-                let payload = seg.lookup(u64_key).ok_or_else(|| {
-                    StorageError::Corrupt(format!(
-                        "compact_cold_segments: BTree {index_name:?} points key={u64_key} \
-                         at segment {segment_id} but the segment lookup missed"
-                    ))
-                })?;
-                collected.insert(u64_key, (payload, key.clone()));
-                break;
-            }
-        }
-        let merged_rows = collected.len();
-        let deleted_rows_pruned = source_row_count.saturating_sub(merged_rows);
-
-        // Step E: encode the merged segment. `BTreeMap<u64, _>`
-        // iteration is ascending by key, which is what
-        // `encode_segment` requires.
-        let seg_rows: Vec<(u64, Vec<u8>)> = collected
-            .iter()
-            .map(|(k, (body, _))| (*k, body.clone()))
-            .collect();
-        let (seg_bytes, _meta) = encode_segment(seg_rows.into_iter(), 0.01, SEGMENT_PAGE_BYTES)
-            .map_err(|e| StorageError::Corrupt(format!("compact_cold_segments: encode: {e}")))?;
-        let merged_bytes_len = seg_bytes.len() as u64;
-
-        // --- atomic mutation phase ------------------------------
-        let merged_segment_id = self
-            .load_segment_bytes(seg_bytes.clone())
-            .map_err(|e| StorageError::Corrupt(format!("compact_cold_segments: load: {e}")))?;
-
-        // Rewrite the BTree index: every Cold locator pointing at
-        // a candidate source becomes a Cold locator pointing at
-        // the merged segment. Use a flat collect-then-replace
-        // pattern so we never hold a `&self` borrow across the
-        // `&mut self` write.
-        let entries: Vec<(IndexKey, crate::posting::PostingList)> = {
-            let t = self
-                .get(table_name)
-                .expect("table existed at the start of this fn");
-            let idx = t
-                .indices
-                .iter()
-                .find(|i| i.name == index_name)
-                .expect("index existed at the start of this fn");
-            let IndexKind::BTree(map) = &idx.kind else {
-                unreachable!("validated above");
-            };
-            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-        };
-        let t_mut = self
-            .get_mut(table_name)
-            .expect("table existed at the start of this fn");
-        let idx_mut = t_mut
-            .indices
-            .iter_mut()
-            .find(|i| i.name == index_name)
-            .expect("index existed at the start of this fn");
-        let IndexKind::BTree(map_mut) = &mut idx_mut.kind else {
-            unreachable!("validated above");
-        };
-        for (key, locators) in entries {
-            let mut new_locs = crate::posting::PostingList::new();
-            let mut changed = false;
-            for loc in &locators {
-                match *loc {
-                    RowLocator::Cold {
-                        segment_id,
-                        page_offset: _,
-                    } if candidate_set.contains(&segment_id) => {
-                        let replacement = RowLocator::Cold {
-                            segment_id: merged_segment_id,
-                            page_offset: 0,
-                        };
-                        if !new_locs.contains(replacement) {
-                            new_locs.push(replacement);
-                        }
-                        changed = true;
-                    }
-                    other => new_locs.push(other),
-                }
-            }
-            if changed {
-                map_mut.insert_mut(key, new_locs);
-            }
-        }
-
-        // Tombstone every source slot. Last step — failures here
-        // would leave the segment double-referenced in both
-        // memory + manifest, but `tombstone_segment` only errors
-        // on out-of-bounds, which we've already validated.
-        for &id in &candidate_set {
-            self.tombstone_segment(id)?;
-        }
-
-        let bytes_reclaimed_estimate = source_byte_total.saturating_sub(merged_bytes_len);
-        Ok(CompactReport {
-            sources: candidate_set.into_iter().collect(),
-            merged_segment_id: Some(merged_segment_id),
-            merged_segment_bytes: seg_bytes,
-            merged_rows,
-            deleted_rows_pruned,
-            bytes_reclaimed_estimate,
-        })
-    }
-
-    /// Internal helper: scan `(table, index)` for a `Cold` locator
-    /// keyed by `key`. Returns `Ok(Some((segment_id, page_offset)))`
-    /// when found, `Ok(None)` when the key has only hot entries
-    /// or no entries at all, `Err` on the same input-validation
-    /// errors as the public `promote_cold_row` / `shadow_cold_row`.
-    fn find_cold_locator(
-        &self,
-        table_name: &str,
-        index_name: &str,
-        key: &IndexKey,
-    ) -> Result<Option<(u32, u32)>, StorageError> {
-        let t = self.get(table_name).ok_or_else(|| {
-            StorageError::Corrupt(format!("find_cold_locator: table {table_name:?} not found"))
-        })?;
-        let idx = t
-            .indices
-            .iter()
-            .find(|i| i.name == index_name)
-            .ok_or_else(|| {
-                StorageError::Corrupt(format!(
-                    "find_cold_locator: index {index_name:?} not found on {table_name:?}"
-                ))
-            })?;
-        if !matches!(idx.kind, IndexKind::BTree(_)) {
-            return Err(StorageError::Corrupt(format!(
-                "find_cold_locator: index {index_name:?} is NSW; promote-on-write only applies to BTree indices"
-            )));
-        }
-        for loc in idx.lookup_eq(key) {
-            if let RowLocator::Cold {
-                segment_id,
-                page_offset,
-            } = *loc
-            {
-                return Ok(Some((segment_id, page_offset)));
-            }
-        }
-        Ok(None)
-    }
 }
 
 /// Coerce an [`IndexKey`] to the `u64` that v5.1 cold-tier
@@ -8764,21 +8402,17 @@ impl Catalog {
 /// almost never wide enough to be sharded into a cold tier.
 fn index_key_as_u64(key: &IndexKey) -> Option<u64> {
     match key {
-        // Reinterpret the i64 bit pattern as u64. Cold-tier segments
-        // are sorted by this u64 view, so the chosen interpretation
-        // only has to match between insert (bake_segment / freezer)
-        // and lookup — using cast_unsigned keeps both sides honest
-        // and silences clippy::cast_sign_loss.
+        // the i64's bit pattern as u64: cold segments are sorted by this view, so it only has
+        // to match between the writers (bake_segment / freezer) and lookup
         IndexKey::Int(n) => Some(n.cast_unsigned()),
-        // Text / Bool / Uuid / Bytes / Numeric PKs aren't representable
-        // as u64 and so can't participate in the u64-sorted cold-tier
-        // segment PK layout. Same deferral story as Text — lookup falls
-        // through the in-memory btree.
+        // no u64 of their own (every one is an integer's), so no place in a segment
         IndexKey::Text(_)
         | IndexKey::Bool(_)
         | IndexKey::Uuid(_)
         | IndexKey::Bytes(_)
         | IndexKey::Numeric(_)
+        | IndexKey::ZeroDate
+        | IndexKey::ZeroTimestamp
         | IndexKey::Null => None,
     }
 }
@@ -9276,7 +8910,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// array column's and a composite field's declared type; v154 the chosen clustering index; v155
 /// which routines and views this release stored; v156 how each routine's body was written.
 /// v157 a composite field's type modifier; v158 which views a MySQL client made; v159 MySQL triggers.
-const FILE_VERSION: u8 = 159;
+/// v160 a form byte before each DATE, TIMESTAMP and TIMESTAMPTZ cell, and MySQL's all-zero ones.
+const FILE_VERSION: u8 = 160;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -9335,29 +8970,6 @@ const FILE_VERSION_CRC_TRAILER: u8 = 54;
 /// v3.0.2 dense-row layout; pre-v8 catalogs require an offline migration.
 const MIN_SUPPORTED_FILE_VERSION: u8 = 8;
 
-// IndexKey wire format (v9):
-//   tag 0 = Int  → [i64 LE]
-//   tag 1 = Text → [u16 LE len + UTF-8 bytes] (via write_str / read_str)
-//   tag 2 = Bool → [u8 0/1]
-const INDEX_KEY_TAG_INT: u8 = 0;
-const INDEX_KEY_TAG_TEXT: u8 = 1;
-const INDEX_KEY_TAG_BOOL: u8 = 2;
-/// v7.17.0 — `IndexKey::Uuid([u8; 16])`. Body = raw 16 bytes
-/// (RFC 4122 byte order). Persisted only in FILE_VERSION 36+
-/// catalogs.
-const INDEX_KEY_TAG_UUID: u8 = 3;
-/// r1039 — `IndexKey::Bytes`. Body = [u32 LE len][raw bytes].
-/// Persisted only in FILE_VERSION 90+ catalogs.
-const INDEX_KEY_TAG_BYTES: u8 = 4;
-/// r1039 — `IndexKey::Numeric`. Body = [u8 class][u8 neg][i32 LE exp]
-/// [u32 LE digit count][one byte per decimal digit, 0..=9, MSD first].
-/// Persisted only in FILE_VERSION 90+ catalogs.
-const INDEX_KEY_TAG_NUMERIC: u8 = 5;
-/// v7.38.1 (L12) — `IndexKey::Null`, a NULL component inside a
-/// composite key. No body. Persisted only inside tag-7 multi-index
-/// payloads, FILE_VERSION 91+.
-const INDEX_KEY_TAG_NULL: u8 = 6;
-
 impl Catalog {
     /// Serialize the whole catalog (schema + every row) into a self-contained
     /// byte buffer. Format is documented above the impl block.
@@ -9399,7 +9011,7 @@ impl Catalog {
                 out.push(u8::from(c.nullable));
                 match &c.default {
                     None => out.push(0),
-                    Some(v) => codec::write_default(&mut out, v, c.ty),
+                    Some(v) => codec::write_default(&mut out, v, c.ty, version),
                 }
                 out.push(u8::from(c.auto_increment));
             }
@@ -9408,11 +9020,10 @@ impl Catalog {
                 u32::try_from(t.rows.len()).expect("≤ 4G rows/table"),
             );
             // v3.0.2 dense row encoding (FILE_VERSION 8): per-row NULL
-            // bitmap, then tightly-packed bodies. Identical wire format
-            // as before — extracted into `encode_row_body_dense` so cold-
-            // tier segments (v5.1+) can share the encoding.
+            // bitmap, then tightly-packed bodies, as cold segments have them
             for row in &t.rows {
-                out.extend_from_slice(&encode_row_body_dense(row, &t.schema));
+                codec::encode_row_body_dense_at(row, &t.schema, version, &mut out)
+                    .expect("a row the version can store");
             }
             // Index definitions. Per-index payload:
             //   [name][col_pos u16][kind u8]
@@ -9445,7 +9056,7 @@ impl Catalog {
                             u32::try_from(map.len()).expect("≤ 4G index entries/index"),
                         );
                         for (key, locators) in map {
-                            write_index_key(&mut out, key);
+                            write_index_key(&mut out, key, version);
                             write_u32(
                                 &mut out,
                                 u32::try_from(locators.len()).expect("≤ 4G locators/key"),
@@ -9473,7 +9084,7 @@ impl Catalog {
                                 u16::try_from(key.len()).expect("≤ 65k key components"),
                             );
                             for component in key.iter() {
-                                write_index_key(&mut out, component);
+                                write_index_key(&mut out, component, version);
                             }
                             write_u32(
                                 &mut out,
@@ -11633,5 +11244,13 @@ impl Catalog {
     }
 }
 
+#[cfg(test)]
+mod all_zero_cold_tests;
+#[cfg(test)]
+mod all_zero_key_tests;
+#[cfg(test)]
+mod all_zero_tests;
+#[cfg(test)]
+mod cold_compaction_tests;
 #[cfg(test)]
 mod tests;

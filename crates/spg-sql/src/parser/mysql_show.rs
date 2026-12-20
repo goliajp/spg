@@ -77,7 +77,7 @@ impl Parser {
         self.expect_ident_like()
     }
 
-    fn show_filter(&mut self) -> Result<Option<MysqlShowFilter>, ParseError> {
+    pub(super) fn show_filter(&mut self) -> Result<Option<MysqlShowFilter>, ParseError> {
         Ok(match self.peek() {
             Token::Like => {
                 self.advance();
@@ -98,6 +98,9 @@ impl Parser {
     /// and the MySQL sessions share.
     pub(super) fn mysql_show(&mut self) -> Result<Option<Statement>, ParseError> {
         if let Some(s) = self.show_create_database()? {
+            return Ok(Some(s));
+        }
+        if let Some(s) = self.show_table_status()? {
             return Ok(Some(s));
         }
         let full = self.show_word(1) == "full";

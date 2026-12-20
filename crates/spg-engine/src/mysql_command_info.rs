@@ -23,7 +23,7 @@ pub(crate) enum CommandInfo {
     DropDatabase,
     Records { records: usize, duplicates: usize },
     AlterRecords { records: usize },
-    Update { matched: usize },
+    Update { matched: usize, changed: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -60,8 +60,31 @@ impl Engine {
         }
     }
 
-    pub(crate) fn mysql_note_update(&mut self, matched: usize) {
-        self.sess_mut().mysql_dml_info = Some(CommandInfo::Update { matched });
+    /// Whether this session's client counts the rows an UPDATE matched,
+    /// not those it changed (CLIENT_FOUND_ROWS), in its replies and ROW_COUNT().
+    pub fn set_mysql_found_rows(&mut self, on: bool) {
+        self.sess_mut().mysql_found_rows = on;
+    }
+
+    /// An UPDATE's counts; the one its client is told.
+    pub(crate) fn mysql_note_update(&mut self, matched: usize, changed: usize) -> usize {
+        self.sess_mut().mysql_dml_info = Some(CommandInfo::Update { matched, changed });
+        if self.sess().mysql_found_rows {
+            matched
+        } else {
+            changed
+        }
+    }
+
+    /// `ROW_COUNT()` reads the last successful statement, prepared or not:
+    /// the rows a DML's client is told of, -1 for a row-returning one, 0 for DDL.
+    pub(crate) fn note_row_count(&mut self, result: &Result<QueryResult, crate::EngineError>) {
+        if let Ok(res) = result {
+            self.sess_mut().row_count = match res {
+                QueryResult::CommandOk { affected, .. } => i64::try_from(*affected).unwrap_or(-1),
+                QueryResult::Rows { .. } => -1,
+            };
+        }
     }
 
     pub(crate) fn mysql_note_insert_conflicts(
@@ -73,6 +96,7 @@ impl Engine {
         if let Some(conflict) = conflict {
             let duplicates = match conflict {
                 InsertConflictInfo::Ignore => skipped,
+                InsertConflictInfo::Update if self.sess().mysql_found_rows => updated,
                 InsertConflictInfo::Update => changed,
             };
             self.sess_mut().mysql_dml_info = Some(CommandInfo::Records {
@@ -155,7 +179,7 @@ impl Engine {
 
     /// Information from the completed MySQL DML statement, when its counts are available.
     #[must_use]
-    pub fn mysql_statement_info(&self, affected: usize) -> Option<alloc::string::String> {
+    pub fn mysql_statement_info(&self) -> Option<alloc::string::String> {
         let session = self.sess();
         let warnings = session.mysql_statement_warning_count;
         match session.mysql_command_info? {
@@ -169,8 +193,8 @@ impl Engine {
             CommandInfo::AlterRecords { records } => Some(alloc::format!(
                 "Records: {records}  Duplicates: 0  Warnings: {warnings}"
             )),
-            CommandInfo::Update { matched } => Some(alloc::format!(
-                "Rows matched: {matched}  Changed: {affected}  Warnings: {warnings}"
+            CommandInfo::Update { matched, changed } => Some(alloc::format!(
+                "Rows matched: {matched}  Changed: {changed}  Warnings: {warnings}"
             )),
         }
     }

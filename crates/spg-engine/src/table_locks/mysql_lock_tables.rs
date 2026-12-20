@@ -156,6 +156,10 @@ impl crate::Engine {
             return Ok(());
         }
         match stmt {
+            // each table they name is answered for in a row of its own
+            Statement::Analyze(_)
+            | Statement::MysqlMaintain(..)
+            | Statement::MysqlChecksum { .. } => return Ok(()),
             Statement::CreateTable(c) if !c.temporary => return Err(not_locked(&c.name)),
             Statement::DropTable {
                 names,
@@ -172,6 +176,29 @@ impl crate::Engine {
         }
         let reads = crate::transaction::read_tables_of(stmt);
         self.check_against(crate::table_locks::statement_table_locks(stmt, &reads))
+    }
+
+    /// Why the session's `LOCK TABLES` locks keep a maintenance statement
+    /// from `name`, which a name that does not exist is not locked by either.
+    pub(crate) fn mysql_unlocked(&self, name: &str, write: bool) -> Option<String> {
+        if !self.mysql_holds_tables() {
+            return None;
+        }
+        let cat = self.active_catalog();
+        let checked = if cat.get(name).is_none() && cat.view(name).is_none() {
+            Err(not_locked(name))
+        } else {
+            let mode = if write {
+                TableLockMode::AccessExclusive
+            } else {
+                TableLockMode::AccessShare
+            };
+            self.check_against(alloc::vec![(Target::Table(String::from(name)), mode)])
+        };
+        match checked {
+            Err(EngineError::Unsupported(message)) => Some(message),
+            _ => None,
+        }
     }
 
     pub(crate) fn check_mysql_locked_select(&self, s: &SelectStatement) -> Result<(), EngineError> {

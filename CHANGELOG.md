@@ -35,6 +35,36 @@ the current build; this file is a release-organized view.
 
 ### Fixed
 
+- Rows in the cold tier are found after a database is opened again. A table
+  loaded from a snapshot did not know it had any, so `SELECT` without its key,
+  `count(*)`, joins, `COPY` and `pg_dump` left them out; SPG 9.1.0 did the
+  same. `UPDATE`, `DELETE`, `TRUNCATE`, and `INSERT` of a primary key a cold
+  row has, with or without `ON CONFLICT`, now act on cold rows as on others,
+  and the log 9.1.0 wrote for changes to them replays to what it had
+  committed, with one exception: where the data directory cannot tell
+  whether the database was opened again between a freeze and a later
+  statement, an `INSERT … SELECT` from the table is replayed reading its
+  cold rows, and so is an `ON CONFLICT` on an expression index, so the
+  replay can hold rows 9.1.0 did not insert.
+- `Database::freeze_oldest_to_cold` returns an error while a transaction
+  is open, and the embedded background freezer skips its turn while one is
+  open; `COMPACT COLD SEGMENTS` is refused while a transaction is open as
+  well. A transaction that wrote a cold row could otherwise lose the write
+  at `COMMIT`.
+- A table whose cold rows are filed under another column than its primary
+  key keeps a map from primary key to cold row, made by the first statement
+  that needs it, so an `INSERT`, and an `UPDATE` or `DELETE` naming the
+  primary key, no longer read every cold row; `COMMIT` checks only the
+  transaction's own rows against them. A statement that changes a cold row
+  (`UPDATE`, `DELETE`, `ON CONFLICT DO UPDATE` of one) makes the map be
+  read again once, and so does every freeze: the first write to the table
+  after each freeze reads all its cold rows, at a cost that grows with
+  their number, also when the embedded background freezer ran it.
+- In a MySQL session, a `bigint` primary key compared to a string literal
+  beyond 2^53 is compared exactly when the row is in the cold tier, as it
+  is when the row is hot: `DELETE
+  FROM b WHERE id = '9007199254740992'` no longer deletes the cold row
+  9007199254740993.
 - Embedded WAL recovery and point-in-time restore replay SQL with the
   session settings it ran with, including MySQL `sql_mode` and PostgreSQL
   `search_path`. Previously, replay could reject a keyless `UPDATE`, split
@@ -74,6 +104,58 @@ the current build; this file is a release-organized view.
   generated columns and defaults created by SPG 9.1.0: a strict `UPDATE`
   through a 9.1.0 view whose condition is decided by its left operand, such
   as `WHERE k > 0 OR vc = 1`, no longer fails with error 1292.
+- MySQL `SHOW TABLES` lists to an account only the tables and views it
+  holds a privilege on, as MySQL does, and so do `tables`, `statistics`,
+  `table_constraints`, `check_constraints` and `referential_constraints`
+  of `information_schema`. Its `columns` and `key_column_usage` list only
+  the columns the account may SELECT, INSERT, UPDATE or reference.
+- Rows a freeze moved to a cold segment are read and written from another
+  MySQL database, and behind a table of the same name earlier on the
+  search path or in `pg_temp`. SPG 9.1.0 could leave them out of a read,
+  and an `UPDATE` or `DELETE` by key did not change them.
+- MySQL `CHECK TABLE`, `OPTIMIZE TABLE`, `REPAIR TABLE` and `CHECKSUM TABLE`
+  answer MySQL's result sets, for several tables, views, temporary tables
+  and names that do not exist, and take MySQL's options. `CHECKSUM TABLE`
+  gives the number MySQL gives for the same rows.
+- MySQL `SHOW COLUMNS` of a temporary table writes `NULL` in `Extra` for a
+  column with nothing to say and leaves `DEFAULT_GENERATED` out, and
+  `ANALYZE` takes `TABLES` for `TABLE`.
+
+- In a MySQL session without strict `sql_mode`, `UPDATE … SET col = NULL`
+  on a NOT NULL column stores MySQL's implicit value for the type and
+  raises warning 1048 for each row. SPG 9.1.0 refused it with error 1048.
+  A `DATE`, `DATETIME` or `TIMESTAMP` takes MySQL's all-zero value, which
+  MySQL clients and `mysqldump` read back. PostgreSQL has no such date: a
+  PostgreSQL client or `pg_dump` that reads one gets SQLSTATE `22008`
+  naming the column. See `docs/MYSQL_DROPIN.md` for how to replace them.
+  With `NO_ZERO_DATE` in `sql_mode`, storing such a value read from
+  another column or table is error 1292 in strict mode and warning 1264
+  otherwise, as writing it is.
+  Looking for these values costs CPU where SPG checks every value of a
+  result before the result leaves the engine: about 8% more for a result
+  of 20 integer columns and 2% for 20 text columns, measured on an
+  embedded database. Every query of an embedded session pays it. On a
+  PostgreSQL connection every result pays it, except these, whose values
+  the server checks as it encodes them: an autocommit `SELECT` streamed to
+  the client, an autocommit `COPY … TO STDOUT`, an autocommit `SHOW`, and
+  a streamed `SELECT` the server runs again after it failed. Results that
+  pay include a `SELECT` sent with other statements in one simple-query
+  message (`psql -c 'a; b'`, `\;` in a psql script, a driver's
+  simple-query batch), a `SELECT` after `BEGIN`, an extended-protocol
+  `SELECT` with parameters, binary results or a row limit, or one that
+  reads the clock or calls a function that changes state, statements that
+  begin with `WITH`, `VALUES` or `TABLE`, and `RETURNING`.
+
+- `SET sql_mode = 'TRADITIONAL'` and `'ANSI'` turn on the modes they stand
+  for, as far as SPG has them, and `@@sql_mode` lists them all, as MySQL
+  does. SPG 9.1.0 took both names for no mode, so `TRADITIONAL` left the
+  session without strict mode. `PIPES_AS_CONCAT`, in `ANSI`'s list, still
+  has no effect.
+
+- `mysqldump` 9.7 dumps a table from SPG. It stopped at `SET SESSION a = 1,
+  SESSION b = 2` and at `SHOW TABLE STATUS`, which were syntax errors.
+  `SHOW TABLE STATUS` takes `LIKE` and `WHERE` and lists the current
+  database; its `FROM` is still refused.
 
 ## [9.1.0] — 2026-09-24
 

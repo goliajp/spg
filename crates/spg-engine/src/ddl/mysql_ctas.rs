@@ -7,6 +7,7 @@ use spg_storage::{ColumnSchema, DataType, MysqlBinary, Row, Value};
 
 use crate::{Engine, EngineError, mysql_origins::Ctx};
 
+mod bare_cast;
 mod regexp;
 mod through;
 pub(crate) mod union;
@@ -59,6 +60,8 @@ pub(super) fn shape(
         return Err(EngineError::Unsupported(message));
     }
     columns(engine, bound, made)?;
+    bare_cast::whole_seconds(bound, made, rows);
+    crate::mysql_store::judge(engine, rows, made)?;
     coerce_rows(rows, made)
 }
 

@@ -47,6 +47,7 @@ pub(crate) mod inherited_columns;
 mod key_columns;
 mod key_names;
 mod matview_base;
+mod matview_delta;
 mod matview_source;
 pub(crate) use matview_base::TxMatviewChanges;
 mod modify_column;
@@ -5169,6 +5170,7 @@ impl Engine {
                 .get_mut(&s.name)
                 .expect("just-created materialized-view backing table must exist");
             for row in rows {
+                crate::zero_refusal::refuse_stored_records(&row.values)?;
                 table.insert(row).map_err(EngineError::Storage)?;
                 materialised += 1;
             }
@@ -5257,6 +5259,9 @@ impl Engine {
                     .matview_delta_buf
                     .remove(name)
                     .expect("checked above");
+                // until the buffer is applied, the next refresh is a full one: a failed
+                // statement does not put it back
+                self.world.matview_delta_overflow.insert(String::from(name));
                 // v7.39 (round 738) — ordered application: Insert / Delete / Tombstone in ARRIVAL
                 // order (an insert later deleted must land then leave). None = this buffer cannot
                 // be applied (an Update, or no row map where one is needed) -> the full path below.
@@ -5268,6 +5273,7 @@ impl Engine {
                     crate::MATVIEW_DELTA_BAILED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 }
                 if let Some(applied) = outcome {
+                    self.world.matview_delta_overflow.remove(name);
                     let current = self.matview_watermark(name, dep_tables);
                     self.world
                         .matview_refresh_watermark
@@ -5352,6 +5358,7 @@ impl Engine {
                 alloc::collections::BTreeMap::new();
             let affected = pairs.len();
             for (rid, row) in pairs {
+                crate::zero_refusal::refuse_stored_records(&row.values)?;
                 table.insert(row).map_err(EngineError::Storage)?;
                 map.insert(rid, table.rows().len() - 1);
             }
@@ -5390,6 +5397,7 @@ impl Engine {
         let table = cat.get_mut(name).expect("backing table verified above");
         let affected = rows.len();
         for row in rows {
+            crate::zero_refusal::refuse_stored_records(&row.values)?;
             table.insert(row).map_err(EngineError::Storage)?;
         }
         // v7.39 (round 737) — a full refresh resets the delta machinery:
@@ -5931,233 +5939,4 @@ pub(crate) fn pg_signature_type_name(raw: &str) -> alloc::string::String {
         _ => return raw.into(),
     };
     alloc::format!("pg_catalog.{internal}")
-}
-
-impl Engine {
-    /// Apply buffered changes to a single-table projection view in arrival
-    /// order: inserts through the projection, deletes through the row map.
-    /// `Ok(None)` when the buffer cannot be applied incrementally.
-    fn apply_matview_delta_ordered(
-        &mut self,
-        name: &str,
-        body: &spg_sql::ast::SelectStatement,
-        buf: &[spg_storage::RowChange],
-    ) -> Result<Option<usize>, EngineError> {
-        use spg_sql::ast::SelectItem;
-        let needs_map = buf
-            .iter()
-            .any(|c| !matches!(c, spg_storage::RowChange::Insert { .. }));
-        if needs_map {
-            let Some((expected, _)) = self.world.matview_row_map.get(name) else {
-                return Ok(None);
-            };
-            let live = self
-                .active_catalog()
-                .get(name)
-                .map(|t| t.rows().len())
-                .unwrap_or(usize::MAX);
-            if live != *expected {
-                // A vacuum (or anything else) moved the backing rows.
-                self.world.matview_row_map.remove(name);
-                return Ok(None);
-            }
-        }
-        let base = self
-            .world
-            .matview_maintainable
-            .get(name)
-            .cloned()
-            .expect("caller checked registration");
-        let base_cols = self
-            .active_catalog()
-            .get_by_key(&base)
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "materialized view {name:?} base table {base:?} missing"
-                ))
-            })?
-            .schema()
-            .columns
-            .clone();
-        let alias = body
-            .from
-            .as_ref()
-            .map(|f| {
-                f.primary
-                    .alias
-                    .clone()
-                    .unwrap_or_else(|| f.primary.name.clone())
-            })
-            .unwrap_or_else(|| base.clone());
-        let mut applied = 0usize;
-        for ch in buf {
-            match ch {
-                spg_storage::RowChange::Insert { row, rowid, .. } => {
-                    let keep = if let Some(w) = &body.where_ {
-                        let ctx = self.ev_ctx(&base_cols, Some(alias.as_str()));
-                        let cond = eval::eval_expr(w, row, &ctx).map_err(EngineError::Eval)?;
-                        crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)?
-                    } else {
-                        true
-                    };
-                    if !keep {
-                        continue;
-                    }
-                    let mut vals = alloc::vec::Vec::with_capacity(body.items.len());
-                    {
-                        let ctx = self.ev_ctx(&base_cols, Some(alias.as_str()));
-                        for item in &body.items {
-                            let SelectItem::Expr { expr, .. } = item else {
-                                unreachable!("registration admits Expr items only");
-                            };
-                            vals.push(eval::eval_expr(expr, row, &ctx).map_err(EngineError::Eval)?);
-                        }
-                    }
-                    let cat = self.active_catalog_mut();
-                    let table = cat.get_mut(name).ok_or_else(|| {
-                        EngineError::Storage(spg_storage::StorageError::Corrupt(alloc::format!(
-                            "materialized view {name:?} backing table missing"
-                        )))
-                    })?;
-                    table
-                        .insert(spg_storage::Row::new(vals))
-                        .map_err(EngineError::Storage)?;
-                    let new_pos = table.rows().len() - 1;
-                    if let Some((expected, map)) = self.world.matview_row_map.get_mut(name) {
-                        map.insert(rowid.0, new_pos);
-                        *expected += 1;
-                    }
-                    applied += 1;
-                }
-                spg_storage::RowChange::Delete { rowids, .. }
-                | spg_storage::RowChange::Tombstone { rowids, .. } => {
-                    // tombstone the view row rather than remove it: O(1), and every
-                    // position the map holds stays where it is
-                    for rid in rowids {
-                        let Some((_, map)) = self.world.matview_row_map.get_mut(name) else {
-                            unreachable!("needs_map gated above");
-                        };
-                        let Some(pos) = map.remove(&rid.0) else {
-                            // A base row the WHERE filtered out — the
-                            // view never held it; nothing to remove.
-                            continue;
-                        };
-                        let v = self.writer_version_for_current_stmt();
-                        let cat = self.active_catalog_mut();
-                        let table = cat.get_mut(name).ok_or_else(|| {
-                            EngineError::Storage(spg_storage::StorageError::Corrupt(
-                                alloc::format!("materialized view {name:?} backing table missing"),
-                            ))
-                        })?;
-                        let _ = table.mark_row_deleted(pos, v);
-                        applied += 1;
-                    }
-                }
-                // v7.39 (round 739) — the Update arm: four quadrants of (was the OLD row in the
-                // view?) x (does the NEW row pass the WHERE?). In-place replacement keeps the map
-                // untouched; a row leaving the view removes + shifts; a row entering appends +
-                // records.
-                spg_storage::RowChange::Update { new_row, rowid, .. } => {
-                    let keep = if let Some(w) = &body.where_ {
-                        let ctx = self.ev_ctx(&base_cols, Some(alias.as_str()));
-                        let r = spg_storage::Row::new(new_row.clone());
-                        let cond = eval::eval_expr(w, &r, &ctx).map_err(EngineError::Eval)?;
-                        crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)?
-                    } else {
-                        true
-                    };
-                    let old_pos = self
-                        .world
-                        .matview_row_map
-                        .get(name)
-                        .and_then(|(_, m)| m.get(&rowid.0).copied());
-                    match (old_pos, keep) {
-                        (Some(pos), true) => {
-                            let mut vals = alloc::vec::Vec::with_capacity(body.items.len());
-                            {
-                                let ctx = self.ev_ctx(&base_cols, Some(alias.as_str()));
-                                let r = spg_storage::Row::new(new_row.clone());
-                                for item in &body.items {
-                                    let SelectItem::Expr { expr, .. } = item else {
-                                        unreachable!("registration admits Expr items only");
-                                    };
-                                    vals.push(
-                                        eval::eval_expr(expr, &r, &ctx)
-                                            .map_err(EngineError::Eval)?,
-                                    );
-                                }
-                            }
-                            let cat = self.active_catalog_mut();
-                            let table = cat.get_mut(name).ok_or_else(|| {
-                                EngineError::Storage(spg_storage::StorageError::Corrupt(
-                                    alloc::format!(
-                                        "materialized view {name:?} backing table missing"
-                                    ),
-                                ))
-                            })?;
-                            table.update_row(pos, vals).map_err(EngineError::Storage)?;
-                            applied += 1;
-                        }
-                        (Some(pos), false) => {
-                            let (_, map) = self
-                                .world
-                                .matview_row_map
-                                .get_mut(name)
-                                .expect("needs_map gated above");
-                            map.remove(&rowid.0);
-                            let v = self.writer_version_for_current_stmt();
-                            let cat = self.active_catalog_mut();
-                            let table = cat.get_mut(name).ok_or_else(|| {
-                                EngineError::Storage(spg_storage::StorageError::Corrupt(
-                                    alloc::format!(
-                                        "materialized view {name:?} backing table missing"
-                                    ),
-                                ))
-                            })?;
-                            let _ = table.mark_row_deleted(pos, v);
-                            applied += 1;
-                        }
-                        (None, true) => {
-                            let mut vals = alloc::vec::Vec::with_capacity(body.items.len());
-                            {
-                                let ctx = self.ev_ctx(&base_cols, Some(alias.as_str()));
-                                let r = spg_storage::Row::new(new_row.clone());
-                                for item in &body.items {
-                                    let SelectItem::Expr { expr, .. } = item else {
-                                        unreachable!("registration admits Expr items only");
-                                    };
-                                    vals.push(
-                                        eval::eval_expr(expr, &r, &ctx)
-                                            .map_err(EngineError::Eval)?,
-                                    );
-                                }
-                            }
-                            let cat = self.active_catalog_mut();
-                            let table = cat.get_mut(name).ok_or_else(|| {
-                                EngineError::Storage(spg_storage::StorageError::Corrupt(
-                                    alloc::format!(
-                                        "materialized view {name:?} backing table missing"
-                                    ),
-                                ))
-                            })?;
-                            table
-                                .insert(spg_storage::Row::new(vals))
-                                .map_err(EngineError::Storage)?;
-                            let new_pos = table.rows().len() - 1;
-                            let (expected, map) = self
-                                .world
-                                .matview_row_map
-                                .get_mut(name)
-                                .expect("needs_map gated above");
-                            map.insert(rowid.0, new_pos);
-                            *expected += 1;
-                            applied += 1;
-                        }
-                        (None, false) => {}
-                    }
-                }
-            }
-        }
-        Ok(Some(applied))
-    }
 }

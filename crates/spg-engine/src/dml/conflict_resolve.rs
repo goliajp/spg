@@ -8,6 +8,7 @@ use spg_storage::{Row, Value};
 
 pub(crate) mod conflict_names;
 
+use super::insert_placed::RowPlaces;
 use super::{auto_renumber, conflict_update, returning};
 use crate::{Engine, EngineError, lookup_row_position_by_keys};
 
@@ -37,12 +38,13 @@ impl Engine {
         table_name: &str,
         // what the statement knows the table as
         target: &str,
-        clause: &spg_sql::ast::OnConflictClause,
+        // the clause, where the rows stand in the statement, and its IGNORE
+        (clause, placed): (&spg_sql::ast::OnConflictClause, (RowPlaces<'_>, bool)),
         all_values: Vec<Vec<Value<'static>>>,
         renumber: Option<&mut auto_renumber::AutoRenumber>,
     ) -> Result<Resolved, EngineError> {
         let rows = (table_name, target, clause);
-        self.resolve_on_conflict_from(rows, all_values, renumber, usize::MAX)
+        self.resolve_on_conflict_from(rows, all_values, renumber, (usize::MAX, placed))
     }
 
     /// As `resolve_insert_on_conflict`, where the rows at or past
@@ -52,7 +54,7 @@ impl Engine {
         (table_name, target, clause): (&str, &str, &spg_sql::ast::OnConflictClause),
         all_values: Vec<Vec<Value<'static>>>,
         mut renumber: Option<&mut auto_renumber::AutoRenumber>,
-        ours_from: usize,
+        (ours_from, (places, ignore)): (usize, (RowPlaces<'_>, bool)),
     ) -> Result<Resolved, EngineError> {
         let mut pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)> =
             Vec::new();
@@ -184,8 +186,8 @@ impl Engine {
             if let Some(rn) = &renumber {
                 rn.assign(r, &mut values);
             }
-            // SQL spec: NULL in any conflict key part means "no conflict
-            // possible" — UNLESS the constraint says NULLS NOT DISTINCT.
+            // SQL spec: NULL in any conflict key part means "no conflict possible" — UNLESS the
+            // constraint says NULLS NOT DISTINCT.
             let mut collides_with_table = false;
             let mut collides_with_batch = false;
             // Which arbiter hit, and the row it hit — the DO UPDATE row
@@ -304,8 +306,7 @@ impl Engine {
                     },
                     true,
                 ) => {
-                    // v7.38 (read01 sweep) — PG refuses to touch a row twice in
-                    // one command (21000).
+                    // v7.38 (read01 sweep) — PG refuses to touch a row twice in one command (21000).
                     if collides_with_batch {
                         return Err(EngineError::Unsupported(AFFECTED_TWICE.into()));
                     }
@@ -337,8 +338,7 @@ impl Engine {
                     if target_pos >= ours_from {
                         return Err(EngineError::Unsupported(AFFECTED_TWICE.into()));
                     }
-                    // Claim this key so a later duplicate in the same batch is
-                    // caught above, on the arbiter that produced the hit.
+                    // claim the key: a later duplicate in the batch is caught above, on this arbiter
                     seen_keys[hit_arbiter].push(key_tuple_owned);
                     // Snapshot the pre-update row: PG's `RETURNING OLD.*` on a
                     // DO UPDATE returns the conflicting row as it was BEFORE the update applied.
@@ -356,10 +356,12 @@ impl Engine {
                             where_.as_ref(),
                         )?),
                     };
+                    let lenient = !self.sess().mysql_strict || ignore;
                     let updated = update.apply(
                         self,
                         (&old_row_vals, returning::Version::at(table, target_pos)),
                         &values,
+                        (places.nth(r), lenient, &mut warnings),
                     )?;
                     if let Some(new_row) = updated {
                         if let Some(rn) = renumber.as_deref_mut() {

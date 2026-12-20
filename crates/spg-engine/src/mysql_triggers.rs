@@ -33,6 +33,19 @@ fn refused(message: String) -> EngineError {
     EngineError::Unsupported(message)
 }
 
+/// Where the column `name` of NEW is.
+fn assigned_at(cols: &[ColumnSchema], name: &str) -> Result<usize, EngineError> {
+    cols.iter()
+        .position(|c| c.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| refused(alloc::format!("Unknown column '{name}' in 'NEW'")))
+}
+
+/// Whether `value`, which reads `reads`, is `NEW.name` itself.
+fn is_own_value(value: &spg_sql::ast::Expr, reads: &[(String, String)], name: &str) -> bool {
+    matches!(value, spg_sql::ast::Expr::Column(_))
+        && matches!(reads, [(row, c)] if row == "NEW" && c.eq_ignore_ascii_case(name))
+}
+
 /// The routine `t` fires as, when it is a MySQL trigger.
 pub(crate) fn function_of(t: &TriggerDef) -> Option<FunctionDef> {
     let m = t.mysql.as_ref()?;
@@ -88,6 +101,14 @@ fn assignments(fd: &FunctionDef) -> Result<Vec<MysqlTriggerSet>, EngineError> {
         older_release: false,
     };
     spg_sql::parser::parse_mysql_trigger_body(&fd.body, dialect).map_err(|e| refused(e.message))
+}
+
+/// The columns of NEW the body of `fd` assigns; none of a PostgreSQL trigger.
+pub(crate) fn assigned_columns(fd: &FunctionDef) -> Result<Vec<String>, EngineError> {
+    if fd.language != LANGUAGE {
+        return Ok(Vec::new());
+    }
+    Ok(assignments(fd)?.into_iter().map(|s| s.column).collect())
 }
 
 impl Engine {
@@ -219,17 +240,10 @@ impl Engine {
         // MySQL clears a trigger's warnings as it ends
         let mut bent = Vec::new();
         for set in assignments(fd)? {
-            let Some(at) = cols
-                .iter()
-                .position(|c| c.name.eq_ignore_ascii_case(&set.column))
-            else {
-                return Err(refused(alloc::format!(
-                    "Unknown column '{}' in 'NEW'",
-                    set.column
-                )));
-            };
+            let at = assigned_at(cols, &set.column)?;
             let mut value = set.value;
             let reads = refs::row_refs(&value);
+            let own = is_own_value(&value, &reads, &set.column);
             crate::triggers::substitute_new_old(&mut value, Some(&row), old, cols)?;
             let mut select = Statement::Select(SelectStatement {
                 items: alloc::vec![SelectItem::Expr {
@@ -238,7 +252,10 @@ impl Engine {
                 }],
                 ..SelectStatement::default()
             });
-            let v = (reader.mysql_value(fd, (table, &set.column), &reads, &mut select))?;
+            let mut v = reader.mysql_value(fd, (table, &set.column), &reads, &mut select)?;
+            if !own {
+                v = crate::mysql_store::given(v, &cols[at]);
+            }
             let v = crate::dml::mysql_assign::assign(v, &cols[at], 1, non_strict, None, &mut bent)?;
             row.values[at] = crate::dml::mysql_assign::stored(v, &cols[at])?;
         }

@@ -286,7 +286,8 @@ fn written_names<'a>(
         }
         Statement::Vacuum { tables, .. }
         | Statement::Analyze(tables)
-        | Statement::MysqlMaintain(_, tables) => {
+        | Statement::MysqlMaintain(_, tables)
+        | Statement::MysqlChecksum { tables, .. } => {
             rel.extend(tables.iter_mut().map(|r| &mut r.name));
         }
         Statement::DropIndex { name, table, .. } => {

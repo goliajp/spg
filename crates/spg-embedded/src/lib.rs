@@ -134,6 +134,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 mod checkpoint_worker;
+mod cold_files;
+use cold_files::pick_freeze_target;
 mod control;
 mod crash;
 mod kept_commits;
@@ -2005,7 +2007,7 @@ struct PersistenceCtx {
     /// at `<db_path>.spg/manifest.v10` records every active
     /// segment + its CRC32 so the next boot can verify + reload.
     cold_segments_dir: PathBuf,
-    cold_segment_paths: BTreeMap<u32, PathBuf>,
+    cold_segment_paths: Mutex<BTreeMap<u32, PathBuf>>,
     /// v7.17.0 Phase 6.2 — cross-process exclusion lock. Acquired
     /// via `fs::create_dir` on `<db_path>.lock` at open_path
     /// entry; released on Drop by `fs::remove_dir`. atomic on
@@ -2373,7 +2375,7 @@ impl Database {
                 last_checkpoint_at: Mutex::new(std::time::Instant::now()),
                 last_checkpoint_wal_len: Mutex::new(0),
                 cold_segments_dir,
-                cold_segment_paths,
+                cold_segment_paths: Mutex::new(cold_segment_paths),
                 lock_path,
                 lock_registry_guard,
                 retention_shutdown,
@@ -2433,62 +2435,6 @@ impl Database {
             stage("post_replay_checkpoint", &mut last_stage);
         }
         Ok(db)
-    }
-
-    /// v7.1.4 — freeze the oldest `max_rows` of `table_name`'s
-    /// hot tier into a brand-new cold-tier segment + persist
-    /// it to disk. Same semantics as `spg-server`'s freezer
-    /// thread; embedded just runs the freeze synchronously on
-    /// the caller's thread. Persistence + manifest update
-    /// happen as part of the next `checkpoint()` (or on Drop).
-    pub fn freeze_oldest_to_cold(
-        &mut self,
-        table_name: &str,
-        index_name: &str,
-        max_rows: usize,
-    ) -> Result<spg_storage::FreezeReport, EngineError> {
-        let report = self
-            .engine
-            .freeze_oldest_to_cold(table_name, index_name, max_rows)?;
-        if let Some(p) = &mut self.persistence {
-            std::fs::create_dir_all(&p.cold_segments_dir).map_err(io_err)?;
-            let final_path = p
-                .cold_segments_dir
-                .join(format!("seg_{}.spg", report.segment_id));
-            let tmp_path = p
-                .cold_segments_dir
-                .join(format!("seg_{}.spg.tmp", report.segment_id));
-            // v7.38 (read01 P5.09) — fsync the segment bytes before the
-            // rename so a full durable_rename (file data + dir entry) is in
-            // effect. Previously std::fs::write left the content unflushed,
-            // so a crash after rename could expose a named-but-empty segment
-            // the catalog already references.
-            {
-                use std::io::Write;
-                let mut f = std::fs::File::create(&tmp_path).map_err(io_err)?;
-                f.write_all(&report.segment_bytes).map_err(io_err)?;
-                f.sync_all().map_err(io_err)?;
-            }
-            std::fs::rename(&tmp_path, &final_path).map_err(io_err)?;
-            // v7.37.13 (A1.6) — fsync the parent directory so the
-            // rename's directory entry is durable. `std::fs::rename`
-            // makes the new name visible to this process but does not
-            // by itself flush the directory inode; a power loss
-            // between rename() and the next checkpoint's catalog
-            // fsync would lose the seg_<id>.spg entry and leave the
-            // catalog pointing at a path the kernel claims does not
-            // exist. Matches PG's `durable_rename` posture.
-            fsync_dir(&p.cold_segments_dir);
-            // v7.37.13 (A1.7) — hint the kernel that the cold-segment
-            // bytes won't be needed again soon (POSIX_FADV_DONTNEED).
-            // Without this, a long-running process freezing a steady
-            // trickle of segments accumulates a stale page-cache
-            // footprint proportional to the cold tier — competing
-            // with hot-tier reads for memory.
-            fadvise_dontneed_file(&final_path);
-            p.cold_segment_paths.insert(report.segment_id, final_path);
-        }
-        Ok(report)
     }
 
     /// v7.1 — override the auto-checkpoint WAL-size ceiling for
@@ -2575,7 +2521,7 @@ impl Database {
         // post-it state (and so a sticky error from it surfaces here, not
         // smeared across the next two `wait`s).
         self.wait_checkpoint()?;
-        let Some(job) = self.snapshot_checkpoint_job() else {
+        let Some(job) = self.snapshot_checkpoint_job()? else {
             return Ok(());
         };
         let Some(worker) = self
@@ -2613,7 +2559,7 @@ impl Database {
         if self.persistence.is_none() {
             return Ok(false);
         }
-        let Some(job) = self.snapshot_checkpoint_job() else {
+        let Some(job) = self.snapshot_checkpoint_job()? else {
             return Ok(false);
         };
         let Some(worker) = self
@@ -2731,10 +2677,13 @@ impl Database {
     /// CoW-2 (v7.34) — capture a checkpoint job under `&mut self` (or
     /// `&self`, since reading from atomics + cheap clones don't mutate).
     /// Returns `None` if the database is in-memory.
-    fn snapshot_checkpoint_job(&self) -> Option<CheckpointJob> {
-        let p = self.persistence.as_ref()?;
+    fn snapshot_checkpoint_job(&self) -> Result<Option<CheckpointJob>, EngineError> {
+        let Some(p) = &self.persistence else {
+            return Ok(None);
+        };
+        self.save_segments()?;
         self.engine.note_checkpoint(control::now_us());
-        Some(CheckpointJob {
+        Ok(Some(CheckpointJob {
             snapshot: self.engine.snapshot_data(),
             marker_lsn: self.commit_lsn.load(Ordering::SeqCst),
             db_path: p.db_path.clone(),
@@ -2742,12 +2691,14 @@ impl Database {
             wal: Arc::clone(&p.wal),
             cold_segments: p
                 .cold_segment_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .map(|(&id, path)| (id, path.clone()))
                 .collect(),
             current_chunk_path: Arc::clone(&p.current_chunk_path),
             stats: Arc::clone(&p.checkpoint_stats),
-        })
+        }))
     }
 
     /// Restore a database from a previously-captured catalog
@@ -3891,7 +3842,8 @@ pub struct FreezerOptions {
     /// Max rows the freezer demotes per fire.
     pub batch_rows: usize,
     /// v7.7.4 — auto-compact threshold. When the catalog has
-    /// at least this many cold segments across all tables, the
+    /// more than this many cold segments across all tables, not
+    /// counting those the last pass could not merge, the
     /// freezer fires a compaction pass after its next freeze.
     /// Set to `usize::MAX` to disable auto-compact entirely;
     /// the default is `64`, matching the `spg-server` operating
@@ -4015,6 +3967,7 @@ fn background_freezer_loop(
         g.active_query_count_handle()
     };
     let mut last_tick = std::time::Instant::now();
+    let mut settled = 0;
     loop {
         if shutdown.load(Ordering::Acquire) {
             return;
@@ -4041,7 +3994,9 @@ fn background_freezer_loop(
         let Ok(mut guard) = db.lock() else {
             return;
         };
-        if guard.engine.catalog().hot_tier_bytes() <= opts.hot_tier_bytes {
+        if guard.engine.in_transaction()
+            || guard.engine.catalog().hot_tier_bytes() <= opts.hot_tier_bytes
+        {
             continue;
         }
         let Some((table, index)) = pick_freeze_target(&guard) else {
@@ -4060,60 +4015,8 @@ fn background_freezer_loop(
             eprintln!("spg-embedded: background freeze on {table}.{index} failed: {e:?}");
             continue;
         }
-        // v7.7.4 — auto-compact. If the catalog now carries
-        // more cold segments than the configured threshold,
-        // run a single compaction pass. Failures are reported
-        // but don't kill the loop; the next tick will retry.
-        let count = guard.engine.catalog().cold_segment_count();
-        if count > opts.compact_when_segments_exceed {
-            if let Err(e) = guard
-                .engine
-                .compact_cold_segments_with_target(opts.compact_target_bytes)
-            {
-                eprintln!(
-                    "spg-embedded: background compact failed (segments={count}, \
-                     threshold={}): {e:?}",
-                    opts.compact_when_segments_exceed,
-                );
-            }
-        }
+        guard.compact_when_due(&opts, &mut settled);
     }
-}
-
-/// v7.2.1 — pick the highest-`hot_bytes` user table with a
-/// BTree integer-PK index. Returns `(table, index_name)` so the
-/// caller can dispatch through `freeze_oldest_to_cold`.
-fn pick_freeze_target(db: &Database) -> Option<(String, String)> {
-    let cat = db.engine.catalog();
-    let mut best: Option<(String, String, u64)> = None;
-    for name in cat.table_names() {
-        let Some(t) = cat.get(&name) else { continue };
-        if t.row_count() == 0 {
-            continue;
-        }
-        let cols = &t.schema().columns;
-        let Some(idx) = t.indices().iter().find(|i| {
-            matches!(i.kind, spg_storage::IndexKind::BTree(_))
-                && i.column_position < cols.len()
-                && matches!(
-                    cols[i.column_position].ty,
-                    spg_storage::DataType::SmallInt
-                        | spg_storage::DataType::Int
-                        | spg_storage::DataType::BigInt
-                )
-        }) else {
-            continue;
-        };
-        let hot = t.hot_bytes();
-        match best {
-            None => best = Some((name, idx.name.clone(), hot)),
-            Some((_, _, best_hot)) if hot > best_hot => {
-                best = Some((name, idx.name.clone(), hot));
-            }
-            _ => {}
-        }
-    }
-    best.map(|(t, i, _)| (t, i))
 }
 
 /// v7.7.6 — decode one WAL record from a byte tail. Returns
