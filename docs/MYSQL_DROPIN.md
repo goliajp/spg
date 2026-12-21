@@ -132,6 +132,21 @@ between two 1048 warnings. SPG still lists expression warnings such as
 1292 and 1365, followed by the statement error. Both servers send the
 statement error in the error packet.
 
+In a three-row comparison with MySQL 9.7.4, an ordinary `UPDATE` over the
+MySQL text protocol assigned `NULL` to a different `NOT NULL` integer
+column for each ID (1 → `a`, 2 → `b`, 3 → `d`) in an explicit transaction
+with `sql_mode = ''`. Without a trigger, both servers reported three 1048
+warnings for each tested order (`ORDER BY id ASC` and `DESC`). The row-level
+`AFTER UPDATE` trigger inserted an audit row and then rejected ID 2
+using `SIGNAL` on MySQL and `RAISE EXCEPTION` in PL/pgSQL on SPG.
+With ID 2 excluded, both servers made the same target and audit changes.
+MySQL kept two 1048 warnings, while SPG reported no diagnostics.
+With ID 2 included, MySQL listed two 1048 warnings (`a`, `b` for `ASC`
+and `d`, `b` for `DESC`) followed by error 1644 (`45000`). SPG returned
+error 1064 (`42000`) with an empty diagnostics area. On both servers, the
+failed statement rolled back all target changes and trigger-written audit
+rows before the explicit transaction rollback.
+
 The all-zero date and time are stored as they are, and MySQL clients and
 `mysqldump` read them back. PostgreSQL has no such date. A PostgreSQL
 client that reads one gets SQLSTATE `22008`, and so does `pg_dump` of the
