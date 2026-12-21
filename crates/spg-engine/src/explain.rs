@@ -704,37 +704,7 @@ fn scan_node(
     };
     if let Some(members) = members {
         let label = alias.unwrap_or(spg_sql::namespace::relname(name));
-        let scan = |m: &str, a: &str| {
-            let m = spg_sql::namespace::relname(m);
-            let as_a = if a == m {
-                String::new()
-            } else {
-                alloc::format!(" {a}")
-            };
-            let mut sc = PlanNode::new(alloc::format!("Seq Scan on {m}{as_a}"));
-            sc.scan_alias = Some(String::from(a));
-            if let Some(w) = where_ {
-                sc.attrs
-                    .push(alloc::format!("Filter: {}", typed(&unqualified(w))));
-            }
-            sc
-        };
-        match members.as_slice() {
-            [one] => return scan(one, label),
-            [] => {
-                let mut none = PlanNode::new(String::from("Result"));
-                none.attrs.push(String::from("One-Time Filter: false"));
-                return none;
-            }
-            many => {
-                let mut app = PlanNode::new(String::from("Append"));
-                for (i, m) in many.iter().enumerate() {
-                    app.children
-                        .push(scan(m, &alloc::format!("{label}_{}", i + 1)));
-                }
-                return app;
-            }
-        }
+        return named::hierarchy_scan(&members, label, where_, typed);
     }
     // ask every seek the executor asks (btree / hash, then the GIN ones
     // for containment and full-text), so the node is the scan that runs
@@ -775,7 +745,7 @@ fn scan_node(
     // replaces). The index-only walk has none by design — it touches no
     // row — so a wide range over a small table takes it while this gate
     // said Seq Scan. The node has to follow the executor, not the gate.
-    if seek.is_some() || index_only {
+    let mut node = if seek.is_some() || index_only {
         // v7.39 (round 226) — PG splits the predicate: the indexed conjunct
         // goes to Index Cond, everything else to a Filter line beneath it.
         let a = alias.unwrap_or(name);
@@ -873,7 +843,9 @@ fn scan_node(
             };
         n.cost = Some((0.0, total, rows, width));
         n
-    }
+    };
+    node.scan_alias = alias.map(String::from);
+    node
 }
 
 /// Cost roll-ups for the wrapper nodes: derived from the child's total +

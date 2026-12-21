@@ -18,6 +18,7 @@
 //! INSERT … ON CONFLICT … DO UPDATE still works as the
 //! upsert-shaped alternative.
 
+use spg_engine::json::{self, JsonValue};
 use spg_engine::{Engine, QueryResult};
 use spg_storage::Value;
 
@@ -37,6 +38,80 @@ fn setup(e: &mut Engine) {
         .unwrap();
     e.execute("INSERT INTO source VALUES (1, 150), (3, 300)")
         .unwrap();
+}
+
+fn explain_json(e: &mut Engine, sql: &str) -> JsonValue {
+    let plan = rows(
+        e.execute(&format!("EXPLAIN (COSTS OFF, FORMAT JSON) {sql}"))
+            .unwrap(),
+    );
+    let [row] = plan.as_slice() else {
+        panic!("expected one JSON plan row, got {plan:?}");
+    };
+    let [Value::Text(json)] = row.as_slice() else {
+        panic!("expected one JSON plan column, got {row:?}");
+    };
+    json::parse(json).unwrap()
+}
+
+fn scan_aliases(plan: &JsonValue) -> Vec<(&str, &str)> {
+    match plan {
+        JsonValue::Array(items) => items.iter().flat_map(scan_aliases).collect(),
+        JsonValue::Object(fields) => {
+            let field = |name| {
+                fields
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value)
+            };
+            if let (
+                Some(JsonValue::String(kind)),
+                Some(JsonValue::String(relation)),
+                Some(JsonValue::String(alias)),
+            ) = (field("Node Type"), field("Relation Name"), field("Alias"))
+                && kind.ends_with("Scan")
+            {
+                return vec![(relation.as_str(), alias.as_str())];
+            }
+            fields
+                .iter()
+                .flat_map(|(_, value)| scan_aliases(value))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn merge_explain_json_reports_source_and_target_scan_aliases() {
+    let mut e = Engine::new();
+    setup(&mut e);
+    let plan = explain_json(
+        &mut e,
+        "MERGE INTO target AS t USING source AS s ON t.id = s.id
+         WHEN MATCHED THEN UPDATE SET val = s.val
+         WHEN NOT MATCHED THEN INSERT (id, val) VALUES (s.id, s.val)",
+    );
+    assert_eq!(
+        rows(e.execute("SELECT id, val FROM target ORDER BY id").unwrap()),
+        [
+            vec![Value::Int(1), Value::Int(100)],
+            vec![Value::Int(2), Value::Int(200)]
+        ]
+    );
+    let mut scans = scan_aliases(&plan);
+    scans.sort_unstable();
+    assert_eq!(scans, [("source", "s"), ("target", "t")]);
+}
+
+#[test]
+fn select_explain_json_reports_relation_scan_alias() {
+    let mut e = Engine::new();
+    setup(&mut e);
+    let plan = explain_json(&mut e, r#"SELECT * FROM source AS "source alias""#);
+    assert_eq!(scan_aliases(&plan), [("source", "source alias")]);
+    let plan = explain_json(&mut e, "SELECT * FROM source");
+    assert_eq!(scan_aliases(&plan), [("source", "source")]);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use alloc::string::String;
 
 use spg_sql::ast::Expr;
 
-use super::{PlanNode, current_of_scan, scan_node};
+use super::{PlanNode, current_of_scan, scan_node, unqualified};
 use crate::Engine;
 
 /// The head of a write's node.
@@ -25,6 +25,41 @@ pub(super) fn alias_suffix(shown: &str, name: &str, alias: Option<&str>) -> Stri
     match alias {
         Some(a) if a != name && a != shown => alloc::format!(" {a}"),
         _ => String::new(),
+    }
+}
+
+pub(super) fn hierarchy_scan(
+    members: &[String],
+    label: &str,
+    where_: Option<&Expr>,
+    typed: impl Fn(&Expr) -> String,
+) -> PlanNode {
+    let scan = |member: &str, alias: &str| {
+        let member = spg_sql::namespace::relname(member);
+        let suffix = alias_suffix(member, member, Some(alias));
+        let mut node = PlanNode::new(alloc::format!("Seq Scan on {member}{suffix}"));
+        node.scan_alias = Some(String::from(alias));
+        if let Some(w) = where_ {
+            node.attrs
+                .push(alloc::format!("Filter: {}", typed(&unqualified(w))));
+        }
+        node
+    };
+    match members {
+        [one] => scan(one, label),
+        [] => {
+            let mut node = PlanNode::new(String::from("Result"));
+            node.attrs.push(String::from("One-Time Filter: false"));
+            node
+        }
+        many => {
+            let mut node = PlanNode::new(String::from("Append"));
+            for (i, member) in many.iter().enumerate() {
+                node.children
+                    .push(scan(member, &alloc::format!("{label}_{}", i + 1)));
+            }
+            node
+        }
     }
 }
 
