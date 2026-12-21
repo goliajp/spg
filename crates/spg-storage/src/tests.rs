@@ -6798,3 +6798,214 @@ fn db_role_settings_keep_their_order_through_a_snapshot() {
         ]
     );
 }
+
+#[test]
+fn vacuum_preserves_partially_shared_rows_and_metadata() {
+    let mut table = Table::new(bigint_pk_users_schema());
+    table.add_index("by_id".into(), "id").unwrap();
+    let wide = "w".repeat(4000);
+    for id in 0..40 {
+        table
+            .insert_with_xmin(make_user_row(id, &wide), 10)
+            .unwrap();
+    }
+    let snapshot = table.clone();
+    for id in 40..73 {
+        table
+            .insert_with_xmin(make_user_row(id, "narrow"), 10)
+            .unwrap();
+    }
+    let reclaim = [1, 31, 32, 69];
+    for i in reclaim {
+        table.mark_row_deleted(i, 100).unwrap();
+    }
+    for i in [2, 70] {
+        table.mark_row_deleted(i, 150).unwrap();
+    }
+    let mut reference = table.clone();
+    assert_eq!(reference.delete_rows(&reclaim), 4);
+    table.enable_redo();
+
+    let dry_run = table.vacuum(150, true);
+    assert_eq!(dry_run.rows_examined, 73);
+    assert_eq!(dry_run.rows_reclaimed, 4);
+    assert_eq!(table.row_count(), 73);
+    assert_eq!(table.vacuum(150, false), dry_run);
+
+    assert_eq!(table.rows(), reference.rows());
+    assert_eq!(table.headers(), reference.headers());
+    assert_eq!(table.rowids(), reference.rowids());
+    assert_eq!(table.hot_bytes(), reference.hot_bytes());
+    assert_eq!(table.dead_rows(), 2);
+    assert_eq!(table.take_redo(), [] as [RowChange; 0]);
+    let ix = table.index_on(0).unwrap();
+    assert_eq!(ix.lookup_eq(&IndexKey::Int(32)), &[]);
+    assert_eq!(ix.lookup_eq(&IndexKey::Int(72)), &[RowLocator::Hot(68)]);
+    assert_eq!(snapshot.row_count(), 40);
+    assert_eq!(snapshot.rows()[32], make_user_row(32, &wide));
+    assert_eq!(snapshot.dead_rows(), 0);
+    assert_eq!(table.vacuum(151, false).rows_reclaimed, 2);
+    assert_eq!(table.dead_rows(), 0);
+}
+
+#[test]
+fn vacuum_preserves_hot_update_links_and_rowid_allocation() {
+    let mut table = table_with_vacuum_update_chain();
+    let mut reference = table_with_vacuum_update_chain();
+    let links: Vec<_> = table.update_links().collect();
+    assert_eq!(links.len(), 1);
+
+    assert_eq!(table.vacuum(150, false).rows_reclaimed, 2);
+    assert_eq!(reference.delete_rows(&[1, 31]), 2);
+    assert_eq!(table.rows(), reference.rows());
+    assert_eq!(table.rowids(), reference.rowids());
+    assert_eq!(table.headers(), reference.headers());
+    assert_eq!(table.update_links().collect::<Vec<_>>(), links);
+    let live_bytes: u64 = table
+        .rows()
+        .iter()
+        .map(|row| row_body_encoded_len(row, table.schema()) as u64)
+        .sum();
+    assert_eq!(table.hot_bytes(), live_bytes);
+    assert_eq!(table.dead_rows(), 1);
+
+    let last = table.rowids()[table.row_count() - 1];
+    table.insert(make_user_row(74, "new")).unwrap();
+    assert_eq!(table.rowids()[table.row_count() - 1].0, last.0 + 1);
+}
+
+fn table_with_vacuum_update_chain() -> Table {
+    let mut table = Table::new(bigint_pk_users_schema());
+    for id in 0..73 {
+        table
+            .insert_with_xmin(make_user_row(id, "old"), 10)
+            .unwrap();
+    }
+    for i in [1, 31] {
+        table.mark_row_deleted(i, 100).unwrap();
+    }
+    table.mark_row_updated(2, 150, true).unwrap();
+    table
+        .insert_with_xmin(make_user_row(2, "new"), 150)
+        .unwrap();
+    table.link_update(2).unwrap();
+    table
+}
+
+#[test]
+fn vacuum_retention_clones_only_shared_survivors() {
+    let mixed = |id: usize| id % 5 != 2;
+    for len in [0, 1, 31, 32, 33, 1056, 1057] {
+        check_retention_clones(len, 0, 0, mixed);
+    }
+    check_retention_clones(45, 38, 38, mixed);
+    check_retention_clones(1085, 1050, 1024, mixed);
+    check_retention_clones(45, 45, 45, |_| true);
+    check_retention_clones(45, 45, 45, |_| false);
+}
+
+struct VacuumClone<'a> {
+    id: usize,
+    clones: &'a core::cell::Cell<usize>,
+}
+
+impl Clone for VacuumClone<'_> {
+    fn clone(&self) -> Self {
+        self.clones.set(self.clones.get() + 1);
+        Self {
+            id: self.id,
+            clones: self.clones,
+        }
+    }
+}
+
+fn check_retention_clones(
+    len: usize,
+    snapshot_at: usize,
+    shared: usize,
+    keep: impl Fn(usize) -> bool,
+) {
+    use core::cell::Cell;
+
+    let fresh = Cell::new(0);
+    let copies: Vec<_> = (0..len).map(|_| Cell::new(0)).collect();
+    let (rows, mut snapshot) = vacuum_retention_fixture(&copies, snapshot_at);
+    for count in &copies {
+        count.set(0);
+    }
+
+    let mut retained = rows.into_retained(|position, item| {
+        assert_eq!(position, item.id);
+        keep(item.id)
+    });
+    for (id, count) in copies.iter().enumerate() {
+        assert_eq!(
+            count.get(),
+            usize::from(id < shared && keep(id)),
+            "row {id}"
+        );
+    }
+
+    retained.push_mut(VacuumClone {
+        id: len,
+        clones: &fresh,
+    });
+    snapshot.push_mut(VacuumClone {
+        id: len + 1,
+        clones: &fresh,
+    });
+    let kept_ids = retained.iter().map(|row| row.id);
+    let old_ids = snapshot.iter().map(|row| row.id);
+    assert!(kept_ids.eq((0..len).filter(|&id| keep(id)).chain([len])));
+    assert!(old_ids.eq((0..snapshot_at).chain([len + 1])));
+}
+
+fn vacuum_retention_fixture(
+    copies: &[core::cell::Cell<usize>],
+    snapshot_at: usize,
+) -> (
+    PersistentVec<VacuumClone<'_>>,
+    PersistentVec<VacuumClone<'_>>,
+) {
+    let mut rows = PersistentVec::new();
+    let mut snapshot = PersistentVec::new();
+    for (id, clones) in copies.iter().enumerate() {
+        if id == snapshot_at {
+            snapshot = rows.clone();
+        }
+        rows.push_mut(VacuumClone { id, clones });
+    }
+    if snapshot_at == copies.len() {
+        snapshot = rows.clone();
+    }
+    (rows, snapshot)
+}
+
+#[test]
+fn vacuum_retention_rebuilds_vectors_that_can_grow_and_mutate_independently() {
+    const BEFORE_ROOT_GROWTH: usize = 1056;
+    let mut original = PersistentVec::new();
+    for value in 0..BEFORE_ROOT_GROWTH {
+        original.push_mut(value);
+    }
+    let mut retained = original.clone().into_retained(|position, _| position != 0);
+
+    original = original.set(3, 9003).unwrap();
+    retained = retained.set(3, 8003).unwrap();
+    *original.get_mut(31).unwrap() = 9031;
+    *retained.get_mut(31).unwrap() = 8031;
+    original.push_mut(9100);
+    retained.push_mut(8100);
+    retained.push_mut(8101);
+
+    let mut expected_old: Vec<_> = (0..BEFORE_ROOT_GROWTH).collect();
+    expected_old[3] = 9003;
+    expected_old[31] = 9031;
+    expected_old.push(9100);
+    let mut expected_retained: Vec<_> = (1..BEFORE_ROOT_GROWTH).collect();
+    expected_retained[3] = 8003;
+    expected_retained[31] = 8031;
+    expected_retained.extend([8100, 8101]);
+    assert!(original.iter().copied().eq(expected_old));
+    assert!(retained.iter().copied().eq(expected_retained));
+}

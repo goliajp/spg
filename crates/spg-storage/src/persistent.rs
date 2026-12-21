@@ -39,6 +39,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Index;
 
+mod retain;
+use retain::into_leaf;
+
 const SHIFT: u32 = 5;
 const BRANCH: usize = 1 << SHIFT; // 32
 const MASK: usize = BRANCH - 1; // 0x1F
@@ -73,25 +76,6 @@ fn fresh_tail<T>(x: T) -> Segments<T> {
     let mut seg = Vec::with_capacity(BRANCH);
     seg.push(x);
     alloc::vec![Arc::new(seg)]
-}
-
-/// The full tail as one leaf's elements: moved where this handle owns a
-/// segment alone, copied where another handle still reads it.
-fn into_leaf<T: Clone>(tail: Arc<Segments<T>>) -> Vec<T> {
-    let mut segs = Arc::unwrap_or_clone(tail);
-    if segs.len() == 1
-        && let Some(seg) = segs.pop()
-    {
-        return Arc::unwrap_or_clone(seg);
-    }
-    let mut leaf = Vec::with_capacity(BRANCH);
-    for seg in segs {
-        match Arc::try_unwrap(seg) {
-            Ok(v) => leaf.extend(v),
-            Err(shared) => leaf.extend_from_slice(&shared),
-        }
-    }
-    leaf
 }
 
 impl<T> Default for PersistentVec<T> {

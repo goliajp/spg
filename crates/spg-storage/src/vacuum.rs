@@ -33,7 +33,10 @@
 //! needs `std::thread`) and lets hosts pick their cadence /
 //! cost-yield policy.
 
-use crate::row_header::XMAX_ALIVE;
+use core::sync::atomic::Ordering;
+
+use crate::row_header::{RowHeader, RowId, XMAX_ALIVE};
+use crate::{PersistentVec, Table, row_body_encoded_len};
 
 /// Per-vacuum-pass report. Used by hosts to emit metrics + drive
 /// adaptive cadence (more dead rows ⇒ run more often).
@@ -72,6 +75,52 @@ impl VacuumReport {
 #[must_use]
 pub fn is_reclaimable(xmax: u64, oldest_active: u64) -> bool {
     xmax != XMAX_ALIVE && xmax < oldest_active
+}
+
+impl Table {
+    /// Rebuild the hot rows for ascending, distinct positions from the vacuum
+    /// horizon. Put all three vectors in the same order before rebuilding indexes.
+    pub(crate) fn reclaim_hot_rows(&mut self, positions: &[usize]) -> usize {
+        let mut to_reclaim = positions.iter().copied().peekable();
+        let mut headers = PersistentVec::new();
+        let mut rowids = PersistentVec::new();
+        let mut removed_bytes = 0u64;
+        let mut surviving_dead = 0;
+        let old_len = self.rows.len();
+        let rows = core::mem::take(&mut self.rows).into_retained(|position, row| {
+            if to_reclaim.next_if_eq(&position).is_some() {
+                removed_bytes =
+                    removed_bytes.saturating_add(row_body_encoded_len(row, &self.schema) as u64);
+                return false;
+            }
+            let header = self
+                .headers
+                .get(position)
+                .copied()
+                .unwrap_or_else(RowHeader::frozen);
+            surviving_dead += u64::from(header.xmax != XMAX_ALIVE);
+            headers.push_mut(header);
+            let rowid = self
+                .rowids
+                .get(position)
+                .copied()
+                .unwrap_or_else(|| RowId(self.next_rowid.fetch_add(1, Ordering::Relaxed)));
+            rowids.push_mut(rowid);
+            true
+        });
+
+        debug_assert!(to_reclaim.next().is_none());
+        debug_assert_eq!(rows.len() + positions.len(), old_len);
+        debug_assert_eq!(rows.len(), headers.len());
+        debug_assert_eq!(rows.len(), rowids.len());
+        self.invalidate_expr_indices();
+        self.rows = rows;
+        self.headers = headers;
+        self.rowids = rowids;
+        self.hot_bytes = self.hot_bytes.saturating_sub(removed_bytes);
+        self.dead_rows = surviving_dead;
+        old_len - self.rows.len()
+    }
 }
 
 impl crate::Catalog {

@@ -405,10 +405,7 @@ impl Table {
                 per_table: alloc::vec::Vec::new(),
             };
         }
-        // Drive the existing per-position delete path so both rows
-        // and headers shrink together (it's the only mutator that
-        // already maintains the lock-step invariant).
-        let removed = self.delete_rows_no_index(&to_reclaim);
+        let removed = self.reclaim_hot_rows(&to_reclaim);
         self.rebuild_indices();
         crate::vacuum::VacuumReport {
             rows_reclaimed: removed as u64,

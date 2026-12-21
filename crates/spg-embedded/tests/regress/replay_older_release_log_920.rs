@@ -316,3 +316,167 @@ fn a_910_statement_that_fails_here_stops_the_open() {
     assert!(!path.exists());
     assert_eq!(quarantine_files(&wal), 0);
 }
+/// The statement WAL fixture comes from 9.1.0. The newer UPDATEs use
+/// keyed WAL, and recovery does not need the original compaction order.
+#[test]
+fn vacuum_preserves_rows_after_replaying_910_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, wal) = copy_910_log("embedded-910-wal-generated-do", dir.path());
+    let mut db = Database::open_path(&path).unwrap();
+    let rows = "SELECT id, n, g FROM t ORDER BY id";
+    assert_eq!(
+        db.query(rows).unwrap(),
+        [(1, 11, 22), (2, 17, 34), (3, 18, 36)].map(triple)
+    );
+    check_generated_index(&mut db, 34, &[vec![Value::Int(2)]]);
+
+    db.engine_mut().set_mvcc_inplace(true);
+    db.engine_mut().set_autovacuum(false);
+    // The two UPDATEs in the old log leave two reclaimable versions.
+    assert_eq!(db.engine_mut().vacuum_pass(true).rows_reclaimed, 2);
+    db.execute("UPDATE t SET n = n + 10 WHERE id = 1").unwrap();
+    let before = hot_location(&db, 2);
+    let bytes = wal_chunks(&wal);
+    assert_eq!(db.engine_mut().vacuum_pass(false).rows_reclaimed, 3);
+    let after = hot_location(&db, 2);
+    assert!(after.0 < before.0);
+    assert_eq!(after.1, before.1);
+    assert_eq!(wal_chunks(&wal), bytes);
+    db.execute("UPDATE t SET n = n + 2 WHERE g = 34").unwrap();
+    check_vacuum_upgrade_rows(&mut db, &wal);
+    db.simulate_crash();
+
+    assert_vacuum_upgrade_wal(&wal);
+    Database::force_unlock(&path).unwrap();
+    let mut db = Database::open_path(&path).unwrap();
+    check_vacuum_upgrade_rows(&mut db, &wal);
+    db.checkpoint().unwrap();
+    drop(db);
+    let mut db = Database::open_path(&path).unwrap();
+    check_vacuum_upgrade_rows(&mut db, &wal);
+}
+
+fn triple((id, n, g): (i32, i32, i32)) -> Vec<Value<'static>> {
+    vec![Value::Int(id), Value::Int(n), Value::Int(g)]
+}
+
+fn hot_location(db: &Database, id: i32) -> (usize, spg_storage::row_header::RowId) {
+    let table = db.engine().catalog().get("t").unwrap();
+    let position = table
+        .rows()
+        .iter()
+        .zip(table.headers())
+        .position(|(row, header)| {
+            row.values[0] == Value::Int(id) && header.xmax == spg_storage::row_header::XMAX_ALIVE
+        })
+        .unwrap();
+    (position, table.rowids()[position])
+}
+
+fn wal_chunks(wal: &Path) -> Vec<Vec<u8>> {
+    spg_embedded::sorted_wal_chunks(wal)
+        .unwrap()
+        .iter()
+        .map(|p| std::fs::read(p).unwrap())
+        .collect()
+}
+
+fn assert_vacuum_upgrade_wal(wal: &Path) {
+    use spg_storage::keyed_redo::{KeyedChange, decode_keyed_changes};
+
+    let changes: Vec<_> = wal_chunks(wal)
+        .iter()
+        .flat_map(|bytes| spg_embedded::parse_wal_records(bytes).unwrap())
+        .filter(|record| record.type_byte == 0x16)
+        .flat_map(|record| decode_keyed_changes(record.sql).unwrap())
+        .collect();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[1].table, "t");
+    assert_eq!(
+        changes[1].changes,
+        [KeyedChange::Update {
+            key: vec![Value::Int(2)],
+            row: triple((2, 19, 38)),
+        }]
+    );
+}
+
+fn check_generated_index(db: &mut Database, key: i64, expected: &[Vec<Value<'static>>]) {
+    let lookup = format!("SELECT id FROM t WHERE g = {key}");
+    let plan = db.explain(&lookup).unwrap().join("\n");
+    assert!(plan.contains("t_g_idx"), "{plan}");
+    assert_eq!(db.query(&lookup).unwrap(), expected);
+}
+
+fn check_vacuum_upgrade_rows(db: &mut Database, wal: &Path) {
+    assert_eq!(
+        db.query("SELECT id, n, g FROM t ORDER BY id").unwrap(),
+        [(1, 21, 42), (2, 19, 38), (3, 18, 36)].map(triple)
+    );
+    check_generated_index(db, 38, &[vec![Value::Int(2)]]);
+    check_generated_index(db, 34, &[]);
+    assert_eq!(quarantine_files(wal), 0);
+}
+
+#[test]
+fn autovacuum_preserves_new_wide_writes_after_replaying_910_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, wal) = copy_910_log("embedded-910-wal-generated-do", dir.path());
+    let mut db = Database::open_path(&path).unwrap();
+    db.engine_mut().set_mvcc_inplace(true);
+    db.engine_mut().set_autovacuum(true);
+    db.engine_mut().set_autovacuum_inline(true);
+    for sql in [
+        "CREATE TABLE wide (id int PRIMARY KEY, n int, payload text)",
+        "INSERT INTO wide SELECT id, 1, repeat('w', 4000) FROM generate_series(1, 500) AS s(id)",
+        "UPDATE wide SET n = n + 1",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    assert_eq!(db.engine().catalog().get("wide").unwrap().dead_rows(), 500);
+    db.execute("UPDATE wide SET n = n + 1").unwrap();
+    let table = db.engine().catalog().get("wide").unwrap();
+    assert_eq!(table.row_count(), 500);
+    assert_eq!(table.dead_rows(), 0);
+
+    for sql in [
+        "UPDATE wide SET n = 4 WHERE id = 1",
+        "DELETE FROM wide WHERE id = 2",
+        "BEGIN",
+        "UPDATE wide SET n = 9 WHERE id = 3",
+        "ROLLBACK",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    check_wide_rows(&mut db, &wal);
+    db.simulate_crash();
+
+    Database::force_unlock(&path).unwrap();
+    let mut db = Database::open_path(&path).unwrap();
+    check_wide_rows(&mut db, &wal);
+}
+
+fn check_wide_rows(db: &mut Database, wal: &Path) {
+    let expected: Vec<_> = (1..=500)
+        .filter(|&id| id != 2)
+        .map(|id| {
+            vec![
+                Value::Int(id),
+                Value::Int(if id == 1 { 4 } else { 3 }),
+                Value::text("w".repeat(4000)),
+            ]
+        })
+        .collect();
+    assert_eq!(
+        db.query("SELECT * FROM wide ORDER BY id").unwrap(),
+        expected
+    );
+    assert_eq!(
+        db.query("SELECT * FROM wide WHERE id = 1").unwrap(),
+        [expected[0].clone()]
+    );
+    let deleted = db.query("SELECT * FROM wide WHERE id = 2").unwrap();
+    assert_eq!(deleted.len(), 0, "{deleted:?}");
+    check_generated_index(db, 34, &[vec![Value::Int(2)]]);
+    assert_eq!(quarantine_files(wal), 0);
+}
