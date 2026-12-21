@@ -70,3 +70,75 @@ fn delete_using_removes_matches_only() {
     assert_eq!(got.len(), 1);
     assert_eq!(as_i64(&got[0][0]), 2);
 }
+
+fn setup_delete_with_trigger(deleting: &mut Engine) {
+    use crate::e2e_engine_handles_920::write;
+
+    write(
+        deleting,
+        "CREATE TABLE jobs (id int PRIMARY KEY, value int)",
+    );
+    write(deleting, "INSERT INTO jobs VALUES (1, 10), (2, 20)");
+    for table in ["source_a", "source_b", "source_c"] {
+        write(
+            deleting,
+            &format!("CREATE TABLE {table} (id int PRIMARY KEY)"),
+        );
+        write(deleting, &format!("INSERT INTO {table} VALUES (1)"));
+    }
+    write(deleting, "CREATE TABLE deleted_jobs (id int)");
+    write(
+        deleting,
+        "CREATE FUNCTION record_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO deleted_jobs VALUES (OLD.id); RETURN OLD; END $$",
+    );
+    write(
+        deleting,
+        "CREATE TRIGGER record_delete AFTER DELETE ON jobs FOR EACH ROW
+         EXECUTE FUNCTION record_delete()",
+    );
+}
+
+#[test]
+fn joined_delete_rollback_restores_the_row_and_releases_its_lock() {
+    use crate::e2e_engine_handles_920::{cells, root, write_in};
+
+    let mut engine = root();
+    let mut deleting = engine.connect();
+    let mut updating = engine.connect();
+    setup_delete_with_trigger(&mut deleting);
+
+    let tx = deleting.alloc_tx_id();
+    write_in(&mut deleting, tx, "BEGIN").unwrap();
+    let sql = "DELETE FROM jobs j USING source_a a JOIN source_b b ON b.id = a.id
+               JOIN source_c c ON c.id = a.id WHERE j.id = a.id RETURNING j.id";
+    let QueryResult::Rows { rows: deleted, .. } = write_in(&mut deleting, tx, sql).unwrap() else {
+        panic!("expected the deleted row");
+    };
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(as_i64(&deleted[0].values[0]), 1);
+    let audit = write_in(&mut deleting, tx, "SELECT id FROM deleted_jobs").unwrap();
+    let QueryResult::Rows { rows: audit, .. } = audit else {
+        panic!("expected the trigger's audit row");
+    };
+    assert_eq!(audit.len(), 1);
+    assert_eq!(as_i64(&audit[0].values[0]), 1);
+    assert_eq!(
+        rows(
+            &mut updating.enter_write(),
+            "SELECT id FROM jobs ORDER BY id FOR UPDATE SKIP LOCKED"
+        ),
+        vec![vec![spg_storage::Value::Int(2)]]
+    );
+    write_in(&mut deleting, tx, "ROLLBACK").unwrap();
+
+    let changed = rows(
+        &mut updating.enter_write(),
+        "UPDATE jobs SET value = value + 1 WHERE id = 1 RETURNING value",
+    );
+    assert_eq!(changed, vec![vec![spg_storage::Value::Int(11)]]);
+    assert_eq!(
+        cells(&mut updating, "SELECT count(*) FROM deleted_jobs"),
+        "0"
+    );
+}
