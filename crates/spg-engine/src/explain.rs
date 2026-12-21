@@ -6,8 +6,13 @@
 
 mod function_cost;
 mod join_filters;
+mod json;
 mod merge;
 mod named;
+mod scan;
+
+use merge::{MergeTarget, TargetDisplay, TargetMember};
+use scan::{Scan, scan_node};
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -253,7 +258,7 @@ pub(crate) fn collect_column_refs(expr: &Expr, out: &mut Vec<spg_sql::ast::Colum
 /// sub-plan labels (PG's `CTE <name>` blocks render without `->  `).
 struct PlanNode {
     head: String,
-    merge_target: Option<(String, String)>,
+    merge_target: Option<MergeTarget>,
     merge_stats: Option<crate::dml::merge_stats::MergeStats>,
     join_type: Option<&'static str>,
     scan_alias: Option<String>,
@@ -659,195 +664,6 @@ fn current_of_scan(n: &mut PlanNode, w: Option<&Expr>) {
     }
 }
 
-/// else `Seq Scan on <t>` with the WHERE in `Filter:`. SPG's real access
-/// decision, in PostgreSQL's vocabulary.
-fn scan_node(
-    engine: &Engine,
-    name: &str,
-    alias: Option<&str>,
-    where_: Option<&Expr>,
-    cte_names: &[String],
-    index_only: bool,
-    only: bool,
-) -> PlanNode {
-    // a node names its relation without its schema, as PostgreSQL's does
-    let shown = spg_sql::namespace::bare_of(name);
-    let alias_sfx = named::alias_suffix(shown, name, alias);
-    // A FROM item naming a CTE renders as PG's materialized-CTE scan.
-    if cte_names.iter().any(|c| c == name) {
-        let mut n = PlanNode::new(alloc::format!("CTE Scan on {name}{alias_sfx}"));
-        if let Some(w) = where_ {
-            n.attrs
-                .push(alloc::format!("Filter: {}", pg_cond(&unqualified(w))));
-        }
-        return n;
-    }
-    // A partitioned table is PG's Append over the partitions that survive
-    // pruning, an inheritance parent over itself and every descendant;
-    // one member left is scanned alone, under the parent's alias.
-    let cat = engine.active_catalog();
-    let cols = cat
-        .get(name)
-        .map(|t| t.schema().columns.clone())
-        .unwrap_or_default();
-    let typed = |w: &Expr| crate::explain_typed::cond(engine, &cols, w);
-    let seek_shown = |w: &Expr| crate::explain_typed::index_cond(engine, &cols, w);
-    let key = &engine.relation_key(name);
-    let members = if crate::partition::is_partition_parent(cat, key) {
-        crate::partition_prune::kept_leaves(cat, key, where_)
-    } else if !only && crate::partition::has_inheritance_children(cat, key) {
-        let mut m = alloc::vec![key.clone()];
-        m.extend(crate::partition::inheritance_descendants(cat, key));
-        Some(m)
-    } else {
-        None
-    };
-    if let Some(members) = members {
-        let label = alias.unwrap_or(spg_sql::namespace::relname(name));
-        return named::hierarchy_scan(&members, label, where_, typed);
-    }
-    // ask every seek the executor asks (btree / hash, then the GIN ones
-    // for containment and full-text), so the node is the scan that runs
-    let seek = where_.and_then(|w| {
-        let table = engine.active_catalog().get(name)?;
-        let cols = &table.schema().columns;
-        let a = alias.unwrap_or(name);
-        let snap = engine.current_snapshot();
-        try_index_seek(
-            w,
-            cols,
-            engine.active_catalog(),
-            table,
-            a,
-            &snap,
-            engine.sess().speaks_mysql,
-        )
-        .map(|_| ())
-        .or_else(|| crate::index_access::try_gin_jsonb_seek(w, cols, table, a, &snap).map(|_| ()))
-        // NOT covered here: `try_gin_seek`, the full-text door. It needs a
-        // catalog and an `EvalContext` this node does not build, so a
-        // `@@ to_tsquery(...)` that really does use its GIN index still
-        // prints `Seq Scan`. Named rather than left looking handled --
-        // the honest half of a fix is saying which half it is.
-    });
-    let table_rows = engine
-        .active_catalog()
-        .get(name)
-        .map(|t| t.rows().len() as u64)
-        .unwrap_or(0);
-    let width = engine
-        .active_catalog()
-        .get(name)
-        .map(|t| est_width(&t.schema().columns))
-        .unwrap_or(8);
-    // v7.39 (round 565) — `try_index_seek` carries a selectivity ceiling
-    // (a seek that reads most of the table is worse than the scan it
-    // replaces). The index-only walk has none by design — it touches no
-    // row — so a wide range over a small table takes it while this gate
-    // said Seq Scan. The node has to follow the executor, not the gate.
-    let mut node = if seek.is_some() || index_only {
-        // v7.39 (round 226) — PG splits the predicate: the indexed conjunct
-        // goes to Index Cond, everything else to a Filter line beneath it.
-        let a = alias.unwrap_or(name);
-        let split = where_.map(|w| split_index_cond(engine, name, a, w));
-        // the index that serves the condition, not the table's first B-tree
-        let idx_name = split
-            .as_ref()
-            .and_then(|(cond, _)| cond.as_ref().copied())
-            .or(where_)
-            .and_then(|c| index_name_for_cond(engine, name, a, c))
-            .or_else(|| {
-                engine.active_catalog().get(name).and_then(|t| {
-                    t.indices()
-                        .iter()
-                        .find(|i| {
-                            matches!(
-                                i.kind,
-                                spg_storage::IndexKind::BTree(_)
-                                    | spg_storage::IndexKind::BTreeMulti(_)
-                            )
-                        })
-                        .map(|i| i.name.clone())
-                })
-            })
-            .unwrap_or_else(|| alloc::format!("{name}_idx"));
-        // v7.39 (round 565) — PG distinguishes the scan that reads rows
-        // from the one that answers out of the index, and so does the
-        // executor: round 560 added the second and round 564 measured
-        // them 2x apart at 50k rows. EXPLAIN called both "Index Scan",
-        // so the two plans read identically to anyone comparing them —
-        // and EXPLAIN is the first thing a performance question opens.
-        let verb = if index_only {
-            "Index Only Scan using"
-        } else {
-            "Index Scan using"
-        };
-        let idx_name = spg_sql::namespace::bare_of(&idx_name);
-        let mut n = PlanNode::new(alloc::format!("{verb} {idx_name} on {shown}{alias_sfx}"));
-        // r1038 — the conjunct this plan SEEKS, taken before `split` is
-        // consumed below. `None` from the split means the seek took the
-        // whole predicate, so `where_` is that conjunct.
-        let seek_cond: Option<&Expr> = split.as_ref().and_then(|(c, _)| *c).or(where_);
-        if let Some(w) = where_ {
-            let (cond, residual) = split.expect("computed alongside where_");
-            match cond {
-                Some(c) => {
-                    n.attrs.push(alloc::format!(
-                        "Index Cond: {}",
-                        seek_shown(&unqualified(c))
-                    ));
-                    if !residual.is_empty() {
-                        let shown = residual.iter().map(|e| typed(&unqualified(e)));
-                        let shown: Vec<String> = shown.collect();
-                        n.attrs
-                            .push(alloc::format!("Filter: {}", conjoined(&shown)));
-                    }
-                }
-                // v7.39 (round 551) — the seek took the WHOLE predicate
-                // (a two-sided range is one seek, not two conjuncts), so
-                // there is no residual. This used to print the same
-                // expression twice: once as Index Cond and again as a
-                // Filter, which reads as a re-check that does not happen.
-                None => n
-                    .attrs
-                    .push(alloc::format!("Index Cond: {}", seek_shown(w))),
-            }
-        }
-        // r1035 — ask the index rather than guessing, when it is cheap.
-        //
-        // r1038 — ask it about the conjunct this plan says it SEEKS, not
-        // about the whole predicate. `WHERE id = 7 AND ts > <x>` seeks the
-        // equality and filters the range; counting the range there gave a
-        // node that printed `Index Cond: (id = 7)` above `rows=199`, an
-        // estimate for work the plan does not do.
-        let rows = real_range_rows(engine, name, alias, seek_cond)
-            .unwrap_or_else(|| est_scan_rows(table_rows, where_, true));
-        // Index descent + per-row fetch (SPG's own constants, PG's format).
-        n.cost = Some((0.15, 0.15 + 8.0 + rows as f64 * 0.01, rows, width));
-        n
-    } else {
-        let mut n = PlanNode::new(alloc::format!("Seq Scan on {shown}{alias_sfx}"));
-        let filtered = where_.is_some();
-        if let Some(w) = where_ {
-            n.attrs
-                .push(alloc::format!("Filter: {}", typed(&unqualified(w))));
-        }
-        let rows = real_range_rows(engine, name, alias, where_)
-            .unwrap_or_else(|| est_scan_rows(table_rows, where_, false));
-        let total = 1.0
-            + table_rows as f64 * 0.01
-            + if filtered {
-                table_rows as f64 * 0.0025
-            } else {
-                0.0
-            };
-        n.cost = Some((0.0, total, rows, width));
-        n
-    };
-    node.scan_alias = alias.map(String::from);
-    node
-}
-
 /// Cost roll-ups for the wrapper nodes: derived from the child's total +
 /// a per-row CPU term. SPG's own model in PG's clothes.
 fn child_cost(n: &PlanNode) -> (f64, f64, u64, u64) {
@@ -1073,8 +889,8 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
     let mut push = |k: &str, v: Prop| p.push((String::from(k), v));
     // "Node Type" + the structural keys PG derives from the node head.
     let head = node.head.as_str();
-    let (node_type, rel, idx) = if let Some((relation, _)) = &node.merge_target {
-        ("ModifyTable", Some(relation.as_str()), None)
+    let (node_type, rel, idx) = if let Some(target) = &node.merge_target {
+        ("ModifyTable", Some(target.relation.as_str()), None)
     } else if node.join_type.is_some() {
         let implementation = if head.starts_with("Hash") {
             "Hash Join"
@@ -1156,7 +972,7 @@ fn node_props(node: &PlanNode, with_costs: bool, parent_rel: Option<&str>) -> Ve
         push("Relation Name", Prop::Str(String::from(r)));
         let alias = node.merge_target.as_ref().map_or_else(
             || node.scan_alias.as_deref().unwrap_or(r),
-            |(_, alias)| alias,
+            |target| target.alias.as_str(),
         );
         push("Alias", Prop::Str(String::from(alias)));
     }
@@ -1212,62 +1028,6 @@ fn child_rel(node: &PlanNode, i: usize) -> &'static str {
         (_, 0) => "Outer",
         _ => "Inner",
     }
-}
-
-/// v7.39 (round 226 / round 228) — PG's FORMAT JSON: a one-element array
-/// holding `{"Plan": {…}}`, pretty-printed two spaces per level exactly as
-/// PG does, children nested under "Plans".
-fn render_json_plan(node: &PlanNode, with_costs: bool) -> String {
-    fn obj(
-        node: &PlanNode,
-        with_costs: bool,
-        parent_rel: Option<&str>,
-        ind: usize,
-        out: &mut String,
-    ) {
-        let pad = " ".repeat(ind);
-        let inner = " ".repeat(ind + 2);
-        out.push_str("{\n");
-        let props = node_props(node, with_costs, parent_rel);
-        let last = props.len().saturating_sub(1);
-        for (i, (k, v)) in props.iter().enumerate() {
-            out.push_str(&inner);
-            out.push_str(&json_string_lit(k));
-            out.push_str(": ");
-            match v {
-                Prop::Str(s) => out.push_str(&json_string_lit(s)),
-                Prop::Bare(s) => out.push_str(s),
-                Prop::List(items) => {
-                    let its: Vec<String> = items.iter().map(|s| json_string_lit(s)).collect();
-                    out.push_str(&alloc::format!("[{}]", its.join(", ")));
-                }
-            }
-            if i != last || !node.children.is_empty() {
-                out.push(',');
-            }
-            out.push('\n');
-        }
-        if !node.children.is_empty() {
-            out.push_str(&inner);
-            out.push_str("\"Plans\": [\n");
-            for (i, c) in node.children.iter().enumerate() {
-                out.push_str(&" ".repeat(ind + 4));
-                obj(c, with_costs, Some(child_rel(node, i)), ind + 4, out);
-                if i + 1 != node.children.len() {
-                    out.push(',');
-                }
-                out.push('\n');
-            }
-            out.push_str(&inner);
-            out.push_str("]\n");
-        }
-        out.push_str(&pad);
-        out.push('}');
-    }
-    let mut out = String::from("[\n  {\n    \"Plan\": ");
-    obj(node, with_costs, None, 4, &mut out);
-    out.push_str("\n  }\n]");
-    out
 }
 
 /// v7.39 (round 228) — PG's FORMAT XML: the `<explain>` envelope with the
@@ -1373,15 +1133,30 @@ enum JoinPlan {
     MergePairs,
 }
 
+struct BuiltPlan {
+    node: PlanNode,
+    members: Vec<TargetMember>,
+}
+
+impl From<PlanNode> for BuiltPlan {
+    fn from(node: PlanNode) -> Self {
+        Self {
+            node,
+            members: Vec::new(),
+        }
+    }
+}
+
 fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
-    build_plan_tree_with_join(stmt, engine, JoinPlan::Select)
+    build_plan_tree_with_join(stmt, engine, JoinPlan::Select, TargetDisplay::Ordinary).node
 }
 
 fn build_plan_tree_with_join(
     stmt: &SelectStatement,
     engine: &Engine,
     join_plan: JoinPlan,
-) -> PlanNode {
+    target_display: TargetDisplay,
+) -> BuiltPlan {
     let cte_names: Vec<String> = stmt.ctes.iter().map(|c| c.name.clone()).collect();
     // UNION family: every branch under one Append (PG uses Append for
     // UNION ALL and wraps distinct set-ops further; Phase 0 renders the
@@ -1405,8 +1180,9 @@ fn build_plan_tree_with_join(
             }
         }
         root.cost = Some((0.0, total + rows as f64 * 0.0025, rows, width));
-        return root;
+        return root.into();
     }
+    let mut members = Vec::new();
     // Base: FROM-less SELECT is PG's Result node.
     let mut node = match &stmt.from {
         None => {
@@ -1415,60 +1191,37 @@ fn build_plan_tree_with_join(
             r
         }
         Some(from) => {
-            // v7.39 (round 588) — the executor now takes an equi-join key out
-            // of the WHERE clause when the ON clause has none, so
-            // `FROM a, b WHERE a.id = b.id` really does hash. Ask the same
-            // question here, by qualifier, or EXPLAIN would keep naming a
-            // Nested Loop that no longer runs — and a promoted conjunct is
-            // the join's condition now, so it leaves the scan's Filter line.
             let where_eq = where_equi_join_conds(from, stmt.where_.as_ref());
-            let promoted_all: alloc::vec::Vec<&Expr> = (0..from.joins.len())
-                .filter(|&i| {
-                    !from.joins[i].on.as_ref().is_some_and(|on| {
-                        matches!(on, Expr::Binary { op, .. } if matches!(op, spg_sql::ast::BinOp::Eq))
-                    })
-                })
-                .filter_map(|i| promoted_key_for(from, i, &where_eq))
-                .collect();
-            let scan_where = without_conjuncts(stmt.where_.as_ref(), &promoted_all);
-            let split = engine.split_join_where(
-                from,
-                scan_where
-                    .as_ref()
-                    .or(stmt.where_.as_ref().filter(|_| promoted_all.is_empty())),
-                &stmt.ctes,
+            let split = join_filters::scan_filters(engine, stmt, from, &where_eq);
+            let mut left = join_filters::primary_plan(
+                engine,
+                stmt,
+                &from.primary,
+                split.items[0].as_ref(),
+                &cte_names,
             );
-            let item_plan = |t: &spg_sql::ast::TableRef, f: Option<&Expr>| {
-                join_filters::item_plan(engine, t, f, &cte_names)
-            };
-            let function = join_filters::function_scan(engine, &from.primary, None).is_some();
-            let mut left = match from.primary.lateral_subquery {
-                _ if function => item_plan(&from.primary, split.items[0].as_ref()),
-                Some(_) => item_plan(&from.primary, split.items[0].as_ref()),
-                None => scan_node(
-                    engine,
-                    &named::reached(engine, &from.primary.name, from.primary.qualified),
-                    from.primary.alias.as_deref(),
-                    split.items[0].as_ref(),
-                    &cte_names,
-                    engine.stmt_takes_index_only_scan(stmt),
-                    from.primary.only,
-                ),
-            };
             // Fold joins left-deep: equality ON -> Hash Join (right side
             // wrapped in a Hash node, like PG); anything else -> Nested Loop with a Join Filter.
             for (jidx, j) in from.joins.iter().enumerate() {
-                // v7.40.6 — the joined side is a sub-plan too when it is
-                // a derived table. v7.40.5 fixed the FROM position and
-                // left this one, on the reasoning that a join folds into
-                // the left-deep chain below; it does, and the chain takes
-                // whatever node it is handed. Measured against PG 18.6, before:
-                //
-                //     ->  Hash  (rows=0)
-                //           ->  Seq Scan on z  (rows=0)
-                //
-                // for a sub-SELECT that produced twenty thousand rows.
-                let right = item_plan(&j.table, split.items[jidx + 1].as_ref());
+                // the synthetic MERGE join puts its target in the first right input
+                let display = if jidx == 0 {
+                    target_display
+                } else {
+                    TargetDisplay::Ordinary
+                };
+                let BuiltPlan {
+                    node: right,
+                    members: right_members,
+                } = join_filters::item_plan(
+                    engine,
+                    &j.table,
+                    split.items[jidx + 1].as_ref(),
+                    &cte_names,
+                    display,
+                );
+                if display == TargetDisplay::Members {
+                    members = right_members;
+                }
                 // what reads several items filters the last join
                 let on_true =
                     matches!(j.on, Some(Expr::Literal(spg_sql::ast::Literal::Bool(true))));
@@ -1727,7 +1480,7 @@ fn build_plan_tree_with_join(
         block.children.push(PlanNode::new(head));
         node.children.insert(0, block);
     }
-    node
+    BuiltPlan { node, members }
 }
 
 /// v4.26 → v7.39 (round 224) — render the plan for `EXPLAIN <select>` in
@@ -1788,6 +1541,9 @@ fn render_costed(tree: &PlanNode, with_costs: bool, out: &mut Vec<String>) {
         }
         out.push(head);
         let attr_pad = " ".repeat(6 * depth + 2);
+        if let Some(target) = &node.merge_target {
+            target.render_text_members(&attr_pad, out);
+        }
         if let Some(stats) = &node.merge_stats {
             let counts: Vec<_> = stats
                 .tuple_counts()
@@ -1851,6 +1607,16 @@ impl Engine {
 }
 
 impl Engine {
+    fn analyze_dml_plan(
+        &self,
+        e: &spg_sql::ast::ExplainStatement,
+    ) -> Result<PlanNode, EngineError> {
+        match self.mysql_explain_display(e).inner.as_ref() {
+            spg_sql::ast::Statement::Merge(m) => self.merge_plan_tree(m, TargetDisplay::Ordinary),
+            dml => Ok(self.dml_plan_tree(dml).expect("ANALYZE DML builds a tree")),
+        }
+    }
+
     /// v7.39 (round 286) — `EXPLAIN ANALYZE <INSERT|UPDATE|DELETE>`.
     ///
     /// PG's ANALYZE really runs the statement — it does not plan-and-
@@ -1869,10 +1635,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         let merge = matches!(&*e.inner, spg_sql::ast::Statement::Merge(_));
-        let mut tree = match self.mysql_explain_display(e).inner.as_ref() {
-            spg_sql::ast::Statement::Merge(m) => self.merge_plan_tree(m)?,
-            dml => self.dml_plan_tree(dml).expect("ANALYZE DML builds a tree"),
-        };
+        let mut tree = self.analyze_dml_plan(e)?;
         let started = self.clock.map(|f| f());
         let mut inner = (*e.inner).clone();
         self.place_current_of(&mut inner)?;
@@ -1948,7 +1711,7 @@ impl Engine {
                 Some(s)
             }
             spg_sql::ast::Statement::Merge(m) => {
-                let root = self.merge_plan_tree(m)?;
+                let root = self.merge_explain_plan(m, e)?;
                 render_costed(&root, !e.costs_off, &mut lines);
                 plan_tree = Some(root);
                 None
@@ -2160,7 +1923,7 @@ impl Engine {
                 .collect(),
             spg_sql::ast::ExplainFormat::Json => {
                 let body = match plan_tree {
-                    Some(tree) => render_json_plan(tree, !e.costs_off),
+                    Some(tree) => json::render_json_plan(tree, !e.costs_off),
                     None => {
                         let mut b = alloc::string::String::from("[");
                         for (i, l) in lines.iter().enumerate() {

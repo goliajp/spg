@@ -5,9 +5,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{BinOp, Expr, FromClause, SelectItem, TableRef};
+use spg_sql::ast::{BinOp, Expr, FromClause, SelectItem, SelectStatement, TableRef};
 
-use super::{PlanNode, build_plan_tree, pg_cond, scan_node, unqualified};
+use super::{
+    BuiltPlan, PlanNode, Scan, TargetDisplay, build_plan_tree, named, pg_cond, promoted_key_for,
+    scan_node, unqualified, without_conjuncts,
+};
 use crate::Engine;
 
 /// The WHERE of a join, divided: the conditions of each FROM item (the
@@ -106,19 +109,23 @@ pub(super) fn item_plan(
     t: &TableRef,
     f: Option<&Expr>,
     cte_names: &[String],
-) -> PlanNode {
+    target_display: TargetDisplay,
+) -> BuiltPlan {
     if let Some(n) = function_scan(engine, t, f) {
-        return n;
+        return n.into();
     }
     let Some(inner) = t.lateral_subquery.as_deref() else {
         return scan_node(
             engine,
-            &super::named::reached(engine, &t.name, t.qualified),
-            t.alias.as_deref(),
-            f,
-            cte_names,
-            false,
-            t.only,
+            Scan {
+                name: &named::reached(engine, &t.name, t.qualified),
+                alias: t.alias.as_deref(),
+                where_: f,
+                cte_names,
+                index_only: false,
+                only: t.only,
+                target_display,
+            },
         );
     };
     let simple = inner.group_by.is_none()
@@ -138,6 +145,59 @@ pub(super) fn item_plan(
         }
         None => build_plan_tree(inner, engine),
     }
+    .into()
+}
+
+pub(super) fn scan_filters(
+    engine: &Engine,
+    stmt: &SelectStatement,
+    from: &FromClause,
+    where_eq: &[&Expr],
+) -> Split {
+    // a WHERE conjunct promoted to a join key no longer appears as a scan filter
+    let promoted_all: Vec<&Expr> = (0..from.joins.len())
+        .filter(|&i| {
+            !from.joins[i]
+                .on
+                .as_ref()
+                .is_some_and(|on| matches!(on, Expr::Binary { op: BinOp::Eq, .. }))
+        })
+        .filter_map(|i| promoted_key_for(from, i, where_eq))
+        .collect();
+    let scan_where = without_conjuncts(stmt.where_.as_ref(), &promoted_all);
+    engine.split_join_where(
+        from,
+        scan_where
+            .as_ref()
+            .or(stmt.where_.as_ref().filter(|_| promoted_all.is_empty())),
+        &stmt.ctes,
+    )
+}
+
+pub(super) fn primary_plan(
+    engine: &Engine,
+    stmt: &SelectStatement,
+    table: &TableRef,
+    filter: Option<&Expr>,
+    cte_names: &[String],
+) -> PlanNode {
+    let function = function_scan(engine, table, None).is_some();
+    if function || table.lateral_subquery.is_some() {
+        return item_plan(engine, table, filter, cte_names, TargetDisplay::Ordinary).node;
+    }
+    scan_node(
+        engine,
+        Scan {
+            name: &named::reached(engine, &table.name, table.qualified),
+            alias: table.alias.as_deref(),
+            where_: filter,
+            cte_names,
+            index_only: engine.stmt_takes_index_only_scan(stmt),
+            only: table.only,
+            target_display: TargetDisplay::Ordinary,
+        },
+    )
+    .node
 }
 
 /// A function in FROM, PostgreSQL's Function Scan on it, its own conditions

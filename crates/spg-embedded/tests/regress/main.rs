@@ -51,6 +51,7 @@ mod replay_older_compaction_920;
 mod replay_older_dates_920;
 mod replay_older_frozen_rows_920;
 mod replay_older_invoker_920;
+mod replay_older_merge_targets_920;
 mod replay_older_mysql_log_920;
 mod replay_older_release_log_920;
 mod returning_durability_round180;

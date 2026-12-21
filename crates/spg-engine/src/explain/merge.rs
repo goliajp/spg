@@ -1,10 +1,46 @@
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use spg_sql::ast::{JoinKind, MergeStatement, Statement};
+use spg_sql::ast::{
+    ExplainFormat, ExplainStatement, JoinKind, MergeStatement, SelectStatement, Statement,
+};
 
-use super::{JoinPlan, PlanNode, build_plan_tree_with_join, named};
+use super::{BuiltPlan, JoinPlan, PlanNode, build_plan_tree_with_join, named};
 use crate::dml::merge_stats::{MergeStage, MergeStageKind, MergeStats};
 use crate::{Engine, EngineError};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TargetDisplay {
+    Ordinary,
+    Members,
+}
+
+pub(super) struct TargetMember {
+    pub(super) key: String,
+    pub(super) alias: String,
+}
+
+impl TargetMember {
+    pub(super) fn relation(&self) -> &str {
+        spg_sql::namespace::relname(&self.key)
+    }
+}
+
+pub(super) struct MergeTarget {
+    pub(super) relation: String,
+    pub(super) alias: String,
+    pub(super) members: Vec<TargetMember>,
+}
+
+impl MergeTarget {
+    pub(super) fn render_text_members(&self, pad: &str, out: &mut Vec<String>) {
+        for member in &self.members {
+            let relation = member.relation();
+            let suffix = named::alias_suffix(relation, relation, Some(&member.alias));
+            out.push(alloc::format!("{pad}Merge on {relation}{suffix}"));
+        }
+    }
+}
 
 pub(super) fn apply_merge_stats(root: &mut PlanNode, stats: MergeStats) {
     if let Some(stages) = &stats.stages {
@@ -90,7 +126,24 @@ fn annotate_merge_join(join: &mut PlanNode, stats: &MergeStats) {
 }
 
 impl Engine {
-    pub(super) fn merge_plan_tree(&self, merge: &MergeStatement) -> Result<PlanNode, EngineError> {
+    pub(super) fn merge_explain_plan(
+        &self,
+        merge: &MergeStatement,
+        explain: &ExplainStatement,
+    ) -> Result<PlanNode, EngineError> {
+        let target_display = if !self.sess().speaks_mysql
+            && !explain.analyze
+            && !explain.verbose
+            && matches!(explain.format, ExplainFormat::Text | ExplainFormat::Json)
+        {
+            TargetDisplay::Members
+        } else {
+            TargetDisplay::Ordinary
+        };
+        self.merge_plan_tree(merge, target_display)
+    }
+
+    fn describe_merge_join(&self, merge: &MergeStatement) -> Result<SelectStatement, EngineError> {
         if let Some(source) = &merge.source_select {
             if merge.ctes.is_empty() {
                 self.acl_check_select(source)?;
@@ -105,6 +158,15 @@ impl Engine {
         let Statement::Select(joined) = joined else {
             unreachable!()
         };
+        Ok(joined)
+    }
+
+    pub(super) fn merge_plan_tree(
+        &self,
+        merge: &MergeStatement,
+        target_display: TargetDisplay,
+    ) -> Result<PlanNode, EngineError> {
+        let joined = self.describe_merge_join(merge)?;
         let target = self.relation_key(&merge.target);
         let catalog = self.active_catalog();
         let plan = if crate::partition::is_partition_parent(catalog, &target)
@@ -114,7 +176,10 @@ impl Engine {
         } else {
             JoinPlan::MergePairs
         };
-        let mut child = build_plan_tree_with_join(&joined, self, plan);
+        let BuiltPlan {
+            node: mut child,
+            members,
+        } = build_plan_tree_with_join(&joined, self, plan, target_display);
         let kind = joined.from.as_ref().expect("MERGE has a join").joins[0].kind;
         child.join_type = Some(match kind {
             JoinKind::Inner => "Inner",
@@ -129,7 +194,11 @@ impl Engine {
             root.head.push(' ');
             root.head.push_str(merge.target_name());
         }
-        root.merge_target = Some((String::from(name), String::from(merge.target_name())));
+        root.merge_target = Some(MergeTarget {
+            relation: String::from(name),
+            alias: String::from(merge.target_name()),
+            members,
+        });
         root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
         root.children.push(child);
         Ok(root)

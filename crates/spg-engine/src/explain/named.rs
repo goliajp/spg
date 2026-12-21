@@ -5,7 +5,9 @@ use alloc::string::String;
 
 use spg_sql::ast::Expr;
 
-use super::{PlanNode, current_of_scan, scan_node, unqualified};
+use super::{
+    BuiltPlan, PlanNode, Scan, TargetDisplay, TargetMember, current_of_scan, scan_node, unqualified,
+};
 use crate::Engine;
 
 /// The head of a write's node.
@@ -29,38 +31,48 @@ pub(super) fn alias_suffix(shown: &str, name: &str, alias: Option<&str>) -> Stri
 }
 
 pub(super) fn hierarchy_scan(
-    members: &[String],
+    keys: alloc::vec::Vec<String>,
     label: &str,
     where_: Option<&Expr>,
     typed: impl Fn(&Expr) -> String,
-) -> PlanNode {
-    let scan = |member: &str, alias: &str| {
-        let member = spg_sql::namespace::relname(member);
-        let suffix = alias_suffix(member, member, Some(alias));
-        let mut node = PlanNode::new(alloc::format!("Seq Scan on {member}{suffix}"));
-        node.scan_alias = Some(String::from(alias));
+    target_display: TargetDisplay,
+) -> BuiltPlan {
+    let mut members = alloc::vec::Vec::new();
+    let mut scan = |key: String, alias: String| {
+        let relation = spg_sql::namespace::relname(&key);
+        let suffix = alias_suffix(relation, relation, Some(&alias));
+        let mut node = PlanNode::new(alloc::format!("Seq Scan on {relation}{suffix}"));
+        if target_display == TargetDisplay::Members {
+            members.push(TargetMember {
+                key,
+                alias: alias.clone(),
+            });
+        }
+        node.scan_alias = Some(alias);
         if let Some(w) = where_ {
             node.attrs
                 .push(alloc::format!("Filter: {}", typed(&unqualified(w))));
         }
         node
     };
-    match members {
-        [one] => scan(one, label),
-        [] => {
+    let mut keys = keys.into_iter();
+    let node = match keys.next() {
+        None => {
             let mut node = PlanNode::new(String::from("Result"));
             node.attrs.push(String::from("One-Time Filter: false"));
             node
         }
-        many => {
+        Some(one) if keys.as_slice().is_empty() => scan(one, String::from(label)),
+        Some(first) => {
             let mut node = PlanNode::new(String::from("Append"));
-            for (i, member) in many.iter().enumerate() {
+            for (i, key) in core::iter::once(first).chain(keys).enumerate() {
                 node.children
-                    .push(scan(member, &alloc::format!("{label}_{}", i + 1)));
+                    .push(scan(key, alloc::format!("{label}_{}", i + 1)));
             }
             node
         }
-    }
+    };
+    BuiltPlan { node, members }
 }
 
 /// An UPDATE's or a DELETE's plan: the write over the scan of its relation,
@@ -76,7 +88,19 @@ pub(super) fn write_plan(
     let shown = spg_sql::namespace::bare_of(table);
     let head = alloc::format!("{verb} on {shown}{}", alias_suffix(shown, table, alias));
     let name = reached(engine, table, qualified);
-    let mut scan = scan_node(engine, &name, alias, where_, &[], false, true);
+    let mut scan = scan_node(
+        engine,
+        Scan {
+            name: &name,
+            alias,
+            where_,
+            cte_names: &[],
+            index_only: false,
+            only: true,
+            target_display: TargetDisplay::Ordinary,
+        },
+    )
+    .node;
     current_of_scan(&mut scan, where_);
     let mut root = PlanNode::new(head);
     root.cost = scan.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
