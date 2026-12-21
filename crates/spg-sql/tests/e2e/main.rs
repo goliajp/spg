@@ -16,6 +16,7 @@ mod e2e_table_constraints;
     clippy::unusual_byte_groupings
 )]
 mod fuzz;
+mod modified_literal;
 mod mysql_table_maintenance;
 mod parse_notices_public;
 mod readonly_classifier;

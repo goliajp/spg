@@ -117,7 +117,7 @@ impl Parser {
     }
 
     /// `( n [, n] … )` of signed integers at token `from`, and how many tokens it spans.
-    fn typmod_numbers(&self, from: usize) -> Option<(Vec<i64>, usize)> {
+    pub(super) fn typmod_numbers(&self, from: usize) -> Option<(Vec<i64>, usize)> {
         let mut i = from;
         if !matches!(self.tokens.get(i), Some(Token::LParen)) {
             return None;

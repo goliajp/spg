@@ -36,6 +36,24 @@ impl Parser {
             target,
         }
     }
+
+    /// The string after `TIME|TIMESTAMP WITH|WITHOUT TIME ZONE`.
+    #[inline(never)]
+    pub(super) fn zoned_literal(&mut self, base: &str, with_tz: bool) -> Expr {
+        let Token::String(lit) = self.advance() else {
+            unreachable!("guard checked a string token");
+        };
+        let target = match (base.eq_ignore_ascii_case("time"), with_tz) {
+            (true, true) => named(String::from("timetz")),
+            (true, false) => named(String::from("time")),
+            (false, true) => CastTarget::Timestamptz,
+            (false, false) => CastTarget::Timestamp,
+        };
+        Expr::Cast {
+            expr: alloc::boxed::Box::new(Expr::Literal(Literal::String(lit))),
+            target,
+        }
+    }
 }
 
 /// v7.37 — map a scalar type keyword to its [`CastTarget`] for the PG

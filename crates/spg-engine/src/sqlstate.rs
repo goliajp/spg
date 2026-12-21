@@ -172,8 +172,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         if msg.contains("cannot be less than MINVALUE")
             || msg.contains("cannot be greater than MAXVALUE")
             || msg.contains("INCREMENT must not be zero")
-            || msg.contains("invalid INTERVAL type modifier")
-            || msg.contains(") precision must not be negative")
+            || (msg.contains("invalid ") && msg.ends_with("type modifier"))
+            || msg.contains(" precision must not be negative")
         {
             return (alloc::borrow::Cow::Borrowed("22023"), msg);
         }

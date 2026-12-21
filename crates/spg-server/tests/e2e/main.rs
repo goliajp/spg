@@ -1339,6 +1339,7 @@ mod e2e_type_layout_920;
 mod e2e_type_path_order_920;
 mod e2e_type_precision_920;
 mod e2e_type_rows_920;
+mod e2e_typed_literal_precision_920;
 mod e2e_tz_abbrevs_zone_920;
 mod e2e_uncorrelated_once_920;
 mod e2e_undefined_collation_920;

@@ -720,6 +720,7 @@ mod language;
 mod large_objects;
 mod merge_insert;
 mod merge_source;
+mod modified_literal;
 mod mysql_alter_view;
 mod mysql_columns;
 mod mysql_database;
@@ -18298,6 +18299,12 @@ impl Parser {
             }
             Token::LBracket => self.parse_vector_literal_body(),
             Token::Extract => self.parse_extract_atom(),
+            // `time(3) '…'`, its string required
+            name @ (Token::Ident(_) | Token::QuotedIdent(_) | Token::Interval)
+                if self.modified_literal_ahead(&name) =>
+            {
+                self.modified_literal(name)
+            }
             Token::Interval => self.parse_interval_atom(),
             // `LEFT` / `RIGHT` are reserved-keyword tokens because the
             // grammar dedicates arms for `LEFT [OUTER] JOIN` /
@@ -18338,20 +18345,7 @@ impl Parser {
                     && matches!(self.tokens.get(self.pos + 3), Some(Token::String(_)))
                     && let Some(with_tz) = self.take_zone_suffix() =>
             {
-                let Token::String(lit) = self.advance() else {
-                    unreachable!("guard checked a string token");
-                };
-                let base = s.to_ascii_lowercase();
-                let target = match (base.as_str(), with_tz) {
-                    ("time", true) => CastTarget::Named(alloc::string::String::from("timetz")),
-                    ("time", false) => CastTarget::Named(alloc::string::String::from("time")),
-                    (_, true) => CastTarget::Timestamptz,
-                    (_, false) => CastTarget::Timestamp,
-                };
-                Ok(Expr::Cast {
-                    expr: Box::new(Expr::Literal(Literal::String(lit))),
-                    target,
-                })
+                Ok(self.zoned_literal(&s, with_tz))
             }
             // v7.39 (read01 round 105) — `ARRAY(<subquery>)` constructor:
             // gathers the subquery's single-column rows (in its row order)

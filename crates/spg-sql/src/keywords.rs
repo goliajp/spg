@@ -250,6 +250,14 @@ pub fn is_type_func_name(s: &str) -> bool {
         .is_ok()
 }
 
+/// Whether the unquoted `s`, in any case, can be neither a type's nor a function's name:
+/// a reserved word, or one the grammar gives a syntax of its own (`coalesce`, `substring`).
+#[must_use]
+pub(crate) fn names_no_type(s: &str) -> bool {
+    let s = s.to_ascii_lowercase();
+    QUOTED.binary_search(&s.as_str()).is_ok() && !is_type_func_name(&s) && !is_keyword_type(&s)
+}
+
 /// The one-word type names PostgreSQL's grammar reads as a built-in type
 /// itself when written without quotes, sorted: `numeric` is
 /// `pg_catalog.numeric` whatever the search path holds, where `"numeric"`
