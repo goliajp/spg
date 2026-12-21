@@ -10,6 +10,8 @@ use std::net::TcpStream;
 use crate::common;
 use crate::e2e_error_position_900::{open, query, run};
 
+mod legacy_rows_from_alias;
+
 /// Each `DataRow`'s columns joined with `|`, a NULL as empty.
 fn rows(s: &mut TcpStream, sql: &str) -> Vec<String> {
     let msgs = query(s, sql);
