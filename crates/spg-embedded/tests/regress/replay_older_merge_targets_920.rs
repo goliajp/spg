@@ -99,7 +99,10 @@ fn replay_910_merge_hierarchy_plan_targets() {
         }
         assert_json_targets(db);
         assert_text_targets(db);
-        assert!(db.query("SELECT id, v FROM dst").unwrap().is_empty());
+        assert_eq!(
+            db.query("SELECT id, v FROM dst").unwrap(),
+            Vec::<Vec<Value<'static>>>::new()
+        );
         assert_replayed_rows_and_index(db);
         db.execute("ROLLBACK").unwrap();
     });

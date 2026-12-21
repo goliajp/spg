@@ -269,6 +269,6 @@ mod tests {
         let none = plan(&outside_all);
         assert_eq!(none.node.head, "Result");
         assert_eq!(none.node.attrs, ["One-Time Filter: false"]);
-        assert!(none.members.is_empty());
+        assert_eq!(none.members.first().map(|member| member.relation()), None);
     }
 }
