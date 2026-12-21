@@ -88,6 +88,55 @@ fn for_update_skip_locked() {
 }
 
 #[test]
+fn call_skips_locked_rows_and_holds_the_selected_row() {
+    use crate::e2e_engine_handles_920::{root, write, write_in};
+
+    let mut engine = root();
+    let mut holder = engine.connect();
+    let mut worker = engine.connect();
+    let mut observer = engine.connect();
+    write(&mut holder, "CREATE TABLE jobs (id int PRIMARY KEY)");
+    write(&mut holder, "INSERT INTO jobs VALUES (1), (2), (3)");
+    write(&mut holder, "CREATE ROLE queue_worker");
+    write(&mut holder, "GRANT SELECT, UPDATE ON jobs TO queue_worker");
+    write(
+        &mut holder,
+        "CREATE PROCEDURE claim_job(INOUT chosen int) LANGUAGE plpgsql AS $$
+         BEGIN
+             SELECT id INTO chosen FROM jobs ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED;
+         END $$",
+    );
+
+    let held = holder.alloc_tx_id();
+    write_in(&mut holder, held, "BEGIN").unwrap();
+    write_in(
+        &mut holder,
+        held,
+        "SELECT id FROM jobs WHERE id = 1 FOR UPDATE",
+    )
+    .unwrap();
+
+    let claimed = worker.alloc_tx_id();
+    write_in(&mut worker, claimed, "BEGIN").unwrap();
+    write_in(&mut worker, claimed, "SET ROLE queue_worker").unwrap();
+    let call = rows(write_in(&mut worker, claimed, "CALL claim_job(NULL)").unwrap());
+    assert_eq!(call, vec![vec![Value::Int(2)]]);
+
+    let next = "SELECT id FROM jobs ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED";
+    assert_eq!(
+        rows(observer.enter_write().execute(next).unwrap()),
+        vec![vec![Value::Int(3)]]
+    );
+    write_in(&mut worker, claimed, "ROLLBACK").unwrap();
+
+    assert_eq!(
+        rows(observer.enter_write().execute(next).unwrap()),
+        vec![vec![Value::Int(2)]]
+    );
+    write_in(&mut holder, held, "ROLLBACK").unwrap();
+}
+
+#[test]
 fn for_update_of_specific_table() {
     let mut e = Engine::new();
     setup(&mut e);
