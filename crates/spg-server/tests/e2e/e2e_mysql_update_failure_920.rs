@@ -5,11 +5,10 @@
 //! MySQL's, but for the view check's.
 
 use std::net::TcpStream;
-use std::process::Child;
-use std::time::Duration;
 
+use crate::common::ChildGuard;
 use crate::e2e_mysql_found_rows_920::execute;
-use crate::e2e_mysql_nonstrict_update_null_920::{read_ok, rows, warned};
+use crate::e2e_mysql_nonstrict_update_null_920::{rows, warned};
 use crate::e2e_mysqlwire_query::{auth_open_mode, exec_ok, read_packet, send_query, spawn};
 use crate::e2e_table_locks_920::{connect, ok};
 
@@ -160,39 +159,17 @@ fn a_row_failing_behind_a_trigger_lists_none_either() {
     assert_eq!(all, ["1|1|1|a", "2|2|2|b", "3|3|3|c"]);
 }
 
-/// Under READ COMMITTED the run after a wait takes the rows its first run
-/// matched: one that matches only now is neither changed nor warned of. The
-/// counts must agree; how many rows they are is not asked here.
+mod retry;
+
 #[test]
 fn a_row_the_wait_brought_in_is_not_warned_of() {
-    let (_guard, addr) = spawn();
-    let mut s = auth_open_mode(&addr);
-    for sql in [
-        "CREATE TABLE t (id INT PRIMARY KEY, n INT NOT NULL, u INT)",
-        "INSERT INTO t VALUES (1, 17, 1), (2, 18, 1), (3, 19, 9)",
-        "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        "SET sql_mode = ''",
-    ] {
-        exec_ok(&mut s, sql);
-    }
-    let mut other = auth_open_mode(&addr);
-    exec_ok(&mut other, "BEGIN");
-    exec_ok(&mut other, "UPDATE t SET n = 5 WHERE id = 2");
-    exec_ok(&mut other, "UPDATE t SET u = 1 WHERE id = 3");
-    send_query(&mut s, "UPDATE t SET n = NULL WHERE u = 1");
-    s.set_read_timeout(Some(Duration::from_millis(500)))
-        .unwrap();
-    assert!(s.peek(&mut [0u8; 1]).is_err(), "the row is locked");
-    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-    exec_ok(&mut other, "COMMIT");
-    let (changed, warnings, matched) = read_ok(&mut s);
-    assert_eq!((changed, u64::from(warnings)), (matched, matched));
-    let zeros = rows(&mut s, "SELECT COUNT(*) FROM t WHERE n = 0");
-    assert_eq!(zeros, [matched.to_string()]);
+    retry::check("UPDATE t SET n = 5 WHERE id = 2", "2|6|1|41|0");
+    // The row lock also forces a wait when only id 3 changes version.
+    retry::check("SELECT id FROM t WHERE id = 2 FOR UPDATE", "2|19|1|41|0");
 }
 
 /// Both wires of one server, the MySQL one outside strict mode.
-fn both() -> (Child, TcpStream, TcpStream) {
+fn both() -> (ChildGuard, TcpStream, TcpStream) {
     let dir = crate::e2e_table_locks_920::unique_dir();
     let (child, addrs) = crate::common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
@@ -201,17 +178,18 @@ fn both() -> (Child, TcpStream, TcpStream) {
         .with_pgwire()
         .with_mysqlwire()
         .spawn();
+    let guard = ChildGuard(child);
     let mut my = auth_open_mode(&addrs.mysqlwire.unwrap());
     exec_ok(&mut my, "SET sql_mode = ''");
-    (child, connect(&addrs.pgwire.unwrap()), my)
+    let pg = connect(&addrs.pgwire.unwrap());
+    (guard, pg, my)
 }
 
 /// Past the checks and the row locks the warnings are the statement's
 /// already: a row, or the statement, that fails there takes them back.
 #[test]
 fn a_failure_behind_the_write_takes_the_warnings_back() {
-    let (child, mut pg, mut my) = both();
-    let _guard = crate::common::ChildGuard(child);
+    let (_guard, mut pg, mut my) = both();
     for sql in [
         "CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS \
          $$ BEGIN IF NEW.id = 2 THEN RAISE EXCEPTION 'not this row'; END IF; RETURN NEW; END $$",
@@ -285,8 +263,7 @@ fn a_failure_behind_the_write_takes_the_warnings_back() {
 /// the UPDATE warned of is all that is listed.
 #[test]
 fn an_enum_in_a_moved_row_is_warned_of_once() {
-    let (child, mut pg, mut my) = both();
-    let _guard = crate::common::ChildGuard(child);
+    let (_guard, mut pg, mut my) = both();
     exec_ok(&mut my, "CREATE TABLE src (e ENUM('a', 'b') NOT NULL)");
     for sql in [
         "CREATE TABLE pe (id int NOT NULL, e text NOT NULL) PARTITION BY RANGE (id)",
