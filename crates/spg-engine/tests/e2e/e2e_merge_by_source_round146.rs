@@ -10,7 +10,9 @@
 //! deletes, so once dead row versions preceded a target row (any prior MVCC
 //! update or delete on the table) MERGE mutated the WRONG rows.
 
+use spg_engine::json::{self, JsonValue};
 use spg_engine::{Engine, QueryResult};
+use spg_storage::Value;
 
 fn pairs(e: &mut Engine, sql: &str) -> Vec<(i32, i32)> {
     match e.execute(sql).unwrap() {
@@ -169,5 +171,91 @@ fn by_source_returning() {
             }
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn explain_empty_union_by_source_delete_leaves_partition_rows_intact() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE src (id int, payload int)",
+        "INSERT INTO src VALUES (2,20), (4,40)",
+        "CREATE TABLE dst (id int, payload int) PARTITION BY RANGE (id)",
+        "CREATE TABLE dst_leaf PARTITION OF dst FOR VALUES FROM (0) TO (10)",
+        "INSERT INTO dst VALUES (2,200), (6,600)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+
+    let source = "(SELECT id, payload FROM src WHERE 13 = 14
+                   UNION ALL
+                   SELECT id, payload FROM src WHERE 21 > 22) AS s";
+    let merge = format!(
+        "MERGE INTO dst AS d USING {source} ON d.id = s.id
+         WHEN MATCHED THEN UPDATE SET payload = s.payload + 1
+         WHEN NOT MATCHED BY SOURCE THEN DELETE"
+    );
+    let using_rows = format!("SELECT s.id, s.payload FROM {source} ORDER BY 1, 2");
+    // every target row qualifies for deletion when the source is empty
+    for format in ["TEXT", "JSON"] {
+        assert_empty_union_merge_rows(&mut e, &using_rows, &format!("before {format}"));
+        let sql = format!("EXPLAIN (COSTS OFF, FORMAT {format}) {merge}");
+        let QueryResult::Rows { rows, .. } =
+            e.execute(&sql).unwrap_or_else(|err| panic!("{sql}: {err}"))
+        else {
+            panic!("expected {format} EXPLAIN rows");
+        };
+        let Some(row) = rows.first() else {
+            panic!("expected a {format} plan");
+        };
+        let [Value::Text(plan)] = row.values.as_slice() else {
+            panic!("expected one {format} plan column, got {:?}", row.values);
+        };
+        if format == "TEXT" {
+            assert_eq!(
+                plan.split_whitespace().take(3).collect::<Vec<_>>(),
+                ["Merge", "on", "dst"],
+                "{plan}"
+            );
+        } else {
+            assert_eq!(rows.len(), 1);
+            assert_merge_json_root(plan);
+        }
+        assert_empty_union_merge_rows(&mut e, &using_rows, &format!("after {format}"));
+    }
+}
+
+fn assert_empty_union_merge_rows(e: &mut Engine, using_rows: &str, phase: &str) {
+    for (relation, expected) in [
+        ("dst", [(2, 200), (6, 600)]),
+        ("dst_leaf", [(2, 200), (6, 600)]),
+        ("src", [(2, 20), (4, 40)]),
+    ] {
+        let sql = format!("SELECT id, payload FROM {relation} ORDER BY 1, 2");
+        assert_eq!(pairs(e, &sql), expected, "{relation} {phase}");
+    }
+    assert!(pairs(e, using_rows).is_empty(), "USING rows {phase}");
+}
+
+fn assert_merge_json_root(plan: &str) {
+    let JsonValue::Array(entries) = json::parse(plan).unwrap() else {
+        panic!("expected a JSON plan array, got {plan}");
+    };
+    let [JsonValue::Object(entry)] = entries.as_slice() else {
+        panic!("expected a single JSON plan entry, got {plan}");
+    };
+    let Some((_, JsonValue::Object(root))) = entry.iter().find(|(key, _)| key == "Plan") else {
+        panic!("missing JSON plan root in {plan}");
+    };
+    for (key, expected) in [
+        ("Node Type", "ModifyTable"),
+        ("Operation", "Merge"),
+        ("Relation Name", "dst"),
+    ] {
+        let value = root
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value);
+        assert_eq!(value, Some(&JsonValue::String(expected.into())), "{plan}");
     }
 }
