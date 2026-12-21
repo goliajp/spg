@@ -123,12 +123,14 @@ empty string, `0000-00-00` for a `DATE`, `0000-00-00 00:00:00` for a
 `DATETIME` or `TIMESTAMP`. In strict mode the statement still fails with
 error 1048. SPG 9.1.0 refused it in every mode.
 
-When the `UPDATE` fails outside strict mode, for instance on a duplicate key,
-`SHOW WARNINGS` does not list the warnings of its assignments (1048, 1265,
-1364), nor the rows an `UPDATE IGNORE` had skipped. MySQL lists them up to
-the row that failed, and then the error. Warnings an expression gave, such as
-1292 and 1365, are still listed, with the error after them. The error itself
-is in the error packet either way.
+When the `UPDATE` fails outside strict mode, SPG omits assignment warnings
+(1048, 1265, 1364) and warnings from rows skipped by `UPDATE IGNORE` from
+`SHOW WARNINGS`. MySQL 9.7 can retain assignment warnings from a failed
+update. In MySQL 9.7.4, a duplicate-key failure can list those warnings
+followed by error 1062, and a failing scalar subquery can list error 1242
+between two 1048 warnings. SPG still lists expression warnings such as
+1292 and 1365, followed by the statement error. Both servers send the
+statement error in the error packet.
 
 The all-zero date and time are stored as they are, and MySQL clients and
 `mysqldump` read them back. PostgreSQL has no such date. A PostgreSQL
