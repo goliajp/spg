@@ -12,6 +12,9 @@
 //! the same statements; each state is read again after the server is
 //! killed, and after a checkpoint and another kill.
 
+#[path = "e2e_constant_builtin_calls_920/mod.rs"]
+mod e2e_constant_builtin_calls_920;
+
 use crate::e2e_table_locks_920::{connect, ok, q, spawn, unique_dir};
 use std::net::TcpStream;
 use std::path::Path;

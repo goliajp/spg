@@ -16,10 +16,10 @@ use crate::substitute::{
     walk_delete_exprs_mut, walk_insert_exprs_mut, walk_select_exprs_mut, walk_update_exprs_mut,
 };
 
-type Walk<'a> = &'a mut dyn FnMut(&mut Expr) -> Result<(), EngineError>;
+pub(crate) type Walk<'a> = &'a mut dyn FnMut(&mut Expr) -> Result<(), EngineError>;
 
 /// Every expression of a statement the body check analyses.
-fn walk_statement(stmt: &mut Statement, f: Walk<'_>) -> Result<(), EngineError> {
+pub(crate) fn walk_statement(stmt: &mut Statement, f: Walk<'_>) -> Result<(), EngineError> {
     let mut f = |e: &mut Expr| f(e);
     match stmt {
         Statement::Select(q) => walk_select_exprs_mut(q, &mut f),
@@ -90,6 +90,11 @@ fn relations(stmt: &mut Statement) -> Vec<String> {
         Ok(())
     });
     out
+}
+
+/// Whether `stmt` lists a relation under `name`, which a qualifier then means.
+pub(crate) fn lists(stmt: &mut Statement, name: &str) -> bool {
+    relations(stmt).iter().any(|r| r.eq_ignore_ascii_case(name))
 }
 
 /// A field of a parameter the body wrote qualified: which parameter and

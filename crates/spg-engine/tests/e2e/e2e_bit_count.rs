@@ -22,14 +22,20 @@ fn as_bigint(v: &spg_storage::Value<'_>) -> i64 {
 #[test]
 fn bit_count_int() {
     let mut e = Engine::new();
-    assert_eq!(as_bigint(&first(&mut e, "SELECT bit_count(0)")), 0);
-    assert_eq!(as_bigint(&first(&mut e, "SELECT bit_count(1)")), 1);
+    assert_eq!(as_bigint(&first(&mut e, "SELECT bit_count(0::bit(32))")), 0);
+    assert_eq!(as_bigint(&first(&mut e, "SELECT bit_count(1::bit(32))")), 1);
     // 7 = 0b111
-    assert_eq!(as_bigint(&first(&mut e, "SELECT bit_count(7)")), 3);
+    assert_eq!(as_bigint(&first(&mut e, "SELECT bit_count(7::bit(32))")), 3);
     // 255 = 0b11111111
-    assert_eq!(as_bigint(&first(&mut e, "SELECT bit_count(255)")), 8);
+    assert_eq!(
+        as_bigint(&first(&mut e, "SELECT bit_count(255::bit(32))")),
+        8
+    );
     // 65535 = 0b1111111111111111
-    assert_eq!(as_bigint(&first(&mut e, "SELECT bit_count(65535)")), 16);
+    assert_eq!(
+        as_bigint(&first(&mut e, "SELECT bit_count(65535::bit(32))")),
+        16
+    );
 }
 
 #[test]
@@ -39,7 +45,7 @@ fn bit_count_bigint() {
     assert_eq!(
         as_bigint(&first(
             &mut e,
-            "SELECT bit_count(9223372036854775807::bigint)"
+            "SELECT bit_count(9223372036854775807::bigint::bit(64))"
         )),
         63
     );
@@ -63,7 +69,7 @@ fn bit_count_bytea() {
 fn bit_count_null() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, "SELECT bit_count(NULL::int)"),
+        first(&mut e, "SELECT bit_count(NULL::bytea)"),
         spg_storage::Value::Null
     ));
 }

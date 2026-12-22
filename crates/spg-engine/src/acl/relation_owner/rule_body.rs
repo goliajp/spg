@@ -9,6 +9,8 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{CreateRuleStatement, Expr, Statement};
 
+use spg_storage::Catalog;
+
 use crate::{Engine, EngineError};
 
 impl Engine {
@@ -43,6 +45,15 @@ impl Engine {
         }
         if !crate::replay_mode::active() {
             returning_lists(r)?;
+        }
+        // a MySQL session runs such a call as a row would
+        if !crate::replay_mode::active() && !self.sess().speaks_mysql {
+            for command in &r.commands {
+                crate::rule_rows::each_expr(&mut command.clone(), &mut |e| taken(e, cat))?;
+            }
+            if let Some(when) = &r.when_condition {
+                taken(&mut when.clone(), cat)?;
+            }
         }
         Ok(())
     }
@@ -82,14 +93,18 @@ fn returning_lists(r: &CreateRuleStatement) -> Result<(), EngineError> {
 
 /// Each `new.c` / `old.c` in `command` names a column of the rule's table.
 fn pseudo_columns(mut command: Statement, columns: &[String]) -> Result<(), EngineError> {
-    let mut each = |e: &mut Expr| known(e, columns);
-    match &mut command {
-        Statement::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, &mut each),
-        Statement::Update(u) => crate::substitute::walk_update_exprs_mut(u, &mut each),
-        Statement::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, &mut each),
-        Statement::Select(s) => crate::substitute::walk_select_exprs_mut(s, &mut each),
-        _ => Ok(()),
-    }
+    crate::rule_rows::each_expr(&mut command, &mut |e| known(e, columns))
+}
+
+/// Each call in `e` over constants has a form that takes it.
+fn taken(e: &mut Expr, cat: &Catalog) -> Result<(), EngineError> {
+    e.for_each_node_mut(
+        &mut |n| match crate::operand_types::constant_calls::refusal(n, cat) {
+            Some(err) => Err(EngineError::Eval(err)),
+            None => Ok(()),
+        },
+        &mut |sub| crate::substitute::walk_select_exprs_mut(sub, &mut |inner| taken(inner, cat)),
+    )
 }
 
 fn known(e: &mut Expr, columns: &[String]) -> Result<(), EngineError> {

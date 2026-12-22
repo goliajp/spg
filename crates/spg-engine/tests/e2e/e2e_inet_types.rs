@@ -81,6 +81,6 @@ fn masklen_helper_returns_mask_bits() {
 #[test]
 fn null_inet_helpers_propagate() {
     let mut e = Engine::new();
-    let r = rows(e.execute("SELECT host(NULL::TEXT)").unwrap());
+    let r = rows(e.execute("SELECT host(NULL::INET)").unwrap());
     assert_eq!(r[0][0], Value::Null);
 }

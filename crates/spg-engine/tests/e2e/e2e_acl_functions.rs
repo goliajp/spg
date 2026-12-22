@@ -113,7 +113,7 @@ fn object_addressing_probes_name_a_missing_object_by_its_kind() {
 fn acl_null_passthrough() {
     let mut e = Engine::new();
     for f in &[
-        "acldefault(NULL::text, 10)",
+        "acldefault(NULL::\"char\", 10)",
         "makeaclitem(10, 10, NULL::text, false)",
     ] {
         let sql = format!("SELECT {f}");

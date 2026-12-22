@@ -2174,9 +2174,7 @@ impl Engine {
             return self.exec_insert_with_ctes(stmt);
         }
         let (cat, mysql) = (self.active_catalog(), insert_mysql_dialect);
-        for cell in stmt.rows.iter().flatten() {
-            crate::operand_types::check_stored(cell, &[], cat, mysql)?;
-        }
+        crate::operand_types::check_values(&stmt.rows, cat, mysql)?;
         // the sequence and user function calls in VALUES, resolved before the
         // row loop, which has no engine: a separate sequence value per row
         for tuple in &mut stmt.rows {

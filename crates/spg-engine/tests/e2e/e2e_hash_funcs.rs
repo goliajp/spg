@@ -72,7 +72,7 @@ fn sha224_384_512_produce_correct_output_len() {
 fn hash_null_input_returns_null() {
     let mut e = Engine::new();
     for fn_name in &["sha1", "sha224", "sha256", "sha384", "sha512"] {
-        let v = first(&mut e, &format!("SELECT {fn_name}(NULL::text)"));
+        let v = first(&mut e, &format!("SELECT {fn_name}(NULL::bytea)"));
         assert!(
             matches!(v, spg_storage::Value::Null),
             "{fn_name}(NULL) should be NULL, got {v:?}"

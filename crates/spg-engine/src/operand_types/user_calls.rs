@@ -31,7 +31,7 @@ pub(super) fn check(
 }
 
 /// `err`, raised over `exprs` (in the order written), at the call it is
-/// about where an earlier one has that call's name.
+/// about: the server finds that call in the text.
 pub(super) fn located<'e>(
     err: EngineError,
     exprs: impl Iterator<Item = &'e Expr>,
@@ -56,6 +56,7 @@ pub(super) fn located<'e>(
                 return;
             }
             let same = user_call_args::refused(cat, name, args, cols)
+                .or_else(|| super::constant_calls::refusal(n, cat))
                 .is_some_and(|r| alloc::format!("{r}") == message);
             if same {
                 let nth = earlier.iter().filter(|w| *w == name).count();
@@ -65,12 +66,10 @@ pub(super) fn located<'e>(
         });
     }
     match at {
-        Some((word, nth)) if nth > 0 && !spg_sql::namespace::is_qualified(&word) => {
-            EngineError::Located {
-                at: Element::Word { from: 0, word, nth },
-                inner: alloc::boxed::Box::new(err),
-            }
-        }
+        Some((word, nth)) if !spg_sql::namespace::is_qualified(&word) => EngineError::Located {
+            at: Element::Call { word, nth },
+            inner: alloc::boxed::Box::new(err),
+        },
         _ => err,
     }
 }

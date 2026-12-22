@@ -959,7 +959,6 @@ fn mod_on_numeric() {
     ck(&mut e, r#"mod(7.5::numeric, 2.0::numeric)"#, r#"1.5"#);
     ck(&mut e, r#"mod(10.5::numeric, 3::numeric)"#, r#"1.5"#);
     ck(&mut e, r#"mod((-7.5)::numeric, 2.0::numeric)"#, r#"-1.5"#);
-    ck(&mut e, r#"mod(7.5::float8, 2.0::float8)"#, r#"1.5"#);
     // integer mod unaffected.
     ck(&mut e, r#"mod(7, 3)"#, r#"1"#);
     ck(&mut e, r#"mod(-5, 3)"#, r#"-2"#);

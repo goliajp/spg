@@ -9,19 +9,23 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    CreateFunctionStatement, Expr, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn,
-    Statement,
+    CreateFunctionStatement, Expr, FunctionArgMode, FunctionBody, FunctionReturn, Statement,
 };
 use spg_sql::lexer::{Dialect, LexErrorKind as K, Token};
 use spg_storage::FunctionDef;
 
+use crate::operand_types::constant_calls::keep_calls_of;
 use crate::{Engine, EngineError};
 
+mod call_place;
 mod nul_verdict;
+mod own_calls;
+mod params;
 pub(crate) mod reading;
 mod reg_literals;
 mod returns;
 pub(crate) mod several;
+pub use call_place::refused_in_body;
 
 /// PostgreSQL 18.6 refuses a CALL in a `BEGIN ATOMIC` body, whatever
 /// `check_function_bodies` says; a log replays what it once accepted.
@@ -42,16 +46,21 @@ fn refuse_call_in_atomic(s: &CreateFunctionStatement) -> Result<(), EngineError>
 
 impl Engine {
     /// The body analysed as PostgreSQL analyses it, then a CALL in a
-    /// `BEGIN ATOMIC` body refused.
+    /// `BEGIN ATOMIC` body refused. `key` is what the routine is stored under.
     pub(crate) fn check_function_body(
         &self,
         s: &CreateFunctionStatement,
+        key: &str,
     ) -> Result<(), EngineError> {
-        self.analyse_function_body(s)?;
+        self.analyse_function_body(s, key)?;
         refuse_call_in_atomic(s)
     }
 
-    fn analyse_function_body(&self, s: &CreateFunctionStatement) -> Result<(), EngineError> {
+    fn analyse_function_body(
+        &self,
+        s: &CreateFunctionStatement,
+        key: &str,
+    ) -> Result<(), EngineError> {
         let off = self
             .sess()
             .session_params
@@ -157,21 +166,7 @@ impl Engine {
         }
         // Each argument as a typed NULL: its name (unless a column of the
         // statement's tables has it, which wins, as in PostgreSQL) and `$n`.
-        let args: Vec<(Option<String>, Expr)> = s
-            .args
-            .iter()
-            .map(|a| {
-                let ty = match &a.ty {
-                    FunctionArgType::Typed(t) => alloc::format!("{t}"),
-                    FunctionArgType::Raw(r) => r.clone(),
-                };
-                // read as a body would write the cast, so `s2.color` keeps
-                // its schema
-                let null = spg_sql::parser::parse_expression(&alloc::format!("NULL::{ty}"))
-                    .map_err(EngineError::Parse)?;
-                Ok((a.name.clone(), null))
-            })
-            .collect::<Result<_, EngineError>>()?;
+        let args = call_place::typed_nulls(s)?;
         let answering = stmts.last().is_some_and(answers);
         let count = stmts.len();
         let mut last_cols = None;
@@ -182,14 +177,32 @@ impl Engine {
             .map(|a| a.name.clone().unwrap_or_default())
             .collect();
         let routine = spg_sql::namespace::relname(&s.name);
+        let own = self.reached_from_body(s, key);
+        let made = own.filter(|_| s.returns != FunctionReturn::Procedure);
+        let cat = self.active_catalog();
         for (i, mut stmt) in stmts.into_iter().enumerate() {
+            let qualified = !crate::routine_qualified::lists(&mut stmt, routine);
             let fields =
                 crate::routine_qualified::unqualify_parameters(&mut stmt, routine, &params);
             self.refuse_missing_fields(s, body, &fields)?;
             // a schema-written qualifier reads the item it names, as when the body runs
             crate::implicit_alias::bind_implicit_aliases(self.active_catalog(), false, &mut stmt);
-            let scope = self.statement_columns(&stmt);
-            let mut bind = |e: &mut Expr| bind_args(e, &args, &scope);
+            let scope = params::statement_columns(cat, &stmt);
+            let doubted = core::cell::RefCell::new(Vec::new());
+            let place = params::Place {
+                args: &args,
+                scope: &scope,
+                sure: params::judged(s, &stmt),
+                cat,
+                doubted: &doubted,
+            };
+            let mut bind = |e: &mut Expr| {
+                params::bind_args(e, &place)?;
+                if let Some(name) = made {
+                    keep_calls_of(e, name, cat);
+                }
+                Ok(())
+            };
             let walked = match &mut stmt {
                 Statement::Select(q) => crate::substitute::walk_select_exprs_mut(q, &mut bind),
                 Statement::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, &mut bind),
@@ -199,74 +212,16 @@ impl Engine {
                 _ => continue,
             };
             walked?;
-            let (_, cols) = self.describe_prepared_checked(&stmt)?;
+            let (_, cols) = (self.describe_prepared_checked(&stmt)).map_err(|err| {
+                let err = own_calls::of_procedure(err, s, own, &stmt, cat);
+                call_place::in_statement(err, s, i, &scope, &doubted.borrow(), qualified)
+            })?;
             if i + 1 == count {
                 last_cols = Some((cols, self.plainly_typed(&stmt)));
             }
         }
         self.sql_result_fits(s, answering, last_cols)
     }
-
-    /// The column names the statement's own tables bring.
-    fn statement_columns(&self, stmt: &Statement) -> Vec<String> {
-        let cat = self.active_catalog();
-        let table = |name: &str| {
-            cat.get(name)
-                .map(|t| {
-                    t.schema()
-                        .columns
-                        .iter()
-                        .map(|c| c.name.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        };
-        match stmt {
-            Statement::Select(q) => crate::select::from_columns(cat, q)
-                .iter()
-                .map(|c| c.name.clone())
-                .collect(),
-            Statement::Insert(i) => table(&i.table),
-            Statement::Update(u) => table(&u.table),
-            Statement::Delete(d) => table(&d.table),
-            _ => Vec::new(),
-        }
-    }
-}
-
-fn bind_args(
-    e: &mut Expr,
-    args: &[(Option<String>, Expr)],
-    scope: &[String],
-) -> Result<(), EngineError> {
-    e.for_each_node_mut(
-        &mut |n| {
-            let with = match n {
-                Expr::Placeholder(k) => args.get(usize::from(*k).wrapping_sub(1)).map(|(_, v)| v),
-                Expr::Column(c)
-                    if c.qualifier.is_none()
-                        && !scope.iter().any(|s| s.eq_ignore_ascii_case(&c.name)) =>
-                {
-                    args.iter()
-                        .find(|(name, _)| {
-                            name.as_deref()
-                                .is_some_and(|a| a.eq_ignore_ascii_case(&c.name))
-                        })
-                        .map(|(_, v)| v)
-                }
-                _ => None,
-            };
-            if let Some(v) = with {
-                *n = v.clone();
-            }
-            Ok(())
-        },
-        &mut |sub| {
-            crate::substitute::walk_select_exprs_mut(sub, &mut |inner| {
-                bind_args(inner, args, scope)
-            })
-        },
-    )
 }
 
 /// A body's `RETURN NEXT`s as PG compiles them: only in a function that

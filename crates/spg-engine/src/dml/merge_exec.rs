@@ -43,6 +43,10 @@ impl Engine {
     ) -> Result<merge_stats::MergeResult, EngineError> {
         let mut stmt = stmt.clone();
         crate::implicit_alias::bind_merge(self.active_catalog(), &mut stmt);
+        if !crate::replay_mode::active() {
+            let mysql = self.sess().speaks_mysql;
+            crate::operand_types::check_merge(&stmt, self.active_catalog(), mysql)?;
+        }
         self.acl_check_merge(&stmt)?;
         // each leading CTE materialises first and resolves as a source
         if !stmt.ctes.is_empty() {

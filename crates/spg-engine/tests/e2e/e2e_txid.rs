@@ -108,7 +108,7 @@ fn xact_status_reports_all_three_states() {
 
     // pg_xact_status is the modern spelling.
     assert_eq!(
-        text(&mut e, &format!("SELECT pg_xact_status({live})")),
+        text(&mut e, &format!("SELECT pg_xact_status('{live}'::xid8)")),
         "committed"
     );
 }

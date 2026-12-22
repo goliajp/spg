@@ -40,15 +40,15 @@ fn cash_words_pg_doc_vector() {
 fn cash_words_integers_and_groups() {
     let mut e = Engine::new();
     assert_eq!(
-        text(&first(&mut e, "SELECT cash_words(0)")),
+        text(&first(&mut e, "SELECT cash_words(0::money)")),
         "Zero dollars and zero cents"
     );
     assert_eq!(
-        text(&first(&mut e, "SELECT cash_words(1)")),
+        text(&first(&mut e, "SELECT cash_words(1::money)")),
         "One dollar and zero cents"
     );
     assert_eq!(
-        text(&first(&mut e, "SELECT cash_words(1234567)")),
+        text(&first(&mut e, "SELECT cash_words(1234567::money)")),
         "One million two hundred thirty four thousand five hundred sixty seven dollars and zero cents"
     );
 }
@@ -82,7 +82,7 @@ fn to_ascii_raises_pg_utf8_error() {
 #[test]
 fn cash_words_to_ascii_null_passthrough() {
     let mut e = Engine::new();
-    for f in &["cash_words(NULL::text)", "to_ascii(NULL::text)"] {
+    for f in &["cash_words(NULL::money)", "to_ascii(NULL::text)"] {
         let sql = format!("SELECT {f}");
         assert!(
             matches!(first(&mut e, &sql), spg_storage::Value::Null),

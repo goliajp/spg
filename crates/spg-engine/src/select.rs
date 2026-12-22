@@ -26,7 +26,7 @@ pub(crate) mod tsvector_unnest;
 pub(crate) mod unnest_zip;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
 mod agg_window;
-mod dml_shape;
+pub(crate) mod dml_shape;
 mod json_table;
 pub(crate) mod xml_table;
 pub(crate) use json_table::json_table_schema_pub;

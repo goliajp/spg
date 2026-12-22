@@ -346,6 +346,7 @@ impl crate::Engine {
     ) -> Result<(), EngineError> {
         self.trigger_deeper(|e| {
             (deferred.into_iter()).try_for_each(|d| {
+                let _read = crate::replay_mode::running_as(d.reading);
                 // a write put off by a body with no reader is analysed only
                 // now; one a reader checked as it was put off passes again
                 e.refuse_duplicate_names_in_body(&d.stmt)?;

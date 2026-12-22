@@ -82,7 +82,7 @@ fn ts_lexize_simple_lowercases() {
 fn tsvector_array_null_passthrough() {
     let mut e = Engine::new();
     for f in &[
-        "tsvector_to_array(NULL::text)",
+        "tsvector_to_array(NULL::tsvector)",
         "ts_lexize('simple', NULL::text)",
     ] {
         let sql = format!("SELECT {f}");

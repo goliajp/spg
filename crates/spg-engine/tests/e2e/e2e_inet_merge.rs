@@ -119,8 +119,8 @@ fn timeofday_returns_formatted_text() {
 fn inet_merge_null_passthrough() {
     let mut e = Engine::new();
     for f in &[
-        "inet_merge(NULL::text, '10.0.0.1/8')",
-        "macaddr8_set7bit(NULL::text)",
+        "inet_merge(NULL::inet, '10.0.0.1/8')",
+        "macaddr8_set7bit(NULL::macaddr8)",
     ] {
         let sql = format!("SELECT {f}");
         assert!(

@@ -1,4 +1,4 @@
-//! v7.37.17 (17.6 siblings) — isfinite(date|timestamp|interval|float).
+//! v7.37.17 (17.6 siblings) — isfinite(date|timestamp|interval).
 
 use spg_engine::{Engine, QueryResult};
 
@@ -34,14 +34,18 @@ fn isfinite_date_timestamp_interval() {
 }
 
 #[test]
-fn isfinite_float_infinity() {
+fn isfinite_takes_no_float() {
     let mut e = Engine::new();
-    assert!(as_bool(&first(&mut e, "SELECT isfinite(1.5::float8)")));
-    // Infinity via division overflow shape.
-    assert!(!as_bool(&first(
-        &mut e,
-        "SELECT isfinite('Infinity'::float)"
-    )));
+    for x in ["1.5::float8", "'Infinity'::float"] {
+        let err = e
+            .execute(&format!("SELECT isfinite({x})"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("function isfinite(double precision) does not exist"),
+            "{x}: {err}"
+        );
+    }
 }
 
 #[test]

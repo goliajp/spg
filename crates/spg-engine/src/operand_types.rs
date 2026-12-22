@@ -11,6 +11,7 @@ use crate::{EngineError, eval::EvalError};
 
 mod arithmetic;
 mod at_time_zone;
+pub(crate) mod constant_calls;
 mod constructs;
 mod enum_label;
 mod enums;
@@ -21,6 +22,7 @@ mod regex_operands;
 mod subqueries;
 mod subquery_compare;
 mod user_calls;
+pub use constant_calls::written_call_refusal;
 pub(crate) use constructs::{boolean, made_here};
 pub(crate) use operators::{literal_after, read_as};
 
@@ -79,6 +81,14 @@ pub(crate) fn check_level(
         let doubtful = doubtful.iter().filter(move |(resolved, e)| {
             !resolved && matches!(e, Expr::FunctionCall { .. }) == call
         });
+        // one judged by its types alone is refused in its turn, and never run
+        let by_type = |e: &Expr| match constant_calls::refusal(e, cat).filter(|_| call) {
+            Some(err) => {
+                let err = EngineError::Eval(err);
+                Err(user_calls::located(err, written.clone(), cols, cat))
+            }
+            None => Ok(()),
+        };
         let params = if own_params {
             crate::describe::params::select_data_types(stmt, cat)
         } else {
@@ -86,7 +96,11 @@ pub(crate) fn check_level(
         };
         // a `$n` of a nested query is of the statement's declared type, not known here
         let known = |e: &&Expr| own_params || !has_placeholder(e);
-        for (_, e) in doubtful.filter(|(_, e)| known(e)) {
+        for (_, e) in doubtful {
+            by_type(e)?;
+            if !known(e) {
+                continue;
+            }
             if let Some(err) = crate::describe_sample::operator_refusal(e, cols, &params) {
                 return Err(EngineError::Eval(err));
             }
@@ -116,7 +130,59 @@ pub(crate) fn check_stored(
 ) -> Result<(), EngineError> {
     let mut pending = Vec::new();
     visit(e, cols, (!mysql).then_some(cat), &mut pending)?;
+    let refused = |(_, e): &(bool, &Expr)| constant_calls::refusal(e, cat);
+    if let Some(err) = pending.iter().find_map(refused) {
+        return Err(EngineError::Eval(err));
+    }
     resolve_operators(&pending, cols, cat)
+}
+
+/// The same for the values an INSERT writes, `rows` in the order written.
+pub(crate) fn check_values(
+    rows: &[Vec<Expr>],
+    cat: &Catalog,
+    mysql: bool,
+) -> Result<(), EngineError> {
+    let cells = rows.iter().flatten();
+    for e in cells.clone() {
+        if let Err(err) = check_stored(e, &[], cat, mysql) {
+            return Err(user_calls::located(err, cells, &[], cat));
+        }
+    }
+    Ok(())
+}
+
+/// The built-in calls over constants a MERGE's conditions and actions
+/// hold, refused as a SELECT's are; a view's defaults are written in.
+pub(crate) fn check_merge(
+    stmt: &spg_sql::ast::MergeStatement,
+    cat: &Catalog,
+    mysql: bool,
+) -> Result<(), EngineError> {
+    use spg_sql::ast::MergeAction;
+    if mysql {
+        return Ok(());
+    }
+    let actions = stmt.clauses.iter().flat_map(|c| {
+        let values: Vec<&Expr> = match &c.action {
+            MergeAction::Insert { values, .. } => values.iter().collect(),
+            MergeAction::Update { assignments } => assignments.iter().map(|(_, e)| e).collect(),
+            MergeAction::Delete | MergeAction::DoNothing => Vec::new(),
+        };
+        c.condition.iter().chain(values)
+    });
+    let exprs = core::iter::once(&stmt.on).chain(actions);
+    for e in exprs.clone() {
+        let mut refused = None;
+        crate::describe::walk_expr(e, &mut |n| {
+            refused = refused.take().or_else(|| constant_calls::refusal(n, cat));
+        });
+        if let Some(err) = refused {
+            let err = EngineError::Eval(err);
+            return Err(user_calls::located(err, exprs, &[], cat));
+        }
+    }
+    Ok(())
 }
 
 /// Each binary operator the walk set aside, resolved over its operand types.
@@ -248,6 +314,9 @@ fn visit<'e>(
                 doubtful.push((false, e));
             }
             args.iter().try_for_each(|a| visit(a, cols, pg, doubtful))?;
+            if pg.is_some_and(|cat| constant_calls::refusal(e, cat).is_some()) {
+                doubtful.push((false, e));
+            }
             // a user function's overloads, after the arguments' own calls;
             // `pg_catalog.f` is the built-in
             let written = syntax.is_written();

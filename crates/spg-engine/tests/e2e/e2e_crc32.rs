@@ -66,11 +66,11 @@ fn crc32_bytea_input() {
 fn crc32_null_passthrough() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, "SELECT crc32(NULL::text)"),
+        first(&mut e, "SELECT crc32(NULL::bytea)"),
         spg_storage::Value::Null
     ));
     assert!(matches!(
-        first(&mut e, "SELECT crc32c(NULL::text)"),
+        first(&mut e, "SELECT crc32c(NULL::bytea)"),
         spg_storage::Value::Null
     ));
 }

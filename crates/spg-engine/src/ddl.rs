@@ -4256,7 +4256,7 @@ impl Engine {
         self.check_function_types(&s)?;
         let config = self.routine_config(Vec::new(), &s.settings)?;
         let role = alloc::string::String::from(self.current_role());
-        crate::routine_settings::on_path(&config, &role, || self.check_function_body(&s))?;
+        crate::routine_settings::on_path(&config, &role, || self.check_function_body(&s, &name))?;
         // a type made here is held by the key it reaches now, so the
         // signature names it wherever the search path later points
         let mut s = s;

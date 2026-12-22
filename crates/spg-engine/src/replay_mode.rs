@@ -95,7 +95,7 @@ mod imp {
         BODY.with(Cell::get) != CLIENT
     }
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) struct Reading(u8);
 
     pub(crate) fn reading() -> Reading {
@@ -159,7 +159,7 @@ mod imp {
         false
     }
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) struct Reading;
 
     pub(crate) const fn reading() -> Reading {

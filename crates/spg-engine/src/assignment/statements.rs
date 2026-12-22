@@ -58,8 +58,8 @@ impl Engine {
         // every value is analysed before any is fitted to its column; a
         // logged one committed under the release that wrote it
         let logged = crate::replay_mode::active();
-        for cell in ins.rows.iter().flatten().filter(|_| !logged) {
-            crate::operand_types::check_stored(cell, &[], cat, false)?;
+        if !logged {
+            crate::operand_types::check_values(&ins.rows, cat, false)?;
         }
         let none = Scope { tables: Vec::new() };
         for (row, cells) in ins.rows.iter_mut().enumerate() {

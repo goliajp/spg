@@ -455,14 +455,14 @@ pub use clock::{StatementClock, StatementInputs, statement_reads_the_clock, stat
 pub use execute::{RowCells, StreamItem};
 /// 9.0.0 — see [`Engine::prepare_select_streaming`].
 pub use readonly::PreparedSelect;
-pub use reg_names::reg_text;
 pub use replay::{ImageTooLarge, SessionImage};
 pub use replay_mode::{reading_printed, replaying_committed};
 pub use row_redo::StatementUndo;
 pub use session_reads::{
     replay_session_reads, statement_session_reads, with_replayed_session_reads,
 };
-pub use {implicit_alias::is_duplicate_name_refusal, prepared_stats::TypeReading};
+pub use {fn_body::refused_in_body, prepared_stats::TypeReading, reg_names::reg_text};
+pub use {implicit_alias::is_duplicate_name_refusal, operand_types::written_call_refusal};
 
 use bytebudget::*;
 pub(crate) use clock::{rewrite_clock_calls, value_to_literal};

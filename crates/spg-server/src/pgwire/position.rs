@@ -4,9 +4,12 @@
 use super::engine_error_to_wire;
 use spg_engine::EngineError;
 use spg_engine::aggregate::is_aggregate_name;
-use spg_sql::element_position::ungrouped_column_position;
+use spg_sql::ast::{Expr, Statement};
+use spg_sql::element_position::{Element, ungrouped_column_position};
 
 mod aggregates;
+#[cfg(test)]
+mod call_tests;
 mod collate_refusal;
 mod conflict_target;
 mod literals;
@@ -21,13 +24,91 @@ pub(super) use unlocated::unlocated;
 
 const PG: spg_sql::lexer::Dialect = spg_sql::lexer::Dialect::PG;
 
+/// The first call of `word` in `sql` that, as written, is refused with `said`.
+fn written_call(sql: &str, word: &str, said: &str) -> Option<usize> {
+    let refused =
+        |x: &Expr| spg_engine::written_call_refusal(x).is_some_and(|r| format!("{r}") == said);
+    spg_sql::element_position::call_position(sql, PG, word, &refused)
+}
+
+/// A refused call the engine named: found as written, else where the
+/// engine counted it, else as its error alone.
+fn located_call(sql: &str, at: &Element, word: &str, inner: &EngineError) -> Option<usize> {
+    let EngineError::Eval(v) = inner else {
+        return raw_error_position(inner, sql);
+    };
+    written_call(sql, word, &format!("{v}"))
+        .or_else(|| spg_sql::element_position::element_position(sql, PG, at))
+        .or_else(|| raw_error_position(inner, sql))
+}
+
+/// A call a routine's body check refused: read in the statement of the
+/// body it is in, else where the engine counted it among that statement's
+/// calls of the name. Nothing outside that statement is looked at.
+fn body_call(sql: &str, at: &Element, inner: &EngineError) -> Option<usize> {
+    let Element::BodyCall {
+        word,
+        statement,
+        hidden,
+        qualified,
+        ..
+    } = at
+    else {
+        return None;
+    };
+    let read = match (inner, spg_sql::parser::parse_statement(sql)) {
+        (EngineError::Eval(v), Ok(Statement::CreateFunction(made))) => {
+            let said = format!("{v}");
+            let refused =
+                |x: &Expr| spg_engine::refused_in_body(&made, hidden, *qualified, x, &said);
+            spg_sql::element_position::body_call_position(sql, PG, word, *statement, &refused)
+        }
+        _ => None,
+    };
+    read.or_else(|| spg_sql::element_position::element_position(sql, PG, at))
+}
+
+/// The function `function f(...) does not exist` / `is not unique` names,
+/// unquoted, as written (with its schema, if any).
+fn called_function(msg: &str) -> Option<&str> {
+    let rest = msg.strip_prefix("function ")?;
+    if !(msg.contains("does not exist") || msg.contains("is not unique")) {
+        return None;
+    }
+    Some(rest.split_once('(')?.0.trim())
+}
+
+/// Under the name of the function `written`, refused with `e`.
+fn function_position(e: &EngineError, written: &str, sql: &str) -> Option<usize> {
+    // under the schema written; `pg_catalog.extract` written `extract`
+    let fname = written.rsplit('.').next().unwrap_or(written);
+    // a refusal a row raised, at the call written that way
+    if let EngineError::Eval(v) = e
+        && let Some(p) = written_call(sql, fname, &format!("{v}"))
+    {
+        return Some(p);
+    }
+    spg_sql::parser::identifier_position(sql, PG, written)
+        .or_else(|| spg_sql::element_position::word_position(sql, PG, fname))
+        // AT TIME ZONE's call is under its AT
+        .or_else(|| {
+            (fname == "timezone")
+                .then(|| spg_sql::parser::identifier_position(sql, PG, "at"))
+                .flatten()
+        })
+}
+
 pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     // An error that states its own code (RAISE, a setting's check) has no position in PG.
     if let EngineError::Raised { .. } = e {
         return None;
     }
-    if let EngineError::Located { at, .. } = e {
-        return spg_sql::element_position::element_position(sql, PG, at);
+    if let EngineError::Located { at, inner } = e {
+        return match at {
+            Element::Call { word, .. } => located_call(sql, at, word, inner),
+            Element::BodyCall { .. } => body_call(sql, at, inner),
+            _ => spg_sql::element_position::element_position(sql, PG, at),
+        };
     }
     if let Some(site) = aggregates::misplaced_call(e) {
         return site.position(sql);
@@ -247,23 +328,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 if let Some(pos) = reg_input_position(sql, bare) {
                     return Some(pos);
                 }
-                // `function f(...) does not exist` / `is not unique`: under
-                // the name, which the message carries unquoted
-                if let Some(rest) = msg.strip_prefix("function ")
-                    && (msg.contains("does not exist") || msg.contains("is not unique"))
-                    && let Some((fname, _)) = rest.split_once('(')
-                {
-                    // under the schema written; `pg_catalog.extract` written `extract`
-                    let written = fname.trim();
-                    let fname = written.rsplit('.').next().unwrap_or(written);
-                    return spg_sql::parser::identifier_position(sql, PG, written)
-                        .or_else(|| spg_sql::element_position::word_position(sql, PG, fname))
-                        // AT TIME ZONE's call is under its AT
-                        .or_else(|| {
-                            (fname == "timezone")
-                                .then(|| spg_sql::parser::identifier_position(sql, PG, "at"))
-                                .flatten()
-                        });
+                if let Some(written) = called_function(&msg) {
+                    return function_position(other, written, sql);
                 }
                 // a CALL that names no procedure: at the procedure's name (a
                 // DROP, a utility statement, has no position)

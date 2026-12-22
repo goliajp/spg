@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use crate::lexer::{self, Token};
 
+mod call;
 mod enclosing;
 mod explicit_operator;
 mod inside_parens;
@@ -18,6 +19,7 @@ mod repeated_key;
 mod set_ops;
 mod ungrouped;
 mod with_query;
+pub use call::{body_call_position, call_position};
 pub use enclosing::{call_position_from, enclosing_call_position, in_position};
 pub use explicit_operator::operator_schema_position;
 pub use operator_before::{catalog_operator_at, operator_position};
@@ -55,6 +57,23 @@ pub enum Element {
     OperatorBefore { before: usize, op: String },
     /// A comparison immediately after the column name at `from`.
     ComparisonAfterName { from: usize, op: &'static str },
+    /// A refused call of `word`, the `nth` call of that name in the part of
+    /// the statement the engine checked; the server finds the call in the
+    /// text, and only falls back on `nth` when it does not.
+    Call { word: String, nth: usize },
+    /// A refused call of `word` in statement `statement` of the `RETURN` or
+    /// `BEGIN ATOMIC` body the statement gives a routine. The server reads
+    /// that statement's calls as the body reads them: `hidden` are the
+    /// parameters a column hides, or may hide, somewhere in it, `qualified`
+    /// whether the routine's name qualifies a parameter there. `nth` is as
+    /// in `Call`, counted among that statement's tokens.
+    BodyCall {
+        word: String,
+        nth: usize,
+        statement: usize,
+        hidden: Vec<String>,
+        qualified: bool,
+    },
 }
 
 fn word(t: &Token, w: &str) -> bool {
@@ -100,6 +119,17 @@ impl<'a> Text<'a> {
         Some(self.input[..byte_off].chars().count() + 1)
     }
 
+    /// Whether token `i`, as written, is spelt `word`, ignoring case and quotes.
+    fn spelt(&self, i: usize, word: &str) -> bool {
+        let end = self.offsets.get(i + 1).copied().unwrap_or(self.input.len());
+        let text = self
+            .input
+            .get(self.offsets[i]..end)
+            .unwrap_or("")
+            .trim_end();
+        text.trim_matches('"').eq_ignore_ascii_case(word)
+    }
+
     /// The start of element `n` of a comma list opening at `from`, at `at`.
     fn nth(&self, from: usize, at: usize, n: usize) -> Option<usize> {
         let mut seen = 0;
@@ -142,18 +172,23 @@ impl<'a> Text<'a> {
                 operator_before::comparison_after_name(self, *from, op)
             }
             Element::OperatorBefore { before, op } => operator_before::index(self, *before, op),
-            Element::Word { from, word, nth } => {
-                let spelt = |i: &usize| {
-                    let end = self.offsets.get(i + 1).copied().unwrap_or(self.input.len());
-                    let text = self
-                        .input
-                        .get(self.offsets[*i]..end)
-                        .unwrap_or("")
-                        .trim_end();
-                    text.trim_matches('"').eq_ignore_ascii_case(word)
-                };
-                (*from..tokens.len()).filter(spelt).nth(*nth)
+            Element::Word { from, word, nth } => (*from..tokens.len())
+                .filter(|&i| self.spelt(i, word))
+                .nth(*nth),
+            Element::Call { word, nth } if *nth > 0 => {
+                (0..tokens.len()).filter(|&i| self.spelt(i, word)).nth(*nth)
             }
+            Element::Call { .. } => None,
+            Element::BodyCall {
+                word,
+                nth,
+                statement,
+                ..
+            } if *nth > 0 => self
+                .body_statement(*statement)?
+                .filter(|&i| self.spelt(i, word))
+                .nth(*nth),
+            Element::BodyCall { .. } => None,
             Element::Value { row, col } => {
                 let v = tokens.iter().position(|t| matches!(t, Token::Values))?;
                 let rows: Vec<usize> = (v + 1..tokens.len())

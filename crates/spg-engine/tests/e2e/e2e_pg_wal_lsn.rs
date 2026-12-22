@@ -73,7 +73,7 @@ fn pg_wal_lsn_diff_bad_input_errors() {
 fn pg_wal_lsn_diff_null_passthrough() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, "SELECT pg_wal_lsn_diff(NULL::text, '0/0')"),
+        first(&mut e, "SELECT pg_wal_lsn_diff(NULL::pg_lsn, '0/0')"),
         spg_storage::Value::Null
     ));
 }

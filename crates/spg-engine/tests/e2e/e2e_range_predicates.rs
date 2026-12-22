@@ -92,9 +92,9 @@ fn range_merge_smallest_containing() {
 fn range_predicates_null_passthrough() {
     let mut e = Engine::new();
     for f in &[
-        "lower_inc(NULL::text)",
-        "isempty(NULL::text)",
-        "range_merge(NULL::text, '[1,2)')",
+        "lower_inc(NULL::int4range)",
+        "isempty(NULL::int4range)",
+        "range_merge(NULL::int4range, '[1,2)')",
     ] {
         let sql = format!("SELECT {f}");
         assert!(

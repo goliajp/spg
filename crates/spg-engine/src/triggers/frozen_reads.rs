@@ -23,6 +23,7 @@ pub(super) fn put_off(
     Ok(DeferredEmbeddedStmt {
         function: ctx.function.into(),
         stmt,
+        reading: crate::replay_mode::reading(),
     })
 }
 

@@ -107,11 +107,11 @@ fn same_family_checks() {
 fn inet_family_null_passthrough() {
     let mut e = Engine::new();
     for f in &[
-        "family(NULL::text)",
-        "netmask(NULL::text)",
-        "hostmask(NULL::text)",
-        "broadcast(NULL::text)",
-        "inet_same_family(NULL::text, '::1')",
+        "family(NULL::inet)",
+        "netmask(NULL::inet)",
+        "hostmask(NULL::inet)",
+        "broadcast(NULL::inet)",
+        "inet_same_family(NULL::inet, '::1')",
     ] {
         let sql = format!("SELECT {f}");
         assert!(

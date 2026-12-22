@@ -15,14 +15,14 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::plpgsql::{alias_key, errors, labels, records, set_local, types};
 use crate::{CancelToken, Engine, EngineError};
 
-/// An SQL statement a trigger ran, with NEW, OLD and its variables as
-/// literals, queued to run once the firing write completes.
+/// An SQL statement a trigger ran, its variables as literals, queued until the write completes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeferredEmbeddedStmt {
     /// Trigger function the embedded SQL came from. Used to label recursion errors precisely.
     pub function: String,
-    /// Substituted statement, ready to execute.
     pub stmt: spg_sql::ast::Statement,
+    /// How the body it came from was read.
+    pub(crate) reading: crate::replay_mode::Reading,
 }
 
 /// What the trigger function returned. Drives the row-write path the trigger fired from.

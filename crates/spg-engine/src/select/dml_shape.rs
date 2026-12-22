@@ -125,7 +125,7 @@ impl Engine {
     }
 }
 
-fn dml_shaped_select(
+pub(crate) fn dml_shaped_select(
     table: &str,
     alias: Option<&str>,
     where_: Option<&Expr>,

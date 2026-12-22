@@ -67,11 +67,11 @@ fn pg_lsn_bad_input_errors() {
 fn pg_lsn_null_passthrough() {
     let mut e = Engine::new();
     assert!(matches!(
-        first(&mut e, "SELECT pg_lsn_larger(NULL::text, '0/0')"),
+        first(&mut e, "SELECT pg_lsn_larger(NULL::pg_lsn, '0/0')"),
         spg_storage::Value::Null
     ));
     assert!(matches!(
-        first(&mut e, "SELECT pg_lsn_hash(NULL::text)"),
+        first(&mut e, "SELECT pg_lsn_hash(NULL::pg_lsn)"),
         spg_storage::Value::Null
     ));
 }

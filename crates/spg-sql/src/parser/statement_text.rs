@@ -193,6 +193,15 @@ pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
     Ok(expr)
 }
 
+/// One expression from `tokens`, which end in `Token::Eof`, read as a
+/// client wrote it; `None` where they are not exactly one expression.
+pub(crate) fn written_expression(tokens: Vec<Token>) -> Option<Expr> {
+    let mut p = Parser::new(tokens);
+    let expr = p.parse_expr(0).ok()?;
+    p.expect_eof().ok()?;
+    Some(expr)
+}
+
 impl Parser {
     /// Hand the parser the text it is parsing, for [`Parser::source_span`].
     pub(super) fn with_source(mut self, input: &str, offsets: &[usize]) -> Self {

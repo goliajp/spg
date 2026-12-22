@@ -72,7 +72,7 @@ fn xact_status_returns_committed() {
         spg_storage::Value::Text(s) => assert_eq!(s.as_ref(), "committed"),
         other => panic!("got {other:?}"),
     }
-    match first(&mut e, "SELECT pg_xact_status(1)") {
+    match first(&mut e, "SELECT pg_xact_status('1'::xid8)") {
         spg_storage::Value::Text(s) => assert_eq!(s.as_ref(), "committed"),
         other => panic!("got {other:?}"),
     }

@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, SelectItem, Statement};
 use spg_storage::{ColumnSchema, Row, RuleDef, Value};
 
+use crate::operand_types::constant_calls::keep_stored;
 use crate::{CancelToken, Engine, EngineError, QueryResult, triggers};
 
 mod joined;
@@ -66,6 +67,13 @@ impl Engine {
                 for mut stmt in stmts {
                     // the pre-passes a client's statement gets: `s.a` read as `a` among them
                     self.preprocess_rest(&mut stmt);
+                    // no release is recorded with a rule, so every rule's calls run as
+                    // stored: one made now holds such a call too once NEW is bound
+                    // (`length(new.a)` runs as `length(1)`)
+                    each_expr(&mut stmt, &mut |e| {
+                        keep_stored(e, self.active_catalog());
+                        Ok(())
+                    })?;
                     self.sess_mut().rule_path.push((rule.name.clone(), at));
                     let res = self.execute_deferred_one(&rule.name, stmt, cancel);
                     self.sess_mut().rule_path.pop();
@@ -203,6 +211,22 @@ fn bound(
     )
     .map_err(EngineError::Eval)?;
     Ok(stmt)
+}
+
+/// `f` over each expression of a rule's command, whose subqueries it is
+/// not handed apart.
+pub(crate) fn each_expr(
+    command: &mut Statement,
+    f: &mut impl FnMut(&mut Expr) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    use crate::substitute as s;
+    match command {
+        Statement::Insert(i) => s::walk_insert_exprs_mut(i, f),
+        Statement::Update(u) => s::walk_update_exprs_mut(u, f),
+        Statement::Delete(d) => s::walk_delete_exprs_mut(d, f),
+        Statement::Select(q) => s::walk_select_exprs_mut(q, f),
+        _ => Ok(()),
+    }
 }
 
 /// A SELECT's bare NEW or OLD column keeps its name once it is a value.

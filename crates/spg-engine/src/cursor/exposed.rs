@@ -47,11 +47,16 @@ fn as_query(cat: &spg_storage::Catalog, t: &mut TableRef) -> bool {
     let Some(view) = cat.view(&t.name) else {
         return false;
     };
-    let Ok(spg_sql::ast::Statement::Select(body)) =
+    let Ok(spg_sql::ast::Statement::Select(mut body)) =
         spg_sql::parser::parse_stored_statement(&view.body)
     else {
         return false;
     };
+    if view.older_release
+        && crate::operand_types::constant_calls::keep_stored_query(&mut body, cat).is_err()
+    {
+        return false;
+    }
     let shown =
         (t.alias.clone()).unwrap_or_else(|| String::from(spg_sql::namespace::relname(&t.name)));
     *t = TableRef {

@@ -769,7 +769,7 @@ mod set_list;
 mod set_unknowns;
 mod shadowed_types;
 mod sqljson_calls;
-mod statement_text;
+pub(crate) mod statement_text;
 mod subquery_body;
 mod subscription;
 mod tablesample;

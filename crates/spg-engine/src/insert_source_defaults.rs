@@ -159,6 +159,7 @@ impl Engine {
         };
         let mut e = core::mem::replace(e, Expr::Literal(Literal::Null));
         crate::stmt_sequences::rewrite_to_draws(&mut e);
+        crate::operand_types::constant_calls::keep_stored(&mut e, cat);
         // a sequence call the statement holds no copy for cannot be drawn here
         if calls_sequence(&e) {
             Draw::Stays

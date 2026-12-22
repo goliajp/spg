@@ -191,6 +191,11 @@ fn registered(f: i64, t: i64) -> Option<&'static str> {
     Some(CASTS[i].2)
 }
 
+/// Whether a value of type `f` is taken where `t` is wanted without a cast.
+pub(crate) fn implicit(f: i64, t: i64) -> bool {
+    registered(f, t) == Some("i")
+}
+
 /// The types the table holds every cast of, in order; some have none.
 const KNOWN: [i64; 54] = [
     16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 114, 142, 194, 650, 700, 701, 790, 869, 1033, 1042,

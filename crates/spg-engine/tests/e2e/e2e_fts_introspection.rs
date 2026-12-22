@@ -83,10 +83,10 @@ fn querytree_drops_negated() {
 fn fts_introspection_null_passthrough() {
     let mut e = Engine::new();
     for f in &[
-        "strip(NULL::text)",
-        "tsvector_length(NULL::text)",
-        "numnode(NULL::text)",
-        "querytree(NULL::text)",
+        "strip(NULL::tsvector)",
+        "length(NULL::tsvector)",
+        "numnode(NULL::tsquery)",
+        "querytree(NULL::tsquery)",
     ] {
         let sql = format!("SELECT {f}");
         assert!(

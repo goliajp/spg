@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, InsertStatement, Literal};
 use spg_storage::{ColumnSchema, StorageError};
 
+use crate::operand_types::constant_calls::keep_stored;
 use crate::{Engine, EngineError};
 
 impl Engine {
@@ -72,9 +73,9 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let default_of = |c: &ColumnSchema| -> Result<Option<Expr>, EngineError> {
             if let Some(text) = &c.runtime_default {
-                return spg_sql::parser::parse_expression(text)
-                    .map(Some)
-                    .map_err(EngineError::Parse);
+                let mut e = spg_sql::parser::parse_expression(text).map_err(EngineError::Parse)?;
+                keep_stored(&mut e, self.active_catalog());
+                return Ok(Some(e));
             }
             Ok(c.default.clone().map(|v| crate::zero_dates::written(v)))
         };

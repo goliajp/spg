@@ -72,17 +72,46 @@ fn spread_type(name: &str) -> Option<&str> {
 /// Parameter types, and the element type a VARIADIC one spreads to.
 type Params = (Vec<(u32, u32)>, Option<(u32, u32)>);
 
-/// `f`'s [`Params`]; `None` when one is not a type this names.
-fn param_types(cat: &Catalog, f: &FunctionDef) -> Option<Params> {
-    let names = spg_storage::signature::identity_types(&f.args_repr);
+/// The [`Params`] of input types `names`; `None` when one is not a type
+/// this names.
+fn param_types(cat: &Catalog, names: &[String], variadic: bool) -> Option<Params> {
     let types = (names.iter())
         .map(|t| type_oids(cat, t))
         .collect::<Option<Vec<_>>>()?;
-    if !crate::routine_defaults::variadic(f) {
+    if !variadic {
         return Some((types, None));
     }
     let elem = type_oids(cat, spread_type(names.last()?)?)?;
     Some((types, Some(elem)))
+}
+
+/// Whether a call of arguments `given` reaches input types `names`, the
+/// last `defaults` of them with a default.
+pub(crate) fn takes(
+    cat: &Catalog,
+    names: &[String],
+    variadic: bool,
+    defaults: usize,
+    given: &[Arg],
+) -> bool {
+    let Some((mut types, spread)) = param_types(cat, names, variadic) else {
+        return false;
+    };
+    // fewer arguments than parameters: defaults fill the rest, the VARIADIC one's too
+    let spread = spread.filter(|_| given.len() >= types.len());
+    let least = match spread {
+        Some(elem) => {
+            let fixed = types.len();
+            types.pop();
+            types.resize(given.len(), elem);
+            fixed
+        }
+        None => types.len() - defaults,
+    };
+    let reach: Vec<u32> = types.into_iter().map(|(_, base)| base).collect();
+    (least..=reach.len()).contains(&given.len())
+        && (given.iter().zip(&reach)).all(|(a, p)| converts(*a, i64::from(*p)))
+        && bindings_agree(&reach[..given.len()], given)
 }
 
 /// `f` as a candidate for a call of `given` arguments, if it takes one.
@@ -163,7 +192,9 @@ fn candidates<'c>(
     let mut found = Vec::new();
     for f in users {
         let at = place(f.schema());
-        found.extend(user_candidate(f, param_types(cat, f)?, given, gathered, at));
+        let names = spg_storage::signature::identity_types(&f.args_repr);
+        let params = param_types(cat, &names, crate::routine_defaults::variadic(f))?;
+        found.extend(user_candidate(f, params, given, gathered, at));
     }
     if let Some(ps) = helper {
         // pg_proc lists it, but it is in information_schema
@@ -269,7 +300,7 @@ pub(crate) fn reach_call<'c>(
 }
 
 /// The name an argument's type is shown by in a refusal.
-fn shown_type(cat: &Catalog, a: Arg) -> String {
+pub(crate) fn shown_type(cat: &Catalog, a: Arg) -> String {
     let Arg::Known(t) = a else {
         return String::from("unknown");
     };
