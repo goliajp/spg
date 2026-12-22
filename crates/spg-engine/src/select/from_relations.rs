@@ -11,13 +11,16 @@ use super::{collect_nested_selects, collect_nested_selects_of_table};
 use crate::EngineError;
 
 /// Whether `from` names a relation whose rows are not its own: a parent
-/// reads its children, a view its body.
+/// reads its children, a view its body. A derived item only has its alias
+/// for a name.
 pub(super) fn any_expands(cat: &spg_storage::Catalog, from: &FromClause) -> bool {
     let mut views = Vec::new();
     core::iter::once(&from.primary)
         .chain(from.joins.iter().map(|j| &j.table))
         .any(|t| {
-            crate::system_catalog::collect_view_refs(t, cat, &mut views);
+            if t.names_a_relation() {
+                crate::system_catalog::collect_view_refs(t, cat, &mut views);
+            }
             !views.is_empty() || crate::partition::ref_has_children(cat, t)
         })
 }
