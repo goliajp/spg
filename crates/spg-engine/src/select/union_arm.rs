@@ -18,6 +18,10 @@ impl Engine {
         if !arm.unions.is_empty() {
             return self.exec_select_cancel(arm, cancel);
         }
+        // 9.1.0 ran the arm as written
+        if crate::replay_mode::older_release() {
+            return self.exec_bare_select_cancel(arm, cancel);
+        }
         let expanded = match self.expand_partition_parents_in_select(arm)? {
             Some(arm) => Some(arm),
             None => self.expand_system_columns_in_joins(arm)?,

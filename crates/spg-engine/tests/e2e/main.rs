@@ -1117,6 +1117,7 @@ mod e2e_renamed_view_returning_round134;
 mod e2e_replay_control_probes;
 mod e2e_replay_error_sqlstate_920;
 mod e2e_replay_older_body_parse_920;
+mod e2e_replay_older_row_counts_920;
 mod e2e_replay_range_end_920;
 mod e2e_replica_identity_920;
 mod e2e_replication_slots_round550;

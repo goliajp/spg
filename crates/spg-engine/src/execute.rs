@@ -1767,6 +1767,7 @@ impl Engine {
         };
         let mut stmt = stmt;
         self.mysql_read_conditions(&mut stmt)?;
+        self.sequences_then_limits_as_older_release(&mut stmt, cancel)?;
         // writing functions and sequences outside VALUES can draw per row
         if let Some(done) = self.writing_dml_per_row(&stmt)? {
             return Ok(done);
@@ -1777,8 +1778,7 @@ impl Engine {
         self.settle_set_targets(&mut stmt)?;
         self.pre_resolve_writing_calls(&mut stmt)?;
         self.pre_resolve_sequence_calls_in_statement(&mut stmt)?;
-        // a non-constant LIMIT / OFFSET becomes a literal here, where both
-        // paths pass: an executor reads one it cannot as "no limit"
+        // both paths pass here: an executor reads a count not a literal as "no limit"
         self.resolve_limit_exprs_in_statement(&mut stmt, cancel)?;
         // v7.39 (read01 round 57) — the table-privilege gate. A superuser
         // session (the default login, or `SET ROLE admin`) skips it entirely,

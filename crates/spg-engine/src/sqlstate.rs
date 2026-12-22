@@ -111,15 +111,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed(code), msg);
         }
-    }
-    {
-        let msg = e.to_string();
         // PG's 42P10 INVALID_COLUMN_REFERENCE, raised here as `Unsupported`
         if msg.contains("is not in select list")
             || msg.contains("columns available but")
             || msg.contains("must appear in select list")
             || msg.contains("must match initial ORDER BY expressions")
-            || msg.contains("must not contain variables")
+            || msg.contains("must not contain variables") && !crate::replay_mode::older_release()
         {
             return (alloc::borrow::Cow::Borrowed("42P10"), msg);
         }

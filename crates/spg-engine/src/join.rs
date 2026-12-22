@@ -14,6 +14,8 @@ use spg_sql::ast::{Expr, FromClause, JoinKind, SelectItem, SelectStatement, Tabl
 use spg_storage::{ColumnSchema, Row, Table, Value};
 
 mod combined_schema;
+mod lateral_older;
+mod lateral_older_rows;
 mod lateral_probe;
 mod outer_reads;
 mod outer_stars;
@@ -1099,14 +1101,7 @@ impl Engine {
                 // row, it cost time linear in the left side, and a VALUES
                 // list lost all but its first row. `select_is_correlated`
                 // errs towards "yes", which only costs a re-evaluation
-                if is_constant_values_derived(inner_box)
-                    || (derived_is_plain_table_select(inner_box, self.active_catalog())
-                        && !crate::aggregate::outer_aggregates::reads_outside(
-                            inner_box,
-                            self.scope_names(),
-                        ))
-                    || outer_reads::runs_once(inner_box, from, &outer)
-                {
+                if self.runs_whole(inner_box, from, &outer) {
                     let pidx = from
                         .joins
                         .iter()
@@ -1137,7 +1132,7 @@ impl Engine {
                 let named = (from.primary.alias.as_deref())
                     .unwrap_or_else(|| spg_sql::namespace::bare_of(&from.primary.name));
                 let probe = outer_stars::probe_body(inner_box, (named, &primary), &joined);
-                let mut schema = self.lateral_probe_schema(&probe, &outer)?;
+                let mut schema = self.lateral_schema(inner_box, &probe, &outer)?;
                 // `AS y(a, b)` renames the probed columns positionally, as
                 // in the FROM-primary position
                 crate::derived_names::rename(&mut schema, &j.table);
@@ -2944,24 +2939,6 @@ impl Engine {
         Ok(survivors)
     }
 
-    /// The inner LATERAL subquery run read-only to learn its columns; it
-    /// fails where it reads an outer column, and the caller falls back.
-    fn execute_readonly_select_for_lateral_probe(
-        &self,
-        inner: &SelectStatement,
-    ) -> Result<QueryResult, EngineError> {
-        // the bare path runs no WITH clause, DISTINCT ON, subquery or row count to evaluate
-        let bare = inner.ctes.is_empty()
-            && inner.unions.is_empty()
-            && inner.distinct_on.is_empty()
-            && !crate::limit_expr::reads_open(inner);
-        if bare && !crate::subquery::expr_tree_has_subquery(inner) {
-            self.exec_bare_select_cancel(inner, CancelToken::none())
-        } else {
-            self.exec_select_cancel(inner, CancelToken::none())
-        }
-    }
-
     /// A LATERAL subquery's rows for one left row, its reads of that row spliced in as literals.
     fn materialise_lateral_for_outer(
         &self,
@@ -2969,6 +2946,9 @@ impl Engine {
         outer_schema: &[ColumnSchema],
         outer_row: &Row<'static>,
     ) -> Result<Vec<Row<'static>>, EngineError> {
+        if crate::replay_mode::older_release() {
+            return self.lateral_rows_as_older_release(inner, outer_schema, outer_row);
+        }
         let (mut substituted, cat) = (inner.clone(), self.active_catalog());
         let outer_row =
             &*crate::subquery::outer_record::rehydrated_row(outer_row, outer_schema, cat);
@@ -2979,7 +2959,7 @@ impl Engine {
         crate::subquery::substitute_outer_columns(&mut substituted, outer_row, &ctx, cat);
         // last: a spliced item's name is no column of the body's
         outer_stars::splice_all(&mut substituted, outer_row, outer_schema);
-        let rows = || self.execute_readonly_select_for_lateral_probe(&substituted);
+        let rows = || self.run_lateral_readonly(&substituted);
         match crate::unread::outer_checked::run(rows)? {
             QueryResult::Rows { rows, .. } => Ok(rows),
             _ => Err(EngineError::Unsupported(

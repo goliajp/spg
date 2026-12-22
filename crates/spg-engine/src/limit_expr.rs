@@ -23,7 +23,6 @@
 //! count is refused; and a column reference is rejected outright,
 //! because the clause is evaluated once, before the query runs.
 
-use alloc::string::String;
 use alloc::vec;
 
 use spg_sql::ast::{CteBody, Expr, LimitExpr, SelectItem, SelectStatement, Statement};
@@ -34,9 +33,11 @@ use crate::{CancelToken, Engine, EngineError, QueryResult};
 
 mod bind;
 mod open;
+mod value;
 pub(crate) use bind::bind;
 use open::By;
 pub(crate) use open::{counts_read_outside, is_open, open_counts_mut, reads_open};
+use value::{count_of, not_bigint};
 
 impl Engine {
     /// Resolve every non-constant `LIMIT` / `OFFSET` in `stmt`.
@@ -146,11 +147,14 @@ impl Engine {
         for o in &mut s.order_by {
             self.resolve_limits_in_expr(&mut o.expr, by)?;
         }
-        for e in &mut s.distinct_on {
-            self.resolve_limits_in_expr(e, by)?;
-        }
-        for e in crate::from_call_args::all_mut(s) {
-            self.resolve_limits_in_expr(e, by)?;
+        // 9.1.0 did not look here, and a count it left limited nothing
+        if !crate::replay_mode::older_release() {
+            for e in &mut s.distinct_on {
+                self.resolve_limits_in_expr(e, by)?;
+            }
+            for e in crate::from_call_args::all_mut(s) {
+                self.resolve_limits_in_expr(e, by)?;
+            }
         }
         for (_, peer) in &mut s.unions {
             self.resolve_limits_in_select(peer, by)?;
@@ -169,13 +173,19 @@ impl Engine {
     /// around `s` can supply is left for running that statement.
     fn resolve_own(&self, s: &mut SelectStatement, by: By<'_>) -> Result<(), EngineError> {
         // a count may read the statement's WITH queries, which run once: it is
-        // evaluated over their rows, when the statement runs without them
-        if !open::own_open(s) || !s.ctes.is_empty() {
+        // evaluated over their rows, when the statement runs without them;
+        // 9.1.0 evaluated it here, over none of them
+        let older = crate::replay_mode::older_release();
+        if !open::own_open(s) || !s.ctes.is_empty() && !older {
             return Ok(());
         }
         // OFFSET is read first, as PG18 does: its refusal is the one answered
-        // when both are refused, and its value is taken first
-        for label in ["OFFSET", "LIMIT"] {
+        // when both are refused, and its value is taken first. 9.1.0 read it last
+        let mut order = ["OFFSET", "LIMIT"];
+        if older {
+            order.reverse();
+        }
+        for label in order {
             let held = if label == "LIMIT" {
                 &s.limit
             } else {
@@ -214,7 +224,7 @@ impl Engine {
                     EvalError::ColumnNotFound { .. } | EvalError::UnknownQualifier { .. }
                 ) | EngineError::Storage(StorageError::TableNotFound { .. })
             );
-            if !(by.nested && around) {
+            if !(by.nested && around) || older {
                 return Err(refused);
             }
         }
@@ -255,87 +265,5 @@ impl Engine {
             return Err(not_bigint(label, "text"));
         }
         count_of(&value, label)
-    }
-}
-
-/// `v` as the count of `label`; NULL is none.
-fn count_of(v: &Value<'_>, label: &str) -> Result<Option<LimitExpr>, EngineError> {
-    match row_count_of(v, label)? {
-        Some(n) if n < 0 => Err(EngineError::Unsupported(alloc::format!(
-            "{label} must not be negative"
-        ))),
-        n => Ok(n.map(LimitExpr::of)),
-    }
-}
-
-/// PG coerces the row count to bigint. `None` = NULL = no limit.
-/// Mirrors the rules the parser's constant folder applies, including
-/// the wording, so a folded `LIMIT 2.5` and an evaluated
-/// `LIMIT (SELECT 2.5)` answer the same way.
-fn row_count_of(v: &Value<'_>, label: &str) -> Result<Option<i128>, EngineError> {
-    let n = match v {
-        Value::Null => return Ok(None),
-        Value::SmallInt(x) => i128::from(*x),
-        Value::Int(x) => i128::from(*x),
-        Value::BigInt(x) => i128::from(*x),
-        // Half away from zero — PG's numeric→bigint cast, which is what
-        // makes `LIMIT 2.5` keep three rows and `LIMIT 2.4` keep two.
-        Value::Real(x) => round_half_away(f64::from(*x)),
-        Value::Float(x) => round_half_away(*x),
-        Value::Numeric { .. } | Value::NumericBig { .. } => {
-            let text = crate::eval::value_to_text(v);
-            round_decimal_text(&text)
-        }
-        // PG coerces a string by its CONTENT and fails on the value.
-        Value::Text(t) => {
-            let t = t.trim();
-            match t.parse::<i64>() {
-                Ok(n) => i128::from(n),
-                Err(_) => {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "invalid input syntax for type bigint: \"{t}\""
-                    )));
-                }
-            }
-        }
-        other => return Err(not_bigint(label, &pg_type_name(other))),
-    };
-    Ok(Some(n))
-}
-
-fn not_bigint(label: &str, ty: &str) -> EngineError {
-    EngineError::Unsupported(alloc::format!(
-        "argument of {label} must be type bigint, not type {ty}"
-    ))
-}
-
-fn round_half_away(x: f64) -> i128 {
-    // `f64::round` is already half-away-from-zero.
-    let r = x.round();
-    if r.is_finite() { r as i128 } else { 0 }
-}
-
-/// Round a decimal rendered as text half away from zero, without going
-/// through a float (the value may hold more digits than f64 can carry).
-fn round_decimal_text(text: &str) -> i128 {
-    let (int_part, frac) = text.split_once('.').unwrap_or((text, ""));
-    let base: i128 = int_part.parse().unwrap_or(0);
-    let round_up = frac.as_bytes().first().is_some_and(|b| *b >= b'5');
-    if !round_up {
-        return base;
-    }
-    if text.starts_with('-') {
-        base - 1
-    } else {
-        base + 1
-    }
-}
-
-fn pg_type_name(v: &Value<'_>) -> String {
-    match v {
-        Value::Bool(_) => String::from("boolean"),
-        Value::Date(_) => String::from("date"),
-        Value::Timestamp(_) => String::from("timestamp without time zone"),
-        _ => String::from("record"),
     }
 }

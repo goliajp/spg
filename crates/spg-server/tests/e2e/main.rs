@@ -1102,6 +1102,7 @@ mod e2e_replay_older_column_refusals_920;
 mod e2e_replay_older_operand_refusals_920;
 mod e2e_replay_older_release_derived_star_920;
 mod e2e_replay_older_release_log_920;
+mod e2e_replay_older_release_log_920_lateral;
 mod e2e_replay_older_release_zero_dates_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_replay_only;

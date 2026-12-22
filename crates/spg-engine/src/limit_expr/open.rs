@@ -4,7 +4,7 @@
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 
-use spg_sql::ast::{CteBody, Expr, LimitExpr, SelectStatement, TableRef};
+use spg_sql::ast::{CteBody, Expr, LimitExpr, SelectStatement, Statement, TableRef};
 
 use crate::eval::EvalError;
 use crate::{CancelToken, Engine, EngineError};
@@ -110,6 +110,25 @@ fn holds_open(s: &SelectStatement) -> bool {
         || (s.ctes.iter()).any(|c| matches!(&c.body, CteBody::Select(b) if holds_open(b)))
 }
 
+/// `s` without the row counts still to be evaluated, its own and those of
+/// each SELECT whose rows are read as part of its own.
+fn drop_open(s: &mut SelectStatement) {
+    if is_open(&s.limit) {
+        s.limit = None;
+    }
+    if is_open(&s.offset) {
+        s.offset = None;
+    }
+    let from = s.from.iter_mut();
+    let items = from.flat_map(|f| {
+        core::iter::once(&mut f.primary).chain(f.joins.iter_mut().map(|j| &mut j.table))
+    });
+    items
+        .filter_map(|t| t.lateral_subquery.as_deref_mut())
+        .chain(s.unions.iter_mut().map(|(_, p)| p))
+        .for_each(drop_open);
+}
+
 /// What is wrong where the column `why` says is missing is of `s` itself: a
 /// row count is evaluated once, before there is a row of `s` to read.
 pub(super) fn own_column(
@@ -118,6 +137,15 @@ pub(super) fn own_column(
     label: &str,
     why: &EvalError,
 ) -> Option<EngineError> {
+    let variables = || {
+        let msg = alloc::format!("argument of {label} must not contain variables");
+        EngineError::Unsupported(msg)
+    };
+    // 9.1.0 answered this for a bare column of any row, and a qualified one
+    // as evaluating it failed
+    if crate::replay_mode::older_release() {
+        return matches!(why, EvalError::ColumnNotFound { .. }).then(variables);
+    }
     let own = |q: &str| {
         items(s).any(|t| {
             let name = || spg_sql::namespace::bare_of(&t.name);
@@ -145,14 +173,30 @@ pub(super) fn own_column(
         }
         _ => return None,
     };
-    let msg = alloc::format!("argument of {label} must not contain variables");
     Some(EngineError::At {
         token,
-        inner: Box::new(EngineError::Unsupported(msg)),
+        inner: Box::new(variables()),
     })
 }
 
 impl Engine {
+    /// The order 9.1.0 took: the sequence and large object calls it folds
+    /// into the statement, then the row counts, which read what those left,
+    /// then the calls that write, which run over the rows, limited. A call
+    /// naming its sequence by a literal outside VALUES is still per row.
+    #[inline(never)]
+    pub(crate) fn sequences_then_limits_as_older_release(
+        &mut self,
+        stmt: &mut Statement,
+        cancel: CancelToken<'_>,
+    ) -> Result<(), EngineError> {
+        if crate::replay_mode::older_release() {
+            self.pre_resolve_sequence_calls_in_statement(stmt)?;
+            self.resolve_limit_exprs_in_statement(stmt, cancel)?;
+        }
+        Ok(())
+    }
+
     /// `s` with every row count it holds resolved, copied only when one is
     /// an expression: the read paths run a statement they share.
     pub(crate) fn counts_resolved<'s>(
@@ -183,6 +227,12 @@ impl Engine {
             return Ok(None);
         }
         let mut owned = Box::new(s.clone());
+        // 9.1.0 evaluated counts in the pass over the whole statement alone:
+        // one that pass left, a view's or a CREATE TABLE AS's, limited nothing
+        if crate::replay_mode::older_release() {
+            drop_open(&mut owned);
+            return Ok(Some(owned));
+        }
         let by = By {
             cancel,
             role,

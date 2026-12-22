@@ -3920,7 +3920,7 @@ pub static SCALARSQ_PK_PROBE_FIRED: core::sync::atomic::AtomicU64 =
 ///
 /// which is how pg_dump asks whether a type is an array type. The
 /// written name and the rewritten one are the same relation.
-fn relation_name_matches(qualifier: &str, relation: &str) -> bool {
+pub(crate) fn relation_name_matches(qualifier: &str, relation: &str) -> bool {
     if qualifier.eq_ignore_ascii_case(relation) {
         return true;
     }

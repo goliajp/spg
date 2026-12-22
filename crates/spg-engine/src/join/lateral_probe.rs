@@ -17,7 +17,7 @@ impl Engine {
         inner: &SelectStatement,
         outer: &[ColumnSchema],
     ) -> Result<Vec<ColumnSchema>, EngineError> {
-        match self.execute_readonly_select_for_lateral_probe(inner) {
+        match self.run_lateral_readonly(inner) {
             Ok(QueryResult::Rows { columns, .. }) => Ok(columns),
             // an outer reference stopped the probe: the shape comes from
             // the FROM item or the items, the outer columns typing them
