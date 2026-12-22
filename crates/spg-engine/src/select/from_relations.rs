@@ -4,11 +4,23 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Cte, FromJoin, SelectItem, SelectStatement, TableRef};
+use spg_sql::ast::{Cte, FromClause, FromJoin, SelectItem, SelectStatement, TableRef};
 use spg_storage::ColumnSchema;
 
 use super::{collect_nested_selects, collect_nested_selects_of_table};
 use crate::EngineError;
+
+/// Whether `from` names a relation whose rows are not its own: a parent
+/// reads its children, a view its body.
+pub(super) fn any_expands(cat: &spg_storage::Catalog, from: &FromClause) -> bool {
+    let mut views = Vec::new();
+    core::iter::once(&from.primary)
+        .chain(from.joins.iter().map(|j| &j.table))
+        .any(|t| {
+            crate::system_catalog::collect_view_refs(t, cat, &mut views);
+            !views.is_empty() || crate::partition::ref_has_children(cat, t)
+        })
+}
 
 impl crate::Engine {
     /// Every FROM item that NAMES a relation names one that

@@ -9145,13 +9145,8 @@ impl Engine {
         // cust` on a partition parent streamed ZERO rows over the wire
         // while COUNT(*) — an aggregate, materialised below — said 3.
         // Caught by the perm-runner's server permutations; the
-        // materialising fallback expands children correctly.
-        if crate::partition::ref_has_children(self.active_catalog(), &from.primary)
-            || from
-                .joins
-                .iter()
-                .any(|j| crate::partition::ref_has_children(self.active_catalog(), &j.table))
-        {
+        // materialising fallback expands children correctly, and views.
+        if from_relations::any_expands(self.active_catalog(), from) {
             return Ok(None);
         }
         // single-table SELECTs stream too. This gate said "joins only" because the path was written

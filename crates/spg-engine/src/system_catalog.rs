@@ -10673,14 +10673,10 @@ pub(crate) fn materialise_meta_view(
     Ok(())
 }
 
-/// v7.16.2 — true when the SELECT statement references any
-/// `__spg_info_*` or `__spg_pg_*` synthetic table name (the
-/// parser produces these for `information_schema.X` /
-/// `pg_catalog.X`). Used by `exec_select_cancel` to short-
-/// circuit into the meta-view materialisation path.
 /// v7.17.0 Phase 1.2 — append the names of any catalog-known
 /// views referenced by `tref` to `into`. Helper for
-/// `Engine::expand_views_in_select`. A view that's been already
+/// `Engine::expand_views_in_select`. A derived item only has its
+/// alias for a name. A view that's been already
 /// materialised as a table (e.g. via the synthetic CTE pass for
 /// SELECT FROM v) is skipped — the table form wins so the
 /// recursive exec_select_cancel call inside exec_with_ctes
@@ -10690,7 +10686,8 @@ pub(crate) fn collect_view_refs(
     cat: &spg_storage::Catalog,
     into: &mut Vec<(String, bool)>,
 ) {
-    if cat.view_written(&tref.name, tref.qualified).is_some()
+    if tref.names_a_relation()
+        && cat.view_written(&tref.name, tref.qualified).is_some()
         && cat.get_written(&tref.name, tref.qualified).is_none()
         && !into
             .iter()
