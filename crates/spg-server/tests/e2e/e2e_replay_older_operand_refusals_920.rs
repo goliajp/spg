@@ -242,3 +242,231 @@ fn an_older_log_replays_what_this_release_refuses_before_a_row() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// The same with every relation written `public.` and `public` off the search
+/// path. An unknown column committed there as well, in a branch of a SET,
+/// DO UPDATE or RETURNING value no row took. The fixture is another log of
+/// goliakk/spg:9.1.0, killed after these statements, before any checkpoint:
+///
+/// ```text
+///   CREATE TABLE z (a int, b int, t text, k int)
+///   INSERT INTO z VALUES (0, 2, 'x', 1), (0, 4, 'y', 2)
+///   CREATE TABLE e (a int, b int, t text)
+///   CREATE TABLE u (id int PRIMARY KEY, n int)
+///   INSERT INTO u VALUES (1, 1)
+///   CREATE TABLE lg (a int, b int)
+///   CREATE TABLE h (n int, how text)
+///   CREATE VIEW vz AS SELECT a, b, t, k FROM z
+///   CREATE SCHEMA other
+///   SET search_path TO other
+///   UPDATE public.z SET a = COALESCE(a + 1, nosuchcol) WHERE k = 1
+///   UPDATE public.z SET a = COALESCE(a + 2, length(b)) WHERE k = 1
+///   UPDATE public.z SET a = COALESCE(a + 4, nosuchfn(b)) WHERE k = 1
+///   UPDATE public.z SET a = a + 1 WHERE k = 2 RETURNING CASE WHEN true THEN 1 ELSE
+///       nosuchcol END
+///   UPDATE public.z SET a = a + 2 WHERE k = 2 RETURNING CASE WHEN true THEN 1 ELSE
+///       length(b) END
+///   UPDATE public.e SET a = 1 WHERE b
+///   DELETE FROM public.e WHERE b
+///   DELETE FROM public.e WHERE nosuchfn(b) = 1
+///   DELETE FROM public.e WHERE length(b) = 1
+///   DELETE FROM public.vz WHERE k = 99 AND length(b) = 1
+///   INSERT INTO public.u VALUES (1, 5) ON CONFLICT (id) DO UPDATE SET n = CASE WHEN
+///       true THEN u.n + 10 ELSE nosuchcol END
+///   INSERT INTO public.u VALUES (1, 5) ON CONFLICT (id) DO UPDATE SET n = CASE WHEN
+///       true THEN u.n + 20 ELSE length(excluded.n) END
+///   INSERT INTO public.lg VALUES (0, 1) RETURNING CASE WHEN true THEN 1 ELSE
+///       nosuchcol END
+///   INSERT INTO public.lg VALUES (0, 2) RETURNING CASE WHEN true THEN 1 ELSE
+///       length(b) END
+///   UPDATE public.lg SET a = COALESCE(lg.a + 1, length(z.b)) FROM public.z WHERE z.k
+///       = 1 AND lg.b = 1
+///   UPDATE public.lg SET a = COALESCE(lg.a + 2, length(z.b)) FROM public.vz z WHERE
+///       z.k = 1 AND lg.b = 2
+///   UPDATE public.lg SET a = 18 FROM public.e WHERE length(e.b) = 1
+///   DELETE FROM public.lg USING public.e WHERE length(e.b) = 1
+///   INSERT INTO public.lg SELECT COALESCE(4, length(v.b)), 3 FROM public.vz v WHERE
+///       v.k = 1
+///   DO $$ BEGIN DELETE FROM public.e WHERE nosuchcol = 1; INSERT INTO public.h
+///       VALUES (1, 'ran'); EXCEPTION WHEN others THEN INSERT INTO public.h VALUES
+///       (1, 'refused'); END $$
+///   DO $$ BEGIN DELETE FROM public.e WHERE nosuchfn(b) = 1; INSERT INTO public.h
+///       VALUES (2, 'ran'); EXCEPTION WHEN others THEN INSERT INTO public.h VALUES
+///       (2, 'refused'); END $$
+///   DO $$ BEGIN DELETE FROM public.z WHERE k = 99 RETURNING nosuchcol; INSERT INTO
+///       public.h VALUES (3, 'ran'); EXCEPTION WHEN others THEN INSERT INTO public.h
+///       VALUES (3, 'refused'); END $$
+/// ```
+///
+/// The blocks tell that 9.1.0 refused an unknown column in a WHERE, or as the
+/// whole RETURNING, before a row, and ran a DELETE calling an unknown function.
+#[test]
+fn an_older_log_replays_what_it_wrote_with_public_off_the_path() {
+    // the answers and positions of PostgreSQL 18.6
+    let online = [
+        (
+            "UPDATE public.z SET a = COALESCE(a + 1, nosuchcol) WHERE k = 1",
+            "42703 column \"nosuchcol\" does not exist",
+            "41",
+        ),
+        (
+            "DELETE FROM public.e WHERE nosuchfn(b) = 1",
+            "42883 function nosuchfn(integer) does not exist",
+            "28",
+        ),
+        (
+            "DELETE FROM public.e WHERE b",
+            "42804 argument of WHERE must be type boolean, not type integer",
+            "28",
+        ),
+        (
+            "DELETE FROM public.lg USING public.e WHERE length(e.b) = 1",
+            NO_LENGTH,
+            "44",
+        ),
+        (
+            "DELETE FROM public.z WHERE k = 99 RETURNING nosuchcol",
+            "42703 column \"nosuchcol\" does not exist",
+            "45",
+        ),
+    ];
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/replay-resolution/910-wal-public-off-path");
+    let dir = unique_dir();
+    copy_dir(&fixture, &dir);
+    let (child, _) = start(&dir);
+    let mut child = across_restarts(&dir, child, |s| {
+        let list = |t: &str, k: &str, v: &str| {
+            format!("SELECT string_agg({k} || ':' || {v}, ',' ORDER BY {k}) FROM public.{t}")
+        };
+        // what 9.1.0 answered before it was killed
+        assert_eq!(one(s, &list("z", "k", "a")), "1:7,2:3");
+        assert_eq!(one(s, &list("u", "id", "n")), "1:31");
+        assert_eq!(one(s, &list("lg", "b", "a")), "1:1,2:2,3:4");
+        assert_eq!(one(s, &list("h", "n", "how")), "1:refused,2:ran,3:refused");
+        assert_eq!(one(s, "SELECT count(*) FROM spg_wal_quarantine"), "0");
+        ok(s, "SET search_path TO other");
+        for (sql, want, at) in online {
+            let (code, message, position) = refused(s, sql);
+            assert_eq!(format!("{code} {message}"), want, "{sql}");
+            assert_eq!(position.as_deref(), Some(at), "{sql}");
+        }
+        ok(s, "SET search_path TO public");
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// The same with a table of the target's name in the schema on the path:
+/// 9.1.0 dropped the written `public.` when it looked the columns up, so it
+/// read `other.z` and refused each block's statement before a row. The
+/// fixture is another log of goliakk/spg:9.1.0, killed after these
+/// statements, before any checkpoint:
+///
+/// ```text
+///   CREATE TABLE z (a int, b int)
+///   INSERT INTO z VALUES (1, 2)
+///   CREATE TABLE h (n int, how text)
+///   CREATE SCHEMA other
+///   CREATE TABLE other.z (q int)
+///   SET search_path TO other
+///   DO $$ BEGIN DELETE FROM public.z WHERE a = 1; INSERT INTO public.h VALUES (1,
+///       'ran'); EXCEPTION WHEN others THEN INSERT INTO public.h VALUES (1,
+///       'refused'); END $$
+///   DO $$ BEGIN UPDATE public.z SET b = 3 WHERE a = 1; INSERT INTO public.h VALUES
+///       (2, 'ran'); EXCEPTION WHEN others THEN INSERT INTO public.h VALUES (2,
+///       'refused'); END $$
+///   DO $$ BEGIN DELETE FROM public.z RETURNING a; INSERT INTO public.h VALUES (3,
+///       'ran'); EXCEPTION WHEN others THEN INSERT INTO public.h VALUES (3,
+///       'refused'); END $$
+/// ```
+///
+/// A client's statement reads the table it names.
+#[test]
+fn an_older_log_reads_a_table_on_the_path_for_the_public_one_it_wrote() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/replay-resolution/910-wal-public-namesake");
+    let dir = unique_dir();
+    copy_dir(&fixture, &dir);
+    let (child, _) = start(&dir);
+    let mut child = across_restarts(&dir, child, |s| {
+        // what 9.1.0 answered before it was killed
+        assert_eq!(one(s, "SELECT a || ':' || b FROM public.z"), "1:2");
+        assert_eq!(
+            one(
+                s,
+                "SELECT string_agg(n || ':' || how, ',' ORDER BY n) FROM public.h"
+            ),
+            "1:refused,2:refused,3:refused"
+        );
+        assert_eq!(one(s, "SELECT count(*) FROM spg_wal_quarantine"), "0");
+        ok(s, "SET search_path TO other");
+        ok(s, "UPDATE public.z SET b = 2 WHERE a = 1 RETURNING a");
+        let (code, message, _) = refused(s, "UPDATE public.z SET b = 2 WHERE q = 1");
+        assert_eq!(
+            format!("{code} {message}"),
+            "42703 column \"q\" does not exist"
+        );
+        ok(s, "SET search_path TO public");
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// The relation a block's error named: 9.1.0 looked up the names of a FROM,
+/// then the queries among them, then those of the ONs, and under WITH
+/// RECURSIVE no query written later. A view written `public.` was found with
+/// `public` off the path. The fixture is another log of goliakk/spg:9.1.0,
+/// killed after these statements, before any checkpoint:
+///
+/// ```text
+///   CREATE TABLE z (a int)
+///   CREATE TABLE r (k int, v int)
+///   CREATE TABLE h (n int, how text)
+///   CREATE VIEW v AS SELECT 1 AS x
+///   DO $$ BEGIN INSERT INTO r SELECT 1, 1 FROM (SELECT 1 FROM n1) d, n2; EXCEPTION
+///       WHEN others THEN INSERT INTO h VALUES (1, SQLERRM); END $$
+///   DO $$ BEGIN INSERT INTO r SELECT 2, 1 FROM z JOIN z y ON EXISTS (SELECT 1 FROM
+///       n1) JOIN (SELECT 1 FROM n2) d ON true; EXCEPTION WHEN others THEN INSERT
+///       INTO h VALUES (2, SQLERRM); END $$
+///   DO $$ BEGIN INSERT INTO r WITH RECURSIVE p AS (SELECT x FROM q), q AS (SELECT 1
+///       AS x) SELECT 3, 1 FROM nosuch; EXCEPTION WHEN others THEN INSERT INTO h
+///       VALUES (3, SQLERRM); END $$
+///   CREATE SCHEMA other
+///   SET search_path TO other
+///   INSERT INTO public.r SELECT 4, x FROM public.v
+///   INSERT INTO public.r SELECT a, 1 FROM (SELECT DISTINCT a FROM (... (SELECT 5 AS
+///       a) d ...) d) d
+/// ```
+///
+/// The last one nests 30 queries: each is looked up once, or the start does
+/// not end.
+#[test]
+fn an_older_log_keeps_the_missing_relation_its_errors_named() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/replay-resolution/910-wal-missing-relations");
+    let dir = unique_dir();
+    copy_dir(&fixture, &dir);
+    let (child, _) = start(&dir);
+    let mut child = across_restarts(&dir, child, |s| {
+        // what 9.1.0 answered before it was killed
+        assert_eq!(
+            one(
+                s,
+                "SELECT string_agg(k || ':' || v, ',' ORDER BY k) FROM public.r"
+            ),
+            "4:1,5:1"
+        );
+        assert_eq!(
+            one(
+                s,
+                "SELECT string_agg(n || ':' || how, ',' ORDER BY n) FROM public.h"
+            ),
+            "1:relation \"n2\" does not exist,2:relation \"n2\" does not exist,\
+             3:relation \"q\" does not exist"
+        );
+        assert_eq!(one(s, "SELECT count(*) FROM spg_wal_quarantine"), "0");
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

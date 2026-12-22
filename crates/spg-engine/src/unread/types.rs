@@ -61,7 +61,8 @@ fn with_queries<'a>(ctes: &'a [Cte], outer: &[&'a Cte], found: &mut Vec<Level<'a
     for (i, c) in ctes.iter().enumerate() {
         // a view's body was analysed when it was made
         if let (CteBody::Select(q), None) = (&c.body, &c.view) {
-            let own = ctes[..i + usize::from(c.recursive)].iter();
+            // WITH RECURSIVE lets a body name a query written after it
+            let own = if c.recursive { ctes } else { &ctes[..i] }.iter();
             found.push(Level {
                 ctes: own.chain(outer.iter().copied()).collect(),
                 ..Level::of(q, false)
@@ -249,7 +250,10 @@ impl Engine {
         // with a column of no certain type, only the constants it casts
         self.check_literals(s, cols.unwrap_or_default())?;
         if let Some(cols) = cols {
-            crate::operand_types::check_level(s, cols, cat, false, false)?;
+            crate::operand_types::check_level(s, cols, cat, false, false).map_err(|refusal| {
+                let with = level.ctes.iter().copied();
+                self.refused_first(s, (cols, false), cat, with, refusal)
+            })?;
         }
         if s.unions.is_empty() {
             return Ok(());

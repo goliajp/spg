@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema};
 
+use super::level::Level;
 use crate::EngineError;
 
 /// The aliases a statement's FROM names, each with its relation's columns.
@@ -34,7 +35,12 @@ fn relations<'c>(
         .collect()
 }
 
-pub(super) fn check(stmt: &SelectStatement, cat: &Catalog, mysql: bool) -> Result<(), EngineError> {
+pub(super) fn check(
+    stmt: &SelectStatement,
+    cat: &Catalog,
+    mysql: bool,
+    level: Option<&Level<'_>>,
+) -> Result<(), EngineError> {
     let outer = relations(stmt, cat);
     if outer.is_empty() {
         return Ok(());
@@ -52,7 +58,7 @@ pub(super) fn check(stmt: &SelectStatement, cat: &Catalog, mysql: bool) -> Resul
                 _ => return,
             };
             if first.is_ok() {
-                first = in_scope(sub, &outer, cat, mysql);
+                first = in_scope(sub, &outer, cat, mysql, level);
             }
         });
         first.clone()?;
@@ -65,6 +71,7 @@ fn in_scope(
     outer: &[(&[ColumnSchema], alloc::string::String)],
     cat: &Catalog,
     mysql: bool,
+    level: Option<&Level<'_>>,
 ) -> Result<(), EngineError> {
     let inner = relations(sub, cat);
     // the subquery's own columns first, as its FROM lays them out; then the
@@ -79,5 +86,13 @@ fn in_scope(
         }
     }
     cols.extend(outer.iter().flat_map(|(rel, _)| rel.iter().cloned()));
-    super::check(sub, &cols, cat, mysql)
+    match level {
+        Some(outer) => Level {
+            engine: outer.engine,
+            stmt: sub,
+            outer: Some(outer),
+        }
+        .check(&cols, cat, mysql),
+        None => super::check(sub, &cols, cat, mysql),
+    }
 }

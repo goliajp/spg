@@ -53,22 +53,25 @@ impl Engine {
         };
         crate::dml::conflict_scope::refuse_unqualified(clause, columns)?;
         let mut primary = crate::acl::bare_table_ref(ins.table.clone());
+        primary.qualified = ins.table_qualified;
         primary.alias = Some("excluded".into());
         let incoming = spg_sql::ast::FromClause {
             primary,
             joins: alloc::vec::Vec::new(),
         };
-        let target = (ins.table.as_str(), ins.alias.as_deref());
+        let table = (ins.table.as_str(), ins.table_qualified);
+        let target = (table, ins.alias.as_deref(), &*ins.ctes);
         let from = Some(&incoming);
         self.validate_dml_shape(target, where_.as_ref(), assignments, from, None, cat)
     }
 
     /// The written clauses of a DML statement checked as a SELECT over its
     /// sources. RETURNING alone also sees the target as `old` and `new`: a
-    /// WHERE or SET that reads them is refused, as on PostgreSQL 18.
+    /// WHERE or SET that reads them is refused, as on PostgreSQL 18. `with`
+    /// is the statement's WITH, whose names its subqueries can read.
     pub(super) fn validate_dml_shape(
         &self,
-        (table, alias): (&str, Option<&str>),
+        (table, alias, with): ((&str, bool), Option<&str>, &[spg_sql::ast::Cte]),
         where_: Option<&Expr>,
         set: &[(String, Expr)],
         from: Option<&spg_sql::ast::FromClause>,
@@ -82,21 +85,30 @@ impl Engine {
             if from.is_some() && !set.is_empty() {
                 return Ok(());
             }
+            // it dropped a written `public.`, so a table of the name on the
+            // search path was the one it read
+            let table = match spg_sql::namespace::split_key(table.0) {
+                (spg_sql::namespace::PUBLIC, bare) if cat.get_written(bare, false).is_some() => {
+                    (bare, false)
+                }
+                _ => table,
+            };
             let where_ = where_.filter(|_| from.is_none());
             let read = Some(returning.unwrap_or_default());
             let shaped = dml_shaped_select(table, alias, where_, read, &[], None);
             return self.validate_clause_columns_in(&shaped, cat);
         }
-        let mysql = self.sess().speaks_mysql;
         // the WHERE's calls; a SET value may hold the marker `DEFAULT` is read as
         let calls = dml_shaped_select(table, alias, where_, None, &[], from);
         self.validate_function_names(&calls)?;
         let shaped = dml_shaped_select(table, alias, where_, None, set, from);
         let returned = returning.map(|r| dml_shaped_select(table, alias, None, Some(r), &[], from));
-        for shaped in core::iter::once(shaped).chain(returned) {
+        for mut shaped in core::iter::once(shaped).chain(returned) {
             self.validate_clause_columns_in(&shaped, cat)?;
             self.validate_predicate_is_boolean(&shaped)?;
-            crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
+            shaped.ctes = with.to_vec();
+            let cols = from_columns(cat, &shaped);
+            crate::operand_types::check_after_from(self, &shaped, &cols, cat)?;
         }
         Ok(())
     }
@@ -145,7 +157,7 @@ impl Engine {
 /// the column check written for SELECT can read them. Nothing executes
 /// it; only the reference walk looks at it.
 pub(crate) fn dml_shaped_select(
-    table: &str,
+    (table, qualified): (&str, bool),
     alias: Option<&str>,
     where_: Option<&Expr>,
     returning: Option<&[SelectItem]>,
@@ -153,6 +165,7 @@ pub(crate) fn dml_shaped_select(
     from: Option<&spg_sql::ast::FromClause>,
 ) -> SelectStatement {
     let mut primary = crate::acl::bare_table_ref(table.to_string());
+    primary.qualified = qualified;
     primary.alias = alias.map(alloc::string::ToString::to_string);
     // RETURNING's `old` and `new` are the target again, as two more sources;
     // an UPDATE's SET values are read like a select list
@@ -165,6 +178,7 @@ pub(crate) fn dml_shaped_select(
         kind: spg_sql::ast::JoinKind::Cross,
         table: {
             let mut t = crate::acl::bare_table_ref(table.to_string());
+            t.qualified = qualified;
             t.alias = Some(a.to_string());
             t
         },

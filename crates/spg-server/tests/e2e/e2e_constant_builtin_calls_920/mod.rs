@@ -6,7 +6,9 @@
 mod body_calls;
 mod body_scope;
 mod deferred_reading;
+mod missing_relation;
 mod own_calls;
+mod public_off_path;
 mod view_defaults;
 mod written_before;
 

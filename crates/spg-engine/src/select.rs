@@ -8,6 +8,7 @@ mod before_scan;
 mod call_names;
 use call_names::collect_function_calls;
 pub(crate) mod flatten_derived;
+mod from_relations;
 mod join_order;
 mod literal_coercions;
 mod meta_pushdown;
@@ -12857,9 +12858,9 @@ impl crate::Engine {
         }
         let older = crate::replay_mode::older_release();
         if ins.returning.is_some() && ins.ctes.is_empty() && !older {
-            let target = (ins.table.as_str(), ins.alias.as_deref());
+            let (table, alias) = ((&*ins.table, ins.table_qualified), ins.alias.as_deref());
             let returning = ins.returning.as_deref();
-            self.validate_dml_shape(target, None, &[], None, returning, cat)?;
+            self.validate_dml_shape((table, alias, &ins.ctes), None, &[], None, returning, cat)?;
         }
         self.validate_conflict_update(ins, cat)
     }
@@ -12882,10 +12883,10 @@ impl crate::Engine {
         let both = dml_shape::written_where(upd.from_sources.as_deref(), upd.where_.as_ref());
         if upd.ctes.is_empty() {
             let from = upd.from_sources.as_ref().map(|f| &f.from);
-            let target = (upd.table.as_str(), upd.alias.as_deref());
+            let (table, alias) = ((&*upd.table, upd.table_qualified), upd.alias.as_deref());
             let returning = upd.returning.as_deref();
             self.validate_dml_shape(
-                target,
+                (table, alias, &upd.ctes),
                 both.as_ref(),
                 &upd.assignments,
                 from,
@@ -12907,9 +12908,9 @@ impl crate::Engine {
         let both = dml_shape::written_where(del.using.as_deref(), del.where_.as_ref());
         if del.ctes.is_empty() {
             let from = del.using.as_ref().map(|f| &f.from);
-            let target = (del.table.as_str(), del.alias.as_deref());
+            let (table, alias) = ((&*del.table, del.table_qualified), del.alias.as_deref());
             self.validate_dml_shape(
-                target,
+                (table, alias, &del.ctes),
                 both.as_ref(),
                 &[],
                 from,
@@ -12978,97 +12979,6 @@ impl crate::Engine {
                 "column \"{c}\" of relation \"{rel}\" does not exist",
                 rel = spg_sql::namespace::relname(table)
             )));
-        }
-        Ok(())
-    }
-
-    /// v7.40.11 — every FROM item that NAMES a relation names one that
-    /// exists.
-    ///
-    /// Describe reads no rows, so without this a misspelled table passed
-    /// Parse; PostgreSQL refuses at Parse. A name reaches rows by six routes
-    /// (table, view, sequence, CTE, synthesised catalog view, meta view), and
-    /// the check fires only when every one of them says no.
-    ///
-    /// # Errors
-    /// [`spg_storage::StorageError::TableNotFound`] for the first
-    /// unresolvable name, which is the message and the SQLSTATE (42P01)
-    /// the read path already produces for it.
-    pub(crate) fn validate_from_relations(
-        &self,
-        stmt: &SelectStatement,
-        cat: &spg_storage::Catalog,
-    ) -> Result<(), EngineError> {
-        let mut ctes_in_scope: Vec<String> = Vec::new();
-        self.check_select_relations(stmt, cat, &mut ctes_in_scope)
-    }
-
-    fn check_select_relations(
-        &self,
-        stmt: &SelectStatement,
-        cat: &spg_storage::Catalog,
-        ctes_in_scope: &mut Vec<String>,
-    ) -> Result<(), EngineError> {
-        let outer = ctes_in_scope.len();
-        // A CTE is visible to its own body (WITH RECURSIVE), to the CTEs
-        // after it, and to the statement itself. Pushing the name before
-        // walking the body covers all three.
-        for cte in &stmt.ctes {
-            ctes_in_scope.push(cte.name.clone());
-            if let Some(body) = cte.body.as_select() {
-                self.check_select_relations(body, cat, ctes_in_scope)?;
-            }
-        }
-        let result = self.check_select_relations_inner(stmt, cat, ctes_in_scope);
-        ctes_in_scope.truncate(outer);
-        result
-    }
-
-    fn check_select_relations_inner(
-        &self,
-        stmt: &SelectStatement,
-        cat: &spg_storage::Catalog,
-        ctes_in_scope: &mut Vec<String>,
-    ) -> Result<(), EngineError> {
-        let mut nested: Vec<&SelectStatement> = Vec::new();
-        if let Some(from) = &stmt.from {
-            for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-                if t.kind() == spg_sql::ast::FromItemKind::Relation
-                    && !ctes_in_scope.iter().any(|c| c == &t.name)
-                    && !self.relation_resolves(cat, &t.name)
-                {
-                    return Err(EngineError::Storage(
-                        spg_storage::StorageError::TableNotFound {
-                            name: t.name.clone(),
-                        },
-                    ));
-                }
-                collect_nested_selects_of_table(t, &mut nested);
-            }
-            for on in from.joins.iter().filter_map(|j| j.on.as_ref()) {
-                collect_nested_selects(on, &mut nested);
-            }
-        }
-        for item in &stmt.items {
-            if let SelectItem::Expr { expr, .. } = item {
-                collect_nested_selects(expr, &mut nested);
-            }
-        }
-        for e in stmt
-            .where_
-            .iter()
-            .chain(stmt.having.iter())
-            .chain(stmt.group_by.iter().flatten())
-            .chain(stmt.window_check_exprs.iter())
-            .chain(stmt.order_by.iter().map(|o| &o.expr))
-        {
-            collect_nested_selects(e, &mut nested);
-        }
-        for sub in nested {
-            self.check_select_relations(sub, cat, ctes_in_scope)?;
-        }
-        for (_, peer) in &stmt.unions {
-            self.check_select_relations(peer, cat, ctes_in_scope)?;
         }
         Ok(())
     }

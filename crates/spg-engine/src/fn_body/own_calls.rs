@@ -90,18 +90,18 @@ type Call = (Expr, Vec<ColumnSchema>);
 
 /// Every call in `stmt`.
 fn calls(stmt: &Statement, cat: &Catalog) -> Vec<Call> {
-    let target = |table: &str, alias: Option<&str>, from: Option<&FromClause>| {
+    let target = |table: (&str, bool), alias: Option<&str>, from: Option<&FromClause>| {
         from_columns(cat, &dml_shaped_select(table, alias, None, None, &[], from))
     };
     let cols = match stmt {
         Statement::Select(q) => from_columns(cat, q),
         Statement::Update(u) => {
             let from = u.from_sources.as_ref().map(|f| &f.from);
-            target(&u.table, u.alias.as_deref(), from)
+            target((&u.table, u.table_qualified), u.alias.as_deref(), from)
         }
         Statement::Delete(d) => {
             let from = d.using.as_ref().map(|f| &f.from);
-            target(&d.table, d.alias.as_deref(), from)
+            target((&d.table, d.table_qualified), d.alias.as_deref(), from)
         }
         _ => Vec::new().into(),
     };

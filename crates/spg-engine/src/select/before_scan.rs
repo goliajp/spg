@@ -25,12 +25,7 @@ impl Engine {
         oid_comparison::validate(stmt, self.active_catalog())?;
         self.check_wildcard_positions(stmt)?;
         let cat = self.active_catalog();
-        crate::operand_types::check(
-            stmt,
-            &from_columns(cat, stmt),
-            cat,
-            self.sess().speaks_mysql,
-        )?;
+        crate::operand_types::check_after_from(self, stmt, &from_columns(cat, stmt), cat)?;
         crate::collate_assign::check_select(self, stmt)?;
         self.validate_subquery_qualified_columns(stmt)?;
         self.refuse_unknown_subquery_names(stmt)?;

@@ -18,6 +18,7 @@ mod constructs;
 mod enum_label;
 mod enums;
 mod explicit_operators;
+mod level;
 mod no_operators;
 mod operators;
 mod regex_operands;
@@ -26,6 +27,7 @@ mod subquery_compare;
 mod user_calls;
 pub use constant_calls::written_call_refusal;
 pub(crate) use constructs::{boolean, made_here};
+pub(crate) use level::check_after_from;
 pub(crate) use operators::{literal_after, read_as};
 
 /// Check every expression of `stmt` at its own level against `cols`, then
@@ -40,7 +42,7 @@ pub(crate) fn check(
         return Ok(());
     }
     check_level(stmt, cols, cat, mysql, true)?;
-    subqueries::check(stmt, cat, mysql)
+    subqueries::check(stmt, cat, mysql, None)
 }
 
 /// The same without the subqueries. A `$n` of a query inside another one
@@ -53,10 +55,40 @@ pub(crate) fn check_level(
     mysql: bool,
     own_params: bool,
 ) -> Result<(), EngineError> {
+    check_level_of(stmt, stmt, cols, cat, mysql, own_params)
+}
+
+/// The expressions of `stmt`'s own level, in the order of its text except
+/// that HAVING precedes GROUP BY: a key written as a position holds a copy of
+/// its item, a call the text does not have, and is counted late.
+fn as_counted(stmt: &SelectStatement) -> impl Iterator<Item = &Expr> {
+    let items = stmt.items.iter().filter_map(|i| match i {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    let joins = stmt.from.iter().flat_map(|f| &f.joins);
+    items
+        .chain(joins.filter_map(|j| j.on.as_ref()))
+        .chain(&stmt.where_)
+        .chain(&stmt.having)
+        .chain(stmt.group_by.iter().flatten())
+        .chain(stmt.order_by.iter().map(|o| &o.expr))
+}
+
+/// [`check_level`] of `stmt`, a part of the level `whole`: a refused call is
+/// counted among the calls of `whole`, which the client's text holds.
+pub(crate) fn check_level_of(
+    whole: &SelectStatement,
+    stmt: &SelectStatement,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+    mysql: bool,
+    own_params: bool,
+) -> Result<(), EngineError> {
     if crate::replay_mode::older_release() {
         return Ok(());
     }
-    let cols = &*crate::describe::columns::with_copies(stmt, cols, cat);
+    let cols = &*crate::describe::columns::with_copies(whole, cols, cat);
     let pg = (!mysql).then_some(cat);
     let mut doubtful = Vec::new();
     let items = stmt.items.iter().filter_map(|i| match i {
@@ -71,10 +103,9 @@ pub(crate) fn check_level(
         .chain(&stmt.having)
         .chain(stmt.group_by.iter().flatten())
         .chain(stmt.order_by.iter().map(|o| &o.expr));
-    let written = items.chain(clauses);
-    for e in written.clone() {
-        visit(e, cols, pg, &mut doubtful)
-            .map_err(|err| user_calls::located(err, written.clone(), cols, cat))?;
+    let located = |err| user_calls::located(err, as_counted(whole), cols, cat);
+    for e in items.chain(clauses) {
+        visit(e, cols, pg, &mut doubtful).map_err(located)?;
         enums::check(e, cols, cat)?;
         let substituted = crate::unread::outer_checked::active();
         if !mysql && !substituted {
@@ -90,10 +121,7 @@ pub(crate) fn check_level(
         });
         // one judged by its types alone is refused in its turn, and never run
         let by_type = |e: &Expr| match constant_calls::refusal(e, cat).filter(|_| call) {
-            Some(err) => {
-                let err = EngineError::Eval(err);
-                Err(user_calls::located(err, written.clone(), cols, cat))
-            }
+            Some(err) => Err(located(EngineError::Eval(err))),
             None => Ok(()),
         };
         let params = if own_params {
