@@ -47,6 +47,7 @@ use std::thread;
 use spg_engine::QueryResult;
 
 mod errno;
+mod last_packet;
 mod lock_wait;
 mod prepared_state;
 use prepared_state::{PreparedEntry, PreparedState};
@@ -1556,7 +1557,7 @@ fn handle_com_query(
     autocommit: &mut bool,
     caps: ClientCaps,
 ) -> std::io::Result<()> {
-    let _scope = StatementScope::begin(conn_state, sql);
+    let scope = StatementScope::begin(conn_state, sql);
     // `COMMIT AND CHAIN`: the COMMIT, then a BEGIN logged with the first
     // statement of the new transaction
     let mut chained = None;
@@ -1595,7 +1596,7 @@ fn handle_com_query(
             } else {
                 crate::handles::read(state)
             }) else {
-                return write_packet(
+                return scope.reply(
                     stream,
                     start_seqno,
                     &encode_err_packet(1815, "HY000", "engine lock poisoned"),
@@ -1667,10 +1668,10 @@ fn handle_com_query(
     match outcome {
         Err(e) if lock_wait::killed(conn_state, &e) => {} // dropped with no reply, as in MySQL
         Err(e) => {
-            write_packet(stream, start_seqno, &diagnostics::failed(state, &e, sql))?;
+            scope.reply(stream, start_seqno, &diagnostics::failed(state, &e, sql))?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
-            write_packet(
+            scope.reply(
                 stream,
                 start_seqno,
                 &diagnostics.encode_ok(affected as u64, insert_id, status),
@@ -1678,20 +1679,15 @@ fn handle_com_query(
         }
         Ok(QueryResult::Rows { columns, mut rows }) => {
             column_meta::recode_made_strings(&columns, &mut rows, &diagnostics.results);
-            encode_text_result_set(
-                stream,
-                &columns,
-                &rows,
-                start_seqno,
-                status,
-                caps,
-                diagnostics.warnings,
-            )?;
+            let seq = encode_text_result_set(stream, &columns, &rows, start_seqno, status, caps)?;
+            // the terminator carries the transaction bit, as in MariaDB
+            let end = encode_result_terminator(caps, status, diagnostics.warnings);
+            scope.reply(stream, seq, &end)?;
         }
         // `QueryResult` is `#[non_exhaustive]` — future variants surface as a structured error here
         // until the wire shim learns about them.
         Ok(_) => {
-            write_packet(
+            scope.reply(
                 stream,
                 start_seqno,
                 &encode_err_packet(
@@ -1893,7 +1889,7 @@ fn handle_com_stmt_execute(
         }
     };
 
-    let _scope = StatementScope::begin(conn_state, &entry.sql);
+    let scope = StatementScope::begin(conn_state, &entry.sql);
     // 9.1.0 — kept for the stats record below, before the binary
     // parameters are parsed into `entry`.
     let entry_sql = entry.sql.clone();
@@ -1908,7 +1904,7 @@ fn handle_com_stmt_execute(
     let params = match parse_res {
         Ok(p) => p,
         Err(msg) => {
-            return write_packet(stream, start_seqno, &encode_err_packet(1064, "42000", &msg));
+            return scope.reply(stream, start_seqno, &encode_err_packet(1064, "42000", &msg));
         }
     };
 
@@ -1932,7 +1928,7 @@ fn handle_com_stmt_execute(
             } else {
                 crate::handles::read(state)
             }) else {
-                return write_packet(
+                return scope.reply(
                     stream,
                     start_seqno,
                     &encode_err_packet(1815, "HY000", "engine lock poisoned"),
@@ -1954,7 +1950,7 @@ fn handle_com_stmt_execute(
                 Ok(Err(error)) => {
                     let db = engine.session_param("spg.database").unwrap_or("spg");
                     let (errno, state, msg) = mysql_error_parts(&error, db, &entry.sql);
-                    return write_packet(
+                    return scope.reply(
                         stream,
                         start_seqno,
                         &encode_err_packet(errno, state, &msg),
@@ -1962,7 +1958,7 @@ fn handle_com_stmt_execute(
                 }
                 Err(e) => {
                     let msg = format!("{e:?}");
-                    return write_packet(
+                    return scope.reply(
                         stream,
                         start_seqno,
                         &encode_err_packet(1064, "42000", &msg),
@@ -2029,14 +2025,14 @@ fn handle_com_stmt_execute(
     match outcome {
         Err(e) if lock_wait::killed(conn_state, &e) => {} // dropped with no reply, as in MySQL
         Err(e) => {
-            write_packet(
+            scope.reply(
                 stream,
                 start_seqno,
                 &diagnostics::failed(state, &e, &entry.sql),
             )?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
-            write_packet(
+            scope.reply(
                 stream,
                 start_seqno,
                 &diagnostics.encode_ok(affected as u64, insert_id, status),
@@ -2044,20 +2040,13 @@ fn handle_com_stmt_execute(
         }
         Ok(QueryResult::Rows { columns, mut rows }) => {
             column_meta::recode_made_strings(&columns, &mut rows, &diagnostics.results);
-            encode_binary_result_set(
-                stream,
-                &columns,
-                &rows,
-                start_seqno,
-                status,
-                caps,
-                diagnostics.warnings,
-            )?;
+            let seq = encode_binary_result_set(stream, &columns, &rows, start_seqno, status, caps)?;
+            // the terminator carries the transaction bit, as in MariaDB
+            let end = encode_result_terminator(caps, status, diagnostics.warnings);
+            scope.reply(stream, seq, &end)?;
         }
         Ok(_) => {
-            write_packet(
-                stream,
-                start_seqno,
+            scope.reply(stream, start_seqno,
                 &encode_err_packet(
                     1815,
                     "HY000",
@@ -2078,8 +2067,7 @@ fn encode_binary_result_set(
     start_seqno: u8,
     status: u16,
     caps: ClientCaps,
-    warnings: u16,
-) -> std::io::Result<()> {
+) -> std::io::Result<u8> {
     // 1) column_count packet.
     let mut payload = Vec::new();
     encode_lenenc_int(&mut payload, columns.len() as u64);
@@ -2103,13 +2091,7 @@ fn encode_binary_result_set(
         write_packet(stream, seq, &buf)?;
         seq = seq.wrapping_add(1);
     }
-    // 5) trailing marker — carries the transaction bit, as MariaDB's does.
-    write_packet(
-        stream,
-        seq,
-        &encode_result_terminator(caps, status, warnings),
-    )?;
-    Ok(())
+    Ok(seq)
 }
 
 fn encode_binary_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
@@ -2474,8 +2456,7 @@ fn encode_text_result_set(
     start_seqno: u8,
     status: u16,
     caps: ClientCaps,
-    warnings: u16,
-) -> std::io::Result<()> {
+) -> std::io::Result<u8> {
     // 1) column_count packet — single length-encoded integer.
     let mut payload = Vec::new();
     encode_lenenc_int(&mut payload, columns.len() as u64);
@@ -2501,13 +2482,7 @@ fn encode_text_result_set(
         write_packet(stream, seq, &buf)?;
         seq = seq.wrapping_add(1);
     }
-    // 5) the trailing marker. The flags report the transaction state, as MariaDB's terminator does.
-    write_packet(
-        stream,
-        seq,
-        &encode_result_terminator(caps, status, warnings),
-    )?;
-    Ok(())
+    Ok(seq)
 }
 
 fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
