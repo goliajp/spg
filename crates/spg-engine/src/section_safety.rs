@@ -4,23 +4,20 @@
 //! connections' statements can run next to it, sharing the committed database read-only. That holds
 //! only for a statement that writes nothing BUT its transaction's catalog. Most do. What does not:
 //!
-//! - a sequence (`nextval`, `setval`, a `nextval` default, an identity or
-//!   auto-increment column): the counter lives in the committed catalog,
-//!   outside any transaction, as PostgreSQL's does;
+//! - a sequence (`nextval`, `setval`, a `nextval` default, an identity or auto-increment column):
+//!   the counter lives in the committed catalog, outside any transaction, as PostgreSQL's does;
 //! - `set_config`, the large-object calls and the replication-slot calls,
 //!   which record what they did in the committed database;
 //! - a trigger, a rule or a user-defined function, which can do any of the
 //!   above;
 //! - an incrementally maintained materialized view over the table, whose
 //!   delta buffer is the committed database's;
-//! - a write that cascades through a foreign key (a DELETE of a parent
-//!   whose children say `ON DELETE CASCADE / SET NULL / SET DEFAULT`, an
-//!   UPDATE of one whose children say so `ON UPDATE`) or routes into a
-//!   partition, where the tables it reaches are not the one it names;
-//! - DDL, COPY, MERGE, EXPLAIN (ANALYZE runs the statement), COMMIT and
-//!   ROLLBACK (they install or discard the transaction's catalog, and a
-//!   ROLLBACK carries the sequence and auto-increment counters the
-//!   transaction moved into the committed catalog).
+//! - a write that cascades through a foreign key (a DELETE of a parent whose children say `ON DELETE
+//!   CASCADE / SET NULL / SET DEFAULT`, an UPDATE of one whose children say so `ON UPDATE`) or
+//!   routes into a partition, where the tables it reaches are not the one it names;
+//! - DDL, COPY, MERGE, EXPLAIN (ANALYZE runs the statement), COMMIT and ROLLBACK (they install or
+//!   discard the transaction's catalog, and a ROLLBACK carries the sequence and auto-increment
+//!   counters the transaction moved into the committed catalog).
 //!
 //! BEGIN, SAVEPOINT, RELEASE, ROLLBACK TO SAVEPOINT and SET TRANSACTION touch only the
 //! transaction's own catalog and the shared registries. Outside a transaction a statement may share
@@ -122,7 +119,9 @@ impl crate::Engine {
             // in a transaction, one that writes a table and then waits at
             // another starts over, which rows written in place cannot
             TxStmtClass::Dml(tables) => {
+                // the first write also names the database (`name_home_by_write`)
                 !calls_writer
+                    && self.name_for_home().is_none()
                     && (tables.len() <= 1 || self.own_open_tx().is_none())
                     && self.writes_stay_in(stmt, tables)
             }

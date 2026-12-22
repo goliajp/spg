@@ -84,19 +84,20 @@ impl Engine {
     /// database takes the name this session connected under, when it has
     /// none and the session is in it under a name of its own.
     pub(crate) fn name_home_by_write(&mut self) {
+        if let Some(db) = self.name_for_home().map(String::from) {
+            self.active_catalog_mut().name_home_database(&db);
+        }
+    }
+
+    /// The name a write of this session gives the datadir's database.
+    pub(crate) fn name_for_home(&self) -> Option<&str> {
+        let cat = self.active_catalog();
         // a MySQL database is a schema here, never the datadir's database
-        if self.active_catalog().home_database().is_some() || self.sess().speaks_mysql {
-            return;
+        if cat.home_database().is_some() || self.sess().speaks_mysql {
+            return None;
         }
-        let Some(db) = self.session_param("spg.database").map(String::from) else {
-            return;
-        };
-        if MAINTENANCE.contains(&db.as_str())
-            || self.active_catalog().created_databases().contains(&db)
-        {
-            return;
-        }
-        self.active_catalog_mut().name_home_database(&db);
+        self.session_param("spg.database")
+            .filter(|db| !MAINTENANCE.contains(db) && !cat.created_databases().contains(*db))
     }
 
     /// The other connections in the database `name`.

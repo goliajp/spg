@@ -1353,6 +1353,7 @@ mod e2e_unique_build_duplicate_920;
 mod e2e_unique_index_existing_rows_920;
 mod e2e_unknown_column_empty_v7392;
 mod e2e_unknown_literal_calls_920;
+mod e2e_unnamed_database_first_write_920;
 mod e2e_unnamed_keys_920;
 mod e2e_unnest_null_array_type_920;
 mod e2e_unnest_oid_array_type_920;
