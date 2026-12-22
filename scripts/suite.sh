@@ -71,8 +71,13 @@ if [[ "${1:-}" == "--result" ]]; then
     out=$(ssh "$HOST" '
         if [ -f /tmp/spg-suite.done ]; then
             tail -20 /tmp/spg-suite.log
-        elif pgrep -qf "mini-suite-runner\.sh|suite-run (precommit|prerelease|full)"; then
-            echo "still running:"; tail -3 /tmp/spg-suite.log
+        elif p=$(cat /tmp/spg-suite.pid 2>/dev/null) && ps -p "$p" -o command= | grep -q "mini-suite-runner\.sh"; then
+            if [ /tmp/spg-suite.log -nt /tmp/spg-suite.pid ]; then
+                echo "still running:"; tail -3 /tmp/spg-suite.log
+            else
+                echo "still running: waiting for the bench lock"
+                /usr/local/bin/bench-lock status | grep -a "spg:suite:" || true
+            fi
         else
             echo "NOT RUNNING and no sentinel — the run died. Last lines:"
             tail -5 /tmp/spg-suite.log; exit 1
@@ -144,14 +149,63 @@ if [[ "${1:-}" == "--on-mini" ]]; then
         echo "suite: no macOS runner was named" >&2
         exit 3
     }
-    # the copy is shared with every worktree's pre-commit hook, and the
-    # pkills below would end a hook's tier: wait for it rather than move,
+    # the copy is shared with every worktree's pre-commit hook, and a
+    # sync would replace a hook's tree: wait for it rather than move,
     # since --result reads the runner picked here. The lock covers the
-    # sync and the start only; target/suite/.running, which the hook
-    # checks, exists once suite-run is built, so a hook arriving while
-    # the detached tier still compiles can sync over it
+    # sync and the start only; from the start on, target/suite/.running,
+    # which the hook checks, names the detached runner while it waits for
+    # the bench lock, and once it holds that lock suite-run takes the
+    # marker over after it is built, so a hook arriving while the tier
+    # still compiles can sync over it
     testbed_lock --wait
     HOST=$TESTBED_HOST
+    # A tier still running here is not stopped by this one: nothing on a
+    # shared runner is ended by a name pattern, and ending only the inner
+    # `suite.sh` once left `mini-suite-runner.sh` alive to append "SUITE
+    # EXIT" and touch the sentinel under the NEXT run, which then read as
+    # finished within seconds. The pid the last launch recorded says
+    # whether that run is alive; if it is, this one is refused before the
+    # sync below can replace the tree it is using.
+    if ssh -n "$HOST" "p=\$(cat /tmp/spg-suite.pid 2>/dev/null) && ps -p \"\$p\" -o command= | grep -q 'mini-suite-runner\\.sh'"; then
+        echo "suite.sh: a tier is still running on $HOST (pid in /tmp/spg-suite.pid) — read it with: scripts/suite.sh --result" >&2
+        exit 2
+    fi
+    # 8.0.2 — and what an earlier run SPAWNED: `suite-run` and the
+    # `spg-server` sweep legs under `/tmp/spg-tests/`, this suite's own
+    # scratch root. Three tiers started beside such leftovers on
+    # 2026-09-16 failed e2e, gates and biz with `Connection reset by
+    # peer` and pool timeouts; once the leftovers were gone the same
+    # commit passed all three. A contaminated box is refused rather than
+    # measured: the run cannot tell a slow step from somebody else's load.
+    # The legs are spawned with a RELATIVE argv[0]
+    # (`./target/release/spg-server`), so the data directory is what
+    # identifies them.
+    # The pattern is ANCHORED at the start of the command, and both
+    # halves of that matter.
+    #
+    # `[s]uite-run` only stops grep from finding ITSELF. It does not
+    # stop `ps` from showing the SHELL ssh runs this in, whose own argv
+    # carries the pattern text -- so the unanchored form counted 2 with
+    # one planted process on the box, and would have counted 1 on a
+    # clean one. A guard that can never read zero refuses every run,
+    # which is the same defect as one that can never read more.
+    #
+    # Anchoring fixes it because that shell's command begins `zsh -c`
+    # while a leg's begins with its own path. Measured both ways: one
+    # planted process reads 1, and reads 0 once it is gone.
+    #
+    # `; true` because `grep -c` exits 1 when the count is 0 and the
+    # count is still on stdout -- an `|| echo 0` here would append a
+    # SECOND line, and the comparison below would be reading "0\n0".
+    leftover=$(ssh -n "$HOST" "ps -ax -o command= | grep -c '^[^ ]*suite-run \|^[^ ]*spg-server .*/tmp/spg-tests/'; true" 2>/dev/null)
+    leftover=${leftover:-0}
+    if [[ "$leftover" -gt 0 ]]; then
+        echo "suite.sh: $HOST still carries $leftover process(es) from an earlier run" >&2
+        ssh -n "$HOST" "ps -ax -o pid,etime,command | grep '[s]uite-run \|[s]pg-server .*/tmp/spg-tests/'; true" >&2 || true
+        echo "suite.sh: refusing to start — a tier measured beside another one reports its \
+neighbour's contention as this tree's failure. End them and run again." >&2
+        exit 2
+    fi
     also=()
     [ ! -d tmp/docs ] || also=(--also tmp/docs)
     testbed_sync ${also[@]+"${also[@]}"}
@@ -198,85 +252,16 @@ if [[ "${1:-}" == "--on-mini" ]]; then
         exit 3
     fi
     echo "suite: ${HOST} tree ${local_tree} — the same bytes as here"
-    # v7.38.14 — kill the RUNNER, not only the suite it wrapped.
-    #
-    # This killed the inner `scripts/suite.sh` and left
-    # `mini-suite-runner.sh` alive. The orphaned runner then carried on to
-    # its last two lines -- append "SUITE EXIT" and `touch` the done
-    # sentinel -- while the NEW run was already writing the same log. So a
-    # freshly started run inherited a completion signal from the corpse of
-    # the one before it, and anything waiting on that sentinel read the new
-    # run as finished within seconds. Measured: a wait fired on a sentinel
-    # stamped 00:33:41 while the log it claimed to describe was still
-    # growing at 00:35:11.
-    #
-    # An instrument that says "done" about a run still in progress is the
-    # same failure as one that says "dead" about a run still alive, which
-    # this file also had until this release.
-    # 8.0.2 — and the processes those two SPAWNED.
-    #
-    # The two pkills above end the shell scripts. They do not end
-    # `suite-run`, which is the binary that does the work, and they do
-    # not end the servers IT started. Measured on 2026-09-16, three
-    # tier runs started within fifteen minutes of each other:
-    #
-    #   3d944c1  p:e2e p:gates f:biz
-    #   c94c7aa  f:e2e f:gates f:biz
-    #   2aee123  f:e2e f:gates f:biz
-    #   e1488a8  f:e2e f:gates f:biz
-    #
-    # against `p:e2e p:gates p:biz` on the run before them. The failures
-    # were `Connection reset by peer`, `expected to read 5 bytes, got 0
-    # bytes at EOF` and `pool timed out while waiting for an open
-    # connection` -- the signature of a box with another tier still on
-    # it, not of a defect in the tree. Killing the leftovers by hand and
-    # running once more passed all three steps on the same commit.
-    #
-    # Four `spg-server` processes were still up after the pkills, all of
-    # them sweep legs under `/tmp/spg-tests/`, one of them nineteen
-    # minutes old. They are spawned with a RELATIVE argv[0]
-    # (`./target/release/spg-server`), so a pattern written against the
-    # checkout path does not match them; the data directory is what
-    # identifies them, and `/tmp/spg-tests/` is this suite's own scratch
-    # root and nothing else's.
-    #
-    # Then CHECK, because a cleanup that silently leaves something
-    # behind is the failure it was written to stop. A contaminated box
-    # is refused rather than measured: the run that would follow cannot
-    # tell a slow step from somebody else's load, and today it spent
-    # three runs proving that.
-    ssh "$HOST" "pkill -f 'mini-suite-runner\\.sh' 2>/dev/null; \
-                 pkill -f 'scripts/suite\\.sh' 2>/dev/null; \
-                 pkill -f 'target/[a-z]*/suite-run' 2>/dev/null; sleep 2; \
-                 pkill -f 'spg-server .*/tmp/spg-tests/' 2>/dev/null; sleep 2; \
-                 rm -f /tmp/spg-suite.done; true"
-    # The pattern is ANCHORED at the start of the command, and both
-    # halves of that matter.
-    #
-    # `[s]uite-run` only stops grep from finding ITSELF. It does not
-    # stop `ps` from showing the SHELL ssh runs this in, whose own argv
-    # carries the pattern text -- so the unanchored form counted 2 with
-    # one planted process on the box, and would have counted 1 on a
-    # clean one. A guard that can never read zero refuses every run,
-    # which is the same defect as one that can never read more.
-    #
-    # Anchoring fixes it because that shell's command begins `zsh -c`
-    # while a leg's begins with its own path. Measured both ways: one
-    # planted process reads 1, and reads 0 once it is gone.
-    #
-    # `; true` because `grep -c` exits 1 when the count is 0 and the
-    # count is still on stdout -- an `|| echo 0` here would append a
-    # SECOND line, and the comparison below would be reading "0\n0".
-    leftover=$(ssh -n "$HOST" "ps -ax -o command= | grep -c '^[^ ]*suite-run \|^[^ ]*spg-server .*/tmp/spg-tests/'; true" 2>/dev/null)
-    leftover=${leftover:-0}
-    if [[ "$leftover" -gt 0 ]]; then
-        echo "suite.sh: $HOST still carries $leftover process(es) from an earlier run" >&2
-        ssh -n "$HOST" "ps -ax -o pid,etime,command | grep '[s]uite-run \|[s]pg-server .*/tmp/spg-tests/'; true" >&2 || true
-        echo "suite.sh: refusing to start — a tier measured beside another one reports its \
-neighbour's contention as this tree's failure. End them and run again." >&2
-        exit 2
-    fi
-    ssh "$HOST" "cd '$RDIR' && nohup bash scripts/mini-suite-runner.sh $TIER > /dev/null 2>&1 &"
+    # The runner marks the copy, then sits under the machine's bench lock,
+    # so a benchmark measuring there is not disturbed, and waits for it
+    # without a bound: the caller has already gone, and --result reads
+    # this runner, so a run that gave up could not move anywhere. The old
+    # sentinel goes first, or --result would report the previous verdict
+    # while this one waits. The runner writes the log only once it holds
+    # the lock, so a log older than the pid file means it is still
+    # waiting. The copy lock is kept until the marker names the runner.
+    ssh -n "$HOST" "cd '$RDIR' && rm -f /tmp/spg-suite.done && { nohup bash scripts/mini-suite-runner.sh $TIER > /dev/null 2>&1 & p=\$!; echo \$p > /tmp/spg-suite.pid; \
+        i=0; until grep -qx \"pid \$p\" target/suite/.running/owner 2>/dev/null || [ \$i -ge 50 ]; do sleep 0.2; i=\$((i + 1)); done; }"
     echo "suite $TIER started on $HOST — read it with: scripts/suite.sh --result"
     exit 0
 fi
