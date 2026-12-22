@@ -1,6 +1,8 @@
 //! Refusals PostgreSQL 18.6 makes from the declared types of an expression's
 //! operands before any row is read (a `COLLATE` on a type that takes none,
 //! `"char" || text`, a call no form takes), where SPG answered over no rows.
+//! A release before 9.2.0 judged none of them before a row reached it, so a
+//! statement replayed from its log is refused by no entry point here.
 
 use alloc::vec::Vec;
 
@@ -34,6 +36,9 @@ pub(crate) fn check(
     cat: &Catalog,
     mysql: bool,
 ) -> Result<(), EngineError> {
+    if crate::replay_mode::older_release() {
+        return Ok(());
+    }
     check_level(stmt, cols, cat, mysql, true)?;
     subqueries::check(stmt, cat, mysql)
 }
@@ -48,6 +53,9 @@ pub(crate) fn check_level(
     mysql: bool,
     own_params: bool,
 ) -> Result<(), EngineError> {
+    if crate::replay_mode::older_release() {
+        return Ok(());
+    }
     let cols = &*crate::describe::columns::with_copies(stmt, cols, cat);
     let pg = (!mysql).then_some(cat);
     let mut doubtful = Vec::new();
@@ -69,8 +77,7 @@ pub(crate) fn check_level(
             .map_err(|err| user_calls::located(err, written.clone(), cols, cat))?;
         enums::check(e, cols, cat)?;
         let substituted = crate::unread::outer_checked::active();
-        // nor what a log an older release wrote replays: it judged no construct before a row
-        if !mysql && !substituted && !crate::replay_mode::older_release() {
+        if !mysql && !substituted {
             constructs::check(e, cols, cat)?;
         }
     }
@@ -128,6 +135,9 @@ pub(crate) fn check_stored(
     cat: &Catalog,
     mysql: bool,
 ) -> Result<(), EngineError> {
+    if crate::replay_mode::older_release() {
+        return Ok(());
+    }
     let mut pending = Vec::new();
     visit(e, cols, (!mysql).then_some(cat), &mut pending)?;
     let refused = |(_, e): &(bool, &Expr)| constant_calls::refusal(e, cat);
@@ -143,6 +153,9 @@ pub(crate) fn check_values(
     cat: &Catalog,
     mysql: bool,
 ) -> Result<(), EngineError> {
+    if crate::replay_mode::older_release() {
+        return Ok(());
+    }
     let cells = rows.iter().flatten();
     for e in cells.clone() {
         if let Err(err) = check_stored(e, &[], cat, mysql) {
@@ -160,7 +173,7 @@ pub(crate) fn check_merge(
     mysql: bool,
 ) -> Result<(), EngineError> {
     use spg_sql::ast::MergeAction;
-    if mysql {
+    if mysql || crate::replay_mode::older_release() {
         return Ok(());
     }
     let actions = stmt.clauses.iter().flat_map(|c| {

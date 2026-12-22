@@ -4,6 +4,7 @@
 
 pub(crate) use crate::describe::columns::from_columns;
 
+mod before_scan;
 mod call_names;
 use call_names::collect_function_calls;
 pub(crate) mod flatten_derived;
@@ -2790,8 +2791,14 @@ impl Engine {
         if let Some(bound) = crate::info_schema_calls::bound(self.active_catalog(), stmt) {
             return self.exec_select_cancel_as(&bound, cancel, as_role);
         }
-        crate::unread::refuse_bad_using(self.active_catalog(), stmt)?;
-        crate::unread::refuse_missing_names(self.active_catalog(), stmt)?;
+        if crate::replay_mode::older_release() {
+            if let Some(stmt) = crate::row_compare::expanded_as_older_release(stmt) {
+                return self.exec_select_cancel_as(&stmt, cancel, as_role);
+            }
+        } else {
+            crate::unread::refuse_bad_using(self.active_catalog(), stmt)?;
+            crate::unread::refuse_missing_names(self.active_catalog(), stmt)?;
+        }
         if let Some(stmt) = self.rewritten(stmt, cancel, as_role)? {
             return self.exec_select_cancel_as(&stmt, cancel, as_role);
         }
@@ -10893,10 +10900,18 @@ pub(crate) fn resolve_projection_column<'a>(
                 token: c.token,
             }));
         }
-        return Err(EngineError::Eval(EvalError::QualifiedColumnNotFound {
-            qualifier: q.clone(),
-            column: c.name.clone(),
-            token: c.token,
+        // the bare name's error is what a release before 9.2.0 took for a
+        // correlated subquery, left to the row around it
+        let (name, token) = (c.name.clone(), c.token);
+        return Err(EngineError::Eval(if crate::replay_mode::older_release() {
+            EvalError::ColumnNotFound { name, token }
+        } else {
+            let (qualifier, column) = (q.clone(), name);
+            EvalError::QualifiedColumnNotFound {
+                qualifier,
+                column,
+                token,
+            }
         }));
     }
     if let Some(s) = schema_cols.iter().find(|s| same(&s.name, &c.name)) {
@@ -12610,33 +12625,6 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// Every semantic check a SELECT owes before a row is read, in the one
-    /// list every route calls, the read-only streaming entry points too.
-    pub(crate) fn validate_before_scan(&self, stmt: &SelectStatement) -> Result<(), EngineError> {
-        self.refuse_sets_in_predicates(stmt)?;
-        record_unnest::defs_refused_by_type(stmt)?;
-        self.validate_clause_columns(stmt)?;
-        self.validate_function_names(stmt)?;
-        self.validate_literal_coercions(stmt)?;
-        self.validate_function_arity(stmt)?;
-        self.validate_cast_targets(stmt)?;
-        self.validate_predicate_is_boolean(stmt)?;
-        oid_comparison::validate(stmt, self.active_catalog())?;
-        self.check_wildcard_positions(stmt)?;
-        let cat = self.active_catalog();
-        crate::operand_types::check(
-            stmt,
-            &from_columns(cat, stmt),
-            cat,
-            self.sess().speaks_mysql,
-        )?;
-        crate::collate_assign::check_select(self, stmt)?;
-        self.validate_subquery_qualified_columns(stmt)?;
-        self.refuse_unknown_subquery_names(stmt)?;
-        self.plan_errors(stmt).map_err(EngineError::Eval)?;
-        self.validate_builtin_sums(stmt)
-    }
-
     /// The types a statement casts to exist, checked before any row is
     /// read, as PostgreSQL's parse analysis does (over an empty table too).
     pub(crate) fn validate_cast_targets(&self, stmt: &SelectStatement) -> Result<(), EngineError> {
@@ -12867,7 +12855,8 @@ impl crate::Engine {
                 }),
             )?;
         }
-        if ins.returning.is_some() && ins.ctes.is_empty() {
+        let older = crate::replay_mode::older_release();
+        if ins.returning.is_some() && ins.ctes.is_empty() && !older {
             let target = (ins.table.as_str(), ins.alias.as_deref());
             let returning = ins.returning.as_deref();
             self.validate_dml_shape(target, None, &[], None, returning, cat)?;
@@ -12890,7 +12879,7 @@ impl crate::Engine {
             upd.assignments.iter().map(|(c, _)| c.as_str()),
         )?;
         // a CTE puts names in scope this one does not have
-        let both = written_where(upd.from_sources.as_deref(), upd.where_.as_ref());
+        let both = dml_shape::written_where(upd.from_sources.as_deref(), upd.where_.as_ref());
         if upd.ctes.is_empty() {
             let from = upd.from_sources.as_ref().map(|f| &f.from);
             let target = (upd.table.as_str(), upd.alias.as_deref());
@@ -12915,7 +12904,7 @@ impl crate::Engine {
         self.require_relation(cat, &del.table, del.table_qualified)?;
         self.check_rule_recursion(&del.table, "DELETE")?;
         self.check_dml_ctes(&del.ctes, cat)?;
-        let both = written_where(del.using.as_deref(), del.where_.as_ref());
+        let both = dml_shape::written_where(del.using.as_deref(), del.where_.as_ref());
         if del.ctes.is_empty() {
             let from = del.using.as_ref().map(|f| &f.from);
             let target = (del.table.as_str(), del.alias.as_deref());
@@ -13210,11 +13199,14 @@ pub(crate) fn collect_plain_column_refs(e: &Expr, out: &mut Vec<spg_sql::ast::Co
             collect_plain_column_refs(lhs, out);
             collect_plain_column_refs(rhs, out);
         }
-        Expr::Unary { expr, .. }
-        | Expr::Collate { expr, .. }
-        | Expr::Cast { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::BoolTest { expr, .. } => {
+        Expr::Unary { expr, .. } | Expr::Collate { expr, .. } | Expr::Cast { expr, .. } => {
+            collect_plain_column_refs(expr, out);
+        }
+        // a release before 9.2.0 did not look inside these, so for a
+        // statement of its log neither does this
+        Expr::IsNull { expr, .. } | Expr::BoolTest { expr, .. }
+            if !crate::replay_mode::older_release() =>
+        {
             collect_plain_column_refs(expr, out);
         }
         Expr::FunctionCall { args, .. } => {
@@ -13222,7 +13214,7 @@ pub(crate) fn collect_plain_column_refs(e: &Expr, out: &mut Vec<spg_sql::ast::Co
                 collect_plain_column_refs(a, out);
             }
         }
-        Expr::InList { expr, list, .. } => {
+        Expr::InList { expr, list, .. } if !crate::replay_mode::older_release() => {
             collect_plain_column_refs(expr, out);
             for a in list {
                 collect_plain_column_refs(a, out);
@@ -13238,17 +13230,19 @@ pub(crate) fn validate_aggregate_placement(
     mysql: bool,
 ) -> Result<(), EngineError> {
     use spg_sql::ast::Expr;
-    // PostgreSQL's refusal is the column check's, which places the call
-    if mysql
-        && let Some(w) = &stmt.where_
-        && aggregate::outer_aggregates::has_own_aggregate(
-            w,
-            stmt,
-            crate::from_names::Names {
-                catalog: cat,
-                mysql,
-            },
-        )
+    // PostgreSQL's refusal is the column check's, which places the call and
+    // leaves a statement of an older release's log alone
+    let older = crate::replay_mode::older_release();
+    if let Some(w) = stmt.where_.as_ref().filter(|_| mysql || older)
+        && (older && aggregate::contains_aggregate(w)
+            || aggregate::outer_aggregates::has_own_aggregate(
+                w,
+                stmt,
+                crate::from_names::Names {
+                    catalog: cat,
+                    mysql,
+                },
+            ))
     {
         return Err(EngineError::Unsupported(
             "aggregate functions are not allowed in WHERE".into(),
@@ -14293,22 +14287,4 @@ fn collect_nested_selects_of_table<'a>(
         }
         Ok(())
     });
-}
-
-/// A one-source SELECT with a DML statement's WHERE and RETURNING, so
-/// the column check written for SELECT can read them. Nothing executes
-/// it; only the reference walk looks at it.
-/// The written WHERE of UPDATE … FROM / DELETE … USING beside its EXISTS
-fn written_where(
-    sources: Option<&spg_sql::ast::UpdateFromSources>,
-    lowered: Option<&Expr>,
-) -> Option<Expr> {
-    match (sources.and_then(|f| f.sub_where.clone()), lowered.cloned()) {
-        (Some(a), Some(b)) => Some(Expr::Binary {
-            lhs: alloc::boxed::Box::new(a),
-            op: spg_sql::ast::BinOp::And,
-            rhs: alloc::boxed::Box::new(b),
-        }),
-        (a, b) => a.or(b),
-    }
 }

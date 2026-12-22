@@ -44,6 +44,11 @@ fn unlowered<'e>(engine: &Engine, e: &'e Expr, src: &UpdateFromSources) -> Cow<'
 impl Engine {
     /// Refuse `stmt` for such a call.
     pub(crate) fn refuse_misplaced_calls(&self, stmt: &Statement) -> Result<(), EngineError> {
+        // a release before 9.2.0 left such a call, and the count of an
+        // INSERT's values, to the row that reached it
+        if crate::replay_mode::older_release() {
+            return Ok(());
+        }
         if self.sess().speaks_mysql {
             return self.refuse_mysql_arity(stmt);
         }

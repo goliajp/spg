@@ -20760,8 +20760,8 @@ impl Parser {
             if matches!(self.peek(), Token::Dot) && self.is_attr_name(self.pos + 1) {
                 self.advance();
                 let column = self.expect_last_attr_name()?;
-                // the schema stays, `public` too: the engine binds or refuses it
-                let qualifier = if self.mysql_dialect {
+                // the schema stays for the engine to bind or refuse; 9.1.0 took any but `public`
+                let qualifier = if self.mysql_dialect || self.older_release && first != "public" {
                     name
                 } else {
                     alloc::format!("{first}{}{name}", crate::namespace::SEP)

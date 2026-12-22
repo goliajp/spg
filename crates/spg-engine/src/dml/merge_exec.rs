@@ -64,7 +64,7 @@ impl Engine {
     ) -> Result<merge_stats::MergeResult, EngineError> {
         let rewritten = self.assign_merge(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
-        if stmt.target_name() == stmt.source_name() {
+        if stmt.target_name() == stmt.source_name() && !crate::replay_mode::older_release() {
             let msg = alloc::format!(
                 "name \"{}\" specified more than once\nDETAIL:  The name is used both as MERGE \
                  target table and data source.",

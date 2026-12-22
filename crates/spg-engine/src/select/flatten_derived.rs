@@ -37,6 +37,10 @@ pub(super) fn try_flatten_derived(
         || !stmt.window_check_exprs.is_empty()
         || stmt.locking.is_some()
         || primary.with_ordinality
+        // a release before 9.2.0 let a position past the columns of a `*` stand
+        || crate::replay_mode::older_release()
+            && !stmt.order_by.is_empty()
+            && (stmt.items.iter()).any(|i| !matches!(i, SelectItem::Expr { .. }))
     {
         return None;
     }

@@ -230,6 +230,10 @@ impl Engine {
         cols: &[ColumnSchema],
         place: Place,
     ) -> Result<(), EngineError> {
+        // a release before 9.2.0 left them to the row that read them
+        if crate::replay_mode::older_release() {
+            return Ok(());
+        }
         let mut e = e.clone();
         let mut found: Option<EngineError> = None;
         let _ = e.for_each_node_mut::<EngineError>(

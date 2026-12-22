@@ -96,9 +96,12 @@ impl Engine {
             src,
             cat: self.active_catalog(),
         };
-        // the condition reads both, each by its own names
+        // the condition reads both, each by its own names; a release before
+        // 9.2.0 read a name both have as a source's there, and as the
+        // target's elsewhere, but for one a SET value reads plainly
+        let older = crate::replay_mode::older_release();
         let mut both = Ok(());
-        if let Some(w) = &src.sub_where {
+        if let Some(w) = src.sub_where.as_ref().filter(|_| !older) {
             crate::expr_analysis::visit_expr_columns_and_subqueries(
                 w,
                 &mut |c| {
@@ -110,10 +113,34 @@ impl Engine {
             );
         }
         both?;
-        for expr in exprs.chain(items) {
+        let mut plain = Vec::new();
+        for expr in exprs {
+            if older {
+                plainly_read(expr, &mut plain);
+            }
+            names.resolve(expr, &[])?;
+        }
+        for c in plain.iter().filter(|c| c.qualifier.is_none()) {
+            names.refuse_in_both(c)?;
+        }
+        for expr in items {
             names.resolve(expr, &[])?;
         }
         Ok(true)
+    }
+}
+
+/// The names a release before 9.2.0 looked up in a SET value.
+fn plainly_read(e: &Expr, out: &mut Vec<ColumnName>) {
+    match e {
+        Expr::Column(c) => out.push(c.clone()),
+        Expr::Binary { lhs, rhs, .. } => {
+            plainly_read(lhs, out);
+            plainly_read(rhs, out);
+        }
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => plainly_read(expr, out),
+        Expr::FunctionCall { args, .. } => args.iter().for_each(|a| plainly_read(a, out)),
+        _ => {}
     }
 }
 
@@ -188,18 +215,30 @@ impl Names<'_> {
         if inner.iter().any(own) {
             return Ok(false);
         }
+        if !crate::replay_mode::older_release() {
+            self.refuse_in_both(c)?;
+        }
+        let (in_target, in_source) = self.held_by(c);
+        // a source's own name is its whole row
+        Ok(!in_target && (in_source || named(&c.name)))
+    }
+
+    /// Whether the target, and whether a source, has a column named as `c`.
+    fn held_by(&self, c: &ColumnName) -> (bool, bool) {
         let in_target = (self.target.iter()).any(|t| t.name.eq_ignore_ascii_case(&c.name));
         let mut all = self.sources.iter().flat_map(|(_, cols)| cols);
-        let in_source = all.any(|s| s.eq_ignore_ascii_case(&c.name));
-        if in_target && in_source {
+        (in_target, all.any(|s| s.eq_ignore_ascii_case(&c.name)))
+    }
+
+    fn refuse_in_both(&self, c: &ColumnName) -> Result<(), EngineError> {
+        if self.held_by(c) == (true, true) {
             let msg = alloc::format!("column reference \"{}\" is ambiguous", c.name);
             return Err(EngineError::At {
                 token: c.token,
                 inner: alloc::boxed::Box::new(EngineError::Unsupported(msg)),
             });
         }
-        // a source's own name is its whole row
-        Ok(in_source || !in_target && named(&c.name))
+        Ok(())
     }
 
     /// Rewrite each leaf of `e` that names a source's column into the

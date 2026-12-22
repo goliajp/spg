@@ -56,12 +56,39 @@ impl Engine {
         stmt: &SelectStatement,
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
+        if crate::replay_mode::older_release() {
+            return self.columns_as_older_release(stmt, cat);
+        }
         let names = Names {
             catalog: cat,
             mysql: self.sess().speaks_mysql,
         };
         lateral_refs::refuse_unmarked(stmt, names, Place::default())?;
         self.columns_in_scope(stmt, cat, &[])
+    }
+
+    /// The check a release before 9.2.0 made: the names the clauses write
+    /// outside a subquery, where every FROM item is a table.
+    fn columns_as_older_release(
+        &self,
+        stmt: &SelectStatement,
+        cat: &spg_storage::Catalog,
+    ) -> Result<(), EngineError> {
+        let Some(from) = &stmt.from else {
+            return Ok(());
+        };
+        if !stmt.ctes.is_empty() || crate::from_names::tables(stmt).any(|t| !t.names_a_relation()) {
+            return Ok(());
+        }
+        let Sources::Known(sources) = self.clause_sources(from, cat)? else {
+            return Ok(());
+        };
+        for (c, ctx) in &clause_references(stmt, from) {
+            if !crate::select::is_system_column(&c.name) {
+                self.check_clause_reference(from, &stmt.items, &sources, &[], c, ctx)?;
+            }
+        }
+        Ok(())
     }
 
     /// The check for one statement, `outer` holding the sources of the
@@ -93,56 +120,7 @@ impl Engine {
             Sources::Unknown => return Ok(()),
             Sources::Derived => return crate::derived_qualifiers::check(stmt, outer),
         };
-        // v7.39.2 — the CLAUSE travels with the reference, because MySQL
-        // names it: `Unknown column 'x' in 'where clause'`, `'order
-        // clause'`, `'group statement'`, `'having clause'`. Measured on
-        // 9.7.2, and a driver's error handling reads the sentence as well
-        // as the number. PostgreSQL says only `column "x" does not
-        // exist`, with no clause, so its wording is unchanged.
-        //
-        // This walk is the only place the clause is still known: by the
-        // time a row-time resolver meets the name, the expression has
-        // been detached from the statement that held it.
-        let mut refs: Vec<(spg_sql::ast::ColumnName, &'static str)> = Vec::new();
-        let mut push = |e: &Expr, ctx: &'static str, out: &mut Vec<_>| {
-            let mut here: Vec<spg_sql::ast::ColumnName> = Vec::new();
-            crate::select::collect_plain_column_refs(e, &mut here);
-            out.extend(here.into_iter().map(|c| (c, ctx)));
-        };
-        // v7.40.11 — and the select list, which MySQL 9.7.2 calls the
-        // `field list`. It was the one clause left out, so `SELECT
-        // nosuchcol FROM t` reached Describe unexamined and was answered
-        // with an invented column and a type. The read path already
-        // refuses it at row time with this same `ColumnNotFound`; naming
-        // it here is what lets Describe say so too.
-        for item in &stmt.items {
-            if let SelectItem::Expr { expr, .. } = item {
-                push(expr, "field list", &mut refs);
-            }
-        }
-        if let Some(w) = &stmt.where_ {
-            push(w, "where clause", &mut refs);
-        }
-        if let Some(g) = &stmt.group_by {
-            for e in g {
-                push(e, "group statement", &mut refs);
-            }
-        }
-        if let Some(h) = &stmt.having {
-            push(h, "having clause", &mut refs);
-        }
-        for o in &stmt.order_by {
-            push(&o.expr, "order clause", &mut refs);
-        }
-        // v7.39.2 — and the join predicates, which MySQL calls the `on
-        // clause`. Measured on 9.7.2: `Unknown column 'j1.nosuch' in 'on
-        // clause'`, qualifier and all.
-        for j in &from.joins {
-            if let Some(on) = &j.on {
-                push(on, "on clause", &mut refs);
-            }
-        }
-        for (c, ctx) in &refs {
+        for (c, ctx) in &clause_references(stmt, from) {
             self.check_clause_reference(from, &stmt.items, &sources, outer, c, ctx)?;
         }
         // each subquery sees this statement's sources, then the outer ones
@@ -173,4 +151,63 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// The columns the clauses of `stmt` name outside a subquery, each with the
+/// clause it is in.
+///
+/// v7.39.2 — the CLAUSE travels with the reference, because MySQL
+/// names it: `Unknown column 'x' in 'where clause'`, `'order
+/// clause'`, `'group statement'`, `'having clause'`. Measured on
+/// 9.7.2, and a driver's error handling reads the sentence as well
+/// as the number. PostgreSQL says only `column "x" does not
+/// exist`, with no clause, so its wording is unchanged.
+///
+/// This walk is the only place the clause is still known: by the
+/// time a row-time resolver meets the name, the expression has
+/// been detached from the statement that held it.
+fn clause_references(
+    stmt: &SelectStatement,
+    from: &spg_sql::ast::FromClause,
+) -> Vec<(spg_sql::ast::ColumnName, &'static str)> {
+    let mut refs: Vec<(spg_sql::ast::ColumnName, &'static str)> = Vec::new();
+    let mut push = |e: &Expr, ctx: &'static str, out: &mut Vec<_>| {
+        let mut here: Vec<spg_sql::ast::ColumnName> = Vec::new();
+        crate::select::collect_plain_column_refs(e, &mut here);
+        out.extend(here.into_iter().map(|c| (c, ctx)));
+    };
+    // v7.40.11 — and the select list, which MySQL 9.7.2 calls the
+    // `field list`. It was the one clause left out, so `SELECT
+    // nosuchcol FROM t` reached Describe unexamined and was answered
+    // with an invented column and a type. The read path already
+    // refuses it at row time with this same `ColumnNotFound`; naming
+    // it here is what lets Describe say so too.
+    for item in &stmt.items {
+        if let SelectItem::Expr { expr, .. } = item {
+            push(expr, "field list", &mut refs);
+        }
+    }
+    if let Some(w) = &stmt.where_ {
+        push(w, "where clause", &mut refs);
+    }
+    if let Some(g) = &stmt.group_by {
+        for e in g {
+            push(e, "group statement", &mut refs);
+        }
+    }
+    if let Some(h) = &stmt.having {
+        push(h, "having clause", &mut refs);
+    }
+    for o in &stmt.order_by {
+        push(&o.expr, "order clause", &mut refs);
+    }
+    // v7.39.2 — and the join predicates, which MySQL calls the `on
+    // clause`. Measured on 9.7.2: `Unknown column 'j1.nosuch' in 'on
+    // clause'`, qualifier and all.
+    for j in &from.joins {
+        if let Some(on) = &j.on {
+            push(on, "on clause", &mut refs);
+        }
+    }
+    refs
 }

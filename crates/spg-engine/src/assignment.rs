@@ -106,8 +106,22 @@ impl Src {
 }
 
 /// Make `e` fit column `col`: refuse it, wrap it in the conversion the
-/// assignment rule names, or leave it.
+/// assignment rule names, or leave it. A release before 9.2.0 refused none,
+/// and a statement of its log leaves the value to the column.
 fn assign(
+    e: &mut Expr,
+    col: &ColumnSchema,
+    scope: &Scope<'_>,
+    cat: &Catalog,
+    what: &str,
+) -> Result<(), EngineError> {
+    match fit(e, col, scope, cat, what) {
+        Err(_) if crate::replay_mode::older_release() => Ok(()),
+        fitted => fitted,
+    }
+}
+
+fn fit(
     e: &mut Expr,
     col: &ColumnSchema,
     scope: &Scope<'_>,

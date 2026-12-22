@@ -46,6 +46,10 @@ fn reached_from(ctes: &[Cte], from: BTreeSet<String>) -> BTreeSet<String> {
 /// those after it: the data-modifying ones nothing reads, with what they
 /// read. A query nothing reads does not run at all.
 pub(super) fn split(ctes: &[Cte], reads: &BTreeSet<String>) -> (Vec<Cte>, Vec<Cte>) {
+    // a release before 9.2.0 ran each before the statement
+    if crate::replay_mode::older_release() {
+        return (ctes.to_vec(), Vec::new());
+    }
     let now = reached_from(ctes, reads.clone());
     let has = |set: &BTreeSet<String>, c: &Cte| set.iter().any(|n| n.eq_ignore_ascii_case(&c.name));
     let unread: BTreeSet<String> = (ctes.iter())

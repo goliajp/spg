@@ -55,6 +55,18 @@ pub(super) fn first_ungrouped_column<'a>(
         | Expr::BoolTest { expr, .. } => rec(expr),
         Expr::Like { expr, pattern, .. } => rec(expr).or_else(|| rec(pattern)),
         Expr::InList { expr, list, .. } => rec(expr).or_else(|| list.iter().find_map(rec)),
+        // a release before 9.2.0 looked into none of these
+        Expr::Array(_)
+        | Expr::ArraySubscript { .. }
+        | Expr::ArraySlice { .. }
+        | Expr::AnyAll { .. }
+        | Expr::Collate { .. }
+        | Expr::FieldAccess { .. }
+        | Expr::Extract { .. }
+            if crate::replay_mode::older_release() =>
+        {
+            None
+        }
         Expr::Array(items) => items.iter().find_map(rec),
         Expr::ArraySubscript { target, index } => rec(target).or_else(|| rec(index)),
         Expr::ArraySlice { target, lo, hi } => rec(target)
@@ -112,6 +124,13 @@ impl Scope {
     }
 }
 
+/// Whether the key `g` is computed with its subqueries. A release before
+/// 9.2.0 ran none in a key: a row that reached one was refused, and one an
+/// `OR` stopped short of it was not.
+pub(super) fn key_reads_subquery(g: &Expr) -> bool {
+    crate::expr_has_subquery(g) && !crate::replay_mode::older_release()
+}
+
 /// The first column a subquery in `e` reads from the grouped query's row
 /// and `ungrouped` refuses: `select k, (select v) from t group by k`. A
 /// subquery in an aggregate's argument reads the input rows, and may.
@@ -120,6 +139,10 @@ pub(super) fn subquery_ungrouped_column(
     ungrouped: &dyn Fn(&ColumnName) -> bool,
     names: Names<'_>,
 ) -> Option<ColumnName> {
+    // a release before 9.2.0 left it to the row that read it
+    if crate::replay_mode::older_release() {
+        return None;
+    }
     let mut subs = Vec::new();
     let _ = e.clone().for_each_node_mut::<()>(
         &mut |n| {

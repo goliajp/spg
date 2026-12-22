@@ -37,6 +37,8 @@ impl Engine {
     ) -> ViewRefs<'_> {
         let name = alias.cloned().unwrap_or_else(|| bare_of(view).into());
         let mut refs = ViewRefs::of_view(self.active_catalog(), view, vr, &name);
+        // a release before 9.2.0 left a missing name to the row that read it
+        refs.strict = !crate::replay_mode::older_release();
         refs.join = src.map(|s| {
             let tables = core::iter::once(&s.from.primary)
                 .chain(s.from.joins.iter().map(|j| &j.table))
@@ -148,6 +150,9 @@ impl Engine {
                     &cc.origin_col,
                     &cc.origin_view,
                 ));
+            }
+            if !refs.strict {
+                return refs.target(name).or(Ok(()));
             }
             refs.target(name)
         };

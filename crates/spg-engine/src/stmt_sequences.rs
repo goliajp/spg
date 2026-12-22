@@ -330,6 +330,10 @@ impl crate::Engine {
             None => self.active_catalog().sequence(key).cloned(),
         };
         let Some(def) = def else {
+            // a release before 9.2.0 looked it up where a row drew from it
+            if crate::replay_mode::older_release() {
+                return Ok(());
+            }
             return Err(crate::EngineError::Storage(StorageError::TableNotFound {
                 name: String::from(spg_sql::namespace::bare_of(key)),
             }));

@@ -2066,7 +2066,7 @@ pub(crate) fn substitute_trigger_context_in_statement(
         whole_row::statement_expr(e, (new_row, old_row), locals, columns).map_err(EngineError::Eval)
     };
     // every part: its WITH queries, FROM items' calls, an UPDATE … FROM's sources, what it returns
-    let walked = match stmt {
+    let walked = into::beside_returning(stmt, |stmt| match stmt {
         Statement::Insert(s) => sub::walk_insert_exprs_mut(s, &mut walk),
         Statement::Update(s) => sub::walk_update_exprs_mut(s, &mut walk),
         Statement::Delete(s) => sub::walk_delete_exprs_mut(s, &mut walk),
@@ -2075,7 +2075,7 @@ pub(crate) fn substitute_trigger_context_in_statement(
         Statement::Call { args, .. } => args.iter_mut().try_for_each(&mut walk),
         // other statements take no NEW, OLD or variables here
         _ => Ok(()),
-    };
+    });
     walked.map_err(as_eval)
 }
 

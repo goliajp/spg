@@ -38,6 +38,10 @@ pub(crate) fn check_statement(engine: &Engine, stmt: &Statement) -> Result<(), E
     if engine.sess().speaks_mysql {
         return mysql_row_operand::check_write(stmt);
     }
+    // a release before 9.2.0 assigned none before a row was read
+    if crate::replay_mode::older_release() {
+        return Ok(());
+    }
     dml_types::refused_first(engine, stmt)?;
     let w = Walk {
         engine,

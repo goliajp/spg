@@ -28,7 +28,7 @@ mod creation_key;
 mod ctas_simplify;
 mod database_rename;
 mod declared_key;
-mod dml_parts;
+pub(crate) mod dml_parts;
 mod domain_default;
 pub(crate) mod domain_type;
 pub(crate) mod drop_column_deps;
@@ -4643,13 +4643,13 @@ impl Engine {
         if s.or_replace && !self.sess().speaks_mysql && self.active_catalog().has_view(&s.name) {
             self.while_defining_view(|e| e.check_view_replace_columns(&s))?;
         }
-        // the body is analysed at CREATE, as PostgreSQL does: a `LIMIT 0` run of the same body
-        // refuses a relation or column that is not there, and its output names must be distinct
-        // (`column "a" specified more than once`, also after a USING join's merge)
+        // a `LIMIT 0` run of the body refuses a relation or column that is not there, and its
+        // output names must be distinct, as no release before 9.2.0 asked
         let probed = self.while_defining_view(|e| e.view_output_columns(&s.body, &s.columns))?;
         self.require_view_type_usage(&s.body, &probed)?;
         let mysql = self.sess().speaks_mysql;
-        if let Some(dup) = first_duplicate(probed.iter().map(|(n, _)| n.as_str()), mysql) {
+        let dup = first_duplicate(probed.iter().map(|(n, _)| n.as_str()), mysql);
+        if let Some(dup) = dup.filter(|_| !crate::replay_mode::older_release()) {
             return Err(EngineError::Unsupported(duplicate_column_message(
                 &dup, mysql,
             )));

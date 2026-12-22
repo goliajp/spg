@@ -37,13 +37,15 @@ impl Engine {
     ) -> Result<Expr, EngineError> {
         self.fold_relative_default(e, col.ty)?;
         let written = e.clone();
-        self.fit_default(col, e).map_err(|err| {
-            let (code, message) = crate::sqlstate::error_to_wire(&err);
-            EngineError::Raised {
-                sqlstate: code,
-                message,
+        if let Err(err) = self.fit_default(col, e) {
+            // a release before 9.2.0 left it to the row that took it
+            if crate::replay_mode::older_release() {
+                e.clone_from(&written);
+                return Ok(written);
             }
-        })?;
+            let (sqlstate, message) = crate::sqlstate::error_to_wire(&err);
+            return Err(EngineError::Raised { sqlstate, message });
+        }
         Ok(written)
     }
 }

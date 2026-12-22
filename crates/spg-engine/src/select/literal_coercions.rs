@@ -43,7 +43,8 @@ impl Engine {
             _ => None,
         });
         let clauses = stmt.where_.iter().chain(&stmt.having);
-        // a log an older release wrote replays what it committed reading no GROUP BY key here
+        // a log an older release wrote replays what it committed reading no GROUP BY key
+        // and no cast constant here
         let replay = crate::replay_mode::older_release();
         let keys = stmt.group_by.iter().flatten().filter(|_| !replay);
         for e in items
@@ -63,7 +64,7 @@ impl Engine {
         let ctx = self.ev_ctx(&[], None);
         let raised = self.eval_notices.lock().len();
         let row = spg_storage::Row::new(Vec::new());
-        for c in &casts {
+        for c in casts.iter().filter(|_| !replay) {
             let read = crate::mysql_div_zero::quietly(|| crate::eval::eval_expr(c, &row, &ctx));
             if let Err(e) = read
                 && !domain_input(self.active_catalog(), c)

@@ -21,6 +21,10 @@ impl Engine {
         let Some(clause) = ins.on_conflict.as_ref().filter(|c| !c.mysql_lowered) else {
             return Ok(());
         };
+        // a release before 9.2.0 judged the clause where a row conflicted
+        if crate::replay_mode::older_release() {
+            return Ok(());
+        }
         // the names the clause writes are analysed with the statement
         if !crate::replay_mode::active()
             && let Some(t) = cat.get_written(&ins.table, ins.table_qualified)
@@ -71,6 +75,18 @@ impl Engine {
         returning: Option<&[SelectItem]>,
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
+        if crate::replay_mode::older_release() {
+            // a release before 9.2.0 looked up the columns a WHERE and
+            // RETURNING name, both beside `old` and `new`: none of an UPDATE
+            // … FROM, and of a DELETE … USING only those of RETURNING
+            if from.is_some() && !set.is_empty() {
+                return Ok(());
+            }
+            let where_ = where_.filter(|_| from.is_none());
+            let read = Some(returning.unwrap_or_default());
+            let shaped = dml_shaped_select(table, alias, where_, read, &[], None);
+            return self.validate_clause_columns_in(&shaped, cat);
+        }
         let mysql = self.sess().speaks_mysql;
         // the WHERE's calls; a SET value may hold the marker `DEFAULT` is read as
         let calls = dml_shaped_select(table, alias, where_, None, &[], from);
@@ -125,6 +141,9 @@ impl Engine {
     }
 }
 
+/// A one-source SELECT with a DML statement's WHERE and RETURNING, so
+/// the column check written for SELECT can read them. Nothing executes
+/// it; only the reference walk looks at it.
 pub(crate) fn dml_shaped_select(
     table: &str,
     alias: Option<&str>,
@@ -178,5 +197,20 @@ pub(crate) fn dml_shaped_select(
         items,
         where_: where_.cloned(),
         ..SelectStatement::default()
+    }
+}
+
+/// The written WHERE of UPDATE … FROM / DELETE … USING beside its EXISTS
+pub(super) fn written_where(
+    sources: Option<&spg_sql::ast::UpdateFromSources>,
+    lowered: Option<&Expr>,
+) -> Option<Expr> {
+    match (sources.and_then(|f| f.sub_where.clone()), lowered.cloned()) {
+        (Some(a), Some(b)) => Some(Expr::Binary {
+            lhs: alloc::boxed::Box::new(a),
+            op: spg_sql::ast::BinOp::And,
+            rhs: alloc::boxed::Box::new(b),
+        }),
+        (a, b) => a.or(b),
     }
 }

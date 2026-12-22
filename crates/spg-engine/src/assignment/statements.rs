@@ -73,6 +73,7 @@ impl Engine {
         if let Some(sel) = ins.select_source.as_deref()
             && !sel.unions.is_empty()
             && ins.ctes.is_empty()
+            && !crate::replay_mode::older_release()
         {
             refuse_set_operation(sel, &into, cat)?;
         }

@@ -44,6 +44,18 @@ fn refuse_call_in_atomic(s: &CreateFunctionStatement) -> Result<(), EngineError>
     })
 }
 
+/// A `sql` or `plpgsql` body of an older release's log, parsed as a call of
+/// it parses it: one refused there would be refused by every later call.
+fn refuse_unparsed_body(s: &CreateFunctionStatement) -> Result<(), EngineError> {
+    let (FunctionBody::Raw(body) | FunctionBody::PlPgSql { src: body, .. }) = &s.body;
+    let refused = match s.language.to_ascii_lowercase().as_str() {
+        "sql" => spg_sql::parser::parse_stored_statements(body).err(),
+        "plpgsql" => spg_sql::parse_function_body(body).err(),
+        _ => None,
+    };
+    refused.map_or(Ok(()), |e| Err(EngineError::Parse(e)))
+}
+
 impl Engine {
     /// The body analysed as PostgreSQL analyses it, then a CALL in a
     /// `BEGIN ATOMIC` body refused. `key` is what the routine is stored under.
@@ -52,17 +64,21 @@ impl Engine {
         s: &CreateFunctionStatement,
         key: &str,
     ) -> Result<(), EngineError> {
+        // a release before 9.2.0 stored the body without judging what it names
+        if crate::replay_mode::older_release() {
+            return if self.bodies_unchecked() {
+                Ok(())
+            } else {
+                refuse_unparsed_body(s)
+            };
+        }
         self.analyse_function_body(s, key)?;
         refuse_call_in_atomic(s)
     }
 
-    fn analyse_function_body(
-        &self,
-        s: &CreateFunctionStatement,
-        key: &str,
-    ) -> Result<(), EngineError> {
-        let off = self
-            .sess()
+    /// Whether `check_function_bodies` is off.
+    fn bodies_unchecked(&self) -> bool {
+        self.sess()
             .session_params
             .get("check_function_bodies")
             .is_some_and(|v| {
@@ -70,7 +86,15 @@ impl Engine {
                     v.to_ascii_lowercase().as_str(),
                     "off" | "false" | "0" | "no"
                 )
-            });
+            })
+    }
+
+    fn analyse_function_body(
+        &self,
+        s: &CreateFunctionStatement,
+        key: &str,
+    ) -> Result<(), EngineError> {
+        let off = self.bodies_unchecked();
         // a VOID function's RETURN carries nothing, nor one returning a set,
         // nor one with OUT parameters (RETURNS TABLE's columns are), whose
         // values are the result

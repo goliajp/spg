@@ -109,7 +109,17 @@ fn add_from(scope: &mut Scope, from: &mut FromClause) {
 
 /// `p` as the key of the entry it names; `s\0p` (`s.p.id`) as that entry's name
 /// when it is that relation, marked invalid when another schema's or aliased.
+///
+/// A release before 9.2.0 read `p` alone and refused no such name.
 fn rewrite(q: &mut String, scopes: &Scopes<'_>) {
+    let written = String::from(bare_of(q));
+    bind_name(q, scopes);
+    if crate::replay_mode::older_release() && refused_reference(q).is_some() {
+        *q = written;
+    }
+}
+
+fn bind_name(q: &mut String, scopes: &Scopes<'_>) {
     let schema_written = is_qualified(q);
     let name = String::from(bare_of(q));
     let Some(e) = scopes
@@ -332,7 +342,7 @@ pub(crate) fn bind_implicit_aliases(cat: &Catalog, mysql: bool, stmt: &mut State
         }
         _ => {}
     }
-    if item_named.get() {
+    if item_named.get() && !crate::replay_mode::older_release() {
         column_first::bind(cat, mysql, stmt);
     }
     path_bound.get()

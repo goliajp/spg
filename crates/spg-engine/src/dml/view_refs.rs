@@ -73,7 +73,7 @@ pub(super) struct ViewRefs<'a> {
     /// Each column, and the expression over the base it is.
     pub(super) columns: Vec<(String, Expr)>,
     /// Whether a name that is none of `columns` is refused.
-    strict: bool,
+    pub(super) strict: bool,
     cat: &'a Catalog,
     /// The statement's FROM or USING, and the columns it has.
     pub(super) join: Option<(FromClause, BTreeSet<String>)>,

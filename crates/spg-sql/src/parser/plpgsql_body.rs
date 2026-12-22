@@ -12,7 +12,7 @@ use crate::ast::PlPgSqlBlock;
 /// # Errors
 /// PostgreSQL's lexical or syntax error, placed in the body.
 pub fn parse_function_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
-    parse_plpgsql_body(body, true, &[])
+    parse_plpgsql_body(body, true, &[], false)
 }
 
 /// [`parse_function_body`] for a body read as it runs, each bare type name
@@ -24,7 +24,7 @@ pub fn parse_function_body_reading(
     body: &str,
     types: &[(String, String)],
 ) -> Result<PlPgSqlBlock, ParseError> {
-    parse_plpgsql_body(body, true, types)
+    parse_plpgsql_body(body, true, types, false)
 }
 
 impl Parser {
@@ -46,7 +46,12 @@ impl Parser {
     /// A body this statement carries, read as the statement reads its own
     /// type names and collations.
     pub(super) fn plpgsql_body(&self, body: &str) -> Result<PlPgSqlBlock, ParseError> {
-        parse_plpgsql_body(body, self.left_collations.is_none(), &self.shadowed_types)
+        parse_plpgsql_body(
+            body,
+            self.left_collations.is_none(),
+            &self.shadowed_types,
+            self.older_release,
+        )
     }
 }
 
@@ -54,6 +59,7 @@ fn parse_plpgsql_body(
     body: &str,
     stored: bool,
     types: &[(String, String)],
+    older_release: bool,
 ) -> Result<PlPgSqlBlock, ParseError> {
     // Use the regular lexer on the body text. The trailing
     // `END;` may or may not have a semicolon; the lexer treats
@@ -71,6 +77,7 @@ fn parse_plpgsql_body(
     let mut parser = Parser::new(tokens).with_body_lines(body, &offsets);
     parser.body_src = Some((body.to_string(), offsets.clone()));
     parser.shadowed_types = types.to_vec();
+    parser.older_release = older_release;
     parser.parse_plpgsql_block().map_err(|e| {
         // Shaped against the BODY's own text, so `syntax error at or
         // near "<token>"` names a token of the body and not the

@@ -47,6 +47,10 @@ pub(super) fn check_conditions(
     ctx: &EvalContext<'_>,
     width: usize,
 ) -> Result<(), EngineError> {
+    // a release before 9.2.0 left all of it to the row that reached it
+    if crate::replay_mode::older_release() {
+        return Ok(());
+    }
     let actions = stmt.clauses.iter().flat_map(|c| match &c.action {
         MergeAction::Insert { values, .. } => values.iter().collect(),
         MergeAction::Update { assignments } => assignments.iter().map(|(_, e)| e).collect(),
@@ -110,7 +114,9 @@ impl MergeRows<'_> {
         row: &Row<'static>,
         ctx: &EvalContext<'_>,
     ) -> Result<Value<'static>, EngineError> {
-        if crate::expr_has_subquery(e) {
+        // a release before 9.2.0 ran no subquery here: a row that reached
+        // one was refused
+        if crate::expr_has_subquery(e) && !crate::replay_mode::older_release() {
             return (self.engine).eval_expr_with_correlated(e, row, ctx, self.cancel, None);
         }
         Ok(crate::eval::eval_expr(e, row, ctx)?)
@@ -126,6 +132,10 @@ impl MergeRows<'_> {
         for c in clauses {
             let holds = match &c.condition {
                 None => true,
+                // a release before 9.2.0 took a condition that failed as false
+                Some(e) if crate::replay_mode::older_release() => {
+                    matches!(self.value(e, row, ctx), Ok(Value::Bool(true)))
+                }
                 Some(e) => {
                     let v = self.value(e, row, ctx)?;
                     crate::eval::predicate_is_true(&v, "WHEN", ctx.mysql_dialect)?
@@ -321,6 +331,9 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<MergeStatement, EngineError> {
         let mut out = stmt.clone();
+        if crate::replay_mode::older_release() {
+            return Ok(out);
+        }
         self.resolve_expr_subqueries(&mut out.on, cancel)?;
         for c in &mut out.clauses {
             let of_action = match &mut c.action {

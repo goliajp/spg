@@ -15,6 +15,10 @@ fn is_bound_row_call(name: &str, syntax: CallSyntax) -> bool {
 
 pub(super) fn collect_function_calls(e: &Expr, out: &mut Vec<(alloc::string::String, Vec<Expr>)>) {
     collect_calls_in_order(e, out);
+    // a release before 9.2.0 judged no call but those
+    if crate::replay_mode::older_release() {
+        return;
+    }
     // then those inside the shapes the walk in order does not enter (IS NULL, CASE, an IN list);
     // `IN (VALUES …)` holds its rows as a `values` call
     let _ = e.for_each_node::<core::convert::Infallible>(

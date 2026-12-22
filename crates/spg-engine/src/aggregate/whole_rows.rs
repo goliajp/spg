@@ -86,7 +86,8 @@ pub(super) fn as_inputs<'c>(
     columns: &'c [ColumnSchema],
     whole: &[String],
 ) -> Cow<'c, [ColumnSchema]> {
-    if whole.is_empty() {
+    // a release before 9.2.0 refused no ungrouped whole row before a row
+    if whole.is_empty() || crate::replay_mode::older_release() {
         return Cow::Borrowed(columns);
     }
     let row = |n: &String| ColumnSchema::new(n.clone(), spg_storage::DataType::Text, true);

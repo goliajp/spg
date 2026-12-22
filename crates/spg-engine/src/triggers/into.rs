@@ -7,7 +7,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, SelectStatement, Statement};
+use spg_sql::ast::{Expr, SelectItem, SelectStatement, Statement};
 use spg_storage::{Row, Value};
 
 use super::{BodyCtx, TriggerError, eval_with_new_old_and_locals};
@@ -239,4 +239,29 @@ pub(super) fn returning_exprs(stmt: &mut Statement) -> impl Iterator<Item = &mut
         spg_sql::ast::SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,
     })
+}
+
+/// `walk` over `stmt`, without the list it returns for a log a release
+/// before 9.2.0 wrote: its `old.a` there named the row the write changed.
+pub(super) fn beside_returning<R>(
+    stmt: &mut Statement,
+    walk: impl FnOnce(&mut Statement) -> R,
+) -> R {
+    fn list(stmt: &mut Statement) -> Option<&mut Option<Vec<SelectItem>>> {
+        match stmt {
+            Statement::Insert(s) => Some(&mut s.returning),
+            Statement::Update(s) => Some(&mut s.returning),
+            Statement::Delete(s) => Some(&mut s.returning),
+            _ => None,
+        }
+    }
+    if !crate::replay_mode::older_release() {
+        return walk(stmt);
+    }
+    let held = list(stmt).and_then(Option::take);
+    let walked = walk(stmt);
+    if let Some(items) = list(stmt) {
+        *items = held;
+    }
+    walked
 }

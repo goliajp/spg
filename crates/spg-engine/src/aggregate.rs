@@ -755,7 +755,7 @@ fn resolve_group_by_aliases(
     for key in keys {
         // an aggregate key, written or reached by ordinal (the parser put
         // the item's expression in its place)
-        if contains_aggregate(&key) {
+        if contains_aggregate(&key) && !crate::replay_mode::older_release() {
             return Err(refused());
         }
         let Expr::Column(c) = &key else {
@@ -3884,7 +3884,7 @@ fn accumulate_groups(
         let group_vals: Vec<Value<'static>> = group_exprs
             .iter()
             .map(|g| match correlated_eval {
-                Some(f) if crate::expr_has_subquery(g) => f(g, row, &ctx),
+                Some(f) if ungrouped::key_reads_subquery(g) => f(g, row, &ctx),
                 _ => eval::eval_expr(g, row, &ctx),
             })
             .collect::<Result<_, _>>()?;
@@ -4053,7 +4053,7 @@ fn build_synth_schema(
             .iter()
             .map(|g| {
                 let v = match engine {
-                    Some(e) if crate::expr_has_subquery(g) => e
+                    Some(e) if ungrouped::key_reads_subquery(g) => e
                         .eval_expr_with_correlated(g, probe, &ctx, crate::CancelToken::none(), None)
                         .map_err(crate::plpgsql::errors::engine_to_eval),
                     _ => eval::eval_expr(g, probe, &ctx),

@@ -174,7 +174,8 @@ impl Engine {
             scope.extend_from_slice(outer);
             return Err(crate::column_hint::hinted(e, &scope, c));
         }
-        if self.ambiguous(from, sources, c) {
+        // a release before 9.2.0 left an ambiguous one to the row that read it
+        if !crate::replay_mode::older_release() && self.ambiguous(from, sources, c) {
             let detail = alloc::format!("column reference \"{}\" is ambiguous", c.name);
             return Err(EngineError::At {
                 token: c.token,

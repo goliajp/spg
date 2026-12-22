@@ -11,8 +11,9 @@
 //! comparisons with observable evaluation are kept whole.
 
 use alloc::boxed::Box;
+use core::cell::Cell;
 
-use spg_sql::ast::{BinOp, CastTarget, Expr, Statement};
+use spg_sql::ast::{BinOp, CastTarget, Expr, FromSlot, SelectStatement, Statement, TableRef};
 use spg_storage::{Catalog, Row, Value};
 
 use crate::eval::{EvalContext, EvalError, eval_expr};
@@ -120,6 +121,67 @@ fn expand(cat: &Catalog, e: &mut Expr, mysql: bool) {
             Ok(())
         },
     );
+}
+
+/// `s` with every kept row comparison expanded, when it holds any. A release
+/// before 9.2.0 read them so in either dialect, whatever their entries call.
+pub(crate) fn expanded_as_older_release(s: &SelectStatement) -> Option<SelectStatement> {
+    let (mut s, found) = (s.clone(), Cell::new(false));
+    expand_every(&mut s, &found);
+    found.get().then_some(s)
+}
+
+fn expand_every(s: &mut SelectStatement, found: &Cell<bool>) {
+    // a key must read as the ORDER BY item it repeats does
+    each_distinct_key(s, &|e| expand_pairs(e, found));
+    let _ = crate::substitute::walk_select_exprs_mut(s, &mut |e| {
+        expand_pairs(e, found);
+        Ok(())
+    });
+}
+
+fn expand_pairs(e: &mut Expr, found: &Cell<bool>) {
+    let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
+        &mut |n| {
+            if let Some(each) = spg_sql::ast::row_compare::row_comparison_expanded(n) {
+                *n = each;
+                found.set(true);
+            }
+            Ok(())
+        },
+        &mut |sub| {
+            expand_every(sub, found);
+            Ok(())
+        },
+    );
+}
+
+/// The DISTINCT ON keys of `s` and of every SELECT whose expressions
+/// `walk_select_exprs_mut` visits with its own; that walk leaves them out.
+fn each_distinct_key(s: &mut SelectStatement, f: &dyn Fn(&mut Expr)) {
+    s.distinct_on.iter_mut().for_each(f);
+    let table = |t: &mut TableRef| {
+        let Ok(()) = t.try_for_each_slot_mut::<core::convert::Infallible>(&mut |slot| {
+            if let FromSlot::Select(sub) = slot {
+                each_distinct_key(sub, f);
+            }
+            Ok(())
+        });
+    };
+    crate::ddl::dml_parts::each_dml_part(
+        &mut s.ctes,
+        None,
+        &mut |sub| each_distinct_key(sub, f),
+        &mut |t| table(t),
+        &mut |_| {},
+    );
+    if let Some(from) = &mut s.from {
+        table(&mut from.primary);
+        from.joins.iter_mut().for_each(|j| table(&mut j.table));
+    }
+    for (_, arm) in &mut s.unions {
+        each_distinct_key(arm, f);
+    }
 }
 
 /// `l op r` of a subquery's row `r`: kept whole where an entry of `l` is read
@@ -234,4 +296,61 @@ fn eval_mysql_bound_date_equality(
     } else {
         Value::Bool(true)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use super::{SelectStatement, Statement, expanded_as_older_release};
+
+    fn select(sql: &str) -> SelectStatement {
+        match spg_sql::parser::parse_statement(sql).unwrap() {
+            Statement::Select(s) => s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_older_release_reads_every_row_comparison_as_its_pairs() {
+        for (kept, pairs) in [
+            (
+                "SELECT a FROM z WHERE (a, b) > (1, 2)",
+                "SELECT a FROM z WHERE a > 1 OR (a = 1 AND b > 2)",
+            ),
+            (
+                "SELECT a FROM z WHERE k > 0 OR ROW(a, (SELECT 1)) = ROW(1, 1)",
+                "SELECT a FROM z WHERE k > 0 OR (a = 1 AND (SELECT 1) = 1)",
+            ),
+            (
+                "SELECT a FROM z WHERE ROW(a, nextval('q')) = ROW(1, 1)",
+                "SELECT a FROM z WHERE a = 1 AND nextval('q') = 1",
+            ),
+            (
+                "WITH q AS (SELECT 1 FROM z WHERE (a, b) = (1, 2)) SELECT (SELECT (a, b) < (1, 2) \
+                 FROM z) FROM q UNION SELECT 1 FROM (SELECT 1 FROM z HAVING (1, 2) = (1, 2)) d",
+                "WITH q AS (SELECT 1 FROM z WHERE a = 1 AND b = 2) SELECT (SELECT a < 1 OR (a = 1 \
+                 AND b < 2) FROM z) FROM q UNION SELECT 1 FROM (SELECT 1 FROM z HAVING 1 = 1 AND \
+                 2 = 2) d",
+            ),
+            (
+                "SELECT DISTINCT ON ((a, b) = (1, 2)) a FROM z ORDER BY (a, b) = (1, 2)",
+                "SELECT DISTINCT ON (a = 1 AND b = 2) a FROM z ORDER BY a = 1 AND b = 2",
+            ),
+            (
+                "WITH q AS (SELECT DISTINCT ON ((a, b) = (1, 2)) a FROM z), w AS (INSERT INTO z \
+                 SELECT DISTINCT ON ((a, b) = (1, 3)) a FROM z RETURNING a) SELECT (SELECT \
+                 DISTINCT ON ((a, b) = (1, 4)) a FROM z) FROM (SELECT DISTINCT ON ((a, b) = (1, \
+                 5)) a FROM z) d UNION SELECT DISTINCT ON ((SELECT (a, b) = (1, 6))) a FROM z",
+                "WITH q AS (SELECT DISTINCT ON (a = 1 AND b = 2) a FROM z), w AS (INSERT INTO z \
+                 SELECT DISTINCT ON (a = 1 AND b = 3) a FROM z RETURNING a) SELECT (SELECT \
+                 DISTINCT ON (a = 1 AND b = 4) a FROM z) FROM (SELECT DISTINCT ON (a = 1 AND b = \
+                 5) a FROM z) d UNION SELECT DISTINCT ON ((SELECT a = 1 AND b = 6)) a FROM z",
+            ),
+        ] {
+            let expanded = expanded_as_older_release(&select(kept)).unwrap();
+            assert_eq!(expanded.to_string(), select(pairs).to_string(), "{kept}");
+            assert_eq!(expanded_as_older_release(&expanded), None, "{kept}");
+        }
+    }
 }

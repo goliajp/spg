@@ -222,6 +222,6 @@ pub(crate) use imp::{Reading, reading, running_as};
 /// a position in their text is not one in the client's statement.
 pub(crate) use imp::{in_new_body, nested, running_client, running_stored, stored};
 /// Whether the statement running on this thread is one a release before
-/// this one logged: a call resolves as that release resolved it, and no
-/// construct or GROUP BY key is judged before a row.
+/// this one logged: a call resolves as that release resolved it, and what
+/// that release left to the row that reached it is not judged before one.
 pub(crate) use imp::{older_release, set_older_release};

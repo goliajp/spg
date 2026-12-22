@@ -110,6 +110,10 @@ pub(super) fn insert_refused(table: &spg_storage::Table, col: &str, mysql: bool)
 
 /// Refuse an assignment to `col` of anything but DEFAULT.
 fn refuse(table: &str, col: &ColumnSchema, mysql: bool) -> Result<(), EngineError> {
+    // a release before 9.2.0 took any value
+    if crate::replay_mode::older_release() {
+        return Ok(());
+    }
     let name = &col.name;
     let always = match (&col.generated_stored_expr, col.identity) {
         (Some(_), _) if mysql => return Err(mysql_refused(table, name)),
@@ -137,7 +141,7 @@ fn check(
     }
     let mut seen: Vec<&str> = Vec::new();
     for (name, e) in &*set {
-        if !mysql && seen.contains(&name.as_str()) {
+        if !mysql && seen.contains(&name.as_str()) && !crate::replay_mode::older_release() {
             return Err(EngineError::Unsupported(alloc::format!(
                 "multiple assignments to same column \"{name}\""
             )));
@@ -175,8 +179,12 @@ impl Engine {
             if !mysql {
                 crate::insert_fields::check_set(cat, t.schema(), (table, alias), set)?;
             }
-            let names = set.iter().map(|(c, _)| c.as_str());
-            self.require_target_columns(cat, table, qualified, names)?;
+            // a release before 9.2.0 looked an ON CONFLICT's or a MERGE's up
+            // where a row took it, and an UPDATE's with the statement
+            if !crate::replay_mode::older_release() {
+                let names = set.iter().map(|(c, _)| c.as_str());
+                self.require_target_columns(cat, table, qualified, names)?;
+            }
             check(table, cols, set, mysql)?;
             if mysql {
                 continue;

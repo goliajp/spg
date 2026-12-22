@@ -11,7 +11,7 @@ use spg_sql::ast::{
 /// What a statement holds beside the expressions its walker visits: each
 /// WITH query, the query an INSERT or a MERGE in a WITH reads, and the
 /// FROM of an UPDATE or the USING of a DELETE.
-pub(super) fn each_dml_part(
+pub(crate) fn each_dml_part(
     ctes: &mut [Cte],
     from: Option<&mut UpdateFromSources>,
     select: &mut dyn FnMut(&mut SelectStatement),
