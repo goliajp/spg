@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 const T: &str = "SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM t";
 const U: &str = "SELECT string_agg(a || b, ',' ORDER BY a) FROM u";
 
-fn text(db: &mut Database, sql: &str) -> String {
+pub(crate) fn text(db: &mut Database, sql: &str) -> String {
     match db.query(sql).unwrap()[0][0].clone() {
         Value::Text(s) => s.to_string(),
         other => panic!("{sql}: {other:?}"),
@@ -37,7 +37,7 @@ fn text(db: &mut Database, sql: &str) -> String {
 }
 
 /// A copy of the log 9.1.0 left; the database file to open, and its WAL directory.
-fn log_910_left(tag: &str) -> (PathBuf, PathBuf) {
+pub(crate) fn log_910_left(tag: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join("spg-tests").join(format!(
         "spg-replay-older-{tag}-{}",
         crate::common::unique_nanos()
@@ -59,7 +59,7 @@ fn copy_910_log(fixture: &str, dir: &Path) -> (PathBuf, PathBuf) {
     (dir.join("d.spgdb"), wal)
 }
 
-fn quarantine_files(wal: &Path) -> usize {
+pub(crate) fn quarantine_files(wal: &Path) -> usize {
     std::fs::read_dir(wal)
         .unwrap()
         .filter(|e| {
@@ -235,7 +235,7 @@ fn a_log_910_left_replays_to_what_it_committed() {
 }
 
 /// A v3 auto-commit SQL record, as releases before 7.18 wrote them.
-fn sql_record(sql: &str) -> Vec<u8> {
+pub(crate) fn sql_record(sql: &str) -> Vec<u8> {
     let mut body = vec![0x01];
     body.extend_from_slice(sql.as_bytes());
     let mut rec = (u32::try_from(sql.len()).unwrap() | 0xC000_0000)

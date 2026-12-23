@@ -4,10 +4,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, FromClause, SelectItem, SelectStatement};
+use spg_sql::ast::{Expr, FromClause, InsertStatement, SelectItem, SelectStatement};
 use spg_storage::{Catalog, Table, ViewDef};
 
 use super::{ComputedViewCol, ViewRedirect, and_optional_predicates, compose_view_maps, view_refs};
+use crate::Engine;
+use crate::bind_names::BaseOrder as Order;
 
 /// Why a view is not auto-updatable: one reason, by PG's precedence
 /// set-op > DISTINCT > GROUP BY > HAVING > WITH > LIMIT/OFFSET >
@@ -96,19 +98,50 @@ fn any_node(e: &Expr, f: &dyn Fn(&Expr) -> bool) -> bool {
     found
 }
 
-pub(super) fn view_redirect_checked(
+/// The redirect of a write through `view`, whose base an older release's
+/// statement takes in the order `older`.
+pub(super) fn of_view(
+    engine: &Engine,
+    view: &str,
+    older: Order,
+) -> Result<ViewRedirect, ViewNotUpdatable> {
+    redirect_checked(engine.active_catalog(), view, engine.base_order(older))
+}
+
+/// The redirect of an UPDATE or DELETE.
+pub(super) fn reentered(engine: &Engine, view: &str) -> Result<ViewRedirect, ViewNotUpdatable> {
+    of_view(engine, view, Order::ViewFirst)
+}
+
+pub(super) fn of_insert(
+    engine: &Engine,
+    stmt: &InsertStatement,
+) -> Result<ViewRedirect, ViewNotUpdatable> {
+    of_view(engine, &stmt.table, Order::of_insert(stmt))
+}
+
+fn redirect_checked(
     catalog: &Catalog,
     view_name: &str,
+    order: Order,
 ) -> Result<ViewRedirect, ViewNotUpdatable> {
     let view = catalog
         .view(view_name)
         .ok_or(ViewNotUpdatable::Unsupported)?;
-    view_redirect_for_definition(catalog, view)
+    redirect_for_definition(catalog, view, order)
 }
 
 pub(super) fn view_redirect_for_definition(
     catalog: &Catalog,
     view: &ViewDef,
+) -> Result<ViewRedirect, ViewNotUpdatable> {
+    redirect_for_definition(catalog, view, Order::AsRead)
+}
+
+fn redirect_for_definition(
+    catalog: &Catalog,
+    view: &ViewDef,
+    order: Order,
 ) -> Result<ViewRedirect, ViewNotUpdatable> {
     let view_name = view.name.as_str();
     let this_check = view.check_option;
@@ -119,9 +152,7 @@ pub(super) fn view_redirect_for_definition(
         _ => return Err(ViewNotUpdatable::Unsupported),
     };
     let from = checked_from(catalog, &select)?;
-    let primary_name =
-        crate::bind_names::shadowed_target(catalog, &from.primary.name, from.primary.qualified)
-            .unwrap_or_else(|| from.primary.name.clone());
+    let (primary_name, below) = crate::bind_names::view_base(catalog, &from.primary, order);
     let base = catalog.get(&primary_name);
     let is_leaf = base.is_some();
     let out_cols = projected_columns(&select.items, &view.columns, base)?;
@@ -196,7 +227,7 @@ pub(super) fn view_redirect_for_definition(
     }
     // Nested: the primary is itself an auto-updatable view — recurse and compose.
     if catalog.has_view(&primary_name) {
-        let inner = view_redirect_checked(catalog, &primary_name)?;
+        let inner = redirect_checked(catalog, &primary_name, below)?;
         // this view's WHERE names the inner view's columns
         let refs = view_refs::ViewRefs::of_view(catalog, &primary_name, &inner, &known);
         if let Some(w) = &mut this_where {

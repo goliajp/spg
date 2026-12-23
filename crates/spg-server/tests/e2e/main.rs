@@ -1100,6 +1100,7 @@ mod e2e_replay_collation_ddl_920;
 mod e2e_replay_default_collate_920;
 mod e2e_replay_older_column_refusals_920;
 mod e2e_replay_older_operand_refusals_920;
+mod e2e_replay_older_public_view_writes_920;
 mod e2e_replay_older_release_derived_star_920;
 mod e2e_replay_older_release_log_920;
 mod e2e_replay_older_release_log_920_lateral;

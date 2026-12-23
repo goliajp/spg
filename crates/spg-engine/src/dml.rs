@@ -57,7 +57,7 @@ mod view_shape;
 
 pub(crate) use merge_exec::keeps_unmatched;
 pub(crate) use view_shape::ViewNotUpdatable;
-use view_shape::{view_redirect_checked, view_redirect_for_definition};
+use view_shape::view_redirect_for_definition;
 
 use instant_source::{
     date_assignment_from_tstz, default_names_an_instant, localize_assignment_to_tstz,
@@ -241,13 +241,6 @@ pub(crate) fn view_simple_column_names(
         .get(&vr.base)
         .map(|t| t.schema().columns.iter().map(|c| c.name.clone()).collect())
         .unwrap_or_default()
-}
-
-fn view_redirect_to_simple_base(
-    catalog: &spg_storage::Catalog,
-    view_name: &str,
-) -> Option<ViewRedirect> {
-    view_redirect_checked(catalog, view_name).ok()
 }
 
 /// v7.39 (round 154) — shapes that make a view non-auto-updatable even as a "computed column":
@@ -557,7 +550,7 @@ impl Engine {
         }
         // An auto-updatable view redirects to its table, its WHERE AND-ed onto the caller's; any
         // other view is refused as not updatable, not as missing.
-        if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
+        if let Err(reason) = view_shape::reentered(self, &stmt.table) {
             if self.active_catalog().has_view(&stmt.table) {
                 return Err(view_not_updatable_error(
                     &stmt.table,
@@ -567,7 +560,7 @@ impl Engine {
                 ));
             }
         }
-        if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.table) {
+        if let Ok(vr) = view_shape::reentered(self, &stmt.table) {
             // v7.39 (round 154) — a computed view column is never a write
             // target (PG: the view stays updatable, the column doesn't).
             for (target, _) in &stmt.assignments {
@@ -1264,7 +1257,7 @@ impl Engine {
         // the view exists but is not auto-updatable. Without this the write fell through to the
         // base-table lookup and reported `relation "<view>" does not exist`, which is not merely
         // the wrong wording — it denies the existence of an object the catalog plainly has.
-        if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
+        if let Err(reason) = view_shape::reentered(self, &stmt.table) {
             if self.active_catalog().has_view(&stmt.table) {
                 return Err(view_not_updatable_error(
                     &stmt.table,
@@ -1274,7 +1267,7 @@ impl Engine {
                 ));
             }
         }
-        if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.table) {
+        if let Ok(vr) = view_shape::reentered(self, &stmt.table) {
             // DELETE removes rows; there is no post-image to check, so
             // WITH CHECK OPTION does not apply. The composed WHERE (all nested
             // levels AND-ed) still restricts which base rows are visible.
@@ -2221,7 +2214,7 @@ impl Engine {
         // enforced below once the full base rows are assembled.
         let mut view_check: Option<ViewCheck> = None;
         // a view that is not auto-updatable is refused as such, not as a missing relation
-        if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
+        if let Err(reason) = view_shape::of_insert(self, &stmt) {
             if self.active_catalog().has_view(&stmt.table) {
                 return Err(view_not_updatable_error(
                     &stmt.table,
@@ -2231,7 +2224,7 @@ impl Engine {
                 ));
             }
         }
-        if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.table) {
+        if let Ok(vr) = view_shape::of_insert(self, &stmt) {
             let written_opt = self
                 .active_catalog()
                 .view(&stmt.table)

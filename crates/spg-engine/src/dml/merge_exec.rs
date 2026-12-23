@@ -6,8 +6,9 @@ use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
 use super::{
     DELETE_VERB, INSERT_VERB, UPDATE_VERB, ViewCheck, merge_apply, merge_stats, merge_values,
-    view_not_updatable_error, view_redirect_checked, view_redirect_to_simple_base,
+    view_not_updatable_error, view_shape,
 };
+use crate::bind_names::BaseOrder;
 use crate::eval::EvalContext;
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
@@ -81,7 +82,7 @@ impl Engine {
         // which target rows the merge can see, and a positional INSERT follows the VIEW's column
         // order. v7.39 (round 267) — as above; MERGE reports the verb of its FIRST WHEN clause
         // (measured on PG 18.4) and names MERGE in the HINT instead of offering a rewrite rule.
-        if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.target) {
+        if let Err(reason) = view_shape::of_view(self, &stmt.target, BaseOrder::TableFirst) {
             if self.active_catalog().has_view(&stmt.target) {
                 let verb = stmt
                     .clauses
@@ -96,7 +97,7 @@ impl Engine {
                 return Err(view_not_updatable_error(&stmt.target, verb, reason, true));
             }
         }
-        if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.target) {
+        if let Ok(vr) = view_shape::of_view(self, &stmt.target, BaseOrder::TableFirst) {
             let mut s = self.merge_over_base(stmt, &vr)?;
             self.bump_table_change(&s.target);
             self.check_merge_targets(&mut s)?;

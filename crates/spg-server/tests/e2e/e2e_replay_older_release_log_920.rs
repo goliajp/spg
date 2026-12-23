@@ -30,7 +30,7 @@ use crate::e2e_table_locks_920::{ok, unique_dir};
 const T: &str = "SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM t";
 const U: &str = "SELECT string_agg(a || b, ',' ORDER BY a) FROM u";
 
-fn log_910() -> PathBuf {
+pub(crate) fn log_910() -> PathBuf {
     fixture("910-wal")
 }
 
@@ -280,7 +280,7 @@ fn a_pitr_capped_start_keeps_the_held_back_tail() {
 }
 
 /// A v3 auto-commit SQL record.
-fn sql_record(sql: &str) -> Vec<u8> {
+pub(crate) fn sql_record(sql: &str) -> Vec<u8> {
     let mut body = vec![0x01];
     body.extend_from_slice(sql.as_bytes());
     let mut rec = (u32::try_from(sql.len()).unwrap() | 0xC000_0000)

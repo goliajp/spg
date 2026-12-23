@@ -13,6 +13,7 @@ use spg_storage::ColumnSchema;
 
 use super::ViewRedirect;
 use super::view_refs::{ViewRefs, each_column, name_base, unmark};
+use crate::bind_names::BaseOrder;
 use crate::subquery::scope_names::Scope;
 use crate::{Engine, EngineError};
 
@@ -56,7 +57,7 @@ impl Engine {
         view: &str,
         names: Option<&[String]>,
     ) -> Option<(String, Vec<Option<String>>)> {
-        let vr = super::view_redirect_to_simple_base(self.active_catalog(), view)?;
+        let vr = super::view_shape::of_view(self, view, BaseOrder::TableFirst).ok()?;
         let refs = self.view_refs(view, &vr, None, None);
         let base_of =
             |name: &str| match (refs.columns.iter()).find(|(c, _)| c.eq_ignore_ascii_case(name)) {

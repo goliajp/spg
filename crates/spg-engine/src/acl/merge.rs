@@ -7,6 +7,7 @@ use spg_sql::ast::{
 };
 use spg_storage::priv_bits;
 
+use crate::bind_names::BaseOrder;
 use crate::{Engine, EngineError};
 
 use super::bare_table_ref;
@@ -45,7 +46,7 @@ impl Engine {
                 MergeAction::DoNothing => continue,
             };
             if self.view_oid(&m.target).is_some() {
-                self.require_view_write(&m.target, wanted)?;
+                self.require_view_write(&m.target, wanted, self.base_order(BaseOrder::TableFirst))?;
             } else if wanted == priv_bits::DELETE {
                 self.acl_require(&m.target, wanted)?;
             } else {

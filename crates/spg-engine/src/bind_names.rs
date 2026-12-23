@@ -23,9 +23,11 @@ use spg_storage::Catalog;
 use crate::Engine;
 
 mod merges;
+mod older_views;
 mod own;
 mod spelled;
 
+pub(crate) use older_views::{BaseOrder, view_base};
 pub(crate) use spelled::{key_sql, relation_sql};
 
 impl Engine {
@@ -34,6 +36,8 @@ impl Engine {
             return;
         }
         let cat = self.active_catalog();
+        // ahead of the path's own binding, which would take a namesake table
+        older_views::targets(cat, stmt);
         if cat.functions_here().next().is_some() {
             own::statement(cat, stmt);
         }

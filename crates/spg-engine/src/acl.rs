@@ -413,8 +413,8 @@ impl Engine {
     /// The privilege gate every statement passes through, but a superuser's.
     pub(crate) fn acl_check_statement(&self, stmt: &Statement) -> Result<(), EngineError> {
         self.refuse_pg_temp_object(stmt)?;
-        if let Some((view, wanted)) = self.view_write_target(stmt) {
-            self.require_view_write(view, wanted)?;
+        if let Some((view, wanted, order)) = self.view_write_target(stmt) {
+            self.require_view_write(view, wanted, order)?;
         }
         if self.is_superuser() {
             return Ok(());

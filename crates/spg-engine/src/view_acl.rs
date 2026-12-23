@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use spg_storage::{AclItem, OidClass};
 
 use crate::acl::list::{self, TABLE};
+use crate::bind_names::BaseOrder;
 use crate::role_directory::RoleDirectory;
 use crate::{Engine, EngineError};
 
@@ -192,10 +193,24 @@ impl Engine {
     /// A write of `wanted` through the view `key`: the writer must hold it
     /// on the view, and each view's owner on the relation that view writes
     /// into, down to the table.
-    pub(crate) fn require_view_write(&self, key: &str, wanted: u16) -> Result<(), EngineError> {
+    pub(crate) fn require_view_write(
+        &self,
+        key: &str,
+        wanted: u16,
+        order: BaseOrder,
+    ) -> Result<(), EngineError> {
+        self.view_write_as(key, wanted, order, None)
+    }
+
+    fn view_write_as(
+        &self,
+        key: &str,
+        wanted: u16,
+        mut order: BaseOrder,
+        mut role: Option<String>,
+    ) -> Result<(), EngineError> {
         let catalog = self.active_catalog();
         let mut rel = String::from(key);
-        let mut role: Option<String> = None;
         loop {
             let view = catalog.view(&rel);
             let name = view.map_or(rel.as_str(), |definition| definition.name.as_str());
@@ -221,6 +236,15 @@ impl Engine {
                 from.primary.name.clone(),
                 from.primary.qualified,
             );
+            // an older release's statement may write another relation than
+            // the lookup of today finds: its owner needs the right there too
+            if crate::replay_mode::older_release() {
+                let (real, below) = crate::bind_names::view_base(catalog, &from.primary, order);
+                if real != rel {
+                    self.view_write_as(&real, wanted, below, role.clone())?;
+                }
+                order = below;
+            }
         }
     }
 
@@ -228,16 +252,17 @@ impl Engine {
     pub(crate) fn view_write_target<'s>(
         &self,
         stmt: &'s spg_sql::ast::Statement,
-    ) -> Option<(&'s str, u16)> {
+    ) -> Option<(&'s str, u16, BaseOrder)> {
         use spg_sql::ast::Statement as S;
         use spg_storage::priv_bits as P;
-        let (table, wanted) = match stmt {
-            S::Insert(i) => (i.table.as_str(), P::INSERT),
-            S::Update(u) => (u.table.as_str(), P::UPDATE),
-            S::Delete(d) => (d.table.as_str(), P::DELETE),
+        let (table, wanted, order) = match stmt {
+            S::Insert(i) => (i.table.as_str(), P::INSERT, BaseOrder::of_insert(i)),
+            S::Update(u) => (u.table.as_str(), P::UPDATE, BaseOrder::ViewFirst),
+            S::Delete(d) => (d.table.as_str(), P::DELETE, BaseOrder::ViewFirst),
             _ => return None,
         };
-        self.view_oid(table).map(|_| (table, wanted))
+        let order = self.base_order(order);
+        self.view_oid(table).map(|_| (table, wanted, order))
     }
 }
 
