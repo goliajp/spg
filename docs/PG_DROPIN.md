@@ -246,6 +246,20 @@ SPG does not use PostgreSQL's `postgresql.conf` or `pg_ident.conf`.
 A feature that is neither in the drop-in promise nor in this list is a
 gap.
 
+## Upgrading a database that calls `position(a, b)`
+
+`position(a IN b)` is the form to write. As in PostgreSQL 18.6,
+`position(a, b)` with the name bare is a syntax error at the comma, and
+`"position"(a, b)` and `pg_catalog.position(a, b)` call the function, whose
+string comes first. SPG 9.1.0 read all three as `position(a IN b)`. A
+database it wrote keeps that meaning after an upgrade in place.
+
+Before you dump such a database with SPG 9.2 and restore it, here or into
+PostgreSQL, look through the routines that run `EXECUTE` or `PREPARE`: the
+strings they execute are not rewritten, and after the restore they are read
+as PostgreSQL reads them. The [changelog](../CHANGELOG.md) has the query that
+lists these routines, and what to look for in each.
+
 ## How regressions are caught
 
 SPG repo's `.github/workflows/ci.yml` runs

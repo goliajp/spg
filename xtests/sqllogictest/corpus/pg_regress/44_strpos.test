@@ -81,11 +81,21 @@ SELECT strpos('HELLO', 'l')
 ----
 0
 
-# Arg order differs from position().
-query I
+# position() bare is written with IN; in quotes, or behind pg_catalog., it is
+# the function, whose string comes first.
+statement error
 SELECT position('ll', 'hello')
+
+query I
+SELECT position('ll' IN 'hello')
 ----
 3
+
+query II
+SELECT pg_catalog.position('hello','ll'), "position"('ll','hello')
+----
+3
+0
 
 # NULL handling.
 query I

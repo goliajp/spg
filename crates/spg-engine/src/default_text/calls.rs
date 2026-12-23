@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Literal};
+use spg_sql::ast::{CallSyntax, Expr, Literal};
 
 use super::{nested, quoted, type_name};
 
@@ -203,7 +203,11 @@ pub(super) fn call(e: &Expr, name: &str, args: &[Expr]) -> String {
             let parts: Vec<String> = (0..args.len()).map(|i| argument(name, args, i)).collect();
             // a function named by a keyword is quoted
             let name = match lower.as_str() {
-                "left" | "right" => alloc::format!("\"{lower}\""),
+                "position" if matches!(e, Expr::FunctionCall { syntax, .. } if *syntax == CallSyntax::Sql) =>
+                {
+                    return alloc::format!("POSITION(({}) IN ({}))", parts[1], parts[0]);
+                }
+                "left" | "right" | "position" => alloc::format!("\"{lower}\""),
                 _ => String::from(name),
             };
             alloc::format!("{name}({})", parts.join(", "))

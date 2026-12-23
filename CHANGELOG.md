@@ -12,6 +12,82 @@ the current build; this file is a release-organized view.
 
 ### Changed
 
+- **`position(a, b)` written with a comma changes its meaning.** SPG 9.1.0
+  read it, bare, as `"position"(a, b)` and as `pg_catalog.position(a, b)`,
+  as `position(a IN b)`. As in PostgreSQL 18.6, the bare form is now a
+  syntax error, and the other two call the function, whose string comes
+  first: `pg_catalog.position('hello', 'll')` is 3 and
+  `"position"('ll', 'hello')` is 0. In a MySQL session the bare form is
+  error 1064, as in MySQL 9.7.2. `position(a IN b)` means what it did.
+
+  A database file or log an older release wrote is read by the old meaning.
+  Its views, defaults, constraints, indexes, policies, rules, triggers and
+  routine bodies answer as before, and `pg_dump`, `pg_get_viewdef` and
+  `prosrc` show the call as `POSITION((a) IN (b))`. This was tested with
+  data directories of SPG 9.1.0 and 8.0.4 and with a log of 7.39.13.
+
+  **Upgrade in place first, then dump.** A dump that 9.1.0 made is a
+  client's text for this release: a bare call in it fails to load, and a
+  quoted or `pg_catalog.` call in a routine body answers another number
+  without a message. A dump made after the upgrade holds every stored
+  statement in the form both read alike, except text that a routine hands
+  to `EXECUTE`. In a routine the older release stored, such text is still
+  read by the old meaning. Once the routine is restored from a dump, or
+  created again by a client, it is not. So before you dump and restore, run
+  this query in **every** database of the upgraded server:
+
+      select oid::regprocedure from pg_proc
+      where prosrc ~* 'execute|prepare'
+        and pronamespace not in (select oid from pg_namespace
+          where nspname in ('pg_catalog', 'information_schema'))
+
+  It lists every routine of yours whose text holds the word EXECUTE or
+  PREPARE. Do both of the following for every routine in the list, whether
+  or not its text also holds the word `position`:
+
+  1. Read its body. Rewrite a `position` call written with a comma inside a
+     string that the routine gives to `EXECUTE` or `PREPARE` as
+     `position(x IN y)`, which reads the same before and after.
+  2. If the routine gives them anything other than a string written out in
+     its own body (a variable, an argument, `tg_argv`, a column of `NEW` or
+     `OLD`, a value it selects, a string put together from such pieces),
+     find where that text comes from: the routines, views, defaults, rules
+     and triggers that call the routine or give it arguments, the rows of
+     the tables it reads or is a trigger on, and the statements your
+     application passes to it or inserts into those tables. Rewrite a
+     comma `position` call there the same way.
+
+  No query lists the texts of the second task, and none can list the ones
+  your application passes in at run time: they have to be read. A text that
+  is not rewritten answers another number, most often 0, without a message,
+  or fails with a syntax error, from the restore on. A routine that only passes
+  a text on to a listed one is not in the list; the second task finds it.
+  The list also holds routines that execute no `position` call at all. A
+  statement given to `PREPARE` is in the query as a precaution; it was not
+  tested.
+
+  Until such a routine is created again it keeps the older reading: a text
+  a client passes to it is read by the old meaning as well, and a function
+  that such a text creates is stored as an older one.
+
+  SPG 9.1.0 took some calls for a set-returning function named `position`
+  of your own and others for the built-in. A database that holds both such
+  a function and a comma call does not start, and the message names the
+  objects and what to run with the older release. To find out before the
+  upgrade, run this in every database on the older release. A database with
+  no row whose result is a `setof` or a table is not affected:
+
+      select pronamespace::regnamespace, pg_get_function_result(oid)
+      from pg_proc
+      where proname = 'position'
+        and pronamespace not in (select oid from pg_namespace
+          where nspname = 'pg_catalog')
+- **A follower does not start on a log that a release before 9.2.0 wrote.**
+  The message names the two ways on: a new base copy of the upgraded
+  primary, or one start without `SPG_FOLLOW_OF` and with a database file,
+  during which nothing may be written to it. A server whose log still holds
+  such records refuses followers and logical subscribers until it has run
+  `CHECKPOINT`, which needs a database file; it says so in its error output.
 - **No downgrade after upgrading.** This release writes WAL record
   kinds that 9.1.0 and earlier releases cannot read, in server data
   directories and in embedded database files alike. Once this release

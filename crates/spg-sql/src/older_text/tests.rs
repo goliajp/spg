@@ -355,8 +355,11 @@ fn every_statement_stays_on_its_line() {
     let from = body(&creates.join("\nn := position('l', s);\n"));
     let (to, calls, _) = text(plpgsql_body(&from));
     assert_eq!(calls, 11);
-    let block = |s: &str| parser::parse_function_body(s).unwrap();
-    assert_eq!(lines(&block(&from)), lines(&block(&to)));
+    let of = |s: &str, older| match read(Kind::PlPgSqlBody, s, older) {
+        Ok((Tree::PlPgSqlBody(b), _)) => lines(&b),
+        _ => panic!("{s}"),
+    };
+    assert_eq!(of(&from, true), of(&to, false));
     assert_eq!(from.lines().count(), to.lines().count());
 }
 

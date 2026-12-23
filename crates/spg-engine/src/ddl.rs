@@ -5653,9 +5653,9 @@ pub(crate) fn deparse_policy_qual(e: &Expr) -> alloc::string::String {
                 deparse_policy_qual(pattern)
             )
         }
-        Expr::FunctionCall { name, args, .. } => {
-            let rendered: alloc::vec::Vec<_> = args.iter().map(deparse_policy_qual).collect();
-            // a row constructor in capitals, as PostgreSQL writes it
+        // not `position`, SQL's own syntax, which the printer writes; ROW as PostgreSQL writes it
+        Expr::FunctionCall { name, args, .. } if name != "position" => {
+            let rendered: Vec<_> = args.iter().map(deparse_policy_qual).collect();
             let name = if name == "row" { "ROW" } else { name };
             alloc::format!("{name}({})", rendered.join(", "))
         }

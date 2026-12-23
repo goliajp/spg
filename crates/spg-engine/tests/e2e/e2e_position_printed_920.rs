@@ -72,3 +72,41 @@ fn position_with_in_is_the_built_in_whatever_the_path_holds() {
     assert_eq!(run(&mut e, "SELECT f()"), "3");
     assert_eq!(run(&mut e, "SELECT \"position\"('l', a) FROM t"), "515");
 }
+
+/// A policy and a default are printed by code of their own.
+#[test]
+fn a_policy_and_a_default_keep_the_syntax_of_position() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE t (a text, n int DEFAULT POSITION('.' IN random()::text), \
+         m int DEFAULT \"position\"(random()::text, '.'))",
+        "ALTER TABLE t ENABLE ROW LEVEL SECURITY",
+        "CREATE POLICY p ON t USING (POSITION('l' IN a) = 3) \
+         WITH CHECK (\"position\"(a, 'l') = 3)",
+    ] {
+        e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    let policy = &e.catalog().get("t").unwrap().schema().policies[0];
+    for (text, call) in [
+        (&policy.using_expr, "POSITION(("),
+        (&policy.with_check_expr, "\"position\"("),
+    ] {
+        let text = text.as_ref().unwrap();
+        assert!(text.contains(call), "{text}");
+        spg_sql::parser::parse_expression(text).unwrap();
+    }
+    let default = |c: &str| {
+        format!(
+            "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a \
+             ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
+             WHERE d.adrelid = 't'::regclass AND a.attname = '{c}'"
+        )
+    };
+    // as PostgreSQL 18.6 prints them
+    for (column, want) in [
+        ("n", "POSITION(('.'::text) IN ((random())::text))"),
+        ("m", "\"position\"((random())::text, '.'::text)"),
+    ] {
+        assert_eq!(run(&mut e, &default(column)), want);
+    }
+}

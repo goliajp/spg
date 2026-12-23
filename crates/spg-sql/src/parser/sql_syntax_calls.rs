@@ -34,6 +34,22 @@ impl Parser {
         Ok(())
     }
 
+    /// Refuses the comma of `position(a, b)` when `bare`: PostgreSQL and
+    /// MySQL know that spelling as `POSITION(a IN b)` only, and a release
+    /// before 9.2.0 took it for that, with the arguments the other way round
+    /// than the function `"position"` has them.
+    pub(super) fn refuse_bare_position(&self, bare: bool) -> Result<(), ParseError> {
+        if bare && self.needle_first.is_none() && matches!(self.peek(), Token::Comma) {
+            return Err(self.err("expected IN in POSITION(... IN ...), got ','".into()));
+        }
+        Ok(())
+    }
+
+    /// Whether the call that is next is written with `position` bare.
+    pub(super) fn at_bare_position(&self) -> bool {
+        matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("position"))
+    }
+
     /// A call whose own syntax starts right after `(`: POSITION and the
     /// keyword forms of TRIM. `None` leaves the rest of the argument list,
     /// with anything already read pushed onto `args`, to the caller.
@@ -44,7 +60,7 @@ impl Parser {
         args: &mut Vec<Expr>,
     ) -> Result<Option<Expr>, ParseError> {
         // IN separates the arguments, so the substring parses with the
-        // IN-tail suppressed; `position(t, s)` is the function's own form
+        // IN-tail suppressed; `"position"(t, s)` calls the function
         if first.eq_ignore_ascii_case("position") && !matches!(self.peek(), Token::RParen) {
             let opened = self.pos - 1;
             let older = self.at_older_position(spelling);
@@ -63,6 +79,7 @@ impl Parser {
                 let call = self.finish_older_position(spelling, opened, needle)?;
                 return Ok(Some(call));
             }
+            self.refuse_bare_position(spelling == Spelling::Bare)?;
             args.push(needle);
             if matches!(self.peek(), Token::Comma) {
                 self.advance();

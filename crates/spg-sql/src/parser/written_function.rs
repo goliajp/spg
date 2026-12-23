@@ -27,6 +27,10 @@ impl Parser {
         if catalog && builtin && called {
             self.advance();
             self.advance();
+            // behind a schema it is a name like any other
+            if self.at_bare_position() {
+                self.tokens[self.pos] = Token::QuotedIdent("position".into());
+            }
         }
     }
 

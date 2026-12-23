@@ -16740,6 +16740,7 @@ impl Parser {
         } else {
             None
         };
+        let bare = schema.is_none() && self.at_bare_position();
         let fn_name = match self.advance() {
             Token::Ident(s) | Token::QuotedIdent(s) if schema.is_some() => s,
             Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
@@ -16764,11 +16765,11 @@ impl Parser {
                 } else {
                     args.push(self.parse_expr(0)?);
                 }
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    continue;
+                self.refuse_bare_position(bare)?;
+                if !matches!(self.peek(), Token::Comma) {
+                    break;
                 }
-                break;
+                self.advance();
             }
         }
         if !matches!(self.peek(), Token::RParen) {
@@ -16778,9 +16779,8 @@ impl Parser {
             )));
         }
         self.advance();
-        // v7.39 (read01 round 68) — `f(args) WITH ORDINALITY AS a(x, n)`: the
-        // counter column rides after the function's own, and the alias list
-        // names it.
+        // `f(args) WITH ORDINALITY AS a(x, n)`: the counter column rides
+        // after the function's own, and the alias list names it.
         let with_ordinality = self.absorb_with_ordinality();
         let (alias_ident, unnest_column_aliases, column_defs, defs_at) = self.parse_fn_alias()?;
         let name = alias_ident.clone().unwrap_or_else(|| fn_name.clone());

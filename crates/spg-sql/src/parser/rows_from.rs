@@ -109,6 +109,7 @@ impl Parser {
     }
 
     fn parse_rows_from_call(&mut self) -> Result<(String, Vec<Expr>), ParseError> {
+        let bare = self.at_bare_position();
         let name = self.expect_ident_like()?.to_ascii_lowercase();
         self.note_older_from_call(self.consumed_pos(), &name);
         if !matches!(self.peek(), Token::LParen) {
@@ -122,6 +123,7 @@ impl Parser {
         if !matches!(self.peek(), Token::RParen) {
             loop {
                 args.push(self.parse_expr(0)?);
+                self.refuse_bare_position(bare)?;
                 if !matches!(self.peek(), Token::Comma) {
                     break;
                 }

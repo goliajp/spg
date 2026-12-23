@@ -188,7 +188,7 @@ fn releases_before_9_1_0_are_read_the_same_way() {
     for (fixture, file) in [("p804-ckpt", "p804.read"), ("p73913-wal", "p73913.read")] {
         let (mut child, mut s) = start(&copied(fixture));
         // the last statement is a client's of this release
-        let known = [("direct", "direct|0")];
+        let known = [("direct", "!")];
         assert_eq!(unlike(&mut s, file, &known), [""; 0], "{fixture}");
         child.kill().unwrap();
         child.wait().unwrap();

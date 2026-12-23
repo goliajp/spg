@@ -1019,6 +1019,7 @@ mod e2e_plpgsql_user_calls_920;
 mod e2e_plpgsql_user_type_casts_920;
 mod e2e_plpgsql_variable_conflict_920;
 mod e2e_point_distance_order_920;
+mod e2e_position_client_920;
 mod e2e_position_followers_920;
 mod e2e_position_printed_920;
 mod e2e_position_upgrade_920;

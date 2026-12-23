@@ -117,6 +117,15 @@ result terminator and can read warning 1292 with `SHOW WARNINGS`. SPG
 9.1.0 returned 7 with a warning count of zero and an empty `SHOW WARNINGS`
 result.
 
+### `POSITION(a, b)` in SPG 9.2
+
+As in MySQL 9.7.2, `POSITION` takes `IN`: `POSITION('ll', 'hello')` is error
+1064, and `POSITION('ll' IN 'hello')` is 3. SPG 9.1.0 accepted the comma and
+answered 3. Views, defaults, generated columns, checks and functions that
+9.1.0 stored with a comma keep their answers after an upgrade in place. In
+backquotes the call is error 1630 in MySQL; in SPG it is a function whose
+string comes first: `` `position`('hello', 'll') `` is 3.
+
 ### `UPDATE … SET col = NULL` on a NOT NULL column in SPG 9.2
 
 When `sql_mode` names neither `STRICT_TRANS_TABLES` nor

@@ -312,7 +312,12 @@ fn no_judged_name_loses_a_form() {
                 })
                 .collect();
             let names: Vec<&str> = signature.iter().map(|oid| name_of(oid)).collect();
-            let ran = db.query(&format!("SELECT {}({}) FROM ej", f[0], args.join(", ")));
+            // bare, it is `POSITION(a IN b)`
+            let called = match f[0] {
+                "position" => "\"position\"",
+                name => name,
+            };
+            let ran = db.query(&format!("SELECT {called}({}) FROM ej", args.join(", ")));
             let want = format!("function {}({}) does not exist", f[0], names.join(", "));
             let err = ran.err().map(|e| e.to_string()).unwrap_or_default();
             (err.contains(&want), err)
