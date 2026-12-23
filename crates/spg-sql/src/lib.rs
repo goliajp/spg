@@ -26,6 +26,7 @@ pub mod mysql_labels;
 pub mod mysql_show;
 pub mod mysql_trigger;
 pub mod namespace;
+pub mod older_text;
 pub mod parser;
 mod plpgsql_jumps;
 pub mod plpgsql_scope;

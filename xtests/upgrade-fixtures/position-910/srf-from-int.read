@@ -1,0 +1,67 @@
+> select 'v_i_b', * from v_i_b order by 2;
+v_i_b|703
+> select 'fq_i_b', * from fq_i_b() order by 2;
+fq_i_b|703
+> select 'fp_i_b', fp_i_b();
+fp_i_b|703
+> select 'ct_i_b', * from ct_i_b order by 2;
+ct_i_b|703
+> select 'v_i_q', * from v_i_q order by 2;
+v_i_q|703
+> select 'fq_i_q', * from fq_i_q() order by 2;
+fq_i_q|703
+> select 'fp_i_q', fp_i_q();
+fp_i_q|703
+> select 'ct_i_q', * from ct_i_q order by 2;
+ct_i_q|703
+> select 'v_i_c', * from v_i_c order by 2;
+v_i_c|703
+> select 'fq_i_c', * from fq_i_c() order by 2;
+fq_i_c|703
+> select 'fp_i_c', fp_i_c();
+fp_i_c|703
+> select 'ct_i_c', * from ct_i_c order by 2;
+ct_i_c|703
+> select 'v_j_b', * from v_j_b order by 2;
+v_j_b|703
+v_j_b|703
+> select 'fq_j_b', * from fq_j_b() order by 2;
+fq_j_b|703
+fq_j_b|703
+> select 'fp_j_b', fp_j_b();
+fp_j_b|703
+> select 'ct_j_b', * from ct_j_b order by 2;
+ct_j_b|703
+ct_j_b|703
+> select 'v_j_q', * from v_j_q order by 2;
+v_j_q|703
+v_j_q|703
+> select 'fq_j_q', * from fq_j_q() order by 2;
+fq_j_q|703
+fq_j_q|703
+> select 'fp_j_q', fp_j_q();
+fp_j_q|703
+> select 'ct_j_q', * from ct_j_q order by 2;
+ct_j_q|703
+ct_j_q|703
+> select 'v_j_c', * from v_j_c order by 2;
+v_j_c|703
+v_j_c|703
+> select 'fq_j_c', * from fq_j_c() order by 2;
+fq_j_c|703
+fq_j_c|703
+> select 'fp_j_c', fp_j_c();
+fp_j_c|703
+> select 'ct_j_c', * from ct_j_c order by 2;
+ct_j_c|703
+ct_j_c|703
+> select 'log', * from log order by 2, 3;
+log|i_b|703
+log|i_q|703
+log|i_c|703
+log|j_b|703
+log|j_b|703
+log|j_q|703
+log|j_q|703
+log|j_c|703
+log|j_c|703

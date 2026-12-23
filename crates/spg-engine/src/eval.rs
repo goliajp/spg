@@ -5553,8 +5553,8 @@ impl crate::Engine {
         };
 
         let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
-        let names = self.parse_types();
-        let trace = crate::triggers::Trace::checked(&label, &find).reading(&names);
+        let (names, refuse) = (self.parse_types(), self.position_refusal());
+        let trace = crate::triggers::Trace::checked(&label, &find).reading(&names, &refuse);
         // what the body raises joins the statement's notices, those before an error included
         let raised = crate::triggers::NoticeSink::default();
         let _stored = crate::replay_mode::running_stored(def.older_release);
@@ -5635,8 +5635,8 @@ impl crate::Engine {
         let sink: core::cell::RefCell<alloc::vec::Vec<alloc::vec::Vec<Value<'static>>>> =
             core::cell::RefCell::new(alloc::vec::Vec::new());
         let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
-        let names = self.parse_types();
-        let trace = crate::triggers::Trace::checked(&label, &find).reading(&names);
+        let (names, refuse) = (self.parse_types(), self.position_refusal());
+        let trace = crate::triggers::Trace::checked(&label, &find).reading(&names, &refuse);
         let raised = crate::triggers::NoticeSink::default();
         let _stored = crate::replay_mode::running_stored(def.older_release);
         let out = crate::triggers::call_plpgsql_scalar_live(

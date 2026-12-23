@@ -43,7 +43,14 @@ pub(crate) struct Trace<'a> {
     pub(crate) follow: Option<&'a super::moved_path::Follow<'a>>,
     /// the shadowed names a body not run live was read by: see [`Self::reading`]
     pub(crate) names: Option<&'a [(String, String)]>,
+    /// what refuses an EXECUTE's text that calls `position` as an older
+    /// release's, where a user has a set-returning function of that name
+    pub(crate) two_positions: Option<&'a TwoPositions<'a>>,
 }
+
+/// See [`crate::Engine::refuse_executed_position`].
+pub(crate) type TwoPositions<'a> =
+    dyn Fn(&spg_sql::ast::Statement, usize) -> Result<(), spg_sql::parser::ParseError> + 'a;
 
 impl<'a> Trace<'a> {
     /// A body named `routine` in CONTEXT lines, before its first statement.
@@ -59,6 +66,7 @@ impl<'a> Trace<'a> {
             conflicts: None,
             follow: None,
             names: None,
+            two_positions: None,
         }
     }
 }

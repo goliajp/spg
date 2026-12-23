@@ -1,7 +1,9 @@
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::Statement;
+use spg_sql::lexer::{Dialect, Token, tokenize_with_offsets};
 use spg_sql::parser::ParseError;
 use spg_storage::{ColumnSchema, Value};
 
@@ -129,7 +131,34 @@ impl Engine {
 fn render_bound(stmt: &Statement, values: &[Value<'static>]) -> Option<String> {
     let mut bound = stmt.clone();
     crate::substitute_placeholders(&mut bound, values).ok()?;
-    Some(crate::mysql_logged_text(&bound))
+    in_backticks(crate::mysql_logged_text(&bound))
+}
+
+/// `text`, which the printer wrote with `"…"` for a name, with backticks for
+/// it: the log is read back in the session's dialect, where `"…"` may be a
+/// string.
+fn in_backticks(text: String) -> Option<String> {
+    if !text.contains('"') {
+        return Some(text);
+    }
+    let printed = Dialect {
+        speaks_mysql: true,
+        ..Dialect::PG
+    };
+    let (tokens, offsets) = tokenize_with_offsets(&text, printed).ok()?;
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (token, at) in tokens.iter().zip(offsets) {
+        if let Token::QuotedIdent(name) = token
+            && text[at..].starts_with('"')
+        {
+            out.push_str(&text[done..at]);
+            out.push_str(&format!("`{}`", name.replace('`', "``")));
+            done = at + 2 + name.replace('"', "\"\"").len();
+        }
+    }
+    out.push_str(&text[done..]);
+    Some(out)
 }
 
 #[cfg(test)]

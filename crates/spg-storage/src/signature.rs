@@ -20,25 +20,28 @@ use spg_sql::parser::is_multiword_type_phrase;
 pub fn identity_types(args_repr: &str) -> Vec<String> {
     split_args(args_repr)
         .into_iter()
-        .filter_map(|part| {
-            let mut words: Vec<&str> = part.split_whitespace().collect();
-            let mode = words.first().map(|w| w.to_ascii_lowercase());
-            match mode.as_deref() {
-                Some("out") => return None,
-                Some("in" | "inout" | "variadic") => {
-                    words.remove(0);
-                }
-                _ => {}
-            }
-            let whole = words.join(" ");
-            let ty = if words.len() >= 2 && !is_multiword_type_phrase(&strip(&whole)) {
-                words[1..].join(" ")
-            } else {
-                whole
-            };
-            Some(identity_type_name(&ty))
+        .filter_map(|part| match argument(part) {
+            (Some(mode), ..) if mode.eq_ignore_ascii_case("out") => None,
+            (_, _, ty) => Some(identity_type_name(&ty)),
         })
         .collect()
+}
+
+/// One argument's mode, name and type, as written.
+pub(crate) fn argument(part: &str) -> (Option<&str>, Option<&str>, String) {
+    let mut words: Vec<&str> = part.split_whitespace().collect();
+    let modes = ["in", "out", "inout", "variadic"];
+    let is_mode = |w: &&&str| modes.iter().any(|m| w.eq_ignore_ascii_case(m));
+    let mode = words.first().filter(is_mode).copied();
+    if mode.is_some() {
+        words.remove(0);
+    }
+    let whole = words.join(" ");
+    if words.len() >= 2 && !is_multiword_type_phrase(&strip(&whole)) {
+        (mode, Some(words[0]), words[1..].join(" "))
+    } else {
+        (mode, None, whole)
+    }
 }
 
 /// The arguments a call passes: `args_repr` without its OUT arguments,
@@ -104,7 +107,7 @@ pub fn identity_type_name(ty: &str) -> String {
 
 /// `(a int, b numeric(10,2))` → `["a int", "b numeric(10,2)"]`: commas
 /// inside a type modifier do not separate arguments.
-fn split_args(args_repr: &str) -> Vec<&str> {
+pub(crate) fn split_args(args_repr: &str) -> Vec<&str> {
     let inner = args_repr.trim();
     let inner = inner.strip_prefix('(').unwrap_or(inner);
     let inner = inner.strip_suffix(')').unwrap_or(inner);

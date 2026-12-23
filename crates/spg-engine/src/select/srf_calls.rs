@@ -20,11 +20,15 @@ impl Engine {
         if is_top_level_unnest(e) {
             return Some(true);
         }
-        let Expr::FunctionCall { name, args, .. } = e else {
+        let Expr::FunctionCall { name, args, syntax } = e else {
             return Some(false);
         };
         if crate::table_fn_shape::returns_set(&name.to_ascii_lowercase()) {
             return Some(true);
+        }
+        // a built-in, whatever functions the path holds
+        if *syntax == spg_sql::ast::CallSyntax::Sql {
+            return Some(false);
         }
         let cat = self.active_catalog();
         let all = cat.functions_on_path(name);

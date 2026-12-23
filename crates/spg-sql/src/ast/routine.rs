@@ -146,7 +146,8 @@ pub(crate) fn grant_target(kind: RoutineKind, names: &[(String, Option<Vec<Strin
 }
 
 /// A called function's name as SQL writes it: a written schema is kept, as
-/// `schema.name`; a bare name as it was.
+/// `schema.name`; a bare name as it was, but `position` in quotes, which
+/// bare is SQL's own `POSITION(s IN t)`.
 pub(crate) fn shown_call_name(name: &str) -> alloc::borrow::Cow<'_, str> {
     if crate::namespace::is_qualified(name) {
         // a cast target's modifier or array (`s.halfvec(3)`, `s.vector[]`)
@@ -158,6 +159,8 @@ pub(crate) fn shown_call_name(name: &str) -> alloc::borrow::Cow<'_, str> {
             return alloc::borrow::Cow::Owned(alloc::format!("{}.{}{rest}", q(schema), q(base)));
         }
         alloc::borrow::Cow::Owned(super::quote_ident(name))
+    } else if name.eq_ignore_ascii_case("position") {
+        alloc::borrow::Cow::Owned(alloc::format!("\"{name}\""))
     } else {
         alloc::borrow::Cow::Borrowed(name)
     }

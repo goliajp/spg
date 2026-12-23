@@ -458,16 +458,12 @@ pub fn tokenize_with_offsets(
 /// length of its first segment inside the merged body.
 ///
 /// MySQL 9.7.2 labels `SELECT 'a' 'b'` `a` while its value is `ab`
-/// (measured) — the label is the first literal as written, and the
-/// merge happens here, so the length has to leave here too. Recovering
-/// it from the source afterwards would mean decoding escapes a second
-/// time, in a second place, which is exactly the kind of pair that
-/// drifts.
+/// (measured): the label is the first literal as written.
 pub fn tokenize_with_merges(
     input: &str,
     dialect: Dialect,
 ) -> Result<(Vec<Token>, Vec<usize>, Vec<(usize, usize)>), LexError> {
-    tokenize_reading(input, dialect, false)
+    tokenize_reading(input, dialect, false).map(|l| (l.tokens, l.offsets, l.merges))
 }
 
 /// [`tokenize_with_offsets`] for text SPG stored (a routine's body): a
@@ -477,7 +473,7 @@ pub fn tokenize_with_merges(
 /// # Errors
 /// Any other lexical error.
 pub fn tokenize_stored_with_offsets(input: &str) -> Result<(Vec<Token>, Vec<usize>), LexError> {
-    tokenize_reading(input, Dialect::PG, true).map(|(t, o, _)| (t, o))
+    tokenize_reading(input, Dialect::PG, true).map(|l| (l.tokens, l.offsets))
 }
 
 /// [`tokenize_stored_with_offsets`] without the offsets.
@@ -488,6 +484,15 @@ pub fn tokenize_stored(input: &str) -> Result<Vec<Token>, LexError> {
     tokenize_stored_with_offsets(input).map(|(t, _)| t)
 }
 
+/// A text's tokens, each with the byte it starts at and the byte past its
+/// last one (a joined literal's past its last piece), and its merges.
+pub(crate) struct Lexed {
+    pub(crate) tokens: Vec<Token>,
+    pub(crate) offsets: Vec<usize>,
+    pub(crate) ends: Vec<usize>,
+    pub(crate) merges: Vec<(usize, usize)>,
+}
+
 /// [`tokenize_with_merges`]; with `keep_nul` an escape that decodes to NUL
 /// is kept, as releases before 9.2.0 kept it, for a statement their log
 /// holds. PostgreSQL refuses it otherwise.
@@ -496,7 +501,7 @@ pub(crate) fn tokenize_reading(
     input: &str,
     dialect: Dialect,
     keep_nul: bool,
-) -> Result<(Vec<Token>, Vec<usize>, Vec<(usize, usize)>), LexError> {
+) -> Result<Lexed, LexError> {
     let backslash_escapes = dialect.backslash_escapes;
     // three of the rules below are about MySQL's GRAMMAR, not about what `\` does inside a string:
     // `#` starts a comment, block comments do not nest, and `0x41` is a binary-string literal. They
@@ -507,18 +512,14 @@ pub(crate) fn tokenize_reading(
     let bytes = input.as_bytes();
     let mut i = 0usize;
     let mut out = Vec::new();
-    // r1038 — byte offset just past the last string literal pushed, so a
-    // following one can tell whether only whitespace-with-a-newline
-    // separates them. `None` whenever the previous token was anything
-    // else.
+    // just past the last string literal pushed, for a continued one; `None`
+    // after any other token
     let mut last_string_end: Option<usize> = None;
-    // Parallel to `out`: the start byte of each token. Filled at the tail of
-    // every loop iteration for whatever token(s) that iteration pushed, so no
-    // per-push-site bookkeeping is needed. (The only `continue` inside a
-    // token-producing arm — the lone `@` — was rewritten to fall through.)
+    // Parallel to `out`, filled at the tail of every loop iteration for what it
+    // pushed, so an arm that produces a token may not `continue`.
     let mut offsets: Vec<usize> = Vec::new();
-    // v7.39.3 — (token index, byte length of the first segment) for every
-    // literal built by implicit concatenation.
+    let mut ends: Vec<usize> = Vec::new();
+    // (token index, byte length of the first segment) of each joined literal
     let mut merges: Vec<(usize, usize)> = Vec::new();
 
     while i < bytes.len() {
@@ -623,15 +624,8 @@ pub(crate) fn tokenize_reading(
                 } else {
                     lex_quoted(input, i, q, false)?
                 };
-                // r1038 — SQL's implicit concatenation: two string
-                // literals separated by whitespace CONTAINING A NEWLINE
-                // are one literal. PG requires the newline, and so does
-                // this: `'a' 'b'` on one line stays an error, which is
-                // what distinguishes a continued literal from two
-                // arguments someone forgot a comma between.
-                //
-                // sentori hit it in a `COMMENT ON`, which is how a
-                // migration written for PostgreSQL failed to apply.
+                // SQL's implicit concatenation: two literals separated by
+                // whitespace with a newline in it are one, as in PostgreSQL
                 let idx_of_last = out.len().saturating_sub(1);
                 if let (Token::String(body), Some(prev_end)) = (&tok, last_string_end)
                     && let Some(gap) = input.get(prev_end..i)
@@ -644,6 +638,7 @@ pub(crate) fn tokenize_reading(
                     head.push_str(body);
                     i += consumed;
                     last_string_end = Some(i);
+                    ends[idx_of_last] = i;
                     continue;
                 }
                 let was_string = matches!(tok, Token::String(_));
@@ -1230,15 +1225,20 @@ pub(crate) fn tokenize_reading(
                 i = start + run;
             }
         }
-        // Assign the iteration's start byte to any token(s) pushed above.
-        // Whitespace/comment arms push nothing, so this adds nothing for them.
         while offsets.len() < out.len() {
             offsets.push(start);
+            ends.push(i);
         }
     }
     out.push(Token::Eof);
     offsets.push(bytes.len());
-    Ok((out, offsets, merges))
+    ends.push(bytes.len());
+    Ok(Lexed {
+        tokens: out,
+        offsets,
+        ends,
+        merges,
+    })
 }
 
 fn peek_eq(bytes: &[u8], i: usize, target: u8) -> bool {

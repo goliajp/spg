@@ -199,9 +199,12 @@ fn fire_with(
     use crate::plpgsql::conflicts::{Conflicts, IsVariable};
     let find = reader.map(|r| move |s: &_, v: &IsVariable<'_>| r.conflicts(s, v));
     let find: Option<&Conflicts<'_>> = find.as_ref().map(|f| f as _);
+    let refuse =
+        reader.map(|r| move |s: &_, calls: usize| r.engine().refuse_executed_position(s, calls));
     let own = Trace {
         conflicts: find,
         names: Some(types),
+        two_positions: refuse.as_ref().map(|f| f as _),
         ..Trace::new(&label)
     };
     let trace = live.map_or(&own, |h| h.trace);

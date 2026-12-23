@@ -1,0 +1,115 @@
+> select 'v_p_b', * from v_p_b order by 2;
+v_p_b|515
+> select 'fq_p_b', * from fq_p_b() order by 2;
+fq_p_b|515
+> select 'fp_p_b', fp_p_b();
+fp_p_b|515
+> select 'ct_p_b', * from ct_p_b order by 2;
+ct_p_b|515
+> select 'v_p_q', * from v_p_q order by 2;
+v_p_q|515
+> select 'fq_p_q', * from fq_p_q() order by 2;
+fq_p_q|515
+> select 'fp_p_q', fp_p_q();
+fp_p_q|515
+> select 'ct_p_q', * from ct_p_q order by 2;
+ct_p_q|515
+> select 'v_p_c', * from v_p_c order by 2;
+v_p_c|515
+> select 'fq_p_c', * from fq_p_c() order by 2;
+fq_p_c|515
+> select 'fp_p_c', fp_p_c();
+fp_p_c|515
+> select 'ct_p_c', * from ct_p_c order by 2;
+ct_p_c|515
+> select 'v_k_b', * from v_k_b order by 2;
+!
+> select 'fq_k_b', * from fq_k_b() order by 2;
+fq_k_b|514
+fq_k_b|515
+> select 'fp_k_b', fp_k_b();
+fp_k_b|515
+> select 'ct_k_b', * from ct_k_b order by 2;
+ct_k_b|515
+ct_k_b|514
+> select 'v_k_q', * from v_k_q order by 2;
+!
+> select 'fq_k_q', * from fq_k_q() order by 2;
+fq_k_q|514
+fq_k_q|515
+> select 'fp_k_q', fp_k_q();
+fp_k_q|515
+> select 'ct_k_q', * from ct_k_q order by 2;
+ct_k_q|515
+ct_k_q|514
+> select 'v_k_c', * from v_k_c order by 2;
+!
+> select 'fq_k_c', * from fq_k_c() order by 2;
+fq_k_c|514
+fq_k_c|515
+> select 'fp_k_c', fp_k_c();
+fp_k_c|515
+> select 'ct_k_c', * from ct_k_c order by 2;
+ct_k_c|515
+ct_k_c|514
+> select 'v_l_b', * from v_l_b order by 2;
+!
+> select 'fq_l_b', * from fq_l_b() order by 2;
+fq_l_b|514
+fq_l_b|515
+> select 'fp_l_b', fp_l_b();
+fp_l_b|515
+> select 'ct_l_b', * from ct_l_b order by 2;
+ct_l_b|515
+ct_l_b|514
+> select 'v_l_q', * from v_l_q order by 2;
+!
+> select 'fq_l_q', * from fq_l_q() order by 2;
+fq_l_q|514
+fq_l_q|515
+> select 'fp_l_q', fp_l_q();
+fp_l_q|515
+> select 'ct_l_q', * from ct_l_q order by 2;
+ct_l_q|515
+ct_l_q|514
+> select 'v_r_b', * from v_r_b order by 2;
+!
+> select 'fq_r_b', * from fq_r_b() order by 2;
+fq_r_b|515
+> select 'fp_r_b', fp_r_b();
+fp_r_b|515
+> select 'ct_r_b', * from ct_r_b order by 2;
+ct_r_b|515
+> select 'v_r_q', * from v_r_q order by 2;
+!
+> select 'fq_r_q', * from fq_r_q() order by 2;
+fq_r_q|515
+> select 'fp_r_q', fp_r_q();
+fp_r_q|515
+> select 'ct_r_q', * from ct_r_q order by 2;
+ct_r_q|515
+> select 'v_r_c', * from v_r_c order by 2;
+!
+> select 'fq_r_c', * from fq_r_c() order by 2;
+fq_r_c|515
+> select 'fp_r_c', fp_r_c();
+fp_r_c|515
+> select 'ct_r_c', * from ct_r_c order by 2;
+ct_r_c|515
+> select 'log', * from log order by 2, 3;
+log|p_b|515
+log|p_q|515
+log|p_c|515
+log|k_b|515
+log|k_b|514
+log|k_q|515
+log|k_q|514
+log|k_c|515
+log|k_c|514
+log|l_b|515
+log|l_b|514
+log|l_q|515
+log|l_q|514
+log|r_b|515
+log|r_q|515
+log|r_c|515

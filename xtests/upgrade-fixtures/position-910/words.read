@@ -1,0 +1,12 @@
+> select f_i('hello'), f_r('hello'), f_q('hello'), f_p('hello'), f_d('hello')
+3|3|3|3|3
+> select f_c('hello')
+3
+> select f_a('hello')
+3
+> select * from r order by id
+1|3
+2|4
+> select * from v order by id
+1|3
+2|4

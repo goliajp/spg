@@ -1,8 +1,10 @@
 //! A PL/pgSQL body (the text between the dollar quotes) parsed as its
 //! `BEGIN … END` block, by `CREATE FUNCTION`, `DO`, or a routine as it runs.
 
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 
+use super::older_calls::NeedleFirst;
 use super::{ParseError, Parser, Token, lexer, shape_lex_error, shape_syntax_error};
 use crate::ast::PlPgSqlBlock;
 
@@ -12,7 +14,7 @@ use crate::ast::PlPgSqlBlock;
 /// # Errors
 /// PostgreSQL's lexical or syntax error, placed in the body.
 pub fn parse_function_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
-    parse_plpgsql_body(body, true, &[], false)
+    parse_plpgsql_body(body, true, &[], (false, false)).map(|(block, _)| block)
 }
 
 /// [`parse_function_body`] for a body read as it runs, each bare type name
@@ -24,7 +26,7 @@ pub fn parse_function_body_reading(
     body: &str,
     types: &[(String, String)],
 ) -> Result<PlPgSqlBlock, ParseError> {
-    parse_plpgsql_body(body, true, types, false)
+    parse_plpgsql_body(body, true, types, (false, false)).map(|(block, _)| block)
 }
 
 impl Parser {
@@ -38,6 +40,9 @@ impl Parser {
         {
             offsets.insert(self.pos, at);
         }
+        if let Some(n) = self.needle_first.as_mut() {
+            n.spliced(self.pos);
+        }
         if let Some(&line) = self.body_lines.get(self.pos) {
             self.body_lines.insert(self.pos, line);
         }
@@ -50,17 +55,20 @@ impl Parser {
             body,
             self.left_collations.is_none(),
             &self.shadowed_types,
-            self.older_release,
+            (self.older_release, false),
         )
+        .map(|(block, _)| block)
     }
 }
 
-fn parse_plpgsql_body(
+/// With `needle_first`, read by the rule of `older_calls`, whose notes come
+/// with the block.
+pub(crate) fn parse_plpgsql_body(
     body: &str,
     stored: bool,
     types: &[(String, String)],
-    older_release: bool,
-) -> Result<PlPgSqlBlock, ParseError> {
+    (older_release, needle_first): (bool, bool),
+) -> Result<(PlPgSqlBlock, Option<Box<NeedleFirst>>), ParseError> {
     // Use the regular lexer on the body text. The trailing
     // `END;` may or may not have a semicolon; the lexer treats
     // both forms identically.
@@ -69,16 +77,21 @@ fn parse_plpgsql_body(
     // WHERE inside the body. The body's token indices mean nothing to
     // the outer statement; its byte offsets, added to where the body
     // starts, are what PostgreSQL's caret points at.
-    let (tokens, offsets, _) =
-        lexer::tokenize_reading(body, lexer::Dialect::PG, stored).map_err(|e| ParseError {
-            body_pos: u32::try_from(e.pos).ok(),
-            ..shape_lex_error(&e, body, true)
-        })?;
+    let lexer::Lexed {
+        tokens,
+        offsets,
+        ends,
+        ..
+    } = lexer::tokenize_reading(body, lexer::Dialect::PG, stored).map_err(|e| ParseError {
+        body_pos: u32::try_from(e.pos).ok(),
+        ..shape_lex_error(&e, body, true)
+    })?;
     let mut parser = Parser::new(tokens).with_body_lines(body, &offsets);
     parser.body_src = Some((body.to_string(), offsets.clone()));
     parser.shadowed_types = types.to_vec();
     parser.older_release = older_release;
-    parser.parse_plpgsql_block().map_err(|e| {
+    parser.needle_first = needle_first.then(|| Box::new(NeedleFirst::new(body, &offsets, ends)));
+    let block = parser.parse_plpgsql_block().map_err(|e| {
         // Shaped against the BODY's own text, so `syntax error at or
         // near "<token>"` names a token of the body and not the
         // dollar-quoted string that carries it.
@@ -91,5 +104,6 @@ fn parse_plpgsql_body(
             .unwrap_or_else(|| body.len());
         e.body_pos = Some(u32::try_from(byte).unwrap_or(u32::MAX));
         e
-    })
+    })?;
+    Ok((block, parser.needle_first))
 }

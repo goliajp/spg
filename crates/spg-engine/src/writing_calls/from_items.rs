@@ -207,8 +207,7 @@ impl Engine {
         let sink = core::cell::RefCell::new(Vec::new());
         self.ran_writing_call = true;
         let routine = crate::plpgsql::routine_label(&def);
-        let _stored = crate::replay_mode::running_stored(def.older_release);
-        self.run_plpgsql_live((&routine, true), |h| {
+        self.run_plpgsql_live((&routine, true, Some(def.older_release)), |h| {
             h.trace.body_of(&def);
             let source = triggers::moved_path::Source::Wrapped(def.body.trim_end());
             h.trace.reads(source, &block);

@@ -1,0 +1,359 @@
+> select 'dc_b', * from dc_b order by id;
+dc_b|1|3|2
+> select 'addc_b', * from addc_b;
+addc_b|1|3
+> select 'ck_b', * from ck_b;
+ck_b|hello
+> select 'gn_b', * from gn_b order by a;
+gn_b|hello|3
+> select 'ix_b', id from ix_b where position('l' in a) = 3 order by id;
+ix_b|1
+> select 'ux_b', * from ux_b order by id;
+ux_b|1|hello
+ux_b|2|pool
+> select 'dmt_b', * from dmt_b order by id;
+dmt_b|1|x3
+> set role joe;
+> select 'rl_b', * from rl_b order by id;
+rl_b|1|hello
+> reset role;
+> select 'v_b', * from v_b order by id;
+v_b|1|3
+v_b|2|4
+> select 'vn_b', * from vn_b order by id;
+vn_b|1|4
+vn_b|2|5
+> select 'mv_b', * from mv_b order by id;
+mv_b|1|3
+mv_b|2|4
+> select 'sq_b', sq_b('hello');
+sq_b|3
+> select 'ss_b', * from ss_b('hello');
+ss_b|3
+> select 'ne_b', ne_b('hello');
+ne_b|4
+> select 'pq_b', pq_b('hello');
+pq_b|33
+> select 'si_b', si_b('hello');
+si_b|3
+> select 'sc_b', sc_b();
+sc_b|1
+> select 'pf_b', * from pf_b;
+pf_b|hello
+> select 'rq_b', * from rq_b('hello');
+rq_b|3
+> select 'ri_b', * from ri_b order by id;
+> select 'f1_b', * from f1_b();
+!
+> select 'mg_b', * from mg_b order by id;
+mg_b|1|33
+mg_b|2|4
+> select 'ctas_b', * from ctas_b;
+ctas_b|3
+> select 'up_b', * from up_b;
+up_b|1|3|3
+> select 'dh_b', dh_b('hello');
+dh_b|3
+> select 'dhv_b', * from dhv_b order by id;
+dhv_b|1|3
+dhv_b|2|4
+> select 'eq_b', * from eq_b();
+eq_b|3
+> select 'ef_b', * from ef_b();
+ef_b|3
+> select 'dc_q', * from dc_q order by id;
+dc_q|1|3|2
+> select 'addc_q', * from addc_q;
+addc_q|1|3
+> select 'ck_q', * from ck_q;
+ck_q|hello
+> select 'gn_q', * from gn_q order by a;
+gn_q|hello|3
+> select 'ix_q', id from ix_q where position('l' in a) = 3 order by id;
+ix_q|1
+> select 'ux_q', * from ux_q order by id;
+ux_q|1|hello
+ux_q|2|pool
+> select 'dmt_q', * from dmt_q order by id;
+dmt_q|1|x3
+> set role joe;
+> select 'rl_q', * from rl_q order by id;
+rl_q|1|hello
+> reset role;
+> select 'v_q', * from v_q order by id;
+v_q|1|3
+v_q|2|4
+> select 'vn_q', * from vn_q order by id;
+vn_q|1|4
+vn_q|2|5
+> select 'mv_q', * from mv_q order by id;
+mv_q|1|3
+mv_q|2|4
+> select 'sq_q', sq_q('hello');
+sq_q|3
+> select 'ss_q', * from ss_q('hello');
+ss_q|3
+> select 'ne_q', ne_q('hello');
+ne_q|4
+> select 'pq_q', pq_q('hello');
+pq_q|33
+> select 'si_q', si_q('hello');
+si_q|3
+> select 'sc_q', sc_q();
+sc_q|1
+> select 'pf_q', * from pf_q;
+pf_q|hello
+> select 'rq_q', * from rq_q('hello');
+rq_q|3
+> select 'ri_q', * from ri_q order by id;
+> select 'f1_q', * from f1_q();
+!
+> select 'mg_q', * from mg_q order by id;
+mg_q|1|33
+mg_q|2|4
+> select 'ctas_q', * from ctas_q;
+ctas_q|3
+> select 'up_q', * from up_q;
+up_q|1|3|3
+> select 'dh_q', dh_q('hello');
+dh_q|3
+> select 'dhv_q', * from dhv_q order by id;
+dhv_q|1|3
+dhv_q|2|4
+> select 'eq_q', * from eq_q();
+eq_q|3
+> select 'ef_q', * from ef_q();
+ef_q|3
+> select 'dc_c', * from dc_c order by id;
+dc_c|1|3|2
+> select 'addc_c', * from addc_c;
+addc_c|1|3
+> select 'ck_c', * from ck_c;
+ck_c|hello
+> select 'gn_c', * from gn_c order by a;
+gn_c|hello|3
+> select 'ix_c', id from ix_c where position('l' in a) = 3 order by id;
+ix_c|1
+> select 'ux_c', * from ux_c order by id;
+ux_c|1|hello
+ux_c|2|pool
+> select 'dmt_c', * from dmt_c order by id;
+dmt_c|1|x3
+> set role joe;
+> select 'rl_c', * from rl_c order by id;
+rl_c|1|hello
+> reset role;
+> select 'v_c', * from v_c order by id;
+v_c|1|3
+v_c|2|4
+> select 'vn_c', * from vn_c order by id;
+vn_c|1|4
+vn_c|2|5
+> select 'mv_c', * from mv_c order by id;
+mv_c|1|3
+mv_c|2|4
+> select 'sq_c', sq_c('hello');
+sq_c|3
+> select 'ss_c', * from ss_c('hello');
+ss_c|3
+> select 'ne_c', ne_c('hello');
+ne_c|4
+> select 'pq_c', pq_c('hello');
+pq_c|33
+> select 'si_c', si_c('hello');
+si_c|3
+> select 'sc_c', sc_c();
+sc_c|1
+> select 'pf_c', * from pf_c;
+pf_c|hello
+> select 'rq_c', * from rq_c('hello');
+rq_c|3
+> select 'ri_c', * from ri_c order by id;
+> select 'f1_c', * from f1_c();
+!
+> select 'mg_c', * from mg_c order by id;
+mg_c|1|33
+mg_c|2|4
+> select 'ctas_c', * from ctas_c;
+ctas_c|3
+> select 'up_c', * from up_c;
+up_c|1|3|3
+> select 'dh_c', dh_c('hello');
+dh_c|3
+> select 'dhv_c', * from dhv_c order by id;
+dhv_c|1|3
+dhv_c|2|4
+> select 'eq_c', * from eq_c();
+eq_c|3
+> select 'ef_c', * from ef_c();
+ef_c|3
+> select 'pos_txt', pos_txt();
+pos_txt|14
+> select 'g_db', g_db('hello');
+g_db|3
+> select 'g_dq', g_dq('hello');
+g_dq|3
+> select 'g_dc', g_dc('hello');
+g_dc|3
+> select 'g_dp', g_dp('hello');
+g_dp|3
+> select 'g_sb', g_sb('hello');
+g_sb|3
+> select 'g_sq', g_sq('hello');
+g_sq|3
+> select 'g_sp', g_sp('hello');
+g_sp|3
+> select 'g_do', g_do('hello');
+g_do|3
+> select 'v_st', p from v_st;
+v_st|3
+> select 'g', g();
+g|3
+> select 'gx', gx();
+gx|3
+> select 'u_top', u_top('hello');
+u_top|3
+> select 'e_top', e_top('hello');
+e_top|3
+> select 'two_top', two_top('hello');
+two_top|3
+> select 'c_top', c_top('hello');
+c_top|3
+> select 'c2_top', c2_top('hello');
+c2_top|3
+> select 'g_u', g_u('hello');
+g_u|3
+> select 'g_e', g_e('hello');
+g_e|3
+> select 'g_two', g_two('hello');
+g_two|3
+> select 'g_c', g_c('hello');
+g_c|3
+> select 'pd_b', pd_b('hello');
+pd_b|3
+> select 'pd_q', pd_q('hello');
+pd_q|3
+> select 'pd_c', pd_c('hello');
+pd_c|3
+> select 'f_ovq', f_ovq();
+!
+> select 'f_ovc', f_ovc();
+!
+> select 'f_ovb', f_ovb();
+!
+> select 'f_ovp', f_ovp();
+!
+> select 'f_flq', f_flq();
+!
+> select 'br_q', br_q('hello');
+br_q|3
+> select 'br_c', br_c('hello');
+br_c|3
+> select 'br_b', br_b('hello');
+br_b|3
+> select 'br_f', br_f('hello');
+br_f|3
+> select 'br_i', br_i('hello');
+br_i|3
+> select 'br_i never', br_i('never');
+!
+> select 'tb', a, p from tb;
+tb|hello|3
+> select 'br_w', br_w('hello');
+br_w|3
+> select 'br_n', br_n('hello');
+br_n|3
+> select 'br_fo', br_fo('hello');
+br_fo|3
+> select 'br_x', br_x('hello');
+br_x|3
+> select 'h', h();
+h|3
+> select 'hs', hs('hello');
+hs|3
+> select 'he', he('hello');
+he|3
+> select 'htop', htop();
+htop|3
+> select 'h_b', h_b('hello');
+h_b|3
+> select 'h_q', h_q('hello');
+h_q|3
+> select 'h_c', h_c('hello');
+h_c|3
+> select 'hp_b', hp_b('hello');
+hp_b|3
+> select 'h_v', * from h_v order by id;
+h_v|1|3
+h_v|2|4
+> select 'h_mv', * from h_mv order by id;
+h_mv|1|3
+h_mv|2|4
+> select 't_dc', * from t_dc order by id;
+t_dc|1|2
+> select 't_gn', * from t_gn order by id;
+t_gn|1|hello|3
+> select 'h_ct', * from h_ct;
+h_ct|3
+> select 'exq_q', exq('select "position"(''l'', ''hello'') as p');
+exq_q|3
+> select 'exq_c', exq('select pg_catalog.position(''l'', ''hello'') as p');
+exq_c|3
+> select 'exq_b', exq('select position(''l'', ''hello'') as p');
+exq_b|3
+> select 'ecfg_q', ecfg(1);
+ecfg_q|3
+> select 'ecfg_c', ecfg(2);
+ecfg_c|3
+> select 'ecfg_b', ecfg(3);
+ecfg_b|3
+> select 'callq', callq();
+callq|3
+> select 'exq2_q', exq2('select "position"(''l'', ''hello'') as p', 'hello');
+exq2_q|33
+> select 'exq2_c', exq2('select pg_catalog.position(''l'', ''hello'') as p', 'hello');
+exq2_c|33
+> select 'exq2_b', exq2('select position(''l'', ''hello'') as p', 'hello');
+exq2_b|33
+> select 'exb_q', exb('select "position"(''l'', ''hello'') as p');
+exb_q|33
+> select 'exb_c', exb('select pg_catalog.position(''l'', ''hello'') as p');
+exb_c|33
+> select 'exb_b', exb('select position(''l'', ''hello'') as p');
+exb_b|33
+> select 'src', count(*) from src;
+src|19
+> select 'src2', count(*) from src2;
+src2|3
+> select 'rilog', * from rilog order by n, tag;
+> select 'log', tag, n from log order by tag, n;
+log|bind_b|3
+log|bind_c|3
+log|bind_q|3
+log|dml_b|3
+log|dml_c|3
+log|dml_q|3
+log|do_b|3
+log|do_c|3
+log|doex_b|3
+log|doex_c|3
+log|doex_q|3
+log|do_q|3
+log|ins_b|3
+log|ins_c|3
+log|ins_q|3
+log|mix_b|3
+log|mix_c|3
+log|mix_q|3
+log|mkc|3
+log|prep_b|3
+log|prep_c|3
+log|prep_q|3
+log|rule|3
+log|rule_b|3
+log|rule_c|3
+log|rule_q|3
+log|trig|1
+log|trig_b|3
+log|trig_c|3
+log|trig_q|3

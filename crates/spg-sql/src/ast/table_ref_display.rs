@@ -218,6 +218,7 @@ fn write_ordinality(f: &mut fmt::Formatter<'_>, on: bool) -> fmt::Result {
 fn rows_from_item(name: &str, args: &[Expr]) -> String {
     let (name, args) = TableRef::rows_from_call(name, args);
     let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
+    let name = super::routine::shown_call_name(name);
     format!("{name}({})", args.join(", "))
 }
 

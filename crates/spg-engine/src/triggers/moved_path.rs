@@ -92,6 +92,11 @@ impl<'a> Follow<'a> {
         self.on.set(!bound);
     }
 
+    /// The body keeps the names it was read by.
+    pub(crate) fn keep_names(&self) {
+        self.on.set(false);
+    }
+
     /// The block `run` is run, its body parsed from `source`.
     fn reads(&self, source: Source<'_>, run: &PlPgSqlBlock) {
         let (text, body) = match source {
@@ -241,9 +246,14 @@ impl<'a> super::Trace<'a> {
 
     /// The body was read by `names` and is not run live: its path cannot
     /// move while it runs, so its dynamic SQL reads by them too.
-    pub(crate) fn reading(self, names: &'a [(String, String)]) -> Self {
+    pub(crate) fn reading(
+        self,
+        names: &'a [(String, String)],
+        refuse: &'a super::diagnostics::TwoPositions<'a>,
+    ) -> Self {
         Self {
             names: Some(names),
+            two_positions: Some(refuse),
             ..self
         }
     }

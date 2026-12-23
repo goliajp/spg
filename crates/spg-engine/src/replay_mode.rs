@@ -79,7 +79,7 @@ mod imp {
         BODY.with(|b| matches!(b.get(), OLDER_BODY | OLDER_BODY_DYNAMIC))
     }
 
-    pub(crate) fn legacy_diagnostics() -> bool {
+    pub(crate) fn older_writer() -> bool {
         older_release() || older_body()
     }
 
@@ -143,7 +143,7 @@ mod imp {
 
     pub(crate) fn running_client() -> impl Sized {}
 
-    pub(crate) const fn legacy_diagnostics() -> bool {
+    pub(crate) const fn older_writer() -> bool {
         false
     }
 
@@ -180,7 +180,12 @@ mod imp {
 pub(crate) use imp::active;
 /// Dynamic SQL uses client name resolution, but a handler in an older stored body
 /// can still depend on the SQLSTATE and message that its EXECUTE raised.
-pub(crate) use imp::legacy_diagnostics;
+pub(crate) use imp::older_writer as legacy_diagnostics;
+/// Whether a release before 9.2.0 wrote the text running on this thread: a
+/// statement its log holds, a routine it stored, or what such a routine hands
+/// to EXECUTE, at any depth. A routine created there is stored as that
+/// release's, and runs the same however often it is created again.
+pub(crate) use imp::older_writer;
 /// Run `run`, a statement the log holds as the printer wrote it from a
 /// syntax tree, whatever the session's spelling: text parsed as a
 /// statement is read as PostgreSQL spells it (no backslash escapes, `"…"`

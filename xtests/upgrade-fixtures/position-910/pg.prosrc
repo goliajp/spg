@@ -1,0 +1,254 @@
+== br_b
+ begin if false then perform "position"('l', a) over () from t; end if; return POSITION(('l') IN ( s)); end 
+== br_c
+ begin if false then perform pg_catalog.position('l', a) over () from t; end if; return POSITION(('l') IN ( s)); end 
+== br_f
+ begin if false then perform "position"('l', a) filter (where true) from t; end if; return POSITION(('l') IN ( s)); end 
+== br_fo
+ begin if false then perform "position"('l', a) filter (where true) over () from t; end if; return POSITION(('l') IN ( s)); end 
+== br_i
+ declare n int; begin if s = 'never' then select "position"('l', a) over () into n from t; return n; end if; return POSITION(('l') IN ( s)); end 
+== br_n
+ begin if false then perform "position"('l', a) ignore nulls over () from t; end if; return POSITION(('l') IN ( s)); end 
+== br_q
+ begin if false then perform "position"('l', a) over () from t; end if; return POSITION(('l') IN ( s)); end 
+== br_tg
+ begin if new.a is null then perform "position"('l', a) over () from t; end if; new.p := POSITION(('l') IN ( new.a)); return new; end 
+== br_w
+ begin if false then perform "position"('l', a) within group (order by a) from t; end if; return POSITION(('l') IN ( s)); end 
+== br_x
+ begin return POSITION(('l') IN ( s)); exception when division_by_zero then perform "position"('l', a) over () from t; return -1; end 
+== c2_top
+ select POSITION(('l') IN ( s)) 
+== c_top
+ select POSITION(('l') IN ( s)) 
+== callq (unchanged)
+ begin return exq('select "position"(''l'', ''hello'') as p'); end 
+== dh_b
+select POSITION(('l') IN ( s))
+== dh_c
+select POSITION(('l') IN ( s))
+== dh_q
+select POSITION(('l') IN ( s))
+== e_top
+select
+ POSITION(('l') IN ( s))
+== ecfg (unchanged)
+ declare r record; v text; begin select q into v from cfg where id = i; for r in execute v loop return r.p; end loop; return null; end 
+== ef_b (unchanged)
+ declare r record; begin for r in execute 'select position(''l'', ''hello'') as p' loop return next r.p; end loop; end 
+== ef_c (unchanged)
+ declare r record; begin for r in execute 'select pg_catalog.position(''l'', ''hello'') as p' loop return next r.p; end loop; end 
+== ef_q (unchanged)
+ declare r record; begin for r in execute 'select "position"(''l'', ''hello'') as p' loop return next r.p; end loop; end 
+== eq_b (unchanged)
+ begin return query execute 'select position(''l'', ''hello'')'; end 
+== eq_c (unchanged)
+ begin return query execute 'select pg_catalog.position(''l'', ''hello'')'; end 
+== eq_q (unchanged)
+ begin return query execute 'select "position"(''l'', ''hello'')'; end 
+== exb (unchanged)
+ declare r record; h int; begin for r in execute 'select "position"(''l'', ''hello'') as p' loop h := r.p; end loop; for r in execute q loop return h * 10 + r.p; end loop; return null; end 
+== exq (unchanged)
+ declare r record; begin for r in execute q loop return r.p; end loop; return null; end 
+== exq2
+ declare r record; n int; begin n := POSITION(('l') IN ( s)); for r in execute q loop return r.p * 10 + n; end loop; return null; end 
+== ext (unchanged)
+ begin execute new.q; return new; end 
+== ext2 (unchanged)
+ begin if position('insert' in new.q) > 0 then execute new.q; end if; return new; end 
+== f1_b
+ select p.n from "position"('l', 'hello') as p(n) 
+== f1_c (unchanged)
+ select p.n from pg_catalog.position('l', 'hello') as p(n) 
+== f1_q (unchanged)
+ select p.n from "position"('l', 'hello') as p(n) 
+== f_flq (unchanged)
+ select "position"('l', a) filter (where true) from t 
+== f_ovb
+ select "position"('l', a) over () from t 
+== f_ovc (unchanged)
+ select pg_catalog.position('l', a) over () from t 
+== f_ovp (unchanged)
+ declare n int; begin select "position"('l', a) over () into n from t; return n; end 
+== f_ovq (unchanged)
+ select "position"('l', a) over () from t 
+== g (unchanged)
+ declare r record; begin for r in execute 'select "position"(''l'', ''hello'') as p' loop return r.p; end loop; return null; end 
+== g_c
+ select POSITION(('l') IN ( s)) 
+== g_db
+ select POSITION(('l') IN ( s)) 
+== g_dc
+ select POSITION(('l') IN ( s)) 
+== g_do
+ select POSITION(('l') IN ( s)) 
+== g_dp
+ begin return POSITION(('l') IN ( s)); end 
+== g_dq
+ select POSITION(('l') IN ( s)) 
+== g_e
+select
+ POSITION(('l') IN ( s))
+== g_sb
+select POSITION(('l') IN ( s))
+== g_sp
+begin return POSITION(('l') IN ( s)); end
+== g_sq
+select POSITION(('l') IN ( s))
+== g_two
+select POSITION(('l') IN ( s))
+== g_u
+select POSITION(('l') IN ( s))
+== gx (unchanged)
+ declare r record; begin for r in execute 'select "position"(''l'', ''hello'') as p' loop return r.p; end loop; return null; end 
+== h (unchanged)
+ declare r record; begin for r in execute 'select "position"(''l'', ''hello'') as p' loop return r.p; end loop; return null; end 
+== h_b
+select POSITION(('l') IN ( s))
+== h_c
+select POSITION(('l') IN ( s))
+== h_q
+select POSITION(('l') IN ( s))
+== he
+ select POSITION(('l') IN ( s)) 
+== hp_b
+ begin return POSITION(('l') IN ( s)); end 
+== hs
+ select POSITION(('l') IN ( s)) 
+== htop (unchanged)
+ declare r record; begin for r in execute 'select "position"(''l'', ''hello'') as p' loop return r.p; end loop; return null; end 
+== mk (unchanged)
+ begin
+  create or replace function g() returns int language plpgsql as $q$ declare r record; begin for r in execute 'select "position"(''l'', ''hello'') as p' loop return r.p; end loop; return null; end $q$;
+  return new; end 
+== mk_c
+ begin
+  create or replace function g_c(s text) returns int as $q$ select POSITION(('l') IN ( s)) $q$ /* c */ language sql;
+  return new; end 
+== mk_d
+ begin
+  create or replace function g_db(s text) returns int language sql as $q$ select POSITION(('l') IN ( s)) $q$;
+  create or replace function g_dq(s text) returns int language sql as $q$ select POSITION(('l') IN ( s)) $q$;
+  create or replace function g_dc(s text) returns int language sql as $q$ select POSITION(('l') IN ( s)) $q$;
+  create or replace function g_dp(s text) returns int language plpgsql as $q$ begin return POSITION(('l') IN ( s)); end $q$;
+  return new; end 
+== mk_e
+ begin
+  create or replace function g_e(s text) returns int language sql as E'select\n POSITION((''l'') IN ( s))';
+  return new; end 
+== mk_s
+ begin
+  create or replace function g_sb(s text) returns int language sql as 'select POSITION((''l'') IN ( s))';
+  create or replace function g_sq(s text) returns int language sql as 'select POSITION((''l'') IN ( s))';
+  create or replace function g_sp(s text) returns int language plpgsql as 'begin return POSITION((''l'') IN ( s)); end';
+  return new; end 
+== mk_two
+ begin
+  create or replace function g_two(s text) returns int language sql as E'select POSITION((''l'') IN ( s))'
+;
+  return new; end 
+== mk_u
+ begin
+  create or replace function g_u(s text) returns int language sql as E'select POSITION((''l'') IN ( s))';
+  return new; end 
+== mk_v
+ begin
+  create or replace view v_st as select POSITION(('l') IN ( a)) as p from t;
+  return new; end 
+== mkc (unchanged)
+ begin
+  execute 'do $d$ begin insert into log values (''mkc'', "position"(''l'', ''hello'')); end $d$';
+  return new; end 
+== mkd (unchanged)
+ begin
+  execute 'do $d$ begin create or replace function h() returns int language plpgsql as $q$ declare r record; begin for r in execute ''select "position"(''''l'''', ''''hello'''') as p'' loop return r.p; end loop; return null; end $q$; end $d$';
+  return new; end 
+== mke (unchanged)
+ begin
+  execute 'do $d$ begin execute ''create or replace function he(s text) returns int language sql as $q$ select "position"(''''l'''', s) $q$''; end $d$';
+  return new; end 
+== mks (unchanged)
+ begin
+  execute 'do $d$ begin create or replace function hs(s text) returns int language sql as $q$ select "position"(''l'', s) $q$; end $d$';
+  return new; end 
+== mkx (unchanged)
+ begin
+  execute 'create or replace function gx() returns int language plpgsql as $q$ declare r record; begin for r in execute ''select "position"(''''l'''', ''''hello'''') as p'' loop return r.p; end loop; return null; end $q$';
+  return new; end 
+== ne_b
+ select POSITION(('o') IN ( repeat('x', POSITION(('l') IN ( s))) || 'o')) 
+== ne_c
+ select POSITION(('o') IN ( repeat('x', POSITION(('l') IN ( s))) || 'o')) 
+== ne_q
+ select POSITION(('o') IN ( repeat('x', POSITION(('l') IN ( s))) || 'o')) 
+== pd_b
+ declare n int := POSITION(('l') IN ( s)); begin return n; end 
+== pd_c
+ declare n int := POSITION(('l') IN ( s)); begin return n; end 
+== pd_q
+ declare n int := POSITION(('l') IN ( s)); begin return n; end 
+== pff_b
+ begin perform 1 / POSITION(('l') IN ( new.a)); return new; end 
+== pff_c
+ begin perform 1 / POSITION(('l') IN ( new.a)); return new; end 
+== pff_q
+ begin perform 1 / POSITION(('l') IN ( new.a)); return new; end 
+== pos_txt (unchanged)
+ /* position('l', s) */ select length('position(a, b)') 
+== pq_b
+ declare d int := POSITION(('l') IN ( s)); begin if POSITION(('l') IN ( s)) = 3 then return 10 * d + POSITION(('l') IN ( s)); end if; return d; end 
+== pq_c
+ declare d int := POSITION(('l') IN ( s)); begin if POSITION(('l') IN ( s)) = 3 then return 10 * d + POSITION(('l') IN ( s)); end if; return d; end 
+== pq_q
+ declare d int := POSITION(('l') IN ( s)); begin if POSITION(('l') IN ( s)) = 3 then return 10 * d + POSITION(('l') IN ( s)); end if; return d; end 
+== pw
+ declare n int; begin n := POSITION(('l') IN ( s)); create table if not exists tw (ts timestamp(7)); return n; end 
+== rif_b
+ declare n int; begin insert into rilog values ('hello', new.id) returning POSITION(('l') IN ( tag)) into n; new.n := n; return new; end 
+== rif_c
+ declare n int; begin insert into rilog values ('hello', new.id) returning POSITION(('l') IN ( tag)) into n; new.n := n; return new; end 
+== rif_q
+ declare n int; begin insert into rilog values ('hello', new.id) returning POSITION(('l') IN ( tag)) into n; new.n := n; return new; end 
+== rq_b
+ begin return query select POSITION(('l') IN ( s)); end 
+== rq_c
+ begin return query select POSITION(('l') IN ( s)); end 
+== rq_q
+ begin return query select POSITION(('l') IN ( s)); end 
+== sc_b
+ declare n int; begin select count(*) into n from base where POSITION(('l') IN ( a)) = 3; return n; end 
+== sc_c
+ declare n int; begin select count(*) into n from base where POSITION(('l') IN ( a)) = 3; return n; end 
+== sc_q
+ declare n int; begin select count(*) into n from base where POSITION(('l') IN ( a)) = 3; return n; end 
+== si_b
+ declare n int; begin select POSITION(('l') IN ( s)) into n; return n; end 
+== si_c
+ declare n int; begin select POSITION(('l') IN ( s)) into n; return n; end 
+== si_q
+ declare n int; begin select POSITION(('l') IN ( s)) into n; return n; end 
+== sq_b
+ select POSITION(('l') IN ( s)) 
+== sq_c
+ select POSITION(('l') IN ( s)) 
+== sq_q
+ select POSITION(('l') IN ( s)) 
+== ss_b
+ select POSITION(('l') IN ( s)) 
+== ss_c
+ select POSITION(('l') IN ( s)) 
+== ss_q
+ select POSITION(('l') IN ( s)) 
+== trf (unchanged)
+ begin insert into log values ('trig', new.id); return new; end 
+== trf_b
+ begin insert into log values ('trig_b', POSITION(('l') IN ( new.a))); return new; end 
+== trf_c
+ begin insert into log values ('trig_c', POSITION(('l') IN ( new.a))); return new; end 
+== trf_q
+ begin insert into log values ('trig_q', POSITION(('l') IN ( new.a))); return new; end 
+== two_top
+select POSITION(('l') IN ( s))
+== u_top
+select POSITION(('l') IN ( s))

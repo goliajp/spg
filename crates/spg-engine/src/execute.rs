@@ -1916,7 +1916,7 @@ impl Engine {
             // (NEW=None, OLD=None — DO blocks have no row context).
             Statement::DoBlock { block, src } => {
                 let source = crate::triggers::moved_path::Source::Whole(&src);
-                self.exec_do_block(block, source, "inline_code_block")
+                self.exec_do_block(block, source, ("inline_code_block", None))
             }
             // v7.14.0 — empty-statement no-op for pg_dump /
             // mysqldump preamble lines that collapse to nothing after comment-stripping.

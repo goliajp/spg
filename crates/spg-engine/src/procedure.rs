@@ -346,7 +346,6 @@ impl Engine {
         def: &FunctionDef,
         values: Vec<Value<'static>>,
     ) -> Result<QueryResult, EngineError> {
-        let _stored = crate::replay_mode::running_stored(def.older_release);
         let outer = crate::plpgsql::with_arguments(
             def,
             values.clone(),
@@ -355,7 +354,7 @@ impl Engine {
         let label = crate::plpgsql::routine_label(def);
         if out_slots(def).is_empty() {
             let source = crate::triggers::moved_path::Source::Wrapped(def.body.trim_end());
-            return self.exec_do_block(outer, source, &label);
+            return self.exec_do_block(outer, source, (&label, Some(def.older_release)));
         }
         self.call_plpgsql_with_outputs(def, &values, outer, &label)
     }

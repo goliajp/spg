@@ -110,6 +110,7 @@ impl Parser {
 
     fn parse_rows_from_call(&mut self) -> Result<(String, Vec<Expr>), ParseError> {
         let name = self.expect_ident_like()?.to_ascii_lowercase();
+        self.note_older_from_call(self.consumed_pos(), &name);
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(alloc::format!(
                 "expected '(' after {name} in ROWS FROM, got {:?}",

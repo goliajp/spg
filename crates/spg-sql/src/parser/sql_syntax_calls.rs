@@ -9,11 +9,12 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::older_calls::Spelling;
 use super::{ParseError, Parser};
 use crate::ast::{CallSyntax, Expr, Literal};
 use crate::lexer::Token;
 
-fn sql_call(name: &str, args: Vec<Expr>) -> Expr {
+pub(super) fn sql_call(name: &str, args: Vec<Expr>) -> Expr {
     Expr::FunctionCall {
         syntax: CallSyntax::Sql,
         name: String::from(name),
@@ -22,7 +23,7 @@ fn sql_call(name: &str, args: Vec<Expr>) -> Expr {
 }
 
 impl Parser {
-    fn close_sql_call(&mut self, what: &str) -> Result<(), ParseError> {
+    pub(super) fn close_sql_call(&mut self, what: &str) -> Result<(), ParseError> {
         if !matches!(self.peek(), Token::RParen) {
             return Err(self.err(format!(
                 "expected ')' to close {what}, got {:?}",
@@ -39,11 +40,14 @@ impl Parser {
     pub(super) fn parse_sql_syntax_head(
         &mut self,
         first: &str,
+        spelling: Spelling,
         args: &mut Vec<Expr>,
     ) -> Result<Option<Expr>, ParseError> {
         // IN separates the arguments, so the substring parses with the
         // IN-tail suppressed; `position(t, s)` is the function's own form
         if first.eq_ignore_ascii_case("position") && !matches!(self.peek(), Token::RParen) {
+            let opened = self.pos - 1;
+            let older = self.at_older_position(spelling);
             let saved = self.suppress_in_tail;
             self.suppress_in_tail = true;
             let needle = self.parse_expr(0);
@@ -54,6 +58,10 @@ impl Parser {
                 let haystack = self.parse_expr(0)?;
                 self.close_sql_call("POSITION")?;
                 return Ok(Some(sql_call("position", alloc::vec![haystack, needle])));
+            }
+            if older && matches!(self.peek(), Token::Comma) {
+                let call = self.finish_older_position(spelling, opened, needle)?;
+                return Ok(Some(call));
             }
             args.push(needle);
             if matches!(self.peek(), Token::Comma) {

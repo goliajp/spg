@@ -1,0 +1,57 @@
+> select 'dc_b', * from dc_b;
+dc_b|1|3
+> select 'ck_b', * from ck_b;
+ck_b|hello
+> select 'gn_b', * from gn_b;
+gn_b|hello|3
+> select 'ux_b', * from ux_b order by id;
+ux_b|1|hello
+ux_b|2|pool
+> select 'v_b', * from v_b order by id;
+v_b|1|3
+v_b|2|4
+> select 'mv_b', * from mv_b order by id;
+mv_b|1|3
+mv_b|2|4
+> select 'sq_b', sq_b('hello');
+sq_b|3
+> select 'pq_b', pq_b('hello');
+pq_b|3
+> select 'dc_q', * from dc_q;
+dc_q|1|3
+> select 'ck_q', * from ck_q;
+ck_q|hello
+> select 'gn_q', * from gn_q;
+gn_q|hello|3
+> select 'ux_q', * from ux_q order by id;
+ux_q|1|hello
+ux_q|2|pool
+> select 'v_q', * from v_q order by id;
+v_q|1|3
+v_q|2|4
+> select 'mv_q', * from mv_q order by id;
+mv_q|1|3
+mv_q|2|4
+> select 'sq_q', sq_q('hello');
+sq_q|3
+> select 'pq_q', pq_q('hello');
+pq_q|3
+> select 'dc_c', * from dc_c;
+dc_c|1|3
+> select 'ck_c', * from ck_c;
+ck_c|hello
+> select 'gn_c', * from gn_c;
+gn_c|hello|3
+> select 'ux_c', * from ux_c order by id;
+ux_c|1|hello
+ux_c|2|pool
+> select 'v_c', * from v_c order by id;
+v_c|1|3
+v_c|2|4
+> select 'mv_c', * from mv_c order by id;
+mv_c|1|3
+mv_c|2|4
+> select 'sq_c', sq_c('hello');
+sq_c|3
+> select 'pq_c', pq_c('hello');
+pq_c|3

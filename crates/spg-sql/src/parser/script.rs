@@ -1,7 +1,8 @@
 //! Statements separated by `;` — a `LANGUAGE sql` function's body.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
+use super::older_calls::NeedleFirst;
 use super::{ParseError, Parser, shape_lex_error, shape_syntax_error};
 use crate::ast::Statement;
 use crate::lexer::{self, Token};
@@ -13,7 +14,7 @@ use crate::lexer::{self, Token};
 /// PostgreSQL's lexical error, or its syntax-error sentence for the first
 /// statement that does not parse.
 pub fn parse_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
-    parse_all(input, false, &[])
+    parse_all(input, false, &[], false).map(|(all, _)| all)
 }
 
 /// [`parse_statements`] for a body SPG stored (see
@@ -23,7 +24,7 @@ pub fn parse_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
 /// # Errors
 /// As [`parse_statements`].
 pub fn parse_stored_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
-    parse_all(input, true, &[])
+    parse_all(input, true, &[], false).map(|(all, _)| all)
 }
 
 /// [`parse_stored_statements`] for a body read as it runs, each bare type
@@ -36,15 +37,23 @@ pub fn parse_stored_statements_reading(
     input: &str,
     types: &[(String, String)],
 ) -> Result<Vec<Statement>, ParseError> {
-    parse_all(input, true, types)
+    parse_all(input, true, types, false).map(|(all, _)| all)
 }
 
-fn parse_all(
+/// With `needle_first`, read by the rule of `older_calls`, whose notes come
+/// with the statements.
+pub(crate) fn parse_all(
     input: &str,
     stored: bool,
     types: &[(String, String)],
-) -> Result<Vec<Statement>, ParseError> {
-    let (tokens, offsets, merges) = lexer::tokenize_reading(input, lexer::Dialect::PG, stored)
+    needle_first: bool,
+) -> Result<(Vec<Statement>, Option<Box<NeedleFirst>>), ParseError> {
+    let lexer::Lexed {
+        tokens,
+        offsets,
+        ends,
+        merges,
+    } = lexer::tokenize_reading(input, lexer::Dialect::PG, stored)
         .map_err(|e| shape_lex_error(&e, input, false))?;
     let mut p = Parser::new_with_dialect(tokens, false)
         .with_source(input, &offsets)
@@ -53,7 +62,8 @@ fn parse_all(
         p.left_collations = None;
     }
     p.shadowed_types = types.to_vec();
-    (|| {
+    p.needle_first = needle_first.then(|| Box::new(NeedleFirst::new(input, &offsets, ends)));
+    let all = (|| {
         let mut out = Vec::new();
         loop {
             while matches!(p.peek(), Token::Semicolon) {
@@ -69,5 +79,6 @@ fn parse_all(
             }
         }
     })()
-    .map_err(|e: ParseError| shape_syntax_error(e, input, &offsets))
+    .map_err(|e: ParseError| shape_syntax_error(e, input, &offsets))?;
+    Ok((all, p.needle_first))
 }

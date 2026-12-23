@@ -291,7 +291,7 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
         return Err(std::io::Error::other("bad replication magic"));
     };
     let start_offset = u64::from_le_bytes(hs[8..16].try_into().unwrap());
-
+    crate::numbering::refuse_to_send_older(state)?;
     if matches!(protocol, Protocol::Sub) {
         // v6.1.8 — MAGIC_SUB requires effective_wal_level = logical. Replica mode (the default) is
         // the bare streaming surface — operators opt in to logical replication via SET /

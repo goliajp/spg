@@ -1,0 +1,190 @@
+> insert into dc_b(id) values (2) returning 'a_dc_b', n, m;
+a_dc_b|3|2
+> insert into dset_b(id) values (2) returning 'a_dset_b', n;
+a_dset_b|2
+> insert into addc_b(id) values (2) returning 'a_addc_b', n;
+a_addc_b|3
+> insert into ck_b values ('hello') returning 'a_ck_b';
+a_ck_b
+> insert into ck_b values ('lxxxx') returning 'refused_ck_b';
+!
+> insert into ckadd_b values ('hello') returning 'a_ckadd_b';
+a_ckadd_b
+> insert into ckadd_b values ('zz') returning 'refused_ckadd_b';
+!
+> insert into gn_b values ('pool') returning 'a_gn_b', g;
+a_gn_b|4
+> insert into ix_b values (3,'hello') returning 'a_ix_b';
+a_ix_b
+> insert into ix_b values (3,'hello') returning 'refused_ix_b';
+!
+> insert into ux_b values (3,'xxl') returning 'refused_ux_b';
+!
+> insert into ux_b values (4,'xxxxl') returning 'a_ux_b';
+a_ux_b
+> create table pb_b_3 partition of pb_b for values from (20) to (30);
+> select 'a_pb_b', indexname, indexdef from pg_indexes where tablename = 'pb_b_3';
+a_pb_b|pb_b_3_position_idx|CREATE INDEX pb_b_3_position_idx ON public.pb_b_3 USING btree (position('1', (id)::text))
+> insert into dmt_b(id) values (2) returning 'a_dmt_b', v;
+a_dmt_b|x3
+> insert into dmt_b values (3,'lx') returning 'refused_dmt_b';
+!
+> set role joe;
+> insert into rl_b values (3,'zzl') returning 'a_rl_b';
+a_rl_b
+> insert into rl_b values (4,'l') returning 'refused_rl_b';
+!
+> reset role;
+> insert into ru_b values (3,'hello'),(4,'pool');
+> insert into pf_b values ('pool') returning 'a_pf_b';
+a_pf_b
+> insert into pf_b values ('xxx') returning 'refused_pf_b';
+!
+> insert into tr_b values (3,'hello'),(4,'pool');
+> insert into ri_b(id) values (2) returning 'a_ri_b', n;
+!
+> refresh materialized view mv_b;
+> select 'a_mv_b', * from mv_b order by id;
+a_mv_b|1|3
+a_mv_b|2|4
+> insert into dc_q(id) values (2) returning 'a_dc_q', n, m;
+a_dc_q|3|2
+> insert into dset_q(id) values (2) returning 'a_dset_q', n;
+a_dset_q|2
+> insert into addc_q(id) values (2) returning 'a_addc_q', n;
+a_addc_q|3
+> insert into ck_q values ('hello') returning 'a_ck_q';
+a_ck_q
+> insert into ck_q values ('lxxxx') returning 'refused_ck_q';
+!
+> insert into ckadd_q values ('hello') returning 'a_ckadd_q';
+a_ckadd_q
+> insert into ckadd_q values ('zz') returning 'refused_ckadd_q';
+!
+> insert into gn_q values ('pool') returning 'a_gn_q', g;
+a_gn_q|4
+> insert into ix_q values (3,'hello') returning 'a_ix_q';
+a_ix_q
+> insert into ix_q values (3,'hello') returning 'refused_ix_q';
+!
+> insert into ux_q values (3,'xxl') returning 'refused_ux_q';
+!
+> insert into ux_q values (4,'xxxxl') returning 'a_ux_q';
+a_ux_q
+> create table pb_q_3 partition of pb_q for values from (20) to (30);
+> select 'a_pb_q', indexname, indexdef from pg_indexes where tablename = 'pb_q_3';
+a_pb_q|pb_q_3_position_idx|CREATE INDEX pb_q_3_position_idx ON public.pb_q_3 USING btree (position('1', (id)::text))
+> insert into dmt_q(id) values (2) returning 'a_dmt_q', v;
+a_dmt_q|x3
+> insert into dmt_q values (3,'lx') returning 'refused_dmt_q';
+!
+> set role joe;
+> insert into rl_q values (3,'zzl') returning 'a_rl_q';
+a_rl_q
+> insert into rl_q values (4,'l') returning 'refused_rl_q';
+!
+> reset role;
+> insert into ru_q values (3,'hello'),(4,'pool');
+> insert into pf_q values ('pool') returning 'a_pf_q';
+a_pf_q
+> insert into pf_q values ('xxx') returning 'refused_pf_q';
+!
+> insert into tr_q values (3,'hello'),(4,'pool');
+> insert into ri_q(id) values (2) returning 'a_ri_q', n;
+!
+> refresh materialized view mv_q;
+> select 'a_mv_q', * from mv_q order by id;
+a_mv_q|1|3
+a_mv_q|2|4
+> insert into dc_c(id) values (2) returning 'a_dc_c', n, m;
+a_dc_c|3|2
+> insert into dset_c(id) values (2) returning 'a_dset_c', n;
+a_dset_c|2
+> insert into addc_c(id) values (2) returning 'a_addc_c', n;
+a_addc_c|3
+> insert into ck_c values ('hello') returning 'a_ck_c';
+a_ck_c
+> insert into ck_c values ('lxxxx') returning 'refused_ck_c';
+!
+> insert into ckadd_c values ('hello') returning 'a_ckadd_c';
+a_ckadd_c
+> insert into ckadd_c values ('zz') returning 'refused_ckadd_c';
+!
+> insert into gn_c values ('pool') returning 'a_gn_c', g;
+a_gn_c|4
+> insert into ix_c values (3,'hello') returning 'a_ix_c';
+a_ix_c
+> insert into ix_c values (3,'hello') returning 'refused_ix_c';
+!
+> insert into ux_c values (3,'xxl') returning 'refused_ux_c';
+!
+> insert into ux_c values (4,'xxxxl') returning 'a_ux_c';
+a_ux_c
+> create table pb_c_3 partition of pb_c for values from (20) to (30);
+> select 'a_pb_c', indexname, indexdef from pg_indexes where tablename = 'pb_c_3';
+a_pb_c|pb_c_3_position_idx|CREATE INDEX pb_c_3_position_idx ON public.pb_c_3 USING btree (position('1', (id)::text))
+> insert into dmt_c(id) values (2) returning 'a_dmt_c', v;
+a_dmt_c|x3
+> insert into dmt_c values (3,'lx') returning 'refused_dmt_c';
+!
+> set role joe;
+> insert into rl_c values (3,'zzl') returning 'a_rl_c';
+a_rl_c
+> insert into rl_c values (4,'l') returning 'refused_rl_c';
+!
+> reset role;
+> insert into ru_c values (3,'hello'),(4,'pool');
+> insert into pf_c values ('pool') returning 'a_pf_c';
+a_pf_c
+> insert into pf_c values ('xxx') returning 'refused_pf_c';
+!
+> insert into tr_c values (3,'hello'),(4,'pool');
+> insert into ri_c(id) values (2) returning 'a_ri_c', n;
+!
+> refresh materialized view mv_c;
+> select 'a_mv_c', * from mv_c order by id;
+a_mv_c|1|3
+a_mv_c|2|4
+> insert into t1 values ('y');
+> insert into t2 values ('y');
+> insert into s1 values ('y');
+> insert into s2 values ('y');
+> insert into s4 values ('y');
+> insert into l1 values ('y');
+> insert into l2 values ('y');
+> insert into l3 values ('y');
+> insert into l4 values ('y');
+> insert into d1 values ('y');
+> insert into d2 values ('y');
+> insert into d3 values ('y');
+> insert into d4 values ('y');
+> insert into tb(a) values ('hello');
+> insert into t_ck values ('hello') returning 'a_t_ck';
+a_t_ck
+> insert into t_ck values ('lxxxx') returning 'refused_t_ck';
+!
+> insert into t_ix values (1,'hello') returning 'refused_t_ix';
+!
+> insert into t_dc(id) values (2) returning 'a_t_dc', n;
+a_t_dc|2
+> insert into t_gn(id,a) values (2,'pool') returning 'a_t_gn', g;
+a_t_gn|4
+> insert into t_tr values (2,'hello');
+> insert into t_ru values (2,'hello');
+> insert into src values ('insert into log values (''again_q'', "position"(''l'', ''hello''))');
+> insert into src values ('insert into log values (''again_c'', pg_catalog.position(''l'', ''hello''))');
+> insert into src values ('insert into log values (''again_b'', position(''l'', ''hello''))');
+> insert into src values ('create function n_q(s text) returns int language sql as ''select "position"(''''l'''', s)''');
+> insert into src values ('create function n_b(s text) returns int language sql as ''select position(''''l'''', s)''');
+> insert into src2 values ('insert into log values (''mixa_q'', "position"(''l'', ''hello''))');
+> insert into src2 values ('insert into log values (''mixa_c'', pg_catalog.position(''l'', ''hello''))');
+> insert into src2 values ('insert into log values (''mixa_b'', position(''l'', ''hello''))');
+> insert into iv_b values (4,'hello');
+> insert into iv_q values (5,'hello');
+> insert into iv_c values (6,'hello');
+> select 'n_q', n_q('hello');
+n_q|3
+> select 'n_b', n_b('hello');
+n_b|3
+> select 'pw', pw('hello');
+!

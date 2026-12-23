@@ -1028,6 +1028,7 @@ mod e2e_plpgsql_type_ref;
 mod e2e_plpgsql_while;
 mod e2e_policy_constants_920;
 mod e2e_polroles_oids_900;
+mod e2e_position_printed_920;
 mod e2e_positional_order_round80;
 mod e2e_positional_params_920;
 mod e2e_postgresql_reads_zero_dates_920;

@@ -34,6 +34,12 @@ pub(crate) fn call(
     let reader = crate::trigger_reads::TriggerReader::over(cat);
     let one = |s: &spg_sql::ast::Statement| reader.select_into(&def.name, s);
     let all = |s: &spg_sql::ast::Statement| reader.for_query(&def.name, s);
+    let label = super::routine_label(def);
+    let refuse = |s: &_, calls: usize| reader.engine().refuse_executed_position(s, calls);
+    let trace = crate::triggers::Trace {
+        two_positions: Some(&refuse),
+        ..crate::triggers::Trace::new(&label)
+    };
     let _stored = crate::replay_mode::running_stored(def.older_release);
     let out = crate::triggers::call_plpgsql_scalar_live(
         &def.name,
@@ -44,7 +50,7 @@ pub(crate) fn call(
         Some(&all),
         None,
         None,
-        (None, None),
+        (None, Some(&trace)),
     )
     .map_err(super::errors::into_eval_error)?;
     crate::writing_calls::scalar_result(cat, def, out)

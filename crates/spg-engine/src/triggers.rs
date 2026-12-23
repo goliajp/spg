@@ -976,11 +976,7 @@ fn run_stmts<'s>(
                 };
                 // the text is a client's statement, whatever body runs it
                 let _client = crate::replay_mode::running_client();
-                let types = moved_path::dynamic_types(ctx.trace);
-                let stmt = spg_sql::parser::parse_statement_reading(text.as_ref(), &types);
-                let stmt = stmt.map_err(|e| {
-                    crate::plpgsql::errors::sql_error(ctx.function, &EngineError::Parse(e))
-                })?;
+                let stmt = dynamic::read(ctx, text.as_ref())?;
                 let (_cols, rows) = resolver(&stmt)?;
                 diagnostics::set_found(locals, !rows.is_empty());
                 sink.borrow_mut().extend(rows);
@@ -1023,11 +1019,7 @@ fn run_stmts<'s>(
                     *t.text.borrow_mut() = Some(alloc::format!("SQL statement \"{sql_text}\""));
                 }
                 let _client = crate::replay_mode::running_client();
-                let types = moved_path::dynamic_types(ctx.trace);
-                let parsed = spg_sql::parser::parse_statement_reading(&sql_text, &types);
-                let mut parsed = parsed.map_err(|e| {
-                    crate::plpgsql::errors::sql_error(ctx.function, &EngineError::Parse(e))
-                })?;
+                let mut parsed = dynamic::read(ctx, &sql_text)?;
                 let params =
                     into::using_values(ctx, (current_new.as_ref(), old_row, locals), using)?;
                 into::bind_using(ctx, &mut parsed, &params)?;

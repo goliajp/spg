@@ -1,5 +1,6 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
+use super::older_calls::NeedleFirst;
 use super::{
     Expr, ParseError, Parser, Statement, Token, lexer, shape_lex_error, shape_syntax_error,
     truncate,
@@ -62,6 +63,20 @@ pub fn parse_stored_statement_reading(
         ..Reading::FRESH
     };
     parse_noting(input, lexer::Dialect::PG, read, false).map(|(stmt, _)| stmt)
+}
+
+/// [`parse_stored_statement`]; with `needle_first`, read by the rule of
+/// `older_calls`, whose notes come with the statement.
+pub(crate) fn parse_stored_read(
+    input: &str,
+    needle_first: bool,
+) -> Result<(Statement, Option<Box<NeedleFirst>>), ParseError> {
+    let read = Reading {
+        collations: None,
+        ..Reading::FRESH
+    };
+    parse_read(input, lexer::Dialect::PG, read, (false, needle_first))
+        .map(|(stmt, _, seen)| (stmt, seen))
 }
 
 /// [`super::parse_statement_with`], with any diagnostics produced by parsing.
@@ -140,14 +155,92 @@ pub(super) fn parse_noting(
     read: Reading<'_>,
     placed: bool,
 ) -> Result<(Statement, Vec<String>), ParseError> {
-    let (mut tokens, offsets, merges) =
-        lexer::tokenize_reading(input, dialect, read.collations.is_none())
-            .map_err(|e| shape_lex_error(&e, input, false))?;
+    parse_read(input, dialect, read, (placed, dialect.older_release))
+        .map(|(stmt, notices, _)| (stmt, notices))
+}
+
+/// [`super::parse_noting_placed`] for a statement the log of a release before
+/// 9.2.0 holds, read as that release read it, and how many calls of the
+/// built-in `position` it holds that this release would read otherwise.
+///
+/// # Errors
+/// As [`parse_statement_noting`], and for a routine whose body holds such a
+/// call no text of this release's is found for.
+pub fn parse_older_logged(
+    input: &str,
+    dialect: lexer::Dialect,
+    readonly: bool,
+    types: &[(String, String)],
+) -> Result<(Statement, Vec<String>, usize), ParseError> {
+    let read = Reading {
+        readonly: readonly && !dialect.speaks_mysql,
+        collations: None,
+        types,
+    };
+    parse_older(input, dialect, read, true)
+}
+
+/// [`parse_statement_reading`] for text a routine a release before 9.2.0
+/// stored hands to EXECUTE, or one its log runs, read as that release read
+/// it, with the count of calls [`parse_older_logged`] gives.
+///
+/// # Errors
+/// As [`parse_older_logged`].
+pub fn parse_older_statement_reading(
+    input: &str,
+    types: &[(String, String)],
+) -> Result<(Statement, usize), ParseError> {
+    let read = Reading {
+        types,
+        ..Reading::FRESH
+    };
+    parse_older(input, lexer::Dialect::PG, read, false).map(|(stmt, _, calls)| (stmt, calls))
+}
+
+fn parse_older(
+    input: &str,
+    dialect: lexer::Dialect,
+    read: Reading<'_>,
+    placed: bool,
+) -> Result<(Statement, Vec<String>, usize), ParseError> {
+    let (stmt, notices, seen) = parse_read(input, dialect, read, (placed, true))?;
+    let Some(seen) = seen else {
+        return Ok((stmt, notices, 0));
+    };
+    if let Some(routine) = &seen.unverified {
+        return Err(ParseError {
+            message: alloc::format!(
+                "the body of {routine} calls position with a comma in a way this release \
+                 cannot write as POSITION(x IN y)"
+            ),
+            token_pos: 0,
+            body_pos: None,
+        });
+    }
+    Ok((stmt, notices, seen.calls().0))
+}
+
+/// [`parse_noting`]; with `needle_first`, read by the rule of `older_calls`,
+/// whose notes come with the statement.
+pub(super) fn parse_read(
+    input: &str,
+    dialect: lexer::Dialect,
+    read: Reading<'_>,
+    (placed, needle_first): (bool, bool),
+) -> Result<(Statement, Vec<String>, Option<Box<NeedleFirst>>), ParseError> {
+    let lexer::Lexed {
+        mut tokens,
+        offsets,
+        ends,
+        merges,
+    } = lexer::tokenize_reading(input, dialect, read.collations.is_none())
+        .map_err(|e| shape_lex_error(&e, input, false))?;
     let notices = truncate::identifiers(&mut tokens, dialect.speaks_mysql);
     let mut p = Parser::new_with_dialect(tokens, dialect.speaks_mysql)
         .with_source(input, &offsets)
         .with_merges(merges);
     p.older_release = dialect.older_release;
+    p.needle_first = needle_first.then(|| Box::new(NeedleFirst::new(input, &offsets, ends)));
     p.notices = notices;
     p.readonly_input = read.readonly;
     p.left_collations = read.collations.map(<[String]>::to_vec);
@@ -174,23 +267,38 @@ pub(super) fn parse_noting(
             &mut notices,
         );
     }
-    Ok((stmt, notices))
+    Ok((stmt, notices, p.needle_first))
 }
 
 /// v7.9.30 — parse a single expression (no trailing junk). Used by the engine to re-hydrate stored
 /// partial-index / unique-index predicates from their canonical Display form. The same Pratt parser
 /// the statement path uses; this entry point just skips the statement dispatch.
 pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
+    parse_expression_read(input, false).map(|(expr, _)| expr)
+}
+
+/// [`parse_expression`]; with `needle_first`, read by the rule of
+/// `older_calls`, whose notes come with the expression.
+pub(crate) fn parse_expression_read(
+    input: &str,
+    needle_first: bool,
+) -> Result<(Expr, Option<Box<NeedleFirst>>), ParseError> {
     // stored text: a NUL an older release kept in it reads back
-    let (tokens, offsets, _) = lexer::tokenize_reading(input, lexer::Dialect::PG, true)
+    let lexer::Lexed {
+        tokens,
+        offsets,
+        ends,
+        ..
+    } = lexer::tokenize_reading(input, lexer::Dialect::PG, true)
         .map_err(|e| shape_lex_error(&e, input, false))?;
     let mut p = Parser::new(tokens);
     p.stored_text = true;
+    p.needle_first = needle_first.then(|| Box::new(NeedleFirst::new(input, &offsets, ends)));
     let expr = p
         .parse_expr(0)
         .and_then(|e| p.expect_eof().map(|()| e))
         .map_err(|e| shape_syntax_error(e, input, &offsets))?;
-    Ok(expr)
+    Ok((expr, p.needle_first))
 }
 
 /// One expression from `tokens`, which end in `Token::Eof`, read as a

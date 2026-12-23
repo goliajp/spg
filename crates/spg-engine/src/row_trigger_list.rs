@@ -67,7 +67,7 @@ impl Engine {
                 let rows = (row.clone(), old_row);
                 let outcome = self.trigger_deeper(|e| {
                     e.reading_latest(|e| {
-                        e.run_plpgsql_live((&label, true), |h| {
+                        e.run_plpgsql_live((&label, true, Some(fd.older_release)), |h| {
                             h.trace.body_of(fd);
                             triggers::fire_row_trigger_live(fd, rows, at, (is_after, &meta), h)
                         })

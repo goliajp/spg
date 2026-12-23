@@ -66,6 +66,8 @@ mod oid_cursor;
 mod oid_legacy;
 mod oid_map;
 mod oids;
+mod older_position;
+pub use older_position::is_set_returning_position;
 mod owner_acls;
 mod parameter_acls;
 mod partitioned;
@@ -5243,10 +5245,9 @@ pub struct Catalog {
     /// [`RelId`](row_header::RelId)s. Pre-incremented on each
     /// `create_table` so real ids start at 1 (0 is `UNASSIGNED`);
     /// never reused even after `DROP TABLE`, so a stale lock / redo
-    /// reference is detectable. Process-local bookkeeping — not yet
-    /// serialised; `deserialize` re-assigns dense ids on load (the
-    /// V6 envelope, Phase C.6, will round-trip real ids).
+    /// reference is detectable. Process-local: a load numbers them again.
     next_rel_id: u64,
+    older_position_called: older_position::Seen,
     /// v5.1: in-memory cold-tier segments. Side-loaded via
     /// [`Catalog::load_segment_bytes`] — they live outside the
     /// catalog snapshot (caller persists them as separate files
@@ -5285,7 +5286,6 @@ pub struct Catalog {
     /// v7.39 (read01 round 60) — the database's ACL. EMPTY = PG's default:
     /// PUBLIC holds CONNECT + TEMPORARY, the owner holds all three.
     database_acl: CowMeta<Option<Vec<AclItem>>>,
-    /// Views; a query reading one runs its body as a CTE (FILE_VERSION 27+).
     views: CowMeta<BTreeMap<String, ViewDef>>,
     /// Materialized views' SELECT sources; the rows are a table of the same
     /// name, which REFRESH re-fills (FILE_VERSION 28+).
@@ -5856,6 +5856,7 @@ impl Catalog {
             dirty_tables: CowMeta::inline(alloc::collections::BTreeSet::new()),
             dirty_nontable: CowMeta::inline(alloc::collections::BTreeSet::new()),
             next_rel_id: 0,
+            older_position_called: older_position::Seen::default(),
             cold_segments: Vec::new(),
             functions: CowMeta::inline(BTreeMap::new()),
             triggers: CowMeta::inline(Vec::new()),
@@ -10560,12 +10561,8 @@ impl Catalog {
         for _ in 0..table_count {
             deserialize_table(&mut cur, &mut cat, version)?;
         }
-        // v7.37.15 (Phase C.1) — stamp dense stable RelIds on load.
-        // Pre-V6 envelopes carry no ids; a dense 1..=N assignment is
-        // sufficient while RelId is process-local bookkeeping (the V6
-        // envelope, Phase C.6, will round-trip real ids). Sets the
-        // allocator above the loaded ids so a post-load CREATE TABLE
-        // never collides.
+        // the image carries no RelIds, which are process-local: number them
+        // 1..=N, and start the allocator above them
         for (i, t) in cat.tables.iter_mut().map(Arc::make_mut).enumerate() {
             t.set_rel_id(row_header::RelId((i as u64) + 1));
         }
@@ -11240,6 +11237,9 @@ impl Catalog {
             )));
         }
         cat.number_databases();
+        if version <= older_position::LAST_OLDER_VERSION {
+            cat.respell_older_position()?;
+        }
         Ok(cat)
     }
 }

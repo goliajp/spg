@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use spg_engine::{Engine, EngineError};
 
 use crate::replay_statement::{self, QuarantinedStmt};
-use crate::session_record::{self, Kind, Replaying};
+use crate::session_record::{self, Replaying};
 use crate::split::split_statements_in;
 use crate::{
     Database, WAL_V3_TYPE_DURABILITY_CHECKPOINT, WAL_V4_TYPE_AUTO_COMMIT_SQL,
@@ -422,11 +422,7 @@ pub fn revert_wal_to_seq(
             let mut reads = part.reads;
             for stmt in split_statements_in(part.sql, lexing) {
                 let input = (drew.take(), core::mem::take(&mut reads));
-                let run = || replay_statement::execute(&mut engine, stmt, input);
-                spg_engine::replaying_committed(|| match part.kind {
-                    Kind::Printed => spg_engine::reading_printed(run),
-                    Kind::Verbatim => run(),
-                })?;
+                replay_statement::run(&mut engine, stmt, older, part.kind, input)?;
             }
             session.leave(&mut engine, older);
         }

@@ -159,7 +159,7 @@ impl Engine {
             )?;
             let label = crate::plpgsql::routine_label(&f);
             let source = crate::triggers::moved_path::Source::Wrapped(f.body.trim_end());
-            self.exec_do_block(block, source, &label)?;
+            self.exec_do_block(block, source, (&label, Some(f.older_release)))?;
         }
         Ok(())
     }

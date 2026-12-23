@@ -52,8 +52,8 @@ fn replays_to(name: &str, reads: &[Reads]) {
     }
 }
 
-/// The start on `dir` stops, naming `text`.
-fn start_refuses(dir: &Path, text: &str) {
+/// The start on `dir` stops, naming `text`; what it said.
+pub(crate) fn start_refuses(dir: &Path, text: &str) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_spg-server"))
         .arg("127.0.0.1:0")
         .arg(dir.join("d.spgdb"))
@@ -74,8 +74,9 @@ fn start_refuses(dir: &Path, text: &str) {
         std::thread::sleep(Duration::from_millis(100));
     }
     let out = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(!out.status.success() && stderr.contains(text), "{stderr}");
+    stderr
 }
 
 /// Every way to write, each through its own view over `<name>_b`.

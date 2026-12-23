@@ -80,7 +80,13 @@ impl Parser {
         rebuilt.push(Token::Eof);
         let saved = core::mem::replace(&mut self.tokens, rebuilt);
         let at = core::mem::replace(&mut self.pos, 0);
+        if let Some(n) = self.needle_first.as_mut() {
+            n.cut = Some((at, cut));
+        }
         let parsed = parse(self);
+        if let Some(n) = self.needle_first.as_mut() {
+            n.cut = None;
+        }
         self.tokens = saved;
         self.pos = if parsed.is_ok() { end } else { at };
         parsed

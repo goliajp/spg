@@ -13,6 +13,7 @@ use spg_sql::parser::ParseError;
 use super::collations::{Found, refused};
 use crate::{Engine, EngineError};
 
+mod older_position;
 mod shadowed_types;
 pub(crate) use shadowed_types::{TypePath, body_types, path_generation, temp_types_after_catalog};
 
@@ -135,6 +136,12 @@ impl Engine {
         let dialect = crate::replay_mode::as_printed(self.sql_dialect());
         let logged = crate::replay_mode::active();
         let types = self.parse_types();
+        if logged && dialect.older_release {
+            let (stmt, notices, calls) =
+                spg_sql::parser::parse_older_logged(sql, dialect, readonly, &types)?;
+            self.refuse_two_positions(&stmt, calls)?;
+            return Ok((stmt, notices));
+        }
         let parse = |left: &[String]| {
             spg_sql::parser::parse_noting_placed(sql, dialect, (readonly, logged), (left, &types))
         };

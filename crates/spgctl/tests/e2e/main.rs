@@ -9,6 +9,7 @@ mod common;
 mod e2e_revert;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_wal_lint;
+mod older_position_920;
 mod pitr_e2e;
 mod pitr_replays_as_recovery_920;
 mod wal_salvage_920;

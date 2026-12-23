@@ -1,0 +1,6 @@
+> select * from c2;
+hello|3
+> select * from v2;
+3|3
+> select 'direct', position('l', 'hello');
+direct|3

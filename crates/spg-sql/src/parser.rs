@@ -20,12 +20,12 @@ use crate::ast::{
     AssignTarget, BinOp, CallSyntax, CastTarget, Collation, ColumnName, ColumnTypeName,
     CreateFunctionStatement, CreateIndexStatement, CreateTableStatement, CreateTriggerStatement,
     DiscardTarget, Expr, ExtractField, FkAction, ForeignKeyConstraint, FrameBound, FrameExclusion,
-    FrameKind, FromClause, FromJoin, FunctionArg, FunctionArgType, FunctionAttrs, FunctionBody,
-    FunctionReturn, GrantObject, GrantStatement, IndexMethod, InsertStatement, IsolationLevel,
-    JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy, Overriding, PlPgSqlBlock,
-    PlPgSqlStmt, PlPgSqlStmtKind, RaiseLevel, RangeKindAst, ReturnTarget, SelectItem,
-    SelectStatement, SrcToken, Statement, TableRef, TriggerEvent, TriggerForEach, TriggerTiming,
-    UnOp, UnionKind, VecEncoding, WindowFrame,
+    FrameKind, FromClause, FromJoin, FunctionArg, FunctionArgType, FunctionAttrs, FunctionReturn,
+    GrantObject, GrantStatement, IndexMethod, InsertStatement, IsolationLevel, JoinKind, Literal,
+    MysqlIntWidth, NullTreatment, OrderBy, Overriding, PlPgSqlBlock, PlPgSqlStmt, PlPgSqlStmtKind,
+    RaiseLevel, RangeKindAst, ReturnTarget, SelectItem, SelectStatement, SrcToken, Statement,
+    TableRef, TriggerEvent, TriggerForEach, TriggerTiming, UnOp, UnionKind, VecEncoding,
+    WindowFrame,
 };
 use crate::lexer::{self, LexError, Token};
 use crate::mysql_column::{MysqlColumn, MysqlTableOptions};
@@ -468,9 +468,9 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
 pub use mysql_trigger::parse_mysql_trigger_body;
 pub use plpgsql_body::{parse_function_body, parse_function_body_reading};
 pub use statement_text::{
-    parse_expression, parse_noting_leaving_collations, parse_readonly_noting, parse_statement,
-    parse_statement_noting, parse_statement_reading, parse_stored_statement,
-    parse_stored_statement_reading,
+    parse_expression, parse_noting_leaving_collations, parse_older_logged,
+    parse_older_statement_reading, parse_readonly_noting, parse_statement, parse_statement_noting,
+    parse_statement_reading, parse_stored_statement, parse_stored_statement_reading,
 };
 
 /// PG has two syntax-error wordings, `syntax error at or near "<token>"` and `syntax error at end
@@ -735,7 +735,7 @@ mod nested_joins;
 mod not_null;
 mod object_grants;
 mod partition_bounds;
-mod plpgsql_body;
+pub(crate) mod plpgsql_body;
 mod plpgsql_case;
 mod plpgsql_cursor;
 mod plpgsql_declare;
@@ -763,7 +763,7 @@ mod row_overlaps;
 mod row_source;
 mod rows_from;
 mod schema;
-mod script;
+pub(crate) mod script;
 mod sequence_options;
 mod set_list;
 mod set_unknowns;
@@ -777,7 +777,9 @@ mod type_length;
 mod with_clause;
 mod written_function;
 pub use set_list::LISTS as LIST_PARAMETERS;
+pub(crate) mod older_calls;
 mod signature;
+use older_calls::Spelling;
 mod sql_syntax_calls;
 mod statistics;
 mod timestamp_precision;
@@ -854,6 +856,8 @@ struct Parser {
     inline_pk_at: usize,
     /// [`lexer::Dialect::older_release`]
     older_release: bool,
+    /// Set while text is read by the rule of `older_calls`.
+    needle_first: Option<Box<older_calls::NeedleFirst>>,
     /// Reading back a stored expression's text, which writes MySQL's integer
     /// division and exclusive-or as `DIV` and `xor` whatever the dialect.
     stored_text: bool,
@@ -1001,6 +1005,7 @@ impl Parser {
             mysql_dialect,
             inline_pk_at: 0,
             older_release: false,
+            needle_first: None,
             stored_text: false,
             readonly_input: false,
             in_order_by_key: false,
@@ -2033,6 +2038,7 @@ impl Parser {
                     self.advance();
                     let _ = self.expect_ident_like()?;
                 }
+                let body_text = self.older_body(("DO", true), body_text, body_token);
                 // parsed and checked as a function's body; offsets from its start
                 let at_body = |mut e: ParseError| {
                     if e.body_pos.is_some() {
@@ -4194,6 +4200,7 @@ impl Parser {
             }
         }
         let (body_text, body_form) = self.parse_routine_body_text()?;
+        let body_at = self.consumed_pos();
         // Trailing clauses — PG's other accepted position for both the LANGUAGE and the attributes.
         loop {
             let before = self.pos;
@@ -4208,22 +4215,7 @@ impl Parser {
             }
         }
         let language = language.unwrap_or_else(|| String::from("sql"));
-        // PL/pgSQL bodies get structure-parsed; other languages, or a body that parser does not
-        // take, are kept as Raw text.
-        let body = if language.eq_ignore_ascii_case("plpgsql") {
-            match self.plpgsql_body(&body_text) {
-                Ok(block) => FunctionBody::PlPgSql {
-                    block,
-                    src: body_text.clone(),
-                },
-                // Best-effort: if the body parser doesn't yet support a construct used inside, fall
-                // back to raw — keeps `CREATE FUNCTION` itself working (catalogue accepts),
-                // executor errors on invocation only.
-                Err(_) => FunctionBody::Raw(body_text),
-            }
-        } else {
-            FunctionBody::Raw(body_text)
-        };
+        let body = self.routine_body((&name, &language), (body_text, body_form), body_at);
         Ok(Statement::CreateFunction(CreateFunctionStatement {
             name,
             or_replace,
@@ -16753,6 +16745,9 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
             _ => unreachable!("caller peeked an ident"),
         };
+        if schema.is_none() {
+            self.note_older_from_call(self.consumed_pos(), &fn_name);
+        }
         self.advance(); // (
         let mut args: Vec<Expr> = Vec::new();
         if !matches!(self.peek(), Token::RParen) {
@@ -18376,13 +18371,13 @@ impl Parser {
             {
                 self.parse_match_against_atom()
             }
-            Token::Ident(s) => self.finish_ident_atom(s, tok_pos, false),
-            Token::QuotedIdent(s) => self.finish_ident_atom(s, tok_pos, true),
+            Token::Ident(s) => self.finish_ident_atom(s, tok_pos, Spelling::Bare),
+            Token::QuotedIdent(s) => self.finish_ident_atom(s, tok_pos, Spelling::Quoted),
             // an unreserved keyword is a column name here too (`release`), as
             // `expect_ident_like` allows
             other if unreserved_keyword_text(&other).is_some() => {
                 let s = unreserved_keyword_text(&other).unwrap();
-                self.finish_ident_atom(s, tok_pos, false)
+                self.finish_ident_atom(s, tok_pos, Spelling::Bare)
             }
             // v7.39 (round 331, V50) — `@@var` in an EXPRESSION. It parsed
             // only inside `SET` before, so `SELECT @@autocommit` — which
@@ -20685,7 +20680,7 @@ impl Parser {
         &mut self,
         first: String,
         token: usize,
-        quoted: bool,
+        spelling: Spelling,
     ) -> Result<Expr, ParseError> {
         // MySQL's charset introducer (`_utf8mb4'x'`, `N'y'`, `_binary'z'`,
         // a space allowed): it sets the literal's collation (`_binary`
@@ -20718,7 +20713,7 @@ impl Parser {
             }
         }
         // `COLLATION FOR (e)`, SQL's spelling of pg_collation_for
-        if !quoted
+        if spelling != Spelling::Quoted
             && !self.mysql_dialect
             && first.eq_ignore_ascii_case("collation")
             && matches!(self.peek(), Token::For)
@@ -20750,7 +20745,8 @@ impl Parser {
                 } else {
                     alloc::format!("{first}{}{name}", crate::namespace::SEP)
                 };
-                let mut call = self.finish_ident_atom(called, token, false)?;
+                let mut call = self.finish_ident_atom(called, token, Spelling::Qualified)?;
+                let catalog = catalog && !self.read_as_older_position(token);
                 if let (true, Expr::FunctionCall { syntax, .. }) = (catalog, &mut call) {
                     *syntax = CallSyntax::Catalog;
                 }
@@ -20966,7 +20962,7 @@ impl Parser {
             {
                 return Ok(read);
             }
-            if let Some(call) = self.parse_sql_syntax_head(&first, &mut args)? {
+            if let Some(call) = self.parse_sql_syntax_head(&first, spelling, &mut args)? {
                 return Ok(call);
             }
             if !matches!(self.peek(), Token::RParen) {
@@ -21267,7 +21263,7 @@ impl Parser {
                 | "current_schema"
                 | "system_user"
         ) || (lc == "user" && !self.mysql_dialect);
-        if !quoted && (keyword || lc == "current_database") {
+        if spelling != Spelling::Quoted && (keyword || lc == "current_database") {
             let syntax = if keyword && !self.mysql_dialect {
                 CallSyntax::Sql
             } else {
@@ -22060,6 +22056,7 @@ pub fn extract_field_named(name: &str) -> ExtractField {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::FunctionBody;
     use alloc::string::ToString;
 
     fn parse(s: &str) -> Statement {

@@ -1064,13 +1064,9 @@ fn main() {
 }
 
 /// v6.10.4 — `--replay-only` boot path. Restores the catalog
-/// snapshot at `db_path` (if any) + replays the WAL at
-/// `wal_path` (if any) into the engine, then returns. No
-/// listener, no audit chain, no replication. The success
-/// criterion is "no error reached this layer" — the catalog
-/// is dropped at fn exit. Sandboxed by design: a WAL containing
-/// poisonous SQL still bubbles up the exec error here, but
-/// can't push state into a live deployment.
+/// snapshot at `db_path` (if any), replays the WAL at `wal_path`
+/// (if any) as a start would, and drops both: no listener, no audit
+/// chain, no replication, so nothing reaches a live deployment.
 fn run_replay_only(db_path: Option<PathBuf>, wal_path: Option<PathBuf>) -> std::io::Result<()> {
     let mut engine = match db_path.as_deref() {
         Some(p) if p.exists() => {
@@ -1089,7 +1085,10 @@ fn run_replay_only(db_path: Option<PathBuf>, wal_path: Option<PathBuf>) -> std::
     if let Some(w) = wal_path.as_deref() {
         if w.exists() {
             let wal_bytes = fs::read(w)?;
-            let applied = replay_wal_bytes(&wal_bytes, &mut engine)?;
+            let mut state = wal_session::ReplayState::default();
+            state.writer = numbering::Writer::tracked();
+            let applied = replay_wal_bytes_with(&wal_bytes, &mut engine, &mut state)?.applied;
+            state.finish(&mut engine);
             eprintln!(
                 "spg-server: --replay-only applied {applied} WAL record(s) from {}",
                 w.display()
@@ -2822,6 +2821,7 @@ fn replay_wal_into_engine(
             base: replay_from,
         };
         let replay = if follower {
+            numbering::refuse_followed(&bytes, p)?;
             replay_state.origin = origin();
             crate::wal::replay_wal_bytes_with(&bytes, engine, &mut replay_state)?
         } else {

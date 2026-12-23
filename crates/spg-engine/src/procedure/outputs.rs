@@ -199,8 +199,7 @@ impl Engine {
         label: &str,
     ) -> Result<QueryResult, EngineError> {
         self.with_session_facts(Some(def), &mut body);
-        let _stored = crate::replay_mode::running_stored(def.older_release);
-        let out = self.run_plpgsql_live((label, false), |h| {
+        let out = self.run_plpgsql_live((label, false, Some(def.older_release)), |h| {
             h.trace.body_of(def);
             let source = crate::triggers::moved_path::Source::Wrapped(def.body.trim_end());
             h.trace.reads(source, &body);

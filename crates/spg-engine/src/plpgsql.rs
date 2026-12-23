@@ -123,17 +123,19 @@ pub(crate) struct LiveHooks<'h> {
 
 impl Engine {
     /// A DO block, or a procedure's body, run as one statement: its SQL goes through the
-    /// regular execute path, and an error leaves nothing behind. `routine` names it in CONTEXT.
+    /// regular execute path, and an error leaves nothing behind. `routine` names it in CONTEXT;
+    /// `stored` is as in [`Self::run_plpgsql_live`].
     pub(crate) fn exec_do_block(
         &mut self,
         mut body: spg_sql::ast::PlPgSqlBlock,
         source: triggers::moved_path::Source<'_>,
-        routine: &str,
+        (routine, stored): (&str, Option<bool>),
     ) -> Result<QueryResult, EngineError> {
+        let _stored = stored.map(crate::replay_mode::running_stored);
         self.resolve_declared_collations(&body)?;
         self.hold_named_sequences(&body.to_string());
         self.with_session_facts(None, &mut body);
-        self.run_plpgsql_live((routine, false), |h| {
+        self.run_plpgsql_live((routine, false, stored), |h| {
             h.trace.reads(source, &body);
             triggers::execute_do_block_live(
                 &body,
@@ -154,11 +156,15 @@ impl Engine {
 
     /// Run a PL/pgSQL body with the engine writable, through `run`: its
     /// SQL goes through the regular execute path, and an error leaves nothing behind.
+    /// `stored` says whether a release before 9.2.0 stored the body. It is `None` for a DO
+    /// block, which no release stores: one a client sends reads as the client's, and one a
+    /// routine runs as that routine's text does.
     pub(crate) fn run_plpgsql_live<R>(
         &mut self,
-        (routine, atomic): (&str, bool),
+        (routine, atomic, stored): (&str, bool, Option<bool>),
         run: impl FnOnce(&LiveHooks<'_>) -> Result<R, triggers::TriggerError>,
     ) -> Result<R, EngineError> {
+        let _stored = stored.map(crate::replay_mode::running_stored);
         let dts = self
             .session_param("default_text_search_config")
             .map(String::from);
@@ -171,8 +177,13 @@ impl Engine {
         let generation = || engine_cell.borrow().sess().type_path.generation;
         let types = types_now();
         let follow = triggers::moved_path::Follow::new(types.clone(), &types_now, &generation);
+        if stored == Some(true) {
+            follow.keep_names();
+        }
+        let refuse = |s: &_, calls: usize| engine_cell.borrow().refuse_executed_position(s, calls);
         let trace = triggers::Trace {
             follow: Some(&follow),
+            two_positions: Some(&refuse),
             ..triggers::Trace::checked(routine, &find)
         };
         // the engine error a statement failed with: an error no handler

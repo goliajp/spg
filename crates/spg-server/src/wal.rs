@@ -1256,14 +1256,14 @@ pub(crate) fn dispatch_v3_record(
 /// and how many BYTES of the file it was able to read.
 ///
 /// `valid_bytes < bytes.len()` means the tail is damaged and the caller
-/// should cut the file there before appending to it again — otherwise
-/// the next write lands behind the damage and is lost on the restart
-/// after this one.
+/// should cut the file there before appending to it again: the next write would
+/// land behind the damage and be lost on the restart after this one.
 pub(crate) struct WalReplay {
     pub(crate) applied: usize,
     pub(crate) valid_bytes: usize,
 }
 
+#[cfg(test)]
 pub(crate) fn replay_wal_bytes(bytes: &[u8], engine: &mut Engine) -> std::io::Result<usize> {
     replay_wal_bytes_reporting(bytes, engine).map(|r| r.applied)
 }
@@ -1358,13 +1358,13 @@ pub(crate) fn zeros_from(bytes: &[u8], at: usize) -> bool {
 }
 
 /// As [`replay_wal_bytes`], and says where the readable WAL ends.
+#[cfg(test)]
 pub(crate) fn replay_wal_bytes_reporting(
     bytes: &[u8],
     engine: &mut Engine,
 ) -> std::io::Result<WalReplay> {
     let mut state = crate::wal_session::ReplayState::default();
     let replay = replay_wal_bytes_with(bytes, engine, &mut state)?;
-    // Whatever the log left open ended with the process that wrote it.
     state.finish(engine);
     Ok(replay)
 }

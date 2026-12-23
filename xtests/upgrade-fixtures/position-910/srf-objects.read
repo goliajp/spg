@@ -1,0 +1,155 @@
+> select conrelid::regclass::text, conname, convalidated from pg_constraint where contype = 'c' and conrelid <> 0 and conrelid <> 's.cks'::regclass order by 1, 2
+base|base_a_check|t
+base|base_a_check1|t
+ck|ck_a_check|t
+ck2|ck2_a_check|t
+ck2|ck2_a_check1|t
+ck2|ck2_a_check2|t
+ck2|ck2_a_check3|t
+ck3|ck3_a_check|t
+ck3|ck3_a_check1|t
+ck3|ck3_a_check2|t
+ck3|ck3_check|t
+ckm|My Check|t
+ckn|ckn_c|f
+cku|cku_a_check|f
+kid|base_a_check|t
+kid|base_a_check1|t
+pl|pl_a_check|t
+pt|pt_a_check|t
+> select conname, convalidated from pg_constraint where contype = 'c' and conrelid = 's.cks'::regclass
+cks_a_check|t
+> select proname, proowner::regrole, proacl, provolatile, proisstrict, prosecdef, proleakproof, proparallel, procost, prorows from pg_proc where proname ~ '^(f[0-9]+|trf)$' order by 1, procost
+f1|postgres|NULL|s|t|f|f|s|7|0
+f12|postgres|NULL|v|f|f|f|u|100|0
+f2|postgres|NULL|i|f|f|t|r|0.5|12
+f3|joe|{joe=X/joe,ann=X/postgres}|v|f|t|f|u|100|0
+f4|postgres|NULL|v|f|f|f|u|100|0
+f5|postgres|NULL|v|f|f|f|u|100|0
+f5|postgres|NULL|v|f|f|f|u|100|0
+trf|postgres|NULL|v|f|f|f|u|100|0
+> select tgname, tgenabled from pg_trigger where not tgisinternal order by 1
+tr_off|D
+tr_on|O
+> select typname, typowner::regrole from pg_type where typname = 'dm'
+dm|postgres
+> select tablename, indexname from pg_indexes where indexname ~ '_a_idx$' and tablename ~ '^pb' order by 1, 2
+pb_1|pb_1_a_idx
+pb_2|pb_2_a_idx
+> select 'rel', relname, relkind, relowner::regrole, relacl from pg_class where relname in ('v','vc','vo','vv','m','vm','pb','pb_1','pl','mc') order by 2
+rel|m|m|postgres|{postgres=arwdDxtm/postgres,ann=r/postgres}
+rel|mc|m|joe|{joe=arwdDxtm/joe,ann=a*r*/postgres}
+rel|pb|p|postgres|NULL
+rel|pb_1|r|postgres|NULL
+rel|pl|p|postgres|NULL
+rel|v|v|postgres|NULL
+rel|vc|v|postgres|NULL
+rel|vm|v|postgres|NULL
+rel|vo|v|joe|NULL
+rel|vv|v|postgres|NULL
+> select 'f1', f1('hello'), f1(null)
+f1|3|NULL
+> select 'f2', * from f2('hello')
+f2|3
+> select 'f3', f3('hello')
+f3|3
+> select 'f5', f5('hello'), f5(21)
+f5|3|2
+> select 'v', * from v order by id
+v|1|3
+v|2|4
+> select 'vc', * from vc order by i
+vc|1|hello
+> select 'vv', * from vv order by id
+vv|1|3
+vv|2|4
+> select 'vm', * from vm order by id
+vm|1|3
+vm|2|4
+> select 'g', * from g
+g|hello|3
+> select 'dmt', * from dmt
+dmt|hello
+> select 'pb', * from pb order by id
+pb|1|x
+pb|11|y
+> select 'f12', * from f12('hello', 'x')
+f12|3|x
+> select 'mc', x, y from mc order by 1
+mc|1|3
+mc|2|4
+> select 'pt', * from pt order by 1
+pt|1|2000-01-01 00:00:00+00|hello
+pt|2|2025-01-01 00:00:00+00|hello
+> select 'pd', * from pd order by 1
+pd|1|2000-02-29|hello
+pd|2|2000-03-01|hello
+> select 'pl2', * from pl2
+pl2|it's|hello
+> select 'ph', * from ph
+ph|4|hello
+> select 'bound', relname, replace(pg_get_expr(relpartbound, oid), '''', '') from pg_class where relispartition order by 2
+bound|pb_1|FOR VALUES FROM (0) TO (10)
+bound|pb_2|FOR VALUES FROM (10) TO (20)
+bound|pd_1|FOR VALUES FROM (1969-12-31) TO (2000-03-01)
+bound|pd_2|DEFAULT
+bound|ph_0|FOR VALUES WITH (modulus 1, remainder 0)
+bound|pl2_1|FOR VALUES IN (its, b)
+bound|pl_1|FOR VALUES IN (1)
+bound|pt_1|FOR VALUES FROM (1970-01-01 00:00:00+00) TO (2024-02-29 05:06:07.123456+00)
+bound|pt_2|FOR VALUES FROM (2024-02-29 05:06:07.123456+00) TO (MAXVALUE)
+> insert into ck values ('hello', 1)
+> insert into ck values ('lxxxx', 1)
+!
+> insert into ck2 values ('lxxxx')
+!
+> insert into ck3 values ('lxxxx', 'q')
+!
+> insert into s.cks values ('lxxxx')
+!
+> insert into ckn values ('lxxxx')
+!
+> insert into cku values ('lxxxx')
+!
+> insert into ckm values ('lxxxx')
+!
+> insert into pl values (1, 'lxxxx')
+> insert into pl values (1, 'hello')
+> insert into d(id) values (1) returning n
+3
+> insert into g(a) values ('pool') returning n
+4
+> insert into dmt values ('lxxxx')
+!
+> insert into dmt values (default) returning x
+x3
+> insert into vc values (5, 'lxxx')
+!
+> insert into vc values (6, 'hello')
+> insert into tr(id, a) values (1, 'hello'), (2, 'pool') returning id, n
+1|3
+2|NULL
+> insert into tr2(id, a) values (1, 'hello'), (2, 'pool') returning id, n
+1|NULL
+2|NULL
+> insert into ru values ('hello'), ('pool')
+> select tag, n from log order by 1, 2
+r1|3
+r2|2
+> insert into pb values (2, 'z')
+> select count(*) from pb
+3
+> refresh materialized view m
+> select * from m order by 1
+1|3
+2|4
+6|3
+> create table pb_3 partition of pb for values from (20) to (30)
+> insert into kid values ('lxx')
+!
+> insert into pt values (3, '2024-02-29 05:06:07+00', 'lxxxx')
+> insert into pt values (3, '2024-02-29 05:06:07+00', 'hello')
+> insert into pd values (3, '1970-01-01', 'hello')
+> insert into pl2 values ('zz', 'hello')
+!
+> create table pt_3 partition of pt for values from ('1950-01-01 00:00:00+00') to ('1960-01-01 00:00:00+00')
