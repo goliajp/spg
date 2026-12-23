@@ -25,14 +25,14 @@ use std::time::Duration;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn unique_dir(tag: &str) -> PathBuf {
+pub(super) fn unique_dir(tag: &str) -> PathBuf {
     let nanos = crate::common::unique_nanos();
     let p = common::tmp_base().join(format!("spg-wal-sessions-{tag}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
 
-fn spawn(dir: &Path) -> (common::ChildGuard, String) {
+pub(super) fn spawn(dir: &Path) -> (common::ChildGuard, String) {
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
         .arg("-")
@@ -42,7 +42,7 @@ fn spawn(dir: &Path) -> (common::ChildGuard, String) {
     (common::ChildGuard(raw), addrs.pgwire.expect("pgwire"))
 }
 
-fn crash(guard: common::ChildGuard) {
+pub(super) fn crash(guard: common::ChildGuard) {
     let mut guard = guard;
     let _ = guard.0.kill(); // SIGKILL; the child may already be gone
     let _ = guard.0.wait(); // reap it before the restart reuses the dir
@@ -61,7 +61,7 @@ fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
 }
 
 /// Connect with extra startup parameters (name, value).
-fn connect(addr: &str, params: &[(&str, &str)]) -> TcpStream {
+pub(super) fn connect(addr: &str, params: &[(&str, &str)]) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     let mut body = Vec::new();
@@ -88,7 +88,7 @@ fn connect(addr: &str, params: &[(&str, &str)]) -> TcpStream {
 }
 
 /// Run `sql`; every value of the first column, or the error.
-fn query(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
+pub(super) fn query(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
     let mut b = sql.as_bytes().to_vec();
     b.push(0);
     let mut q: Vec<u8> = vec![b'Q'];
@@ -116,13 +116,13 @@ fn query(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
     err.map_or(Ok(rows), Err)
 }
 
-fn ok(s: &mut TcpStream, sql: &str) {
+pub(super) fn ok(s: &mut TcpStream, sql: &str) {
     if let Err(e) = query(s, sql) {
         panic!("{sql}: {e}");
     }
 }
 
-fn ids(s: &mut TcpStream, sql: &str) -> String {
+pub(super) fn ids(s: &mut TcpStream, sql: &str) -> String {
     query(s, sql)
         .unwrap_or_else(|e| panic!("{sql}: {e}"))
         .join(" ")

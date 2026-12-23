@@ -35,6 +35,12 @@ the current build; this file is a release-organized view.
 
 ### Fixed
 
+- A `CHECKPOINT` that is interrupted after it wrote its manifest, or whose
+  snapshot cannot be written, no longer loses the rows written since the last
+  finished checkpoint. No release had this loss; it came with this release's
+  new order of a checkpoint's files. Rows can still come back twice after such
+  an interruption when the snapshot on disk already holds records of the
+  current WAL file, and after an interrupted start that saves its snapshot.
 - Rows in the cold tier are found after a database is opened again. A table
   loaded from a snapshot did not know it had any, so `SELECT` without its key,
   `count(*)`, joins, `COPY` and `pg_dump` left them out; SPG 9.1.0 did the

@@ -911,7 +911,6 @@ fn execute_checkpoint_job(job: CheckpointJob) -> Result<(), EngineError> {
     spg_engine::injection_point!("checkpoint_cow_swap_post", &job.db_path);
     // 3. Manifest tmp+rename (cold tier present).
     if !job.cold_segments.is_empty() {
-        let snap_crc = spg_crypto::crc32::crc32(&snapshot);
         let entries: Vec<ColdSegmentEntry> = job
             .cold_segments
             .iter()
@@ -925,7 +924,7 @@ fn execute_checkpoint_job(job: CheckpointJob) -> Result<(), EngineError> {
             })
             .collect();
         let manifest = CatalogManifest {
-            catalog_crc32: snap_crc,
+            catalog_crc32: spg_manifest::snapshot_crc32(&snapshot),
             cold_segments: entries,
             wal_baseline_offset: 0,
         };
@@ -2173,8 +2172,7 @@ impl Database {
             let m_bytes = std::fs::read(&manifest_pth).map_err(io_err)?;
             if let Ok(m) = CatalogManifest::deserialize(&m_bytes) {
                 let snap_bytes = std::fs::read(&db_path).map_err(io_err)?;
-                let snap_crc = spg_crypto::crc32::crc32(&snap_bytes);
-                if snap_crc == m.catalog_crc32 {
+                if m.describes(&snap_bytes) != spg_manifest::Describes::Neither {
                     for entry in &m.cold_segments {
                         if let Ok(seg_bytes) = std::fs::read(&entry.path) {
                             let computed = spg_crypto::crc32::crc32(&seg_bytes);

@@ -22,6 +22,13 @@ pub(crate) fn persist_recovered(
     let Some(wal_baseline) = folded_to else {
         return;
     };
+    if let Err(e) = rewrite_manifest_first(p, wal_baseline) {
+        eprintln!(
+            "spg-server: warning — the manifest could not be rewritten before persisting \
+             the recovered catalog: {e}; nothing was persisted"
+        );
+        return;
+    }
     let snapshot = engine.snapshot();
     if let Err(e) = write_atomic(p, &snapshot) {
         eprintln!("spg-server: warning — failed to persist the recovered catalog: {e}");
@@ -37,6 +44,23 @@ pub(crate) fn persist_recovered(
         // manifest listed are still the database's; an empty
         // registry dropped them.
         write_manifest_alongside(p, &snapshot, cold_segment_paths, wal_baseline);
+    }
+}
+
+/// Before a start replaces the snapshot with one that holds the WAL up to
+/// `wal_baseline`: write the manifest that `before_saving` asks for, if any.
+fn rewrite_manifest_first(p: &Path, wal_baseline: u64) -> std::io::Result<()> {
+    let mp = crate::manifest::manifest_path(p);
+    let Ok(bytes) = std::fs::read(&mp) else {
+        return Ok(());
+    };
+    let Ok(m) = crate::manifest::CatalogManifest::deserialize(&bytes) else {
+        return Ok(());
+    };
+    let on_disk = std::fs::read(p).ok();
+    match m.before_saving(on_disk.as_deref(), wal_baseline) {
+        Some(first) => write_atomic(&mp, &first.serialize()),
+        None => Ok(()),
     }
 }
 

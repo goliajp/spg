@@ -408,11 +408,17 @@ operation. The manifest captures three pieces of state that let
 the next boot skip the prefix of the WAL that's already been
 incorporated:
 
-  - `catalog_crc32` — CRC32 of the snapshot file at `db_path`.
-    The boot reader verifies it matches a fresh CRC32 over the
-    bytes it just read; a mismatch falls back to legacy
-    snapshot+WAL-from-0 replay (the manifest is treated as
-    "stale, fall through").
+  - `catalog_crc32` — a number that identifies the snapshot file
+    at `db_path`. For a snapshot that ends in its own CRC32 (every
+    snapshot of a database with users) it is that trailing CRC32;
+    for any other snapshot it is the CRC32 of the whole file.
+    Releases up to 9.1.0 stored the CRC32 of the whole file in
+    both cases, which is `0x2144df1c` for every snapshot of the
+    first kind; a manifest with that value is still read as
+    belonging to any such snapshot. The boot reader uses
+    `wal_baseline_offset` only when the number is the snapshot's;
+    otherwise it starts WAL replay at offset 0, which applies
+    records the snapshot already holds a second time.
   - `cold_segments[]` — `(segment_id, path, crc32)` per cold
     segment. Each row is read at boot, its CRC re-verified,
     and the bytes loaded via `Catalog::load_segment_bytes` so
@@ -447,12 +453,9 @@ bump. The byte offsets above are pinned by
 `tests/wire_format_offsets_are_stable` inside the manifest
 module.
 
-The manifest is **best-effort**: every write site logs failures
-to stderr without failing the operation that triggered the write
-(snapshot still lands, CHECKPOINT still truncates WAL). On the
-boot side, a missing or corrupted manifest causes a graceful
-fall-back to legacy snapshot+WAL replay — the only thing lost is
-the boot-time optimisation.
+A failed manifest write goes to stderr or fails the operation that
+made it. With a missing or corrupted manifest a server's start replays
+the WAL from offset 0.
 
 CHECKPOINT (v5.3.2) is the explicit operator surface: admin-only
 SQL command that snapshots the engine, writes a fresh manifest,

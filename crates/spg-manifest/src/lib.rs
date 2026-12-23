@@ -31,7 +31,7 @@
 //! ```text
 //! [8 magic     = b"SPGMAN01"]
 //! [1 version   = 10]
-//! [4 catalog_crc32          ]  // CRC32 of the snapshot file at db_path
+//! [4 catalog_crc32          ]  // `snapshot_crc32` of the snapshot file at db_path
 //! [4 num_segments           ]
 //!   per segment:
 //!     [4 segment_id         ]
@@ -70,11 +70,42 @@ const FOOTER_LEN: usize = 8 + 4;
 /// `crc32`). The variable-length path bytes are not included here.
 const SEGMENT_FIXED_LEN: usize = 4 + 4 + 4;
 
+/// The CRC-32 of any bytes followed by their own CRC-32.
+pub const SELF_CHECKED: u32 = 0x2144_df1c;
+
+/// The number a manifest stores for `snapshot`: the CRC-32 it ends in when that
+/// is its own, else the whole file's.
+#[must_use]
+pub fn snapshot_crc32(snapshot: &[u8]) -> u32 {
+    snapshot_key(snapshot).0
+}
+
+/// [`snapshot_crc32`], and whether `snapshot` ends in its own CRC-32.
+fn snapshot_key(snapshot: &[u8]) -> (u32, bool) {
+    let whole = spg_crypto::crc32::crc32(snapshot);
+    match snapshot.last_chunk::<4>() {
+        Some(tail) if whole == SELF_CHECKED => (u32::from_le_bytes(*tail), true),
+        _ => (whole, false),
+    }
+}
+
+/// What a manifest says about the snapshot it lies beside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Describes {
+    /// It was written for this snapshot: segments and baseline hold.
+    Snapshot,
+    /// For another snapshot, and this one ends in its own CRC-32: only the
+    /// segments hold.
+    Segments,
+    /// It says nothing about this snapshot.
+    Neither,
+}
+
 /// Frozen on-disk shape (v5.3 contract). See module docs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogManifest {
-    /// CRC32 of the catalog snapshot bytes the manifest references.
-    /// Detects desync between manifest and snapshot at load time.
+    /// [`snapshot_crc32`] of the snapshot the manifest references, or
+    /// [`SELF_CHECKED`] as 9.1.0 wrote it for one that ends in its own.
     pub catalog_crc32: u32,
     /// Cold-tier segment registry. Order is preserved across
     /// round-trip; deserialise yields the same Vec the serialiser
@@ -161,6 +192,45 @@ impl core::fmt::Display for ManifestError {
 impl std::error::Error for ManifestError {}
 
 impl CatalogManifest {
+    /// What this manifest says about `snapshot`.
+    #[must_use]
+    pub fn describes(&self, snapshot: &[u8]) -> Describes {
+        let (key, self_checked) = snapshot_key(snapshot);
+        match self.catalog_crc32 {
+            m if m == key => Describes::Snapshot,
+            SELF_CHECKED if self_checked => Describes::Snapshot,
+            _ if self_checked => Describes::Segments,
+            _ => Describes::Neither,
+        }
+    }
+
+    /// The manifest to write, if another than this one, before a start
+    /// replaces the snapshot `on_disk` with one that holds the WAL up to
+    /// `folded_to`: baseline 0 when the WAL was cut in front of this one's,
+    /// else in some cases the older form of the same.
+    #[must_use]
+    pub fn before_saving(&self, on_disk: Option<&[u8]>, folded_to: u64) -> Option<Self> {
+        if self.wal_baseline_offset > folded_to {
+            return Some(Self {
+                wal_baseline_offset: 0,
+                ..self.clone()
+            });
+        }
+        if self.catalog_crc32 == SELF_CHECKED || self.wal_baseline_offset == 0 {
+            return None;
+        }
+        // not beside another self-checked snapshot: the older form would
+        // skip records that one does not hold
+        let rewrite = on_disk.is_none_or(|snapshot| {
+            let (key, self_checked) = snapshot_key(snapshot);
+            (self.catalog_crc32 == key) == self_checked
+        });
+        rewrite.then(|| Self {
+            catalog_crc32: SELF_CHECKED,
+            ..self.clone()
+        })
+    }
+
     /// Pre-size a buffer for the wire format the current value
     /// would produce. Used by the serializer; exposed pub so the
     /// caller can avoid a Vec growth dance when streaming.
@@ -498,5 +568,115 @@ mod tests {
             bytes[body_end + 3],
         ]);
         assert_eq!(trailer, spg_crypto::crc32::crc32(&bytes[..body_end]));
+    }
+
+    /// `body` followed by its own CRC-32, as the snapshot of a database
+    /// with users ends.
+    fn self_checked(body: &[u8]) -> Vec<u8> {
+        let mut out = body.to_vec();
+        out.extend_from_slice(&spg_crypto::crc32::crc32(body).to_le_bytes());
+        out
+    }
+
+    fn manifest(catalog_crc32: u32, wal_baseline_offset: u64) -> CatalogManifest {
+        CatalogManifest {
+            catalog_crc32,
+            wal_baseline_offset,
+            ..sample()
+        }
+    }
+
+    #[test]
+    fn a_bare_snapshots_number_is_its_crc32() {
+        let bare = b"a snapshot without users";
+        assert_eq!(snapshot_crc32(bare), spg_crypto::crc32::crc32(bare));
+    }
+
+    #[test]
+    fn two_self_checked_snapshots_have_different_numbers() {
+        let (a, b) = (self_checked(b"one state"), self_checked(b"another"));
+        assert_eq!(spg_crypto::crc32::crc32(&a), SELF_CHECKED);
+        assert_eq!(spg_crypto::crc32::crc32(&b), SELF_CHECKED);
+        assert_eq!(snapshot_crc32(&a), spg_crypto::crc32::crc32(b"one state"));
+        assert_eq!(snapshot_crc32(&b), spg_crypto::crc32::crc32(b"another"));
+        assert_ne!(snapshot_crc32(&a), snapshot_crc32(&b));
+    }
+
+    #[test]
+    fn a_manifest_of_a_self_checked_snapshot_describes_only_that_one() {
+        let (a, b) = (self_checked(b"one state"), self_checked(b"another"));
+        let m = manifest(snapshot_crc32(&a), 7);
+        assert_eq!(m.describes(&a), Describes::Snapshot);
+        assert_eq!(m.describes(&b), Describes::Segments);
+        assert_eq!(m.describes(b"bare"), Describes::Neither);
+    }
+
+    #[test]
+    fn a_manifest_in_the_older_form_describes_any_self_checked_snapshot() {
+        let m = manifest(SELF_CHECKED, 7);
+        assert_eq!(
+            m.describes(&self_checked(b"one state")),
+            Describes::Snapshot
+        );
+        assert_eq!(m.describes(&self_checked(b"another")), Describes::Snapshot);
+        assert_eq!(m.describes(b"bare"), Describes::Neither);
+    }
+
+    #[test]
+    fn a_manifest_of_a_bare_snapshot_describes_only_that_one() {
+        let m = manifest(snapshot_crc32(b"bare"), 7);
+        assert_eq!(m.describes(b"bare"), Describes::Snapshot);
+        assert_eq!(m.describes(b"other bare bytes"), Describes::Neither);
+        assert_eq!(
+            m.describes(&self_checked(b"one state")),
+            Describes::Segments
+        );
+        assert_eq!(m.describes(b""), Describes::Neither);
+        assert_eq!(m.describes(b"abc"), Describes::Neither);
+    }
+
+    #[test]
+    fn a_baseline_is_kept_only_for_a_snapshot_that_holds_it() {
+        let (a, b) = (self_checked(b"one state"), self_checked(b"another"));
+        let c: &[u8] = b"bare";
+        let of_a = manifest(snapshot_crc32(&a), 7);
+        let older = of_a.before_saving(Some(&a), 7).expect("its own snapshot");
+        assert_eq!(older, manifest(SELF_CHECKED, 7), "segments kept as read");
+        assert_eq!(older.describes(&a), Describes::Snapshot);
+        assert_eq!(
+            older.describes(&b),
+            Describes::Snapshot,
+            "the new snapshot's"
+        );
+        assert_eq!(
+            of_a.before_saving(Some(&b), 9),
+            None,
+            "another one's baseline"
+        );
+        assert_eq!(of_a.before_saving(Some(c), 9), Some(older.clone()));
+        assert_eq!(of_a.before_saving(None, 7), Some(older.clone()));
+        let of_c = manifest(snapshot_crc32(c), 7);
+        assert_eq!(of_c.before_saving(Some(c), 9), None);
+        for on_disk in [Some(a.as_slice()), Some(&b), Some(c), None] {
+            assert_eq!(
+                manifest(snapshot_crc32(&a), 0).before_saving(on_disk, 9),
+                None
+            );
+            assert_eq!(
+                manifest(snapshot_crc32(c), 0).before_saving(on_disk, 9),
+                None
+            );
+            assert_eq!(older.before_saving(on_disk, 9), None);
+            for cut in [&of_a, &of_c, &older] {
+                let from_0 = manifest(cut.catalog_crc32, 0);
+                assert_eq!(
+                    cut.before_saving(on_disk, 6),
+                    Some(from_0),
+                    "a start cut short"
+                );
+            }
+        }
+        assert_eq!(of_a.before_saving(Some(&[]), 9), Some(older.clone()));
+        assert_eq!(of_a.before_saving(Some(b"abc"), 9), Some(older));
     }
 }

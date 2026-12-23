@@ -4696,10 +4696,10 @@ pub(crate) fn fsync_dir(dir: &Path) {
 /// v5.3.1 — write a `CatalogManifest` for `db_path` alongside the
 /// snapshot. Called after every successful `write_atomic` of a
 /// snapshot. Best-effort: a manifest write failure surfaces as a
-/// stderr log but does NOT fail the snapshot — the WAL is still the
-/// primary durability surface in v5.3.x, and a missing manifest
-/// only loses the boot-time optimisation (legacy
-/// `SPG_PRELOAD_COLD_SEGMENT` keeps working).
+/// stderr log but does NOT fail the snapshot. With no manifest the
+/// next start replays the whole WAL file, a second time for records
+/// the snapshot holds, and loads cold segments only from
+/// `SPG_PRELOAD_COLD_SEGMENT`.
 ///
 /// `wal_baseline_offset` is the byte offset in the WAL where future
 /// replay should start. In v5.3.1 every snapshot write captures the
@@ -4754,7 +4754,7 @@ pub(crate) fn try_write_manifest(
         })
         .collect();
     let m = manifest::CatalogManifest {
-        catalog_crc32: spg_crypto::crc32::crc32(snapshot_bytes),
+        catalog_crc32: manifest::snapshot_crc32(snapshot_bytes),
         cold_segments,
         wal_baseline_offset,
     };
@@ -4762,15 +4762,9 @@ pub(crate) fn try_write_manifest(
 }
 
 /// v5.3.1 — boot-side manifest read. Called after the snapshot has
-/// been restored into `engine` but before WAL replay. If the
-/// manifest is present and its `catalog_crc32` matches a fresh
-/// CRC32 over `snapshot_bytes`, every recorded cold segment is
-/// loaded into the engine catalog and the `segment_id` → path map is
-/// populated on the in-flight `cold_segment_paths`. Returns the
-/// `wal_baseline_offset` the WAL replay should start from (or 0
-/// when no usable manifest exists). Mismatches and parse errors
-/// surface as stderr warnings; in every error path the legacy
-/// "no manifest, replay from 0" behaviour wins.
+/// been restored into `engine` but before WAL replay. Loads its cold
+/// segments unless it describes `Neither`; returns where replay starts, its
+/// baseline when it describes this `Snapshot`, else 0.
 fn load_manifest_and_preload_cold(
     engine: &mut Engine,
     db_path: &Path,
@@ -4795,15 +4789,17 @@ fn load_manifest_and_preload_cold(
             return 0;
         }
     };
-    let snapshot_crc = spg_crypto::crc32::crc32(snapshot_bytes);
-    if snapshot_crc != m.catalog_crc32 {
+    let pairs = m.describes(snapshot_bytes);
+    if pairs != manifest::Describes::Snapshot {
         eprintln!(
             "spg-server: manifest {} catalog CRC mismatch (expected={:#010x}, file={:#010x}); \
              falling back to WAL-only replay",
             mp.display(),
             m.catalog_crc32,
-            snapshot_crc,
+            manifest::snapshot_crc32(snapshot_bytes),
         );
+    }
+    if pairs == manifest::Describes::Neither {
         return 0;
     }
     let mut cat = engine.catalog().clone();
@@ -4881,12 +4877,15 @@ fn load_manifest_and_preload_cold(
     // Stash on a thread-local so the post-boot `state.metrics`
     // can claim the counter once ServerState is built.
     PREFETCH_HITS_BOOT.with(|cell| cell.set(prefetch_hits));
+    let baseline = match pairs {
+        manifest::Describes::Snapshot => m.wal_baseline_offset,
+        _ => 0,
+    };
     eprintln!(
-        "spg-server: manifest {} loaded {loaded} cold segment(s), skipped {skipped}; wal_baseline_offset={}",
+        "spg-server: manifest {} loaded {loaded} cold segment(s), skipped {skipped}; wal_baseline_offset={baseline}",
         mp.display(),
-        m.wal_baseline_offset,
     );
-    m.wal_baseline_offset
+    baseline
 }
 
 /// v7.39 (parallel-agg P0) — std-side ParallelRunner: scoped threads,

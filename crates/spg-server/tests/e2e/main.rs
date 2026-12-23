@@ -190,6 +190,7 @@ mod e2e_check_default_functions_920;
 mod e2e_check_names_restart_920;
 mod e2e_checkpoint_defaults_920;
 mod e2e_checkpoint_streams_920;
+mod e2e_checkpoint_user_920;
 mod e2e_checkpoint_wire_v7411;
 mod e2e_clause_refusals_920;
 mod e2e_clock_keyword_function_920;
