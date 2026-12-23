@@ -18,9 +18,9 @@
 //! - `tail: Arc<Vec<Arc<Vec<T>>>>` — the open-end buffer (≤ 32 elements),
 //!   in segments. Lives outside the trie so `push` to a non-full tail avoids
 //!   walking the spine. A push appends to the last segment when this handle
-//!   owns it alone and starts a new one when it is shared (9.2.0), so a push
-//!   after a clone copies no elements; the segments are joined once, when
-//!   the full tail becomes a leaf.
+//!   owns it alone and starts a new one when it is shared (9.2.0), joining
+//!   the short ones before it: `push` always, `push_mut` only for elements
+//!   that own no memory. A full tail becomes one leaf.
 //! - `len: usize` — total element count (`trie_size + tail_len`).
 //! - `shift: u32` — distance from the root to the leaf level, in bits, in
 //!   multiples of `SHIFT`. An empty PV has `shift = SHIFT` and an empty root
@@ -40,7 +40,9 @@ use alloc::vec::Vec;
 use core::ops::Index;
 
 mod retain;
+mod segments;
 use retain::into_leaf;
+use segments::{append_shared, appended, fresh_tail};
 
 const SHIFT: u32 = 5;
 const BRANCH: usize = 1 << SHIFT; // 32
@@ -70,13 +72,6 @@ pub struct PersistentVec<T> {
 
 /// The tail's segments; see the module docs.
 type Segments<T> = Vec<Arc<Vec<T>>>;
-
-/// A tail holding `x` alone, with room for the rest of a leaf.
-fn fresh_tail<T>(x: T) -> Segments<T> {
-    let mut seg = Vec::with_capacity(BRANCH);
-    seg.push(x);
-    alloc::vec![Arc::new(seg)]
-}
 
 impl<T> Default for PersistentVec<T> {
     fn default() -> Self {
@@ -260,16 +255,11 @@ impl<T: Clone> PersistentVec<T> {
     /// internal node except the spine to the newly written tail / leaf).
     #[must_use]
     pub fn push(&self, x: T) -> Self {
-        // Fast path: tail still has room. `self` keeps every segment it
-        // has, so `x` starts a new one.
+        // Fast path: tail still has room. `self` keeps every segment it has.
         if self.tail_len < BRANCH {
-            let mut new_tail = (*self.tail).clone();
-            let mut seg = Vec::with_capacity(BRANCH - self.tail_len);
-            seg.push(x);
-            new_tail.push(Arc::new(seg));
             return Self {
                 root: self.root.clone(),
-                tail: Arc::new(new_tail),
+                tail: Arc::new(appended(&self.tail, x)),
                 tail_len: self.tail_len + 1,
                 len: self.len + 1,
                 shift: self.shift,
@@ -317,19 +307,16 @@ impl<T: Clone> PersistentVec<T> {
         if self.tail_len < BRANCH {
             // Fast path: room in tail. The last segment takes `x` when this
             // handle owns it alone; a shared one is left as it is and `x`
-            // starts a segment of its own. Until 9.2.0 the tail was one
+            // starts a new segment. Until 9.2.0 the tail was one
             // buffer, and the first push after a clone copied every element
             // in it: a transaction's first row into a table deep-copied up
             // to 31 of that table's rows, and the commit freed them again
             // (5.5% of sentori's ingest transaction).
-            let room = BRANCH - self.tail_len;
             let segs = Arc::make_mut(&mut self.tail);
             if let Some(seg) = segs.last_mut().and_then(Arc::get_mut) {
                 seg.push(x);
             } else {
-                let mut seg = Vec::with_capacity(room);
-                seg.push(x);
-                segs.push(Arc::new(seg));
+                append_shared(segs, x, BRANCH - self.tail_len - 1);
             }
             self.tail_len += 1;
             self.len += 1;
