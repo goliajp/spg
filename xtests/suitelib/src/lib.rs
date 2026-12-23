@@ -37,6 +37,9 @@ pub mod wireclient;
 pub mod isolib;
 pub mod normlib;
 
+#[cfg(test)]
+mod trim_rebuild_tests;
+
 pub mod snapdiff {
     //! The check-testcase half landed in the slt runner itself
     //! (`Runner::leftover_objects` plus the per-file leak warning in

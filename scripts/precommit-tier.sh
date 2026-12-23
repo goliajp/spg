@@ -140,6 +140,8 @@ grade_on_testbed() {
     # under the machine's bench lock: a benchmark measuring there is not
     # disturbed. The release server is rebuilt first: ironrule-smoke runs
     # it, and a binary left by an earlier copy would grade other code.
+    # Before it, a target/debug that has outgrown its limit is emptied and
+    # what the tier's timed steps need from it is built again, untimed.
     # The wait for that lock is bounded: on a loaded runner it held a new
     # heavy job back until the load dropped, once for over 80 minutes.
     # bench-lock exits 75 when it gives up; the tier's own 75 is folded
@@ -149,7 +151,7 @@ grade_on_testbed() {
         && { [ ! -f \$HOME/.cargo/env ] || . \$HOME/.cargo/env; } \
         && export SPG_CHANGED_FILES=$(printf '%q' "$changed") \
         && /usr/local/bin/bench-lock heavy --max-wait ${runner_wait} --key spg:suite:precommit bash -c \
-            'cargo build -q --release -p spg-server && bash scripts/suite.sh precommit; rc=\$?; [ \$rc -ne 75 ] || rc=1; exit \$rc'" ||
+            'bash scripts/trim-debug-target.sh . && cargo build -q --release -p spg-server && bash scripts/suite.sh precommit; rc=\$?; [ \$rc -ne 75 ] || rc=1; exit \$rc'" ||
         rc=$?
     if [ "$rc" -eq 75 ]; then
         echo "precommit: ${TESTBED_DEVICE} did not let the tier start within ${runner_wait} s; trying another runner"
