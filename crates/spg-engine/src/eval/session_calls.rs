@@ -40,9 +40,8 @@ pub(super) fn zoned_call(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
-    let lower = name.to_ascii_lowercase();
-    if !matches!(lower.as_str(), "date_part" | "age" | "date_bin")
-        || !args.iter().any(|a| is_tstz(a, ctx))
+    let lower = super::lowered(name);
+    if !matches!(&*lower, "date_part" | "age" | "date_bin") || !args.iter().any(|a| is_tstz(a, ctx))
     {
         return None;
     }
@@ -65,7 +64,7 @@ pub(super) fn zoned_call(
             .collect();
         return Some(super::eval_function_call_arm(name, &typed, row, ctx));
     }
-    match (lower.as_str(), args) {
+    match (&*lower, args) {
         ("date_part", [Expr::Literal(Literal::String(unit)), source]) => Some((|| {
             let field = spg_sql::parser::extract_field_named(unit);
             let v = eval_expr(source, row, ctx)?;

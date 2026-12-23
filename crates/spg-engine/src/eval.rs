@@ -101,6 +101,8 @@ mod format;
 pub(crate) mod functions;
 mod inet;
 mod json_concat;
+mod lowered_name;
+use lowered_name::lowered;
 pub(crate) mod math;
 pub(crate) mod pgvector;
 pub mod record_tz;
@@ -2772,10 +2774,7 @@ fn mysql_coercibility(e: &Expr) -> i32 {
 /// argument is a timestamptz. Out of line: the evaluator's frame is what bounds expression depth.
 #[inline(never)]
 fn timestamptz_args_as_text(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Option<Vec<Expr>> {
-    if !matches!(
-        name.to_ascii_lowercase().as_str(),
-        "concat" | "concat_ws" | "format"
-    ) {
+    if !matches!(&*lowered(name), "concat" | "concat_ws" | "format") {
         return None;
     }
     let is_tstz = |a: &Expr| ctx.is_timestamptz(a);
@@ -3090,7 +3089,7 @@ fn eval_function_call_inner(
     // the populate-record family as a scalar answers the composite, shaped
     // by its first argument's cast target, which only the AST carries
     if matches!(
-        name.to_ascii_lowercase().as_str(),
+        &*lowered(name),
         "json_populate_record" | "jsonb_populate_record"
     ) && args.len() == 2
         && let Some(v) = populate_record::as_composite(args, row, ctx)?
@@ -3793,7 +3792,7 @@ fn eval_function_call_positional(
 /// SPG has no overload resolution to hang that on, so the functions whose
 /// parameter is unambiguous are listed. `None` leaves the argument alone.
 fn unknown_literal_param_type(name: &str, i: usize) -> Option<DataType> {
-    match (name.to_ascii_lowercase().as_str(), i) {
+    match (&*lowered(name), i) {
         ("justify_days" | "justify_hours" | "justify_interval", _) => Some(DataType::Interval),
         ("div", 0 | 1) => Some(DataType::Numeric {
             precision: 0,

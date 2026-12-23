@@ -52,7 +52,7 @@ pub(super) fn quoted(
 /// their arrays elsewhere and are not reached from here.
 fn is_json_builder(name: &str) -> bool {
     matches!(
-        name.to_ascii_lowercase().as_str(),
+        &*super::lowered(name),
         "to_json"
             | "to_jsonb"
             | "row_to_json"

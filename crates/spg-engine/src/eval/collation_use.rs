@@ -13,7 +13,7 @@ pub(crate) fn needed_by(name: &str) -> Option<&'static str> {
     if !matches!(name.len(), 5..=11) {
         return None;
     }
-    Some(match name.to_ascii_lowercase().as_str() {
+    Some(match &*super::lowered(name) {
         "upper" => "upper() function",
         "lower" => "lower() function",
         "initcap" => "initcap() function",

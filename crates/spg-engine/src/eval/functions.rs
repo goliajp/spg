@@ -390,11 +390,7 @@ pub(crate) fn apply_function(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    let name: alloc::borrow::Cow<'_, str> = if name.bytes().any(|b| b.is_ascii_uppercase()) {
-        alloc::borrow::Cow::Owned(name.to_ascii_lowercase())
-    } else {
-        alloc::borrow::Cow::Borrowed(name)
-    };
+    let name = super::lowered(name);
     if let Some(out) = super::elem_array_calls::call(&name, args, ctx) {
         return out;
     }

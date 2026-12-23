@@ -7,11 +7,12 @@ use spg_engine::{Engine, QueryResult};
 use std::sync::atomic::Ordering;
 
 const ROWS: usize = 20_000;
-/// 9.0 a row measured; copying the name, or the arguments for a
-/// coercion none of them needs, makes it 10.0.
+/// 3.0 a row measured. With the name copied at every check again it is
+/// 9.02, which still passes: the bound catches neither that nor a single
+/// copy, only a rise of more than six a row.
 const BUDGET: f64 = 9.5;
-/// 13.0 a row measured, 15.0 with the arguments copied (a text value
-/// and its vector).
+/// 6.0 a row measured. With the name copied at every check again it is
+/// 14.02, which fails; a single copy coming back passes.
 const REPEAT_BUDGET: f64 = 14.0;
 
 fn allocs_per_row(expr: &str) -> f64 {

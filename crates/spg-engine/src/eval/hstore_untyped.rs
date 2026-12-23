@@ -40,7 +40,7 @@ pub(crate) fn typed_args(
     args: &[Expr],
     cat: Option<&spg_storage::Catalog>,
 ) -> Option<Vec<Expr>> {
-    let at = hstore_position(&name.to_ascii_lowercase())?;
+    let at = hstore_position(&super::lowered(name))?;
     let installed = |c: &spg_storage::Catalog| c.extensions().contains_key("hstore");
     if !cat.is_some_and(installed) {
         return None;
