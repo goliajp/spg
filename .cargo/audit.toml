@@ -13,4 +13,19 @@ ignore = [
     # ships a fix or we replace sqlx in xtests with a hand-rolled
     # PG protocol harness.
     "RUSTSEC-2023-0071",
+    # RUSTSEC-2026-0543 — chrono is unmaintained; no vulnerability is
+    # reported. It is a direct dependency of the published spg-sqlx,
+    # whose default `chrono` feature encodes and decodes its types, which
+    # callers name. sqlx's own `chrono` feature, enabled only in
+    # xtests/sqlx-pgwire, brings it in too. The server does not link it.
+    # Look at this again on 2027-01-22.
+    "RUSTSEC-2026-0543",
+    # RUSTSEC-2026-0459 — SQLite before 3.54.0, which libsqlite3-sys
+    # bundles, can return uninitialized memory when it opens a database
+    # file with a crafted `-wal` file. Cargo.lock lists the crate through
+    # sqlx-sqlite, an optional driver of sqlx 0.8; no workspace crate
+    # enables it, so no SPG binary or published crate links it. The fix
+    # needs sqlx 0.9, which changes spg-sqlx's public API. Look at this
+    # again on 2027-01-22.
+    "RUSTSEC-2026-0459",
 ]
