@@ -1010,7 +1010,7 @@ fn tmp_spg_entries() -> std::collections::BTreeSet<String> {
 ///
 /// 8.0.0 — the word HERE is in the printed line, not only in this
 /// comment. `full` is a tier that runs on the TESTBED (`suite.sh
-/// --on-mini`), so the answer on a development box is systematically
+/// --on-testbed`), so the answer on a development box is systematically
 /// stale: this line read "last full run was 20d 5h ago" on a machine
 /// while a full run was in flight on the testbed and another had
 /// finished that morning. The `NEVER` arm already said "here" and the

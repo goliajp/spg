@@ -180,7 +180,7 @@ fn measure_prepare_wall(cat: &Catalog, workers: usize, reps: usize) -> std::time
 /// a band that straddles the ~1.0x serial-degradation signature
 /// this gate exists to catch, so no threshold makes it meaningful
 /// there. Run on the perf testbed via `scripts/gate.sh gates
-/// --full` (mini steadies at 1.54-1.65x against the host-tiered
+/// --full` (it steadies at 1.54-1.65x against the host-tiered
 /// floors below).
 #[test]
 #[ignore = "CPU-topology-sensitive — full tier; see gate comment"]
@@ -231,14 +231,14 @@ fn four_worker_prepare_speedup_scales() {
     // speedup ≈ 1.0×), which any threshold comfortably above 1
     // catches. The original v6.7.4 ship number was 2.0×, measured
     // on a Max-class box; v7.21 recalibrated for the fast tier
-    // after the mini testbed (M4 Pro, 14 cores) measured a steady
+    // after the Mac testbed (M4 Pro, 14 cores) measured a steady
     // 1.54–1.57× — heterogeneous P/E scheduling places 4 workers
     // unevenly, and a regression gate must not false-fire on core
     // topology. 2×-class scaling remains a release-bench claim
     // (xbench), not a CI assertion. On runners with < 4 logical
     // cores fall back softer still — a 2-core host structurally
     // can't reach even 1.4×.
-    // Threshold tiers (v7.21, measured): mini testbed (M4 Pro,
+    // Threshold tiers (v7.21, measured): Mac testbed (M4 Pro,
     // 14c) steadies at 1.54-1.65×; the 4-vCPU GitHub shared runner
     // measured 1.29×. Each tier sits under its host class's floor
     // while staying decisively above the ~1.0× serial-degradation

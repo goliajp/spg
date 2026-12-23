@@ -6,7 +6,7 @@
 //! total O(N log N): doubling N ~2.1x. This decides whether the
 //! index epic is justified by a measured gap.
 //!
-//! Run (release, on mini): cargo run --release --example probe_exclude_scaling
+//! Run (release, on an idle machine): cargo run --release --example probe_exclude_scaling
 
 use spg_engine::Engine;
 use std::time::Instant;

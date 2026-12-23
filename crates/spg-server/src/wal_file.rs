@@ -50,7 +50,7 @@ pub(crate) static WAL_END_LSN: AtomicU64 = AtomicU64::new(0);
 ///
 /// An fsync of a write that makes a file longer also commits the file's
 /// new size, a journal commit of its own; an fsync of a write inside the
-/// file does not. Measured on lx64's ext4, 200-byte records: 2.5 ms per
+/// file does not. Measured on x86_64 Linux, ext4, 200-byte records: 2.5 ms per
 /// write + fdatasync appending, 0.8 ms writing into a zero-filled file —
 /// and the same two numbers were SPG's and PostgreSQL's cost of a commit
 /// there (PostgreSQL zero-fills its WAL segments before use). Writing the

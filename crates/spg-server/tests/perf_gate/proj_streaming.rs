@@ -12,7 +12,7 @@
 //!     `Vec<Row<'static>>` + per-cell `.cloned()`.
 //!
 //! Reports p50 / p90 / p99 for both and the simple → extended win.
-//! Ignored by default; meant for ad-hoc verification on mini.
+//! Ignored by default; meant for ad-hoc verification on the testbed.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

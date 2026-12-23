@@ -1,7 +1,7 @@
 //! v7.37.16 — boolean / NULL three-valued-logic (3VL) PG18 differential corpus.
 //!
 //! Every assertion below is the live PostgreSQL 18 answer (captured on the
-//! mini bench container, `psql -tA` with `coalesce((expr)::text,'NULL')` to
+//! bench container, `psql -tA` with `coalesce((expr)::text,'NULL')` to
 //! make NULL visible). This is the 9th SPG differential sweep; the 3VL surface
 //! (AND/OR/NOT with NULL, comparison-to-NULL, IS [NOT] DISTINCT, IS
 //! TRUE/FALSE/UNKNOWN, IN/NOT IN with NULL, ANY/ALL with NULL, CASE null

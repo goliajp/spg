@@ -7,7 +7,7 @@
 //! NULLs as equal, positional / alias resolution, LIMIT/OFFSET edges —
 //! had never been directly swept.
 //!
-//! Ground truth captured from live PostgreSQL 18.4 on 2026-07-04 (mini
+//! Ground truth captured from live PostgreSQL 18.4 on 2026-07-04 (the
 //! docker `spg-bench-postgres`) over a small seeded table with NULLs and
 //! duplicates. Each expected string is the pipe-joined row SEQUENCE PG
 //! produced (via `string_agg(... ORDER BY <same key>)`, which is exactly

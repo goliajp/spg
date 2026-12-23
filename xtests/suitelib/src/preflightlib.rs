@@ -310,18 +310,18 @@ unsafe extern "C" {
 mod tests {
     use super::{RunLock, newly_dirty, owner_pid, pid_alive, sweeper_blocking};
 
-    const REPO: &str = "/Users/doracawl/workspace/goliajp/spg-ci";
+    const REPO: &str = "/home/dev/work/spg-copy";
 
     #[test]
     fn a_stale_sweep_of_this_repo_blocks() {
-        let ps = format!("bash /Users/doracawl/.local/bin/cargo-sweep-stale.sh {REPO} --force\n");
+        let ps = format!("bash /home/dev/bin/cargo-sweep-stale.sh {REPO} --force\n");
         assert!(sweeper_blocking(&ps, "", REPO).is_some());
     }
 
     #[test]
     fn a_sweep_of_another_repo_does_not() {
-        let ps = "bash /Users/doracawl/.local/bin/cargo-sweep-stale.sh \
-                  /Users/doracawl/workspace/goliajp/spg-base --force\n";
+        let ps = "bash /home/dev/bin/cargo-sweep-stale.sh \
+                  /home/dev/work/spg-base --force\n";
         assert_eq!(
             sweeper_blocking(ps, "", REPO),
             None,
@@ -331,13 +331,13 @@ mod tests {
 
     #[test]
     fn the_weekly_clean_blocks_only_while_it_is_on_us() {
-        let ps = "/bin/bash /Users/doracawl/.local/bin/cargo-clean-weekly.sh\n";
+        let ps = "/bin/bash /home/dev/bin/cargo-clean-weekly.sh\n";
         let on_us = format!("[2026-09-06 04:51:34] ACTIVE sweep-stale: {REPO} (241407 MB)\n");
         assert!(sweeper_blocking(ps, &on_us, REPO).is_some());
 
         let moved_on = format!(
             "[2026-09-06 04:51:34] ACTIVE sweep-stale: {REPO} (241407 MB)\n\
-             [2026-09-06 05:40:53] ACTIVE sweep-stale: /Users/doracawl/workspace/goliajp/torajs (73268 MB)\n"
+             [2026-09-06 05:40:53] ACTIVE sweep-stale: /home/dev/work/other (73268 MB)\n"
         );
         assert_eq!(
             sweeper_blocking(ps, &moved_on, REPO),
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn a_full_clean_of_this_repo_blocks_too() {
-        let ps = "/bin/bash /Users/doracawl/.local/bin/cargo-clean-weekly.sh\n";
+        let ps = "/bin/bash /home/dev/bin/cargo-clean-weekly.sh\n";
         let log = format!("[2026-09-06 04:51:34] IDLE  (21 d, 4096 MB) full clean: {REPO}\n");
         assert!(
             sweeper_blocking(ps, &log, REPO).is_some(),

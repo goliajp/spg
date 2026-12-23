@@ -1,7 +1,7 @@
 //! String / text function differential corrections vs PostgreSQL 18.
 //!
 //! Every expected value in this file was captured live from PG 18.4
-//! (`psql -tAc`) on the mini bench container during the 5th
+//! (`psql -tAc`) on the bench container during the 5th
 //! differential sweep. It guards the CLEAR-BUG fixes found there:
 //!
 //!   1. `format('%I', ident)` and `quote_ident(ident)` now follow

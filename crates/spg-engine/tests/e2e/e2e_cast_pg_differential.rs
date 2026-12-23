@@ -1,7 +1,7 @@
 //! Type-cast + implicit-coercion PG18 differential corpus
 //! (11th differential sweep).
 //!
-//! Ground truth captured from live PostgreSQL 18.4 on 2026-07-04 (mini
+//! Ground truth captured from live PostgreSQL 18.4 on 2026-07-04 (the
 //! docker `spg-bench-postgres`). Each `ck` asserts SPG's rendered
 //! output (`(expr)::text`, so both sides share the type-output
 //! function) against the exact string PG produced. `"ERR"` means PG

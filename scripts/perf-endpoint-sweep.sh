@@ -97,7 +97,7 @@ BASELINE_URI="${BASELINE_URI:-}"
 # `SPG_URI`. `BASELINE_URI` gives the other side of the panel a twin and
 # so measures what two identical processes differ by THERE; the judged
 # side had none, so a cell where the judged PROCESS was simply slower
-# read as a verdict about what the panel varies. Measured on mini with
+# read as a verdict about what the panel varies. Measured on the testbed with
 # both legs under C — identical configuration, nothing to vary — the
 # panel still called `400000 top-N LIMIT 10` a LOSS: 9.270-9.532 against
 # 6.152-6.473, server-reported 9.203 against 6.068.

@@ -2,7 +2,7 @@
 //!
 //! An fsync of a write that makes a file longer also commits the file's
 //! new size; an fsync of a write inside the file does not. Measured on
-//! lx64's ext4, 200-byte records: 2.5 ms per write + fdatasync appending,
+//! x86_64 Linux, ext4, 200-byte records: 2.5 ms per write + fdatasync appending,
 //! 0.8 ms writing into a zero-filled file — SPG's and PostgreSQL's cost of
 //! a commit there, which was 75% of what put SPG 2.4x behind PostgreSQL on
 //! sentori's ingest transaction. The WAL is now written with zeros ahead

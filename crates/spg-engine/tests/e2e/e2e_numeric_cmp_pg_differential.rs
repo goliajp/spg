@@ -14,7 +14,7 @@
 //! f64 against a float (PG `numeric op float8`), so comparison ordering
 //! matches arithmetic + WHERE.
 //!
-//! Ground truth captured from live PostgreSQL 18.4 on 2026-07-04 (mini
+//! Ground truth captured from live PostgreSQL 18.4 on 2026-07-04 (the
 //! docker `spg-bench-postgres`, db `bench`). PG unifies the CASE result
 //! type (int→numeric, or numeric+float8→float8) so its ordering is the
 //! true numeric order; SPG must produce the identical order despite the

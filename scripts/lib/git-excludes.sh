@@ -7,7 +7,8 @@
 # file. A copy made with only the first reason in mind carries paths the
 # local tree leaves out, and the far `git add -A` then hashes them into
 # its tree: the two trees differ and the witness refuses a copy that is
-# otherwise exact. These give both halves the user's global rules too.
+# otherwise exact. These give both halves the user's global rules too,
+# and the far one the file the sync leaves in its copy.
 
 # The user's global excludes file, as git resolves it; empty when there
 # is none.
@@ -30,11 +31,12 @@ global_excludes_rsync_args() {
     return 0
 }
 
-# Make the clone at HOST:DIR ignore what the global excludes file
-# ignores, through its own .git/info/exclude (never tracked).
-mirror_global_excludes() {
-    local host=$1 dir=$2 f
+# Make the clone at HOST:DIR ignore the sync's MARKER file and what the
+# global excludes file ignores, through its own .git/info/exclude (never
+# tracked).
+mirror_excludes() {
+    local host=$1 dir=$2 marker=$3 f
     f=$(global_excludes_file)
-    [ -n "$f" ] || return 0
-    ssh -o BatchMode=yes "$host" "mkdir -p '$dir/.git/info' && cat > '$dir/.git/info/exclude'" < "$f"
+    { printf '/%s\n' "$marker"; [ -z "$f" ] || cat "$f"; } |
+        ssh -o BatchMode=yes "$host" "mkdir -p '$dir/.git/info' && cat > '$dir/.git/info/exclude'"
 }

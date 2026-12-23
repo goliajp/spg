@@ -226,7 +226,7 @@ sysbench scoreboards). `gate.sh`'s categories survive as components.
 
 ```sh
 scripts/suite.sh precommit       # the commit gate (also runs from the hook)
-scripts/suite.sh prerelease --on-mini   # the release gate, on the LAN testbed
+scripts/suite.sh prerelease --on-testbed   # the release gate, on a test machine
 scripts/suite.sh full            # nightly battery
 scripts/gate.sh e2e              # one legacy category, directly
 ```

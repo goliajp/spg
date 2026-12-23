@@ -11,7 +11,7 @@
 //! MONEY[] array variants — each stored + compared by PostgreSQL but
 //! erroring in SPG. This slice wires the missing arms.
 //!
-//! Ground truth captured from live PostgreSQL 18.4 (mini docker
+//! Ground truth captured from live PostgreSQL 18.4 (docker
 //! `spg-bench-postgres`, db `bench`) on 2026-07-04; every asserted case
 //! returns `t` / the shown value there.
 //!
@@ -274,7 +274,7 @@ fn array_equality_and_order() {
 }
 
 // ---- value-based element equality: NUMERIC[] / FLOAT8[] / INTERVAL[] ----
-// v7.37.18. Ground truth captured live from PG18 (mini `spg-bench-postgres`)
+// v7.37.18. Ground truth captured live from PG18 (docker `spg-bench-postgres`)
 // on 2026-07-04; each case returns the shown value there.
 //
 // These use *seeded typed columns*, not `SELECT ARRAY[..]::T[] = ..`.

@@ -2273,7 +2273,7 @@ The panel compares two collations, which on a single-database engine means
 two SERVERS, so it already gives the OTHER side twin processes and folds
 what they differ by into the cell's resolution. The JUDGED side had no
 twin, so a cell where the judged process was simply slower had nothing to
-be measured against. Run on mini with both legs under `C` — nothing for
+be measured against. Run on the testbed with both legs under `C` — nothing for
 the panel to vary — it still called `400000 top-N LIMIT 10` a LOSS:
 9.270-9.532 ms against 6.152-6.473, server-reported 9.203 against 6.068.
 
@@ -2957,7 +2957,7 @@ run every time.
 
 ### Fixed — restarting a tier left the previous one running beside it
 
-`suite.sh --on-mini` ends the two shell scripts before it starts a new
+`suite.sh --on-testbed` ends the two shell scripts before it starts a new
 run. It did not end `suite-run`, which is the binary that does the
 work, nor the servers that binary had started. Four tier runs on
 2026-09-16, started within fifteen minutes of each other while the
@@ -3732,7 +3732,7 @@ fixtures, and does not fire when the lists agree.
 `release.sh`'s preflight accepts a green `prerelease` report on HEAD in
 place of re-running the battery, via `prerelease-verdict.sh`, which
 reads the LOCAL `target/suite/`. But `prerelease` and `full` run on the
-testbed (`suite.sh --on-mini`), which writes its reports there.
+testbed (`suite.sh --on-testbed`), which writes its reports there.
 
 So the release train found no report, fell back to running `gate.sh all`
 on the development machine, and its perf step answered
@@ -4193,7 +4193,7 @@ refused by it.
 
 `precommit-tier.sh` has witnessed the testbed's tree since r1035 —
 `git write-tree` on both sides, refuse if they differ. `suite.sh
---on-mini`, which is what runs `prerelease` and `full`, never did. So a
+--on-testbed`, which is what runs `prerelease` and `full`, never did. So a
 compile failure there had two possible causes and no way to tell them
 apart, and that cost three full-tier runs to one error:
 
@@ -4346,7 +4346,7 @@ comment says and its NEVER arm printed — while the other two arms did
 not. So the line read `last full run was 20d 5h ago` on a development
 box while a full run was in flight on the testbed and another had
 finished there that morning. `full` runs on the TESTBED (`suite.sh
---on-mini`), so the local answer is not stale by accident; it is
+--on-testbed`), so the local answer is not stale by accident; it is
 systematically stale, and the sentence as printed made a claim about the
 project rather than about the box.
 
@@ -9293,7 +9293,7 @@ not fixed here.
   That step exists to run this commit's pins and to go red when a pin
   file is never declared in `main.rs`; it saw nothing, because the pin
   was the one untracked file in the tree. Staged first, the same run
-  reports `1 pin(s) over 1 touched file(s)`. `scripts/test-on-mini.sh`
+  reports `1 pin(s) over 1 touched file(s)`. `scripts/test-on-testbed.sh`
   now stages after it syncs.
 
 - **Both pins written for v7.38.22 hold four rows, and four rows enter
@@ -11544,7 +11544,7 @@ into another and the answer changed.
 
 - **Two no-op dispatch hops skipped in PostgreSQL mode, and the
   coercion gate inlined.** On the customer's jsonb accessor shape,
-  4.1 % — and on the mini testbed `max(patched) < min(baseline)`, all
+  4.1 % — and on the testbed `max(patched) < min(baseline)`, all
   nine pairs favouring the change.
 
   Recorded honestly: this was the *third* attack aimed at that shape,
@@ -12121,7 +12121,7 @@ every concurrency level tested.
   target. The pre-pass now seeks through the same index-candidate
   machinery as execution and locks the real RowId; a point FOR UPDATE
   no longer sequential-scans the table (tpcc 23.5 → 455 tps on the
-  mini testbed).
+  testbed).
 - **Bare-column predicate pushdown in joins**: unqualified column
   conjuncts (everything TPC-C writes) were never attributed to a side
   and the whole predicate stayed post-join; a schema-backed owner map
@@ -12137,7 +12137,7 @@ every concurrency level tested.
   concurrency. Tables now track their in-flight writes at the write
   funnels (insert / tombstone / replay), with a per-slot verification
   that falls back to the full scan on any mismatch, so the fast path
-  can only be slow, never wrong. pgbench tpcb c4 +53% on the mini
+  can only be slow, never wrong. pgbench tpcb c4 +53% on the
   testbed.
 - **The rebase stops walking the table to find a row**: resolving a
   tombstoned RowId linear-scanned the whole relation, twice per rebase
@@ -12179,7 +12179,7 @@ storage change of the train: a real composite-keyed B-tree.
   conjuncts (`BETWEEN`, one-sided bounds) bid through a capped range
   walk beside them; composite PKs build one B-tree per key column so
   the planner can pick the selective one. TPC-C at scale=1 went
-  2.6 → ~33 tps on the mini testbed across the campaign.
+  2.6 → ~33 tps on the testbed across the campaign.
 - **Server-side lock-wait backoff**: the six wire-layer wait loops
   retry with 100 µs exponential backoff (capped 5 ms) instead of a
   flat 5 ms sleep.
@@ -12267,7 +12267,7 @@ fixed real defects while it was being built; they ship here too.
 
 - **Three tiers as data** (`xtests/suite.toml`): `precommit` (≤150 s
   hard, budget-gated, wired into the git pre-commit hook), `prerelease`
-  (≤25 min on the mini runner, the release gate), `full` (nightly
+  (≤25 min on the test runner, the release gate), `full` (nightly
   find-problems tier, eleven panels). Budgets are gates, not wishes;
   reports are JSON, diffable run to run; adjacent external steps can
   run in parallel groups with a deterministic ledger.
@@ -12326,7 +12326,7 @@ fixed real defects while it was being built; they ship here too.
 - **`server_version` unified** to `18.4 (spg)` across the parameter
   status, SHOW, and catalog surfaces (two stale spellings removed).
 
-### Scoreboards (mini, same machine)
+### Scoreboards (testbed, same machine)
 
 - pgbench tpcb-like c=1: SPG 1289–1575 tps vs PG18 605–1215 tps, both
   zero-failed (SPG pays an extra docker bridge hop).
@@ -12706,7 +12706,7 @@ for errors sees none of it.
 
 ### Internal
 
-- `scripts/test-on-mini.sh --detach` / `--result`: the gate runs on the
+- `scripts/test-on-testbed.sh --detach` / `--result`: the gate runs on the
   testbed under nohup and its verdict is read from a file there, so an ssh
   that drops mid-run no longer reports a completed gate while the run
   continues and holds the build lock.
@@ -14253,8 +14253,8 @@ text-replay harness structurally couldn't see.
 - Test surface reorganised into five categories
   (lint / unit / e2e / gates / biz) behind `scripts/gate.sh`, with
   fast/full tiers; standalone `perf_*` binaries folded into
-  per-crate `perf_gate` targets; `scripts/test-on-mini.sh` offloads
-  the cargo categories to the LAN testbed.
+  per-crate `perf_gate` targets; `scripts/test-on-testbed.sh` offloads
+  the cargo categories to the testbed.
 - WAL format gains record type 0x12 (tx-commit). Older binaries
   cannot read WALs containing it (newer binaries read old WALs
   unchanged) — hence the minor-version bump.

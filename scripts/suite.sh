@@ -2,7 +2,7 @@
 # suite.sh — v7.38 tier entry (design D1: this shell stays THIN).
 #
 #   scripts/suite.sh precommit
-#   scripts/suite.sh prerelease [--on-mini]     (S1.4 wires --on-mini)
+#   scripts/suite.sh prerelease [--on-testbed]     (S1.4 wires --on-testbed)
 #   scripts/suite.sh full
 #
 # All orchestration lives in `suite-run` (xtests/suitelib); this file
@@ -10,21 +10,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# S1.4 — `--result` reads the detached mini run's verdict; refuses to
-# guess while it is still running (test-on-mini.sh discipline).
+# S1.4 — `--result` reads the detached testbed run's verdict; refuses to
+# guess while it is still running (test-on-testbed.sh discipline).
 #
 # v7.38.13 — the liveness probe used to look for "scripts/suite.sh",
-# which `--on-mini` never launches: it launches
-# `bash scripts/mini-suite-runner.sh`. So EVERY in-progress run was
+# which `--on-testbed` never launches: it launches
+# `bash scripts/testbed-suite-runner.sh`. So EVERY in-progress run was
 # reported as "the run died", exit 1. That is the worst direction for
 # this particular lie to point -- it invites killing a healthy run and
 # starting it over. Caught during the 7.38.13 release, on a run whose
 # clippy was visibly still going.
 # The testbed is a macOS runner picked per run (scripts/lib/testbed.sh);
-# `--result` reads the one the last `--on-mini` went to.
+# `--result` reads the one the last `--on-testbed` went to.
 # shellcheck source=lib/testbed.sh
 . scripts/lib/testbed.sh
-RDIR=$TESTBED_DIR
 
 # 8.0.1 — bring the evidence back to the machine that will be asked for it.
 #
@@ -65,18 +64,20 @@ fetch_reports() {
 }
 
 if [[ "${1:-}" == "--result" ]]; then
+    testbed_config
+    RDIR=$SPG_TESTBED_DIR
     testbed_last
     HOST=$TESTBED_HOST
     set +e
-    out=$(ssh "$HOST" '
+    out=$(ssh "$HOST" "lock='$SPG_TESTBED_LOCK'"'
         if [ -f /tmp/spg-suite.done ]; then
             tail -20 /tmp/spg-suite.log
-        elif p=$(cat /tmp/spg-suite.pid 2>/dev/null) && ps -p "$p" -o command= | grep -q "mini-suite-runner\.sh"; then
+        elif p=$(cat /tmp/spg-suite.pid 2>/dev/null) && ps -p "$p" -o command= | grep -q "testbed-suite-runner\.sh"; then
             if [ /tmp/spg-suite.log -nt /tmp/spg-suite.pid ]; then
                 echo "still running:"; tail -3 /tmp/spg-suite.log
             else
-                echo "still running: waiting for the bench lock"
-                /usr/local/bin/bench-lock status | grep -a "spg:suite:" || true
+                echo "still running: waiting for the job lock"
+                "$lock" status | grep -a "spg:suite:" || true
             fi
         else
             echo "NOT RUNNING and no sentinel — the run died. Last lines:"
@@ -96,14 +97,16 @@ fi
 TIER="${1:-}"
 case "$TIER" in
     precommit|prerelease|full) ;;
-    *) echo "usage: $0 <precommit|prerelease|full> [--on-mini] | --result" >&2; exit 2 ;;
+    *) echo "usage: $0 <precommit|prerelease|full> [--on-testbed] | --result" >&2; exit 2 ;;
 esac
 shift
 
 # S1.4 — run this tier on the testbed: rsync (P-protecting target/,
 # r1022), launch detached via the runner file, come back for the
 # verdict with `suite.sh --result`.
-if [[ "${1:-}" == "--on-mini" ]]; then
+if [[ "${1:-}" == "--on-testbed" ]]; then
+    testbed_config
+    RDIR=$SPG_TESTBED_DIR
     # v7.38.14 — `rsync -a` preserves mtimes, and cargo decides what to
     # rebuild from mtimes. A source file edited at 00:14 and synced at
     # 00:27 lands on the testbed looking OLDER than the artifact built
@@ -143,7 +146,7 @@ if [[ "${1:-}" == "--on-mini" ]]; then
     # That is where the tier's time went. Hashing 1,600 small files on
     # both sides costs seconds; rebuilding the workspace three times
     # costs most of an hour.
-    # remote-sync compares content and does not carry mtimes, so a file
+    # The sync compares content and does not carry mtimes, so a file
     # that changed arrives newer than anything built from it there.
     testbed_pick macos-arm64 || {
         echo "suite: no macOS runner was named" >&2
@@ -154,19 +157,19 @@ if [[ "${1:-}" == "--on-mini" ]]; then
     # since --result reads the runner picked here. The lock covers the
     # sync and the start only; from the start on, target/suite/.running,
     # which the hook checks, names the detached runner while it waits for
-    # the bench lock, and once it holds that lock suite-run takes the
+    # the job lock, and once it holds that lock suite-run takes the
     # marker over after it is built, so a hook arriving while the tier
     # still compiles can sync over it
     testbed_lock --wait
     HOST=$TESTBED_HOST
     # A tier still running here is not stopped by this one: nothing on a
     # shared runner is ended by a name pattern, and ending only the inner
-    # `suite.sh` once left `mini-suite-runner.sh` alive to append "SUITE
+    # `suite.sh` once left `testbed-suite-runner.sh` alive to append "SUITE
     # EXIT" and touch the sentinel under the NEXT run, which then read as
     # finished within seconds. The pid the last launch recorded says
     # whether that run is alive; if it is, this one is refused before the
     # sync below can replace the tree it is using.
-    if ssh -n "$HOST" "p=\$(cat /tmp/spg-suite.pid 2>/dev/null) && ps -p \"\$p\" -o command= | grep -q 'mini-suite-runner\\.sh'"; then
+    if ssh -n "$HOST" "p=\$(cat /tmp/spg-suite.pid 2>/dev/null) && ps -p \"\$p\" -o command= | grep -q 'testbed-suite-runner\\.sh'"; then
         echo "suite.sh: a tier is still running on $HOST (pid in /tmp/spg-suite.pid) — read it with: scripts/suite.sh --result" >&2
         exit 2
     fi
@@ -209,7 +212,7 @@ neighbour's contention as this tree's failure. End them and run again." >&2
     also=()
     [ ! -d tmp/docs ] || also=(--also tmp/docs)
     testbed_sync ${also[@]+"${also[@]}"}
-    # remote-sync never sends .git; the witness below needs a repository
+    # the sync never sends .git; the witness below needs a repository
     ssh -n "$HOST" "cd '$RDIR' && { [ -d .git ] || git init -q; }"
     # shellcheck source=lib/git-excludes.sh
     . scripts/lib/git-excludes.sh
@@ -244,7 +247,7 @@ neighbour's contention as this tree's failure. End them and run again." >&2
         rm -f "$_idx"
         exit $_rc
     )
-    mirror_global_excludes "$HOST" "$RDIR" || true
+    mirror_excludes "$HOST" "$RDIR" "$SPG_TESTBED_MARKER" || true
     remote_tree=$(ssh -n "$HOST" "cd '$RDIR' && git read-tree --empty && git add -A && git write-tree" 2>/dev/null) || remote_tree=""
     if [ "$local_tree" != "$remote_tree" ]; then
         echo "suite: ${HOST}'s tree is ${remote_tree:-unreadable}, this run is ${local_tree}" >&2
@@ -252,7 +255,7 @@ neighbour's contention as this tree's failure. End them and run again." >&2
         exit 3
     fi
     echo "suite: ${HOST} tree ${local_tree} — the same bytes as here"
-    # The runner marks the copy, then sits under the machine's bench lock,
+    # The runner marks the copy, then sits under the machine's job lock,
     # so a benchmark measuring there is not disturbed, and waits for it
     # without a bound: the caller has already gone, and --result reads
     # this runner, so a run that gave up could not move anywhere. The old
@@ -260,7 +263,7 @@ neighbour's contention as this tree's failure. End them and run again." >&2
     # while this one waits. The runner writes the log only once it holds
     # the lock, so a log older than the pid file means it is still
     # waiting. The copy lock is kept until the marker names the runner.
-    ssh -n "$HOST" "cd '$RDIR' && rm -f /tmp/spg-suite.done && { nohup bash scripts/mini-suite-runner.sh $TIER > /dev/null 2>&1 & p=\$!; echo \$p > /tmp/spg-suite.pid; \
+    ssh -n "$HOST" "cd '$RDIR' && rm -f /tmp/spg-suite.done && { SPG_TESTBED_LOCK='$SPG_TESTBED_LOCK' nohup bash scripts/testbed-suite-runner.sh $TIER > /dev/null 2>&1 & p=\$!; echo \$p > /tmp/spg-suite.pid; \
         i=0; until grep -qx \"pid \$p\" target/suite/.running/owner 2>/dev/null || [ \$i -ge 50 ]; do sleep 0.2; i=\$((i + 1)); done; }"
     echo "suite $TIER started on $HOST — read it with: scripts/suite.sh --result"
     exit 0

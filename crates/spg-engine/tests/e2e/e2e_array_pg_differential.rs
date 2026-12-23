@@ -1,7 +1,7 @@
 //! v7.37.16 — array function/operator PG18 differential corpus.
 //!
 //! Each assertion below is the live PostgreSQL 18 answer (captured
-//! on the mini bench container, `psql -tA`). This file pins the
+//! on the bench container, `psql -tA`). This file pins the
 //! corrections made in the same commit:
 //!   * `array_length` on an empty array → NULL (not 0).
 //!   * `array_position(arr, NULL)` matches a NULL element

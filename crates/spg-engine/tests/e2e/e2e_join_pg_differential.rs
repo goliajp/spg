@@ -1,7 +1,7 @@
 //! v7.37.16 — JOIN edge-case PostgreSQL 18 differential corpus (10th sweep).
 //!
 //! Every expected value below is the live PostgreSQL 18 answer captured on the
-//! mini bench container (`psql -tA`). Each multi-row join is rendered to a
+//! bench container (`psql -tA`). Each multi-row join is rendered to a
 //! single deterministic scalar with `string_agg(... ORDER BY ...)` and
 //! `coalesce(...,'X'/'N'/'<empty>')` so NULL-fills and row counts are all
 //! visible in one comparison string. The focus is the EDGE cases the biz e2e

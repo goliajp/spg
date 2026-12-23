@@ -17,7 +17,7 @@
 //! `scaled / 10^scale` widening `value_to_f64` uses) so acceptance
 //! matches PG. Purely additive — Float/Int behavior is byte-identical.
 //!
-//! Ground truth captured from live PostgreSQL 18.4 on 2026-07-04 (mini
+//! Ground truth captured from live PostgreSQL 18.4 on 2026-07-04 (the
 //! docker `spg-bench-postgres`, db `bench`). Float-valued results are
 //! asserted within a 1e-9 absolute tolerance (embeds the PG reference
 //! value; a rejection would surface as `<ERR>` and fail); exact-typed

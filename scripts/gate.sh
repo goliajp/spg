@@ -32,7 +32,7 @@
 # single tier — its harnesses are corpus-driven, not #[ignore]-split.
 #
 # Usage: scripts/gate.sh <lint|unit|e2e|gates|gates-timing|biz|dogfood|perf|all> [--full]
-# Offload to the mini.local testbed: scripts/test-on-mini.sh <same args>
+# Offload to a testbed: scripts/test-on-testbed.sh <same args>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -168,7 +168,7 @@ run_e2e() {
     # Overridable from the environment; a dead server still reds.
     export RUST_TEST_THREADS="${RUST_TEST_THREADS:-6}"
     export SPG_TEST_SPAWN_DEADLINE_SECS="${SPG_TEST_SPAWN_DEADLINE_SECS:-30}"
-    # 9.2.0 — three harnesses at a time. Measured on lx64, same build,
+    # 9.2.0 — three harnesses at a time. Measured on x86_64 Linux, same build,
     # alternating: one at a time 189 s and 147 s, three at a time 98 s
     # and 95 s, all four 48/48 harnesses and 10,096 tests green (load
     # 20-42 from other work on the machine throughout).

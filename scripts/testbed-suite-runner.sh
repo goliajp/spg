@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs suite.sh ON the testbed, detached, sentinel on completion —
-# the suite twin of mini-gate-runner.sh (S1.4; same reasoning: a file
+# the suite twin of testbed-gate-runner.sh (S1.4; same reasoning: a file
 # has one level of quoting, an inline ssh command has three).
 set -u
+: "${SPG_TESTBED_LOCK:?not set; the caller passes the path of the lock command}"
 cd "$(dirname "$0")/.."
 export PATH=/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH
 LOG=/tmp/spg-suite.log
@@ -11,11 +12,11 @@ RUNNING=target/suite/.running
 if [ "${1:-}" != --locked ]; then
     # The pre-commit hook leaves the copy alone while target/suite/.running
     # names a live pid, and suite-run makes its own marker only once it is
-    # built, so the copy is marked here for the whole wait for the bench
+    # built, so the copy is marked here for the whole wait for the job
     # lock. The exec keeps this pid, which the launch records.
     mkdir -p "$RUNNING"
     printf 'pid %s\ntier %s\nhost %s\n' "$$" "$1" "$(hostname -s)" > "$RUNNING/owner"
-    exec /usr/local/bin/bench-lock heavy --key "spg:suite:$1" bash "$0" --locked "$$" "$@"
+    exec "$SPG_TESTBED_LOCK" heavy --key "spg:suite:$1" bash "$0" --locked "$$" "$@"
 fi
 waited_as=$2
 shift 2

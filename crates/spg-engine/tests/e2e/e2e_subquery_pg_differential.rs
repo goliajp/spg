@@ -1,7 +1,7 @@
 //! v7.37.16 — subquery-semantics PG18 differential corpus (13th sweep).
 //!
 //! Every assertion below is the live PostgreSQL 18.4 answer captured on the
-//! mini bench container (`psql -tA`, NULL rendered `<NULL>` via
+//! bench container (`psql -tA`, NULL rendered `<NULL>` via
 //! `coalesce(...::text,'<NULL>')`, error cases run to observe whether PG
 //! raises vs returns). This sweep targets the expression/predicate-position
 //! subquery surface that prior sweeps had not directly covered:

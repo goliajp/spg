@@ -38,6 +38,8 @@ pub mod isolib;
 pub mod normlib;
 
 #[cfg(test)]
+mod testbed_tests;
+#[cfg(test)]
 mod trim_rebuild_tests;
 
 pub mod snapdiff {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# trim-debug-target.sh <copy> [limit-kb] — on a runner, under its bench
+# trim-debug-target.sh <copy> [limit-kb] — on a runner, under its job
 # lock: empty <copy>/target/debug once it is over the limit (25 GiB).
 #
 # Every distinct cargo selection leaves its own full set of test binaries
@@ -24,7 +24,7 @@ set -euo pipefail
 copy=$(cd "${1:?usage: $0 <copy> [limit-kb]}" && pwd -P)
 limit=${2:-$((25 * 1024 * 1024))}
 debug=$copy/target/debug
-bench_lock=/usr/local/bin/bench-lock
+lock=${SPG_TESTBED_LOCK:?not set; the caller passes the path of the lock command}
 
 refuse() { echo "trim: $*" >&2; exit 2; }
 leave() { echo "trim: $*; target/debug left as it is"; exit 0; }
@@ -68,7 +68,7 @@ while [ "$p" -gt 1 ]; do
     ancestors="$ancestors$p "
     p=$(ps -o ppid= -p "$p" | tr -d ' ')
 done
-entries=$("$bench_lock" status | awk -F '\t' '
+entries=$("$lock" status | awk -F '\t' '
     /^[0-9]+\t(heavy|bench|gui|hold)\t/ { pid = $1 }
     pid && match($NF, /(^| )cwd=/) { print pid, substr($NF, RSTART + RLENGTH); pid = "" }')
 held=""
@@ -76,11 +76,11 @@ while read -r pid dir; do
     [ "$dir" -ef "$copy" ] || continue
     case $ancestors in
         *" $pid "*) held=1 ;;
-        *) leave "another job is using $copy (bench-lock pid $pid)" ;;
+        *) leave "another job is using $copy (lock pid $pid)" ;;
     esac
 done <<<"$entries"
 # without its own entry the list above proves nothing about the others
-[ -n "$held" ] || leave "bench-lock does not list this job in $copy"
+[ -n "$held" ] || leave "the lock does not list this job in $copy"
 
 size=$(du -sk "$debug" | cut -f1)
 [ "$size" -gt "$limit" ] || { rebuild; exit 0; }

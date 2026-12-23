@@ -4,8 +4,8 @@
 //! replaced, by key, to log an update rather than a delete and an insert.
 //! It paired them by scanning every replaced key for each written row, so
 //! an `UPDATE` of every row cost the square of the table: 10,000 rows took
-//! 0.21 s and 100,000 rows 16.3 s on firefly, where PostgreSQL 18 takes
-//! 0.2 s for the latter.
+//! 0.21 s and 100,000 rows 16.3 s on an arm64 Linux runner, where
+//! PostgreSQL 18 takes 0.2 s for the latter.
 //!
 //! This gate asserts the shape: logging four times the rows may cost at
 //! most eight times as much. Pairing by key is linear (four times); the

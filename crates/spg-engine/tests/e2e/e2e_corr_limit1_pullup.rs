@@ -200,7 +200,7 @@ fn pullup_declined_when_limit_is_not_1() {
 #[test]
 fn pullup_fires_on_mailrs_subq3_shape() {
     // mailrs prod subq 3 shape (single-table m3 with two non-corr
-    // predicates + LEFT() projection over a TEXT column). The mini
+    // predicates + LEFT() projection over a TEXT column). The
     // perf-gate baseline shows pullup didn't fire on the full prod
     // SQL — pin the minimal repro here so we can see WHY in unit-test
     // form rather than chasing a 100k bench.
@@ -224,7 +224,7 @@ fn pullup_fires_on_mailrs_subq3_shape() {
     // verify the pass DOES NOT fire while the existing per-row /
     // batch resolver still produces the correct per-key latest result.
     // The counter assertion catches accidental re-activation:
-    // re-enabling must come with a fresh mini perf bench because the
+    // re-enabling must come with a fresh perf bench because the
     // dormant decision is driven by the +35 % 100 k regression.
     let before = PULLUP_LIMIT1_FIRE_COUNT.load(Ordering::Relaxed);
     let pulled = rows_of(
@@ -242,7 +242,7 @@ fn pullup_fires_on_mailrs_subq3_shape() {
     let fired = PULLUP_LIMIT1_FIRE_COUNT.load(Ordering::Relaxed) - before;
     assert_eq!(
         fired, 0,
-        "phase 2 is dormant; counter must stay 0. Re-bench mini if you reactivate."
+        "phase 2 is dormant; counter must stay 0. Re-bench if you reactivate."
     );
     assert_eq!(pulled.len(), 3);
     // t1 latest non-null/non-empty body = 'latest-t1' (200)

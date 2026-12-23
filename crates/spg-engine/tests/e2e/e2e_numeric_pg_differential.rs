@@ -1,7 +1,7 @@
 //! Numeric function / formatting differential corrections vs PostgreSQL 18.
 //!
 //! Every expected value in this file was captured live from PG 18.4
-//! (`psql -tAc`) on the mini bench container. It guards the CLEAR-BUG
+//! (`psql -tAc`) on the bench container. It guards the CLEAR-BUG
 //! fixes found by a differential sweep of the numeric surface:
 //!
 //!   1. `to_char(number, fmt)` numeric form was rewritten to match PG

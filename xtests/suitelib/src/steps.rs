@@ -501,7 +501,7 @@ pins-current: slowest —    11s wall      2.9s in-test  spg-engine::e2e";
 /// legs configured HERE, never from operator env: PERF blocked two
 /// release trains for missing URIs before this step existed.
 ///
-/// Environment detection is by artifact, not hostname: the mini
+/// Environment detection is by artifact, not hostname: the
 /// testbed carries `~/spgbench/bin/psql` (a docker-exec wrapper whose
 /// container reaches the host as `host.docker.internal`); anywhere
 /// else uses local psql and 127.0.0.1 for both legs. Both configs keep
@@ -725,7 +725,7 @@ pub fn perf_sweep(root: &Path, runid: &str, with_shipped_panel: bool) -> Result<
         // 9.0.0 — the JUDGED leg gets a twin too, for the same reason the
         // other side has baselines: without one, a cell where the judged
         // PROCESS was simply slower had nothing to be measured against
-        // and read as a verdict about the collation. Measured on mini
+        // and read as a verdict about the collation. Measured on the testbed
         // with BOTH legs under `C` — nothing for the panel to vary — it
         // still called `400000 top-N LIMIT 10` a LOSS, 9.270-9.532
         // against 6.152-6.473, server-reported 9.203 against 6.068.
@@ -1655,7 +1655,7 @@ pub fn generative(root: &Path, runid: &str) -> Result<String, String> {
     // gendiff is a HOST binary dialing the oracle's published port, so
     // the leg is always 127.0.0.1 — `host.docker.internal` is a name
     // only resolvable INSIDE containers (the perf sweep uses it because
-    // its psql wrapper runs in one; the first mini full to reach this
+    // its psql wrapper runs in one; the first full tier to reach this
     // step aborted on that borrowed detection, 2026-08-19).
     let pg_host = "127.0.0.1";
     let count = std::env::var("SPG_GENDIFF_COUNT").unwrap_or_else(|_| String::from("10000"));
@@ -1982,7 +1982,7 @@ pub fn sysbench(root: &Path, runid: &str) -> Result<String, String> {
 /// PG18 pg_dump runs against a live SPG carrying the rich shape set,
 /// must EXIT 0, and the dump must restore into a FRESH SPG and into a
 /// FRESH PG18 database with the same row counts on a canary query.
-/// pg_dump comes from the oracle container (mini) or the host
+/// pg_dump comes from the oracle container (testbed) or the host
 /// toolchain (local), same detection the sweep uses for psql.
 ///
 /// # Errors

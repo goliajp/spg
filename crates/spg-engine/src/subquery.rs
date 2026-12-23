@@ -1989,7 +1989,7 @@ impl Engine {
         // v7.37.4 A phase-2 finding (2026-06-19): the CTE rewrite
         // fires correctly on the mailrs prod subq 3 shape (verified
         // via PULLUP_LIMIT1_FIRE_COUNT in `pullup_fires_on_mailrs_subq3_shape`)
-        // but PRODUCES A REGRESSION on the full prod SQL — mini cold
+        // but PRODUCES A REGRESSION on the full prod SQL — testbed cold
         // 100k SPGE 388.5 → 523.8 ms (+35%). Root cause:
         //   1. SPG's existing `try_batch_correlated_scalar` already
         //      handles the LIMIT 1 + ORDER BY 1 shape via post-LIMIT
@@ -2910,7 +2910,7 @@ impl Engine {
         // which builds the inner set fine but then pays a per-row host-
         // expression clone + AST walk + eval to splice each EXISTS node
         // into a Bool literal (line 194-211 above). 100k join survivors ×
-        // ~1.5 µs per splice = ~150 ms on the mini cold bench. Pulling
+        // ~1.5 µs per splice = ~150 ms on the cold bench. Pulling
         // multi-col is the same shape SPG / PG / MySQL / MariaDB plan a
         // multi-key anti-join: LEFT JOIN sc ON (sc.thread_id = m.thread_id
         //   AND sc.account_address = mb.user_address [AND inner preds])

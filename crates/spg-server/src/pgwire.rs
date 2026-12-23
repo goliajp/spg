@@ -6586,7 +6586,7 @@ fn send_ready_for_query(stream: &mut dyn Write, state: u8) -> std::io::Result<()
 /// hit per liveness probe / pool keepalive / canary canary so even
 /// small per-query allocations show up on the wire-probe (~5 µs
 /// each = 50 µs / 10-alloc legacy path), and PG 18's response time
-/// for this shape is ~21 µs end-to-end on mini — every byte spent
+/// for this shape is ~21 µs end-to-end on an arm64 Mac — every byte spent
 /// on bookkeeping closes a wire-probe gap.
 fn encode_select_int_response(out: &mut Vec<u8>, n: i64, tx_state: u8) -> std::io::Result<()> {
     // RowDescription frame body: 1 field, name "?column?", type

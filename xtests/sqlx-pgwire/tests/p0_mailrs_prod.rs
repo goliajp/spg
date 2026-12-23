@@ -13,7 +13,7 @@
 //! reproducer.
 //!
 //! Both DSNs come from env so we point at the SPG and PG containers
-//! running on the mini testbed:
+//! running on the testbed:
 //!
 //!   export SPG_PG_URL='postgres://spg:@127.0.0.1:25490/spg'
 //!   export PG_URL='postgres://bench:bench@127.0.0.1:25432/bench'

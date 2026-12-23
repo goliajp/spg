@@ -24,7 +24,7 @@ impl Rules {
     /// paths = 1
     /// versions = 1
     /// [[replace]]
-    /// from = "mini.local"
+    /// from = "box.example"
     /// to = "<HOST>"
     /// ```
     ///
@@ -203,7 +203,7 @@ mod tests {
             timestamps: true,
             paths: true,
             versions: true,
-            literals: vec![("mini.local".into(), "<HOST>".into())],
+            literals: vec![("box.example".into(), "<HOST>".into())],
         };
         assert_eq!(
             r.apply("at 2026-08-17 10:31:02.123+00 ok"),
@@ -215,7 +215,7 @@ mod tests {
             "spg <VERSION> and <VERSION>"
         );
         assert_eq!(
-            r.apply("log at /tmp/spg-suite/x.log on mini.local"),
+            r.apply("log at /tmp/spg-suite/x.log on box.example"),
             "log at <PATH> on <HOST>"
         );
         // Non-matches survive untouched.

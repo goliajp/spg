@@ -58,7 +58,7 @@ thread_local! {
 ///
 /// 9.2.0 — mimalloc, not the platform allocator (`System`, glibc's malloc
 /// on the published image). Measured on sentori's ingest transaction
-/// (lx64, interleaved): server CPU per transaction 0.84 → 0.68 ms at eight
+/// (x86_64 Linux, interleaved): server CPU per transaction 0.84 → 0.68 ms at eight
 /// clients and 0.56 → 0.48 ms at one; a 1M-row INSERT … SELECT 2.2 →
 /// 1.6–1.9 s; peak RSS of that load 718 → 758 MB. Allocation had been
 /// a quarter of the branch misses and a sixth of the L1 misses of a

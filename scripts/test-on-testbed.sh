@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# test-on-mini.sh — run scripts/gate.sh on a macOS testbed runner
+# test-on-testbed.sh — run scripts/gate.sh on a macOS testbed runner
 # instead of the dev machine, so local builds/sessions and the
 # test sweep stop fighting over CPU and the cargo build lock.
 #
 # The runner is picked per run, staying on the one used last time while
-# it has room (scripts/lib/testbed.sh). remote-sync copies the working
-# tree (ignored files such as target/ never travel) to ~/work/spg-ci
-# there and gate.sh runs in it. The remote keeps its own target/ between
+# it has room (scripts/lib/testbed.sh). The sync copies the working
+# tree there (ignored files such as target/ never travel) and gate.sh
+# runs in the copy. The remote keeps its own target/ between
 # runs, so repeat runs build incrementally.
 #
-# Usage: scripts/test-on-mini.sh <gate.sh args...>
-#   scripts/test-on-mini.sh e2e
-#   scripts/test-on-mini.sh gates --full
-#   scripts/test-on-mini.sh biz       # now supported (was previously local-only)
+# Usage: scripts/test-on-testbed.sh <gate.sh args...>
+#   scripts/test-on-testbed.sh e2e
+#   scripts/test-on-testbed.sh gates --full
+#   scripts/test-on-testbed.sh biz       # now supported (was previously local-only)
 #
 # Long runs: --detach / --result
 #
-#   scripts/test-on-mini.sh --detach all    # sync, start, return
-#   scripts/test-on-mini.sh --result        # verdict, or "still running"
+#   scripts/test-on-testbed.sh --detach all    # sync, start, return
+#   scripts/test-on-testbed.sh --result        # verdict, or "still running"
 #
 # A `gate.sh all` takes over twelve minutes, and an ssh that drops in the
 # middle of one is not a failed run — it is a run that KEEPS GOING on the
@@ -40,16 +40,17 @@ cd "$(dirname "$0")/.."
 
 # shellcheck source=lib/testbed.sh
 . scripts/lib/testbed.sh
-RDIR=$TESTBED_DIR
 
 [[ $# -ge 1 ]] || { echo "usage: $0 [--detach|--result] <gate.sh args...>" >&2; exit 2; }
+testbed_config
+RDIR=$SPG_TESTBED_DIR
 
 REMOTE_LOG=/tmp/spg-gate.log
 REMOTE_DONE=/tmp/spg-gate.done
 REMOTE_PID=/tmp/spg-gate.pid
-# the runner's machine-wide bench lock, held by every gate run there so a
+# the runner's machine-wide job lock, held by every gate run there so a
 # benchmark measuring on that machine is not disturbed
-LOCK_KEY=spg:gate:mini
+LOCK_KEY=spg:gate:testbed
 
 # `--prev` reads the log the run before this one left behind.
 if [[ "$1" == "--prev" || "$1" == "--result" ]]; then
@@ -66,13 +67,13 @@ if [[ "$1" == "--result" ]]; then
     ssh "$HOST" "
         if [ -f '$REMOTE_DONE' ]; then
             grep -aE 'GATE EXIT|TOTAL |FAILING|gate\.sh .*(PASS|FAIL)' '$REMOTE_LOG' | tail -20
-        elif p=\$(cat '$REMOTE_PID' 2>/dev/null) && ps -p \"\$p\" -o command= | grep -q 'mini-gate-runner\\.sh'; then
+        elif p=\$(cat '$REMOTE_PID' 2>/dev/null) && ps -p \"\$p\" -o command= | grep -q 'testbed-gate-runner\\.sh'; then
             if [ '$REMOTE_LOG' -nt '$REMOTE_PID' ]; then
                 echo 'still running:'
                 tail -2 '$REMOTE_LOG'
             else
-                echo 'still running: waiting for the bench lock'
-                /usr/local/bin/bench-lock status | grep -a '$LOCK_KEY' || true
+                echo 'still running: waiting for the job lock'
+                '$SPG_TESTBED_LOCK' status | grep -a '$LOCK_KEY' || true
             fi
         else
             echo 'NOT RUNNING and no sentinel — the run died. Last lines:'
@@ -99,24 +100,24 @@ testbed_lock --wait
 HOST=$TESTBED_HOST
 if [[ -n "$DETACH" ]]; then
     # One runner at a time: a second would fight the first for the cargo
-    # build lock and both would look hung. Heavy jobs share the bench
+    # build lock and both would look hung. Heavy jobs share the job
     # lock, so it does not keep two gates apart; the pid the last launch
     # recorded does, and a run still alive under it refuses this one
     # before the sync below can replace the tree it is using.
-    if ssh -n "$HOST" "p=\$(cat '$REMOTE_PID' 2>/dev/null) && ps -p \"\$p\" -o command= | grep -q 'mini-gate-runner\\.sh'"; then
-        echo "a gate is still running on $HOST (pid in $REMOTE_PID) — read it with: scripts/test-on-mini.sh --result" >&2
+    if ssh -n "$HOST" "p=\$(cat '$REMOTE_PID' 2>/dev/null) && ps -p \"\$p\" -o command= | grep -q 'testbed-gate-runner\\.sh'"; then
+        echo "a gate is still running on $HOST (pid in $REMOTE_PID) — read it with: scripts/test-on-testbed.sh --result" >&2
         exit 4
     fi
 fi
 testbed_sync
-# remote-sync never sends .git. The biz / sqllogictest harnesses call
+# The sync never sends .git. The biz / sqllogictest harnesses call
 # `git rev-parse`, so the main checkout's .git goes along on its own.
 if [ -d .git ]; then
     rsync -azc --delete .git/ "$HOST:$RDIR/.git/"
 else
     ssh -n "$HOST" "cd '$RDIR' && { [ -d .git ] || git init -q; }"
 fi
-mirror_global_excludes "$HOST" "$RDIR" || true
+mirror_excludes "$HOST" "$RDIR" "$SPG_TESTBED_MARKER" || true
 
 # Stage what just arrived, because the selectors here are diffs.
 #
@@ -137,16 +138,16 @@ mirror_global_excludes "$HOST" "$RDIR" || true
 # what the selectors see. Nothing here is committed or pushed.
 ssh "$HOST" "cd '$RDIR' && git add -A" 2>/dev/null || true
 if [[ -n "$DETACH" ]]; then
-    # The runner marks the copy, then sits under the bench lock and waits
+    # The runner marks the copy, then sits under the job lock and waits
     # for it without a bound: the caller has already gone, and --result
     # reads this runner, so a run that gave up could not move anywhere.
     # The old sentinel goes first, or --result would report the previous
     # verdict while this run waits. The runner writes the log only once it
     # holds the lock, so a log older than the pid file means it is still
     # waiting. The copy lock is kept until the marker names the runner.
-    ssh -n "$HOST" "cd '$RDIR' && rm -f '$REMOTE_DONE' && { nohup bash scripts/mini-gate-runner.sh $* > /dev/null 2>&1 & p=\$!; echo \$p > '$REMOTE_PID'; \
+    ssh -n "$HOST" "cd '$RDIR' && rm -f '$REMOTE_DONE' && { SPG_TESTBED_LOCK='$SPG_TESTBED_LOCK' nohup bash scripts/testbed-gate-runner.sh $* > /dev/null 2>&1 & p=\$!; echo \$p > '$REMOTE_PID'; \
         i=0; until grep -qx \"pid \$p\" target/suite/.running/owner 2>/dev/null || [ \$i -ge 50 ]; do sleep 0.2; i=\$((i + 1)); done; }"
-    echo "started on $HOST — read it with: scripts/test-on-mini.sh --result"
+    echo "started on $HOST — read it with: scripts/test-on-testbed.sh --result"
     exit 0
 fi
 
@@ -157,13 +158,13 @@ fi
 # but not to its children, making biz dump_compat / data_compat fail
 # silently while sqllogictest (which doesn't shell out to docker) passed.
 #
-# Under the bench lock, waiting for it as long as the pick waits for a
-# runner. bench-lock exits 75 when it gives up; the gate's own 75 is
+# Under the job lock, waiting for it as long as the pick waits for a
+# runner. The lock command exits 75 when it gives up; the gate's own 75 is
 # folded into 1 so that status means only "never started".
 wait_lock=${SPG_TESTBED_MAX_WAIT:-1800}
 rc=0
 ssh "$HOST" "export PATH=/Applications/OrbStack.app/Contents/MacOS/xbin:\$PATH && cd '$RDIR' \
-    && exec /usr/local/bin/bench-lock heavy --max-wait $wait_lock --key $LOCK_KEY \
+    && exec '$SPG_TESTBED_LOCK' heavy --max-wait $wait_lock --key $LOCK_KEY \
         bash -c 'scripts/gate.sh \"\$@\"; rc=\$?; [ \$rc -ne 75 ] || rc=1; exit \$rc' gate $*" || rc=$?
-[ "$rc" -ne 75 ] || echo "the bench lock on $HOST did not let the gate start within $wait_lock s" >&2
+[ "$rc" -ne 75 ] || echo "the job lock on $HOST did not let the gate start within $wait_lock s" >&2
 exit $rc

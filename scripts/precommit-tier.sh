@@ -36,9 +36,10 @@
 # passed as SPG_CHANGED_FILES: a testbed's own HEAD is wherever it was
 # last left and says nothing about this commit.
 #
-# The testbed is a macOS runner `devops runner pick` names, staying on
-# the one used last time while it has room (scripts/lib/testbed.sh); a
-# Linux runner when no macOS one can take it. The copy is ~/work/spg-ci.
+# The testbed is a macOS runner the site's pick command names, staying on
+# the one used last time while it has room; a Linux runner when no macOS
+# one can take it. scripts/lib/testbed.sh lists the configuration this
+# needs; without it nothing starts and the commit is refused.
 #
 # The tier never runs on the machine that commits: tests do not run on
 # the development box. When no runner can take the commit, the hook asks
@@ -47,13 +48,14 @@
 # Env:
 #   SPG_TESTBED=<device>    try this runner first; a pick follows when it is busy
 #   SPG_TESTBED_MAX_WAIT    seconds each pick waits for a runner (default 300)
-#   SPG_PRECOMMIT_RUNNER_WAIT  seconds a runner's bench lock may hold the
+#   SPG_PRECOMMIT_RUNNER_WAIT  seconds a runner's job lock may hold the
 #                           tier back before the next runner is tried (default 300)
 #   SPG_PRECOMMIT_MAX_WAIT  seconds before the commit is refused (default 3600)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=lib/testbed.sh
 . scripts/lib/testbed.sh
+testbed_config
 
 # `ssh -n` everywhere. A hook must not consume the caller's stdin, and
 # ssh reads it by default: `git commit -F -` takes its message from
@@ -94,7 +96,7 @@ try_testbed() {
 }
 
 grade_on_testbed() {
-    local host=$TESTBED_HOST path=$TESTBED_DIR
+    local host=$TESTBED_HOST path=$SPG_TESTBED_DIR
     ssh -n -o BatchMode=yes -o ConnectTimeout=4 "$host" true 2>/dev/null || {
         echo "precommit: ${host} not reachable"
         return 1
@@ -112,15 +114,16 @@ grade_on_testbed() {
         echo "precommit: ${host} is running a tier of its own"
         return 1
     fi
-    # remote-sync makes and registers the copy; the second pass below
+    # the sync makes and registers the copy; the second pass below
     # then makes it exactly the index being committed
     testbed_sync >&2 || {
-        echo "precommit: remote-sync to ${TESTBED_DEVICE} failed"
+        echo "precommit: the sync to ${TESTBED_DEVICE} failed"
         return 1
     }
-    ssh -n "$host" "cd ${path} && { [ -d .git ] || git init -q; }" || return 1
+    ssh -n "$host" "cd ${path} && { [ -d .git ] || git init -q; } && mkdir -p .git/info \
+        && printf '/%s\n' '${SPG_TESTBED_MARKER}' > .git/info/exclude" || return 1
     rsync -rlpcz --delete --filter='P /target/' --filter='P /.git/' \
-        --filter='P /.remote-sync' "$stage/" "${host}:${path}/" || {
+        --filter="P /${SPG_TESTBED_MARKER}" "$stage/" "${host}:${path}/" || {
         echo "precommit: rsync to ${host} failed"
         return 1
     }
@@ -137,20 +140,20 @@ grade_on_testbed() {
         return 1
     fi
     echo "precommit: on ${host}, tree ${local_tree} — the same bytes this commit carries"
-    # under the machine's bench lock: a benchmark measuring there is not
+    # under the machine's job lock: a benchmark measuring there is not
     # disturbed. The release server is rebuilt first: ironrule-smoke runs
     # it, and a binary left by an earlier copy would grade other code.
     # Before it, a target/debug that has outgrown its limit is emptied and
     # what the tier's timed steps need from it is built again, untimed.
     # The wait for that lock is bounded: on a loaded runner it held a new
     # heavy job back until the load dropped, once for over 80 minutes.
-    # bench-lock exits 75 when it gives up; the tier's own 75 is folded
+    # The lock command exits 75 when it gives up; the tier's own 75 is folded
     # into 1 so that status means only "never started".
     local rc=0
     ssh -n "$host" "cd ${path} && export PATH=\$HOME/.orbstack/bin:\$PATH \
         && { [ ! -f \$HOME/.cargo/env ] || . \$HOME/.cargo/env; } \
-        && export SPG_CHANGED_FILES=$(printf '%q' "$changed") \
-        && /usr/local/bin/bench-lock heavy --max-wait ${runner_wait} --key spg:suite:precommit bash -c \
+        && export SPG_CHANGED_FILES=$(printf '%q' "$changed") SPG_TESTBED_LOCK='${SPG_TESTBED_LOCK}' \
+        && \"\$SPG_TESTBED_LOCK\" heavy --max-wait ${runner_wait} --key spg:suite:precommit bash -c \
             'bash scripts/trim-debug-target.sh . && cargo build -q --release -p spg-server && bash scripts/suite.sh precommit; rc=\$?; [ \$rc -ne 75 ] || rc=1; exit \$rc'" ||
         rc=$?
     if [ "$rc" -eq 75 ]; then
@@ -164,7 +167,7 @@ grade_on_testbed() {
 # Each pass: the named runner, then a pick that waits at most
 # SPG_TESTBED_MAX_WAIT for macOS, then one for Linux; a runner whose copy
 # another worktree's hook holds is passed over, and so is one whose
-# bench lock kept the tier waiting SPG_PRECOMMIT_RUNNER_WAIT earlier in
+# job lock kept the tier waiting SPG_PRECOMMIT_RUNNER_WAIT earlier in
 # the same pass. try_testbed exits with the tier's status once a runner
 # grades the commit.
 export SPG_TESTBED_MAX_WAIT=${SPG_TESTBED_MAX_WAIT:-300}

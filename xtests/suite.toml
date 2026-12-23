@@ -115,7 +115,7 @@ tier = "prerelease"
 name = "no-std"
 impl = "external"
 cmd = "CARGO_TARGET_DIR=target/no-std cargo build -q --locked -p spg-engine -p spg-storage -p spg-sql -p spg-wire -p spg-crypto -p spg-audit --no-default-features"
-# not yet observed as a step; 19 s incremental on lx64 by hand
+# not yet observed as a step; 19 s incremental on an x86_64 Linux runner by hand
 budget_s = 120
 
 [[step]]
@@ -126,7 +126,7 @@ tier = "prerelease"
 name = "supply-chain"
 impl = "external"
 cmd = "cargo deny check && cargo audit"
-# 1.5 s for both on studio with fetched advisory databases; a first run
+# 1.5 s for both on the development Mac with fetched advisory databases; a first run
 # also fetches them
 budget_s = 120
 

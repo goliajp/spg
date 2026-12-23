@@ -251,7 +251,7 @@ impl Roster {
 
     /// As [`Self::spawn_server`], with an explicit pgwire bind address —
     /// `0.0.0.0` when a docker-resident client must reach the host leg
-    /// through `host.docker.internal` (the sweep on mini, S1.2).
+    /// through `host.docker.internal` (the sweep on the testbed, S1.2).
     ///
     /// # Errors
     /// As [`Self::spawn_server`].

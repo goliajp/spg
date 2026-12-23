@@ -7,6 +7,7 @@
 # through, and the first version of it silently failed to launch. A file
 # has one level.
 set -u
+: "${SPG_TESTBED_LOCK:?not set; the caller passes the path of the lock command}"
 cd "$(dirname "$0")/.."
 export PATH=/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH
 LOG=/tmp/spg-gate.log
@@ -16,11 +17,11 @@ if [ "${1:-}" != --locked ]; then
     # The pre-commit hook leaves the copy alone while target/suite/.running
     # names a live pid, and the launch lets the copy lock go once this
     # marker names its pid, so the copy is marked here for the wait for
-    # the bench lock and the whole run. The exec keeps this pid, which the
+    # the job lock and the whole run. The exec keeps this pid, which the
     # launch records, and the runner hands the marker on to its own pid.
     mkdir -p "$RUNNING"
     printf 'pid %s\ntier gate\nhost %s\n' "$$" "$(hostname -s)" > "$RUNNING/owner"
-    exec /usr/local/bin/bench-lock heavy --key spg:gate:mini bash "$0" --locked "$$" "$@"
+    exec "$SPG_TESTBED_LOCK" heavy --key spg:gate:testbed bash "$0" --locked "$$" "$@"
 fi
 waited_as=$2
 shift 2

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 /// v7.37 (round 826) — a clock for the transient gates that measures the
 /// work instead of the machine. The three ms-budget gates below ran on
-/// wall time, and their budgets leave about 1.5x over a quiet mini
+/// wall time, and their budgets leave about 1.5x over a quiet arm64 Mac
 /// (pb_insert_mut: 29-35 ms of 50; push_mut: 51 of 75, 2026-06-11) —
 /// which is margin against the code, not against the testbed. The gate
 /// runner shares that testbed with whatever else the session is doing,
@@ -246,7 +246,7 @@ fn pb_insert_mut_100k_under_50ms() {
 /// tail（O(BRANCH) 上限，对 `T = Row` ~600 ns/row），所以 200 ms gate（v4.38）反映的是
 /// `push` 的成本。`push_mut` 用 `Arc::make_mut` 在 Arc 唯一拥有时直接 in-place mutate
 /// tail，恢复 `Vec::push` 同级 ~10-30 ns/row。75 ms gate 在开发机留 ~3×、
-/// mini testbed（实测 51 ms，2026-06-11）留 ~1.5× 余量；path-copy 回退
+/// Mac testbed（实测 51 ms，2026-06-11）留 ~1.5× 余量；path-copy 回退
 /// （~600 ns/row ≈ 600 ms）仍远超 gate，回归捕获力不变。
 /// 这是 spg-embedded 流式 INSERT 路径恢复 baseline 吞吐的关键。
 #[test]
@@ -658,7 +658,7 @@ fn cosine_dim128_under_50ns() {
     let per_call_ns = elapsed.as_nanos() / N_PAIRS as u128;
     eprintln!("cosine_dim128: {per_call_ns} ns/pair (over {N_PAIRS} pairs)");
     // 60 ns budget vs the NEON dispatch target: dev box measures ~40 ns,
-    // the mini testbed 53 ns (2026-06-11) — both NEON; the scalar
+    // the Mac testbed 53 ns (2026-06-11) — both NEON; the scalar
     // fallback this gate exists to catch is ~130 ns and still blows it.
     // x86_64 hosts always take the scalar path; gate aarch64-only —
     // same pattern as `sq8_adc_l2_asymmetric_neon_dim128_under_50ns`.
