@@ -38,8 +38,12 @@ SELECT k FROM ci_t WHERE s = 'ALPHA'
 ----
 1
 
-statement ok
+# A TEXT column needs a key length (9.7.2: ERROR 1170).
+statement error
 CREATE INDEX ci_t_s ON ci_t (s)
+
+statement ok
+CREATE INDEX ci_t_s ON ci_t (s(20))
 
 query I
 SELECT k FROM ci_t WHERE s = 'ALPHA'
@@ -76,6 +80,54 @@ SELECT k FROM ci_t ORDER BY s
 
 query I
 SELECT k FROM ci_t ORDER BY s LIMIT 2
+----
+1
+2
+
+# VARCHAR takes an index on the whole value.
+statement ok
+CREATE TABLE ci_v (k INT, s VARCHAR(20))
+
+statement ok
+INSERT INTO ci_v VALUES (1,'alpha'),(2,'Beta'),(3,'GAMMA'),(4,'delta')
+
+statement ok
+CREATE INDEX ci_v_s ON ci_v (s)
+
+query I
+SELECT k FROM ci_v WHERE s = 'ALPHA'
+----
+1
+
+query I
+SELECT k FROM ci_v WHERE s IN ('ALPHA','BETA') ORDER BY k
+----
+1
+2
+
+query I
+SELECT k FROM ci_v WHERE s >= 'DELTA' ORDER BY k
+----
+3
+4
+
+query I
+SELECT k FROM ci_v WHERE s BETWEEN 'ALPHA' AND 'DELTA' ORDER BY k
+----
+1
+2
+4
+
+query I
+SELECT k FROM ci_v ORDER BY s
+----
+1
+2
+4
+3
+
+query I
+SELECT k FROM ci_v ORDER BY s LIMIT 2
 ----
 1
 2
@@ -119,8 +171,11 @@ CREATE TABLE ci_b (k INT, s TEXT COLLATE utf8mb4_bin)
 statement ok
 INSERT INTO ci_b VALUES (1,'alpha'),(2,'Beta')
 
-statement ok
+statement error
 CREATE INDEX ci_b_s ON ci_b (s)
+
+statement ok
+CREATE INDEX ci_b_s ON ci_b (s(20))
 
 query I
 SELECT k FROM ci_b WHERE s = 'ALPHA'
@@ -128,6 +183,24 @@ SELECT k FROM ci_b WHERE s = 'ALPHA'
 
 query I
 SELECT k FROM ci_b WHERE s = 'alpha'
+----
+1
+
+statement ok
+CREATE TABLE ci_vb (k INT, s VARCHAR(20) COLLATE utf8mb4_bin)
+
+statement ok
+INSERT INTO ci_vb VALUES (1,'alpha'),(2,'Beta')
+
+statement ok
+CREATE INDEX ci_vb_s ON ci_vb (s)
+
+query I
+SELECT k FROM ci_vb WHERE s = 'ALPHA'
+----
+
+query I
+SELECT k FROM ci_vb WHERE s = 'alpha'
 ----
 1
 
@@ -149,11 +222,17 @@ INSERT INTO jn_a VALUES (1,'alpha'),(2,'Beta')
 statement ok
 INSERT INTO jn_b VALUES (10,'ALPHA'),(20,'beta')
 
-statement ok
+statement error
 CREATE INDEX jn_a_s ON jn_a (s)
 
-statement ok
+statement error
 CREATE INDEX jn_b_s ON jn_b (s)
+
+statement ok
+CREATE INDEX jn_a_s ON jn_a (s(20))
+
+statement ok
+CREATE INDEX jn_b_s ON jn_b (s(20))
 
 query II
 SELECT jn_a.k, jn_b.k FROM jn_a JOIN jn_b ON jn_a.s = jn_b.s ORDER BY jn_a.k
@@ -187,6 +266,68 @@ query I
 SELECT count(*) FROM jn_a WHERE s >= 'ALPHA'
 ----
 2
+
+# The same joins and counts with whole-value keys.
+statement ok
+CREATE TABLE jv_a (k INT, s VARCHAR(20))
+
+statement ok
+CREATE TABLE jv_b (k INT, s VARCHAR(20))
+
+statement ok
+INSERT INTO jv_a VALUES (1,'alpha'),(2,'Beta')
+
+statement ok
+INSERT INTO jv_b VALUES (10,'ALPHA'),(20,'beta')
+
+statement ok
+CREATE INDEX jv_a_s ON jv_a (s)
+
+statement ok
+CREATE INDEX jv_b_s ON jv_b (s)
+
+query II
+SELECT jv_a.k, jv_b.k FROM jv_a JOIN jv_b ON jv_a.s = jv_b.s ORDER BY jv_a.k
+----
+1
+10
+2
+20
+
+query II
+SELECT jv_a.k, jv_b.k FROM jv_a LEFT JOIN jv_b ON jv_a.s = jv_b.s ORDER BY jv_a.k
+----
+1
+10
+2
+20
+
+query I
+SELECT jv_a.k FROM jv_a JOIN jv_b ON jv_a.k * 10 = jv_b.k WHERE jv_b.s = 'ALPHA'
+----
+1
+
+query I
+SELECT count(*) FROM jv_a WHERE s IN ('ALPHA','BETA')
+----
+2
+
+query I
+SELECT count(*) FROM jv_a WHERE s >= 'ALPHA'
+----
+2
+
+statement ok
+DROP TABLE jv_a
+
+statement ok
+DROP TABLE jv_b
+
+statement ok
+DROP TABLE ci_v
+
+statement ok
+DROP TABLE ci_vb
 
 statement ok
 DROP TABLE jn_a

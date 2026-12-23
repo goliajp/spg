@@ -31,8 +31,12 @@ parents
 statement ok
 CREATE TABLE idxtbl (id INT NOT NULL, name TEXT NOT NULL)
 
-statement ok
+# A TEXT column needs a key length (9.7.2: ERROR 1170).
+statement error
 CREATE INDEX idx_n ON idxtbl (name)
+
+statement ok
+CREATE INDEX idx_n ON idxtbl (name(20))
 
 query TTT
 SELECT table_name, index_name, column_name
@@ -41,6 +45,11 @@ FROM information_schema.STATISTICS WHERE index_name = 'idx_n'
 idxtbl
 idx_n
 name
+
+query I
+SELECT sub_part FROM information_schema.STATISTICS WHERE index_name = 'idx_n'
+----
+20
 
 # ROUTINES is empty.
 query I

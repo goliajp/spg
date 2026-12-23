@@ -17,9 +17,13 @@ CREATE TABLE IF NOT EXISTS notes (id INT NOT NULL, body TEXT)
 statement ok
 CREATE TABLE IF NOT EXISTS notes (id INT NOT NULL, body TEXT)
 
+# MySQL wants an AUTO_INCREMENT column to be a key (9.7.2: ERROR 1075).
+statement error
+CREATE TABLE counters (id BIGINT AUTO_INCREMENT NOT NULL, label TEXT)
+
 # AUTO_INCREMENT fills in omitted integer columns.
 statement ok
-CREATE TABLE counters (id BIGINT AUTO_INCREMENT NOT NULL, label TEXT)
+CREATE TABLE counters (id BIGINT AUTO_INCREMENT NOT NULL PRIMARY KEY, label TEXT)
 
 statement ok
 INSERT INTO counters (label) VALUES ('alpha')
@@ -52,7 +56,9 @@ manual
 101
 after-manual
 
-# IF NOT EXISTS works for CREATE INDEX too.
+# IF NOT EXISTS works for CREATE INDEX too. This is MariaDB's syntax,
+# which the MySQL session takes for MariaDB clients; MySQL 9.7.2 refuses it
+# (ERROR 1064).
 statement ok
 CREATE INDEX IF NOT EXISTS by_id ON counters (id)
 

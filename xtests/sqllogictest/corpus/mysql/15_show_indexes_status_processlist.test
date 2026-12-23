@@ -5,8 +5,12 @@ dialect mysql
 statement ok
 CREATE TABLE t (id INT NOT NULL, name TEXT NOT NULL)
 
-statement ok
+# A TEXT column needs a key length (9.7.2: ERROR 1170).
+statement error
 CREATE INDEX idx_t_name ON t (name)
+
+statement ok
+CREATE INDEX idx_t_name ON t (name(20))
 
 # SHOW INDEXES.
 statement ok

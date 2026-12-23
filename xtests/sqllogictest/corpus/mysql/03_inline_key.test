@@ -60,13 +60,22 @@ first
 2
 second
 
+# A TEXT column needs a key length (9.7.2: ERROR 1170).
+statement error
+CREATE TABLE tags (
+  id INT NOT NULL,
+  slug TEXT,
+  PRIMARY KEY (id),
+  KEY (slug)
+)
+
 # Anonymous KEY (no name) — engine synthesises a name.
 statement ok
 CREATE TABLE tags (
   id INT NOT NULL,
   slug TEXT,
   PRIMARY KEY (id),
-  KEY (slug)
+  KEY (slug(20))
 )
 
 statement ok

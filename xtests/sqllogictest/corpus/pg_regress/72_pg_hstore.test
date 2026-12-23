@@ -14,11 +14,17 @@ INSERT INTO config VALUES
     (5, 'a=>NULL, b=>"world"'),
     (6, 'k=>1, k=>2')
 
-# Cast to text → canonical PG `"k"=>"v"` form.
+# Cast to text → canonical PG `"k"=>"v"` form, shorter keys first and
+# keys of one length in byte order.
 query T
 SELECT props::text FROM config WHERE id = 1
 ----
-"theme"=>"dark", "lang"=>"en"
+"lang"=>"en", "theme"=>"dark"
+
+query T
+SELECT 'bb=>1, a=>2, ccc=>3, ab=>4'::hstore::text
+----
+"a"=>"2", "ab"=>"4", "bb"=>"1", "ccc"=>"3"
 
 query T
 SELECT props::text FROM config WHERE id = 2

@@ -107,6 +107,9 @@ v7.38.18 on 2026-08-23.
 | Collation semantics (`utf8mb4_*`) | ✅ | v7.38.13–18: case folding, `PAD SPACE` vs `NO PAD`, and index keys that agree with the scan |
 | `SHOW WARNINGS` / `SHOW COUNT(*) WARNINGS` / `@@warning_count` | ✅ | v7.38.17–18, including the diagnostics area's lifetime |
 
+A MySQL session also accepts PostgreSQL's cast `expr::type`, as in
+`SELECT flag::INT FROM t`, which MySQL refuses with error 1064.
+
 ### SELECT warning counts in SPG 9.2
 
 After `SELECT CAST('7x' AS SIGNED)`, clients receive one warning in the

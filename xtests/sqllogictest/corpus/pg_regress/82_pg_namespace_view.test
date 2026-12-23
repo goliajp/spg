@@ -23,13 +23,16 @@ SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'information_schema'
 #
 # A count is meaningless on PG too: PG18's pg_namespace is dominated by
 # per-session pg_temp_N / pg_toast_temp_N rows, so the number there is a
-# property of who has connected recently.
+# property of who has connected recently. On a session with no temporary
+# table PG 18.6 lists information_schema, pg_catalog, pg_toast and public;
+# pg_spg is SPG's own.
 query T
 SELECT nspname FROM pg_catalog.pg_namespace ORDER BY nspname
 ----
 information_schema
 pg_catalog
 pg_spg
+pg_toast
 public
 
 query I

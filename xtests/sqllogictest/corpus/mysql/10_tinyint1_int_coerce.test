@@ -1,11 +1,8 @@
-# v7.17.0 Phase 3.P0-46 — MySQL TINYINT(1) INSERT-time int → bool.
-#
-# Phase 4.3 (`06_tinyint_bool.test`) made `TINYINT(1)` classify as
-# BOOL at CREATE-TABLE time. mysqldump emits boolean values as the
-# integer literals `0` / `1`, so the INSERT path has to coerce them
-# silently. Truthiness is MySQL-shaped: any non-zero is true.
+# MySQL's TINYINT(1) is an integer column: the 1 is a display width, so a
+# value from -128 to 127 is stored as written. mysqldump writes booleans
+# as the integer literals `0` / `1`.
 
-# Integer 0 / 1 literals land in the TINYINT(1) (BOOL-typed) column.
+# Integer 0 / 1 literals land in the TINYINT(1) column.
 dialect mysql
 
 statement ok
@@ -24,7 +21,7 @@ SELECT id, active::INT FROM flags
 3
 1
 
-# Non-zero is truthy (matches `mysql>` shell behaviour).
+# A value other than 0 and 1 is kept, not reduced to 1.
 statement ok
 CREATE TABLE truthy (id INT NOT NULL, flag TINYINT(1) NOT NULL)
 
@@ -35,13 +32,37 @@ query II rowsort
 SELECT id, flag::INT FROM truthy
 ----
 1
+2
+2
+99
+3
+-1
+
+query II rowsort
+SELECT id, CAST(flag AS SIGNED) FROM truthy
+----
 1
 2
+2
+99
+3
+-1
+
+# Any non-zero value is true, though not equal to TRUE.
+query III rowsort
+SELECT id, flag IS TRUE, flag = TRUE FROM truthy
+----
 1
+1
+0
+2
+1
+0
 3
 1
+0
 
-# UPDATE with int literal also coerces.
+# UPDATE takes an int literal too.
 statement ok
 CREATE TABLE toggles (id INT NOT NULL, active TINYINT(1) NOT NULL)
 
@@ -73,7 +94,7 @@ NULL
 3
 1
 
-# Phase 4.3 boolean literal path is unaffected (regression check).
+# TRUE and FALSE are 1 and 0.
 statement ok
 CREATE TABLE legacy (id INT NOT NULL, active TINYINT(1) NOT NULL)
 
