@@ -1,13 +1,13 @@
 name: CI
 
-# git-flow trigger map — push-only, no PRs. All merges happen locally
+# Runs on pushes to develop, master and tags; no PRs. All merges happen locally
 # via `git flow {feature,bugfix,release,hotfix} finish`; what reaches
 # origin is already-merged history.
 #
 # v7.39.11 — every push runs `check` plus the three supply-chain jobs.
 # The release-profile battery runs on `develop` alone, because that is
 # where every finish lands: a change passes it exactly once there, and
-# the release branch and the master merge carry the identical tree,
+# the master merge and a tag carry the identical tree,
 # already certified by `scripts/suite.sh prerelease` locally before the
 # release is cut. Running it again on those pushes measures the same
 # commit a third time and is most of what made a release slow.
@@ -18,12 +18,9 @@ name: CI
 on:
   push:
     branches:
-      - master
       - develop
-      - 'release/**'
-      - 'hotfix/**'
-      - 'feature/**'
-      - 'bugfix/**'
+      - master
+    tags: ['**']
 
 env:
   CARGO_TERM_COLOR: always
@@ -102,8 +99,8 @@ jobs:
   # `fail-fast: false` was for.
   #
   # Runs on `develop` only. Every git-flow finish lands there, so
-  # every change passes this exactly once; a release branch and a
-  # master merge carry the same tree, already gated here and again by
+  # every change passes this exactly once; a master merge and a tag
+  # carry the same tree, already gated here and again by
   # `scripts/suite.sh prerelease` locally before the release is cut.
   # Re-running it on those pushes measures the same commit a third
   # time.

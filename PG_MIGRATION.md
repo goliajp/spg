@@ -214,8 +214,8 @@ spg verify-pitr --dir /backups/spg-rolling --write-missing-checksums
 ```
 
 The `verify-pitr` markdown report uploads cleanly as a CI artifact;
-SPG's own `.github/workflows/ci.yml` runs the harness against the
-mailrs fixture every PR.
+SPG's own `.github/workflows/ci.yml` runs its tests on every push to
+develop, master and tags.
 
 ### PITR scope notes (v7.19)
 

@@ -69,7 +69,7 @@ Maintainer commitment:
 
 ## Dependency hygiene
 
-- `cargo-audit` runs in CI on every PR
+- `cargo-audit` runs in CI on every push to develop, master and tags
   (`.github/workflows/ci.yml::cargo-audit` job). An advisory
   match fails the build.
 - `cargo-deny` is tracked for v4.31 — will add license allowlist

@@ -249,9 +249,8 @@ gap.
 ## How regressions are caught
 
 SPG repo's `.github/workflows/ci.yml` runs
-`dropin_acceptance` on every PR + push to develop / master /
-release / hotfix branches. The job uploads the harness's
-markdown report as a CI artifact for inspection.
+the harness on every push to develop and uploads its markdown
+report as a CI artifact.
 
 Regression policy: any case that flipped from ✅ to ❌
 between releases is a release blocker (the gate stops master /
