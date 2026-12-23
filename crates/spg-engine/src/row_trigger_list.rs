@@ -23,7 +23,9 @@ pub(crate) enum Timing {
 pub(crate) type RowTriggerList = [(spg_storage::FunctionDef, Vec<String>, String, String)];
 
 impl Engine {
-    /// [`Engine::fire_row_trigger_list`], reading through `reader`.
+    /// One row through one list of row triggers, their queries reading
+    /// through `trigger_reader`: the row they leave, or none when a BEFORE
+    /// trigger returned NULL and the row is skipped.
     pub(crate) fn fire_row_trigger_list_in(
         &mut self,
         trigger_reader: Option<&TriggerReader>,

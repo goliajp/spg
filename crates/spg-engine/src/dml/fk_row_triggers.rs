@@ -67,21 +67,22 @@ impl Engine {
     /// BEFORE DELETE entries so the cascade can preserve their outcome.
     pub(crate) fn fk_row_triggers(&self, step: &FkChildStep, timing: &str) -> TriggerList {
         let table = step.child_table();
+        let named = crate::bind_names::exact_name(self.active_catalog(), table);
         if let FkChildAction::SetNull { columns, .. } | FkChildAction::SetDefault { columns, .. } =
             step.action()
         {
-            let set: Vec<String> = match self.active_catalog().get(table) {
+            let set: Vec<String> = match self.active_catalog().get_by_key(table) {
                 Some(t) => (columns.iter())
                     .map(|&c| t.schema().columns[c].name.clone())
                     .collect(),
                 None => Vec::new(),
             };
-            let mut fired = self.update_triggers(table, timing, &set);
+            let mut fired = self.update_triggers(&named, timing, &set);
             fired.retain(|(fd, ..)| fd.language != crate::mysql_triggers::LANGUAGE);
             return fired;
         }
         (self
-            .snapshot_row_triggers(table, "DELETE", timing)
+            .snapshot_row_triggers(&named, "DELETE", timing)
             .into_iter())
         .filter(|(fd, ..)| timing != "AFTER" || fd.language != crate::mysql_triggers::LANGUAGE)
         .map(|(fd, when, name)| (fd, Vec::new(), when, name))
@@ -105,7 +106,10 @@ impl Engine {
         };
         let own = self.writer_version_for_current_stmt();
         let (columns, rows) = {
-            let t = self.active_catalog().get(table).ok_or_else(missing)?;
+            let t = self
+                .active_catalog()
+                .get_by_key(table)
+                .ok_or_else(missing)?;
             let rows: Vec<_> = (planned(t, step.action(), &|p| moved.now(table, p)).into_iter())
                 // one the statement's own triggers changed meanwhile is theirs
                 .filter(|(p, _)| !crate::read_view::changed_here(t, *p, Some(own)))
@@ -129,17 +133,14 @@ impl Engine {
                     self.require_mysql_trigger_account(&trigger.0)?;
                     continue 'rows;
                 }
-                let fired = self.fire_row_trigger_list(
-                    table,
-                    &columns,
-                    core::slice::from_ref(trigger),
-                    event,
-                    false,
-                    new.clone(),
-                    Some(&old),
+                let reader = self.reader_at(table, [&trigger.0]);
+                let fired = self.fire_row_trigger_list_in(
+                    reader.as_ref(),
+                    (table, &columns, core::slice::from_ref(trigger)),
+                    (event, crate::row_trigger_list::Timing::Before),
+                    (new.clone(), Some(&old)),
                     cfg.as_deref(),
-                    &mut deferred,
-                    &mut notices,
+                    (&mut deferred, &mut notices),
                 )?;
                 match fired {
                     None => continue 'rows,

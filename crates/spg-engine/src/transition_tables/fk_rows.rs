@@ -53,13 +53,17 @@ impl Engine {
         moved: &mut Moved,
     ) -> Result<(Vec<Vec<Value<'static>>>, RowImages), EngineError> {
         let (table, event) = (step.child_table(), event_of(step));
-        self.bump_table_change(table);
+        if crate::bind_names::passed_over_as_910(self.active_catalog(), table) {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let named = crate::bind_names::exact_name(self.active_catalog(), table);
+        self.bump_table_change(&named);
         let keeps = (self.active_catalog().triggers().iter())
             .any(|t| t.table == table && has_transitions(t));
         let before = self.fk_row_triggers(step, "BEFORE");
         let after = self.fk_row_triggers(step, "AFTER");
         let (gone, images) = self.write_fk_rows(step, before, after, moved)?;
-        self.count_writes(table, 0, images.len(), gone.len());
+        self.count_writes(&named, 0, images.len(), gone.len());
         if keeps {
             let frames = &mut self.sess_mut().fk_written.frames;
             let i = match frames.iter().position(|f| f.table == table) {

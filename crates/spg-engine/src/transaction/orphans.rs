@@ -55,7 +55,7 @@ impl Engine {
                         .collect();
                     let found = enforce_fk_inserts(
                         &st.catalog,
-                        on,
+                        &crate::bind_names::exact_name(&st.catalog, on),
                         core::slice::from_ref(fk),
                         &left,
                         mysql,

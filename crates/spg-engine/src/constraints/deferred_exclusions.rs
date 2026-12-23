@@ -60,7 +60,7 @@ pub(crate) fn check(
     live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
     for tname in tables {
-        let Some(t) = cat.get(tname) else {
+        let Some(t) = cat.get_by_key(tname) else {
             continue;
         };
         let deferred: Vec<ExclusionConstraint> = (t.schema().exclusion_constraints.iter())

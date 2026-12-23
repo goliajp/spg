@@ -103,7 +103,7 @@ impl Moved {
 }
 
 impl Engine {
-    /// Write `rows` of `table`, each its position, its old values and its new
+    /// Write `rows` of the table keyed `table`, each its position, its old values and its new
     /// ones (none: deleted), after locking them as a statement naming them
     /// would; where each stands then.
     pub(super) fn write_child_rows(
@@ -116,7 +116,9 @@ impl Engine {
         let v = self.writer_version_for_current_stmt();
         self.child_rows_in_snapshot(table, rows)?;
         self.lock_child_rows(table, rows, v)?;
-        let functions = crate::expr_index::function_scope(self.active_catalog(), table);
+        let cat = self.active_catalog();
+        let named = crate::bind_names::exact_name(cat, table);
+        let functions = crate::expr_index::function_scope(cat, &named);
         let horizon = self.version_prune_horizon();
         let missing = || {
             EngineError::Storage(StorageError::TableNotFound {
@@ -125,7 +127,7 @@ impl Engine {
         };
         let t = self
             .active_catalog_mut()
-            .get_mut(table)
+            .get_by_key_mut(table)
             .ok_or_else(missing)?;
         if !inplace {
             let gone: Vec<usize> = (rows.iter())
@@ -182,7 +184,7 @@ impl Engine {
         };
         let seen = self
             .active_catalog()
-            .get(table)
+            .get_by_key(table)
             .is_none_or(|t| (rows.iter()).all(|(pos, ..)| t.is_row_visible(*pos, &snapshot)));
         if seen {
             return Ok(());
@@ -202,7 +204,7 @@ impl Engine {
         if self.own_open_tx().is_none() && self.shared.locks.lock().locked_row_count() == 0 {
             return Ok(());
         }
-        let Some(t) = self.active_catalog().get(table) else {
+        let Some(t) = self.active_catalog().get_by_key(table) else {
             return Ok(());
         };
         let rel = t.rel_id();

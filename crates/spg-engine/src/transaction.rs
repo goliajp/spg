@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use crate::{Engine, EngineError, QueryResult, TxId, TxState};
 
+pub(crate) mod class_910;
 mod control;
 mod copy_refresh;
 mod orphans;
@@ -359,7 +360,7 @@ impl Engine {
             )>,
         > = alloc::collections::BTreeMap::new();
         for tname in &state.written_tables() {
-            if let Some(old_t) = state.catalog.get(tname) {
+            if let Some(old_t) = state.catalog.get_by_key(tname) {
                 let ws = old_t.extract_tx_writeset(v);
                 if !ws.is_empty() {
                     wsets.push((tname.clone(), ws));
@@ -402,10 +403,10 @@ impl Engine {
 
     /// v7.37.17 (Phase E4 fix) — record the (old → new) RowId pairs an in-place UPDATE produced, so
     /// the RC rebase can keep the tombstone+insert halves atomic under write-write conflicts. No-op
-    /// outside an explicit transaction.
+    /// outside an explicit transaction. `key` is the catalog's: a path may name another table so.
     pub(crate) fn record_update_pairs(
         &mut self,
-        table: &str,
+        key: &str,
         new_pairs: Vec<(
             spg_storage::row_header::RowId,
             spg_storage::row_header::RowId,
@@ -414,27 +415,23 @@ impl Engine {
         if new_pairs.is_empty() {
             return;
         }
-        self.note_moved_rows(table, &new_pairs);
+        self.note_moved_rows(key, &new_pairs);
         let Some(tx_id) = self.current_tx else { return };
         if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
-            st.update_pairs
-                .entry(String::from(table))
-                .or_default()
-                .extend(new_pairs);
+            (st.update_pairs.entry(String::from(key)).or_default()).extend(new_pairs);
         }
+    }
+
+    /// The key of the table a statement names `table`, which is as written.
+    fn catalog_key_of(&self, table: &str) -> String {
+        (self.active_catalog().get(table))
+            .map_or_else(|| String::from(table), |t| t.schema().name.clone())
     }
 
     pub(crate) fn record_tx_stmt(&mut self, class: &TxStmtClass, takes_snapshot: bool) {
         let Some(tx_id) = self.current_tx else { return };
-        // a table as the catalog keys it: a MySQL statement's name is as
-        // written, and in a database CREATE DATABASE made the key is not it
         let keys: Vec<String> = match class {
-            TxStmtClass::Dml(tables) => (tables.iter())
-                .map(|t| {
-                    (self.active_catalog().get(t))
-                        .map_or_else(|| t.clone(), |t| t.schema().name.clone())
-                })
-                .collect(),
+            TxStmtClass::Dml(tables) => tables.iter().map(|t| self.catalog_key_of(t)).collect(),
             _ => Vec::new(),
         };
         let Some(st) = self.tx_catalogs.get_mut(&tx_id) else {
@@ -534,6 +531,7 @@ impl Engine {
                 deferrable: self.sess().current_tx_deferrable,
                 cached_snapshot,
                 touched_tables: alloc::collections::BTreeSet::new(),
+                stmt_names: alloc::collections::BTreeSet::new(),
                 matview_changes: Default::default(),
                 unchecked_fk_tables: alloc::collections::BTreeSet::new(),
                 unfired_fks: Vec::new(),
@@ -639,7 +637,7 @@ impl Engine {
         {
             let mut wsets: Vec<(String, spg_storage::TxWriteSet)> = Vec::new();
             for tname in &st.written_tables() {
-                if let Some(old_t) = st.catalog.get(tname) {
+                if let Some(old_t) = st.catalog.get_by_key(tname) {
                     let ws = old_t.extract_tx_writeset(v);
                     if !ws.is_empty() {
                         wsets.push((tname.clone(), ws));
@@ -649,18 +647,13 @@ impl Engine {
             let mut fresh = self.world.catalog.clone();
             let mut conflict: Option<String> = None;
             'merge: for (tname, ws) in &wsets {
-                let Some(new_t) = fresh.get_mut(tname) else {
+                let Some(new_t) = fresh.get_by_key_mut(tname) else {
                     conflict = Some(alloc::format!("table {tname:?} was dropped concurrently"));
                     break 'merge;
                 };
-                // v7.37.17 (E4 r3) — TWO-PHASE merge, mirroring the RC
-                // rebase: apply the tx's tombstones FIRST (a target
-                // already gone / re-tombstoned by another committed
-                // writer is a hard 40001 here — RR never skips), then
-                // check the inserts' unique keys against a base where
-                // the tx's own old versions are already dead (an
-                // UPDATE's new version must not false-conflict with
-                // its own old version), then land the inserts.
+                // the tx's tombstones land first, a target already gone or
+                // re-tombstoned being a hard 40001; then the inserts, their
+                // keys checked against a base without the versions they replace
                 let own_inserted: alloc::collections::BTreeSet<spg_storage::row_header::RowId> =
                     ws.inserted.iter().map(|(rid, _)| *rid).collect();
                 let hard: Vec<spg_storage::row_header::RowId> = new_t
@@ -700,7 +693,7 @@ impl Engine {
                     .map(|(_, r)| r.values.clone())
                     .collect();
                 if !inserted_rows.is_empty()
-                    && let Some(t_ro) = fresh.get(tname)
+                    && let Some(t_ro) = fresh.get_by_key(tname)
                 {
                     // a deferred key is COMMIT's whole-table check's, a duplicate
                     let deferred = crate::constraints::deferred_key_names(
@@ -727,10 +720,15 @@ impl Engine {
                         conflict = Some(alloc::format!("{e}"));
                         break 'merge;
                     }
-                    if let Err(e) = crate::constraints::enforce_unique_index_inserts(
+                    let written = crate::constraints::WrittenRows {
+                        set: ws,
+                        pairs: st.update_pairs.get(tname).map_or(&[], |p| p),
+                    };
+                    if let Err(e) = crate::constraints::enforce_unique_index_merge(
                         &fresh,
                         tname,
                         &inserted_rows,
+                        &written,
                         self.sess().speaks_mysql,
                         &self.check_snapshot(),
                     ) {
@@ -751,8 +749,9 @@ impl Engine {
                     }
                 }
                 // 9.0.4 — keys, for the same reason as the RC rebase.
-                let key_functions = crate::expr_index::function_scope(&fresh, tname.as_str());
-                let Some(new_t) = fresh.get_mut(tname) else {
+                let named = crate::bind_names::exact_name(&fresh, tname);
+                let key_functions = crate::expr_index::function_scope(&fresh, &named);
+                let Some(new_t) = fresh.get_by_key_mut(tname) else {
                     conflict = Some(alloc::format!("table {tname:?} was dropped concurrently"));
                     break 'merge;
                 };
@@ -842,14 +841,15 @@ impl Engine {
         // checked each key against the committed tables when it wrote,
         // waiting for writers still changing the parent, and holds its
         // claim on the key until it ends (`fk_claims`): a parent DELETE
-        // after its check waits for it. Re-reading its writes here was a
-        // scan of each table's row headers once the table's write record
-        // no longer held its version (4.8% of the server's CPU in the
-        // sentori ingest at c=8, inside COMMIT's write section).
+        // after its check waits for it, and reading its writes again would
+        // scan each table's row headers inside COMMIT's write section.
+        // A log 9.1.0 wrote is replayed as one session: no other writer
+        // took a parent away, and that release committed what it holds.
         if self.mvcc_inplace
             && let Some(st) = self.tx_catalogs.get(&tx_id)
             && !st.in_place
             && (!st.rebase_poisoned || st.cached_snapshot.is_some())
+            && !crate::replay_mode::older_release()
             && !st.written_tables().is_empty()
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
@@ -861,7 +861,7 @@ impl Engine {
             // rows written past a key that did not fire are not checked here;
             // the table's other rows in this transaction go unrechecked too
             'fk: for tname in &st.written_tables() {
-                let Some(t) = cat.get(tname) else {
+                let Some(t) = cat.get_by_key(tname) else {
                     continue;
                 };
                 if st.unchecked_fk_tables.contains(&t.schema().name) {
@@ -904,7 +904,7 @@ impl Engine {
                 // fails as a serialization failure the client retries.
                 match crate::constraints::enforce_fk_inserts(
                     cat,
-                    tname,
+                    &crate::bind_names::exact_name(cat, tname),
                     &fks,
                     &rows,
                     self.sess().speaks_mysql,

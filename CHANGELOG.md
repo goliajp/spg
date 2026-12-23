@@ -157,6 +157,31 @@ the current build; this file is a release-organized view.
   `SHOW TABLE STATUS` takes `LIKE` and `WHERE` and lists the current
   database; its `FROM` is still refused.
 
+- A MySQL unique key on a column's prefix, `UNIQUE (s(20))`, compares it by
+  the column's collation, as a key on the whole column does. SPG 9.1.0
+  compared bytes and took `'FOO'` after `'Foo'`. Such rows it already took
+  are kept and can still be updated or deleted; a new one is refused with
+  error 1062.
+- A foreign key's `ON UPDATE` or `ON DELETE` action writes its child table
+  when a table of the same name stands ahead of the child's schema on the
+  search path. SPG 9.1.0 left the child's rows as they were.
+- `COMMIT` checks a deferred `PRIMARY KEY`, `UNIQUE`, `EXCLUDE` or foreign
+  key constraint in the table the row was written to. SPG 9.1.0 looked the
+  table up by name again at `COMMIT`, so with a table of the same name
+  ahead on the search path, or after `SET LOCAL search_path`, it committed
+  a duplicate key or a row without its parent; such a `COMMIT` now fails
+  with 23505 or 23503. When SPG opens the log of a 9.1.0 server, it looks
+  such tables up as 9.1.0 did, along the search path the log gives, and so
+  keeps most rows committed this way or through `MERGE`. The log does not
+  hold everything a `COMMIT` ran under, for example which session ran a
+  statement, a search path set by `set_config` or at connect, or that a
+  `COMMIT` was refused, so SPG can still stop at a `COMMIT` in the log and
+  not start. An embedded 9.1.0 database that committed such rows can also
+  fail to open.
+- A unique index whose first column is a MySQL case-insensitive column and
+  that has an expression, `(s, lower(t))`, refuses a second `'Foo'` from a
+  PostgreSQL session. SPG 9.1.0 took it.
+
 ## [9.1.0] — 2026-09-24
 
 A transaction that writes nothing now costs nothing, and the two

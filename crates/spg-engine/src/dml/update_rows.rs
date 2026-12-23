@@ -191,7 +191,8 @@ impl Engine {
         sources: Option<source_rows::SourceRows>,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        self.record_update_pairs(&stmt.table, core::mem::take(&mut w.rid_pairs));
+        let key = self.target_key(&stmt.table, stmt.table_qualified);
+        self.record_update_pairs(&key, core::mem::take(&mut w.rid_pairs));
         self.note_updated(&stmt.table, core::mem::take(&mut w.transition));
         let early = self.update_early(stmt, &mut w, sources)?;
         self.fire_fk_before(&stmt.table, &[], cancel)?;

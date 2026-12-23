@@ -261,18 +261,11 @@ impl Engine {
     }
 
     /// Note the rows an update moved, while a cursor may be on one.
-    pub(crate) fn note_moved_rows(&mut self, table: &str, pairs: &[(RowId, RowId)]) {
+    pub(crate) fn note_moved_rows(&mut self, key: &str, pairs: &[(RowId, RowId)]) {
         if self.sess().cursors.is_empty() {
             return;
         }
-        let key = self
-            .active_catalog()
-            .get(table)
-            .map(|t| t.schema().name.clone());
-        let Some(key) = key else {
-            return;
-        };
-        let moved = pairs.iter().map(|(old, new)| (key.clone(), *old, *new));
+        let moved = (pairs.iter()).map(|(old, new)| (String::from(key), *old, *new));
         self.sess_mut().moved_rows.extend(moved);
     }
 

@@ -416,54 +416,6 @@ impl Engine {
         Ok(changed.then_some(out))
     }
 
-    /// 9.0.3 — one row through one list of row triggers.
-    ///
-    /// The `UPDATE OF (cols)` and `WHEN` filters, the firing, the notices a body raised and the SQL
-    /// it embedded — the loop every DML path writes around `fire_row_trigger`. `Ok(None)` is a
-    /// BEFORE trigger that returned NULL: the row is skipped.
-    ///
-    /// MERGE fired no row triggers at all for its UPDATE and DELETE actions; PostgreSQL 18.6 fires
-    /// them, and an audit trigger is the ordinary reason a table has one.
-    ///
-    /// # Errors
-    /// Whatever the trigger body raised, with its SQLSTATE.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fire_row_trigger_list(
-        &mut self,
-        table_name: &str,
-        schema_cols: &[ColumnSchema],
-        list: &[(
-            spg_storage::FunctionDef,
-            Vec<alloc::string::String>,
-            alloc::string::String,
-            alloc::string::String,
-        )],
-        op: &str,
-        is_after: bool,
-        new_row: Option<Row<'static>>,
-        old_row: Option<&Row<'static>>,
-        trigger_session_cfg: Option<&str>,
-        deferred: &mut Vec<triggers::DeferredEmbeddedStmt>,
-        notices: &mut Vec<(crate::NoticeSeverity, alloc::string::String)>,
-    ) -> Result<Option<Row<'static>>, EngineError> {
-        let reader = self.reader_for(table_name, list.iter().map(|(fd, ..)| fd));
-        self.fire_row_trigger_list_in(
-            reader.as_ref(),
-            (table_name, schema_cols, list),
-            (
-                op,
-                if is_after {
-                    Timing::After
-                } else {
-                    Timing::Before
-                },
-            ),
-            (new_row, old_row),
-            trigger_session_cfg,
-            (deferred, notices),
-        )
-    }
-
     /// 9.1.1 — the floor below which a deleted row version is invisible to
     /// every reader that exists or can yet begin, for a statement about to
     /// append row versions. `0` (prune nothing) with in-place MVCC off,
@@ -1073,7 +1025,7 @@ impl Engine {
                 && before_update_triggers.is_empty()
                 && after_update_triggers.is_empty()
                 && self.update_checks_hold_later(table, &plan_with_old);
-            let pairs = if latched {
+            let written = if latched {
                 self.write_update_latched(
                     &key,
                     &plan_with_old,
@@ -1084,10 +1036,10 @@ impl Engine {
             } else {
                 None
             };
-            let Some((pairs, versions)) = pairs else {
+            // no pairs to record: a transaction in place is not merged, and DECLARE takes it off place
+            let Some(versions) = written else {
                 return Err(EngineError::NeedsRowSection(alloc::vec![key]));
             };
-            self.record_update_pairs(&stmt.table, pairs);
             let written = plan_with_old.len();
             self.count_writes(&stmt.table, 0, written, 0);
             let affected = if mysql {
@@ -2553,20 +2505,21 @@ impl Engine {
             }
             all_values = kept;
         }
+        let target = InsertTarget {
+            table: &stmt.table,
+            key: &key,
+            alias: stmt.alias.as_deref(),
+            returning: stmt.returning.as_ref(),
+        };
         if self.inserts_by_row(
             &stmt.table,
             stmt.on_conflict.as_ref(),
             &before_insert_triggers,
         ) {
             let u = insert_by_row::Insert {
-                target: InsertTarget {
-                    table: &stmt.table,
-                    alias: stmt.alias.as_deref(),
-                    returning: stmt.returning.as_ref(),
-                },
+                target,
                 qualified: stmt.table_qualified,
                 clause: stmt.on_conflict.as_ref(),
-                key: &key,
                 cols: column_meta,
                 before: &before_insert_triggers,
                 after: &after_insert_triggers,
@@ -2746,11 +2699,6 @@ impl Engine {
                 xmin_for_stmt,
             )?;
         }
-        let target = InsertTarget {
-            table: &stmt.table,
-            alias: stmt.alias.as_deref(),
-            returning: stmt.returning.as_ref(),
-        };
         #[cfg(feature = "std")]
         if self.world.is_shared() && self.own_tx_in_place() {
             let fits = before_insert_triggers.is_empty()
@@ -2866,7 +2814,7 @@ impl Engine {
         self.count_writes(stmt.table, ins, upd, 0);
         self.note_written(stmt.table, &returning_rows, &oc_xmax, &oc_old_images);
         // ON CONFLICT's update pairs go on the transaction once the table is free
-        self.record_update_pairs(stmt.table, oc_pairs);
+        self.record_update_pairs(stmt.key, oc_pairs);
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, CancelToken::none())?;
         // v7.39 (round 140) — fire DO ALSO INSERT rules per inserted row. NEW is
@@ -4306,6 +4254,7 @@ fn parse_insert_rows(
 #[derive(Clone, Copy)]
 struct InsertTarget<'a> {
     table: &'a str,
+    key: &'a str,
     alias: Option<&'a str>,
     returning: Option<&'a Vec<spg_sql::ast::SelectItem>>,
 }

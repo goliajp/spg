@@ -126,6 +126,13 @@ pub(crate) fn exact_name(cat: &Catalog, key: &str) -> String {
     String::from(key)
 }
 
+/// Whether a log of a release before 9.2.0 is replayed whose path takes `key`
+/// to another table. That release looked the key up as a name, so it left
+/// alone what a foreign key's action had to do to this one.
+pub(crate) fn passed_over_as_910(cat: &Catalog, key: &str) -> bool {
+    crate::replay_mode::older_release() && cat.get(key).is_some_and(|t| t.schema().name != key)
+}
+
 /// The target of a write as [`exact_name`] spells it, when `public` was
 /// written and lookup along the path would miss that relation.
 pub(crate) fn shadowed_target(cat: &Catalog, table: &str, qualified: bool) -> Option<String> {

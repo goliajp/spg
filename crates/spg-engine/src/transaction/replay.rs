@@ -40,7 +40,7 @@ impl Engine {
         pairs: Option<&Vec<(RowId, RowId)>>,
         v: u64,
     ) -> Result<bool, EngineError> {
-        let Some(new_t) = fresh.get_mut(tname) else {
+        let Some(new_t) = fresh.get_by_key_mut(tname) else {
             return Ok(false);
         };
         // v7.37.17 (Phase E4 fix) — RC conflict semantics with
@@ -133,7 +133,7 @@ impl Engine {
                 .map(|(_, r)| r.values.clone())
                 .collect();
             if !inserted_rows.is_empty()
-                && let Some(t_ro) = fresh.get(tname)
+                && let Some(t_ro) = fresh.get_by_key(tname)
             {
                 let ucs = t_ro.schema().uniqueness_constraints.clone();
                 if let Err(e) = crate::constraints::enforce_uniqueness_inserts(
@@ -146,10 +146,15 @@ impl Engine {
                 ) {
                     return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
                 }
-                if let Err(e) = crate::constraints::enforce_unique_index_inserts(
+                let written = crate::constraints::WrittenRows {
+                    set: ws,
+                    pairs: pairs.map_or(&[], |p| p),
+                };
+                if let Err(e) = crate::constraints::enforce_unique_index_merge(
                     fresh,
                     tname,
                     &inserted_rows,
+                    &written,
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 ) {
@@ -175,8 +180,9 @@ impl Engine {
         // locale-collated index of the relation drops out of service
         // on the first replayed row, and the next statement rebuilds
         // it from every row. See `Table::replay_tx_writeset_keyed`.
-        let key_functions = crate::expr_index::function_scope(fresh, tname);
-        let Some(new_t) = fresh.get_mut(tname) else {
+        let named = crate::bind_names::exact_name(fresh, tname);
+        let key_functions = crate::expr_index::function_scope(fresh, &named);
+        let Some(new_t) = fresh.get_by_key_mut(tname) else {
             return Ok(false);
         };
         let phase2 = spg_storage::TxWriteSet {

@@ -79,9 +79,9 @@ impl crate::Engine {
     }
 
     /// Write `rows` into the table under `key` as it is now, under writer
-    /// version `v`: the (old, new) row ids of each replacement and where each
-    /// new version went, or `Ok(None)`, nothing written, when a row is no
-    /// longer the version read and the statement must run in a row section.
+    /// version `v`: where each old version is and where each new one went, or
+    /// `Ok(None)`, nothing written, when a row is no longer the version read
+    /// and the statement must run in a row section.
     ///
     /// # Errors
     /// What writing a row version or its index keys fails with; nothing is published.
@@ -275,11 +275,8 @@ fn write_rows(
     table.set_prune_horizon(prune_horizon);
     let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
     let columns = expr_plan.as_ref().map(|_| table.schema_shared());
-    let (mut pairs, mut versions, indexed) = (
-        Vec::new(),
-        Vec::new(),
-        crate::expr_index::indexed_columns(table),
-    );
+    let mut versions = Vec::new();
+    let indexed = crate::expr_index::indexed_columns(table);
     for (pos, old, new) in rows {
         let was = Version::at(table, *pos);
         let hot = crate::expr_index::heap_only(&indexed, old, new);
@@ -293,13 +290,13 @@ fn write_rows(
         table
             .insert_with_xmin_keyed(Row::new(new.clone()), v, keys.as_deref())
             .map_err(EngineError::Storage)?;
-        pairs.extend(table.link_update(*pos));
+        table.link_update(*pos);
         versions.push((was, Version::last(table)));
     }
     if !table.stale_expression_indices().is_empty() || !table.stale_collated_indices().is_empty() {
         crate::expr_index::refresh(table, key_functions)?;
     }
-    Ok((pairs, versions))
+    Ok(versions)
 }
 
-type Written = (Vec<(RowId, RowId)>, Vec<(Version, Version)>);
+type Written = Vec<(Version, Version)>;

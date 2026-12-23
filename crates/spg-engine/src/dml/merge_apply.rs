@@ -284,6 +284,7 @@ impl Engine {
         let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
         let key_columns = expr_plan.as_ref().map(|_| table.schema_shared());
         let indexed = crate::expr_index::indexed_columns(table);
+        let (key, mut pairs) = (table.schema().name.clone(), Vec::new());
         for ((idx, new_vals), slot) in updates.iter().zip(&slots) {
             if let Some(r) = slot.map(|s| &mut ret[s]) {
                 r.old_version = r.old_pos.map(|p| (returning::Version::at(table, p), xmin));
@@ -304,7 +305,7 @@ impl Engine {
                 table
                     .insert_with_xmin_keyed(Row::new(new_vals.clone()), xmin, keys.as_deref())
                     .map_err(EngineError::Storage)?;
-                table.link_update(*idx);
+                pairs.extend(table.link_update(*idx));
             } else {
                 table
                     .update_row(*idx, new_vals.clone())
@@ -319,6 +320,7 @@ impl Engine {
                 ret[*s].new_version = Some(returning::Version::at(table, at));
             }
         }
+        self.record_update_pairs(&key, pairs);
         st.stats.updated += updates.len();
         if st.after_update {
             let done = updates.into_iter().zip(olds);

@@ -150,17 +150,17 @@ impl DuplicateKey {
     }
 }
 
-/// The key two live rows share, or `None` when they all differ. `ALTER
+/// The key two live rows of the table keyed `tkey` share, or `None` when they all differ. `ALTER
 /// TABLE … ADD` and `ATTACH PARTITION` ask it; the COMMIT sweep asks the
 /// same question and words the answer as a violation instead.
 pub(crate) fn first_duplicate_key(
     catalog: &Catalog,
-    tname: &str,
+    tkey: &str,
     uc: &spg_storage::UniquenessConstraint,
     mysql: bool,
     live: &spg_storage::snapshot::Snapshot,
 ) -> Option<DuplicateKey> {
-    let table = catalog.get(tname)?;
+    let table = catalog.get_by_key(tkey)?;
     let schema = table.schema();
     let cell =
         |at: usize, ci: usize| (table.rows()[at].values.get(ci).cloned()).unwrap_or(Value::Null);
@@ -179,7 +179,7 @@ pub(crate) fn first_duplicate_key(
     }
     let (at, key) = repeated(keys.into_iter(), mysql)?;
     Some(DuplicateKey {
-        conname: crate::system_catalog::pg_unique_conname(table, uc, tname),
+        conname: crate::system_catalog::pg_unique_conname(table, uc, tkey),
         columns: (uc.columns.iter())
             .map(|&ci| schema.columns[ci].name.clone())
             .collect(),

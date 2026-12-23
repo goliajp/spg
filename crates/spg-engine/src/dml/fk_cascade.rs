@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use spg_storage::Value;
 
 use super::child_rows::Moved;
+use crate::bind_names::exact_name;
 use crate::constraints::{
     ChildPlan, ParentKeyView, enforce_fk_inserts, plan_fk_parent_deletions, plan_fk_parent_updates,
 };
@@ -100,12 +101,8 @@ impl Engine {
         for step in &steps {
             let (_, rewritten) = self.apply_fk_step(step, moved)?;
             if !rewritten.is_empty() {
-                self.cascade_fk_updates(
-                    step.child_table(),
-                    &rewritten,
-                    ParentKeyView::Planned,
-                    moved,
-                )?;
+                let child = exact_name(self.active_catalog(), step.child_table());
+                self.cascade_fk_updates(&child, &rewritten, ParentKeyView::Planned, moved)?;
             }
         }
         Ok(())
@@ -147,6 +144,7 @@ impl Engine {
         }
         self.note_fk_cascaded(&steps);
         for (child, removed) in gone {
+            let child = exact_name(self.active_catalog(), &child);
             self.cascade_fk_deletes(&child, &removed, ParentKeyView::Planned, moved)?;
         }
         Ok(())

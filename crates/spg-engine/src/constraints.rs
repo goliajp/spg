@@ -8,6 +8,7 @@
 //! free functions taking an explicit catalog so callers with an active `&mut Table` borrow can use
 //! them; the DML / DDL execution paths in `dml.rs` / `ddl.rs` drive them.
 
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -34,7 +35,9 @@ mod deferred_exclusions;
 mod exclusion_ops;
 mod match_full;
 mod parent_deletes;
+mod prefix_parts;
 pub(crate) use parent_deletes::plan_fk_parent_deletions;
+pub(crate) use prefix_parts::{WrittenRows, enforce_unique_index_merge};
 pub(crate) mod partition_fks;
 mod record_cells;
 pub(crate) use record_cells::{conflict_key, same_key};
@@ -574,6 +577,7 @@ pub(crate) fn index_arbiter_hit(
     };
     let probeable = matches!(idx.kind, spg_storage::IndexKind::BTree(_))
         && !mysql
+        && !keyer.leads_folded()
         && (idx.expression.is_none() || crate::expr_index::readable(table, &idx.name))
         && table.index_collation(idx).is_none();
     if probeable && let Some(lead) = spg_storage::IndexKey::from_value(&key[0]) {
@@ -2152,18 +2156,9 @@ pub(crate) fn enforce_unique_index_inserts_of(
         // Same qualification rules as the constraint path (A1). v7.40.10 — and not a
         // locale-collated index.
         //
-        // Its B-tree is keyed by ICU sort keys the engine produces, so a probe built from the RAW
-        // value asks a question those keys cannot answer, and the empty answer reads as "no
-        // conflict". A single-column `CREATE UNIQUE INDEX` on a text column therefore accepted
-        // duplicates, silently and persistently, on the collation SPG ships — while `indisunique`
-        // read true, the creation-time duplicate check refused, and two duplicates in ONE statement
-        // were refused by the batch set beside this probe. Only rows already committed slipped
-        // through.
-        //
-        // 9.0.3 — the question is now asked in the tree's own key space (`unique_probe_key`): the
-        // value's sort key, once the tree is filled. That answers it; declining the tree instead
-        // sent every text unique index on a shipped image down the O(table) fold below, one
-        // whole-table pass per inserted row. The fold remains for a tree that cannot be probed yet.
+        // Its B-tree is keyed by ICU sort keys, which a RAW value cannot be looked up in, so the
+        // question is asked in the tree's own key space (`unique_probe_key`): the value's sort
+        // key, once the tree is filled. The fold remains for a tree that cannot be probed yet.
         if !idx.has_expression_part()
             && idx.partial_predicate.is_none()
             && !idx.nulls_not_distinct
@@ -2233,7 +2228,7 @@ pub(crate) fn enforce_unique_index_inserts_of(
         // the leading part's value, then compare each live candidate's whole key through the keyer.
         // Without this such an index took the whole-table fold below on every statement.
         if idx.has_expression_part()
-            && keyer.expr_key.is_none()
+            && keyer.leads_as_stored()
             && idx.partial_predicate.is_none()
             && !idx.nulls_not_distinct
             && !mysql
@@ -2347,7 +2342,8 @@ pub(crate) struct UniqueIndexKeyer<'a> {
 /// 9.0.0 — how one key part is read off a row.
 enum KeyerPart {
     Column(usize),
-    Expression(spg_sql::ast::Expr, alloc::string::String),
+    /// With the column whose collation folds it, for a MySQL key prefix.
+    Expression(Box<spg_sql::ast::Expr>, String, Option<usize>),
 }
 
 impl<'a> UniqueIndexKeyer<'a> {
@@ -2366,29 +2362,28 @@ impl<'a> UniqueIndexKeyer<'a> {
             })?),
             None => None,
         };
-        // v7.38 (read01 U1) — an expression part carries its key as a parseable expression, not a
-        // column position; re-parse once per batch and evaluate per row.
-        //
-        // 9.0.0 — for EVERY part. Only the leading one was read, so
-        // `UNIQUE (lower(a), b)` keyed on `lower(a)` alone: after `('A', 1)` PostgreSQL 18.6
-        // accepts `('a', 2)` and SPG refused it, naming `Key (lower(a))=(a)`.
+        // an expression part carries its key as a parseable expression, not a
+        // column position; re-parse once per batch and evaluate per row
         let mut parts = alloc::vec::Vec::with_capacity(1 + idx.extra_column_positions.len());
-        for part in crate::index_def::key_parts(idx) {
+        for (k, part) in crate::index_def::key_parts(idx).into_iter().enumerate() {
             parts.push(match part {
                 crate::index_def::KeyPart::Column(p) => KeyerPart::Column(p),
                 crate::index_def::KeyPart::Expression(src) => KeyerPart::Expression(
-                    spg_sql::parser::parse_expression(src).map_err(|e| {
-                        EngineError::Unsupported(alloc::format!(
-                            "UNIQUE INDEX {:?} expression {src:?} failed to re-parse: {e:?}",
-                            idx.name
-                        ))
-                    })?,
+                    spg_sql::parser::parse_expression(src)
+                        .map(Into::into)
+                        .map_err(|e| {
+                            EngineError::Unsupported(alloc::format!(
+                                "UNIQUE INDEX {:?} expression {src:?} failed to re-parse: {e:?}",
+                                idx.name
+                            ))
+                        })?,
                     alloc::string::String::from(src),
+                    prefix_parts::folded_column(idx, k, schema),
                 ),
             });
         }
         let expr_key = match parts.as_slice() {
-            [KeyerPart::Expression(e, _)] => Some(e.clone()),
+            [KeyerPart::Expression(e, _, None)] => Some((**e).clone()),
             _ => None,
         };
         Ok(Self {
@@ -2413,7 +2408,7 @@ impl<'a> UniqueIndexKeyer<'a> {
                     .columns
                     .get(*p)
                     .map_or_else(|| alloc::format!("col{p}"), |c| c.name.clone()),
-                KeyerPart::Expression(_, src) => {
+                KeyerPart::Expression(_, src, _) => {
                     // its functions bare where the path reaches them
                     let cat = self.ctx.catalog;
                     let shown = cat.and_then(|c| {
@@ -2459,11 +2454,17 @@ impl<'a> UniqueIndexKeyer<'a> {
                         v
                     }
                 }
-                KeyerPart::Expression(expr, _) => {
+                KeyerPart::Expression(expr, _, folded) => {
                     let r = row.get_or_insert_with(|| spg_storage::Row {
                         values: values.to_vec(),
                     });
-                    eval::eval_expr(expr, r, &self.ctx).map_err(EngineError::from)?
+                    let v = eval::eval_expr(expr, r, &self.ctx).map_err(EngineError::from)?;
+                    match folded.filter(|_| collated) {
+                        Some(p) => {
+                            collated_key_cell(&v, p, self.schema, self.mysql, self.ctx.catalog)
+                        }
+                        None => v,
+                    }
                 }
             });
         }
@@ -2496,6 +2497,7 @@ impl<'a> UniqueIndexKeyer<'a> {
         self.predicate.is_some()
             || self.parts.iter().any(|p| match p {
                 KeyerPart::Column(c) => changed.contains(c),
+                KeyerPart::Expression(_, _, Some(c)) => changed.contains(c),
                 KeyerPart::Expression(..) => true,
             })
     }
@@ -2824,14 +2826,13 @@ pub(crate) fn enforce_unique_updates_of(
         }
         let is_expr_or_partial = idx.expression.is_some() || idx.partial_predicate.is_some();
         let key_positions = unique_key_positions(idx);
-        // A plain unique index whose key columns are untouched can't gain
-        // a duplicate; an expression/partial index may read any column.
-        if !is_expr_or_partial && !key_positions.iter().any(|c| changed_cols.contains(c)) {
+        // an index that reads its key columns alone gains no duplicate while
+        // they are untouched
+        if prefix_parts::reads_key_columns_only(idx)
+            && !key_positions.iter().any(|c| changed_cols.contains(c))
+        {
             continue;
         }
-        // 8.0.3 — the shared keyer, not a third copy of it. The copy that
-        // stood here also dropped a NULL-bearing key under NULLS NOT
-        // DISTINCT, which the insert path does not.
         let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?.calling(Some(catalog));
         let key_str = |values: &[Value<'static>]| keyer.claimed_key(values);
         // 8.0.3 — PostgreSQL's 23505 for a unique INDEX, as the insert path
@@ -3324,13 +3325,12 @@ pub(crate) enum FkChildAction {
 pub(crate) fn any_fk_child_references(catalog: &Catalog, table_name: &str) -> bool {
     let table_name = stored_key(catalog, table_name);
     let parents = partition_fks::referenced_tables(catalog, &table_name);
-    catalog.table_names().into_iter().any(|child_name| {
-        catalog.get(&child_name).is_some_and(|c| {
-            c.schema()
-                .foreign_keys
-                .iter()
-                .any(|fk| parents.contains(&fk.parent_table.as_str()))
-        })
+    // 9.1.0 passed over a child the path found another table for
+    let older = crate::replay_mode::older_release();
+    catalog.iter_tables().any(|c| {
+        let mut keys = c.schema().foreign_keys.iter();
+        keys.any(|fk| parents.contains(&fk.parent_table.as_str()))
+            && (!older || stored_key(catalog, &c.schema().name) == c.schema().name)
     })
 }
 
@@ -3733,13 +3733,15 @@ impl Engine {
         if deferred.is_empty() {
             return;
         }
+        // by its key: the path may take the name elsewhere by COMMIT
+        let key = self.relation_key(table);
         let Some(st) = self.current_tx.and_then(|tx| self.tx_catalogs.get_mut(&tx)) else {
             return;
         };
         for cols in deferred {
             let keys = st
                 .deferred_fk_keys
-                .entry((alloc::string::String::from(table), cols.clone()))
+                .entry((key.clone(), cols.clone()))
                 .or_default();
             for r in rows {
                 keys.insert(fk_key(r, &cols));
@@ -3820,7 +3822,7 @@ impl Engine {
         } else {
             &st.catalog
         };
-        let tables: alloc::vec::Vec<String> = st.written_tables().into_iter().collect();
+        let tables = st.commit_tables(cat);
         // The versions this transaction's rows carry: its own, and its
         // savepoints'.
         let own: alloc::vec::Vec<u64> = self
@@ -3844,10 +3846,9 @@ impl Engine {
         // The tables whose rows took a deferred key — not `touched_tables`,
         // which leaves MERGE out (its write-set is not replayable), so a
         // MERGE's rows were never checked at COMMIT.
-        let fk_tables: alloc::collections::BTreeSet<String> =
-            st.deferred_fk_keys.keys().map(|(t, _)| t.clone()).collect();
+        let fk_tables = st.commit_fk_tables(&tables);
         for tname in &fk_tables {
-            let Some(t) = cat.get(tname) else {
+            let Some(t) = cat.get_by_key(tname) else {
                 continue;
             };
             let fks: alloc::vec::Vec<_> = t
@@ -3867,10 +3868,8 @@ impl Engine {
                 else {
                     continue;
                 };
-                // `rows()` includes MVCC tombstones. A row inserted and then
-                // deleted inside this same transaction must NOT be checked —
-                // PG commits that cleanly — so skip the dead ones, the way
-                // the rest of this module already does.
+                // a row inserted and then deleted in this transaction is not
+                // checked: PostgreSQL commits that
                 let headers = t.headers();
                 let rows: alloc::vec::Vec<alloc::vec::Vec<Value<'static>>> = t
                     .rows()
@@ -3888,7 +3887,7 @@ impl Engine {
                 }
                 let waits = enforce_fk_inserts(
                     cat,
-                    tname,
+                    &crate::bind_names::exact_name(cat, tname),
                     core::slice::from_ref(fk),
                     &rows,
                     self.sess().speaks_mysql,
@@ -3897,12 +3896,10 @@ impl Engine {
                 waiting.extend(waits.waits.0);
             }
         }
-        // v7.39 (round 712) — and the deferred PK/UNIQUE constraints,
-        // through the whole-table validator (the rows are already in the
-        // table at this point; see its doc for why the insert-time probe
-        // cannot be reused).
+        // and the deferred PK/UNIQUE constraints, over the whole table: the
+        // rows are already in it
         for tname in &tables {
-            let Some(t) = cat.get(tname) else {
+            let Some(t) = cat.get_by_key(tname) else {
                 continue;
             };
             let deferred_ucs: alloc::vec::Vec<(
@@ -3934,6 +3931,7 @@ impl Engine {
                 }
             }
         }
+        let tables: Vec<String> = tables.into_iter().collect();
         deferred_exclusions::check(cat, st, &tables, &own, only, &self.check_snapshot())?;
         self.wait_for_versions(&waiting)
     }

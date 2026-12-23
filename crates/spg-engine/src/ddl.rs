@@ -1030,7 +1030,7 @@ impl Engine {
                 uc.name = None;
                 if let Some(dup) = crate::constraints::first_duplicate_key(
                     self.active_catalog(),
-                    &child_name,
+                    &self.relation_key(&child_name),
                     &uc,
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
@@ -1650,7 +1650,7 @@ impl Engine {
                 }
                 if let Some(dup) = crate::constraints::first_duplicate_key(
                     self.active_catalog(),
-                    tbl,
+                    &t.schema().name,
                     &probe,
                     self.sess().speaks_mysql,
                     &live,

@@ -134,7 +134,7 @@ impl Engine {
     }
 
     /// PostgreSQL will not alter a table whose foreign keys still have
-    /// checks queued for COMMIT in this transaction.
+    /// checks queued for COMMIT in this transaction. Release 9.1.0 did.
     pub(crate) fn refuse_pending_trigger_events(&self, table: &str) -> Result<(), EngineError> {
         let cat = self.active_catalog();
         let Some(key) = cat.get(table).map(|t| t.schema().name.clone()) else {
@@ -143,10 +143,9 @@ impl Engine {
         let Some(st) = self.current_tx.and_then(|tx| self.tx_catalogs.get(&tx)) else {
             return Ok(());
         };
-        let pending = st.deferred_fk_keys.iter().any(|((t, _), keys)| {
-            !keys.is_empty() && cat.get(t).is_some_and(|x| x.schema().name == key)
-        });
-        if pending {
+        let pending =
+            (st.deferred_fk_keys.iter()).any(|((t, _), keys)| !keys.is_empty() && *t == key);
+        if pending && !crate::replay_mode::older_release() {
             return Err(EngineError::Raised {
                 sqlstate: alloc::borrow::Cow::Borrowed("55006"),
                 message: alloc::format!(

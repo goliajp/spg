@@ -1423,6 +1423,7 @@ impl Engine {
             crate::collate_assign::check_statement(self, &stmt)?;
             self.refuse_nested_types(&stmt)?;
         }
+        let names_910 = crate::transaction::class_910::names(&stmt);
         // in a read section a write of the committed database goes back unrun
         self.bind_written_relations(&mut stmt);
         let mut facts: Option<crate::section_safety::SectionFacts> = None;
@@ -1508,10 +1509,8 @@ impl Engine {
                 stmt,
                 Statement::Savepoint(_) | Statement::ReleaseSavepoint(_)
             );
-        // v7.37.17 (Phase E2) — READ COMMITTED per-statement visibility: classify (the statement
-        // moves into dispatch below), rebase the open RC tx's shadow onto the latest committed
-        // catalog, then record the statement's targets afterwards. Both calls are no-ops outside an
-        // explicit transaction.
+        // READ COMMITTED visibility: classify (dispatch takes the statement), rebase the open tx's
+        // shadow onto the committed catalog, record the targets after; no-ops outside a transaction
         let tx_class = crate::classify_stmt_for_tx(&stmt);
         if !matches!(tx_class, TxStmtClass::TxControl) {
             // v7.37.17 (E4 r3) — a unique-key collision found while rebasing fails THIS statement
@@ -1623,6 +1622,7 @@ impl Engine {
         self.release_autocommit_stmt_locks();
         if result.is_ok() {
             self.record_tx_stmt(&tx_class, takes_snapshot);
+            self.record_names_910(names_910);
             self.record_statement_reads(reads, selected);
         }
         // v7.39 (round 298) — the witness is THIS connection's slot. `in_transaction()` is true

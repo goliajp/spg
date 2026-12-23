@@ -52,7 +52,7 @@ impl Engine {
             self.shared.fk_claims.lock().hand_over(v, parent);
             // a statement's own tables are on record only after it
             for name in &st.written_tables() {
-                if let Some(t) = st.catalog.get_mut(name) {
+                if let Some(t) = st.catalog.get_by_key_mut(name) {
                     t.restamp(v, own);
                 }
             }
@@ -154,5 +154,41 @@ impl crate::TxState {
     pub(crate) fn written_tables(&self) -> alloc::collections::BTreeSet<alloc::string::String> {
         let dirty = self.catalog.dirty_tables().iter();
         dirty.chain(&self.touched_tables).cloned().collect()
+    }
+
+    /// The keys of the tables whose deferred PRIMARY KEY, UNIQUE and EXCLUDE
+    /// constraints COMMIT reads: those the transaction wrote. In the replay of
+    /// a log of a release before 9.2.0, those of them the names of its
+    /// statements find along the path in force now, as that release looked
+    /// them up at COMMIT. The path may be another session's there, so a name
+    /// can find a table the transaction never wrote.
+    pub(crate) fn commit_tables(
+        &self,
+        cat: &spg_storage::Catalog,
+    ) -> alloc::collections::BTreeSet<alloc::string::String> {
+        let written = self.written_tables();
+        if !crate::replay_mode::older_release() {
+            return written;
+        }
+        (self.stmt_names.iter())
+            .filter_map(|n| cat.get(n))
+            .map(|t| t.schema().name.clone())
+            .filter(|key| written.contains(key))
+            .collect()
+    }
+
+    /// The keys of the tables whose rows left for COMMIT it reads: all of
+    /// them, and in such a replay only those of `tables`, which
+    /// [`Self::commit_tables`] gave.
+    pub(crate) fn commit_fk_tables(
+        &self,
+        tables: &alloc::collections::BTreeSet<alloc::string::String>,
+    ) -> alloc::collections::BTreeSet<alloc::string::String> {
+        let noted = self.deferred_fk_keys.keys().map(|(t, _)| t.clone());
+        if crate::replay_mode::older_release() {
+            noted.filter(|t| tables.contains(t)).collect()
+        } else {
+            noted.collect()
+        }
     }
 }

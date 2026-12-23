@@ -736,12 +736,12 @@ struct TxState {
     /// row that becomes visible mid-tx (because another writer committed) is NOT exposed to this tx
     /// — preserving RR's invariant.
     ///
-    /// `None` for READ COMMITTED (default): each statement gets a
-    /// fresh snapshot via `current_snapshot()`.
+    /// `None` for READ COMMITTED (default): each statement gets a fresh one (`current_snapshot()`).
     cached_snapshot: Option<spg_storage::snapshot::Snapshot>,
-    /// tables this tx has run DML against, whose write-sets the
-    /// per-statement rebase (`maybe_rc_rebase`) replays
+    /// tables this tx has run DML against, whose write-sets `maybe_rc_rebase` replays per statement
     touched_tables: alloc::collections::BTreeSet<String>,
+    /// what release 9.1.0 recorded for its statements; filled only in the replay of its log
+    stmt_names: alloc::collections::BTreeSet<String>,
     /// row changes held back from the materialized views until COMMIT
     matview_changes: crate::ddl::TxMatviewChanges,
     /// tables it wrote in a replica session, whose keys COMMIT does not recheck

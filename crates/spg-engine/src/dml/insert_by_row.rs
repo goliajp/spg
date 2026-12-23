@@ -33,7 +33,6 @@ pub(super) struct Insert<'a> {
     pub(super) target: InsertTarget<'a>,
     pub(super) qualified: bool,
     pub(super) clause: Option<&'a OnConflictClause>,
-    pub(super) key: &'a str,
     pub(super) cols: &'a [ColumnSchema],
     pub(super) before: &'a TriggerDefs,
     pub(super) after: &'a TriggerDefs,
@@ -144,19 +143,23 @@ impl Engine {
             };
             let mut one = alloc::vec![row.values];
             apply_generated_stored_columns(self, u.cols, &mut one, false)?;
-            enforce_not_null(self.active_catalog(), u.key, &one)?;
-            enforce_check_constraints(self, u.key, &one, Some(&sess))?;
-            self.rls_check_new_rows(u.key, PolicyCmd::Insert, u.cols, &one)?;
+            enforce_not_null(self.active_catalog(), u.target.key, &one)?;
+            enforce_check_constraints(self, u.target.key, &one, Some(&sess))?;
+            self.rls_check_new_rows(u.target.key, PolicyCmd::Insert, u.cols, &one)?;
             if let Some(check) = u.view_check {
                 self.enforce_view_check(check, &one, u.cols, table)?;
             }
-            self.wait_for_uncommitted_unique_keys(u.key, &one, None)?;
+            self.wait_for_uncommitted_unique_keys(u.target.key, &one, None)?;
             let (kept, pending) = if let Some(clause) = u.clause {
-                self.promote_conflicting(u.key, clause, &one)?;
+                self.promote_conflicting(u.target.key, clause, &one)?;
                 let place = [nth + 1];
                 let placed = (start, (RowPlaces(Some(&place)), false));
-                let (kept, pending, _, _, warnings) =
-                    self.resolve_on_conflict_from((u.key, alias, clause), one, None, placed)?;
+                let (kept, pending, _, _, warnings) = self.resolve_on_conflict_from(
+                    (u.target.key, alias, clause),
+                    one,
+                    None,
+                    placed,
+                )?;
                 self.sess_mut().mysql_stmt_warnings.extend(warnings);
                 (kept, pending)
             } else {
@@ -185,13 +188,19 @@ impl Engine {
             let (cat, live) = (self.active_catalog(), self.check_snapshot());
             crate::constraints::enforce_unique_keys_inserts(
                 cat,
-                u.key,
+                u.target.key,
                 &uniqueness,
                 &kept,
                 false,
                 &live,
             )?;
-            crate::constraints::enforce_exclusion_inserts(cat, u.key, &exclusions, &kept, &live)?;
+            crate::constraints::enforce_exclusion_inserts(
+                cat,
+                u.target.key,
+                &exclusions,
+                &kept,
+                &live,
+            )?;
             if !pending.is_empty() {
                 self.targets_unstamped(table, qualified, pending.iter().map(|p| p.0), own)?;
             }
