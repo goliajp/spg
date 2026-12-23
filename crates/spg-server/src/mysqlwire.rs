@@ -458,10 +458,9 @@ fn tls_state() -> Result<TlsState, String> {
     static STATE: std::sync::OnceLock<Result<TlsState, String>> = std::sync::OnceLock::new();
     STATE
         .get_or_init(|| {
-            // Install the ring crypto provider if no provider has
-            // been registered yet. rustls 0.23 demands an explicit pick; ring is what we depend on.
-            let _ = rustls::crypto::ring::default_provider().install_default();
-
+            // deprecated from rustls 0.23.48, only for having no post-quantum key exchange
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider();
             // v7.39 (TLS Phase 2) — an operator can supply a real cert chain +
             // private key (PEM) via SPG_TLS_CERT / SPG_TLS_KEY; production
             // clients reject the self-signed default. Both must be set to opt
@@ -484,7 +483,9 @@ fn tls_state() -> Result<TlsState, String> {
             let cb_hash = cert_chain
                 .first()
                 .and_then(|c| channel_binding_hash(c.as_ref()));
-            let cfg = rustls::ServerConfig::builder()
+            let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .map_err(|e| format!("rustls versions: {e}"))?
                 .with_no_client_auth()
                 .with_single_cert(cert_chain, key_der)
                 .map_err(|e| format!("rustls cert: {e}"))?;
@@ -532,8 +533,7 @@ fn channel_binding_hash(der: &[u8]) -> Option<[u8; 32]> {
     }
     let oid = &der[oid_start..oid_start + oid_len];
     // sha256WithRSAEncryption 1.2.840.113549.1.1.11 and ecdsa-with-SHA256
-    // 1.2.840.10045.4.3.2 — the two common SHA-256 signature OIDs (the latter
-    // is rcgen's default for the self-signed cert).
+    // 1.2.840.10045.4.3.2, the latter being the self-signed cert's.
     const SHA256_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
     const ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
     if oid == SHA256_RSA || oid == ECDSA_SHA256 {
@@ -577,13 +577,14 @@ fn self_signed_cert() -> Result<
     ),
     String,
 > {
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+    // rcgen's own default is P-384, which `channel_binding_hash` leaves out
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
         .map_err(|e| format!("rcgen: {e}"))?;
-    let cert_der = rustls::pki_types::CertificateDer::from(cert.cert.der().to_vec());
-    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
-        rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()),
-    );
-    Ok((vec![cert_der], key_der))
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+        .and_then(|params| params.self_signed(&key))
+        .map_err(|e| format!("rcgen: {e}"))?;
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
+    Ok((vec![cert.into()], key.into()))
 }
 
 /// v7.39 (TLS Phase 2) — load an operator-supplied PEM cert chain + private key

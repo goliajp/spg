@@ -10,6 +10,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -69,7 +70,11 @@ pub fn sha256_of_file(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut hex = String::new();
+    for b in hasher.finalize() {
+        write!(hex, "{b:02x}")?;
+    }
+    Ok(hex)
 }
 
 /// A snapshot that has been extracted into a temp dir; the dir is

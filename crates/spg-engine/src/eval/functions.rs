@@ -4068,7 +4068,7 @@ fn apply_builtin_arms(
                     });
                 }
             };
-            use hmac::{Hmac, Mac};
+            use hmac::{Hmac, KeyInit, Mac};
             let out: alloc::vec::Vec<u8> = match algo.as_str() {
                 "md5" => {
                     type H = Hmac<md5::Md5>;

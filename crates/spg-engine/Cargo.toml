@@ -23,19 +23,19 @@ bumpalo     = { workspace = true }
 # stores SHA1(SHA1(password)) per user. RustCrypto's `sha1` is
 # the smallest dep that lands a no_std-friendly SHA-1 in the
 # workspace.
-sha1        = { version = "0.10", default-features = false }
+sha1        = { version = "0.11", default-features = false }
 # v7.17.0 Phase 3.P0-72 — `caching_sha2_password` auth verifier
 # stores SHA256(SHA256(password)) per user.
-sha2        = { version = "0.10", default-features = false }
+sha2        = { version = "0.11", default-features = false }
 # v7.37.17 (17.6 siblings) — PG built-in md5() function. RustCrypto's
 # `md-5` is the standard no_std-friendly MD5 impl; already in the
 # lock graph transitively (via `sqlx-postgres` etc.), so no new
 # vendored surface — just a direct dep now.
-md-5        = { version = "0.10", default-features = false }
+md-5        = { version = "0.11", default-features = false }
 # v7.37.17 (17.6 siblings) — pgcrypto's hmac(data, key, algo) —
 # uses RustCrypto's `hmac` (already transitively in the lock graph
 # via sqlx-postgres) with the sha1/sha2/md-5 backends we ship.
-hmac        = { version = "0.12", default-features = false }
+hmac        = { version = "0.13", default-features = false }
 # v7.37.17 (17.6 siblings) — trig + advanced math functions.
 # `libm` is pure-Rust no_std C math library port, already
 # transitively in the workspace via wasmtime/other crates. `arch` puts

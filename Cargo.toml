@@ -40,7 +40,7 @@ hashbrown   = { version = "0.15", default-features = false, features = ["default
 # v7.37 (round 826) — thread-CPU-time clock for the transient perf gates
 # (already a transitive dep; pinned so the test can name it).
 libc        = "0.2"
-criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 # v7.37.42-arena (T1) — per-query bump arena for the Cow-arena Value
 # refactor (see notes/v7.37.42-value-row-arena-design.md). Models PG's
 # MemoryContext: query-scoped arena, O(1) bulk reset at query end.

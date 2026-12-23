@@ -5,6 +5,7 @@
 //! every subsequent command runs through the encrypted stream.
 
 use crate::common;
+use crate::tls_client::client_verifying_with;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,12 +125,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyCert {
 }
 
 fn client_config() -> Arc<rustls::ClientConfig> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let cfg = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAnyCert))
-        .with_no_client_auth();
-    Arc::new(cfg)
+    Arc::new(client_verifying_with(Arc::new(AcceptAnyCert)).with_no_client_auth())
 }
 
 #[test]

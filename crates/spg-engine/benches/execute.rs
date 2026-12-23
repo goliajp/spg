@@ -17,9 +17,10 @@
 //!   * SELECT with aggregate (group_by + count)
 //!   * INSERT one row        (catalog mutate hot path)
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use spg_engine::{Engine, mysql_logged_text};
 use spg_sql::ast::Statement;
+use std::hint::black_box;
 
 fn fresh_engine() -> Engine {
     let mut eng = Engine::new();

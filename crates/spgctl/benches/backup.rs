@@ -17,10 +17,11 @@
 //!
 //! Measures: 100-row catalog backup over an existing on-disk file.
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use spg_storage::{Catalog, ColumnSchema, DataType, Row, TableSchema, Value};
 use std::env::temp_dir;
 use std::fs;
+use std::hint::black_box;
 
 fn write_seed_catalog(path: &std::path::Path) {
     let mut cat = Catalog::new();

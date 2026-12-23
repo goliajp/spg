@@ -14,8 +14,9 @@
 //!   * append_one  — single AuditLog::append (per executed SQL)
 //!   * verify_100  — full hash-chain verify over a 100-entry log
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use spg_audit::AuditLog;
+use std::hint::black_box;
 
 fn make_log(n: usize) -> AuditLog {
     let mut log = AuditLog::new();

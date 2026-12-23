@@ -15,11 +15,12 @@
 //!   * `RowDescription` roundtrip (3-column "id, name, score")
 //!   * `DataRow` roundtrip (one row with 3 mixed-type `WireValue`s)
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use spg_wire::{
     ColumnDesc, WireType, WireValue, build_data_row, build_query, build_row_description, decode,
     encode, parse_data_row, parse_query, parse_row_description,
 };
+use std::hint::black_box;
 
 fn bench_query_roundtrip(c: &mut Criterion) {
     let sql = "SELECT id, name FROM users WHERE id = 42";

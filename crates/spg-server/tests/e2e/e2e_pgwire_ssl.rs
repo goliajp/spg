@@ -4,6 +4,7 @@
 //! the encrypted stream. A client that skips SSL still connects in cleartext.
 
 use crate::common;
+use crate::tls_client::client_verifying_with;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -122,13 +123,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyCert {
 }
 
 fn client_config() -> Arc<rustls::ClientConfig> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    Arc::new(
-        rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AcceptAnyCert))
-            .with_no_client_auth(),
-    )
+    Arc::new(client_verifying_with(Arc::new(AcceptAnyCert)).with_no_client_auth())
 }
 
 #[test]
@@ -218,6 +213,7 @@ impl rustls::client::danger::ServerCertVerifier for CapturingVerifier {
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         vec![
             rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
             rustls::SignatureScheme::RSA_PKCS1_SHA256,
             rustls::SignatureScheme::ED25519,
         ]
@@ -237,7 +233,7 @@ fn operator_supplied_cert_is_served() {
     let cert_path = dir.join("server.crt");
     let key_path = dir.join("server.key");
     std::fs::write(&cert_path, cert.cert.pem()).unwrap();
-    std::fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
+    std::fs::write(&key_path, cert.signing_key.serialize_pem()).unwrap();
 
     let (child, addrs) = common::ServerBuilder::new()
         .arg_path(&db)
@@ -256,10 +252,7 @@ fn operator_supplied_cert_is_served() {
     assert_eq!(reply[0], b'S');
 
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let cfg = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(std::sync::Arc::new(CapturingVerifier(seen.clone())))
+    let cfg = client_verifying_with(std::sync::Arc::new(CapturingVerifier(seen.clone())))
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from("spg-operator.example").unwrap();
     let mut conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name).unwrap();
@@ -440,10 +433,7 @@ fn scram_sha256_plus_authenticates_over_tls() {
     s.read_exact(&mut reply).unwrap();
     assert_eq!(reply[0], b'S');
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let cfg = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(std::sync::Arc::new(CapturingVerifier(seen.clone())))
+    let cfg = client_verifying_with(std::sync::Arc::new(CapturingVerifier(seen.clone())))
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
     let mut conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name).unwrap();

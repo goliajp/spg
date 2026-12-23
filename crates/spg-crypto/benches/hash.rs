@@ -16,8 +16,9 @@
 //! (catalog snapshot hash). Medians here roll up into the workspace
 //! `PERFORMANCE.md`.
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use spg_crypto::hash;
+use std::hint::black_box;
 
 fn bench_hash(c: &mut Criterion) {
     // 64 B: single BLAKE3 block — the size band an audit-log entry hash

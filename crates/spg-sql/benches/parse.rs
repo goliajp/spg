@@ -15,9 +15,10 @@
 //! aggregate. Each bench measures lex + parse as one unit because the
 //! engine never calls them separately.
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use spg_sql::lexer;
 use spg_sql::parser::parse_statement;
+use std::hint::black_box;
 
 fn lex_only(sql: &str) {
     let _ = lexer::tokenize(sql).expect("lex ok");

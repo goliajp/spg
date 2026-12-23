@@ -1494,6 +1494,7 @@ mod e2e_zone_name_position_920;
 mod e2e_zone_shift_range_920;
 #[path = "../../src/tempstore.rs"]
 mod tempstore_shim;
+mod tls_client;
 
 #[allow(unsafe_code)]
 mod chaos_compact_atomic;

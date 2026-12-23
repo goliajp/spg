@@ -16,11 +16,12 @@
 //!   * HNSW index build over 200 vectors (dim=8)
 //!   * HNSW top-1 search over a 200-vector built index
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use spg_storage::{
     Catalog, ColumnSchema, DataType, NSW_DEFAULT_M, NswMetric, Row, TableSchema, Value,
     VecEncoding, nsw_query,
 };
+use std::hint::black_box;
 
 fn build_catalog(n_rows: usize) -> Catalog {
     let mut cat = Catalog::new();
