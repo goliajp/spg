@@ -136,6 +136,24 @@ the current build; this file is a release-organized view.
   new order of a checkpoint's files. Rows can still come back twice after such
   an interruption when the snapshot on disk already holds records of the
   current WAL file, and after an interrupted start that saves its snapshot.
+- A follower that is stopped or killed while it takes over a write, or whose
+  connection breaks inside a record, has each of its primary's changes once
+  when it starts again. It could apply such a change a second time (a row
+  twice in a table without a key, an `UPDATE` with double effect), lose the
+  rows behind a record that had arrived in part, or stop following until it
+  was started again; SPG 9.1.0 did the same. A first copy that is cut short
+  is made again, and a `CHECKPOINT` on a follower waits for the write it is
+  taking over and leaves no half of a long statement in the new log. What a
+  session of the primary has set, its `search_path` for one, holds on after
+  a `CHECKPOINT` on the follower and after a start without `SPG_FOLLOW_OF`;
+  the next table it created could go into another schema there. This is
+  about what a follower receives. When a `CHECKPOINT` on a follower is
+  interrupted after it has saved the database, or fails with its new log in
+  place, the follower takes a new copy of its primary, at once if it still
+  runs. One that fails before that leaves it following as before; if it had
+  saved the database by then, the next start takes the copy. A
+  directory that an older release left inside such a stop still gets that one
+  change twice.
 - Rows in the cold tier are found after a database is opened again. A table
   loaded from a snapshot did not know it had any, so `SELECT` without its key,
   `count(*)`, joins, `COPY` and `pg_dump` left them out; SPG 9.1.0 did the
