@@ -768,6 +768,7 @@ mod e2e_mysql_hex_places_920;
 mod e2e_mysql_hex_truth_920;
 mod e2e_mysql_identity_v739;
 mod e2e_mysql_implicit_commit_round435;
+mod e2e_mysql_index_if_not_exists_920;
 mod e2e_mysql_inet;
 mod e2e_mysql_info_schema_case_920;
 mod e2e_mysql_info_unnamed_home_920;

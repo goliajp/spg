@@ -5,7 +5,7 @@ use alloc::string::String;
 
 use spg_sql::ast::TableConstraint;
 
-use crate::{Engine, EngineError};
+use crate::{Engine, EngineError, QueryResult};
 
 fn duplicate(name: &str) -> EngineError {
     EngineError::Unsupported(alloc::format!("Duplicate key name '{name}'"))
@@ -36,6 +36,12 @@ pub(super) fn refuse_repeated_key_names(
 }
 
 impl Engine {
+    /// Whether a key's name is what SHOW INDEX lists: in a MySQL session, but
+    /// for a statement 9.1.0 logged, which compared the names it stored.
+    pub(super) fn keys_go_by_shown_name(&self) -> bool {
+        self.sess().speaks_mysql && !crate::replay_mode::older_release()
+    }
+
     /// The name table `tbl` stores for the index or constraint `written`
     /// names, in a MySQL session; `written` itself otherwise.
     pub(super) fn stored_key_name(&self, tbl: &str, written: String) -> String {
@@ -82,6 +88,40 @@ impl Engine {
             return Err(duplicate(name));
         }
         Ok(())
+    }
+
+    /// The answer of a MySQL session's `CREATE INDEX IF NOT EXISTS` when SHOW
+    /// INDEX lists `name`, in any ASCII case, for the table keyed `key`.
+    pub(super) fn skip_shown_key(
+        &mut self,
+        key: &str,
+        name: &str,
+        if_not_exists: bool,
+    ) -> Option<QueryResult> {
+        let shown = if_not_exists
+            && self.keys_go_by_shown_name()
+            && crate::system_catalog::table_indexes(self.active_catalog(), key)
+                .iter()
+                .any(|i| crate::system_catalog::mysql_index_name(i).eq_ignore_ascii_case(name));
+        shown.then(|| self.index_already_there(name))
+    }
+
+    /// What `CREATE INDEX IF NOT EXISTS` answers for an index that is there:
+    /// nothing done, and MariaDB's note, or PostgreSQL's NOTICE, which calls an
+    /// index a relation.
+    pub(super) fn index_already_there(&mut self, name: &str) -> QueryResult {
+        if self.sess().speaks_mysql {
+            self.mysql_note(1061, alloc::format!("Duplicate key name '{name}'"));
+        } else {
+            let name = spg_sql::namespace::relname(name);
+            self.notice(alloc::format!(
+                "relation \"{name}\" already exists, skipping"
+            ));
+        }
+        QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: false,
+        }
     }
 
     /// MySQL's `RENAME {INDEX|KEY} old TO new`, of any key but the primary

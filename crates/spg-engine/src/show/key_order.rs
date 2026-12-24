@@ -27,6 +27,14 @@ pub(crate) struct Before {
     nullable: Vec<(String, bool)>,
     /// how many of the statement's new unique keys are written before its primary key
     uniques_before_primary: usize,
+    makes: Makes,
+}
+
+/// What a successful statement has made, unless it found that there.
+enum Makes {
+    /// a key of the table
+    Key,
+    Nothing,
 }
 
 impl Engine {
@@ -49,6 +57,7 @@ impl Engine {
                     keys: Vec::new(),
                     nullable,
                     uniques_before_primary: before,
+                    makes: Makes::Nothing,
                 });
             }
             Statement::AlterTable(a) if !a.view => {
@@ -84,16 +93,26 @@ impl Engine {
             keys,
             nullable,
             uniques_before_primary,
+            makes: match stmt {
+                Statement::CreateIndex(c) if c.if_not_exists => Makes::Key,
+                _ => Makes::Nothing,
+            },
         })
     }
 
-    /// Sorts the keys of the table `before` names as MySQL does after a DDL.
+    /// Sorts the keys of the table `before` names as MySQL does after a DDL;
+    /// one that found its index there leaves them as they are.
     pub(crate) fn sort_mysql_keys(&mut self, before: Before) {
         let cat = self.active_catalog();
         let Some(t) = cat.get(&before.table) else {
             return;
         };
         let key = t.schema().name.clone();
+        if matches!(before.makes, Makes::Key)
+            && crate::system_catalog::table_indexes(cat, &key).len() == before.keys.len()
+        {
+            return;
+        }
         let order = sorted(cat, t, &before);
         if let Some(t) = self.active_catalog_mut().get_by_key_mut(&key) {
             t.schema_mut().mysql_key_order = order;

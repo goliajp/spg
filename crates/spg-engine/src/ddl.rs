@@ -2390,6 +2390,9 @@ impl Engine {
             .get_written(&stmt.table, stmt.table_qualified)
         {
             let key = t.schema().name.clone();
+            if let Some(there) = self.skip_shown_key(&key, &stmt.name, stmt.if_not_exists) {
+                return Ok(there);
+            }
             self.refuse_taken_key_name(&key, &stmt.name)?;
         }
         self.respell_index_columns(&mut stmt);
@@ -2468,17 +2471,8 @@ impl Engine {
                 })
             })?;
         table.set_prune_horizon(horizon); // a row no snapshot sees enters no index
-        // `IF NOT EXISTS` reduces DuplicateIndex to a no-op CommandOk.
         if stmt.if_not_exists && table.indices().iter().any(|i| i.name == stmt.name) {
-            // PG's NOTICE calls an index a relation
-            self.notice(alloc::format!(
-                "relation \"{}\" already exists, skipping",
-                spg_sql::namespace::relname(&stmt.name)
-            ));
-            return Ok(QueryResult::CommandOk {
-                affected: 0,
-                modified_catalog: false,
-            });
+            return Ok(self.index_already_there(&stmt.name));
         }
         // v7.9.14 — multi-column index parses through; engine builds a single-column BTree on the
         // leading column only. The trailing index columns are resolved + persisted below (for every

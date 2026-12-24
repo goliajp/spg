@@ -311,6 +311,11 @@ the current build; this file is a release-organized view.
 - A unique index whose first column is a MySQL case-insensitive column and
   that has an expression, `(s, lower(t))`, refuses a second `'Foo'` from a
   PostgreSQL session. SPG 9.1.0 took it.
+- In a MySQL session `CREATE INDEX IF NOT EXISTS` skips a name `SHOW INDEX`
+  lists for the table, in any letter case, and leaves MariaDB's note 1061;
+  it answered error 1061. SPG 9.1.0 skipped only an index stored under
+  exactly that name and built a second one otherwise. A statement without
+  `IF NOT EXISTS` answers as before.
 
 ## [9.1.0] — 2026-09-24
 
