@@ -68,3 +68,18 @@ impl StatementInputs {
         Some(crate::statement_volatiles()?.encode(&crate::statement_wall_readings()))
     }
 }
+
+/// The next of the statements a host runs under one
+/// [`super::StatementClock`] (a COPY's rows) begins: at the command's
+/// instant, on readings of its own, since each is logged and replayed by
+/// itself. Readings being replayed stay.
+pub(crate) fn renew() {
+    if super::load_stmt_start() == super::UNSET {
+        return;
+    }
+    super::reset_statement_seq();
+    super::set_stmt_uuid_floor(super::uuid_floor());
+    super::store_stmt_random(crate::eval::math::random_state());
+    super::wall_readings::renew();
+    crate::session_reads::renew();
+}

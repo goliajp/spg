@@ -104,16 +104,16 @@ impl Engine {
         self.execute_in_with_cancel(sql, IMPLICIT_TX, cancel)
     }
 
-    /// `sql` in the transaction slot `tx_id`; `IMPLICIT_TX` is the one
-    /// `execute()` and `execute_with_cancel()` use.
+    /// `sql` in the slot `tx_id` (`IMPLICIT_TX` is the one `execute()` uses), drawing on
+    /// readings of its own also when the caller holds one clock over several statements.
     pub fn execute_in(&mut self, sql: &str, tx_id: TxId) -> Result<QueryResult, EngineError> {
+        crate::clock::inputs::renew();
         self.execute_in_with_cancel(sql, tx_id, CancelToken::none())
     }
 
-    /// v4.41.1 write path with cooperative cancellation + explicit TX scope. Sets `self.current_tx`
-    /// for the duration of the call so every `exec_*` helper transparently sees its TX's shadow
-    /// catalog and savepoint stack; restores on exit so the field is only valid mid-call (no
-    /// leakage across calls).
+    /// The write path with cooperative cancellation and an explicit TX scope: `self.current_tx` is
+    /// set for the call, so every `exec_*` helper sees its TX's shadow catalog and savepoint stack,
+    /// and restored on exit.
     pub fn execute_in_with_cancel(
         &mut self,
         sql: &str,

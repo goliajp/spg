@@ -142,6 +142,19 @@ the current build; this file is a release-organized view.
   the rows were in a transaction and held no `COMMIT` for it. A follower and a
   subscriber did not get them either. No release had this loss; it came with
   this release's record of which session and transaction a statement ran in.
+- Each row of a `COPY … FROM` keeps the values it drew when the server starts
+  after a crash, and on a follower. The rows were logged with the random state
+  and clock readings the command began with. With a key `DEFAULT
+  gen_random_uuid()`, every row after the first was refused as a duplicate,
+  and the start dropped all rows of the `COPY` (all but the first with
+  `ON_ERROR set_null`; the whole transaction inside a block); a follower
+  stopped following there. In other columns, `random()`, `clock_timestamp()`,
+  `gen_random_uuid()` and `uuidv7()` gave every row the first row's value, and
+  what a trigger of the `COPY` drew was lost the same way. No release lost
+  the rows; 9.1.0 kept them, with other values than they had been stored with.
+- A row of a `COPY` that fails after it took a number from a sequence keeps
+  that number used after a crash. The start handed it out again, so the rows
+  behind it were numbered lower than they had been. SPG 9.1.0 does this too.
 - A follower that is stopped or killed while it takes over a write, or whose
   connection breaks inside a record, has each of its primary's changes once
   when it starts again. It could apply such a change a second time (a row

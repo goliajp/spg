@@ -13,7 +13,7 @@ use spg_storage::Value;
 use crate::eval;
 use crate::substitute::walk_select_exprs_mut;
 
-mod inputs;
+pub(crate) mod inputs;
 pub(crate) mod wall_readings;
 
 pub use inputs::StatementInputs;

@@ -255,3 +255,35 @@ fn sampled_views_keep_their_definition_and_seed_after_reopening() {
     assert_eq!(reopened.query(selected).unwrap(), before);
     assert_eq!(format!("{:?}", reopened.query(definition).unwrap()), text);
 }
+
+/// Many rows at once, and one prepared statement run several times: each
+/// row's drawn key is its own again, so none is refused as a duplicate.
+#[test]
+fn many_rows_with_a_drawn_key_come_back_as_they_were() {
+    let s = Scratch::new("bulk");
+    let db_path = s.0.join("app.db");
+    let bulk = "SELECT g::text, id, r::text, w::text FROM b ORDER BY n";
+    let mut db = Database::open_path(&db_path).unwrap();
+    db.set_checkpoint_threshold_bytes(u64::MAX);
+    for sql in [
+        "CREATE TABLE b (g uuid PRIMARY KEY DEFAULT gen_random_uuid(), id int, \
+         r float8 DEFAULT random(), w timestamptz DEFAULT clock_timestamp(), n serial)",
+        "INSERT INTO b (id) VALUES (1), (2), (3)",
+        "INSERT INTO b (id) SELECT x FROM generate_series(4, 6) x",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    let one = db.prepare("INSERT INTO b (id) VALUES ($1)").unwrap();
+    for id in 7..10 {
+        db.execute_prepared(&one, &[spg_embedded::Value::Int(id)])
+            .unwrap();
+    }
+    let before = db.query(bulk).unwrap();
+    assert_eq!(before.len(), 9);
+    for _ in 0..2 {
+        db.simulate_crash();
+        Database::force_unlock(&db_path).unwrap();
+        db = Database::open_path(&db_path).unwrap();
+        assert_eq!(db.query(bulk).unwrap(), before);
+    }
+}

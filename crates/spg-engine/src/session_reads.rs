@@ -71,6 +71,16 @@ mod imp {
         });
     }
 
+    /// Forget what was read, unless it is being replayed.
+    pub(crate) fn renew() {
+        READS.with(|r| {
+            let mut r = r.borrow_mut();
+            if !r.replayed {
+                r.values.clear();
+            }
+        });
+    }
+
     /// What the running statement has read of its session, for
     /// [`replay_session_reads`]; `None` when it read nothing.
     #[must_use]
@@ -164,6 +174,8 @@ mod imp {
 
     pub(crate) fn begin() {}
 
+    pub(crate) fn renew() {}
+
     #[must_use]
     pub fn statement_session_reads() -> Option<Vec<u8>> {
         None
@@ -181,7 +193,7 @@ mod imp {
     }
 }
 
-pub(crate) use imp::{begin, read, set};
+pub(crate) use imp::{begin, read, renew, set};
 pub use imp::{replay_session_reads, statement_session_reads, with_replayed_session_reads};
 
 /// Each name a read goes by; a user variable's is its own, with the `@`.

@@ -5393,7 +5393,6 @@ fn handle_copy_from_file(
         }
     };
     let mut errors = spg_engine::copy_from::CopyRowErrors::new(&spec.options);
-    // Same transaction + WAL discipline as the STDIN path (round 250).
     let per_row = errors.drops_any_failure();
     let wrap = !per_row && !crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id));
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
@@ -5466,23 +5465,28 @@ fn copy_in_execute(
     sql: &str,
     sync: bool,
 ) -> Result<u64, CopyInFailure> {
+    let wal = |e: std::io::Error| CopyInFailure::Wal(format!("{e}"));
     let (end, wrote) = {
         let mut engine = crate::handles::write(state).map_err(|_| {
             CopyInFailure::Engine(EngineError::Unsupported("engine rwlock poisoned".into()))
         })?;
+        let result = engine.execute_in(sql, conn_state.tx_id);
+        let moved = engine.take_counters_moved();
         // the rows written: a BEFORE trigger may leave one out
-        let wrote = match engine.execute_in(sql, conn_state.tx_id) {
+        let wrote = match result {
             Ok(QueryResult::CommandOk { affected, .. }) => affected as u64,
             Ok(QueryResult::Rows { rows, .. }) => rows.len() as u64,
             Ok(_) => 0,
-            Err(e) => return Err(CopyInFailure::Engine(e)),
+            Err(e) => {
+                crate::wal::log_failed_counters(state, &engine, moved).map_err(wal)?;
+                return Err(CopyInFailure::Engine(e));
+            }
         };
-        let end = copy_log(state, &mut engine, conn_state, sql)
-            .map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
+        let end = copy_log(state, &mut engine, conn_state, sql).map_err(wal)?;
         (end, wrote)
     };
     if sync {
-        crate::wal::wal_flush_to(state, end).map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
+        crate::wal::wal_flush_to(state, end).map_err(wal)?;
     }
     Ok(wrote)
 }
@@ -5501,9 +5505,7 @@ fn copy_in_begin(
 }
 
 fn copy_in_rollback(state: &Arc<ServerState>, conn_state: &crate::ConnState) {
-    // The COPY's own error is the one the client needs; a ROLLBACK that
-    // fails leaves nothing further to undo, and the log is closed either
-    // way (the engine may already have ended the transaction itself).
+    // the client needs the COPY's own error; the log is closed even if this fails
     if let Ok(mut engine) = crate::handles::write(state) {
         let _ = engine.execute_in("ROLLBACK", conn_state.tx_id);
         let _ = copy_log(state, &mut engine, conn_state, "ROLLBACK");
@@ -5511,9 +5513,6 @@ fn copy_in_rollback(state: &Arc<ServerState>, conn_state: &crate::ConnState) {
     copy_tx_closed(conn_state);
 }
 
-/// The COMMIT is the durability point: one fsync covers every row
-/// (session `synchronous_commit` honoured, like the normal statement
-/// path).
 /// A COPY's INSERT statement triggers, once around its rows, logged like
 /// them so recovery fires them the same way; none outside a transaction
 /// (per-row autocommit under `ON_ERROR`). A failure rolls `wrap`'s back.
@@ -5539,6 +5538,7 @@ fn copy_in_triggers(
     r.map(|_| ())
 }
 
+/// The durability point: one fsync, under `synchronous_commit`, covers every row.
 fn copy_in_commit(
     state: &Arc<ServerState>,
     conn_state: &crate::ConnState,

@@ -44,6 +44,15 @@ mod imp {
         });
     }
 
+    /// Forget what was read, unless it is being replayed.
+    pub(crate) fn renew() {
+        MODE.with(|m| {
+            if let Mode::Record(seen) = &mut *m.borrow_mut() {
+                seen.clear();
+            }
+        });
+    }
+
     pub fn statement_wall_readings() -> Vec<i64> {
         MODE.with(|m| match &*m.borrow() {
             Mode::Record(seen) => seen.clone(),
@@ -66,6 +75,8 @@ mod imp {
 
     pub(crate) fn begin() {}
 
+    pub(crate) fn renew() {}
+
     pub fn statement_wall_readings() -> Vec<i64> {
         Vec::new()
     }
@@ -79,4 +90,4 @@ pub use imp::replay_wall_readings;
 /// The wall-clock readings the running statement has taken, for a host
 /// that logs statements as text to record with it.
 pub use imp::statement_wall_readings;
-pub(crate) use imp::{begin, read};
+pub(crate) use imp::{begin, read, renew};
