@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::common::{ChildGuard, ServerBuilder, wait_until, wal_log_bytes};
 use crate::e2e_drop_column_920::one;
+use crate::e2e_follower_refused_record_920::Heard;
 use crate::e2e_follower_sessions_920::{SESSION, records};
 use crate::e2e_scram_client::scram_login;
 use crate::e2e_table_locks_920::{connect, q, unique_dir};
@@ -287,8 +288,8 @@ fn a_later_copy_cut_short_is_made_again() {
     // the checkpoint takes away the record the follower would ask for
     p.run("INSERT INTO nk VALUES (2)");
     p.run("CHECKPOINT");
-    let mut f = p.follower(&dir, &[(EXIT_AT, "installed:1")]);
-    assert_eq!(exit_code(&mut f.child), Some(86));
+    let mut f = Heard::start(&dir, &p.repl, &[(EXIT_AT, "installed:1")]);
+    assert_eq!(exit_code(&mut f.child), Some(86), "{}", f.read());
     assert_eq!(pair_of(&dir), None);
     let mut f = p.follower(&dir, &[]);
     p.marker += 1;
@@ -314,8 +315,8 @@ fn a_copy_never_stands_half_written() {
     let mut old = std::fs::File::open(&db).unwrap();
     p.run("INSERT INTO nk VALUES (2)");
     p.run("CHECKPOINT");
-    let mut f = p.follower(&dir, &[(EXIT_AT, "snapshot:1")]);
-    assert_eq!(exit_code(&mut f.child), Some(86));
+    let mut f = Heard::start(&dir, &p.repl, &[(EXIT_AT, "snapshot:1")]);
+    assert_eq!(exit_code(&mut f.child), Some(86), "{}", f.read());
     assert_ne!(std::fs::read(&db).unwrap(), before, "no copy was made");
     let mut kept = Vec::new();
     std::io::Read::read_to_end(&mut old, &mut kept).unwrap();
