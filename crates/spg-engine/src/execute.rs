@@ -3001,9 +3001,8 @@ impl Engine {
         None
     }
 
-    /// v7.39 (round 249) — execute a parsed `COPY … FROM '<file>'` whose file contents the HOST has
-    /// already read (the engine is no_std and performs no I/O). Outside an explicit transaction the
-    /// rows are wrapped in one, so a bad row aborts the whole COPY exactly as in PG.
+    /// Execute a parsed `COPY … FROM '<file>'` whose contents the HOST has read. Outside an explicit
+    /// transaction the rows are wrapped in one, so a bad row aborts the whole COPY as in PG.
     ///
     /// `table` is the relation as SQL writes it: `t` is looked for along
     /// the search path, `public.t` / `sa.t` name that schema's. The
@@ -3048,7 +3047,7 @@ impl Engine {
                 match self.execute(&insert) {
                     Ok(QueryResult::CommandOk { affected: n, .. }) => affected += n,
                     Ok(_) => affected += 1,
-                    Err(_) if errors.drops_any_failure() => {}
+                    Err(e) if errors.drops_any_failure() && !crate::copy_from::had_to_wait(&e) => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -3056,9 +3055,10 @@ impl Engine {
         })();
         if let Err(e) = outcome {
             if wrap {
-                // The row's error is the one the client needs; a failed
-                // ROLLBACK leaves nothing further to undo.
+                // the client needs the row's error, not a failed ROLLBACK's
                 let _ = self.execute("ROLLBACK");
+            } else if matches!(e, EngineError::LockWouldBlock) {
+                self.abort_after_failed_wait(crate::IMPLICIT_TX);
             }
             return Err(e);
         }

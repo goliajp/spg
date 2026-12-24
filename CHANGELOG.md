@@ -142,6 +142,29 @@ the current build; this file is a release-organized view.
   the rows were in a transaction and held no `COMMIT` for it. A follower and a
   subscriber did not get them either. No release had this loss; it came with
   this release's record of which session and transaction a statement ran in.
+- `COPY … FROM` with `ON_ERROR set_null` no longer leaves out, without a
+  word, a row that has to wait for another transaction. A key, a foreign
+  key's parent row or a table that another transaction held made it drop the
+  row and go on: `COPY 2` for three good rows, `COPY 0` for a table held by an
+  `ALTER TABLE`. It now ends at once with the error that `ON_ERROR ignore` and
+  a plain `COPY` give, `row is locked by another transaction` (42000), and
+  with `deadlock detected` (40P01) for a deadlock, for `FORMAT json` too.
+  Outside a transaction block the rows in front of that one stay stored;
+  inside one, the block fails and none do. A row that is itself bad is still
+  dropped. SPG 9.1.0 dropped the row of a held key too; it did not look at
+  the other two locks and stored those rows. PostgreSQL's `COPY` waits.
+- A `COPY` that a held table refused leaves no request for that table behind.
+  After `ON_ERROR set_null`, and after any `COPY` in a block with a savepoint,
+  its session stayed in the queue while idle, and every `ALTER TABLE` and
+  `LOCK TABLE` of others waited, with their reads and writes behind it. No
+  release had this; it came with this release's table locks.
+- A transaction block keeps its locks when a lock wait ends inside a
+  savepoint. After a `lock_timeout`, a cancel or a refused `COPY` row there,
+  the locks it had taken on tables, and those of `pg_advisory_xact_lock`, were
+  gone while the block went on: after `ROLLBACK TO` another session could alter
+  a table the block had written to. On the MySQL port a wait that ended with
+  error 1205 did this to any transaction, and its row locks went too. No
+  release had this; it came with this release's table locks.
 - Each row of a `COPY … FROM` keeps the values it drew when the server starts
   after a crash, and on a follower. The rows were logged with the random state
   and clock readings the command began with. With a key `DEFAULT

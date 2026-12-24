@@ -2880,11 +2880,8 @@ impl Database {
         Ok(result)
     }
 
-    /// 9.0.3 — store decoded COPY FROM rows through [`Self::execute`], so
-    /// each row gets its WAL record, inside one transaction unless the
-    /// caller already opened one: PG's COPY is all-or-nothing. The engine
-    /// decides what each row becomes (`copy_row`); `ON_ERROR ignore`'s
-    /// notices are queued for [`Self::take_notices`].
+    /// Store decoded COPY FROM rows through [`Self::execute`], so each has
+    /// its WAL record, in one transaction unless the caller opened one.
     fn copy_rows_in(
         &mut self,
         target: &spg_engine::copy_from::CopyTarget,
@@ -2917,8 +2914,11 @@ impl Database {
                 match db.execute(&sql) {
                     Ok(QueryResult::CommandOk { affected: n, .. }) => affected += n,
                     Ok(_) => affected += 1,
-                    // SPG's `ON_ERROR set_null`: the row is dropped.
-                    Err(_) if errors.drops_any_failure() => {}
+                    // `ON_ERROR set_null` drops the row, unless a lock kept it out
+                    Err(e)
+                        if errors.drops_any_failure()
+                            && !matches!(e, EngineError::LockWouldBlock)
+                            && spg_engine::sqlstate::error_to_wire(&e).0 != "40P01" => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -2927,9 +2927,10 @@ impl Database {
         };
         if let Err(e) = store(self) {
             if wrap {
-                // The row's error is the one the caller needs; a failed
-                // ROLLBACK leaves nothing further to undo.
+                // the caller needs the row's error, not a failed ROLLBACK's
                 let _ = self.execute("ROLLBACK");
+            } else if matches!(e, EngineError::LockWouldBlock) {
+                self.engine.abort_after_failed_wait(spg_engine::IMPLICIT_TX);
             }
             return Err(e);
         }
@@ -2943,8 +2944,7 @@ impl Database {
         })
     }
 
-    /// v7.39 (round 171) — session-level `synchronous_commit` (the PG
-    /// GUC): `SET synchronous_commit = off` makes execute() return
+    /// Session-level `synchronous_commit`: `SET synchronous_commit = off` makes execute() return
     /// after the WAL enqueue without waiting for the fsync — the
     /// background flusher / next synchronous commit / clean shutdown
     /// makes it durable (exactly PG's documented trade). `local` /

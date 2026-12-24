@@ -25,6 +25,7 @@ pub(crate) mod chained;
 mod copy_context;
 mod copy_freeze;
 mod copy_out;
+mod copy_store;
 mod deadlock_wait;
 mod deferred_parse;
 pub(crate) mod failed_block;
@@ -5478,6 +5479,10 @@ fn copy_in_execute(
             Ok(QueryResult::Rows { rows, .. }) => rows.len() as u64,
             Ok(_) => 0,
             Err(e) => {
+                // nothing runs it again: its place in a lock's queue goes
+                if matches!(e, EngineError::LockWouldBlock) {
+                    engine.abort_after_failed_wait(conn_state.tx_id);
+                }
                 crate::wal::log_failed_counters(state, &engine, moved).map_err(wal)?;
                 return Err(CopyInFailure::Engine(e));
             }
@@ -5642,19 +5647,10 @@ fn copy_in_row(
             return Ok(());
         }
     };
-    // no fsync: the COMMIT, or the end of a COPY that has none, covers it
-    let wrote = match copy_in_execute(state, conn_state, &sql, false) {
-        Ok(n) => n,
-        // SPG's `ON_ERROR set_null`: the row is dropped, the COPY goes on.
-        Err(CopyInFailure::Engine(_)) if errors.drops_any_failure() => return Ok(()),
-        Err(CopyInFailure::Engine(e)) => return Err(in_context(e)),
-        Err(e) => return Err(e),
-    };
-    conn_state
-        .tx_wrote
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    *inserted += wrote;
-    Ok(())
+    copy_store::copy_in_store(state, conn_state, errors, &sql, inserted).map_err(|f| match f {
+        CopyInFailure::Engine(e) => in_context(e),
+        wal => wal,
+    })
 }
 
 fn handle_copy_from_stdin(
@@ -5790,17 +5786,7 @@ fn handle_copy_from_stdin(
                     ))));
                 }
             };
-            return match copy_in_execute(state, conn_state, &sql, false) {
-                Ok(wrote) => {
-                    conn_state
-                        .tx_wrote
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    *inserted += wrote;
-                    Ok(())
-                }
-                Err(CopyInFailure::Engine(_)) if errors.drops_any_failure() => Ok(()),
-                Err(e) => Err(e),
-            };
+            return copy_store::copy_in_store(state, conn_state, &errors, &sql, inserted);
         };
         match reader.read(text).map_err(CopyInFailure::Engine)? {
             spg_engine::copy_from::CopyRecord::Row { line, values } => copy_in_row(

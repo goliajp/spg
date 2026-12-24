@@ -258,6 +258,7 @@ mod e2e_copy_errors_round91;
 mod e2e_copy_freeze_920;
 mod e2e_copy_from_file_wire_round251;
 mod e2e_copy_from_wire_round250;
+mod e2e_copy_lock_refusals_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

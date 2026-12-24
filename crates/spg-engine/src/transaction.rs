@@ -1376,11 +1376,11 @@ impl crate::Engine {
     /// (measured on 18.6: the COMMIT after a lock timeout rolls back);
     /// MySQL fails the statement alone.
     pub fn abort_after_failed_wait(&mut self, tx: TxId) {
-        // 9.2.0 — a table-lock request it was waiting on leaves the queue.
+        // seen from `tx`, which the statement has left: a block keeps its locks
         let in_tx = self.is_tx_open(tx);
         self.withdraw_session_table_locks(in_tx);
         self.clear_epq_after_failed_wait(in_tx.then_some(tx));
-        self.end_waiting_statement();
+        self.seeing_tx(tx, Self::end_waiting_statement);
         self.fail_transaction(tx);
     }
 }

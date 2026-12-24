@@ -324,6 +324,12 @@ impl CopyRecordSplit {
     }
 }
 
+/// Whether a row failed on a lock another transaction holds, or a deadlock
+/// over one, also inside a trigger: nothing is wrong with the row itself.
+pub(crate) fn had_to_wait(e: &EngineError) -> bool {
+    matches!(e, EngineError::LockWouldBlock) || crate::sqlstate::error_to_wire(e).0 == "40P01"
+}
+
 /// What a row that failed does to the COPY under `ON_ERROR`.
 #[derive(Debug)]
 pub struct CopyRowErrors {
@@ -351,8 +357,8 @@ impl CopyRowErrors {
         self.on_error == CopyOnError::Ignore
     }
 
-    /// True when a row that fails for any reason is dropped (SPG's
-    /// `ON_ERROR set_null`).
+    /// True when a row that fails is dropped (SPG's `ON_ERROR set_null`),
+    /// unless it had to wait for another transaction.
     #[must_use]
     pub fn drops_any_failure(&self) -> bool {
         self.on_error == CopyOnError::SetNull

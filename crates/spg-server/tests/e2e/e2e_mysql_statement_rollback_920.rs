@@ -212,3 +212,33 @@ fn a_lock_wait_timeout_fails_the_statement_alone() {
     ok(&mut a, "COMMIT");
     assert_eq!(ok(&mut a, "SELECT id FROM w ORDER BY id"), ["1", "2", "3"]);
 }
+
+/// A lock wait that times out (1205) undoes its statement alone: the rows and
+/// tables the transaction locked before it stay locked until its end.
+#[test]
+fn a_lock_wait_timeout_leaves_the_transactions_locks() {
+    let dir = unique_dir("wait");
+    let (_g, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    let mut holder = connect(&addr);
+    let mut third = connect(&addr);
+    ok(&mut s, "CREATE TABLE k (id INT PRIMARY KEY)");
+    ok(&mut s, "CREATE TABLE r (id INT PRIMARY KEY)");
+    ok(&mut s, "INSERT INTO r VALUES (1)");
+    for c in [&mut s, &mut third] {
+        ok(c, "SET innodb_lock_wait_timeout = 1");
+        ok(c, "SET lock_wait_timeout = 1");
+    }
+    ok(&mut holder, "BEGIN");
+    ok(&mut holder, "INSERT INTO k VALUES (1)");
+    ok(&mut s, "BEGIN");
+    ok(&mut s, "SELECT id FROM r FOR UPDATE");
+    assert_eq!(run(&mut s, "INSERT INTO k VALUES (1)"), Err(1205));
+    let row = run(&mut third, "SELECT id FROM r FOR UPDATE");
+    assert_eq!(row, Err(1205), "the row");
+    let table = run(&mut third, "ALTER TABLE r ADD COLUMN w INT");
+    assert_eq!(table, Err(1205), "the table");
+    ok(&mut s, "COMMIT");
+    assert_eq!(ok(&mut third, "SELECT id FROM r FOR UPDATE"), ["1"]);
+    ok(&mut third, "ALTER TABLE r ADD COLUMN w INT");
+}

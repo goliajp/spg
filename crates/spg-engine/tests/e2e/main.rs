@@ -244,6 +244,7 @@ mod e2e_convert_from_to;
 mod e2e_copy_freeze_920;
 mod e2e_copy_from_csv;
 mod e2e_copy_from_file_round249;
+mod e2e_copy_lock_refusals_920;
 mod e2e_copy_options_round247;
 mod e2e_copy_options_round265;
 mod e2e_copy_query_embedded_round94;
