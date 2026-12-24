@@ -86,14 +86,14 @@ everything and `None` fires it on nothing.
 
 | Variable                  | Default     | Purpose |
 |---------------------------|-------------|---------|
-| `SPG_HOT_TIER_BYTES`      | `512 MiB`   | Per-table hot-tier byte budget. `ALTER TABLE … SET hot_tier_bytes` overrides at the table level. |
+| `SPG_HOT_TIER_BYTES`      | `4 GiB`     | Hot-tier byte budget of all tables together. Above it, or when a table is above its own `ALTER TABLE … SET hot_tier_bytes`, rows of the largest table with an integer B-tree index move to cold segments. |
 | `SPG_FREEZER_DISABLE`     | unset (on)  | Disables the background freezer (useful for debugging hot-tier perf). |
-| `SPG_FREEZER_WORKERS`     | `cpu_count` | Number of freezer threads. |
+| `SPG_FREEZER_WORKERS`     | cores − 2, from 1 to 16 | Number of freezer threads. |
 | `SPG_FREEZER_TICK_MS`     | `1000`      | Freezer poll interval. Values below 10 ms are ignored. |
 | `SPG_FREEZER_BATCH_ROWS`  | `1000`      | Rows per freeze batch. |
-| `SPG_COMPACTION_TARGET_SEGMENT_BYTES` | `64 MiB` | Cold-segment compaction target size. |
+| `SPG_COMPACTION_TARGET_SEGMENT_BYTES` | `4 MiB` | `COMPACT COLD SEGMENTS` merges the segments smaller than this. |
 | `SPG_COMPRESSION_MIN_BYTES` | `256`    | Don't bother compressing payloads smaller than this. |
-| `SPG_SEGMENT_COMPRESSION` | `zstd`      | Compression codec for new cold segments. |
+| `SPG_SEGMENT_COMPRESSION` | `lzss`      | Compression of new cold segments; `none` turns it off. |
 | `SPG_PREFETCH_WORKERS`    | `cpu_count` | Background prefetch threads for cold-tier reads. |
 | `SPG_PRELOAD_COLD_SEGMENT` | unset      | Specific cold-segment IDs to pre-mmap at startup. |
 
