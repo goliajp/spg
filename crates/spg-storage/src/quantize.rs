@@ -466,6 +466,86 @@ fn sqrt_finite(x: f32) -> f32 {
     y
 }
 
+/// Error type for `Sq8Vector` byte-encoding parse failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum QuantizeError {
+    /// Input ran out before the declared structure was complete.
+    Truncated,
+    /// Declared dimension didn't match the byte-payload length.
+    DimMismatch { expected: u32, got: u32 },
+}
+
+impl fmt::Display for QuantizeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => write!(f, "sq8 input truncated"),
+            Self::DimMismatch { expected, got } => write!(
+                f,
+                "sq8 dim mismatch: expected {expected}, payload carries {got}"
+            ),
+        }
+    }
+}
+
+// ===========================================================================
+// Byte encoding.
+//
+// Layout (little-endian):
+//   [u32 dim][f32 min][f32 max][u8 × dim]
+//
+// `dim` matches the byte-payload length. Encoded size = 12 + dim bytes.
+// This is the standalone format; integration with the v4.37 segment
+// envelope happens in v6.0.1 (new envelope sub-tag VECTOR_QUANTIZED).
+// ===========================================================================
+
+impl Sq8Vector {
+    /// Serialise to the standalone byte format. Always succeeds.
+    ///
+    /// Panics if the dimension exceeds `u32::MAX` — but `DataType::Vector`
+    /// already caps dim at `u32` at the type level, so this is a no-op
+    /// invariant on real inputs.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let dim = u32::try_from(self.bytes.len())
+            .expect("Sq8Vector dim fits in u32 by DataType::Vector contract");
+        let mut out = Vec::with_capacity(12 + self.bytes.len());
+        out.extend_from_slice(&dim.to_le_bytes());
+        out.extend_from_slice(&self.min.to_le_bytes());
+        out.extend_from_slice(&self.max.to_le_bytes());
+        out.extend_from_slice(&self.bytes);
+        out
+    }
+
+    /// Parse the standalone byte format. Strict — body length must
+    /// equal the declared dim exactly (no extra trailing bytes).
+    pub fn from_bytes(input: &[u8]) -> Result<Self, QuantizeError> {
+        if input.len() < 12 {
+            return Err(QuantizeError::Truncated);
+        }
+        let dim = u32::from_le_bytes([input[0], input[1], input[2], input[3]]);
+        let min = f32::from_le_bytes([input[4], input[5], input[6], input[7]]);
+        let max = f32::from_le_bytes([input[8], input[9], input[10], input[11]]);
+        let body = &input[12..];
+        if body.len() != dim as usize {
+            let got = u32::try_from(body.len()).unwrap_or(u32::MAX);
+            return Err(QuantizeError::DimMismatch { expected: dim, got });
+        }
+        Ok(Self {
+            min,
+            max,
+            bytes: body.to_vec(),
+        })
+    }
+
+    /// Bytes encoded by `to_bytes` for an instance of `dim` dimensions.
+    /// Handy for buffer pre-sizing on the segment writer side.
+    #[must_use]
+    pub const fn encoded_size_for(dim: usize) -> usize {
+        12 + dim
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::cast_lossless,
@@ -1069,85 +1149,5 @@ mod tests {
                 got: 2
             })
         );
-    }
-}
-
-/// Error type for `Sq8Vector` byte-encoding parse failures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum QuantizeError {
-    /// Input ran out before the declared structure was complete.
-    Truncated,
-    /// Declared dimension didn't match the byte-payload length.
-    DimMismatch { expected: u32, got: u32 },
-}
-
-impl fmt::Display for QuantizeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Truncated => write!(f, "sq8 input truncated"),
-            Self::DimMismatch { expected, got } => write!(
-                f,
-                "sq8 dim mismatch: expected {expected}, payload carries {got}"
-            ),
-        }
-    }
-}
-
-// ===========================================================================
-// Byte encoding.
-//
-// Layout (little-endian):
-//   [u32 dim][f32 min][f32 max][u8 × dim]
-//
-// `dim` matches the byte-payload length. Encoded size = 12 + dim bytes.
-// This is the standalone format; integration with the v4.37 segment
-// envelope happens in v6.0.1 (new envelope sub-tag VECTOR_QUANTIZED).
-// ===========================================================================
-
-impl Sq8Vector {
-    /// Serialise to the standalone byte format. Always succeeds.
-    ///
-    /// Panics if the dimension exceeds `u32::MAX` — but `DataType::Vector`
-    /// already caps dim at `u32` at the type level, so this is a no-op
-    /// invariant on real inputs.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let dim = u32::try_from(self.bytes.len())
-            .expect("Sq8Vector dim fits in u32 by DataType::Vector contract");
-        let mut out = Vec::with_capacity(12 + self.bytes.len());
-        out.extend_from_slice(&dim.to_le_bytes());
-        out.extend_from_slice(&self.min.to_le_bytes());
-        out.extend_from_slice(&self.max.to_le_bytes());
-        out.extend_from_slice(&self.bytes);
-        out
-    }
-
-    /// Parse the standalone byte format. Strict — body length must
-    /// equal the declared dim exactly (no extra trailing bytes).
-    pub fn from_bytes(input: &[u8]) -> Result<Self, QuantizeError> {
-        if input.len() < 12 {
-            return Err(QuantizeError::Truncated);
-        }
-        let dim = u32::from_le_bytes([input[0], input[1], input[2], input[3]]);
-        let min = f32::from_le_bytes([input[4], input[5], input[6], input[7]]);
-        let max = f32::from_le_bytes([input[8], input[9], input[10], input[11]]);
-        let body = &input[12..];
-        if body.len() != dim as usize {
-            let got = u32::try_from(body.len()).unwrap_or(u32::MAX);
-            return Err(QuantizeError::DimMismatch { expected: dim, got });
-        }
-        Ok(Self {
-            min,
-            max,
-            bytes: body.to_vec(),
-        })
-    }
-
-    /// Bytes encoded by `to_bytes` for an instance of `dim` dimensions.
-    /// Handy for buffer pre-sizing on the segment writer side.
-    #[must_use]
-    pub const fn encoded_size_for(dim: usize) -> usize {
-        12 + dim
     }
 }

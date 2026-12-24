@@ -45,7 +45,7 @@ fn names_read(s: &mut SelectStatement) -> (Vec<String>, Vec<Vec<String>>) {
     let mut queries: Vec<_> = from_items(s).map(|t| t.lateral_subquery.take()).collect();
     let outside = named(s);
     let inside = (queries.iter_mut())
-        .map(|q| q.as_deref_mut().map(&mut named).unwrap_or_default())
+        .map(|q| q.as_deref_mut().map(named).unwrap_or_default())
         .collect();
     for (t, q) in from_items(s).zip(queries) {
         t.lateral_subquery = q;

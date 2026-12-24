@@ -541,6 +541,29 @@ impl<T> PersistentVec<T> {
     }
 }
 
+/// v7.39 (round 567) — see [`PersistentVec::run_cursor`].
+#[derive(Debug)]
+pub struct RunCursor<'a, T> {
+    vec: &'a PersistentVec<T>,
+    /// `(start, run)` — `run[i - start]` is element `i`.
+    run: Option<(usize, &'a [T])>,
+}
+
+impl<'a, T> RunCursor<'a, T> {
+    /// Element `i`, descending only when it falls outside the held run.
+    pub fn get(&mut self, i: usize) -> Option<&'a T> {
+        if let Some((start, run)) = self.run
+            && i >= start
+            && i - start < run.len()
+        {
+            return run.get(i - start);
+        }
+        let (start, run) = self.vec.run_containing(i)?;
+        self.run = Some((start, run));
+        run.get(i - start)
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::cast_possible_truncation,
@@ -1026,28 +1049,5 @@ mod tests {
                 .collect();
             assert_eq!(by_index, *o, "handle {k} by index");
         }
-    }
-}
-
-/// v7.39 (round 567) — see [`PersistentVec::run_cursor`].
-#[derive(Debug)]
-pub struct RunCursor<'a, T> {
-    vec: &'a PersistentVec<T>,
-    /// `(start, run)` — `run[i - start]` is element `i`.
-    run: Option<(usize, &'a [T])>,
-}
-
-impl<'a, T> RunCursor<'a, T> {
-    /// Element `i`, descending only when it falls outside the held run.
-    pub fn get(&mut self, i: usize) -> Option<&'a T> {
-        if let Some((start, run)) = self.run
-            && i >= start
-            && i - start < run.len()
-        {
-            return run.get(i - start);
-        }
-        let (start, run) = self.vec.run_containing(i)?;
-        self.run = Some((start, run));
-        run.get(i - start)
     }
 }

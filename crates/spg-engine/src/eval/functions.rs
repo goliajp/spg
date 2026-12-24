@@ -13403,11 +13403,7 @@ fn apply_builtin_arms(
                     });
                 }
             };
-            let missing_ok = if args.len() == 2 {
-                matches!(&args[1], Value::Bool(true))
-            } else {
-                false
-            };
+            let missing_ok = args.len() == 2 && matches!(&args[1], Value::Bool(true));
             let lname = name.to_ascii_lowercase();
             // A value written with SET / set_config wins over the static
             // default (PG: `SET application_name = 'x'` then

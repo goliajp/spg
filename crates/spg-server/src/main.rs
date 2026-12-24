@@ -4197,15 +4197,15 @@ fn handle_query_op(
         // session stays alive (PG keeps the session on a statement
         // error; the old post-hoc site tore the connection down).
         let mut audit_failure: Option<std::io::Error> = None;
-        let audited_here = if state.audit_path.is_some()
+        let audited_here = state.audit_path.is_some()
             && matches!(
                 result,
                 Ok(QueryResult::CommandOk {
                     modified_catalog: true,
                     ..
                 })
-            ) {
-            match append_audit(state, &sql) {
+            )
+            && match append_audit(state, &sql) {
                 Ok(()) => true,
                 Err(e) => {
                     if let Some(pre) = pre_image {
@@ -4214,10 +4214,7 @@ fn handle_query_op(
                     audit_failure = Some(e);
                     false
                 }
-            }
-        } else {
-            false
-        };
+            };
         if let Some(e) = audit_failure {
             *in_tx = engine.is_tx_open(conn.tx_id);
             drop(engine);

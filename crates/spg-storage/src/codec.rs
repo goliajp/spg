@@ -200,11 +200,7 @@ pub(crate) fn deserialize_table(
             }
             // v7.13.0 — trailing `nulls_not_distinct` flag (FILE_VERSION 23+). v22 and below skip —
             // flag defaults to false (= NULLS DISTINCT).
-            let nulls_not_distinct = if version >= 23 {
-                cur.read_u8()? != 0
-            } else {
-                false
-            };
+            let nulls_not_distinct = version >= 23 && cur.read_u8()? != 0;
             ucs.push(UniquenessConstraint {
                 is_primary_key: is_pk,
                 columns: cols,
